@@ -711,3 +711,92 @@ def test_what_is_behind_a_tool_is_looked_for_a_few_layers_deep_and_no_further() 
         wrapped = layer
     assert module._behind(wrapped) is None
     assert module._behind(None) is None
+
+
+# --------------------------------------------------------------------------- given once, many
+def test_a_listing_is_paged_at_its_cap() -> None:
+    lines = [f"- s{n:03d}: " + "d" * 92 for n in range(200)]  # 100 characters a line
+    first, rest = module.paged(lines)
+    second, after = module.paged(lines, 2)
+    assert (len(first), rest) == (80, 120) and (second[0], len(second), after) == (
+        lines[80],
+        80,
+        40,
+    )
+    assert module.paged(lines, 4) == ([], 0) and module.paged([], 1) == ([], 0)
+
+
+def test_the_skills_a_request_is_about_rank_first_and_another_form_of_a_word_still_matches() -> (
+    None
+):
+    chosen = [
+        module.Chosen("alpha", "Books travel for staff.", "1", "s", "tenant"),
+        module.Chosen("refunds", "Refunding an order a customer returned.", "1", "s", "tenant"),
+        module.Chosen("zeta", "Writes the weekly newsletter.", "1", "s", "tenant"),
+    ]
+    assert module.ranked(chosen, "the customer refunded")[0].name == "refunds"
+    assert [c.name for c in module.ranked(chosen, "")] == ["alpha", "refunds", "zeta"]  # by name
+    assert module.ranked([], "anything") == []
+
+
+async def test_list_skills_searches_pages_and_says_a_page_past_the_last() -> None:
+    store = SkillStore()
+    for n in range(200):
+        store.put(f"skill-{n:03d}", "x", description="d" * 87)
+    store.put("wire-dispute", "x", description="A customer disputes an invoice.")
+    tools = {t.name: t for t in await combine(store).tools(ADA).resolve()}
+    first = await tools["list_skills"].run({})
+    assert (
+        first.splitlines()[-1]
+        == "- and 121 more: list_skills(page=2) lists them, list_skills(query) finds them"
+    )
+    third = await tools["list_skills"].run({"page": 3})
+    assert third.splitlines()[-1].startswith("- wire-dispute:") and "more" not in third
+    assert await tools["list_skills"].run({"page": 9}) == "no page 9"
+    found = await tools["list_skills"].run({"query": "invoice disputed"})
+    assert found.startswith("- wire-dispute:")
+
+
+async def test_the_skill_tools_of_the_run_read_none_outside_a_run_and_tell_nothing() -> None:
+    tools = {t.name: t for t in await module.SkillTools(None, None).resolve()}
+    assert await tools["list_skills"].run({}) == "no skills"
+    with pytest.raises(ToolError, match="this run has no skills"):
+        await tools["load_skill"].run({"name": "tone"})
+    run = SimpleNamespace(toolbox=tools, offered=None, pushed_context=None, agent=None)
+    assert await module.told(run) == [] and not hasattr(run, "context")  # type: ignore[arg-type]
+
+
+async def test_outside_a_run_a_slot_lists_every_skill() -> None:
+    store = SkillStore()
+    store.put("tone", "Be brief.", description="How we write.")
+    src = combine(store)
+    assert src.in_slot_now(ADA) == {}  # not pinned yet
+    assert list(await src.in_slot(ADA)) == ["tone"] and list(src.in_slot_now(ADA)) == ["tone"]
+
+
+def test_something_that_is_not_skills_is_refused_where_skills_are_given() -> None:
+    assert module.given_set(None) is None
+    with pytest.raises(ConfigurationError, match="not skills"):
+        module.given_set("skills/")
+
+
+def test_a_slot_that_holds_skills_already_is_kept_as_it_is(tmp_path: Path) -> None:
+    from agents.sandbox import SandboxAgent
+    from agents.sandbox.capabilities import Shell
+    from claude_agent_sdk import ClaudeAgentOptions
+
+    from trellis.harness.adapters.acp import ACPAdapter, ACPAgent, kimi
+    from trellis.harness.adapters.claude import ClaudeAdapter
+    from trellis.harness.adapters.openai_agents import OpenAIAgentsAdapter
+
+    src = combine(SkillStore())
+    claude = ClaudeAgentOptions(**src.claude())
+    assert ClaudeAdapter().give_skills(claude, src) is claude
+    filled = ClaudeAdapter().give_skills(ClaudeAgentOptions(skills=["mine"]), src)
+    assert filled is not None
+    assert filled.skills == ["mine"] and len(filled.plugins) == 1  # the options' own names kept
+    own = kimi(skills=src)
+    assert ACPAdapter().give_skills(own, src) is own
+    assert ACPAdapter().give_skills(ACPAgent(command=("agent",)), src) is None  # no home known
+    boxed = SandboxAgent(name="box", capabilities=[Shell(), src.openai()])
+    assert OpenAIAgentsAdapter().give_skills(boxed, src) is boxed

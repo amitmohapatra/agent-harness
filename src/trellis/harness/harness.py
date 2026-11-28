@@ -713,7 +713,9 @@ class Harness:
         the memory tools (:meth:`memory_tools`), the schedule tools (:meth:`schedule_tools`),
         ``ask_user`` (``tools/ask.py``) and the shell the harness gives an agent by itself
         (``sandbox_exec``, in a working folder of the run's own: ``sandbox.given_code``; none
-        where the deployment says ``deny``). Each call is the harness's own tool, run as the
+        where the deployment says ``deny``), and with the harness given skills
+        (``Harness(skills=)``) ``list_skills`` and ``load_skill``, which read the calling
+        run's skills. Each call is the harness's own tool, run as the
         run making it: governed, journaled and recorded; ``ask_user`` pauses the run and its
         answer is the call's result; a part the run is without (``without=["mcp"]``,
         ``["memory"]``, ``["schedules"]``, ``["ask"]``, ``["code"]``) answers that it is off in

@@ -951,7 +951,7 @@ class SkillTools:
         shown, rest = paged([line(c) for c in (ranked(chosen, query) if query else chosen)], page)
         if rest:
             shown.append(NEXT_PAGE.format(more=rest, page=page + 1))
-        return "\n".join(shown) or "no skills"
+        return "\n".join(shown) or ("no skills" if page == 1 else f"no page {page}")
 
     async def _load(self, args: dict[str, Any]) -> str:
         skills = self._set()

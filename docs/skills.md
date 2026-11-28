@@ -24,6 +24,36 @@ agent = h.wrap(ReAct("You review SQL.", model, skills=src), id="reviewer")
 | your store | the `SkillSource` protocol: `label`, `async list(scope) -> [SkillInfo]`, `async load(name, version, scope) -> SkillDoc`, `async read_file(name, version, path, scope) -> str`, and optionally `async changed_since(scope, cursor) -> bool` (a cheap check that spares a listing) |
 | `skills.combine(*sources)` | several as one |
 
+### Give the source once
+
+```python
+h = Harness(skills=src)                       # every agent it wraps, unless it names its own
+agent = h.wrap(target, id="reviewer", skills=src)   # this agent, whatever the framework
+```
+
+With the source given on `h.wrap` (or on the `Harness`), every adapter is told the skills of
+the run's scope, loads the one a task needs and reads its body and files, with nothing set up
+in the framework: the harness puts the skills in the framework's own slot where it can fill
+one at run time — Claude's plugin, Kimi's skills folder, an OpenAI `SandboxAgent`'s `Skills`
+(`Adapter.give_skills`) — and everywhere else (`ReAct`, `create_agent` with or without
+`middleware()`, a Deep Agent, a plain OpenAI `Agent`, a function) gives the run `list_skills`
+and `load_skill` and the listing with its context (below). A graph whose tools are fixed when
+it is built binds them from `h.harness_tools()`, which has them when the `Harness` was given a
+source and reads the calling run's skills. A slot you fill yourself (`ReAct(skills=)`,
+`src.claude()`, ...) stays as it is: give the source in one place, not both.
+
+### Many skills
+
+The listing a run is told is at most 8,000 characters of lines. When every skill fits it is
+by name; when they do not (hundreds, across levels), the ones the run's request is about come
+first — ranked by BM25 over each skill's name and description, in-word character trigrams so
+another form of a word still matches, with no word lists or language rules — and the last line
+says how many more `list_skills(query)` finds. `list_skills` takes `query` (the ones it is
+about first) and `page`. A framework's slot holding the skills given once lists the same
+subset, and its run gets `list_skills` and `load_skill` for the rest, told how many more there
+are. Of 301 skills, the one a question was about used to be left out whenever its name sorted
+late (114 shown, by name); it is now the first line.
+
 `SkillInfo(name, description, version, updated_at=None, level="platform", enabled=True)` is one
 skill of a scope: `level` is where it is kept (`platform`, `tenant`, `workspace`, `user`,
 `agent`), and a `version` names one text the store can serve again (`load` and `read_file`
@@ -63,7 +93,7 @@ Instructions kept for kinds of task, by name. Before you work on a task one of t
 ```
 
 The skills are the run's own (its scope, pinned), a line each, at most 8,000 characters of
-them (then `- and N more: list_skills() lists them all`); both tools stay offered where the
+them (then `- and N more: list_skills(query) finds them`, [many skills](#many-skills)); both tools stay offered where the
 run's tools are narrowed. A function that adds the tools in its own code
 (`agent.tools.use(src.tools())`) reads the listing with `list_skills`, as before.
 
