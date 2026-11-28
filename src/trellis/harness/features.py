@@ -77,12 +77,12 @@ NAMES: Final[tuple[str, ...]] = get_args(Name)
 COVERS: Final[dict[str, tuple[Feature, ...]]] = {
     "memory": (
         "memory_push",
+        "memory_pull",
         "memory_recall",
         "memory_deep_recall",
-        "memory_pull",
-        "records",
-        "hints",
         "tool_search",
+        "hints",
+        "records",
     ),
     "recall": ("memory_recall", "memory_deep_recall"),
     "deep_recall": ("memory_deep_recall",),

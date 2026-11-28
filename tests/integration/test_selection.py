@@ -41,12 +41,21 @@ def reached(service: FakeMemoryService) -> set[str]:
 
 
 def test_without_names_features_and_refuses_anything_else() -> None:
-    memory = {"memory_push", "memory_recall", "memory_pull", "records", "hints", "tool_search"}
+    memory = {
+        "memory_push",
+        "memory_recall",
+        "memory_deep_recall",
+        "memory_pull",
+        "records",
+        "hints",
+        "tool_search",
+    }
     assert features(["memory", "judges"]) == {*memory, "judges"}
-    assert features(["recall"]) == {"memory_recall"}
+    assert features(["recall"]) == {"memory_recall", "memory_deep_recall"}
+    assert features(["deep_recall"]) == {"memory_deep_recall"}
     assert features(["mcp"]) == {"mcp", "code_mode"}
     assert features(["tool_search"]) == {"hints", "tool_search"}
-    every = "memory, recall, tool_search, mcp, code_mode, grounding, judges"
+    every = "memory, recall, deep_recall, tool_search, mcp, code_mode, grounding, judges"
     with pytest.raises(
         ConfigurationError, match=f"names no feature 'memroy': the features are {every}"
     ):
@@ -80,6 +89,7 @@ async def test_a_run_without_memory_reaches_no_memory_on_every_adapter(
         assert record is not None and record.metadata == {
             "without": [
                 "hints",
+                "memory_deep_recall",
                 "memory_pull",
                 "memory_push",
                 "memory_recall",
@@ -287,6 +297,7 @@ async def test_a_queued_run_and_its_sub_agents_keep_its_without(
         assert child_run.metadata == {
             "without": [
                 "hints",
+                "memory_deep_recall",
                 "memory_pull",
                 "memory_push",
                 "memory_recall",
