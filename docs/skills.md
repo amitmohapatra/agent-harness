@@ -12,9 +12,9 @@ with nothing to configure.
 from trellis import Harness, skills
 
 src = skills.combine(skills.directory("skills"), skills.bifrost(), my_store)
-h = Harness(skills=src)                                  # every agent it wraps
-agent = h.wrap(target, id="reviewer")                    # any framework: src
-writer = h.wrap(target2, id="writer", skills=team_src)   # this agent: another set instead
+h = Harness(skills=src)  # every agent it wraps
+agent = h.wrap(target, id="reviewer")  # any framework: src
+writer = h.wrap(target2, id="writer", skills=team_src)  # this agent: another set instead
 ```
 
 That is the one way: `Harness(skills=)` for every agent, the same parameter on `h.wrap` for an

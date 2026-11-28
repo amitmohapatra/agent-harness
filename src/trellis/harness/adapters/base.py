@@ -237,6 +237,19 @@ class Adapter(Protocol):
     #: conversation's next turn continues (``Agent.sessions``, ADR 0005)
     sessions: bool
 
+    def give_skills(self, target: Any, given: Any) -> Any | None:
+        """``target`` with ``given`` (a ``SkillSet``, given once: ``h.wrap(skills=)``) in its
+        framework's own skills slot, filled with each run's pinned skills — ``target`` as it
+        is where a slot of its own holds skills already — or ``None`` where the framework has
+        no slot the harness fills: its runs get ``list_skills`` and ``load_skill`` and are
+        told the listing (``skills.give``)."""
+        ...
+
+    def binds(self, target: Any, names: Sequence[str]) -> bool:
+        """Whether ``target``, its tools fixed when it was built, runs a tool of one of
+        ``names`` (the skill tools bound from ``h.harness_tools()``)."""
+        ...
+
     @property
     def tasks(self) -> AsyncTasks | None:
         """The framework's own background tasks this process holds the runs of (Deep
@@ -341,19 +354,6 @@ class Adapter(Protocol):
         ``None`` when the framework has none to turn on; ``False`` when ``target`` must have
         no shell at all (the framework's own rule: a Deep Agent with permissions over its
         files)."""
-        ...
-
-    def give_skills(self, target: Any, given: Any) -> Any | None:
-        """``target`` with ``given`` (a ``SkillSet``, given once: ``h.wrap(skills=)``) in its
-        framework's own skills slot, filled with each run's pinned skills — ``target`` as it
-        is where a slot of its own holds skills already — or ``None`` where the framework has
-        no slot the harness fills: its runs get ``list_skills`` and ``load_skill`` and are
-        told the listing (``skills.give``)."""
-        ...
-
-    def binds(self, target: Any, names: Sequence[str]) -> bool:
-        """Whether ``target``, its tools fixed when it was built, runs a tool of one of
-        ``names`` (the skill tools bound from ``h.harness_tools()``)."""
         ...
 
 
