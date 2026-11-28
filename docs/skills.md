@@ -39,7 +39,11 @@ one at run time — Claude's plugin, Kimi's skills folder, an OpenAI `SandboxAge
 `middleware()`, a Deep Agent, a plain OpenAI `Agent`, a function) gives the run `list_skills`
 and `load_skill` and the listing with its context (below). A graph whose tools are fixed when
 it is built binds them from `h.harness_tools()`, which has them when the `Harness` was given a
-source and reads the calling run's skills. A slot you fill yourself (`ReAct(skills=)`,
+source and reads the calling run's skills. A graph with fixed tools that binds neither skill
+tool is refused at `h.wrap(..., skills=)` (`ConfigurationError`: its model would be told to
+call `load_skill` without having it — give the skills on the `Harness` and bind
+`h.harness_tools()`, or bind `src.tools()`); given the harness's source, it is given no skills,
+and the log says why. A slot you fill yourself (`ReAct(skills=)`,
 `src.claude()`, ...) stays as it is: give the source in one place, not both.
 
 ### Many skills

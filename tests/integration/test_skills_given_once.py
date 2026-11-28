@@ -19,7 +19,7 @@ from tests.support.adapters import BUILDERS
 from tests.support.arm import declaring
 from tests.support.skills import SkillStore
 from trellis import Harness, Runtime, skills
-from trellis.contracts import RunEventType, RunStatus
+from trellis.contracts import ConfigurationError, RunEventType, RunStatus
 from trellis.harness.skills import NOTE_CHARS, SkillSet, SkillTools, combine
 
 #: Adapters with no skills slot the harness can fill at run time: the skill tools and the
@@ -358,3 +358,27 @@ async def test_a_slot_of_your_own_lists_every_skill(harness: Harness, tmp_path: 
     agent = harness.wrap(ReAct("You work.", model, skills=combine(store)), id="react-own")
     assert (await agent.run(QUESTION, user="ada")).status is RunStatus.SUCCESS
     assert str(model.seen[0][0].content).count("skill-") >= 300
+
+
+@pytest.mark.parametrize("framework", sorted(FIXED))
+async def test_a_graph_with_fixed_tools_and_no_skill_tool_bound_is_refused_at_wrap(
+    harness: Harness, tmp_path: Path, framework: str
+) -> None:
+    """Its model would be told to call load_skill, which it does not have."""
+    target, _ = await BUILDERS[framework](harness, [], tmp_path, [])
+    with pytest.raises(ConfigurationError, match=r"Harness\(skills=.*h\.harness_tools\(\)"):
+        harness.wrap(target, id=f"unbound-{framework}", skills=source())
+
+
+async def test_a_harness_source_skips_a_fixed_graph_that_binds_no_skill_tool(
+    tmp_path: Path,
+) -> None:
+    """Given on the harness, for every agent: a graph built without the skill tools is told
+    none (never a tool it does not have), and runs."""
+    seen: list[Any] = []
+    async with Harness(skills=source()) as h:
+        target, _ = await BUILDERS["langgraph"](h, [], tmp_path, [], seen=seen)
+        agent = h.wrap(target, id="harness-unbound")
+        result = await agent.run("review my SQL", user="ada")
+    assert result.status is RunStatus.SUCCESS, result.error
+    assert agent.skills is None and "load_skill" not in seen[0].said()

@@ -120,6 +120,12 @@ REST: Final = (
     f"{LOAD_SKILL}(name) reads one. Before you work on a task one of them covers, read it and "
     "follow it."
 )
+#: Why a graph whose tools are fixed, bound without the skill tools, takes no skills.
+UNBOUND: Final = (
+    f"its tools are fixed when it is built and none is {LOAD_SKILL} or {LIST_SKILLS}: give "
+    "the skills on the harness (Harness(skills=...)) and bind h.harness_tools() into the "
+    "graph, or bind src.tools()"
+)
 #: What a skill tool says in a run given no skills (``h.harness_tools()`` bound to a graph).
 NO_SKILLS: Final = "this run has no skills"
 #: BM25's constants (term saturation, length normalisation) for ranking skills to a request.
@@ -633,16 +639,33 @@ def give(agent: Any, given: Any) -> None:
     where its framework reads them: its own skills slot where the harness fills one
     (``Adapter.give_skills``: Claude's plugin, Kimi's skills folder, an OpenAI
     ``SandboxAgent``'s ``Skills``), else :data:`LIST_SKILLS` and :data:`LOAD_SKILL` among its
-    tools and the listing with each run's context (:func:`told`). A graph whose tools are
-    fixed when it is built has them from ``h.harness_tools()``."""
+    tools and the listing with each run's context (:func:`told`).
+
+    A graph whose tools are fixed when it is built has them only where it binds them
+    (``h.harness_tools()`` of a harness given skills): one that binds neither, given skills on
+    ``h.wrap``, is refused (:data:`UNBOUND`) — its model would be told to call a tool it does
+    not have; given the harness's, it has none and is told none (logged)."""
     found = agent.skills = given_set(given) or agent.harness.skills
     if found is None:
+        return
+    if agent.adapter.fixed_tools and not _binds_skill_tools(agent.target):
+        if given is not None:
+            raise ConfigurationError(f"{agent.id}: {UNBOUND}")
+        log.warning("%s: %s; it is given no skills", agent.id, UNBOUND)
+        agent.skills = None
         return
     slotted = agent.adapter.give_skills(agent.target, found)
     if slotted is not None:
         agent.target = slotted
     else:
         agent.sources.append(SkillTools(None, None))
+
+
+def _binds_skill_tools(graph: Any) -> bool:
+    """Whether a graph whose tools are fixed runs :data:`LIST_SKILLS` or :data:`LOAD_SKILL`."""
+    from trellis.harness.adapters.langgraph import graph_tools  # noqa: PLC0415 - its extra
+
+    return any(t.name in (LIST_SKILLS, LOAD_SKILL) for t in graph_tools(graph))
 
 
 def deep_agent(sandbox: Any = None, skills: SkillSet | SkillSource | None = None) -> dict[str, Any]:
