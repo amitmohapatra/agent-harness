@@ -363,6 +363,30 @@ def library() -> tuple[Skill, ...]:
 LIBRARY: Final = library()
 
 
+#: The kinds of work the skills of a crowd (``--crowd``) are for: none of them retail's.
+CROWD_WORK: Final = (
+    "payroll", "onboarding", "laptop", "vacation", "expense", "travel", "visa", "pension",
+    "audit", "contract", "tender", "incident", "outage", "rollback", "deploy", "cluster",
+    "license", "survey", "webinar", "podcast", "newsletter", "brochure", "trademark", "patent",
+    "lawsuit", "grant", "scholarship", "cafeteria", "parking", "badge", "wellness", "relocation",
+)  # fmt: skip
+
+
+def crowd(n: int) -> tuple[Skill, ...]:
+    """``n`` skills for other teams' work, a case's skills among them: many skills, across a
+    company, of which a question is about one or none."""
+    k = len(CROWD_WORK)
+    return tuple(
+        Skill(
+            f"ops-{i:03d}-{CROWD_WORK[i % k]}",  # by name, before every skill of a case
+            f"How team {i} handles {CROWD_WORK[i % k]} and {CROWD_WORK[(i * 7 + 3) % k]} "
+            f"requests, with {CROWD_WORK[(i * 13 + 5) % k]} records.",
+            f"Team {i}'s steps.",
+        )
+        for i in range(n)
+    )
+
+
 def _with(*own: Skill) -> tuple[Skill, ...]:
     """The library with ``own`` over it: one of the same name and level replaces the
     library's, any other is added."""
@@ -964,11 +988,13 @@ async def run_case(
     adapter: str = "react",
     variant: str = "main",
     given: str = "slot",
+    crowd_of: int = 0,
     max_steps: int = 12,
 ) -> dict[str, Any]:
     """One case's chat on ``adapter`` (``variant``: how ``react`` is built), scored. ``given``:
     the skills in the framework's own slot, built in (``slot``), or given once on ``h.wrap``
-    (``wrap``: ``h.wrap(skills=)``, whatever the framework)."""
+    (``wrap``: ``h.wrap(skills=)``, whatever the framework). ``crowd_of``: that many skills
+    for other teams' work (:func:`crowd`) beside the case's."""
     RAN.clear()
     service = FakeMemoryService(context_text="", shown=[])
     # Claude Code and Kimi Code run in work folders of this machine: allowed for the suite
@@ -986,7 +1012,7 @@ async def run_case(
     started = time.monotonic()
     async with Harness(config=config, memory=service.client(), gateway=False) as h:
         shelf = Shelf(tenant=await h._tenant(None), agent=agent_id, users=users)
-        for skill in case.skills:
+        for skill in (*case.skills, *crowd(crowd_of)):
             shelf.add(skill)
         source = skills.combine(shelf)
         on_wrap = given == "wrap"
@@ -1016,6 +1042,7 @@ async def run_case(
         "adapter": adapter,
         "variant": variant,
         "given": given,
+        "crowd": crowd_of,
         "seconds": round(time.monotonic() - started, 2),
         "usd": spend.usd,
     }
@@ -1069,14 +1096,16 @@ async def bench(args: argparse.Namespace) -> dict[str, Any]:
         if args.max_usd is not None and sum(x["usd"] for x in rows) >= args.max_usd:
             break
         row = await run_case(
-            case, args.model, tag, adapter=args.adapter, variant=args.variant, given=args.given
-        )
+            case, args.model, tag, adapter=args.adapter, variant=args.variant, given=args.given,
+            crowd_of=args.crowd,
+        )  # fmt: skip
         rows.append(row)
         _kept(f"{args.out}.jsonl", row, append=True)
         mark = "ok  " if row["passed"] else "FAIL"
         sys.stderr.write(f"{mark} {case.id}: {'; '.join(row['problems'])}\n")
     report = {
-        "adapter": args.adapter, "variant": args.variant, "given": args.given, **summary(rows)
+        "adapter": args.adapter, "variant": args.variant, "given": args.given,
+        "crowd": args.crowd, **summary(rows)
     }  # fmt: skip
     _kept(f"{args.out}.json", report)
     return report
@@ -1092,6 +1121,7 @@ def arguments(argv: Sequence[str] | None = None) -> argparse.Namespace:
                    help="with --adapter react: as built, or given a backend (deep)")  # fmt: skip
     p.add_argument("--given", choices=("slot", "wrap"), default="slot",
                    help="skills built into the framework, or given on h.wrap")  # fmt: skip
+    p.add_argument("--crowd", type=int, default=0, help="that many other teams' skills besides")
     p.add_argument("--cases", default="", help="case ids or categories, comma-separated")
     p.add_argument("--max-usd", type=float, default=None)
     p.add_argument("--tag", default="")

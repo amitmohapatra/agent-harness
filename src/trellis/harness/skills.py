@@ -955,7 +955,8 @@ class SkillTools:
 
     async def _load(self, args: dict[str, Any]) -> str:
         skills = self._set()
-        name, path = str(args["name"]), args.get("path")
+        # as Claude Code names a skill of the harness's plugin (``trellis:<name>``)
+        name, path = str(args["name"]).removeprefix(f"{PLUGIN}:"), args.get("path")
         if path:
             return await skills.read_file(name, str(path), self.scope)
         doc = await skills.document(name, self.scope)

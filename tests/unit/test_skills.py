@@ -800,3 +800,13 @@ def test_a_slot_that_holds_skills_already_is_kept_as_it_is(tmp_path: Path) -> No
     assert ACPAdapter().give_skills(ACPAgent(command=("agent",)), src) is None  # no home known
     boxed = SandboxAgent(name="box", capabilities=[Shell(), src.openai()])
     assert OpenAIAgentsAdapter().give_skills(boxed, src) is boxed
+
+
+async def test_load_skill_takes_a_name_as_claudes_plugin_says_it() -> None:
+    """Claude Code names a skill of the harness's plugin ``trellis:<name>``; a run that also
+    has ``load_skill`` (a slot listing only some) may say the name so."""
+    store = SkillStore()
+    store.put("tone", "Be brief.", description="How we write.", files={"a.md": "A."})
+    tools = {t.name: t for t in await combine(store).tools(ADA).resolve()}
+    assert "Be brief." in await tools["load_skill"].run({"name": "trellis:tone"})
+    assert await tools["load_skill"].run({"name": "trellis:tone", "path": "a.md"}) == "A."
