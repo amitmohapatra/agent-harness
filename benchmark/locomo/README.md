@@ -133,8 +133,10 @@ are the only ones (`claude` and `kimi` keep their CLI's own).
 Whatever else the harness can be told about memory is passed through unchanged, so a mode it
 gains later needs no change here: `--without NAME` (a `trellis.harness.features` name),
 `--wrap KEY=JSON` (a keyword of `h.wrap`), `--run KEY=JSON` (a keyword of `agent.run`). What
-exists today for a smaller push is `--window N`: the pushed context is a quarter of the
-window, between 2,000 and 8,000 tokens.
+exists today for a smaller push is `--without deep_recall` (the most related few memories,
+each with the turns around it, and what memory found beside them; the agent searches for the
+rest), `--without recall` (nothing ranked: the agent searches) and `--window N` (the pushed
+context is a quarter of the window, between 2,000 and 8,000 tokens).
 
 ## What still differs between the arms
 

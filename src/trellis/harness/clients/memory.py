@@ -31,7 +31,7 @@ from trellis.harness.fresh import Fresh
 from trellis.harness.governance.catalog import MemoryCatalog
 from trellis.harness.history import MESSAGE_ID, Said, Speaker, recorded, said_of
 from trellis.harness.identity import Identity, conversation_key
-from trellis.memory import MemoryClient, MemoryContext
+from trellis.memory import MemoryClient, MemoryContext, Recall
 from trellis.memory.errors import NotFoundError
 from trellis.memory.models import (
     AgentTool,
@@ -258,7 +258,7 @@ class RunMemory:
         budget: int = CONTEXT_TOKEN_MAX,
         conversation_budget: int | None = None,
         document_ids: Sequence[str] | None = None,
-        recall: bool = True,
+        recall: Recall = True,
     ) -> PromptContext:
         """What the prompt gets (at most ``budget`` tokens): with the agent's ``tools``, the
         skills it learned for the task and - unless ``hints`` is off - the tools that fit.
@@ -269,7 +269,8 @@ class RunMemory:
         ``document_ids`` narrows the documents its passages come from to those (``None``:
         every one the scope may read). ``recall`` false: what memory ranks for the query is
         left for the model to search for; the context carries what stands (the profile, the
-        rules and preferences that apply, the conversation, the skills and the hints)."""
+        rules and preferences that apply, the conversation, the skills and the hints);
+        ``"related"``: the most related few of it, and what memory found beside them."""
         return await self.ctx.context(
             fitted(query),
             token_budget=budget,

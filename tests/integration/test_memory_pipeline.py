@@ -1359,6 +1359,66 @@ async def test_recall_is_attached_where_the_run_has_no_search_of_its_own(
     assert "Memory holds more" not in pushed(model.requests[0])
 
 
+@pytest.mark.parametrize(
+    ("status", "note"),
+    [
+        ("COMPLETE", "the most related part of what memory holds"),
+        ("INCOMPLETE", "the most related part of what memory holds"),
+        ("INSUFFICIENT", "Memory holds nothing about this question"),
+    ],
+)
+async def test_without_deep_recall_the_most_related_are_attached_and_the_rest_searched(
+    memory_harness: Harness, memory_service: FakeMemoryService, status: str, note: str
+) -> None:
+    """``without=["deep_recall"]``: memory attaches the most related few of what it ranks
+    (``recall: "related"``) and says how much more it found; the model is told to answer
+    from them and to search for what they do not hold - or, when memory holds nothing,
+    exactly what it is told then."""
+    memory_service.evidence_status = status
+    memory_service.context_text = "## Memories\n- [m1] 2023-05-08 Mon caroline: I went."
+    model = ScriptedChat(["She went on 7 May."])
+    agent = memory_harness.wrap(
+        ReAct(system_prompt="You help.", model=model), id="rel", without=["deep_recall"]
+    )
+    await agent.run("When did Caroline go to the support group?", user="u1")
+    [asked] = memory_service.named("context")
+    assert asked.body["recall"] == "related"
+    system = pushed(model.requests[0])
+    assert note in system and system.count("## Memory\n") == 1
+    if status != "INSUFFICIENT":
+        assert "memory_search" in system and "every item of a list" in system
+    assert "## Memory is background" in system and "## Answering from memory" in system
+
+
+async def test_without_recall_nothing_ranked_is_attached_whatever_else_is_left_out(
+    memory_harness: Harness, memory_service: FakeMemoryService
+) -> None:
+    """``recall`` covers the deep part too: left out with it, nothing ranked is attached."""
+    model = ScriptedChat(["Let me look."])
+    agent = memory_harness.wrap(
+        ReAct(system_prompt="You help.", model=model),
+        id="both",
+        without=["recall", "deep_recall"],
+    )
+    await agent.run("Which stores are short of the tote?", user="u1")
+    assert memory_service.named("context")[-1].body["recall"] is False
+
+
+async def test_everything_ranked_is_attached_where_the_run_cannot_search_for_the_rest(
+    memory_harness: Harness, memory_service: FakeMemoryService
+) -> None:
+    """The few only where the model can search for the rest."""
+    memory_service.agent_tools = [
+        t for t in memory_service.agent_tools if t["name"] != "memory_search"
+    ]
+    model = ScriptedChat(["Stores 12 and 40."])
+    agent = memory_harness.wrap(
+        ReAct(system_prompt="You help.", model=model), id="nd", without=["deep_recall"]
+    )
+    await agent.run("Which stores are short of the tote?", user="u1")
+    assert "recall" not in memory_service.named("context")[-1].body
+
+
 async def test_no_search_note_when_a_hinted_tool_answers_the_question(
     memory_harness: Harness, memory_service: FakeMemoryService
 ) -> None:

@@ -1,7 +1,7 @@
 """What a wrapped agent does around every run, and the one switch that turns parts of it off:
 ``without=`` — on ``h.wrap`` for every run of the agent, on ``agent.run``/``stream``/``start``
 for one run (added to the agent's). Everything configured is on unless named here; nothing
-else is a setting. Ten names, each one part (:data:`NAMES`):
+else is a setting. Eleven names, each one part (:data:`NAMES`):
 
 * ``memory`` — the memory context pushed, the memory tools, the records, the tool narrowing;
 * ``recall`` — what memory ranks for the request (memories, document passages, graph facts,
@@ -10,6 +10,11 @@ else is a setting. Ten names, each one part (:data:`NAMES`):
   that apply, the conversation, the learned skills, the tool hints) and the model searches
   memory itself, when the request needs it (``memory_search``) — the choice for an agent
   that should read memory the way it reads a file, on demand;
+* ``deep_recall`` — everything memory ranks attached (about a hundred memories where one or two
+  answer): without it, only the most related few are, each turn with the turns around it,
+  and memory says how much more it found ("What memory holds"); the model answers from the
+  few and searches for the rest — the choice for a small context that knows when to search.
+  ``recall`` covers it: left out with it, nothing ranked is attached;
 * ``tool_search`` — the tool narrowing and the memory service's ``tool_search`` tool;
 * ``mcp`` — the gateway's MCP tools, and Code Mode, whose scripts reach them;
 * ``code_mode`` — Code Mode alone;
@@ -39,6 +44,7 @@ from trellis.contracts import ConfigurationError, RunRecord
 Name = Literal[
     "memory",
     "recall",
+    "deep_recall",
     "tool_search",
     "mcp",
     "code_mode",
@@ -52,6 +58,7 @@ Name = Literal[
 Feature = Literal[
     "memory_push",
     "memory_recall",
+    "memory_deep_recall",
     "memory_pull",
     "records",
     "hints",
@@ -68,8 +75,17 @@ Feature = Literal[
 NAMES: Final[tuple[str, ...]] = get_args(Name)
 #: The parts each name turns off.
 COVERS: Final[dict[str, tuple[Feature, ...]]] = {
-    "memory": ("memory_push", "memory_recall", "memory_pull", "records", "hints", "tool_search"),
-    "recall": ("memory_recall",),
+    "memory": (
+        "memory_push",
+        "memory_recall",
+        "memory_deep_recall",
+        "memory_pull",
+        "records",
+        "hints",
+        "tool_search",
+    ),
+    "recall": ("memory_recall", "memory_deep_recall"),
+    "deep_recall": ("memory_deep_recall",),
     "tool_search": ("hints", "tool_search"),
     "mcp": ("mcp", "code_mode"),
     "code_mode": ("code_mode",),

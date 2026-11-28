@@ -109,28 +109,31 @@ agent that answers from uploaded documents, and it is how the accuracy sets were
 is also where a long-lived user's prompt fills with things that are near the request and not
 about it.
 
-`without=["recall"]` makes the other choice, per agent or per run:
+`without=["recall"]` makes the other choice, per agent or per run, and
+`without=["deep_recall"]` the one between them:
 
 ```python
-agent = h.wrap(graph, id="inventory", without=["recall"])
+agent = h.wrap(graph, id="inventory", without=["recall"])        # nothing ranked
+agent = h.wrap(graph, id="inventory", without=["deep_recall"])   # the most related few
 ```
 
-| | default | `without=["recall"]` |
-|---|---|---|
-| the user's profile, the rules and preferences that apply | pushed | pushed |
-| the conversation (or its replay), the thread's summary | pushed | pushed |
-| learned skills, tool hints | pushed | pushed |
-| memories, document passages, graph facts, earlier conversations' answers | pushed | searched for by the model: `memory_search` |
-| what the model is told beside the context | nothing, or that memory holds nothing / only part | that memory holds more to search for, or that it holds nothing |
+| | default | `without=["deep_recall"]` | `without=["recall"]` |
+|---|---|---|---|
+| the user's profile, the rules and preferences that apply | pushed | pushed | pushed |
+| the conversation (or its replay), the thread's summary | pushed | pushed | pushed |
+| learned skills, tool hints | pushed | pushed | pushed |
+| memories, document passages, graph facts, earlier conversations' answers | pushed | the ten most related memories (each turn with the turns before and after it), the three best passages, the earlier answers; the rest searched for by the model | searched for by the model: `memory_search` |
+| what memory found beside it | - | "What memory holds": how many memories, who said them (the ids `said_by` takes), over which days, how many are shown | - |
+| what the model is told beside the context | nothing, or that memory holds nothing / only part | to answer from the few, and to search when a piece is missing, for a list, a count or every instance, and before it says it does not know | that memory holds more to search for, or that it holds nothing |
 
 The memory service still says whether it holds something for the request
 (`evidence_status`), so the note is only there when a search is worth making, and it is left
 out when a confidently hinted tool answers the question. `memory_search` is never narrowed
 away. A run whose memory service offers no `memory_search` gets the default push whatever it
 left out: recall is left to the model only where the model can search. Sub-agents' and
-helpers' own contexts are pushed as before. The cost of this choice is that an old memory
-reaches the answer only if the model decides to search; what must hold on every request
-belongs in the profile.
+helpers' own contexts are pushed as before. The cost of these choices is that an old memory
+reaches the answer only if it is among the few or the model decides to search; what must
+hold on every request belongs in the profile.
 
 ## What is recorded
 

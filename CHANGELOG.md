@@ -5,6 +5,18 @@ tested with are in [docs/versioning.md](docs/versioning.md).
 
 ## 0.7.0 — any provider: one route strategy, an auth strategy, a model's profile (unreleased)
 
+### Added: the most related few of memory, and the rest searched for (`without=["deep_recall"]`)
+
+- **A third choice between everything memory ranks and nothing:** `without=["deep_recall"]`
+  asks memory for the most related few (`recall: "related"`, trellis-memory 0.6.16): the ten
+  best-ranked memories, each turn with the turns before and after it, and "What memory
+  holds" - how many memories it found, who said them, over which days, how many are shown.
+  The model is told to answer from them, and to search when a piece is missing, when the
+  request wants a list, a count or every instance, and before it says it does not know.
+  `recall` covers it: `without=["recall"]` still attaches nothing ranked. Only where the run
+  offers `memory_search`; otherwise everything ranked is attached, as before.
+- Requires trellis-memory 0.6.16.
+
 ### Changed: memory is read entry by entry, a question about the wrong person is declined, and an agent searching on demand is told the same
 
 - **Answering from memory reads first:** the model goes through every entry that bears on

@@ -130,6 +130,7 @@ from trellis.harness.tools.base import Source, Tool, arguments_problem
 from trellis.harness.tools.results import Conversations
 from trellis.harness.tools.sources import as_source
 from trellis.harness.tools.toolbox import Toolbox, said_undeclared
+from trellis.memory import Recall
 from trellis.memory.models import PromptContext
 from trellis.runs import Job, RateLimitedError
 from trellis.runs.answers import answer_problem
@@ -242,17 +243,35 @@ ON_DEMAND: Final = (
 )
 
 
-def memory_note(status: str, *, answered: bool, search: bool, recall: bool) -> str | None:
+#: What the model is told when only the most related few of what memory ranks are attached
+#: (``without=["deep_recall"]``, ``recall: "related"``): that they are part of what memory
+#: holds (its "What memory holds" says how much more), to answer from them when they hold the
+#: answer, and to search for the rest when a piece is missing or the request wants every
+#: instance. Not when memory holds nothing (the note above says so), and not when a hinted
+#: tool answers the question.
+RELATED: Final = (
+    "## Memory\nThe memory entries attached are only the most related part of what memory "
+    "holds for this request; 'What memory holds' says how much more it found. When they hold "
+    "the whole answer, answer from them. Search memory first (memory_search, in the request's "
+    "own words) when the answer may be spread over more entries than these - every item of a "
+    "list, everything someone did or has, what two people share, how many times, a total - "
+    "when a piece the answer needs is not in them, and before you say you do not know."
+)
+
+
+def memory_note(status: str, *, answered: bool, search: bool, recall: Recall) -> str | None:
     """What the model is told of memory beside its context, by the context's
     ``evidence_status``: nothing when a hinted tool answers the question (``answered``) or
     memory covers it and is attached; that memory holds nothing or only part
     (:data:`ABSTAIN_NOTES`), with where else to look when the run offers the ``search`` tool
-    (:data:`EARLIER_CHATS`); and, where what memory ranks is left to the model (``recall``
-    false), that memory holds something to search for (:data:`ON_DEMAND`)."""
+    (:data:`EARLIER_CHATS`); where what memory ranks is left to the model (``recall``
+    false), that memory holds something to search for (:data:`ON_DEMAND`); and where only the
+    most related few are attached (``"related"``), how to use them and when to search
+    (:data:`RELATED`)."""
     if answered:
         return None
-    if not recall and status != "INSUFFICIENT":
-        return ON_DEMAND
+    if recall is not True and status != "INSUFFICIENT":
+        return RELATED if recall == "related" else ON_DEMAND
     note = ABSTAIN_NOTES.get(status)
     if note is not None and search:
         return f"{note}\n{EARLIER_CHATS}"
@@ -378,11 +397,11 @@ def answering_note(context: str) -> str | None:
     return ANSWERING if MEMORIES in context else None
 
 
-def reading_notes(context: str, *, recall: bool, note: str | None) -> tuple[str | None, ...]:
+def reading_notes(context: str, *, recall: Recall, note: str | None) -> tuple[str | None, ...]:
     """What memory is and how to answer from its entries: for a context that carries them, and
-    for an agent told to search memory itself (``recall`` off, with a note telling it so),
-    which reads what it finds as it would read an attached context."""
-    if not recall and note is not None:
+    for an agent told to search memory itself (``recall`` off or the few, with a note telling
+    it so), which reads what it finds as it would read an attached context."""
+    if recall is not True and note is not None:
         return BACKGROUND, ANSWERING
     return background_note(context), answering_note(context)
 
@@ -406,6 +425,15 @@ def conversation_budget(window: int | None, *, holds: int, context: int) -> int 
         return None
     low, high = CONVERSATION_TOKENS
     return max(low, min(high, int(window * FIT_SHARE) - holds - context - REPLY_TOKENS))
+
+
+def recalled(runtime: Runtime) -> Recall:
+    """What of memory's ranking the run attaches: everything, unless the run left out
+    ``recall`` (nothing) or ``deep_recall`` (the most related few) - and only where the run
+    offers the model a search of its own for the rest."""
+    if SEARCH_TOOL not in runtime.toolbox or runtime.uses("memory_deep_recall"):
+        return True
+    return "related" if runtime.uses("memory_recall") else False
 
 
 class Agent:
@@ -1495,8 +1523,7 @@ class Agent:
         # taken before memory is asked: a turn that lands while it answers is in its window
         # or in these, never in neither
         on_its_way = self.on_its_way(runtime, window)
-        # left to the model's own search only where the run offers it one
-        recall = runtime.uses("memory_recall") or SEARCH_TOOL not in runtime.toolbox
+        recall = recalled(runtime)
         with retrieval_span(runtime.task) as span:
             try:
                 pushed = await memory.context(
