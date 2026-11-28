@@ -126,6 +126,16 @@ SAVED: Final = "{saved}"
 _SAVED_PATH: Final = re.compile(r"/large_tool_results/[^\s'\"`),;]+")
 
 
+#: The run's context sent as a part of the user's message (``history.ASKED_WITH``).
+_CONTEXT: Final = re.compile(r"<memory_context>.*?</memory_context>", re.DOTALL)
+
+
+def own_words(content: Any) -> str:
+    """A user message's own words: without the run's context sent with it, which quotes the
+    conversation's earlier questions (``chats``)."""
+    return _CONTEXT.sub("", _said(content)).strip()
+
+
 def _said(content: Any) -> str:
     if isinstance(content, list):
         return "\n".join(str(p.get("text", "")) if isinstance(p, dict) else str(p) for p in content)
@@ -153,11 +163,11 @@ class KeyedChatModel(ScriptedChatModel):
     ) -> ChatResult:
         humans = [n for n, m in enumerate(messages) if isinstance(m, HumanMessage)]
         for n in reversed(humans):
-            text = _said(messages[n].content)
+            text = own_words(messages[n].content)
             entries = [r for key, r in self.script if key == text or (key.strip() and key in text)]
             if not entries:
                 continue
-            said = sum(_said(messages[k].content) == text for k in humans if k <= n)
+            said = sum(own_words(messages[k].content) == text for k in humans if k <= n)
             rounds = entries[min(max(said, 1), len(entries)) - 1]
             done = sum(isinstance(m, AIMessage) for m in messages[n + 1 :])
             chosen = rounds[min(done, len(rounds) - 1)]

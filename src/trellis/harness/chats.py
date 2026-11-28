@@ -1,0 +1,230 @@
+"""What a run is told of where its message stands among its user's chats: whether it is its
+conversation's first, what the user's previous conversation ended with, and — where memory does
+not say it — when each earlier turn was asked and the steps it took.
+
+"What was my previous question?" asked as a new conversation's first message, "what was my
+previous question in this thread?" asked as one's first, "when did I ask that?" and "what steps
+did you follow?" are answered from facts every run is told, on every adapter, memory on or off,
+never from a guess about the question's words (``Agent.chats_noted``, under :data:`HEADING`):
+
+* **the first message** of a conversation (no earlier turn of it in the run store:
+  ``conversation.ended_turns``) is said to be the first (:data:`FIRST`), with the last message the
+  user said in their previous conversation and when (:data:`PREVIOUS`) — read from memory's
+  messages by time (``memory_search``, the newest of the user's). Only the asking user's own
+  conversations, in their tenant: another user's are never read. With memory off each
+  conversation sees only itself: the run is told the user's other conversations cannot be read
+  (:data:`UNREADABLE`), so it says so rather than make one up.
+* **a later message** with memory off is told its conversation's earlier turns
+  (:data:`TURNS`): when each was asked and its tool calls — as the run's journal had them
+  where it ran in this process (``Agent.results``), else from its event log (agent-runs),
+  read once a run. With memory
+  on, memory's context carries the conversation and the steps behind its answers itself.
+
+Times are said to the minute in the user's zone (``snapshots.said_at``), as schedules say them.
+"""
+
+from __future__ import annotations
+
+import json
+from collections.abc import Mapping, Sequence
+from dataclasses import dataclass
+from datetime import datetime
+from typing import TYPE_CHECKING, Any, Final
+
+from trellis.contracts import RunEventType
+from trellis.harness import conversation, snapshots
+from trellis.harness.history import notification_in
+from trellis.harness.runlog import event_log
+
+if TYPE_CHECKING:
+    from trellis.harness.conversation import Turn
+    from trellis.harness.runtime import Runtime
+
+HEADING: Final = "## This conversation"
+FIRST: Final = "This is the first message of this conversation: the user said nothing in it before."
+PREVIOUS: Final = (
+    "The user's previous conversation (another one, not this) ended with their message "
+    "({at}): {said}. When you refer to it, say when it was said."
+)
+NONE_BEFORE: Final = "The user has no earlier conversation here."
+UNREADABLE: Final = (
+    "The user's other conversations cannot be read here: if asked about one, say so plainly; "
+    "never make one up."
+)
+TURNS: Final = "Its {which} turns, oldest first: when each was asked, and the steps you took."
+NO_CALLS: Final = "no tool calls"
+UNRECORDED: Final = "steps not recorded here"
+#: The most characters of a message, and of one call, said here.
+QUOTE_CHARS: Final = 300
+CALL_CHARS: Final = 200
+#: How many of the user's newest messages are read for the one their previous conversation
+#: ended with (this conversation's own may be among them).
+PREVIOUS_READ: Final = 3
+#: The memory tool that reads messages by when they were said, and what this module asks it
+#: (by time, the query names nothing to rank by: it says whose read it is).
+SEARCH: Final = "memory_search"
+LAST_SAID: Final = "the user's last message in their previous conversation"
+
+
+@dataclass(frozen=True, slots=True)
+class Previous:
+    """The last message the user said in their previous conversation, and when."""
+
+    said: str
+    at: datetime | None
+    day: str | None = None
+
+
+async def noted(runtime: Runtime) -> str | None:
+    """What :data:`HEADING` says for ``runtime``: on its conversation's first message, that it
+    is the first and what the previous one ended with; on a later one with memory off, the
+    earlier turns' times and steps; ``None`` for a run outside a conversation, a child run, and
+    a later message with memory on."""
+    thread = runtime.thread
+    if runtime.parent is not None or thread is None or thread == runtime.run_id:
+        return None
+    memory = runtime.run_memory is not None
+    kept = runtime.agent.results.turns(runtime.conversation)
+    if memory and set(kept) - {runtime.run_id}:
+        return None  # a turn of it ran here: not its first, and memory says the rest
+    turns = await conversation.ended_turns(runtime)
+    if not turns:
+        return "\n".join((HEADING, FIRST, await _previous_said(runtime)))
+    if memory:
+        return None
+    return "\n".join((HEADING, *await _turns_said(runtime, turns)))
+
+
+# --------------------------------------------------------------------------- the previous chat
+async def _previous_said(runtime: Runtime) -> str:
+    if runtime.run_memory is None:
+        return UNREADABLE  # memory off: each conversation sees only itself
+    try:
+        found = await previous(runtime)
+    except Exception:  # memory cannot say now: nothing is claimed
+        return UNREADABLE
+    if found is None:
+        return NONE_BEFORE
+    when = snapshots.said_at(found.at, snapshots.zone(runtime)) if found.at else found.day
+    return PREVIOUS.format(at=when, said=json.dumps(found.said, ensure_ascii=False))
+
+
+async def previous(runtime: Runtime) -> Previous | None:
+    """The newest of the user's messages in a conversation other than this one (``memory_search``
+    by time, the user's own conversations only), with when it was said (the message's own time;
+    its day where the message cannot be read); ``None`` when there is none."""
+    memory = runtime.run_memory
+    assert memory is not None
+    items = await memory.call_agent_tool(
+        SEARCH,
+        {
+            "query": LAST_SAID,
+            "kinds": ["message"],
+            "order": "newest",
+            "said_by": "user",
+            "k": PREVIOUS_READ,
+        },
+    )
+    found = items if isinstance(items, list) else []
+    item = next(
+        (i for i in found if isinstance(i, Mapping) and i.get("thread_id") != runtime.conversation),
+        None,
+    )
+    if item is None:
+        return None
+    said = str(item.get("text") or "").partition(": ")[2]
+    try:
+        at = (await memory.past_result(str(item["id"]))).occurred_at
+    except Exception:  # the message cannot be read now: its day is still known
+        at = None
+    return Previous(_clipped(said, QUOTE_CHARS), at, item.get("observed_on"))
+
+
+# --------------------------------------------------------------------------- earlier turns
+async def _turns_said(runtime: Runtime, turns: Sequence[Turn]) -> list[str]:
+    """One line a turn: when it was asked, its question and its tool calls."""
+    zone = snapshots.zone(runtime)
+    which = "latest" if len(turns) >= conversation.EARLIER_RUNS else "earlier"
+    lines = [TURNS.format(which=which)]
+    for n, turn in enumerate(turns, 1):
+        steps = await steps_of(runtime, turn.run_id)
+        done = UNRECORDED if steps is None else "; ".join(steps) or NO_CALLS
+        asked = json.dumps(_question(turn.input), ensure_ascii=False)
+        lines.append(f"{n}. {snapshots.said_at(turn.created_at, zone)} {asked}: {done}")
+    return lines
+
+
+def ran(runtime: Runtime) -> None:
+    """Run ``runtime``'s tool calls so far, each with how it ended (its journal's trajectory,
+    across its attempts), kept in this process for its conversation's later turns."""
+    runtime.agent.results.steps[runtime.run_id] = tuple(
+        _call(call.tool, call.args, outcome.status.value)
+        for call, outcome in runtime.replay.journal.trajectory
+    )
+
+
+async def steps_of(runtime: Runtime, run_id: str) -> tuple[str, ...] | None:
+    """The tool calls run ``run_id`` of this conversation made, each with how it ended: as
+    this process kept them (:func:`ran`), else from its event log (agent-runs), read once;
+    ``None`` where neither is there, or the log cannot be read now."""
+    kept = runtime.agent.results.steps
+    found = kept.get(run_id)
+    log = event_log(runtime.agent.harness.runs)
+    if found is None and log is not None:
+        try:
+            found = kept[run_id] = await _calls_logged(log, run_id, runtime.tenant)
+        except Exception:  # the log cannot be read now: nothing is claimed
+            return None
+    return found
+
+
+async def _calls_logged(log: Any, run_id: str, tenant: str) -> tuple[str, ...]:
+    """A run's tool calls as its event log keeps them: each call's tool, arguments and how its
+    result ended, in the order the calls started."""
+    calls: dict[str, dict[str, Any]] = {}
+    async for entry in log.stream_events(run_id, after=0, tenant=tenant):
+        event = entry.event
+        data = event.data
+        if event.type is RunEventType.TOOL_CALL_START:
+            calls[event.tool_call_id] = {"tool": data.get("tool"), "args": {}}
+        elif event.tool_call_id in calls and event.type is RunEventType.TOOL_CALL_ARGS:
+            calls[event.tool_call_id]["args"] = data.get("args") or {}
+        elif event.tool_call_id in calls and event.type is RunEventType.TOOL_CALL_RESULT:
+            calls[event.tool_call_id]["status"] = data.get("status")
+    return tuple(_call(str(c["tool"]), c["args"], c.get("status")) for c in calls.values())
+
+
+def _call(name: str, args: Mapping[str, Any], status: Any) -> str:
+    """One call as said: ``tool(name="value", ...)`` and how it ended, when known."""
+    given = ", ".join(
+        f"{k}={json.dumps(v, ensure_ascii=False, default=str)}" for k, v in args.items()
+    )
+    said = _clipped(f"{name}({given})", CALL_CHARS)
+    return f"{said} {status}" if status else said
+
+
+def _question(input: Any) -> str:
+    """A run's question as the user sent it (a notification's own text)."""
+    told = notification_in(input)
+    text = told.content if told is not None else conversation.text_of(input)
+    return _clipped(text, QUOTE_CHARS)
+
+
+def _clipped(text: str, most: int) -> str:
+    return text if len(text) <= most else f"{text[: most - 1]}…"
+
+
+__all__ = [
+    "FIRST",
+    "HEADING",
+    "LAST_SAID",
+    "NONE_BEFORE",
+    "PREVIOUS",
+    "TURNS",
+    "UNREADABLE",
+    "Previous",
+    "noted",
+    "previous",
+    "ran",
+    "steps_of",
+]

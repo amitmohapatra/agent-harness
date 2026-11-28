@@ -411,7 +411,37 @@ class FakeMemoryService:
             return {
                 "result": self._hints(str(args.get("task", "")), call.body.get("toolbox") or [])
             }
+        if name == "memory_search" and args.get("order") in ("newest", "oldest"):
+            return {"result": self._by_time(call.scope, args)}
         return {"result": results[name]}
+
+    def _by_time(self, scope: dict[str, Any], args: dict[str, Any]) -> list[dict[str, Any]]:
+        """``memory_search`` by when things were said (the service's ``_by_time``): the visible
+        messages of this conversation (``here``) or of every conversation of the scope's user,
+        of one speaker (``said_by``), the newest or the oldest first, at most ``k`` (10)."""
+        roles = {"user": "USER", "assistant": "ASSISTANT"}
+        said = [
+            m
+            for thread, kept in self.threads.items()
+            if not args.get("here") or thread == scope.get("thread_id")
+            for m in kept
+            if m.get("user_id") == scope.get("user_id")
+            and m["kind"] == "VISIBLE"
+            and m["role"] == roles.get(args.get("said_by") or "", m["role"])
+        ]
+        said.sort(key=lambda m: int(m["message_id"].removeprefix("msg_")))
+        if args.get("order") == "newest":
+            said.reverse()
+        return [
+            {
+                "id": m["message_id"],
+                "kind": "message",
+                "text": f"{m['role']}: {m['content']}",
+                "observed_on": m["occurred_at"][:10],
+                "thread_id": m["thread_id"],
+            }
+            for m in said[: int(args.get("k") or 10)]
+        ]
 
     def _candidates(self, task: str, available: list[str]) -> list[str]:
         names = self.candidates_for.get(
