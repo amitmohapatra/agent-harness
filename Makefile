@@ -27,8 +27,11 @@ typings:  ## Link trellis.contracts, trellis.memory and trellis.runs where pyrig
 TEST_SELECT := -m "not performance and not live and not matrix and not features and not scenario"
 #: the coverage both measure: every line and branch of the package
 COVERAGE := --cov=trellis.harness --cov-branch
-#: CI splits make test into this many shards (TEST_SHARD=i/n each), a job each
-TEST_SHARDS ?= 4
+#: CI splits make test across TEST_JOBS jobs, each running TEST_JOB_SHARDS shards side by side
+#: (TEST_SHARD=i/n each): a shard keeps one core about 80% busy, and a runner has 4
+TEST_JOBS ?= 4
+TEST_JOB_SHARDS ?= 2
+TEST_SHARDS := $(shell expr $(TEST_JOBS) \* $(TEST_JOB_SHARDS))
 
 .PHONY: test
 test:  ## Every test except the benchmark and the live ones, at 100% line and branch coverage
@@ -39,6 +42,15 @@ test-shard:  ## One shard of make test (SHARD=i/n): its coverage data in build/c
 	@mkdir -p build/coverage
 	COVERAGE_FILE=build/coverage/shard-$(subst /,-of-,$(SHARD)).cov TEST_SHARD=$(SHARD) \
 	  $(PYTEST) -q $(TEST_SELECT) $(COVERAGE) --cov-report= -p no:cacheprovider
+
+.PHONY: test-job
+test-job:  ## CI's job JOB=j of TEST_JOBS: shards j, j+TEST_JOBS, ... of make test side by side, each one's output after
+	@mkdir -p build
+	@pids=""; for i in $$(seq $(JOB) $(TEST_JOBS) $(TEST_SHARDS)); do \
+	  $(MAKE) -s test-shard SHARD=$$i/$(TEST_SHARDS) > build/test-shard-$$i.log 2>&1 & pids="$$pids $$!"; \
+	done; status=0; for p in $$pids; do wait $$p || status=1; done; \
+	for i in $$(seq $(JOB) $(TEST_JOBS) $(TEST_SHARDS)); do echo "== shard $$i/$(TEST_SHARDS)"; cat build/test-shard-$$i.log; done; \
+	exit $$status
 
 .PHONY: test-shards-check
 test-shards-check:  ## The TEST_SHARDS shards of make test hold every test it selects, each in exactly one

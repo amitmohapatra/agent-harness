@@ -13,17 +13,19 @@ concurrency:
 
 # The merge gates run as parallel jobs on each Python the harness supports (requires-python
 # >=3.12), so a push learns of a failure in minutes, not after every gate before it: checks
-# (lint, types, docs, package, diagrams, benchmark) and examples take a few minutes each, make
-# test runs split across TEST_SHARDS jobs, and one job combines their coverage and holds it at
-# 100%. gates (Python <version>) passes only when every one of them passed on that Python; the
-# feature matrix runs after the gates. At most 2 x (2 + TEST_SHARDS) jobs run at once: the
-# free plan runs 20 at a time, for every repository of the account together.
+# (lint, types, the shard partition, docs, package, diagrams, benchmark) and examples take a few
+# minutes each, make test runs in shards across TEST_JOBS jobs, and one job combines their
+# coverage and holds it at 100%. gates (Python <version>) passes only when every one of them
+# passed on that Python; the feature matrix runs after the gates. At most 2 x (2 + TEST_JOBS)
+# jobs run at once: the free plan runs 20 at a time, for every repository of the account
+# together.
 env:
   KIMI_DISABLE_TELEMETRY: "1"
   KIMI_CODE_NO_AUTO_UPDATE: "1"
-  # make test's shards: the tests job's shard list holds 1..TEST_SHARDS (the coverage and gates
-  # jobs count them)
-  TEST_SHARDS: "4"
+  # make test in TEST_JOBS x TEST_JOB_SHARDS shards (the Makefile says why): the tests job's
+  # list holds 1..TEST_JOBS, and the coverage and gates jobs count them
+  TEST_JOBS: "4"
+  TEST_JOB_SHARDS: "2"
 
 jobs:
   checks:
@@ -83,14 +85,14 @@ jobs:
   tests:
     # make test in shards (TEST_SHARD=i/n, by a stable hash of each test's id), each keeping its
     # coverage data for the coverage job: every test except the benchmark and the live ones
-    name: tests (Python ${{ matrix.python-version }}, shard ${{ matrix.shard }})
+    name: tests (Python ${{ matrix.python-version }}, job ${{ matrix.job }})
     runs-on: ubuntu-latest
     timeout-minutes: 45
     strategy:
       fail-fast: false
       matrix:
         python-version: ["3.12", "3.13"]
-        shard: [1, 2, 3, 4]
+        job: [1, 2, 3, 4]
     env:
       UV_PYTHON: ${{ matrix.python-version }}
     defaults:
@@ -105,12 +107,11 @@ jobs:
           python-version: ${{ matrix.python-version }}
           kimi: "true"
       - name: Tests
-        # timed: a shard's wall-clock against its CPU time says whether more shards, or shards
-        # side by side in one job, would pay
-        run: time make test-shard SHARD=${{ matrix.shard }}/$TEST_SHARDS
+        # timed: the job's wall-clock against its CPU time says how busy its cores were
+        run: time make test-job JOB=${{ matrix.job }}
       - uses: actions/upload-artifact@v4
         with:
-          name: coverage-py${{ matrix.python-version }}-shard-${{ matrix.shard }}
+          name: coverage-py${{ matrix.python-version }}-job-${{ matrix.job }}
           path: agent-harness/build/coverage/
           retention-days: 1
 
@@ -141,13 +142,13 @@ jobs:
           python-version: ${{ matrix.python-version }}
       - uses: actions/download-artifact@v4
         with:
-          pattern: coverage-py${{ matrix.python-version }}-shard-*
+          pattern: coverage-py${{ matrix.python-version }}-job-*
           path: agent-harness/build/coverage
           merge-multiple: true
       - name: Every shard's data
         run: |
           ls build/coverage
-          [ "$(ls build/coverage/shard-*.cov | wc -l)" -eq "$TEST_SHARDS" ]
+          [ "$(ls build/coverage/shard-*.cov | wc -l)" -eq $((TEST_JOBS * TEST_JOB_SHARDS)) ]
       - name: Coverage
         run: make coverage-gate
 
@@ -179,7 +180,7 @@ jobs:
   gates:
     # The check to merge on: every gate passed on this Python. `needs` waits for the jobs of
     # both Pythons and reports them as one, so this Python's verdict is read from the run's own
-    # jobs: checks, coverage, examples and the TEST_SHARDS tests jobs, each a success.
+    # jobs: checks, coverage, examples and the TEST_JOBS tests jobs, each a success.
     name: gates (Python ${{ matrix.python-version }})
     needs: [checks, tests, coverage, examples]
     if: ${{ !cancelled() }}
@@ -202,7 +203,7 @@ jobs:
               | select((.name | capture("^(checks|tests|coverage|examples) \\(Python (?<v>[0-9.]+)[,)]").v) == $python)
               | "\(.conclusion) \(.name)"' \
             | sort -k2 | tee jobs.txt
-          [ "$(wc -l < jobs.txt)" -eq $((3 + TEST_SHARDS)) ] || { echo "expected $((3 + TEST_SHARDS)) jobs"; exit 1; }
+          [ "$(wc -l < jobs.txt)" -eq $((3 + TEST_JOBS)) ] || { echo "expected $((3 + TEST_JOBS)) jobs"; exit 1; }
           ! grep -v '^success ' jobs.txt
 
   matrix:
