@@ -653,18 +653,18 @@ then fills Claude's, Kimi's and nothing else: `--adapter openai` is a plain `Age
 `--crowd N` adds N skills for other teams' work, named to sort before the case's: a listing
 by name would leave the case's out.
 
-Measured (Haiku 5.5, `--cases pick`: four questions a skill is for, two none is for), skills
-given on `h.wrap`:
+Measured (Haiku 5.5; `pick`: four questions a skill is for, two none is for; `follow`: the
+skill's steps, threshold, formula, line and second file followed), skills given on `h.wrap`:
 
-| adapter | 10 skills | 310 skills (`--crowd 300`) |
-|---|---|---|
-| `react` | 6/6 ($0.020) | 6/6 ($0.025) |
-| `langgraph` | 6/6 ($0.021) | 6/6 ($0.020) |
-| `graph` | 6/6 ($0.018) | 6/6 ($0.022) |
-| `deepagents` | 6/6 ($0.030) | 6/6 ($0.026) |
-| `openai` (plain `Agent`) | 6/6 ($0.019) | 6/6 ($0.024) |
-| `claude` | 6/6 ($0.014) | 6/6 ($0.008; 5/6 before `load_skill` took `trellis:<name>`) |
-| `kimi` | 6/6 ($0.060) | 6/6 ($0.059) |
+| adapter | `pick`, 10 skills | `pick`, 310 skills (`--crowd 300`) | `follow`, 10 skills |
+|---|---|---|---|
+| `react` | 6/6 ($0.020) | 6/6 ($0.025) | 6/6 ($0.024) |
+| `langgraph` | 6/6 ($0.021) | 6/6 ($0.020) | 6/6 ($0.022) |
+| `graph` | 6/6 ($0.018) | 6/6 ($0.022) | 6/6 ($0.023) |
+| `deepagents` | 6/6 ($0.030) | 6/6 ($0.026) | 6/6 ($0.034) |
+| `openai` (plain `Agent`) | 6/6 ($0.019) | 6/6 ($0.024) | 6/6 ($0.026) |
+| `claude` | 6/6 ($0.014) | 6/6 ($0.008; 5/6 before `load_skill` took `trellis:<name>`) | 6/6 ($0.015) |
+| `kimi` | 6/6 ($0.060) | 6/6 ($0.059) | 6/6 ($0.073) |
 
 | Category | Cases |
 |---|---|
