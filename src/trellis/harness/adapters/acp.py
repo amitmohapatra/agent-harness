@@ -901,6 +901,14 @@ class ACPAdapter(Keeps):
         steered message waits its turn."""
         return False
 
+    def give_skills(self, target: Any, given: Any) -> Any | None:
+        """An agent whose profile names its home (Kimi's ``KIMI_CODE_HOME``): the run's pinned
+        skills in its own skills folder (:meth:`RunHome.skills`); another ACP agent has no
+        slot the harness knows."""
+        if target.profile is None or target.profile.home is None:
+            return None
+        return target if target.skills is not None else dataclasses.replace(target, skills=given)
+
     def asks(self, target: Any) -> bool:
         """An agent whose profile names its question tool (Kimi's ``AskUserQuestion``)."""
         return target.profile is not None and bool(target.profile.questions)

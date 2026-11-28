@@ -54,6 +54,7 @@ from trellis.harness import (
     host,
     pipeline,
     sandbox,
+    skills,
     snapshots,
     stopping,
     telemetry,
@@ -426,6 +427,7 @@ class Agent:
         without: Collection[str] = (),
         framework_options: Mapping[str, Any] | None = None,
         rewindable: bool = False,
+        skills_given: Any = None,
     ):
         if run_timeout is not None and run_timeout <= 0:
             raise ConfigurationError(f"{id}: run_timeout is a number of seconds over 0")
@@ -494,6 +496,10 @@ class Agent:
         #: (``ReAct(tools=, subagents=)``); besides them every run has the MCP tools the
         #: virtual key allows and the memory tools (``tools_for``)
         self.sources: list[Source] = [as_source(t) for t in declared_tools(target)]
+        #: the skills given once for it (``h.wrap(skills=)``, else ``Harness(skills=)``), in
+        #: its framework's own slot or as the skill tools (``skills.give``)
+        self.skills: skills.SkillSet | None = None
+        skills.give(self, skills_given)
         #: what runs code in the agent (``Adapter.code``), and the sandbox the harness gives it
         #: by itself (``sandbox.code_for``; ``None``: none) with the tool source added to its
         #: tools for it (``sandbox_exec``; none where its own ``execute`` runs there: ReAct's)

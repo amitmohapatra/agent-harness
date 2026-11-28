@@ -43,11 +43,13 @@ import contextvars
 import dataclasses
 import json
 import logging
+import math
 import os
 import re
 import shutil
 import tempfile
 import weakref
+from collections import Counter
 from collections.abc import Iterator, Mapping, Sequence
 from contextlib import contextmanager
 from dataclasses import dataclass
@@ -106,7 +108,23 @@ NOTE: Final = (
     f"covers, read it with {LOAD_SKILL}(name) and follow it."
 )
 NOTE_CHARS: Final = 8_000
-MORE: Final = f"- and {{more}} more: {LIST_SKILLS}() lists them all"
+MORE: Final = f"- and {{more}} more: {LIST_SKILLS}(query) finds them"
+#: What a page of ``list_skills`` says of the pages after it.
+NEXT_PAGE: Final = (
+    f"- and {{more}} more: {LIST_SKILLS}(page={{page}}) lists them, {LIST_SKILLS}(query) finds them"
+)
+#: What a run is told whose framework's own slot lists only some of its skills.
+REST: Final = (
+    "## Skills\n"
+    f"{{more}} more skills than your skills listing shows: {LIST_SKILLS}(query) finds them, "
+    f"{LOAD_SKILL}(name) reads one. Before you work on a task one of them covers, read it and "
+    "follow it."
+)
+#: What a skill tool says in a run given no skills (``h.harness_tools()`` bound to a graph).
+NO_SKILLS: Final = "this run has no skills"
+#: BM25's constants (term saturation, length normalisation) for ranking skills to a request.
+BM25_K1: Final = 1.2
+BM25_B: Final = 0.75
 #: What a skill's text may hold: it is data, never the system's own instructions.
 MAX_DESCRIPTION: Final = 1024
 MAX_BODY: Final = 32_000
@@ -234,6 +252,64 @@ def allowed(meta: Mapping[str, Any], scope: Scope) -> bool:
     return True
 
 
+# --------------------------------------------------------------------------- relevance
+def _terms(text: str) -> list[str]:
+    """``text``'s terms for matching: each word's character trigrams (a word of three
+    characters or fewer whole), lowercased. No word list and no language's rules: a word's
+    other forms share most of its trigrams."""
+    out: list[str] = []
+    for word in re.findall(r"\w+", text.lower()):
+        out.extend([word] if len(word) <= 3 else [word[i : i + 3] for i in range(len(word) - 2)])
+    return out
+
+
+def ranked(chosen: Sequence[Chosen], query: str) -> list[Chosen]:
+    """``chosen`` with the skills ``query`` is about first: BM25 of the query's terms
+    (:func:`_terms`) over each skill's name and description — a term fewer skills hold counts
+    more — then by name (ties, and the skills it shares no term with)."""
+    docs = [_terms(f"{c.name.replace('-', ' ')} {c.description}") for c in chosen]
+    if not docs:
+        return []
+    average = sum(map(len, docs)) / len(docs) or 1.0
+    held = Counter(t for doc in docs for t in set(doc))
+    asked = set(_terms(query))
+
+    def score(doc: list[str]) -> float:
+        counts = Counter(doc)
+        norm = BM25_K1 * (1 - BM25_B + BM25_B * len(doc) / average)
+        return sum(
+            math.log(1 + (len(docs) - held[t] + 0.5) / (held[t] + 0.5))
+            * counts[t]
+            * (BM25_K1 + 1)
+            / (counts[t] + norm)
+            for t in asked & counts.keys()
+        )
+
+    scored = sorted(zip(map(score, docs), chosen, strict=True), key=lambda p: (-p[0], p[1].name))
+    return [c for _, c in scored]
+
+
+def line(chosen: Chosen) -> str:
+    """A skill as a listing says it: its name and what it is for."""
+    return f"- {chosen.name}: {chosen.description}"
+
+
+def paged(lines: Sequence[str], page: int = 1) -> tuple[list[str], int]:
+    """Page ``page`` (from 1) of ``lines``, each page at most :data:`NOTE_CHARS` of them, and
+    how many lines come after it."""
+    start, end, used, at = 0, 0, 0, 1
+    for n, text in enumerate(lines):
+        used += len(text)
+        if used > NOTE_CHARS:
+            if at == page:
+                break
+            start, used, at = n, len(text), at + 1
+        end = n + 1
+    if at < page:  # past the last page
+        return [], 0
+    return list(lines[start:end]), len(lines) - end
+
+
 # --------------------------------------------------------------------------- the set
 @dataclass(slots=True)
 class _Listed:
@@ -248,7 +324,7 @@ class SkillSet:
     skills slot. One shared object, never copied (a framework that copies what it is given
     per run — the OpenAI Agents SDK's capabilities — keeps this one)."""
 
-    __slots__ = ("_by_label", "_docs", "_listed", "_outside", "_runs", "sources")
+    __slots__ = ("_by_label", "_docs", "_listed", "_outside", "_runs", "_shown", "sources")
 
     def __copy__(self) -> SkillSet:
         return self
@@ -278,6 +354,10 @@ class SkillSet:
         )
         #: what code that is not wrapped pinned, per scope, for a while
         self._outside: LRU[tuple[Any, ...], tuple[float, dict[str, Chosen]]] = LRU()
+        #: what one attempt's framework slot lists (:meth:`in_slot`)
+        self._shown: weakref.WeakKeyDictionary[Runtime, dict[str, Chosen]] = (
+            weakref.WeakKeyDictionary()
+        )
 
     @property
     def label(self) -> str:
@@ -310,6 +390,38 @@ class SkillSet:
         runtime.events.custom(EVENT, versions=versions)
         telemetry.attribute("trellis.skills", ",".join(f"{n}@{v}" for n, v in versions.items()))
         return listed
+
+    async def listed(self, scope: Scope | None = None) -> tuple[list[Chosen], int]:
+        """What a listing of the run's skills shows, and how many it leaves out: every pinned
+        skill, by name, when their lines fit :data:`NOTE_CHARS`; else the ones the run's
+        request is about first (:func:`ranked`) that fit."""
+        chosen = list((await self.pinned(scope)).values())
+        runtime = current()
+        task = runtime.task if runtime is not None else ""
+        if task and sum(len(line(c)) for c in chosen) > NOTE_CHARS:
+            chosen = ranked(chosen, task)
+        shown, rest = paged([line(c) for c in chosen])
+        return chosen[: len(shown)], rest
+
+    async def in_slot(self, scope: Scope | None = None) -> dict[str, Chosen]:
+        """The skills a framework's own slot lists in the run: :meth:`listed`'s where these
+        are the skills given once for the run's agent (``h.wrap(skills=)``) and its runs take
+        the skill tools for the rest (:func:`told`); every pinned one otherwise."""
+        runtime = current()
+        if runtime is None or not cuts(runtime, self):
+            return await self.pinned(scope)
+        found = self._shown.get(runtime)
+        if found is None:
+            shown, _ = await self.listed(scope)
+            found = self._shown[runtime] = {c.name: c for c in sorted(shown, key=lambda c: c.name)}
+        return found
+
+    def in_slot_now(self, scope: Scope | None = None) -> dict[str, Chosen]:
+        """What :meth:`in_slot` gave last for the run, without asking (:meth:`pinned_now`)."""
+        runtime = current()
+        if runtime is not None and runtime in self._shown:
+            return self._shown[runtime]
+        return self.pinned_now(scope)
 
     def pinned_now(self, scope: Scope | None = None) -> dict[str, Chosen]:
         """What :meth:`pinned` gave last for the run (or ``scope``), without asking: for a
@@ -500,6 +612,39 @@ def skill_set(given: Any) -> SkillSet | None:
     return SkillSet([given]) if isinstance(given, SkillSource) else None
 
 
+def given_set(given: Any) -> SkillSet | None:
+    """``given`` (a skill source, or several combined) as a :class:`SkillSet`; ``None`` for
+    none; anything else refused."""
+    found = skill_set(given) if given is not None else None
+    if given is not None and found is None:
+        raise ConfigurationError(f"not skills: {given!r} (a skill source, or skills.combine)")
+    return found
+
+
+def cuts(runtime: Runtime, skills: SkillSet) -> bool:
+    """Whether a slot listing of ``skills`` may leave some out in ``runtime``: they are its
+    agent's, given once, and the agent's framework takes the run's tools for the rest."""
+    agent = runtime.agent
+    return getattr(agent, "skills", None) is skills and not agent.adapter.fixed_tools
+
+
+def give(agent: Any, given: Any) -> None:
+    """The skills given once for ``agent`` (``h.wrap(skills=)``, else ``Harness(skills=)``),
+    where its framework reads them: its own skills slot where the harness fills one
+    (``Adapter.give_skills``: Claude's plugin, Kimi's skills folder, an OpenAI
+    ``SandboxAgent``'s ``Skills``), else :data:`LIST_SKILLS` and :data:`LOAD_SKILL` among its
+    tools and the listing with each run's context (:func:`told`). A graph whose tools are
+    fixed when it is built has them from ``h.harness_tools()``."""
+    found = agent.skills = given_set(given) or agent.harness.skills
+    if found is None:
+        return
+    slotted = agent.adapter.give_skills(agent.target, found)
+    if slotted is not None:
+        agent.target = slotted
+    else:
+        agent.sources.append(SkillTools(None, None))
+
+
 def deep_agent(sandbox: Any = None, skills: SkillSet | SkillSource | None = None) -> dict[str, Any]:
     """``create_deep_agent``'s arguments for a sandbox and skills in its one ``backend=``:
     ``create_deep_agent(model, **deep_agent(sandbox(), src))`` — the sandbox the default of a
@@ -597,8 +742,8 @@ def _make_backend_class() -> type:
 
         async def als(self, path: str) -> Any:
             names = _names_in(path)
-            if names is None:  # the root: one folder per skill
-                pinned = await self.skills.pinned(self.scope)
+            if names is None:  # the root: one folder per skill, as the slot lists them
+                pinned = await self.skills.in_slot(self.scope)
                 files = {f"/{n}/{SKILL_MD}": _file("") for n in pinned}
             else:
                 files = await self._files(names, contents=False)
@@ -683,7 +828,7 @@ async def write_plugin(skills: SkillSet, root: Path, scope: Scope | None = None)
     """``skills`` of the run (or ``scope``) as a Claude plugin at ``root``:
     ``.claude-plugin/plugin.json`` and ``skills/<name>/SKILL.md`` with its files. A skill that
     cannot be read is left out (said as a warning)."""
-    pinned = await skills.pinned(scope if current() is None else None)
+    pinned = await skills.in_slot(scope if current() is None else None)
     manifest = {"name": PLUGIN, "description": "Skills served by Trellis", "version": "1.0.0"}
     written = {".claude-plugin/plugin.json": json.dumps(manifest)}
     for name in pinned:
@@ -740,17 +885,28 @@ def removed(folders: Sequence[Path]) -> None:
 
 # --------------------------------------------------------------------------- tools
 class SkillTools:
-    """:data:`LIST_SKILLS` and :data:`LOAD_SKILL` as a tool source (:meth:`SkillSet.tools`)."""
+    """:data:`LIST_SKILLS` and :data:`LOAD_SKILL` as a tool source (:meth:`SkillSet.tools`);
+    with no ``skills``, the calling run's (its agent's, ``h.wrap(skills=)``): the tools
+    ``h.harness_tools()`` binds to a graph before any run."""
 
-    def __init__(self, skills: SkillSet, scope: Scope | None) -> None:
+    def __init__(self, skills: SkillSet | None, scope: Scope | None) -> None:
         self.skills = skills
         self.scope = scope
 
     async def resolve(self) -> list[Tool]:
         listing = ToolSpec(
             name=LIST_SKILLS,
-            description="List the skills you can load: each one's name and what it is for.",
-            input_schema={"type": "object", "properties": {}},
+            description=(
+                "List the skills you can load: each one's name and what it is for; with query, "
+                "the ones it is about first."
+            ),
+            input_schema={
+                "type": "object",
+                "properties": {
+                    "query": {"type": "string", "description": "what the skill is for (optional)"},
+                    "page": {"type": "integer", "description": "a later page (optional)"},
+                },
+            },
             side_effects="read",
         )
         loading = ToolSpec(
@@ -774,22 +930,38 @@ class SkillTools:
             Tool(loading, self._load),
         ]
 
-    async def lines(self) -> list[str]:
-        """The skills as a listing says them: a line each, its name and what it is for."""
-        pinned = await self.skills.pinned(self.scope)
-        return [f"- {c.name}: {c.description}" for c in pinned.values()]
+    def of_run(self) -> SkillSet | None:
+        """The skills these tools read: their own, else the calling run's."""
+        if self.skills is not None:
+            return self.skills
+        runtime = current()
+        return runtime.agent.skills if runtime is not None else None
+
+    def _set(self) -> SkillSet:
+        found = self.of_run()
+        if found is None:
+            raise ToolError(NO_SKILLS, source="tools")
+        return found
 
     async def _list(self, args: dict[str, Any]) -> str:
-        return "\n".join(await self.lines()) or "no skills"
+        found = self.of_run()
+        chosen = list((await found.pinned(self.scope)).values()) if found is not None else []
+        query = str(args.get("query") or "")
+        page = max(int(args.get("page") or 1), 1)
+        shown, rest = paged([line(c) for c in (ranked(chosen, query) if query else chosen)], page)
+        if rest:
+            shown.append(NEXT_PAGE.format(more=rest, page=page + 1))
+        return "\n".join(shown) or "no skills"
 
     async def _load(self, args: dict[str, Any]) -> str:
+        skills = self._set()
         name, path = str(args["name"]), args.get("path")
         if path:
-            return await self.skills.read_file(name, str(path), self.scope)
-        doc = await self.skills.document(name, self.scope)
+            return await skills.read_file(name, str(path), self.scope)
+        doc = await skills.document(name, self.scope)
         listed = "".join(f"\n- {f}" for f in doc.files)
         files = f"\n\nFiles ({LOAD_SKILL}(name, path)):{listed}" if listed else ""
-        text = await self.skills.full_text(name, self.scope)
+        text = await skills.full_text(name, self.scope)
         offer_named(current(), text)
         return f"{text}{files}"
 
@@ -846,13 +1018,19 @@ def _closed_over(run: Any) -> list[Any]:
     return out
 
 
-async def told(runtime: Runtime) -> None:
-    """A run offered :data:`LOAD_SKILL` — its framework has no skills slot — is told its
-    skills with its context (:data:`NOTE`): each one's name and what it is for, the listing a
-    framework's own slot puts in the model's instructions itself (Deep Agents, Claude, Kimi,
-    the OpenAI sandbox agent), so a task a skill covers finds it without a listing call
-    first. At most :data:`NOTE_CHARS` of lines, then how many more :data:`LIST_SKILLS` lists;
-    the two tools stay offered where the run's tools are narrowed.
+async def told(runtime: Runtime) -> list[Tool]:
+    """The run told its skills with its context, where its framework has no skills slot (it
+    is offered :data:`LOAD_SKILL`): :data:`NOTE`, then each one's name and what it is for —
+    the listing a framework's own slot puts in the model's instructions itself (Deep Agents,
+    Claude, Kimi, the OpenAI sandbox agent), so a task a skill covers finds it without a
+    listing call first. At most :data:`NOTE_CHARS` of lines (:meth:`SkillSet.listed`: by
+    name when they all fit, else the ones the run's request is about first), then how many
+    more :data:`LIST_SKILLS` finds; the two tools stay offered where the run's tools are
+    narrowed.
+
+    Where the skills given once for the agent are in its framework's slot and the slot lists
+    only some (:meth:`SkillSet.in_slot`), the run gets the two tools for the rest — returned,
+    to be added to the run's tools — and is told how many more there are (:data:`REST`).
 
     The skills are those behind either tool (:func:`_behind`): an application that keeps the
     harness's ``list_skills`` and wraps ``load_skill`` in a tool of its own - to log the
@@ -860,24 +1038,46 @@ async def told(runtime: Runtime) -> None:
     nothing; so is one whose ``load_skill`` has nothing of the harness's behind it (the name,
     not the tool), and that is logged: its skills are listed only when the model asks."""
     tools = [t for name in (LOAD_SKILL, LIST_SKILLS) if (t := runtime.toolbox.get(name))]
-    source = next((s for t in tools if (s := _behind(t.run)) is not None), None)
-    if source is None and tools:
+    behind = next((s for t in tools if (s := _behind(t.run)) is not None), None)
+    if behind is None and tools:
         log.info("skills.not_told: %s is the agent's own tool", tools[0].name)
-    lines = await source.lines() if source is not None else []
-    if not lines:
-        return
-    shown: list[str] = []
-    used = 0
-    for line in lines:
-        used += len(line)
-        if used > NOTE_CHARS:
-            shown.append(MORE.format(more=len(lines) - len(shown)))
-            break
-        shown.append(line)
-    said = "\n".join([NOTE, *shown])
+    if behind is not None:
+        said, added = await _listing(behind), []
+    elif tools:
+        return []
+    else:
+        said, added = await _rest(runtime)
+    if not said:
+        return []
     runtime.context = "\n\n".join(part for part in (runtime.pushed_context, said) if part)
     if runtime.offered is not None:
         runtime.offered |= {LIST_SKILLS, LOAD_SKILL}
+    return added
+
+
+async def _listing(tools: SkillTools) -> str | None:
+    """:data:`NOTE` and the skills ``tools`` read, as :meth:`SkillSet.listed` shows them,
+    then how many more :data:`LIST_SKILLS` finds; ``None`` for none."""
+    source = tools.of_run()
+    shown, rest = await source.listed(tools.scope) if source is not None else ([], 0)
+    if not shown:
+        return None
+    more = [MORE.format(more=rest)] if rest else []
+    return "\n".join([NOTE, *map(line, shown), *more])
+
+
+async def _rest(runtime: Runtime) -> tuple[str | None, list[Tool]]:
+    """:data:`REST` and the skill tools, where the skills given once for the run's agent are
+    in its framework's slot and the slot lists only some (:meth:`SkillSet.in_slot`)."""
+    given = runtime.agent.skills
+    if given is None or not cuts(runtime, given):
+        return None, []
+    _, rest = await given.listed()
+    if not rest:
+        return None, []
+    added = await SkillTools(given, None).resolve()
+    runtime.toolbox.update({t.name: t for t in added})
+    return REST.format(more=rest), added
 
 
 # --------------------------------------------------------------------------- built-in sources

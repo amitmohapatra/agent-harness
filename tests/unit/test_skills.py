@@ -510,8 +510,13 @@ async def test_a_run_is_told_nothing_without_the_skill_tools_or_without_a_skill(
         {"load_skill": module.Tool(spec, load_skill)},  # the name, not the harness's tool
         {t.name: t for t in await combine(SkillStore()).tools(ADA).resolve()},  # no skill kept
     ):
-        run = SimpleNamespace(toolbox=toolbox, offered={"other"}, pushed_context="kept")
-        await module.told(run)  # type: ignore[arg-type]
+        run = SimpleNamespace(
+            toolbox=toolbox,
+            offered={"other"},
+            pushed_context="kept",
+            agent=SimpleNamespace(skills=None),
+        )
+        assert await module.told(run) == []  # type: ignore[arg-type]
         assert not hasattr(run, "context") and run.offered == {"other"}
 
 
@@ -528,7 +533,7 @@ async def test_a_listing_of_8000_characters_exactly_is_told_whole() -> None:
     whole = await told(87)
     assert whole[-1].startswith("- skill-079: ") and "more" not in whole[-1]
     cut = await told(88)  # one character past 8,000
-    assert cut[-1] == "- and 1 more: list_skills() lists them all"
+    assert cut[-1] == "- and 1 more: list_skills(query) finds them"
 
 
 async def test_the_listing_a_run_is_told_is_cut_at_its_cap_saying_how_many_more() -> None:
@@ -541,7 +546,7 @@ async def test_the_listing_a_run_is_told_is_cut_at_its_cap_saying_how_many_more(
     lines = run.context.splitlines()
     shown = [x for x in lines if x.startswith("- skill-")]
     assert sum(map(len, shown)) <= 8_000 < sum(map(len, shown)) + len(shown[0])  # 8,000 at most
-    assert lines[-1] == f"- and {300 - len(shown)} more: list_skills() lists them all"
+    assert lines[-1] == f"- and {300 - len(shown)} more: list_skills(query) finds them"
     assert shown[0].startswith("- skill-000:")  # by name, as every listing is
 
 
