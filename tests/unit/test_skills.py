@@ -780,6 +780,13 @@ def test_something_that_is_not_skills_is_refused_where_skills_are_given() -> Non
         module.given_set("skills/")
 
 
+def test_a_target_with_no_tools_fixed_in_it_binds_none() -> None:
+    from trellis.harness.adapters.function import FunctionAdapter
+
+    # only a graph's tools are fixed when it is built: nothing to read in any other target
+    assert FunctionAdapter().binds(object(), (module.LIST_SKILLS, module.LOAD_SKILL)) is False
+
+
 def test_a_slot_that_holds_skills_already_is_kept_as_it_is(tmp_path: Path) -> None:
     from agents.sandbox import SandboxAgent
     from agents.sandbox.capabilities import Shell

@@ -648,7 +648,9 @@ def give(agent: Any, given: Any) -> None:
     found = agent.skills = given_set(given) or agent.harness.skills
     if found is None:
         return
-    if agent.adapter.fixed_tools and not _binds_skill_tools(agent.target):
+    if agent.adapter.fixed_tools and not agent.adapter.binds(
+        agent.target, (LIST_SKILLS, LOAD_SKILL)
+    ):
         if given is not None:
             raise ConfigurationError(f"{agent.id}: {UNBOUND}")
         log.warning("%s: %s; it is given no skills", agent.id, UNBOUND)
@@ -659,13 +661,6 @@ def give(agent: Any, given: Any) -> None:
         agent.target = slotted
     else:
         agent.sources.append(SkillTools(None, None))
-
-
-def _binds_skill_tools(graph: Any) -> bool:
-    """Whether a graph whose tools are fixed runs :data:`LIST_SKILLS` or :data:`LOAD_SKILL`."""
-    from trellis.harness.adapters.langgraph import graph_tools  # noqa: PLC0415 - its extra
-
-    return any(t.name in (LIST_SKILLS, LOAD_SKILL) for t in graph_tools(graph))
 
 
 def deep_agent(sandbox: Any = None, skills: SkillSet | SkillSource | None = None) -> dict[str, Any]:

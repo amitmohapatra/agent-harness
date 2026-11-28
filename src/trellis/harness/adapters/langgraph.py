@@ -77,7 +77,7 @@ import inspect
 import json
 import logging
 import warnings
-from collections.abc import AsyncIterator, Callable, Mapping, Sequence
+from collections.abc import AsyncIterator, Callable, Collection, Mapping, Sequence
 from pathlib import Path
 from typing import Any, ClassVar, Final
 
@@ -226,6 +226,10 @@ class LangGraphAdapter(Keeps):
         commands, or LangChain's shell (``own``); else ``none``."""
         found = {_code_of(t) for t in graph_tools(target)}
         return "default" if "default" in found else ("own" if "own" in found else "none")
+
+    def binds(self, target: Any, names: Collection[str]) -> bool:
+        """What the graph's tool nodes run (:func:`graph_tools`) holds one of ``names``."""
+        return any(t.name in names for t in graph_tools(target))
 
     def give_shell(self, target: Any, shell: Callable[[], Any], says: str) -> bool | None:
         """A Deep Agents graph built with a backend that runs no command (its default: the
