@@ -27,8 +27,8 @@ agent = h.wrap(ReAct("You review SQL.", model, skills=src), id="reviewer")
 ### Give the source once
 
 ```python
-h = Harness(skills=src)                       # every agent it wraps, unless it names its own
-agent = h.wrap(target, id="reviewer", skills=src)   # this agent, whatever the framework
+h = Harness(skills=src)  # every agent it wraps, unless it names its own
+agent = h.wrap(target, id="reviewer", skills=src)  # this agent, whatever the framework
 ```
 
 With the source given on `h.wrap` (or on the `Harness`), every adapter is told the skills of
