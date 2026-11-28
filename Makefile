@@ -2,7 +2,7 @@
 UV ?= uv
 PY ?= .venv/bin/python
 PYTEST ?= $(PY) -m pytest
-#: the matrix runs in this many shards at once (MATRIX_SHARD=i/n each): its cells mostly
+#: the matrix runs in this many shards at once (TEST_SHARD=i/n each): its cells mostly
 #: wait (time limits, surfaces), so more shards than cores
 MATRIX_SHARDS ?= 8
 
@@ -22,9 +22,32 @@ typings:  ## Link trellis.contracts, trellis.memory and trellis.runs where pyrig
 	@$(PY) -c "import os, trellis.contracts as c, trellis.memory as m, trellis.runs as r; \
 	[os.path.lexists(d) or os.symlink(s, d) for s, d in ((p.__path__[0], 'typings/trellis/' + os.path.basename(p.__path__[0])) for p in (c, m, r))]"
 
+#: what make test runs, and CI's shards of it: every test except the benchmark, the live ones
+#: and those with suites of their own (matrix, features, scenarios)
+TEST_SELECT := -m "not performance and not live and not matrix and not features and not scenario"
+#: the coverage both measure: every line and branch of the package
+COVERAGE := --cov=trellis.harness --cov-branch
+#: CI splits make test into this many shards (TEST_SHARD=i/n each), a job each
+TEST_SHARDS ?= 4
+
 .PHONY: test
 test:  ## Every test except the benchmark and the live ones, at 100% line and branch coverage
-	$(PYTEST) -q -m "not performance and not live and not matrix and not features and not scenario" --cov=trellis.harness --cov-branch --cov-report=term-missing:skip-covered --cov-fail-under=100
+	$(PYTEST) -q $(TEST_SELECT) $(COVERAGE) --cov-report=term-missing:skip-covered --cov-fail-under=100
+
+.PHONY: test-shard
+test-shard:  ## One shard of make test (SHARD=i/n): its coverage data in build/coverage/, no gate (make coverage-gate combines the shards')
+	@mkdir -p build/coverage
+	COVERAGE_FILE=build/coverage/shard-$(subst /,-of-,$(SHARD)).cov TEST_SHARD=$(SHARD) \
+	  $(PYTEST) -q $(TEST_SELECT) $(COVERAGE) --cov-report= -p no:cacheprovider
+
+.PHONY: test-shards-check
+test-shards-check:  ## The TEST_SHARDS shards of make test hold every test it selects, each in exactly one
+	$(PY) scripts/check_shards.py $(TEST_SHARDS) -- $(TEST_SELECT)
+
+.PHONY: coverage-gate
+coverage-gate:  ## The shards' coverage data (build/coverage/*.cov) combined, at 100% line and branch coverage, the missing lines listed
+	$(PY) -m coverage combine --data-file=build/coverage/combined.cov build/coverage/shard-*.cov
+	$(PY) -m coverage report --data-file=build/coverage/combined.cov --show-missing --skip-covered --fail-under=100
 
 .PHONY: test-scenarios
 test-scenarios:  ## User scenarios against a private stack of the real memory service and agent-runs (scripts/scenarios/stack.sh reset first)
@@ -72,7 +95,7 @@ matrix:  ## The generated feature matrix (feature x adapter x way x mode x selec
 	@mkdir -p build && rm -f build/matrix-*.xml build/matrix-*.log
 	@pids=""; for i in $$(seq 1 $(MATRIX_SHARDS)); do \
 	  env -u LLM_BASE_URL -u LLM_API_KEY -u LLM_GATEWAY -u LLM_AUTH -u MEMORY_URL -u RUNS_URL -u TRELLIS_API_KEY -u OTEL_EXPORTER_OTLP_ENDPOINT \
-	    MATRIX_SHARD=$$i/$(MATRIX_SHARDS) $(PYTEST) -q -m matrix tests/matrix -p no:cacheprovider \
+	    TEST_SHARD=$$i/$(MATRIX_SHARDS) $(PYTEST) -q -m matrix tests/matrix -p no:cacheprovider \
 	    --junitxml=build/matrix-$$i.xml > build/matrix-$$i.log 2>&1 & pids="$$pids $$!"; \
 	done; status=0; for p in $$pids; do wait $$p || status=1; done; \
 	for i in $$(seq 1 $(MATRIX_SHARDS)); do tail -n 1 build/matrix-$$i.log; done; \
@@ -88,7 +111,7 @@ matrix-models:  ## The matrix's ReAct cells with a model name: served by Bifrost
 	@mkdir -p build && rm -f build/matrix-models-*.xml build/matrix-models-*.log
 	@pids=""; for i in $$(seq 1 $(MATRIX_SHARDS)); do \
 	  env -u LLM_BASE_URL -u LLM_API_KEY -u LLM_GATEWAY -u LLM_AUTH -u MEMORY_URL -u RUNS_URL -u TRELLIS_API_KEY -u OTEL_EXPORTER_OTLP_ENDPOINT \
-	    -u OPENAI_BASE_URL -u OPENAI_API_KEY MATRIX_MODELS=named MATRIX_SHARD=$$i/$(MATRIX_SHARDS) \
+	    -u OPENAI_BASE_URL -u OPENAI_API_KEY MATRIX_MODELS=named TEST_SHARD=$$i/$(MATRIX_SHARDS) \
 	    $(PYTEST) -q -m matrix tests/matrix -k react -p no:cacheprovider \
 	    --junitxml=build/matrix-models-$$i.xml > build/matrix-models-$$i.log 2>&1 & pids="$$pids $$!"; \
 	done; status=0; for p in $$pids; do wait $$p || status=1; done; \

@@ -11,91 +11,53 @@ concurrency:
   group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.sha }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
+# The merge gates run as parallel jobs on each Python the harness supports (requires-python
+# >=3.12), so a push learns of a failure in minutes, not after every gate before it: checks
+# (lint, types, docs, package, diagrams, benchmark) and examples take a few minutes each, make
+# test runs split across TEST_SHARDS jobs, and one job combines their coverage and holds it at
+# 100%. gates (Python <version>) passes only when every one of them passed on that Python; the
+# feature matrix runs after the gates. At most 2 x (2 + TEST_SHARDS) jobs run at once: the
+# free plan runs 20 at a time, for every repository of the account together.
+env:
+  KIMI_DISABLE_TELEMETRY: "1"
+  KIMI_CODE_NO_AUTO_UPDATE: "1"
+  # make test's shards: the tests job's shard list holds 1..TEST_SHARDS (the coverage and gates
+  # jobs count them)
+  TEST_SHARDS: "4"
+
 jobs:
-  gates:
-    # every gate on each Python the harness supports (requires-python >=3.12)
-    name: gates (Python ${{ matrix.python-version }})
+  checks:
+    name: checks (Python ${{ matrix.python-version }})
     runs-on: ubuntu-latest
-    # A whole run takes about 80 minutes. A hung test must not hold a runner for GitHub's
-    # 6-hour default: with the free plan's few concurrent jobs, two hung runs stopped every
-    # later run from starting.
-    timeout-minutes: 150
+    # A hung step must not hold a runner for GitHub's 6-hour default: with the free plan's few
+    # concurrent jobs, two hung runs once stopped every later run from starting.
+    timeout-minutes: 20
     strategy:
       fail-fast: false
       matrix:
         python-version: ["3.12", "3.13"]
     env:
       UV_PYTHON: ${{ matrix.python-version }}
-      KIMI_DISABLE_TELEMETRY: "1"
-      KIMI_CODE_NO_AUTO_UPDATE: "1"
     defaults:
       run:
         working-directory: agent-harness
     steps:
-      # The platform is unpublished: the harness resolves its siblings by path (pyproject
-      # [tool.uv.sources] ../agent-contracts, ../bifrost-sdk,
-      # ../agent-memory-service/sdk/python, ../agent-runs/sdk/python), so they are checked out
-      # next to it, on main.
       - uses: actions/checkout@v4
         with:
           path: agent-harness
-      - uses: actions/checkout@v4
-        with:
-          repository: amitmohapatra/agent-contracts
-          path: agent-contracts
-      - uses: actions/checkout@v4
-        with:
-          repository: amitmohapatra/bifrost-sdk
-          path: bifrost-sdk
-      - uses: actions/checkout@v4
-        with:
-          repository: amitmohapatra/agent-memory-service
-          path: agent-memory-service
-      # trellis-runs (sdk/python) is a dependency, and its committed docs/openapi.json is what
-      # tests/contract checks the harness's run store against (as
-      # agent-memory-service/docs/openapi.json is for the memory fake)
-      - uses: actions/checkout@v4
-        with:
-          repository: amitmohapatra/agent-runs
-          path: agent-runs
-      - uses: astral-sh/setup-uv@v6
+      - uses: ./agent-harness/.github/actions/setup
         with:
           python-version: ${{ matrix.python-version }}
-          enable-cache: true
-          cache-dependency-glob: agent-harness/uv.lock
-      - name: Install
-        run: uv sync --all-extras
-      - uses: actions/setup-node@v4
-        with:
-          node-version: "22"
-      # Kimi Code, the program kimi() drives over ACP: the version compat.BINARIES pins, in a
-      # prefix of its own, cached. The Kimi tests run it (tests/integration/test_kimi.py, the
-      # matrix's Kimi column), its model a planned endpoint on the runner: no Moonshot key.
-      - uses: actions/cache@v4
-        with:
-          path: ~/.kimi-code-npm
-          key: kimi-code-2.6.2-node22-${{ runner.os }}
-      - name: Install Kimi Code
-        # and ripgrep, which Kimi's Glob runs: the image has none, and Kimi downloads it from
-        # its CDN on the first Glob, which fails when the download does
-        run: |
-          sudo apt-get update -q && sudo apt-get install -y -q ripgrep && rg --version
-          [ -x ~/.kimi-code-npm/bin/kimi ] || npm install -g --prefix ~/.kimi-code-npm @moonshot-ai/kimi-code@2.6.2
-          echo "$HOME/.kimi-code-npm/bin" >> "$GITHUB_PATH"
-          ~/.kimi-code-npm/bin/kimi --version
+          node: "true"
       - name: Lint
         run: make lint
       - name: Typecheck
         # pyright reads trellis.contracts / trellis.memory / trellis.runs through the links
         # `make typings` makes
         run: make typings typecheck
-      - name: Tests
-        # every test except the benchmark and the live ones (they need running services)
-        run: make test
-      - name: Examples
-        # every example and the README walkthrough, offline (scripted model, memory service
-        # and gateway), in parallel
-        run: make examples
+      - name: Shards hold every test
+        # the tests jobs' shards partition make test's selection: no test in none, none in two
+        run: make test-shards-check
       - name: Docs check
         # every relative link and anchor resolves; every snippet parses and names the real API
         run: make docs-check
@@ -107,9 +69,168 @@ jobs:
         run: |
           npm install --no-save --prefix "$RUNNER_TEMP/mermaid" mermaid@11 jsdom@25
           MERMAID_MODULES="$RUNNER_TEMP/mermaid/node_modules" make docs-mermaid
+      - name: Overhead benchmark
+        # fails when the harness's own overhead (CPU time, scaled by a reference workload timed
+        # in the same job) reaches 1.75 times benchmark-results.json's: a slower runner is not one
+        run: make bench
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: benchmark-py${{ matrix.python-version }}
+          path: agent-harness/build/benchmark-results.json
+          if-no-files-found: ignore
+
+  tests:
+    # make test in shards (TEST_SHARD=i/n, by a stable hash of each test's id), each keeping its
+    # coverage data for the coverage job: every test except the benchmark and the live ones
+    name: tests (Python ${{ matrix.python-version }}, shard ${{ matrix.shard }})
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        python-version: ["3.12", "3.13"]
+        shard: [1, 2, 3, 4]
+    env:
+      UV_PYTHON: ${{ matrix.python-version }}
+    defaults:
+      run:
+        working-directory: agent-harness
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          path: agent-harness
+      - uses: ./agent-harness/.github/actions/setup
+        with:
+          python-version: ${{ matrix.python-version }}
+          kimi: "true"
+      - name: Tests
+        # timed: a shard's wall-clock against its CPU time says whether more shards, or shards
+        # side by side in one job, would pay
+        run: time make test-shard SHARD=${{ matrix.shard }}/$TEST_SHARDS
+      - uses: actions/upload-artifact@v4
+        with:
+          name: coverage-py${{ matrix.python-version }}-shard-${{ matrix.shard }}
+          path: agent-harness/build/coverage/
+          retention-days: 1
+
+  coverage:
+    # the shards' coverage combined: 100% line and branch coverage of trellis.harness, as make
+    # test holds it in one process, the missing lines listed when it is not. It runs whatever
+    # the other Python's shards did: a shard of its own that failed left no data, which fails it.
+    name: coverage (Python ${{ matrix.python-version }})
+    needs: tests
+    if: ${{ !cancelled() }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    strategy:
+      fail-fast: false
+      matrix:
+        python-version: ["3.12", "3.13"]
+    env:
+      UV_PYTHON: ${{ matrix.python-version }}
+    defaults:
+      run:
+        working-directory: agent-harness
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          path: agent-harness
+      - uses: ./agent-harness/.github/actions/setup
+        with:
+          python-version: ${{ matrix.python-version }}
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: coverage-py${{ matrix.python-version }}-shard-*
+          path: agent-harness/build/coverage
+          merge-multiple: true
+      - name: Every shard's data
+        run: |
+          ls build/coverage
+          [ "$(ls build/coverage/shard-*.cov | wc -l)" -eq "$TEST_SHARDS" ]
+      - name: Coverage
+        run: make coverage-gate
+
+  examples:
+    name: examples (Python ${{ matrix.python-version }})
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        python-version: ["3.12", "3.13"]
+    env:
+      UV_PYTHON: ${{ matrix.python-version }}
+    defaults:
+      run:
+        working-directory: agent-harness
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          path: agent-harness
+      - uses: ./agent-harness/.github/actions/setup
+        with:
+          python-version: ${{ matrix.python-version }}
+      - name: Examples
+        # every example and the README walkthrough, offline (scripted model, memory service
+        # and gateway), in parallel
+        run: make examples
+
+  gates:
+    # The check to merge on: every gate passed on this Python. `needs` waits for the jobs of
+    # both Pythons and reports them as one, so this Python's verdict is read from the run's own
+    # jobs: checks, coverage, examples and the TEST_SHARDS tests jobs, each a success.
+    name: gates (Python ${{ matrix.python-version }})
+    needs: [checks, tests, coverage, examples]
+    if: ${{ !cancelled() }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      actions: read
+    strategy:
+      fail-fast: false
+      matrix:
+        python-version: ["3.12", "3.13"]
+    steps:
+      - name: Every gate passed on Python ${{ matrix.python-version }}
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PYTHON: ${{ matrix.python-version }}
+        run: |
+          gh api "repos/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID/jobs?filter=latest&per_page=100" \
+            | jq -r --arg python "$PYTHON" '.jobs[]
+              | select((.name | capture("^(checks|tests|coverage|examples) \\(Python (?<v>[0-9.]+)[,)]").v) == $python)
+              | "\(.conclusion) \(.name)"' \
+            | sort -k2 | tee jobs.txt
+          [ "$(wc -l < jobs.txt)" -eq $((3 + TEST_SHARDS)) ] || { echo "expected $((3 + TEST_SHARDS)) jobs"; exit 1; }
+          ! grep -v '^success ' jobs.txt
+
+  matrix:
+    # every feature x adapter x way x mode x selection, scripted (tests/matrix), in shards at
+    # once, after the gates; build/matrix.md is the matrix as it ran
+    name: matrix (Python ${{ matrix.python-version }})
+    needs: gates
+    runs-on: ubuntu-latest
+    # about an hour; a hung cell must not hold the runner for GitHub's 6-hour default
+    timeout-minutes: 120
+    strategy:
+      fail-fast: false
+      matrix:
+        python-version: ["3.12", "3.13"]
+    env:
+      UV_PYTHON: ${{ matrix.python-version }}
+    defaults:
+      run:
+        working-directory: agent-harness
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          path: agent-harness
+      - uses: ./agent-harness/.github/actions/setup
+        with:
+          python-version: ${{ matrix.python-version }}
+          kimi: "true"
       - name: Feature matrix
-        # every feature x adapter x way x mode x selection, scripted (tests/matrix), in shards
-        # at once; build/matrix.md is the matrix as it ran
         run: make matrix
       - name: Feature matrix, model names
         # the ReAct cells again with a model name: served by Bifrost (gateway on) and by an
@@ -122,14 +243,4 @@ jobs:
           path: |
             agent-harness/build/matrix.md
             agent-harness/build/matrix-*.xml
-          if-no-files-found: ignore
-      - name: Overhead benchmark
-        # fails when the harness's own overhead (CPU time, scaled by a reference workload timed
-        # in the same job) reaches 1.75 times benchmark-results.json's: a slower runner is not one
-        run: make bench
-      - uses: actions/upload-artifact@v4
-        if: always()
-        with:
-          name: benchmark-py${{ matrix.python-version }}
-          path: agent-harness/build/benchmark-results.json
           if-no-files-found: ignore
