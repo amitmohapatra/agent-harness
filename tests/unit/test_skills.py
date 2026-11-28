@@ -16,20 +16,16 @@ import httpx
 import pytest
 import respx
 
-from tests.support.sandbox import FakeSandboxes
 from tests.support.skills import SkillStore
-from trellis import sandbox, skills
+from trellis import skills
 from trellis.contracts import ConfigurationError, ToolError
 from trellis.harness import skills as module
 from trellis.harness.repository import NotFound
 from trellis.harness.skills import (
-    SKILLS_ROOT,
     Scope,
     SkillDoc,
     SkillInfo,
-    SkillsBackend,
     combine,
-    deep_agent,
     skill_set,
 )
 from trellis.harness.telemetry import Langfuse
@@ -220,10 +216,9 @@ async def test_outside_a_run_a_listing_is_kept_a_while(monkeypatch: pytest.Monke
     assert (await src.pinned()).keys() == {"tone"}  # the default tenant
     store.put("new", "two")
     assert (await src.pinned()).keys() == {"tone"} and store.lists == 1
-    assert src.pinned_now().keys() == {"tone"}
+    assert src.in_slot_now().keys() == {"tone"}
     clock[0] += module.OUTSIDE_TTL_SECONDS + 1
     assert (await src.pinned()).keys() == {"new", "tone"}
-    assert src.pinned_now(Scope("other")) == {}
 
 
 async def test_a_source_that_is_down_stands_at_its_last_listing() -> None:
@@ -398,86 +393,22 @@ def test_langfuse_without_its_keys_says_so(monkeypatch: pytest.MonkeyPatch) -> N
 
 
 # --------------------------------------------------------------------------- adapters
-async def test_deep_agent_merges_a_sandbox_and_skills_into_one_backend() -> None:
-    from deepagents.backends import CompositeBackend, StateBackend
+async def test_a_skill_never_lists_a_file_out_of_its_folder_and_claudes_plugin_is_filled() -> None:
+    from claude_agent_sdk import ClaudeAgentOptions
 
-    from trellis.harness.sandbox.backend import SandboxBackend
+    from trellis.harness.adapters.claude import ClaudeAdapter
 
-    src = combine(SkillStore())
-    both = deep_agent(sandbox(FakeSandboxes()), src)
-    assert both["skills"] == [SKILLS_ROOT] and isinstance(both["backend"], CompositeBackend)
-    assert isinstance(both["backend"].default, SandboxBackend)
-    alone = deep_agent(skills=src)
-    assert isinstance(alone["backend"].default, StateBackend)
-    own = StateBackend()
-    assert deep_agent(own) == {"backend": own}
-    assert isinstance(deep_agent(sandbox(FakeSandboxes()))["backend"], SandboxBackend)
-    with pytest.raises(ConfigurationError, match="give a sandbox, skills or both"):
-        deep_agent()
-    with pytest.raises(ConfigurationError, match="not skills"):
-        deep_agent(skills=["/skills/"])  # type: ignore[arg-type]
-
-
-async def test_the_skills_backend_is_read_only_asynchronous_and_searchable() -> None:
-    store = SkillStore()
-    store.put("tone", "Be brief.", files={"words.md": "short"})
-    store.put("gone", "x")
-    src = combine(store)
-    backend = SkillsBackend(src, Scope())
-    root = await backend.als("/")
-    assert sorted(e["path"] for e in root.entries) == ["/gone/", "/tone/"]
-    inner = await backend.als("/tone/")
-    assert sorted(e["path"] for e in inner.entries) == ["/tone/SKILL.md", "/tone/words.md"]
-    read = await backend.aread("/tone/words.md")
-    assert read.file_data["content"] == "short"
-    [found, missing] = await backend.adownload_files(["/tone/SKILL.md", "/nope/SKILL.md"])
-    assert b"Be brief." in found.content and missing.error == "file_not_found"
-    store.delete("gone")  # pinned, then gone: left out of what it serves
-    grep = await backend.agrep("brief")
-    assert [m["path"] for m in grep.matches] == ["/tone/SKILL.md"]
-    globbed = await backend.aglob("*.md")
-    assert sorted(f["path"] for f in globbed.matches) == ["/tone/SKILL.md", "/tone/words.md"]
-    assert (await backend.awrite("/x", "y")).error == module.READ_ONLY
-    assert (await backend.aedit("/tone/words.md", "short", "long")).error == module.READ_ONLY
-    assert (await backend.adelete("/tone/words.md")).error == module.READ_ONLY
-    [upload] = await backend.aupload_files([("/x", b"y")])
-    assert upload.error == "permission_denied"
-    with pytest.raises(ConfigurationError, match="asynchronously"):
-        backend.ls("/")
-    with pytest.raises(ToolError, match="read-only"):
-        backend._send_files_update({})
-
-
-async def test_a_claude_plugin_holds_the_skills_and_never_a_file_out_of_its_folder(
-    tmp_path: Path,
-) -> None:
     store = SkillStore()
     store.put("tone", "Be brief.", files={"words.md": "short", "../../escape.md": "x"})
-    store.put("gone", "x")
     src = combine(store)
-    await src.pinned()
-    store.delete("gone")
-    given = await src.claude_dir(tmp_path / "plugin")
-    assert given == {
-        "plugins": [{"type": "local", "path": str(tmp_path / "plugin")}],
-        "skills": "all",
-    }
-    written = sorted(
-        str(p.relative_to(tmp_path))
-        for p in await asyncio.to_thread(lambda: list(tmp_path.rglob("*")))
-        if p.is_file()
-    )
-    assert written == [
-        "plugin/.claude-plugin/plugin.json",
-        "plugin/skills/tone/SKILL.md",
-        "plugin/skills/tone/words.md",
-    ]
-    assert "Be brief." in (tmp_path / "plugin/skills/tone/SKILL.md").read_text()
-    other = {"type": "local", "path": "/mine"}
+    assert (await src.document("tone")).files == ("words.md",)
+    other: Any = {"type": "local", "path": "/mine"}
     plugins, made = await module.for_run([other])
     assert plugins == [other] and made == []
-    [plugin] = src.claude()["plugins"]
-    assert plugin == {"type": "local", "path": ""} and plugin.skills is src
+    filled = ClaudeAdapter().give_skills(ClaudeAgentOptions(plugins=[other]), src)
+    assert filled is not None and filled.skills == "all"
+    [kept, plugin] = filled.plugins
+    assert kept == other and plugin == {"type": "local", "path": ""} and plugin.skills is src
 
 
 # --------------------------------------------------------------------------- no skills slot
@@ -486,8 +417,8 @@ async def test_a_run_offered_the_skill_tools_is_told_its_skills_with_its_context
     where the framework has none: after the run's context, the two tools kept offered."""
     store = SkillStore()
     store.put("sql-review", "Check JOINs.", description="Reviews SQL.")
-    store.put("tone", "Be brief.", description="How we write.", level="user", owner="ada")
-    tools = {t.name: t for t in await combine(store).tools(ADA).resolve()}
+    store.put("tone", "Be brief.", description="How we write.")
+    tools = {t.name: t for t in await module.SkillTools(combine(store)).resolve()}
     run = SimpleNamespace(toolbox=tools, offered={"other"}, pushed_context="## Profile\n- x")
     await module.told(run)  # type: ignore[arg-type]
     assert run.context == (
@@ -508,7 +439,9 @@ async def test_a_run_is_told_nothing_without_the_skill_tools_or_without_a_skill(
     for toolbox in (
         {},  # a framework with a skills slot, or no skills at all
         {"load_skill": module.Tool(spec, load_skill)},  # the name, not the harness's tool
-        {t.name: t for t in await combine(SkillStore()).tools(ADA).resolve()},  # no skill kept
+        {
+            t.name: t for t in await module.SkillTools(combine(SkillStore())).resolve()
+        },  # no skill kept
     ):
         run = SimpleNamespace(
             toolbox=toolbox,
@@ -525,7 +458,7 @@ async def test_a_listing_of_8000_characters_exactly_is_told_whole() -> None:
         store = SkillStore()
         for n in range(80):  # "- skill-NNN: " and its description: 100 characters a line
             store.put(f"skill-{n:03d}", "x", description="d" * (longest if n == 79 else 87))
-        tools = {t.name: t for t in await combine(store).tools(ADA).resolve()}
+        tools = {t.name: t for t in await module.SkillTools(combine(store)).resolve()}
         run = SimpleNamespace(toolbox=tools, offered=None, pushed_context=None)
         await module.told(run)  # type: ignore[arg-type]
         return run.context.splitlines()
@@ -540,7 +473,7 @@ async def test_the_listing_a_run_is_told_is_cut_at_its_cap_saying_how_many_more(
     store = SkillStore()
     for n in range(300):
         store.put(f"skill-{n:03d}", "x", description="d" * 90)
-    tools = {t.name: t for t in await combine(store).tools(ADA).resolve()}
+    tools = {t.name: t for t in await module.SkillTools(combine(store)).resolve()}
     run = SimpleNamespace(toolbox=tools, offered=None, pushed_context=None)
     await module.told(run)  # type: ignore[arg-type]
     lines = run.context.splitlines()
@@ -559,8 +492,9 @@ def test_skill_info_defaults_and_the_scope_key() -> None:
 async def test_the_openai_source_lists_once_pinned_and_says_a_skill_it_cannot_load() -> None:
     store = SkillStore()
     store.put("tone", "Be brief.")
-    capability = combine(store).openai(Scope())
-    source = capability.lazy_from
+    from trellis.harness.skills_openai import capability
+
+    source: Any = capability(combine(store)).lazy_from
     assert source.list_skill_metadata(skills_path=".agents") == []  # not pinned yet
     await source.prepare()
     [listed] = source.list_skill_metadata(skills_path=".agents")
@@ -583,7 +517,7 @@ async def test_a_run_whose_load_skill_wraps_the_harnesses_is_told_its_skills() -
 
     store = SkillStore()
     store.put("allocate", "Call create_allocation.", description="Creates an allocation.")
-    own = {t.name: t for t in await combine(store).tools(ADA).resolve()}
+    own = {t.name: t for t in await module.SkillTools(combine(store)).resolve()}
     listing, loading = own["list_skills"], own["load_skill"]
     spec = module.ToolSpec(name="load_skill", description="The team's own, around the harness's.")
 
@@ -646,7 +580,7 @@ async def test_loading_a_skill_offers_the_tools_it_names_where_the_tools_are_nar
         "Never call drop_table."
     )
     store.put("allocate", body, description="Creates an allocation.")
-    tools = {t.name: t for t in await combine(store).tools(ADA).resolve()}
+    tools = {t.name: t for t in await module.SkillTools(combine(store)).resolve()}
 
     class Run:  # what the offer reads of a run
         def __init__(self, offered: set[str] | None) -> None:
@@ -744,7 +678,7 @@ async def test_list_skills_searches_pages_and_says_a_page_past_the_last() -> Non
     for n in range(200):
         store.put(f"skill-{n:03d}", "x", description="d" * 87)
     store.put("wire-dispute", "x", description="A customer disputes an invoice.")
-    tools = {t.name: t for t in await combine(store).tools(ADA).resolve()}
+    tools = {t.name: t for t in await module.SkillTools(combine(store)).resolve()}
     first = await tools["list_skills"].run({})
     assert (
         first.splitlines()[-1]
@@ -758,7 +692,7 @@ async def test_list_skills_searches_pages_and_says_a_page_past_the_last() -> Non
 
 
 async def test_the_skill_tools_of_the_run_read_none_outside_a_run_and_tell_nothing() -> None:
-    tools = {t.name: t for t in await module.SkillTools(None, None).resolve()}
+    tools = {t.name: t for t in await module.SkillTools().resolve()}
     assert await tools["list_skills"].run({}) == "no skills"
     with pytest.raises(ToolError, match="this run has no skills"):
         await tools["load_skill"].run({"name": "tone"})
@@ -770,8 +704,8 @@ async def test_outside_a_run_a_slot_lists_every_skill() -> None:
     store = SkillStore()
     store.put("tone", "Be brief.", description="How we write.")
     src = combine(store)
-    assert src.in_slot_now(ADA) == {}  # not pinned yet
-    assert list(await src.in_slot(ADA)) == ["tone"] and list(src.in_slot_now(ADA)) == ["tone"]
+    assert src.in_slot_now() == {}  # not pinned yet
+    assert list(await src.in_slot()) == ["tone"] and list(src.in_slot_now()) == ["tone"]
 
 
 def test_something_that_is_not_skills_is_refused_where_skills_are_given() -> None:
@@ -780,26 +714,32 @@ def test_something_that_is_not_skills_is_refused_where_skills_are_given() -> Non
         module.given_set("skills/")
 
 
-def test_a_slot_that_holds_skills_already_is_kept_as_it_is(tmp_path: Path) -> None:
+def test_each_adapter_fills_its_frameworks_slot_or_has_none() -> None:
+    from agents import Agent
     from agents.sandbox import SandboxAgent
-    from agents.sandbox.capabilities import Shell
-    from claude_agent_sdk import ClaudeAgentOptions
+    from agents.sandbox.capabilities import Shell, Skills
+    from agents.sandbox.capabilities.skills import LocalDirLazySkillSource
+    from agents.sandbox.entries.artifacts import LocalDir
 
     from trellis.harness.adapters.acp import ACPAdapter, ACPAgent, kimi
-    from trellis.harness.adapters.claude import ClaudeAdapter
     from trellis.harness.adapters.openai_agents import OpenAIAgentsAdapter
+    from trellis.harness.skills_openai import TrellisSkills
 
     src = combine(SkillStore())
-    claude = ClaudeAgentOptions(**src.claude())
-    assert ClaudeAdapter().give_skills(claude, src) is claude
-    filled = ClaudeAdapter().give_skills(ClaudeAgentOptions(skills=["mine"]), src)
-    assert filled is not None
-    assert filled.skills == ["mine"] and len(filled.plugins) == 1  # the options' own names kept
-    own = kimi(skills=src)
-    assert ACPAdapter().give_skills(own, src) is own
+    homed = kimi()
+    assert ACPAdapter().give_skills(homed, src) is homed  # its own skills folder
     assert ACPAdapter().give_skills(ACPAgent(command=("agent",)), src) is None  # no home known
-    boxed = SandboxAgent(name="box", capabilities=[Shell(), src.openai()])
-    assert OpenAIAgentsAdapter().give_skills(boxed, src) is boxed
+    oai = OpenAIAgentsAdapter()
+    assert oai.give_skills(Agent(name="plain"), src) is None
+    filled = oai.give_skills(SandboxAgent(name="box", capabilities=[Shell()]), src)
+    assert filled is not None and isinstance(filled.capabilities[-1], TrellisSkills)
+    own = LocalDirLazySkillSource(source=LocalDir(src=Path("skills")))
+    native = SandboxAgent(name="box", capabilities=[Shell(), Skills(lazy_from=own)])
+    # the SDK's own skills, set up by you: as they are
+    assert oai.give_skills(native, src) is native
+    from trellis.harness.adapters.function import FunctionAdapter
+
+    assert FunctionAdapter().binds(None, ("load_skill",))  # its tools are the run's
 
 
 async def test_load_skill_takes_a_name_as_claudes_plugin_says_it() -> None:
@@ -807,6 +747,43 @@ async def test_load_skill_takes_a_name_as_claudes_plugin_says_it() -> None:
     has ``load_skill`` (a slot listing only some) may say the name so."""
     store = SkillStore()
     store.put("tone", "Be brief.", description="How we write.", files={"a.md": "A."})
-    tools = {t.name: t for t in await combine(store).tools(ADA).resolve()}
+    tools = {t.name: t for t in await module.SkillTools(combine(store)).resolve()}
     assert "Be brief." in await tools["load_skill"].run({"name": "trellis:tone"})
     assert await tools["load_skill"].run({"name": "trellis:tone", "path": "a.md"}) == "A."
+
+
+async def test_a_folder_is_read_again_only_when_something_in_it_changed(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A folder of thousands is listed for every run: unchanged, its times say so and no
+    ``SKILL.md`` is read again; a file written, added or removed is seen at once."""
+    import os
+
+    folder(tmp_path, "tone", "name: tone\ndescription: How we write.")
+    source = module.DirectorySource(tmp_path)
+    src = combine(source)
+    reads: list[str] = []
+    original = source._read
+
+    def counted(name: str) -> Any:
+        reads.append(name)
+        return original(name)
+
+    source._read = counted  # type: ignore[method-assign]
+    past = datetime.now(UTC).timestamp() - 60
+
+    def aged() -> None:
+        for path in (tmp_path, *tmp_path.rglob("*")):
+            os.utime(path, (past, past))
+
+    await asyncio.to_thread(aged)
+    loop = asyncio.get_running_loop()
+    clock = [loop.time()]
+    monkeypatch.setattr(loop, "time", lambda: clock[0])
+    await src.pinned()  # listed: read once
+    first = len(reads)
+    clock[0] += module.OUTSIDE_TTL_SECONDS + 1  # asked again, as the next run asks
+    assert list(await src.pinned()) == ["tone"] and len(reads) == first  # nothing changed
+    folder(tmp_path, "terse", "name: terse\ndescription: Shorter.")
+    clock[0] += module.OUTSIDE_TTL_SECONDS + 1
+    assert list(await src.pinned()) == ["terse", "tone"]

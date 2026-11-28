@@ -21,7 +21,7 @@ loop is the harness's. What it is built with:
   too (``middleware.PromptCache``, in Deep Agents' graph in its own one's place);
 * **Deep Agents, on purpose** — given ``backend=`` (its file tools on the graph's state, a disk, a
   store, a composite, or the run's sandbox: ``sandbox()``), a sub-agent of its own
-  (``subagents=``: the ``task`` tool), ``skills=``, ``memory_files=`` (its ``AGENTS.md``-style
+  (``subagents=``: the ``task`` tool), ``memory_files=`` (its ``AGENTS.md``-style
   memory) or ``permissions=``, it is ``create_deep_agent``: a large tool result saved as a file
   with a preview in its place, summarization near the window's end, prompt caching, and its
   tools and planning from the first call;
@@ -74,7 +74,6 @@ from trellis.harness.conversation import Mode
 from trellis.harness.gateways import routed_chat_model
 from trellis.harness.prompts import Stored
 from trellis.harness.removed import removed
-from trellis.harness.skills import skill_set
 
 log = logging.getLogger("trellis.models")
 
@@ -274,7 +273,6 @@ def ReAct(
     *,
     tools: Sequence[Any] = (),
     subagents: Sequence[Any] = (),
-    skills: Any = None,
     memory_files: list[str] | None = None,
     permissions: list[Any] | None = None,
     backend: Any = None,
@@ -291,7 +289,7 @@ def ReAct(
 ) -> Any:
     """A Deep Agents graph (``create_deep_agent``) — lean alone, its Deep Agents machinery
     offered once the run shows a long task; Deep Agents from the first step when a Deep Agents
-    capability is asked for: ``backend``, a sub-agent of its own, ``skills``, ``memory_files``,
+    capability is asked for: ``backend``, a sub-agent of its own, ``memory_files``,
     ``permissions`` — answering with ``system_prompt`` (its
     instructions: a string, or ``stored("name", **vars)``, a stored prompt of the gateway pinned
     for each run) and ``model`` (a model name, routed per call — Bifrost, else the provider's own
@@ -310,10 +308,9 @@ def ReAct(
     ``backend=sandbox()``, the run's own sandbox. Every run also has the MCP tools the virtual
     key allows and the memory tools.
 
-    ``skills`` is a skill source (``trellis.skills``: a store's skills, pinned per run, read by Deep
-    Agents' own skills middleware through a route of the backend), or Deep Agents' own skill source
-    paths. Deep Agents' own, passed as they are, any of them making it Deep Agents from its
-    first step:
+    Skills are the harness's to give (``Harness(skills=)``, ``h.wrap(skills=)``): its runs
+    get ``list_skills`` and ``load_skill``, its helpers too. Deep Agents' own, passed as they
+    are, any of them making it Deep Agents from its first step:
     ``memory_files`` (its ``memory``: ``AGENTS.md``-style files loaded into the instructions),
     ``permissions``, ``backend`` (``JournalBackend()``: the graph's state, kept in the run's
     journal); LangChain's: ``state_schema``, ``context_schema``, ``cache``. Its checkpoint is kept
@@ -343,7 +340,6 @@ def ReAct(
         system_prompt=None,
     )
     backend, files_backend = _backend(backend)
-    sourced = skill_set(skills)
     if effort is not None and not isinstance(model, str):
         raise ConfigurationError("effort is for a model name: set it on your own chat model")
     named = model if isinstance(model, str) else None
@@ -370,19 +366,14 @@ def ReAct(
     asked = _deep(
         backend=backend,
         native=native,
-        skills=skills,
         memory_files=memory_files,
         permissions=permissions,
     )
-    graph_backend, card = files_backend, _card(files_backend)
-    if sourced is not None:  # the skills a route of the backend, read by Deep Agents' own
-        fed = sourced.deep_agent(files_backend)
-        graph_backend, skills = fed["backend"], fed["skills"]
+    card = _card(files_backend)
     # Deep Agents' general-purpose helper, given as a sub-agent of the same name is (its own
-    # way to say what it is): the run's tools and the loop's guards, as any other of ReAct's,
-    # and the agent's skills, as Deep Agents gives the one it builds itself
+    # way to say what it is): the run's tools and the loop's guards, as any other of ReAct's
     general = _native(
-        {**GENERAL_PURPOSE_SUBAGENT, **({"skills": skills} if skills else {})},
+        dict(GENERAL_PURPOSE_SUBAGENT),
         call_timeout=call_timeout,
         max_steps=max_steps,
         max_repeats=max_repeats,
@@ -415,9 +406,9 @@ def ReAct(
         system_prompt=stored_prompt,
         held=held,
         planned=first,
-        files=first or outside or bool(skills) or bool(memory_files),
+        files=first or outside or bool(memory_files),
         summarization=(
-            _placed(create_summarization_middleware(profiled, graph_backend), PLACED)
+            _placed(create_summarization_middleware(profiled, files_backend), PLACED)
             if first
             else None
         ),
@@ -439,10 +430,9 @@ def ReAct(
         ],
         # Deep Agents' own dicts, as given, and its general-purpose helper unless one is named
         subagents=cast(Any, native if general["name"] in own_helpers else [general, *native]),
-        skills=skills,
         memory=memory_files,
         permissions=permissions,
-        backend=graph_backend,
+        backend=files_backend,
         response_format=response_format,
         state_schema=state_schema,
         context_schema=context_schema,
@@ -452,7 +442,7 @@ def ReAct(
     )
     _declared(
         graph,
-        backend=graph_backend,
+        backend=files_backend,
         outside=outside,
         helper_only=not native,
         kept=not asked,
@@ -543,13 +533,12 @@ def _deep(
     *,
     backend: Any,
     native: Sequence[Any],
-    skills: Any,
     memory_files: Sequence[str] | None,
     permissions: Sequence[Any] | None,
 ) -> bool:
     """Whether a Deep Agents capability is asked for — files on a backend, a sub-agent of its
-    own, skills, memory files, permissions — so ``ReAct`` is Deep Agents from its first step."""
-    return backend is not None or bool(native or skills or memory_files or permissions)
+    own, memory files, permissions — so ``ReAct`` is Deep Agents from its first step."""
+    return backend is not None or bool(native or memory_files or permissions)
 
 
 def _card(backend: Any) -> Any:

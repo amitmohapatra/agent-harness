@@ -505,8 +505,6 @@ class ClaudeAdapter(Keeps):
         """Claude Code's skills slot: a local plugin of the run's pinned skills
         (``skills.ClaudeSkills``, written for each query), its skills on (``skills="all"``
         unless the options name some)."""
-        if any(isinstance(p, skills.ClaudeSkills) for p in target.plugins):
-            return target
         plugin = skills.ClaudeSkills(given)
         return dataclasses.replace(
             target, plugins=[*target.plugins, plugin], skills=target.skills or "all"

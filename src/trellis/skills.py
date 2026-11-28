@@ -1,10 +1,10 @@
-"""Skill sources (``trellis.harness.skills``): where a team keeps its skills, fed to each
-framework's own skills slot.
+"""Skill sources (``trellis.harness.skills``): where a team keeps its skills, given to the
+harness once.
 
-    from trellis import skills
+    from trellis import Harness, skills
 
     src = skills.combine(skills.directory("skills"), skills.bifrost(), my_store)
-    agent = h.wrap(ReAct("You review SQL.", model, skills=src), id="reviewer")
+    h = Harness(skills=src)   # every agent it wraps; h.wrap(..., skills=other) for one
 """
 
 from __future__ import annotations

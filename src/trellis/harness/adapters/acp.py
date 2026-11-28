@@ -742,8 +742,7 @@ class ACPAgent:
     session mode it lists that asks before acting: :data:`GOVERNED_MODES`), ``model`` (a model
     name the gateway serves, where the agent's profile routes it), ``sandbox`` (``sandbox()``:
     the agent's shell commands and file writes go to the run's sandbox, :class:`Sandboxed`),
-    ``skills`` (a ``SkillSet``, ``**src.kimi()``: the run's pinned skills in the agent's own
-    skills folder, :class:`RunHome`), ``profile`` (what the harness knows of it:
+    ``profile`` (what the harness knows of it:
     :data:`KIMI`) and ``reads`` (folders besides ``cwd`` its shell may read without asking a
     person: ``governance.shell``)."""
 
@@ -754,7 +753,6 @@ class ACPAgent:
     mode: str | None = None
     model: str | None = None
     sandbox: Any = None
-    skills: Any = None
     profile: Profile | None = None
     reads: tuple[str, ...] = ()
 
@@ -773,7 +771,6 @@ def kimi(
     mcp_servers: Sequence[Mapping[str, Any]] = (),
     mode: str | None = None,
     sandbox: Any = None,
-    skills: Any = None,
     command: str = "kimi",
     reads: Sequence[str] = (),
 ) -> ACPAgent:
@@ -782,9 +779,8 @@ def kimi(
     ``KIMI_MODEL_*`` in ``env``), ``cwd`` where it works, ``env`` over this process's,
     ``mcp_servers`` of its own beside the harness's, ``mode`` its session mode (``"default"``
     or ``"plan"``), ``sandbox`` a ``sandbox()`` its ``Bash`` commands and file writes go to
-    (its reads do not: :class:`Sandboxed`), ``skills`` a ``SkillSet`` (``**src.kimi()``), its
-    skills for each run, ``command`` the ``kimi`` executable, ``reads`` folders besides
-    ``cwd`` a shell command may read without asking a person."""
+    (its reads do not: :class:`Sandboxed`), ``command`` the ``kimi`` executable, ``reads``
+    folders besides ``cwd`` a shell command may read without asking a person."""
     return ACPAgent(
         command=(command, "acp"),
         env=dict(env or {}),
@@ -793,7 +789,6 @@ def kimi(
         mode=mode,
         model=model,
         sandbox=sandbox,
-        skills=skills,
         profile=KIMI,
         reads=tuple(reads),
     )
@@ -905,9 +900,7 @@ class ACPAdapter(Keeps):
         """An agent whose profile names its home (Kimi's ``KIMI_CODE_HOME``): the run's pinned
         skills in its own skills folder (:meth:`RunHome.skills`); another ACP agent has no
         slot the harness knows."""
-        if target.profile is None or target.profile.home is None:
-            return None
-        return target if target.skills is not None else dataclasses.replace(target, skills=given)
+        return target if _homed(target) else None
 
     def asks(self, target: Any) -> bool:
         """An agent whose profile names its question tool (Kimi's ``AskUserQuestion``)."""
@@ -1069,7 +1062,7 @@ class ACPAdapter(Keeps):
             team, owner = {**os.environ, **target.env}, (runtime.tenant, runtime.user)
             homed = profile.homed(team, target.cwd or os.getcwd(), owner)
             target = dataclasses.replace(target, env={**target.env, profile.home: homed})
-        own = target.sandbox is not None or target.skills is not None
+        own = target.sandbox is not None or skills_of(target, runtime) is not None
         home = RunHome(target, runtime) if own else None
         boxed = Sandboxed(target, runtime, home) if home is not None and target.sandbox else None
         env = home.env() if home is not None else {**os.environ, **target.env}
@@ -1327,6 +1320,17 @@ def _follows(profile: Profile | None) -> bool:
     """Whether the harness can follow the agent's background work: it keeps a log the harness
     reads (its profile's ``usage``: Kimi's), which says what ACP does not."""
     return profile is not None and profile.usage is not None
+
+
+def _homed(target: ACPAgent) -> bool:
+    """Whether the agent's profile names its home: where its own skills folder is."""
+    return target.profile is not None and target.profile.home is not None
+
+
+def skills_of(target: ACPAgent, runtime: Runtime) -> Any:
+    """The skills a run writes into the agent's own skills folder: its agent's, where the
+    agent has a home the harness knows."""
+    return runtime.agent.skills if _homed(target) else None
 
 
 def given(target: ACPAgent, options: Mapping[str, Any]) -> ACPAgent:
@@ -2064,7 +2068,7 @@ class RunHome:
     its sessions and its skills) and a working directory, both kept across the run's attempts
     on this machine and removed with the run.
 
-    * **skills** (``ACPAgent(skills=...)``, ``**src.kimi()``): the run's pinned skills are
+    * **skills** (the agent's: ``Harness(skills=)``, ``h.wrap(skills=)``): the run's skills are
       written into the agent's own skills folder (``<home>/skills/<name>/SKILL.md`` and its
       files: ``skills.write_plugin``) before each attempt — the versions the run pinned, so a
       resume reads the same ones — beside the agent's own skills of its usual home, each linked
@@ -2127,13 +2131,14 @@ class RunHome:
         """The run's pinned skills, in the agent's skills folder (``<home>/skills``), and the
         agent's own skills of its usual home linked beside them (a name the run has is the
         run's)."""
-        if self.target.skills is None:
+        given = skills_of(self.target, self.runtime)
+        if given is None:
             return
         from trellis.harness import skills
 
         folder = self.agent_home / "skills"
         shutil.rmtree(folder, ignore_errors=True)  # an earlier attempt's
-        await skills.write_plugin(self.target.skills, self.agent_home)
+        await skills.write_plugin(given, self.agent_home)
         own = self.usual / "skills" if self.usual is not None else None
         if own is None or not own.is_dir():
             return

@@ -208,7 +208,7 @@ def test_a_run_home_of_an_agent_with_no_profile_keeps_the_environment(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     monkeypatch.setenv("SOME_SETTING", "kept")
-    target = acp.ACPAgent(command=("agent",), env={"OWN": "1"}, skills=object())
+    target = acp.ACPAgent(command=("agent",), env={"OWN": "1"})
     home = acp.RunHome(target, SimpleNamespace(run_id="run_home_test"))  # type: ignore[arg-type]
     env = home.env()
     assert env["SOME_SETTING"] == "kept" and env["OWN"] == "1"

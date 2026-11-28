@@ -215,6 +215,9 @@ class Keeps:
     def give_skills(self, target: Any, given: Any) -> Any | None:
         return None  # no skills slot the harness fills: the skill tools instead
 
+    def binds(self, target: Any, names: Sequence[str]) -> bool:
+        return True  # its tools are the run's, not fixed when it was built
+
 
 class Adapter(Protocol):
     name: ClassVar[str]
@@ -346,6 +349,11 @@ class Adapter(Protocol):
         is where a slot of its own holds skills already — or ``None`` where the framework has
         no slot the harness fills: its runs get ``list_skills`` and ``load_skill`` and are
         told the listing (``skills.give``)."""
+        ...
+
+    def binds(self, target: Any, names: Sequence[str]) -> bool:
+        """Whether ``target``, its tools fixed when it was built, runs a tool of one of
+        ``names`` (the skill tools bound from ``h.harness_tools()``)."""
         ...
 
 

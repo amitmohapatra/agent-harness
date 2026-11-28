@@ -53,7 +53,7 @@ from tests.live.conftest import (
 from tests.live.proof import RUN_SECONDS
 from tests.support.arm import arm, native_tools
 from tests.support.kimi import needs_kimi
-from trellis import Agent, Harness, Hooks, ReAct, Result, Runtime, deep_agent, kimi, middleware
+from trellis import Agent, Harness, Hooks, ReAct, Result, Runtime, kimi, middleware
 from trellis.contracts import ToolCall, ToolOutcome
 from trellis.harness.adapters.claude import PLAN_TOOL, SKILLS_SLOT
 from trellis.harness.gateways import routed_chat_model
@@ -61,7 +61,7 @@ from trellis.harness.history import Speaker
 from trellis.harness.middleware import RunCheckpointer
 from trellis.harness.plan_mode import PlanMode
 from trellis.harness.prompts import GatewayHeaders
-from trellis.harness.skills import LOAD_SKILL, SkillSet
+from trellis.harness.skills import LOAD_SKILL, SkillSet, SkillTools
 
 #: The most model turns an engine takes before it stops a model that keeps calling tools.
 MAX_TURNS: Final = 14
@@ -71,9 +71,9 @@ SYSTEM: Final = (
     "You are an operations assistant. Use your tools for every fact and every change; never "
     "invent a value. Be brief."
 )
-#: The calls that read a skill's instructions: the harness's tool, Deep Agents' ``read_file``
-#: of its skills route (``ReAct`` too), Claude Code's and Kimi Code's ``Skill``.
-SKILL_LOADS: Final = frozenset({LOAD_SKILL, "read_file", SKILLS_SLOT})
+#: The calls that read a skill's instructions: the harness's tool, Claude Code's and Kimi
+#: Code's ``Skill``.
+SKILL_LOADS: Final = frozenset({LOAD_SKILL, SKILLS_SLOT})
 
 
 @dataclass
@@ -90,10 +90,11 @@ class Kit:
 
     def sources(self, *, slot: bool, shell: bool = False) -> list[Any]:
         """The tool sources of an engine: the kit's, the two skill tools where the engine has
-        no skills ``slot``, and the sandbox's where it has no ``shell`` of its own."""
+        no skills ``slot`` (the run's, as ``h.harness_tools()`` binds them), and the sandbox's
+        where it has no ``shell`` of its own."""
         found = list(self.tools)
         if self.skills is not None and not slot:
-            found.append(self.skills.tools())
+            found.append(SkillTools())
         if self.box is not None and not shell:
             found.append(self.box.tools())
         return found
@@ -148,13 +149,12 @@ async def _react(h: Harness, kit: Kit, tmp: Path) -> Built:
     target = ReAct(
         system_prompt=kit.system,
         model=MODEL,
-        skills=kit.skills,
         backend=kit.box,
         max_steps=MAX_TURNS,
         middleware=[PlanMode()] if kit.plan else [],
     )
     plan = {"configurable": {"plan_mode": True}} if kit.plan else {}
-    return Built(target, kit.sources(slot=True, shell=True), plan)
+    return Built(target, kit.sources(slot=False, shell=True), plan)
 
 
 async def _langgraph(h: Harness, kit: Kit, tmp: Path) -> Built:
@@ -180,13 +180,13 @@ async def _middleware(h: Harness, kit: Kit, tmp: Path) -> Built:
 
 
 async def _deepagents(h: Harness, kit: Kit, tmp: Path) -> Built:
-    sources = kit.sources(slot=True, shell=True)
+    sources = kit.sources(slot=False, shell=True)
     graph = create_deep_agent(
         model=routed_chat_model(MODEL),
         tools=await native_tools(h, *sources, framework="deepagents"),
         system_prompt=kit.system,
         checkpointer=RunCheckpointer(),
-        **(deep_agent(kit.box, kit.skills) if kit.box or kit.skills else {}),
+        **(kit.box.deep_agent() if kit.box is not None else {}),
     )
     return Built(graph, sources, {"recursion_limit": 2 * MAX_TURNS + 1})
 
@@ -210,7 +210,7 @@ async def _claude(h: Harness, kit: Kit, tmp: Path) -> Built:
     home.mkdir()
     slot = [SKILLS_SLOT] if kit.skills is not None else []
     # plan mode: Claude Code's own, held by the harness (its plan written, then presented)
-    planning = {"permission_mode": "plan"} if kit.plan else {}
+    planning: dict[str, Any] = {"permission_mode": "plan"} if kit.plan else {}
     options = ClaudeAgentOptions(
         model=MODEL,
         system_prompt=kit.system,
@@ -219,7 +219,6 @@ async def _claude(h: Harness, kit: Kit, tmp: Path) -> Built:
         cwd=home,
         env=claude_cli_env(),
         **planning,
-        **(kit.skills.claude() if kit.skills is not None else {}),
     )
     return Built(options, kit.sources(slot=True))
 
@@ -238,12 +237,9 @@ async def _kimi(h: Harness, kit: Kit, tmp: Path) -> Built:
             "KIMI_MODEL_API_KEY": settings().llm_api_key or "none",
             "KIMI_MODEL_NAME": MODEL,
         }
-    skills = kit.skills.kimi() if kit.skills is not None else {}
     # plan mode: Kimi Code's own (its plan presented for review, a question with its options)
-    planning = {"mode": "plan"} if kit.plan else {}
-    return Built(
-        kimi(model=MODEL, cwd=str(work), env=env, **planning, **skills), kit.sources(slot=True)
-    )
+    planning: dict[str, Any] = {"mode": "plan"} if kit.plan else {}
+    return Built(kimi(model=MODEL, cwd=str(work), env=env, **planning), kit.sources(slot=True))
 
 
 BUILDS: Final[dict[str, Build]] = {
@@ -263,7 +259,7 @@ NEEDS: Final[dict[str, list[pytest.MarkDecorator]]] = {
     "kimi": [needs_model, needs_kimi],
 }
 #: The engines whose framework has a skills slot of its own (``docs/skills.md``).
-SLOTS: Final = ("react", "deepagents", "claude_agent_sdk", "kimi")
+SLOTS: Final = ("claude_agent_sdk", "kimi")
 
 
 def engines(*, only: Sequence[str] | None = None, without: Sequence[str] = ()) -> list[Any]:
@@ -357,6 +353,7 @@ async def made(
         hooks=[seen],
         run_timeout=RUN_SECONDS,
         without=without,
+        skills=kit.skills,
     )
     return Made(arm(wrapped, built.sources), seen, built.options)
 

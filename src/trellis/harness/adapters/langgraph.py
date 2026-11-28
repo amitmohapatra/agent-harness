@@ -111,6 +111,9 @@ from trellis.harness.runtime import DEFERRED, MARKER, Runtime, reason_of
 
 log = logging.getLogger("trellis.harness")
 
+#: The nodes of Deep Agents' skills middleware in a graph: its own skills mechanism.
+SKILLS_MIDDLEWARE: Final = "SkillsMiddleware."
+
 #: The journal key a graph's own ``interrupt(...)`` (not ``ask``) is filed under.
 FOREIGN: Final = "langgraph"
 #: The journal key of a ``HumanInTheLoopMiddleware`` pause (Deep Agents' ``interrupt_on``).
@@ -226,6 +229,16 @@ class LangGraphAdapter(Keeps):
         commands, or LangChain's shell (``own``); else ``none``."""
         found = {_code_of(t) for t in graph_tools(target)}
         return "default" if "default" in found else ("own" if "own" in found else "none")
+
+    def give_skills(self, target: Any, given: Any) -> Any | None:
+        """A graph with Deep Agents' own skills mechanism (built with ``deep_agent()``: its
+        ``/skills/`` route serves the calling run's skills) is its own slot; any other has
+        none: the skill tools instead."""
+        nodes = getattr(target, "nodes", None) or {}
+        return target if any(str(n).startswith(SKILLS_MIDDLEWARE) for n in nodes) else None
+
+    def binds(self, target: Any, names: Sequence[str]) -> bool:
+        return any(t.name in names for t in graph_tools(target))
 
     def give_shell(self, target: Any, shell: Callable[[], Any], says: str) -> bool | None:
         """A Deep Agents graph built with a backend that runs no command (its default: the

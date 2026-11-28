@@ -726,7 +726,7 @@ class Harness:
         tools = [*await box.tools(code_mode=False), *await self._pulled(tenant)]
         code = sandbox.given_code(self.settings.host_execution)
         # the calling run's skills (``skills.SkillTools``): a graph's tools are bound before it
-        given = await SkillTools(None, None).resolve() if self.skills is not None else []
+        given = await SkillTools().resolve() if self.skills is not None else []
         return convert("langchain", [*tools, *schedule_tools(), ask.offered(), *code, *given])  # type: ignore[no-any-return]
 
     async def _pull_tools(self, run_memory: RunMemory) -> list[Tool]:

@@ -58,7 +58,7 @@ if result.interrupt:  # Kimi asked to run a command that writes: a person approv
 The harness's tools — the MCP tools the Bifrost virtual key allows and, memory on, the memory
 tools — reach Kimi as one more MCP server (below); your own MCP servers go in `mcp_servers=`.
 
-`kimi(*, model=None, cwd=None, env=None, mcp_servers=(), mode=None, sandbox=None, skills=None,
+`kimi(*, model=None, cwd=None, env=None, mcp_servers=(), mode=None, sandbox=None,
 command="kimi", reads=())`:
 
 | Argument | What it is |
@@ -69,7 +69,6 @@ command="kimi", reads=())`:
 | `mcp_servers` | Kimi's own MCP servers, as ACP takes them: `{"name", "command", "args", "env"}` (stdio) or `{"type": "http", "name", "url", "headers"}`, beside the harness's — over HTTP for Kimi to offer their tools to its model ([below](#models-swarms-and-limits)) |
 | `mode` | Kimi's session mode for a session the run starts: `"default"` or `"plan"`. `"auto"` and `"yolo"` are refused: they approve on their own, and governance would see no call. Whatever is given, every session is set to ask ([below](#the-session-mode)) |
 | `sandbox` | `sandbox()`: Kimi's `Bash` and file writes go to the run's sandbox (below). Without one Kimi's shell runs on this machine as the service's user, **without the harness's isolation**; `TRELLIS_HOST_EXECUTION=deny` refuses it at `h.wrap` ([governance.md](../governance.md#commands-on-the-host)) |
-| `skills` | a skill set, `**src.kimi()`: the run's skills in Kimi's own skills folder (below) |
 | `reads` | folders besides `cwd` the run may read (its shell's commands run unasked either way: [who decides what](#who-decides-what)) |
 
 ## What is automatic
@@ -149,7 +148,7 @@ The run's user decides only the actions taken in their name; the rest is the dep
   environment of `PATH`, `LANG`, `LC_ALL`, `TZ` and your `env` only — no secret of this machine's
   — and each sandboxed run says on its stream that reads are not isolated (`acp_sandbox`). To
   isolate reads, run the harness itself in a container.
-* **Skills:** `kimi(**src.kimi())` — the run's pinned skills ([skills.md](../skills.md)) are
+* **Skills:** from `Harness(skills=)` / `h.wrap(skills=)` — the run's pinned skills ([skills.md](../skills.md)) are
   written into Kimi's own skills folder (`$KIMI_CODE_HOME/skills/<name>/SKILL.md` and its files)
   in a home of the run's own, before each attempt; Kimi lists them to its model and loads one
   with its `Skill` tool. Your Kimi configuration and login (`config.toml`, `credentials`), your

@@ -407,8 +407,8 @@ async def test_a_skill_kimi_loads_is_decided_by_governance(
     endpoint.plan = [("Skill", {"skill": "sql-review"})]
     rules = {"Skill": Rule(risk="irreversible")} if asks else {}
     async with with_governance(Harness(config=HOST_ALLOWED), Governance(FakeCatalog(rules))) as h:
-        target = kimi_target(endpoint, tmp_path, **combine(store).kimi())
-        agent = h.wrap(target, id=f"kimi-skill-{asks}")
+        target = kimi_target(endpoint, tmp_path)
+        agent = h.wrap(target, id=f"kimi-skill-{asks}", skills=combine(store))
         events = [e async for e in agent.stream("review my SQL", user="u1")]
         finished = events[-1]
         if asks:
@@ -1501,8 +1501,10 @@ async def test_kimi_reads_the_runs_skills(
 
     store = SkillStore()
     store.put("sql-review", "Check every JOIN.", description="Reviews SQL queries for joins.")
-    target = kimi_target(endpoint, tmp_path, **combine(store).kimi())
-    done = await harness.wrap(target, id="kimi-skills").run("review", user="ada")
+    target = kimi_target(endpoint, tmp_path)
+    done = await harness.wrap(target, id="kimi-skills", skills=combine(store)).run(
+        "review", user="ada"
+    )
     assert done.status is RunStatus.SUCCESS, done.error
     sent = json.dumps(endpoint.requests[0])
     assert "sql-review" in sent and "Reviews SQL queries for joins." in sent
@@ -1524,8 +1526,10 @@ async def test_kimis_own_skills_and_instructions_stay_beside_the_runs_skills(
     (tmp_path / "kimi-home" / "AGENTS.md").write_text("Answer in metric units.\n")
     store = SkillStore()
     store.put("sql-review", "Check every JOIN.", description="Reviews SQL queries for joins.")
-    target = kimi_target(endpoint, tmp_path, **combine(store).kimi())
-    done = await harness.wrap(target, id="kimi-own-skills").run("review", user="ada")
+    target = kimi_target(endpoint, tmp_path)
+    done = await harness.wrap(target, id="kimi-own-skills", skills=combine(store)).run(
+        "review", user="ada"
+    )
     assert done.status is RunStatus.SUCCESS, done.error
     sent = json.dumps(endpoint.requests[0])
     assert "Reviews SQL queries for joins." in sent and "How we write." in sent
@@ -1545,8 +1549,8 @@ async def test_a_conversations_next_turn_continues_kimis_session_when_its_runs_h
 
     store = SkillStore()
     store.put("sql-review", "Check every JOIN.", description="Reviews SQL queries for joins.")
-    target = kimi_target(endpoint, tmp_path, **combine(store).kimi())
-    agent = harness.wrap(target, id="kimi-chat")
+    target = kimi_target(endpoint, tmp_path)
+    agent = harness.wrap(target, id="kimi-chat", skills=combine(store))
     first = await agent.run("My order is o-17.", user="ada", thread="chat")
     assert first.status is RunStatus.SUCCESS, first.error
     events = [e async for e in agent.stream("Which order was it?", user="ada", thread="chat")]

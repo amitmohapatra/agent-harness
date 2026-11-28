@@ -22,34 +22,32 @@ from agents.sandbox.types import User
 from pydantic import ConfigDict, Field
 
 from trellis.contracts import ToolError
-from trellis.harness.skills import SKILL_MD, Scope, SkillSet
+from trellis.harness.skills import SKILL_MD, SkillSet
 
 #: The ``status`` of a skill ``load_skill`` could not load (``"loaded"`` is the SDK's own).
 UNAVAILABLE: Final = "unavailable"
 
 
 class TrellisSkillSource(LazySkillSource):
-    """A lazy skill source over a :class:`SkillSet`: the run's pinned skills (or
-    ``scope``'s)."""
+    """A lazy skill source over a :class:`SkillSet`: the run's skills, as its slot lists them."""
 
     model_config = ConfigDict(arbitrary_types_allowed=True)
 
     #: the set itself: shared, never copied or dumped (the SDK dumps a capability's fields
     #: to name the agent)
     skills: SkillSet = Field(exclude=True)
-    scope: Scope | None = None
 
     async def prepare(self) -> None:
         """Pin the skills (the run's: its journal's on a resume) and choose those the slot lists
         (``SkillSet.in_slot``) before they are listed."""
-        await self.skills.in_slot(self.scope)
+        await self.skills.in_slot()
 
     def list_skill_metadata(
         self, *, skills_path: str, source_grants: tuple[Any, ...] = ()
     ) -> list[SkillMetadata]:
         return [
             SkillMetadata(name=c.name, description=c.description, path=Path(skills_path) / c.name)
-            for c in self.skills.in_slot_now(self.scope).values()
+            for c in self.skills.in_slot_now().values()
         ]
 
     async def load_skill(
@@ -63,9 +61,9 @@ class TrellisSkillSource(LazySkillSource):
         skills = self.skills
         loaded = {"skill_name": skill_name, "path": f"{skills_path}/{skill_name}"}
         try:
-            files = {SKILL_MD: await skills.full_text(skill_name, self.scope)}
-            for path in (await skills.document(skill_name, self.scope)).files:
-                files[path] = await skills.read_file(skill_name, path, self.scope)
+            files = {SKILL_MD: await skills.full_text(skill_name)}
+            for path in (await skills.document(skill_name)).files:
+                files[path] = await skills.read_file(skill_name, path)
         except ToolError as exc:
             # answered, not raised: the SDK's ``load_skill`` tool has no error function, so an
             # error raised here ends its run; the model reads why and the run goes on
@@ -87,6 +85,7 @@ class TrellisSkills(Skills):
         return await super().instructions(manifest)
 
 
-def capability(skills: SkillSet, scope: Scope | None) -> TrellisSkills:
-    """``skills`` as the SDK's ``Skills`` capability, loaded lazily."""
-    return TrellisSkills(lazy_from=TrellisSkillSource(skills=skills, scope=scope))
+def capability(skills: SkillSet) -> TrellisSkills:
+    """``skills`` as the SDK's ``Skills`` capability, loaded lazily: what the harness adds to a
+    ``SandboxAgent`` given skills (``Adapter.give_skills``)."""
+    return TrellisSkills(lazy_from=TrellisSkillSource(skills=skills))

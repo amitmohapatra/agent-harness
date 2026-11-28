@@ -1,9 +1,9 @@
-"""Skill sources in harness runs, through each framework's own skills slot: ``ReAct`` and a Deep
-Agent (Deep Agents' skills middleware, the skills a route of the backend — with a sandbox
-too), Claude (a local plugin written per run), the OpenAI Agents SDK (its ``Skills``
-capability) and an engine with none (``list_skills``/``load_skill``). Per run: the run's scope,
-the versions pinned in its journal (a resume uses them after an edit), an edit from the next
-run, a deleted skill and a source that is down failing soft, two tenants and two users apart."""
+"""Skill sources in harness runs, given once (``Harness(skills=)``, ``h.wrap(skills=)``): ``ReAct``
+and a Deep Agent (``list_skills``/``load_skill``, with a sandbox too, and for their helpers),
+Claude (a local plugin written per run), the OpenAI Agents SDK (its ``Skills`` capability) and
+a function. Per run: the run's scope, the versions pinned in its journal (a resume uses them
+after an edit), an edit from the next run, a deleted skill and a source that is down failing
+soft, two tenants and two users apart."""
 
 from __future__ import annotations
 
@@ -22,11 +22,13 @@ from tests.support.memory import FakeMemoryService
 from tests.support.planned import PlannedModel
 from tests.support.sandbox import FakeSandboxes
 from tests.support.skills import SkillStore, kept_apart
-from trellis import Harness, ReAct, Runtime, Settings, deep_agent, sandbox, skills, tool
+from trellis import Harness, ReAct, Runtime, Settings, deep_agent, sandbox, tool
 from trellis.contracts import RunEventType, RunStatus
-from trellis.harness.skills import SKILLS_ROOT, UNAVAILABLE, combine
+from trellis.harness.adapters import convert
+from trellis.harness.skills import UNAVAILABLE, SkillTools, combine
+from trellis.harness.tools.sources import as_source
 
-SKILL = f"{SKILLS_ROOT}sql-review/SKILL.md"
+LOAD = ("load_skill", {"name": "sql-review"})
 
 
 def store_with(body: str = "Check every JOIN.", **kwargs: Any) -> SkillStore:
@@ -35,9 +37,9 @@ def store_with(body: str = "Check every JOIN.", **kwargs: Any) -> SkillStore:
     return store
 
 
-def read_skill(path: str = SKILL) -> ScriptedChatModel:
-    """A model that reads ``path`` with Deep Agents' ``read_file``, then answers."""
-    return ScriptedChatModel(turns=[("read_file", {"file_path": path, "limit": 1000}), "read"])
+def read_skill() -> ScriptedChatModel:
+    """A model that loads the skill with ``load_skill``, then answers."""
+    return ScriptedChatModel(turns=[LOAD, "read"])
 
 
 def tool_said(model: ScriptedChatModel) -> str:
@@ -45,6 +47,11 @@ def tool_said(model: ScriptedChatModel) -> str:
     return "\n".join(
         str(m.content) for call in model.seen for m in call if type(m).__name__ == "ToolMessage"
     )
+
+
+def first_said(model: ScriptedChatModel, call: int = 0) -> str:
+    """Everything one model call was sent."""
+    return "\n".join(str(m.content) for m in model.seen[call])
 
 
 def events_of(events: list[Any], name: str) -> list[dict[str, Any]]:
@@ -60,16 +67,15 @@ def warnings_of(events: list[Any]) -> list[str]:
 
 
 # --------------------------------------------------------------------------- ReAct
-async def test_react_reads_a_skill_through_deep_agents_own_skills_slot(harness: Harness) -> None:
+async def test_react_is_told_and_loads_a_skill_given_on_wrap(harness: Harness) -> None:
     store = store_with()
     model = read_skill()
-    agent = harness.wrap(ReAct("You review SQL.", model, skills=combine(store)), id="reviewer")
+    agent = harness.wrap(ReAct("You review SQL.", model), id="reviewer", skills=combine(store))
     events = [e async for e in agent.stream("review this", user="ada")]
     assert events[-1].data.get("result") == "read"
     said = tool_said(model)
     assert "Check every JOIN." in said and 'description: "Reviews SQL."' in said
-    system = str(model.seen[0][0].content)
-    assert "sql-review" in system and "Reviews SQL." in system  # Deep Agents' own listing
+    assert "- sql-review: Reviews SQL." in first_said(model)  # told before its first call
     assert [e.get("versions") for e in events_of(events, "skills")] == [{"sql-review": "t1"}]
 
 
@@ -82,15 +88,8 @@ async def test_an_edit_applies_from_the_next_run_and_a_resume_keeps_the_pinned_v
         return f"published {text}"
 
     store = store_with("Version one.")
-    model = ScriptedChatModel(
-        turns=[
-            ("read_file", {"file_path": SKILL, "limit": 1000}),
-            ("publish", {"text": "x"}),
-            ("read_file", {"file_path": SKILL, "limit": 1000}),
-            "done",
-        ]
-    )
-    agent = arm(harness.wrap(ReAct("s", model, skills=combine(store)), id="pinned"), [publish])
+    model = ScriptedChatModel(turns=[LOAD, ("publish", {"text": "x"}), LOAD, "done"])
+    agent = harness.wrap(ReAct("s", model, tools=[publish]), id="pinned", skills=combine(store))
     paused = await agent.run("go", user="ada")
     assert paused.status is RunStatus.PAUSED and paused.interrupt is not None, paused.error
     store.put("sql-review", "Version two.")  # edited while the run waits
@@ -98,7 +97,7 @@ async def test_an_edit_applies_from_the_next_run_and_a_resume_keeps_the_pinned_v
     assert done.answer == "done", done.error
     said = tool_said(model)
     assert said.count("Version one.") >= 2 and "Version two." not in said  # the run's version
-    model.turns = [("read_file", {"file_path": SKILL, "limit": 1000}), "again"]
+    model.turns = [LOAD, "again"]
     model.seen.clear()
     assert (await agent.run("go", user="ada")).answer == "again"
     assert "Version two." in tool_said(model)  # the next run reads the edit
@@ -109,12 +108,8 @@ async def test_a_skill_deleted_mid_run_fails_soft_and_is_gone_from_the_next(
 ) -> None:
     store = store_with()
     store.put("tone", "Be brief.", description="How we write.")
-    model = ScriptedChatModel(
-        turns=[("ls", {"path": SKILLS_ROOT}), ("read_file", {"file_path": SKILL}), "soft"]
-    )
-
-    src = combine(store)
-    agent = harness.wrap(ReAct("s", model, skills=src), id="deleted")
+    model = ScriptedChatModel(turns=[("list_skills", {}), LOAD, "soft"])
+    agent = harness.wrap(ReAct("s", model), id="deleted", skills=combine(store))
 
     original = store.load
 
@@ -126,8 +121,9 @@ async def test_a_skill_deleted_mid_run_fails_soft_and_is_gone_from_the_next(
     events = [e async for e in agent.stream("go", user="ada")]
     assert events[-1].data.get("result") == "soft"  # the run went on
     assert any("sql-review" in w and "cannot be read" in w for w in warnings_of(events))
+    assert "cannot be read" in tool_said(model)  # the model read why
     store.load = original  # type: ignore[method-assign]
-    model.turns = [("ls", {"path": SKILLS_ROOT}), "listed"]
+    model.turns = [("list_skills", {}), "listed"]
     model.seen.clear()
     assert (await agent.run("go", user="ada")).answer == "listed"
     listing = tool_said(model)
@@ -139,18 +135,20 @@ async def test_a_source_that_is_down_stands_at_its_last_listing_and_never_fails_
 ) -> None:
     store = store_with()
     model = read_skill()
-    agent = harness.wrap(ReAct("s", model, skills=combine(store)), id="down")
+    agent = harness.wrap(ReAct("s", model), id="down", skills=combine(store))
     assert (await agent.run("go", user="ada")).answer == "read"
     store.down = True
-    model.turns, model.seen = [("ls", {"path": SKILLS_ROOT}), "still"], []
+    model.turns, model.seen = [("list_skills", {}), "still"], []
     events = [e async for e in agent.stream("go", user="ada")]
     assert events[-1].data.get("result") == "still"
     assert "sql-review" in tool_said(model)  # the last listing stands
     assert any("could not be read" in w and "last listing stands" in w for w in warnings_of(events))
     never = SkillStore("never")
     never.down = True
-    fresh = harness.wrap(ReAct("s", ScriptedChatModel(turns=["ok"]), skills=never), id="never")
+    plain = ScriptedChatModel(turns=["ok"])
+    fresh = harness.wrap(ReAct("s", plain), id="never", skills=never)
     assert (await fresh.run("go", user="ada")).answer == "ok"  # nothing listed, no failure
+    assert "## Skills" not in first_said(plain)
 
 
 async def test_two_tenants_and_two_users_each_get_their_own(
@@ -161,7 +159,7 @@ async def test_two_tenants_and_two_users_each_get_their_own(
 
     async def seen(store: SkillStore, tenant: str, user: str) -> str:
         model = read_skill()
-        agent = harness.wrap(ReAct("s", model, skills=combine(store)), id=f"r-{tenant}-{user}")
+        agent = harness.wrap(ReAct("s", model), id=f"r-{tenant}-{user}", skills=combine(store))
         result = await agent.run("go", user=user, tenant=tenant)
         assert result.answer == "read", result.error
         return tool_said(model)
@@ -170,62 +168,67 @@ async def test_two_tenants_and_two_users_each_get_their_own(
     await harness.aclose()
 
 
-async def test_reacts_general_purpose_helper_reads_the_runs_skills(harness: Harness) -> None:
-    """Deep Agents gives its general-purpose helper the agent's skills (its own skills
-    middleware); ``ReAct``'s helper keeps that: handed a task, it is told the run's skills and
-    reads one through the same route. A helper of a run without skills is told none."""
+async def test_reacts_general_purpose_helper_lists_and_loads_the_runs_skills(
+    harness: Harness,
+) -> None:
+    """Handed a task, ``ReAct``'s general-purpose helper has the run's skill tools: it lists
+    the skills and loads one. A helper of a run without skills has none."""
     model = ScriptedChatModel(
         turns=[
             ("task", {"description": "review the query", "subagent_type": "general-purpose"}),
-            ("read_file", {"file_path": SKILL, "limit": 1000}),
+            ("list_skills", {}),
+            LOAD,
             "reviewed",
             "done",
         ]
     )
-    agent = harness.wrap(ReAct("s", model, skills=combine(store_with())), id="helped")
+    agent = harness.wrap(ReAct("s", model), id="helped", skills=combine(store_with()))
     result = await agent.run("go", user="ada")
     assert result.answer == "done", result.error
-    helper = model.seen[1]  # the helper's first model call
-    assert "Reviews SQL." in str(helper[0].content)  # Deep Agents' listing of the run's skills
-    assert "Check every JOIN." in tool_said(model)
+    said = tool_said(model)
+    assert "- sql-review: Reviews SQL." in said and "Check every JOIN." in said
     plain = ScriptedChatModel(
         turns=[("task", {"description": "x", "subagent_type": "general-purpose"}), "ok", "done"]
     )
     alone = harness.wrap(ReAct("s", plain, backend=sandbox(FakeSandboxes())), id="plain")
     assert (await alone.run("go", user="ada")).answer == "done"
-    assert "Reviews SQL." not in str(plain.seen[1][0].content)
+    assert "Reviews SQL." not in first_said(plain, 1)
 
 
 async def test_react_with_a_sandbox_and_skills_works_in_both(harness: Harness) -> None:
     provider = FakeSandboxes()
-    model = ScriptedChatModel(
-        turns=[
-            ("read_file", {"file_path": SKILL, "limit": 1000}),
-            ("execute", {"command": "echo ran"}),
-            "both",
-        ]
-    )
-    target = ReAct("s", model, backend=sandbox(provider), skills=combine(store_with()))
-    result = await harness.wrap(target, id="both").run("go", user="ada")
+    model = ScriptedChatModel(turns=[LOAD, ("execute", {"command": "echo ran"}), "both"])
+    target = ReAct("s", model, backend=sandbox(provider))
+    agent = harness.wrap(target, id="both", skills=combine(store_with()))
+    result = await agent.run("go", user="ada")
     assert result.answer == "both", result.error
     assert "Check every JOIN." in tool_said(model) and provider.commands == ["echo ran"]
 
 
-# --------------------------------------------------------------------------- Deep Agents
-async def test_a_deep_agent_of_your_own_takes_a_sandbox_and_skills_in_one_backend(
+async def test_with_hundreds_of_skills_react_is_told_the_capped_listing_not_every_one(
     harness: Harness,
 ) -> None:
+    """On the one route ``ReAct`` is told at most the listing's cap: no longer every skill's
+    description in its instructions (44k characters for 301), nor a load of each per run."""
+    store = SkillStore()
+    for n in range(300):
+        store.put(f"skill-{n:03d}", "x", description=f"Handles case {n} of the ledger rules.")
+    model = ScriptedChatModel(turns=["ok"])
+    agent = harness.wrap(ReAct("You work.", model), id="many", skills=combine(store))
+    assert (await agent.run("go", user="ada")).status is RunStatus.SUCCESS
+    said = first_said(model)
+    assert len(said) < 12_000 and said.count("- skill-") < 300 and store.loads == []
+
+
+# --------------------------------------------------------------------------- Deep Agents
+async def test_a_deep_agent_of_your_own_takes_a_sandbox_and_the_harnesss_skills() -> None:
     provider = FakeSandboxes()
-    model = ScriptedChatModel(
-        turns=[
-            ("read_file", {"file_path": SKILL, "limit": 1000}),
-            ("execute", {"command": "echo ran"}),
-            "both",
-        ]
-    )
-    src = skills.combine(store_with())
-    graph = create_deep_agent(model=model, **deep_agent(sandbox(provider), src))
-    result = await harness.wrap(graph, id="deep").run("go", user="ada")
+    model = ScriptedChatModel(turns=[LOAD, ("execute", {"command": "echo ran"}), "both"])
+    async with Harness(skills=combine(store_with())) as h:
+        graph = create_deep_agent(
+            model=model, tools=await h.harness_tools(), **sandbox(provider).deep_agent()
+        )
+        result = await h.wrap(graph, id="deep").run("go", user="ada")
     assert result.answer == "both", result.error
     assert "Check every JOIN." in tool_said(model) and provider.commands == ["echo ran"]
 
@@ -233,68 +236,66 @@ async def test_a_deep_agent_of_your_own_takes_a_sandbox_and_skills_in_one_backen
 @pytest.mark.usefixtures(
     "writes_unasked"
 )  # not about the write's approval (it asks: test_approval_rule)
-async def test_a_sandboxs_files_are_governed_beside_the_skills_route(harness: Harness) -> None:
-    """SEC: the documented recipe, a sandbox and the run's skills in one backend. A read of
-    the skills route is a call of the run — recorded, a read, never asked; a file written to
-    the sandbox is a write of the run, governed and recorded, as on the sandbox alone."""
+async def test_a_sandboxs_files_are_governed_beside_the_skill_tools() -> None:
+    """SEC: a sandbox and the run's skills on a Deep Agent of your own. A skill loaded is a
+    call of the run — recorded, a read, never asked; a file written to the sandbox is a write
+    of the run, governed and recorded, as on the sandbox alone."""
     provider = FakeSandboxes()
     model = ScriptedChatModel(
         turns=[
-            ("read_file", {"file_path": SKILL, "limit": 1000}),
+            LOAD,
             ("write_file", {"file_path": "/work/out.md", "content": "made"}),
             ("execute", {"command": "echo ran"}),
             "both",
         ]
     )
-    src = skills.combine(store_with())
-    graph = create_deep_agent(model=model, **deep_agent(sandbox(provider), src))
-    events = [e async for e in harness.wrap(graph, id="deep").stream("go", user="ada")]
+    async with Harness(skills=combine(store_with())) as h:
+        graph = create_deep_agent(
+            model=model, tools=await h.harness_tools(), **sandbox(provider).deep_agent()
+        )
+        events = [e async for e in h.wrap(graph, id="deep").stream("go", user="ada")]
     assert events[-1].data["result"] == "both"
     ended = [
         (e.data["tool"], e.data["status"])
         for e in events
         if e.type is RunEventType.TOOL_CALL_RESULT
     ]
-    assert ended == [("read_file", "ok"), ("write_file", "ok"), ("execute", "ok")]
+    assert ended == [("load_skill", "ok"), ("write_file", "ok"), ("execute", "ok")]
     assert "Check every JOIN." in tool_said(model)
 
 
 @pytest.mark.parametrize("built", ["react", "deep-agent"])
-async def test_reading_a_skill_is_a_recorded_read_of_the_run_never_asked(
+async def test_loading_a_skill_is_a_recorded_read_of_the_run_never_asked(
     memory_service: FakeMemoryService, built: str
 ) -> None:
-    """SKILL-REC-1. ``read_file`` of a ``SKILL.md`` through the ``/skills/`` route (``ReAct``,
-    Deep Agents with the skills alone) is an action of the run: on its stream under its run,
-    at a time, of its user, and in memory's record of its tool calls — governed as a read, so
-    a governance that asks before every write asks nothing. A file of the graph's own state
-    stays its scratch (no call of the run)."""
+    """SKILL-REC-1. ``load_skill`` (``ReAct``, a Deep Agent binding the harness's tools) is an
+    action of the run: on its stream under its run, at a time, of its user, and in memory's
+    record of its tool calls — governed as a read, so a governance that asks before every
+    write asks nothing. A file of the graph's own state stays its scratch (no call of the
+    run)."""
     model = ScriptedChatModel(
-        turns=[
-            ("read_file", {"file_path": SKILL, "limit": 1000}),
-            ("write_file", {"file_path": "/notes.md", "content": "draft"}),
-            "read",
-        ]
+        turns=[LOAD, ("write_file", {"file_path": "/notes.md", "content": "draft"}), "read"]
     )
-    src = skills.combine(store_with(owner="acme"))  # the tenant memory's key names
-    target = (
-        ReAct("s", model, skills=src)
-        if built == "react"
-        else create_deep_agent(model=model, **src.deep_agent())
-    )
-    async with Harness(config=Settings(), memory=memory_service.client()) as h:
+    src = combine(store_with(owner="acme"))  # the tenant memory's key names
+    async with Harness(config=Settings(), memory=memory_service.client(), skills=src) as h:
+        target = (
+            ReAct("s", model, backend=None, memory_files=["/AGENTS.md"])
+            if built == "react"
+            else create_deep_agent(model=model, tools=await h.harness_tools())
+        )
         agent = h.wrap(target, id=f"skill-read-{built}")
         events = [e async for e in agent.stream("review my SQL", user="ada", thread="t1")]
         finished = events[-1]
         assert finished.data["result"] == "read", finished.data
         assert not [e for e in events if e.type is RunEventType.INTERRUPT]
         [read] = [e for e in events if e.type is RunEventType.TOOL_CALL_RESULT]
-        assert read.data["tool"] == "read_file" and read.data["status"] == "ok"
+        assert read.data["tool"] == "load_skill" and read.data["status"] == "ok"
         assert read.run_id == finished.run_id and read.timestamp is not None
         record = await h.runs.get(finished.run_id)
         assert record is not None and record.user_id == "ada"
         await h.writes.drain()
     recorded = [c.body for c in memory_service.named("record_tool")]
-    assert [b["tool"] for b in recorded] == ["read_file"]
+    assert [b["tool"] for b in recorded] == ["load_skill"]
     assert "Check every JOIN." in tool_said(model)
 
 
@@ -304,20 +305,27 @@ async def test_claude_reads_the_runs_skills_as_a_local_plugin_written_for_the_ru
     harness: Harness, tmp_path: Path
 ) -> None:
     store = store_with(files={"rules.md": "No SELECT *."})
-    src = combine(store)
-    options, _ = await BUILDERS["claude_agent_sdk"](harness, [], tmp_path, [])
-    from dataclasses import replace
+    store.put("gone", "x", description="Gone by the time it is written.")
+    original = store.load
 
-    options = replace(options, **src.claude())
+    async def load(name: str, version: str, scope: Any) -> Any:
+        if name == "gone":  # pinned, then gone from the store: left out of the plugin
+            raise LookupError("deleted")
+        return await original(name, version, scope)
+
+    store.load = load  # type: ignore[method-assign]
+    options, _ = await BUILDERS["claude_agent_sdk"](harness, [], tmp_path, [])
     record = Path(options.env["FAKE_CLAUDE_RECORD"])
-    result = await harness.wrap(options, id="claude").run("go", user="ada")
+    agent = harness.wrap(options, id="claude", skills=combine(store))
+    result = await agent.run("go", user="ada")
     assert result.status is RunStatus.SUCCESS, result.error
     [(folder, files)] = json.loads(await asyncio.to_thread(record.read_text))["plugins"].items()
     assert json.loads(files[".claude-plugin/plugin.json"])["name"] == "trellis"
     assert "Check every JOIN." in files["skills/sql-review/SKILL.md"]
     assert files["skills/sql-review/rules.md"] == "No SELECT *."
+    assert not any(p.startswith("skills/gone/") for p in files)
     assert not await asyncio.to_thread(Path(folder).exists)  # removed when the query ended
-    assert options.skills == "all"
+    assert agent.target.skills == "all" and options.skills is None  # yours, as you built it
 
 
 @pytest.mark.host_execution
@@ -326,7 +334,6 @@ async def test_a_resumed_claude_run_finds_its_skills_where_they_were(
 ) -> None:
     """Claude's session holds the paths of the skill files it was shown; a run resumed after a
     pause continues that session, so its plugin is written where it was (and removed again)."""
-    from dataclasses import replace
 
     @tool(side_effects="irreversible")
     def publish(text: str) -> str:
@@ -336,13 +343,12 @@ async def test_a_resumed_claude_run_finds_its_skills_where_they_were(
     src = combine(store_with(files={"rules.md": "No SELECT *."}))
     plan = [("publish", {"text": "x"})]
     options, _ = await BUILDERS["claude_agent_sdk"](harness, [], tmp_path, plan)
-    options = replace(options, **src.claude())
     record = Path(options.env["FAKE_CLAUDE_RECORD"])
 
     def started() -> dict[str, dict[str, str]]:
         return json.loads(record.read_text())["plugins"]
 
-    agent = arm(harness.wrap(options, id="claude-resumed"), [publish])
+    agent = arm(harness.wrap(options, id="claude-resumed", skills=src), [publish])
     paused = await agent.run("go", user="ada")
     assert paused.status is RunStatus.PAUSED and paused.interrupt is not None, paused.error
     [first] = await asyncio.to_thread(started)
@@ -361,8 +367,6 @@ async def test_claudes_plugin_holds_each_tenants_and_users_own_skills(
     memory_service: FakeMemoryService, tmp_path: Path
 ) -> None:
     """SEC: the plugin written for a Claude run holds the skills of that run's tenant and user."""
-    from dataclasses import replace
-
     memory_service.tenant = None  # a platform key: each run names its tenant
     harness = Harness(config=Settings(), memory=memory_service.client())
 
@@ -370,8 +374,7 @@ async def test_claudes_plugin_holds_each_tenants_and_users_own_skills(
         folder = tmp_path / f"{tenant}-{user}"
         await asyncio.to_thread(folder.mkdir)
         options, _ = await BUILDERS["claude_agent_sdk"](harness, [], folder, [])
-        options = replace(options, **combine(store).claude())
-        agent = harness.wrap(options, id=f"c-{tenant}-{user}")
+        agent = harness.wrap(options, id=f"c-{tenant}-{user}", skills=combine(store))
         result = await agent.run("go", user=user, tenant=tenant)
         assert result.status is RunStatus.SUCCESS, result.error
         record = Path(options.env["FAKE_CLAUDE_RECORD"])
@@ -399,12 +402,12 @@ async def test_an_openai_sandbox_agent_loads_a_skill_into_its_sandbox(harness: H
         name="box",
         instructions="Work.",
         model=PlannedModel(plan),
-        capabilities=[*Capabilities.default(), src.openai()],
+        capabilities=Capabilities.default(),
     )
     config = RunConfig(sandbox=SandboxRunConfig(client=UnixLocalSandboxClient()))
     # the sandbox's own tools are governed as the agent's: their risk said in the catalog
     governed = declaring(harness, load_skill="read", exec_command="read")
-    agent = governed.wrap(target, id="oai", framework_options={"run_config": config})
+    agent = governed.wrap(target, id="oai", framework_options={"run_config": config}, skills=src)
     result = await agent.run("review", user="ada")
     assert result.status is RunStatus.SUCCESS, result.error
     assert "Check every JOIN." in str(result.answer) and "No SELECT *." in str(result.answer)
@@ -435,11 +438,13 @@ async def test_an_openai_sandbox_agent_reads_why_a_skill_cannot_be_loaded_and_go
     )
     target = SandboxAgent(
         name="box", instructions="Work.", model=model,
-        capabilities=[Shell(), combine(store).openai()],
+        capabilities=[Shell()],
     )  # fmt: skip
     config = RunConfig(sandbox=SandboxRunConfig(client=UnixLocalSandboxClient()))
     governed = declaring(harness, load_skill="read")
-    agent = governed.wrap(target, id="oai-gone", framework_options={"run_config": config})
+    agent = governed.wrap(
+        target, id="oai-gone", framework_options={"run_config": config}, skills=combine(store)
+    )
     events = [e async for e in agent.stream("review", user="ada")]
     assert events[-1].error is None, events[-1].error
     assert "no skill 'nope'" in str(events[-1].data.get("result"))  # the last result it read
@@ -476,10 +481,13 @@ async def test_an_openai_sandbox_agent_loads_each_tenants_and_users_own_skill(
         )
         target = SandboxAgent(
             name="box", instructions="Work.", model=model,
-            capabilities=[Shell(), combine(store).openai()],
+            capabilities=[Shell()],
         )  # fmt: skip
         agent = harness.wrap(
-            target, id=f"o-{tenant}-{user}", framework_options={"run_config": config}
+            target,
+            id=f"o-{tenant}-{user}",
+            framework_options={"run_config": config},
+            skills=combine(store),
         )
         result = await agent.run("go", user=user, tenant=tenant)
         assert result.status is RunStatus.SUCCESS, result.error
@@ -515,14 +523,13 @@ async def test_an_engine_with_no_skills_slot_lists_and_loads_them_as_tools(
     src = combine(store_with(files={"rules.md": "No SELECT *."}))
 
     async def work(input: str, agent: Runtime) -> list[str]:
-        await agent.tools.use(src.tools())
         listed = await agent.tools.call("list_skills")
         loaded = await agent.tools.call("load_skill", name="sql-review")
         file = await agent.tools.call("load_skill", name="sql-review", path="rules.md")
         missing = await agent.tools.call("load_skill", name="nope")
         return [listed, loaded, file, missing]
 
-    result = await harness.wrap(work, id="fn").run("go", user="ada")
+    result = await harness.wrap(work, id="fn", skills=src).run("go", user="ada")
     listed, loaded, file, missing = result.answer
     assert listed == "- sql-review: Reviews SQL."
     assert "Check every JOIN." in loaded and "- rules.md" in loaded
@@ -535,8 +542,9 @@ async def test_the_skill_tools_work_where_the_harness_runs_the_tools(
 ) -> None:
     src = combine(store_with())
     plan = [("load_skill", {"name": "sql-review"})]
-    target, tools = await BUILDERS[framework](harness, [src.tools()], tmp_path, plan)
-    agent = arm(harness.wrap(target, id=f"tools-{framework}"), tools)
+    bound = [SkillTools()] if framework == "langgraph" else []  # as h.harness_tools() binds
+    target, _ = await BUILDERS[framework](harness, bound, tmp_path, plan)
+    agent = harness.wrap(target, id=f"tools-{framework}", skills=src)
     events = [e async for e in agent.stream("go", user="ada")]
     outputs = [str(e.data["output"]) for e in events if e.type is RunEventType.TOOL_CALL_RESULT]
     assert any("Check every JOIN." in o for o in outputs), outputs
@@ -554,10 +562,9 @@ async def test_a_framework_with_no_skills_slot_has_the_skills_before_its_model_f
     store.put("tone", "Be brief.", description="How we write.", level="user", owner="ada")
     store.put("secret", "x", description="Bob's own.", level="user", owner="bob")
     seen: list[Any] = []
-    target, tools = await BUILDERS[framework](
-        harness, [combine(store).tools()], tmp_path, [], seen=seen
-    )
-    agent = arm(harness.wrap(target, id=f"told-{framework}"), tools)
+    bound = [SkillTools()] if framework == "langgraph" else []  # as h.harness_tools() binds
+    target, _ = await BUILDERS[framework](harness, bound, tmp_path, [], seen=seen)
+    agent = harness.wrap(target, id=f"told-{framework}", skills=combine(store))
     events = [e async for e in agent.stream("go", user="ada")]
     assert events[-1].error is None, events[-1].error
     said = seen[0].said()
@@ -568,20 +575,195 @@ async def test_a_framework_with_no_skills_slot_has_the_skills_before_its_model_f
     ]
 
 
-async def test_the_general_purpose_helper_has_the_agents_skills(harness: Harness) -> None:
-    """Deep Agents gives its own general-purpose helper the agent's skills; ``ReAct``'s, built
-    with the loop's guards, is given them the same way (its spec's ``skills``)."""
+# --------------------------------------------------------------------------- Deep Agents' own slot
+SKILL = "/skills/sql-review/SKILL.md"
+
+
+def read_file(path: str = SKILL) -> tuple[str, dict[str, Any]]:
+    return ("read_file", {"file_path": path, "limit": 1000})
+
+
+async def test_a_deep_agent_built_with_deep_agent_lists_and_reads_the_harnesss_skills_its_own_way(
+    harness: Harness,
+) -> None:
+    """Skills given on the harness reach a Deep Agent through Deep Agents' own skills
+    mechanism: its listing in the system prompt, ``SKILL.md`` read with ``read_file`` on the
+    ``/skills/`` route — never the harness's tools beside it."""
+    store = store_with(files={"rules.md": "No SELECT *."})
+    store.put("tone", "Be brief.", description="How we write.", enabled=False)  # hidden
+    model = ScriptedChatModel(turns=[read_file(), read_file("/skills/sql-review/rules.md"), "read"])
+    graph = create_deep_agent(model=model, **deep_agent())
+    agent = harness.wrap(graph, id="deep-slot", skills=combine(store))
+    events = [e async for e in agent.stream("review my SQL", user="ada")]
+    assert events[-1].data.get("result") == "read", events[-1].error
+    system = str(model.seen[0][0].content)
+    assert "Skills System" in system and "sql-review" in system and "Reviews SQL." in system
+    assert "How we write." not in system and "load_skill(name)" not in first_said(model)
+    said = tool_said(model)
+    assert "Check every JOIN." in said and "No SELECT *." in said
+    assert not [s for s in agent.sources if isinstance(s, SkillTools)]
+    assert [e.get("versions") for e in events_of(events, "skills")] == [{"sql-review": "t1"}]
+
+
+async def test_a_deep_agents_task_helper_reads_the_harnesss_skills(harness: Harness) -> None:
     model = ScriptedChatModel(
         turns=[
-            ("task", {"description": "review the SQL", "subagent_type": "general-purpose"}),
-            ("read_file", {"file_path": SKILL, "limit": 1000}),
+            ("task", {"description": "review the query", "subagent_type": "general-purpose"}),
+            read_file(),
             "reviewed",
             "done",
         ]
     )
-    agent = harness.wrap(ReAct("You review SQL.", model, skills=combine(store_with())), id="lead")
-    result = await agent.run("review this", user="ada")
-    assert result.answer == "done"
-    helper = str(model.seen[1][0].content)  # the helper's instructions
-    assert "sql-review" in helper and "Reviews SQL." in helper  # Deep Agents' own listing
-    assert "Check every JOIN." in tool_said(model)  # and it read the skill
+    graph = create_deep_agent(model=model, **deep_agent())
+    agent = harness.wrap(graph, id="deep-helper", skills=combine(store_with()))
+    result = await agent.run("go", user="ada")
+    assert result.answer == "done", result.error
+    assert "Reviews SQL." in str(model.seen[1][0].content)  # Deep Agents' listing, the helper's
+    assert "Check every JOIN." in tool_said(model)
+
+
+async def test_a_deep_agents_skills_are_each_tenants_and_users_own(
+    memory_service: FakeMemoryService,
+) -> None:
+    memory_service.tenant = None  # a platform key: each run names its tenant
+    harness = Harness(config=Settings(), memory=memory_service.client())
+
+    async def seen(store: SkillStore, tenant: str, user: str) -> str:
+        model = ScriptedChatModel(turns=[read_file(), "read"])
+        graph = create_deep_agent(model=model, **deep_agent())
+        agent = harness.wrap(graph, id=f"d-{tenant}-{user}", skills=combine(store))
+        result = await agent.run("go", user=user, tenant=tenant)
+        assert result.answer == "read", result.error
+        return tool_said(model)
+
+    await kept_apart(seen)
+    await harness.aclose()
+
+
+async def test_a_deep_agents_route_keeps_the_pinned_version_after_an_edit(
+    harness: Harness,
+) -> None:
+    @tool(side_effects="irreversible")
+    def publish(text: str) -> str:
+        """Publish a text."""
+        return f"published {text}"
+
+    store = store_with("Version one.")
+    model = ScriptedChatModel(turns=[read_file(), ("publish", {"text": "x"}), read_file(), "done"])
+    graph = create_deep_agent(
+        model=model, tools=convert("langchain", await as_source(publish).resolve()), **deep_agent()
+    )
+    agent = arm(harness.wrap(graph, id="deep-pinned", skills=combine(store)), [publish])
+    paused = await agent.run("go", user="ada")
+    assert paused.status is RunStatus.PAUSED and paused.interrupt is not None, paused.error
+    store.put("sql-review", "Version two.")
+    done = await agent.resume(paused.interrupt.interrupt_id, "approve", reviewer="lead")
+    assert done.answer == "done", done.error
+    said = tool_said(model)
+    assert said.count("Version one.") >= 2 and "Version two." not in said
+
+
+async def test_with_hundreds_of_skills_a_deep_agents_listing_is_the_capped_subset(
+    harness: Harness,
+) -> None:
+    """The route lists the run's top skills within the cap — not 300 descriptions (44k
+    characters) nor 300 loads — and the run is told how many more its own search finds."""
+    store = SkillStore()
+    for n in range(300):
+        store.put(f"skill-{n:03d}", "x", description=f"Handles case {n} of the ledger rules.")
+    model = ScriptedChatModel(turns=["ok"])
+    graph = create_deep_agent(model=model, **deep_agent())
+    agent = harness.wrap(graph, id="deep-many", skills=combine(store))
+    assert (await agent.run("go", user="ada")).status is RunStatus.SUCCESS
+    system = str(model.seen[0][0].content)
+    assert system.count("Handles case") < 200 and len(system) < 30_000  # the capped subset
+    assert len(store.loads) < 300
+    assert "more skills than your skills listing shows: search /skills/" in first_said(model)
+
+
+async def test_a_deep_agent_built_without_the_route_takes_the_skill_tools_or_is_refused(
+    harness: Harness,
+) -> None:
+    """A Deep Agent built with none of the harness's build arguments has no skills slot to
+    fill: bound with ``h.harness_tools()`` it gets the skill tools, told once; bound with
+    neither, skills given on ``h.wrap`` are refused."""
+    from trellis.contracts import ConfigurationError
+
+    bare = create_deep_agent(model=ScriptedChatModel(turns=["ok"]))
+    with pytest.raises(ConfigurationError, match="deep_agent"):
+        harness.wrap(bare, id="deep-bare", skills=combine(store_with()))
+    model = ScriptedChatModel(turns=[LOAD, "read"])
+    async with Harness(skills=combine(store_with())) as h:
+        graph = create_deep_agent(model=model, tools=await h.harness_tools())
+        assert (await h.wrap(graph, id="deep-tools").run("go", user="ada")).answer == "read"
+    said = first_said(model)
+    assert said.count("- sql-review: Reviews SQL.") == 1 and "Skills System" not in said
+    assert "Check every JOIN." in tool_said(model)
+
+
+async def test_a_deep_agent_with_the_route_and_no_skills_in_the_run_lists_none(
+    harness: Harness,
+) -> None:
+    """What Deep Agents itself says of an empty source: no skill, no read of any store."""
+    model = ScriptedChatModel(turns=["ok"])
+    graph = create_deep_agent(model=model, **deep_agent())
+    assert (await harness.wrap(graph, id="deep-none").run("go", user="ada")).answer == "ok"
+    system = str(model.seen[0][0].content)
+    assert "No skills available yet" in system and "## Skills\n" not in first_said(model)
+
+
+async def test_the_skills_route_serves_the_runs_skills_read_only_and_searchable(
+    harness: Harness,
+) -> None:
+    """``deep_agent()``'s ``/skills/`` route, read in a run: the run's skills as files, a skill
+    deleted once pinned left out, every write refused; asynchronous only; with a sandbox, the
+    sandbox the composite's default."""
+    from deepagents.backends import CompositeBackend
+
+    from trellis.contracts import ConfigurationError, ToolError
+    from trellis.harness import skills as module
+    from trellis.harness.sandbox.backend import SandboxBackend
+
+    store = SkillStore()
+    store.put("tone", "Be brief.", files={"words.md": "short"})
+    store.put("gone", "x")
+    seen: dict[str, Any] = {}
+
+    async def work(input: str, agent: Runtime) -> str:
+        backend = module.SkillsBackend()
+        root = await backend.als("/")
+        seen["root"] = sorted(e["path"] for e in root.entries)
+        inner = await backend.als("/tone/")
+        seen["inner"] = sorted(e["path"] for e in inner.entries)
+        seen["read"] = (await backend.aread("/tone/words.md")).file_data["content"]
+        found, missing = await backend.adownload_files(["/tone/SKILL.md", "/nope/SKILL.md"])
+        seen["download"] = (b"Be brief." in found.content, missing.error)
+        store.delete("gone")  # pinned, then gone: left out of what it serves
+        seen["grep"] = [m["path"] for m in (await backend.agrep("brief")).matches]
+        seen["glob"] = sorted(f["path"] for f in (await backend.aglob("*.md")).matches)
+        seen["writes"] = [
+            (await backend.awrite("/x", "y")).error,
+            (await backend.aedit("/tone/words.md", "short", "long")).error,
+            (await backend.adelete("/tone/words.md")).error,
+            (await backend.aupload_files([("/x", b"y")]))[0].error,
+        ]
+        with pytest.raises(ConfigurationError, match="asynchronously"):
+            backend.ls("/")
+        with pytest.raises(ToolError, match="read-only"):
+            backend._send_files_update({})
+        return "ok"
+
+    result = await harness.wrap(work, id="route", skills=combine(store)).run("go", user="ada")
+    assert result.answer == "ok", result.error
+    assert seen["root"] == ["/gone/", "/tone/"]
+    assert seen["inner"] == ["/tone/SKILL.md", "/tone/words.md"]
+    assert seen["read"] == "short" and seen["download"] == (True, "file_not_found")
+    assert seen["grep"] == ["/tone/SKILL.md"]
+    assert seen["glob"] == ["/tone/SKILL.md", "/tone/words.md"]
+    assert seen["writes"] == [module.READ_ONLY] * 3 + ["permission_denied"]
+    boxed = deep_agent(sandbox(FakeSandboxes()))
+    assert isinstance(boxed["backend"], CompositeBackend) and boxed["skills"] == ["/skills/"]
+    assert isinstance(boxed["backend"].default, SandboxBackend)
+    outside = module.SkillsBackend()  # outside a run: no skills, nothing served
+    assert (await outside.als("/")).entries == []
+    assert (await outside.aread("/tone/SKILL.md")).file_data is None
