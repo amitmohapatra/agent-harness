@@ -16,6 +16,8 @@ git restore --source=origin/data/research-archive -- benchmark/cost/results/free
 | 1, the chat pilot (3 turns a cell) | `fb8c278` (the two Claude cells again from `fb8c278`, ANTHROPIC_BASE_URL on their labels) | report, rows, per-cell files; its request logs were the first request only and were overwritten by stage 2 |
 | 2, the whole chat | `39ec625` | report, rows, per-cell files, every model request per cell (`requests.tar.xz`) |
 | a, the schedule turns alone | `ed62b50` | report, rows, per-cell files, every model request per cell (filed as `.chat.jsonl` by that commit) |
+| b, the 24-step workflow | `ed62b50` | report, rows, per-cell files, every model request per cell |
+| g, OpenAI Agents with the SDK's session (memory off) | `ed62b50` | report, rows, the cell's files and requests |
 
 | path | bytes | sha256 |
 |---|---|---|
@@ -30,3 +32,11 @@ git restore --source=origin/data/research-archive -- benchmark/cost/results/free
 | `benchmark/cost/results/freeconv-2026-11-29/stage-a-schedules/fc-sched.md` | 5,833 | `9d06366cefb4785730b8a7cf581c553bd3b400d2a28a4e56035d827d43fe91b4` |
 | `benchmark/cost/results/freeconv-2026-11-29/stage-a-schedules/raw.tar.xz` | 12,564 | `41954cbf55f716a3560cdd2016e0542f5066edc7cae2ae5cb86af8927f98d096` |
 | `benchmark/cost/results/freeconv-2026-11-29/stage-a-schedules/requests.tar.xz` | 13,724 | `4698a45080d9fd6729b63e16cb87f06f395d4c756f5097d0ae1ef1a506cfd70c` |
+| `benchmark/cost/results/freeconv-2026-11-29/stage-b-longflow/fc-longflow.json` | 30,280 | `356463cd58c5fac351065624b36626f8badb3932371a45fa43cdf515449fef06` |
+| `benchmark/cost/results/freeconv-2026-11-29/stage-b-longflow/fc-longflow.md` | 5,756 | `db95ba71e8dc4df8dcab2723a73a077855e8dc4b095890060cb0c094fed158f8` |
+| `benchmark/cost/results/freeconv-2026-11-29/stage-b-longflow/raw.tar.xz` | 14,092 | `95afd16ad4ed4b17f062e2cde153c475249cb6564b2da8f8273ae6b2af9c420f` |
+| `benchmark/cost/results/freeconv-2026-11-29/stage-b-longflow/requests.tar.xz` | 26,084 | `10fc1f56542ab81ef9fbb5d71211a5d0241952fb31f800e7cfb4730149ab8560` |
+| `benchmark/cost/results/freeconv-2026-11-29/stage-g-session/fc-session.json` | 11,267 | `cc0eff535c24710dad5af11f09be6018cd338e5f7cc9817a106b55cb411af600` |
+| `benchmark/cost/results/freeconv-2026-11-29/stage-g-session/fc-session.md` | 4,182 | `99a85d270658158125ed4bb01b77673bb5cb36a1de1d2635763d1cdc50a1ce37` |
+| `benchmark/cost/results/freeconv-2026-11-29/stage-g-session/raw.tar.xz` | 15,504 | `33a9318bba768da9a979fdad5272dbc90b23e93be4df31c7b03de5b1e21cc1e9` |
+| `benchmark/cost/results/freeconv-2026-11-29/stage-g-session/requests.tar.xz` | 26,552 | `3034570aec97d51d34bda058241f46c5100c038ec64dd64a3997cb06bbc62339` |
