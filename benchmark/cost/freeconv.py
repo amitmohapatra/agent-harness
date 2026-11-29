@@ -2095,11 +2095,14 @@ async def _same_chat(
                       native=tuple(sorted(trace.used.get(result.run_id or "", set()))))  # fmt: skip
         verdict = fr.ran(fr.Expect("wf-run", skill=flow.skill, steps=flow.steps, step_args=flow.args,
                                    end=end, values=(flow.code,)), rec)  # fmt: skip
+        why = verdict.why + (
+            "; stopped at its step limit" if not verdict.ok and at_step_limit(result) else ""
+        )
         out.append({
             "cell": cell.name, "adapter": cell.label, "memory": cell.memory, "conversation": "workflows",
             "turn": 20 + n, "need": "wf-run-same-chat", "message": step.text, "answer": answer,
             "status": result.status.value, "calls": [{"tool": c.tool, "args": c.args} for c in calls],
-            "verdict": verdict.ok, "reason": verdict.why,
+            "verdict": verdict.ok, "reason": why,
         })  # fmt: skip
     row = await said(steps["same-status"])
     scored("same-status", row, fr.Expect("wf-status", values=tuple(f.code for f in w.flows)), 23)
@@ -3577,52 +3580,84 @@ async def _cell_work(
     simulator: Simulator,
     flow_cells: set[tuple[str, str]],
 ) -> list[dict[str, Any]]:
-    """One cell's conversations: the chat, then the workflows (where the run has them)."""
-    only_other = args.flows_only or args.platform_only or args.long_only
-    found = [] if only_other else await run_chat(
-        h, cell, model=args.model, scripted=args.scripted, tag=tag, spend=spend,
-        price=price, folders=folders, private=private, max_steps=args.max_steps,
-        run_seconds=args.timeout, limit=3 if args.pilot else None, simulator=simulator,
-        preload_store=not args.no_preload,
-    )  # fmt: skip
-    if (args.long_chat or args.long_only) and not args.flows_only and not args.platform_only:
+    """One cell's conversations, those of :func:`stages_of` (the platform, the background form
+    and the workflows on the run's workflow cells only)."""
+    stages = stages_of(args)
+    flows_here = (cell.label, cell.mode) in flow_cells
+    found = []
+    if "chat" in stages:
+        found += await run_chat(
+            h, cell, model=args.model, scripted=args.scripted, tag=tag, spend=spend,
+            price=price, folders=folders, private=private, max_steps=args.max_steps,
+            run_seconds=args.timeout, limit=3 if args.pilot else None, simulator=simulator,
+            preload_store=not args.no_preload,
+        )  # fmt: skip
+    if "long" in stages:
         found += await run_long(
             h, cell, model=args.model, scripted=args.scripted, tag=tag, spend=spend,
             price=price, private=private, max_steps=args.max_steps, run_seconds=args.timeout,
             folders=folders,
         )  # fmt: skip
-    if (cell.label, cell.mode) in flow_cells and not (
-        args.chat_only or args.flows_only or args.long_only
-    ):
+    if "platform" in stages and flows_here:
         found += await run_platform(
             h, cell, model=args.model, scripted=args.scripted, tag=tag, spend=spend,
             price=price, private=private, max_steps=args.max_steps, run_seconds=args.timeout,
         )  # fmt: skip
-    if (cell.label, cell.mode) in flow_cells and not (
-        args.chat_only or args.platform_only or args.long_only
-    ):
-        found += await run_background(
+    for row in found:
+        row.setdefault("max_steps", args.max_steps)
+    if "background" in stages and flows_here:
+        found += stamped(await run_background(
             h, cell, model=args.model, scripted=args.scripted, tag=tag, spend=spend, price=price,
-            folders=folders, private=private, max_steps=args.max_steps, run_seconds=args.timeout,
-        )  # fmt: skip
-        found += await run_flows(
-            h, cell, model=args.model, scripted=args.scripted, tag=tag, spend=spend,
-            price=price, folders=folders, private=private, max_steps=args.max_steps,
+            folders=folders, private=private, max_steps=args.flow_max_steps,
             run_seconds=args.timeout,
-        )  # fmt: skip
+        ), args.flow_max_steps)  # fmt: skip
+    if "flows" in stages and flows_here:
+        found += stamped(await run_flows(
+            h, cell, model=args.model, scripted=args.scripted, tag=tag, spend=spend,
+            price=price, folders=folders, private=private, max_steps=args.flow_max_steps,
+            run_seconds=args.timeout,
+        ), args.flow_max_steps)  # fmt: skip
     return found
+
+
+def stamped(rows: list[dict[str, Any]], max_steps: int) -> list[dict[str, Any]]:
+    """Each row with the step limit its runs had (a run stopped at it fails with that reason)."""
+    for row in rows:
+        row.setdefault("max_steps", max_steps)
+    return rows
+
+
+def at_step_limit(result: Any) -> bool:
+    """Whether a run ended at its step limit (``ReAct``'s note, or the run's error)."""
+    said = f"{cx.said_by(result) or ''} {getattr(result, 'error', '') or ''}".lower()
+    return "step limit" in said or "max_steps" in said or "max turns" in said
+
+
+#: Each stage's own flag (``--<stage>-only``): given, the run is those stages alone.
+ONLY: Final = {
+    "chat_only": "chat", "flows_only": "flows", "background_only": "background",
+    "platform_only": "platform", "long_only": "long",
+}  # fmt: skip
+#: The stages in the order a cell runs them.
+STAGES: Final = ("chat", "long", "platform", "background", "flows")
+
+
+def stages_of(args: argparse.Namespace) -> list[str]:
+    """The conversations a run has: those whose ``--<stage>-only`` flags are given (several
+    may be), else all of them (the very long chat with ``--long-chat`` only)."""
+    given = {stage for flag, stage in ONLY.items() if getattr(args, flag, False)}
+    if getattr(args, "long_chat", False) and given:
+        given.add("long")  # --long-chat adds it to whatever else is asked
+    if not given:
+        given = set(STAGES) - (set() if getattr(args, "long_chat", False) else {"long"})
+    return [s for s in STAGES if s in given]
 
 
 def preload_of(memory: bool, args: argparse.Namespace) -> str | None:
     """What a cell's chat starts with in memory: the 300 statements loaded here, a store loaded
     before (``--tag`` with ``--no-preload``: that tag's user, in the tenant of the cell's key),
     or nothing. Memory off: ``None``."""
-    if (
-        not memory
-        or getattr(args, "flows_only", False)
-        or getattr(args, "platform_only", False)
-        or getattr(args, "long_only", False)
-    ):  # memory off, or no chat in this run
+    if not memory or "chat" not in stages_of(args):  # memory off, or no chat in this run
         return None
     if args.no_preload:
         return f"preloaded before, tag {args.tag}" if args.tag else "none"
@@ -3745,6 +3780,7 @@ PASSED: Final = (
     "model",
     "price",
     "max_steps",
+    "flow_max_steps",
     "timeout",
     "root",
     "delay_scale",
@@ -3755,6 +3791,7 @@ SWITCHES: Final = (
     "pilot",
     "chat_only",
     "flows_only",
+    "background_only",
     "platform_only",
     "long_chat",
     "long_only",
@@ -4027,10 +4064,17 @@ def arguments(argv: Sequence[str] | None = None) -> argparse.Namespace:
         action="store_true",
         help="the plan's pilot: 3 chat turns a cell, workflows on 3 cells",
     )
-    p.add_argument("--chat-only", action="store_true", help="the chat conversation only")
-    p.add_argument("--flows-only", action="store_true", help="the workflow conversation only")
-    p.add_argument("--platform-only", action="store_true", help="the platform conversation only")
-    p.add_argument("--long-only", action="store_true", help="the very long chat only (stage 2)")
+    p.add_argument("--chat-only", action="store_true", help="the chat only (stages 1 and 2)")
+    p.add_argument(
+        "--flows-only", action="store_true", help="the workflows across chats only (stage 3)"
+    )
+    p.add_argument(
+        "--background-only",
+        action="store_true",
+        help="the same-chat background form only (stage 4)",
+    )
+    p.add_argument("--platform-only", action="store_true", help="the platform turns only (stage 6)")
+    p.add_argument("--long-only", action="store_true", help="the very long chat only (stage 7)")
     p.add_argument(
         "--long-chat",
         action="store_true",
@@ -4054,7 +4098,14 @@ def arguments(argv: Sequence[str] | None = None) -> argparse.Namespace:
         default=None,
         help="the long job's seconds (default: the plan's, seeded; 8 with --scripted)",
     )
-    p.add_argument("--max-steps", type=int, default=12)
+    p.add_argument("--max-steps", type=int, default=12, help="a chat run's step limit")
+    p.add_argument(
+        "--flow-max-steps",
+        type=int,
+        default=40,
+        help="the step limit of the workflows' and the background form's runs (one run does "
+        "three workflows of five steps each, or one of 24: what a deployment sets for them)",
+    )
     p.add_argument("--timeout", type=float, default=300.0, help="seconds per run")
     p.add_argument(
         "--root",

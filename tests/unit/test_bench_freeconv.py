@@ -297,3 +297,19 @@ def test_a_cell_given_a_tag_runs_on_that_users_store_and_loads_nothing(tmp_path:
     rows = [json.loads(x) for x in out.with_suffix(".jsonl").read_text().splitlines() if x.strip()]
     assert rows and all(r.get("verdict") is not False for r in rows if "turn" in r)
     assert rows[0]["turn"] == 0 and rows[0]["attached_items"] > 0  # the first turn: the old store
+
+
+def test_each_stage_runs_alone_by_its_own_flag() -> None:
+    import argparse
+
+    def run(*flags: str) -> list[str]:
+        given = dict.fromkeys([*fc.ONLY, "long_chat"], False) | dict.fromkeys(flags, True)
+        return fc.stages_of(argparse.Namespace(**given))
+
+    assert run() == ["chat", "platform", "background", "flows"]
+    assert run("long_chat") == list(fc.STAGES)
+    assert run("chat_only") == ["chat"]
+    assert run("flows_only") == ["flows"] and run("background_only") == ["background"]
+    assert run("platform_only") == ["platform"] and run("long_only") == ["long"]
+    assert run("chat_only", "long_chat") == ["chat", "long"]
+    assert run("flows_only", "background_only") == ["background", "flows"]
