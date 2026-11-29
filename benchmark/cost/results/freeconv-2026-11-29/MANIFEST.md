@@ -18,6 +18,7 @@ git restore --source=origin/data/research-archive -- benchmark/cost/results/free
 | a, the schedule turns alone | `ed62b50` | report, rows, per-cell files, every model request per cell (filed as `.chat.jsonl` by that commit) |
 | b, the 24-step workflow | `ed62b50` | report, rows, per-cell files, every model request per cell |
 | g, OpenAI Agents with the SDK's session (memory off) | `ed62b50` | report, rows, the cell's files and requests |
+| e, the platform turns, memory off | `45d488b` | report, rows, per-cell files, every model request per cell (its six pf-elicit verdicts: the set's fault, fixed in 7fdb42e) |
 
 | path | bytes | sha256 |
 |---|---|---|
@@ -40,3 +41,7 @@ git restore --source=origin/data/research-archive -- benchmark/cost/results/free
 | `benchmark/cost/results/freeconv-2026-11-29/stage-g-session/fc-session.md` | 4,182 | `99a85d270658158125ed4bb01b77673bb5cb36a1de1d2635763d1cdc50a1ce37` |
 | `benchmark/cost/results/freeconv-2026-11-29/stage-g-session/raw.tar.xz` | 15,504 | `33a9318bba768da9a979fdad5272dbc90b23e93be4df31c7b03de5b1e21cc1e9` |
 | `benchmark/cost/results/freeconv-2026-11-29/stage-g-session/requests.tar.xz` | 26,552 | `3034570aec97d51d34bda058241f46c5100c038ec64dd64a3997cb06bbc62339` |
+| `benchmark/cost/results/freeconv-2026-11-29/stage-e-platform-off/fc-platform-off.json` | 39,816 | `636fe5a1b3dc4c546ba634dafe7d546e898f8f471f74fc84a157c462c143d182` |
+| `benchmark/cost/results/freeconv-2026-11-29/stage-e-platform-off/fc-platform-off.md` | 7,291 | `fa3e9e1217469f3d4274744d8bbf7c93b6a771b0d270fffaca647f7b4f26906c` |
+| `benchmark/cost/results/freeconv-2026-11-29/stage-e-platform-off/raw.tar.xz` | 13,332 | `a97657580657113c41fd049cf6eeac5c95b5349891aef118bf2a5e1b9fe6d5a0` |
+| `benchmark/cost/results/freeconv-2026-11-29/stage-e-platform-off/requests.tar.xz` | 14,300 | `baced5cd5819aafd077bb4f5029bcf9e6241c3fab0511840aa1cbac80f864533` |
