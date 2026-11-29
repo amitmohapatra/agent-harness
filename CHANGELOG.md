@@ -52,6 +52,9 @@ every adapter, memory on or off (`trellis.harness.chats`):
   `skills.directory` answers `changed_since` from its files' times: with 5,000 skills a run
   went from about 0.5 s to 0.04 s (an in-process store) and a folder from 3 s to 0.1-0.15 s.
 - `load_skill` takes a skill's name as Claude's plugin says it (`trellis:<name>`).
+- `ReAct(skills=)`, `kimi(skills=)` and `deep_agent(skills=)` are refused by name, saying to give
+  the skills on the harness; a Deep Agent whose skills middleware reads only skills of its own
+  is refused at `h.wrap(skills=)` (warned of, given the harness's), naming how to read both.
 
 ### Changed: memory is read entry by entry, a question about the wrong person is declined, and an agent searching on demand is told the same
 

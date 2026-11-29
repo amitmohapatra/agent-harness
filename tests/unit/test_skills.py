@@ -791,3 +791,20 @@ async def test_a_folder_is_read_again_only_when_something_in_it_changed(
     folder(tmp_path, "terse", "name: terse\ndescription: Shorter.")
     clock[0] += module.OUTSIDE_TTL_SECONDS + 1
     assert list(await src.pinned()) == ["terse", "tone"]
+
+
+def test_the_skills_arguments_of_a_framework_are_refused_by_name_saying_what_instead() -> None:
+    from tests.support.chat_model import ScriptedChatModel
+    from trellis import ReAct, deep_agent, kimi
+
+    src = combine(SkillStore())
+    with pytest.raises(
+        TypeError, match=r"ReAct\(skills=\) was removed: give the skills on the harness"
+    ):
+        ReAct("s", ScriptedChatModel(turns=[]), skills=src)  # type: ignore[call-arg]
+    with pytest.raises(
+        TypeError, match=r"kimi\(skills=\) was removed: give the skills on the harness"
+    ):
+        kimi(skills=src)  # type: ignore[call-arg]
+    with pytest.raises(TypeError, match=r"deep_agent\(skills=\) was removed: .*the harness"):
+        deep_agent(skills=src)  # type: ignore[call-arg]

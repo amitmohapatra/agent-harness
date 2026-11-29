@@ -74,6 +74,7 @@ from trellis.harness.conversation import Mode
 from trellis.harness.gateways import routed_chat_model
 from trellis.harness.prompts import Stored
 from trellis.harness.removed import removed
+from trellis.harness.skills import SKILLS_GIVEN
 
 log = logging.getLogger("trellis.models")
 
@@ -266,6 +267,7 @@ def _middleware(
     capabilities="say what the agent can and cannot do in system_prompt",
     tool_guidance=_NO_GUIDANCE,
     answer_check=_NO_CHECK,
+    skills=SKILLS_GIVEN,
 )
 def ReAct(
     system_prompt: str | Stored,

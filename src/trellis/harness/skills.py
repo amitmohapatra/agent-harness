@@ -62,6 +62,7 @@ from trellis.contracts import ConfigurationError, ToolError, ToolSpec, stable_id
 from trellis.harness import telemetry
 from trellis.harness.bounded import LRU
 from trellis.harness.journal import content_key
+from trellis.harness.removed import removed as refused  # skills.removed: a run's folders
 from trellis.harness.repository import (
     BIFROST,
     RETRY_SECONDS,
@@ -135,6 +136,18 @@ UNBOUND: Final = (
     f"its tools are fixed when it is built and none is {LOAD_SKILL} or {LIST_SKILLS}: give "
     "the skills on the harness (Harness(skills=...)) and bind h.harness_tools() into the graph, "
     "or build a Deep Agent with deep_agent() (Deep Agents' own skills)"
+)
+#: Why a Deep Agent whose skills middleware reads skills of its own only takes none of the
+#: run's (:class:`SlotOfItsOwn`): how to build it so it reads both.
+SLOT_OF_ITS_OWN: Final = (
+    "its Deep Agents skills middleware reads skills of its own, never the run's: build it with "
+    "create_deep_agent(model, **deep_agent()), or keep your own skill paths beside the run's "
+    "with given = deep_agent(your_backend) and create_deep_agent(model, "
+    "backend=given['backend'], skills=[*given['skills'], '/your/skills/'])"
+)
+#: What a framework's removed ``skills=`` says to do instead (``removed``).
+SKILLS_GIVEN: Final = (
+    "give the skills on the harness: Harness(skills=...), or h.wrap(..., skills=...) for one agent"
 )
 #: What a skill tool says in a run given no skills (``h.harness_tools()`` bound to a graph).
 NO_SKILLS: Final = "this run has no skills"
@@ -580,6 +593,11 @@ def skill_set(given: Any) -> SkillSet | None:
     return SkillSet([given]) if isinstance(given, SkillSource) else None
 
 
+class SlotOfItsOwn(ConfigurationError):
+    """A framework's own skills slot holds skills of its own only: the run's would never reach
+    it (``Adapter.give_skills``)."""
+
+
 def given_set(given: Any) -> SkillSet | None:
     """``given`` (a skill source, or several combined) as a :class:`SkillSet`; ``None`` for
     none; anything else refused."""
@@ -603,7 +621,14 @@ def give(agent: Any, given: Any) -> None:
     found = agent.skills = given_set(given) or agent.harness.skills
     if found is None:
         return
-    slotted = agent.adapter.give_skills(agent.target, found)
+    try:
+        slotted = agent.adapter.give_skills(agent.target, found)
+    except SlotOfItsOwn as exc:  # asked on h.wrap: refused; the harness's: its own, said once
+        if given is not None:
+            raise ConfigurationError(f"{agent.id}: {exc}") from None
+        log.warning("%s: %s; it runs with its own skills", agent.id, exc)
+        agent.skills = None
+        return
     if slotted is not None:
         agent.target = slotted
         return
@@ -616,6 +641,10 @@ def give(agent: Any, given: Any) -> None:
     agent.sources.append(SkillTools())
 
 
+@refused(
+    skills="the skills come from the harness (Harness(skills=...), h.wrap(..., skills=...)); "
+    "deep_agent(backend) only adds the route Deep Agents reads them through"
+)
 def deep_agent(backend: Any = None) -> dict[str, Any]:
     """``create_deep_agent``'s arguments for a graph the harness gives skills to, through
     Deep Agents' own skills mechanism: ``skills=[SKILLS_ROOT]`` and a ``CompositeBackend``

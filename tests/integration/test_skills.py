@@ -767,3 +767,53 @@ async def test_the_skills_route_serves_the_runs_skills_read_only_and_searchable(
     outside = module.SkillsBackend()  # outside a run: no skills, nothing served
     assert (await outside.als("/")).entries == []
     assert (await outside.aread("/tone/SKILL.md")).file_data is None
+
+
+def their_skills(root: Path) -> Any:
+    """A Deep Agents backend of the developer's own holding one skill of theirs, under
+    ``/their/``."""
+    from deepagents.backends import FilesystemBackend
+
+    folder = root / "their" / "house-style"
+    folder.mkdir(parents=True)
+    (folder / "SKILL.md").write_text(
+        "---\nname: house-style\ndescription: Our house style.\n---\nBe terse.\n"
+    )
+    return FilesystemBackend(root_dir=str(root), virtual_mode=True)
+
+
+async def test_skills_given_on_wrap_to_a_deep_agent_whose_skills_are_its_own_are_refused(
+    harness: Harness, tmp_path: Path, caplog: pytest.LogCaptureFixture
+) -> None:
+    """A graph built with Deep Agents' own ``skills=[...]`` and no ``deep_agent()`` has the
+    skills middleware but not the route that serves the run's skills: given skills on
+    ``h.wrap`` it is refused, naming the fix; given the harness's, it runs with its own and the
+    log says once how to have both."""
+    from trellis.contracts import ConfigurationError
+
+    model = ScriptedChatModel(turns=["ok"])
+    graph = create_deep_agent(model=model, backend=their_skills(tmp_path), skills=["/their/"])
+    with pytest.raises(ConfigurationError, match=r"\*\*deep_agent\(\)"):
+        harness.wrap(graph, id="deep-theirs", skills=combine(store_with()))
+    async with Harness(skills=combine(store_with())) as h:
+        with caplog.at_level("WARNING", logger="trellis.skills"):
+            agent = h.wrap(graph, id="deep-theirs-harness")
+        assert (await agent.run("go", user="ada")).answer == "ok"
+    assert agent.skills is None and caplog.text.count("skills middleware reads") == 1
+    system = str(model.seen[0][0].content)
+    assert "house-style" in system and "sql-review" not in system
+
+
+async def test_a_deep_agent_lists_its_own_skills_and_the_harnesss_side_by_side(
+    harness: Harness, tmp_path: Path
+) -> None:
+    model = ScriptedChatModel(turns=[read_file(), "read"])
+    given = deep_agent(their_skills(tmp_path))
+    graph = create_deep_agent(
+        model=model, backend=given["backend"], skills=[*given["skills"], "/their/"]
+    )
+    agent = harness.wrap(graph, id="deep-both", skills=combine(store_with()))
+    assert (await agent.run("go", user="ada")).answer == "read"
+    system = str(model.seen[0][0].content)
+    assert "sql-review" in system and "house-style" in system
+    assert "Check every JOIN." in tool_said(model)

@@ -141,7 +141,9 @@ from trellis.harness.governance.shell import SHELLS, Shell
 from trellis.harness.history import ASKED_WITH, Called, Said, Speaker
 from trellis.harness.journal import Pending, call_key
 from trellis.harness.prompts import GatewayHeaders
+from trellis.harness.removed import removed
 from trellis.harness.runtime import Paused, Runtime, reason_of
+from trellis.harness.skills import SKILLS_GIVEN
 from trellis.harness.tools import bridge, results
 from trellis.harness.tools.ask import Field, ask_fields, ask_own
 from trellis.harness.tools.base import UNDECLARED, SideEffects
@@ -770,6 +772,7 @@ class ACPAgent:
         _check_servers(self.mcp_servers)
 
 
+@removed(skills=SKILLS_GIVEN)
 def kimi(
     *,
     model: str | None = None,
