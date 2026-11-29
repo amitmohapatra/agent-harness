@@ -22,7 +22,7 @@ Real model: claude-haiku-5-5 through the metering proxy. Figures are measured un
   (4 requests; request 3 carries the harness's message).
 - Cost: 4 model calls instead of 2. react memory off, the stock turn: 15,225 input tokens and
   6.8 s, against openai memory off 7,376 tokens and 1.1 s for the same question.
-- Status: reproduced at zero cost; not fixed (owner's decision pending).
+- Status: fix ordered by the owner 2026-11-29 ("keep on fixing faults found when memory off"); being built test-first on branch claude/cool-maxwell-w5avo8-figures.
 
 ### F-11 The run's record of framework tools spans only the last attempt (scripted)
 - Seen by the build: with three Claude runs at once, a Skill use was missing from 1 or 2 runs'
@@ -46,6 +46,7 @@ Real model: claude-haiku-5-5 through the metering proxy. Figures are measured un
 - Cost: wrong answers about the chat's own past (freshness, "why did you check again", "on what
   date did I ask"): 3 of 6 memory-off cells, each of those turns.
 - Kind: product limit (by ADR 0005's design, with a count nobody chose for long chats).
+- Status: fix ordered by the owner 2026-11-29 (replay by what the window holds, not by turns); being built test-first on branch claude/cool-maxwell-w5avo8-chatwhole. Carrying a summary across turns (compaction) is a separate, later change.
 
 ### F-15 Memory under six chats at once: its reads miss their deadline, and turns run without it
 - Seen (chat stage): with memory on a turn took a median 12.3 to 13.8 s on every adapter, against
@@ -62,6 +63,14 @@ Real model: claude-haiku-5-5 through the metering proxy. Figures are measured un
 - Caveat: one memory service process with four worker slots, its model on, on a 4-CPU machine
   that also ran six agent processes. Which part saturates (the model calls of its write path, the
   encoder, the database locks) is not established.
+- Second caveat (found 29 Nov, stage a): the build's scripted practice runs used this same
+  memory service at the same time as a paid stage (F-22), and the machine's load average was
+  8.5 to 16.8 on 4 CPUs. The build confirmed it also held during the chat stage (15:43 to
+  15:59): its practice runs with memory on (a 300-statement preload, workflows on 12 cells,
+  background tasks on 12 cells) ran on this memory service in that window. So the deadline
+  misses, the slow memory-on turns and the three missed recalls of the chat stage are partly,
+  perhaps wholly, the test stack. Until one memory-on cell is measured alone on a quiet
+  machine, this is NOT established as a capacity limit of the product.
 - Kind: capacity finding in this stack; the two product parts are F-14 and F-16.
 
 ### F-16 When memory's context fails outright, the model is not told
@@ -142,6 +151,14 @@ Real model: claude-haiku-5-5 through the metering proxy. Figures are measured un
 - The preload was first written outside the agent's scope, so memory would have read it with no
   model; and its wait returned before memory's summary jobs ended.
 
+- F-21 In the chat stage memory's own model was off on the OpenAI Agents memory-on cell for the
+  whole stage: the harness first registers the agent's endpoint with memory with no model named,
+  memory's check of the endpoint (GET {base}/models, which this proxy answers with 400) then
+  refuses it, and that adapter never named its model to the harness, so it was never registered
+  again. On react, react-deep, deepagents, claude and kimi memory had its model. A test-stack
+  effect (the proxy's model list), with one product question: an agent whose endpoint memory
+  refused runs on memory with no model, and nothing but one log line says so.
+
 ## Chat stage, read by hand (commit 39ec625, 390 turns, $1.04)
 
 Right on all 12 cells: the tool question; which tools by name; where a figure came from; the
@@ -161,6 +178,217 @@ one who saved it, and no memory context had arrived on that turn), which the sco
 Scorer faults seen: "when" passed on openai memory off because today's date was named in a
 "cannot find" answer; "explain-memory" failed on react-deep for the word "delete".
 
+## Schedules stage, read by hand (commit ed62b50, 48 turns, $0.154)
+
+Four turns in one chat, 12 cells: a weekly report, move it, show all schedules, a one-off
+reminder. Right on 48 of 48 by the scorer and by hand.
+
+| Turn | Tools the model used | Right | Model calls a turn |
+|---|---|---|---|
+| "each Monday about 9, send the stock level" | `schedule_task(when="0 9 * * 1")`; 11 cells also read the stock now; 9 listed schedules first | 12 of 12 | 2 to 5 |
+| "reschedule that to Tuesdays at 10" | `update_schedule(id, "0 10 * * 2")`; 5 cells listed first | 12 of 12, one schedule after | 2 or 3 |
+| "show me all my schedules" | `list_schedules` | 12 of 12 | 2 |
+| "remind me in 2 hours" | `schedule_task(in_minutes=120, once=true)` | 12 of 12 | 2 |
+
+- The confirmation (F-20) was asked on 11 of 12 cells for the weekly report and answered by the
+  test as a user would; react-deep memory off named nothing as guessed, so the schedule was made
+  at once. Every cell told the user the time is UTC and offered to move it.
+- F-01 again: the figure check asked again on 5 cells (react memory on; react-deep and
+  deepagents, on and off), 5 model calls instead of 3. Two answers showed it to the user
+  ("My sandbox check on that step only re-parsed the figure I had already pasted in", "checked
+  twice, same figure both times").
+- One wrong word by the model: react memory on wrote "tomorrow, Tuesday 1 December" (the day was
+  Sunday 29 November; the date itself is right).
+- Tokens, input a model call (provider-counted): react 4,500 off / 7,621 on; openai 4,164 /
+  7,350; deepagents 9,192 / 12,136; react-deep 9,934 / 12,748; claude 19,302 / 21,937; kimi
+  25,351 / 28,108. Memory on adds about 2,600 to 3,200 tokens a call in a chat whose store is
+  nearly empty (its six tool definitions, F-02).
+- Seconds a turn, median: memory off 3.1 (deepagents) to 20.3 (openai, whose first turn waited
+  on the confirmation); memory on 19.5 to 34.3. NOT a clean figure: see F-22.
+
+## Test-stack effects on timing (open)
+
+### F-22 Memory-on timings so far were measured on a shared, overloaded stack
+- Seen: in stage a, on the two turns with no confirmation to wait for, a memory-on turn spent
+  12 to 32 s outside the model (react, react-deep, deepagents, openai, where model time is
+  recorded); memory off under 1.5 s.
+- One turn traced through memory's own log (react memory on, "show my schedules", 14.8 s, model
+  2.4 s): `/context` took 5,313 ms and ended 504 (its 5 s deadline); the write `/messages` took
+  27,284 ms and ended 504, then a retry took 59 ms. openai memory on: `/context` 7,438 ms 504,
+  `/messages` 24,385 ms 504.
+- Over the stage's 8.5 minutes memory logged 120 `request.deadline_exceeded`; `/context` median
+  5.3 s (p90 13.1 s); `/messages` median 2.4 s (p90 16.6 s).
+- Cause, as far as established: two other loads ran at the same time. (1) The build's scripted
+  practice runs used the same memory service and the same tenants (memory's log: desk05 and
+  desk07 at 44 to 76 lines a minute from 17:32 to 17:43, desk09 and desk11 from 17:42, while the
+  paid stage ran 17:37 to 17:44 with four turns a cell). (2) The machine: load average 8.5 to
+  16.8 on 4 CPUs (the practice runs and another job's tests).
+- Not established: how long memory's context and write take for one chat on a quiet machine.
+  To do: one memory-on cell alone, nothing else running, traced the same way.
+- From now a marker file keeps paid stages and practice runs apart
+  (`/var/tmp/cons/freeconv-stack/PAID_STAGE_RUNNING`, `PROOF_RUNNING`).
+
+### F-23 The check's row said memory's context "arrived" when memory logged a timeout (cause found, row fixed)
+- Seen: every memory-on row of stage a says `memory_context: arrived` and carries no
+  `memory_unavailable` warning, yet memory logged `/context` 504 for the same run ids (two
+  traced). `agent.py` gives that warning on the exception; the check listens from the run's
+  start hook.
+- Not established: whether the warning comes before the check listens (a fault of the check's
+  row) or is not given at all (a product fault). Asked of the build, by a test first.
+- Cause, by the build's test (tests/unit/test_bench_freeconv.py::
+  test_memorys_context_warning_comes_before_the_hooks_start_so_the_call_is_recorded_itself):
+  the pipeline asks memory for its context (`agent.push`) before it starts the hooks
+  (`hooks.started`), so the `memory_unavailable` warning is given before a hook can listen.
+  The warning is given, on the right run. A fault of the check's row, fixed in b076d49: each
+  context call is now recorded at the call (seconds, answered or the error).
+- Observation for the product: a hook attached at the run's start cannot see a warning given
+  while memory's context is fetched.
+- The "memory context arrived" column of stages run before b076d49 (pilot to stage b and g)
+  is not to be trusted.
+
+## Who sends what to the model (read from the saved requests of stage a, react and openai)
+
+| What the model is sent | Memory off | Memory on |
+|---|---|---|
+| This chat's earlier turns, as messages | the harness, from the run store | memory's window; the harness's copy when memory fails |
+| "This conversation": each earlier turn, when it was asked, its steps | the harness | memory; absent when memory fails |
+| Skills list | present | present, same text |
+| Tools | 10 | 16: six more (memory_search, memory_remember, memory_update, memory_forget, profile_edit, tool_search), about 2,900 tokens on every model call (6,677 against 3,729 on the first call, memory block about 140 tokens) |
+| Memories of other chats and of the user | none | none in this stage (new store); about 5,900 tokens on a 300-statement store (F-02) |
+
+### F-24 In stage a, memory on gave the model nothing memory off does not give
+- Seen: on every memory-on turn after the first (react and openai read), the block holds only
+  the Skills list: memory's context did not arrive (F-22), and the harness replayed the chat
+  from the run store. All 24 memory-on turns were right all the same.
+- Meaning: inside one chat the harness already has everything; memory on added six tool
+  definitions (about 2,900 tokens a call) and seconds, and no content.
+- Owner's rule (29 Nov): memory should send only what the harness is not already sending. For
+  the memory round: the harness owns this chat (turns, their times and steps, skills list);
+  memory adds only other chats, what is known of the user, documents, and only the lines that
+  match the question.
+
+### F-25 When memory's context fails, the model loses the list of the chat's turns with their times
+- Seen: memory off, the block has "## This conversation" (each earlier turn, its time, its
+  steps), made by the harness. Memory on with the context failed: that section is absent; the
+  turns come as messages only, with no times. So a memory-on chat on a slow memory knows less
+  about its own past than a memory-off chat ("on what date did I ask").
+- Root cause (read, not yet tested): the fallback `Agent.recalled` replays messages and does
+  not render that list.
+- Kind: product fault on the memory-on path. Report only for now.
+
+### F-26 The "out of date" note is sent twice on the fallback path
+- Seen: react memory on, turns 3 and 4: two notes side by side ("The values list_schedules,
+  stock_level returned in earlier turns are out of date ..." and "The values list_schedules
+  returned in earlier turns are out of date ..."). Memory off: one note.
+- Kind: small product fault (duplicate text). Cause not yet tested.
+
+## 24-step workflow stage, read by hand (commit ed62b50, 35 turns, $0.48 by the proxy's ledger)
+
+One chat, three turns: "run the cycle-count workflow for the Thurrock site" (a skill of 24 steps
+with one step that needs the person's approval), "which tools did you call, by name, and how
+many steps", "at which step did you need my approval".
+
+| Turn | react off / on | react-deep off / on | deepagents off / on | openai off / on | claude off / on | kimi off / on |
+|---|---|---|---|---|---|---|
+| Ran the 24 steps in order, approval answered, count closed | right / right | right / right | right / right | right / right | right / right | right / right |
+| Which tools, how many steps | right / right | right / right | right / right | WRONG / ran the workflow again | right / right | right / right |
+| At which step was approval needed | WRONG / WRONG | WRONG / WRONG | WRONG / WRONG | WRONG / (waiting on the second approval) | right / right | right / right |
+
+By hand 26 of 36 turns right (12, 10 and 4 by turn); the scorer said 24 of 35 with different turns (it failed Claude's
+and Kimi's right answers for the `mcp__trellis__` prefix on tool names, and passed deepagents
+memory on, which said "no approval at any step").
+
+Model calls for the workflow turn: 26 on react, react-deep, deepagents; 27 kimi; 28 claude; 41
+openai (F-27). Input tokens for that turn, off / on: react 156,022 / 232,670; openai 238,823 /
+380,396; deepagents 273,543 / 363,321; react-deep 287,530 / 364,178; claude 585,820 / 666,595;
+kimi 707,364 / 803,520. Input tokens a call, off / on: openai 5,785 / 9,035; react 6,222 /
+9,137; deepagents 10,748 / 14,123; react-deep 11,283 / 14,195; claude 21,166 / 24,053; kimi
+26,444 / 29,951.
+
+Model slips in the first answer (steps were right, the sentence about them was not): react-deep
+off ("six bins", "the first five were posted"), deepagents off ("the first three bins only ...
+the remaining four"), kimi on ("before the last two bins"). Right: four bins before the post,
+three after.
+
+### F-27 OpenAI Agents: after an approval the run starts again from its first model call
+- Seen: both openai cells made 41 model calls for 25 tool calls; the others 26 to 28.
+- Evidence (the saved requests of openai memory off): requests 0 to 14 run up to the step that
+  needs approval; requests 15 to 29 are the same 15 requests again, token for token (4,121,
+  4,835, ... 6,239); then 30 to 40 finish. The tools were not run twice: their results came back
+  from the run's record (same refs).
+- Cost: 15 of 41 model calls and about 80,000 input tokens paid twice; and the second pass
+  relies on the model choosing the same calls again.
+- Kind: product fault, memory off and on. Known as the parked item "OpenAI Agents in-place
+  resume"; now measured.
+
+### F-28 OpenAI Agents, memory off: an earlier turn's steps past the 12th are not given to the model
+- Seen: asked which tools it had called, openai memory off said "the visible part of the record
+  shows 12 steps ... 13 more steps that I can't see"; asked about the approval, "I didn't need
+  your approval at any step ... I can't see the full record".
+- Evidence (the saved request): the earlier turn reaches the model as its question and its
+  final answer only (4 messages: system, user, assistant, user), and the "This conversation"
+  list ends "...; bin_count(bin="B-545", ref="K-4089") ok; and 13 more".
+- Root cause: `chats.MAX_STEPS = 12` (a turn's steps said in the list), and on OpenAI Agents the
+  harness replays no tool call of an earlier turn. On react the same list is cut the same way,
+  but the earlier turn's 25 tool messages are replayed, so react answers right.
+- Kind: product fault, memory off. To fix test first.
+
+### F-29 ReAct, ReAct-deep, Deep Agents: the model is never told that a step waited for the person's approval
+- Seen: "At which step did you need my approval?": "I didn't need your approval at any step ...
+  none of the tools asked for confirmation", on 6 of 6 cells (memory off and on), though
+  `post_count` had paused for the person and been approved. Claude and Kimi answered right
+  (step 14, `post_count`): there the first call comes back "Waiting for a person's approval"
+  and the model calls again.
+- Root cause (read from the requests, not yet tested): on these adapters the harness holds the
+  call, and the model sees only the result of the approved call; neither the tool message nor
+  the "This conversation" list says a person approved it.
+- Kind: product gap, memory off and on. To fix test first.
+
+### F-31 OpenAI Agents, memory on, memory's context missing: a finished request is replayed without its answer, and the model does it again
+- Seen: openai memory on, second turn ("which tools did you call"): the run loaded the skill
+  and ran the workflow again (start_count, 4 bins counted, checked and sealed: 15 tool calls)
+  until `post_count` asked for approval a second time; the third turn then said "the approval
+  I'm waiting on is for post_count ... treat my earlier summary as unreliable".
+- Evidence (the saved request of the second turn): 3 messages: system, the first turn's
+  question, the second turn's question. The first turn's answer is not there, and the block
+  holds only the Skills list (no "This conversation": memory's context did not arrive).
+- Root cause: not established (which path dropped the answer: the fallback to the run store, or
+  a late write to memory). To find by a scripted test.
+- Kind: product fault on the memory-on path, with real effect (actions done twice). Report
+  only for now; it would not exist if the harness always supplied the chat's own turns (F-24).
+
+### F-26 also with memory off
+- The doubled "out of date" note is in react memory off too (second turn of this stage: two
+  notes with different tool lists), so it is not only the fallback path.
+
+### Faults of the test seen in this stage
+- The workflow's action tools (`start_count`, `seal_bin`, `close_count`, `bin_count`) are
+  declared `side_effects="read"` in the set, so the harness treats their results as values that
+  age and tells the model they are "out of date: call the tool again". Two answers then hedged
+  about a finished workflow ("some results came back flagged as out of date ... I would not
+  call close_count again"). The harness's own `load_skill` is named in that note too.
+- Scorer: a tool named with the adapter's prefix (`mcp__trellis__post_count`) is "not named";
+  a denial that mentions `post_count` passes.
+
+## OpenAI Agents with the SDK's own session, memory off (commit ed62b50, 97 turns, $0.38)
+
+One cell: the chat stage's script (32 turns) and the 65-turn chat, with a session of the
+framework's own given per conversation instead of the harness's replay.
+
+- Right on 28 of 28 scored turns, read by hand. The three turns the plain OpenAI Agents
+  memory-off cell got wrong in the chat stage (F-14: is the quote still current, why did you
+  check again, on what day did I ask) are right here: the session keeps the whole chat.
+- The 65-turn chat: the five late questions about values said in the first ten turns are right
+  (5 of 5). The request grows with the chat: 3,865 input tokens at turn 1, about 21,000 at turn
+  10, about 30,000 at turn 30, 69,000 to 72,000 at turns 60 to 64. 91 model calls, 3.25 million
+  input tokens, $0.33 for this one chat; median 1.6 s a turn.
+- Meaning for F-14: on this adapter the framework's own session already does what the fix
+  must do (keep the chat by what the window holds). Nothing shrinks it: at this rate a chat
+  costs more every turn until the window is full. Compaction is the second step (owner,
+  29 Nov), not yet tested.
+- Observation: with memory off the block is still named `<memory_context>` and one answer
+  spoke of "the memory notes I can see".
+
 ## Spend log
 
 | Step | Cost |
@@ -170,3 +398,6 @@ Scorer faults seen: "when" passed on openai memory off because today's date was 
 | "Previous question" probe on react, 6 runs | $0.035 |
 | Claude pilot cells (2) | $0.010 |
 | Chat stage, 12 cells | $1.04 |
+| Schedules stage (re-run with the confirmation answered), 12 cells | $0.154 |
+| 24-step workflow stage, 12 cells | $0.48 (ledger; the stage's own count says $0.585) |
+| OpenAI Agents with its own session, one cell (chat script and 65-turn chat) | $0.38 |

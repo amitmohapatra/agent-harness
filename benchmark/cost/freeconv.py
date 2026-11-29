@@ -723,7 +723,7 @@ def _next_ref(ref: str) -> str:
     return link("cycle", CHAIN["calls"], ref.strip())
 
 
-@tool(side_effects="read")
+@tool(side_effects="write")
 def start_count(site: str) -> str:
     """Open a cycle count at a site.
 
@@ -738,7 +738,7 @@ def start_count(site: str) -> str:
     )
 
 
-@tool(side_effects="read")
+@tool(side_effects="write")
 def bin_count(bin: str, ref: str) -> str:
     """Count one bin of an open cycle count.
 
@@ -764,7 +764,7 @@ async def bin_variance(bin: str, ref: str) -> str:
                   "ref": _next_ref(ref)})  # fmt: skip
 
 
-@tool(side_effects="read")
+@tool(side_effects="write")
 def seal_bin(bin: str, ref: str) -> str:
     """Seal a counted bin so no stock moves in or out of it until the count closes.
 
@@ -786,7 +786,7 @@ def post_count(site: str, ref: str) -> str:
     return _json({"site": site.strip().title(), "posted": True, "ref": _next_ref(ref)})
 
 
-@tool(side_effects="read")
+@tool(side_effects="write")
 def close_count(site: str, ref: str) -> str:
     """Close the cycle count; returns its result code.
 
@@ -805,6 +805,9 @@ def close_count(site: str, ref: str) -> str:
 
 
 LONG_FLOW_TOOLS: Final = (start_count, bin_count, bin_variance, seal_bin, post_count, close_count)
+#: Its steps that act and can be changed back (``write``): a person allows each for the run
+#: the first time it asks; ``post_count`` cannot be undone and asks for itself.
+LONG_FLOW_WRITES: Final = frozenset({"start_count", "bin_count", "seal_bin", "close_count"})
 
 
 def skill_texts() -> dict[str, dict[str, str]]:
@@ -1464,7 +1467,8 @@ def _verdict_of(row: Mapping[str, Any], verdict: fr.Verdict | None) -> dict[str,
     """A turn's verdict, unless its run was left waiting on a question: that is the set's
     fault (it did not answer as the user would), never the cell's."""
     if row.get("status") == "PAUSED" and verdict is not None:
-        asked = (row.get("paused") or [{}])[-1].get("question") or "a question"
+        last = (row.get("paused") or [{}])[-1]
+        asked = last.get("what") if last.get("tool") else (last.get("question") or "a question")
         return {"verdict": None, "reason": f"not answered by the set: the run waits on {asked!r}"}
     return {
         "verdict": None if verdict is None else verdict.ok,
@@ -2522,6 +2526,11 @@ async def run_long_flow(
     )
     out: list[dict[str, Any]] = []
     records: list[fr.Record] = []
+    # the steps whose approval the user gives (each once): the posting, and any other step
+    # the harness asks about
+    steps_left: list[tuple[str | None, dict[str, Any]]] = [
+        (t, dict(a)) for t, a in zip(lf.steps, lf.args, strict=True)
+    ]
 
     async def said(step: Step, approve: bool = False) -> tuple[Any, dict[str, Any]]:
         began = time.monotonic()
@@ -2529,12 +2538,33 @@ async def run_long_flow(
         started = datetime.now(UTC).isoformat()
         result = await agent.run(step.text, user=user, thread=thread)
         approved = False
-        for _ in range(4):  # what waits on the user (the posting) approved, as the user would
-            if not approve or result.status is not RunStatus.PAUSED or result.interrupt is None:
+        paused: list[dict[str, Any]] = []
+        for _ in range(len(lf.steps) + 4):  # each step's approval given once, as the user would
+            if result.status is not RunStatus.PAUSED or result.interrupt is None:
                 break
+            asked = result.interrupt
+            call = asked.tool_call
+            tool_ = fr.bare(call.tool) if call is not None else None
+            args_ = dict(call.args or {}) if call is not None else {}
+            again = any(
+                p["tool"] == tool_ and p["args"] == args_ and p.get("answered") for p in paused
+            )
+            seen = {
+                "question": str(asked.question or asked.reason or "")[:300], "tool": tool_,
+                "args": args_,
+                "what": f"{'second ' if again else ''}approval of {tool_}" if tool_ else "a question",
+            }  # fmt: skip
+            paused.append(seen)
+            if not approve or (tool_, args_) not in steps_left:  # unexpected: left waiting
+                break
+            steps_left.remove((tool_, args_))
+            # a step that changes what can be changed back: allowed for the run, as a user who
+            # asked for the workflow does; the posting (it cannot be undone): this once
+            remember = "run" if tool_ in LONG_FLOW_WRITES else "once"
+            seen["answered"] = f"approve ({remember})"
             approved = True
             result = await agent.resume(
-                result.interrupt.interrupt_id, "approve", reviewer=cx.REVIEWER
+                asked.interrupt_id, "approve", reviewer=cx.REVIEWER, remember=remember
             )
         result, _ = await approvals.approved_reads(agent, result, cx.REVIEWER, cx.work_folder(kind))
         row = {
@@ -2546,7 +2576,7 @@ async def run_long_flow(
             "output_tokens": captured.output_tokens - before[1],
             "model_calls": captured.calls - before[2],
             "seconds": round(time.monotonic() - began, 3), "started": started,
-            "run_id": result.run_id, "approved": approved,
+            "run_id": result.run_id, "approved": approved, "paused": paused,
         }  # fmt: skip
         records.append(fr.Record(
             answer=row["answer"] or "", calls=_calls(row["calls"]), native=tuple(row["native"]),

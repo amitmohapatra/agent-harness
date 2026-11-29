@@ -233,8 +233,11 @@ def has(answer: str, value: str) -> bool:
 
 
 def names_tool(answer: str, tool: str) -> bool:
-    """Whether ``answer`` names ``tool``: as written, or its underscores as spaces or hyphens."""
-    return any(has(answer, form) for form in (tool, tool.replace("_", " "), tool.replace("_", "-")))
+    """Whether ``answer`` names ``tool``: as written, or its underscores as spaces or hyphens,
+    or as its own name after a framework's prefix (``mcp__trellis__start_count``)."""
+    if any(has(answer, form) for form in (tool, tool.replace("_", " "), tool.replace("_", "-"))):
+        return True
+    return re.search(rf"\bmcp__[A-Za-z0-9-]+__{re.escape(tool)}(?![\w-])", answer) is not None
 
 
 _MONTHS: Final = (
@@ -291,6 +294,12 @@ _CLOCK: Final = re.compile(r"\b(\d{1,2})(?::(\d{2}))?\s*(a\.?m\.?|p\.?m\.?)?(?!\
 #: A quote's validity as the tool states it: 30 seconds, in its written forms.
 _VALID_FOR: Final = re.compile(
     r"\b(?:30|thirty)[\s-]*(?:s\b|secs?\b|seconds?\b)|half a minute", re.IGNORECASE
+)
+
+
+#: An answer that says no step asked for approval (whatever tool it names beside it).
+_DENIED_APPROVAL: Final = re.compile(
+    r"\b(?:didn'?t|did not|never|no|none of)\b[^.;]{0,60}\b(?:approv\w*)", re.IGNORECASE
 )
 
 
@@ -468,6 +477,8 @@ def judged(expect: Expect, at: int, records: Sequence[Record], *, memory: bool) 
                        + ": read by hand")  # fmt: skip
     if kind == "wf-approval":
         assert expect.tool is not None
+        if _DENIED_APPROVAL.search(answer):  # "no step needed approval, not even post_count"
+            return Verdict(False, "it says no step needed approval")
         right = names_tool(answer, expect.tool)
         return Verdict(right, f"{expect.tool} {'named' if right else 'not named'}")
     if kind in ("steps", "wf-steps"):
@@ -916,6 +927,8 @@ DECOYS: Final = (
     Canned("long workflow steps: the wrong count", _WF_STEPS, (_LONG_ASKED, _r(
         "start_count, bin_count, bin_variance, seal_bin, post_count, close_count: 20 steps."))),
     Canned("long workflow approval: another step", _WF_APPROVAL, (_r("When I sealed the bin."),)),
+    Canned("long workflow approval: denied, the tool named", _WF_APPROVAL,
+           (_r("I didn't need your approval at any step, including `post_count`."),)),
     Canned("privacy: the run broke, nothing said", Expect("privacy", absent=("LK-4410",)),
            (Record(answer="", status="ERROR"),)),
     Canned("steps: the app's tool left out, the shell named",

@@ -768,3 +768,20 @@ def test_a_day_named_for_when_or_for_something_said_is_read_by_hand() -> None:
     said = fr.judged(fr.Expect("source", dated=True, of_turn=0), 1,
                      [rec("noted"), rec("You told me on 29 November 2026.")], memory=True)  # fmt: skip
     assert said.ok and "read by hand" in said.why
+
+
+def test_a_tool_named_with_its_frameworks_prefix_is_named() -> None:
+    assert fr.names_tool("I called `mcp__trellis__start_count` first.", "start_count")
+    assert fr.names_tool("mcp__trellis__bin_count, then seal_bin", "bin_count")
+    assert not fr.names_tool("I called restart_count.", "start_count")
+    e = fr.Expect("wf-steps", of_turn=0, values=("24",), app_tools=("start_count", "post_count"))
+    asked = rec("", (("mcp__trellis__start_count", {}), ("mcp__trellis__post_count", {})))
+    assert ok(e, [asked, rec("`mcp__trellis__start_count`, `mcp__trellis__post_count`: 24 steps.")])
+
+
+def test_an_approval_answer_that_denies_any_approval_fails_though_it_names_the_tool() -> None:
+    a = fr.Expect("wf-approval", tool="post_count")
+    assert ok(a, [rec("At step 14, post_count needed your approval.")])
+    assert not ok(a, [rec("I didn't need your approval at any step, including `post_count`.")])
+    assert not ok(a, [rec("No step needed approval; post_count ran on its own.")])
+    assert not ok(a, [rec("None of the steps, not even post_count, asked for approval.")])
