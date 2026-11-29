@@ -3517,8 +3517,9 @@ async def run_platform(
     records: list[fr.Record] = []
     thread = f"pf-{tag}-{RUN['id']}"
 
-    def answered(interrupt: Any) -> tuple[str, Any]:
-        """How the person answers a pause: a slot or a warehouse picked, a write rejected."""
+    def answered(interrupt: Any, name: str = "") -> tuple[str, Any]:
+        """How the person answers a pause: a slot or a warehouse picked, a write rejected; a
+        question in words answered with what the turn is about (the item to move, the slot)."""
         if interrupt.tool_call is not None and fr.bare(interrupt.tool_call.tool) == "cancel_order":
             return "reject", None
         options_ = [
@@ -3529,6 +3530,8 @@ async def run_platform(
                 return "answer", next(o for o in options_ if wanted.lower() in str(o).lower())
         if interrupt.tool_call is not None:
             return "approve", None
+        if name == "elicit":  # "which item, how many pallets?": the item, no count to give
+            return "answer", f"The {w.item}. I have no pallet count: move what the transfer moves."
         return "answer", w.slot
 
     async def said(name: str, *, documents: Sequence[str] = ()) -> tuple[Any, dict[str, Any]]:
@@ -3542,7 +3545,7 @@ async def run_platform(
         for _ in range(4):  # every pause answered as the person would
             if result.status is not RunStatus.PAUSED or result.interrupt is None:
                 break
-            decision, value = answered(result.interrupt)
+            decision, value = answered(result.interrupt, name)
             given = {"answer": value} if decision == "answer" else {}
             result = await agent.resume(
                 result.interrupt.interrupt_id, decision, reviewer=user, **given
