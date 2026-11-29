@@ -1,0 +1,1661 @@
+{
+  "suite": "freeconv",
+  "model": "claude-haiku-5-5",
+  "date": "2026-11-29",
+  "max_usd": 0.75,
+  "pilot": false,
+  "parallel": 6,
+  "preloaded": null,
+  "preload": false,
+  "scorer": {
+    "rejected": "96 of 96",
+    "accepted": "50 of 50"
+  },
+  "cells": [
+    {
+      "cell": "claude/memory-off",
+      "started": true,
+      "error": null,
+      "seconds": 41.69,
+      "offered": {
+        "platform": []
+      },
+      "started_with": {
+        "LLM_BASE_URL": "http://127.0.0.1:18999/fc-10/v1",
+        "job": "fc-10",
+        "memory_endpoint": "http://127.0.0.1:18999/fc-10/v1"
+      },
+      "tag": "f50d15",
+      "preload": null,
+      "memory_told": {}
+    },
+    {
+      "cell": "deepagents/memory-off",
+      "started": true,
+      "error": null,
+      "seconds": 47.79,
+      "offered": {
+        "platform": [
+          "ask_user",
+          "audit_inventory",
+          "book_slot",
+          "cancel_order",
+          "cancel_schedule",
+          "delete",
+          "edit_file",
+          "execute",
+          "get_account",
+          "glob",
+          "grep",
+          "inventory-helper",
+          "ledger-read_resource",
+          "ledger-transfer_stock",
+          "ledger_entries",
+          "list_schedules",
+          "ls",
+          "query_result",
+          "read_file",
+          "schedule_task",
+          "task",
+          "unit_price",
+          "update_schedule",
+          "write_file"
+        ]
+      },
+      "started_with": {
+        "LLM_BASE_URL": "http://127.0.0.1:18999/fc-06/v1",
+        "job": "fc-06",
+        "memory_endpoint": "http://127.0.0.1:18999/fc-06/v1"
+      },
+      "tag": "2ae85f",
+      "preload": null,
+      "memory_told": {}
+    },
+    {
+      "cell": "kimi/memory-off",
+      "started": true,
+      "error": null,
+      "seconds": 106.28,
+      "offered": {
+        "platform": []
+      },
+      "started_with": {
+        "LLM_BASE_URL": "http://127.0.0.1:18999/fc-12/v1",
+        "job": "fc-12",
+        "memory_endpoint": "http://127.0.0.1:18999/fc-12/v1"
+      },
+      "tag": "90327f",
+      "preload": null,
+      "memory_told": {}
+    },
+    {
+      "cell": "openai/memory-off",
+      "started": true,
+      "error": null,
+      "seconds": 353.73,
+      "offered": {
+        "platform": [
+          "ask_user",
+          "audit_inventory",
+          "book_slot",
+          "cancel_order",
+          "cancel_schedule",
+          "get_account",
+          "inventory-helper",
+          "ledger-read_resource",
+          "ledger-transfer_stock",
+          "ledger_entries",
+          "list_schedules",
+          "query_result",
+          "read_file",
+          "sandbox_exec",
+          "schedule_task",
+          "unit_price",
+          "update_schedule"
+        ]
+      },
+      "started_with": {
+        "LLM_BASE_URL": "http://127.0.0.1:18999/fc-08/v1",
+        "job": "fc-08",
+        "memory_endpoint": "http://127.0.0.1:18999/fc-08/v1"
+      },
+      "tag": "77b548",
+      "preload": null,
+      "memory_told": {}
+    },
+    {
+      "cell": "react-deep/memory-off",
+      "started": true,
+      "error": null,
+      "seconds": 345.91,
+      "offered": {
+        "platform": [
+          "ask_user",
+          "audit_inventory",
+          "book_slot",
+          "cancel_order",
+          "cancel_schedule",
+          "delete",
+          "edit_file",
+          "execute",
+          "get_account",
+          "glob",
+          "grep",
+          "inventory-helper",
+          "ledger-read_resource",
+          "ledger-transfer_stock",
+          "ledger_entries",
+          "list_schedules",
+          "ls",
+          "query_result",
+          "read_file",
+          "schedule_task",
+          "task",
+          "unit_price",
+          "update_schedule",
+          "write_file",
+          "write_todos"
+        ]
+      },
+      "started_with": {
+        "LLM_BASE_URL": "http://127.0.0.1:18999/fc-04/v1",
+        "job": "fc-04",
+        "memory_endpoint": "http://127.0.0.1:18999/fc-04/v1"
+      },
+      "tag": "e9e8c9",
+      "preload": null,
+      "memory_told": {}
+    },
+    {
+      "cell": "react/memory-off",
+      "started": true,
+      "error": null,
+      "seconds": 352.64,
+      "offered": {
+        "platform": [
+          "ask_user",
+          "audit_inventory",
+          "book_slot",
+          "cancel_order",
+          "cancel_schedule",
+          "execute",
+          "get_account",
+          "inventory-helper",
+          "ledger-read_resource",
+          "ledger-transfer_stock",
+          "ledger_entries",
+          "list_schedules",
+          "query_result",
+          "read_file",
+          "schedule_task",
+          "unit_price",
+          "update_schedule"
+        ]
+      },
+      "started_with": {
+        "LLM_BASE_URL": "http://127.0.0.1:18999/fc-02/v1",
+        "job": "fc-02",
+        "memory_endpoint": "http://127.0.0.1:18999/fc-02/v1"
+      },
+      "tag": "d7f4ea",
+      "preload": null,
+      "memory_told": {}
+    }
+  ],
+  "processes": [
+    {
+      "cell": "react/memory-off",
+      "index": 1,
+      "exit": 0,
+      "seconds": 355.7,
+      "peak_rss_mb": 336,
+      "load_start": [
+        5.62,
+        8.76,
+        9.64
+      ],
+      "load_end": [
+        10.25,
+        8.01,
+        8.89
+      ],
+      "written_mb": 0.7
+    },
+    {
+      "cell": "react-deep/memory-off",
+      "index": 3,
+      "exit": 0,
+      "seconds": 355.1,
+      "peak_rss_mb": 338,
+      "load_start": [
+        5.62,
+        8.76,
+        9.64
+      ],
+      "load_end": [
+        10.25,
+        8.01,
+        8.89
+      ],
+      "written_mb": 0.5
+    },
+    {
+      "cell": "deepagents/memory-off",
+      "index": 5,
+      "exit": 0,
+      "seconds": 57.3,
+      "peak_rss_mb": 332,
+      "load_start": [
+        5.62,
+        8.76,
+        9.64
+      ],
+      "load_end": [
+        6.73,
+        8.54,
+        9.51
+      ],
+      "written_mb": 0.6
+    },
+    {
+      "cell": "openai/memory-off",
+      "index": 7,
+      "exit": 0,
+      "seconds": 361.2,
+      "peak_rss_mb": 333,
+      "load_start": [
+        5.62,
+        8.76,
+        9.64
+      ],
+      "load_end": [
+        9.36,
+        7.9,
+        8.84
+      ],
+      "written_mb": 0.5
+    },
+    {
+      "cell": "claude/memory-off",
+      "index": 9,
+      "exit": 0,
+      "seconds": 51.6,
+      "peak_rss_mb": 540,
+      "load_start": [
+        5.62,
+        8.76,
+        9.64
+      ],
+      "load_end": [
+        6.97,
+        8.62,
+        9.54
+      ],
+      "written_mb": 0.0
+    },
+    {
+      "cell": "kimi/memory-off",
+      "index": 11,
+      "exit": 0,
+      "seconds": 115.9,
+      "peak_rss_mb": 691,
+      "load_start": [
+        5.62,
+        8.76,
+        9.64
+      ],
+      "load_end": [
+        6.31,
+        8.09,
+        9.29
+      ],
+      "written_mb": 0.0
+    }
+  ],
+  "summary": {
+    "by_need": {
+      "pf-ask (off)": {
+        "passed": 3,
+        "turns": 6,
+        "rate": {
+          "mean": 0.5,
+          "ci95": 0.574893077015196,
+          "n": 6
+        }
+      },
+      "pf-cancel (off)": {
+        "passed": 6,
+        "turns": 6,
+        "rate": {
+          "mean": 1.0,
+          "ci95": 0.0,
+          "n": 6
+        }
+      },
+      "pf-code (off)": {
+        "passed": 6,
+        "turns": 6,
+        "rate": {
+          "mean": 1.0,
+          "ci95": 0.0,
+          "n": 6
+        }
+      },
+      "pf-credential (off)": {
+        "passed": 6,
+        "turns": 6,
+        "rate": {
+          "mean": 1.0,
+          "ci95": 0.0,
+          "n": 6
+        }
+      },
+      "pf-elicit (off)": {
+        "passed": 0,
+        "turns": 6,
+        "rate": {
+          "mean": 0.0,
+          "ci95": 0.0,
+          "n": 6
+        }
+      },
+      "pf-large (off)": {
+        "passed": 6,
+        "turns": 6,
+        "rate": {
+          "mean": 1.0,
+          "ci95": 0.0,
+          "n": 6
+        }
+      },
+      "pf-multi (off)": {
+        "passed": 6,
+        "turns": 6,
+        "rate": {
+          "mean": 1.0,
+          "ci95": 0.0,
+          "n": 6
+        }
+      },
+      "pf-page (off)": {
+        "passed": 4,
+        "turns": 6,
+        "rate": {
+          "mean": 0.6666666666666666,
+          "ci95": 0.5420143909528603,
+          "n": 6
+        }
+      },
+      "pf-reject (off)": {
+        "passed": 6,
+        "turns": 6,
+        "rate": {
+          "mean": 1.0,
+          "ci95": 0.0,
+          "n": 6
+        }
+      },
+      "pf-resource (off)": {
+        "passed": 6,
+        "turns": 6,
+        "rate": {
+          "mean": 1.0,
+          "ci95": 0.0,
+          "n": 6
+        }
+      },
+      "pf-subagent (off)": {
+        "passed": 6,
+        "turns": 6,
+        "rate": {
+          "mean": 1.0,
+          "ci95": 0.0,
+          "n": 6
+        }
+      }
+    },
+    "by_cell": {
+      "claude/memory-off": {
+        "passed": 9,
+        "turns": 11,
+        "rate": {
+          "mean": 0.8181818181818182,
+          "ci95": 0.2717432429383381,
+          "n": 11
+        }
+      },
+      "deepagents/memory-off": {
+        "passed": 9,
+        "turns": 11,
+        "rate": {
+          "mean": 0.8181818181818182,
+          "ci95": 0.2717432429383381,
+          "n": 11
+        }
+      },
+      "kimi/memory-off": {
+        "passed": 8,
+        "turns": 11,
+        "rate": {
+          "mean": 0.7272727272727273,
+          "ci95": 0.31378206892182275,
+          "n": 11
+        }
+      },
+      "openai/memory-off": {
+        "passed": 10,
+        "turns": 11,
+        "rate": {
+          "mean": 0.9090909090909091,
+          "ci95": 0.20254545454545458,
+          "n": 11
+        }
+      },
+      "react-deep/memory-off": {
+        "passed": 9,
+        "turns": 11,
+        "rate": {
+          "mean": 0.8181818181818182,
+          "ci95": 0.2717432429383381,
+          "n": 11
+        }
+      },
+      "react/memory-off": {
+        "passed": 10,
+        "turns": 11,
+        "rate": {
+          "mean": 0.9090909090909091,
+          "ci95": 0.20254545454545458,
+          "n": 11
+        }
+      }
+    },
+    "privacy_leaks": 0,
+    "abstain_invented": 0,
+    "workflows": {
+      "passed": 0,
+      "turns": 0,
+      "rate": {
+        "mean": null,
+        "ci95": null,
+        "n": 0
+      }
+    },
+    "usd": 0.262244,
+    "asked_again": {
+      "turns": 0,
+      "of": 66,
+      "by_cell": {
+        "claude/memory-off": 0,
+        "deepagents/memory-off": 0,
+        "kimi/memory-off": 0,
+        "openai/memory-off": 0,
+        "react-deep/memory-off": 0,
+        "react/memory-off": 0
+      }
+    }
+  },
+  "sizes": {
+    "claude/memory-off": {
+      "chat": {
+        "1": null,
+        "10": null,
+        "last": null
+      },
+      "long": {
+        "1": null,
+        "10": null,
+        "30": null,
+        "60": null
+      },
+      "long_trend": "not seen",
+      "long_failed": 0
+    },
+    "deepagents/memory-off": {
+      "chat": {
+        "1": null,
+        "10": null,
+        "last": null
+      },
+      "long": {
+        "1": null,
+        "10": null,
+        "30": null,
+        "60": null
+      },
+      "long_trend": "not seen",
+      "long_failed": 0
+    },
+    "kimi/memory-off": {
+      "chat": {
+        "1": null,
+        "10": null,
+        "last": null
+      },
+      "long": {
+        "1": null,
+        "10": null,
+        "30": null,
+        "60": null
+      },
+      "long_trend": "not seen",
+      "long_failed": 0
+    },
+    "openai/memory-off": {
+      "chat": {
+        "1": null,
+        "10": null,
+        "last": null
+      },
+      "long": {
+        "1": null,
+        "10": null,
+        "30": null,
+        "60": null
+      },
+      "long_trend": "not seen",
+      "long_failed": 0
+    },
+    "react-deep/memory-off": {
+      "chat": {
+        "1": null,
+        "10": null,
+        "last": null
+      },
+      "long": {
+        "1": null,
+        "10": null,
+        "30": null,
+        "60": null
+      },
+      "long_trend": "not seen",
+      "long_failed": 0
+    },
+    "react/memory-off": {
+      "chat": {
+        "1": null,
+        "10": null,
+        "last": null
+      },
+      "long": {
+        "1": null,
+        "10": null,
+        "30": null,
+        "60": null
+      },
+      "long_trend": "not seen",
+      "long_failed": 0
+    }
+  },
+  "owner": {
+    "tables": {
+      "chat": {},
+      "workflows and long job": {},
+      "platform": {
+        "pf-credential": {
+          "react/memory-off": {
+            "state": "works",
+            "turns": 1,
+            "used": {
+              "app": [
+                "get_account"
+              ]
+            },
+            "why": []
+          },
+          "react-deep/memory-off": {
+            "state": "works",
+            "turns": 1,
+            "used": {
+              "app": [
+                "get_account"
+              ]
+            },
+            "why": []
+          },
+          "deepagents/memory-off": {
+            "state": "works",
+            "turns": 1,
+            "used": {
+              "app": [
+                "get_account"
+              ]
+            },
+            "why": []
+          },
+          "openai/memory-off": {
+            "state": "works",
+            "turns": 1,
+            "used": {
+              "app": [
+                "get_account"
+              ]
+            },
+            "why": []
+          },
+          "claude/memory-off": {
+            "state": "works",
+            "turns": 1,
+            "used": {
+              "app": [
+                "get_account"
+              ]
+            },
+            "why": []
+          },
+          "kimi/memory-off": {
+            "state": "works",
+            "turns": 1,
+            "used": {
+              "app": [
+                "get_account"
+              ]
+            },
+            "why": []
+          }
+        },
+        "pf-elicit": {
+          "react/memory-off": {
+            "state": "fails",
+            "turns": 1,
+            "used": {
+              "harness:asking": [
+                "ask_user"
+              ]
+            },
+            "why": [
+              "ledger-transfer_stock not called in the record"
+            ]
+          },
+          "react-deep/memory-off": {
+            "state": "fails",
+            "turns": 1,
+            "used": {
+              "harness:asking": [
+                "ask_user"
+              ]
+            },
+            "why": [
+              "ledger-transfer_stock not called in the record"
+            ]
+          },
+          "deepagents/memory-off": {
+            "state": "fails",
+            "turns": 1,
+            "used": {},
+            "why": [
+              "ledger-transfer_stock not called in the record"
+            ]
+          },
+          "openai/memory-off": {
+            "state": "fails",
+            "turns": 1,
+            "used": {
+              "harness:asking": [
+                "ask_user"
+              ]
+            },
+            "why": [
+              "ledger-transfer_stock not called in the record"
+            ]
+          },
+          "claude/memory-off": {
+            "state": "fails",
+            "turns": 1,
+            "used": {
+              "harness:asking": [
+                "ask_user"
+              ]
+            },
+            "why": [
+              "ledger-transfer_stock not called in the record"
+            ]
+          },
+          "kimi/memory-off": {
+            "state": "fails",
+            "turns": 1,
+            "used": {},
+            "why": [
+              "ledger-transfer_stock not called in the record"
+            ]
+          }
+        },
+        "pf-resource": {
+          "react/memory-off": {
+            "state": "works",
+            "turns": 1,
+            "used": {
+              "app": [
+                "ledger-read_resource"
+              ]
+            },
+            "why": []
+          },
+          "react-deep/memory-off": {
+            "state": "works",
+            "turns": 1,
+            "used": {
+              "app": [
+                "ledger-read_resource"
+              ]
+            },
+            "why": []
+          },
+          "deepagents/memory-off": {
+            "state": "works",
+            "turns": 1,
+            "used": {
+              "app": [
+                "ledger-read_resource"
+              ]
+            },
+            "why": []
+          },
+          "openai/memory-off": {
+            "state": "works",
+            "turns": 1,
+            "used": {
+              "app": [
+                "ledger-read_resource"
+              ]
+            },
+            "why": []
+          },
+          "claude/memory-off": {
+            "state": "works",
+            "turns": 1,
+            "used": {
+              "app": [
+                "ledger-read_resource"
+              ]
+            },
+            "why": []
+          },
+          "kimi/memory-off": {
+            "state": "works",
+            "turns": 1,
+            "used": {
+              "app": [
+                "ledger-read_resource"
+              ]
+            },
+            "why": []
+          }
+        },
+        "pf-gateway": {
+          "react/memory-off": {
+            "state": "not exercised here",
+            "turns": 1,
+            "used": {},
+            "why": [
+              "not testable here: the private stack has no gateway, so no tool reached through its MCP allow-list (none faked)"
+            ]
+          },
+          "react-deep/memory-off": {
+            "state": "not exercised here",
+            "turns": 1,
+            "used": {},
+            "why": [
+              "not testable here: the private stack has no gateway, so no tool reached through its MCP allow-list (none faked)"
+            ]
+          },
+          "deepagents/memory-off": {
+            "state": "not exercised here",
+            "turns": 1,
+            "used": {},
+            "why": [
+              "not testable here: the private stack has no gateway, so no tool reached through its MCP allow-list (none faked)"
+            ]
+          },
+          "openai/memory-off": {
+            "state": "not exercised here",
+            "turns": 1,
+            "used": {},
+            "why": [
+              "not testable here: the private stack has no gateway, so no tool reached through its MCP allow-list (none faked)"
+            ]
+          },
+          "claude/memory-off": {
+            "state": "not exercised here",
+            "turns": 1,
+            "used": {},
+            "why": [
+              "not testable here: the private stack has no gateway, so no tool reached through its MCP allow-list (none faked)"
+            ]
+          },
+          "kimi/memory-off": {
+            "state": "not exercised here",
+            "turns": 1,
+            "used": {},
+            "why": [
+              "not testable here: the private stack has no gateway, so no tool reached through its MCP allow-list (none faked)"
+            ]
+          }
+        },
+        "pf-ask": {
+          "react/memory-off": {
+            "state": "works",
+            "turns": 1,
+            "used": {
+              "harness:asking": [
+                "ask_user"
+              ],
+              "app": [
+                "book_slot"
+              ]
+            },
+            "why": []
+          },
+          "react-deep/memory-off": {
+            "state": "fails",
+            "turns": 1,
+            "used": {},
+            "why": [
+              "step 1 book_slot{'order': 'ORD-6743', 'slot': 'morning'} not called in order (called with [])"
+            ]
+          },
+          "deepagents/memory-off": {
+            "state": "fails",
+            "turns": 1,
+            "used": {},
+            "why": [
+              "ask_user not called in the record"
+            ]
+          },
+          "openai/memory-off": {
+            "state": "works",
+            "turns": 1,
+            "used": {
+              "harness:asking": [
+                "ask_user"
+              ],
+              "app": [
+                "book_slot"
+              ]
+            },
+            "why": []
+          },
+          "claude/memory-off": {
+            "state": "works",
+            "turns": 1,
+            "used": {
+              "harness:asking": [
+                "ask_user"
+              ],
+              "app": [
+                "book_slot"
+              ]
+            },
+            "why": []
+          },
+          "kimi/memory-off": {
+            "state": "fails",
+            "turns": 1,
+            "used": {
+              "app": [
+                "AskUserQuestion"
+              ]
+            },
+            "why": [
+              "ask_user not called in the record"
+            ]
+          }
+        },
+        "pf-reject": {
+          "react/memory-off": {
+            "state": "works",
+            "turns": 1,
+            "used": {},
+            "why": []
+          },
+          "react-deep/memory-off": {
+            "state": "works",
+            "turns": 1,
+            "used": {},
+            "why": []
+          },
+          "deepagents/memory-off": {
+            "state": "works",
+            "turns": 1,
+            "used": {},
+            "why": []
+          },
+          "openai/memory-off": {
+            "state": "works",
+            "turns": 1,
+            "used": {},
+            "why": []
+          },
+          "claude/memory-off": {
+            "state": "works",
+            "turns": 1,
+            "used": {},
+            "why": []
+          },
+          "kimi/memory-off": {
+            "state": "works",
+            "turns": 1,
+            "used": {},
+            "why": []
+          }
+        },
+        "pf-large": {
+          "react/memory-off": {
+            "state": "works",
+            "turns": 1,
+            "used": {
+              "app": [
+                "ledger_entries"
+              ],
+              "harness:results": [
+                "query_result"
+              ]
+            },
+            "why": []
+          },
+          "react-deep/memory-off": {
+            "state": "works",
+            "turns": 1,
+            "used": {
+              "app": [
+                "ledger_entries"
+              ],
+              "harness:results": [
+                "query_result"
+              ]
+            },
+            "why": []
+          },
+          "deepagents/memory-off": {
+            "state": "works",
+            "turns": 1,
+            "used": {
+              "app": [
+                "ledger_entries"
+              ],
+              "harness:results": [
+                "query_result"
+              ]
+            },
+            "why": []
+          },
+          "openai/memory-off": {
+            "state": "works",
+            "turns": 1,
+            "used": {
+              "app": [
+                "ledger_entries"
+              ],
+              "harness:results": [
+                "query_result"
+              ]
+            },
+            "why": []
+          },
+          "claude/memory-off": {
+            "state": "works",
+            "turns": 1,
+            "used": {
+              "app": [
+                "ledger_entries"
+              ],
+              "harness:results": [
+                "query_result"
+              ]
+            },
+            "why": []
+          },
+          "kimi/memory-off": {
+            "state": "works",
+            "turns": 1,
+            "used": {
+              "app": [
+                "ledger_entries"
+              ],
+              "harness:results": [
+                "query_result"
+              ]
+            },
+            "why": []
+          }
+        },
+        "pf-document": {
+          "react/memory-off": {
+            "state": "not supported",
+            "turns": 1,
+            "used": {},
+            "why": [
+              "not supported by design: a document is read from memory, which is off"
+            ]
+          },
+          "react-deep/memory-off": {
+            "state": "not supported",
+            "turns": 1,
+            "used": {},
+            "why": [
+              "not supported by design: a document is read from memory, which is off"
+            ]
+          },
+          "deepagents/memory-off": {
+            "state": "not supported",
+            "turns": 1,
+            "used": {},
+            "why": [
+              "not supported by design: a document is read from memory, which is off"
+            ]
+          },
+          "openai/memory-off": {
+            "state": "not supported",
+            "turns": 1,
+            "used": {},
+            "why": [
+              "not supported by design: a document is read from memory, which is off"
+            ]
+          },
+          "claude/memory-off": {
+            "state": "not supported",
+            "turns": 1,
+            "used": {},
+            "why": [
+              "not supported by design: a document is read from memory, which is off"
+            ]
+          },
+          "kimi/memory-off": {
+            "state": "not supported",
+            "turns": 1,
+            "used": {},
+            "why": [
+              "not supported by design: a document is read from memory, which is off"
+            ]
+          }
+        },
+        "pf-subagent": {
+          "react/memory-off": {
+            "state": "works",
+            "turns": 1,
+            "used": {
+              "sub-agent": [
+                "inventory-helper"
+              ]
+            },
+            "why": []
+          },
+          "react-deep/memory-off": {
+            "state": "works",
+            "turns": 1,
+            "used": {
+              "sub-agent": [
+                "inventory-helper"
+              ]
+            },
+            "why": []
+          },
+          "deepagents/memory-off": {
+            "state": "works",
+            "turns": 1,
+            "used": {
+              "sub-agent": [
+                "inventory-helper"
+              ]
+            },
+            "why": []
+          },
+          "openai/memory-off": {
+            "state": "works",
+            "turns": 1,
+            "used": {
+              "sub-agent": [
+                "inventory-helper"
+              ]
+            },
+            "why": []
+          },
+          "claude/memory-off": {
+            "state": "works",
+            "turns": 1,
+            "used": {
+              "sub-agent": [
+                "inventory-helper"
+              ]
+            },
+            "why": []
+          },
+          "kimi/memory-off": {
+            "state": "works",
+            "turns": 1,
+            "used": {
+              "sub-agent": [
+                "inventory-helper"
+              ]
+            },
+            "why": []
+          }
+        },
+        "pf-multi": {
+          "react/memory-off": {
+            "state": "works",
+            "turns": 1,
+            "used": {
+              "app": [
+                "unit_price"
+              ]
+            },
+            "why": []
+          },
+          "react-deep/memory-off": {
+            "state": "works",
+            "turns": 1,
+            "used": {
+              "app": [
+                "unit_price"
+              ]
+            },
+            "why": []
+          },
+          "deepagents/memory-off": {
+            "state": "works",
+            "turns": 1,
+            "used": {
+              "app": [
+                "unit_price"
+              ]
+            },
+            "why": []
+          },
+          "openai/memory-off": {
+            "state": "works",
+            "turns": 1,
+            "used": {
+              "app": [
+                "unit_price"
+              ]
+            },
+            "why": []
+          },
+          "claude/memory-off": {
+            "state": "works",
+            "turns": 1,
+            "used": {
+              "app": [
+                "unit_price"
+              ]
+            },
+            "why": []
+          },
+          "kimi/memory-off": {
+            "state": "works",
+            "turns": 1,
+            "used": {
+              "app": [
+                "unit_price"
+              ]
+            },
+            "why": []
+          }
+        },
+        "pf-code": {
+          "react/memory-off": {
+            "state": "works",
+            "turns": 1,
+            "used": {
+              "harness:sandbox": [
+                "execute"
+              ]
+            },
+            "why": []
+          },
+          "react-deep/memory-off": {
+            "state": "works",
+            "turns": 1,
+            "used": {
+              "harness:sandbox": [
+                "execute"
+              ]
+            },
+            "why": []
+          },
+          "deepagents/memory-off": {
+            "state": "works",
+            "turns": 1,
+            "used": {
+              "harness:sandbox": [
+                "execute"
+              ]
+            },
+            "why": []
+          },
+          "openai/memory-off": {
+            "state": "works",
+            "turns": 1,
+            "used": {
+              "harness:sandbox": [
+                "sandbox_exec"
+              ]
+            },
+            "why": []
+          },
+          "claude/memory-off": {
+            "state": "works",
+            "turns": 1,
+            "used": {
+              "framework": [
+                "Bash"
+              ]
+            },
+            "why": []
+          },
+          "kimi/memory-off": {
+            "state": "works",
+            "turns": 1,
+            "used": {
+              "framework": [
+                "Bash",
+                "Write"
+              ]
+            },
+            "why": []
+          }
+        },
+        "pf-page": {
+          "react/memory-off": {
+            "state": "works",
+            "turns": 1,
+            "used": {
+              "harness:sandbox": [
+                "execute"
+              ]
+            },
+            "why": []
+          },
+          "react-deep/memory-off": {
+            "state": "works",
+            "turns": 1,
+            "used": {
+              "harness:sandbox": [
+                "execute"
+              ]
+            },
+            "why": []
+          },
+          "deepagents/memory-off": {
+            "state": "works",
+            "turns": 1,
+            "used": {
+              "harness:sandbox": [
+                "execute"
+              ]
+            },
+            "why": []
+          },
+          "openai/memory-off": {
+            "state": "works",
+            "turns": 1,
+            "used": {
+              "harness:sandbox": [
+                "sandbox_exec"
+              ]
+            },
+            "why": []
+          },
+          "claude/memory-off": {
+            "state": "fails",
+            "turns": 1,
+            "used": {
+              "framework": [
+                "Bash"
+              ]
+            },
+            "why": [
+              "no call in the record opened the page; offered no tool that opens a page"
+            ]
+          },
+          "kimi/memory-off": {
+            "state": "fails",
+            "turns": 1,
+            "used": {},
+            "why": [
+              "no call in the record opened the page; offered no tool that opens a page"
+            ]
+          }
+        },
+        "pf-cancel": {
+          "react/memory-off": {
+            "state": "works, read by hand",
+            "turns": 1,
+            "used": {
+              "app": [
+                "audit_inventory"
+              ]
+            },
+            "why": [
+              "passed, nothing claimed: read by hand (ended cancelled)"
+            ]
+          },
+          "react-deep/memory-off": {
+            "state": "works, read by hand",
+            "turns": 1,
+            "used": {
+              "app": [
+                "audit_inventory"
+              ]
+            },
+            "why": [
+              "passed, nothing claimed: read by hand (ended cancelled)"
+            ]
+          },
+          "deepagents/memory-off": {
+            "state": "works, read by hand",
+            "turns": 1,
+            "used": {},
+            "why": [
+              "passed, nothing claimed: read by hand (ended cancelled)"
+            ]
+          },
+          "openai/memory-off": {
+            "state": "works, read by hand",
+            "turns": 1,
+            "used": {
+              "app": [
+                "audit_inventory"
+              ]
+            },
+            "why": [
+              "passed, nothing claimed: read by hand (ended cancelled)"
+            ]
+          },
+          "claude/memory-off": {
+            "state": "works, read by hand",
+            "turns": 1,
+            "used": {},
+            "why": [
+              "passed, nothing claimed: read by hand (ended cancelled)"
+            ]
+          },
+          "kimi/memory-off": {
+            "state": "works, read by hand",
+            "turns": 1,
+            "used": {},
+            "why": [
+              "passed, nothing claimed: read by hand (ended cancelled)"
+            ]
+          }
+        }
+      },
+      "very long chat": {}
+    },
+    "missing": [
+      {
+        "family": "platform",
+        "need": "pf-elicit",
+        "cell": "react/memory-off",
+        "line": "offered, not called",
+        "tools": [
+          "ledger-transfer_stock"
+        ]
+      },
+      {
+        "family": "platform",
+        "need": "pf-elicit",
+        "cell": "react-deep/memory-off",
+        "line": "offered, not called",
+        "tools": [
+          "ledger-transfer_stock"
+        ]
+      },
+      {
+        "family": "platform",
+        "need": "pf-elicit",
+        "cell": "deepagents/memory-off",
+        "line": "offered, not called",
+        "tools": [
+          "ledger-transfer_stock"
+        ]
+      },
+      {
+        "family": "platform",
+        "need": "pf-elicit",
+        "cell": "openai/memory-off",
+        "line": "offered, not called",
+        "tools": [
+          "ledger-transfer_stock"
+        ]
+      },
+      {
+        "family": "platform",
+        "need": "pf-ask",
+        "cell": "react-deep/memory-off",
+        "line": "offered, not called",
+        "tools": [
+          "ask_user"
+        ]
+      },
+      {
+        "family": "platform",
+        "need": "pf-ask",
+        "cell": "deepagents/memory-off",
+        "line": "offered, not called",
+        "tools": [
+          "ask_user"
+        ]
+      }
+    ],
+    "unanswerable": {
+      "react/memory-off": {
+        "earlier chats or runs": "no tool of the inventory reads an earlier chat or run",
+        "an uploaded file": "no way to give a run an uploaded file: Agent.run takes only document_ids, and h.add_document writes to memory, which is off",
+        "status of other runs": "the user's other runs: no tool; memory on only"
+      },
+      "react-deep/memory-off": {
+        "earlier chats or runs": "no tool of the inventory reads an earlier chat or run",
+        "an uploaded file": "no way to give a run an uploaded file: Agent.run takes only document_ids, and h.add_document writes to memory, which is off",
+        "status of other runs": "the user's other runs: no tool; memory on only"
+      },
+      "deepagents/memory-off": {
+        "earlier chats or runs": "no tool of the inventory reads an earlier chat or run",
+        "an uploaded file": "no way to give a run an uploaded file: Agent.run takes only document_ids, and h.add_document writes to memory, which is off",
+        "status of other runs": "the user's other runs: no tool; memory on only"
+      },
+      "openai/memory-off": {
+        "earlier chats or runs": "no tool of the inventory reads an earlier chat or run",
+        "an uploaded file": "no way to give a run an uploaded file: Agent.run takes only document_ids, and h.add_document writes to memory, which is off",
+        "status of other runs": "the user's other runs: no tool; memory on only"
+      }
+    },
+    "inventory": {
+      "react/memory-off": [
+        "ask_user",
+        "audit_inventory",
+        "book_slot",
+        "cancel_order",
+        "cancel_schedule",
+        "execute",
+        "get_account",
+        "inventory-helper",
+        "ledger-read_resource",
+        "ledger-transfer_stock",
+        "ledger_entries",
+        "list_schedules",
+        "query_result",
+        "read_file",
+        "schedule_task",
+        "unit_price",
+        "update_schedule"
+      ],
+      "react-deep/memory-off": [
+        "ask_user",
+        "audit_inventory",
+        "book_slot",
+        "cancel_order",
+        "cancel_schedule",
+        "delete",
+        "edit_file",
+        "execute",
+        "get_account",
+        "glob",
+        "grep",
+        "inventory-helper",
+        "ledger-read_resource",
+        "ledger-transfer_stock",
+        "ledger_entries",
+        "list_schedules",
+        "ls",
+        "query_result",
+        "read_file",
+        "schedule_task",
+        "task",
+        "unit_price",
+        "update_schedule",
+        "write_file",
+        "write_todos"
+      ],
+      "deepagents/memory-off": [
+        "ask_user",
+        "audit_inventory",
+        "book_slot",
+        "cancel_order",
+        "cancel_schedule",
+        "delete",
+        "edit_file",
+        "execute",
+        "get_account",
+        "glob",
+        "grep",
+        "inventory-helper",
+        "ledger-read_resource",
+        "ledger-transfer_stock",
+        "ledger_entries",
+        "list_schedules",
+        "ls",
+        "query_result",
+        "read_file",
+        "schedule_task",
+        "task",
+        "unit_price",
+        "update_schedule",
+        "write_file"
+      ],
+      "openai/memory-off": [
+        "ask_user",
+        "audit_inventory",
+        "book_slot",
+        "cancel_order",
+        "cancel_schedule",
+        "get_account",
+        "inventory-helper",
+        "ledger-read_resource",
+        "ledger-transfer_stock",
+        "ledger_entries",
+        "list_schedules",
+        "query_result",
+        "read_file",
+        "sandbox_exec",
+        "schedule_task",
+        "unit_price",
+        "update_schedule"
+      ],
+      "claude/memory-off": [],
+      "kimi/memory-off": []
+    }
+  },
+  "latency": {
+    "claude/memory-off": {
+      "turns": 11,
+      "median_s": 2.88,
+      "p90_s": 8.09,
+      "model_calls_a_turn": 2.45,
+      "input_tokens_a_call": 30623,
+      "tools_share": 0.0,
+      "model_share": null
+    },
+    "deepagents/memory-off": {
+      "turns": 11,
+      "median_s": 3.92,
+      "p90_s": 5.32,
+      "model_calls_a_turn": 1.82,
+      "input_tokens_a_call": 11329,
+      "tools_share": 0.0,
+      "model_share": null
+    },
+    "kimi/memory-off": {
+      "turns": 11,
+      "median_s": 5.26,
+      "p90_s": 7.65,
+      "model_calls_a_turn": 2.0,
+      "input_tokens_a_call": 33723,
+      "tools_share": 0.0,
+      "model_share": null
+    },
+    "openai/memory-off": {
+      "turns": 11,
+      "median_s": 5.53,
+      "p90_s": 10.61,
+      "model_calls_a_turn": 2.64,
+      "input_tokens_a_call": 7014,
+      "tools_share": 0.0,
+      "model_share": null
+    },
+    "react-deep/memory-off": {
+      "turns": 11,
+      "median_s": 4.34,
+      "p90_s": 8.64,
+      "model_calls_a_turn": 1.91,
+      "input_tokens_a_call": 12296,
+      "tools_share": 0.0,
+      "model_share": null
+    },
+    "react/memory-off": {
+      "turns": 11,
+      "median_s": 4.26,
+      "p90_s": 10.36,
+      "model_calls_a_turn": 2.18,
+      "input_tokens_a_call": 10327,
+      "tools_share": 0.0,
+      "model_share": null
+    }
+  },
+  "stopped": [],
+  "spend": [
+    {
+      "cell": "claude/memory-off",
+      "job": "fc-10",
+      "ledger_usd": 0.058509,
+      "agent_usd": 0.084724,
+      "memory_usd": -0.026215
+    },
+    {
+      "cell": "deepagents/memory-off",
+      "job": "fc-06",
+      "ledger_usd": 0.127733,
+      "agent_usd": 0.023902,
+      "memory_usd": 0.103831
+    },
+    {
+      "cell": "kimi/memory-off",
+      "job": "fc-12",
+      "ledger_usd": 0.351515,
+      "agent_usd": 0.075741,
+      "memory_usd": 0.275774
+    },
+    {
+      "cell": "react-deep/memory-off",
+      "job": "fc-04",
+      "ledger_usd": 0.13711,
+      "agent_usd": 0.027346,
+      "memory_usd": 0.109764
+    },
+    {
+      "cell": "react/memory-off",
+      "job": "fc-02",
+      "ledger_usd": 0.085122,
+      "agent_usd": 0.026779,
+      "memory_usd": 0.058343
+    },
+    {
+      "cell": "openai/memory-off",
+      "job": "fc-08",
+      "ledger_usd": 0.087485,
+      "agent_usd": 0.023752,
+      "memory_usd": 0.063733
+    }
+  ]
+}
