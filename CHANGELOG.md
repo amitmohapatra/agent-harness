@@ -227,6 +227,21 @@ service read each as something the person told it. They now go out with their or
 (`schedule`, `app`; trellis-memory 0.6.11), which the service keeps in the conversation and
 does not read for the person's memory. A sub-agent's question was already an agent's.
 
+### Fixed: `schedule_task` says it answers "tell me when it is done"
+
+Asked "start the reconciliation", then "tell me when it is done, and what it found", `ReAct`
+(plain and on Deep Agents, on Haiku) checked the job, found it running and answered "I can
+check again when you ask": it named the schedule and made none, though `schedule_task` was
+offered at every model call. Claude Code on the same model and tools set one up. The tool's
+description listed "tell me when" among timetables and said nothing of a deferred answer.
+It now says, in one sentence after what the tool does: "An ask to be told when something
+still under way is done, or to be reminded: schedule a check that reports back, or ask the
+user when if the time is unclear." The description is one text for every adapter
+(`schedules.SPECS`: `ReAct`'s toolbox, OpenAI Agents', Claude Code's MCP server), so each
+model reads the same words; a run without the schedule tools is sent nothing new. A scripted
+model shows what is sent; whether a model now schedules is a real model's to show
+([runs.md](docs/runs.md#schedules)).
+
 ### Added: `without=["recall"]`, an agent that searches memory on demand
 
 Memory was all or nothing for an agent: everything the memory service ranked near the request
