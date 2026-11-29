@@ -4249,6 +4249,13 @@ def owner_markdown(found: Mapping[str, Any]) -> str:
 
 
 # --------------------------------------------------------------------------- the run
+def cell_index(label: str, mode: str) -> int:
+    """A cell's index whatever cells a run has: its place among every cell of the set (so its
+    folder, its tenant key ``FREECONV_KEY_<nn>`` and its proxy job ``<prefix>-<nn>`` are its
+    own in every stage: react memory-on is always 0, fc-01)."""
+    return cells_of(SET_ADAPTERS, ("on", "off")).index((label, mode))
+
+
 def cells_of(adapters: Sequence[str], modes: Sequence[str]) -> list[tuple[str, str]]:
     """Each adapter with each memory mode asked for (``on``, ``off``)."""
     return [(a, m) for a in adapters for m in modes if not (a in OFF_ONLY and m == "on")]
@@ -4878,8 +4885,9 @@ async def launched(args: argparse.Namespace) -> dict[str, Any]:
             args.progress(f"{label}/memory-{mode:<4} exit {proc.returncode} {measured[-1]['seconds']}s "
                           f"peak {measured[-1]['peak_rss_mb']} MB")  # fmt: skip
 
-    await asyncio.gather(*(one(n, label, mode) for n, (label, mode) in enumerate(cells)))
-    return merged(out, cells_dir, len(cells), measured, args, stopped)
+    await asyncio.gather(*(one(cell_index(label, mode), label, mode) for label, mode in cells))
+    return merged(out, cells_dir, [cell_index(label, mode) for label, mode in cells], measured,
+                  args, stopped)  # fmt: skip
 
 
 def job_url(base: str, job: str) -> str:
@@ -4921,7 +4929,7 @@ def spend_table(rows: Sequence[Mapping[str, Any]], measured: Sequence[Mapping[st
     return table
 
 
-def merged(out: Path, cells_dir: Path, count: int, measured: list[dict[str, Any]],
+def merged(out: Path, cells_dir: Path, count: int | Sequence[int], measured: list[dict[str, Any]],
            args: argparse.Namespace, stopped: Sequence[str] = ()) -> dict[str, Any]:  # fmt: skip
     """The cells' files merged into the one report: their rows, their cells, their folders. A
     cell whose process exited non-zero or wrote no rows stands as "did not run", with its exit
@@ -4929,7 +4937,7 @@ def merged(out: Path, cells_dir: Path, count: int, measured: list[dict[str, Any]
     rows: list[dict[str, Any]] = []
     done: list[dict[str, Any]] = []
     folders: dict[str, Any] = {}
-    for n in range(count):
+    for n in count if not isinstance(count, int) else range(count):
         own = cells_dir / f"{n:02d}"
         if own.with_suffix(".jsonl").exists():
             rows += [

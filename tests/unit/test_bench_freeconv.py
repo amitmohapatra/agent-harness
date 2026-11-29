@@ -399,3 +399,8 @@ def test_the_sdk_session_cell_is_openai_with_memory_off_only() -> None:
     cells = fc.cells_of(fc.SET_ADAPTERS, ("on", "off"))
     assert ("openai-session", "off") in cells and ("openai-session", "on") not in cells
     assert cells.index(("openai-session", "off")) == 12  # the twelve cells keep their jobs
+
+
+def test_a_cell_keeps_its_index_and_job_in_every_stage() -> None:
+    assert fc.cell_index("react", "on") == 0 and fc.cell_index("kimi", "off") == 11
+    assert fc.cell_index("openai-session", "off") == 12
