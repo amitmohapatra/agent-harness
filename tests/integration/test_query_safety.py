@@ -295,8 +295,11 @@ async def test_many_queries_leave_memory_open_files_and_threads_as_they_were(
         return await query.query({"file_path": path, "sql": "SELECT sum(v) FROM rows"})
 
     agent = harness.wrap(work, id="soak")
-    for n in range(5):  # warm-up: the worker threads made, the allocator's arenas grown
+    # warm-up, one after another and 10 at once as measured below: the worker threads made and
+    # the allocator's arenas grown here, not by whichever tests ran before in the process
+    for n in range(5):
         await agent.run(f"w{n}", user="u")
+    await asyncio.gather(*(agent.run(f"w{n}", user=f"u{n}") for n in range(10)))
     gc.collect()
     rss, files, threads = rss_mb(), fds(), threading.active_count()
     for n in range(50):
