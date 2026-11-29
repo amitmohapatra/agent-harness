@@ -108,7 +108,7 @@ from trellis.harness.events import DECISION, RunEvents
 from trellis.harness.features import run_without
 from trellis.harness.files import part
 from trellis.harness.frontend import Frontend
-from trellis.harness.history import SCHEDULE, Said, Speaker, notification_in
+from trellis.harness.history import SCHEDULE, Called, Said, Speaker, notification_in
 from trellis.harness.identity import Identity
 from trellis.harness.journal import Journal, Pending, Replay, call_key, governance_held
 from trellis.harness.line import Line
@@ -120,6 +120,7 @@ from trellis.harness.schedules import Fired
 from trellis.harness.telemetry import RunTrace, agent_span, concluded, decided, metrics, output
 from trellis.harness.tools import bridge, stored
 from trellis.harness.tools.base import SOURCES
+from trellis.harness.tools.convert import text_of
 from trellis.harness.tools.results import READERS
 from trellis.harness.tools.results import merged as merged_state
 from trellis.memory.models import PromptContext
@@ -1872,12 +1873,11 @@ def _transcript(
     error: AgentError | None = None,
 ) -> list[Said]:
     """The attempt's messages: the question, then what the agent said - its tool calls and
-    their results too, where the framework reports them (its answer, when the framework
-    reports no transcript of its own) - with the run's record of them (:func:`_with_facts`),
-    a failed run's ``error`` among it."""
-    said: list[Said] = list(extracted.transcript) if extracted is not None else []
-    if not said and extracted is not None and isinstance(extracted.answer, str):
-        said = [Said(Speaker.ASSISTANT, extracted.answer)] if extracted.answer else []
+    their results too, where the framework reports them (where it reports no transcript of
+    its own, a function calling ``agent.tools``: the calls its journal ran, then its answer) -
+    with the run's record of them
+    (:func:`_with_facts`), a failed run's ``error`` among it."""
+    said = _reported(runtime, extracted)
     # the question as the framework kept it (a graph's middleware may have redacted it)
     task = (extracted.asked if extracted is not None else None) or runtime.task
     # a rewound run's question is the one its run was asked: recorded once, under that id
@@ -1904,6 +1904,29 @@ def _transcript(
         [*asked, *steered, *said], runtime, answered=status is not RunStatus.PAUSED
     )
     return _with_facts(messages, runtime, status, error)
+
+
+def _reported(runtime: Runtime, extracted: Extracted | None) -> list[Said]:
+    """What the agent said as its framework reports it; where it reports no transcript of its
+    own (a function), the calls its journal ran and then its answer."""
+    said: list[Said] = list(extracted.transcript) if extracted is not None else []
+    if not said and extracted is not None and isinstance(extracted.answer, str):
+        answer = [Said(Speaker.ASSISTANT, extracted.answer)] if extracted.answer else []
+        said = [*_journaled(runtime), *answer]
+    return said
+
+
+def _journaled(runtime: Runtime) -> list[Said]:
+    """The calls the run's journal ran, each as the assistant's call and its result: the steps
+    of a turn whose framework reports none (a function calling ``agent.tools``), so its
+    conversation's later turns read them as any other turn's (memory's steps list, the run
+    store's earlier turns)."""
+    said: list[Said] = []
+    for n, (call, outcome) in enumerate(runtime.replay.journal.trajectory):
+        ident = call.idempotency_key or f"{runtime.run_id}:{n}"
+        said.append(Said(Speaker.ASSISTANT, "", tool_calls=(Called(ident, call.tool, call.args),)))
+        said.append(Said(Speaker.TOOL, text_of(outcome.output), tool_call_id=ident))
+    return said
 
 
 #: What a person's decision on a tool call is, in the run record's words.

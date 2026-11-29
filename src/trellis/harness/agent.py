@@ -46,6 +46,7 @@ from trellis.contracts import (
 )
 from trellis.harness import (
     background,
+    chats,
     children,
     compat,
     conversation,
@@ -1357,12 +1358,16 @@ class Agent:
             runtime.frontend, runtime.state, int(self.context_budget * frontend.SHARE)
         )
         pushed = None
+        # what the user's previous conversation ended with, read while memory builds the
+        # context (a conversation's first message, memory on: ``chats.early``)
+        early = chats.early(runtime)
         if runtime.run_memory is None:
             await self.recalled(runtime)
         else:
             pushed = await self.remembered(runtime, budget=self.context_budget - used)
         await self.earlier_noted(runtime)
         await self.waiting_noted(runtime)
+        await self.chats_noted(runtime, early)
         if app:
             runtime.context = "\n\n".join(p for p in (runtime.pushed_context, app) if p)
         if GUIDANCE not in (runtime.pushed_context or "") and self.offers_a_question(runtime):
@@ -1404,6 +1409,18 @@ class Agent:
             return
         if line is not None:
             runtime.context = "\n\n".join(p for p in (runtime.pushed_context, line) if p)
+
+    async def chats_noted(self, runtime: Runtime, early: Any = None) -> None:
+        """The run's context says where its message stands among its user's chats
+        (``chats.noted``: its conversation's first message, what the previous one ended with —
+        ``early``: as read beside the context call —; with memory off, the earlier turns' times
+        and steps), on every adapter; nothing when the stores cannot say."""
+        try:
+            said = await chats.noted(runtime, early)
+        except Exception:  # a store that cannot say: nothing is said
+            return
+        if said is not None:
+            runtime.context = "\n\n".join(p for p in (runtime.pushed_context, said) if p)
 
     async def _earlier_turns(self, runtime: Runtime) -> list[Said]:
         """The earlier turns :meth:`earlier_noted` reads: memory's thread where an OpenAI
@@ -1764,6 +1781,7 @@ class Agent:
         ``conversation.earlier``): their earlier turns with memory off, and with memory on
         which tools' earlier results are out of date (:meth:`earlier_noted`)."""
         memory = runtime.run_memory
+        chats.ran(runtime)  # its tool calls, for its conversation's later turns to be told
         if not messages:
             return
         if runtime.parent is None and runtime.conversation != runtime.run_id:

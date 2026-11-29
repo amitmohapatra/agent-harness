@@ -61,7 +61,7 @@ from langgraph_sdk._async.runs import RunsClient
 
 from tests.contract.test_runs_wire import RunsService
 from tests.support.arm import arm, declaring
-from tests.support.chat_model import ScriptedChatModel
+from tests.support.chat_model import ScriptedChatModel, own_words
 from tests.support.journals import journal_of
 from tests.support.openapi import runs_contract
 from trellis import Harness, ReAct, Runtime, Settings, middleware, tool
@@ -1729,7 +1729,7 @@ async def test_a_message_to_a_busy_conversation_that_has_a_background_task(
             assert listed in b.answer  # its own turn, after the first, with the list
         else:
             assert b.answer == a.answer  # the working run answered both
-            said = [str(m.content) for m in model.seen[-1]]
+            said = [own_words(m.content) for m in model.seen[-1]]  # not the run's context
             assert "Which tasks are there?" in said  # given to it before that model call
             third = await say(agent, "And now?")  # the list outlived the steered turn
             assert third.status is RunStatus.SUCCESS and listed in third.answer, third.error

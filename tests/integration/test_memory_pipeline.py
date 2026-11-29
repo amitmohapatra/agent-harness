@@ -30,7 +30,7 @@ from tests.unit.test_toolbox import Def
 from tests.unit.test_toolbox import Gateway as StubGateway
 from trellis import Harness, ReAct, Runtime, Settings, tool
 from trellis.contracts import ConfigurationError, RunEventType, RunStatus
-from trellis.harness import budget, snapshots, telemetry
+from trellis.harness import budget, chats, snapshots, telemetry
 from trellis.harness.agent import (
     ABSTAIN,
     ANSWERING,
@@ -123,6 +123,18 @@ def test_agent_runs_needs_the_memory_services_keys() -> None:
         Harness(config=Settings(runs_url="http://runs"))
 
 
+#: What a conversation's first message is told of the user's chats, when they have no other.
+FIRST_MESSAGE = "\n".join((chats.HEADING, chats.FIRST, chats.NONE_BEFORE))
+
+
+def model_searches(service: FakeMemoryService) -> list[Any]:
+    """The memory tool calls the model made: not the harness's own read of the user's newest
+    messages for a conversation's first message (``chats``: by time)."""
+    return [
+        c for c in service.named("call_agent_tool") if c.body["args"]["query"] != chats.LAST_SAID
+    ]
+
+
 # --------------------------------------------------------------------------- push
 def pushed(request: dict[str, Any]) -> str:
     """The memory context as a request sends it: the first part of the question."""
@@ -146,7 +158,10 @@ async def test_push_sends_the_context_with_the_question(
         "content": [
             {
                 "type": "text",
-                "text": ASKED_WITH.format(context=with_note(memory_service.context_text)),
+                # the conversation's first message, told so (``chats``)
+                "text": ASKED_WITH.format(
+                    context="\n\n".join((with_note(memory_service.context_text), FIRST_MESSAGE))
+                ),
             },
             {"type": "text", "text": "how many a?"},
         ],
@@ -177,7 +192,8 @@ async def test_a_run_carries_exactly_one_memory_guidance_block(
     assert result.status is RunStatus.SUCCESS, result.error
     harness_said = pushed(model.requests[0]).split(memory_service.context_text, 1)[1]
     headings = [line for line in harness_said.splitlines() if line.startswith("## ")]
-    assert headings == [GUIDANCE.strip()]
+    # beside it only the facts of where the message stands (``chats``), no reading note
+    assert [h for h in headings if h != chats.HEADING] == [GUIDANCE.strip()]
 
 
 @pytest.mark.parametrize("profile", [False, True])
@@ -630,7 +646,7 @@ async def test_an_agent_searches_what_was_said_as_the_service_offers_it(
     [search] = [t for t in model.requests[0]["tools"] if t["function"]["name"] == "memory_search"]
     kinds = search["function"]["parameters"]["properties"]["kinds"]["description"]
     assert "earlier conversations" in kinds
-    [call] = memory_service.named("call_agent_tool")
+    [call] = model_searches(memory_service)
     assert call.body["args"] == args
     assert call.body["scope"]["user_id"] == "u1"
     assert call.body["scope"]["thread_id"] == conversation_key("acme", "u1", "t-new")

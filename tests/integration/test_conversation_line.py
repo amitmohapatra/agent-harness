@@ -1116,6 +1116,7 @@ async def test_perf6_a_turn_reads_its_earlier_turns_in_three_listings_however_ma
         agent_id="chat",
         user="ada",
         conversation=key.removeprefix("thread:"),
+        turns=None,
     )
     said = await earlier(runtime)  # type: ignore[arg-type]
     assert [s.content for s in said] == ["first", "re: first"]
