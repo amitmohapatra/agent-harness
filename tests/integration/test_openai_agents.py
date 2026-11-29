@@ -9,11 +9,12 @@ from typing import Any
 import pytest
 from agents import Agent, SQLiteSession, Usage, function_tool
 
-from tests.support.arm import arm, declaring, native_tools, with_governance
+from tests.support.arm import Watching, arm, declaring, native_tools, with_governance
 from tests.support.catalog import FakeCatalog
 from tests.support.memory import MEMORY_TOOLS, FakeMemoryService, pushed
 from tests.support.openai_model import ScriptedModel
-from trellis import Budget, Deny, Harness, Hooks, Rewrite, Settings, current, tool
+from tests.support.planned import Call, PlannedModel
+from trellis import Ask, Budget, Deny, Harness, Hooks, Rewrite, Settings, current, tool
 from trellis.contracts import InterruptReason, RunEventType, RunOutcome, RunStatus, ToolCall
 from trellis.harness import budget, snapshots
 from trellis.harness.bridges.resumed import RESUMED_ASKED
@@ -45,6 +46,7 @@ async def confirm(order: str) -> Any:
 @pytest.fixture(autouse=True)
 def _reset() -> None:
     done.clear()
+    counted.clear()
 
 
 @pytest.mark.usefixtures("writes_unasked")  # not about the write's approval
@@ -81,6 +83,198 @@ async def test_a_governance_approval_continues_the_sdks_run_state(harness: Harne
     assert finished.status is RunStatus.SUCCESS and finished.answer == "shipped"
     assert done == ["o1"]
     assert len(model.inputs) == 2  # continued from the SDK's state: no model call again
+
+
+counted: list[str] = []
+
+
+@tool(side_effects="read")
+def count(bin: str) -> str:
+    """Count the items in a bin."""
+    counted.append(bin)
+    return f"{bin} holds 4"
+
+
+def counting(steps: int, *approvals_at: int) -> list[Call]:
+    """``steps`` tool calls: bins counted one by one, the calls at ``approvals_at`` (places in
+    the plan, from 0) shipments governance asks about — ``o1``, ``o2``... in order."""
+    plan: list[Call] = [("count", {"bin": f"b{n}"}) for n in range(steps - len(approvals_at))]
+    for n, at in enumerate(sorted(approvals_at), 1):
+        plan.insert(at, ("ship", {"order": f"o{n}"}))
+    return plan
+
+
+async def test_a_governance_approval_with_tool_hooks_continues_the_sdks_run_state(
+    harness: Harness,
+) -> None:
+    """A run with tool hooks that let its calls through pauses at the SDK's own gate too: the
+    approval continues the SDK's ``RunState``, so the model is asked once per step — not again
+    for every step before the pause — and the hooks see each call once."""
+    plan = counting(6, 3)
+    model = PlannedModel(plan)
+    hooks = Watching()
+    wrapped = harness.wrap(Agent(name="counter", model=model), id="counter", hooks=[hooks])
+    agent = arm(wrapped, [count, ship])
+    paused = await agent.run("count the bins, ship o1 on the way", user="u1")
+    assert paused.status is RunStatus.PAUSED and paused.interrupt is not None, paused.error
+    assert paused.interrupt.tool_call is not None and paused.interrupt.tool_call.tool == "ship"
+    finished = await agent.resume(paused.interrupt.interrupt_id, "approve", reviewer="u1")
+    assert finished.status is RunStatus.SUCCESS and finished.answer == "Done. b4 holds 4"
+    assert done == ["o1"] and counted == [f"b{n}" for n in range(5)]
+    assert hooks.seen == [name for name, _ in plan]
+    assert len(model.inputs) == len(plan) + 1
+
+
+async def test_several_governance_approvals_with_tool_hooks_each_continue_the_sdks_run_state(
+    harness: Harness,
+) -> None:
+    """Three approvals in one run of eight steps: each resume continues the SDK's
+    ``RunState`` where that pause left it, so the model is asked once per step in all, and each
+    approved call runs once."""
+    plan = counting(8, 1, 4, 6)
+    model = PlannedModel(plan)
+    hooks = Watching()
+    wrapped = harness.wrap(Agent(name="counter", model=model), id="counter", hooks=[hooks])
+    agent = arm(wrapped, [count, ship])
+    result = await agent.run("count the bins, ship o1 to o3 on the way", user="u1")
+    asked: list[Any] = []
+    while result.status is RunStatus.PAUSED and result.interrupt is not None:
+        assert result.interrupt.tool_call is not None
+        asked.append(result.interrupt.tool_call.args)
+        result = await agent.resume(result.interrupt.interrupt_id, "approve", reviewer="u1")
+    assert result.status is RunStatus.SUCCESS and result.answer == "Done. b4 holds 4"
+    assert asked == [{"order": "o1"}, {"order": "o2"}, {"order": "o3"}]
+    assert done == ["o1", "o2", "o3"] and counted == [f"b{n}" for n in range(5)]
+    assert hooks.seen == [name for name, _ in plan]
+    assert len(model.inputs) == len(plan) + 1
+
+
+async def test_a_rejected_governance_approval_with_tool_hooks_continues_the_sdks_run_state(
+    harness: Harness,
+) -> None:
+    plan = counting(4, 1)
+    model = PlannedModel(plan)
+    hooks = Watching()
+    wrapped = harness.wrap(Agent(name="counter", model=model), id="counter", hooks=[hooks])
+    agent = arm(wrapped, [count, ship])
+    paused = await agent.run("count the bins, ship o1 on the way", user="u1")
+    assert paused.interrupt is not None, paused.error
+    finished = await agent.resume(
+        paused.interrupt.interrupt_id, "reject", answer="not today", reviewer="u1"
+    )
+    assert finished.status is RunStatus.SUCCESS and finished.answer == "Done. b2 holds 4"
+    assert done == [] and counted == ["b0", "b1", "b2"]
+    assert "not today" in outputs(model)[1]  # the shipment's result: the reviewer's reason
+    assert hooks.seen == [name for name, _ in plan]
+    assert len(model.inputs) == len(plan) + 1
+
+
+class Deciding(Hooks):
+    """A tool hook with its own word on a shipment: ``verdict`` for every ``ship`` call."""
+
+    def __init__(self, verdict: Deny | Ask | Rewrite) -> None:
+        self.verdict = verdict
+        self.asked = 0
+
+    async def before_tool(self, call: ToolCall) -> Deny | Ask | Rewrite | None:
+        if call.tool != "ship":
+            return None
+        self.asked += 1
+        return self.verdict
+
+
+async def test_a_tool_hook_that_denies_a_held_call_is_heard_before_governance_asks(
+    harness: Harness,
+) -> None:
+    model = PlannedModel(counting(3, 1))
+    hooks = Deciding(Deny("no shipments today"))
+    wrapped = harness.wrap(Agent(name="counter", model=model), id="counter", hooks=[hooks])
+    finished = await arm(wrapped, [count, ship]).run("count, ship o1", user="u1")
+    assert finished.status is RunStatus.SUCCESS and finished.interrupt is None  # nobody asked
+    assert done == [] and hooks.asked == 1
+    assert "no shipments today" in str(model.inputs[2])
+
+
+@pytest.mark.parametrize(
+    ("verdict", "shipped"),
+    [
+        (Ask("Ship it for this customer?", assignee="role:sales"), "o1"),
+        (Rewrite({"order": "o2"}), "o2"),
+    ],
+    ids=["ask", "rewrite"],
+)
+async def test_a_tool_hook_that_asks_or_rewrites_a_held_call_is_asked_once(
+    harness: Harness, verdict: Ask | Rewrite, shipped: str
+) -> None:
+    """The hook's word comes before governance's question, as at any call: the call it asks
+    about, or rewrites, is asked about once — a harness pause, its decision read from the
+    journal when the run resumes — and runs once."""
+    model = PlannedModel(counting(3, 1))
+    hooks = Deciding(verdict)
+    wrapped = harness.wrap(Agent(name="counter", model=model), id="counter", hooks=[hooks])
+    agent = arm(wrapped, [count, ship])
+    paused = await agent.run("count, ship o1", user="u1")
+    assert paused.interrupt is not None and paused.interrupt.tool_call is not None
+    assert paused.interrupt.tool_call.args == {"order": shipped}
+    if isinstance(verdict, Ask):
+        assert paused.interrupt.assignee == "role:sales"
+    finished = await agent.resume(paused.interrupt.interrupt_id, "approve", reviewer="r")
+    assert finished.status is RunStatus.SUCCESS, finished.interrupt
+    assert done == [shipped] and hooks.asked == 1
+
+
+async def test_an_edited_governance_approval_runs_the_edited_call_once(harness: Harness) -> None:
+    """An edit of a call governance held at the SDK's gate runs the call with the reviewer's
+    arguments, once, where the run paused: the model is not asked to make it again."""
+    plan = counting(3, 1)
+    model = PlannedModel(plan)
+    agent = arm(harness.wrap(Agent(name="counter", model=model), id="counter"), [count, ship])
+    paused = await agent.run("count, ship o1", user="u1")
+    assert paused.interrupt is not None and paused.interrupt.tool_call is not None
+    finished = await agent.resume(
+        paused.interrupt.interrupt_id, "edit", answer={"order": "o9"}, reviewer="u1"
+    )
+    assert finished.status is RunStatus.SUCCESS and finished.answer == "Done. b1 holds 4"
+    assert done == ["o9"] and outputs(model)[1] == "shipped o9"
+    assert len(model.inputs) == len(plan) + 1
+
+
+async def test_a_rejected_call_made_again_later_in_the_run_is_asked_again(
+    harness: Harness,
+) -> None:
+    """A rejection is the call's it answered: the same call made again later in the run, held
+    at the SDK's gate, asks the person again — and runs once, approved."""
+    plan: list[Call] = [
+        ("ship", {"order": "o1"}),
+        ("count", {"bin": "b0"}),
+        ("ship", {"order": "o1"}),
+    ]
+    model = PlannedModel(plan)
+    agent = arm(harness.wrap(Agent(name="counter", model=model), id="counter"), [count, ship])
+    first = await agent.run("ship o1, count, ship o1 again", user="u1")
+    assert first.interrupt is not None
+    second = await agent.resume(first.interrupt.interrupt_id, "reject", reviewer="u1")
+    assert second.status is RunStatus.PAUSED and second.interrupt is not None, second.answer
+    assert second.interrupt.tool_call is not None
+    assert second.interrupt.tool_call.args == {"order": "o1"} and done == []
+    finished = await agent.resume(second.interrupt.interrupt_id, "approve", reviewer="u1")
+    assert finished.status is RunStatus.SUCCESS and finished.answer == "Done. shipped o1"
+    assert done == ["o1"] and len(model.inputs) == len(plan) + 1
+
+
+@pytest.mark.xfail(
+    strict=True,
+    reason="known gap: the SDK's gate asks governance (bridge.asks_first) before the bridge's "
+    "refusals (_refused: arguments that do not fit, the budget, a feature the run is without)",
+)
+async def test_a_held_call_the_bridge_refuses_asks_nobody(harness: Harness) -> None:
+    """A call whose arguments do not fit its tool is refused before anything decides it — the
+    model reads what to fix — as on every other adapter: nobody is asked about it."""
+    model = ScriptedModel([("ship", {}), "fixed"])
+    agent = arm(harness.wrap(Agent(name="shipper", model=model), id="shipper"), [ship])
+    result = await agent.run("ship", user="u1")
+    assert result.status is RunStatus.SUCCESS and result.interrupt is None
+    assert done == [] and "order" in outputs(model)[0]
 
 
 async def test_a_governance_approval_streams_the_continued_run(harness: Harness) -> None:

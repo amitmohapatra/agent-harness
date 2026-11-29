@@ -96,6 +96,22 @@ def writes_unasked_here(environ: Any) -> None:
         decision.ACTIONS["write"] = decision.Action.ANNOUNCE
 
 
+class Watching(Hooks):
+    """A tool hook that lets every call through as it was made (an audit trail's): the calls
+    its ``before_tool`` saw, in order."""
+
+    def __init__(self) -> None:
+        self.calls: list[Any] = []
+
+    async def before_tool(self, call: Any) -> None:
+        self.calls.append(call)
+
+    @property
+    def seen(self) -> list[str]:
+        """The tools of the calls it saw, in order."""
+        return [call.tool for call in self.calls]
+
+
 class Governed(Hooks):
     """The calls a run governed (``bridge.call``: each a step keyed for its service, however
     it ended) — not a framework's own state tool's, recorded as the framework ran it with no

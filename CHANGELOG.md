@@ -5,6 +5,35 @@ tested with are in [docs/versioning.md](docs/versioning.md).
 
 ## 0.7.0 — any provider: one route strategy, an auth strategy, a model's profile (unreleased)
 
+### Fixed: an OpenAI agent with tool hooks continues its run where an approval paused it
+
+- **A run with tool hooks (`h.wrap(hooks=[...])`) is held at the SDK's own gate too**
+  (`adapters.openai_agents._gated`): a call governance asks about pauses with the SDK's
+  `RunState`, and the approval continues that state. Before, any tool hook — even one that
+  only watches — turned every such pause into a harness pause: the resume ran the agent again
+  from its input, so the model was asked again for every step before the pause (a 24-step
+  workflow with one approval at the 15th call made 41 model calls where 26 do the work; 17
+  approvals in one run, 256). The hooks still decide first, at the gate
+  (`bridge.asks_first`), their decision journaled and read when the call runs
+  (`Replay.read_again`): a hook that denies the call refuses it with nobody asked, and one
+  that rewrites it or asks about it pauses as a harness pause, as before. The run state is in
+  the run's checkpoint, so an approval answered after the worker that paused the run is gone
+  continues it on another, no tool run twice. A `SandboxAgent`'s capability tools
+  (`_governing`) follow the same rule: before, a hook made the resume start again in a new
+  sandbox, without the files the first commands wrote.
+- **An edit of a call held at that gate runs the edited call, once, where the run paused**
+  (`OpenAIAgentsAdapter.resume_input`): the SDK's state approves the call, and the bridge runs
+  it with the person's arguments, read from the journal as for every harness pause — the one
+  place an edit of governance's question is applied. Before, the edit was a rejection telling
+  the model to make the call again, and a model that did not left it undone. (The SDK's own
+  `needs_approval` gates keep that rejection: the harness does not run those calls.)
+- **A rejection is the call's it answered:** the same call made again later in the run, held
+  at the gate, asks the person again (`bridge.asks_first` asks under the call's id). Before,
+  the earlier rejection refused it with nobody asked.
+- Known gap, a strict `xfail` (`test_a_held_call_the_bridge_refuses_asks_nobody`): the gate
+  asks a person before the bridge's own refusals (arguments that do not fit, the budget, a
+  feature the run is without), so such a call is asked about and then refused.
+
 ### Fixed: a read of a kept result is a step of the run; a graph built by hand gets the readers
 
 - **`read_file` and `query_result` calls are recorded** as the run's tool calls on every

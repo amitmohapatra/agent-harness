@@ -328,7 +328,7 @@ def held(tool: Any, spec: ToolSpec, *, confined: bool = False) -> Any:
         return tool
 
     async def asks(_context: Any, args: dict[str, Any], call_id: str) -> bool:
-        if not await bridge.asks_first(spec, args, confined=confined):
+        if not await bridge.asks_first(spec, args, confined=confined, call_id=call_id):
             return False
         runtime = current()
         assert runtime is not None and runtime.pending is not None  # it asked: the run's pause

@@ -28,10 +28,11 @@ from agents.models.openai_chatcompletions import OpenAIChatCompletionsModel
 from agents.models.openai_provider import OpenAIProvider
 from pydantic import BaseModel
 
-from tests.support.arm import declaring
+from tests.support.arm import Watching, declaring
 from tests.support.chat_model import own_words
 from tests.support.memory import FakeMemoryService
 from tests.support.openai_model import ScriptedModel
+from tests.support.planned import PlannedModel
 from trellis import Harness
 from trellis.contracts import ConfigurationError, RunEventType, RunStatus
 from trellis.harness import adapters
@@ -706,6 +707,36 @@ async def test_a_sandbox_tool_that_asks_is_held_at_the_sdks_gate_in_the_same_san
         result = await agent.resume(result.interrupt.interrupt_id, "approve", reviewer="u")
     assert result.status is RunStatus.SUCCESS and len(model.inputs) == 3  # never asked again
     assert "kept" in str(model.outputs()[-1])
+
+
+@pytest.mark.host_execution
+async def test_a_sandbox_tool_that_asks_in_a_run_with_tool_hooks_is_held_at_the_sdks_gate(
+    harness: Harness,
+) -> None:
+    """With a tool hook that lets its calls through, a sandbox shell the catalog says asks is
+    held at the SDK's own gate as without one: each approval continues the SDK's paused run,
+    so the model is asked once per step, and the hook sees each command once."""
+    from agents.sandbox import SandboxAgent, SandboxRunConfig
+    from agents.sandbox.capabilities import Shell
+    from agents.sandbox.sandboxes.unix_local import UnixLocalSandboxClient
+
+    hooks = Watching()
+    commands = ["echo kept > f.txt", "cat f.txt"]
+    model = PlannedModel([("exec_command", {"cmd": c}) for c in commands], final="done")
+    target = SandboxAgent(name="box", instructions="Work.", model=model, capabilities=[Shell()])
+    config = RunConfig(sandbox=SandboxRunConfig(client=UnixLocalSandboxClient()))
+    governed = declaring(harness, exec_command="irreversible")
+    agent = governed.wrap(
+        target, id="held-hooked", hooks=[hooks], framework_options={"run_config": config}
+    )
+    result = await agent.run("go", user="u")
+    for command in commands:
+        assert result.interrupt is not None and result.interrupt.tool_call is not None
+        assert result.interrupt.tool_call.args == {"cmd": command}
+        result = await agent.resume(result.interrupt.interrupt_id, "approve", reviewer="u")
+    assert result.status is RunStatus.SUCCESS and "kept" in str(model.outputs()[-1])
+    assert [c.args["cmd"] for c in hooks.calls] == commands
+    assert len(model.inputs) == len(commands) + 1
 
 
 async def test_an_encrypted_session_on_wrap_is_each_conversations_with_the_one_it_wraps(

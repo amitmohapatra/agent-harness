@@ -31,11 +31,12 @@ from langchain_core.tools import tool as lc_tool
 from langgraph.checkpoint.memory import InMemorySaver
 
 from tests.support import resume_worker
-from tests.support.arm import arm, declaring, native_tools
+from tests.support.arm import Watching, arm, declaring, native_tools
 from tests.support.chat_model import ScriptedChatModel, own_words
 from tests.support.durable import SharedSaver
 from tests.support.journals import journal_of
 from tests.support.openai_model import ScriptedModel
+from tests.support.planned import PlannedModel
 from tests.support.shared_runs import FileRuns
 from tests.support.today import kept_dated
 from trellis import Budget, Harness, Hooks, ReAct, Runtime, Settings, current, middleware, tool
@@ -536,6 +537,42 @@ async def test_an_approval_then_a_crash_continues_without_asking_or_writing_agai
     result = await handle.result(wait=5)
     assert result.status is RunStatus.SUCCESS and result.answer == "wired", result.error
     assert done == ["wire ada"] and (await handle.status()).attempt == 3
+
+
+async def test_an_openai_agents_approval_answered_after_a_restart_continues_its_run_state(
+    workers: tuple[Harness, Harness],
+) -> None:
+    """An OpenAI agent with tool hooks pauses on one worker; the approval is answered after
+    that worker is gone, and another — a harness of its own, its own agent and model, sharing
+    only the run store — continues the SDK's ``RunState`` from the run's checkpoint: the model
+    is not asked again for the steps before the pause, no tool runs twice, no hook is asked
+    twice."""
+    plan = [
+        ("ship", {"order": "a"}),
+        ("ship", {"order": "b"}),
+        ("wire", {"to": "ada"}),
+        ("ship", {"order": "c"}),
+    ]
+    first, second = workers
+    models, hooks = {h: PlannedModel(plan) for h in workers}, {h: Watching() for h in workers}
+    paused_on, taking_over = (
+        arm(h.wrap(Agent(name="pay", model=models[h]), id="pay", hooks=[hooks[h]]), [ship, wire])
+        for h in workers
+    )
+    handle = await paused_on.start("ship a and b, wire ada, ship c", user="u")
+    assert await first.worker([paused_on]).run_once()
+    paused = await handle.result(wait=5)
+    assert paused.interrupt is not None and paused.interrupt.tool_call is not None
+    assert paused.interrupt.tool_call.tool == "wire" and done == ["ship a", "ship b"]
+    await first.aclose()  # the worker that paused it is gone
+    queued = await taking_over.resume(paused.interrupt.interrupt_id, "approve", reviewer="r")
+    assert queued.status is RunStatus.QUEUED
+    assert await second.worker([taking_over]).run_once()
+    result = await handle.result(wait=5)
+    assert result.status is RunStatus.SUCCESS and result.answer == "Done. shipped c", result.error
+    assert done == ["ship a", "ship b", "wire ada", "ship c"]
+    assert hooks[first].seen + hooks[second].seen == [name for name, _ in plan]
+    assert len(models[first].inputs) == 3 and len(models[second].inputs) == 2
 
 
 async def test_of_two_workers_racing_for_a_lapsed_lease_one_takes_the_run(
