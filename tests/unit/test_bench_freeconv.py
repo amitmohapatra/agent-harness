@@ -460,3 +460,24 @@ async def test_memorys_context_warning_comes_before_the_hooks_start_so_the_call_
     assert fc._memory_context(True, [], [{"ok": True, "missing": ["memories"]}]) == "partial"
     assert fc._memory_context(True, [], [{"ok": True, "missing": []}]) == "arrived"
     assert fc._memory_context(False, [], [call]) is None
+
+
+def test_a_question_is_answered_and_a_calls_approval_approved_as_the_user_would() -> None:
+    from types import SimpleNamespace as NS
+
+    from benchmark.cost import complex as cx
+
+    def asked(options: list[tuple[str, str]], call: bool) -> NS:
+        return NS(options=[NS(value=v, label=lbl) for v, lbl in options],
+                  tool_call=NS(tool="t") if call else None)  # fmt: skip
+
+    approval = asked(
+        [("once", "Allow once"), ("run", "Allow for this conversation"), ("reject", "Deny")], True
+    )
+    assert cx.confirmed(approval) == ("approve", None)
+    schedule = asked([("confirm", "Confirm"), ("neither", "Cancel")], True)  # asked inside its tool
+    assert cx.confirmed(schedule) == ("answer", "confirm")
+    question = asked([("bg", "Yes, in the background"), ("seq", "No")], False)
+    assert cx.confirmed(question) == ("answer", "bg")
+    assert cx.confirmed(asked([], False)) == ("answer", "yes")
+    assert cx.confirmed(asked([], True)) == ("approve", None)

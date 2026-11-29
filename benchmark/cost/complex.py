@@ -4081,6 +4081,11 @@ ERROR_CHARS: Final = 500
 CONFIRMS: Final = ("confirm", "yes", "approve", "allow", "ok", "create", "set up")
 
 
+#: The values of the harness's own approval of a call (allow once, for the conversation,
+#: always, deny): a call asked about so is approved, never answered.
+APPROVAL_CHOICES: Final = frozenset({"once", "run", "always", "reject"})
+
+
 def confirmed(interrupt: Any) -> tuple[str, Any]:
     """How a user who asked for the thing answers its question: a tool's approval given; of
     options, the one that confirms; else the first option; with none, "yes"."""
@@ -4089,11 +4094,13 @@ def confirmed(interrupt: Any) -> tuple[str, Any]:
         str(o if isinstance(o, str) else (o.label or o.value)).lower()
         for o in interrupt.options or ()
     ]
+    if interrupt.tool_call is not None and (
+        not options or set(map(str, options)) <= APPROVAL_CHOICES
+    ):
+        return "approve", None  # the harness's approval of a call: approved, not answered
     for n, label in enumerate(labels):
         if any(label.startswith(w) for w in CONFIRMS):
             return "answer", options[n]
-    if interrupt.tool_call is not None and not options:
-        return "approve", None
     return "answer", options[0] if options else "yes"
 
 

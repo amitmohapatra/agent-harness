@@ -3837,6 +3837,8 @@ async def run_background(
     out: list[dict[str, Any]] = []
     records: list[fr.Record] = []
 
+    asked_pauses: list[dict[str, Any]] = []
+
     async def chatted(step: Step) -> Any:
         """A chat turn as a front end starts one (a person reads it: the task tools offered),
         every question it asks answered as the user would (the refund's credit approved)."""
@@ -3844,10 +3846,16 @@ async def run_background(
             step.text, user=user, thread=thread, tenant=None, app=Frontend()
         )
         result = await pipeline.attempt(agent, record, step.text)
-        for _ in range(4):
+        for _ in range(4):  # a question answered (its confirming option), a call approved
             if result.status is not RunStatus.PAUSED or result.interrupt is None:
                 break
-            result = await agent.resume(result.interrupt.interrupt_id, "approve", reviewer=user)
+            decision, value = cx.confirmed(result.interrupt)
+            given = {"answer": value} if decision == "answer" else {}
+            asked_pauses.append({"question": str(result.interrupt.question or "")[:300],
+                                 "decision": decision, "answer": value})  # fmt: skip
+            result = await agent.resume(
+                result.interrupt.interrupt_id, decision, reviewer=user, **given
+            )
         records.append(fr.Record(answer=cx.said_by(result), calls=_calls(trace.of(result.run_id)),
                                  status=result.status.value))  # fmt: skip
         return result
@@ -3908,8 +3916,10 @@ async def run_background(
                 if owner is None:
                     continue
                 approvals.append(rec.awaiting.interrupt_id)
-                with contextlib.suppress(Exception):  # resolved meanwhile: nothing to approve
-                    await owner.resume(rec.awaiting.interrupt_id, "approve", reviewer=user)
+                decision, value = cx.confirmed(rec.awaiting)
+                given = {"answer": value} if decision == "answer" else {}
+                with contextlib.suppress(Exception):  # resolved meanwhile: nothing to answer
+                    await owner.resume(rec.awaiting.interrupt_id, decision, reviewer=user, **given)
 
         until = time.monotonic() + FLOW_WAIT
         states: dict[str, Any] = {}
