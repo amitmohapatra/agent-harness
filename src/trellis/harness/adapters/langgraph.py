@@ -77,7 +77,7 @@ import inspect
 import json
 import logging
 import warnings
-from collections.abc import AsyncIterator, Callable, Mapping, Sequence
+from collections.abc import AsyncIterator, Callable, Collection, Mapping, Sequence
 from pathlib import Path
 from typing import Any, ClassVar, Final
 
@@ -237,7 +237,8 @@ class LangGraphAdapter(Keeps):
         nodes = getattr(target, "nodes", None) or {}
         return target if any(str(n).startswith(SKILLS_MIDDLEWARE) for n in nodes) else None
 
-    def binds(self, target: Any, names: Sequence[str]) -> bool:
+    def binds(self, target: Any, names: Collection[str]) -> bool:
+        """What the graph's tool nodes run (:func:`graph_tools`) holds one of ``names``."""
         return any(t.name in names for t in graph_tools(target))
 
     def give_shell(self, target: Any, shell: Callable[[], Any], says: str) -> bool | None:

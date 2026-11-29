@@ -714,6 +714,13 @@ def test_something_that_is_not_skills_is_refused_where_skills_are_given() -> Non
         module.given_set("skills/")
 
 
+def test_a_target_with_no_tools_fixed_in_it_binds_none() -> None:
+    from trellis.harness.adapters.function import FunctionAdapter
+
+    # only a graph's tools are fixed when it is built: nothing to read in any other target
+    assert FunctionAdapter().binds(object(), (module.LIST_SKILLS, module.LOAD_SKILL)) is False
+
+
 def test_each_adapter_fills_its_frameworks_slot_or_has_none() -> None:
     from agents import Agent
     from agents.sandbox import SandboxAgent
@@ -737,9 +744,6 @@ def test_each_adapter_fills_its_frameworks_slot_or_has_none() -> None:
     native = SandboxAgent(name="box", capabilities=[Shell(), Skills(lazy_from=own)])
     # the SDK's own skills, set up by you: as they are
     assert oai.give_skills(native, src) is native
-    from trellis.harness.adapters.function import FunctionAdapter
-
-    assert FunctionAdapter().binds(None, ("load_skill",))  # its tools are the run's
 
 
 async def test_load_skill_takes_a_name_as_claudes_plugin_says_it() -> None:

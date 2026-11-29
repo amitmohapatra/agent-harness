@@ -31,6 +31,6 @@ Extending it
   ``World._start``/``_resume``/``_settled`` (and ``World.cancel``).
 * **A bug fixed**: remove its ``KNOWN`` entry in ``generate.py``.
 
-``MATRIX_SHARD=i/n`` runs one of n shards (``conftest.py``); ``make matrix`` runs
+``TEST_SHARD=i/n`` runs one of n shards (``tests/conftest.py``); ``make matrix`` runs
 ``MATRIX_SHARDS`` of them at once and writes ``build/matrix.md``.
 """

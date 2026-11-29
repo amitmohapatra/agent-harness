@@ -185,6 +185,36 @@ def test_a_usage_log_reads_from_where_the_attempt_began(tmp_path: Any) -> None:
     assert [r["usage"]["output"] for r in usage.records()] == [2]
 
 
+def test_a_sub_agents_end_is_read_after_what_it_logged_before_it(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Kimi writes a sub-agent's lines (its usage) in its own log, then its end in the main
+    agent's. Kimi writing both between the read of one file and the next, the end is never
+    read before those lines: a run's end has what it spent."""
+    agents = tmp_path / "sessions" / "wd" / "s1" / "agents"
+    for agent in ("agent-0", "main"):
+        (agents / agent).mkdir(parents=True)
+        (agents / agent / "wire.jsonl").write_text("")
+    usage = acp.UsageLog(tmp_path, "s1")
+    usage.start()
+    opened, real_open = [], Path.open
+
+    def kimi_writes_between_reads(path: Path, *args: Any, **kwargs: Any) -> Any:
+        opened.append(path)
+        if len(opened) == 2:  # Kimi logs the task's usage, then its end, now
+            with real_open(agents / "agent-0" / "wire.jsonl", "a") as file:
+                file.write('{"type": "usage.record", "usage": {"output": 300}}\n')
+            with real_open(agents / "main" / "wire.jsonl", "a") as file:
+                file.write('{"type": "task.terminated", "info": {"agentId": "agent-0"}}\n')
+        return real_open(path, *args, **kwargs)
+
+    monkeypatch.setattr(Path, "open", kimi_writes_between_reads)
+    read = [entry["type"] for _, entry in usage.entries()]
+    monkeypatch.setattr(Path, "open", real_open)
+    read += [entry["type"] for _, entry in usage.entries()]
+    assert read == ["usage.record", "task.terminated"]
+
+
 @pytest.mark.parametrize("named", ["s1", "..", "../wd", "s1/agents"])
 def test_a_usage_logs_removal_takes_only_its_sessions_own_folder(
     tmp_path: Path, named: str
