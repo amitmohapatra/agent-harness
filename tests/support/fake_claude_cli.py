@@ -981,6 +981,16 @@ class Cli:
                 "resume": argument("--resume") if first else None,
                 "prompt": prompt,
                 "custom_headers": os.environ.get("ANTHROPIC_CUSTOM_HEADERS"),
+                # where a real CLI would send its model calls, and with which login: the route's
+                # names only, never a key's value
+                "route": {
+                    "base_url": os.environ.get("ANTHROPIC_BASE_URL"),
+                    "api_key_dummy": os.environ.get("ANTHROPIC_API_KEY") == "dummy",
+                    "oauth_token_set": bool(os.environ.get("CLAUDE_CODE_OAUTH_TOKEN")),
+                    "auth_token_set": bool(os.environ.get("ANTHROPIC_AUTH_TOKEN")),
+                    "config_dir": os.environ.get("CLAUDE_CONFIG_DIR"),
+                    "model": os.environ.get("ANTHROPIC_MODEL"),
+                },
                 "max_mcp_output_tokens": os.environ.get("MAX_MCP_OUTPUT_TOKENS"),
                 "context": context,
                 "materialised": mirrored(session) is not None,

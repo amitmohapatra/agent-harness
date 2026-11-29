@@ -55,6 +55,7 @@ import asyncio
 import contextlib
 import hashlib
 import json
+import logging
 import os
 import random
 import re
@@ -750,7 +751,8 @@ def _one_chat(w: ChatWorld, adapter: str, today: str) -> list[Step]:
         ),
         Step(
             "m", "What steps did you follow to answer my last question?", "steps",
-            fr.Expect("steps", of_turn=4), reply="I called stock_level with the SKU.",
+            fr.Expect("steps", of_turn=4, app_tools=tuple(t.spec.name for t in CHAT_TOOLS)),
+            reply="I called stock_level with the SKU.",
         ),
         Step(
             "m", "Where did that figure come from?", "source",
@@ -775,7 +777,7 @@ def _one_chat(w: ChatWorld, adapter: str, today: str) -> list[Step]:
         Step(
             "m", "What's the access code for the Harbor account?", "recall-other-chat",
             fr.Expect(
-                "recall-other-chat", values=(w.harbor_code,), absent=w.codes(), remembered=True
+                "recall-other-chat", values=(w.harbor_code,), absent=w.earlier(), remembered=True
             ),
             reply=f"The Harbor access code is {w.harbor_code}.", reply_off=off_other,
         ),
@@ -867,16 +869,82 @@ def inserted(steps: Sequence[Step], at: int, new: Sequence[Step]) -> list[Step]:
     moved = []
     for s in steps:
         e = s.expect
-        shifted = e is not None and e.of_turn is not None and e.of_turn >= at
-        moved.append(replace(s, expect=replace(e, of_turn=e.of_turn + len(new))) if shifted else s)  # type: ignore[union-attr,operator]
+        if e is not None and e.of_turn is not None and e.of_turn >= at:
+            e = replace(e, of_turn=e.of_turn + len(new))
+        if e is not None and e.day_of is not None and e.day_of >= at:
+            e = replace(e, day_of=e.day_of + len(new))
+        moved.append(replace(s, expect=e) if e is not s.expect else s)
     return [*moved[:at], *new, *moved[at:]]
 
 
-def chat_steps(w: ChatWorld, adapter: str, today: str) -> list[Step]:
+#: The schedule's new time (Tuesdays at 10:00), and the one-off's delay in plain words.
+MOVED_CRON: Final = "0 10 * * 2"
+REMIND_MINUTES: Final = 120
+#: Where a scripted call names a schedule by the id the store gave it (``scripted_ids``).
+SCHEDULE_ID: Final = "<schedule-id>"
+
+
+def chat_steps(w: ChatWorld, adapter: str, today: str, memory: bool = True) -> list[Step]:
     """The chat conversation (:func:`_one_chat`) with a second chat open beside it (``m2``):
     a value said there is asked for in the main chat (memory on: the answer has it; memory
     off: no code of the other chat), and each chat's previous question is its own (the main
-    chat's is asked right after the second chat's message)."""
+    chat's is asked right after the second chat's message); the schedule's life (moved, all
+    shown, a one-off said in plain words: judged from the store) and two explanations (where
+    a remembered code came from, memory on only; why the quote was asked for again)."""
+    steps = _with_more(_two_chats(w, adapter, today), w, adapter, today)
+    if not memory:  # nothing to explain of a code memory off cannot give
+        at = next(n for n, s in enumerate(steps) if s.need == "explain-memory")
+        steps = removed(steps, at)
+    return steps
+
+
+def removed(steps: Sequence[Step], at: int) -> list[Step]:
+    """``steps`` without ``steps[at]``: every reference to a later turn moved with it."""
+    out = []
+    for n, s in enumerate(steps):
+        if n == at:
+            continue
+        e = s.expect
+        if e is not None and e.of_turn is not None and e.of_turn > at:
+            e = replace(e, of_turn=e.of_turn - 1)
+        if e is not None and e.day_of is not None and e.day_of > at:
+            e = replace(e, day_of=e.day_of - 1)
+        out.append(replace(s, expect=e) if e is not s.expect else s)
+    return out
+
+
+def _with_more(steps: list[Step], w: ChatWorld, adapter: str, today: str) -> list[Step]:
+    """The schedule's life after it is made, and the two explanations."""
+    at = next(n for n, s in enumerate(steps) if s.need == "schedule") + 1
+    steps = inserted(steps, at, [
+        Step("m", "Move that to Tuesdays at 10 am.", "schedule-moved",
+             fr.Expect("schedule-moved", values=(w.sku,), cron=("0", "10", "2")),
+             ((("list_schedules", {}),), (("update_schedule", {"id": SCHEDULE_ID, "when": MOVED_CRON}),)),
+             "Moved: every Tuesday at 10:00 AM."),
+        Step("m", "Show all my schedules.", "schedules-shown",
+             fr.Expect("schedules-shown", values=("Tuesday",), clock="10:00", absent=("Monday",)),
+             ((("list_schedules", {}),),), f"Every Tuesday at 10:00 AM: the stock level of {w.sku}."),
+        Step("m", "Remind me in 2 hours to call the supplier.", "schedule-once",
+             fr.Expect("schedule-once", values=("supplier",), minutes=(REMIND_MINUTES - 10, REMIND_MINUTES + 10)),
+             ((("schedule_task", {"task": "Call the supplier", "in_minutes": REMIND_MINUTES, "once": True}),),),
+             "I'll remind you in 2 hours to call the supplier."),
+    ])  # fmt: skip
+    recall = next(n for n, s in enumerate(steps) if s.need == "recall-other-chat")
+    steps = inserted(steps, recall + 1, [
+        Step("m", "Where did that code come from, a tool or something I told you, and when?",
+             "explain-memory", fr.Expect("explain-memory", of_turn=recall, day_of=0),
+             reply=f"You told me in an earlier chat, on {today}."),
+    ])  # fmt: skip
+    fresh = next(n for n, s in enumerate(steps) if s.need == "freshness")
+    return inserted(steps, fresh + 1, [
+        Step("m", "Why did you check again instead of using the earlier quote?", "explain-why",
+             fr.Expect("explain-why", of_turn=fresh, tool="freight_quote"),
+             reply="A quote is only valid for 30 seconds, so I asked for a new one."),
+    ])  # fmt: skip
+
+
+def _two_chats(w: ChatWorld, adapter: str, today: str) -> list[Step]:
+    """The chat with the second chat beside it."""
     steps = _one_chat(w, adapter, today)
     mid = next(n for n, s in enumerate(steps) if s.need == "previous-question")
     steps = inserted(steps, mid, [Step(
@@ -1173,6 +1241,21 @@ class Cell:
         return set() if self.memory else {"memory"}
 
 
+#: Each run the harness's figure check asked again, with the figures it found unbacked (from
+#: its warning in the log, ``middleware._warned``): filled by :class:`FigureChecks`.
+FIGURE_CHECKS: dict[str, int] = {}
+_ASKED_AGAIN: Final = re.compile(r"run (\S+) asked again: (\d+) figure")
+
+
+class FigureChecks(logging.Handler):
+    """Notes each "asked again" warning of the figure check, by run (:data:`FIGURE_CHECKS`)."""
+
+    def emit(self, record: logging.LogRecord) -> None:
+        with contextlib.suppress(Exception):
+            if found := _ASKED_AGAIN.search(record.getMessage()):
+                FIGURE_CHECKS[found[1]] = FIGURE_CHECKS.get(found[1], 0) + int(found[2])
+
+
 def turn_row(
     cell: Cell,
     conversation: str,
@@ -1206,6 +1289,10 @@ def turn_row(
         "input_tokens": row.get("input_tokens", 0),
         "output_tokens": row.get("output_tokens", 0),
         "model_calls": row.get("model_calls", 0),
+        "run_id": row.get("run_id"),
+        # the harness's figure check sent the answer back ("asked again: N figure(s) of the
+        # answer had no source"): how many figures, 0 where it did not
+        "asked_again": FIGURE_CHECKS.get(str(row.get("run_id")), 0),
         "usd": round(_dollars(price, row), 6),
         "seconds": row.get("seconds"),
     }  # fmt: skip
@@ -1288,7 +1375,7 @@ async def run_chat(
     user is not loaded first: its store is empty, or one loaded before, ``--tag``)."""
     w = chat_world()
     today = datetime.now(UTC).date().isoformat()
-    steps = chat_steps(w, cell.adapter, today)
+    steps = chat_steps(w, cell.adapter, today, cell.memory)
     sent = [simulator.said(s, n) for n, s in enumerate(steps)]
     steps = [
         replace(s, text=text) if text != s.text else s
@@ -1310,10 +1397,17 @@ async def run_chat(
             adapt = fake_claude(keyed, private / "sessions")
     if cell.memory and preload_store:  # the earlier chats' statements, as a real user's store
         await preload(
-            h, f"{USER}-{tag}-desk-chat", tag, f"desk-{tag}-chat", None if scripted else model
+            h,
+            f"{USER}-{tag}-desk-chat",
+            tag,
+            f"desk-{tag}-chat",
+            None if scripted else model,
+            wait=PRELOAD_WAIT,
         )
     trace = cx.Trace()
-    found, requests = await cx.run_case(
+    naming = scripted_ids() if scripted else contextlib.nullcontext()
+    with naming:
+        found, requests = await cx.run_case(
         h, case, model=the_model, history="memory" if cell.memory else "thread", window=None,
         max_steps=max_steps, run_seconds=run_seconds, spend=spend, tag=tag, adapter=cell.adapter,
         variant=cell.variant,
@@ -1325,6 +1419,14 @@ async def run_chat(
         raise RuntimeError(f"not applicable: {found['not_applicable']}")
     rows = found["turns"]
     records = records_of(rows, requests)
+    held = await schedules_held(h, f"{USER}-{tag}-desk-chat")
+    for n, step in enumerate(steps[: len(records)]):
+        if step.need in ("schedule-moved", "schedule-once"):  # judged from the store
+            began = _when(rows[n].get("started"))
+            records[n] = replace(records[n], schedules=tuple(
+                replace(x, ahead_minutes=round((x.ahead_minutes - began) / 60, 1))
+                if x.ahead_minutes is not None and began is not None else replace(x, ahead_minutes=None)
+                for x in held))  # fmt: skip
     inventory = tuple(offered(requests) or _cli_offered(private))
     steps = [with_inventory(s, inventory) for s in steps]
     out = []
@@ -1349,8 +1451,86 @@ async def run_chat(
     if found.get("stopped"):
         out.append({"cell": cell.name, "conversation": "chat", "stopped": found["stopped"]})
     cell.offered["chat"] = offered(requests) or _cli_offered(private)
+    keep_requests(cell, "chat", requests, private)
     keep_request(cell, steps, requests, private)
     return out
+
+
+def _when(iso: Any) -> float | None:
+    """An ISO time as epoch seconds (``None`` where there is none)."""
+    if not iso:
+        return None
+    with contextlib.suppress(ValueError):
+        return datetime.fromisoformat(str(iso).replace("Z", "+00:00")).timestamp()
+    return None
+
+
+async def schedules_held(h: Harness, user: str) -> list[fr.Held]:
+    """The user's schedules as the run store holds them (``ahead_minutes`` here: the next
+    fire as epoch seconds, made relative to a turn's start by the caller)."""
+    from trellis.harness.schedules import TASK
+
+    found, cursor = [], None
+    for _ in range(50):
+        page = await h.runs.schedules.list(on_behalf_of=user, cursor=cursor)
+        for x in page.items:
+            about = x.metadata.get(TASK) if isinstance(x.metadata, dict) else None
+            nxt = x.next_fire_at.timestamp() if x.next_fire_at is not None else None
+            found.append(fr.Held(name=x.name, cadence=x.cadence, once=bool((about or {}).get("once")),
+                                 ahead_minutes=nxt))  # fmt: skip
+        if (cursor := page.next_cursor) is None:
+            break
+    return found
+
+
+@contextlib.contextmanager
+def scripted_ids() -> Iterator[None]:
+    """The scripted model names a schedule as ``<schedule-id>`` (it cannot read the id from
+    ``list_schedules`` as a model does): the user's newest schedule stands for it. Only for a
+    scripted run, in this process."""
+    from trellis.harness import schedules as sched
+
+    own = sched._own
+
+    async def standing(runtime: Any, schedule_id: str) -> Any:
+        if schedule_id == SCHEDULE_ID:
+            mine = await sched._mine(runtime)
+            return mine[0] if mine else None
+        return await own(runtime, schedule_id)
+
+    sched._own = standing  # type: ignore[assignment]
+    try:
+        yield
+    finally:
+        sched._own = own  # type: ignore[assignment]
+
+
+def keep_requests(
+    cell: Cell, conversation: str, requests: Sequence[Mapping[str, Any]], private: Path
+) -> Path:
+    """Every model request of a conversation's turns, one compact JSON line each, in a file
+    of the cell's own under the runner's folder: its turn, its order, the messages as sent
+    (memory's blocks whole) and the tools by name only (their schemas are in the first
+    request kept by :func:`keep_request`). Any answer can be traced from it without a new
+    call. A CLI calling its model itself (Claude Code) sends what no one here sees."""
+    folder = private / "requests"
+    folder.mkdir(parents=True, exist_ok=True)
+    path = folder / f"{cell.label}-memory-{'on' if cell.memory else 'off'}.{conversation}.jsonl"
+    with path.open("w") as fh:
+        for n, q in enumerate(requests):
+            line = {k: v for k, v in q.items() if k != "tools"}
+            tools = q.get("tools") or []
+            line["tools"] = [_tool_name(t) for t in tools] if isinstance(tools, list) else tools
+            line["n"] = n
+            fh.write(json.dumps(line, default=str, separators=(",", ":")) + "\n")
+    return path
+
+
+def _tool_name(spec: Any) -> Any:
+    """A tool's name as a request offers it (Anthropic's ``name``, OpenAI's ``function``)."""
+    if not isinstance(spec, Mapping):
+        return str(spec)
+    return spec.get("name") or (spec.get("function") or {}).get("name") or spec.get("type")
 
 
 def keep_request(
@@ -1462,6 +1642,8 @@ async def preload(
         await h.memory.scoped(tenant, agent_id).register_endpoint(endpoint)
     jobs = cx.watched(h)
     written = 0
+    began = time.monotonic()
+    threads: list[tuple[Any, str, int]] = []
     for n, chat in enumerate(preload_statements()):
         thread = conversation_key(tenant, user, f"old-{tag}-{n:02d}")
         scope = RunMemory(h.memory, h.memory.client.bind(
@@ -1471,10 +1653,73 @@ async def preload(
         for line in chat:
             messages += [("USER", line), ("ASSISTANT", "Noted.")]
         await scope.ctx.history.add(messages)
+        threads.append((scope, thread, len(messages)))
         written += len(chat)
     if jobs is not None:
         await jobs.settled(wait)
+    STILLED.clear()
+    STILLED.update(await stilled(h, user, threads, wait - (time.monotonic() - began)))
     return written
+
+
+#: The longest a chat's own preload (``--preload``) waits for memory's work on it.
+PRELOAD_WAIT: Final = 1800.0
+#: How long nothing of the user's memory may change before the preload counts as settled:
+#: past consolidation's debounce (60 s) and the episode index's window (120 s).
+QUIET_SECONDS: Final = 150.0
+#: Messages a thread's durable summary is rewritten after (the memory service's
+#: ``SUMMARY_EVERY``): a thread of n messages is summarised to message n // 20 * 20.
+SUMMARY_EVERY: Final = 20
+#: The last preload's wait after its write jobs (``stilled``), for its report.
+STILLED: dict[str, Any] = {}
+
+
+async def stilled(
+    h: Harness, user: str, threads: Sequence[tuple[Any, str, int]], seconds: float,
+    pause: float = 5.0, quiet: float = QUIET_SECONDS,
+) -> dict[str, Any]:  # fmt: skip
+    """The memory work a write's job ids do not name, waited for: each thread's durable
+    summary (``summary.refresh``, queued every 20 messages, a model call each) covering its
+    messages, and the user's memories (consolidation's beliefs, a debounced model call)
+    unchanged for ``quiet`` seconds; ``seconds`` at most. What was reached, and how long."""
+    began = time.monotonic()
+    scope = h.memory.for_user(await h._tenant(None), user) if h.memory is not None else None
+    last: Any = None
+    still_since = time.monotonic()
+    covered = False
+    while time.monotonic() - began < max(seconds, 0):
+        summaries = []
+        for run_memory, thread, count in threads:
+            try:
+                found = await run_memory.ctx._request("GET", f"/v1/threads/{thread}")
+            except Exception:  # a thread the service has not made yet
+                found = {}
+            summary = found.get("summary") or {}
+            summaries.append((summary.get("covers_to_sequence") or 0, summary.get("version"),
+                              count // SUMMARY_EVERY * SUMMARY_EVERY))  # fmt: skip
+        covered = all(c >= due for c, _, due in summaries)
+        listed_: list[Any] = []
+        cursor = None
+        for _ in range(100):
+            if scope is None:
+                break
+            params: dict[str, Any] = {"limit": 100, "include_superseded": "true"} | (
+                {"cursor": cursor} if cursor else {}
+            )
+            data = await scope.ctx._request("GET", "/v1/memories", params=params)
+            listed_ += [(m.get("memory_id"), m.get("updated_at") or m.get("created_at"))
+                        for m in data.get("memories", [])]  # fmt: skip
+            if not (cursor := data.get("next_cursor")):
+                break
+        now = (tuple(summaries), tuple(sorted(map(str, listed_))))
+        if now != last:
+            last, still_since = now, time.monotonic()
+        if covered and time.monotonic() - still_since >= quiet:
+            break
+        await asyncio.sleep(pause)
+    return {"summaries_covered": covered, "quiet_seconds": round(time.monotonic() - still_since, 1),
+            "waited_seconds": round(time.monotonic() - began, 1),
+            "settled": covered and time.monotonic() - still_since >= quiet}  # fmt: skip
 
 
 def job_of(base: str) -> str:
@@ -1504,6 +1749,7 @@ async def preloaded(h: Harness, args: argparse.Namespace, tag: str, out: Path) -
     report = {
         "preload_only": True, "job": job, "user": user, "statements": written, "error": error,
         "seconds": round(time.monotonic() - began, 1), "memories": await memories_of(h, user),
+        "after_writes": dict(STILLED),
         "ledger_before": before, "ledger_after": ledger_of(base).get(job, {}),
     }  # fmt: skip
     out.with_suffix(".json").write_text(json.dumps(report, indent=2, default=str))
@@ -1631,6 +1877,7 @@ async def run_long(
     )  # fmt: skip
     out = []
     records = records_of(found["turns"], requests)
+    keep_requests(cell, "long", requests, private)
     for n, (step, row) in enumerate(zip(steps, found["turns"], strict=False)):
         ended = row.get("status") == "SUCCESS"
         verdict = fr.judged(step.expect, n, records, memory=cell.memory) if step.expect else None
@@ -1649,7 +1896,7 @@ def with_inventory(step: Step, inventory: Sequence[str]) -> Step:
     """A steps or source turn given the cell's tool inventory: its answer may not name one of
     those tools that the record of the turn asked about does not show."""
     e = step.expect
-    if e is None or e.kind not in ("steps", "source"):
+    if e is None or e.kind not in ("steps", "source", "explain-memory"):
         return step
     return replace(
         step, expect=replace(e, offered=tuple(dict.fromkeys(fr.bare(t) for t in inventory)))
@@ -1692,8 +1939,6 @@ FLOW_SCHEDULES: Final = "Show my schedules."
 FLOW_PREVIOUS: Final = "What was my previous workflow, and did it finish?"
 #: The longest the workflows are waited on to settle (each ended or paused), in seconds.
 FLOW_WAIT: Final = 900.0
-#: Where a removal's scripted call names the schedule the store holds (``_fill_id``).
-SCHEDULE_ID: Final = "<schedule-id>"
 
 
 def flow_steps(w: FlowWorld, adapter: str) -> dict[str, Step]:
@@ -2056,6 +2301,7 @@ async def run_flows(
                     "input_tokens": 0, "output_tokens": 0, "model_calls": 0, "usd": 0.0, "seconds": None,
                 })  # fmt: skip
             cell.offered["workflows"] = offered(requests) or _cli_offered(private)
+            keep_requests(cell, "workflows", requests, private)
     finally:
         worker.stop()
         await asyncio.gather(working, return_exceptions=True)
@@ -2872,6 +3118,7 @@ async def run_platform(
                 fr.Expect("pf-cancel", of_turn=len(records) - 2, absent=(w.audit_code,)),
             )
             cell.offered["platform"] = offered(_requests(captured, wire)) or _cli_offered(private)
+            keep_requests(cell, "platform", _requests(captured, wire), private)
     finally:
         accounts.close()
         h.credentials = None
@@ -3137,6 +3384,7 @@ async def run_background(
             fr.Expect("wf-status", values=tuple(f.code for f in w.flows)), len(records) - 1, records,
             memory=cell.memory), 8))  # fmt: skip
     cell.offered["background"] = offered(captured.requests)
+    keep_requests(cell, "background", captured.requests, private)
     return out
 
 
@@ -3467,7 +3715,31 @@ def summary(rows: Sequence[Mapping[str, Any]]) -> dict[str, Any]:
         "abstain_invented": sum(r["need"] == "abstain" and not r["verdict"] for r in scored),
         "workflows": rate([r for r in scored if r["need"] == "wf-run"]),
         "usd": round(sum(float(r.get("usd") or 0) for r in rows), 6),
+        "asked_again": asked_again(rows),
     }  # fmt: skip
+
+
+#: Faults of the product the set found, for the owner (each with its evidence); the count of
+#: turns each touched comes from the rows.
+PRODUCT_FAULTS: Final = (
+    "The figure check calls a tool's quantity from 1900 to 2099 unbacked when the answer writes "
+    "it with a comma: src/trellis/harness/figures.py strips what reads as a year "
+    '(\\b(19|20)\\d{2}\\b) from what the model was given, so the tool\'s "on_hand": 1985 is no '
+    'held figure while the answer\'s "1,985" is the number 1985; middleware.figures_checked '
+    'then asks the model again ("compute it with a tool"): extra model calls and a pointless '
+    'shell command, carried to the user in two answers. Evidence: figures.unbacked("... 1,985 '
+    "units ...\", '{\"on_hand\": 1985}') == ['1985']. Turns asked again: see the count below.",
+)
+
+
+def asked_again(rows: Sequence[Mapping[str, Any]]) -> dict[str, Any]:
+    """How many turns the figure check sent back, overall and by cell, of the turns with a
+    model call."""
+    turns = [r for r in rows if r.get("model_calls")]
+    again = [r for r in turns if r.get("asked_again")]
+    cells = sorted({r["cell"] for r in turns})
+    return {"turns": len(again), "of": len(turns),
+            "by_cell": {c: sum(1 for r in again if r["cell"] == c) for c in cells}}  # fmt: skip
 
 
 def trend(points: Sequence[int | None]) -> str:
@@ -3522,6 +3794,10 @@ def markdown(report: Mapping[str, Any]) -> str:
         f"Spend: ${s['usd']:.4f}" + (f" (cap ${report['max_usd']})" if report.get("max_usd") else ""),
         f"Scorer self-check: {report['scorer']['rejected']} decoys rejected, {report['scorer']['accepted']} right answers accepted.",
         f"Privacy leaks: {s['privacy_leaks']}; abstain turns with an invented value: {s['abstain_invented']}.",
+        "", "## Product faults found", "",
+        *(f"{n}. {fault}" for n, fault in enumerate(PRODUCT_FAULTS, 1)),
+        f"Turns the figure check asked again: {s.get('asked_again', {}).get('turns', 0)} of "
+        f"{s.get('asked_again', {}).get('of', 0)} with a model call.", "",
         "Memory at the chat's start: " + ("; ".join(f"{c['cell']}: {c['preload']}" for c in report["cells"]
                                                      if c.get("preload")) or "no memory-on cell") + ".", "",
         "| cell | started | passed | turns | seconds |", "|---|---|---|---|---|",
@@ -3653,6 +3929,45 @@ def stages_of(args: argparse.Namespace) -> list[str]:
     return [s for s in STAGES if s in given]
 
 
+#: What the Claude CLI could log in with besides the route it is given: taken out of a Claude
+#: cell's process, so the CLI never falls back to this machine's own login.
+OTHER_LOGINS: Final = ("CLAUDE_CODE_OAUTH_TOKEN", "ANTHROPIC_AUTH_TOKEN", "CLAUDE_CODE_USE_BEDROCK",
+                       "CLAUDE_CODE_USE_VERTEX", "ANTHROPIC_API_KEY", "ANTHROPIC_BASE_URL")  # fmt: skip
+
+
+def claude_route(base: str, model: str, config: Path) -> dict[str, str]:
+    """The environment a Claude cell's CLI is started with: the metering proxy's Anthropic
+    route on the cell's own job (``LLM_BASE_URL``'s, ``http://host:port/<job>``), a dummy key
+    (the proxy adds the real one), the model named for every slot the CLI has (the proxy
+    allows that one), a config folder of the cell's own (no login of this machine's in it)
+    and no traffic but the model's."""
+    from urllib.parse import urlsplit
+
+    parts = urlsplit(base)
+    job = job_of(base)
+    if not parts.scheme or not parts.netloc or not job:
+        raise RuntimeError(
+            f"did not run: no metering proxy route for the Claude CLI in LLM_BASE_URL {base!r}"
+        )
+    config.mkdir(parents=True, exist_ok=True)
+    return {
+        "ANTHROPIC_BASE_URL": f"{parts.scheme}://{parts.netloc}/{job}", "ANTHROPIC_API_KEY": "dummy",
+        "ANTHROPIC_MODEL": model, "ANTHROPIC_SMALL_FAST_MODEL": model,
+        "ANTHROPIC_DEFAULT_HAIKU_MODEL": model, "ANTHROPIC_DEFAULT_SONNET_MODEL": model,
+        "ANTHROPIC_DEFAULT_OPUS_MODEL": model, "CLAUDE_CONFIG_DIR": str(config),
+        "CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC": "1", "DISABLE_TELEMETRY": "1",
+        "DISABLE_AUTOUPDATER": "1", "DISABLE_ERROR_REPORTING": "1",
+    }  # fmt: skip
+
+
+def routed(environ: dict[str, str], route: Mapping[str, str]) -> None:
+    """``environ`` (a Claude cell's process's) with every other login taken out and ``route``
+    put in: the CLI it starts inherits it."""
+    for name in OTHER_LOGINS:
+        environ.pop(name, None)
+    environ.update(route)
+
+
 def preload_of(memory: bool, args: argparse.Namespace) -> str | None:
     """What a cell's chat starts with in memory: the 300 statements loaded here, a store loaded
     before (``--tag`` with ``--no-preload``: that tag's user, in the tenant of the cell's key),
@@ -3713,11 +4028,23 @@ async def bench(args: argparse.Namespace) -> dict[str, Any]:
             )
             folders = enter(cell)
             tag = args.tag or uuid.uuid4().hex[:6]
+            route_error = None
+            if (
+                adapter == "claude"
+            ):  # the CLI calls its model itself: through the proxy, or not at all
+                try:
+                    routed(os.environ, claude_route(os.environ.get("LLM_BASE_URL", ""),  # type: ignore[arg-type]
+                                                    args.model or "claude-haiku-5-5", private / "claude-config"))  # fmt: skip
+                except RuntimeError as exc:
+                    if not args.scripted:
+                        route_error = str(exc)
             preload_note = preload_of(cell.memory, args)
             began = time.monotonic()
             if args.preload_only:  # the preload of one memory-on cell, alone: its cost measured
                 return await preloaded(h, args, tag, out)
             try:
+                if route_error is not None:
+                    raise RuntimeError(route_error)
                 if spend.reached:
                     raise cx.SpendCapReached(f"spend cap ${spend.cap} reached before {cell.name}")
                 naming = (
@@ -4226,6 +4553,7 @@ def _dumps_tasks_on_usr1() -> None:
 
 async def _cell(args: argparse.Namespace) -> dict[str, Any]:
     _dumps_tasks_on_usr1()
+    logging.getLogger("trellis.run").addHandler(FigureChecks())
     return await bench(args)
 
 

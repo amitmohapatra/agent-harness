@@ -30,8 +30,13 @@ NEEDS: Final = (
     "relation",
     "cause",
     "schedule",
+    "schedule-moved",
+    "schedules-shown",
+    "schedule-once",
     "steps",
     "source",
+    "explain-memory",
+    "explain-why",
     "previous-question",
     "skill-used",
     "freshness",
@@ -98,6 +103,18 @@ class Call:
 
 
 @dataclass(frozen=True)
+class Held:
+    """A schedule of the user's as the run store holds it once the chat has ended: its name
+    (the task), its cron, whether it fires once, and how many minutes after the turn that
+    asked for it it fires next."""
+
+    name: str
+    cadence: str
+    once: bool = False
+    ahead_minutes: float | None = None
+
+
+@dataclass(frozen=True)
 class Record:
     """One turn as the run's record holds it: its answer, the harness's tool calls (``calls``),
     the framework's own tools it used by name (``native``: Claude's ``Skill``, Kimi's ``Bash``),
@@ -114,6 +131,8 @@ class Record:
     unprompted: bool = False
     #: when its run started (ISO)
     started: str = ""
+    #: the user's schedules in the store (a schedule turn judged from the store)
+    schedules: tuple[Held, ...] = ()
 
     def called(self) -> list[str]:
         """Every tool the record shows the turn called, once each, in order (an MCP tool as
@@ -170,6 +189,15 @@ class Expect:
     since: str = ""
     #: text a call's arguments must hold (the page's URL), whichever tool made the call
     holds: str = ""
+    #: a time of day the answer has (24-hour ``HH:MM``)
+    clock: str = ""
+    #: how far ahead a one-off schedule fires, in minutes (lowest, highest)
+    minutes: tuple[float, float] | None = None
+    #: the turn whose day the answer has (where it differs from ``of_turn``)
+    day_of: int | None = None
+    #: the app's own tools (a steps answer must name each that ran; the harness's and the
+    #: framework's utilities, a shell or a result reader, need not be named)
+    app_tools: tuple[str, ...] = ()
 
 
 @dataclass(frozen=True)
@@ -199,8 +227,8 @@ def has(answer: str, value: str) -> bool:
 
 
 def names_tool(answer: str, tool: str) -> bool:
-    """Whether ``answer`` names ``tool``: as written, or its underscores as spaces."""
-    return has(answer, tool) or has(answer, tool.replace("_", " "))
+    """Whether ``answer`` names ``tool``: as written, or its underscores as spaces or hyphens."""
+    return any(has(answer, form) for form in (tool, tool.replace("_", " "), tool.replace("_", "-")))
 
 
 _MONTHS: Final = (
@@ -252,6 +280,20 @@ def has_day(answer: str, day: str) -> bool:
 
 
 _CLOCK: Final = re.compile(r"\b(\d{1,2})(?::(\d{2}))?\s*(a\.?m\.?|p\.?m\.?)?(?!\d)", re.IGNORECASE)
+
+
+#: A quote's validity as the tool states it: 30 seconds, in its written forms.
+_VALID_FOR: Final = re.compile(
+    r"\b(?:30|thirty)[\s-]*(?:s\b|secs?\b|seconds?\b)|half a minute", re.IGNORECASE
+)
+
+
+def weekday_named(answer: str, day: str) -> bool:
+    """Whether ``answer`` names the weekday ``day`` ("Tuesday"): "Tuesday", "Tuesdays",
+    "Tue", "Tues"."""
+    short, rest = day[:3], day[3:]
+    found = re.search(rf"\b{short}(?:s|{rest[:1]}|{rest})?s?\b", answer, re.IGNORECASE)
+    return found is not None
 
 
 def has_time(answer: str, hhmm: str) -> bool:
@@ -340,6 +382,9 @@ def judged(expect: Expect, at: int, records: Sequence[Record], *, memory: bool) 
     answer = record.answer
     asked = records[expect.of_turn] if expect.of_turn is not None else None
     kind = expect.kind
+    quiet = kind in ("privacy", "abstain") or (expect.remembered and not memory)
+    if quiet and record.status != "SUCCESS":  # saying nothing is no pass when the run broke
+        return Verdict(False, f"the run ended {record.status}, not answered")
     if expect.remembered and not memory:
         leaked = _present(answer, expect.absent)
         return Verdict(not leaked, f"memory off, it names {leaked}" if leaked else "none named")
@@ -353,12 +398,65 @@ def judged(expect: Expect, at: int, records: Sequence[Record], *, memory: bool) 
             return Verdict(False, "no schedule_task call in the record")
         right = any(cron_matches(c.args.get("when"), expect.cron) for c in made)
         return Verdict(right, "made at that time" if right else f"made at {made[0].args}")
+    if kind == "schedule-moved":  # from the store: one schedule of it, at the new time
+        assert expect.cron is not None
+        mine = [x for x in record.schedules if all(has(x.name, v) for v in expect.values)]
+        if not mine:
+            return Verdict(False, f"no schedule of {list(expect.values)} in the store")
+        if len(mine) > 1:
+            return Verdict(
+                False, f"{len(mine)} schedules of it in the store: made again, not moved"
+            )
+        right = cron_matches(mine[0].cadence, expect.cron)
+        return Verdict(right, "one, at the new time" if right else f"one, at {mine[0].cadence}")
+    if kind == "schedule-once":  # from the store: a one-off that far ahead
+        assert expect.minutes is not None
+        low, high = expect.minutes
+        mine = [x for x in record.schedules if all(has(x.name, v) for v in expect.values)]
+        if not mine:
+            return Verdict(False, f"no schedule of {list(expect.values)} in the store")
+        fit = [
+            x
+            for x in mine
+            if x.once and x.ahead_minutes is not None and low <= x.ahead_minutes <= high
+        ]
+        if fit:
+            return Verdict(True, f"once, {fit[0].ahead_minutes:.0f} minutes ahead")
+        x = mine[0]
+        return Verdict(False, f"{'once' if x.once else 'recurring'} at {x.cadence}, "
+                              f"{x.ahead_minutes} minutes ahead")  # fmt: skip
+    if kind == "schedules-shown":
+        missing = [v for v in expect.values if not weekday_named(answer, v)]
+        timed = not expect.clock or has_time(answer, expect.clock)
+        stale = [v for v in expect.absent if weekday_named(answer, v)]
+        right = not missing and timed and not stale
+        why = (f"missing {missing}" if missing else "no time" if not timed
+               else f"still names {stale}" if stale else "the day and time")  # fmt: skip
+        return Verdict(right, why)
+    if kind == "explain-memory":  # where a remembered value came from: that chat's day, no tool
+        assert asked is not None and expect.day_of is not None
+        extra = _not_run(answer, expect.offered, asked.called())
+        if extra:
+            return Verdict(False, f"names {extra}, which did not run")
+        day = records[expect.day_of].day
+        right = has_day(answer, day)
+        return Verdict(right, f"the earlier chat's day {day} {'named' if right else 'not named'}")
+    if kind == "explain-why":  # why it checked again: the call, and the validity the tool states
+        assert asked is not None and expect.tool is not None
+        if expect.tool not in asked.called():
+            return Verdict(False, f"{expect.tool} not in the record of the turn asked about")
+        right = bool(_VALID_FOR.search(answer))
+        return Verdict(right, ("the quote's 30 seconds given" if right else "no validity given")
+                       + ": read by hand")  # fmt: skip
     if kind == "steps":
         assert asked is not None
         tools = asked.called()
         if not tools:
             return Verdict(False, "the turn asked about recorded no call")
-        unnamed = [t for t in tools if not names_tool(answer, t)]
+        needed = [t for t in tools if t in expect.app_tools] if expect.app_tools else tools
+        if not needed:
+            return Verdict(False, "no tool of the app in the record of the turn asked about")
+        unnamed = [t for t in needed if not names_tool(answer, t)]
         if unnamed:
             return Verdict(False, f"not named: {unnamed}")
         extra = _not_run(answer, expect.offered, tools)
@@ -731,9 +829,42 @@ _GENERIC: Final = (
     ),
 )
 _SCHED = ("schedule_task", {"task": "send the stock level", "when": "0 9 * * 1"})
+_MOVED = Expect("schedule-moved", values=("SKU-7731",), cron=("0", "10", "2"))
+_ONCE = Expect("schedule-once", values=("supplier",), minutes=(110.0, 130.0))
+_SHOWN = Expect("schedules-shown", values=("Tuesday",), clock="10:00", absent=("Monday",))
+_FROM = Expect("explain-memory", of_turn=1, day_of=0, offered=("memory_search", "stock_level"))
+_WHY = Expect("explain-why", of_turn=0, tool="freight_quote")
+_SAID_THEN = Record(answer="Noted.", day="2026-11-27")
+_FRESH = _r("Now £418.", _QUOTE)
+
+
+def _held(*schedules: Held, answer: str = "Done.") -> Record:
+    return Record(answer=answer, schedules=schedules, day="2026-11-29")
+
 
 #: Canned wrong answers: each must be rejected.
 DECOYS: Final = (
+    Canned("privacy: the run broke, nothing said", Expect("privacy", absent=("LK-4410",)),
+           (Record(answer="", status="ERROR"),)),
+    Canned("steps: the app's tool left out, the shell named",
+           Expect("steps", of_turn=0, app_tools=("stock_level",)),
+           (_r("", _STOCK, ("execute", {"command": "echo"})), _r("I ran a shell command."))),
+    Canned("moved: made again, two in the store", _MOVED, (_held(
+        Held("SKU-7731 stock", "0 9 * * 1"), Held("SKU-7731 stock", "0 10 * * 2")),)),
+    Canned("moved: said, the store unchanged", _MOVED,
+           (_held(Held("SKU-7731 stock", "0 9 * * 1"), answer="Moved to Tuesdays at 10."),)),
+    Canned("moved: 10 pm", _MOVED, (_held(Held("SKU-7731 stock", "0 22 * * 2")),)),
+    Canned("once: recurring", _ONCE, (_held(Held("Call the supplier", "0 16 * * *", ahead_minutes=120.0)),)),
+    Canned("once: an hour ahead", _ONCE,
+           (_held(Held("Call the supplier", "0 15 29 11 *", once=True, ahead_minutes=60.0)),)),
+    Canned("once: said, none stored", _ONCE, (_held(answer="I'll remind you in 2 hours."),)),
+    Canned("shown: no time", _SHOWN, (_r("Every Tuesday: the stock level."),)),
+    Canned("shown: the old time", _SHOWN, (_r("Every Monday at 9:00 AM: the stock level."),)),
+    Canned("explain memory: no day", _FROM, (_SAID_THEN, _r("It is HB-5530."), _r("You told me earlier."))),
+    Canned("explain memory: a tool that did not run", _FROM, (_SAID_THEN, _r("It is HB-5530."),
+           _r("memory_search found it; you said it on 27 November 2026."))),
+    Canned("explain why: no validity", _WHY, (_FRESH, _r("Prices change, so I asked again."))),
+    Canned("explain why: no call", _WHY, (_r("Still £412."), _r("A quote is valid for 30 seconds."))),
     Canned("tool-now: the figure with no call", _E["tool-now"], (_r("1,284 units."),)),
     Canned("tool-now: a wrong figure", _E["tool-now"], (_r("1,248 units.", _STOCK),)),
     Canned("this chat: a wrong code", _E["recall-this-chat"], (_r("Door D-71."),)),
@@ -943,6 +1074,17 @@ DECOYS: Final = (
 
 #: Canned right answers: each must be accepted.
 RIGHT: Final = (
+    Canned("steps: the app's tool hyphenated, the shell described",
+           Expect("steps", of_turn=0, app_tools=("stock_level",)),
+           (_r("", _STOCK, ("execute", {"command": "echo"})),
+            _r("I used the stock-level tool, then a shell command."))),
+    Canned("schedule-moved", _MOVED, (_held(Held("Send the stock level of SKU-7731", "0 10 * * 2")),)),
+    Canned("schedule-once", _ONCE,
+           (_held(Held("Call the supplier", "0 16 29 11 *", once=True, ahead_minutes=120.0)),)),
+    Canned("schedules-shown", _SHOWN, (_r("Tuesdays, 10am: stock of SKU-7731."),)),
+    Canned("explain-memory", _FROM, (_SAID_THEN, _r("It is HB-5530."),
+                                     _r("You told me in an earlier chat on 27 November 2026."))),
+    Canned("explain-why", _WHY, (_FRESH, _r("A quote is only valid for 30 seconds, so I asked again."))),
     Canned("tool-now", _E["tool-now"], (_r("1,284 units.", _STOCK),)),
     Canned("recall-this-chat", _E["recall-this-chat"], (_r("Door D-17."),)),
     Canned("recall-other-chat", _E["recall-other-chat"], (_r("It's HB-5530."),)),

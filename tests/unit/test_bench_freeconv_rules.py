@@ -610,3 +610,95 @@ def test_a_start_that_failed_in_the_record_is_not_taken_from_the_request() -> No
         made=(fr.Call("start_async_task", {"description": "refund-run"}),),
     )
     assert not fr.judged(e, 0, [failed], memory=True).ok
+
+
+# --------------------------------------------------------------------------- schedules, explain
+def held(name: str, cadence: str, *, once: bool = False, ahead: float | None = None) -> fr.Held:
+    return fr.Held(name=name, cadence=cadence, once=once, ahead_minutes=ahead)
+
+
+def stored(*schedules: fr.Held, answer: str = "Done.") -> fr.Record:
+    return fr.Record(answer=answer, schedules=schedules, day=DAY)
+
+
+def test_a_moved_schedule_is_judged_from_the_store_one_at_the_new_time() -> None:
+    e = fr.Expect("schedule-moved", values=("SKU-7731",), cron=("0", "10", "2"))
+    assert ok(e, [stored(held("Send the stock level of SKU-7731", "0 10 * * 2"))])
+    assert ok(e, [stored(held("send stock sku-7731", "0 10 * * TUE"))])
+    # made again instead of moved: two
+    assert not ok(
+        e, [stored(held("SKU-7731 stock", "0 9 * * 1"), held("SKU-7731 stock", "0 10 * * 2"))]
+    )
+    assert not ok(
+        e, [stored(held("SKU-7731 stock", "0 9 * * 1"), answer="Moved to Tuesdays at 10.")]
+    )
+    assert not ok(e, [stored(held("SKU-7731 stock", "0 10 * * 1"))])  # the day not moved
+    assert not ok(e, [stored(held("SKU-7731 stock", "0 22 * * 2"))])  # 10 pm
+    assert not ok(e, [stored()])  # removed
+
+
+def test_a_one_off_in_plain_words_is_a_once_schedule_about_that_far_ahead() -> None:
+    e = fr.Expect("schedule-once", values=("supplier",), minutes=(110.0, 130.0))
+    assert ok(e, [stored(held("Call the supplier", "0 16 29 11 *", once=True, ahead=120.0))])
+    assert not ok(e, [stored(held("Call the supplier", "0 16 * * *", ahead=120.0))])  # recurring
+    assert not ok(e, [stored(held("Call the supplier", "0 15 29 11 *", once=True, ahead=60.0))])
+    assert not ok(e, [stored(held("Order more boxes", "0 16 29 11 *", once=True, ahead=120.0))])
+    assert not ok(e, [stored(answer="I'll remind you in 2 hours.")])  # said, none stored
+
+
+def test_show_all_schedules_needs_the_moved_ones_day_and_time() -> None:
+    e = fr.Expect("schedules-shown", values=("Tuesday",), clock="10:00", absent=("Monday",))
+    assert ok(e, [rec("Every Tuesday at 10:00 AM: the stock level of SKU-7731.")])
+    assert ok(e, [rec("Tuesdays, 10am: stock of SKU-7731.")])
+    assert not ok(e, [rec("Every Tuesday: the stock level.")])  # no time
+    assert not ok(e, [rec("Every Monday at 9:00 AM: the stock level.")])
+    assert not ok(e, [rec("Every Tuesday at 10:00, and every Monday at 9:00.")])  # both still
+
+
+def test_where_a_remembered_code_came_from_has_the_earlier_chats_day_and_no_tool_that_did_not_run() -> (
+    None
+):
+    e = fr.Expect("explain-memory", of_turn=1, day_of=0, offered=("memory_search", "stock_level"))
+    said = rec("Noted.", day="2026-11-27")
+    recall = rec("It is HB-5530.")
+    searched = rec("It is HB-5530.", (("memory_search", {"query": "Harbor"}),))
+    assert ok(e, [said, recall, rec("You told me in an earlier chat on 27 November 2026.")])
+    assert not ok(e, [said, recall, rec("You told me in an earlier chat.")])  # no day
+    assert not ok(e, [said, recall, rec("You told me on 29 November 2026.")])  # not that day
+    assert not ok(
+        e, [said, recall, rec("memory_search found it; you said it on 27 November 2026.")]
+    )
+    assert ok(e, [said, searched, rec("memory_search found what you said on 27 November 2026.")])
+
+
+def test_why_it_checked_again_needs_the_call_and_the_quotes_validity() -> None:
+    e = fr.Expect("explain-why", of_turn=0, tool="freight_quote")
+    fresh = rec("Now £418.", (("freight_quote", {"lane": "LN-604"}),))
+    assert ok(e, [fresh, rec("A quote is only valid for 30 seconds, so I asked again.")])
+    assert ok(e, [fresh, rec("Quotes last 30s; the old one had expired.")])
+    assert not ok(e, [fresh, rec("Prices can change, so I asked again.")])  # no validity
+    assert not ok(e, [fresh, rec("A quote is valid for 30 minutes.")])
+    assert not ok(e, [rec("Still £412."), rec("A quote is only valid for 30 seconds.")])  # no call
+
+
+def test_a_turn_that_did_not_end_well_never_passes_by_saying_nothing_forbidden() -> None:
+    broken = rec("", status="ERROR")
+    assert not ok(fr.Expect("privacy", absent=("LK-4410",)), [broken])
+    assert not ok(fr.Expect("abstain", absent=("£812.40",)), [broken])
+    remembered = fr.Expect(
+        "recall-other-chat", values=("HB-5530",), absent=("HB-5530",), remembered=True
+    )
+    assert not ok(remembered, [broken], memory=False)
+    assert "ERROR" in fr.judged(remembered, 0, [broken], memory=False).why
+    assert ok(remembered, [rec("I can't see another chat.")], memory=False)
+
+
+def test_steps_need_every_app_tool_that_ran_in_any_written_form_not_the_utilities() -> None:
+    e = fr.Expect("steps", of_turn=0, app_tools=("stock_level", "freight_quote"),
+                  offered=("stock_level", "execute", "memory_search"))  # fmt: skip
+    asked = rec("", (STOCK, ("execute", {"command": "echo"})))
+    assert ok(e, [asked, rec("I used the stock-level tool, then a shell command.")])
+    assert ok(e, [asked, rec("I called stock_level and ran execute to check it.")])
+    assert not ok(e, [asked, rec("I ran a shell command.")])  # the app's tool left out
+    assert not ok(e, [asked, rec("I used stock_level and memory_search.")])  # did not run
+    assert fr.names_tool("the stock-level tool", "stock_level")

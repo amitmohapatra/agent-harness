@@ -313,3 +313,30 @@ def test_each_stage_runs_alone_by_its_own_flag() -> None:
     assert run("platform_only") == ["platform"] and run("long_only") == ["long"]
     assert run("chat_only", "long_chat") == ["chat", "long"]
     assert run("flows_only", "background_only") == ["background", "flows"]
+
+
+def test_a_claude_cells_cli_reaches_its_model_only_through_its_proxy_job(tmp_path: Path) -> None:
+    route = fc.claude_route("http://127.0.0.1:18999/fc-10/v1", "claude-haiku-5-5", tmp_path / "cfg")
+    assert route["ANTHROPIC_BASE_URL"] == "http://127.0.0.1:18999/fc-10"
+    assert route["ANTHROPIC_API_KEY"] == "dummy" and route["CLAUDE_CONFIG_DIR"] == str(
+        tmp_path / "cfg"
+    )
+    assert {route[k] for k in route if k.endswith("_MODEL")} == {"claude-haiku-5-5"}
+    environ = {"CLAUDE_CODE_OAUTH_TOKEN": "login", "ANTHROPIC_AUTH_TOKEN": "t", "HOME": "/root"}
+    fc.routed(environ, route)
+    assert "CLAUDE_CODE_OAUTH_TOKEN" not in environ and "ANTHROPIC_AUTH_TOKEN" not in environ
+    assert environ["ANTHROPIC_BASE_URL"].endswith("/fc-10") and environ["HOME"] == "/root"
+    with pytest.raises(RuntimeError, match="did not run"):
+        fc.claude_route("", "claude-haiku-5-5", tmp_path / "cfg")
+
+
+def test_a_remembered_turn_with_memory_off_forbids_only_what_the_other_chat_held() -> None:
+    w = fc.chat_world()
+    steps = fc.chat_steps(w, "react", TODAY, memory=False)
+    harbor = next(s for s in steps if s.need == "recall-other-chat")
+    assert harbor.expect is not None and harbor.expect.absent == w.earlier()
+    assert w.sku not in harbor.expect.absent  # said in this chat: no leak
+    assert not any(s.need == "explain-memory" for s in steps)  # memory off: not asked
+    for s in steps:
+        if s.expect is not None and s.expect.of_turn is not None:
+            assert steps[s.expect.of_turn].thread == s.thread
