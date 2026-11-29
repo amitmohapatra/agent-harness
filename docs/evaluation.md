@@ -761,7 +761,13 @@ what they are asked: `FAKE_CLAUDE_KEYED`). `--model` runs the `LLM_*` endpoint's
 `--max-usd` as the cap (`complex.Spend`), `--pilot` the plan's pilot. Writes `<out>.jsonl` (a row
 per turn: the cell, conversation, turn, need, message, answer, calls recorded, verdict and
 reason, tokens, cost, seconds), `<out>.json` / `<out>.md` (pass rates by need and memory mode,
-by cell; the tools each cell's model was offered) and `<out>.folders.json`.
+by cell; the tools each cell's model was offered; the owner's tables: per family a scenario
+by cell state — works, works read by hand, fails, not supported, not exercised here — the
+tools each record shows, grouped as the harness's own, the framework's own, a sub-agent's and
+the application's, the missing table — a need's tool not offered, or offered and not called —
+and what no tool of a cell answers) and `<out>.folders.json`; each cell also keeps the exact
+request its model received on one chat turn (`<private>/requests/`). `--report <out>` writes the
+report again from a run's files.
 
 ## Load benchmark
 
