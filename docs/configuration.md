@@ -68,7 +68,9 @@ harness logs one line naming what it is connected to; `trellis doctor` (`python 
 trellis.harness.doctor`) prints every setting, where it came from (secrets redacted), whether
 each service answers and takes its key — for the memory service also the key's role (a service
 key; an admin key fails the check: the verdicts it sends for people would skip their review),
-the agents' model key, its readiness (`/health/ready`) and version (`/version`) — whether the
+the agents' model key, its readiness (`/health/ready`) and version (`/version`: with no
+model its memory is recall-only, each message kept as said and nothing read from it, and the
+check repeats the service's own line) — whether the
 spool can be written and the Docker daemon answers, the approval rules the memory service
 accepted on its own (in effect or revoked), and what to set — it changes nothing.
 
