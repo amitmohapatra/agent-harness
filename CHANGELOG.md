@@ -195,6 +195,30 @@ Needs `trellis-memory` 0.6.18 or later (the dependency's floor is raised).
   to 89.7% of real questions (81.6% to 86.2% overall); questions about the wrong person
   from 65% to 75%.
 
+### Fixed: a GitHub token, an AWS key, a private key and a labelled password inside a traced value are masked
+
+A trace masked a credential inside longer text only when it was an `sk-`/`pk-`/`rk-` key, a
+bearer token or a JWT. A command line with `password=hunter2`, an error quoting a `ghp_...`
+token, a database URL with its password and a pasted private key went to the tracing backend
+as they were. Masked now, where they stand and with the text around them kept: tokens by the
+shape their provider documents (GitHub, AWS access key ids, Slack, Google API keys, Stripe
+secret and restricted keys), private key blocks (also one cut off before its end), the
+password of a URL, the credentials of an `Authorization` header, and the value after a name
+that is a secret's (`password=`, `api_key=`, `client_secret:`...; the same reading of a name
+as for an attribute's). What is no secret stays: a count (`token_count=512`), `None`, an
+expression in code, a plain word after a colon, a certificate, a publishable key
+([observability.md](docs/observability.md#redaction)). Measured on this repository's own
+166,477 lines of code, docs and fixtures: 204 change, each a value after a secret's name;
+100 KB of text with no secret takes 5 ms (2.4 ms before). Only traces are masked, as before:
+a tool's arguments and result, the run's events and its answer are not touched.
+
+### Fixed: what memory holds of a question is said once
+
+A memory context that holds nothing or part of what a question needs ends with the memory
+service's status line ("Evidence status (long-term memory): INCOMPLETE"), and the harness
+added its own note saying the same in words, with what to do. The note stays; the service's
+line is left out of the prompt when the note says it.
+
 ### Fixed: an earlier turn's values are said as what the harness knows, and a skill is not one that changes
 
 A 24-step count ran in one turn (`load_skill`, then the count's tools); the next turn asked only
@@ -221,30 +245,6 @@ marked and named in a second line; the replay alone marks and names them now. A 
 live result is sent what it was before. Scripted tests pin what is sent, not what a model says
 of it: a softer wording of the mark was dropped once before for making answers worse on the
 hard set, so this one is measured on a real model before it is relied on.
-
-### Fixed: a GitHub token, an AWS key, a private key and a labelled password inside a traced value are masked
-
-A trace masked a credential inside longer text only when it was an `sk-`/`pk-`/`rk-` key, a
-bearer token or a JWT. A command line with `password=hunter2`, an error quoting a `ghp_...`
-token, a database URL with its password and a pasted private key went to the tracing backend
-as they were. Masked now, where they stand and with the text around them kept: tokens by the
-shape their provider documents (GitHub, AWS access key ids, Slack, Google API keys, Stripe
-secret and restricted keys), private key blocks (also one cut off before its end), the
-password of a URL, the credentials of an `Authorization` header, and the value after a name
-that is a secret's (`password=`, `api_key=`, `client_secret:`...; the same reading of a name
-as for an attribute's). What is no secret stays: a count (`token_count=512`), `None`, an
-expression in code, a plain word after a colon, a certificate, a publishable key
-([observability.md](docs/observability.md#redaction)). Measured on this repository's own
-166,477 lines of code, docs and fixtures: 204 change, each a value after a secret's name;
-100 KB of text with no secret takes 5 ms (2.4 ms before). Only traces are masked, as before:
-a tool's arguments and result, the run's events and its answer are not touched.
-
-### Fixed: what memory holds of a question is said once
-
-A memory context that holds nothing or part of what a question needs ends with the memory
-service's status line ("Evidence status (long-term memory): INCOMPLETE"), and the harness
-added its own note saying the same in words, with what to do. The note stays; the service's
-line is left out of the prompt when the note says it.
 
 ### Fixed: a scheduled run's task and a harness notification are not the person's words to memory
 
