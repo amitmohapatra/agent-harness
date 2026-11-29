@@ -181,3 +181,27 @@ async def test_memorys_marks_say_which_message_is_another_conversations_and_when
     found = await chats.previous(runtime)
     assert found is not None and found.said == "said before" and read == []
     assert found.at is not None and found.at.isoformat() == "2026-11-27T18:02:05+00:00"
+
+
+@pytest.mark.parametrize(
+    ("steps", "done"),
+    [
+        (tuple(f"s{n}() ok" for n in range(12)), "; ".join(f"s{n}() ok" for n in range(12))),
+        (
+            tuple(f"s{n}() ok" for n in range(30)),
+            "; ".join(f"s{n}() ok" for n in range(12)) + "; and 18 more",
+        ),
+        ((), "no tool calls"),
+        (None, "steps not recorded here"),
+    ],
+)
+def test_a_turn_says_at_most_its_first_twelve_steps_then_how_many_more(
+    steps: tuple[str, ...] | None, done: str
+) -> None:
+    """One turn's steps take at most about 600 tokens: its first ``MAX_STEPS`` in order, then
+    the count of the rest — whatever source they were read from (joined in ``said``)."""
+    from datetime import UTC, datetime
+
+    turn = chats.EarlierTurn("q", datetime(2026, 11, 29, 9, 0, tzinfo=UTC), steps)
+    said = chats.said(chats.Facts(first=False, turns=(turn,)), "UTC")
+    assert said.splitlines()[-1].endswith(f'"q": {done}'), said

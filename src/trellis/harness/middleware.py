@@ -125,6 +125,7 @@ from trellis.contracts import (
     ConfigurationError,
     HarnessError,
     ModelError,
+    ToolCall,
     ToolError,
     ToolOutcome,
     ToolSpec,
@@ -597,8 +598,7 @@ async def governed_call(
     if runtime is None or own is None or _GOVERNING.get() == (call["name"], str(call["id"])):
         return await handler(request)
     if call["name"] in STATE_TOOLS and framework_made(own) and scratch(own, call):
-        traced = await _scratch_traced(runtime, own, request, handler)
-        return _scratch_said(runtime, call["name"], traced, request.state)
+        return await _scratch_call(runtime, own, request, handler)
     if converted.made(own) or call["name"] in runtime.toolbox:
         # the harness's own: its call goes through the bridge, a repeat of its step's too
         first = _repeats(_step_of(request)[1]).get(str(call["id"]))
@@ -972,6 +972,7 @@ def _paged(runtime: Runtime, request: ToolCallRequest) -> bool:
     tools = getattr(request.runtime, "tools", None) or ()
     return not any(
         getattr(t, "name", None) == READ_FILE
+        and t is not READERS[READ_FILE]  # the harness's own (``Harness.harness_tools``)
         and not (marks := getattr(t, "metadata", None) or {}).get(KEPT_BY_RUN)
         and not marks.get(OUTSIDE_STATE)
         for t in tools
@@ -1065,6 +1066,13 @@ def noted_after(content: str | list[Any], note: str) -> str | list[Any]:
     return f"{content}\n\n{note}"
 
 
+def _no_own_reader(request: ToolCallRequest) -> bool:
+    """Whether no tool of the graph's own answers the call: it has none of that name, or the
+    one it has is the harness's own reader a graph built by hand binds (``Harness.harness_tools``)
+    — answered by :func:`_kept_read`, once, under the model's id of the call."""
+    return request.tool is None or any(request.tool is t for t in _OWN_READERS)
+
+
 async def _kept_read(runtime: Runtime, request: ToolCallRequest) -> ToolMessage | None:
     """A call reading a result the run keeps, answered: ``read_file`` with its page (the graph
     has no ``read_file`` of its own, or the path is one the run keeps: a result cut to fit the
@@ -1082,11 +1090,12 @@ async def _kept_read(runtime: Runtime, request: ToolCallRequest) -> ToolMessage 
     kept = path in query.saved(runtime) or stored.is_stored(path)
     said: str | None = None
     cleared = None if kept else _cleared_result(request.state, path)
+    ours = _no_own_reader(request)
     if call["name"] == READ_FILE and cleared is not None:
         said = results.read(args, text=cleared)
-    elif call["name"] == READ_FILE and (request.tool is None or kept):
+    elif call["name"] == READ_FILE and (ours or kept):
         said = await results.aread(args)
-    elif call["name"] == query.QUERY_RESULT and (request.tool is None or kept):
+    elif call["name"] == query.QUERY_RESULT and (ours or kept):
         with query.graph_results(*_graph_results(request.state, runtime)):
             # a file Deep Agents saved in the state, else a result still in its messages —
             # either as the table the run already keeps of it (:func:`_kept_copy`)
@@ -1094,6 +1103,7 @@ async def _kept_read(runtime: Runtime, request: ToolCallRequest) -> ToolMessage 
             said = await query.query(args, given)
     if said is None:
         return None  # another tool, or the graph's own read_file of its own files
+    await results.recorded(call["name"], args, said, ref=str(call["id"]))
     return ToolMessage(content=said, tool_call_id=str(call["id"]), name=call["name"])
 
 
@@ -1271,10 +1281,19 @@ def _reader(name: str, description: str, schema: dict[str, Any], answer: Any) ->
     once there is one, its calls answered by :class:`HarnessTools` (no tool node runs it)."""
 
     async def run(**args: Any) -> str:
+        if current() is None:  # as every harness tool (``bridge.call``): a run's own
+            raise ToolError(
+                f"{name} is a trellis tool: it runs inside a Harness run (agent.run/stream)"
+            )
         return str(await answer(args))
 
+    # a read, as a graph that binds it itself (``Harness.harness_tools``) is governed by it
     return StructuredTool.from_function(
-        coroutine=run, name=name, description=description, args_schema=schema
+        coroutine=run,
+        name=name,
+        description=description,
+        args_schema=schema,
+        metadata={"side_effects": "read"},
     )
 
 
@@ -1285,6 +1304,8 @@ READ_FILE_TOOL: Final = READERS[READ_FILE]
 SAVING: Final = {**READERS, query.QUERY_RESULT: _reader(*results.SAVING[1])}
 #: And as a run with a sandbox is offered them (``results.CODING``).
 CODING: Final = {**READERS, query.QUERY_RESULT: _reader(*results.CODING[1])}
+#: Every reader of the harness's own as a LangChain tool (:func:`_kept_read` answers them).
+_OWN_READERS: Final = (*READERS.values(), SAVING[query.QUERY_RESULT], CODING[query.QUERY_RESULT])
 #: Each set of ``results.readers()`` as LangChain tools.
 _OFFERED: Final = {
     id(results.READERS): READERS,
@@ -1378,6 +1399,51 @@ async def _scratch_traced(
     return done
 
 
+async def _scratch_call(
+    runtime: Runtime,
+    own: BaseTool,
+    request: ToolCallRequest,
+    handler: Callable[[ToolCallRequest], Awaitable[ToolMessage | Command[Any]]],
+) -> ToolMessage | Command[Any]:
+    """A state tool's call: run its own way (traced: :func:`_scratch_traced`), recorded
+    (:func:`_scratch_recorded`), and what it says (:func:`_scratch_said`)."""
+    call = request.tool_call
+    started = time.time()
+    token = _GOVERNING.set((call["name"], str(call["id"])))  # a node within: let through
+    try:
+        traced = await _scratch_traced(runtime, own, request, handler)
+    finally:
+        _GOVERNING.reset(token)
+    await _scratch_recorded(runtime, call, traced, started)
+    return _scratch_said(runtime, call["name"], traced, request.state)
+
+
+async def _scratch_recorded(
+    runtime: Runtime, call: Mapping[str, Any], done: Any, started: float
+) -> None:
+    """A state tool's call, run its own way, recorded as the run's call as every framework's
+    own tool is (``bridge.answered``: on the stream, a step, counted, in memory's record),
+    under the model's id of it — failed where its result is (a failed message, or an ``Error``
+    it answered: ``results.failed``). It only observes: nothing is governed, and no result is
+    journaled for a resume to replay — the tool always runs (the graph's checkpoint keeps the
+    state; a graph with none makes its calls again from its input). The journal keeps only
+    that the call was recorded, so a call made again in a later attempt is not recorded twice."""
+    name, told = str(call["name"]), text_of(_told(done))
+    key = f"state:{call_key(name, dict(call['args']))}"
+    if runtime.replay.call(key)[0]:
+        return  # made again by a graph that starts over: recorded by the attempt that made it
+    runtime.replay.record_call(key, {"recorded": True})
+    failed = _errored(done) or results.failed(name, told)
+    outcome = ToolOutcome(
+        tool=name,
+        status=ToolStatus.ERROR if failed else ToolStatus.OK,
+        output=told,
+        latency_ms=round(max(0.0, time.time() - started) * 1000, 3),
+    )
+    called = ToolCall(tool=name, args=dict(call["args"]), step=runtime.next_step())
+    await bridge.answered(runtime, str(call["id"]), called, outcome)
+
+
 def _errored(done: Any) -> bool:
     """Whether a tool's result is a failed message: its own, or a ``Command``'s last one."""
     if isinstance(done, Command):
@@ -1425,6 +1491,10 @@ def govern_tool_nodes() -> None:
         runtime = current()
         if runtime is None:
             return await execute(self, request, input_type, config)
+        if self.tools_by_name.get(READ_FILE) is READERS[READ_FILE]:
+            # a graph built with the harness's readers (``Harness.harness_tools``): its run's
+            # results are kept for them, as the middleware keeps them
+            _PAGED.add(runtime)
         # a reader of a kept result the graph was not built with (:func:`_narrow` offers it):
         # the tool node validates a call only here, so a tool it lacks can be answered
         page = await _kept_read(runtime, request) if runtime in _PAGED else None

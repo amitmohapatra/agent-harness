@@ -59,6 +59,11 @@ UNRECORDED: Final = "steps not recorded here"
 #: The most characters of a message, and of one call, said here.
 QUOTE_CHARS: Final = 300
 CALL_CHARS: Final = 200
+#: The most steps of one turn said here: 12 calls of at most :data:`CALL_CHARS` (200) each,
+#: about 2,400 characters, is about 600 tokens (4 characters a token) a turn at most. A turn
+#: with more says its first ones in order, then how many more (:data:`MORE_STEPS`).
+MAX_STEPS: Final = 12
+MORE_STEPS: Final = "and {more} more"
 #: How many of the user's newest messages are read for the one their previous conversation
 #: ended with (this conversation's own may be among them).
 PREVIOUS_READ: Final = 3
@@ -150,12 +155,21 @@ async def facts(runtime: Runtime, early: asyncio.Task[Read] | None = None) -> Fa
     return Facts(first=True, readable=readable, previous=previous)
 
 
+def _steps_said(steps: tuple[str, ...]) -> str:
+    """A turn's steps as said: at most :data:`MAX_STEPS` in order, then how many more — the
+    one place they are joined, whatever they were read from; :data:`NO_CALLS` for none."""
+    shown = list(steps[:MAX_STEPS])
+    if len(steps) > MAX_STEPS:
+        shown.append(MORE_STEPS.format(more=len(steps) - MAX_STEPS))
+    return "; ".join(shown) or NO_CALLS
+
+
 def said(found: Facts, zone: str | None) -> str:
     """``found`` as the run's context says it, under :data:`HEADING`, times in ``zone``."""
     if not found.first:
         lines = [TURNS.format(which="latest" if found.latest else "earlier")]
         for n, turn in enumerate(found.turns, 1):
-            done = UNRECORDED if turn.steps is None else "; ".join(turn.steps) or NO_CALLS
+            done = UNRECORDED if turn.steps is None else _steps_said(turn.steps)
             asked = json.dumps(turn.asked, ensure_ascii=False)
             lines.append(f"{n}. {snapshots.said_at(turn.at, zone)} {asked}: {done}")
         return "\n".join((HEADING, *lines))
@@ -304,6 +318,8 @@ __all__ = [
     "FIRST",
     "HEADING",
     "LAST_SAID",
+    "MAX_STEPS",
+    "MORE_STEPS",
     "NONE_BEFORE",
     "PREVIOUS",
     "TURNS",
