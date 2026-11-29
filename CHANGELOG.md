@@ -5,6 +5,20 @@ tested with are in [docs/versioning.md](docs/versioning.md).
 
 ## 0.7.0 — any provider: one route strategy, an auth strategy, a model's profile (unreleased)
 
+### Fixed: a quantity a tool returned between 1900 and 2099 backs the answer that restates it
+
+A stock lookup whose tool returned `{"on_hand": 1985}` and whose answer said "1,985 units" was
+sent back as stating a figure nothing backs, on ReAct, ReAct on Deep Agents and Deep Agents (6
+of 6 cells): the model ran a shell command to "compute" 1,985 and answered again, two model
+calls more and an answer that apologised for the first. The figure check
+(`trellis.harness.figures`) skipped a year in what the model was given as it does in the
+answer, so the tool's bare 1985 was read as a year and dropped, while the answer's "1,985" is
+no year and was checked. A year is now skipped in the answer only: a number the model was given
+is held whatever it looks like, as "1,985", "1985", "1.99 thousand" or "£2,024.50" from
+`2024.5`. An answer's year ("in 2024") is still no figure, and a year-like figure nothing given
+states is still named. A date's, a clock time's, an id's and a version's digits back no figure
+of the answer, as before.
+
 ### Fixed: an OpenAI Agents quick follow-up is sent the turn before it
 
 - **The SDK's session reads the turns still on their way to memory** (F-31). With memory on,

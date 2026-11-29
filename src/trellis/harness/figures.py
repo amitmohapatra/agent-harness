@@ -9,7 +9,9 @@ the model is asked once to compute them with a tool, or to answer without them).
 
 A figure is a number an answer cites as a quantity: one with a decimal part, or a whole number
 past :data:`COUNTED` (a count, a rank, a list's numbering, a percentage the question names are
-not checked). A date, a clock time and an id's digits ("SKU-00012", "AL-13") are none.
+not checked). A date, a clock time, an id's digits ("SKU-00012", "AL-13") and a year are none.
+What the model was given holds every number it states but a date's, a clock time's, an id's and
+a version's digits: a year-like quantity (a stock of 1985) backs the answer's "1,985".
 """
 
 from __future__ import annotations
@@ -22,14 +24,17 @@ from typing import Final
 COUNTED: Final = 100
 #: A number as text writes it: a sign, digits with thousands' commas, a decimal part.
 _NUMBER: Final = re.compile(r"(?<![\w.])-?\d[\d,]*(?:\.\d+)?")
-#: What holds digits that are no figure: an ISO date or time, a date in words' day and year, a
-#: clock time, an id written with a prefix, a version.
-_NOT_FIGURES: Final = re.compile(
+#: What holds digits that are no quantity, in an answer and in what its model was given: an ISO
+#: date or time, a clock time, an id written with a prefix, a version.
+_NOT_HELD: Final = re.compile(
     r"\b\d{4}-\d{2}-\d{2}(?:[T ]\d{2}:\d{2}(?::\d{2})?(?:\.\d+)?Z?)?\b"  # 2026-10-30T09:00:00Z
     r"|\b\d{1,2}:\d{2}(?::\d{2})?\b"  # 09:00
     r"|\b[A-Za-z]{1,6}[-_]?\d+(?:[-_.]\d+)*\b"  # SKU-00012, S04, AL-13, v2.6.2
-    r"|\b(?:19|20)\d{2}\b"  # a year
 )
+#: What holds digits that are no figure of an answer: those, and a year (a date in words' year).
+#: Only an answer's: a number its model was given is held whatever it looks like (a stock of
+#: 1985 a tool returned backs the answer's "1,985").
+_NOT_FIGURES: Final = re.compile(rf"{_NOT_HELD.pattern}|\b(?:19|20)\d{{2}}\b")
 #: The scales a figure is shown in beside the one it was given in: thousands, millions, and a
 #: share as a percentage (0.123 as 12.3).
 _SCALES: Final = (1.0, 1e-3, 1e-6, 100.0)
@@ -44,11 +49,12 @@ POOL: Final = 120
 RUN: Final = 40
 
 
-def _read(text: str) -> list[tuple[float, int]]:
-    """Each number ``text`` states, with the decimal places it is written to — not a run of
-    digits past what a float holds (an id, a hash, padding: read as infinity, no figure)."""
+def _read(text: str, skipped: re.Pattern[str] = _NOT_FIGURES) -> list[tuple[float, int]]:
+    """Each number ``text`` states past what ``skipped`` matches, with the decimal places it is
+    written to — not a run of digits past what a float holds (an id, a hash, padding: read as
+    infinity, no figure)."""
     found = []
-    for m in _NUMBER.finditer(_NOT_FIGURES.sub(" ", text)):
+    for m in _NUMBER.finditer(skipped.sub(" ", text)):
         said = m.group(0).replace(",", "")
         if math.isfinite(value := float(said)):
             found.append((value, len(said.partition(".")[2])))
@@ -56,9 +62,10 @@ def _read(text: str) -> list[tuple[float, int]]:
 
 
 def numbers(text: str) -> list[float]:
-    """The numbers ``text`` states — read twice where commas may separate a CSV's cells rather
-    than a number's thousands."""
-    return [n for n, _ in (*_read(text), *_read(text.replace(",", " ")))]
+    """The numbers ``text`` — what a model was given — states, a year-like one among them (no
+    date, clock time, id or version) — read twice where commas may separate a CSV's cells
+    rather than a number's thousands."""
+    return [n for n, _ in (*_read(text, _NOT_HELD), *_read(text.replace(",", " "), _NOT_HELD))]
 
 
 def _near(value: float, other: float, step: float) -> bool:
