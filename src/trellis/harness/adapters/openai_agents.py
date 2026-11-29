@@ -693,8 +693,8 @@ def _governing(kind: type) -> type:
                     setattr(tool, CAPABILITY_TOOL, kind)  # which capability made it
             made = [governed(tool) for tool in own]
             runtime = current()
-            if runtime is None:
-                return made
+            # the SDK makes them as it prepares the run's sandbox agent, in ``Runner.run``
+            assert runtime is not None
             return [
                 held(tool, own_spec(runtime, tool), confined=shell_of_sandbox(tool))
                 if isinstance(tool, FunctionTool)

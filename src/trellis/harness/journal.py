@@ -686,8 +686,8 @@ class Replay:
         again by the code that makes the call next: a framework's gate decided the call before
         its framework makes it (``bridge.asks_first``)."""
         calling = _CALLING.get()
-        if calling is not None:
-            self._seen.update(self._began.pop(calling, {}))
+        assert calling is not None  # called inside :meth:`calling`, the call it decides
+        self._seen.update(self._began.pop(calling, {}))
 
     @contextlib.contextmanager
     def by_content(self) -> Iterator[None]:
