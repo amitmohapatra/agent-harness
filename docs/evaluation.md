@@ -701,6 +701,43 @@ joined, a cause, a weekly schedule, the steps and the source of an answer, the p
 question was asked — and two decoys: the colleague's code (privacy) and a value nobody said
 (abstain, five seeded decoys).
 
+Before the chat, memory on, the user's store is loaded with 300 seeded statements of twelve
+earlier chats (`preload_statements`), so what memory attaches is measured against a store that
+is not empty: each turn records the memory context its run was given, split into items, each
+marked useful when it carries a value the turn needs (`attached`: attached and useful tokens,
+the useful share), how many `memory_search` calls the model made and what they returned, and
+the size of every request (characters and estimated tokens). A second chat is open beside the
+main one (`m2`): a value said there is asked for in the main chat, and each chat's previous
+question is its own.
+
+**The workflows** (`run_flows`): three workflows started close together with `agent.start`,
+each on a chat of its own (a worker of the process runs them at once), each following its own
+skill over four steps whose outputs chain (each step takes the `ref` the step before returned,
+so a skipped or reordered step, or one wrong argument, gives a wrong result code); one step of
+each takes a seeded 20 to 60 seconds, so "what is running?" is asked while two still work (a
+status asked once all had ended is reported as not tested, never a pass); one stops at a write
+that asks approval, given later; one makes a schedule that is shown, removed and shown again.
+Then the previous workflow is asked, mid-chat and in a new chat, and a long job (start, state,
+result: 15 to 20 minutes in the counted run, 60 to 90 seconds in the pilot) is asked about while
+it runs and once it is done, its result choosing which of two skills the next step follows;
+"tell me when it is done" is scored only where a run of the job's chat came with no user
+message.
+
+**The platform** (`run_platform`): an MCP server of the agent's own, written into the cell's
+folder with its values in its environment (a question it asks mid-call, answered; a resource
+read), an account service whose balance only the asking user's token unlocks
+(`Harness(credentials=)`), a structured question (`ask_user`) whose answer is the value used, a
+write the user rejects, a result too large to read whole (a count, a sum over every row and the
+last row), an uploaded document (memory on), a sub-agent (a child run), three lookups in one
+message, code run where the cell can, a web page read with the framework's own tool (Claude's
+`WebFetch`, Kimi's `FetchURL`; none added elsewhere) and a run cancelled mid-way. A capability a
+cell lacks is a row with no verdict and its reason, never a pass or a fail.
+
+`--memory all` adds two memory modes on `react` and `claude`: `small` (the agent's memory
+context budget 2,000 tokens, the model free to search) and `search` (`without={"recall"}`:
+nothing ranked attached). `--long-chat` adds a scored 64-turn chat whose last four turns ask for
+values of its first ten, each request's size kept (the report's size table and its trend).
+
 **Scoring** is by rule only (`benchmark/cost/freeconv_rules.py`), never a judge: the run's
 record for what was called (the harness's tool calls, the framework's own tools used, the calls
 in the model's requests), never the agent's account of it, and the answer's text for the exact

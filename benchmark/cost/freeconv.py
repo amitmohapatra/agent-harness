@@ -2728,23 +2728,28 @@ async def _cell_work(
     flow_cells: set[tuple[str, str]],
 ) -> list[dict[str, Any]]:
     """One cell's conversations: the chat, then the workflows (where the run has them)."""
-    found = [] if args.flows_only or args.platform_only else await run_chat(
+    only_other = args.flows_only or args.platform_only or args.long_only
+    found = [] if only_other else await run_chat(
         h, cell, model=args.model, scripted=args.scripted, tag=tag, spend=spend,
         price=price, folders=folders, private=private, max_steps=args.max_steps,
         run_seconds=args.timeout, limit=3 if args.pilot else None, simulator=simulator,
     )  # fmt: skip
-    if args.long_chat and not args.flows_only and not args.platform_only:
+    if (args.long_chat or args.long_only) and not args.flows_only and not args.platform_only:
         found += await run_long(
             h, cell, model=args.model, scripted=args.scripted, tag=tag, spend=spend,
             price=price, private=private, max_steps=args.max_steps, run_seconds=args.timeout,
             folders=folders,
         )  # fmt: skip
-    if (cell.adapter, cell.mode) in flow_cells and not args.chat_only and not args.flows_only:
+    if (cell.adapter, cell.mode) in flow_cells and not (
+        args.chat_only or args.flows_only or args.long_only
+    ):
         found += await run_platform(
             h, cell, model=args.model, scripted=args.scripted, tag=tag, spend=spend,
             price=price, private=private, max_steps=args.max_steps, run_seconds=args.timeout,
         )  # fmt: skip
-    if (cell.adapter, cell.mode) in flow_cells and not args.chat_only and not args.platform_only:
+    if (cell.adapter, cell.mode) in flow_cells and not (
+        args.chat_only or args.platform_only or args.long_only
+    ):
         found += await run_flows(
             h, cell, model=args.model, scripted=args.scripted, tag=tag, spend=spend,
             price=price, folders=folders, private=private, max_steps=args.max_steps,
@@ -2869,6 +2874,7 @@ def arguments(argv: Sequence[str] | None = None) -> argparse.Namespace:
     p.add_argument("--chat-only", action="store_true", help="the chat conversation only")
     p.add_argument("--flows-only", action="store_true", help="the workflow conversation only")
     p.add_argument("--platform-only", action="store_true", help="the platform conversation only")
+    p.add_argument("--long-only", action="store_true", help="the very long chat only (stage 2)")
     p.add_argument(
         "--long-chat",
         action="store_true",
