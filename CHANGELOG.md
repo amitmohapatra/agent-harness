@@ -75,20 +75,6 @@ rule, preference or profile of the person; its ADR 0056), and says so in `/versi
 `memory version` check now repeats that line, so an operator sees it where they check a
 deployment. Nothing else changes: a service with a model reads as before.
 
-### Fixed: the matrix and the LangGraph page say what a graph without `middleware()` reads
-
-A `create_agent` graph wrapped without `trellis.middleware()` keeps a large result and a table
-read whole and is offered `read_file` and `query_result` once one is kept (since the narrowing
-copy runs its model calls, `middleware._narrow`), but the feature matrix marked F26, F26r and
-F26q "no" for it and `docs/frameworks/langgraph.md` said it got no reader. The matrix now runs
-them on its `langgraph` column (a plain `create_agent` built with the run's tools), and F26r
-and F26q also check that `read_file` (and `query_result`) was offered once the result was kept,
-wherever the matrix's model log records what a model was offered. Deep Agents (its `deepagents`
-column) runs F26 as before; F26r and F26q stay not applicable there, their reason now right: its
-own `read_file` saves a large result under the call's id and the run keeps none, which the
-scenario's plan cannot name. Only a hand-built `StateGraph` gets no reader unless it binds
-`h.harness_tools()`. Tests and docs only.
-
 ### Changed: a memory context answered at its deadline is used, and said once
 
 The memory service now answers a context at its read deadline with the parts that are
@@ -150,6 +136,20 @@ Needs `trellis-memory` 0.6.18 or later (the dependency's floor is raised).
 - LoCoMo conversations 0-1, strict judge, Haiku: push with the model's store went from 86.7%
   to 89.7% of real questions (81.6% to 86.2% overall); questions about the wrong person
   from 65% to 75%.
+
+### Fixed: the matrix and the LangGraph page say what a graph without `middleware()` reads
+
+A `create_agent` graph wrapped without `trellis.middleware()` keeps a large result and a table
+read whole and is offered `read_file` and `query_result` once one is kept (since the narrowing
+copy runs its model calls, `middleware._narrow`), but the feature matrix marked F26, F26r and
+F26q "no" for it and `docs/frameworks/langgraph.md` said it got no reader. The matrix now runs
+them on its `langgraph` column (a plain `create_agent` built with the run's tools), and F26r
+and F26q also check that `read_file` (and `query_result`) was offered once the result was kept,
+wherever the matrix's model log records what a model was offered. Deep Agents (its `deepagents`
+column) runs F26 as before; F26r and F26q stay not applicable there, their reason now right: its
+own `read_file` saves a large result under the call's id and the run keeps none, which the
+scenario's plan cannot name. Only a hand-built `StateGraph` gets no reader unless it binds
+`h.harness_tools()`. Tests and docs only.
 
 ### Fixed: a GitHub token, an AWS key, a private key and a labelled password inside a traced value are masked
 
