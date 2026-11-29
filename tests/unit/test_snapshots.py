@@ -127,22 +127,23 @@ def test_the_time_is_utc() -> None:
     assert REAL_NOW().tzinfo is UTC
 
 
-def test_the_note_says_what_is_known_and_asks_for_no_call() -> None:
+def test_the_note_says_what_is_known_and_to_call_the_tool_for_a_current_value() -> None:
     """The context's line said "call get_stock, find_sku again for the current values; never
     answer from the earlier ones". On a turn that needs none of them ("Put that in a PDF for
     finance"), ReAct re-fetched every input and answered "I can't produce a PDF, but here is
-    the content", with no reason (break-and-fix bf3-mixed-01: 6 of 10 Haiku runs). It now asks
-    for no call at all: it says only what the harness knows, that the values were current when
-    fetched and may have changed — never that they are out of date, nor "never answer with an
-    earlier one", nor to call a tool again: told so, a model asked only which tools it had
-    called said its right answer of the turn before was wrong (Haiku, 4 of 4), and one asked to
-    say when a job it had started was done started it again."""
+    the content", with no reason (break-and-fix bf3-mixed-01: 6 of 10 Haiku runs). It says
+    what the harness knows — the values were current when fetched and may have changed — and
+    how a current value is got; never that they are out of date, nor "never answer with an
+    earlier one": told so, a model asked only which tools it had called said its right answer
+    of the turn before was wrong (Haiku, 4 of 4). Without the call, "which has more right now"
+    was answered from the earlier counts (real Haiku, the four freshness cases)."""
     said = str(snapshots.note(["get_stock", "find_sku"]))
     assert said == (
         "The values get_stock, find_sku returned in earlier turns were current when fetched "
-        "and may have changed since."
+        "and may have changed since: for a current value, call the tool again."
     )
-    assert "out of date" not in said and "never answer" not in said and "again" not in said
+    assert "out of date" not in said and "never answer" not in said
+    assert said.endswith("for a current value, call the tool again.")
 
 
 def test_the_note_is_parted_from_the_context_it_is_said_in() -> None:

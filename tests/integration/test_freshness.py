@@ -684,7 +684,7 @@ async def test_an_earlier_live_result_is_marked_once_noted_and_a_skill_never(
     is sent as it was: ``load_skill`` declared nothing, so it was live, marked and named, and a
     model told it said its own right answer of the turn before was out of date (Haiku, 4 of
     4). Neither the mark nor the note says a value is out of date, which the harness does not
-    know, nor tells the model to call a tool again."""
+    know; the note alone says how a current value is got, the mark asks for no call."""
     from tests.support.chat_model import ScriptedChatModel
 
     service = FakeMemoryService()
@@ -704,8 +704,9 @@ async def test_an_earlier_live_result_is_marked_once_noted_and_a_skill_never(
     said = "\n".join(str(m.content) for m in sent)
     # one line, naming the live tool alone
     assert said.count(NOTED) == 1 and str(snapshots.note(["bin_count"])) in said
-    for said in (snapshots.EARLIER, snapshots.NOTE):  # what is known: no claim, no call
-        assert "out of date" not in said and "never answer" not in said and "again" not in said
+    for said in (snapshots.EARLIER, snapshots.NOTE):  # what is known: no claim
+        assert "out of date" not in said and "never answer" not in said
+    assert "again" not in snapshots.EARLIER  # a result's mark asks for no call
 
 
 @pytest.mark.parametrize("target", list(MARKS))

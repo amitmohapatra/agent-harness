@@ -10,9 +10,9 @@ conversation that replays it in a later turn says so.
   ``freshness="static"`` reference data), so an earlier result replayed past that age — of a
   call that returned a value: a failed call has none — says what the harness knows of it: read
   in an earlier turn, current then, it may have changed (:data:`STALE`); the run's context says
-  the same in one line naming the tool (:func:`note`), and the tool stays offered. Neither says
-  the value is out of date, nor to call the tool again: the model decides what the question
-  needs. Memory is never
+  the same in one line naming the tool, and how a current value is got: call the tool again
+  (:func:`note`); the tool stays offered. Neither says the value is out of date, nor never to
+  answer with an earlier one. Memory is never
   the source of a tool's data; a repeated call is served from an earlier one only within its
   own model step (``tools.bridge.same``) and run (the journal), never across turns.
 * **today** — the dates all of these carry mean something only against the day it is, which
@@ -36,23 +36,26 @@ from trellis.harness.history import Said, Speaker
 #: stays current (seconds; absent for a tool whose data is static).
 FETCHED: Final = "fetched"
 MAX_AGE: Final = "max_age"
-#: The line a replayed result past its tool's max age starts with. What the harness knows, and
-#: no more: the value was read in an earlier turn (when: its run record, said in the steps
-#: list), current then, from a tool whose values can change (live by default) — not that it is
-#: out of date, and no call to make: told "out of date: call it again", a careful model said
-#: its own right answer of the turn before was wrong, unasked, and started again a job it had
-#: started.
+#: The line a replayed result past its tool's max age starts with: what the harness knows of
+#: it, and no more — read in an earlier turn (when: its run record, said in the steps list),
+#: current then, from a tool whose values can change (live by default). Not that it is out of
+#: date, nor to call the tool: told "out of date: call it again" on every such result, a
+#: careful model said its own right answers of the turn before were wrong, unasked, and
+#: started again a job it had started.
 STALE: Final = (
     "[{tool}'s result from an earlier turn: current when fetched; it may have changed since]"
 )
 #: The mark of a live tool's result from an earlier turn of a thread its framework keeps (a
 #: graph's checkpointer: no fetch time is kept with it): the same words.
 EARLIER: Final = STALE
-#: What the context says of the tools whose earlier results are past their age, in the same
-#: words as :data:`EARLIER`.
+#: What the context says, with the question, of the tools whose earlier results are past
+#: their age: what :data:`STALE` says, and how a current value is got. Not that the values are
+#: out of date, nor never to answer with an earlier one. Without its call ("for a current
+#: value, call the tool again"), "which has more right now" was answered from the earlier
+#: counts (real Haiku, the four freshness cases).
 NOTE: Final = (
     "The values {tools} returned in earlier turns were current when fetched and may have "
-    "changed since."
+    "changed since: for a current value, call the tool again."
 )
 #: The time format of a fetch time: to the second, UTC.
 TIME: Final = "%Y-%m-%dT%H:%M:%SZ"

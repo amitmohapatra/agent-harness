@@ -278,10 +278,10 @@ question said those values "are out of date ... never answer with an earlier one
 run a turn asked to say when a job started the turn before was done: the model started it again,
 told by the mark to call the tool again. The harness knows neither: it knows the values are from
 an earlier turn, were current when fetched, and come from a tool whose values can change. The
-line now says just that ("The values bin_count returned in earlier turns were current when
-fetched and may have changed since.", `snapshots.NOTE`), and so does the mark on such a result in
-a thread the framework keeps (`snapshots.EARLIER`); neither tells the model to call a tool again,
-and the tool stays offered. In those runs the mark was memory's replay stamp, which the run
+line now says that, and how a current value is got ("The values bin_count returned in earlier
+turns were current when fetched and may have changed since: for a current value, call the tool
+again.", `snapshots.NOTE`); the mark on such a result in a thread the framework keeps says what
+is known and asks for no call (`snapshots.EARLIER`), and the tool stays offered. In those runs the mark was memory's replay stamp, which the run
 store's replay uses too (`snapshots.STALE`: "[out of date: call bin_count again for the current
 value]"); it now says the same as the others ("[bin_count's result from an earlier turn: current
 when fetched; it may have changed since]"), and `EARLIER` is the same words. `list_skills` and `load_skill` (a run
@@ -291,9 +291,9 @@ reads the skills it pinned), `ask_user` (what the user answered) and `read_file`
 run whose earlier turns the harness replays (memory's window, the run store's) was marked a
 second time in the request: a failed call's replayed result, which the replay rightly left, was
 marked and named in a second line; the replay alone marks and names them now. A turn after no
-live result is sent what it was before. Scripted tests pin what is sent, not what a model says
-of it: a softer wording of the mark was dropped once before for making answers worse on the
-hard set, so this one is measured on a real model before it is relied on.
+live result is sent what it was before. Measured on real Haiku, the four freshness cases: the
+line without "call the tool again" answered "which has more right now" from the earlier counts
+in 1 of 3 runs (3 of 6 with no per-result mark), with it in 0 of 3.
 
 ### Fixed: a scheduled run's task and a harness notification are not the person's words to memory
 
