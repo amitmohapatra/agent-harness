@@ -1654,7 +1654,17 @@ class Agent:
         messages window reads them from the run store, :meth:`caught_up`)."""
         if window is not Window.RENDERED:
             return {}
-        return dict(self.unwritten.get(runtime.conversation) or {})
+        return self.still_unwritten(runtime)
+
+    def still_unwritten(self, runtime: Runtime) -> dict[str, list[Said]]:
+        """The conversation's earlier turns this process wrote whose transcript is still on its
+        way to memory (:attr:`unwritten`), as they stand now, oldest first, by run id — the
+        run's own left out (an earlier attempt's: its framework holds it). What reads memory's
+        conversation takes them before it asks memory, so that one landing meanwhile is in one
+        of the two (:meth:`unwritten_said`; ``bridges.session.thread``, the OpenAI Agents
+        SDK's session)."""
+        on_its_way = self.unwritten.get(runtime.conversation) or {}
+        return {run_id: said for run_id, said in on_its_way.items() if run_id != runtime.run_id}
 
     def unwritten_said(
         self, runtime: Runtime, rendered: str, on_its_way: Mapping[str, list[Said]] | None = None
@@ -1666,11 +1676,9 @@ class Agent:
         no message ids, so the run store's turns cannot be matched to it (:meth:`caught_up` is
         the messages window's)."""
         if on_its_way is None:
-            on_its_way = self.unwritten.get(runtime.conversation) or {}
+            on_its_way = self.still_unwritten(runtime)
         turns = [
-            said
-            for run_id, said in on_its_way.items()
-            if run_id != runtime.run_id and not all(s.content in rendered for s in said)
+            said for said in on_its_way.values() if not all(s.content in rendered for s in said)
         ]
         return conversation.latest([s for turn in turns for s in turn]) if turns else ""
 

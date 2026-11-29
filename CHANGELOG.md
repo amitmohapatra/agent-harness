@@ -5,6 +5,21 @@ tested with are in [docs/versioning.md](docs/versioning.md).
 
 ## 0.7.0 — any provider: one route strategy, an auth strategy, a model's profile (unreleased)
 
+### Fixed: closing the harness while memory writes wait no longer raises `KeyError`
+
+- **A write worker told to stop takes no other write** (F-32). With the memory service
+  loaded, `harness.aclose()` raised `KeyError` from `writes._left_behind` after the work was
+  done (the process exited 1): a worker's cancellation reached a write's call, which ended
+  with its own read timeout instead, so the write was tried again, as a timeout is, and the
+  worker went on as if never cancelled — it took a waiting write that never ended, or waited
+  on the empty queue with nothing in hand, and the close found a worker left behind holding
+  nothing. The workers after it were neither given up nor stopped: a waiting write they held
+  was neither written nor kept nor said. A worker now stops once the write in its hand ends,
+  as a cancelled one does (`Writes._work`), and stops attempting once its bound or the close's
+  is spent (`Writes._finish`): the writes in hand land once each, the waiting ones are given
+  up as ever — kept in the spool for the next start when there is one, else counted lost and
+  said — and every worker ends.
+
 ### Fixed: a quantity a tool returned between 1900 and 2099 backs the answer that restates it
 
 A stock lookup whose tool returned `{"on_hand": 1985}` and whose answer said "1,985 units" was
@@ -18,6 +33,20 @@ is held whatever it looks like, as "1,985", "1985", "1.99 thousand" or "£2,024.
 `2024.5`. An answer's year ("in 2024") is still no figure, and a year-like figure nothing given
 states is still named. A date's, a clock time's, an id's and a version's digits back no figure
 of the answer, as before.
+
+### Fixed: an OpenAI Agents quick follow-up is sent the turn before it
+
+- **The SDK's session reads the turns still on their way to memory** (F-31). With memory on,
+  an OpenAI Agents run reads the conversation's earlier turns from memory's thread
+  (`bridges.session.MemorySession`); a turn whose write was still queued when the next turn
+  started (a person's quick follow-up) was in neither, so the model was sent the new question
+  without the previous answer — seen on a real model: `system, user(first question),
+  user(second question)`, and the first request's whole workflow done again, up to a second
+  approval. The thread's read (`bridges.session.thread`) now adds the turns this process
+  keeps until memory has them, from the one place that keeps them (`Agent.still_unwritten`,
+  which a rendered window's `unwritten_said` reads too), taken before memory is asked: each
+  message is said once, by its harness id, whichever of the two holds it when the write lands
+  between them. A turn queued on another worker is not among them (as for a rendered window).
 
 ### Fixed: Claude is no longer told a call beside a paused one waits for a person
 
