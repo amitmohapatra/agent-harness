@@ -138,3 +138,33 @@ def test_the_long_chat_asks_after_turn_60_for_values_of_its_first_ten() -> None:
     assert all(s.mentions[0] in early for s in late)
     texts = [s.text for s in steps]
     assert not any(a != b and a in b for a in texts for b in texts)
+
+
+def test_the_owners_report_tells_states_tools_and_what_is_missing() -> None:
+    rows = [
+        {"cell": "react/memory-on", "conversation": "chat", "need": "tool-now", "verdict": True,
+         "reason": "has every value", "calls": [{"tool": "stock_level", "status": "ok"}], "native": []},
+        {"cell": "react/memory-off", "conversation": "chat", "need": "tool-now", "verdict": False,
+         "reason": "stock_level not called", "calls": [{"tool": "memory_search", "status": "ok"}], "native": []},
+        {"cell": "kimi/memory-on", "conversation": "chat", "need": "correction", "verdict": True,
+         "reason": "passed, ['PO-1'] also named: read by hand", "calls": [], "native": ["Skill"]},
+        {"cell": "react/memory-on", "conversation": "platform", "need": "pf-page", "verdict": None,
+         "reason": "not supported: no web-page tool", "calls": [], "native": []},
+    ]  # fmt: skip
+    cells = [
+        {"cell": "react/memory-on", "offered": {"chat": ["stock_level", "memory_search"]}},
+        {"cell": "react/memory-off", "offered": {"chat": ["stock_level"]}},
+        {"cell": "kimi/memory-on", "offered": {"chat": ["mcp__trellis__stock_level", "Skill"]}},
+    ]
+    found = fc.owner_report(rows, cells)
+    chat = found["tables"]["chat"]
+    assert chat["tool-now"]["react/memory-on"]["state"] == "works"
+    assert chat["tool-now"]["react/memory-on"]["used"] == {"app": ["stock_level"]}
+    assert chat["tool-now"]["react/memory-off"]["used"] == {"harness:memory": ["memory_search"]}
+    assert chat["correction"]["kimi/memory-on"]["state"] == "works, read by hand"
+    assert found["tables"]["platform"]["pf-page"]["react/memory-on"]["state"] == "not supported"
+    assert {"family": "chat", "need": "tool-now", "cell": "react/memory-off",
+            "line": "offered, not called", "tools": ["stock_level"]} in found["missing"]  # fmt: skip
+    assert "memory_search" in found["unanswerable"]["react/memory-on"]["earlier chats or runs"]
+    assert found["unanswerable"]["react/memory-off"]["earlier chats or runs"].startswith("no tool")
+    assert "| tool-now |" in fc.owner_markdown(found)

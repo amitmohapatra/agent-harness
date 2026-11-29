@@ -2648,6 +2648,196 @@ async def _credential(run: Any, target: Any) -> dict[str, str]:
     return {"Authorization": f"Bearer {user_token(run.user)}"}
 
 
+# --------------------------------------------------------------------------- the owner's report
+#: The harness's own tools, by what they are for (what a cell's record is told apart by).
+HARNESS_TOOLS: Final = {
+    "memory": frozenset({"memory_search", "memory_remember", "memory_update", "memory_forget",
+                         "profile_edit", "tool_search", "memory_recall"}),
+    "schedules": frozenset({"schedule_task", "list_schedules", "update_schedule", "cancel_schedule"}),
+    "skills": frozenset({"load_skill", "list_skills"}),
+    "asking": frozenset({"ask_user"}),
+    "results": frozenset({"read_file", "query_result"}),
+    "sandbox": frozenset({"sandbox_exec", "execute"}),
+    "background": frozenset({"start_async_task", "check_async_task", "update_async_task",
+                             "cancel_async_task", "list_async_tasks"}),
+}  # fmt: skip
+#: A framework's own tools (Claude Code's, Kimi Code's, Deep Agents').
+FRAMEWORK_TOOLS: Final = frozenset({
+    "Skill", "WebFetch", "WebSearch", "FetchURL", "Bash", "Shell", "Read", "ReadFile", "Write",
+    "Edit", "Glob", "Grep", "write_todos", "task", "ls", "glob", "grep", "write_file", "edit_file",
+    "TodoWrite", "Agent",
+})  # fmt: skip
+#: The sub-agent tool of the platform conversation (the application's agent, run as a child).
+SUBAGENT_TOOLS: Final = frozenset({"inventory-helper"})
+#: The tool (any of them) each need's turn calls for, where a need has one.
+NEED_TOOLS: Final = {
+    "tool-now": ("stock_level",), "freshness": ("freight_quote",), "schedule": ("schedule_task",),
+    "skill-used": ("load_skill", "Skill", "read_file"), "wf-schedules": ("list_schedules",),
+    "job-progress": ("reconciliation_state",), "job-done": ("reconciliation_result",),
+    "job-follow-up": ("schedule_task",), "pf-credential": ("get_account",),
+    "pf-elicit": ("ledger-transfer_stock",), "pf-resource": ("ledger-read_resource",),
+    "pf-ask": ("ask_user",), "pf-large": ("ledger_entries",), "pf-subagent": ("inventory-helper",),
+    "pf-multi": ("unit_price",), "pf-page": ("WebFetch", "FetchURL"),
+    "pf-code": ("sandbox_exec", "execute", "Bash", "Shell"),
+}  # fmt: skip
+#: The tools that read what an earlier chat or run held (memory's; no run-record tool exists).
+EARLIER: Final = frozenset({"memory_search"})
+
+
+def kind_of(tool: str) -> str:
+    """Whose a tool is: the harness's (and for what), the framework's, a sub-agent, the app's."""
+    name = fr.bare(tool)
+    for part, names in HARNESS_TOOLS.items():
+        if name in names:
+            return f"harness:{part}"
+    if name in FRAMEWORK_TOOLS:
+        return "framework"
+    if name in SUBAGENT_TOOLS:
+        return "sub-agent"
+    return "app"
+
+
+def state_of(row: Mapping[str, Any]) -> str:
+    """A scored turn's state, from its verdict and reason alone."""
+    reason = str(row.get("reason") or "")
+    if row.get("verdict") is True:
+        return "works, read by hand" if "read by hand" in reason else "works"
+    if row.get("verdict") is False:
+        return "fails"
+    if reason.startswith("not supported"):
+        return "not supported"
+    return "not exercised here"
+
+
+def used_by_kind(row: Mapping[str, Any]) -> dict[str, list[str]]:
+    """The tools the record shows the turn called, grouped by whose they are."""
+    named = [fr.bare(c["tool"]) for c in row.get("calls") or () if c.get("status", "ok") == "ok"]
+    named += [fr.bare(t) for t in row.get("native") or ()]
+    grouped: dict[str, list[str]] = {}
+    for name in dict.fromkeys(named):
+        grouped.setdefault(kind_of(name), []).append(name)
+    return grouped
+
+
+FAMILIES: Final = {"chat": "chat", "workflows": "workflows and long job", "platform": "platform",
+                   "long": "very long chat"}  # fmt: skip
+
+
+def owner_report(
+    rows: Sequence[Mapping[str, Any]], cells: Sequence[Mapping[str, Any]]
+) -> dict[str, Any]:
+    """The report the owner asked for, from the record alone: per family a scenario x cell
+    table of states (works; works, read by hand; fails; not supported; not exercised here) with
+    the tools each cell's record shows, grouped; the missing table (a need's tool not offered,
+    and offered but not called: never merged); and per cell what a user can ask that no tool
+    of its inventory answers."""
+    names = [c["cell"] for c in cells]
+    inventory = {c["cell"]: sorted({fr.bare(t) for got in (c.get("offered") or {}).values() for t in got})
+                 for c in cells}  # fmt: skip
+    tables: dict[str, Any] = {}
+    missing: list[dict[str, Any]] = []
+    for conversation, family in FAMILIES.items():
+        scored = [r for r in rows if r.get("conversation") == conversation and r.get("need")]
+        needs = list(dict.fromkeys(r["need"] for r in scored))
+        table: dict[str, Any] = {}
+        for need in needs:
+            line: dict[str, Any] = {}
+            for cell in names:
+                got = [r for r in scored if r["need"] == need and r.get("cell") == cell]
+                if not got:
+                    continue
+                states = [state_of(x) for x in got]
+                worst = next((s for s in ("fails", "works, read by hand", "not exercised here",
+                                          "not supported", "works") if s in states), states[0])  # fmt: skip
+                used: dict[str, list[str]] = {}
+                for x in got:
+                    for k, v in used_by_kind(x).items():
+                        used.setdefault(k, []).extend(t for t in v if t not in used.get(k, []))
+                line[cell] = {"state": worst, "turns": len(got), "used": used,
+                              "why": [str(x.get("reason") or "") for x in got if state_of(x) != "works"]}  # fmt: skip
+                wanted = NEED_TOOLS.get(need)
+                if wanted and worst not in ("not supported",):
+                    offered_ = [t for t in wanted if t in inventory.get(cell, [])]
+                    called = [t for t in wanted if any(t in v for v in used.values())]
+                    if not offered_ and inventory.get(cell):
+                        missing.append({"family": family, "need": need, "cell": cell, "line": "not offered",
+                                        "tools": list(wanted)})  # fmt: skip
+                    elif offered_ and not called:
+                        missing.append({"family": family, "need": need, "cell": cell,
+                                        "line": "offered, not called", "tools": offered_})  # fmt: skip
+            table[need] = line
+        tables[family] = table
+    unanswerable = {
+        cell: {
+            "earlier chats or runs": (
+                f"read by {sorted(EARLIER & set(inventory[cell]))}" if EARLIER & set(inventory[cell])
+                else "no tool of the inventory reads an earlier chat or run"
+            ),
+            "status of other runs": "no tool of the inventory reads it"
+            if not HARNESS_TOOLS["background"] & set(inventory[cell]) else "the background-task tools",
+        }
+        for cell in names if inventory.get(cell)
+    }  # fmt: skip
+    return {
+        "tables": tables,
+        "missing": missing,
+        "unanswerable": unanswerable,
+        "inventory": inventory,
+    }
+
+
+def owner_markdown(found: Mapping[str, Any]) -> str:
+    """The owner's report as tables: per family a row per scenario, a column per cell (W
+    works, W* works read by hand, F fails, NS not supported, NX not exercised here), a "used"
+    line per scenario, then the missing table and what has no tool to answer it."""
+    short = {"works": "W", "works, read by hand": "W*", "fails": "F", "not supported": "NS",
+             "not exercised here": "NX"}  # fmt: skip
+    lines: list[str] = []
+    for family, table in found["tables"].items():
+        if not table:
+            continue
+        cells = list(dict.fromkeys(c for line in table.values() for c in line))
+        lines += ["", f"## {family}", "", "W works, W* works (read by hand), F fails, NS not supported, "
+                  "NX not exercised here", "", "| scenario | " + " | ".join(cells) + " |",
+                  "|---" * (len(cells) + 1) + "|"]  # fmt: skip
+        for need, line in table.items():
+            lines.append(
+                f"| {need} | "
+                + " | ".join(short.get(line.get(c, {}).get("state", ""), "") for c in cells)
+                + " |"
+            )
+        lines.append("")
+        for need, line in table.items():
+            seen: dict[str, list[str]] = {}
+            for cell, got in line.items():
+                key = (
+                    "; ".join(f"{k}: {', '.join(v)}" for k, v in sorted(got["used"].items()))
+                    or "no tool"
+                )
+                seen.setdefault(key, []).append(cell)
+            if len(seen) == 1:
+                lines.append(f"- {need}: used {next(iter(seen))}")
+            else:
+                lines.append(
+                    f"- {need}: "
+                    + " | ".join(f"used {k} ({', '.join(v)})" for k, v in seen.items())
+                )
+    lines += [
+        "",
+        "## missing",
+        "",
+        "| family | scenario | cell | line | tools |",
+        "|---|---|---|---|---|",
+    ]
+    lines += [f"| {m['family']} | {m['need']} | {m['cell']} | {m['line']} | {', '.join(m['tools'])} |"
+              for m in found["missing"]] or ["| (none) | | | | |"]  # fmt: skip
+    lines += ["", "## what a user can ask that no tool answers", "", "| cell | earlier chats or runs | "
+              "status of other runs |", "|---|---|---|"]  # fmt: skip
+    lines += [f"| {c} | {v['earlier chats or runs']} | {v['status of other runs']} |"
+              for c, v in found["unanswerable"].items()]  # fmt: skip
+    return "\n".join(lines) + "\n"
+
+
 # --------------------------------------------------------------------------- the run
 def cells_of(adapters: Sequence[str], modes: Sequence[str]) -> list[tuple[str, str]]:
     """Each adapter with each memory mode asked for (``on``, ``off``)."""
@@ -2905,9 +3095,10 @@ async def bench(args: argparse.Namespace) -> dict[str, Any]:
         "max_usd": args.max_usd, "pilot": args.pilot,
         "scorer": {"rejected": f"{rejected[0]} of {rejected[1]}", "accepted": f"{accepted[0]} of {accepted[1]}"},
         "cells": done, "summary": summary(rows), "sizes": sizes(rows),
+        "owner": owner_report(rows, done),
     }  # fmt: skip
     out.with_suffix(".json").write_text(json.dumps(report, indent=2, default=str))
-    out.with_suffix(".md").write_text(markdown(report))
+    out.with_suffix(".md").write_text(markdown(report) + owner_markdown(report["owner"]))
     Path(f"{out}.folders.json").write_text(json.dumps(folders_report, indent=2))
     return report
 
@@ -2977,7 +3168,30 @@ def arguments(argv: Sequence[str] | None = None) -> argparse.Namespace:
     return args
 
 
+def rebuilt(out: Path) -> dict[str, Any]:
+    """A run's report written again from its results file (``<out>.jsonl``) and its cells
+    (``<out>.json``): the report's shape, without running a turn."""
+    rows = [
+        json.loads(line)
+        for line in out.with_suffix(".jsonl").read_text().splitlines()
+        if line.strip()
+    ]
+    report = json.loads(out.with_suffix(".json").read_text())
+    report |= {
+        "summary": summary(rows),
+        "sizes": sizes(rows),
+        "owner": owner_report(rows, report["cells"]),
+    }
+    out.with_suffix(".json").write_text(json.dumps(report, indent=2, default=str))
+    out.with_suffix(".md").write_text(markdown(report) + owner_markdown(report["owner"]))
+    return report
+
+
 def main(argv: Sequence[str] | None = None) -> int:
+    given = list(sys.argv[1:] if argv is None else argv)
+    if given[:1] == ["--report"]:
+        sys.stdout.write(markdown(rebuilt(Path(given[1]))))
+        return 0
     report = asyncio.run(bench(arguments(argv)))
     sys.stdout.write(markdown(report))
     return 0
