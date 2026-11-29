@@ -180,15 +180,16 @@ async def test_a_record_that_fails_any_way_never_fails_the_run(
     assert harness.writes.failed == 1  # reported, counted
 
 
-async def test_a_context_past_the_services_deadline_is_asked_again_and_reaches_the_run(
+async def test_a_context_past_the_services_deadline_is_asked_once_and_the_run_goes_on(
     memory_service: FakeMemoryService,
 ) -> None:
-    """The service's request deadline answers ``504 TIMEOUT`` (retryable, ``Retry-After``):
-    the client asks again and the run gets its context, no warning."""
+    """The service answers a context with what is ready at its deadline; a context that times
+    out anyway (``504 TIMEOUT``) would take as long again. It is asked for once, whatever the
+    client's retries, and the run goes on without it, with the warning a memory outage gives."""
     memory_service.deadline_times["context"] = 1
-    async with Harness(config=Settings(), memory=memory_service.client(max_retries=1)) as h:
+    async with Harness(config=Settings(), memory=memory_service.client(max_retries=3)) as h:
         events = [e async for e in h.wrap(echo, id="echo").stream("q", user="u")]
     assert events[-1].type is RunEventType.RUN_FINISHED
-    assert len(memory_service.named("context")) == 1  # the 504 came before the route ran
+    assert not memory_service.named("context")  # never asked again after the 504
     warnings = [e.data for e in events if e.type is RunEventType.CUSTOM]
-    assert not any("no memory context" in str(w.get("message")) for w in warnings), warnings
+    assert any("no memory context" in str(w.get("message")) for w in warnings), warnings

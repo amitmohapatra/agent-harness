@@ -36,6 +36,8 @@ from trellis.harness.agent import (
     ASKING,
     BACKGROUND,
     EARLIER_VALUES,
+    PARTIAL,
+    PARTIAL_SEARCH,
     REMEMBERED,
 )
 from trellis.harness.clients.bifrost import CODE_MODE_TOOLS, Gateway
@@ -282,6 +284,42 @@ async def test_a_memory_outage_is_a_warning_not_a_failure(
     assert events[-1].type is RunEventType.RUN_FINISHED
     await memory_harness.writes.drain()
     assert memory_harness.writes.failed == 1  # the transcript write, reported and counted
+
+
+@pytest.mark.parametrize("search", [True, False])
+async def test_a_context_answered_at_its_deadline_says_once_what_was_not_read(
+    memory_harness: Harness, memory_service: FakeMemoryService, search: bool
+) -> None:
+    """The service names the parts it answered without (``missing_sections``): the run is
+    told so in one line beside the context, with memory_search where the run has it, and a
+    warning names them. A context that names none says nothing of it."""
+    memory_service.missing_sections = ["memories", "earlier_chats"]
+    if not search:
+        memory_service.agent_tools = [
+            t for t in memory_service.agent_tools if t["name"] != "memory_search"
+        ]
+    seen: list[str | None] = []
+
+    async def fn(input: str, agent: Runtime) -> str:
+        seen.append(agent.context)
+        return "fine"
+
+    agent = memory_harness.wrap(fn, id="p")
+    events = [e async for e in agent.stream("x", user="u")]
+    line = PARTIAL.format(sections="memories, earlier_chats") + (PARTIAL_SEARCH if search else ".")
+    [context] = seen
+    assert context is not None and context.count(line) == 1
+    assert context.index(memory_service.context_text) < context.index(line)
+    warnings = [
+        e.data for e in events if e.type is RunEventType.CUSTOM and e.data["name"] == "warning"
+    ]
+    assert [w["code"] for w in warnings] == ["memory_partial"]
+    assert "memories, earlier_chats" in warnings[0]["message"]
+
+    memory_service.missing_sections = []
+    seen.clear()
+    await agent.run("x", user="u")
+    assert seen[0] is not None and PARTIAL.split("{", 1)[0] not in seen[0]
 
 
 # --------------------------------------------------------------------------- tool hints
