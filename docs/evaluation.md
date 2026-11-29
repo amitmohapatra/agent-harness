@@ -762,6 +762,31 @@ background form, what waits on the user (the refund's credit) is approved as the
 and a task that ended before the status turn did is not scored for its news (the harness gives
 that turn its outcome and makes no news run). `kill -USR1` on a cell's process writes every
 asyncio task's chain of awaits to its log.
+Each stage runs alone by its own flag: `--chat-only` (the chat; with `--pilot` its first three
+turns), `--flows-only` (the workflows across chats with the long job), `--background-only`
+(the same-chat background form), `--long-flow-only` (the long workflow), `--platform-only`
+and `--long-only`. The chat also moves the Monday schedule to Tuesdays at 10, shows every
+schedule and takes "remind me in 2 hours" (the move and the one-off judged from the run store:
+one schedule at `0 10 * * 2`; a once schedule about 120 minutes ahead), asks where the
+remembered Harbor code came from (memory on only: the earlier chat's day, no tool that did not
+run) and why the quote was asked for again (the call in the record and the quote's 30 seconds,
+read by hand); the steps question asks for the tools by their names, and a steps answer must
+name every app tool that ran (underscore, space or hyphen), not the harness's or framework's
+utilities. The long workflow is one run of the `cycle-count` skill: 24 chained steps over six
+tools, a slow bin, a posting in the middle that asks for approval, a code that needs every step
+once and in order; then which tools it called and how many steps (24), and at which step it
+asked for approval. Workflow and background runs get `--flow-max-steps` (40), recorded per
+row; a run stopped at its limit fails with that reason. A Claude cell's CLI is given the
+metering proxy's Anthropic route on its own job (`ANTHROPIC_BASE_URL=http://host:port/<job>`),
+a dummy key and the model for every slot; with no route it does not run. Every model request
+of a turn is kept, one compact line each, under the runner's folder (`requests/`); for Claude,
+whose requests are not visible, each turn's calls and usage with cache reads. Rows carry the
+run id, model calls, cache tokens and whether the harness's figure check asked the model again;
+the report lists the product faults found and what a deployment must know. A turn whose run
+did not end well never passes a need met by saying nothing forbidden; memory off, a remembered
+turn forbids only what the other chat held. The preload's statements are seeded noise (their
+names are not scored, and are written in lower case); after its write jobs it waits for each
+earlier chat's summary and for the user's memories to stay unchanged for 150 seconds.
 `--long-chat` adds a scored 65-turn chat (a tool on a third of its turns, each on another
 aisle, the skill four times, the sub-agent twice, the large ledger once, notes between) whose
 last five turns ask for the five values of its first ten, each request's size kept (the
