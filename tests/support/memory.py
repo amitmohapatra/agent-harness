@@ -11,6 +11,7 @@ fail the ways the service fails (a status with its problem document, a timeout, 
 
 from __future__ import annotations
 
+import asyncio
 import hashlib
 import itertools
 import json
@@ -186,6 +187,12 @@ class FakeMemoryService:
     #: how an agent's ``memory_forget`` is refused whatever it names (a 403 whose ``reason`` is
     #: this; ``plain``: one with no details); ``None``: as the service decides
     forget_refusal: str | None = None
+    #: how long each named call takes before it is answered (seconds), and the order calls
+    #: began (``+name``) and were answered (``-name``) in: what overlapped
+    slow: dict[str, float] = field(default_factory=dict)
+    timeline: list[str] = field(default_factory=list)
+    #: ``memory_search`` by time gives each message's time (``said_at``), not its day alone
+    said_at_on_search: bool = False
     #: the tools users allowed always, by permission id, each with its tenant and user (the
     #: service's ``tool_permissions``): one per tenant, user, tool and assignee
     permissions: dict[str, dict[str, Any]] = field(default_factory=dict)
@@ -194,7 +201,7 @@ class FakeMemoryService:
         MADE.append(self)
 
     def client(self, *, max_retries: int = 0) -> MemoryClient:
-        transport = httpx.MockTransport(self._checked)
+        transport = httpx.MockTransport(self._served)
         return MemoryClient(
             URL,
             api_key="test",
@@ -206,6 +213,19 @@ class FakeMemoryService:
         return [call for call in self.calls if call.name == name]
 
     # ------------------------------------------------------------------ the API
+    async def _served(self, request: httpx.Request) -> httpx.Response:
+        """One request, taking what :attr:`slow` says its call takes, on :attr:`timeline`."""
+        name = next(
+            (n for m, p, n in ROUTES if m == request.method and re.fullmatch(p, request.url.path)),
+            request.url.path,
+        )
+        self.timeline.append(f"+{name}")
+        await asyncio.sleep(self.slow.get(name, 0))
+        try:
+            return self._checked(request)
+        finally:
+            self.timeline.append(f"-{name}")
+
     def _checked(self, request: httpx.Request) -> httpx.Response:
         response = self._handle(request)
         self.violations += CONTRACT.request(request) + CONTRACT.response(request, response)
@@ -440,6 +460,7 @@ class FakeMemoryService:
                 "observed_on": m["occurred_at"][:10],
                 "thread_id": m["thread_id"],
             }
+            | ({"said_at": m["occurred_at"]} if self.said_at_on_search else {})
             for m in said[: int(args.get("k") or 10)]
         ]
 

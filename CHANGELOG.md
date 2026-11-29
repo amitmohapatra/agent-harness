@@ -14,7 +14,8 @@ every adapter, memory on or off (`trellis.harness.chats`):
 
 - **A conversation's first message** is told it is the first, and the last message the user
   said in their previous conversation, with its day and minute in the user's zone, from
-  memory's messages by time. Only the asking user's own conversations, in their tenant. With
+  memory's messages by time - read while memory builds the context, not after it, and without
+  a second read of the message where the search gives its time (`said_at`). Only the asking user's own conversations, in their tenant. With
   memory off each conversation sees only itself: the run is told the user's other
   conversations cannot be read, so it says so rather than make one up.
 - **A function target's tool calls** (`agent.tools`) are written with its turn, as any

@@ -25,6 +25,7 @@ Times are said to the minute in the user's zone (``snapshots.said_at``), as sche
 
 from __future__ import annotations
 
+import asyncio
 import json
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
@@ -75,24 +76,45 @@ class Previous:
     day: str | None = None
 
 
-async def noted(runtime: Runtime) -> str | None:
+def early(runtime: Runtime) -> asyncio.Task[str] | None:
+    """What the user's previous conversation ended with (:func:`_previous_said`), begun now so
+    it is read while memory builds the run's context: for a run in a conversation with memory
+    on that may be its first message (no turn of it ran in this process); ``None`` otherwise.
+    Whether it is the first is known only after the context (:func:`noted`): a later message
+    in a new process reads it for nothing."""
+    thread = runtime.thread
+    if runtime.parent is not None or thread is None or thread == runtime.run_id:
+        return None
+    if runtime.run_memory is None or set(_kept(runtime)) - {runtime.run_id}:
+        return None
+    return asyncio.ensure_future(_previous_said(runtime))
+
+
+async def noted(runtime: Runtime, early: asyncio.Task[str] | None = None) -> str | None:
     """What :data:`HEADING` says for ``runtime``: on its conversation's first message, that it
-    is the first and what the previous one ended with; on a later one with memory off, the
-    earlier turns' times and steps; ``None`` for a run outside a conversation, a child run, and
-    a later message with memory on."""
+    is the first and what the previous one ended with (``early``: as :func:`early` began it);
+    on a later one with memory off, the earlier turns' times and steps; ``None`` for a run
+    outside a conversation, a child run, and a later message with memory on."""
     thread = runtime.thread
     if runtime.parent is not None or thread is None or thread == runtime.run_id:
         return None
     memory = runtime.run_memory is not None
-    kept = runtime.agent.results.turns(runtime.conversation)
-    if memory and set(kept) - {runtime.run_id}:
+    if memory and set(_kept(runtime)) - {runtime.run_id}:
         return None  # a turn of it ran here: not its first, and memory says the rest
+    # (a store that cannot list them raises here: ``early``, a short read that never raises,
+    # then ends on its own)
     turns = await conversation.ended_turns(runtime)
-    if not turns:
-        return "\n".join((HEADING, FIRST, await _previous_said(runtime)))
-    if memory:
-        return None
-    return "\n".join((HEADING, *await _turns_said(runtime, turns)))
+    if turns:
+        if early is not None:
+            early.cancel()  # not its first: what the last chat ended with is not said
+        return None if memory else "\n".join((HEADING, *await _turns_said(runtime, turns)))
+    previous = await early if early is not None else await _previous_said(runtime)
+    return "\n".join((HEADING, FIRST, previous))
+
+
+def _kept(runtime: Runtime) -> dict[str, Any]:
+    """The conversation's turns this process ran (``Agent.results``), by run."""
+    return runtime.agent.results.turns(runtime.conversation)
 
 
 # --------------------------------------------------------------------------- the previous chat
@@ -127,16 +149,25 @@ async def previous(runtime: Runtime) -> Previous | None:
     )
     found = items if isinstance(items, list) else []
     item = next(
-        (i for i in found if isinstance(i, Mapping) and i.get("thread_id") != runtime.conversation),
+        (
+            i
+            for i in found
+            # not this conversation's: by the service's mark, or by the thread it names
+            if isinstance(i, Mapping)
+            and i.get("here") is not True
+            and i.get("thread_id") != runtime.conversation
+        ),
         None,
     )
     if item is None:
         return None
     said = str(item.get("text") or "").partition(": ")[2]
-    try:
-        at = (await memory.past_result(str(item["id"]))).occurred_at
-    except Exception:  # the message cannot be read now: its day is still known
-        at = None
+    at = _parsed(item.get("said_at"))
+    if at is None:  # a service whose search gives the day alone: the message gives the time
+        try:
+            at = (await memory.past_result(str(item["id"]))).occurred_at
+        except Exception:  # the message cannot be read now: its day is still known
+            at = None
     return Previous(_clipped(said, QUOTE_CHARS), at, item.get("observed_on"))
 
 
@@ -210,6 +241,11 @@ def _question(input: Any) -> str:
     return _clipped(text, QUOTE_CHARS)
 
 
+def _parsed(value: Any) -> datetime | None:
+    """The RFC 3339 time a search item gives (``said_at``), else ``None``."""
+    return datetime.fromisoformat(value) if isinstance(value, str) else None
+
+
 def _clipped(text: str, most: int) -> str:
     return text if len(text) <= most else f"{text[: most - 1]}…"
 
@@ -223,6 +259,7 @@ __all__ = [
     "TURNS",
     "UNREADABLE",
     "Previous",
+    "early",
     "noted",
     "previous",
     "ran",

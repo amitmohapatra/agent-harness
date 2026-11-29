@@ -20,8 +20,9 @@ from tests.integration.test_conversation import forget, told
 from tests.support.adapters import BUILDERS
 from tests.support.arm import arm
 from tests.support.memory import NOW, FakeMemoryService
+from tests.support.planned import PlannedChat
 from tests.support.runlog import LoggedRuns
-from trellis import Harness, Hooks, Runtime, ask_user, tool
+from trellis import Harness, Hooks, ReAct, Runtime, ask_user, tool
 from trellis.contracts import RunStatus
 from trellis.harness import chats, snapshots
 
@@ -326,3 +327,67 @@ async def test_every_adapter_with_memory_on_and_off(
             paused, _ = await asked(asker, "order a shirt", "e")
             done = await resumed(asker, paused, "answer", answer="M")
             assert done.status is RunStatus.SUCCESS, done
+
+
+@pytest.mark.parametrize("timed", [False, True])
+async def test_a_first_messages_read_of_the_last_chat_overlaps_the_context_call(
+    request: pytest.FixtureRequest, timed: bool
+) -> None:
+    """A conversation's first message reads what the user's previous conversation ended with
+    while memory builds its context, not after it; and reads the message itself for its time
+    only when the search does not give it (``said_at``)."""
+    memory = FakeMemoryService(said_at_on_search=timed)
+    seen: list[str | None] = []
+
+    async def answer(input: Any, agent: Runtime) -> str:
+        seen.append(agent.context)
+        return "ok"
+
+    async with Harness(config=deployment(request), memory=memory.client()) as h:
+        agent = h.wrap(answer, id="overlap")
+        await agent.run("Which carrier?", user="ada", thread="a")
+        await h.writes.drain()
+        memory.timeline.clear()
+        memory.slow = {"context": 0.2}
+        await agent.run("what was my previous question?", user="ada", thread="b")
+    calls = [t for t in memory.timeline if t[1:] in ("context", "call_agent_tool", "message")]
+    # the search began before the context call was answered
+    assert calls.index("+call_agent_tool") < calls.index("-context"), calls
+    assert ("+message" in calls) is not timed, calls  # the time read only where not given
+    assert seen[-1] is not None and '"Which carrier?"' in seen[-1]
+
+
+async def test_memorys_window_without_the_latest_turn_gets_it_from_the_run_store_elsewhere(
+    request: pytest.FixtureRequest, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """ReAct, memory on: a turn whose transcript is still on its way to memory (its write past
+    the turn's deadline, queued) is the latest of the conversation; the next turn, run by
+    another process, gets memory's window and that turn after it from the run store — so
+    "what was my previous question?" is sent the turn just before, not an older one."""
+    from trellis.harness import agent as agent_module
+
+    monkeypatch.setattr(agent_module, "TURN_WRITE_SECONDS", 0.05)
+    memory, runs = FakeMemoryService(), LoggedRuns()
+    first_model = PlannedChat([])
+    async with Harness(config=deployment(request), memory=memory.client(), runs=runs) as one:
+        agent = one.wrap(ReAct(system_prompt="s", model=first_model), id="late")
+        await agent.run("Q1: how many units of SKU-22?", user="ada", thread="a")
+        await one.writes.drain()
+        memory.slow = {"messages": 0.5}  # the next turn's write lands after the turn returns
+        await agent.run("Q2: and the lead time?", user="ada", thread="a")
+        model = PlannedChat([])
+        async with Harness(config=deployment(request), memory=memory.client(), runs=runs) as two:
+            other = two.wrap(ReAct(system_prompt="s", model=model), id="late")  # elsewhere
+            await other.run("what was my previous question?", user="ada", thread="a")
+        await one.writes.drain()
+    # the later turn's context was asked while Q2's write was still on its way
+    timeline = memory.timeline
+    asked = max(n for n, t in enumerate(timeline) if t == "-context")
+    assert asked < max(n for n, t in enumerate(timeline) if t == "-messages"), timeline
+    sent = [m["content"] for m in model.requests[-1]["messages"] if m["role"] == "user"]
+    texts = [c if isinstance(c, str) else c[-1]["text"] for c in sent]
+    assert texts == [
+        "Q1: how many units of SKU-22?",
+        "Q2: and the lead time?",
+        "what was my previous question?",
+    ], texts

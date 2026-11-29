@@ -1362,13 +1362,16 @@ class Agent:
             runtime.frontend, runtime.state, int(self.context_budget * frontend.SHARE)
         )
         pushed = None
+        # what the user's previous conversation ended with, read while memory builds the
+        # context (a conversation's first message, memory on: ``chats.early``)
+        early = chats.early(runtime)
         if runtime.run_memory is None:
             await self.recalled(runtime)
         else:
             pushed = await self.remembered(runtime, budget=self.context_budget - used)
         await self.earlier_noted(runtime)
         await self.waiting_noted(runtime)
-        await self.chats_noted(runtime)
+        await self.chats_noted(runtime, early)
         if app:
             runtime.context = "\n\n".join(p for p in (runtime.pushed_context, app) if p)
         if ASKING not in (runtime.pushed_context or "") and self.offers_a_question(runtime):
@@ -1410,13 +1413,13 @@ class Agent:
         if line is not None:
             runtime.context = "\n\n".join(p for p in (runtime.pushed_context, line) if p)
 
-    async def chats_noted(self, runtime: Runtime) -> None:
+    async def chats_noted(self, runtime: Runtime, early: Any = None) -> None:
         """The run's context says where its message stands among its user's chats
-        (``chats.noted``: its conversation's first message, what the previous one ended with;
-        with memory off, the earlier turns' times and steps), on every adapter; nothing when
-        the stores cannot say."""
+        (``chats.noted``: its conversation's first message, what the previous one ended with —
+        ``early``: as read beside the context call —; with memory off, the earlier turns' times
+        and steps), on every adapter; nothing when the stores cannot say."""
         try:
-            said = await chats.noted(runtime)
+            said = await chats.noted(runtime, early)
         except Exception:  # a store that cannot say: nothing is said
             return
         if said is not None:
