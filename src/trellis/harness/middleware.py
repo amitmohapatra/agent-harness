@@ -145,6 +145,7 @@ from trellis.harness.adapters.langgraph import (
     CONTEXT_MESSAGE_ID,
     TASK_TOOL,
     carried_plain,
+    files_backend,
     notified,
     screened,
 )
@@ -333,26 +334,6 @@ def outside_state(name: str) -> dict[str, Any]:
     """The marks of a Deep Agents file tool ``name`` on a backend outside the graph's state:
     governed (:data:`OUTSIDE_STATE`), a read or a write."""
     return {OUTSIDE_STATE: True, "side_effects": "read" if name in FILE_READS else "write"}
-
-
-def files_backend(tool: Any) -> Any | None:
-    """The backend of a Deep Agents file tool, as the ``FilesystemMiddleware`` that made it
-    holds it (the tool's code closes over its middleware); ``None`` when it cannot be read: a
-    tool of another middleware, a release laid out otherwise, or a backend made per call (a
-    factory)."""
-    from deepagents.backends.protocol import BackendProtocol  # noqa: PLC0415 - an extra
-    from deepagents.middleware.filesystem import FilesystemMiddleware  # noqa: PLC0415
-
-    for code in (getattr(tool, "coroutine", None), getattr(tool, "func", None)):
-        for cell in getattr(code, "__closure__", None) or ():
-            try:
-                held = cell.cell_contents
-            except ValueError:  # an empty cell
-                continue
-            if isinstance(held, FilesystemMiddleware):
-                backend = held.backend
-                return backend if isinstance(backend, BackendProtocol) else None
-    return None
 
 
 def _state(backend: Any) -> bool:

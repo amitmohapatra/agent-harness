@@ -263,7 +263,7 @@ The run's user decides only the actions taken in their name; the rest is the dep
 | | Where |
 |---|---|
 | Sandbox | its own: `ClaudeAgentOptions(sandbox=SandboxSettings(enabled=True, allowUnsandboxedCommands=False))`, honoured as given ([sandbox.md](../sandbox.md#native-sandboxes-theirs-or-ours)): on Linux it needs bubblewrap and socat — without them the CLI runs commands unsandboxed, warning only on its stderr. Without one — or with a command let out of it (`allowUnsandboxedCommands`, which Claude Code takes as true unless set false; `excludedCommands`) — Claude Code's shell (`Bash`, `PowerShell`, `REPL`, `Monitor`) runs on this machine as the service's user, not through the harness's isolation layer; `TRELLIS_HOST_EXECUTION=deny` refuses such options at `h.wrap`, and a run whose `framework_options` turn the sandbox off ([governance.md](../governance.md#commands-on-the-host)) |
-| Skills | its own: `ClaudeAgentOptions(**src.claude())` — a local plugin the harness writes with the run's pinned skills before each query (removed after it), `skills="all"`; `ClaudeAgentOptions(skills=[...])` still filters ([skills.md](../skills.md)) |
+| Skills | its own, filled by the harness from `Harness(skills=)` / `h.wrap(skills=)`: a local plugin written with the run's skills before each query (removed after it), `skills="all"` unless your options name some ([skills.md](../skills.md#what-each-framework-does-with-them)) |
 | Hooks | `h.wrap(hooks=[...])`: the run and tool hooks, a built-in tool's in the permission callback ([hooks.md](../hooks.md)); a model call is the CLI's |
 | Limits | `budget=Budget(...)` (`h.wrap` or `run`) is the one cross-engine cap: tokens, dollars and harness tool calls over the whole run, sub-agents included ([api.md](../api.md#budget)) (each query's tokens and `total_cost_usd`); its native turn limit is `framework_options={"max_turns": n}`: at it Claude Code ends the query (`error_max_turns`) and the run ends `PARTIAL` with what Claude said so far and no query more; having said nothing, its session is asked once to answer without tools (a `step_limit` warning) |
 
@@ -272,7 +272,7 @@ The run's user decides only the actions taken in their name; the rest is the dep
 * **Skills:** for `SKILL.md` folders the CLI discovers, use Claude's own:
   `ClaudeAgentOptions(skills=["name", ...] | "all")` (the SDK then allows the `Skill` tool and,
   `setting_sources` unset, loads the user's and the project's settings)
-  ([skills.md](../skills.md#native-or-ours)).
+  ([skills.md](../skills.md#what-each-framework-does-with-them)).
 * **Sandbox:** prefer Claude's own `Bash` and file tools, confined with
   `ClaudeAgentOptions(sandbox=SandboxSettings(enabled=True, allowUnsandboxedCommands=False))`
   — unconfined, they run as the service's user (`TRELLIS_HOST_EXECUTION=deny` refuses them); the harness answers each

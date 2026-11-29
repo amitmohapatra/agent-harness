@@ -67,8 +67,6 @@ class Setup:
     max_steps: int
     #: the harness tools every variant runs (a ``ReAct``'s ``tools=``)
     tools: tuple[Any, ...] = ()
-    #: a skill source (``trellis.skills``) for ``ReAct``'s own slot (``skills=``), if any
-    skills: Any = None
 
 
 @dataclass(frozen=True)
@@ -124,7 +122,6 @@ def main(
             context_window=window or setup.window,
             tools=setup.tools,
             backend=default_files() if deep else None,
-            skills=setup.skills,
         )
     return target, {}
 
@@ -183,7 +180,6 @@ def capable(setup: Setup, **given: Any) -> tuple[Any, dict[str, Any]]:
         max_steps=setup.max_steps,
         context_window=setup.window,
         tools=setup.tools,
-        skills=setup.skills,
         **given,
     )
     return target, {}

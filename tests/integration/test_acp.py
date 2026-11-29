@@ -1931,8 +1931,9 @@ async def test_the_runs_skills_are_in_kimis_skills_folder_and_its_login_is_linke
     for name in ("sql-review", "tone"):  # Kimi's own skills: one of the run's names, one not
         (usual / "skills" / name).mkdir(parents=True)
         (usual / "skills" / name / "SKILL.md").write_text(f"Kimi's own {name}.")
-    target = fake(tmp_path, [{"skills": True}, {"text": "ok"}], **combine(store).kimi())
-    result = await harness.wrap(target, id="skilled").run("review", user="ada")
+    target = fake(tmp_path, [{"skills": True}, {"text": "ok"}])
+    agent = harness.wrap(target, id="skilled", skills=combine(store))
+    result = await agent.run("review", user="ada")
     assert result.status is RunStatus.SUCCESS, result.error
     [seen] = recorded(tmp_path)["skills"]
     assert "Check every JOIN." in seen["files"]["sql-review/SKILL.md"]  # the run's, of the two
@@ -1963,10 +1964,9 @@ async def test_kimis_skills_folder_holds_each_tenants_and_users_own_skills(
     async def seen(store: SkillStore, tenant: str, user: str) -> str:
         folder = tmp_path / f"{tenant}-{user}"
         await asyncio.to_thread(folder.mkdir)
-        target = fake(folder, [{"skills": True}, {"text": "ok"}], **combine(store).kimi())
-        result = await harness.wrap(target, id=f"k-{tenant}-{user}").run(
-            "go", user=user, tenant=tenant
-        )
+        target = fake(folder, [{"skills": True}, {"text": "ok"}])
+        agent = harness.wrap(target, id=f"k-{tenant}-{user}", skills=combine(store))
+        result = await agent.run("go", user=user, tenant=tenant)
         assert result.status is RunStatus.SUCCESS, result.error
         return recorded(folder)["skills"][0]["files"]["sql-review/SKILL.md"]
 
