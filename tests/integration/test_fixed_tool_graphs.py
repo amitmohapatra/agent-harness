@@ -57,3 +57,34 @@ async def test_a_hand_built_graph_without_the_harness_tools_is_said_once(
     assert len(said) == (0 if given else 1), said
     if not given:
         assert name in said[0] and "memory" in said[0]
+
+
+async def test_a_hand_built_graph_given_the_harness_tools_reads_a_kept_result() -> None:
+    """The readers of a kept result are among the tools the harness gives an agent by itself
+    (``h.harness_tools()``): a hand-built graph that binds them queries a result too large to
+    read, as every other adapter does."""
+    from tests.integration.test_large_data import KEPT, QUESTIONS, inventory
+    from tests.support.arm import arm, native_tools
+
+    _, sql, answer = QUESTIONS[0]
+    async with Harness(config=Settings()) as h:
+        given = await h.harness_tools()
+        assert {"read_file", "query_result"} <= {t.name for t in given}
+        tools = await native_tools(h, inventory, framework="langgraph") + given
+        model = PlannedChatModel(
+            plan=[("inventory", {}), ("query_result", {"file_path": KEPT, "sql": sql})]
+        )
+        bound = model.bind_tools(tools)
+
+        async def think(state: MessagesState) -> dict[str, Any]:
+            return {"messages": [await bound.ainvoke(state["messages"])]}
+
+        graph = StateGraph(MessagesState)
+        graph.add_node("model", think)
+        graph.add_node("tools", ToolNode(tools))
+        graph.add_edge(START, "model")
+        graph.add_conditional_edges("model", tools_condition)
+        graph.add_edge("tools", "model")
+        agent = arm(h.wrap(graph.compile(name="reads"), id="reads"), [inventory])
+        result = await agent.run("q", user="u")
+    assert result.answer == f"Done. {answer.format_map({'True': 'true', 'False': 'false'})}"

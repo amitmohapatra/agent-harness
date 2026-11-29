@@ -991,6 +991,7 @@ def _paged(runtime: Runtime, request: ToolCallRequest) -> bool:
     tools = getattr(request.runtime, "tools", None) or ()
     return not any(
         getattr(t, "name", None) == READ_FILE
+        and t is not READERS[READ_FILE]  # the harness's own (``Harness.harness_tools``)
         and not (marks := getattr(t, "metadata", None) or {}).get(KEPT_BY_RUN)
         and not marks.get(OUTSIDE_STATE)
         for t in tools
@@ -1113,6 +1114,7 @@ async def _kept_read(runtime: Runtime, request: ToolCallRequest) -> ToolMessage 
             said = await query.query(args, given)
     if said is None:
         return None  # another tool, or the graph's own read_file of its own files
+    await results.recorded(call["name"], args, said, ref=str(call["id"]))
     return ToolMessage(content=said, tool_call_id=str(call["id"]), name=call["name"])
 
 
@@ -1290,10 +1292,19 @@ def _reader(name: str, description: str, schema: dict[str, Any], answer: Any) ->
     once there is one, its calls answered by :class:`HarnessTools` (no tool node runs it)."""
 
     async def run(**args: Any) -> str:
+        if current() is None:  # as every harness tool (``bridge.call``): a run's own
+            raise ToolError(
+                f"{name} is a trellis tool: it runs inside a Harness run (agent.run/stream)"
+            )
         return str(await answer(args))
 
+    # a read, as a graph that binds it itself (``Harness.harness_tools``) is governed by it
     return StructuredTool.from_function(
-        coroutine=run, name=name, description=description, args_schema=schema
+        coroutine=run,
+        name=name,
+        description=description,
+        args_schema=schema,
+        metadata={"side_effects": "read"},
     )
 
 
@@ -1444,6 +1455,10 @@ def govern_tool_nodes() -> None:
         runtime = current()
         if runtime is None:
             return await execute(self, request, input_type, config)
+        if self.tools_by_name.get(READ_FILE) is READERS[READ_FILE]:
+            # a graph built with the harness's readers (``Harness.harness_tools``): its run's
+            # results are kept for them, as the middleware keeps them
+            _PAGED.add(runtime)
         # a reader of a kept result the graph was not built with (:func:`_narrow` offers it):
         # the tool node validates a call only here, so a tool it lacks can be answered
         page = await _kept_read(runtime, request) if runtime in _PAGED else None

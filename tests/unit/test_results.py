@@ -147,6 +147,12 @@ def test_outside_a_run_nothing_is_kept_and_no_code_runs() -> None:
     assert results.keep("x") is None and results.coding_tool() is None
 
 
+async def test_outside_a_run_a_readers_answer_is_recorded_nowhere() -> None:
+    """A reader answered outside a run (no stream, trajectory or memory to record it on)."""
+    [_, _, _, answer] = results.READERS[0]
+    assert await answer({"file_path": "/elsewhere"}) == "Error: File '/elsewhere' not found"
+
+
 @pytest.mark.parametrize(
     ("toolbox", "native", "said"),
     [({"sandbox_exec": 1}, {}, "sandbox_exec"), ({}, {"execute": 1}, "execute"), ({}, {}, None)],

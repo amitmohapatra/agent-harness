@@ -15,7 +15,7 @@ from typing import Any
 import pytest
 
 from trellis.harness import runtime as runtime_module
-from trellis.harness.journal import Journal
+from trellis.harness.journal import Journal, Replay
 from trellis.harness.tools import query, results
 
 
@@ -23,9 +23,16 @@ class Run:
     """A run in progress, as ``tools.query`` reads it."""
 
     def __init__(self, journal: Journal) -> None:
-        self.replay = SimpleNamespace(journal=journal)
+        self.replay = Replay(journal)
         self.toolbox: dict[str, object] = {}
         self.native: dict[str, object] = {}
+        #: what a reader's call is recorded on (``results.recorded``): the stream, memory
+        self.events = SimpleNamespace(tool=lambda *_, **__: None)
+        self.agent = SimpleNamespace(record_tool=_unrecorded)
+
+
+async def _unrecorded(*_: object) -> None:
+    """Memory's record of a call: none here."""
 
 
 @pytest.fixture

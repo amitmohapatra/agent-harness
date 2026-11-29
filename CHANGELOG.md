@@ -5,6 +5,20 @@ tested with are in [docs/versioning.md](docs/versioning.md).
 
 ## 0.7.0 — any provider: one route strategy, an auth strategy, a model's profile (unreleased)
 
+### Fixed: a read of a kept result is a step of the run; a graph built by hand gets the readers
+
+- **`read_file` and `query_result` calls are recorded** as the run's tool calls on every
+  adapter (`tools.results.recorded`, the one place): on its stream (`TOOL_CALL_*`), on its
+  trajectory (the steps a later turn is told) and in memory's record of its calls. Before, an
+  answer computed with `query_result` showed no such step to a UI, an audit or "what steps
+  did you follow?". A read: nothing asks first, and nothing is journaled for a resume.
+- **`h.harness_tools()` gives the readers** too; a hand-built graph that binds them has its
+  large results kept for them, as the middleware keeps them. Before, it got a result it could
+  not read. A hand-built graph wrapped with none of the harness's tools bound is said once,
+  naming the fix; nothing is bound for the developer.
+- **One "now" reaches a request:** the files note says the run's start, as the day line does
+  (it said the minute it was built).
+
 ### Added: every run is told where its message stands among the user's chats
 
 "What was my previous question?" as a new conversation's first message, "what was my

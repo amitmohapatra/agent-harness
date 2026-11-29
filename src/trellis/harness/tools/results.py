@@ -26,6 +26,7 @@ from collections.abc import Awaitable, Callable, Iterable, Mapping, Sequence
 from dataclasses import dataclass, field
 from typing import Any, Final
 
+from trellis.contracts import RunEventType, ToolCall, ToolOutcome, ToolStatus
 from trellis.harness import snapshots
 from trellis.harness.bounded import LRU
 from trellis.harness.history import Said
@@ -555,11 +556,48 @@ async def aread(args: dict[str, Any]) -> str:
     return await stored.read(path, int(args.get("offset", 0)), int(args.get("limit", READ_LINES)))
 
 
-#: A reader: its name, description, JSON schema, and what answers a call.
+async def recorded(name: str, args: dict[str, Any], said: str, *, ref: str | None = None) -> None:
+    """A reader's call, answered (``said``), recorded as the run's tool call like any harness
+    tool's — on its stream (``TOOL_CALL_*``), on its trajectory (the steps its conversation's
+    later turns are told: ``chats``) and in memory's record of its calls — the one place every
+    adapter's readers are recorded. A read: nothing asks first, and nothing is journaled for a
+    resume to replay (a kept result is read again, the same). Outside a run: nothing."""
+    runtime = current()
+    if runtime is None:
+        return
+    ref = ref or f"{name}_{content_key('read', name, repr(sorted(args.items())), said)[:16]}"
+    runtime.events.tool(RunEventType.TOOL_CALL_START, ref, tool=name)
+    runtime.events.tool(RunEventType.TOOL_CALL_ARGS, ref, args=args)
+    runtime.events.tool(RunEventType.TOOL_CALL_END, ref, tool=name)
+    runtime.events.tool(RunEventType.TOOL_CALL_RESULT, ref, tool=name, output=said, status="ok")
+    call, outcome = ToolCall(tool=name, args=args), ToolOutcome(tool=name, status=ToolStatus.OK)
+    runtime.replay.record_step(call, outcome.model_copy(update={"output": said}))
+    await runtime.agent.record_tool(runtime, call, outcome.model_copy(update={"output": said}))
+
+
+def _recording(
+    name: str, answer: Callable[[dict[str, Any]], Awaitable[str]]
+) -> Callable[[dict[str, Any]], Awaitable[str]]:
+    """``answer`` of reader ``name``, each call it answers :func:`recorded`."""
+
+    async def answered(args: dict[str, Any]) -> str:
+        said = await answer(args)
+        await recorded(name, args, said)
+        return said
+
+    return answered
+
+
+#: A reader: its name, description, JSON schema, and what answers a call (recorded).
 Reader = tuple[str, str, dict[str, Any], Callable[[dict[str, Any]], Awaitable[str]]]
 READERS: Final[tuple[Reader, ...]] = (
-    (READ_FILE, READ_FILE_DESCRIPTION, READ_FILE_SCHEMA, aread),
-    (query.QUERY_RESULT, query.QUERY_RESULT_DESCRIPTION, query.QUERY_RESULT_SCHEMA, query.query),
+    (READ_FILE, READ_FILE_DESCRIPTION, READ_FILE_SCHEMA, _recording(READ_FILE, aread)),
+    (
+        query.QUERY_RESULT,
+        query.QUERY_RESULT_DESCRIPTION,
+        query.QUERY_RESULT_SCHEMA,
+        _recording(query.QUERY_RESULT, query.query),
+    ),
 )
 #: The readers of a run whose ``query_result`` saves a result as a file (``query.saving``).
 SAVING: Final[tuple[Reader, ...]] = (
@@ -568,7 +606,7 @@ SAVING: Final[tuple[Reader, ...]] = (
         query.QUERY_RESULT,
         query.QUERY_RESULT_DESCRIPTION,
         query.QUERY_RESULT_SAVING_SCHEMA,
-        query.query,
+        READERS[1][3],
     ),
 )
 
@@ -580,7 +618,7 @@ CODING: Final[tuple[Reader, ...]] = (
         query.QUERY_RESULT,
         query.QUERY_RESULT_CODING_DESCRIPTION,
         query.QUERY_RESULT_SCHEMA,
-        query.query,
+        READERS[1][3],
     ),
 )
 
