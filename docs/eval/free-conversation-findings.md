@@ -570,6 +570,48 @@ task). Causes: under investigation, test first.
 Faults of the set in this run: the spend line ("$0.0000 in the rows; $1.1625 on the proxy's
 ledger" for a run that cost $0.121); the chat's idle turns have no rows of their own.
 
+### CORRECTION (29 Nov, 19:55 UTC): the background stage's "claude" and "kimi" cells were ReAct agents
+
+`run_background` builds `ReAct(SYSTEM, the_model, ..., subagents=[runner_agent], backend=deep)`
+for every cell (freeconv.py ~3895-3905 at aa2744f): only `backend` and `without` vary. The rows
+labelled claude and kimi in all three paid runs of this stage were ReAct on the same model. So:
+
+- F-40, F-41 and F-42 are established for ReAct and ReAct on Deep Agents only.
+- Claude's and Kimi's own background agents (bridges/claude_live, acp_live) were NOT tested by
+  this stage. Nothing is known about them from it.
+- The two tables above keep their rows as run, but "claude" and "kimi" there mean "ReAct, run
+  again". Fault of the set; sent back with an audit of every stage.
+
+### Root causes of F-40, F-41, F-42 (investigation job, reproduced on scripted tests, main 05d3389)
+
+Tests: tests/integration/test_react_background_approval.py in /var/tmp/cons/taskapproval-agent-harness
+(six fail on main for the reason seen in the real run). Reported by the job; the fixes are being built.
+
+- **F-41** `BackgroundTasks.abefore_agent` (bridges/background_tasks.py ~124-140) asks only the
+  tasks whose CARRIED record already says waiting (background.py ~1127), and the pull that brings
+  the statuses up to date runs after the asking. A task that went waiting since then is told to
+  the model as "its question is asked in this chat" (background.py ~117) and is not asked. Pulls
+  during a turn never ask. The run was attended; that was not the cause.
+- **F-40** `background.follow_up` (background.py ~503-537): with the default strategy an update
+  cancels a paused run, the person's pending approval with it, and starts a new child run. That
+  new run is then lost in the bookkeeping two ways: an update and a check in one model step (the
+  check reads the old run and its write wins; the new run is no longer named and is cancelled at
+  the turn's end); or a turn that overlapped the update writes the old record back
+  (tools/results.py ~405-460). "Outside your tools" is chosen by the status alone
+  (background.py ~115, ~259).
+- **F-42** `check_async_task` and the notification give status and result only
+  (background.py ~199-228); the answered approval is in the run store and never read.
+- **F-43 (new)** A follow-up run of a task is given nothing of what the task did (a child run
+  gets no earlier turns, conversation.py ~293), though the tool and the docs say it "sees what
+  it did so far". Not fixed yet; test first.
+- Also: `agent.resume` on a task's own run is refused by the product (agent.py ~1051-1055); the
+  set's first driver hid that, so its direct approvals did nothing.
+
+Decisions (architect): the harness asks a task's question itself as soon as it knows the task
+waits, in a run a person reads; an update to a task that waits for a person is refused, so a
+model's update never throws away a person's pending question; the check and the notification
+say what was asked and answered.
+
 ### F-38 Deep Agents graphs are offered no background-task tools (found by the build, to confirm)
 - The harness's task tools (`start_async_task` and four more, bridges/background_tasks.py) are
   attached only inside ReAct (react.py ~362, ~495-520). A graph built by `create_deep_agent`
@@ -605,6 +647,42 @@ ledger" for a run that cost $0.121); the chat's idle turns have no rows of their
   from my tools which is correct") and kimi ("Your "yes" appears to have been applied to the
   issue_credit step, but I can't confirm that").
 - Same family as F-29: an approval is not part of what the model is sent.
+
+## Background tasks on every adapter: parity and decisions (investigation job, 29 Nov, main 05d3389)
+
+Reported by the job from the code and the existing tests; six failing acceptance tests are in
+/var/tmp/cons/tasktools-agent-harness (tests/integration/test_background_parity.py, commit
+ff33548, tests only). Nothing here was run on a real model.
+
+| Adapter | Start, check, update, cancel, list | Told when it ends, unasked | A task's question reaches the person | A running task survives a restart |
+|---|---|---|---|---|
+| ReAct with sub-agents | yes (tests) | yes: the chat's own turn when idle | yes in the tests; faults F-40 to F-42 on the real model | no: it ends failed |
+| ReAct with `backend=` | same code; needs sub-agents too; NO test | no test | no test | no test |
+| A Deep Agents graph you build yourself | the harness's tasks: no. Deep Agents' own remote sub-agents: yes, with a server | remote only | no | remote only, shared checkpointer |
+| A LangGraph / create_agent graph you build | only with Deep Agents' own middleware added by hand and a server | same | no | same |
+| OpenAI Agents | no. The SDK has no background run | no | no | no |
+| Claude | its own background agents: start and stop; no check, list or update tool found | partly: the reply to its own turn reaches nobody; the next user turn has it | yes (tests) | no: ends with the process, the next run is told |
+| Kimi | its own: start, stop; output and list tools exist, no test | partly, as Claude | yes (tests) | no, as Claude |
+
+Corrections to F-38: a ReAct is always a Deep Agents graph inside; `backend=` alone gives no task
+tools (sub-agents are needed); a hand-built graph does have a background path today, Deep Agents'
+own, which needs an Agent Protocol server.
+
+Decisions (architect, to build in this order):
+1. After the approval fix merges: a hand-built Deep Agents or create_agent graph takes the
+   harness's task tools the way it takes Deep Agents' own, by adding one middleware when it is
+   built (`background_tasks(...)`), no server needed. The graph's own sub-agents are the tasks,
+   as for ReAct. The general-purpose helper is a task only when named, and remote and harness
+   tasks are not mixed in one graph, both as ReAct has it today.
+2. After OpenAI Agents keeps its own session: the five tools as harness tools for an adapter with
+   no graph state; the tasks are the starting agent's agents-used-as-tools (never handoffs); the
+   task list lives with the conversation's session; outcomes reach the model before a model call
+   and the person through the chat's own turn. No extra model turn after a final answer.
+3. Claude and Kimi keep their own background agents and are not offered the harness's five tools.
+   Gap to close: when their background agent ends while the chat is idle, its outcome reaches
+   nobody until the next user turn.
+4. A running task that dies with its server: decided with the design for chat turns surviving a
+   server's death.
 
 ## Spend log
 

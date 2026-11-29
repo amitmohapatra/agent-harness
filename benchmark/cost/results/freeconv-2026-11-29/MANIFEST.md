@@ -21,6 +21,9 @@ git restore --source=origin/data/research-archive -- benchmark/cost/results/free
 | e, the platform turns, memory off | `45d488b` | report, rows, per-cell files, every model request per cell (its six pf-elicit verdicts: the set's fault, fixed in 7fdb42e) |
 | d, the background form, memory off (first run) | `7fdb42e` | broken by the set: a question answered with an approval, no turn scored; kept as it ran |
 | d, the background form, memory off (second run) | `1bac007` | report, rows, per-cell files, every model request per cell; its bg-task and bg-status verdicts are the set's fault (fixed in 4f695cd) |
+| d, the background form, memory off (third run) | `25c0126` | report, rows, per-cell files, every model request per cell (the claude and kimi logs are empty) |
+
+In all three stage-d runs the rows labelled claude/memory-off and kimi/memory-off were the harness's ReAct on the same model, not the Claude or Kimi adapter: the set's fault, fixed in fdc382f. They say nothing about Claude or Kimi.
 
 | path | bytes | sha256 |
 |---|---|---|
@@ -54,3 +57,7 @@ git restore --source=origin/data/research-archive -- benchmark/cost/results/free
 | `benchmark/cost/results/freeconv-2026-11-29/stage-d-fc-bg-off2/fc-bg-off2.md` | 3,332 | `ec1fa2ca7cb1c7f2453fa3a582c62c6bf4b5ca8f44ea71c9d101c0574301db13` |
 | `benchmark/cost/results/freeconv-2026-11-29/stage-d-fc-bg-off2/raw.tar.xz` | 9,028 | `74901926f6873e055288e1c7b19f214a0687c9d27f4d7f57a1a4983d8b5c48fc` |
 | `benchmark/cost/results/freeconv-2026-11-29/stage-d-fc-bg-off2/requests.tar.xz` | 10,628 | `7dfcbf2066a880a14f6f295927a4cc1392ef9eb1f0e7355007987d1a5b5c7da4` |
+| `benchmark/cost/results/freeconv-2026-11-29/stage-d-fc-bg-off3/fc-bg-off3.json` | 12,040 | `88c564ecb8d29911f9173f3073c62f68310e528b1e0cca9b5cbb9014a47f8813` |
+| `benchmark/cost/results/freeconv-2026-11-29/stage-d-fc-bg-off3/fc-bg-off3.md` | 3,365 | `da3403a2b088a951340ee69307e167f05c0de077695da8b500b63b324512eb58` |
+| `benchmark/cost/results/freeconv-2026-11-29/stage-d-fc-bg-off3/raw.tar.xz` | 10,004 | `dae0acf1c288c01392227743684f1dc7c68aa43a19fa6a812e619cce1e40b0de` |
+| `benchmark/cost/results/freeconv-2026-11-29/stage-d-fc-bg-off3/requests.tar.xz` | 7,992 | `1b42e8b018ac360b44e57fd1b817e07dab381a42b0c0e437ba10654a62b11fda` |
