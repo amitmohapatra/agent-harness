@@ -162,7 +162,10 @@ class KeyedChatModel(ScriptedChatModel):
         **kwargs: Any,
     ) -> ChatResult:
         humans = [n for n, m in enumerate(messages) if isinstance(m, HumanMessage)]
+        asked = _asked_this_turn(messages)
         for n in reversed(humans):
+            if _notified(messages[n]) and asked is not None and asked < n:
+                continue  # a task's news pulled into a turn a person asked: the turn is theirs
             text = own_words(messages[n].content)
             entries = [r for key, r in self.script if key == text or (key.strip() and key in text)]
             if not entries:
@@ -178,6 +181,26 @@ class KeyedChatModel(ScriptedChatModel):
         if not self.turns:
             self.turns.append("I have nothing more to add.")
         return super()._generate(messages, stop, run_manager, **kwargs)
+
+
+def _notified(message: BaseMessage) -> bool:
+    """Whether a user-role message is a background task's news (langchain-core's
+    notification metadata), not a person's words."""
+    return "lc_source" in (message.additional_kwargs or {})
+
+
+def _asked_this_turn(messages: list[BaseMessage]) -> int | None:
+    """The person's message the current turn began with: the last user message that is no
+    task's news, after the last answer (an assistant message with no tool call)."""
+    ended = max(
+        (n for n, m in enumerate(messages) if isinstance(m, AIMessage) and not m.tool_calls),
+        default=-1,
+    )
+    found = [
+        n for n, m in enumerate(messages)
+        if n > ended and isinstance(m, HumanMessage) and not _notified(m)
+    ]  # fmt: skip
+    return found[-1] if found else None
 
 
 def _no_tools(kwargs: dict[str, Any]) -> bool:

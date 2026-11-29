@@ -2800,9 +2800,15 @@ async def _long_job(
         # only a schedule made in the job's chat in this conversation, by its own next fire
         # (a one-off that fired is no fire ahead, whatever next fire its cron names: a cron
         # has no year, so the store gives its minute's next match, a year on)
-        ahead = [x for x in (await h.runs.schedules.list(on_behalf_of=user)).items
-                 if x.enabled and x.next_fire_at is not None and x.schedule_id not in before
+        held_now = [x for x in (await h.runs.schedules.list(on_behalf_of=user)).items
+                    if x.schedule_id not in before]  # fmt: skip
+        ahead = [x for x in held_now if x.enabled and x.next_fire_at is not None
                  and not (x.last_fired_at is not None and _once(x))]  # fmt: skip
+        for x in held_now:  # a one-off that fired: its run waited for to its end
+            if x.last_fired_at is not None and _once(x):
+                fired = await h.runs.get(x.last_run_id) if x.last_run_id else None
+                if fired is None or fired.status not in FINAL:
+                    pending = True
         due = [x for x in ahead if x.next_fire_at is not None and x.next_fire_at <= cap]
         beyond = [
             x.next_fire_at.isoformat()
@@ -3652,12 +3658,24 @@ async def run_background(
                 0,
             )
         )
-        children = [c async for c in h.runs.iterate(parent_run_id=started.run_id)]
-        full = [await h.runs.get(c.run_id) for c in children]
-        by_flow = {
-            f.skill: next((c for c in full if c is not None and f.ask in str(c.input)), None)
-            for f in w.flows
-        }
+        by_flow: dict[str, Any] = {}
+
+        async def found_children() -> None:
+            """Each task's run, by the workflow it was asked (a task started just now may
+            not be listed yet: looked for again until each is found)."""
+            children = [c async for c in h.runs.iterate(parent_run_id=started.run_id)]
+            full = [await h.runs.get(c.run_id) for c in children]
+            for f in w.flows:
+                if by_flow.get(f.skill) is None:
+                    by_flow[f.skill] = next(
+                        (c for c in full if c is not None and f.ask in str(c.input)), None
+                    )
+
+        for _ in range(50):
+            await found_children()
+            if all(by_flow.values()):
+                break
+            await asyncio.sleep(0.2)
         approvals: list[str] = []
 
         async def approve_waiting() -> None:
@@ -4102,19 +4120,6 @@ def summary(rows: Sequence[Mapping[str, Any]]) -> dict[str, Any]:
     }  # fmt: skip
 
 
-#: Faults of the product the set found, for the owner (each with its evidence); the count of
-#: turns each touched comes from the rows.
-PRODUCT_FAULTS: Final = (
-    "The figure check calls a tool's quantity from 1900 to 2099 unbacked when the answer writes "
-    "it with a comma: src/trellis/harness/figures.py strips what reads as a year "
-    '(\\b(19|20)\\d{2}\\b) from what the model was given, so the tool\'s "on_hand": 1985 is no '
-    'held figure while the answer\'s "1,985" is the number 1985; middleware.figures_checked '
-    'then asks the model again ("compute it with a tool"): extra model calls and a pointless '
-    'shell command, carried to the user in two answers. Evidence: figures.unbacked("... 1,985 '
-    "units ...\", '{\"on_hand\": 1985}') == ['1985']. Turns asked again: see the count below.",
-)
-
-
 #: What a deployment must know, from what the set had to do to run.
 DEPLOYMENT_NOTES: Final = (
     "With a plain LLM_BASE_URL the harness does not route the Claude adapter by itself (the "
@@ -4188,7 +4193,7 @@ def markdown(report: Mapping[str, Any]) -> str:
         f"Scorer self-check: {report['scorer']['rejected']} decoys rejected, {report['scorer']['accepted']} right answers accepted.",
         f"Privacy leaks: {s['privacy_leaks']}; abstain turns with an invented value: {s['abstain_invented']}.",
         "", "## Product faults found", "",
-        *(f"{n}. {fault}" for n, fault in enumerate(PRODUCT_FAULTS, 1)),
+        "Every finding (root cause, evidence, cost): docs/eval/free-conversation-findings.md.",
         f"Turns the figure check asked again: {s.get('asked_again', {}).get('turns', 0)} of "
         f"{s.get('asked_again', {}).get('of', 0)} with a model call.", "",
         "## What a deployment must know", "",
