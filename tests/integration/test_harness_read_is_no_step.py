@@ -51,6 +51,7 @@ async def test_the_previous_conversation_read_is_no_step_of_the_agent(
         if c.body["args"].get("query") == chats.LAST_SAID
     ]
     assert len(reads) == 1, memory_service.named("call_agent_tool")
+    assert memory_service.agent_tool_calls() == []  # the agent made none
     # ... and is none of the run's tool calls: not on its stream, nor on AG-UI's
     assert [e for e in events if e.type in TOOL_EVENTS] == []
     translated = [a for a in map(translate, events) if a is not None]
