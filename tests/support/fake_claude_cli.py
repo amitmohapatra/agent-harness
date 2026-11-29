@@ -25,7 +25,16 @@ permission rules go on (``--allowedTools``, then ``can_use_tool``). After a call
 error (``{"builtin": ..., "fails": "why"}`` scripts a built-in that fails). ``{"stall":
 seconds}`` is a step on which the "model" sends nothing for that long (then goes on). A call's
 ``"again": {...}`` is the arguments the "model" makes it with when a resumed session has it
-make that call again (a real model rarely repeats a call word for word). A call of a built-in in
+make that call again (a real model rarely repeats a call word for word). ``{"calls": [...]}``
+is a batch: one reply holding several tool calls, each then through the hooks, the permission
+rules and its run in turn, as the bundled CLI (2.1.325) runs a batch of MCP tool calls; a call
+of it that pauses the run or is stopped does not end the batch: its other calls go through the
+hooks all the same (as the CLI was seen doing with a real model), and the turn ends after it.
+A batch's ``"again"`` is the calls the resumed session makes in its place, and ``{last}`` after
+it is every call's result, joined with `` | ``. ``FAKE_CLAUDE_READS`` names a file each tool
+result the "model" is given is a line of: the call's ``id``, ``tool`` and the text it ``read``,
+and the ``stop`` reason a hook that stopped the turn with it said (``stopReason``: the CLI
+gives it to the model as the stop's attachment). A call of a built-in in
 ``--disallowedTools`` is the real CLI's error (:data:`NO_SUCH_TOOL`); a built-in's ``"title"`` and
 ``"description"`` are what its permission request shows of it.
 
@@ -1096,8 +1105,37 @@ class Cli:
         if "agent" in item or "agents" in item:
             answer, completed, interrupted, inner = self.subagent(session, step, item)
             return None, answer, completed, interrupted, inner
-        read, completed, interrupted = self.tool(session, step, item)
+        if "calls" in item:  # several calls in one reply
+            read, completed, interrupted = self.batch(session, step, item["calls"])
+        else:
+            read, completed, interrupted = self.tool(session, step, item)
         return None, read, completed, interrupted, 0
+
+    def batch(self, session: str, step: int, calls: list[dict[str, Any]]) -> tuple[str, bool, bool]:
+        """Several tool calls in one reply (``{"calls": [...]}``), then each in turn: every
+        call's result joined, whether all are done, and whether one stopped the turn (the
+        batch's other calls go through the hooks all the same)."""
+        given = [
+            {**call, "id": call.get("id") or f"toolu_{step}{'abcdefgh'[n]}"}
+            for n, call in enumerate(calls)
+        ]
+        uses = [
+            {
+                "type": "tool_use",
+                "id": call["id"],
+                "name": call.get("builtin") or f"mcp__{call.get('server', SERVER)}__{call['tool']}",
+                "input": call.get("args", {}),
+            }
+            for call in given
+        ]
+        send(assistant(session, uses))
+        reads, done, stops, waited = [], True, False, False
+        for call in given:
+            read, completed, interrupted = self.tool(session, step, call, announced=True)
+            reads.append(read)
+            done, stops, waited = done and completed, stops or interrupted, waited or self.waited
+        self.waited, self.denied = waited, not stops
+        return " | ".join(reads), done, stops
 
     def subagent(
         self, session: str, step: int, item: dict[str, Any]
@@ -1232,6 +1270,7 @@ class Cli:
                 "behavior": "deny",
                 "message": decided.get("permissionDecisionReason", "denied"),
                 "interrupt": hooked.get("continue") is False,
+                "stop": hooked.get("stopReason"),
             }
         # under --permission-mode plan the real CLI (2.1.x, driven with Haiku) still asks
         # about an MCP server's tool a hook allowed: its plan mode is not the hook's to lift
@@ -1276,18 +1315,20 @@ class Cli:
         tool_id: str | None = None,
         parent: str | None = None,
         quiet: bool = False,
+        announced: bool = False,
     ) -> tuple[str, bool, bool]:
         """One tool call (``parent``: of a subagent, its ``Agent`` call): the text of its
         result, whether it is done (it ran, without an error), and whether the permission
         check stopped the turn. ``quiet``: a workflow's agent's, whose messages the CLI does
-        not send (its hooks and permission requests only)."""
+        not send (its hooks and permission requests only); ``announced``: a batch's, whose
+        reply was sent with the batch."""
         tool_id = tool_id or str(item.get("id") or f"toolu_{step}")
         builtin = item.get("builtin")
         server = item.get("server", SERVER)
         name = builtin or f"mcp__{server}__{item['tool']}"
         args = item.get("args", {})
         call = [{"type": "tool_use", "id": tool_id, "name": name, "input": args}]
-        if not quiet:
+        if not quiet and not announced:
             send(assistant(session, call, parent=parent))
         if builtin in (argument("--disallowedTools") or "").split(","):
             # the real CLI offers its model no disallowed tool: a call of one is an error
@@ -1327,6 +1368,10 @@ class Cli:
         read = "".join(c.get("text", "") for c in content if isinstance(c, dict))
         waits = read == WAITING  # the run paused: the SDK stops reading, the process ends
         self.waited = allowed and waits
+        reads = os.environ.get("FAKE_CLAUDE_READS")
+        if reads and not quiet:  # what the "model" is given of the call
+            stop = permission.get("stop")
+            appended(reads, {"id": tool_id, "tool": name, "read": read, "stop": stop})
         if not quiet:
             self.result(session, tool_id, content, parent)
         stops = waits or bool(permission.get("interrupt"))
@@ -1341,7 +1386,9 @@ def made_again(script: list[dict[str, Any]], done: int) -> list[dict[str, Any]]:
     """``script`` as a session told its task was paused goes on with it: the call it goes on at
     made with its ``again`` arguments, when it has them."""
     worded = [
-        {**item, "args": item["again"]} for item in script[done : done + 1] if "again" in item
+        {**item, "calls" if "calls" in item else "args": item["again"]}
+        for item in script[done : done + 1]
+        if "again" in item
     ]
     return [*script[:done], *worded, *script[done + len(worded) :]]
 

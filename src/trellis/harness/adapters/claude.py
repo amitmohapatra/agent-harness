@@ -1727,11 +1727,11 @@ def _governance(steps: Steps, shell: Shell) -> Any:
     catalog or the run store out of reach — is refused, saying why; were the refusal to fail
     too, Claude Code blocks the call (the matcher's ``on_failure``)."""
 
-    from trellis.harness.tools.convert.claude import WAITING, bare
+    from trellis.harness.tools.convert.claude import NOT_RUN, WAITING, bare
 
     async def pre_tool_use(given: Any, tool_use_id: str | None, hook: Any) -> SyncHookJSONOutput:
-        if steps.settling:  # the run paused: the model's reply to the pause takes no step
-            return {**_decided("deny", WAITING), "continue_": False, "stopReason": WAITING}
+        if steps.settling:  # the run paused at another call: this one takes no step
+            return {**_decided("deny", NOT_RUN), "continue_": False, "stopReason": NOT_RUN}
         try:
             refused = await _offline(given["tool_name"])
             if refused is not None:  # the network the catalog does not allow

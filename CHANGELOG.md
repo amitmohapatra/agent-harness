@@ -48,6 +48,22 @@ of the answer, as before.
   message is said once, by its harness id, whichever of the two holds it when the write lands
   between them. A turn queued on another worker is not among them (as for a rendered window).
 
+### Fixed: Claude is no longer told a call beside a paused one waits for a person
+
+Claude sent three tool calls in one reply; the first needed a person's approval and paused
+the run, correctly answered "Waiting for a person's approval.". The two other calls of that
+reply were refused by the harness's `PreToolUse` hook with the same words, though nobody was
+asked about them and they needed no approval; the resumed session makes only the paused call
+again, so the model, still believing they waited for an approval, never made them and told
+the user to approve a step nobody was asked about. A call refused because the run is paused on
+another call — a sibling in the same reply, or one Claude makes answering the pause before the
+CLI ends its turn — is now told truthfully that it was not run because the run paused on
+another call, and to make it again when the run goes on
+(`tools.convert.claude.NOT_RUN`, one wording beside `WAITING`). The turn still stops there, the
+call still takes no step of the run and its cost is charged as before; a call that really
+waits on a person still reads "Waiting for a person's approval.". Claude only: on Kimi (ACP)
+a call reads those words only when it asks a person itself.
+
 ### Fixed: a read of a kept result is a step of the run; a graph built by hand gets the readers
 
 - **`read_file` and `query_result` calls are recorded** as the run's tool calls on every
@@ -132,6 +148,39 @@ With no model the memory service keeps each message as said and reads nothing fr
 rule, preference or profile of the person; its ADR 0056), and says so in `/version`. The
 `memory version` check now repeats that line, so an operator sees it where they check a
 deployment. Nothing else changes: a service with a model reads as before.
+
+### Fixed: a background task's question is asked by the harness, and the model's update never throws it away
+
+A real-model run of three background tasks (ReAct, and the cells built on it) left a refund that
+waited for approval of `issue_credit` cancelled, with nothing running, and a margin report's
+schedule never made:
+
+- **The harness asks a task's question itself**, in a run a person reads, as soon as it knows the
+  task waits: a turn starts by reading every unfinished task's run, and a turn at work asks
+  before its next model call when a read finds a task newly waiting. Before, a turn asked only
+  what its record already said was waiting, and the model was told the question "is asked in
+  this chat" when nobody asked it — so it asked the user itself, and the answer reached no task.
+  A question is asked once (not again while a turn of the chat waits on it); a run nobody reads
+  is told the task waits and that it is not asked there.
+- **`update_async_task` on a task that waits for a person is refused**, on both strategies: its
+  answer names the question, says the user is asked in this chat, that the task takes new
+  instructions once it is answered, and that it can be cancelled instead. Before, `interrupt`
+  cancelled the waiting run, throwing the person's question away.
+- **A follow-up stays the task's run.** A check in the same model step as the update (which read
+  the run it replaced) and a turn that overlapped the update no longer put the replaced run back
+  in the task's record (`task_tools.merged_tasks`, `tools.results.merged`); the follow-up is no
+  longer cancelled at the turn's end as a child the record no longer named, and the replaced run
+  is never told as cancelled "outside your tools".
+- **An answered question is told:** once a person answered a task's question, the check's result
+  and its notification carry `asked` — what was asked, what was answered, when; never who.
+- **A person's answer is not lost to the model's update.** The turn that handed an answer to a
+  task tells its model so (the task, the question, the answer, and that nothing needs passing
+  on), and refuses `update_async_task` for that task in that turn, saying to check it instead;
+  the next turn's update goes through. Before, the model passed the answer on with an update,
+  which cancelled the run carrying the approval before its call ran, and the person was asked
+  again.
+- **`update_async_task` says what it does:** the follow-up sees its message only, not what the
+  task did so far (its tool description, the docs and the module said otherwise).
 
 ### Changed: a memory context answered at its deadline is used, and said once
 

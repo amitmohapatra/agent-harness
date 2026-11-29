@@ -32,7 +32,7 @@ from trellis.harness.bounded import LRU
 from trellis.harness.history import Said
 from trellis.harness.journal import call_key, content_key
 from trellis.harness.runtime import current
-from trellis.harness.task_tools import UNFINISHED
+from trellis.harness.task_tools import UNFINISHED, outdated
 from trellis.harness.tools import bridge, query
 from trellis.harness.tools.base import arguments_problem, not_run
 from trellis.harness.tools.convert import text_of
@@ -447,11 +447,17 @@ def _recent(tasks: Mapping[str, Any]) -> Mapping[str, Any]:
 
 
 def _later(kept: Any, given: Any) -> Any:
-    """Of two records of one task (Deep Agents' ``AsyncTask``), the one updated last: its
-    ``last_updated_at`` (ISO 8601, so ordered as text), then — at the same second — its status
-    the further (an ended one past one still at work), else ``given``. Anything else:
-    ``given``."""
+    """Of two records of one task (Deep Agents' ``AsyncTask``), the one of the later run when
+    one says a follow-up came after the other's run (``task_tools.outdated``: a turn that read
+    the run the follow-up replaced ends after the turn that sent it); else the one updated
+    last: its ``last_updated_at`` (ISO 8601, so ordered as text), then — at the same second —
+    its status the further (an ended one past one still at work), else ``given``. Anything
+    else: ``given``."""
     if not (isinstance(kept, Mapping) and isinstance(given, Mapping)):
+        return given
+    if outdated(kept, given):
+        return kept
+    if outdated(given, kept):
         return given
 
     def order(task: Mapping[str, Any]) -> tuple[str, int]:

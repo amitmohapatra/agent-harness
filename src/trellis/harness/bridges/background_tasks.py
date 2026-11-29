@@ -10,9 +10,15 @@ the task runs here, with no server to host.
 As Deep Agents' ``AsyncSubAgentMiddleware`` does, it reads its tasks' outcomes itself: when a
 turn starts (``abefore_agent``), before each model call (``abefore_model``) and after a final
 answer (``aafter_model``, giving the model another turn when one came), each new outcome a
-notification after the conversation's messages (``background.notification``). A turn starts
-by asking the questions its tasks wait on, in a run a person reads (``Runtime.attended``),
-and handing the answers on (``background.ask``, ``background.answered``). The tools are offered
+notification after the conversation's messages (``background.notification``). In a run a
+person reads (``Runtime.attended``), each read then asks the questions its tasks wait on —
+at a turn's start every unfinished task's run is read for one; later, a task found waiting —
+and hands the answers on (``background.ask``, ``background.answered``), once: a question a run
+of the chat waits on already is not asked again (``background.asked_elsewhere``); the model is
+told a task waits only while its question is asked in the chat. A run nobody reads asks
+nothing, and its model is told so (``background.UNATTENDED``). The task list merges as Deep
+Agents' does, but for a record of a run a follow-up replaced (``task_tools.merged_tasks``: a
+check in the same model step as the update never puts it back). The tools are offered
 where ``ask_user`` is — a chat a person reads, where a turn of its own can be delivered — and a
 run elsewhere hands its sub-agents tasks in the foreground (``task``, a wrapped agent's tool).
 """
@@ -20,17 +26,16 @@ run elsewhere hands its sub-agents tasks in the foreground (``task``, a wrapped 
 from __future__ import annotations
 
 from collections.abc import Awaitable, Callable, Mapping
-from typing import Any, Final
+from typing import Annotated, Any, Final, NotRequired
 
 from deepagents.middleware.async_subagents import (
-    AsyncSubAgentState,
     CancelAsyncTaskSchema,
     CheckAsyncTaskSchema,
     ListAsyncTasksSchema,
     StartAsyncTaskSchema,
     UpdateAsyncTaskSchema,
 )
-from langchain.agents.middleware import AgentMiddleware, ModelRequest, ModelResponse
+from langchain.agents.middleware import AgentMiddleware, AgentState, ModelRequest, ModelResponse
 from langchain.agents.middleware.types import hook_config
 from langchain.tools import ToolRuntime
 from langchain_core.messages import ToolMessage
@@ -43,6 +48,7 @@ from trellis.harness.agent import Agent
 from trellis.harness.automatic import without_tools
 from trellis.harness.conversation import Mode
 from trellis.harness.runtime import current
+from trellis.harness.task_tools import merged_tasks
 
 #: The state key of a ``ReAct`` graph's model calls so far in the run (LangChain's
 #: ``ModelCallLimitMiddleware``, counted per thread: a ``ReAct``'s thread is its run).
@@ -57,6 +63,13 @@ SCHEMAS: Final[Mapping[str, type]] = {
 }
 
 
+class TasksState(AgentState):
+    """Deep Agents' ``AsyncSubAgentState`` (``async_tasks``: its ``AsyncTask`` records, by id),
+    merged by ``task_tools.merged_tasks``."""
+
+    async_tasks: Annotated[NotRequired[dict[str, Any]], merged_tasks]
+
+
 class BackgroundTasks(AgentMiddleware):
     """Deep Agents' five async sub-agent tools for ``subagents`` (``background.Offered``: a
     wrapped agent, or a Deep Agents sub-agent spec whose compiled graph the ``task`` tool runs,
@@ -66,7 +79,7 @@ class BackgroundTasks(AgentMiddleware):
     a final answer, and an outcome is told after the turn (``background.left``) rather than
     read into a turn the model never gets."""
 
-    state_schema = AsyncSubAgentState
+    state_schema = TasksState
 
     def __init__(
         self,
@@ -133,9 +146,7 @@ class BackgroundTasks(AgentMiddleware):
         event = noted.get("data") if noted.get("source") == task_tools.SOURCE else None
         recorded = await background.recorded(run, event, state.get("async_tasks") or {})
         tasks = {**(state.get("async_tasks") or {}), **recorded}
-        if run.attended:
-            await self.offered.asked(run, tasks)
-        update = await _pulled(run, tasks)
+        update = await self._read(run, tasks, every=True)
         update["async_tasks"] = {**recorded, **update.get("async_tasks", {})}
         return update if update["async_tasks"] or update.get("messages") else None
 
@@ -143,7 +154,7 @@ class BackgroundTasks(AgentMiddleware):
         run = current()
         if run is None:
             return None
-        return await _pulled(run, state.get("async_tasks") or {}) or None
+        return await self._read(run, state.get("async_tasks") or {}) or None
 
     @hook_config(can_jump_to=["model"])
     async def aafter_model(self, state: Any, runtime: Any) -> dict[str, Any] | None:
@@ -156,15 +167,26 @@ class BackgroundTasks(AgentMiddleware):
             return None
         if self.max_steps is not None and state.get(STEPS, 0) > self.max_steps:
             return None  # no model turn is left: the outcome is told after the turn instead
-        update = await _pulled(run, state.get("async_tasks") or {})
+        update = await self._read(run, state.get("async_tasks") or {})
         return {**update, "jump_to": "model"} if update.get("messages") else update or None
 
-
-async def _pulled(run: Any, tasks: Mapping[str, Any]) -> dict[str, Any]:
-    """``background.pulled`` as a graph state update: the records, and a notification message
-    per new outcome (``background.notification``)."""
-    updated, told = await background.pulled(run, tasks)
-    found: dict[str, Any] = {"async_tasks": updated} if updated else {}
-    if told:
-        found["messages"] = [background.notification(update) for update in told]
-    return found
+    async def _read(
+        self, run: Any, tasks: Mapping[str, Any], *, every: bool = False
+    ) -> dict[str, Any]:
+        """``background.pulled`` as a graph state update — the records, and a notification
+        message per new outcome (``background.notification``) — after which, in a run a person
+        reads, the questions the tasks wait on are asked (``Offered.asked``; ``every``: a
+        turn's start, every unfinished task's run read for one): a question answered there is
+        told no more as waiting, but as answered and handed to the task."""
+        updated, told = await background.pulled(run, tasks)
+        if run.attended:
+            asked, handed = await self.offered.asked(run, {**tasks, **updated}, every=every)
+            updated |= asked
+            moved = {update["task_id"] for update in handed}
+            told = [update for update in told if update["task_id"] not in moved] + handed
+        found: dict[str, Any] = {"async_tasks": updated} if updated else {}
+        if told:
+            found["messages"] = [
+                background.notification(update, attended=run.attended) for update in told
+            ]
+        return found

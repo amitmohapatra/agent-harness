@@ -31,14 +31,21 @@ a server (``AsyncSubAgent``) or here.
   which the chat's thread stream delivers as it delivers a scheduled run's
   (``agui.threads``). One that a turn of the conversation already gave the model is quiet
   (:func:`stale`): not delivered again.
-* **A question it asks** (an approval, an answer) pauses its run; the conversation's next turn
-  — the chat's own when it is idle — asks it through the chat (:func:`ask`), as a sub-agent's
-  question is asked through its parent, and the answer resumes the task where the answer
-  reached (:func:`answered`), on any replica.
+* **A question it asks** (an approval, an answer) pauses its run; the harness asks it through
+  the chat as soon as it knows (:func:`ask`, ``Offered.asked``) — a turn of the chat's own when
+  it is idle, the next turn at its start, a turn at work before its next model call — once
+  (:func:`asked_elsewhere`), in a run a person reads, as a sub-agent's question is asked
+  through its parent; the answer resumes the task where the answer reached (:func:`answered`),
+  on any replica; the turn that handed the answer on tells its model so (:data:`HANDED_STEP`),
+  and what was asked and answered is told with the task (:func:`asked_of`).
 * **Follow-ups** (``update_async_task``) are a new run of the task's conversation, in the mode
-  Deep Agents' ``update_strategy`` names: ``interrupt`` cancels the run at work and continues
-  the conversation (``conversation.Mode.INTERRUPT``), ``enqueue`` waits for it
-  (``Mode.QUEUE``).
+  Deep Agents' ``update_strategy`` names: ``interrupt`` cancels the run at work and starts
+  the follow-up (``conversation.Mode.INTERRUPT``), ``enqueue`` waits for it (``Mode.QUEUE``).
+  The follow-up is a child run of the turn, given no earlier turns: it sees its message only,
+  not what the task did so far. It is the task's run from then on (``replaced_run_ids``: a
+  record of a run it replaced never stands over it, :func:`successor`). A task that waits for
+  a person takes none (:data:`WAITS`): the person's question is never thrown away; nor does
+  one the turn handed a person's answer to (:data:`HANDED`): the answer is acted on.
 """
 
 from __future__ import annotations
@@ -57,6 +64,7 @@ from trellis.contracts import (
     AgentError,
     ErrorCategory,
     Interrupt,
+    InterruptDecision,
     InterruptResolution,
     RunRecord,
     RunStatus,
@@ -105,7 +113,10 @@ NOTE: Final = (
     "An async subagent task you started has an update. This is not a message from the user: "
     "don't treat it as their answer to any question."
 )
-#: What a notification says to do next, by the task's status.
+#: The step a notification of a question answered in the turn says next (:data:`NEXT`): the
+#: answer was handed to the task (``Offered.asked``).
+HANDED_STEP: Final = "handed"
+#: What a notification says to do next, by the task's status (or its ``step``).
 NEXT: Final[Mapping[str, str]] = {
     "success": "Use the result to continue; report back to the user if they're waiting on it.",
     "error": "Use `check_async_task` for details, then decide whether to retry, try another "
@@ -116,7 +127,32 @@ NEXT: Final[Mapping[str, str]] = {
     "whether to start it again, or tell the user.",
     "waiting": "The subagent waits for the user: its question is asked in this chat, and you "
     "can't answer or approve it for them. Keep working; once they answer, it goes on.",
+    HANDED_STEP: "The user answered the subagent's question in this chat, and their answer was "
+    "handed to the task: it goes on with it. Nothing needs passing on; don't send the answer "
+    "with `update_async_task`. Use `check_async_task` to see how it goes, or wait for its result.",
 }
+#: :data:`NEXT` in a run nobody reads (``Runtime.attended``: no front end), which asks nothing:
+#: a task's question is not asked there.
+UNATTENDED: Final[Mapping[str, str]] = {
+    **NEXT,
+    "waiting": "The subagent waits for the user's answer to its question. Nobody reads this "
+    "run, so it is not asked here, and you can't answer or approve it for them: say that it "
+    "waits for the user.",
+}
+#: What ``update_async_task`` answers for a task the turn handed a person's answer to: the turn
+#: has no newer instruction from the user for it (``handed_in``: the run that handed it on).
+HANDED: Final = (
+    'Not sent: the user\'s answer to "{question}" was handed to task {task_id} in this turn, and '
+    "the task is acting on it. Check it with `check_async_task`; it takes new instructions in a "
+    "later turn."
+)
+#: What ``update_async_task`` answers for a task that waits for a person: its question is never
+#: thrown away by new instructions (the person answers it, in this chat).
+WAITS: Final = (
+    'Not sent: task {task_id} waits for the user\'s answer to "{question}". The user is asked '
+    "in this chat; the task takes new instructions once that is answered. Use "
+    "`cancel_async_task` to stop it instead."
+)
 #: The longest result a notification carries (Deep Agents' bound: a large tool result's).
 RESULT_CHARS: Final = 4 * 20_000
 #: What a failed task's notification says of it: the details are ``check_async_task``'s.
@@ -148,8 +184,11 @@ NO_ROOM: Final = (
     "Not started: this server has no room for more background work right now. Do the work "
     "with the subagent directly, or try again later."
 )
-#: The newest runs of a chat read to tell whether it is idle (:func:`idle`).
+#: The newest runs of a chat read to tell whether it is idle (:func:`idle`), and of a task's
+#: conversation to find the follow-up that replaced its run (:func:`successor`).
 IDLE_RUNS: Final = 5
+#: The most runs a task's record names as replaced by follow-ups (``replaced_run_ids``).
+REPLACED: Final = 10
 
 
 def now() -> str:
@@ -196,12 +235,16 @@ def moved(task: Mapping[str, Any], *, run_id: str, status: str) -> dict[str, Any
     }
 
 
-def result_of(task: Mapping[str, Any], record: RunRecord) -> dict[str, Any]:
+def result_of(
+    task: Mapping[str, Any], record: RunRecord, asked: list[dict[str, Any]] | None = None
+) -> dict[str, Any]:
     """What ``check_async_task`` answers (Deep Agents' check result): the status and the thread,
     and the answer of a task that succeeded, the error of one that failed, the question of one
-    that waits."""
+    that waits; and the questions a person answered for its run (``asked``: :func:`asked_of`),
+    when there are any."""
     status = status_of(record)
     found: dict[str, Any] = {"status": status, "thread_id": task["thread_id"]}
+    found |= {"asked": asked} if asked else {}
     if status == "success":
         found["result"] = _text(record.output)
     elif status in ("error", "timeout"):
@@ -212,13 +255,17 @@ def result_of(task: Mapping[str, Any], record: RunRecord) -> dict[str, Any]:
     return found
 
 
-def update_of(task: Mapping[str, Any], record: RunRecord) -> dict[str, Any] | None:
+def update_of(
+    task: Mapping[str, Any], record: RunRecord, asked: list[dict[str, Any]] | None = None
+) -> dict[str, Any] | None:
     """The notification of an outcome the task reached (Deep Agents' ``TaskEvent`` and what the
-    model reads of it: the result, a failure, the question); ``None`` while it works."""
+    model reads of it: the result, a failure, the question, and the questions a person answered
+    for its run, ``asked``); ``None`` while it works."""
     status = status_of(record)
     if status in ("pending", "running"):
         return None
     update: dict[str, Any] = {**event_of(task, record)}
+    update |= {"asked": asked} if asked else {}
     if status == "success":
         update["result"] = _text(record.output)
     elif status == "error":
@@ -252,11 +299,12 @@ def content(update: Mapping[str, Any], steps: Mapping[str, str] = NEXT) -> list[
     if "result" in update:
         said = _escape(_clip(str(update["result"])))
         blocks += [_block("<result>\n"), _block(said), _block("\n</result>\n")]
-    details = {key: update[key] for key in ("error", "interrupts") if key in update}
+    details = {key: update[key] for key in ("error", "interrupts", "asked") if key in update}
     if details:
         said = _escape(_clip(json.dumps(details, default=str)))
         blocks.append(_block(f"<details>{said}</details>\n"))
-    blocks.append(_block(f"</task-notification>\n{steps[update['status']]}"))
+    step = update.get("step", update["status"])
+    blocks.append(_block(f"</task-notification>\n{steps[step]}"))
     return blocks
 
 
@@ -280,6 +328,27 @@ def _text(output: Any) -> str:
     return output if isinstance(output, str) else json.dumps(output, default=str)
 
 
+async def asked_of(runs: Any, record: RunRecord) -> list[dict[str, Any]]:
+    """The questions a person answered for the run ``record`` — what was asked, what was
+    answered and when, from its recorded answers (``runs.resolutions``) — none read when it
+    was never answered (no ``last_resolution``); never who answered."""
+    if record.last_resolution is None:
+        return []
+    page = await runs.resolutions(record.run_id, tenant=record.tenant_id)
+    return [_answered_entry(entry) for entry in page.items]
+
+
+def _answered_entry(entry: Any) -> dict[str, Any]:
+    resolution = entry.resolution
+    decision = resolution.decision
+    answer = resolution.answer if decision is InterruptDecision.ANSWER else decision.value.lower()
+    return {
+        "question": entry.interrupt.question,
+        "answer": answer,
+        "answered_at": resolution.resolved_at.isoformat(),
+    }
+
+
 def _interrupts(record: RunRecord) -> list[dict[str, Any]]:
     asked = record.awaiting
     if asked is None:
@@ -287,10 +356,12 @@ def _interrupts(record: RunRecord) -> list[dict[str, Any]]:
     return [{"id": asked.interrupt_id, "value": asked.question}]
 
 
-def notification(update: Mapping[str, Any]) -> Any:
+def notification(update: Mapping[str, Any], *, attended: bool = True) -> Any:
     """A task update as the message the model is given: a LangChain ``HumanMessage`` of its
     :func:`content`, marked with langchain-core's notification metadata — source
-    ``task_tools.SOURCE``, its data the ``TaskEvent`` — as Deep Agents' notification is."""
+    ``task_tools.SOURCE``, its data the ``TaskEvent`` — as Deep Agents' notification is. In a
+    run nobody reads (``attended`` false) it says what to do next as :data:`UNATTENDED` does:
+    a question is not asked there."""
     from langchain_core.messages import (  # noqa: PLC0415 - LangChain, an extra's
         HumanMessage,
         add_notification_metadata,
@@ -298,14 +369,17 @@ def notification(update: Mapping[str, Any]) -> Any:
 
     event = {k: update[k] for k in ("task_id", "agent_name", "status", "run_id")}
     return add_notification_metadata(
-        HumanMessage(content=cast(Any, content(update))), source=task_tools.SOURCE, data=event
+        HumanMessage(content=cast(Any, content(update, NEXT if attended else UNATTENDED))),
+        source=task_tools.SOURCE,
+        data=event,
     )
 
 
-def input_of(update: Mapping[str, Any]) -> list[dict[str, Any]]:
+def input_of(update: Mapping[str, Any], *, attended: bool = True) -> list[dict[str, Any]]:
     """A notification run's input (:func:`notify`): the :func:`notification` as JSON, marked as
-    the run's question although the user did not type it (``adapters.langgraph.ASKED``)."""
-    message = notification(update)
+    the run's question although the user did not type it (``adapters.langgraph.ASKED``);
+    ``attended``: whether a person reads the run (the chat had a front end)."""
+    message = notification(update, attended=attended)
     return [
         {
             "role": "user",
@@ -510,8 +584,9 @@ async def follow_up(
     mode: Mode,
 ) -> dict[str, Any]:
     """``message`` sent to ``task``, whose run of now is ``latest`` (the conversation's:
-    :func:`owned`): a new run of its conversation, which sees what it did so
-    far, under the task's id. ``mode`` is what Deep Agents' ``update_strategy`` says of the
+    :func:`owned`): a new run of its conversation under the task's id — a child run of the
+    turn, given no earlier turns (``conversation.ended_turns``): it sees ``message`` only,
+    not what the task did so far. ``mode`` is what Deep Agents' ``update_strategy`` says of the
     run at work: ``Mode.INTERRUPT`` stops it first (here, as the conversation's line does;
     elsewhere, by its cancel), ``Mode.QUEUE`` waits for it. The task's record, updated.
     Admitted as a start is, but for the count (it is no new task): :class:`Refused` otherwise."""
@@ -534,6 +609,8 @@ async def follow_up(
     updated = moved(task, run_id=record.run_id, status="running")
     if mode is Mode.QUEUE and not latest.final:
         updated["superseded_run_ids"] = [*task.get("superseded_run_ids", []), task["run_id"]]
+    else:  # the run it replaced: a record of it, read before this one was known, never stands
+        updated |= replaced(task, record.run_id)
     return updated
 
 
@@ -630,6 +707,65 @@ def of_chat(runtime: Runtime, record: RunRecord, *, agent: Any, thread: Any) -> 
     )
 
 
+def replaced(task: Mapping[str, Any], run_id: str) -> dict[str, Any]:
+    """``task`` on the run ``run_id`` a follow-up started in place of its run of now, which it
+    names among the runs it replaced (``task_tools.EARLIER``: the last :data:`REPLACED`)."""
+    earlier = [*task.get("replaced_run_ids", []), task["run_id"]]
+    return {**task, "run_id": run_id, "replaced_run_ids": earlier[-REPLACED:]}
+
+
+async def successor(runs: Any, record: RunRecord) -> RunRecord | None:
+    """The run a follow-up (``update_async_task``) started in place of the task's run
+    ``record``, when that run was cancelled: the newest run of the task's conversation with the
+    same origin (its :data:`BACKGROUND`: agent, chat thread, sub-agent) and user, started after
+    it; ``None`` for a run not cancelled, or cancelled with nothing after it. A record of the
+    task read before the follow-up was known is read again as this run, never told as a cancel
+    "outside your tools"."""
+    origin = record.metadata.get(BACKGROUND)
+    if record.status is not RunStatus.CANCELLED or not isinstance(origin, Mapping):
+        return None
+    newest: RunRecord | None = None
+    tenant = record.tenant_id
+    async for summary in runs.iterate(
+        agent_id=record.agent_id,
+        thread_id=record.thread_id,
+        tenant=tenant,
+        limit=IDLE_RUNS,
+        max_pages=1,
+    ):
+        mine = summary.run_id == record.run_id
+        found = None if mine else await runs.get(summary.run_id, tenant=tenant)
+        if found is not None and _after(found, record, origin):
+            newest = found if newest is None or found.created_at > newest.created_at else newest
+    return newest
+
+
+def _after(found: RunRecord, record: RunRecord, origin: Mapping[str, Any]) -> bool:
+    """Whether ``found`` is a later run of the task whose run ``record`` (of ``origin``) is."""
+    theirs = found.metadata.get(BACKGROUND)
+    named = ("agent", "thread", "name")
+    return (
+        isinstance(theirs, Mapping)
+        and found.created_at > record.created_at
+        and (found.tenant_id, found.user_id) == (record.tenant_id, record.user_id)
+        and all(theirs.get(key) == origin.get(key) for key in named)
+    )
+
+
+async def now_of(
+    runtime: Runtime, task: Mapping[str, Any]
+) -> tuple[dict[str, Any], RunRecord] | None:
+    """``task`` and its run of now, when it is the conversation's (:func:`owned`): the run its
+    record names, or the follow-up that replaced it (:func:`successor`), ``task`` then on it."""
+    record = await owned(runtime, task)
+    if record is None:
+        return None
+    later = await successor(runtime.agent.harness.runs, record)
+    if later is None:
+        return dict(task), record
+    return replaced(task, later.run_id), later
+
+
 # --------------------------------------------------------------------------- its outcome
 async def delivered(
     parent: Agent,
@@ -650,15 +786,16 @@ async def delivered(
     of the chat's own then finds it told, and is quiet: :func:`stale`), but one that is
     finishing looked for the last time already (:func:`left`), and would leave it told by
     nobody. ``ending``: the turn of the chat that is ending now, which took no notice of it
-    (:func:`left`)."""
+    (:func:`left`). A run a follow-up replaced (:func:`successor`) has no outcome to tell: the
+    follow-up's is the task's."""
     origin = await origin_of(parent, record)
     user = record.user_id
-    if origin is None or not user:
+    if origin is None or not user or await successor(parent.harness.runs, record) is not None:
         return
     thread = str(origin["thread"])
     if update is None:
         task = {"task_id": origin["task_id"], "agent_name": origin.get("name", "")}
-        update = update_of(task, record)
+        update = update_of(task, record, await asked_of(parent.harness.runs, record))
     live = parent.turns.live(conversation_key(record.tenant_id, user, thread))
     if update is None:  # it works: nothing to tell
         pass
@@ -752,7 +889,7 @@ async def notify(
         if not free or await runs.get(run_id, tenant=record.tenant_id) is not None:
             return  # or told already
         started = await agent._start(
-            input_of(update),
+            input_of(update, attended=FRONTEND in origin),
             user=user,
             thread=thread,
             tenant=record.tenant_id,
@@ -822,9 +959,10 @@ async def left(agent: Agent, runtime: Runtime, result: Any) -> None:
     for task in tasks.values() if isinstance(tasks, Mapping) else ():
         if task.get("status") not in UNFINISHED:
             continue
-        record = await owned(runtime, task)
-        if record is None:
+        found = await now_of(runtime, task)
+        if found is None:
             continue  # not the harness's (a task on a server of Deep Agents'), or not its own
+        record = found[1]
         # a new outcome, or a question the turn did not ask (it asks none once at work)
         if status_of(record) != task["status"] or record.status is RunStatus.PAUSED:
             await delivered(agent, record, ending=runtime.run_id)
@@ -869,6 +1007,38 @@ async def ask(runtime: Runtime, record: RunRecord) -> InterruptResolution | None
     origin = record.metadata.get(BACKGROUND) or {}
     name = str(origin.get("name") or record.agent_id)
     return await asked_for_background(runtime, asked, agent_id=name, run_id=record.run_id)
+
+
+def _may_wait(task: Mapping[str, Any], *, every: bool, at_work: Callable[[str], bool]) -> bool:
+    """Whether ``task``'s run may wait on a question its record does not know of yet."""
+    status = task.get("status")
+    if status == "waiting":
+        return True
+    return every and status in UNFINISHED and not at_work(str(task.get("run_id")))
+
+
+async def asked_elsewhere(runtime: Runtime, record: RunRecord) -> bool:
+    """Whether a run of ``runtime``'s chat other than its own (of its agent and thread) is
+    paused on the question ``record``'s task run waits on (asked there already); none read
+    when it waits on none. Only the chat whose task it is asks a task's question
+    (:func:`owned`), so a run paused on it is its user's."""
+    from trellis.harness.subagents import asked_by  # noqa: PLC0415 - it imports this
+
+    question = record.awaiting
+    if question is None:
+        return False
+    async for summary in runtime.agent.harness.runs.iterate(
+        agent_id=runtime.agent_id,
+        thread_id=runtime.thread,
+        status=RunStatus.PAUSED,
+        tenant=runtime.tenant,
+        limit=IDLE_RUNS,
+        max_pages=1,
+    ):
+        named = asked_by(summary.awaiting) if summary.awaiting is not None else None
+        if named and named.get("interrupt_id") == question.interrupt_id:
+            return True
+    return False
 
 
 async def abandoned(parent: Agent, asked: Interrupt | None, reason: str | None) -> None:
@@ -948,8 +1118,9 @@ CHECK: Final = (
 )
 UPDATE: Final = (
     "Send a background task new instructions: its current run is stopped and a new one starts "
-    "on the same task, which sees what it did so far and your message. The task_id stays the "
-    "same."
+    "on the same task with your message alone: it does not see what the task did so far, so "
+    "say everything it needs. The task_id stays the same. A task that waits for the user "
+    "(status `waiting`) takes none until they answer."
 )
 #: What ``update_async_task`` adds for sub-agents whose follow-ups queue (Deep Agents' words).
 QUEUED: Final = (
@@ -1044,10 +1215,10 @@ class Offered:
         task_id = str(args["task_id"])
         task = tasks.get(task_id.strip())
         tracked = isinstance(task, Mapping) and task.get("agent_name") in self.subagents
-        record = await owned(runtime, task) if isinstance(task, Mapping) and tracked else None
-        if task is None or record is None:
+        found = await now_of(runtime, task) if isinstance(task, Mapping) and tracked else None
+        if found is None:
             raise Refused(UNTRACKED.format(task_id=task_id))
-        return dict(task), record
+        return found
 
     async def _start(
         self, runtime: Runtime, tasks: Mapping[str, Any], args: Mapping[str, Any]
@@ -1064,13 +1235,24 @@ class Offered:
         self, runtime: Runtime, tasks: Mapping[str, Any], args: Mapping[str, Any]
     ) -> Answer:
         task, record = await self._task(runtime, tasks, args)
-        return json.dumps(result_of(task, record)), {task["task_id"]: observed(task, record)}
+        asked = await asked_of(runtime.agent.harness.runs, record)
+        said = json.dumps(result_of(task, record, asked))
+        return said, {task["task_id"]: observed(task, record)}
 
     async def _update(
         self, runtime: Runtime, tasks: Mapping[str, Any], args: Mapping[str, Any]
     ) -> Answer:
         task, record = await self._task(runtime, tasks, args)
         name, task_id = task["agent_name"], task["task_id"]
+        if task.get("handed_in") == runtime.run_id:
+            # the turn handed a person's answer to it: it has no newer instruction from them
+            [asked] = (await asked_of(runtime.agent.harness.runs, record))[-1:]
+            return HANDED.format(question=asked["question"], task_id=task_id), {}
+        if record.status is RunStatus.PAUSED and record.awaiting is not None:
+            # a person's question is theirs to answer: never thrown away by new instructions
+            question = record.awaiting.question or ""
+            said = WAITS.format(task_id=task_id, question=question)
+            return said, {task_id: observed(task, record)}
         updated = await follow_up(
             runtime,
             self.agent(runtime, name),
@@ -1107,12 +1289,8 @@ class Offered:
             return NONE, {}
         # a task that ended is as its record says: only the unfinished are read
         reading = [t for t in listed if t["status"] in UNFINISHED]
-        records = await asyncio.gather(*(owned(runtime, t) for t in reading))
-        read = {
-            t["task_id"]: observed(t, r)
-            for t, r in zip(reading, records, strict=True)
-            if r is not None
-        }
+        records = await asyncio.gather(*(now_of(runtime, t) for t in reading))
+        read = {now[0]["task_id"]: observed(*now) for now in records if now is not None}
         updated = {t["task_id"]: read.get(t["task_id"], t) for t in listed}
         entries = [
             f"- task_id: {t['task_id']}  agent: {t['agent_name']}  status: {t['status']}"
@@ -1120,19 +1298,52 @@ class Offered:
         ]
         return f"{len(entries)} tracked task(s):\n" + "\n".join(entries), updated
 
-    async def asked(self, runtime: Runtime, tasks: Mapping[str, Any]) -> None:
-        """The questions ``tasks`` wait on asked in ``runtime``'s turn (:func:`ask`), each
-        answer handed on to its task (:func:`answered`)."""
-        for task in tasks.values():
-            if task.get("status") != "waiting" or task.get("agent_name") not in self.subagents:
+    async def asked(
+        self, runtime: Runtime, tasks: Mapping[str, Any], *, every: bool = False
+    ) -> tuple[dict[str, dict[str, Any]], list[dict[str, Any]]]:
+        """The questions ``tasks`` wait on asked in ``runtime``'s turn (:func:`ask`) — a
+        task's whose record says ``waiting``, and with ``every`` (a turn's start) any unfinished
+        task's not at work here: its run's record says whether it waits — each answer handed on
+        to its task (:func:`answered`). A question a run of the chat waits on already is not
+        asked again (:func:`asked_elsewhere`): a question is asked once. The records of the
+        tasks whose question was answered, as their runs are now, and the update telling each
+        answer handed on (:data:`HANDED_STEP`)."""
+        here = runtime.agent.harness.background
+        found: dict[str, dict[str, Any]] = {}
+        handed: list[dict[str, Any]] = []
+        for task in list(tasks.values()):
+            mine = isinstance(task, Mapping) and task.get("agent_name") in self.subagents
+            if not mine or not _may_wait(task, every=every, at_work=here.at_work):
                 continue
-            record = await owned(runtime, task)
-            if record is None:
-                continue
-            resolution = await ask(runtime, record)
-            if resolution is not None:
-                agent = self.agent(runtime, task["agent_name"])
-                await answered(runtime.agent, agent, record, resolution)
+            asked = await self._asked_one(runtime, task)
+            if asked is not None:
+                found[task["task_id"]], told = asked
+                handed += [told] if told is not None else []
+        return found, handed
+
+    async def _asked_one(
+        self, runtime: Runtime, task: Mapping[str, Any]
+    ) -> tuple[dict[str, Any], dict[str, Any] | None] | None:
+        """``task``'s question, when its run waits on one nobody in the chat is asked yet,
+        asked in ``runtime``'s turn and its answer handed on: ``task`` as its run is then —
+        naming the turn that handed the answer on (``handed_in``) — and the update that tells
+        the turn's model so (what was asked and answered: :func:`asked_of`); ``None`` for the
+        update when the answer was not handed on (no room here: the question stays the task's)."""
+        record = await owned(runtime, task)
+        if record is None or await asked_elsewhere(runtime, record):
+            return None
+        resolution = await ask(runtime, record)
+        if resolution is None:  # it waits on nothing (at work elsewhere, or ended)
+            return None
+        await answered(runtime.agent, self.agent(runtime, task["agent_name"]), record, resolution)
+        now_ = await owned(runtime, task) or record
+        found = observed(task, now_)
+        last = now_.last_resolution
+        if last is None or last.interrupt_id != resolution.interrupt_id:
+            return found, None
+        found["handed_in"] = runtime.run_id
+        asked = (await asked_of(runtime.agent.harness.runs, now_))[-1:]
+        return found, {**event_of(found, now_), "asked": asked, "step": HANDED_STEP}
 
 
 async def pulled(
@@ -1158,15 +1369,24 @@ async def pulled(
     }
     told: list[dict[str, Any]] = []
     for task in [*known, *oldest]:
-        record = await owned(runtime, task)
-        if record is None:  # none of the conversation's: read, and passed over
+        found = await now_of(runtime, task)
+        if found is None:  # none of the conversation's: read, and passed over
             updated[task["task_id"]] = {**task, "last_checked_at": now()}
             continue
-        updated[task["task_id"]] = observed(task, record)
-        update = update_of(task, record) if status_of(record) != task["status"] else None
-        if update is not None:
-            told.append(update)
+        update = await _news(runtime, *found, before=task)
+        updated[task["task_id"]] = observed(*found)
+        told += [update] if update is not None else []
     return updated, told
+
+
+async def _news(
+    runtime: Runtime, task: Mapping[str, Any], record: RunRecord, *, before: Mapping[str, Any]
+) -> dict[str, Any] | None:
+    """The update of ``task``'s run ``record`` when it is new to the record read before
+    (``before``: another status, or another run — a follow-up's); ``None`` else."""
+    if (status_of(record), record.run_id) == (before["status"], before["run_id"]):
+        return None
+    return update_of(task, record, await asked_of(runtime.agent.harness.runs, record))
 
 
 async def recorded(runtime: Runtime, event: Any, tasks: Mapping[str, Any]) -> dict[str, Any]:
