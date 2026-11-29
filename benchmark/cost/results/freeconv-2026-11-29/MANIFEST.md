@@ -19,6 +19,8 @@ git restore --source=origin/data/research-archive -- benchmark/cost/results/free
 | b, the 24-step workflow | `ed62b50` | report, rows, per-cell files, every model request per cell |
 | g, OpenAI Agents with the SDK's session (memory off) | `ed62b50` | report, rows, the cell's files and requests |
 | e, the platform turns, memory off | `45d488b` | report, rows, per-cell files, every model request per cell (its six pf-elicit verdicts: the set's fault, fixed in 7fdb42e) |
+| d, the background form, memory off (first run) | `7fdb42e` | broken by the set: a question answered with an approval, no turn scored; kept as it ran |
+| d, the background form, memory off (second run) | `1bac007` | report, rows, per-cell files, every model request per cell; its bg-task and bg-status verdicts are the set's fault (fixed in 4f695cd) |
 
 | path | bytes | sha256 |
 |---|---|---|
@@ -45,3 +47,10 @@ git restore --source=origin/data/research-archive -- benchmark/cost/results/free
 | `benchmark/cost/results/freeconv-2026-11-29/stage-e-platform-off/fc-platform-off.md` | 7,291 | `fa3e9e1217469f3d4274744d8bbf7c93b6a771b0d270fffaca647f7b4f26906c` |
 | `benchmark/cost/results/freeconv-2026-11-29/stage-e-platform-off/raw.tar.xz` | 13,332 | `a97657580657113c41fd049cf6eeac5c95b5349891aef118bf2a5e1b9fe6d5a0` |
 | `benchmark/cost/results/freeconv-2026-11-29/stage-e-platform-off/requests.tar.xz` | 14,300 | `baced5cd5819aafd077bb4f5029bcf9e6241c3fab0511840aa1cbac80f864533` |
+| `benchmark/cost/results/freeconv-2026-11-29/stage-d-fc-bg-off/fc-bg-off.json` | 6,537 | `1dd719498e4aa5869f8bcb8eb16e24dec9b32f7fe7fef7896351b0665187a5eb` |
+| `benchmark/cost/results/freeconv-2026-11-29/stage-d-fc-bg-off/fc-bg-off.md` | 2,393 | `df00cc316be2efbf922bd4107576db9e239695528a5394ea15db7fa24e8bf9f0` |
+| `benchmark/cost/results/freeconv-2026-11-29/stage-d-fc-bg-off/raw.tar.xz` | 3,320 | `6f543af55b47616cd2c7aaf3d518c6a58cfd01b405fe04f8cb0ad173d9dd7018` |
+| `benchmark/cost/results/freeconv-2026-11-29/stage-d-fc-bg-off2/fc-bg-off2.json` | 12,006 | `76ad7f230665fdfb0b46484f757affa0b1ed36f15a30891cffc86865bdb284d8` |
+| `benchmark/cost/results/freeconv-2026-11-29/stage-d-fc-bg-off2/fc-bg-off2.md` | 3,332 | `ec1fa2ca7cb1c7f2453fa3a582c62c6bf4b5ca8f44ea71c9d101c0574301db13` |
+| `benchmark/cost/results/freeconv-2026-11-29/stage-d-fc-bg-off2/raw.tar.xz` | 9,028 | `74901926f6873e055288e1c7b19f214a0687c9d27f4d7f57a1a4983d8b5c48fc` |
+| `benchmark/cost/results/freeconv-2026-11-29/stage-d-fc-bg-off2/requests.tar.xz` | 10,628 | `7dfcbf2066a880a14f6f295927a4cc1392ef9eb1f0e7355007987d1a5b5c7da4` |
