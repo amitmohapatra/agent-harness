@@ -218,3 +218,82 @@ def test_each_cell_gets_its_own_job_on_the_proxy_and_its_share_of_the_cap() -> N
     argv = fc.cell_argv(args, "react", "on", 2, Path("o"), Path("p"), True, share=0.25)
     assert argv[argv.index("--max-usd") + 1] == "0.250000"
     assert "--only" in argv and argv[argv.index("--only") + 1] == "react:on"
+
+
+def test_one_cell_runs_on_the_store_loaded_before_and_the_others_load_nothing() -> None:
+    import argparse
+
+    def launcher(**given: object) -> argparse.Namespace:
+        return argparse.Namespace(**{**dict.fromkeys(fc.PASSED), **dict.fromkeys(fc.SWITCHES, False),
+                                     "messages": None, "preloaded": None, "preload": False, **given})  # fmt: skip
+
+    args = launcher()
+    args.preloaded = "react:on=932685"
+    keys = {"FREECONV_KEY_01": "k1", "FREECONV_KEY_02": "k2", "FREECONV_KEY_03": "k3"}
+    mine = fc.cell_argv(args, "react", "on", 0, Path("o"), Path("p"), True)
+    assert mine[mine.index("--tag") + 1] == "932685" and "--no-preload" in mine
+    assert fc.cell_key(args, "react", "on", 0, keys) is None  # the launcher's own tenant
+    other = fc.cell_argv(args, "kimi", "on", 2, Path("o"), Path("p"), True)
+    assert "--no-preload" in other and "--tag" not in other
+    assert fc.cell_key(args, "kimi", "on", 2, keys) == "k3"
+    off = fc.cell_argv(args, "react", "off", 1, Path("o"), Path("p"), True)
+    assert "--no-preload" not in off and "--tag" not in off
+    args.preload = True  # the owner's switch: the other memory-on cells load the statements
+    assert "--no-preload" not in fc.cell_argv(args, "kimi", "on", 2, Path("o"), Path("p"), True)
+    with pytest.raises(ValueError):
+        fc.preloaded_cell("react:off=932685")
+
+
+def test_a_cells_memory_at_the_start_is_named_in_the_report() -> None:
+    import argparse
+
+    def cell(**given: object) -> argparse.Namespace:
+        return argparse.Namespace(**{"tag": None, "no_preload": False, **given})
+
+    assert fc.preload_of(False, cell()) is None
+    assert fc.preload_of(True, cell()) == f"loaded here ({fc.PRELOAD} statements)"
+    assert fc.preload_of(True, cell(no_preload=True)) == "none"
+    assert (
+        fc.preload_of(True, cell(tag="932685", no_preload=True)) == "preloaded before, tag 932685"
+    )
+
+
+@pytest.mark.timeout(600)
+def test_a_cell_given_a_tag_runs_on_that_users_store_and_loads_nothing(tmp_path: Path) -> None:
+    """Scripted, against the private memory stack (skipped without it): a store loaded under a
+    tag, then a cell's process given that tag with no preload: the chat's user and agent are
+    that tag's, no statement is written again, and memory attaches what the store held."""
+    import os
+    import subprocess
+    import sys
+
+    if not os.environ.get("MEMORY_URL") or not os.environ.get("TRELLIS_API_KEY"):
+        pytest.skip("no memory service: MEMORY_URL and TRELLIS_API_KEY")
+    env = {
+        k: v for k, v in os.environ.items() if not k.startswith(("LLM_", "ANTHROPIC_", "OPENAI_"))
+    }
+    env["TMPDIR"] = str(tmp_path)
+    common = [
+        "--scripted",
+        "--root",
+        str(tmp_path / "root"),
+        "--private",
+        str(tmp_path / "private"),
+    ]
+    tag = os.urandom(3).hex()
+    pre = tmp_path / "pre"
+    subprocess.run([sys.executable, "-m", "benchmark.cost.freeconv", *common, "--only", "react:on",
+                    "--preload-only", "--tag", tag, "--preload-wait", "120", "--out", str(pre)],
+                   env=env, check=True, capture_output=True, timeout=540)  # fmt: skip
+    loaded = json.loads(pre.with_suffix(".json").read_text())
+    assert loaded["user"] == f"maya-{tag}-desk-chat" and loaded["memories"] > 0
+    out = tmp_path / "cell"
+    subprocess.run([sys.executable, "-m", "benchmark.cost.freeconv", *common, "--only", "react:on",
+                    "--chat-only", "--pilot", "--tag", tag, "--no-preload", "--out", str(out)],
+                   env=env, check=True, capture_output=True, timeout=540)  # fmt: skip
+    report = json.loads(out.with_suffix(".json").read_text())
+    (cell,) = report["cells"]
+    assert cell["tag"] == tag and cell["preload"] == f"preloaded before, tag {tag}"
+    rows = [json.loads(x) for x in out.with_suffix(".jsonl").read_text().splitlines() if x.strip()]
+    assert rows and all(r.get("verdict") is not False for r in rows if "turn" in r)
+    assert rows[0]["turn"] == 0 and rows[0]["attached_items"] > 0  # the first turn: the old store

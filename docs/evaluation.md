@@ -734,9 +734,38 @@ Kimi's `FetchURL`, a shell, code; no provider web tool is added, as a provider's
 reach a page on the private stack) and a run cancelled mid-way. A capability a
 cell lacks is a row with no verdict and its reason, never a pass or a fail.
 
-Memory runs exactly as shipped (its default context) or off; nothing else is varied.
-`--long-chat` adds a scored 64-turn chat whose last four turns ask for
-values of its first ten, each request's size kept (the report's size table and its trend).
+**The background form** (`run_background`): one chat; the three workflows asked for in the
+background. ReAct (and ReAct on Deep Agents) is given a workflow sub-agent of its own, so the
+harness offers it its background-task tools (`start_async_task`, `list_async_tasks`...,
+`react.py`'s `_background`); Claude Code and Kimi Code use their own background agents. Each
+task started once, "how are they going?" answered from a task tool while they run, the refund's
+approval asked through the chat, each outcome back with no user message, each task's own run
+judged by its record, then which finished with which codes. Deep Agents (its own async
+sub-agents need an Agent Protocol server) and the OpenAI Agents SDK (no background tasks) do
+the three in one run, one after another (the same-chat form of the workflows), and say so.
+
+Memory runs exactly as shipped (its default context) or off; nothing else is varied. The six
+adapters are `react`, `react-deep` (`complex.target_of`'s `deep` variant), `deepagents`,
+`openai`, `claude` and `kimi`. Each cell is a process of its own: `--parallel N` runs N side by
+side (each with its own folders, scripted CLI files, users, chats, agent ids, ports and, where
+`FREECONV_KEY_<nn>` is set, tenant), the launcher's `--max-usd` is the total shared between them,
+`--jobs <prefix>` puts cell n on the metering proxy's job `<prefix>-<nn>` (its `LLM_BASE_URL`)
+and the report's spend table reads the proxy's ledger, memory's share as the ledger less the
+agent's (memory calls the agent's endpoint). One privacy leak ends every cell. The preload is
+written as the agent's own earlier chats, memory told the agent's model endpoint first;
+`--only react:on --preload-only` measures its cost alone. The launcher's memory-on cells start
+with an empty store unless `--preload` is given; `--preloaded react:on=<tag>` runs that one cell
+on the store loaded before under `<tag>` (its user and agent ids, in the tenant of the
+launcher's own `TRELLIS_API_KEY`) and loads nothing (a cell's own flags: `--tag`,
+`--no-preload`); the report names what each memory-on cell's chat started with. In the
+background form, what waits on the user (the refund's credit) is approved as the user would,
+and a task that ended before the status turn did is not scored for its news (the harness gives
+that turn its outcome and makes no news run). `kill -USR1` on a cell's process writes every
+asyncio task's chain of awaits to its log.
+`--long-chat` adds a scored 65-turn chat (a tool on a third of its turns, each on another
+aisle, the skill four times, the sub-agent twice, the large ledger once, notes between) whose
+last five turns ask for the five values of its first ten, each request's size kept (the
+report's size table and whether it keeps growing or is trimmed).
 
 **Scoring** is by rule only (`benchmark/cost/freeconv_rules.py`), never a judge: the run's
 record for what was called (the harness's tool calls, the framework's own tools used, the calls

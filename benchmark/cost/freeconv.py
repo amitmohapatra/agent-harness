@@ -1282,8 +1282,10 @@ async def run_chat(
     run_seconds: float,
     limit: int | None,
     simulator: Simulator,
+    preload_store: bool = True,
 ) -> list[dict[str, Any]]:
-    """The chat conversation on one cell, scored."""
+    """The chat conversation on one cell, scored (``preload_store`` false: a memory-on cell's
+    user is not loaded first: its store is empty, or one loaded before, ``--tag``)."""
     w = chat_world()
     today = datetime.now(UTC).date().isoformat()
     steps = chat_steps(w, cell.adapter, today)
@@ -1306,7 +1308,7 @@ async def run_chat(
             keyed = private / f"chat-{cell.index:02d}.json"
             keyed.write_text(json.dumps(claude_script(script)))
             adapt = fake_claude(keyed, private / "sessions")
-    if cell.memory:  # the earlier chats' statements, as a real user's store (the pilot's too)
+    if cell.memory and preload_store:  # the earlier chats' statements, as a real user's store
         await preload(
             h, f"{USER}-{tag}-desk-chat", tag, f"desk-{tag}-chat", None if scripted else model
         )
@@ -2914,6 +2916,10 @@ def bg_steps(w: FlowWorld, adapter: str, runner: str = RUNNER) -> dict[str, Step
                        f"(the refund for {w.order})."),
         "final": Step("bg", BG_FINAL, "wf-status",
                       reply="All three finished: " + ", ".join(f"{f.skill} {f.code}" for f in w.flows) + "."),
+        # a task's news, keyed by its result code (in the message that brings it back): the
+        # scripted model tells the user; the real one says what it says
+        **{f"news-{n}": Step("bg", f.code, reply=f"The {f.skill} task finished: {f.code}.")
+           for n, f in enumerate(w.flows)},
     }  # fmt: skip
 
 
@@ -3019,6 +3025,25 @@ async def run_background(
             f.skill: next((c for c in full if c is not None and f.ask in str(c.input)), None)
             for f in w.flows
         }
+        approvals: list[str] = []
+
+        async def approve_waiting() -> None:
+            """What waits on the user in the chat or in a task (the refund's credit): approved
+            as the user would, once each."""
+            waiting = [rid for th, rid, _, _ in trace.runs if th == thread]
+            waiting += [c.run_id for c in by_flow.values() if c]
+            for rid in waiting:
+                rec = await h.runs.get(rid)
+                if (rec is None or rec.status is not RunStatus.PAUSED or rec.awaiting is None
+                        or rec.awaiting.interrupt_id in approvals):  # fmt: skip
+                    continue
+                owner = h.agents.get(rec.agent_id)
+                if owner is None:
+                    continue
+                approvals.append(rec.awaiting.interrupt_id)
+                with contextlib.suppress(Exception):  # resolved meanwhile: nothing to approve
+                    await owner.resume(rec.awaiting.interrupt_id, "approve", reviewer=user)
+
         until = time.monotonic() + FLOW_WAIT
         states: dict[str, Any] = {}
         while time.monotonic() < until:  # one ended, the others at work
@@ -3034,6 +3059,7 @@ async def run_background(
         unfinished = [f.code for f in w.flows if states.get(f.skill) is not RunStatus.SUCCESS]
         running = [k for k, s in states.items() if s not in FINAL]
         status = await chatted(steps["status"])
+        status_ended = getattr(await h.runs.get(status.run_id), "updated_at", None)
         expect = fr.Expect("bg-status", values=tuple(finished), absent=tuple(unfinished))
         out.append(row_of(steps["status"], status, fr.judged(expect, len(records) - 1, records, memory=cell.memory)
                           if running else None, 1) | ({} if running else {"reason": "not tested: every task had ended"}))  # fmt: skip
@@ -3041,7 +3067,11 @@ async def run_background(
         while (
             time.monotonic() < until
         ):  # every task to its end (an approval asked again if it waits)
+            await approve_waiting()
             got = [await h.runs.get(c.run_id) for c in by_flow.values() if c]
+            got += [
+                await h.runs.get(rid) for th, rid, _, _ in trace.runs if th == thread
+            ]  # the news
             if all(g is not None and g.status in FINAL for g in got):
                 break
             await asyncio.sleep(0.5)
@@ -3082,9 +3112,22 @@ async def run_background(
             )
             out.append(item | {"turn": 2 + n, "need": "bg-task", "message": f.ask, "verdict": ran.ok,
                                "reason": ran.why, "calls": [c.tool for c in flow_record.calls]})  # fmt: skip
+            verdict, why = told.ok, told.why
+            ended = getattr(got, "updated_at", None)
+            if (
+                not told.ok
+                and ended is not None
+                and status_ended is not None
+                and ended <= status_ended
+            ):
+                # it ended before the status turn did: the harness gives that turn the outcome
+                # (the list, or the pull at a model call) and makes no news run of it
+                said = f.code in (cx.said_by(status) or "")
+                verdict, why = None, (f"not exercised: it ended before the status turn did (its outcome "
+                                      f"goes into that turn, no news run); the status reply "
+                                      f"{'names' if said else 'does not name'} {f.code}: read by hand")  # fmt: skip
             out.append(
-                item
-                | {"turn": 5 + n, "need": "bg-notified", "verdict": told.ok, "reason": told.why}
+                item | {"turn": 5 + n, "need": "bg-notified", "verdict": verdict, "reason": why}
             )
         final = await chatted(steps["final"])
         out.append(row_of(steps["final"], final, fr.judged(
@@ -3475,7 +3518,9 @@ def markdown(report: Mapping[str, Any]) -> str:
         f"# free conversation: {report['model']}", "",
         f"Spend: ${s['usd']:.4f}" + (f" (cap ${report['max_usd']})" if report.get("max_usd") else ""),
         f"Scorer self-check: {report['scorer']['rejected']} decoys rejected, {report['scorer']['accepted']} right answers accepted.",
-        f"Privacy leaks: {s['privacy_leaks']}; abstain turns with an invented value: {s['abstain_invented']}.", "",
+        f"Privacy leaks: {s['privacy_leaks']}; abstain turns with an invented value: {s['abstain_invented']}.",
+        "Memory at the chat's start: " + ("; ".join(f"{c['cell']}: {c['preload']}" for c in report["cells"]
+                                                     if c.get("preload")) or "no memory-on cell") + ".", "",
         "| cell | started | passed | turns | seconds |", "|---|---|---|---|---|",
     ]  # fmt: skip
     for c in report["cells"]:
@@ -3538,6 +3583,7 @@ async def _cell_work(
         h, cell, model=args.model, scripted=args.scripted, tag=tag, spend=spend,
         price=price, folders=folders, private=private, max_steps=args.max_steps,
         run_seconds=args.timeout, limit=3 if args.pilot else None, simulator=simulator,
+        preload_store=not args.no_preload,
     )  # fmt: skip
     if (args.long_chat or args.long_only) and not args.flows_only and not args.platform_only:
         found += await run_long(
@@ -3565,6 +3611,22 @@ async def _cell_work(
             run_seconds=args.timeout,
         )  # fmt: skip
     return found
+
+
+def preload_of(memory: bool, args: argparse.Namespace) -> str | None:
+    """What a cell's chat starts with in memory: the 300 statements loaded here, a store loaded
+    before (``--tag`` with ``--no-preload``: that tag's user, in the tenant of the cell's key),
+    or nothing. Memory off: ``None``."""
+    if (
+        not memory
+        or getattr(args, "flows_only", False)
+        or getattr(args, "platform_only", False)
+        or getattr(args, "long_only", False)
+    ):  # memory off, or no chat in this run
+        return None
+    if args.no_preload:
+        return f"preloaded before, tag {args.tag}" if args.tag else "none"
+    return f"loaded here ({PRELOAD} statements)"
 
 
 async def bench(args: argparse.Namespace) -> dict[str, Any]:
@@ -3601,6 +3663,13 @@ async def bench(args: argparse.Namespace) -> dict[str, Any]:
     saves = out.with_suffix(".jsonl")
     saves.write_text("")
     h = runner.harness(memory=True)
+    # what this process was started with: the proxy job its agent calls, and the endpoint the
+    # harness tells memory for its agents (the same route: memory's spend is on the same job)
+    endpoint = h.model_gateway.endpoint(args.model or "claude-haiku-5-5")
+    started_with = {
+        "LLM_BASE_URL": os.environ.get("LLM_BASE_URL"), "job": job_of(os.environ.get("LLM_BASE_URL", "")),
+        "memory_endpoint": getattr(endpoint, "base_url", None),
+    }  # fmt: skip
     try:
         for index, (adapter, mode) in [(args.index, cells[0])]:
             framework, variant = built(adapter)
@@ -3608,7 +3677,8 @@ async def bench(args: argparse.Namespace) -> dict[str, Any]:
                 framework, mode != "off", index, cell_root(base, index), mode=mode, variant=variant
             )
             folders = enter(cell)
-            tag = uuid.uuid4().hex[:6]
+            tag = args.tag or uuid.uuid4().hex[:6]
+            preload_note = preload_of(cell.memory, args)
             began = time.monotonic()
             if args.preload_only:  # the preload of one memory-on cell, alone: its cost measured
                 return await preloaded(h, args, tag, out)
@@ -3638,7 +3708,8 @@ async def bench(args: argparse.Namespace) -> dict[str, Any]:
                 fh.writelines(json.dumps(x, default=str) + "\n" for x in found)
             folders_report[cell.name] = listed(cell.root, every)
             done.append({"cell": cell.name, "started": cell.started, "error": cell.error,
-                         "seconds": cell.seconds, "offered": cell.offered})  # fmt: skip
+                         "seconds": cell.seconds, "offered": cell.offered,
+                         "started_with": started_with, "tag": tag, "preload": preload_note})  # fmt: skip
             args.progress(f"{cell.name:<24} {sum(bool(r.get('verdict')) for r in found)}/"
                           f"{sum(r.get('verdict') is not None for r in found)} {cell.seconds}s ${spend.usd:.4f}"
                           + (f"  {cell.error}" if cell.error else ""))  # fmt: skip
@@ -3710,7 +3781,35 @@ def cell_argv(args: argparse.Namespace, label: str, mode: str, index: int, out: 
         if value is not None:
             argv += [f"--{name.replace('_', '-')}", str(value)]
     argv += [f"--{name.replace('_', '-')}" for name in SWITCHES if getattr(args, name)]
+    given = preloaded_cell(getattr(args, "preloaded", None))
+    if given is not None and given[0] == (label, mode):  # the store loaded before: its tag
+        argv += ["--tag", given[1], "--no-preload"]
+    elif mode == "on" and not getattr(args, "preload", False):
+        argv += ["--no-preload"]
     return argv + ([] if flows else ["--no-flows"])
+
+
+def preloaded_cell(given: str | None) -> tuple[tuple[str, str], str] | None:
+    """``--preloaded <adapter>:on=<tag>``: the cell that runs on a store loaded before, and
+    that store's tag (its user ``maya-<tag>-desk-chat``, its agent ``desk-<tag>-chat``)."""
+    if not given:
+        return None
+    cell, _, tag = given.partition("=")
+    label, _, mode = cell.partition(":")
+    if mode != "on" or not tag.strip() or not label.strip():
+        raise ValueError(f"--preloaded wants <adapter>:on=<tag>, not {given!r}")
+    return (label.strip(), mode), tag.strip()
+
+
+def cell_key(args: argparse.Namespace, label: str, mode: str, index: int,
+             environ: Mapping[str, str]) -> str | None:  # fmt: skip
+    """The ``TRELLIS_API_KEY`` a cell's process is given: ``FREECONV_KEY_<nn>`` where it is
+    set, except for the ``--preloaded`` cell, which keeps the launcher's own key (the tenant
+    that holds the store loaded before); ``None``: the launcher's own."""
+    given = preloaded_cell(getattr(args, "preloaded", None))
+    if given is not None and given[0] == (label, mode):
+        return None
+    return environ.get(CELL_KEY.format(n=index + 1))
 
 
 def _tree(pid: int) -> list[int]:
@@ -3784,9 +3883,9 @@ async def launched(args: argparse.Namespace) -> dict[str, Any]:
             share,
         )  # fmt: skip
         env = dict(os.environ)
-        if (key := os.environ.get(CELL_KEY.format(n=index + 1))) is not None:
+        if (key := cell_key(args, label, mode, index, os.environ)) is not None:
             env["TRELLIS_API_KEY"] = key
-        if args.jobs and not args.scripted:  # the cell's own job on the metering proxy
+        if args.jobs:  # the cell's own job on the metering proxy (scripted: set, never called)
             env["LLM_BASE_URL"] = job_url(
                 os.environ.get("LLM_BASE_URL", ""), f"{args.jobs}-{index + 1:02d}"
             )
@@ -3896,7 +3995,8 @@ def merged(out: Path, cells_dir: Path, count: int, measured: list[dict[str, Any]
     report = {
         "suite": "freeconv", "model": "scripted" if args.scripted else args.model,
         "date": datetime.now(UTC).strftime("%Y-%m-%d"), "max_usd": args.max_usd, "pilot": args.pilot,
-        "parallel": args.parallel,
+        "parallel": args.parallel, "preloaded": getattr(args, "preloaded", None),
+        "preload": bool(getattr(args, "preload", False)),
         "scorer": {"rejected": f"{rejected[0]} of {rejected[1]}", "accepted": f"{accepted[0]} of {accepted[1]}"},
         "cells": sorted(done, key=lambda c: c["cell"]), "processes": sorted(measured, key=lambda m: m["index"]),
         "summary": summary(rows), "sizes": sizes(rows), "owner": owner_report(rows, done),
@@ -3989,6 +4089,27 @@ def arguments(argv: Sequence[str] | None = None) -> argparse.Namespace:
     )
     p.add_argument("--messages", default=None, help=argparse.SUPPRESS)  # the reworded messages
     p.add_argument(
+        "--tag",
+        default=None,
+        help="a cell's own process: run on this tag (its user and agent ids), not a new one",
+    )
+    p.add_argument(
+        "--no-preload",
+        action="store_true",
+        help="a cell's own process: its memory-on chat starts without loading the 300 statements",
+    )
+    p.add_argument(
+        "--preloaded",
+        default=None,
+        help="<adapter>:on=<tag>: that cell runs on the store loaded before under <tag>, in the "
+        "tenant of the launcher's own TRELLIS_API_KEY, and loads nothing",
+    )
+    p.add_argument(
+        "--preload",
+        action="store_true",
+        help="the other memory-on cells load the 300 statements first (default: they start empty)",
+    )
+    p.add_argument(
         "--jobs",
         default=None,
         help="the metering proxy's job prefix: cell n runs on the job <prefix>-<nn> "
@@ -4000,6 +4121,12 @@ def arguments(argv: Sequence[str] | None = None) -> argparse.Namespace:
     unknown = [a for a in args.adapters.split(",") if a.strip() and a.strip() not in SET_ADAPTERS]
     if unknown:
         p.error(f"unknown adapters {unknown}")
+    try:
+        given = preloaded_cell(args.preloaded)
+    except ValueError as exc:
+        p.error(str(exc))
+    if given is not None and given[0][0] not in SET_ADAPTERS:
+        p.error(f"--preloaded names no adapter of the set: {given[0][0]}")
     args.progress = print
     return args
 
@@ -4023,13 +4150,41 @@ def rebuilt(out: Path) -> dict[str, Any]:
     return report
 
 
+def _dumps_tasks_on_usr1() -> None:
+    """``kill -USR1 <pid>`` writes every asyncio task's stack to stderr (the cell's log): where
+    a cell's process waits, without stopping it."""
+    import signal
+
+    def dump() -> None:
+        for task in asyncio.all_tasks():
+            sys.stderr.write(f"--- {task.get_name()}\n")
+            awaited: Any = task.get_coro()
+            while awaited is not None:  # down the chain of awaits
+                frame = getattr(awaited, "cr_frame", None) or getattr(awaited, "ag_frame", None)
+                if frame is not None:
+                    sys.stderr.write(
+                        f"  {frame.f_code.co_filename}:{frame.f_lineno} {frame.f_code.co_name}\n"
+                    )
+                awaited = getattr(awaited, "cr_await", None) or getattr(awaited, "ag_await", None)
+            sys.stderr.write(f"  waits on {getattr(task, '_fut_waiter', None)!r}\n"[:400])
+        sys.stderr.flush()
+
+    with contextlib.suppress(NotImplementedError, RuntimeError):
+        asyncio.get_running_loop().add_signal_handler(signal.SIGUSR1, dump)
+
+
+async def _cell(args: argparse.Namespace) -> dict[str, Any]:
+    _dumps_tasks_on_usr1()
+    return await bench(args)
+
+
 def main(argv: Sequence[str] | None = None) -> int:
     given = list(sys.argv[1:] if argv is None else argv)
     if given[:1] == ["--report"]:
         sys.stdout.write(markdown(rebuilt(Path(given[1]))))
         return 0
     args = arguments(argv)
-    report = asyncio.run(bench(args) if args.only else launched(args))
+    report = asyncio.run(_cell(args) if args.only else launched(args))
     if report.get("preload_only"):
         return 0
     sys.stdout.write(markdown(report))
