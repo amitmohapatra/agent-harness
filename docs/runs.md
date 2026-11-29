@@ -553,7 +553,10 @@ with its tools bound takes them when it is built, with the harness's other tools
 - **When it schedules.** On a request for something later or on a repeat, not on a question
   that only mentions a time or a habit ("do we restock every Monday?"); it asks nothing the run
   can work out itself (which figures a summary has; no time said is 9:00, said in the reply).
-  A condition is checked once now with the agent's own tools and the user hears the value ("12
+  A deferred answer is one too: the description says "An ask to be told when something still
+  under way is done, or to be reminded: schedule a check that reports back, or ask the user
+  when if the time is unclear." ("tell me when the reconciliation is done": a check that
+  reports back to the chat, not "I can check again when you ask"). A condition is checked once now with the agent's own tools and the user hears the value ("12
   now; I'll tell you when it is 5 or less"); one that holds already is said, and scheduled only
   if the user wants to hear again. Nothing its tools can check ("when a competitor changes
   price") is not scheduled: it says so and offers what its tools can watch. A fired run is

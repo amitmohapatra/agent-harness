@@ -50,6 +50,8 @@ class ScriptedModel(Model):
         self.system: list[str | None] = []
         #: the tool names each call was offered
         self.tools: list[list[str]] = []
+        #: and each one's description, by name
+        self.described: list[dict[str, str]] = []
         #: whether the latest call was offered nothing to call (no tool, no handoff)
         self.bare = False
 
@@ -97,6 +99,7 @@ class ScriptedModel(Model):
         """What the call was offered (the SDK's arguments after the settings: tools, output
         schema, handoffs)."""
         self.tools.append([t.name for t in tools])
+        self.described.append({t.name: getattr(t, "description", "") for t in tools})
         self.bare = not tools and not k.get("handoffs", handoffs)
 
     async def get_response(
