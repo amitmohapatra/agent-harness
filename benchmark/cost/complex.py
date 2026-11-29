@@ -4571,6 +4571,7 @@ async def run_case(
     adapt: Callable[[Any], Any] | None = None,
     trace: Trace | None = None,
     conversations: str = "",
+    framework_options: Mapping[str, Any] | None = None,
 ) -> tuple[dict[str, Any], list[dict[str, Any]]]:
     """One case's conversation: its row and every request it made (``agent_id``: the wrapped
     agent's id, one per case unless given — a learning-over-time run gives one for all). A
@@ -4635,6 +4636,9 @@ async def run_case(
         options = {**options, "skills": skills}
     if without:
         options = {**options, "without": {*options.get("without", ()), *without}}
+    if framework_options:  # the framework's own (an OpenAI Agents session, one per chat)
+        given = {**options.get("framework_options", {}), **framework_options}
+        options = {**options, "framework_options": given}
     # each variant its own agent: a worker claims queued runs by agent id, so two variants on
     # one run store (agent-runs) would take each other's runs
     named = kind if variant == "main" else f"{kind}-{variant}"

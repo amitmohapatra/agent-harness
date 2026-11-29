@@ -392,3 +392,10 @@ def test_time_and_tokens_are_kept_per_call_and_summed_per_adapter() -> None:
     ]
     assert fc.model_time(requests, 1) == {"model_seconds": 0.75, "earlier_user_turns": 1}
     assert fc.model_time(requests, 2) == {"model_seconds": None, "earlier_user_turns": 0}
+
+
+def test_the_sdk_session_cell_is_openai_with_memory_off_only() -> None:
+    assert fc.built("openai-session") == ("openai", "session")
+    cells = fc.cells_of(fc.SET_ADAPTERS, ("on", "off"))
+    assert ("openai-session", "off") in cells and ("openai-session", "on") not in cells
+    assert cells.index(("openai-session", "off")) == 12  # the twelve cells keep their jobs

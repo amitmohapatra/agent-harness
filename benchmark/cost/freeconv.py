@@ -89,12 +89,41 @@ FORBIDDEN: Final = (
 #: ``react`` on the Deep Agents backend (``complex.target_of``'s ``deep`` variant),
 #: ``deepagents``, ``openai``, ``claude`` and ``kimi``. ``langgraph`` and ``graph`` stay in
 #: ``complex`` and are left out of this round.
-SET_ADAPTERS: Final = ("react", "react-deep", "deepagents", "openai", "claude", "kimi")
+SET_ADAPTERS: Final = (
+    "react",
+    "react-deep",
+    "deepagents",
+    "openai",
+    "claude",
+    "kimi",
+    "openai-session",
+)
+#: The adapters run with memory off only: OpenAI Agents given the SDK's own session (one per
+#: conversation), beside the plain cell the harness keeps the chat for.
+OFF_ONLY: Final = frozenset({"openai-session"})
 
 
 def built(label: str) -> tuple[str, str]:
-    """A set adapter's ``complex`` adapter and variant: ``react-deep`` is ``react``, ``deep``."""
-    return (label.removesuffix("-deep"), "deep") if label.endswith("-deep") else (label, "main")
+    """A set adapter's ``complex`` adapter and variant: ``react-deep`` is ``react``, ``deep``;
+    ``openai-session`` is ``openai``, ``session``."""
+    if label.endswith("-deep"):
+        return label.removesuffix("-deep"), "deep"
+    if label.endswith("-session"):
+        return label.removesuffix("-session"), "session"
+    return label, "main"
+
+
+def sdk_session(cell: Cell, private: Path) -> dict[str, Any] | None:
+    """The framework option an ``openai-session`` cell runs with: the SDK's own
+    ``SQLiteSession`` in a file of the runner's (the harness makes one per conversation)."""
+    if cell.variant != "session":
+        return None
+    from agents import SQLiteSession
+
+    private.mkdir(parents=True, exist_ok=True)
+    # its id must not be part of the path (the harness refuses a session whose storage a
+    # per-conversation copy would share)
+    return {"session": SQLiteSession("chatlog", str(private / "sdk-sessions.db"))}
 
 
 #: The project a cell's folder is named as (the plan's blinding: never the adapter or mode).
@@ -1629,6 +1658,7 @@ async def run_chat(
         trace=trace, agent_id=f"desk-{tag}-chat", system=SYSTEM, base_tools=CHAT_TOOLS,
         skills=skills.directory(str(folders["playbooks"])),
         without=cell.without(), adapt=adapt, conversations=RUN["id"],
+        framework_options=sdk_session(cell, private),
     )  # fmt: skip
     if found.get("not_applicable"):
         raise RuntimeError(f"not applicable: {found['not_applicable']}")
@@ -2210,6 +2240,7 @@ async def run_long(
         skills=skills.directory(str(folders["playbooks"])),
         without=cell.without(), adapt=with_helper(cell, adapt, the_model, helper, max_steps),
         conversations=RUN["id"],
+        framework_options=sdk_session(cell, private),
     )  # fmt: skip
     out = []
     records = records_of(found["turns"], requests)
@@ -4220,7 +4251,7 @@ def owner_markdown(found: Mapping[str, Any]) -> str:
 # --------------------------------------------------------------------------- the run
 def cells_of(adapters: Sequence[str], modes: Sequence[str]) -> list[tuple[str, str]]:
     """Each adapter with each memory mode asked for (``on``, ``off``)."""
-    return [(a, m) for a in adapters for m in modes]
+    return [(a, m) for a in adapters for m in modes if not (a in OFF_ONLY and m == "on")]
 
 
 def pilot_flow_cells(
@@ -4395,6 +4426,8 @@ async def _cell_work(
     """One cell's conversations, those of :func:`stages_of` (the platform, the background form
     and the workflows on the run's workflow cells only)."""
     stages = stages_of(args)
+    if cell.label in OFF_ONLY:  # the SDK's session beside the plain cell: the chats only
+        stages = [s for s in stages if s in ("chat", "schedules", "long")]
     flows_here = (cell.label, cell.mode) in flow_cells
     found = []
     if "chat" in stages:
@@ -4606,7 +4639,7 @@ async def bench(args: argparse.Namespace) -> dict[str, Any]:
                     raise cx.SpendCapReached(f"spend cap ${spend.cap} reached before {cell.name}")
                 naming = (
                     plain_names()
-                    if args.scripted and adapter == "openai"
+                    if args.scripted and framework == "openai"
                     else contextlib.nullcontext()
                 )
                 with naming:
