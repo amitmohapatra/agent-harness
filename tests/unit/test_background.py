@@ -522,6 +522,31 @@ def test_two_overlapping_turns_changing_one_task_lose_neither_update() -> None:
     }
 
 
+def test_a_record_of_a_run_a_follow_up_replaced_never_stands_over_the_follow_ups() -> None:
+    """A turn that read the task's run before a follow-up replaced it (``replaced_run_ids``),
+    whichever turn ends last and however late it read it, never puts that run back: in the
+    conversation's list (``tools.results.merged``) and within one model step
+    (``task_tools.merged_tasks``, Deep Agents' merge otherwise: the later write stands)."""
+    from trellis.harness.task_tools import merged_tasks
+    from trellis.harness.tools.results import merged
+
+    follow_up = {
+        **TASK,
+        "run_id": "run_2",
+        "status": "running",
+        "replaced_run_ids": ["run_1"],
+        "last_updated_at": "2026-11-14T00:00:01Z",
+    }
+    read_late = {**TASK, "status": "cancelled", "last_updated_at": "2026-11-14T00:00:09Z"}
+    for kept, given in ((follow_up, read_late), (read_late, follow_up)):
+        both = merged({"async_tasks": {"task_1": kept}}, {"async_tasks": {"task_1": given}})
+        assert both["async_tasks"]["task_1"] == follow_up
+    assert merged_tasks({"task_1": follow_up}, {"task_1": read_late}) == {"task_1": follow_up}
+    ended = {**follow_up, "status": "success"}
+    assert merged_tasks({"task_1": follow_up}, {"task_1": ended}) == {"task_1": ended}
+    assert merged_tasks(None, {"task_1": read_late}) == {"task_1": read_late}
+
+
 async def test_past_the_step_limit_with_nothing_read_the_run_ends_as_it_is() -> None:
     from trellis.harness.middleware import step_limit
 

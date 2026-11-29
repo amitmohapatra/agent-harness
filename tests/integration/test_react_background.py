@@ -806,7 +806,9 @@ PUBLISH: Final = ("start_async_task", {"description": "tides", "subagent_type": 
 
 
 async def asked_in_the_chat(harness: Harness) -> Any:
-    """The turn of the chat's own that asks the question the task waits on: paused on it."""
+    """The turn of the chat that asks the question the task waits on, paused on it: a turn of
+    the chat's own when the chat was idle as the task paused, or the turn at work that read it
+    first (a pull before its next model call, or after its answer)."""
 
     async def paused() -> Any:
         runs = [r async for r in harness.runs.iterate(agent_id="chat", thread_id=THREAD)]
@@ -816,17 +818,18 @@ async def asked_in_the_chat(harness: Harness) -> Any:
     await until(paused)
     found = await paused()
     record = await harness.runs.get(found.run_id)
-    assert record is not None and background.NOTIFIED in record.metadata
+    assert record is not None and record.awaiting is not None
+    assert record.awaiting.payload["subagent"]["background"] is True
     return record
 
 
 async def test_an_approval_inside_the_task_is_asked_through_the_chat(
     harness: Harness,
 ) -> None:
-    """The task's call that asks a person pauses its run (``waiting``); the chat, idle, asks
-    it in a turn of its own — as a sub-agent's question is asked through its parent, the
-    interrupt naming the task — and the answer resumes the task, whose result then comes back
-    to the chat."""
+    """The task's call that asks a person pauses its run (``waiting``); the chat asks it — in a
+    turn of its own when idle, else in the turn at work that reads it first — as a sub-agent's
+    question is asked through its parent, the interrupt naming the task; and the answer resumes
+    the task, whose result then comes back to the chat."""
     # how many model turns tell the two outcomes depends on when the task ends: enough of them
     model = Model(turns=[PUBLISH, "Started.", *["Noted."] * 6])
     agent = publishing(harness, model)
@@ -845,9 +848,11 @@ async def test_an_approval_inside_the_task_is_asked_through_the_chat(
     ended = await harness.runs.get(task.run_id)
     assert ended is not None and ended.output == "DONE: published tides"
     await until(lambda: _all_final(harness))
-    # the model was told both outcomes: the question first, then the result
+    # the model was told the result; the question too where it was told before it was asked
+    # (a turn of the chat's own, whose input it is), never once it was asked and answered
     statuses = [u["status"] for u in told(model.seen[-1])]
-    assert statuses == ["waiting", "success"]
+    own = background.NOTIFIED in asking.metadata
+    assert statuses == (["waiting", "success"] if own else ["success"]), (own, statuses)
 
 
 async def test_an_answer_reaching_a_server_with_no_room_leaves_the_question_the_tasks(
