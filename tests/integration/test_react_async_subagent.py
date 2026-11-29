@@ -649,8 +649,8 @@ async def test_a_with_memory_the_start_in_the_history_is_not_marked_out_of_date(
     await say(agent, "are you sure?")
     kept = tool_results(model.seen[4])
     assert kept[0] == started and len(server.runs) == 1
-    assert kept[1].startswith("[out of date: call check_async_task again for the current value]")
-    # and the context's note on out-of-date values names the check alone
+    assert '"status": "running"' in kept[1] and not kept[1].startswith("[")  # as it was
+    # and the context's note on earlier values names the check alone
     assert "The values check_async_task returned in earlier turns" in str(model.seen[4])
 
 

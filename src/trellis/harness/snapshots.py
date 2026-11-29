@@ -5,12 +5,14 @@ conversation that replays it in a later turn says so.
   record of the call (``Said.facts``, :data:`FETCHED`), which the run writes with its turn
   (``pipeline._with_facts``) and the memory service's steps list shows on the call's line. A
   result's own text is never stamped with it.
-* **out of date** — a tool's data is live unless it declares otherwise (``tools.base.max_age``:
-  0 by default, ``max_age`` seconds, or none for ``freshness="static"`` reference data), so an
-  earlier result replayed past that age — of a call that returned a value: a failed call has
-  none — says it is out of date (:data:`STALE`), the run's
-  context says the same in one line naming the tool (:func:`note`), and the tool stays offered
-  — the model fetches the value again instead of answering from the old one. Memory is never
+* **earlier values** — a tool's data is live unless it declares otherwise
+  (``tools.base.max_age``: 0 by default, ``max_age`` seconds, or none for
+  ``freshness="static"`` reference data), so where a conversation replays an earlier result
+  past that age — of a call that returned a value: a failed call has none — the run's context
+  says what the harness knows of it in one line naming the tool (:func:`note`): read in an
+  earlier turn, current then, it may have changed. No result is stamped, nothing says a value
+  is out of date or asks for a call, and the tool stays offered: the model decides what the
+  question needs. Memory is never
   the source of a tool's data; a repeated call is served from an earlier one only within its
   own model step (``tools.bridge.same``) and run (the journal), never across turns.
 * **today** — the dates all of these carry mean something only against the day it is, which
@@ -21,7 +23,6 @@ conversation that replays it in a later turn says so.
 
 from __future__ import annotations
 
-import dataclasses
 import re
 from collections.abc import Callable, Iterable, Sequence
 from datetime import UTC, datetime
@@ -34,8 +35,6 @@ from trellis.harness.history import Said, Speaker
 #: stays current (seconds; absent for a tool whose data is static).
 FETCHED: Final = "fetched"
 MAX_AGE: Final = "max_age"
-#: The line a replayed result past its tool's max age starts with.
-STALE: Final = "[out of date: call {tool} again for the current value]"
 #: What the context says of the tools whose earlier results are past their age — on a thread
 #: its framework keeps (a graph's checkpointer), the one word on them: no result is marked.
 #: What the harness knows, and no more: the values were read in an earlier turn, current then,
@@ -103,30 +102,28 @@ def today(runtime: Any) -> str:
 def out_of_date(
     history: Sequence[Said], max_age: Callable[[str], float | None]
 ) -> tuple[list[Said], list[str]]:
-    """``history`` with each tool result whose recorded fetch time (``Said.facts``,
-    :data:`FETCHED`) is past its tool's ``max_age`` (seconds; ``None``: the tool did not say)
-    starting with :data:`STALE` — its age, where ``max_age`` cannot say, the one its call's
-    record says (:data:`MAX_AGE`) —, and those tools, in the order met. The result of a call that
-    failed (its recorded status) is left as it is: it returned no value to be out of date."""
+    """``history`` as it is — no result is stamped: the run's context names the tools
+    (:func:`note`) — and the tools of the results whose recorded fetch time (``Said.facts``,
+    :data:`FETCHED`) is past their tool's ``max_age`` (seconds; ``None``: the tool did not say;
+    where ``max_age`` cannot say, the age its call's record says: :data:`MAX_AGE`), in the order
+    met. The result of a call that failed (its recorded status) is not counted: it returned no
+    value."""
     from trellis.harness.tools.base import FAILED  # noqa: PLC0415 - the tools import this
 
     at = now()
     tools = {c.id: c.name for m in history for c in m.tool_calls}
     stale: dict[str, None] = {}
 
-    def one(m: Said) -> Said:
+    for m in history:
         tool = tools.get(m.tool_call_id or "") if m.role is Speaker.TOOL else None
         facts = m.facts or {}
         when = None if facts.get("status") in FAILED else _parsed(facts.get(FETCHED))
         # what the run says of the tool now, else what its call's record says it declared
         limit = None if tool is None else _first(max_age(tool), facts.get(MAX_AGE))
         if tool is None or when is None or limit is None or (at - when).total_seconds() <= limit:
-            return m
+            continue
         stale[tool] = None
-        return dataclasses.replace(m, content=f"{STALE.format(tool=tool)}\n{m.content}")
-
-    marked = [one(m) for m in history]
-    return marked, list(stale)
+    return list(history), list(stale)
 
 
 def _first(said: float | None, recorded: object) -> float | None:
@@ -172,7 +169,6 @@ __all__ = [
     "FETCHED",
     "MAX_AGE",
     "NOTE",
-    "STALE",
     "TIME",
     "declared_max_age",
     "note",

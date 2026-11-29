@@ -220,7 +220,7 @@ async def test_an_earlier_live_value_in_the_thread_reads_as_out_of_date(
     )  # fmt: skip
     items = await MemorySession(runtime).get_items()  # type: ignore[arg-type]
     told = next(i["output"] for i in items if i.get("type") == "function_call_output")
-    assert told == f"{snapshots.STALE.format(tool='stock')}\n40"
+    assert told == "40"  # as it was: the run's context names the tool, no result is stamped
     assert runtime.offered == {"other", "stock"}
 
 

@@ -67,8 +67,8 @@ class MemorySession:
             said = await thread(self.runtime)
         except DependencyUnavailableError as exc:
             said = await _from_run_store(self.runtime, exc)
-        # an earlier value of a live tool is out of date, as the memory window's replay says,
-        # and its tool stays offered: the model fetches it again
+        # an earlier value of a live tool may have changed (the run's context says so: no
+        # result is stamped), and its tool stays offered
         said, stale = snapshots.out_of_date(
             said, lambda name: snapshots.declared_max_age(self.runtime, name)
         )

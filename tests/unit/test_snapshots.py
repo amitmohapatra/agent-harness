@@ -39,10 +39,9 @@ def test_a_replayed_result_past_its_tools_max_age_is_out_of_date(clock: list[dat
     clock[0] = T0 + timedelta(seconds=30)
     assert snapshots.out_of_date(history, ages.get) == (history, [])  # within its age
     clock[0] = T0 + timedelta(hours=1)
-    marked, stale = snapshots.out_of_date(history, ages.get)
+    replayed, stale = snapshots.out_of_date(history, ages.get)
     assert stale == ["get_stock"]
-    assert marked[2].content == snapshots.STALE.format(tool="get_stock") + "\n40"
-    assert "2026-10-30" not in marked[2].content  # the fetch time is the run record's to say
+    assert replayed == history  # named in the note, never stamped
     assert snapshots.out_of_date(history, {}.get) == (history, [])  # no age declared
     assert snapshots.note(stale) is not None and "get_stock" in str(snapshots.note(stale))
     assert snapshots.note([]) is None
@@ -74,10 +73,10 @@ def test_a_failed_call_has_no_value_to_be_out_of_date(clock: list[datetime], sta
     )
     clock[0] = T0 + timedelta(hours=1)
     assert snapshots.out_of_date(failed, {"get_stock": 0.0}.get) == (failed, [])
-    marked, stale = snapshots.out_of_date(failed + turn(call="c2"), {"get_stock": 0.0}.get)
+    both = failed + turn(call="c2")
+    replayed, stale = snapshots.out_of_date(both, {"get_stock": 0.0}.get)
     assert stale == ["get_stock"]  # the call that returned 40 still is
-    assert marked[2].content == "Error: the warehouse is down"
-    assert marked[6].content == snapshots.STALE.format(tool="get_stock") + "\n40"
+    assert replayed == both  # nothing stamped, the failed result least of all
 
 
 def test_a_tools_declared_age_is_read_from_the_run() -> None:

@@ -147,7 +147,9 @@ async def test_with_memory_off_react_replays_an_earlier_turns_tool_results(
         assert "21 days" not in sent
         return
     assert "21 days" in sent  # the tool result behind the answer
-    assert json.dumps(snapshots.STALE.format(tool="supplier"))[1:-1] in sent  # live data
+    # live data: its result as it was, its tool named after the question
+    assert json.dumps(str(snapshots.note(["supplier"])))[1:-1] in sent
+    assert '"[' not in sent  # no result is stamped
     roles = [m["role"] for m in model.requests[-1]["messages"]]
     assert roles[1:] == ["user", "assistant", "tool", "assistant", "user"], roles
     # and the question says so, after it, as a thread the framework keeps is told it: without

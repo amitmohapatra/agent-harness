@@ -234,7 +234,9 @@ fetched and may have changed since.", `snapshots.NOTE`), and it tells the model 
 again; the tool stays offered. A thread the framework keeps (a graph's checkpointer) no longer
 marks each such result ("[{tool}'s result from an earlier turn: out of date ... call {tool}
 again for the current value]", `snapshots.EARLIER`, removed): the line with the question is the
-one word on them. `list_skills` and `load_skill` (a run
+one word on them. In those runs the mark was memory's replay stamp, which the run store's replay
+uses too (`snapshots.STALE`: "[out of date: call bin_count again for the current value]"); it is
+removed as well: a replayed result is sent as it was, and the line names its tool. `list_skills` and `load_skill` (a run
 reads the skills it pinned), `ask_user` (what the user answered) and `read_file` and
 `query_result` reading a kept result declared nothing, so they were live: they now declare
 `freshness="static"`, and their earlier results are sent as they were and named in no line. A

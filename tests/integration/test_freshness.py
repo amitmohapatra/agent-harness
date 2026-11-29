@@ -134,7 +134,7 @@ async def test_a_replayed_result_says_which_tool_fetched_it_and_when(
     assert stored[0]["content"] == "40"
     facts = stored[0]["custom_metadata"]["run_record"]
     assert facts["fetched"] == "2026-10-30T09:00:00Z" and facts["max_age"] == 0.0
-    assert told == snapshots.STALE.format(tool="get_stock") + "\n40"
+    assert told == "40"  # as it was: no result is stamped
     # live by default: the question says when to call it again
     assert str(snapshots.note(["get_stock"])) in question(model.requests[-1])
 
@@ -175,7 +175,7 @@ async def test_a_live_value_past_its_max_age_is_fetched_again(
     asked = model.requests[2]  # the second turn's first request
     [told] = replayed(asked)
     assert told.endswith("40") and "2026-10-30" not in told  # the fetch time: the run record's
-    assert ("out of date" in told) is stale
+    assert told == "40"  # as it was, whatever its age: the question names its tool
     # said after the question, not in the context before it (``snapshots.parted``)
     assert (str(snapshots.note(["get_stock"])) in question(asked)) is stale
     assert snapshots.NOTE.split("{", 1)[0] not in context(asked)
@@ -538,9 +538,8 @@ async def test_a_run_with_memory_on_whose_model_calls_the_harness_cannot_see_is_
     memory_harness: Harness, framework: str, tmp_path: Any, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """Memory on, a run's transcript is kept in memory's thread only, not the run store: OpenAI
-    Agents (its session replays the thread, a live result past its age marked
-    ``snapshots.STALE``) and a graph built by hand were told nothing of which tools' earlier
-    results are out of date (``freshness-03``: OpenAI reused the old stock). The question
+    Agents (its session replays the thread) and a graph built by hand were told nothing of
+    which tools' earlier results may have changed (``freshness-03``: OpenAI reused the old stock). The question
     says it (``snapshots.note``), once; a turn after none of them is told nothing."""
     from tests.support.adapters import BUILDERS
 
@@ -557,9 +556,7 @@ async def test_a_run_with_memory_on_whose_model_calls_the_harness_cannot_see_is_
     monkeypatch.setattr(snapshots, "now", at(FETCHED + timedelta(hours=1)))
     await agent.run("reorder qty for it?", user="u1", thread=THREAD)
     sent = _sent(model)
-    if framework == "openai_agents":
-        assert snapshots.STALE.format(tool="get_stock") in sent, sent
-    assert sent.count(note) == 1, sent
+    assert sent.count(note) == 1, sent  # the one word on it: no result is stamped
 
 
 #: the memory service's reads of a conversation's thread one turn makes, by adapter, as
@@ -617,17 +614,16 @@ async def test_a_tool_the_graph_binds_itself_has_its_age_recorded_and_read_back(
     assert stored[-2]["custom_metadata"]["run_record"]["max_age"] == 0.0
     monkeypatch.setattr(snapshots, "now", at(FETCHED + timedelta(hours=1)))
     said = [said_of({**m, **m.get("custom_metadata", {})}) for m in stored]
-    marked, stale = snapshots.out_of_date(said, lambda name: None)  # the run cannot say
-    assert stale == ["get_stock"]
-    assert str(marked[-2].content).startswith(snapshots.STALE.format(tool="get_stock"))
+    replayed, stale = snapshots.out_of_date(said, lambda name: None)  # the run cannot say
+    assert stale == ["get_stock"] and replayed == said  # named, never stamped
 
 
 # --------------------------------------------------------------------------- what is said
-#: The targets whose next turn's request the harness marks, and how: ``ReAct`` (alone, or on
-#: Deep Agents) is replayed its earlier turns by the harness (memory's window, else the run
-#: store's), stamped where they are read (``snapshots.STALE``); a ``create_agent`` graph keeps
-#: its own thread (a checkpointer), whose results are not marked: its question names them.
-MARKS = {"react": snapshots.STALE, "react-deep": snapshots.STALE, "graph": None}
+#: The targets whose next turn's question names an earlier live result: ``ReAct`` (alone, or
+#: on Deep Agents), replayed its earlier turns by the harness (memory's window, else the run
+#: store's); a ``create_agent`` graph, which keeps its own thread (a checkpointer). No result
+#: is marked on any.
+MARKS: dict[str, str | None] = {"react": None, "react-deep": None, "graph": None}
 #: How the line naming the tools whose earlier values may have changed starts.
 NOTED = snapshots.NOTE.split("{", 1)[0]
 #: What the counting turn reads: a skill (reference data), then a bin's count (live).
@@ -785,9 +781,6 @@ async def test_a_replayed_failed_call_is_named_in_no_second_line(
         await agent.run("Which tools did you call?", user="u1", thread=THREAD)
     stock, price = tool_results(model.seen[1])
     assert "the price list is down" in price
-    assert tool_results(model.seen[2]) == [
-        f"{snapshots.STALE.format(tool='get_stock')}\n{stock}",
-        price,  # no value: nothing to call again
-    ]
+    assert tool_results(model.seen[2]) == [stock, price]  # as they were
     said = "\n".join(str(m.content) for m in model.seen[2])
     assert said.count(NOTED) == 1 and str(snapshots.note(["get_stock"])) in said

@@ -1478,8 +1478,8 @@ class Agent:
         conversation's earlier turns from the run store (``conversation.earlier``: each one's
         question and answer; whole — its tool calls and their results too, as kept here — for a
         target that takes messages and fits each request to a known window: ``ReAct``'s
-        ``FitWindow`` and clearing, a result past its tool's age marked out of date as memory's
-        window marks it, and the context saying so in one line: ``snapshots.note``) — only
+        ``FitWindow`` and clearing, and the context naming the tools of the results past their
+        age in one line, as memory's window is named: ``snapshots.note``) — only
         where nothing else keeps them (ADR 0005): not where the
         framework keeps its own thread (a checkpointer, a session of the run's, a conversation
         on OpenAI's servers) or continues the session it kept for the conversation's last turn

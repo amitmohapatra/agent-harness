@@ -997,14 +997,13 @@ def _earlier(
     """The live tools of the run (``max_age`` 0: their values change) whose results
     ``messages`` (a thread the framework keeps, as the model is sent it) hold from before the
     run's question (:func:`_asked_at`): the question names them (:func:`_stale_noted`), and no
-    result is marked — one line says what the harness knows of them all. A result already
-    stamped (a memory window's replay), or of a tool whose value stays current a while (its
-    age is not known here) or for good, is not counted; nor is the result of a call that
-    failed or was stopped before it came back: it returned no value. A run whose earlier turns
-    the harness replayed itself (``Runtime.history``: memory's window, the run store's turns)
-    is left whole: the replay marked and named them where it knew when each was fetched
-    (``snapshots.out_of_date``) — marked here again, a replayed result it left (a failed call,
-    whose message no longer says so) was named in a second note."""
+    result is marked — one line says what the harness knows of them all. A result of a tool
+    whose value stays current a while (its age is not known here) or for good is not counted;
+    nor is the result of a call that failed or was stopped before it came back: it returned no
+    value. A run whose earlier turns the harness replayed itself (``Runtime.history``:
+    memory's window, the run store's turns) counts none: the replay named them where it knew
+    when each was fetched (``snapshots.out_of_date``) — counted here again, a replayed result it
+    left (a failed call, whose message no longer says so) was named in a second note."""
     if runtime.history:
         return set()
     asked = _asked_at(messages)
@@ -1023,10 +1022,9 @@ def _earlier(
         if not isinstance(m, ToolMessage) or not isinstance(m.content, str) or m.status == "error":
             continue
         tool = called.get(m.tool_call_id) or m.name or ""
-        marked = m.content.startswith(snapshots.STALE.format(tool=tool))  # memory's replay
         # a tool the graph binds itself is its request's (a harness tool it converted is in
         # neither the toolbox nor the graph's own: ``LangGraphAdapter.native``), recorded above
-        if marked or snapshots.declared_max_age(runtime, tool) != 0:
+        if snapshots.declared_max_age(runtime, tool) != 0:
             continue
         stale.add(tool)
     return stale
@@ -1776,8 +1774,8 @@ class HarnessTools(AgentMiddleware):
             harness = self._tools[runtime] = self._converted(runtime)
         _PAGED.add(runtime)
         # a thread the framework keeps: the question names the tools of its earlier turns'
-        # live values, and they stay offered (the memory window's replay is stamped where it
-        # is read)
+        # live values, and they stay offered (a memory window's replay is named where it is
+        # read)
         request, stale = _earlier_noted(runtime, request)
         if stale and runtime.offered is not None:
             runtime.offered |= stale
