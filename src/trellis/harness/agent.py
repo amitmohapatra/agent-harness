@@ -1852,7 +1852,7 @@ class Agent:
         ``conversation.earlier``): their earlier turns with memory off, and with memory on
         which tools' earlier results are out of date (:meth:`earlier_noted`)."""
         memory = runtime.run_memory
-        chats.ran(runtime)  # its tool calls, for its conversation's later turns to be told
+        await chats.ran(runtime)  # its tool calls, for its conversation's later turns to be told
         if not messages:
             return
         if runtime.parent is None and runtime.conversation != runtime.run_id:

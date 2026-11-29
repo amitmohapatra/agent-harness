@@ -119,6 +119,29 @@ asked again at the same cost. The harness:
 
 Needs `trellis-memory` 0.6.18 or later (the dependency's floor is raised).
 
+### Fixed: with memory off, a later turn is told every step, the approvals and how a turn ended
+
+With memory off, an agent that keeps no session of its own (ReAct, ReAct on Deep Agents, a Deep
+Agents or `create_agent` graph without its own checkpointer, OpenAI Agents without a session)
+is sent the conversation's earlier turns under `## This conversation`. Three questions it could
+not answer, found on a real model:
+
+- **Steps past the 12th were a count.** After a 24-step workflow, "which tools did you call
+  and how many steps?" was answered "12 steps and 13 more that I can't see". Every step is
+  said now, within the list's own budget (`chats.facts_budget`): past it the oldest turns'
+  steps are shortened first, each saying how many it left out. `chats.MAX_STEPS` and
+  `MORE_STEPS` are gone.
+- **Approvals were never said.** "At which step did you need my approval?" was answered
+  "none". A step a person approved, or rejected, now says so, from the run store's answered
+  approvals; no person is named.
+- **An unfinished turn was its question alone.** After a cancelled audit, "did my audit
+  finish?" started the audit again. A turn that was cancelled, failed or ran out of time is
+  now listed with its steps and how it ended, the step it cut short said as not completed (a
+  failed or timed-out turn's question is still not replayed).
+
+No framework's tools, loop, session or summarization change: this is text in the context the
+harness already sends.
+
 ### Changed: skills are given to the harness, one way, and reach every adapter
 
 - **One way:** `Harness(skills=src)` for every agent, the same parameter on

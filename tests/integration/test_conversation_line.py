@@ -44,7 +44,7 @@ from trellis.harness.agent import Agent
 from trellis.harness.agui.events import AGUIEventType
 from trellis.harness.agui.translate import translate
 from trellis.harness.bounded import LRU
-from trellis.harness.conversation import earlier
+from trellis.harness.conversation import ENDED, earlier
 from trellis.harness.identity import conversation_key
 from trellis.harness.line import Followers, Line
 from trellis.harness.runlog import RunLog
@@ -1084,11 +1084,12 @@ async def test_perf1_runs_waiting_behind_runs_elsewhere_follow_few_streams_and_s
     await runs.aclose()
 
 
-async def test_perf6_a_turn_reads_its_earlier_turns_in_three_listings_however_many_wait(
+async def test_perf6_a_turn_reads_its_earlier_turns_in_one_listing_an_ending_however_many_wait(
     servers: tuple[Harness, Harness],
 ) -> None:
     """PERF-6: a turn with 1,000 newer messages of its chat waiting reads the earlier turns
-    with one listing a status (answered, cut short, cancelled), never paging past the waiting
+    with one listing a status (answered, cut short, cancelled — and failed or out of time, which
+    the list of earlier turns says: ``conversation.ENDED``), never paging past the waiting
     ones."""
     runs = servers[0].runs
     log: Log = []
@@ -1120,7 +1121,7 @@ async def test_perf6_a_turn_reads_its_earlier_turns_in_three_listings_however_ma
     )
     said = await earlier(runtime)  # type: ignore[arg-type]
     assert [s.content for s in said] == ["first", "re: first"]
-    assert len(listings) <= 3 and None not in listings
+    assert len(listings) <= len(ENDED) and None not in listings
 
 
 async def test_arch5_a_chats_turn_nobody_ever_held_is_ended_and_frees_the_line(

@@ -389,8 +389,13 @@ Every run of a conversation, on every adapter, memory on or off, is told under
   while they fit the context's part memory has with memory on (its latest, where older ones
   are past either): its question,
   when it was asked, and its tool calls with how each ended — from the run's journal where it
-  ran in this process, else from its event log in agent-runs. With memory on, memory's
-  context carries the conversation and the steps behind its answers.
+  ran in this process, else from its event log in agent-runs. Every step is said, within the
+  list's budget and never cut by a count: past the budget the oldest turns' steps are
+  shortened first, each saying how many it left out. A step a person approved or rejected
+  says so (the run store's answered approvals, no person named); a turn that was cancelled,
+  failed or ran out of time is listed with its steps and how it ended, a step it cut short
+  said as not completed. With memory on, memory's context carries the conversation and the
+  steps behind its answers.
 
 So "what was my previous question?", "is this my first question here?", "when did I ask
 that?" and "what steps did you follow?" are answered from what was recorded, never from a

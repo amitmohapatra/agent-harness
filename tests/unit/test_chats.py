@@ -1,9 +1,11 @@
 """``chats`` at its edges: a store or memory that cannot say, a turn nothing recorded the steps
-of, a long conversation, a notification's turn, an event log read in part."""
+of, a long conversation, a notification's turn, an event log read in part, a person's decisions
+read a page at a time, a list past its budget."""
 
 from __future__ import annotations
 
-from collections.abc import AsyncIterator
+from collections.abc import AsyncIterator, Sequence
+from datetime import UTC, datetime
 from types import SimpleNamespace
 from typing import Any
 
@@ -12,12 +14,16 @@ import pytest
 from tests.support.memory import FakeMemoryService
 from tests.support.runlog import LoggedRuns
 from trellis import Harness, Runtime, Settings
-from trellis.contracts import RunEvent, RunEventType, RunStatus
+from trellis.contracts import InterruptDecision, RunEvent, RunEventType, RunStatus, ToolStatus
 from trellis.harness import chats, conversation
 from trellis.harness.bounded import LRU
 from trellis.harness.history import Said, Speaker
 from trellis.harness.runs import LocalRuns
+from trellis.harness.tools.bridge import CUT
 from trellis.runs import RunEventEntry
+
+#: What the run's end says of a call it cut short (its result: no output of its own).
+CUT_SHORT = CUT["cancelled"].format(tool="audit")
 
 
 def _reader(seen: list[str | None]) -> Any:
@@ -118,9 +124,18 @@ def _entry(n: int, kind: RunEventType, call: str, **data: Any) -> RunEventEntry:
 
 
 class _Log(LoggedRuns):
-    def __init__(self, entries: list[RunEventEntry] | None) -> None:
+    def __init__(self, entries: list[RunEventEntry] | None, decided: Sequence[Any] = ()) -> None:
         super().__init__()
         self.entries = entries
+        self.decided = list(decided)
+
+    async def resolutions(  # type: ignore[override]
+        self, run_id: str, *, cursor: str | None = None, limit: int = 50, tenant: str | None = None
+    ) -> Any:
+        """Each answered interrupt a page of its own: the pages are read to the last."""
+        at = int(cursor or 0)
+        more = str(at + 1) if at + 1 < len(self.decided) else None
+        return SimpleNamespace(items=self.decided[at : at + 1], next_cursor=more)
 
     async def stream_events(  # type: ignore[override]
         self, run_id: str, *, after: int = 0, tenant: str | None = None
@@ -131,7 +146,18 @@ class _Log(LoggedRuns):
             yield entry
 
 
+def _decision(tool: str | None, decision: InterruptDecision, **args: Any) -> Any:
+    """An answered interrupt as the run store keeps it (``resolutions``)."""
+    call = None if tool is None else SimpleNamespace(tool=tool, args=args)
+    return SimpleNamespace(
+        interrupt=SimpleNamespace(tool_call=call), resolution=SimpleNamespace(decision=decision)
+    )
+
+
 async def test_an_event_log_read_in_part_says_what_it_holds_and_one_unread_nothing() -> None:
+    """A call with no result is said not completed, and so is one the run's end cut short (its
+    result the harness's note of it); a person's decisions are read a page at a time, an
+    answered question that approves no call left out."""
     entries = [
         _entry(0, RunEventType.TOOL_CALL_ARGS, "c0", args={"x": 1}),  # a call it never started
         _entry(1, RunEventType.TOOL_CALL_START, "c1", tool="stock"),
@@ -139,9 +165,26 @@ async def test_an_event_log_read_in_part_says_what_it_holds_and_one_unread_nothi
         _entry(3, RunEventType.TOOL_CALL_ARGS, "c2"),
         _entry(4, RunEventType.TOOL_CALL_RESULT, "c2", status="error"),
         _entry(5, RunEventType.TOOL_CALL_RESULT, "c9", status="ok"),
+        _entry(6, RunEventType.TOOL_CALL_START, "c3", tool="pay"),
+        _entry(7, RunEventType.TOOL_CALL_RESULT, "c3", status="rejected"),
+        _entry(8, RunEventType.TOOL_CALL_START, "c4", tool="audit"),
+        _entry(9, RunEventType.TOOL_CALL_RESULT, "c4", status="cancelled", output=CUT_SHORT),
+        _entry(10, RunEventType.TOOL_CALL_START, "c5", tool="slow"),
+        _entry(11, RunEventType.TOOL_CALL_RESULT, "c5", status="timeout", output="slow: 30 s"),
     ]
-    runtime = _runtime(harness=SimpleNamespace(runs=_Log(entries)))
-    assert await chats.steps_of(runtime, "r") == ("stock()", "price() error")
+    decided = [
+        _decision(None, InterruptDecision.ANSWER),  # a question it asked: no call
+        _decision("price", InterruptDecision.APPROVE),
+        _decision("pay", InterruptDecision.REJECT),
+    ]
+    runtime = _runtime(harness=SimpleNamespace(runs=_Log(entries, decided)))
+    assert await chats.steps_of(runtime, "r") == (
+        f"stock() {chats.NOT_COMPLETED}",
+        f"price() error ({chats.APPROVED})",
+        f"pay() rejected ({chats.REJECTED})",
+        f"audit() {chats.NOT_COMPLETED}",
+        "slow() timeout",  # the tool's own time limit: it ended
+    )
     unread = _runtime(harness=SimpleNamespace(runs=_Log(None)))
     assert await chats.steps_of(unread, "r") is None
 
@@ -197,24 +240,82 @@ async def test_memorys_marks_say_which_message_is_another_conversations_and_when
 
 
 @pytest.mark.parametrize(
-    ("steps", "done"),
+    ("steps", "shown", "done"),
     [
-        (tuple(f"s{n}() ok" for n in range(12)), "; ".join(f"s{n}() ok" for n in range(12))),
+        (tuple(f"s{n}() ok" for n in range(30)), None, "; ".join(f"s{n}() ok" for n in range(30))),
         (
             tuple(f"s{n}() ok" for n in range(30)),
-            "; ".join(f"s{n}() ok" for n in range(12)) + "; and 18 more",
+            12,
+            "; ".join(f"s{n}() ok" for n in range(12)) + "; 18 steps left out here for space",
         ),
-        ((), "no tool calls"),
-        (None, "steps not recorded here"),
+        (tuple(f"s{n}() ok" for n in range(30)), 0, "30 steps left out here for space"),
+        ((), None, "no tool calls"),
+        (None, None, "steps not recorded here"),
     ],
 )
-def test_a_turn_says_at_most_its_first_twelve_steps_then_how_many_more(
-    steps: tuple[str, ...] | None, done: str
+def test_a_turn_says_all_its_steps_or_its_first_ones_and_how_many_are_left_out(
+    steps: tuple[str, ...] | None, shown: int | None, done: str
 ) -> None:
-    """One turn's steps take at most about 600 tokens: its first ``MAX_STEPS`` in order, then
-    the count of the rest — whatever source they were read from (joined in ``said``)."""
-    from datetime import UTC, datetime
-
-    turn = chats.EarlierTurn("q", datetime(2026, 11, 29, 9, 0, tzinfo=UTC), steps)
+    """A turn's steps are all said — never cut by a count — unless the list shortened it for
+    space (``shown``: :func:`chats._within`), then its first ones and how many it left out —
+    whatever source they were read from (joined in ``said``)."""
+    turn = chats.EarlierTurn("q", datetime(2026, 11, 29, 9, 0, tzinfo=UTC), steps, shown=shown)
     said = chats.said(chats.Facts(first=False, turns=(turn,)), "UTC")
     assert said.splitlines()[-1].endswith(f'"q": {done}'), said
+
+
+def test_a_rejected_call_with_no_step_and_none_decided_before_it_is_said_last() -> None:
+    """A rejected call never ran: where the journal keeps the run's calls it has no step, and
+    with no decided call before it, it is said after the steps; a call approved with changes
+    is not the call made (its arguments differ): nothing is said of it."""
+    steps = [chats._Step("stock", {}, "ok"), chats._Step("price", {}, "ok")]
+    decided = [
+        ("pay", {"amount": 5}, InterruptDecision.EDIT),
+        ("pay", {"amount": 6}, InterruptDecision.REJECT),
+    ]
+    found = chats._decided(steps, decided)
+    assert [chats._said(s) for s in found] == [
+        "stock() ok",
+        "price() ok",
+        f"pay(amount=6) rejected ({chats.REJECTED})",
+    ]
+
+
+class _NoResolutions(LocalRuns):
+    """A run store that cannot list a run's answered interrupts now."""
+
+    async def resolutions(self, run_id: str, **given: Any) -> Any:  # type: ignore[override]
+        raise ConnectionError("the run store is not there now")
+
+
+async def test_a_resumed_runs_steps_are_kept_without_decisions_the_store_cannot_say() -> None:
+    call = SimpleNamespace(tool="pay", args={"amount": 5})
+    runtime = _runtime(
+        harness=SimpleNamespace(runs=_NoResolutions()),
+        run_id="r",
+        attempt=2,
+        cut=[("audit", {"part": 3})],
+        replay=SimpleNamespace(
+            journal=SimpleNamespace(trajectory=[(call, SimpleNamespace(status=ToolStatus.OK))])
+        ),
+    )
+    await chats.ran(runtime)
+    assert runtime.agent.results.steps["r"] == (
+        "pay(amount=5) ok",
+        f"audit(part=3) {chats.NOT_COMPLETED}",
+    )
+
+
+def test_a_list_past_its_budget_with_every_step_left_out_leaves_out_its_oldest_turns() -> None:
+    """Shortening every turn's steps is not enough: the oldest turns are left out, the newest
+    always said (a list with no gap) — the list within its budget."""
+    at = datetime(2026, 11, 29, 9, 0, tzinfo=UTC)
+    # the oldest turn's steps not recorded here, the next with none: nothing to shorten
+    turns = [chats.EarlierTurn("q" * 200, at, None), chats.EarlierTurn("q" * 200, at, ())]
+    turns += [chats.EarlierTurn("q" * 200, at, ("s() ok",) * 40) for _ in range(6)]
+    budget = 200
+    said = chats._within(list(turns), budget, "UTC")
+    assert 0 < len(said) < len(turns)
+    assert all(turn.shown == 0 for turn in said[:-1] if turn.steps)
+    text = chats.said(chats.Facts(first=False, turns=said, latest=True), "UTC")
+    assert chats.tokens(text) <= budget, text

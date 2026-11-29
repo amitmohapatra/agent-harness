@@ -76,6 +76,10 @@ RESOLUTIONS_PAGE: Final = 50
 #: question is one too (an ``interrupt`` continues from it), with no answer.
 ANSWERED: Final = frozenset({RunStatus.SUCCESS, RunStatus.PARTIAL})
 ASKED: Final = ANSWERED | {RunStatus.CANCELLED}
+#: The endings of the turns the conversation's earlier turns are read for (:func:`ended`): those
+#: :data:`ASKED`, and a turn that failed or ran out of time — the list of earlier turns says its
+#: steps and how it ended (``chats``); a replay holds it not (no answer, nor a question replayed).
+ENDED: Final = ASKED | {RunStatus.ERROR, RunStatus.TIMEOUT}
 #: The ``RunStart.metadata`` key a run sent with ``mode="steer"`` keeps the run it was given
 #: to under (its answer is that run's: :func:`earlier` keeps it once).
 STEERED_INTO: Final = "steered_into"
@@ -248,7 +252,7 @@ async def earlier(
     ``Agent.caught_up``) — only the turns after the newest one among them are given, none
     when the newest is, or when none of the listed turns is among them (nothing says where
     they would go). A run with no conversation of its own, or a child run, has none."""
-    found = list((await ended(runtime)).turns)
+    found = [turn for turn in (await ended(runtime)).turns if turn.status in ASKED]
     if not found:
         return []
     conversation = runtime.conversation
@@ -313,11 +317,11 @@ class Ended:
 
 
 async def ended(runtime: Runtime) -> Ended:
-    """The conversation's earlier turns that ended asked (:data:`ASKED`), oldest first, that a
-    replay holds: those whose question and answer fit :func:`replay_budget`, from the newest
-    back (:func:`_fitted`'s first pass) — of this agent, tenant, user and thread, the run's own
-    and a child's left out; read once an attempt (``Runtime.turns``). A run with no
-    conversation of its own, or a child run, has none."""
+    """The conversation's earlier turns that ended (:data:`ENDED`: asked, failed or out of
+    time), oldest first, that a replay holds: those whose question and answer fit
+    :func:`replay_budget`, from the newest back (:func:`_fitted`'s first pass) — of this agent,
+    tenant, user and thread, the run's own and a child's left out; read once an attempt
+    (``Runtime.turns``). A run with no conversation of its own, or a child run, has none."""
     thread = runtime.thread
     if runtime.parent is not None or thread is None or thread == runtime.run_id:
         return Ended()
@@ -325,7 +329,7 @@ async def ended(runtime: Runtime) -> Ended:
         budget = replay_budget(runtime)
         found: list[Turn] = []
         older = False
-        for status in sorted(ASKED):
+        for status in sorted(ENDED):
             listed, more = await _asked(runtime, thread, status, budget)
             found += listed
             older |= more
@@ -342,7 +346,7 @@ async def held(runtime: Runtime, runs: Set[str]) -> bool:
     restarted) is not among them."""
     if not runs:
         return False
-    found = (await ended(runtime)).turns
+    found = [turn for turn in (await ended(runtime)).turns if turn.status in ASKED]
     return bool(found) and all(turn.run_id in runs for turn in found)
 
 
@@ -712,6 +716,7 @@ __all__ = [
     "ASKED",
     "EARLIER_PAGE",
     "EARLIER_TOKENS",
+    "ENDED",
     "INTERRUPTED",
     "STEERED_INTO",
     "WAITING",
