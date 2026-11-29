@@ -177,7 +177,9 @@ async def note(runtime: Runtime) -> str | None:
             lines = [k.line() for k in here[:NOTED]]
             if more > 0:
                 lines.append(f'- and {more} more: read_file(file_path="/files")')
-            return "\n".join([NOTE.format(now=when(snapshots.now().isoformat())), *lines])
+            # the instant the run started, as its day line says (``snapshots.today``): one now
+            now = runtime.started_at or snapshots.now()
+            return "\n".join([NOTE.format(now=when(now.isoformat())), *lines])
         chats = await store.folders(_user(runtime))
         return ELSEWHERE if set(chats) - {part(runtime.conversation)} else None
     except Exception as exc:

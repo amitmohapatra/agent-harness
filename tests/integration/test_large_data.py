@@ -27,7 +27,7 @@ from tests.support.models import Script, ScriptedChat
 from tests.support.planned import Call
 from tests.support.sandbox import FakeSandboxes
 from trellis import Harness, ReAct, sandbox, tool
-from trellis.contracts import RunEventType, RunStatus
+from trellis.contracts import RunEventType, RunStatus, ToolError
 from trellis.harness import middleware
 from trellis.harness.automatic import JournalBackend
 from trellis.harness.journal import content_key
@@ -372,11 +372,13 @@ async def test_a_tool_that_filters_on_its_own_side_answers_small_and_exact(
 
 async def test_the_harness_readers_answer_as_langchain_tools_too(harness: Harness) -> None:
     """``read_file`` and ``query_result`` as LangChain tools: what a tool node would run if one
-    held them (the harness answers their calls itself)."""
+    held them (the harness answers their calls itself). Outside a run there is nothing kept to
+    read, and they say so as every harness tool does (``h.harness_tools()`` hands them out)."""
     from trellis.harness import middleware as ours
 
-    said = await ours.READERS["query_result"].ainvoke({"file_path": "/x", "sql": "SELECT 1"})
-    assert said == "Error: File '/x' not found"  # outside a run, nothing is kept
+    for name, args in (("query_result", {"sql": "SELECT 1"}), ("read_file", {})):
+        with pytest.raises(ToolError, match=f"{name} is a trellis tool: it runs inside a Harness"):
+            await ours.READERS[name].ainvoke({"file_path": "/x", **args})
 
 
 # --------------------------------------------------------------------------- joins (50,000 rows)

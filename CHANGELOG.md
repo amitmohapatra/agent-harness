@@ -5,12 +5,42 @@ tested with are in [docs/versioning.md](docs/versioning.md).
 
 ## 0.7.0 — any provider: one route strategy, an auth strategy, a model's profile (unreleased)
 
+### Fixed: a read of a kept result is a step of the run; a graph built by hand gets the readers
+
+- **`read_file` and `query_result` calls are recorded** as the run's tool calls on every
+  adapter (`tools.results.recorded`, the one place): on its stream (`TOOL_CALL_*`), on its
+  trajectory (the steps a later turn is told) and in memory's record of its calls. Before, an
+  answer computed with `query_result` showed no such step to a UI, an audit or "what steps
+  did you follow?". Each call is on the stream once, under the model's id of the call (its
+  result's id the one it has in the transcript, as any tool's), and counted; a reader's
+  `Error` is a failed call there, on the trajectory and in memory (`results.failed`, the one
+  place that judges it), so the run record's evidence no longer guesses it from the text. A
+  read: nothing asks first, and nothing is journaled for a resume.
+- **`h.harness_tools()` gives the readers** too; a hand-built graph that binds them has its
+  large results kept for them, as the middleware keeps them. Before, it got a result it could
+  not read. A hand-built graph that binds none of a part of what this harness hands out (its
+  gateway's MCP tools, its memory tools, the schedule tools) is told so once at its first
+  run, naming only what it lacks and the fix; nothing is bound for the developer.
+- **One "now" reaches a request:** the files note says the run's start, as the day line does
+  (it said the minute it was built).
+- **A framework's own state tool calls are recorded** (Deep Agents' files on the graph's state
+  and `write_todos`, in `ReAct`, `create_agent` and Deep Agents): each once, as the run's call
+  — on its stream, a step, in memory's record — with its real status, never governed or
+  journaled; a resumed run records each once. Before, they left no record, and a read of a
+  file the graph holds had no status in memory's run record. Four tests that stated the old
+  rule (a state call is no call of the run) now state the new one.
+- **A turn says at most 12 of its steps** in "This conversation" (`chats.MAX_STEPS`, about 600
+  tokens a turn), then how many more ("and 18 more").
+
 ### Added: the free-conversation set
 
-`python -m benchmark.cost.freeconv` asks a seeded English conversation of every need (a tool's
-figure, this chat, another chat, a correction, joined facts, a cause, a schedule, steps, source,
-the previous question, the skill used, a stale quote, when) on all seven adapters, memory on and
-off, scored by rule from the run's record and exact seeded values
+`python -m benchmark.cost.freeconv` asks, on all seven adapters with memory on and off, a
+seeded English chat of every need (a tool's figure, this chat, another chat, a correction,
+joined facts, a cause, a schedule, steps, source, the previous question, the skill used, a stale
+quote, when, a second open chat), three workflows with an approval, a schedule and a long job,
+and a platform conversation (an MCP server of the agent's own, a credential, a question, a
+rejected write, a large result, a document, a sub-agent, a cancel), scored by rule from the
+run's record and exact seeded values, with what memory attached and how much of it was useful
 ([docs/evaluation.md](docs/evaluation.md#free-conversation-set),
 [the plan](docs/eval/free-conversation.md)); `--scripted` proves every cell at zero cost.
 

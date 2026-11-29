@@ -56,7 +56,8 @@ def results(model: ScriptedChatModel) -> list[str]:
 async def test_they_are_the_memory_tools_the_schedule_tools_and_ask_user(
     harness: Harness, memory_harness: Harness
 ) -> None:
-    named = [*SCHEDULE_TOOLS, ASK_USER]
+    # and the readers of a result too large to read
+    named = [*SCHEDULE_TOOLS, ASK_USER, "read_file", "query_result"]
     assert [t.name for t in await harness.harness_tools()] == named
     assert [t.name for t in await memory_harness.harness_tools()] == [*MEMORY_TOOLS, *named]
 
@@ -137,7 +138,13 @@ async def test_the_gateways_mcp_tools_come_first_and_are_off_without_mcp() -> No
     settings = Settings(llm_gateway="bifrost", llm_base_url=URL, llm_api_key="vk")
     async with Harness(config=settings, gateway=fake.gateway()) as h:
         tools = await h.harness_tools()
-        assert [t.name for t in tools] == ["crm-get", *SCHEDULE_TOOLS, ASK_USER]
+        assert [t.name for t in tools] == [
+            "crm-get",
+            *SCHEDULE_TOOLS,
+            ASK_USER,
+            "read_file",
+            "query_result",
+        ]
         model = ScriptedChatModel(turns=[("crm-get", {}), "done"])
         done = await h.wrap(by_hand(model, tools), id="crm").run("go", user="ada", without={"mcp"})
         assert done.status is RunStatus.SUCCESS

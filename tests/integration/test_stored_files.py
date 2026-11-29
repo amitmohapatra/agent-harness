@@ -11,7 +11,7 @@ import itertools
 import re
 import zipfile
 from collections.abc import Iterator
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any, Final
@@ -204,6 +204,7 @@ class Run:
     def __init__(self, store: FileStore, **more: Any) -> None:
         self.tenant, self.user, self.conversation, self.run_id = "t", "u", "c_1", "r1"
         self.parent: Any = None
+        self.started_at: datetime | None = None
         self.replay = SimpleNamespace(journal=Journal())
         self.agent = SimpleNamespace(
             harness=SimpleNamespace(files=store), adapter=SimpleNamespace(name="langgraph")
@@ -450,6 +451,19 @@ async def test_the_note_names_the_newest_and_counts_the_rest(
     assert stored.looks(run)  # type: ignore[arg-type]
     run.parent = object()
     assert not stored.looks(run)  # type: ignore[arg-type]  # its parent was told
+
+
+async def test_the_notes_now_is_the_runs_start_the_day_line_names(
+    run: Run, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """One "now" reaches a request: the files note says the instant the run started, as the day
+    line its instructions carry does (``snapshots.today``), not the minute the note was built."""
+    started = datetime(2026, 11, 28, 23, 59, tzinfo=UTC)
+    run.started_at = started
+    monkeypatch.setattr(snapshots, "now", lambda: started + timedelta(minutes=3))  # next day
+    await run.agent.harness.files.put("t/u/c_1/r0", "f.csv", b"a\n1", source="sandbox_exec")
+    said = await stored.note(run)  # type: ignore[arg-type]
+    assert said is not None and "(it is now 2026-11-28 23:59 UTC)" in said, said
 
 
 async def test_the_note_names_the_20_newest_with_no_count_when_there_are_20(run: Run) -> None:

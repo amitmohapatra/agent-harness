@@ -101,7 +101,7 @@ from trellis.harness.adapters.base import (
     unique,
 )
 from trellis.harness.asking import answer_of
-from trellis.harness.bounded import SAID_ONCE
+from trellis.harness.bounded import SAID_ONCE, LRUSet
 from trellis.harness.bridges.async_tasks import AsyncTasks
 from trellis.harness.bridges.helpers import helping
 from trellis.harness.events import STREAMED
@@ -195,6 +195,9 @@ class LangGraphAdapter(Keeps):
         self.narrowed = None if per_call else _narrowed(target)
         if self.narrowed is not None:
             _without_middleware(str(getattr(target, "name", None) or "LangGraph"))
+        #: a graph built by hand, binding its tools as it is built: what of the harness's own
+        #: it lacks is said at its first run (:func:`_lacking`), where the harness is known
+        self.binds_own = target is not None and not per_call and self.narrowed is None
         per_turn = per_call or self.narrowed is not None
         self.narrows: Narrowing = "turn" if per_turn else "none"
         #: its model calls are the harness's to change (``HarnessTools``, the narrowing copy):
@@ -331,7 +334,7 @@ class LangGraphAdapter(Keeps):
         values: Any = None
         interrupts: list[Any] = []
         async with helping(run.runtime, self.name):
-            given = await _continued(target, native_input, run)
+            given = await self._given(target, native_input, run)
             graph, config = self._graph(target, run.runtime), self._config(target, run)
             try:
                 # ``ainvoke``, the ``custom`` stream mode beside its ``values``: what the
@@ -368,7 +371,7 @@ class LangGraphAdapter(Keeps):
         interrupts: tuple[Any, ...] = ()
         text = _Text()
         async with helping(run.runtime, self.name):
-            given = await _continued(target, native_input, run)
+            given = await self._given(target, native_input, run)
             graph, config = self._graph(target, run.runtime), self._config(target, run)
             source = _transformed if transforms(graph) else _streamed
             try:
@@ -387,6 +390,13 @@ class LangGraphAdapter(Keeps):
                 interrupts = tuple(again)
         _ended_with(target, run.runtime, values)
         yield Output(GraphOutput(value=values, interrupts=interrupts))
+
+    async def _given(self, target: Any, native_input: Any, run: Invocation) -> Any:
+        """What the graph is run with (:func:`_continued`) — a graph built by hand checked,
+        beside the run, for what of the harness's own tools it lacks (:func:`_lacking`)."""
+        if self.binds_own:
+            _check_beside(target, run.runtime)
+        return await _continued(target, native_input, run)
 
     def extract(self, target: Any, output: Any) -> Extracted:
         state = fields_of(output.value)
@@ -720,6 +730,50 @@ def _without_middleware(name: str) -> None:
         "middleware=trellis.middleware() (its checkpoint is then kept in the run)",
         name,
     )
+
+
+#: The hand-built graphs already checked for the harness's tools (:func:`_lacking`), by name.
+_CHECKED: Final[LRUSet[str]] = LRUSet(maxsize=SAID_ONCE)
+
+
+#: The checks under way (:func:`_check_beside`), kept while they run.
+_CHECKING: Final[set[asyncio.Task[None]]] = set()
+
+
+def _check_beside(target: Any, runtime: Runtime) -> None:
+    """A graph built by hand checked once per name for what of the harness's own tools it
+    lacks (:func:`_lacking`), beside its run: listing them never holds the run up or fails it."""
+    name = str(getattr(target, "name", None) or "LangGraph")
+    if name in _CHECKED:
+        return
+    _CHECKED.add(name)  # one check at a time per name
+    task = asyncio.ensure_future(_lacking(target, runtime, name))
+    _CHECKING.add(task)
+    task.add_done_callback(_CHECKING.discard)
+
+
+async def _lacking(target: Any, runtime: Runtime, name: str) -> None:
+    """Said when graph ``name``, built by hand, binds none of a part of what this harness hands
+    out (``Harness.handed_out``: its gateway's MCP tools, its memory tools, the schedule tools):
+    the harness never adds tools to a graph, so its model has none of them unless the developer
+    binds them. Only what this harness has and the graph lacks is named. A listing that fails
+    (memory or the gateway down) says nothing, and the graph is checked again at its next run."""
+    try:
+        parts = await runtime.agent.harness.handed_out(runtime.tenant)
+    except Exception as exc:
+        _CHECKED.discard(name)
+        log.debug("the harness's tools not listed for graph %s: %s", name, type(exc).__name__)
+        return
+    bound = {t.name for t in bound_tools(target)}
+    lacking = [p for p, tools in parts.items() if tools and not bound & {t.name for t in tools}]
+    if lacking:
+        log.warning(
+            "the graph %s binds its own tools and none of the harness's %s tools: its model has "
+            "none of them — bind await h.harness_tools() to its model and its ToolNode where it "
+            "is built, or build it with create_agent(..., middleware=trellis.middleware())",
+            name,
+            " or ".join(lacking),
+        )
 
 
 @functools.lru_cache(maxsize=SAID_ONCE)  # said once per agent and store type, of the most recent

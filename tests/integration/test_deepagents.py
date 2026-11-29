@@ -8,7 +8,7 @@ from pathlib import Path
 from deepagents import create_deep_agent
 from langgraph.checkpoint.memory import InMemorySaver
 
-from tests.support.arm import native_tools
+from tests.support.arm import Governed, native_tools
 from tests.support.chat_model import ScriptedChatModel
 from trellis import Harness, tool
 from trellis.contracts import RunEventType, RunStatus
@@ -91,8 +91,8 @@ async def test_its_file_tools_on_a_disk_are_governed_as_any_tool(
     """On a backend outside the graph's state (a disk: the graph has no ``files`` channel), Deep
     Agents' file tools change real files: each call is governed, journaled and on the run's
     events, its risk a read or a write — the write asks, as any write does, the read runs — as
-    ``ReAct(backend=)`` has them. On its default backend they only change the graph's state,
-    and stay out of the run's tool calls."""
+    ``ReAct(backend=)`` has them. On its default backend they only change the graph's state:
+    each call is recorded once, as the framework ran it, and never governed or journaled."""
     from deepagents.backends import FilesystemBackend
 
     disk = FilesystemBackend(root_dir=str(tmp_path), virtual_mode=True)
@@ -107,7 +107,8 @@ async def test_its_file_tools_on_a_disk_are_governed_as_any_tool(
             backend=backend,
             checkpointer=InMemorySaver(),
         )
-        agent = harness.wrap(graph, id=f"files-{governed}")
+        journaled = Governed()
+        agent = harness.wrap(graph, id=f"files-{governed}", hooks=[journaled])
         if governed:  # the write asks before it runs; approved once, it runs, the read runs
             paused = await agent.run("w", user="u")
             asked = paused.interrupt
@@ -115,8 +116,17 @@ async def test_its_file_tools_on_a_disk_are_governed_as_any_tool(
             assert asked.tool_call.tool == "write_file" and not (tmp_path / "a.txt").exists()
             done = await agent.resume(asked.interrupt_id, "approve", reviewer="u")
             assert done.status is RunStatus.SUCCESS and done.answer == "done", done
+            assert journaled.of(turns[:2]) == ["write_file", "read_file"]  # type: ignore[arg-type]
+            assert journaled.steps == ["write_file", "read_file"]  # governed: not observed too
             continue
         events = [e async for e in agent.stream("w", user="u")]
         called = [e for e in events if e.type is RunEventType.TOOL_CALL_RESULT]
-        assert called == [] and events[-1].data["result"] == "done"
+        assert [(e.data["tool"], e.data["status"]) for e in called] == [
+            ("write_file", "ok"),
+            ("read_file", "ok"),
+        ]
+        assert len({e.tool_call_id for e in called}) == 2  # one record a call
+        assert journaled.of(turns[:2]) == []  # type: ignore[arg-type]  # recorded, not governed
+        assert all(e.type is not RunEventType.INTERRUPT for e in events)  # nothing asked
+        assert events[-1].data["result"] == "done"
     assert (tmp_path / "a.txt").read_text() == "hi"

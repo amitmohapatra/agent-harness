@@ -711,7 +711,9 @@ class Harness:
         built (``HarnessTools`` gives a ``create_agent`` graph the same per model call). They
         are the MCP tools the virtual key allows (each as a tool of its own: no Code Mode),
         the memory tools (:meth:`memory_tools`), the schedule tools (:meth:`schedule_tools`),
-        ``ask_user`` (``tools/ask.py``) and the shell the harness gives an agent by itself
+        ``ask_user`` (``tools/ask.py``), the readers of a result too large to read
+        (``read_file``, ``query_result``: ``tools.results.READERS``), the shell the harness
+        gives an agent by itself
         (``sandbox_exec``, in a working folder of the run's own: ``sandbox.given_code``; none
         where the deployment says ``deny``), and with the harness given skills
         (``Harness(skills=)``) ``list_skills`` and ``load_skill``, which read the calling
@@ -722,12 +724,27 @@ class Harness:
         this run, and a schedule tool answers so in a run a schedule fired. Outside a run a
         call is refused (``ToolError``). ``tenant`` as
         :meth:`memory_tools`'s."""
-        box = self._toolbox([], tenant=await self._tenant(tenant))
-        tools = [*await box.tools(code_mode=False), *await self._pulled(tenant)]
+        tools = [t for part in (await self.handed_out(tenant)).values() for t in part]
         code = sandbox.given_code(self.settings.host_execution)
         # the calling run's skills (``skills.SkillTools``): a graph's tools are bound before it
         given = await SkillTools().resolve() if self.skills is not None else []
-        return convert("langchain", [*tools, *schedule_tools(), ask.offered(), *code, *given])  # type: ignore[no-any-return]
+        made = convert("langchain", [*tools, ask.offered(), *code, *given])
+        # the readers of a result too large to read (``read_file``, ``query_result``), as the
+        # middleware offers them: each call answered over the calling run's kept results
+        from trellis.harness.middleware import READERS  # noqa: PLC0415 - it imports langchain
+
+        return [*made, *READERS.values()]
+
+    async def handed_out(self, tenant: str | None = None) -> dict[str, list[Tool]]:
+        """The tools this harness gives every agent that a graph built by hand has only when
+        it binds them (:meth:`harness_tools`), by what they are: the gateway's MCP tools (none
+        without a gateway), the memory tools (none with memory off) and the schedule tools."""
+        box = self._toolbox([], tenant=await self._tenant(tenant))
+        return {
+            "gateway MCP": await box.tools(code_mode=False),
+            "memory": await self._pulled(tenant),
+            "schedule": schedule_tools(),
+        }
 
     async def _pull_tools(self, run_memory: RunMemory) -> list[Tool]:
         """The memory service's agent tools, each calling the service in the current run."""

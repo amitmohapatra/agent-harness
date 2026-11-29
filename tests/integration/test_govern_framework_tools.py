@@ -16,7 +16,7 @@ from langchain_core.tools import tool as lc_tool
 from langgraph.checkpoint.memory import InMemorySaver
 
 from tests.integration.test_langgraph_library import by_hand
-from tests.support.arm import declaring, native_tools
+from tests.support.arm import Governed, declaring, native_tools
 from tests.support.chat_model import ScriptedChatModel
 from tests.support.openai_model import Args, ScriptedModel, Turn
 from trellis import Harness, ReAct, tool
@@ -335,9 +335,11 @@ async def test_an_error_the_tool_itself_reports_is_an_error_outcome(harness: Har
     assert results(events) == {"picky": "error"}
 
 
-async def test_the_graphs_state_tools_keep_their_state_and_are_not_tool_calls(
+async def test_the_graphs_state_tools_keep_their_state_and_are_recorded_not_governed(
     harness: Harness,
 ) -> None:
+    """A state tool (``write_todos``) changes the graph's state: it is recorded once as the
+    run's call, as the framework ran it, and never governed (nothing asked, nothing journaled)."""
     from langchain.agents.middleware import TodoListMiddleware
 
     todos = [{"content": "count a", "status": "in_progress"}]
@@ -347,8 +349,13 @@ async def test_the_graphs_state_tools_keep_their_state_and_are_not_tool_calls(
         middleware=[TodoListMiddleware(), GovernTools()],  # type: ignore[list-item]
         checkpointer=InMemorySaver(),
     )
-    events = [e async for e in harness.wrap(target, id="g").stream("plan", user="u", thread="t")]
-    assert "write_todos" not in results(events)  # the graph's state, not a governed call
+    governed = Governed()
+    agent = harness.wrap(target, id="g", hooks=[governed])
+    events = [e async for e in agent.stream("plan", user="u", thread="t")]
+    ended = [e for e in events if e.type is RunEventType.TOOL_CALL_RESULT]
+    assert [(e.data["tool"], e.data["status"]) for e in ended] == [("write_todos", "ok")]
+    assert governed.of([("write_todos", {"todos": todos})]) == []  # recorded, not governed
+    assert all(e.type is not RunEventType.INTERRUPT for e in events)  # nothing asked
     thread = await harness.conversation(user="u", thread="t")
     state = await target.aget_state({"configurable": {"thread_id": thread}})
     assert state.values["todos"] == todos

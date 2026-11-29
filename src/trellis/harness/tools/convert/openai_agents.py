@@ -485,7 +485,7 @@ def _reader(
     name: str,
     description: str,
     schema: dict[str, Any],
-    answer: Callable[[dict[str, Any]], Awaitable[str]],
+    answer: results.Answer,
 ) -> FunctionTool:
     """A tool reading a large result the run keeps (``tools.results.readers``: ``read_file``
     its pages, ``query_result`` SQL over its rows — saving them as a file in a run with no tool
@@ -493,7 +493,9 @@ def _reader(
 
     async def invoke(context: ToolContext[Any], arguments: str) -> str:
         args = arguments_of(arguments)
-        return not_run(name, args) if isinstance(args, str) else await answer(args)
+        # recorded under the model's id of the call
+        ref = context.tool_call_id
+        return not_run(name, args) if isinstance(args, str) else await answer(args, ref=ref)
 
     return FunctionTool(
         name=name,
