@@ -63,6 +63,9 @@ CALL_CHARS: Final = 200
 #: about 2,400 characters, is about 600 tokens (4 characters a token) a turn at most. A turn
 #: with more says its first ones in order, then how many more (:data:`MORE_STEPS`).
 MAX_STEPS: Final = 12
+#: The adapter flag of a framework whose kept session holds when each turn was asked
+#: (``LangGraphAdapter.dates_turns``): a turn that continues it is not given the turn list.
+DATES: Final = "dates_turns"
 MORE_STEPS: Final = "and {more} more"
 #: How many of the user's newest messages are read for the one their previous conversation
 #: ended with (this conversation's own may be among them).
@@ -130,7 +133,9 @@ async def facts(runtime: Runtime, early: asyncio.Task[Read] | None = None) -> Fa
     """The :class:`Facts` of ``runtime``: on its conversation's first message, that it is the
     first and what the previous one ended with (``early``: as :func:`early` began it); on a
     later one with memory off, the earlier turns' times and steps; ``None`` for a run outside a
-    conversation, a child run, and a later message with memory on (memory's context says it)."""
+    conversation, a child run, a later message with memory on (memory's context says it), and
+    one that continues a framework session holding each turn's time (``Runtime.continued``,
+    :data:`DATES`: the session holds them)."""
     thread = runtime.thread
     if runtime.parent is not None or thread is None or thread == runtime.run_id:
         return None
@@ -143,7 +148,9 @@ async def facts(runtime: Runtime, early: asyncio.Task[Read] | None = None) -> Fa
     if turns:
         if early is not None:
             early.cancel()  # not its first: what the last chat ended with is not said
-        if memory:
+        if memory or (runtime.continued and getattr(runtime.agent.adapter, DATES, False)):
+            # memory's context says the rest; or the session the run continues holds every
+            # turn, its time and its steps (ADR 0005)
             return None
         earlier = [
             EarlierTurn(_question(t.input), t.created_at, await steps_of(runtime, t.run_id))

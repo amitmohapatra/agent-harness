@@ -555,12 +555,19 @@ class Agent:
         #: background runs at work in it it was not told the end of: ``Journal.in_background``):
         #: the next turn continues it (``pipeline``, ADR 0005), the most recent kept; one let go
         #: of is the framework's to forget (:meth:`_session_gone`)
-        self.sessions: LRU[str, tuple[str, dict[str, list[dict[str, Any]]], list[str]]] = LRU(
-            SESSIONS_KEPT, gone=self._session_gone
-        )
+        #: — as the journal holding that session alone (``pipeline.session_of``: a Claude or
+        #: ACP session, or a LangGraph conversation graph's latest state with memory off)
+        self.sessions: LRU[str, Journal] = LRU(SESSIONS_KEPT, gone=self._session_gone)
         #: the latest turn of each conversation this process served: a session kept here is
         #: stale once another worker started a later one (``pipeline._served_elsewhere``)
         self.turned: LRU[str, str] = LRU(SESSIONS_KEPT)
+        #: when the latest turn of each conversation this process served was asked: a turn
+        #: asked before it that ends later (it waited for a person) keeps no session
+        #: (``pipeline._kept_session``)
+        self.latest_asked: LRU[str, datetime] = LRU(SESSIONS_KEPT)
+        #: the turns whose session was too large to keep (``pipeline._history_kept``): not
+        #: kept here either
+        self.unkept: LRUSet[str] = LRUSet()
         #: the large results each conversation's turns saved in this process (``tools.results``):
         #: its later turns read and query them where its history names them (``pipeline``)
         self.results = Conversations()
@@ -584,11 +591,12 @@ class Agent:
         files of the sessions kept for a conversation's next turn), where it keeps any."""
         await self.adapter.aclose()
 
-    def _session_gone(self, _conversation: str, kept: tuple[str, Any, Any]) -> None:
+    def _session_gone(self, _conversation: str, kept: Journal) -> None:
         """The session ``kept`` for a conversation's next turn is kept no more (its place
         given to another conversation's, or dropped): the framework lets go of what it keeps
         of it, where it keeps any (an ACP agent's files: ``ACPAdapter.session_gone``)."""
-        self.adapter.session_gone(kept[0])
+        if kept.session is not None:
+            self.adapter.session_gone(kept.session)
 
     @property
     def evals(self) -> EvalServices:

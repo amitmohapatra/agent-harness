@@ -22,6 +22,7 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
+import copy
 import dataclasses
 import functools
 import hashlib
@@ -68,6 +69,7 @@ from trellis.harness import (
 from trellis.harness.adapters import convert
 from trellis.harness.adapters.base import (
     FRAMEWORK_OPTIONS,
+    MEMORY_OFF,
     Extracted,
     Invocation,
     NativePause,
@@ -109,13 +111,20 @@ from trellis.harness.files import part
 from trellis.harness.frontend import Frontend
 from trellis.harness.history import SCHEDULE, Called, Said, Speaker, notification_in
 from trellis.harness.identity import Identity
-from trellis.harness.journal import Journal, Pending, Replay, call_key, governance_held
+from trellis.harness.journal import (
+    Journal,
+    Pending,
+    Replay,
+    call_key,
+    governance_held,
+)
 from trellis.harness.line import Line
 from trellis.harness.result import Result
 from trellis.harness.runlog import RunLog, event_log
 from trellis.harness.runs import ERROR_SAID
 from trellis.harness.runtime import STALLED, Runtime, _call, _current, interrupt_id
 from trellis.harness.schedules import Fired
+from trellis.harness.session_store import SESSIONS, session_of
 from trellis.harness.telemetry import RunTrace, agent_span, concluded, decided, metrics, output
 from trellis.harness.tools import bridge, stored
 from trellis.harness.tools.base import SOURCES
@@ -126,6 +135,7 @@ from trellis.runs import RELEASED, ConflictError, Job, LeaseLostError
 
 if TYPE_CHECKING:
     from trellis.harness.agent import Agent
+    from trellis.harness.clients.memory import RunMemory
     from trellis.harness.tools.base import Tool
 
 log = logging.getLogger("trellis.run")
@@ -427,7 +437,7 @@ async def _attempt(
         remaining = job.remaining_seconds
     budget = _budget(agent, record, remaining)
     journal = journal or Journal()
-    continued = await _continued_session(agent, record, journal, parent)
+    run_memory, kept, continued = await _session_started(agent, record, journal, parent)
     unresumable = await _unheld(agent, identity, journal, resolution)
     pending = journal.pending
     events = _emitter(agent, identity, record.attempt, listener, job)
@@ -439,7 +449,7 @@ async def _attempt(
         attempt=record.attempt,
         worker_id=None if job is None else job.worker_id,
         lease_seconds=None if job is None else job.lease_seconds,
-        run_memory=await agent.run_memory(identity, without),
+        run_memory=run_memory,
         without=without,
         framework_options=merged(
             agent.framework_options, record.metadata.get(FRAMEWORK_OPTIONS, {})
@@ -454,6 +464,8 @@ async def _attempt(
         parent=parent,
         running_in=asyncio.current_task(),
         continued=continued,
+        session_kept=kept,
+        asked_at=record.created_at,
         frontend=Frontend.of(record.metadata),
         rewound_from=(record.metadata.get(REWOUND) or {}).get("run_id"),
         scheduled=None if parent is not None else Fired.of(record.metadata),
@@ -524,22 +536,66 @@ async def _attempt(
     return result
 
 
+def keeps_sessions(agent: Agent, *, memory_off: bool) -> bool:
+    """Whether a conversation's turn of ``agent`` works in its framework's own session, kept
+    for the conversation's next turn (ADR 0005): always where the framework keeps one of its
+    own (``Adapter.sessions``: the Claude Agent SDK's, an ACP agent's), and — a LangGraph
+    conversation graph (:data:`MEMORY_OFF`) — with memory off (``memory_off``)."""
+    sessions = agent.adapter.sessions
+    return sessions is True or (sessions == MEMORY_OFF and memory_off)
+
+
+def holds_session(journal: Journal) -> bool:
+    """Whether ``journal`` holds a framework session already: a Claude or ACP session, or a
+    graph's state (``Journal.graph``)."""
+    return bool(journal.session or journal.graph)
+
+
+def _seeded(journal: Journal, kept: Journal) -> None:
+    """``journal`` (a turn's, holding no session yet) starting with the session ``kept``: the
+    framework's session and its transcripts, or the graph's state — copies, so the turn's
+    writes leave the kept one as it was."""
+    journal.session = kept.session
+    journal.transcripts = {name: list(entries) for name, entries in kept.transcripts.items()}
+    journal.in_background = list(kept.in_background)
+    journal.graph = copy.deepcopy(kept.graph)
+    journal.session_base = (kept.graph or {}).get("", {}).get("id")
+
+
+async def _session_started(
+    agent: Agent, record: RunRecord, journal: Journal, parent: Runtime | None
+) -> tuple[RunMemory | None, bool, bool]:
+    """The attempt's memory scope (``Agent.run_memory``; ``None``: memory off for it), whether
+    its framework session is the conversation's, kept for its next turn
+    (:func:`keeps_sessions`: a conversation's own turn, not a child's), and whether it
+    continues the one the conversation's last turn kept (:func:`_continued_session`)."""
+    identity = Identity.of(record)
+    run_memory = await agent.run_memory(identity, run_without(record))
+    own = parent is None and identity.conversation != identity.run_id
+    kept = own and keeps_sessions(agent, memory_off=run_memory is None)
+    return run_memory, kept, kept and await _continued_session(agent, record, journal, parent)
+
+
 async def _continued_session(
     agent: Agent, record: RunRecord, journal: Journal, parent: Runtime | None
 ) -> bool:
-    """A conversation's turn (``record``) on a target that keeps a session of its own
-    (``Adapter.sessions``: the Claude Agent SDK's, an ACP agent's) continues the one its
-    framework kept for the conversation's last turn in this process (``Agent.sessions``): its
-    first attempt starts with that session in its journal — the journal's own session path, as
-    a resume after a pause takes it — unless another worker served a turn of the conversation
-    since (:func:`_served_elsewhere`): the session kept here, which never saw that turn, is
-    dropped, and the turn starts a new one, as on a worker that kept none. Whether it does."""
+    """A conversation's turn (``record``) of an agent whose turns keep its framework's session
+    (:func:`keeps_sessions`) continues the one its framework kept for the conversation's last
+    turn in this process (``Agent.sessions``): its first attempt starts with that session in
+    its journal — the journal's own session path, as a resume after a pause takes it — unless
+    another worker served a turn of the conversation since (:func:`_served_elsewhere`): the
+    session kept here, which never saw that turn, is dropped, and the turn continues the one
+    the run store kept (:func:`_last_turns_session`), as on a worker that kept none. Whether
+    it does."""
     identity = Identity.of(record)
-    if not agent.adapter.sessions or parent is not None or identity.conversation == identity.run_id:
+    if parent is not None or identity.conversation == identity.run_id:
         return False
     conversation, mine = identity.conversation, agent.turned.get(identity.conversation)
     agent.turned[conversation] = identity.run_id  # the latest turn this process served
-    if record.attempt != 1 or journal.session:
+    latest = agent.latest_asked.get(conversation)
+    if latest is None or record.created_at > latest:
+        agent.latest_asked[conversation] = record.created_at
+    if record.attempt != 1 or holds_session(journal):
         return False
     kept = agent.sessions.get(conversation)
     if (
@@ -551,49 +607,22 @@ async def _continued_session(
         kept = None
     if kept is None:
         return await _last_turns_session(agent, identity, record.created_at, journal)
-    journal.session, transcripts, in_background = kept
-    journal.transcripts = {name: list(entries) for name, entries in transcripts.items()}
-    journal.in_background = list(in_background)
+    _seeded(journal, kept)
     return True
 
 
 async def _last_turns_session(
     agent: Agent, identity: Identity, asked: datetime, journal: Journal
 ) -> bool:
-    """The session the conversation's last turn before this one (asked at ``asked``) ended
-    in, as the run store keeps it past that turn's end (:func:`_history_kept`), put in
-    ``journal`` for this turn to resume — on a worker that kept no session of the
-    conversation (a restart, another worker's turn). Only the last turn's: an older one never
-    saw the turns after it, so a last turn that kept none (one that paused, failed for good, or
-    ran on an older server) leaves this one to start a new session, given the conversation's
-    turns (``Agent.window``). The listing is newest first: its first page is read, and the
-    turns on it until the last one. A read that fails is a warning. Whether it does."""
-    runs, tenant = agent.harness.runs, identity.tenant
-    try:
-        async for summary in runs.iterate(
-            thread_id=identity.thread, agent_id=identity.agent_id, tenant=tenant, max_pages=1
-        ):
-            if summary.run_id == identity.run_id or summary.status is RunStatus.QUEUED:
-                continue
-            turn = await runs.get(summary.run_id, tenant=tenant)
-            if (
-                turn is None
-                or turn.parent_run_id is not None
-                or turn.user_id != identity.user
-                or turn.created_at >= asked
-            ):
-                continue
-            if not turn.status.final or not turn.checkpoint:
-                return False
-            kept = await Journal.read(turn.checkpoint, runs.artifacts, tenant=tenant)
-            if kept.session is None or not kept.transcripts.get(kept.session):
-                return False
-            journal.session, journal.transcripts = kept.session, kept.transcripts
-            journal.in_background = _in_background(kept)  # a whole journal: its own too
-            return True
-    except Exception as exc:
-        log.warning("run %s: the last turn's session: %s", identity.run_id, exc)
-    return False
+    """The conversation's session as kept for a worker that kept none of it (a restart,
+    another worker's turn) — read where sessions are kept (``session_store.SESSIONS``) — put
+    in ``journal`` for this turn (asked at ``asked``) to continue. None kept there: the turn
+    starts a new session, given the conversation's turns (``Agent.window``). Whether it does."""
+    found = await SESSIONS.read(agent, identity, asked)
+    if found is None:
+        return False
+    _seeded(journal, found)
+    return True
 
 
 async def _served_elsewhere(agent: Agent, identity: Identity, mine: str, asked: datetime) -> bool:
@@ -665,7 +694,7 @@ def _left_session(agent: Agent, runtime: Runtime, journal: Journal, used: set[st
     if runtime.used != used:
         return False
     agent.sessions.discard(runtime.conversation)
-    journal.session, journal.transcripts = None, {}
+    journal.session, journal.transcripts, journal.graph = None, {}, None
     runtime.continued = runtime.session_refused = False
     log.warning("run %s: %s", runtime.run_id, SESSION_LEFT)
     runtime.events.warning("session", SESSION_LEFT)
@@ -674,27 +703,30 @@ def _left_session(agent: Agent, runtime: Runtime, journal: Journal, used: set[st
 
 def _kept_session(agent: Agent, runtime: Runtime, journal: Journal, result: Result) -> None:
     """The session a conversation's turn ended in, kept for its next turn
-    (:func:`_continued_session`); a paused turn keeps it in its journal until it ends. A turn
-    whose session its framework can no longer send (``Runtime.session_refused``: its provider
-    refused the session's own request, for good) keeps none, and drops the one kept before it:
-    it is refused again at every turn that continues it — the next turn starts a new session,
-    given the conversation as a worker that kept none is (``Agent.window``). A turn that
-    failed any other way (its process died) leaves a session that is resumed."""
+    (:func:`_continued_session`, :func:`session_of`); a paused turn keeps it in its journal
+    until it ends. A turn that ends after a later turn of its conversation was asked here (it
+    waited for a person meanwhile) keeps none: the later turn's session is the conversation's,
+    and this one's never saw it (a known edge, ADR 0005). A turn whose session its framework
+    can no longer send (``Runtime.session_refused``: its provider refused the session's own
+    request, for good) keeps none, and drops the one kept before it: it is refused again at
+    every turn that continues it — the next turn starts a new session, given the conversation
+    as a worker that kept none is (``Agent.window``). A turn that failed any other way (its
+    process died) leaves a session that is resumed."""
+    written = runtime.session_written  # as the ending wrote it (rebased: :func:`_rebased`)
     if (
-        not agent.adapter.sessions
-        or runtime.parent is not None
-        or runtime.conversation == runtime.run_id
+        not runtime.session_kept
         or result.status is RunStatus.PAUSED
+        or (asked := runtime.asked_at) is None
+        or (written is None and asked < agent.latest_asked.get(runtime.conversation, asked))
     ):
         return
-    if runtime.session_refused:
+    if runtime.run_id in agent.unkept:  # too large to keep (:func:`_history_kept`)
+        agent.unkept.discard(runtime.run_id)
         agent.sessions.discard(runtime.conversation)
-    elif journal.session:
-        agent.sessions[runtime.conversation] = (
-            journal.session,
-            dict(journal.transcripts),
-            _in_background(journal),
-        )
+    elif runtime.session_refused:
+        agent.sessions.discard(runtime.conversation)
+    elif (kept := written or session_of(journal, anywhere=False)) is not None:
+        agent.sessions[runtime.conversation] = kept
 
 
 async def _earlier_results(agent: Agent, runtime: Runtime, *, crashed: bool) -> None:
@@ -717,6 +749,11 @@ async def _earlier_results(agent: Agent, runtime: Runtime, *, crashed: bool) -> 
     runtime.earlier_results, tools = agent.results.of(runtime.conversation)
     for path, tool in tools.items():
         runtime.kept_from.setdefault(path, tool)
+    if runtime.session_kept:  # the session holds the graph's state: none carried beside it
+        reader = getattr(agent.adapter, "carried_in", None)
+        if runtime.continued and reader is not None:
+            runtime.carried = await reader(agent.target, runtime.replay.journal)
+        return
     runtime.carried = agent.results.state(runtime.conversation)
     if carries(agent.target):
         runtime.carried = merged_state(runtime.carried, await _carried(agent, runtime))
@@ -732,7 +769,7 @@ async def _kept_state(agent: Agent, runtime: Runtime) -> None:
     ever approved or not."""
     if runtime.parent is not None or runtime.conversation == runtime.run_id:
         return
-    if runtime.carried:
+    if runtime.carried and not runtime.session_kept:  # a kept session holds it
         agent.results.left(runtime.conversation, runtime.carried)
         await _keep_carried(agent, runtime)
 
@@ -1757,7 +1794,8 @@ async def _ended(agent: Agent, runtime: Runtime, status: RunStatus, **fields: An
         runtime.worker_id,
         runtime.replay.journal,
         runtime.parent,
-        refused=runtime.session_refused,
+        session=runtime.session_kept and not runtime.session_refused,
+        runtime=runtime,
     )
     await _recorded(
         agent,
@@ -1782,64 +1820,88 @@ async def _history_kept(
     journal: Journal | None,
     parent: Runtime | None,
     *,
-    refused: bool = False,
+    session: bool = False,
+    runtime: Runtime | None = None,
 ) -> dict[str, Any]:
-    """What an ending sends to keep the run's checkpoint past its end: for an agent whose
-    ended runs are rewound (``h.wrap(rewindable=)``), the journal as it ends, saved; for a
-    conversation's turn whose session lives in its journal (:func:`_resumable`: Claude's,
-    kept as the SDK's session store), that session and its transcripts alone, which the
-    conversation's next turn on a worker that kept none resumes (:func:`_last_turns_session`)
-    — not one its provider refused for good (``refused``: ``Runtime.session_refused``). A
-    sub-agent's run has no history of its own; nothing for any other."""
+    """What an ending sends to keep the run's checkpoint, or its session, past its end: for an
+    agent whose ended runs are rewound (``h.wrap(rewindable=)``), the journal as it ends,
+    saved; for a conversation's turn whose framework session is the conversation's
+    (``session``: ``Runtime.session_kept``, not one its provider refused for good), that
+    session alone (:func:`session_of`), written where sessions are kept
+    (``session_store.SESSIONS``), which the conversation's next turn on a worker that kept
+    none continues (:func:`_last_turns_session`). A session that cannot be kept there is not:
+    the turn ends as it would have (``agent.unkept``). A sub-agent's run has no history of its
+    own; nothing for any other."""
     if parent is not None or journal is None:
         return {}
     if agent.rewindable:
-        kept = journal
-    elif not refused and _resumable(agent, identity, journal):
-        kept = _session_only(journal)
-    else:
+        checkpoint = await journal.checkpoint(
+            agent.harness.runs.artifacts,
+            identity.run_id,
+            worker_id=worker_id,
+            tenant=identity.tenant,
+        )
+        return {"keep_checkpoint": True, "checkpoint": checkpoint}
+    if not session or identity.conversation == identity.run_id:
         return {}
-    checkpoint = await kept.checkpoint(
-        agent.harness.runs.artifacts, identity.run_id, worker_id=worker_id, tenant=identity.tenant
-    )
-    return {"keep_checkpoint": True, "checkpoint": checkpoint}
+    found = session_of(journal, anywhere=True)
+    if found is None:
+        return {}
+    if runtime is not None:
+        found = runtime.session_written = await _rebased(agent, identity, runtime, journal, found)
+    written = await SESSIONS.written(agent, identity, worker_id, found)
+    if written is None:
+        agent.unkept.add(identity.run_id)  # nor here: the next turn starts a new one
+        return {}
+    return written
 
 
-def _resumable(agent: Agent, identity: Identity, journal: Journal) -> bool:
-    """Whether a conversation's turn ``journal`` holds a session any worker can resume: the
-    framework keeps one (``Adapter.sessions``) and its transcript is in the journal (the
-    Claude Agent SDK's, whose session store is the journal: ``JournalSessions``; an ACP
-    agent's lives on its own machine, and options that keep their own store keep it there)."""
-    return (
-        agent.adapter.sessions
-        and identity.conversation != identity.run_id
-        and journal.session is not None
-        and bool(journal.transcripts.get(journal.session))
-    )
+#: When "after every turn" is: a turn asked at any time before it.
+ANY_TIME: Final = datetime.max.replace(tzinfo=UTC)
 
 
-def _session_only(journal: Journal) -> Journal:
-    """``journal``'s session and the transcripts a resume restores with it (its own and its
-    subagents', ``JournalSessions``), and the background runs at work in it the session was
-    not told the end of (:func:`_in_background`): nothing of the run's calls, which are its
-    own."""
-    session = journal.session
-    assert session is not None
-    return Journal(
-        session=session,
-        transcripts={
-            name: list(entries)
-            for name, entries in journal.transcripts.items()
-            if name == session or name.startswith(f"{session}/")
-        },
-        in_background=_in_background(journal),
-    )
+async def _rebased(
+    agent: Agent, identity: Identity, runtime: Runtime, journal: Journal, found: Journal
+) -> Journal:
+    """The session a turn's ending writes (``found``), applied over the conversation's
+    session as it stands now when that moved on since the turn began — a later turn ended
+    while this one waited for a person — through the framework's own way of applying writes
+    (``Adapter.rebased``: LangGraph's channels' reducers): the later turn's exchange first,
+    then this turn's own, each once. ``found`` itself where nothing moved on, or the framework
+    has no such way (Claude's, an ACP agent's: the later turn's session stands, ADR 0005)."""
+    rebase = getattr(agent.adapter, "rebased", None)
+    asked = runtime.asked_at
+    if rebase is None or not found.graph or asked is None:
+        return found
+    conversation = identity.conversation
+    later_here = asked < agent.latest_asked.get(conversation, asked)
+    if not later_here and not await _ended_after(agent, identity, asked):
+        return found
+    stored = agent.sessions.get(conversation) if later_here else None
+    if stored is None:
+        stored = await SESSIONS.read(agent, identity, ANY_TIME)
+    base = journal.session_base
+    if stored is None or not stored.graph or stored.graph.get("", {}).get("id") == base:
+        return found
+    return await rebase(agent.target, stored, journal)
 
 
-def _in_background(journal: Journal) -> list[str]:
-    """The background runs a conversation's next turn is to know of: those its earlier turns
-    handed on, and this turn's."""
-    return list(dict.fromkeys([*journal.in_background, *journal.handed_on]))
+async def _ended_after(agent: Agent, identity: Identity, asked: datetime) -> bool:
+    """Whether a turn of the conversation asked after ``asked`` has ended (the run store's
+    turns of the thread, of this user and agent; the newest first, its first page)."""
+    runs, tenant = agent.harness.runs, identity.tenant
+    try:
+        async for summary in runs.iterate(
+            thread_id=identity.thread, agent_id=identity.agent_id, tenant=tenant, max_pages=1
+        ):
+            if summary.run_id == identity.run_id or not summary.status.final:
+                continue
+            turn = await runs.get(summary.run_id, tenant=tenant)
+            if turn is not None and turn.user_id == identity.user and turn.created_at > asked:
+                return True
+    except Exception as exc:
+        log.warning("run %s: the conversation's later turns: %s", identity.run_id, exc)
+    return False
 
 
 async def _recorded(
@@ -2022,7 +2084,15 @@ async def _settle_cancelled(
     journal, parent = (None, None) if runtime is None else (runtime.replay.journal, runtime.parent)
 
     async def finish() -> None:
-        kept = await _history_kept(agent, identity, worker_id, journal, parent)
+        kept = await _history_kept(
+            agent,
+            identity,
+            worker_id,
+            journal,
+            parent,
+            session=runtime is not None and runtime.session_kept and not runtime.session_refused,
+            runtime=runtime,
+        )
         await runs.finish(
             identity.run_id,
             RunStatus.CANCELLED,

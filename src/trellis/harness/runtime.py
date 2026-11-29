@@ -178,8 +178,22 @@ class Runtime:
     #: earlier turns from the run store (``Agent.recalled``); ``None`` where it does not
     history: list[Said] | None = None
     #: the run continues the session its framework kept for the conversation's last turn
-    #: (``Agent.sessions``: a Claude Agent SDK or ACP session), which holds the history
+    #: (``Agent.sessions``: a Claude Agent SDK or ACP session, a LangGraph conversation
+    #: graph's state with memory off), which holds the history
     continued: bool = False
+    #: the session the run's framework works in is the conversation's, kept for its next turn
+    #: (``pipeline.keeps_sessions``): its first turn's as much as a continued one's
+    session_kept: bool = False
+    #: the session the run's ending wrote for its conversation (``pipeline._history_kept``:
+    #: rebased over one that moved on meanwhile), kept here for the next turn as written
+    session_written: Any = field(default=None, repr=False)
+    #: when the run was asked (its record's ``created_at``): what a framework session the
+    #: conversation keeps holds of each turn's question (``adapters.langgraph``)
+    asked_at: datetime | None = None
+    #: the calls of this attempt a person approved before they ran, by call (``call_key``),
+    #: with when, in a session the conversation keeps: what the framework keeps of each call
+    #: carries it (``tools.bridge.approval_of``)
+    approved_at: dict[str, list[str]] = field(default_factory=dict, repr=False)
     #: the messages given to the run with ``mode="steer"`` that its framework took, in order
     steers: list[Steer] = field(default_factory=list)
     #: how far memory covered the question (its ``evidence_status``: ``COMPLETE``,

@@ -536,7 +536,32 @@ async def _called(
     await _ended_or_owed(
         runtime, tool, tool_call, outcome, decision=decision, owed=owed, key=key, ref=ref
     )
+    if decision.asks and runtime.session_kept and getattr(runtime.agent.adapter, NOTES, False):
+        # a person approved it before it ran: what its model is shown says so (:func:`approval_of`)
+        at = snapshots.said_at(snapshots.now(), snapshots.zone(runtime))
+        runtime.approved_at.setdefault(key, []).append(at)
     return outcome
+
+
+#: The adapter flag of a framework whose model is shown, after the result of a call a person
+#: approved, that it waited for that approval (``LangGraphAdapter.notes_approval``): its own
+#: session holds no trace of it. Claude's and an ACP agent's hold the call's first result,
+#: "Waiting for a person's approval.", and are not told twice.
+NOTES: Final = "notes_approval"
+#: What its model is shown after such a call's result, in a session the conversation keeps
+#: (``middleware``: in each request's copy, never in the result as kept).
+APPROVED: Final = "This call waited for a person's approval and was approved at {at}."
+
+
+def approval_of(tool: str, args: dict[str, Any]) -> str | None:
+    """When a person approved this run's call of ``tool`` with ``args`` before it ran, in a
+    session the conversation keeps (the oldest such call not asked about yet: one approval,
+    one call); ``None``: none was. What the framework keeps of the call carries it beside its
+    result (``middleware``), so the model is shown it after the result, in every later turn
+    too — and the call's recorded output, its kept result and its events stay the tool's own."""
+    runtime = current()
+    held = None if runtime is None else runtime.approved_at.get(call_key(tool, args))
+    return held.pop(0) if held else None
 
 
 async def _ran(

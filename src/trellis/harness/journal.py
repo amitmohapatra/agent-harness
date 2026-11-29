@@ -66,7 +66,7 @@ import contextlib
 import hashlib
 import json
 from collections import defaultdict
-from collections.abc import Callable, Iterator, Sequence
+from collections.abc import Callable, Iterator, Mapping, Sequence
 from contextvars import ContextVar
 from typing import TYPE_CHECKING, Any, Final
 
@@ -284,6 +284,26 @@ def governance_held(pending: Pending) -> bool:
     )
 
 
+def collapsed(graph: Mapping[str, Any]) -> dict[str, Any]:
+    """A graph's checkpoints kept in a run (``Journal.graph``, ``middleware.RunCheckpointer``)
+    as the conversation's next turn continues them: the root graph's latest checkpoint alone —
+    its delta channels as rebuilt there, none of its earlier checkpoints (``history``), no
+    pending writes, no sub-graph's (a sub-graph's checkpoints are its call's, within a turn).
+    One session-sized record, whatever the turn's history."""
+    root = graph[""]
+    return {
+        "": {
+            "id": root["id"],
+            "checkpoint": root["checkpoint"],
+            "metadata": root["metadata"],
+            "parent": None,
+            "writes": [],
+            "deltas": root.get("deltas") or {},
+            "history": [],
+        }
+    }
+
+
 class Journal(BaseModel):
     """Answers and tool outputs recorded so far, plus the pause currently open.
 
@@ -395,6 +415,10 @@ class Journal(BaseModel):
     #: ones (its ``history``), when the graph keeps them in the run
     #: (``middleware.RunCheckpointer``): a resume continues where it stopped
     graph: dict[str, Any] | None = None
+    #: the checkpoint of the conversation's session this turn's graph started from (its root
+    #: graph's id, ``pipeline._seeded``): what the turn added is what came after it, applied
+    #: over a session that moved on meanwhile (``LangGraphAdapter.rebased``)
+    session_base: str | None = None
     #: the step each tool call record (``"c:<key>"``) and each answer a call read
     #: (``"a:<key>"``) was made in, in their order: the graph checkpoint the step started from
     #: (``None``: not made in a checkpointed graph's step)

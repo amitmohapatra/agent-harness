@@ -72,6 +72,7 @@ from collections.abc import (
 )
 from contextvars import ContextVar
 from dataclasses import dataclass, field, replace
+from datetime import datetime
 from typing import Annotated, Any, Final, NoReturn, NotRequired, TypeGuard, cast, get_args
 
 from bifrost_sdk import RETRYABLE
@@ -607,7 +608,7 @@ async def governed_call(
                 runtime, call["name"], call["args"], call_id=str(call["id"]), first=first
             )
             return _message(repeat, request, kept=_paged(runtime, request))
-        return _kept_own(runtime, request, await handler(request))
+        return _approved(call, _kept_own(runtime, request, await handler(request)))
     produced: list[Any] = []
     raised: list[Exception] = []
     #: the failed message the graph made of the tool's error, and what the call raised for it
@@ -655,7 +656,7 @@ async def governed_call(
     if update is not None:
         return update  # the graph's state update, as the tool made it
     own_message = await _made(runtime, call, outcome, produced)
-    return _answered(runtime, request, outcome, reported, raised, made=own_message)
+    return _approved(call, _answered(runtime, request, outcome, reported, raised, made=own_message))
 
 
 def _answered(
@@ -994,9 +995,12 @@ def _earlier(
 ) -> tuple[list[AnyMessage], set[str]]:
     """``messages`` (a thread the framework keeps, as the model is sent it) with each result
     from before the run's question (:func:`_asked_at`) of a live tool of the run (``max_age``
-    0: every earlier value is out of date) marked ``snapshots.EARLIER``, and those tools. A result
-    already stamped (a memory window's replay), or of a tool whose value stays current a while
-    (its age is not known here) or for good, is left as it is; and so is the result of a call
+    0: every earlier value is out of date) marked ``snapshots.EARLIER``, and those tools — and,
+    in a session the conversation keeps, whose questions say when each was asked
+    (``snapshots.asked_when``), each result of a tool whose value stays current a while that is
+    older than that, marked ``snapshots.STALE``, as memory's window marks it. A result already
+    stamped (a memory window's replay), or of a tool whose age is not known here (no time said)
+    or that stays current for good, is left as it is; and so is the result of a call
     that failed or was stopped before it came back: it returned no value to be out of date."""
     asked = _asked_at(messages)
     called = {
@@ -1011,18 +1015,29 @@ def _earlier(
     )
     out = list(messages)
     stale: set[str] = set()
+    when: datetime | None = None  # when the turn a result is of was asked, as it says
     for n, m in enumerate(messages[:asked]):
+        if isinstance(m, HumanMessage) and isinstance(m.content, str):
+            when = snapshots.asked_when(m.content) or when
         if not isinstance(m, ToolMessage) or not isinstance(m.content, str) or m.status == "error":
             continue
         tool = called.get(m.tool_call_id) or m.name or ""
         marked = m.content.startswith(snapshots.STALE.format(tool=tool))  # memory's replay
         # a tool the graph binds itself is its request's (a harness tool it converted is in
         # neither the toolbox nor the graph's own: ``LangGraphAdapter.native``), recorded above
-        if marked or snapshots.declared_max_age(runtime, tool) != 0:
+        age = snapshots.declared_max_age(runtime, tool)
+        if marked or age is None:
+            continue
+        if age == 0:
+            mark = snapshots.EARLIER.format(tool=tool)
+        elif when is not None and (snapshots.now() - when).total_seconds() > age:
+            # a session the conversation keeps says when each turn was asked: its result is
+            # at least that old (``snapshots.asked_when``)
+            mark = snapshots.STALE.format(tool=tool)
+        else:
             continue
         stale.add(tool)
         # the request's copy is marked, never the graph's state: each call marks it anew
-        mark = snapshots.EARLIER.format(tool=tool)
         out[n] = m.model_copy(update={"content": f"{mark}\n{m.content}"})
     return out, stale
 
@@ -1039,10 +1054,55 @@ def _with_readers(runtime: Runtime, request: ModelRequest[Any]) -> ModelRequest[
 def _stale_marked(
     runtime: Runtime, request: ModelRequest[Any]
 ) -> tuple[ModelRequest[Any], set[str]]:
-    """The request with each earlier turn's live result marked out of date (:func:`_earlier`)
-    and its latest question saying which tools (:func:`_stale_noted`), and those tools."""
-    messages, stale = _earlier(runtime, request.messages, request.tools)
-    return (request.override(messages=_stale_noted(messages, stale)) if stale else request), stale
+    """The request with each call a person approved saying so after its result
+    (:func:`_approvals_said`), each earlier turn's live result marked out of date
+    (:func:`_earlier`) and its latest question saying which tools (:func:`_stale_noted`),
+    and those tools."""
+    said = _approvals_said(request.messages)
+    messages, stale = _earlier(runtime, said, request.tools)
+    if stale:
+        messages = _stale_noted(messages, stale)
+    changed = stale or said is not request.messages
+    return (request.override(messages=messages) if changed else request), stale
+
+
+#: Where a call's tool message, as the framework keeps it, says when a person approved the
+#: call before it ran (``tools.bridge.approval_of``): beside its result, never in it — the
+#: result read back, kept or offloaded stays the tool's own; each request says it
+#: (:func:`_approvals_said`). Not sent to the provider (``response_metadata``).
+APPROVED_AT: Final = "trellis_approved_at"
+
+
+def _approved(call: Mapping[str, Any], message: Any) -> Any:
+    """``message`` (a call's tool message) carrying when a person approved ``call`` before it
+    ran (:data:`APPROVED_AT`), where one did in a session the conversation keeps."""
+    at = bridge.approval_of(str(call["name"]), dict(call.get("args") or {}))
+    if at is None or not isinstance(message, ToolMessage):
+        return message
+    return message.model_copy(
+        update={"response_metadata": {**message.response_metadata, APPROVED_AT: at}}
+    )
+
+
+def _approvals_said(messages: list[AnyMessage]) -> list[AnyMessage]:
+    """``messages`` with each tool message a person approved the call of (:data:`APPROVED_AT`)
+    saying so after its result (``tools.bridge.APPROVED``): the request's copy; ``messages``
+    itself when none was approved."""
+    found = [
+        n
+        for n, m in enumerate(messages)
+        if isinstance(m, ToolMessage)
+        and isinstance(m.content, str)
+        and m.response_metadata.get(APPROVED_AT)
+    ]
+    if not found:
+        return messages
+    out = list(messages)
+    for n in found:
+        m = messages[n]
+        line = bridge.APPROVED.format(at=m.response_metadata[APPROVED_AT])
+        out[n] = m.model_copy(update={"content": f"{m.content}\n\n{line}"})
+    return out
 
 
 def _stale_noted(messages: list[AnyMessage], stale: Collection[str]) -> list[AnyMessage]:
@@ -1815,7 +1875,8 @@ class HarnessTools(AgentMiddleware):
                 )
         else:
             outcome = await bridge.call(tool, call["args"], call_id=call_id, step=step.first + n)
-        return _cut_said(request, _message(outcome, request, kept=_paged(runtime, request)))
+        done = _message(outcome, request, kept=_paged(runtime, request))
+        return _approved(call, _cut_said(request, done))
 
     def _step(self, runtime: Runtime, request: ToolCallRequest) -> tuple[_Step, int]:
         """The model step the call is one of (numbered on its first call's arrival), and the
@@ -2605,6 +2666,15 @@ class AnswerAtLimit(ModelCallLimitMiddleware):
     @property
     def name(self) -> str:
         return ModelCallLimitMiddleware.__name__
+
+    async def abefore_agent(self, state: Any, runtime: Any) -> dict[str, Any] | None:
+        """A turn starts counting at 0: the thread it counts on (so a resumed run goes on
+        counting) may be a conversation's session, which holds its earlier turns' calls
+        (``adapters.langgraph``). A run resumed in place goes on from where it stopped,
+        without this node."""
+        if self.counted != "thread_model_call_count" or not state.get(self.counted):
+            return None
+        return {self.counted: 0}
 
     @hook_config(can_jump_to=["end"])
     async def abefore_model(self, state: Any, runtime: Any) -> dict[str, Any] | None:

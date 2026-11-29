@@ -113,6 +113,12 @@ def merged(base: Mapping[str, Any], over: Mapping[str, Any]) -> dict[str, Any]:
 ToolFormat = Literal["langchain", "openai_agents", "claude", "mcp", "none"]
 Narrowing = Literal["turn", "run", "none"]
 HistoryIn = Literal["messages", "context"]
+#: ``Adapter.sessions`` of a framework whose session is the conversation's with memory off
+#: only (a LangGraph conversation graph's state): with memory on, memory keeps the history.
+MEMORY_OFF: Final = "memory_off"
+#: Whether a framework keeps a session of its own the conversation's next turn continues:
+#: always (``True``), with memory off only (:data:`MEMORY_OFF`), or never.
+Sessions = bool | Literal["memory_off"]
 #: What runs code in an agent (``Adapter.code``): a shell or sandbox of its own (``own``),
 #: Deep Agents' ``execute`` on the sandbox the harness gives it (``default``: ``ReAct``'s
 #: ``sandbox.backend.CodeBackend``), or nothing (``none``: the harness gives it ``sandbox_exec``).
@@ -240,9 +246,10 @@ class Adapter(Protocol):
     #: (``Agent.recalled``): its own messages (``prepare_input``'s ``history``; a function's
     #: ``agent.history``), or the context's text
     history_in: HistoryIn
-    #: the framework keeps a session of its own (the journal's ``session``), which the
-    #: conversation's next turn continues (``Agent.sessions``, ADR 0005)
-    sessions: bool
+    #: the framework keeps a session of its own (the journal's ``session``; a LangGraph
+    #: conversation graph's state, the journal's ``graph``, with memory off: :data:`MEMORY_OFF`),
+    #: which the conversation's next turn continues (``Agent.sessions``, ADR 0005)
+    sessions: Sessions
 
     def give_skills(self, target: Any, given: Any) -> Any | None:
         """``target`` with ``given`` (a ``SkillSet``, given once: ``h.wrap(skills=)``) in its

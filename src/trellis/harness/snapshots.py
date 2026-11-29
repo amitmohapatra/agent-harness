@@ -95,6 +95,37 @@ def said_at(when: datetime, zone: str | None) -> str:
     return f"{local:%a %Y-%m-%d %H:%M} {zone or 'UTC'}"
 
 
+#: What a question says first in a framework session the conversation keeps: when it was asked
+#: (:func:`said_at`), written once with it (``adapters.langgraph``: the session holds each
+#: turn's time as it holds the turn).
+ASKED_AT: Final = "[asked {at}]\n"
+_ASKED_AT: Final = re.compile(r"^\[asked (\w{3} \d{4}-\d{2}-\d{2} \d{2}:\d{2}) ([^\]\n]+)\]\n")
+
+
+def stamped(text: str, when: datetime, zone: str | None) -> str:
+    """``text`` (a question) saying first when it was asked (:data:`ASKED_AT`); one that says
+    so already as it is."""
+    return text if _ASKED_AT.match(text) else ASKED_AT.format(at=said_at(when, zone)) + text
+
+
+def unstamped(text: str) -> str:
+    """``text`` without the time :func:`stamped` put before it."""
+    return _ASKED_AT.sub("", text, count=1)
+
+
+def asked_when(text: str) -> datetime | None:
+    """When a question :func:`stamped` says it was asked (to the minute); ``None``: it does not
+    say."""
+    found = _ASKED_AT.match(text)
+    if found is None:
+        return None
+    try:
+        local = datetime.strptime(found.group(1), "%a %Y-%m-%d %H:%M")
+        return local.replace(tzinfo=ZoneInfo(found.group(2)))
+    except (ValueError, KeyError):
+        return None
+
+
 def today(runtime: Any) -> str:
     """The day it is, as ``runtime``'s model is told in its instructions: the day its run
     started (``Runtime.started_at``), so every model call of the run reads the same line."""

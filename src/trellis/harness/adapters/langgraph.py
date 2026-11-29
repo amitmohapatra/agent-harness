@@ -71,6 +71,7 @@
 from __future__ import annotations
 
 import asyncio
+import copy
 import dataclasses
 import functools
 import inspect
@@ -84,8 +85,10 @@ from typing import Any, ClassVar, Final
 from pydantic import BaseModel
 
 from trellis.contracts import ConfigurationError, InterruptDecision, InterruptResolution, ToolSpec
+from trellis.harness import snapshots
 from trellis.harness.adapters.base import (
     DEFAULT_CODE,
+    MEMORY_OFF,
     PROVIDER_TOOLS,
     Code,
     Extracted,
@@ -95,6 +98,7 @@ from trellis.harness.adapters.base import (
     Narrowing,
     NativePause,
     Output,
+    Sessions,
     ToolFormat,
     builtin,
     helper,
@@ -106,7 +110,7 @@ from trellis.harness.bridges.async_tasks import AsyncTasks
 from trellis.harness.bridges.helpers import helping
 from trellis.harness.events import STREAMED
 from trellis.harness.history import Called, Said, Speaker
-from trellis.harness.journal import Journal, Pending
+from trellis.harness.journal import Journal, Pending, collapsed
 from trellis.harness.runtime import DEFERRED, MARKER, Runtime, reason_of
 from trellis.harness.skills import SKILLS_ROOT, SLOT_OF_ITS_OWN, SlotOfItsOwn, serves_skills
 
@@ -163,6 +167,8 @@ PATCHES_CALLS: Final = "PatchToolCallsMiddleware.before_agent"
 #: in the process and, up to ``pipeline.CARRIED_BYTES``, in the file store: ``pipeline``). So
 #: does the agent a langgraph-swarm graph last handed the conversation to (:data:`ACTIVE_AGENT`):
 #: its next turn is that agent's.
+#: The thread a kept session's state is read on outside a turn (``LangGraphAdapter.carried_in``).
+SESSION_THREAD: Final = "session"
 ACTIVE_AGENT: Final = "active_agent"  # langgraph-swarm's ``SwarmState.active_agent``
 CARRIED: Final = ("async_tasks", "files", "todos", ACTIVE_AGENT)
 
@@ -172,7 +178,13 @@ class LangGraphAdapter(Keeps):
 
     replays_history = True
     history_in: HistoryIn = "messages"
-    sessions = False
+    sessions: Sessions = False
+    #: what its model is shown of a call a person approved says so (``tools.bridge.shown``),
+    #: in a session the conversation keeps: the graph's own result says nothing of it
+    notes_approval = True
+    #: each question of a session the conversation keeps says when it was asked
+    #: (:func:`_stamped`): a turn that continues it is not given the turn list (``chats``)
+    dates_turns = True
 
     def __init__(self, target: Any = None) -> None:
         # every model call of the graph accounted to the run's budget, ModelHooks or not
@@ -208,6 +220,9 @@ class LangGraphAdapter(Keeps):
         #: the async tasks (Deep Agents' ``start_async_task``) its runs started that this
         #: process holds the runs of (``bridges.async_tasks``)
         self._tasks = AsyncTasks()
+        #: a conversation graph (:func:`converses`): with memory off, its state is the
+        #: conversation's session, continued turn after turn (ADR 0005)
+        self.sessions = MEMORY_OFF if target is not None and converses(target) else False
 
     @property
     def tasks(self) -> AsyncTasks:
@@ -286,6 +301,43 @@ class LangGraphAdapter(Keeps):
 
     def asks(self, target: Any) -> bool:
         return False  # LangGraph's ``interrupt`` is a node's code: its model has no question tool
+
+    async def carried_in(self, target: Any, session: Journal) -> dict[str, Any]:
+        """What the graph state of the session a turn continues (``session.graph``) holds of
+        the channels a conversation carries (:data:`CARRIED`: its async tasks, files, todos,
+        active agent), read before the turn runs (``Runtime.carried``: the background tasks
+        a turn of the chat's own checks first) — through the graph's own checkpointer, bound
+        to the session (``RunCheckpointer.bound``)."""
+        saver = getattr(target, "checkpointer", None)
+        if not session.graph or not hasattr(saver, "bound"):
+            return {}
+        with saver.bound(SESSION_THREAD, session.graph):
+            state = await target.aget_state({"configurable": {"thread_id": SESSION_THREAD}})
+        values = state.values if isinstance(state.values, Mapping) else {}
+        return carried_of(values, {})
+
+    async def rebased(self, target: Any, stored: Journal, journal: Journal) -> Journal:
+        """The session a turn ended with (``journal.graph``) applied over the conversation's
+        session as it stands now (``stored``, which moved on since the turn began from
+        ``journal.session_base``) with LangGraph's own update (``aupdate_state``): the turn's
+        additions — its messages not in the session it began from (by id: each once, after
+        the later turn's), and each other channel it changed, through that channel's reducer
+        (Deep Agents' files and async tasks merge; a plain channel takes this turn's value).
+        What the turn removed is not removed again. One record, as a session is kept."""
+        saver = target.checkpointer
+        mine = {"configurable": {"thread_id": SESSION_THREAD}}
+        with saver.bound(SESSION_THREAD, journal.graph or {}):
+            ended = (await target.aget_state(mine)).values
+            base_config = {"configurable": {**mine["configurable"]}}
+            if journal.session_base:
+                base_config["configurable"]["checkpoint_id"] = journal.session_base
+            began = (await target.aget_state(base_config)).values if journal.session_base else {}
+        update = _additions(began or {}, ended or {})
+        graph = copy.deepcopy(stored.graph or {})
+        if update:
+            with saver.bound(SESSION_THREAD, graph):
+                await target.aupdate_state(mine, update, as_node=_last_node(target))
+        return Journal(graph=collapsed(graph))
 
     def thread_store(self, target: Any, options: Mapping[str, Any]) -> Any | None:
         """The graph's checkpointer, unless it checkpoints into its run. A durable one is
@@ -522,9 +574,12 @@ class LangGraphAdapter(Keeps):
         return self._native
 
     def _graph(self, target: Any, runtime: Runtime) -> Any:
-        """The graph run for ``target``: its narrowing copy, when it has one — given the
+        """The graph run for ``target``: its narrowing copy, when it has one (with the
+        checkpointer the harness runs ``target`` with: :func:`checkpointing`) — given the
         memory service as its store (:func:`memory_store`) when it has none of its own."""
         graph = target if self.narrowed is None else self.narrowed
+        if graph is not target and graph.checkpointer is not target.checkpointer:
+            graph = graph.copy({"checkpointer": target.checkpointer})
         store = memory_store(target, runtime)
         return graph if store is None else graph.copy({"store": store})
 
@@ -797,6 +852,24 @@ def _narrowed(target: Any) -> Any | None:
     return narrowing(target, node)
 
 
+def _additions(began: Mapping[str, Any], ended: Mapping[str, Any]) -> dict[str, Any]:
+    """What a turn added to the state it began with (``began``) by its end (``ended``): its
+    messages not in ``began`` (by id), and each other channel whose value it changed."""
+    known = {getattr(m, "id", None) for m in began.get("messages") or ()}
+    added = [m for m in ended.get("messages") or () if getattr(m, "id", None) not in known]
+    out: dict[str, Any] = {"messages": added} if added else {}
+    for name, value in ended.items():
+        if name != "messages" and value != began.get(name):
+            out[name] = value
+    return out
+
+
+def _last_node(target: Any) -> str | None:
+    """The node a turn's additions are applied as (``aupdate_state``'s ``as_node``): a
+    ``create_agent`` graph's model node, where it has one; else LangGraph decides."""
+    return "model" if "model" in (getattr(target, "nodes", None) or {}) else None
+
+
 def thread_of(target: Any, runtime: Any) -> str:
     """The LangGraph thread a run of ``target`` runs on: the run's own for a graph that
     checkpoints into its run, else the run's conversation — its tenant's, its user's
@@ -893,18 +966,33 @@ def carried_plain(values: Mapping[str, Any], before: Mapping[str, Any]) -> dict[
     return {**before, **carried_of(whole, {n: before[n] for n in whole if n in before})}
 
 
+def converses(target: Any) -> bool:
+    """Whether ``target`` is a conversation graph — its state a conversation (a ``messages``
+    channel: ``create_agent``'s, ``create_deep_agent``'s, ``ReAct``'s, a ``MessagesState``
+    graph's) — that keeps no thread of its own (compiled without a checkpointer, or
+    checkpointing into its run): with memory off its state is the conversation's session
+    (``LangGraphAdapter.sessions``). A graph with another state, or with a checkpointer of
+    its own (its thread is the conversation already), or ``checkpointer=False`` (stateless),
+    is not."""
+    saver = getattr(target, "checkpointer", False)
+    if saver is not None and not run_scoped(target):
+        return False
+    return "messages" in (getattr(target, "channels", None) or {})
+
+
 def checkpointing(target: Any) -> Any:
-    """``target`` as the harness runs it: a graph built with ``middleware()`` (it takes the
-    run's tools per model call) and compiled without a checkpointer, as a copy checkpointing
-    into its run (``middleware.RunCheckpointer``: a resume continues where it stopped) — the
-    graph itself left as it is; any other as it is (a checkpointer of its own, or
-    ``checkpointer=False``, stays the graph's). A graph checkpointing into its run — so, or
-    built with a ``RunCheckpointer`` — reads its checkpoint back strictly
-    (``middleware.STRICT_SERDE``), its own state's types allowed (``state_types``)."""
+    """``target`` as the harness runs it: a conversation graph (:func:`converses`) or a graph
+    built with ``middleware()`` (it takes the run's tools per model call) compiled without a
+    checkpointer, as a copy checkpointing into its run (``middleware.RunCheckpointer``: a
+    resume continues where it stopped) — the graph itself left as it is; any other as it is
+    (a checkpointer of its own, or ``checkpointer=False``, stays the graph's). A graph
+    checkpointing into its run — so, or built with a ``RunCheckpointer`` — reads its
+    checkpoint back strictly (``middleware.STRICT_SERDE``), its own state's types allowed
+    (``state_types``)."""
     from trellis.harness.middleware import RunCheckpointer, state_types
 
     saver = getattr(target, "checkpointer", False)
-    if saver is None and HARNESS_TOOLS in (getattr(target, "channels", None) or {}):
+    if saver is None and (converses(target) or HARNESS_TOOLS in (target.channels or {})):
         saver = RunCheckpointer()
     if not isinstance(saver, RunCheckpointer):
         return target
@@ -924,6 +1012,8 @@ async def _continued(target: Any, native_input: Any, run: Invocation) -> Any:
     from langgraph.types import Command
 
     runtime = run.runtime
+    # a new turn of a session the conversation keeps: its question says when it was asked
+    native_input = _stamped(native_input, runtime)
     # a new turn's state starts with what its conversation carries (:data:`CARRIED`)
     carried = getattr(runtime, "carried", None)
     started = (
@@ -943,6 +1033,9 @@ async def _continued(target: Any, native_input: Any, run: Invocation) -> Any:
         if not replay.journal.graph:
             return started
         replay.resumed = _latest(replay.journal.graph)
+        if getattr(runtime, "continued", False) and not resumed:
+            # the session the conversation's last turn kept: this turn's question added to it
+            return await _turned(target, native_input, runtime, thread)
         return native_input if resumed else None
     state = await target.aget_state({"configurable": {"thread_id": thread}})
     marked: Mapping[str, object] = state.metadata or {}
@@ -952,6 +1045,53 @@ async def _continued(target: Any, native_input: Any, run: Invocation) -> Any:
     latest = configurable.get("checkpoint_id")
     replay.resumed = latest if isinstance(latest, str) else None
     return native_input if resumed else None
+
+
+def _stamped(native_input: Any, runtime: Any) -> Any:
+    """A new turn's input (``native_input``), its question — the last user message it gives
+    — saying when it was asked (``snapshots.stamped``), where the run's graph state is the
+    conversation's session (``Runtime.session_kept``): the session holds every turn's time as
+    it holds the turn, so "on what day did I ask" is answered from it. Only the session's copy:
+    the run's input, as recorded and streamed, is the user's own. Anything else as it is."""
+    asked = getattr(runtime, "asked_at", None)
+    if not getattr(runtime, "session_kept", False) or asked is None:
+        return native_input
+    if not isinstance(native_input, dict) or not isinstance(native_input.get("messages"), list):
+        return native_input
+    messages = list(native_input["messages"])
+    zone = snapshots.zone(runtime)
+    for n in range(len(messages) - 1, -1, -1):
+        message = messages[n]
+        if isinstance(message, dict) and message.get("role") == "user":
+            content = message.get("content")
+            if isinstance(content, str):
+                messages[n] = {**message, "content": snapshots.stamped(content, asked, zone)}
+            break
+        if getattr(message, "type", None) == "human" and not _steered(message):
+            if isinstance(message.content, str):
+                stamped = snapshots.stamped(message.content, asked, zone)
+                messages[n] = message.model_copy(update={"content": stamped})
+            break
+    return {**native_input, "messages": messages}
+
+
+async def _turned(target: Any, native_input: Any, runtime: Any, thread: str) -> Any:
+    """A new turn's input on the session its conversation's last turn kept (seeded in the
+    run's journal: ``pipeline._continued_session``): its calls left without a result answered
+    first (:func:`_answered`), and the last turn's memory context let go of when this turn has
+    none (it would be sent as this turn's: ``middleware.with_question``)."""
+    from langchain_core.messages import RemoveMessage
+
+    state = await target.aget_state({"configurable": {"thread_id": thread}})
+    values = state.values if isinstance(state.values, Mapping) else {}
+    given = _answered(target, native_input, values)
+    held = values.get("messages") or []
+    asked = given.get("messages") if isinstance(given, Mapping) else None
+    if isinstance(asked, list) and any(getattr(m, "id", None) == CONTEXT_MESSAGE_ID for m in held):
+        ours = any(getattr(m, "id", None) == CONTEXT_MESSAGE_ID for m in asked)
+        if not ours:
+            given = {**given, "messages": [RemoveMessage(id=CONTEXT_MESSAGE_ID), *asked]}
+    return given
 
 
 def _carrying(target: Any, native_input: dict[str, Any], carried: Mapping[str, Any]) -> Any:
@@ -1470,7 +1610,7 @@ def asked(messages: Sequence[Any]) -> str | None:
     after the graph's own middleware (``PIIMiddleware`` redacts it there); ``None`` without
     one, or when it holds no text."""
     at = _asked_at(messages)
-    return (_text(messages[at]) or None) if at is not None else None
+    return (snapshots.unstamped(_text(messages[at])) or None) if at is not None else None
 
 
 def added(messages: Sequence[Any]) -> list[Said]:
