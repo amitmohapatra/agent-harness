@@ -35,6 +35,7 @@ from trellis.harness.agent import (
     ABSTAIN,
     ANSWERING,
     ASKING,
+    ASKING_HEADING,
     BACKGROUND,
     DATED,
     EARLIER_VALUES,
@@ -286,7 +287,8 @@ async def test_memory_is_said_to_be_background_to_check_before_use(
     assert (BACKGROUND in sent) is background
     if background:
         assert sent.index(context) < sent.index(BACKGROUND) < sent.index(ASKING)
-    assert sent.count(GUIDANCE) == 1
+    # one block: under the combined heading when it says something of memory, else its own
+    assert sent.count(GUIDANCE) == background and sent.count(ASKING_HEADING) == (not background)
     assert with_note(memory_service.context_text) in sent  # the helper the tests share
 
 

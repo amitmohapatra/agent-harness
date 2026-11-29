@@ -209,6 +209,9 @@ BLANK: Final = (
 #: its sentences, each included where it holds (:func:`guidance`, the one place that decides).
 #: It says once what were nine notes in seven places.
 GUIDANCE: Final = "## Using memory and asking the user\n"
+#: Its heading when no sentence of it is about memory (memory off; or no status, profile or
+#: entries): what it then holds, when to ask alone.
+ASKING_HEADING: Final = "## Asking the user\n"
 #: What memory holds for the question when it holds nothing (``evidence_status`` INSUFFICIENT) or
 #: only part (INCOMPLETE): for what depends on the user's history, an honest "I don't know"
 #: instead of a confident guess the memory never held — one that names the detail it does not
@@ -355,7 +358,8 @@ def guidance(context: str | None, status: str | None = None, *, recall: bool = T
     """The one memory guidance block for a memory ``context`` (``None``: memory off): what memory
     holds for the question (``status``: :func:`held`), the sentences of :data:`WHEN` that hold —
     ``recall`` saying whether what memory ranks is attached, or the model searches for it — and
-    when to ask (:data:`ASKING`), always. ``None`` when no sentence holds."""
+    when to ask (:data:`ASKING`), always; under :data:`GUIDANCE`, or :data:`ASKING_HEADING` when
+    no sentence is about memory. ``None`` when no sentence holds."""
     text = context or ""
     holds = {
         "profile": PROFILE in text,
@@ -363,8 +367,10 @@ def guidance(context: str | None, status: str | None = None, *, recall: bool = T
         "searched": not recall and status is not None,
     }
     middle = [sentence for sentence, needs in WHEN if any(holds[n] for n in needs)]
-    said = [part for part in (status, *middle, ASKING) if part]
-    return GUIDANCE + "\n".join(said) if said else None
+    about = [part for part in (status, *middle) if part]
+    said = [part for part in (*about, ASKING) if part]
+    heading = GUIDANCE if about else ASKING_HEADING
+    return heading + "\n".join(said) if said else None
 
 
 #: The memory service's line for what it holds of a question (its ``evidence_status``), last
@@ -1352,7 +1358,7 @@ class Agent:
         context and state (``frontend.rendered``), which take at most
         :data:`~trellis.harness.frontend.SHARE` of the context's token budget, the memory
         context the rest; and, where the model has a question tool
-        (:meth:`offers_a_question`) and no memory context brought the guidance block, the block
+        (:meth:`offers_a_question`) and no memory context said when to ask already, the block
         with when to ask alone (:func:`guidance`) — once, memory on or off."""
         app, used = frontend.rendered(
             runtime.frontend, runtime.state, int(self.context_budget * frontend.SHARE)
@@ -1370,7 +1376,7 @@ class Agent:
         await self.chats_noted(runtime, early)
         if app:
             runtime.context = "\n\n".join(p for p in (runtime.pushed_context, app) if p)
-        if GUIDANCE not in (runtime.pushed_context or "") and self.offers_a_question(runtime):
+        if ASKING not in (runtime.pushed_context or "") and self.offers_a_question(runtime):
             # when to ask reaches the model wherever it has a question tool, memory or none
             block = guidance(None)
             runtime.context = "\n\n".join(p for p in (runtime.pushed_context, block) if p)

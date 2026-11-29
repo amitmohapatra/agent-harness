@@ -14,8 +14,9 @@ tested with are in [docs/versioning.md](docs/versioning.md).
   and when to ask. Each sentence is the note's own, said once; which ones a context gets is
   decided in one function from one table (`agent.WHEN`): the profile, memory entries, or a
   model that searches memory itself. Before, four to five headings came from nine notes chosen
-  in seven places. Memory off, a model with a question tool gets the block with when to ask
-  alone, as it got that note.
+  in seven places. When no sentence is about memory (memory off, or nothing of it in the
+  context), the block is when to ask alone under its own heading (`## Asking the user`), as
+  before.
 
 ### Added: every run is told where its message stands among the user's chats
 

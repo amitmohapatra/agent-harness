@@ -70,7 +70,7 @@ from trellis.contracts import (
 )
 from trellis.harness import telemetry
 from trellis.harness.a2a import client as a2a_client
-from trellis.harness.agent import ABSTAIN, ASKING, GUIDANCE
+from trellis.harness.agent import ABSTAIN, ASKING, ASKING_HEADING, GUIDANCE
 from trellis.harness.clients import bifrost
 from trellis.harness.credentials import Target
 from trellis.harness.events import WARNING
@@ -782,9 +782,9 @@ async def asking_note(w: World) -> None:
     )
     if w.on or offered:
         assert json.dumps(ASKING)[1:-1] in w.said() or ASKING in w.said(), "no note arrived"
-        assert _first_said(w).count(GUIDANCE.strip()) == 1, "said more than once"
+        assert _asked_under(_first_said(w)) == 1, "said more than once"
     else:
-        assert GUIDANCE.strip() not in w.said()
+        assert _asked_under(w.said()) == 0
     assert o.answer == "Done. facts about contact"
 
 
@@ -795,8 +795,13 @@ async def asking_note_offered(w: World) -> None:
 
     o = (await w.go([ask_user(), Desk().lookup()], [("lookup", {"topic": "x"})])).succeeded()
     assert json.dumps(ASKING)[1:-1] in w.said() or ASKING in w.said(), "no note arrived"
-    assert _first_said(w).count(GUIDANCE.strip()) == 1, "said more than once"
+    assert _asked_under(_first_said(w)) == 1, "said more than once"
     assert o.answer == "Done. facts about x"
+
+
+def _asked_under(said: str) -> int:
+    """How many times when to ask was said: under the guidance block's heading, or its own."""
+    return said.count(GUIDANCE.strip()) + said.count(ASKING_HEADING.strip())
 
 
 def _first_said(w: World) -> str:

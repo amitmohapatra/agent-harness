@@ -38,7 +38,7 @@ from trellis.harness.adapters.claude import (
     TRANSCRIPT_DAYS,
     native_spec,
 )
-from trellis.harness.agent import NARROW_FROM, guidance
+from trellis.harness.agent import ASKING, ASKING_HEADING, NARROW_FROM
 from trellis.harness.bridges.resumed import RESUMED_ASKED, RESUMED_CALL, RESUMED_DENIED
 from trellis.harness.governance import Governance
 from trellis.harness.governance.catalog import Rule
@@ -1228,12 +1228,12 @@ async def test_the_context_goes_with_the_prompt_as_a_hook_adds_it(
 async def test_without_memory_the_context_is_when_to_ask_alone(
     harness: Harness, tmp_path: Path
 ) -> None:
-    """No memory: the context hook says only when to ask, the guidance block with that alone
-    (Claude has its question tool, ``AskUserQuestion``: ``Agent.push``)."""
+    """No memory: the context hook says only when to ask, under its own heading (Claude has its
+    question tool, ``AskUserQuestion``: ``Agent.push``)."""
     script = [{"text": "told: {context}"}]
     target = options(tmp_path, script, system_prompt="You help.")  # told of outputs/ there
     result = await harness.wrap(target, id="helper").run("reach me how?", user="u1")
-    block = guidance(None)
+    block = f"{ASKING_HEADING}{ASKING}"
     assert result.answer == f"told: {block}" and started_with(tmp_path)["context"] == block
 
 

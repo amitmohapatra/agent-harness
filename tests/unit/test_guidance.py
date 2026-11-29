@@ -9,6 +9,7 @@ from trellis.harness.agent import (
     ABSTAIN,
     ANSWERING,
     ASKING,
+    ASKING_HEADING,
     BACKGROUND,
     DATED,
     EARLIER_CHATS,
@@ -29,28 +30,28 @@ SENTENCES = (BACKGROUND, ANSWERING, DATED, EARLIER_VALUES, SUPERSEDED, ASKING)
 
 
 @pytest.mark.parametrize(
-    ("context", "status", "recall", "expected"),
+    ("context", "status", "recall", "heading", "expected"),
     [
-        # memory off: when to ask alone
-        (None, None, True, (ASKING,)),
-        # attached: by what the context holds
-        (TOOLS, None, True, (ASKING,)),
-        (PROFILE, None, True, (BACKGROUND, DATED, EARLIER_VALUES, SUPERSEDED, ASKING)),
-        (MEMORIES, None, True, (BACKGROUND, ANSWERING, EARLIER_VALUES, ASKING)),
-        (BOTH, None, True, SENTENCES),
-        (TOOLS, NOTHING, True, (NOTHING, ASKING)),
+        # memory off: when to ask alone, under its own heading
+        (None, None, True, ASKING_HEADING, (ASKING,)),
+        # memory on, nothing about memory to say: the same
+        (TOOLS, None, True, ASKING_HEADING, (ASKING,)),
+        (TOOLS, None, False, ASKING_HEADING, (ASKING,)),  # searched, a hinted tool answering
+        # attached: by what the context holds, under the combined heading
+        (PROFILE, None, True, GUIDANCE, (BACKGROUND, DATED, EARLIER_VALUES, SUPERSEDED, ASKING)),
+        (MEMORIES, None, True, GUIDANCE, (BACKGROUND, ANSWERING, EARLIER_VALUES, ASKING)),
+        (BOTH, None, True, GUIDANCE, SENTENCES),
+        (TOOLS, NOTHING, True, GUIDANCE, (NOTHING, ASKING)),
         # searched for: read as an attached context would be
-        (TOOLS, ON_DEMAND, False, (ON_DEMAND, BACKGROUND, ANSWERING, ASKING)),
-        (PROFILE, ON_DEMAND, False, (ON_DEMAND, *SENTENCES)),
-        # searched for, a hinted tool answering: nothing said of memory's status
-        (TOOLS, None, False, (ASKING,)),
+        (TOOLS, ON_DEMAND, False, GUIDANCE, (ON_DEMAND, BACKGROUND, ANSWERING, ASKING)),
+        (PROFILE, ON_DEMAND, False, GUIDANCE, (ON_DEMAND, *SENTENCES)),
     ],
 )
 def test_the_block_holds_each_sentence_where_it_holds(
-    context: str | None, status: str | None, recall: bool, expected: tuple[str, ...]
+    context: str | None, status: str | None, recall: bool, heading: str, expected: tuple[str, ...]
 ) -> None:
     block = guidance(context, status, recall=recall)
-    assert block == GUIDANCE + "\n".join(expected)
+    assert block == heading + "\n".join(expected)
 
 
 def test_no_sentence_no_block(monkeypatch: pytest.MonkeyPatch) -> None:
