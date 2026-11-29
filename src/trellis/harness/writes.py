@@ -122,6 +122,8 @@ class Writes:
         self._spool = Path(spool) if spool is not None else None
         self._replay = replay
         self._hurry = False
+        #: the workers are told to stop (:meth:`_close`): each takes no other write
+        self._closing = False
         #: writes given up and lost (not spooled)
         self.failed = 0
         #: writes given up and kept in the spool for the next start
@@ -194,6 +196,7 @@ class Writes:
                 await self.drain()
         except TimeoutError:
             self._hurry = True  # the bound is spent: the workers give the rest up at once
+        self._closing = True
         for worker in self._workers:
             worker.cancel()
         # a cancelled worker finishes what it holds within the drain bound (:meth:`_finish`);
@@ -208,7 +211,7 @@ class Writes:
             self._left_behind(worker)
         self._workers.clear()
         self._queue = None
-        self._hurry = False
+        self._hurry = self._closing = False
         for worker in stopped:
             if not worker.cancelled() and (failed := worker.exception()) is not None:
                 raise failed
@@ -216,7 +219,8 @@ class Writes:
     def _left_behind(self, worker: asyncio.Task[None]) -> None:
         """A worker that did not stop when cancelled: its write is given up (kept in the spool
         when it can be), with where it waits in the log."""
-        item = self._held.pop(worker)  # a worker is cancelled at once unless it holds one
+        # a worker is cancelled at once unless it holds one, and takes none after (:meth:`_work`)
+        item = self._held.pop(worker)
         waiting: Any = worker.get_coro()  # down the awaits to the one that does not return
         names: list[str] = []
         while getattr(waiting, "cr_frame", None) is not None:
@@ -248,7 +252,10 @@ class Writes:
         me = asyncio.current_task()
         assert me is not None
         try:
-            while True:
+            # a worker told to stop takes no other write: its cancellation reached the write in
+            # its hand, and that write's code may have swallowed it (a call ended with its own
+            # timeout instead: tried again, as a timeout is) — it stops all the same
+            while not (self._closing or me.cancelling()):
                 item = await queue.get()
                 self._held[me] = item
                 await self._attempt(item)
@@ -260,16 +267,21 @@ class Writes:
             # included, writes are idempotent), within bounds; keep or count the rest.
             await self._finish(queue, item)
             raise
+        await self._finish(queue, None)
 
     async def _finish(self, queue: asyncio.Queue[_Item], cut: _Item | None) -> None:
-        pending = [cut] if cut is not None else []
+        """What is left once the worker is told to stop: the write it was cut off in (``cut``)
+        and the queue, attempted within :data:`DRAIN_SECONDS` — none once the close's drain
+        bound is spent (``_hurry``) or this one is, though a write swallowed the cancellation
+        that said so — and the rest given up (kept in the spool, or counted lost)."""
+        undone = [cut] if cut is not None else []  # taken from the queue, not marked done
         current: _Item | None = None
         me = asyncio.current_task()
         assert me is not None
         try:
-            async with asyncio.timeout(0 if self._hurry else DRAIN_SECONDS):
-                while pending or not queue.empty():
-                    current = pending.pop() if pending else queue.get_nowait()
+            async with asyncio.timeout(DRAIN_SECONDS) as bound:
+                while not (self._hurry or bound.expired()) and (undone or not queue.empty()):
+                    current = undone.pop() if undone else queue.get_nowait()
                     self._held[me] = current
                     try:
                         await self._attempt(current)
@@ -277,12 +289,17 @@ class Writes:
                         queue.task_done()
                     current = None
         except (TimeoutError, asyncio.CancelledError):
-            left = [current] if current is not None else []
-            while not queue.empty():
-                left.append(queue.get_nowait())
-                queue.task_done()
-            for undelivered in left:
-                self._give_up(undelivered, "still undelivered when the process stopped")
+            pass
+        self._held.pop(me, None)
+        left = [current] if current is not None else []  # cut off: marked done already
+        for item in undone:
+            queue.task_done()
+            left.append(item)
+        while not queue.empty():
+            left.append(queue.get_nowait())
+            queue.task_done()
+        for undelivered in left:
+            self._give_up(undelivered, "still undelivered when the process stopped")
 
     async def _attempt(self, item: _Item) -> None:
         def wait(state: RetryCallState) -> float:  # full jitter, not a secret

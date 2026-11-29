@@ -804,3 +804,73 @@ async def test_a_worker_that_failed_fails_the_close(monkeypatch: pytest.MonkeyPa
     with pytest.raises(RuntimeError, match="the worker's own"):
         await writes.aclose()
     assert writes._queue is None and not writes._workers
+
+
+async def test_a_close_while_memory_writes_wait_ends_every_worker(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """F-32: the memory service loaded, every worker on a write, two more waiting: the
+    close's drain bound passes and the workers are cancelled — and each write's call ends with
+    a read timeout instead of the cancellation (what a request's own deadline coinciding with
+    it gives), so the write is tried again, as a timeout is, and lands. Its worker went on as
+    if never told to stop: it took a waiting write (on the loaded service: it never ends) or
+    waited on the empty queue with nothing in hand, and the close raised ``KeyError`` from
+    ``_left_behind``, the workers after it in the list neither given up nor stopped. A worker
+    told to stop takes no write once the one in its hand ends: the writes in hand land once
+    each, the waiting ones are given up at once (the drain bound is spent) — kept in the
+    spool for the next start — and the close ends every worker."""
+    import httpx
+
+    from tests.support.memory import FakeMemoryService
+    from trellis.harness.clients.memory import Memory
+    from trellis.harness.history import Said, Speaker, recorded
+    from trellis.harness.identity import Identity
+
+    monkeypatch.setattr(module, "DRAIN_SECONDS", 0.2)
+    service = FakeMemoryService()
+    served, busy, answered = service._served, asyncio.Event(), set[str]()  # busy: never set
+    on_hand = 0
+
+    async def loaded(request: httpx.Request) -> httpx.Response:
+        nonlocal on_hand
+        key = request.headers.get("idempotency-key") or ""
+        if request.method == "POST" and request.url.path == "/v1/messages" and key not in answered:
+            answered.add(key)  # its first call waits on the loaded service; a retry is answered
+            on_hand += 1
+            try:
+                await busy.wait()
+            except asyncio.CancelledError:
+                raise httpx.ReadTimeout("timed out", request=request) from None
+        return await served(request)
+
+    service._served = loaded  # type: ignore[method-assign]
+    run = Memory(service.client()).bind(Identity(tenant="t", user="u", agent_id="a", run_id="r"))
+    writes = Writes(spool=tmp_path)
+    for n in range(module.WRITERS + 2):  # every worker on one, two waiting
+        said = [Said(Speaker.USER, f"q{n}")]
+
+        async def transcript(said: list[Said] = said, n: int = n) -> None:
+            await run.record_messages(said, f"run_{n}", 1)
+
+        record = run.record("record_messages", messages=[recorded(m) for m in said])
+        await writes.submit("memory.transcript", transcript, record=record)
+    while on_hand < module.WRITERS:  # noqa: ASYNC110 - the workers' own calls
+        await asyncio.sleep(0)
+    workers = list(writes._workers)
+    try:
+        async with asyncio.timeout(5):
+            await writes.aclose()
+        assert all(worker.done() for worker in workers)
+    finally:
+        busy.set()  # the test's own: no worker outlives it
+        while not all(worker.done() for worker in workers):
+            for worker in workers:
+                worker.cancel()
+            await asyncio.sleep(0.01)
+    assert writes._queue is None and not writes._workers and not writes._held
+    stored = [m["content"] for kept in service.threads.values() for m in kept]
+    assert sorted(stored) == [f"q{n}" for n in range(module.WRITERS)]  # in hand: each once
+    assert writes.spooled == 2 and writes.failed == 0  # waiting: kept for the next start
+    spooled = (tmp_path / SPOOL_FILE).read_text().splitlines()
+    kept = sorted(json.loads(line)["args"]["messages"][0]["content"] for line in spooled)
+    assert kept == ["q4", "q5"]
