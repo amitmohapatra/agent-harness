@@ -860,7 +860,9 @@ async def pull(w: World) -> None:
     search = {"query": "contact", "kinds": ["memory", "message"]}
     o = (await w.go([d.lookup()], [("memory_search", search)])).succeeded()
     assert "the user prefers email" in o.text, o.answer
-    [searched] = w.memory_service.named("call_agent_tool")
+    # the agent's own search reaches the service as the model sent it, once, and nothing else
+    # does but the harness's own read of the user's previous conversation (known by its args)
+    [searched] = w.memory_service.agent_tool_calls()
     assert searched.path["name"] == "memory_search" and searched.body["args"] == search
 
 
