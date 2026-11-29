@@ -201,6 +201,78 @@ async def test_with_memory_off_the_replayed_turns_fit_what_the_window_leaves(
     assert sum(FITTED.values()) == fitted  # nothing left out or cut to fit the window
 
 
+def _catalog_chat(window: int) -> tuple[Any, list[Any], list[str], Any]:
+    """The four-turn catalog chat of the test above: its target, tools, categories and model."""
+
+    @tool(side_effects="read")
+    def catalog(category: str) -> str:
+        """The SKUs of a category, with their prices."""
+        return "\n".join(f"SKU-{n:05d},{category},{100 + n}.00" for n in range(250))
+
+    categories = ["knitwear", "denim", "shirts", "footwear"]
+    turns: list[Any] = []
+    for n, category in enumerate(categories):
+        turns += [("catalog", {"category": category}), f"{120 + n} {category} SKUs."]
+    model = ScriptedChat([*turns, "Done."])
+    return (
+        ReAct(system_prompt="You work.", model=model, context_window=window),
+        [catalog],
+        categories,
+        model,
+    )
+
+
+async def test_with_memory_unreachable_the_replay_takes_memorys_unused_part_too() -> None:
+    """Memory down for the whole chat (an outage): the run store's turns are replayed as with
+    memory off, and memory's part of the context budget, which holds nothing then (no memory
+    context, no earlier turn said under ``## This conversation``), goes to the newest turns
+    whole as the facts' unused room does with memory off: on the small window the newest
+    turn's result is still replayed whole."""
+    service = FakeMemoryService()
+    service.fail = {"context", "messages"}
+    async with Harness(config=Settings(), memory=service.client()) as h:
+        react, tools, categories, model = _catalog_chat(6_000)
+        agent = arm(h.wrap(react, id="unreachable"), tools)
+        for category in categories:
+            done = await agent.run(f"How many {category} SKUs?", user="ada", thread=THREAD)
+            assert done.status is RunStatus.SUCCESS, done.error
+        last = await agent.run("And all of them?", user="ada", thread=THREAD)
+        assert last.status is RunStatus.SUCCESS, last.error
+    sent = json.dumps(model.requests[-1]["messages"])
+    for n, category in enumerate(categories):
+        assert f"How many {category} SKUs?" in sent and f"{120 + n} {category} SKUs." in sent
+    assert ",shirts," not in sent and ",knitwear," not in sent
+    assert ",footwear," in sent  # the newest turn whole
+
+
+async def test_a_run_store_that_cannot_list_the_earlier_turns_is_one_warning(
+    harness: Harness, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The run store answers no listing of the chat's ended turns (it is down): the turn still
+    answers, its request is its question alone — no earlier turn, nothing past the window —
+    and the run says so once (``earlier_turns``), whichever read met the failure first."""
+    react, tools, categories, model = _catalog_chat(6_000)
+    agent = arm(harness.wrap(react, id="unlisted", without={"memory"}), tools)
+    for category in categories[:2]:
+        done = await agent.run(f"How many {category} SKUs?", user="ada", thread=THREAD)
+        assert done.status is RunStatus.SUCCESS, done.error
+    listed = harness.runs.iterate
+
+    def down(**kwargs: Any) -> Any:
+        if kwargs.get("status") in conversation.ASKED:
+            raise ConnectionError("the run store is down")
+        return listed(**kwargs)
+
+    monkeypatch.setattr(harness.runs, "iterate", down)
+    before = len(model.requests)
+    events = [e async for e in agent.stream("And all of them?", user="ada", thread=THREAD)]
+    assert events[-1].type is RunEventType.RUN_FINISHED
+    warned = [e.data["message"] for e in events if e.data.get("code") == "earlier_turns"]
+    assert warned == ["the conversation's earlier turns: the run store is down"]
+    asked = [m for m in model.requests[before]["messages"] if m["role"] != "system"]
+    assert len(asked) == 1 and "And all of them?" in json.dumps(asked)
+
+
 def test_the_turns_are_spent_from_the_newest_back_question_and_answer_first() -> None:
     called = Said(Speaker.ASSISTANT, "", tool_calls=(Called("c1", "catalog"),))
 

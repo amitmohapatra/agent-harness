@@ -127,6 +127,32 @@ async def test_a_chat_longer_than_a_page_of_the_run_store_is_replayed_past_it(
     assert [s.content for s in seen[-1] if s.role is Speaker.USER] == asked
 
 
+async def test_past_the_listings_page_cap_the_older_turns_are_not_replayed(
+    harness: Harness, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The listing stops at ``EARLIER_PAGES`` pages of an ending whatever the budget (a bound on
+    one turn's reading): the turns past it are not replayed, and ``## This conversation`` says
+    its latest turns."""
+    from trellis.harness import chats
+
+    monkeypatch.setattr(conversation, "EARLIER_PAGES", 1)  # 50 runs of an ending
+    seen: list[list[Said]] = []
+    told: list[str | None] = []
+
+    async def answer(input: str, agent: Runtime) -> str:
+        seen.append(list(agent.history or []))
+        told.append(agent.context)
+        return f"re: {input}"
+
+    agent = harness.wrap(answer, id="fn-capped")
+    asked = [f"question {n}" for n in range(60)]
+    for question in asked:
+        await agent.run(question, user="ada", thread=THREAD)
+    await agent.run("and now?", user="ada", thread=THREAD)
+    assert [s.content for s in seen[-1] if s.role is Speaker.USER] == asked[-50:]
+    assert told[-1] is not None and chats.TURNS.format(which="latest") in told[-1]
+
+
 class Counted(LocalRuns):
     """A run store that counts what reading a conversation's earlier turns asks of it: each
     listing's pages (of ``limit`` summaries, as agent-runs pages them) of the endings that are

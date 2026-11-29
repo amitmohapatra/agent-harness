@@ -71,17 +71,15 @@ def test_the_budget_is_what_the_window_leaves_within_the_services_bounds() -> No
 def test_where_a_react_graph_summarizes_is_read_from_its_metadata() -> None:
     from trellis.harness.adapters.base import summarized_at
     from trellis.harness.automatic import JournalBackend
-    from trellis.harness.react import _summarized_at
 
     with_backend = ReAct(SYSTEM, ScriptedChat([]), context_window=32_000, backend=JournalBackend())
     assert summarized_at(with_backend) == 0.85  # Deep Agents' default trigger
     assert summarized_at(ReAct(SYSTEM, ScriptedChat([]), context_window=32_000)) is None
     small = ReAct(SYSTEM, ScriptedChat([]), context_window=8_000, backend=JournalBackend())
     assert summarized_at(small) is None  # too small for it: FitWindow owns the window
-    assert _summarized_at(("tokens", 170_000), 200_000) == 0.85
-    assert _summarized_at(("tokens", 170_000), None) is None
-    assert _summarized_at(("messages", 20), 200_000) is None
-    assert summarized_at(object()) is None
+    # no window known (a model that says none): Deep Agents counts tokens, of no share
+    assert summarized_at(ReAct(SYSTEM, ScriptedChat([]), backend=JournalBackend())) is None
+    assert summarized_at(object()) is None  # not a graph ReAct built
 
 
 @pytest.mark.asyncio

@@ -472,7 +472,7 @@ def summarized_at(target: Any) -> float | None:
     """The share of the model's window at which the target summarizes its own older turns
     (``ReAct`` given a Deep Agents capability says it in its metadata); ``None`` otherwise."""
     found = metadata_of(target).get(SUMMARIZED_METADATA)
-    return float(found) if isinstance(found, int | float) and 0 < found <= 1 else None
+    return found if isinstance(found, float) else None
 
 
 def model_name(target: Any) -> str | None:

@@ -1513,20 +1513,20 @@ class Agent:
             runtime.context = conversation.rendered(earlier)
 
     async def unused_context(self, runtime: Runtime) -> int:
-        """With memory off, the tokens of the pushed context's budget its two parts leave
-        unused — the front end's context and state (``frontend.rendered``), and the earlier
-        turns said under ``## This conversation`` (``chats.facts``, within
-        ``chats.facts_budget``): :meth:`conversation_budget` keeps all of it out, as the turns
-        are chosen before the facts are said (and the facts say those turns), so what they do
-        not take is room the replay's newest turns whole may take too. None where memory is on
-        or unreachable (its part is its own), or the facts cannot be read."""
-        if runtime.run_memory is not None:
-            return 0
-        try:
+        """The tokens of the pushed context's budget the run's context leaves unused, where the
+        run store's turns are replayed (:meth:`recalled`: memory off, or unreachable): the front
+        end's context and state (``frontend.rendered``) take their part; memory's part holds,
+        with memory off, the earlier turns said under ``## This conversation``
+        (``chats.facts``, within ``chats.facts_budget``), and nothing with memory unreachable
+        (no memory context, and the facts say no earlier turn with memory on).
+        :meth:`conversation_budget` keeps all of it out, as the turns are chosen before the
+        facts are said (and the facts say those turns): what is not taken is room the
+        replay's newest turns whole may take too. A run store that cannot be read raises, as
+        the replay's own read would (:meth:`recalled` warns, once)."""
+        said = ""
+        if runtime.run_memory is None:  # (with memory on, the facts would read memory)
             found = await chats.facts(runtime)
-        except Exception:  # a store that cannot say: nothing is spared
-            return 0
-        said = chats.said(found, snapshots.zone(runtime)) if found is not None else ""
+            said = chats.said(found, snapshots.zone(runtime)) if found is not None else ""
         share = int(self.context_budget * frontend.SHARE)
         _, app = frontend.rendered(runtime.frontend, runtime.state, share)
         return max(0, self.context_budget - app - chats.tokens(said))

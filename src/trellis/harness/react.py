@@ -457,11 +457,10 @@ def ReAct(
         tasks.compiled(_compiled(graph))
     # where its summarization starts: its own tools are counted in what a request holds, so
     # the replay alone never sets it off (one owner of the window, ``Agent.conversation_budget``)
-    summarized = (
-        _summarized_at(compute_summarization_defaults(profiled)["trigger"], window)
-        if first
-        else None
-    )
+    # (a fraction where the window is known, which ``_profiled`` gives the model; else a count
+    # of tokens of no window, whose share cannot be said)
+    kind, share = compute_summarization_defaults(profiled)["trigger"]
+    summarized = float(share) if first and kind == "fraction" else None
     described = _described(
         graph, named, window, instructions, [*run, *helpers], summarized=summarized
     )
@@ -594,15 +593,6 @@ def _window(chat: Any, given: int | None, named: str | None) -> int | None:
     else:
         log.info("the context window of %s: %d tokens (%s)", named or "the model", window, source)
     return window
-
-
-def _summarized_at(trigger: Any, window: int | None) -> float | None:
-    """The share of ``window`` at which Deep Agents' summarization ``trigger`` (its
-    ``("fraction", f)`` or ``("tokens", n)``) starts; ``None`` where it cannot be said."""
-    kind, value = trigger
-    if kind == "fraction":
-        return float(value)
-    return value / window if kind == "tokens" and window else None
 
 
 def _described(
