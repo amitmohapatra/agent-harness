@@ -29,6 +29,13 @@ class Run:
         #: what a reader's call is recorded on (``results.recorded``): the stream, memory
         self.events = SimpleNamespace(tool=lambda *_, **__: None)
         self.agent = SimpleNamespace(record_tool=_unrecorded)
+        self.run_id, self.conversation = "run_1", "conv_1"
+        self.open_calls: dict[str, str] = {}
+        self._steps = 0
+
+    def next_step(self) -> int:
+        self._steps += 1
+        return self._steps
 
 
 async def _unrecorded(*_: object) -> None:

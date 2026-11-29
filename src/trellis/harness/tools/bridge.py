@@ -1161,6 +1161,17 @@ def _filed(recorded: Any, key: str) -> dict[str, Any] | None:
     return None
 
 
+async def answered(runtime: Runtime, ref: str, call: ToolCall, outcome: ToolOutcome) -> None:
+    """A call the harness answered itself, past the tool hooks (a reader of a result the run
+    keeps: ``tools.results.recorded``), as every call is: on the stream (:func:`_events`), a
+    step of the trajectory (what its conversation's later turns are told), counted and recorded
+    in memory. Nothing is journaled for a resume to replay: a read is made again, the same."""
+    _events(runtime, ref, call, outcome)
+    runtime.replay.record_step(call, outcome)
+    metrics.tool_called(call.tool, outcome.status.value)
+    await runtime.agent.record_tool(runtime, call, outcome)
+
+
 def _events(runtime: Runtime, ref: str, call: ToolCall, outcome: ToolOutcome) -> None:
     """A call that did not run here (refused, rejected, its effect unknown, run by its
     framework) still appears on the stream, so a UI sees every step — with who made it, when

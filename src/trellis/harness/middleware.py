@@ -1066,6 +1066,13 @@ def noted_after(content: str | list[Any], note: str) -> str | list[Any]:
     return f"{content}\n\n{note}"
 
 
+def _no_own_reader(request: ToolCallRequest) -> bool:
+    """Whether no tool of the graph's own answers the call: it has none of that name, or the
+    one it has is the harness's own reader a graph built by hand binds (``Harness.harness_tools``)
+    — answered by :func:`_kept_read`, once, under the model's id of the call."""
+    return request.tool is None or any(request.tool is t for t in _OWN_READERS)
+
+
 async def _kept_read(runtime: Runtime, request: ToolCallRequest) -> ToolMessage | None:
     """A call reading a result the run keeps, answered: ``read_file`` with its page (the graph
     has no ``read_file`` of its own, or the path is one the run keeps: a result cut to fit the
@@ -1083,11 +1090,12 @@ async def _kept_read(runtime: Runtime, request: ToolCallRequest) -> ToolMessage 
     kept = path in query.saved(runtime) or stored.is_stored(path)
     said: str | None = None
     cleared = None if kept else _cleared_result(request.state, path)
+    ours = _no_own_reader(request)
     if call["name"] == READ_FILE and cleared is not None:
         said = results.read(args, text=cleared)
-    elif call["name"] == READ_FILE and (request.tool is None or kept):
+    elif call["name"] == READ_FILE and (ours or kept):
         said = await results.aread(args)
-    elif call["name"] == query.QUERY_RESULT and (request.tool is None or kept):
+    elif call["name"] == query.QUERY_RESULT and (ours or kept):
         with query.graph_results(*_graph_results(request.state, runtime)):
             # a file Deep Agents saved in the state, else a result still in its messages —
             # either as the table the run already keeps of it (:func:`_kept_copy`)
@@ -1296,6 +1304,8 @@ READ_FILE_TOOL: Final = READERS[READ_FILE]
 SAVING: Final = {**READERS, query.QUERY_RESULT: _reader(*results.SAVING[1])}
 #: And as a run with a sandbox is offered them (``results.CODING``).
 CODING: Final = {**READERS, query.QUERY_RESULT: _reader(*results.CODING[1])}
+#: Every reader of the harness's own as a LangChain tool (:func:`_kept_read` answers them).
+_OWN_READERS: Final = (*READERS.values(), SAVING[query.QUERY_RESULT], CODING[query.QUERY_RESULT])
 #: Each set of ``results.readers()`` as LangChain tools.
 _OFFERED: Final = {
     id(results.READERS): READERS,

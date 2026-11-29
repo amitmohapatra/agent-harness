@@ -11,11 +11,16 @@ tested with are in [docs/versioning.md](docs/versioning.md).
   adapter (`tools.results.recorded`, the one place): on its stream (`TOOL_CALL_*`), on its
   trajectory (the steps a later turn is told) and in memory's record of its calls. Before, an
   answer computed with `query_result` showed no such step to a UI, an audit or "what steps
-  did you follow?". A read: nothing asks first, and nothing is journaled for a resume.
+  did you follow?". Each call is on the stream once, under the model's id of the call (its
+  result's id the one it has in the transcript, as any tool's), and counted; a reader's
+  `Error` is a failed call there, on the trajectory and in memory (`results.failed`, the one
+  place that judges it), so the run record's evidence no longer guesses it from the text. A
+  read: nothing asks first, and nothing is journaled for a resume.
 - **`h.harness_tools()` gives the readers** too; a hand-built graph that binds them has its
   large results kept for them, as the middleware keeps them. Before, it got a result it could
-  not read. A hand-built graph wrapped with none of the harness's tools bound is said once,
-  naming the fix; nothing is bound for the developer.
+  not read. A hand-built graph that binds none of a part of what this harness hands out (its
+  gateway's MCP tools, its memory tools, the schedule tools) is told so once at its first
+  run, naming only what it lacks and the fix; nothing is bound for the developer.
 - **One "now" reaches a request:** the files note says the run's start, as the day line does
   (it said the minute it was built).
 

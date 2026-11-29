@@ -24,16 +24,16 @@ from __future__ import annotations
 from collections import OrderedDict
 from collections.abc import Awaitable, Callable, Iterable, Mapping, Sequence
 from dataclasses import dataclass, field
-from typing import Any, Final
+from typing import Any, Final, Protocol
 
-from trellis.contracts import RunEventType, ToolCall, ToolOutcome, ToolStatus
+from trellis.contracts import ToolCall, ToolOutcome, ToolStatus
 from trellis.harness import snapshots
 from trellis.harness.bounded import LRU
 from trellis.harness.history import Said
-from trellis.harness.journal import content_key
+from trellis.harness.journal import call_key, content_key
 from trellis.harness.runtime import current
 from trellis.harness.task_tools import UNFINISHED
-from trellis.harness.tools import query
+from trellis.harness.tools import bridge, query
 from trellis.harness.tools.base import arguments_problem, not_run
 from trellis.harness.tools.convert import text_of
 
@@ -556,40 +556,51 @@ async def aread(args: dict[str, Any]) -> str:
     return await stored.read(path, int(args.get("offset", 0)), int(args.get("limit", READ_LINES)))
 
 
+def failed(name: str, said: str) -> bool:
+    """Whether reader ``name``'s answer ``said`` is a failure: an ``Error`` it answered (a
+    result not kept, SQL that does not run), or arguments it did not run (``not_run``) — the one
+    place a reader's answer is judged, for the stream, the trajectory and memory alike."""
+    return said.startswith(("Error", f"{name} was not run: "))
+
+
 async def recorded(name: str, args: dict[str, Any], said: str, *, ref: str | None = None) -> None:
     """A reader's call, answered (``said``), recorded as the run's tool call like any harness
-    tool's — on its stream (``TOOL_CALL_*``), on its trajectory (the steps its conversation's
-    later turns are told: ``chats``) and in memory's record of its calls — the one place every
-    adapter's readers are recorded. A read: nothing asks first, and nothing is journaled for a
-    resume to replay (a kept result is read again, the same). Outside a run: nothing."""
+    tool's (``bridge.answered``): on its stream, on its trajectory (the steps its conversation's
+    later turns are told: ``chats``) and in memory's record of its calls, failed where its
+    answer is (:func:`failed`) — the one place every adapter's readers are recorded. ``ref``:
+    the model's id of the call, where its framework gives it; else the id its framework said
+    for it before the call came (``Replay.claimed``), else one of the run's own for this call
+    (its number in the run), as the bridge names a call. Outside a run: nothing."""
     runtime = current()
     if runtime is None:
         return
-    ref = ref or f"{name}_{content_key('read', name, repr(sorted(args.items())), said)[:16]}"
-    runtime.events.tool(RunEventType.TOOL_CALL_START, ref, tool=name)
-    runtime.events.tool(RunEventType.TOOL_CALL_ARGS, ref, args=args)
-    runtime.events.tool(RunEventType.TOOL_CALL_END, ref, tool=name)
-    runtime.events.tool(RunEventType.TOOL_CALL_RESULT, ref, tool=name, output=said, status="ok")
-    call, outcome = ToolCall(tool=name, args=args), ToolOutcome(tool=name, status=ToolStatus.OK)
-    runtime.replay.record_step(call, outcome.model_copy(update={"output": said}))
-    await runtime.agent.record_tool(runtime, call, outcome.model_copy(update={"output": said}))
+    key = call_key(name, args)
+    call = ToolCall(tool=name, args=args, step=runtime.next_step())
+    ref = ref or runtime.replay.claimed(key) or f"{runtime.run_id}:{key}:{call.step}"
+    status = ToolStatus.ERROR if failed(name, said) else ToolStatus.OK
+    await bridge.answered(runtime, ref, call, ToolOutcome(tool=name, status=status, output=said))
 
 
-def _recording(
-    name: str, answer: Callable[[dict[str, Any]], Awaitable[str]]
-) -> Callable[[dict[str, Any]], Awaitable[str]]:
+class Answer(Protocol):
+    """What answers a reader's call (``args``), recorded under ``ref``: the model's id of the
+    call, where its framework hands it to the tool (:func:`recorded`)."""
+
+    def __call__(self, args: dict[str, Any], ref: str | None = None) -> Awaitable[str]: ...
+
+
+def _recording(name: str, answer: Callable[[dict[str, Any]], Awaitable[str]]) -> Answer:
     """``answer`` of reader ``name``, each call it answers :func:`recorded`."""
 
-    async def answered(args: dict[str, Any]) -> str:
+    async def answered(args: dict[str, Any], ref: str | None = None) -> str:
         said = await answer(args)
-        await recorded(name, args, said)
+        await recorded(name, args, said, ref=ref)
         return said
 
     return answered
 
 
 #: A reader: its name, description, JSON schema, and what answers a call (recorded).
-Reader = tuple[str, str, dict[str, Any], Callable[[dict[str, Any]], Awaitable[str]]]
+Reader = tuple[str, str, dict[str, Any], Answer]
 READERS: Final[tuple[Reader, ...]] = (
     (READ_FILE, READ_FILE_DESCRIPTION, READ_FILE_SCHEMA, _recording(READ_FILE, aread)),
     (

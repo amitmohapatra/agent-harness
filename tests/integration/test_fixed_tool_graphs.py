@@ -59,6 +59,25 @@ async def test_a_hand_built_graph_without_the_harness_tools_is_said_once(
         assert name in said[0] and "memory" in said[0]
 
 
+@pytest.mark.parametrize("memory", [False, True])
+async def test_only_what_this_harness_hands_out_and_the_graph_lacks_is_named(
+    caplog: pytest.LogCaptureFixture, memory: bool
+) -> None:
+    """The warning names what this harness hands out (``h.harness_tools()``) that the graph
+    binds none of: no memory tools of a harness without memory, nor the memory tools a graph
+    already binds (here, with memory, it binds them and no schedule tool); no gateway tools of
+    a harness without a gateway."""
+    caplog.set_level(logging.WARNING)
+    service = FakeMemoryService()
+    async with Harness(config=Settings(), memory=service.client() if memory else None) as h:
+        tools: list[Any] = [stock, *(await h.memory_tools() if memory else [])]
+        name = f"named-{memory}"
+        await h.wrap(_graph(tools, name), id=name).run("hi", user="ada", thread="t")
+    [said] = [r.getMessage() for r in caplog.records if "harness_tools()" in r.getMessage()]
+    assert name in said and "schedule" in said, said
+    assert "memory" not in said and "gateway" not in said, said
+
+
 async def test_a_hand_built_graph_given_the_harness_tools_reads_a_kept_result() -> None:
     """The readers of a kept result are among the tools the harness gives an agent by itself
     (``h.harness_tools()``): a hand-built graph that binds them queries a result too large to
