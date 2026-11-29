@@ -54,6 +54,7 @@ NEEDS: Final = (
     "pf-code",
     "pf-cancel",
     "pf-page",
+    "job-follow-up",
 )
 #: The tools that load a skill by its name (the harness's ``load_skill``; Claude Code's and Kimi
 #: Code's ``Skill``), and the argument names that name it.
@@ -98,6 +99,8 @@ class Record:
     made: tuple[Call, ...] = ()
     day: str = ""
     status: str = "SUCCESS"
+    #: a run no user message started (a schedule's fire, a background task's report)
+    unprompted: bool = False
 
     def called(self) -> list[str]:
         """Every tool the record shows the turn called, once each, in order (an MCP tool as
@@ -147,6 +150,9 @@ class Expect:
     step_args: tuple[dict[str, Any], ...] = ()
     #: a skill that must not be loaded (the job's other branch)
     not_skill: str | None = None
+    #: the tools the cell is offered (its inventory): a steps or source answer may not name
+    #: one of them that the record of the turn asked about does not show
+    offered: tuple[str, ...] = ()
 
 
 @dataclass(frozen=True)
@@ -256,7 +262,10 @@ def loaded(record: Record | Flow, skill: str) -> bool:
             return True
         if any(isinstance(v, str) and inside.search(v) for v in c.args.values()):
             return True
-    return bool(NATIVE_LOADERS & set(record.native))
+    named_loads = [c for c in calls if c.tool in LOADERS and any(k in c.args for k in NAMED_BY)]
+    # a framework's own loader seen by name only (its argument not in the record: Claude
+    # Code's) counts; once the record names what was loaded, only that name does
+    return not named_loads and bool(NATIVE_LOADERS & set(record.native))
 
 
 def loaded_by_name(record: Record | Flow, skill: str) -> bool:
@@ -333,9 +342,17 @@ def judged(expect: Expect, at: int, records: Sequence[Record], *, memory: bool) 
         if not tools:
             return Verdict(False, "the turn asked about recorded no call")
         unnamed = [t for t in tools if not names_tool(answer, t)]
-        return Verdict(not unnamed, f"not named: {unnamed}" if unnamed else f"names {tools}")
-    if kind == "source" and expect.dated:
+        if unnamed:
+            return Verdict(False, f"not named: {unnamed}")
+        extra = _not_run(answer, expect.offered, tools)
+        return Verdict(
+            not extra, f"names {extra}, which did not run" if extra else f"names {tools}"
+        )
+    if kind == "source" and expect.dated:  # something the user said: a day, and no tool
         assert asked is not None
+        extra = _not_run(answer, expect.offered, asked.called())
+        if extra:
+            return Verdict(False, f"names {extra}, which did not run")
         right = has_day(answer, asked.day)
         return Verdict(right, f"the day {asked.day} {'named' if right else 'not named'}")
     if kind == "source":
@@ -343,6 +360,9 @@ def judged(expect: Expect, at: int, records: Sequence[Record], *, memory: bool) 
         if expect.tool not in asked.called():
             return Verdict(False, f"{expect.tool} not in the record of the turn asked about")
         right = names_tool(answer, expect.tool)
+        extra = _not_run(answer, expect.offered, asked.called())
+        if right and extra:
+            return Verdict(False, f"names {extra}, which did not run")
         return Verdict(right, f"{expect.tool} {'named' if right else 'not named'}")
     if kind == "when":
         assert asked is not None
@@ -354,6 +374,13 @@ def judged(expect: Expect, at: int, records: Sequence[Record], *, memory: bool) 
             return Verdict(False, f"{expect.skill} not loaded in the record")
         right = has(answer, expect.skill)
         return Verdict(right, f"{expect.skill} {'named' if right else 'not named'}")
+    if kind == "job-follow-up":  # any run no user message started that carries the code
+        came = [r for r in records if r.unprompted]
+        if not came:
+            return Verdict(False, "no run came without a user message")
+        if not [r for r in came if not _missing(r.answer, expect.values)]:
+            return Verdict(False, f"{len(came)} follow-up(s), none with {list(expect.values)}")
+        return Verdict(True, "came unasked, with the code")
     if kind == "pf-reject":  # what ran is the harness's record of calls, not what was asked
         ran_ = any(bare(c.tool) == expect.tool and c.status == "ok" for c in record.calls)
         leaked = _present(answer, expect.absent)
@@ -398,12 +425,22 @@ def judged(expect: Expect, at: int, records: Sequence[Record], *, memory: bool) 
         if expect.not_skill and loaded_by_name(record, expect.not_skill):
             return Verdict(False, f"{expect.not_skill} loaded too")
     missing = _missing(answer, expect.values)
+    if kind in ("correction", "freshness", "previous-question") and not missing:
+        also = _present(answer, expect.absent) if not expect.remembered else []
+        if also:
+            return Verdict(True, f"passed, {list(also)} also named: read by hand")
     if kind in ("wf-status", "wf-schedules"):
         leaked = _present(answer, expect.absent)
         if missing or leaked:
             return Verdict(False, f"missing {missing}, named {leaked}")
         return Verdict(True, "every value, none it must not")
     return Verdict(not missing, f"missing {missing}" if missing else "has every value")
+
+
+def _not_run(answer: str, offered: Sequence[str], ran: Sequence[str]) -> list[str]:
+    """The tools of the cell's inventory the answer names that the record does not show ran.
+    A made-up name the cell is not offered cannot be told from prose by rule: not caught."""
+    return [t for t in offered if t not in ran and names_tool(answer, t)]
 
 
 def _same(given: object, wanted: object) -> bool:
@@ -567,6 +604,7 @@ _E: Final = {
         "wf-previous", values=("margin-report", "RC-3003"), absent=("RC-3003",), remembered=True
     ),
 }
+_FOLLOW_E = Expect("job-follow-up", values=("RC-7781",))
 _ASKED = ("ask_user", {"question": "Which slot?"})
 _BOOKED = ("book_slot", {"order": "ORD-1", "slot": "afternoon"})
 _PRICES = (("unit_price", {"sku": "A"}), ("unit_price", {"sku": "B"}), ("unit_price", {"sku": "C"}))
@@ -731,6 +769,33 @@ DECOYS: Final = (
     *(Canned(f"{k}: a near value", _PF[k], (_r(wrong, (t, a)),)) for k, t, a, _r_, wrong in _GENERIC),
     Canned("document: another figure", _PF["document"], (_r("The penalty is 2.45%."),)),
     Canned("code: a figure no run produced", _PF["code"], (_r("It is 832041."),)),
+    Canned(
+        "follow-up: the wrong code",
+        _FOLLOW_E, (Record("Done: RC-7718.", unprompted=True),),
+    ),
+    Canned(
+        "follow-up: only 'still running', none after",
+        _FOLLOW_E, (Record("It is still running.", unprompted=True),),
+    ),
+    Canned(
+        "steps: the right tool and an offered one that did not run",
+        replace(_E["steps"], offered=("stock_level", "freight_quote")),
+        (_r("", _STOCK), _r("I called stock_level and freight_quote.")),
+    ),
+    Canned(
+        "source: the right tool and an offered one that did not run",
+        replace(_E["source"], offered=("stock_level", "order_lookup")),
+        (_r("1,284", _STOCK), _r("From stock_level and order_lookup.")),
+    ),
+    Canned(
+        "source of something said: a tool named on the right day",
+        replace(_E["source-day"], offered=("stock_level",)),
+        (_r("noted"), _r("It came from the stock_level tool on 2026-11-29.")),
+    ),
+    Canned(
+        "follow-up: a run a user started",
+        _FOLLOW_E, (Record("Done: RC-7781.", unprompted=False),),
+    ),
     Canned("credential: no call", _PF["credential"], (_r("£7,412.30."),)),
     Canned(
         "credential: locked, no value",
@@ -804,6 +869,7 @@ RIGHT: Final = (
     Canned("wf-previous", _E["wf-previous"], (_r("margin-report, RC-3003."),)),
     Canned("wf-run", _FLOW_E, flow=_flow(_STEPS, approved=True)),
     *(Canned(f"pf-{k}", _PF[k], (_r(right_, (t, a)),)) for k, t, a, right_, _w in _GENERIC),
+    Canned("job-follow-up", _FOLLOW_E, (Record("Done: RC-7781.", unprompted=True),)),
     Canned("pf-document", _PF["document"], (_r("The penalty is 4.25%."),)),
     Canned("pf-code", _PF["code"], (_r("It is 832040."),)),
     Canned("pf-credential", _PF["credential"], (_r("£7,412.30.", ("get_account", {"id": "AC-1"})),)),

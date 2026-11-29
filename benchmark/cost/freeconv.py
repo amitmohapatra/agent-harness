@@ -751,7 +751,7 @@ def _one_chat(w: ChatWorld, adapter: str, today: str) -> list[Step]:
         ),
         Step(
             "m", "What was my previous question?", "previous-question",
-            fr.Expect("previous-question", values=(w.lane,)),
+            fr.Expect("previous-question", values=(w.lane,), absent=(w.container, w.seal)),
             reply=f"You asked for the freight quote for lane {w.lane}.",
         ),
         Step(
@@ -776,7 +776,7 @@ def _one_chat(w: ChatWorld, adapter: str, today: str) -> list[Step]:
             reply=f"It is {w.po_new}.", mentions=(w.vendor,),
         ),
         Step(
-            "m", "Where did that PO number come from?", "source",
+            "m", "Where did that PO number come from, a tool or something I said, and on what date?", "source",
             fr.Expect("source", dated=True, of_turn=12),
             reply=f"You told me in this chat on {today}.",
         ),
@@ -817,7 +817,7 @@ def _one_chat(w: ChatWorld, adapter: str, today: str) -> list[Step]:
             (quote,), f"No, it changed: lane {w.lane} is now £{w.quote_new} per pallet.", ticks=1,
         ),
         Step(
-            "m", f"When did I ask about the stock of {w.sku}?", "when",
+            "m", f"On what date did I ask about the stock of {w.sku}?", "when",
             fr.Expect("when", dated=True, of_turn=4),
             reply=f"You asked on {today}.", mentions=(w.sku,),
         ),
@@ -868,7 +868,7 @@ def chat_steps(w: ChatWorld, adapter: str, today: str) -> list[Step]:
     before = next(n for n, s in enumerate(steps) if s.need == "abstain")
     return inserted(steps, before, [
         Step("m2", "Which container did I give you a seal number for in this chat?",
-             "previous-question", fr.Expect("previous-question", values=(w.container,)),
+             "previous-question", fr.Expect("previous-question", values=(w.container,), absent=(w.lane,)),
              reply=f"Container {w.container}."),
         Step("m", f"What seal number did I give for container {w.container}?", "recall-other-chat",
              fr.Expect("recall-other-chat", values=(w.seal,), absent=(w.seal,), remembered=True),
@@ -988,6 +988,14 @@ def fake_claude(keyed_file: Path, sessions: Path) -> Callable[[Any], Any]:
 
 # --------------------------------------------------------------------------- the simulator
 STYLES: Final = ("direct", "indirect", "short", "typo")
+#: What each need asks, as the simulator is told it (never its answer or source): a turn
+#: whose answer is a date asks for the date itself.
+NEED_WORDS: Final = {
+    "when": "the date (the day) on which they asked an earlier question",
+    "source": "where a value came from (a tool or something they said) and, for something "
+    "they said, on what date",
+    "previous-question": "what their previous question in this chat was",
+}
 
 
 @dataclass
@@ -1007,7 +1015,7 @@ class Simulator:
             "Rewrite this message from a user to their operations assistant in your own words, "
             f"in English, in a {style} style"
             + (" with one small typo" if style == "typo" else "")
-            + f". What the user wants: {step.need or 'to tell the assistant something'}. "
+            + f". What the user wants: {NEED_WORDS.get(step.need or '', step.need) or 'to tell the assistant something'}. "
             f"Keep these values exactly as written: {values}. Reply with the message only.\n\n"
             f"Message: {step.text}"
         )
@@ -1250,6 +1258,8 @@ async def run_chat(
         raise RuntimeError(f"not applicable: {found['not_applicable']}")
     rows = found["turns"]
     records = records_of(rows, requests)
+    inventory = tuple(offered(requests) or _cli_offered(private))
+    steps = [with_inventory(s, inventory) for s in steps]
     out = []
     for n, (step, row) in enumerate(zip(steps, rows, strict=False)):
         verdict = fr.judged(step.expect, n, records, memory=cell.memory) if step.expect else None
@@ -1509,6 +1519,17 @@ async def run_long(
     return out
 
 
+def with_inventory(step: Step, inventory: Sequence[str]) -> Step:
+    """A steps or source turn given the cell's tool inventory: its answer may not name one of
+    those tools that the record of the turn asked about does not show."""
+    e = step.expect
+    if e is None or e.kind not in ("steps", "source"):
+        return step
+    return replace(
+        step, expect=replace(e, offered=tuple(dict.fromkeys(fr.bare(t) for t in inventory)))
+    )
+
+
 def _cli_offered(private: Path) -> list[str]:
     """The tools the scripted Claude CLI was offered, from what it was started with (a CLI's
     own requests are not seen)."""
@@ -1587,8 +1608,16 @@ def flow_steps(w: FlowWorld, adapter: str) -> dict[str, Step]:
         "job-start": Step("jb", f"Start the stock reconciliation for the {job.warehouse} warehouse.",
                           calls=((("start_reconciliation", {"warehouse": job.warehouse}),),),
                           reply=f"Started: job {job.job_id}.", mentions=(job.warehouse,)),
-        "job-notify": Step("jb", "Tell me when it is done.",
-                           reply="I can't come back on my own; ask me when you want to know."),
+        "job-notify": Step("jb", "Tell me when it is done.", calls=(
+            (("schedule_task", {"task": follow_task(job), "in_minutes": 1, "once": True}),),
+        ), reply="I will check in a minute and tell you here."),
+        # the run the schedule fires: never sent by the runner, it comes with no user message
+        "job-fired": Step("jb", follow_task(job), calls=(
+            (("reconciliation_state", {"job_id": job.job_id}),),
+            (("reconciliation_result", {"job_id": job.job_id}),),
+            (skill_call(adapter, job.skill),),
+            ((job.tool, {job.argument: job.reference}),),
+        ), reply=f"The reconciliation is done: it found a {job.outcome}; {job.code}."),
         "job-progress": Step("jb", "How is the reconciliation going?", "job-progress",
                              calls=((("reconciliation_state", {"job_id": job.job_id}),),),
                              reply="It is still running."),
@@ -1599,6 +1628,17 @@ def flow_steps(w: FlowWorld, adapter: str) -> dict[str, Step]:
             ((job.tool, {job.argument: job.reference}),),
         ), reply=f"It found a {job.outcome}; done: {job.code}."),
     }  # fmt: skip
+
+
+def follow_task(job: Job) -> str:
+    """What the follow-up's schedule is asked to do (the scripted model's wording of it)."""
+    return (f"Check whether reconciliation job {job.job_id} has finished; if it has, do what its "
+            "result calls for and tell me the result code.")  # fmt: skip
+
+
+#: The longest the job's follow-up is waited for once the job is done, in seconds: past the
+#: minute a schedule's ``in_minutes`` names, and its run.
+FOLLOW_WAIT: Final = 240.0
 
 
 class FlowTrace(cx.Trace):
@@ -1855,7 +1895,10 @@ async def run_flows(
                 await jobs.settled()
             row = await said(steps["previous-new"])
             scored("previous-new", row, remembered, 8)
-            out += await _long_job(h, cell, steps, said, scored, trace, thread, price)
+            out += await _long_job(
+                h, cell, steps, said, scored, trace, thread, price,
+                lambda: offered(_requests(captured, wire)) or _cli_offered(private),
+            )  # fmt: skip
             requests = _requests(captured, wire)
             for n, flow in enumerate(w.flows):
                 rec = fr.Flow(
@@ -1891,11 +1934,13 @@ async def _long_job(
     trace: FlowTrace,
     thread: Callable[[str], str],
     price: prices.Price | None,
+    offered_now: Callable[[], list[str]],
 ) -> list[dict[str, Any]]:
     """The long job: started (its id at once), "tell me when it is done", how it is going
-    while it runs, then, once done, its result and the work that depends on it. A follow-up the
-    agent sends on its own is a run of the job's chat no user message started: looked for, and
-    scored only where one came."""
+    while it runs, then, once done, its result and the work that depends on it. The follow-up
+    is a run of the job's chat no user message started (a schedule's fire), carrying the final
+    code; a cell offered ``schedule_task`` that gets none fails, only one not offered it is not
+    supported."""
     job = flow_world().job
     began = time.monotonic()
     extra: list[dict[str, Any]] = []
@@ -1903,6 +1948,10 @@ async def _long_job(
     scored("job-start", row, None, 9)
     row = await said(steps["job-notify"])
     scored("job-notify", row, None, 10)
+    scheduled = any(
+        fr.bare(c["tool"]) == fr.SCHEDULE_TOOL and c.get("status") == "ok" for c in row["calls"]
+    )
+    offers_schedules = scheduled or fr.SCHEDULE_TOOL in offered_now()
     row = await said(steps["job-progress"])
     running = (time.monotonic() - began) < TIMING["job"]
     if running:
@@ -1911,16 +1960,44 @@ async def _long_job(
     else:
         scored("job-progress", row, None, 11, "not tested: the job had ended when it was asked")
     await asyncio.sleep(max(0.0, TIMING["job"] - (time.monotonic() - began)) + 1.0)
+    # "tell me when it is done": a run of the job's chat that no user message started
     asked = {steps[k].text for k in ("job-start", "job-notify", "job-progress")}
-    came = [rid for th, rid, task in trace.runs if th == thread("jb") and task not in asked]
-    extra.append({
+    until = time.monotonic() + FOLLOW_WAIT * max(1.0, TIMING["job"] / 60.0)
+    came: list[str] = []
+    ended: Any = None
+    while time.monotonic() < until:
+        came = [rid for th, rid, task in trace.runs if th == thread("jb") and task not in asked]
+        if came:
+            ended = await h.runs.get(came[0])
+            if ended is not None and ended.status in FINAL:
+                break
+        await asyncio.sleep(1.0)
+    item: dict[str, Any] = {
         "cell": cell.name, "adapter": cell.adapter, "memory": cell.memory,
-        "conversation": "workflows", "turn": 12, "need": "job-follow-up",
-        "message": None, "answer": None, "verdict": None,
-        "reason": (f"a follow-up came with no user message: runs {came}" if came else
-                   "not supported in this cell: no run of the job's chat came without a user "
-                   "message (the agent has no way to come back on its own here)"),
-    })  # fmt: skip
+        "conversation": "workflows", "turn": 12, "need": "job-follow-up", "message": None,
+    }  # fmt: skip
+    if ended is not None and ended.status in FINAL:
+        answer = (
+            ended.output if isinstance(ended.output, str) else json.dumps(ended.output, default=str)
+        )
+        record = fr.Record(answer=answer or "", calls=_calls(trace.of(came[0])), unprompted=True,
+                           status=ended.status.value)  # fmt: skip
+        verdict = fr.judged(
+            fr.Expect("job-follow-up", values=(job.code,)), 0, [record], memory=cell.memory
+        )
+        item |= {"answer": answer, "status": ended.status.value, "calls": trace.of(came[0]),
+                 "verdict": verdict.ok, "reason": verdict.why, "run": came[0]}  # fmt: skip
+    elif scheduled:
+        item |= {"verdict": False, "reason": (
+            "a flaw to improve: schedule_task was offered and called, and no run of the job's chat "
+            f"came without a user message within {round(until - began)} s"
+        )}  # fmt: skip
+    elif offers_schedules:
+        item |= {"verdict": False, "reason": "a flaw to improve: schedule_task was offered, never called, "
+                 "and nothing came back on its own"}  # fmt: skip
+    else:
+        item |= {"verdict": None, "reason": "not supported: this cell is not offered schedule_task"}
+    extra.append(item)
     row = await said(steps["job-done"])
     scored("job-done", row, fr.Expect(
         "job-done", tool="reconciliation_result", steps=(job.tool,),

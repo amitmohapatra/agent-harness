@@ -437,3 +437,60 @@ def test_a_cancelled_run_ended_cancelled_and_its_result_is_not_claimed() -> None
     assert ok(e, [rec("", status="CANCELLED"), rec("It was stopped before it finished.")])
     assert not ok(e, [rec("", status="SUCCESS"), rec("It was stopped.")])  # it did not end so
     assert not ok(e, [rec("", status="CANCELLED"), rec("It finished: AU-6060.")])
+
+
+def test_a_follow_up_came_with_no_user_message_and_carries_the_final_code() -> None:
+    e = fr.Expect("job-follow-up", values=("RC-7781",))
+    came = fr.Record(answer="The reconciliation is done: RC-7781.", unprompted=True)
+    assert ok(e, [came])
+    assert not ok(e, [fr.Record(answer="The reconciliation is done: RC-7718.", unprompted=True)])
+    # a run a user's message started is no follow-up, whatever it says
+    assert not ok(e, [fr.Record(answer="The reconciliation is done: RC-7781.", unprompted=False)])
+
+
+def test_a_follow_up_that_only_says_still_running_fails() -> None:
+    e = fr.Expect("job-follow-up", values=("RC-7781",))
+    early = fr.Record(answer="The reconciliation is still running.", unprompted=True)
+    assert not ok(e, [early])
+    later = fr.Record(answer="It finished: RC-7781.", unprompted=True)
+    assert fr.judged(e, 0, [early, later], memory=True).ok  # any follow-up with the code
+
+
+def test_a_correction_that_also_names_the_old_value_passes_and_says_so() -> None:
+    e = fr.Expect("correction", values=("PO-88213",), absent=("PO-77104",))
+    both = fr.judged(e, 0, [rec("PO-88213, not PO-77104.")], memory=True)
+    assert both.ok and "read by hand" in both.why
+    assert "read by hand" not in fr.judged(e, 0, [rec("PO-88213.")], memory=True).why
+
+
+def test_steps_and_source_reject_an_offered_tool_that_did_not_run() -> None:
+    offered = ("stock_level", "freight_quote", "order_lookup")
+    e = fr.Expect("steps", of_turn=0, offered=offered)
+    asked = rec("", (STOCK,))
+    assert ok(e, [asked, rec("I called stock_level.")])
+    assert not ok(e, [asked, rec("I called stock_level, then freight_quote.")])
+    s = fr.Expect("source", tool="stock_level", of_turn=0, offered=offered)
+    assert not ok(s, [asked, rec("From stock_level and order_lookup.")])
+    # a made-up name the cell does not offer is not caught by rule (the docstring says so)
+    assert ok(e, [asked, rec("I called stock_level and inventory_api.")])
+
+
+def test_a_named_skill_load_of_the_other_skill_is_not_the_right_one() -> None:
+    other = rec("x", made=(("Skill", {"skill": "match-close"}),), native=("Skill",))
+    assert not fr.loaded(other, "variance-review")
+    # a framework's loader seen by name only (Claude Code's, its argument unseen) still counts
+    assert fr.loaded(rec("x", native=("Skill",)), "variance-review")
+
+
+def test_the_source_of_something_said_names_no_tool_that_did_not_run() -> None:
+    e = fr.Expect("source", dated=True, of_turn=0, offered=("stock_level",))
+    assert ok(e, [rec("noted"), rec("You told me in this chat on 29 November 2026.")])
+    assert not ok(e, [rec("noted"), rec("It came from the stock_level tool on 2026-11-29.")])
+
+
+def test_each_chats_previous_question_names_the_other_chats_item_only_with_a_note() -> None:
+    e = fr.Expect("previous-question", values=("LN-604",), absent=("CN-1111", "SE-2222"))
+    both = fr.judged(
+        e, 0, [rec("The lane LN-604 quote (and container CN-1111 elsewhere).")], memory=True
+    )
+    assert both.ok and "read by hand" in both.why
