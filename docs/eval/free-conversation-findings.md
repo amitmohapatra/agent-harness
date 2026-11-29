@@ -684,6 +684,58 @@ Decisions (architect, to build in this order):
 4. A running task that dies with its server: decided with the design for chat turns surviving a
    server's death.
 
+### F-44 The LangGraph page says a graph without `middleware()` gets no result reader; the code gives it one
+Found reading for the owner's question of 29 Nov (what a developer's own agent gets). Not run.
+- `docs/frameworks/langgraph.md:160` says of a plain `create_agent`, a hand-built `StateGraph` and
+  a Deep Agents graph: "its tools' results reach its model exactly as the library returns them,
+  and no reader is added".
+- The code since 8f6261b: `middleware._narrow` (middleware.py:1992) runs on the copy of every
+  `create_agent` / Deep Agents graph wrapped without `middleware()`; it keeps a table read whole
+  and offers `read_file` and `query_result` once a result is held. The wrap warning
+  (`adapters/langgraph.py:720`) says the same as the code. For a hand-built `StateGraph` (never
+  narrowed) the page is right.
+- The test matrix marks F26q "no" for LangGraph and Deep Agents without `middleware()`
+  (`tests/matrix/features.py:1686`), so nothing in the matrix runs it there.
+- To do (small, docs and a test, no behaviour change): correct the page's sentence for the two
+  graph kinds; say in the matrix reason what the narrowing copy gives; one test on what the model
+  is offered after a table result on a `create_agent` graph without `middleware()`.
+
+## Workflow stage, Claude and Kimi on their own adapters, memory off (commit fdc382f, 22 turns with a model call, $0.18 on the ledger), read by hand
+- The three workflows themselves ran right on both: the refund paused once for `issue_credit`,
+  was approved and credited once (K-6996, RC-7055); the restock drafted 617 units (RC-1265); the
+  margin report compiled (RC-9910) and its weekly digest was scheduled. The long job's progress
+  was read from its tool; Claude closed the ledger when the job ended (RC-7303).
+- "What is running?" asked in another chat while the three worked (wf-status): neither knew of
+  the workflows. Claude listed the MACHINE's processes with its Bash tool and its (empty)
+  schedules; Kimi said nothing was running and listed the schedule. Same gap as on the other
+  adapters with memory off: a chat cannot see runs of the user's other chats. Observation, not
+  new: Claude's Bash on an unsandboxed host shows a user the host's process list.
+- Kimi, all three workflows asked in one turn (wf-run-same-chat): refund and margin done, the
+  restock stopped after two steps "waiting for your go-ahead". The restock alone had finished.
+  Not yet read in the saved requests: whether Kimi asked through its own permission request or
+  the model chose to stop.
+- Faults of the set in this stage: the margin run's schedule confirmation on Claude was not
+  answered while the run was queued (scored as a failed step; it finished once confirmed later);
+  Kimi's "is the job done" turn came at 99% (timing of the scripted job against the cell's pace);
+  the scorer failed "you have no schedules now; the North margin digest was cancelled" for naming
+  the removed schedule.
+- Time: the Claude cell took 2,233 s and the Kimi cell 1,333 s for 11 model turns, almost all of
+  it the set's own 900 s waits for queued runs to settle, not the product.
+
+## Long chat stage, Claude and Kimi on their own adapters, memory off (commit fdc382f, 117 turns, $0.58), read by hand
+- Claude: 65 turns, every one SUCCESS; the five late questions (turns 60 to 64, each asking for a
+  number said in the first ten entries) all right: 67, 44, 13, 72, 61 cases.
+- Kimi: stopped at turn 53 by the cell's own spend cap ($0.5131 of $0.50), so its five late
+  questions were never asked. NOT verified for Kimi; to re-run with a cap of its own.
+
+### F-45 Kimi: a plain chat turn fails "Session was updated by another client" (1 of 53 turns)
+- Seen: turn 50 of the long chat ended ERROR, "Invalid request: Session was updated by another
+  client. Close and reopen the session, then retry." No schedule, no second user, one chat, one
+  turn at a time. The same words as F-18 (there with a schedule's fired run in the same chat).
+- Not yet traced: what else held or wrote the chat's Kimi session at that moment (the previous
+  turn's Kimi process still alive for background work is the first thing to check).
+- Kind: product fault on the Kimi adapter. Test first.
+
 ## Spend log
 
 | Step | Cost |
@@ -699,3 +751,5 @@ Decisions (architect, to build in this order):
 | Platform stage, six memory-off cells | $0.26 |
 | Background stage, memory off: a wasted first run and the second run | $0.20 |
 | Background stage, memory off: third run with the corrected driver | $0.12 |
+| Workflow stage, Claude and Kimi on their own adapters, memory off | $0.18 |
+| Long chat stage, Claude and Kimi on their own adapters, memory off | $0.58 |

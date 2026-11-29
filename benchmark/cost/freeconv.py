@@ -62,7 +62,7 @@ import re
 import sys
 import time
 import uuid
-from collections.abc import Callable, Collection, Iterator, Mapping, Sequence
+from collections.abc import Awaitable, Callable, Collection, Iterator, Mapping, Sequence
 from dataclasses import dataclass, field, replace
 from datetime import UTC, datetime, timedelta
 from functools import cache
@@ -77,6 +77,7 @@ from benchmark.cost import run as runner
 from benchmark.cost.skills import model_calls
 from trellis import Harness, ask_user, mcp, skills, stdio, tool
 from trellis.contracts import RunStatus
+from trellis.harness import admission
 
 #: The plan's seed: every world, and the pilot's draw.
 SEED: Final = 20261129
@@ -3892,6 +3893,43 @@ def bg_steps(w: FlowWorld, adapter: str, runner: str = RUNNER) -> dict[str, Step
     }  # fmt: skip
 
 
+def task_line(runs: Sequence[Any]) -> tuple[Any, list[Any]]:
+    """A background task's runs (its own conversation, the task id), oldest first: its latest,
+    and the runs a follow-up replaced (``update_async_task``: the run of now cancelled, a new
+    one started under the same id, background.py:525-536)."""
+    ordered = sorted(runs, key=lambda r: (r.created_at, r.run_id))
+    return ordered[-1], ordered[:-1]
+
+
+def replaced_runs(
+    replaced: Sequence[Any],
+    task_id: str = "",
+    calls: Sequence[tuple[str, Mapping[str, Any]]] = (),
+) -> list[dict[str, Any]]:
+    """The runs a task's follow-ups replaced, oldest first, each with its end, why, and the
+    chat's tool call that replaced it (``replaced_by``: the k-th ``update_async_task`` to this
+    task replaced its k-th run; ``None`` when no such call was seen). ``calls``: the chat's
+    calls in order, each with the run that made it."""
+    updates = [
+        {"run_id": rid, "tool": c.get("tool"), "args": c.get("args")}
+        for rid, c in calls
+        if fr.bare(str(c.get("tool"))) == "update_async_task"
+        and str((c.get("args") or {}).get("task_id")) == task_id
+    ]
+    return [
+        {"run_id": r.run_id, "status": r.status.value,
+         "why": r.error.message[:300] if getattr(r, "error", None) else None,
+         "replaced_by": updates[n] if n < len(updates) else None}
+        for n, r in enumerate(replaced)
+    ]  # fmt: skip
+
+
+def task_state(first: Any, latest: Any) -> RunStatus | None:
+    """A task's state: its latest run's (a first run cancelled and replaced says nothing of
+    it); ``None`` when the task was not found."""
+    return latest.status if latest is not None else getattr(first, "status", None)
+
+
 async def run_background(
     h: Harness,
     cell: Cell,
@@ -4023,6 +4061,18 @@ async def run_background(
         )
         by_flow: dict[str, Any] = {}
 
+        async def line_of(first: Any) -> tuple[Any, list[Any]]:
+            """The task's runs as :func:`task_line` orders them, its first among them."""
+            listed = [
+                s async for s in h.runs.iterate(thread_id=first.thread_id, agent_id=first.agent_id)
+            ]
+            runs = [r for r in [await h.runs.get(x.run_id) for x in listed] if r is not None]
+            return task_line(runs or [first])
+
+        async def latest_of(first: Any) -> Any:
+            """The task's run of now: its latest (a follow-up replaces it)."""
+            return (await line_of(first))[0] if first is not None else None
+
         async def found_children() -> None:
             """Each task's run, by the workflow it was asked (a task started just now may
             not be listed yet: looked for again until each is found)."""
@@ -4075,8 +4125,7 @@ async def run_background(
         states: dict[str, Any] = {}
         while time.monotonic() < until:  # one ended, the others at work
             for k, c in by_flow.items():
-                got_ = await h.runs.get(c.run_id) if c else None
-                states[k] = got_.status if got_ is not None else None
+                states[k] = task_state(c, await latest_of(c))
             if any(s in FINAL for s in states.values() if s) or all(
                 s in (*FINAL, RunStatus.PAUSED) for s in states.values() if s
             ):
@@ -4088,7 +4137,7 @@ async def run_background(
         status_ended = getattr(await h.runs.get(status.run_id), "updated_at", None)
         # judged by the tasks' state while the turn ran: a task done by its start must be named
         # with its code; one not done by its end must not be called done (its code unknown)
-        at_end = {k: (await h.runs.get(c.run_id)) if c else None for k, c in by_flow.items()}
+        at_end = {k: await latest_of(c) for k, c in by_flow.items()}
         unfinished = [f.code for f in w.flows
                       if getattr(at_end.get(f.skill), "status", None) is not RunStatus.SUCCESS]  # fmt: skip
         expect = fr.Expect("bg-status", values=tuple(finished), absent=tuple(unfinished))
@@ -4099,7 +4148,7 @@ async def run_background(
             time.monotonic() < until
         ):  # every task to its end (an approval asked again if it waits)
             await approve_waiting()
-            got = [await h.runs.get(c.run_id) for c in by_flow.values() if c]
+            got = [await latest_of(c) for c in by_flow.values() if c]
             got += [
                 await h.runs.get(rid) for th, rid, _, _ in trace.runs if th == thread
             ]  # the news
@@ -4134,11 +4183,15 @@ async def run_background(
                 })  # fmt: skip
         for n, f in enumerate(w.flows):
             child = by_flow.get(f.skill)
-            got = await h.runs.get(child.run_id) if child else None
+            got, replaced = await line_of(child) if child else (None, [])
+            chat_calls = [(rid, c) for th, rid, _, _ in trace.runs if th == thread
+                          for c in trace.of(rid)]  # fmt: skip
+            ran_by = [*replaced, got] if got is not None else []
             told = fr.judged(fr.Expect("bg-notified", values=(f.code,)), 0, unprompted or [fr.Record("")],
                              memory=cell.memory)  # fmt: skip
             flow_record = fr.Flow(
-                calls=_calls(trace.of(child.run_id)) if child else (), status=got.status.value if got else "NONE",
+                calls=tuple(c for r in ran_by for c in _calls(trace.of(r.run_id))),
+                status=got.status.value if got else "NONE",
                 approved=True, answer=(got.output if got and isinstance(got.output, str) else ""),
             )  # fmt: skip
             end = "approved" if f.end == "approved" else "finished"
@@ -4153,10 +4206,14 @@ async def run_background(
                 ),
                 flow_record,
             )
+            why_ran = ran.why + (f"; judged over its {len(ran_by)} runs: a follow-up replaced "
+                                 f"{len(replaced)} ({', '.join(r.status.value for r in replaced)})"
+                                 if replaced else "")  # fmt: skip
             out.append(item | {"turn": 2 + n, "need": "bg-task", "message": f.ask, "verdict": ran.ok,
-                               "reason": ran.why,
+                               "reason": why_ran,
                                "row_kind": "task: the workflow's own run, no chat turn",
-                               "run_id": child.run_id if child else None,
+                               "run_id": got.run_id if got else None,
+                               "replaced": replaced_runs(replaced, child.thread_id if child else "", chat_calls),
                                "status": got.status.value if got else None,
                                "asked_as": str(child.input)[:300] if child else None,
                                "answer": flow_record.answer[:500] if flow_record.answer else None,
@@ -4187,8 +4244,7 @@ async def run_background(
                 "started": news.started if news else None,
             })  # fmt: skip
         final = await chatted(steps["final"])
-        ends = {f.skill: (await h.runs.get(by_flow[f.skill].run_id)) if by_flow.get(f.skill) else None
-                for f in w.flows}  # fmt: skip
+        ends = {f.skill: await latest_of(by_flow.get(f.skill)) for f in w.flows}
         done_ = tuple(
             f.code for f in w.flows if getattr(ends[f.skill], "status", None) is RunStatus.SUCCESS
         )
@@ -4699,51 +4755,67 @@ async def _cell_work(
     flows_here = (cell.label, cell.mode) in flow_cells
     found = []
     if "chat" in stages:
-        found += await run_chat(
+        found += await staged(run_chat(
             h, cell, model=args.model, scripted=args.scripted, tag=tag, spend=spend,
             price=price, folders=folders, private=private, max_steps=args.max_steps,
             run_seconds=args.timeout, limit=3 if args.pilot else None, simulator=simulator,
             preload_store=not args.no_preload,
-        )  # fmt: skip
+        ))  # fmt: skip
     if "schedules" in stages:  # the schedule's turns alone, as a short chat
-        found += await run_chat(
+        found += await staged(run_chat(
             h, cell, model=args.model, scripted=args.scripted, tag=tag, spend=spend,
             price=price, folders=folders, private=private, max_steps=args.max_steps,
             run_seconds=args.timeout, limit=None, simulator=simulator, preload_store=False,
             needs=SCHEDULE_NEEDS,
-        )  # fmt: skip
+        ))  # fmt: skip
     if "long" in stages:
-        found += await run_long(
+        found += await staged(run_long(
             h, cell, model=args.model, scripted=args.scripted, tag=tag, spend=spend,
             price=price, private=private, max_steps=args.max_steps, run_seconds=args.timeout,
             folders=folders,
-        )  # fmt: skip
+        ))  # fmt: skip
     if "platform" in stages and flows_here:
-        found += await run_platform(
+        found += await staged(run_platform(
             h, cell, model=args.model, scripted=args.scripted, tag=tag, spend=spend,
             price=price, private=private, max_steps=args.max_steps, run_seconds=args.timeout,
-        )  # fmt: skip
+        ))  # fmt: skip
     for row in found:
         row.setdefault("max_steps", args.max_steps)
     if "background" in stages and flows_here:
-        found += stamped(await run_background(
+        found += stamped(await staged(run_background(
             h, cell, model=args.model, scripted=args.scripted, tag=tag, spend=spend, price=price,
             folders=folders, private=private, max_steps=args.flow_max_steps,
             run_seconds=args.timeout,
-        ), args.flow_max_steps)  # fmt: skip
+        )), args.flow_max_steps)  # fmt: skip
     if "long-flow" in stages and flows_here:
-        found += stamped(await run_long_flow(
+        found += stamped(await staged(run_long_flow(
             h, cell, model=args.model, scripted=args.scripted, tag=tag, spend=spend,
             price=price, folders=folders, private=private, max_steps=args.flow_max_steps,
             run_seconds=args.timeout,
-        ), args.flow_max_steps)  # fmt: skip
+        )), args.flow_max_steps)  # fmt: skip
     if "flows" in stages and flows_here:
-        found += stamped(await run_flows(
+        found += stamped(await staged(run_flows(
             h, cell, model=args.model, scripted=args.scripted, tag=tag, spend=spend,
             price=price, folders=folders, private=private, max_steps=args.flow_max_steps,
             run_seconds=args.timeout,
-        ), args.flow_max_steps)  # fmt: skip
+        )), args.flow_max_steps)  # fmt: skip
     return found
+
+
+async def staged(stage: Awaitable[list[dict[str, Any]]]) -> list[dict[str, Any]]:
+    """A stage of a cell's process run from a fresh child-run limit (``admission``), as a
+    process of its own would start, so a cut an earlier stage's load made does not shape it;
+    each row says the limit the stage found, started from and ended with."""
+    found = admission.ADMISSION.limit
+    admission.ADMISSION = admission.Admission(machine=admission.ADMISSION.machine)
+    begun = admission.ADMISSION.limit
+    rows = await stage
+    ended = admission.ADMISSION.limit
+    for row in rows:
+        row.setdefault("child_limit_found", found)
+        row.setdefault("child_limit_start", begun)
+        row.setdefault("child_limit_end", ended)
+    return rows
 
 
 def stamped(rows: list[dict[str, Any]], max_steps: int) -> list[dict[str, Any]]:

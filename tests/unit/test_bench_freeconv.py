@@ -579,3 +579,128 @@ def test_a_cells_agent_is_of_the_cells_own_adapter_or_the_wrap_refuses_it() -> N
         guarded(react, id="desk-1-bg")  # a ReAct under Claude's name: refused
     guarded(react, id=f"{fc.RUNNER}-1")  # the cell's own helper agent (a sub-agent) may be one
     assert guarded(ClaudeAgentOptions(), id="desk-1-chat") is not None
+
+
+def test_each_stage_starts_with_a_fresh_child_run_limit_and_its_rows_say_what_it_found(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """A stage that cut the process's child-run limit (the machine under pressure) leaves the
+    next stage of the same cell's process its own limit, as a process of its own would start
+    with; each row says the limit the stage found and the limit it ended with."""
+    import argparse
+    import asyncio
+    from typing import Any
+
+    from trellis.harness import admission
+
+    monkeypatch.setattr(admission, "ADMISSION", admission.Admission())
+    seen: dict[str, int] = {}
+
+    def stage(name: str):
+        async def run(*_a, **_k):
+            seen[name] = admission.ADMISSION.limit
+            admission.ADMISSION._cut("scripted pressure")  # the stage's machine under load
+            admission.ADMISSION._cut_at = None
+            admission.ADMISSION._cut("scripted pressure")
+            return [{"cell": "react/memory-off", "conversation": name}]
+
+        return run
+
+    for name, fn in (
+        ("platform", "run_platform"),
+        ("background", "run_background"),
+        ("long-flow", "run_long_flow"),
+    ):
+        monkeypatch.setattr(fc, fn, stage(name))
+    args = argparse.Namespace(**dict.fromkeys([*fc.ONLY, "long_chat"], False))
+    args.platform_only = args.background_only = args.long_flow_only = True
+    args.model, args.scripted, args.max_steps, args.flow_max_steps, args.timeout = (
+        None,
+        True,
+        6,
+        6,
+        9,
+    )
+    cell = fc.Cell("react", False, 0, tmp_path, mode="off")
+    nothing: Any = None  # the stages are stand-ins: no harness, spend, price or simulator
+    rows = asyncio.run(
+        fc._cell_work(
+            nothing,
+            cell,
+            args,
+            "t",
+            nothing,
+            nothing,
+            {},
+            tmp_path,
+            nothing,
+            {(cell.label, cell.mode)},
+        )
+    )
+    assert seen == {
+        "platform": admission.START,
+        "background": admission.START,
+        "long-flow": admission.START,
+    }
+    by = {r["conversation"]: r for r in rows}
+    assert by["background"]["child_limit_found"] == 1  # what the platform stage left
+    assert by["background"]["child_limit_start"] == admission.START
+    assert by["background"]["child_limit_end"] == 1
+
+
+def test_a_task_is_followed_to_its_latest_run_and_its_row_names_the_runs_it_replaced() -> None:
+    """A follow-up to a task (``update_async_task``) cancels its run of now and starts a new
+    one under the same task id: the task is judged by all its runs in order, its state is its
+    latest run's, and the runs it replaced are named with why they ended."""
+    from datetime import UTC, datetime, timedelta
+    from types import SimpleNamespace
+
+    t0 = datetime(2026, 11, 29, tzinfo=UTC)
+    first = SimpleNamespace(
+        run_id="run_a",
+        created_at=t0,
+        status=fc.RunStatus.CANCELLED,
+        error=SimpleNamespace(message="interrupted by a newer message of the conversation"),
+    )
+    second = SimpleNamespace(
+        run_id="run_b",
+        created_at=t0 + timedelta(seconds=5),
+        status=fc.RunStatus.RUNNING,
+        error=None,
+    )
+    latest, replaced = fc.task_line([second, first])
+    assert latest is second and replaced == [first]
+    # the chat's calls: one update to this task (the one that replaced its run), one to another
+    updates = [
+        (
+            "run_chat1",
+            {"tool": "update_async_task", "args": {"task_id": "task_x", "message": "Allow once"}},
+        ),
+        (
+            "run_chat1",
+            {"tool": "update_async_task", "args": {"task_id": "task_y", "message": "go"}},
+        ),
+        ("run_chat2", {"tool": "check_async_task", "args": {"task_id": "task_x"}}),
+    ]
+    assert fc.replaced_runs(replaced, "task_x", updates) == [
+        {
+            "run_id": "run_a",
+            "status": "CANCELLED",
+            "why": "interrupted by a newer message of the conversation",
+            "replaced_by": {
+                "run_id": "run_chat1",
+                "tool": "update_async_task",
+                "args": {"task_id": "task_x", "message": "Allow once"},
+            },
+        }
+    ]
+    assert fc.replaced_runs(replaced, "task_x", [])[0]["replaced_by"] is None
+    assert fc.task_line([first]) == (first, [])
+    # a task whose first run was cancelled and replaced is in its latest run's state: never
+    # "running" or finished by the first run's
+    assert fc.task_state(first, latest) is fc.RunStatus.RUNNING
+    done = SimpleNamespace(
+        run_id="run_b", created_at=second.created_at, status=fc.RunStatus.SUCCESS, error=None
+    )
+    assert fc.task_state(first, done) is fc.RunStatus.SUCCESS
+    assert fc.task_state(None, None) is None
