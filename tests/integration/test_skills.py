@@ -271,8 +271,8 @@ async def test_loading_a_skill_is_a_recorded_read_of_the_run_never_asked(
     """SKILL-REC-1. ``load_skill`` (``ReAct``, a Deep Agent binding the harness's tools) is an
     action of the run: on its stream under its run, at a time, of its user, and in memory's
     record of its tool calls — governed as a read, so a governance that asks before every
-    write asks nothing. A file of the graph's own state stays its scratch (no call of the
-    run)."""
+    write asks nothing. A file written to the graph's own state is recorded once too, as the
+    framework ran it: never governed, nothing asked."""
     model = ScriptedChatModel(
         turns=[LOAD, ("write_file", {"file_path": "/notes.md", "content": "draft"}), "read"]
     )
@@ -288,14 +288,18 @@ async def test_loading_a_skill_is_a_recorded_read_of_the_run_never_asked(
         finished = events[-1]
         assert finished.data["result"] == "read", finished.data
         assert not [e for e in events if e.type is RunEventType.INTERRUPT]
-        [read] = [e for e in events if e.type is RunEventType.TOOL_CALL_RESULT]
-        assert read.data["tool"] == "load_skill" and read.data["status"] == "ok"
+        ended = [e for e in events if e.type is RunEventType.TOOL_CALL_RESULT]
+        assert [(e.data["tool"], e.data["status"]) for e in ended] == [
+            ("load_skill", "ok"),
+            ("write_file", "ok"),
+        ]
+        read = ended[0]
         assert read.run_id == finished.run_id and read.timestamp is not None
         record = await h.runs.get(finished.run_id)
         assert record is not None and record.user_id == "ada"
         await h.writes.drain()
     recorded = [c.body for c in memory_service.named("record_tool")]
-    assert [b["tool"] for b in recorded] == ["load_skill"]
+    assert [b["tool"] for b in recorded] == ["load_skill", "write_file"]
     assert "Check every JOIN." in tool_said(model)
 
 
