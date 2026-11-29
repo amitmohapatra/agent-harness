@@ -5,6 +5,20 @@ tested with are in [docs/versioning.md](docs/versioning.md).
 
 ## 0.7.0 — any provider: one route strategy, an auth strategy, a model's profile (unreleased)
 
+### Fixed: an OpenAI Agents quick follow-up is sent the turn before it
+
+- **The SDK's session reads the turns still on their way to memory** (F-31). With memory on,
+  an OpenAI Agents run reads the conversation's earlier turns from memory's thread
+  (`bridges.session.MemorySession`); a turn whose write was still queued when the next turn
+  started (a person's quick follow-up) was in neither, so the model was sent the new question
+  without the previous answer — seen on a real model: `system, user(first question),
+  user(second question)`, and the first request's whole workflow done again, up to a second
+  approval. The thread's read (`bridges.session.thread`) now adds the turns this process
+  keeps until memory has them, from the one place that keeps them (`Agent.still_unwritten`,
+  which a rendered window's `unwritten_said` reads too), taken before memory is asked: each
+  message is said once, by its harness id, whichever of the two holds it when the write lands
+  between them. A turn queued on another worker is not among them (as for a rendered window).
+
 ### Fixed: a read of a kept result is a step of the run; a graph built by hand gets the readers
 
 - **`read_file` and `query_result` calls are recorded** as the run's tool calls on every

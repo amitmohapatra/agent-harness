@@ -5,6 +5,7 @@ worker continues it; and an agent called as a tool (``Agent.as_tool``) a governe
 
 from __future__ import annotations
 
+import asyncio
 import logging
 from datetime import UTC, datetime
 from types import SimpleNamespace
@@ -13,11 +14,11 @@ from typing import Any
 import pytest
 from agents import Agent, SQLiteSession, Usage, function_tool
 
-from tests.support.arm import with_governance
+from tests.support.arm import arm, with_governance
 from tests.support.catalog import FakeCatalog
 from tests.support.memory import FakeMemoryService
 from tests.support.openai_model import ScriptedModel
-from trellis import Budget, Harness, Settings
+from trellis import Budget, Harness, Settings, tool
 from trellis.contracts import RunEventType, RunOutcome, RunStatus, ToolSpec
 from trellis.harness import budget, snapshots
 from trellis.harness.adapters.openai_agents import _said_inside
@@ -165,6 +166,7 @@ async def test_the_run_does_not_read_back_its_own_turns_and_the_thread_only_grow
         offered=None,
         bound={},
         thread_read=None,  # the attempt's read of the thread (Runtime.thread_read): none yet
+        agent=SimpleNamespace(still_unwritten=lambda runtime: {}),  # no turn on its way
     )
     session = MemorySession(runtime)  # type: ignore[arg-type]
     assert session.session_id == "conv_t1"  # the run's conversation (Runtime.conversation)
@@ -214,6 +216,7 @@ async def test_an_earlier_live_value_in_the_thread_reads_as_out_of_date(
         run_memory=SimpleNamespace(ctx=SimpleNamespace(history=history)),
         conversation="conv_t1", run_id="run_1", toolbox={"stock": live}, native={},
         offered={"other"}, bound={}, thread_read=None,
+        agent=SimpleNamespace(still_unwritten=lambda runtime: {}),
     )  # fmt: skip
     items = await MemorySession(runtime).get_items()  # type: ignore[arg-type]
     told = next(i["output"] for i in items if i.get("type") == "function_call_output")
@@ -297,3 +300,186 @@ async def test_an_agent_tools_call_asks_as_the_catalog_rules() -> None:
         target = Agent(name="desk", model=model, tools=[checker.as_tool("check", "Check.")])
         paused = await h.wrap(target, id="desk").run("check o1", user="u")
     assert paused.status is RunStatus.PAUSED and paused.interrupt is not None
+
+
+# ------------------------------------------------- the turns still on their way to memory
+def sent_to_model(model: ScriptedModel, call: int) -> list[tuple[str, str]]:
+    """What the model was sent on its ``call``-th request, in order: each message as
+    ``(role, text)`` (a message in parts as its last part, the question), each tool call as
+    ``("call", name)`` and each result as ``("result", output)``."""
+    sent: list[tuple[str, str]] = []
+    for item in model.inputs[call]:
+        if not isinstance(item, dict):
+            continue
+        if item.get("type") == "function_call":
+            sent.append(("call", item["name"]))
+        elif item.get("type") == "function_call_output":
+            sent.append(("result", str(item["output"])))
+        elif isinstance(c := item.get("content"), (str, list)) and c:
+            sent.append((item["role"], c if isinstance(c, str) else c[-1]["text"]))
+    return sent
+
+
+class HeldWrites:
+    """The memory service's writes of the conversation's turns held back (``release``): a run
+    waits :data:`TURN_WRITE_SECONDS` (here 0.05 s) for its turn's write, then queues it, and
+    the turn is on its way to memory (``Agent.unwritten``) while the next turn starts — a
+    person's quick follow-up. ``kept``: held after the write landed, before it answers (the
+    service stored the turn; the harness does not know yet)."""
+
+    def __init__(self, monkeypatch: pytest.MonkeyPatch, *, kept: bool = False) -> None:
+        from trellis.harness import agent as agent_module
+        from trellis.harness.clients.memory import RunMemory
+
+        self.release, self.landed = asyncio.Event(), asyncio.Event()
+        plain = RunMemory.record_messages
+
+        async def held(self_: RunMemory, messages: Any, run_id: str, attempt: int) -> None:
+            if not kept:
+                await self.release.wait()
+            await plain(self_, messages, run_id, attempt)
+            self.landed.set()
+            if kept:
+                await self.release.wait()
+
+        monkeypatch.setattr(RunMemory, "record_messages", held)
+        monkeypatch.setattr(agent_module, "TURN_WRITE_SECONDS", 0.05)
+
+
+async def test_a_quick_follow_up_is_sent_the_turn_still_on_its_way_to_memory(
+    memory_harness: Harness, memory_service: FakeMemoryService, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """F-31: the first turn's transcript not in memory's thread yet when the second turn
+    starts (its write queued). The model is sent the first turn's question and its answer,
+    once each, in order, then the new question — not the question alone."""
+    held = HeldWrites(monkeypatch)
+    model = ScriptedModel(["The dock code is DK-4417.", "The Harbor account."])
+    agent = memory_harness.wrap(Agent(name="s", model=model), id="quick")
+    await agent.run("What is the dock code for Harbor?", user="u1", thread="t1")
+    assert agent.unwritten, "the first turn's write is still on its way"
+    await agent.run("And which account was that for?", user="u1", thread="t1")
+    assert sent_to_model(model, 1) == [
+        ("user", "What is the dock code for Harbor?"),
+        ("assistant", "The dock code is DK-4417."),
+        ("user", "And which account was that for?"),
+    ]
+    held.release.set()
+    await memory_harness.writes.drain()
+    kept = await memory_harness.conversation(user="u1", thread="t1")
+    texts = [m["content"] for m in memory_service.threads[kept]]
+    assert texts.count("What is the dock code for Harbor?") == 1
+
+
+async def test_a_quick_follow_up_is_sent_the_tool_calls_of_the_turn_on_its_way(
+    memory_harness: Harness, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The turn still on its way made a tool call: the next turn is sent it whole — the
+    question, the call, its result, the answer, a call and its result never parted — and
+    exactly as it is sent once memory holds the turn (a second conversation, its first turn's
+    write landed before its second turn: a live value marked out of date the same way)."""
+
+    @tool(side_effects="read")
+    def dock_code(account: str) -> str:
+        """An account's dock code."""
+        return "DK-4417"
+
+    held = HeldWrites(monkeypatch)
+    turns: list[Any] = [
+        ("dock_code", {"account": "Harbor"}),
+        "The dock code is DK-4417.",
+        "Harbor.",
+    ]
+    model = ScriptedModel(turns * 2)
+    agent = arm(memory_harness.wrap(Agent(name="s", model=model), id="quicktool"), [dock_code])
+    await agent.run("What is the dock code for Harbor?", user="u1", thread="t1")
+    await agent.run("And which account was that for?", user="u1", thread="t1")
+    quick = sent_to_model(model, 2)
+    assert [kind for kind, _ in quick] == ["user", "call", "result", "assistant", "user"]
+    assert quick[0] == ("user", "What is the dock code for Harbor?")
+    assert quick[1] == ("call", "dock_code") and quick[2][1].endswith("DK-4417")
+    assert quick[3] == ("assistant", "The dock code is DK-4417.")
+    assert quick[4][1].startswith("And which account was that for?")
+    held.release.set()
+    await agent.run("What is the dock code for Harbor?", user="u1", thread="t2")
+    await memory_harness.writes.drain()  # this time memory holds the turn
+    await agent.run("And which account was that for?", user="u1", thread="t2")
+    assert quick == sent_to_model(model, 5)
+
+
+async def test_three_quick_turns_each_read_the_ones_still_on_their_way(
+    memory_harness: Harness, memory_service: FakeMemoryService, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    held = HeldWrites(monkeypatch)
+    model = ScriptedModel(["A1", "A2", "A3"])
+    agent = memory_harness.wrap(Agent(name="s", model=model), id="three")
+    for question in ("Q1", "Q2", "Q3"):
+        await agent.run(question, user="u1", thread="t1")
+    assert sent_to_model(model, 1) == [("user", "Q1"), ("assistant", "A1"), ("user", "Q2")]
+    assert sent_to_model(model, 2) == [
+        ("user", "Q1"),
+        ("assistant", "A1"),
+        ("user", "Q2"),
+        ("assistant", "A2"),
+        ("user", "Q3"),
+    ]
+    held.release.set()
+    await memory_harness.writes.drain()
+    kept = await memory_harness.conversation(user="u1", thread="t1")
+    assert [m["content"] for m in memory_service.threads[kept]] == [
+        "Q1", "A1", "Q2", "A2", "Q3", "A3"
+    ]  # fmt: skip
+
+
+async def test_a_turn_memory_stored_but_still_on_its_way_here_is_sent_once(
+    memory_harness: Harness, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The hand-over, one side: the service stored the first turn, its answer not back yet
+    (the turn still on its way here) when the next turn reads memory's thread — in both, and
+    sent once."""
+    held = HeldWrites(monkeypatch, kept=True)
+    model = ScriptedModel(["A1", "A2"])
+    agent = memory_harness.wrap(Agent(name="s", model=model), id="once")
+    await agent.run("Q1", user="u1", thread="t1")
+    await asyncio.wait_for(held.landed.wait(), 5)
+    assert agent.unwritten, "stored, and still on its way here"
+    await agent.run("Q2", user="u1", thread="t1")
+    assert sent_to_model(model, 1) == [("user", "Q1"), ("assistant", "A1"), ("user", "Q2")]
+    held.release.set()
+    await memory_harness.writes.drain()
+
+
+async def test_a_turn_landing_while_the_thread_is_read_is_sent_once(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The hand-over, the other side: memory's thread is read without the first turn, and the
+    turn lands (and is on its way here no more) before the read answers — in neither, unless
+    what is on its way is taken before memory is asked. Sent once."""
+    held = HeldWrites(monkeypatch)
+    service = FakeMemoryService()
+    served = service._served
+    armed, reads = False, 0
+
+    async def landing_while_read(http: Any) -> Any:
+        nonlocal reads
+        answer = await served(http)
+        path = http.url.path
+        if armed and http.method == "GET" and "/threads/" in path and path.endswith("/messages"):
+            reads += 1
+            if not held.release.is_set():  # the read answered without it; now it lands
+                held.release.set()
+                await asyncio.wait_for(held.landed.wait(), 5)
+                for _ in range(5):  # the queue is told: on its way no more
+                    await asyncio.sleep(0)
+        return answer
+
+    service._served = landing_while_read  # type: ignore[method-assign]
+    model = ScriptedModel(["A1", "A2"])
+    async with Harness(config=Settings(), memory=service.client()) as h:
+        agent = h.wrap(Agent(name="s", model=model), id="landing")
+        await agent.run("Q1", user="u1", thread="t1")
+        assert agent.unwritten, "the first turn's write is still on its way"
+        armed = True
+        await agent.run("Q2", user="u1", thread="t1")
+        assert reads >= 1 and held.landed.is_set() and not any(agent.unwritten.values())
+        await h.writes.drain()
+    assert sent_to_model(model, 1) == [("user", "Q1"), ("assistant", "A1"), ("user", "Q2")]
