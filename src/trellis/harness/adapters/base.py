@@ -225,6 +225,13 @@ class Adapter(Protocol):
     #: the target's tools are fixed when it is built (a compiled graph): ``tools=`` is refused
     #: at wrap time; the memory tools come from ``h.memory_tools()`` instead
     fixed_tools: bool
+
+    def binds(self, target: Any, names: Collection[str]) -> bool:
+        """Whether one of ``names`` is among the tools fixed in ``target`` when it was built
+        (a graph's tool nodes: ``h.harness_tools()`` bound into it). Asked of a target whose
+        tools are fixed (``fixed_tools``), before it is given what needs one of them."""
+        ...
+
     narrows: Narrowing
     #: the framework takes a conversation's history as its own messages (``prepare_input``'s
     #: ``history``); else memory's window comes in the context's text
@@ -349,12 +356,6 @@ class Adapter(Protocol):
         is where a slot of its own holds skills already — or ``None`` where the framework has
         no slot the harness fills: its runs get ``list_skills`` and ``load_skill`` and are
         told the listing (``skills.give``)."""
-        ...
-
-    def binds(self, target: Any, names: Collection[str]) -> bool:
-        """Whether one of ``names`` is among the tools fixed in ``target`` when it was built
-        (a graph's tool nodes: ``h.harness_tools()`` bound into it). Asked of a target whose
-        tools are fixed (``fixed_tools``), before it is given what needs one of them."""
         ...
 
 
