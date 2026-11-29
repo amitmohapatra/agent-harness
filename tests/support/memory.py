@@ -123,6 +123,8 @@ class FakeMemoryService:
     shown: list[str] = field(default_factory=lambda: ["mem_1", "mem_2"])
     #: what the context says about its evidence (COMPLETE, INCOMPLETE, INSUFFICIENT)
     evidence_status: str = "COMPLETE"
+    #: the parts the context says it was answered without at its deadline (absent: none)
+    missing_sections: list[str] = field(default_factory=list)
     #: what ``GET /v1/keys/self`` says about the key
     tenant: str | None = "acme"
     role: str = "service"
@@ -354,6 +356,8 @@ class FakeMemoryService:
             "token_estimate": 0,
             "evidence_status": self.evidence_status,
         }
+        if self.missing_sections:
+            answer["missing_sections"] = list(self.missing_sections)
         if self.shown:
             answer["memory_ids"] = list(self.shown)
         if available is not None and self.learned_skills:

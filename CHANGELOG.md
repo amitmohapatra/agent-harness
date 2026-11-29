@@ -54,6 +54,22 @@ every adapter, memory on or off (`trellis.harness.chats`):
   time. With memory on, memory's context carries the conversation and its run record, as
   before.
 
+### Changed: a memory context answered at its deadline is used, and said once
+
+The memory service now answers a context at its read deadline with the parts that are
+ready and names the rest (`missing_sections`), where it answered 504 before and the client
+asked again at the same cost. The harness:
+
+- **Says what was not read, once**, in a line beside the context (`agent.PARTIAL`), with
+  `memory_search` as where the rest is when the run has that tool; a `memory_partial`
+  warning names every missing part. Missing tool hints are in the warning only.
+- **Never says memory holds nothing of a context that was cut**: the service marks a
+  context answered without its ranking `INCOMPLETE`, and the run is told to fill no gap.
+- **Asks for a timed-out context once**: the run goes on without it, with the
+  `memory_unavailable` warning, instead of waiting as long again per retry.
+
+Needs `trellis-memory` 0.6.18 or later (the dependency's floor is raised).
+
 ### Changed: skills are given to the harness, one way, and reach every adapter
 
 - **One way:** `Harness(skills=src)` for every agent, the same parameter on

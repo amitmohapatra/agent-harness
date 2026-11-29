@@ -32,10 +32,13 @@ from trellis import Harness, ReAct, Runtime, Settings, tool
 from trellis.contracts import ConfigurationError, RunEventType, RunStatus
 from trellis.harness import budget, chats, snapshots, telemetry
 from trellis.harness.agent import (
+    ABSTAIN_NOTES,
     ANSWERING,
     ASKING,
     BACKGROUND,
     EARLIER_VALUES,
+    PARTIAL,
+    PARTIAL_SEARCH,
     REMEMBERED,
 )
 from trellis.harness.clients.bifrost import CODE_MODE_TOOLS, Gateway
@@ -295,6 +298,99 @@ async def test_a_memory_outage_is_a_warning_not_a_failure(
     assert events[-1].type is RunEventType.RUN_FINISHED
     await memory_harness.writes.drain()
     assert memory_harness.writes.failed == 1  # the transcript write, reported and counted
+
+
+@pytest.mark.parametrize(
+    ("missing", "told"), [(["tools"], None), (["memories", "tools"], "memories")]
+)
+async def test_missing_tool_hints_are_not_told_to_the_model_and_are_warned_of(
+    memory_harness: Harness,
+    memory_service: FakeMemoryService,
+    missing: list[str],
+    told: str | None,
+) -> None:
+    """Tool hints narrow nothing when they are missing: the run has its whole toolbox, and
+    memory_search does not reach them. The model is told only of the memory parts; the
+    warning names every part the service named."""
+    memory_service.missing_sections = missing
+    seen: list[str | None] = []
+
+    async def fn(input: str, agent: Runtime) -> str:
+        seen.append(agent.context)
+        return "fine"
+
+    agent = memory_harness.wrap(fn, id="hints")
+    events = [e async for e in agent.stream("x", user="u")]
+    [context] = seen
+    assert context is not None
+    head = PARTIAL.split("{", 1)[0]
+    if told is None:
+        assert head not in context
+    else:
+        lines = [line for line in context.splitlines() if line.startswith(head)]
+        assert lines == [PARTIAL.format(sections=told) + PARTIAL_SEARCH]
+    warnings = [
+        e.data for e in events if e.type is RunEventType.CUSTOM and e.data["name"] == "warning"
+    ]
+    assert [w["code"] for w in warnings] == ["memory_partial"]
+    assert warnings[0]["message"] == f"memory context answered without: {', '.join(missing)}"
+
+
+async def test_a_context_cut_before_its_ranking_is_never_said_to_hold_nothing(
+    memory_harness: Harness, memory_service: FakeMemoryService
+) -> None:
+    """The service answers a context whose ranking was cut INCOMPLETE, naming memories: the
+    run is told what was not read and to fill no gap, never that memory holds nothing."""
+    memory_service.missing_sections = ["memories"]
+    memory_service.evidence_status = "INCOMPLETE"
+    seen: list[str | None] = []
+
+    async def fn(input: str, agent: Runtime) -> str:
+        seen.append(agent.context)
+        return "fine"
+
+    await memory_harness.wrap(fn, id="cut").run("x", user="u")
+    [context] = seen
+    assert context is not None
+    assert "Memory holds nothing" not in context
+    assert PARTIAL.format(sections="memories") in context
+    assert ABSTAIN_NOTES["INCOMPLETE"].split("\n", 1)[1] in context
+
+
+@pytest.mark.parametrize("search", [True, False])
+async def test_a_context_answered_at_its_deadline_says_once_what_was_not_read(
+    memory_harness: Harness, memory_service: FakeMemoryService, search: bool
+) -> None:
+    """The service names the parts it answered without (``missing_sections``): the run is
+    told so in one line beside the context, with memory_search where the run has it, and a
+    warning names them. A context that names none says nothing of it."""
+    memory_service.missing_sections = ["memories", "earlier_chats"]
+    if not search:
+        memory_service.agent_tools = [
+            t for t in memory_service.agent_tools if t["name"] != "memory_search"
+        ]
+    seen: list[str | None] = []
+
+    async def fn(input: str, agent: Runtime) -> str:
+        seen.append(agent.context)
+        return "fine"
+
+    agent = memory_harness.wrap(fn, id="p")
+    events = [e async for e in agent.stream("x", user="u")]
+    line = PARTIAL.format(sections="memories, earlier_chats") + (PARTIAL_SEARCH if search else ".")
+    [context] = seen
+    assert context is not None and context.count(line) == 1
+    assert context.index(memory_service.context_text) < context.index(line)
+    warnings = [
+        e.data for e in events if e.type is RunEventType.CUSTOM and e.data["name"] == "warning"
+    ]
+    assert [w["code"] for w in warnings] == ["memory_partial"]
+    assert "memories, earlier_chats" in warnings[0]["message"]
+
+    memory_service.missing_sections = []
+    seen.clear()
+    await agent.run("x", user="u")
+    assert seen[0] is not None and PARTIAL.split("{", 1)[0] not in seen[0]
 
 
 # --------------------------------------------------------------------------- tool hints
