@@ -238,10 +238,9 @@ async def earlier(
     the newest one among them are read (one run each) and given, none when the newest is, or
     when none of the listed turns is among them (nothing says where they would go). A run
     with no conversation of its own, or a child run, has none."""
-    thread = runtime.thread
-    if runtime.parent is not None or thread is None or thread == runtime.run_id:
+    found = await ended_turns(runtime)
+    if not found:
         return []
-    found = sorted(await _asked(runtime, thread), key=lambda r: r.created_at)[-EARLIER_RUNS:]
     conversation = runtime.conversation
     if held:  # newest first: the turns before the first one the caller holds are the newer
         newer = list(
@@ -264,7 +263,7 @@ async def earlier(
         # a turn of the chat's own for a background task's outcome asked its notification
         told = notification_in(record.input)
         asked = dataclasses.replace(
-            told or Said(Speaker.USER, _text(record.input)),
+            told or Said(Speaker.USER, text_of(record.input)),
             id=question_id(conversation, record.run_id),
         )
         answer = record.output if record.status in ANSWERED else None
@@ -279,10 +278,24 @@ async def earlier(
         turns.append([asked])
         if answer not in (None, ""):
             turns[-1].append(
-                Said(Speaker.ASSISTANT, _text(answer), id=answer_id(conversation, record.run_id))
+                Said(Speaker.ASSISTANT, text_of(answer), id=answer_id(conversation, record.run_id))
             )
         previous = record if answer not in (None, "") else None
     return [s for turn in (turns if budget is None else _fitted(turns, budget)) for s in turn]
+
+
+async def ended_turns(runtime: Runtime) -> list[Turn]:
+    """The conversation's earlier turns that ended asked (:data:`ASKED`), oldest first, at most
+    :data:`EARLIER_RUNS`: of this agent, tenant, user and thread, the run's own and a child's
+    left out; read once an attempt (``Runtime.turns``). A run with no conversation of its own,
+    or a child run, has none."""
+    thread = runtime.thread
+    if runtime.parent is not None or thread is None or thread == runtime.run_id:
+        return []
+    if runtime.turns is None:
+        found = await _asked(runtime, thread)
+        runtime.turns = sorted(found, key=lambda r: r.created_at)[-EARLIER_RUNS:]
+    return list(runtime.turns)
 
 
 async def held(runtime: Runtime, runs: Set[str]) -> bool:
@@ -440,7 +453,8 @@ def _tokens(said: Sequence[Said]) -> int:
     return count_tokens_approximately([langchain_message(s) for s in said])
 
 
-def _text(value: Any) -> str:
+def text_of(value: Any) -> str:
+    """A run's input or output as text: itself, or the question it holds."""
     from trellis.harness.adapters.base import query_of  # noqa: PLC0415 - it imports the runtime
 
     return value if isinstance(value, str) else query_of(value) or str(value)
@@ -654,6 +668,7 @@ __all__ = [
     "Turns",
     "answer_id",
     "earlier",
+    "ended_turns",
     "identified",
     "message_id",
     "question_id",
@@ -661,5 +676,6 @@ __all__ = [
     "result_id",
     "steering",
     "steering_elsewhere",
+    "text_of",
     "waiting",
 ]

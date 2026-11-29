@@ -175,7 +175,8 @@ async def test_a_new_message_to_a_thread_whose_run_waits_on_approval_is_told_so(
         count = len(model.requests)
         other = await agent.run("pay 5", user=user, thread=thread)
         assert other.status is RunStatus.PAUSED, other
-        assert model.requests[count]["messages"][-1]["content"] == "pay 5"  # as it was
+        asked = model.requests[count]["messages"][-1]["content"]
+        assert asked[-1]["text"] == "pay 5"  # as it was, after its context (``chats``)
     # answered, it waits no more: the next message is told nothing
     await approved(agent, first)
     assert done == ["pay 5"]
