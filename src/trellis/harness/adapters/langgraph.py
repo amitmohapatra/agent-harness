@@ -392,10 +392,10 @@ class LangGraphAdapter(Keeps):
         yield Output(GraphOutput(value=values, interrupts=interrupts))
 
     async def _given(self, target: Any, native_input: Any, run: Invocation) -> Any:
-        """What the graph is run with (:func:`_continued`) — a graph built by hand told first
-        what of the harness's own tools it lacks (:func:`_lacking`)."""
+        """What the graph is run with (:func:`_continued`) — a graph built by hand checked,
+        beside the run, for what of the harness's own tools it lacks (:func:`_lacking`)."""
         if self.binds_own:
-            await _lacking(target, run.runtime)
+            _check_beside(target, run.runtime)
         return await _continued(target, native_input, run)
 
     def extract(self, target: Any, output: Any) -> Extracted:
@@ -736,21 +736,36 @@ def _without_middleware(name: str) -> None:
 _CHECKED: Final[LRUSet[str]] = LRUSet(maxsize=SAID_ONCE)
 
 
-async def _lacking(target: Any, runtime: Runtime) -> None:
-    """Said once per graph name, at its first run, when a graph built by hand binds none of a
-    part of what this harness hands out (``Harness.handed_out``: its gateway's MCP tools, its
-    memory tools, the schedule tools): the harness never adds tools to a graph, so its model
-    has none of them unless the developer binds them. Only what this harness has and the graph
-    lacks is named."""
+#: The checks under way (:func:`_check_beside`), kept while they run.
+_CHECKING: Final[set[asyncio.Task[None]]] = set()
+
+
+def _check_beside(target: Any, runtime: Runtime) -> None:
+    """A graph built by hand checked once per name for what of the harness's own tools it
+    lacks (:func:`_lacking`), beside its run: listing them never holds the run up or fails it."""
     name = str(getattr(target, "name", None) or "LangGraph")
     if name in _CHECKED:
         return
-    _CHECKED.add(name)
+    _CHECKED.add(name)  # one check at a time per name
+    task = asyncio.ensure_future(_lacking(target, runtime, name))
+    _CHECKING.add(task)
+    task.add_done_callback(_CHECKING.discard)
+
+
+async def _lacking(target: Any, runtime: Runtime, name: str) -> None:
+    """Said when graph ``name``, built by hand, binds none of a part of what this harness hands
+    out (``Harness.handed_out``: its gateway's MCP tools, its memory tools, the schedule tools):
+    the harness never adds tools to a graph, so its model has none of them unless the developer
+    binds them. Only what this harness has and the graph lacks is named. A listing that fails
+    (memory or the gateway down) says nothing, and the graph is checked again at its next run."""
+    try:
+        parts = await runtime.agent.harness.handed_out(runtime.tenant)
+    except Exception as exc:
+        _CHECKED.discard(name)
+        log.debug("the harness's tools not listed for graph %s: %s", name, type(exc).__name__)
+        return
     bound = {t.name for t in bound_tools(target)}
-    parts = await runtime.agent.harness.handed_out(runtime.tenant)
-    lacking = [
-        part for part, tools in parts.items() if tools and not bound & {t.name for t in tools}
-    ]
+    lacking = [p for p, tools in parts.items() if tools and not bound & {t.name for t in tools}]
     if lacking:
         log.warning(
             "the graph %s binds its own tools and none of the harness's %s tools: its model has "
