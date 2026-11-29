@@ -1,0 +1,384 @@
+"""A skill source given once — ``h.wrap(..., skills=src)``, or ``Harness(skills=src)`` for every
+agent — and every adapter tells its model which skills there are, lets it load one, and the
+loaded skill's body and files reach it, with no setup of the framework's own: its own skills
+slot where the harness can fill one at run time (Claude's plugin, Kimi's skills folder, an
+OpenAI ``SandboxAgent``'s ``Skills``), else ``list_skills``/``load_skill`` and the listing with
+the run's context. With many skills, the ones the question is about are listed first and the
+rest are found with ``list_skills(query=)``."""
+
+from __future__ import annotations
+
+import asyncio
+import json
+from pathlib import Path
+from typing import Any
+
+import pytest
+
+from tests.support.adapters import BUILDERS
+from tests.support.arm import declaring
+from tests.support.skills import SkillStore
+from trellis import Harness, Runtime, skills
+from trellis.contracts import ConfigurationError, RunEventType, RunStatus
+from trellis.harness.skills import NOTE_CHARS, SkillSet, SkillTools, combine
+
+#: Adapters with no skills slot the harness can fill at run time: the skill tools and the
+#: listing with the run's context.
+TOOLS_ROUTE = [
+    "function",
+    "react",
+    "langgraph",
+    "middleware",
+    "graph",
+    "deepagents",
+    "openai_agents",
+]
+#: Graphs whose tools are fixed when they are built: they bind the harness's tools then
+#: (``h.harness_tools()``, which reads the calling run's skills).
+FIXED = {"langgraph", "graph", "deepagents"}
+LOAD = [
+    ("load_skill", {"name": "sql-review"}),
+    ("load_skill", {"name": "sql-review", "path": "rules.md"}),
+]
+
+
+def source() -> SkillSet:
+    store = SkillStore()
+    store.put(
+        "sql-review",
+        "Check every JOIN.",
+        description="Reviews SQL.",
+        files={"rules.md": "No SELECT *."},
+    )
+    store.put("tone", "Be brief.", description="How we write.", enabled=False)  # hidden
+    return combine(store)
+
+
+def results_of(events: list[Any]) -> list[str]:
+    return [str(e.data["output"]) for e in events if e.type is RunEventType.TOOL_CALL_RESULT]
+
+
+@pytest.mark.parametrize("framework", TOOLS_ROUTE)
+async def test_a_source_given_on_wrap_is_told_loaded_and_read_on_every_adapter(
+    harness: Harness, tmp_path: Path, framework: str
+) -> None:
+    seen: list[Any] = []
+    bound = [SkillTools(None, None)] if framework in FIXED else []
+    target, _ = await BUILDERS[framework](harness, bound, tmp_path, LOAD, seen=seen)
+    agent = harness.wrap(target, id=f"once-{framework}", skills=source())
+    events = [e async for e in agent.stream("review my SQL", user="ada")]
+    assert events[-1].error is None, events[-1].error
+    loaded, file = results_of(events)
+    assert "Check every JOIN." in loaded and "- rules.md" in loaded and file == "No SELECT *."
+    if seen:  # a function has no model: its context is the listing (below)
+        said = seen[0].said()
+        assert "- sql-review: Reviews SQL." in said and "load_skill(name)" in said
+        assert "How we write." not in said  # a disabled skill stays hidden
+
+
+async def test_a_function_is_told_the_skills_given_on_the_harness(tmp_path: Path) -> None:
+    async def work(input: str, agent: Runtime) -> str:
+        return str(agent.context)
+
+    async with Harness(skills=source()) as h:
+        result = await h.wrap(work, id="fn-told").run("review my SQL", user="ada")
+    assert result.status is RunStatus.SUCCESS, result.error
+    assert "- sql-review: Reviews SQL." in str(result.answer)
+
+
+@pytest.mark.host_execution
+async def test_claude_gets_the_source_given_on_wrap_as_its_own_plugin(
+    harness: Harness, tmp_path: Path
+) -> None:
+    options, _ = await BUILDERS["claude_agent_sdk"](harness, [], tmp_path, [])
+    record = Path(options.env["FAKE_CLAUDE_RECORD"])
+    result = await harness.wrap(options, id="claude-once", skills=source()).run("go", user="ada")
+    assert result.status is RunStatus.SUCCESS, result.error
+    started = json.loads(await asyncio.to_thread(record.read_text))
+    [files] = started["plugins"].values()
+    assert "Check every JOIN." in files["skills/sql-review/SKILL.md"]
+    assert files["skills/sql-review/rules.md"] == "No SELECT *."
+    assert "skills/tone/SKILL.md" not in files
+    assert "list_skills" not in json.dumps(started["tools"])  # its own slot, no second one
+
+
+async def test_kimi_gets_the_source_given_on_wrap_in_its_own_skills_folder(
+    harness: Harness, tmp_path: Path
+) -> None:
+    seen: list[Any] = []
+    target, _ = await BUILDERS["kimi"](
+        harness, [], tmp_path, [("Skill", {"skill": "sql-review"})], seen=seen
+    )
+    events = [
+        e
+        async for e in harness.wrap(target, id="kimi-once", skills=source()).stream(
+            "go", user="ada"
+        )
+    ]
+    assert events[-1].error is None, events[-1].error
+    said = seen[0].said()
+    assert "sql-review" in said and "Reviews SQL." in said and "Check every JOIN." in said
+    assert "How we write." not in said
+
+
+@pytest.mark.host_execution
+async def test_an_openai_sandbox_agent_gets_the_source_given_on_wrap_as_its_skills_capability(
+    harness: Harness,
+) -> None:
+    from agents import RunConfig
+    from agents.sandbox import SandboxAgent, SandboxRunConfig
+    from agents.sandbox.capabilities import Shell
+    from agents.sandbox.sandboxes.unix_local import UnixLocalSandboxClient
+
+    from tests.support.planned import PlannedModel
+
+    model = PlannedModel(
+        [
+            ("load_skill", {"skill_name": "sql-review"}),
+            (
+                "exec_command",
+                {"cmd": "cat .agents/sql-review/SKILL.md .agents/sql-review/rules.md"},
+            ),
+        ]
+    )
+    target = SandboxAgent(name="box", instructions="Work.", model=model, capabilities=[Shell()])
+    config = RunConfig(sandbox=SandboxRunConfig(client=UnixLocalSandboxClient()))
+    governed = declaring(harness, load_skill="read", exec_command="read")
+    agent = governed.wrap(
+        target, id="oai-once", skills=source(), framework_options={"run_config": config}
+    )
+    result = await agent.run("review", user="ada")
+    assert result.status is RunStatus.SUCCESS, result.error
+    assert "Check every JOIN." in str(result.answer) and "No SELECT *." in str(result.answer)
+    assert "Reviews SQL." in model.said() and "list_skills" not in model.said()
+
+
+# --------------------------------------------------------------------------- many skills
+WORDS = [
+    "ledger",
+    "payroll",
+    "shipment",
+    "warehouse",
+    "onboarding",
+    "badge",
+    "laptop",
+    "vacation",
+    "expense",
+    "travel",
+    "visa",
+    "pension",
+    "audit",
+    "contract",
+    "vendor",
+    "tender",
+    "forecast",
+    "churn",
+    "backlog",
+    "sprint",
+    "incident",
+    "outage",
+    "rollback",
+    "deploy",
+    "cluster",
+    "quota",
+    "license",
+    "renewal",
+    "survey",
+    "webinar",
+    "podcast",
+    "newsletter",
+    "brochure",
+    "trademark",
+    "patent",
+    "lawsuit",
+    "settlement",
+    "grant",
+    "scholarship",
+    "cafeteria",
+    "parking",
+]
+
+
+def many(n: int = 300) -> SkillStore:
+    """``n`` skills of other kinds, and one about a disputed invoice — named to sort last."""
+    store = SkillStore()
+    for i in range(n):
+        a, b, c = (
+            WORDS[i % len(WORDS)],
+            WORDS[(i * 7 + 3) % len(WORDS)],
+            WORDS[(i * 13 + 5) % len(WORDS)],
+        )
+        store.put(
+            f"skill-{i:03d}",
+            f"Steps {i}.",
+            description=f"Handles {a} {b} and {c} requests for team {i}.",
+        )
+    store.put(
+        "wire-dispute",
+        "Open a dispute ticket.",
+        description="When a customer disputes an invoice charge.",
+    )
+    return store
+
+
+@pytest.mark.parametrize("framework", ["function", "middleware", "openai_agents"])
+async def test_with_many_skills_the_ones_the_question_is_about_are_listed_and_the_rest_found(
+    harness: Harness, tmp_path: Path, framework: str
+) -> None:
+    plan = [("list_skills", {"query": "invoice dispute"})]
+    seen: list[Any] = []
+    contexts: list[str] = []
+    if framework == "function":
+
+        async def target(input: str, agent: Runtime) -> str:
+            contexts.append(str(agent.context))
+            return str(await agent.tools.call(*plan[0][0:1], **plan[0][1]))
+
+    else:
+        target, _ = await BUILDERS[framework](harness, [], tmp_path, plan, seen=seen)
+    agent = harness.wrap(target, id=f"many-{framework}", skills=combine(many()))
+    question = "A customer says the charge on their invoice is wrong and disputes it. What now?"
+    events = [e async for e in agent.stream(question, user="ada")]
+    assert events[-1].error is None, events[-1].error
+    told = contexts[0] if contexts else seen[0].said()
+    assert "- wire-dispute: When a customer disputes an invoice charge." in told
+    assert "list_skills(query)" in told  # the rest: searched
+    listing = told[told.index("## Skills") : told.index("list_skills(query) finds them")]
+    assert len(listing) < NOTE_CHARS + 1_000
+    found = results_of(events)[0] if framework != "function" else str(events[-1].data.get("result"))
+    assert found.splitlines()[0].startswith("- wire-dispute:")
+
+
+async def test_list_skills_pages_and_searches(harness: Harness) -> None:
+    src = combine(many())
+
+    async def work(input: str, agent: Runtime) -> list[str]:
+        await agent.tools.use(src.tools())
+        return [
+            str(await agent.tools.call("list_skills")),
+            str(await agent.tools.call("list_skills", query="disputes invoice")),
+        ]
+
+    result = await harness.wrap(work, id="pages").run("go", user="ada")
+    whole, searched = result.answer
+    assert len(whole) < NOTE_CHARS + 1_000 and "list_skills(query)" in whole
+    assert searched.splitlines()[0].startswith("- wire-dispute:")
+
+
+async def test_the_harness_tools_a_graph_binds_have_the_skill_tools_with_a_harness_source() -> None:
+    async with Harness(skills=source()) as given, Harness() as none:
+        assert {"list_skills", "load_skill"} <= {t.name for t in await given.harness_tools()}
+        assert not {"list_skills", "load_skill"} & {t.name for t in await none.harness_tools()}
+
+
+async def test_a_run_given_no_skills_reads_so_from_the_bound_skill_tools(harness: Harness) -> None:
+    tools = {t.spec.name: t for t in await SkillTools(None, None).resolve()}
+
+    async def work(input: str, agent: Runtime) -> str:
+        return await tools["load_skill"].run({"name": "x"})
+
+    result = await harness.wrap(work, id="no-skills").run("go", user="ada")
+    assert result.error is not None and "this run has no skills" in result.error.message
+
+
+def test_something_that_is_no_skills_is_refused() -> None:
+    with pytest.raises(Exception, match="not skills"):
+        Harness(skills=object())  # type: ignore[arg-type]
+    assert skills.combine is combine
+
+
+QUESTION = "A customer says the charge on their invoice is wrong and disputes it. What now?"
+
+
+@pytest.mark.host_execution
+async def test_with_many_skills_claudes_plugin_holds_the_relevant_ones_and_the_tools_find_the_rest(
+    harness: Harness, tmp_path: Path
+) -> None:
+    options, _ = await BUILDERS["claude_agent_sdk"](harness, [], tmp_path, [])
+    record = Path(options.env["FAKE_CLAUDE_RECORD"])
+    agent = harness.wrap(options, id="claude-many", skills=combine(many()))
+    result = await agent.run(QUESTION, user="ada")
+    assert result.status is RunStatus.SUCCESS, result.error
+    started = json.loads(await asyncio.to_thread(record.read_text))
+    [files] = started["plugins"].values()
+    written = {p.split("/")[1] for p in files if p.startswith("skills/")}
+    assert "wire-dispute" in written and len(written) < 150  # the relevant first, within the cap
+    offered = json.dumps(started["tools"])
+    assert "list_skills" in offered and "load_skill" in offered  # the rest: found and read
+    assert "more skills than your skills listing shows" in json.dumps(started)
+
+
+async def test_with_many_skills_kimis_folder_holds_the_relevant_ones_and_the_tools_find_the_rest(
+    harness: Harness, tmp_path: Path
+) -> None:
+    seen: list[Any] = []
+    plan = [("mcp__trellis__list_skills", {"query": "invoice dispute"})]
+    target, _ = await BUILDERS["kimi"](harness, [], tmp_path, plan, seen=seen)
+    agent = harness.wrap(target, id="kimi-many", skills=combine(many()))
+    events = [e async for e in agent.stream(QUESTION, user="ada")]
+    assert events[-1].error is None, events[-1].error
+    said = seen[0].said()
+    assert "wire-dispute" in said and "skill-299" not in said.split("more skills than")[0][-200:]
+    assert any("list_skills" in name for names in seen[0].offered() for name in names)
+
+
+@pytest.mark.host_execution
+async def test_with_many_skills_an_openai_sandbox_agent_lists_the_relevant_ones(
+    harness: Harness,
+) -> None:
+    from agents import RunConfig
+    from agents.sandbox import SandboxAgent, SandboxRunConfig
+    from agents.sandbox.capabilities import Shell
+    from agents.sandbox.sandboxes.unix_local import UnixLocalSandboxClient
+
+    from tests.support.planned import PlannedModel
+
+    model = PlannedModel([("list_skills", {"query": "invoice dispute"})])
+    target = SandboxAgent(name="box", instructions="Work.", model=model, capabilities=[Shell()])
+    config = RunConfig(sandbox=SandboxRunConfig(client=UnixLocalSandboxClient()))
+    governed = declaring(harness, exec_command="read")
+    agent = governed.wrap(
+        target, id="oai-many", skills=combine(many()), framework_options={"run_config": config}
+    )
+    result = await agent.run(QUESTION, user="ada")
+    assert result.status is RunStatus.SUCCESS, result.error
+    assert str(result.answer).count("- wire-dispute:") == 1  # the search found it first
+    system = json.loads(model.said())[0][0]  # the instructions of its first call
+    assert "- wire-dispute:" in system and system.count("- skill-") < 150  # a line each
+
+
+async def test_a_slot_of_your_own_lists_every_skill(harness: Harness, tmp_path: Path) -> None:
+    """Skills you put in a framework's slot yourself (``src.claude()``, ``ReAct(skills=)``) are
+    listed whole: the harness has no tools of its own there for any it left out."""
+    from tests.support.chat_model import ScriptedChatModel
+    from trellis import ReAct
+
+    store = many()
+    model = ScriptedChatModel(turns=["ok"])
+    agent = harness.wrap(ReAct("You work.", model, skills=combine(store)), id="react-own")
+    assert (await agent.run(QUESTION, user="ada")).status is RunStatus.SUCCESS
+    assert str(model.seen[0][0].content).count("skill-") >= 300
+
+
+@pytest.mark.parametrize("framework", sorted(FIXED))
+async def test_a_graph_with_fixed_tools_and_no_skill_tool_bound_is_refused_at_wrap(
+    harness: Harness, tmp_path: Path, framework: str
+) -> None:
+    """Its model would be told to call load_skill, which it does not have."""
+    target, _ = await BUILDERS[framework](harness, [], tmp_path, [])
+    with pytest.raises(ConfigurationError, match=r"Harness\(skills=.*h\.harness_tools\(\)"):
+        harness.wrap(target, id=f"unbound-{framework}", skills=source())
+
+
+async def test_a_harness_source_skips_a_fixed_graph_that_binds_no_skill_tool(
+    tmp_path: Path,
+) -> None:
+    """Given on the harness, for every agent: a graph built without the skill tools is told
+    none (never a tool it does not have), and runs."""
+    seen: list[Any] = []
+    async with Harness(skills=source()) as h:
+        target, _ = await BUILDERS["langgraph"](h, [], tmp_path, [], seen=seen)
+        agent = h.wrap(target, id="harness-unbound")
+        result = await agent.run("review my SQL", user="ada")
+    assert result.status is RunStatus.SUCCESS, result.error
+    assert agent.skills is None and "load_skill" not in seen[0].said()
