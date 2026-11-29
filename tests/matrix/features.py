@@ -105,6 +105,16 @@ OWN_CONTEXT: Final = NA("the framework keeps its own context (its compaction, it
 ONE_CALL_AT_A_TIME: Final = NA(
     "the scripted Claude CLI calls one tool at a time (the real CLI's concurrency is unverified)"
 )
+#: Why a Deep Agents graph reads its large result by another path than the scenario's (F26r,
+#: F26q): its own read_file keeps files in the graph's state, so its FilesystemMiddleware saves
+#: the result itself (/large_tool_results/<call id>) and the run keeps none
+#: (``middleware._paged``); its read_file pages that file and query_result queries it by that
+#: path (tests/integration/test_large_data.py).
+DEEP_AGENTS_KEEP_IT: Final = NA(
+    "native: Deep Agents saves a large result itself, under the call's id, and the run keeps "
+    "none: its own read_file pages it and query_result queries it by that path, which the "
+    "scenario's plan (the run's path) cannot name"
+)
 NO_TEXT_OUTSIDE_STREAMS: Final = NA("nothing is streamed: no listener in this mode")
 FIXED_GRAPH: Final = NA(
     "a graph built with its tools offers those: build it with trellis.middleware() (or use "
@@ -667,6 +677,25 @@ async def large_result(w: World) -> None:
     assert len(o.text) < 25_000
 
 
+def offered_once_kept(w: World, *readers: str) -> None:
+    """Each of ``readers`` was offered to the model under test once the result was kept: at a
+    model call after its first (the one the result came back to). Where the matrix's model log
+    records what a model was offered (the LangChain and OpenAI Agents models, ``ReAct``'s
+    gateway model); Claude's and Kimi's tools are their CLI's."""
+    offers = [[_offered_name(t) for t in names] for _, names in w.models.calls if names]
+    if not offers:
+        return
+    for reader in readers:
+        assert any(reader in names for names in offers[1:]), (reader, offers)
+
+
+def _offered_name(tool: str) -> str:
+    """A tool's name as the model log has it: its name, or a schema's (a reader offered as a
+    schema, ``middleware._with_readers``) as the dict it was given."""
+    found = re.search(r"'name': '([^']+)'", tool) if tool.startswith("{") else None
+    return found.group(1) if found is not None else tool
+
+
 async def large_result_read(w: World) -> None:
     """The kept result read to its last part (``read_file`` from an offset): every part is
     within reach, not only the preview's head and tail."""
@@ -681,6 +710,7 @@ async def large_result_read(w: World) -> None:
     ]
     o = (await w.go([report], plan)).succeeded()
     assert o.text.endswith(text[-MAX_LINE:]), o.text[:200]
+    offered_once_kept(w, "read_file")
 
 
 async def large_result_query(w: World) -> None:
@@ -696,6 +726,7 @@ async def large_result_query(w: World) -> None:
     ]
     o = (await w.go([d.report(LARGE_REPORT)], plan)).succeeded()
     assert o.text.endswith(f"n,tail\n{LARGE_REPORT},{text[-8:]}"), o.text[:200]
+    offered_once_kept(w, "read_file", "query_result")
 
 
 async def context_management(w: World) -> None:
@@ -1645,15 +1676,11 @@ FEATURES: Final[list[Feature]] = [
         "F26",
         "automatic: Deep Agents' FilesystemMiddleware (ReAct's given a backend, Deep Agents' by "
         "default); "
-        "ReAct, middleware(), OpenAI Agents and Claude: the same cut, kept in the run "
-        "(tools.results)",
+        "ReAct, middleware(), a create_agent graph without it, OpenAI Agents, Claude and Kimi: "
+        "the same cut, kept in the run (tools.results)",
         large_result,
         adapters={
             "function": NA("a function target gets the whole result: it has no context to fill"),
-            "langgraph": NA(
-                "native: add FilesystemMiddleware(tools=['read_file']) to create_agent (ReAct "
-                "and Deep Agents have it by default)"
-            ),
         },
         way2=NA(
             "by design: a Way 2 caller's own code receives the whole result and decides what "
@@ -1668,14 +1695,7 @@ FEATURES: Final[list[Feature]] = [
         large_result_read,
         adapters={
             "function": NA("a function target gets the whole result: it has no context to fill"),
-            "langgraph": NA(
-                "native: add FilesystemMiddleware(tools=['read_file']) to create_agent (ReAct "
-                "and Deep Agents have it by default)"
-            ),
-            "deepagents": NA(
-                "native: Deep Agents' FilesystemMiddleware saves it under the call's id on its "
-                "backend, and its read_file pages it (F26)"
-            ),
+            "deepagents": DEEP_AGENTS_KEEP_IT,
         },
         way2=NA(
             "by design: a Way 2 caller's own code receives the whole result and decides what "
@@ -1691,14 +1711,7 @@ FEATURES: Final[list[Feature]] = [
         large_result_query,
         adapters={
             "function": NA("a function target gets the whole result: it has no context to fill"),
-            "langgraph": NA(
-                "native: add FilesystemMiddleware(tools=['read_file']) to create_agent, or build "
-                "it with middleware() (query_result comes with it)"
-            ),
-            "deepagents": NA(
-                "native: Deep Agents saves it under the call's id; with middleware() "
-                "query_result reads it from the state (tests/integration/test_large_data.py)"
-            ),
+            "deepagents": DEEP_AGENTS_KEEP_IT,
         },
         way2=NA(
             "by design: a Way 2 caller's own code receives the whole result and decides what "
