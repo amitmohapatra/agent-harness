@@ -1030,7 +1030,7 @@ async def _worked(
         stored.told(runtime, files)
     else:
         pushed = await agent.push(runtime)
-    await skills.told(runtime)
+    tools.extend(await skills.told(runtime))  # the skill tools for those a slot leaves out
     if observe is not None:
         observe(pushed)
     if unresumable is not None:

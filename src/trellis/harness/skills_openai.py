@@ -40,15 +40,16 @@ class TrellisSkillSource(LazySkillSource):
     scope: Scope | None = None
 
     async def prepare(self) -> None:
-        """Pin the skills (the run's: its journal's on a resume) before they are listed."""
-        await self.skills.pinned(self.scope)
+        """Pin the skills (the run's: its journal's on a resume) and choose those the slot lists
+        (``SkillSet.in_slot``) before they are listed."""
+        await self.skills.in_slot(self.scope)
 
     def list_skill_metadata(
         self, *, skills_path: str, source_grants: tuple[Any, ...] = ()
     ) -> list[SkillMetadata]:
         return [
             SkillMetadata(name=c.name, description=c.description, path=Path(skills_path) / c.name)
-            for c in self.skills.pinned_now(self.scope).values()
+            for c in self.skills.in_slot_now(self.scope).values()
         ]
 
     async def load_skill(

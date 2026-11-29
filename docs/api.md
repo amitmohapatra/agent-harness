@@ -45,7 +45,7 @@ run of it goes; `agent.run` says what this call is
 ## Harness
 
 ```text
-Harness(config=None, *, memory=None, runs=None, gateway=None)
+Harness(config=None, *, memory=None, runs=None, gateway=None, skills=None)
 ```
 
 The connections to the deployment's services: the ones given, the rest built from the
@@ -58,6 +58,7 @@ exports the queued spans and closes the clients it built; a client you give is y
 | `memory` | a `MemoryClient` with `MEMORY_URL`, else none | `trellis.memory.MemoryClient`; `False`: no memory whatever `MEMORY_URL` says — for the whole deployment: no client, the local tenant, no `h.add_document` (and `RUNS_URL` refused, agent-runs needing the key's tenant). To leave memory out for one agent or one run while the rest keep it, use `without={"memory"}` ([memory.md](memory.md)) |
 | `runs` | agent-runs' `RunsClient` with `RUNS_URL`, else the in-process `LocalRuns` | the run store: `trellis.runs.RunsClient`, `trellis.harness.runs.LocalRuns(keep_finished=1000, keep_finished_seconds=3600)` (the finished runs it keeps, and how long), or yours with the same calls; `False`: in process whatever `RUNS_URL` says ([runs.md](runs.md)) |
 | `gateway` | a `Gateway` with `LLM_GATEWAY=bifrost`, else none | `trellis.harness.clients.bifrost.Gateway(url, virtual_key)`; `False`: no gateway ([gateway.md](gateway.md)) |
+| `skills` | none | a skill source (`trellis.skills`) for every agent it wraps that names none of its own; `h.harness_tools()` then has `list_skills` and `load_skill` ([skills.md](skills.md#give-the-source-once)) |
 
 Governance is the memory service's tool catalog, per tenant (with memory), else each tool's own
 risk ([governance.md](governance.md)). `h.agents` is every agent it wraps, by id; `h.runs` the
@@ -68,7 +69,8 @@ h.writes.drain()`).
 
 ```text
 h.wrap(agent, *, id, version=None, description=None, hooks=(), judges=(), budget=None,
-       run_timeout=None, without=(), framework_options=None, rewindable=False) -> Agent
+       run_timeout=None, without=(), framework_options=None, rewindable=False,
+       skills=None) -> Agent
 ```
 
 Attach the harness to `agent`: a `ReAct`, a compiled LangGraph graph (Deep Agents included),
@@ -88,6 +90,7 @@ them ([tools.md](tools.md)).
 | `run_timeout` | no limit | the most working time of each run, in seconds, however it starts ([reliability.md](reliability.md#run-time-limit-and-deadline)) |
 | `without` | `()` | what the harness does not do for any of its runs: `memory`, `recall`, `tool_search`, `mcp`, `code_mode`, `grounding`, `judges`, `schedules`, `ask` ([configuration.md](configuration.md#what-is-on-and-how-to-turn-it-off)) |
 | `framework_options` | none | the framework's own options for every run's call, passed through ([configuration.md](configuration.md#the-frameworks-own-run-options)) |
+| `skills` | the harness's | a skill source, given once: each run is told its skills and loads the one a task needs, in the framework's own slot where the harness fills one, else `list_skills`/`load_skill` ([skills.md](skills.md#give-the-source-once)) |
 
 A framework installed outside the range this release was tested with is said once in the log
 when its first target is wrapped ([versioning.md](versioning.md)).

@@ -37,7 +37,7 @@ tools in its own code (a hand-written LangGraph graph) or has no model (a functi
 from __future__ import annotations
 
 import contextlib
-from collections.abc import AsyncIterator, Callable, Iterable, Mapping, Sequence
+from collections.abc import AsyncIterator, Callable, Collection, Iterable, Mapping, Sequence
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, ClassVar, Final, Literal, Protocol
@@ -212,6 +212,12 @@ class Keeps:
     def give_shell(self, target: Any, shell: Callable[[], Any], says: str) -> bool | None:
         return None  # no shell of the framework's own for the harness to turn on
 
+    def give_skills(self, target: Any, given: Any) -> Any | None:
+        return None  # no skills slot the harness fills: the skill tools instead
+
+    def binds(self, target: Any, names: Collection[str]) -> bool:
+        return False  # no tools fixed in the target that the harness reads
+
 
 class Adapter(Protocol):
     name: ClassVar[str]
@@ -219,6 +225,13 @@ class Adapter(Protocol):
     #: the target's tools are fixed when it is built (a compiled graph): ``tools=`` is refused
     #: at wrap time; the memory tools come from ``h.memory_tools()`` instead
     fixed_tools: bool
+
+    def binds(self, target: Any, names: Collection[str]) -> bool:
+        """Whether one of ``names`` is among the tools fixed in ``target`` when it was built
+        (a graph's tool nodes: ``h.harness_tools()`` bound into it). Asked of a target whose
+        tools are fixed (``fixed_tools``), before it is given what needs one of them."""
+        ...
+
     narrows: Narrowing
     #: the framework takes a conversation's history as its own messages (``prepare_input``'s
     #: ``history``); else memory's window comes in the context's text
@@ -335,6 +348,14 @@ class Adapter(Protocol):
         ``None`` when the framework has none to turn on; ``False`` when ``target`` must have
         no shell at all (the framework's own rule: a Deep Agent with permissions over its
         files)."""
+        ...
+
+    def give_skills(self, target: Any, given: Any) -> Any | None:
+        """``target`` with ``given`` (a ``SkillSet``, given once: ``h.wrap(skills=)``) in its
+        framework's own skills slot, filled with each run's pinned skills — ``target`` as it
+        is where a slot of its own holds skills already — or ``None`` where the framework has
+        no slot the harness fills: its runs get ``list_skills`` and ``load_skill`` and are
+        told the listing (``skills.give``)."""
         ...
 
 
