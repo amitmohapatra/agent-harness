@@ -268,11 +268,18 @@ PARTIAL: Final = "Memory was not read whole in time: {sections} were not ready"
 PARTIAL_SEARCH: Final = "; memory_search reaches them."
 
 
+#: The section of missing tool hints: advice on the run's own tools, not what memory holds -
+#: missing, it narrows nothing, and memory_search does not reach it - so the model is not told.
+HINTS_SECTION: Final = "tools"
+
+
 def partial_line(missing: Sequence[str], *, search: bool) -> str | None:
-    """The line for a context answered without ``missing`` (none: ``None``)."""
-    if not missing:
+    """The line for a context answered without ``missing``: the parts of memory among them
+    (none: ``None``)."""
+    told = [name for name in missing if name != HINTS_SECTION]
+    if not told:
         return None
-    return PARTIAL.format(sections=", ".join(missing)) + (PARTIAL_SEARCH if search else ".")
+    return PARTIAL.format(sections=", ".join(told)) + (PARTIAL_SEARCH if search else ".")
 
 
 #: The memory service's line for what it holds of a question (its ``evidence_status``), last
@@ -1595,8 +1602,7 @@ class Agent:
             search=SEARCH_TOOL in runtime.toolbox,
             recall=recall,
         )
-        # read as the service sent it: an SDK before the field keeps it as an extra one
-        missing: list[str] = list(getattr(pushed, "missing_sections", None) or ())
+        missing = pushed.missing_sections
         if missing:
             runtime.events.warning(
                 "memory_partial", f"memory context answered without: {', '.join(missing)}"

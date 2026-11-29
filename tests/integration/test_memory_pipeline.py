@@ -300,6 +300,42 @@ async def test_a_memory_outage_is_a_warning_not_a_failure(
     assert memory_harness.writes.failed == 1  # the transcript write, reported and counted
 
 
+@pytest.mark.parametrize(
+    ("missing", "told"), [(["tools"], None), (["memories", "tools"], "memories")]
+)
+async def test_missing_tool_hints_are_not_told_to_the_model_and_are_warned_of(
+    memory_harness: Harness,
+    memory_service: FakeMemoryService,
+    missing: list[str],
+    told: str | None,
+) -> None:
+    """Tool hints narrow nothing when they are missing: the run has its whole toolbox, and
+    memory_search does not reach them. The model is told only of the memory parts; the
+    warning names every part the service named."""
+    memory_service.missing_sections = missing
+    seen: list[str | None] = []
+
+    async def fn(input: str, agent: Runtime) -> str:
+        seen.append(agent.context)
+        return "fine"
+
+    agent = memory_harness.wrap(fn, id="hints")
+    events = [e async for e in agent.stream("x", user="u")]
+    [context] = seen
+    assert context is not None
+    head = PARTIAL.split("{", 1)[0]
+    if told is None:
+        assert head not in context
+    else:
+        lines = [line for line in context.splitlines() if line.startswith(head)]
+        assert lines == [PARTIAL.format(sections=told) + PARTIAL_SEARCH]
+    warnings = [
+        e.data for e in events if e.type is RunEventType.CUSTOM and e.data["name"] == "warning"
+    ]
+    assert [w["code"] for w in warnings] == ["memory_partial"]
+    assert warnings[0]["message"] == f"memory context answered without: {', '.join(missing)}"
+
+
 async def test_a_context_cut_before_its_ranking_is_never_said_to_hold_nothing(
     memory_harness: Harness, memory_service: FakeMemoryService
 ) -> None:
