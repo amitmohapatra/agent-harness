@@ -519,6 +519,61 @@ with memory off: a question about an uploaded document (F-08).
 - Tokens for the 11 turns: react 247,844; react-deep 258,207; deepagents 226,575; openai
   203,416; claude 826,818; kimi 741,909.
 
+## Background stage, memory-off cells, read by hand (commit 1bac007, 36 turns on 4 cells, about $0.20 with the wasted first run)
+
+The first run (fa64a12) scored nothing: the stage's driver answered an agent's question with
+"approve" and every cell died (fault of the set, fixed in 1bac007 and 90531dc). The second run
+ran react, react-deep, claude and kimi; deepagents and openai have no background tasks (F-38,
+F-39). The chat starts three tasks (refund, restock, margin report); the refund task pauses for
+a person's approval of `issue_credit`.
+
+| Cell | Start (3 tasks) | Restock and margin report | Refund (needs approval) | Final status question |
+|---|---|---|---|---|
+| react | right | finished, right codes | CANCELLED: the model sent the approval with `update_async_task` (F-40, F-41) | says two finished and the refund was cancelled: true, but the refund never ran |
+| react-deep | right | finished, right codes | finished (the driver answered the task's approval itself) | right, all three codes; the model cannot tell who approved (F-42) |
+| claude | right | finished, right codes | CANCELLED the same way as react (F-40, F-41) | true, refund missing |
+| kimi | right | finished, right codes | finished (driver's answer); the model first refused to act on a bare "Yes" | right; cannot tell who approved (F-42) |
+
+The set's own verdicts (15 of 36) are not usable as they stand: "bg-task: not loaded" failed all
+12 task rows though the tasks' results are right, and "bg-status" failed answers that truthfully
+named finished tasks. Sent back to the build.
+
+### F-38 Deep Agents graphs are offered no background-task tools (found by the build, to confirm)
+- The harness's task tools (`start_async_task` and four more, bridges/background_tasks.py) are
+  attached only inside ReAct (react.py ~362, ~495-520). A graph built by `create_deep_agent`
+  gets none; its only background path is Deep Agents' own async sub-agent on an Agent Protocol
+  server, which the test stack does not run.
+
+### F-39 OpenAI Agents is offered no background-task tools (found by the build, to confirm)
+- adapters/openai_agents.py has no background-task code; the task tools exist only as a
+  LangChain middleware and nothing converts them to OpenAI Agents function tools.
+
+### F-40 An update sent to a task that waits for approval leaves it cancelled, and the chat is told it was cancelled "outside your tools"
+- Seen: react and claude, memory off. Evidence: /var/tmp/cons/freeconv-paid/01/requests/react-memory-off.background.jsonl, request 8:
+  `update_async_task(task, "The user approved issue_credit once (Allow once). Continue ...")` ->
+  "Updated async subagent"; the next `check_async_task` -> `{"status": "cancelled"}`; it stays
+  cancelled to the end. The later notification says "The task's run was cancelled before it
+  finished, outside your tools", which is not true: the model's own update did it.
+- Effect: the user approved a refund, nothing was refunded, and the chat says "cancelled".
+- background.py:38 says a follow-up is a new run of the task's conversation; none ran.
+- Cause: not known yet. Investigation started (test first).
+
+### F-41 A task's approval question does not reach the person through the chat; the model asks it itself and the answer goes nowhere
+- Seen: react, claude, kimi. `check_async_task` on the waiting task says "its question is asked
+  in this chat, and you can't answer or approve it for them". The next chat turn began with the
+  model's own calls, not with the task's question; the model then asked the approval itself
+  through `ask_user` ("Allow once" / "Deny"). The person's answer to that question is the
+  model's, not the task's: the task still waited. That led to F-40.
+- bridges/background_tasks.py says a turn starts by asking the questions its tasks wait on, in a
+  run a person reads. Whether that happened in this run, and why not, is under investigation.
+
+### F-42 After a person answers a task's approval, the chat model is not told who approved
+- Seen: react-deep ("The workflow report says it did not stop for approval at any step. My
+  earlier note that it was waiting for approval conflicts with that report, and I can't tell
+  from my tools which is correct") and kimi ("Your "yes" appears to have been applied to the
+  issue_credit step, but I can't confirm that").
+- Same family as F-29: an approval is not part of what the model is sent.
+
 ## Spend log
 
 | Step | Cost |
@@ -532,3 +587,4 @@ with memory off: a question about an uploaded document (F-08).
 | 24-step workflow stage, 12 cells | $0.48 (ledger; the stage's own count says $0.585) |
 | OpenAI Agents with its own session, one cell (chat script and 65-turn chat) | $0.38 |
 | Platform stage, six memory-off cells | $0.26 |
+| Background stage, memory off: a wasted first run and the second run | $0.20 |

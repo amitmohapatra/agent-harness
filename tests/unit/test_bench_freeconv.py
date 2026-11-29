@@ -530,3 +530,17 @@ def test_a_cell_that_errored_is_said_in_the_report_and_the_spend(tmp_path: Path)
                                   "error": "ConfigurationError: not an answer to run_x.2.1"}]  # fmt: skip
     md = (tmp_path / "run.md").read_text()
     assert "CELLS THAT ERRORED (1)" in md and "not an answer" in md
+
+
+def test_a_form_of_several_fields_is_filled_each_as_the_user_would() -> None:
+    from types import SimpleNamespace as NS
+
+    form = NS(options=[], tool_call=None, expects={"type": "object", "properties": {
+        "slot": {"type": "string", "enum": ["morning", "afternoon"]},
+        "go_ahead": {"type": "boolean"},
+        "note": {"type": "string"},
+    }})  # fmt: skip
+    assert fc.user_answer(form, picks=("afternoon",)) == (
+        "answer",
+        {"slot": "afternoon", "go_ahead": True, "note": "yes"},
+    )

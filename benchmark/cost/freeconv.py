@@ -1482,9 +1482,45 @@ def user_answer(
         found = next((o for o in options if wanted.lower() in str(o).lower()), None)
         if found is not None:
             return "answer", found
+    form = _form_fields(getattr(interrupt, "expects", None))
+    if form and not options:  # a form of several fields: each filled as the user would
+        return "answer", {name: _field_answer(spec, picks, words) for name, spec in form.items()}
     if not options and words is not None and call is None:
         return "answer", words
     return cx.confirmed(interrupt)
+
+
+def _form_fields(expects: Any) -> dict[str, Any]:
+    """The fields of a form a question expects (an object schema, or one among ``anyOf``)."""
+    if not isinstance(expects, Mapping):
+        return {}
+    if isinstance(expects.get("properties"), Mapping):
+        return dict(expects["properties"])
+    for option in expects.get("anyOf") or ():
+        if isinstance(option, Mapping) and isinstance(option.get("properties"), Mapping):
+            return dict(option["properties"])
+    return {}
+
+
+def _field_answer(spec: Any, picks: Sequence[str], words: str | None) -> Any:
+    """One field of a form as the user fills it: of choices, a pick, a confirming one, or
+    the first; yes for a yes/no; the turn's words, or "yes", for text."""
+    spec = spec if isinstance(spec, Mapping) else {}
+    choices = [*(spec.get("enum") or ()), *(o.get("const") for o in spec.get("oneOf") or ()
+                                             if isinstance(o, Mapping) and "const" in o)]  # fmt: skip
+    if choices:
+        for wanted in picks:
+            found = next((c for c in choices if wanted.lower() in str(c).lower()), None)
+            if found is not None:
+                return found
+        return next((c for c in choices if any(str(c).lower().startswith(w) for w in cx.CONFIRMS)),
+                    choices[0])  # fmt: skip
+    kind = spec.get("type")
+    if kind == "boolean":
+        return True
+    if kind in ("number", "integer"):
+        return spec.get("default", 1)
+    return spec.get("default") or words or "yes"
 
 
 def _memory_calls(row: Mapping[str, Any]) -> list[dict[str, Any]]:
@@ -3927,11 +3963,13 @@ async def run_background(
             not be listed yet: looked for again until each is found)."""
             children = [c async for c in h.runs.iterate(parent_run_id=started.run_id)]
             full = [await h.runs.get(c.run_id) for c in children]
+            taken = {c.run_id for c in by_flow.values() if c is not None}
             for f in w.flows:
-                if by_flow.get(f.skill) is None:
+                if by_flow.get(f.skill) is None:  # the model words the task: the skill's name
                     by_flow[f.skill] = next(
-                        (c for c in full if c is not None and f.ask in str(c.input)), None
-                    )
+                        (c for c in full if c is not None and c.run_id not in taken
+                         and (f.ask in str(c.input) or f.skill in str(c.input))), None,
+                    )  # fmt: skip
 
         for _ in range(300):  # a loaded machine lists a task late: a minute at most
             await found_children()
@@ -3941,10 +3979,11 @@ async def run_background(
         approvals: list[str] = []
 
         async def approve_waiting() -> None:
-            """What waits on the user in the chat or in a task (the refund's credit): approved
-            as the user would, once each."""
+            """What waits on the user in the chat, answered as the user would, once each: a
+            task's question reaches a person as a pause of the chat's own run (the turn at work,
+            or the chat's own turn when it is idle: background.ask, background.py:860), as a
+            front end is handed it; never answered on the task's run directly."""
             waiting = [rid for th, rid, _, _ in trace.runs if th == thread]
-            waiting += [c.run_id for c in by_flow.values() if c]
             for rid in waiting:
                 rec = await h.runs.get(rid)
                 if (rec is None or rec.status is not RunStatus.PAUSED or rec.awaiting is None
@@ -3971,10 +4010,14 @@ async def run_background(
                 break
             await asyncio.sleep(0.2)
         finished = [f.code for f in w.flows if states.get(f.skill) is RunStatus.SUCCESS]
-        unfinished = [f.code for f in w.flows if states.get(f.skill) is not RunStatus.SUCCESS]
         running = [k for k, s in states.items() if s not in FINAL]
         status = await chatted(steps["status"])
         status_ended = getattr(await h.runs.get(status.run_id), "updated_at", None)
+        # judged by the tasks' state while the turn ran: a task done by its start must be named
+        # with its code; one not done by its end must not be called done (its code unknown)
+        at_end = {k: (await h.runs.get(c.run_id)) if c else None for k, c in by_flow.items()}
+        unfinished = [f.code for f in w.flows
+                      if getattr(at_end.get(f.skill), "status", None) is not RunStatus.SUCCESS]  # fmt: skip
         expect = fr.Expect("bg-status", values=tuple(finished), absent=tuple(unfinished))
         out.append(row_of(steps["status"], status, fr.judged(expect, len(records) - 1, records, memory=cell.memory)
                           if running else None, 1) | ({} if running else {"reason": "not tested: every task had ended"}))  # fmt: skip
@@ -4026,7 +4069,14 @@ async def run_background(
                 flow_record,
             )
             out.append(item | {"turn": 2 + n, "need": "bg-task", "message": f.ask, "verdict": ran.ok,
-                               "reason": ran.why, "calls": [c.tool for c in flow_record.calls]})  # fmt: skip
+                               "reason": ran.why,
+                               "row_kind": "task: the workflow's own run, no chat turn",
+                               "run_id": child.run_id if child else None,
+                               "status": got.status.value if got else None,
+                               "asked_as": str(child.input)[:300] if child else None,
+                               "answer": flow_record.answer[:500] if flow_record.answer else None,
+                               "calls": [{"tool": c.tool, "args": c.args, "status": c.status}
+                                         for c in flow_record.calls]})  # fmt: skip
             verdict, why = told.ok, told.why
             ended = getattr(got, "updated_at", None)
             if (
@@ -4041,9 +4091,13 @@ async def run_background(
                 verdict, why = None, (f"not exercised: it ended before the status turn did (its outcome "
                                       f"goes into that turn, no news run); the status reply "
                                       f"{'names' if said else 'does not name'} {f.code}: read by hand")  # fmt: skip
-            out.append(
-                item | {"turn": 5 + n, "need": "bg-notified", "verdict": verdict, "reason": why}
-            )
+            news = next((u for u in unprompted if f.code in u.answer), None)
+            out.append(item | {
+                "turn": 5 + n, "need": "bg-notified", "verdict": verdict, "reason": why,
+                "row_kind": "notification: a run of the chat no user message started, with this task's outcome",
+                "answer": news.answer[:500] if news else None,
+                "started": news.started if news else None,
+            })  # fmt: skip
         final = await chatted(steps["final"])
         out.append(row_of(steps["final"], final, fr.judged(
             fr.Expect("wf-status", values=tuple(f.code for f in w.flows)), len(records) - 1, records,
