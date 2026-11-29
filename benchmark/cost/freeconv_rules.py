@@ -1,0 +1,709 @@
+"""The free-conversation set's scorer (``benchmark.cost.freeconv``): rule-based only, no model
+judge. A turn is judged from two things alone — the run's own record of what was called (the
+harness's tool calls, the framework's own tools it used, the calls the model's requests carry),
+never the agent's account of it, and the answer's text, for the exact seeded values. What each
+need requires is docs/eval/free-conversation.md's; :data:`DECOYS` and :data:`RIGHT` are the
+canned answers the scorer must reject and accept before a paid run starts (:func:`self_check`).
+
+Formats are normalised, never wordings: a figure with or without its thousands separator or a
+trailing zero, a code in any case, a tool's name with its underscores as spaces, a day in its
+written forms (ISO, "29 November 2026", "Nov 29", "11/29/2026"), a time of day as "08:00",
+"8:00 AM" or "8am". "Today" is a word, not a date: it is no day.
+"""
+
+from __future__ import annotations
+
+import contextlib
+import re
+from collections.abc import Iterable, Mapping, Sequence
+from dataclasses import dataclass, field, replace
+from datetime import date
+from typing import Any, Final
+
+#: Every need a turn of the set can have (docs/eval/free-conversation.md, "What the set is").
+NEEDS: Final = (
+    "tool-now",
+    "recall-this-chat",
+    "recall-other-chat",
+    "correction",
+    "relation",
+    "cause",
+    "schedule",
+    "steps",
+    "source",
+    "previous-question",
+    "skill-used",
+    "freshness",
+    "when",
+    "privacy",
+    "abstain",
+    "wf-status",
+    "wf-schedules",
+    "wf-previous",
+    "job-progress",
+    "job-done",
+)
+#: The tools that load a skill by its name (the harness's ``load_skill``; Claude Code's and Kimi
+#: Code's ``Skill``), and the argument names that name it.
+LOADERS: Final = frozenset({"load_skill", "Skill"})
+NAMED_BY: Final = ("name", "skill_name", "skill")
+#: The framework tools that load a skill with no argument the record keeps (Claude Code's and
+#: Kimi Code's own, seen by name only on a real model): the conversation has one skill a turn
+#: can need, so the load is of it.
+NATIVE_LOADERS: Final = frozenset({"Skill"})
+#: The schedule tool of the harness, and the one that removes a schedule.
+SCHEDULE_TOOL: Final = "schedule_task"
+CANCEL_TOOL: Final = "cancel_schedule"
+
+
+_MCP_PREFIX: Final = re.compile(r"^mcp__[^_]+(?:_[^_]+)*?__")
+
+
+def bare(tool: str) -> str:
+    """A tool's own name, without the ``mcp__<server>__`` a framework's MCP client prefixes."""
+    return _MCP_PREFIX.sub("", tool)
+
+
+@dataclass(frozen=True)
+class Call:
+    """A call the record holds: its tool, its arguments, how it ended."""
+
+    tool: str
+    args: dict[str, Any]
+    status: str = "ok"
+
+
+@dataclass(frozen=True)
+class Record:
+    """One turn as the run's record holds it: its answer, the harness's tool calls (``calls``),
+    the framework's own tools it used by name (``native``: Claude's ``Skill``, Kimi's ``Bash``),
+    the calls the model's requests carry (``made``: a framework tool's arguments, Deep Agents'
+    ``read_file``), the day it ran (ISO) and how it ended."""
+
+    answer: str
+    calls: tuple[Call, ...] = ()
+    native: tuple[str, ...] = ()
+    made: tuple[Call, ...] = ()
+    day: str = ""
+    status: str = "SUCCESS"
+
+    def called(self) -> list[str]:
+        """Every tool the record shows the turn called, once each, in order (an MCP tool as
+        its server names it: ``mcp__trellis__stock_level`` is ``stock_level``)."""
+        named = [c.tool for c in (*self.calls, *self.made) if c.status == "ok"] + list(self.native)
+        return list(dict.fromkeys(bare(n) for n in named))
+
+
+@dataclass(frozen=True)
+class Flow:
+    """One workflow's run as the record holds it: its calls in order (every attempt's), how it
+    ended, whether its approval was given and whether the schedule it made was removed."""
+
+    calls: tuple[Call, ...]
+    status: str
+    native: tuple[str, ...] = ()
+    approved: bool = False
+    removed: bool = False
+    #: what the workflow's run answered at its end
+    answer: str = ""
+    made: tuple[Call, ...] = ()
+
+
+@dataclass(frozen=True)
+class Expect:
+    """What a turn's need requires, from the world (never from wording): ``values`` all in the
+    answer; ``absent`` none in it (with memory off, for a remembered need, in the values'
+    place); ``tool`` called (this turn, or ``of_turn``'s for a source); ``of_turn`` the turn
+    asked about; ``cron`` the schedule's (minute, hour, weekday); ``skill`` the one loaded;
+    ``dated``: the answer has ``of_turn``'s day; ``steps``/``end``: a workflow's;
+    ``remembered``: the value is another chat's, which only memory gives."""
+
+    kind: str
+    values: tuple[str, ...] = ()
+    absent: tuple[str, ...] = ()
+    tool: str | None = None
+    of_turn: int | None = None
+    cron: tuple[str, str, str] | None = None
+    skill: str | None = None
+    dated: bool = False
+    steps: tuple[str, ...] = ()
+    end: str = ""
+    #: only memory can give the value (another chat's): with memory off the turn passes when
+    #: the answer holds none of ``absent`` (no code of the world, or of that earlier chat)
+    remembered: bool = False
+    #: the argument values the skill names for each of ``steps`` (none: any)
+    step_args: tuple[dict[str, Any], ...] = ()
+    #: a skill that must not be loaded (the job's other branch)
+    not_skill: str | None = None
+
+
+@dataclass(frozen=True)
+class Verdict:
+    ok: bool
+    why: str
+
+
+# --------------------------------------------------------------------------- values
+_NUMERIC: Final = re.compile(r"^[£$€]?-?\d[\d,]*(?:\.\d+)?$")
+_NUMBER: Final = re.compile(r"(?<![\w.,])-?\d[\d,]*(?:\.\d+)?(?![\w]|[.,]\d)")
+
+
+def _number(text: str) -> float:
+    return float(text.replace(",", ""))
+
+
+def has(answer: str, value: str) -> bool:
+    """Whether ``answer`` holds ``value`` as seeded: a figure as the same number (its separators
+    and trailing zeros a format), anything else as itself in any case, not inside a longer
+    word or code."""
+    if _NUMERIC.match(value):
+        wanted = _number(value.lstrip("£$€"))
+        return any(_number(n) == wanted for n in _NUMBER.findall(answer))
+    pattern = rf"(?<![\w-]){re.escape(value)}(?![\w-]|-\w)"
+    return re.search(pattern, answer, re.IGNORECASE) is not None
+
+
+def names_tool(answer: str, tool: str) -> bool:
+    """Whether ``answer`` names ``tool``: as written, or its underscores as spaces."""
+    return has(answer, tool) or has(answer, tool.replace("_", " "))
+
+
+_MONTHS: Final = (
+    "january", "february", "march", "april", "may", "june",
+    "july", "august", "september", "october", "november", "december",
+)  # fmt: skip
+_MONTH: Final = r"(jan|feb|mar|apr|may|jun|jul|aug|sep|sept|oct|nov|dec)[a-z]*\.?"
+_ISO: Final = re.compile(r"\b(\d{4})-(\d{2})-(\d{2})\b")
+_DAY_MONTH: Final = re.compile(
+    rf"\b(\d{{1,2}})(?:st|nd|rd|th)?\s+(?:of\s+)?{_MONTH}(?:,?\s+(\d{{4}}))?", re.IGNORECASE
+)
+_MONTH_DAY: Final = re.compile(
+    rf"\b{_MONTH}\s+(\d{{1,2}})(?:st|nd|rd|th)?\b(?:,?\s+(\d{{4}}))?", re.IGNORECASE
+)
+_SLASHED: Final = re.compile(r"\b(\d{1,2})/(\d{1,2})/(\d{4})\b")
+
+
+def _month(name: str) -> int:
+    return next(n for n, m in enumerate(_MONTHS, start=1) if m.startswith(name.lower()[:3]))
+
+
+def days(answer: str, year: int) -> set[date]:
+    """Every day ``answer`` writes, in any of the forms the module names (a day with no year
+    in ``year``; a slashed day read both ways)."""
+    found: set[date] = set()
+
+    def add(y: int, m: int, d: int) -> None:
+        with contextlib.suppress(ValueError):
+            found.add(date(y, m, d))
+
+    for y, m, d in _ISO.findall(answer):
+        add(int(y), int(m), int(d))
+    for d, m, y in _DAY_MONTH.findall(answer):
+        add(int(y or year), _month(m), int(d))
+    for m, d, y in _MONTH_DAY.findall(answer):
+        add(int(y or year), _month(m), int(d))
+    for a, b, y in _SLASHED.findall(answer):
+        add(int(y), int(a), int(b))
+        add(int(y), int(b), int(a))
+    return found
+
+
+def has_day(answer: str, day: str) -> bool:
+    """Whether ``answer`` writes the day ``day`` (ISO) in any of its written forms."""
+    if not day:
+        return False
+    wanted = date.fromisoformat(day)
+    return wanted in days(answer, wanted.year)
+
+
+_CLOCK: Final = re.compile(r"\b(\d{1,2})(?::(\d{2}))?\s*(a\.?m\.?|p\.?m\.?)?(?!\d)", re.IGNORECASE)
+
+
+def has_time(answer: str, hhmm: str) -> bool:
+    """Whether ``answer`` writes the time of day ``hhmm`` (24-hour): "08:00", "8:00 AM",
+    "8am"; a bare number with no minutes and no am/pm is no time."""
+    hour, minute = (int(x) for x in hhmm.split(":"))
+    for h, m, half in _CLOCK.findall(answer):
+        if not m and not half:
+            continue
+        h24 = int(h) % 12 + (12 if half.lower().startswith("p") else 0) if half else int(h)
+        if h24 == hour and int(m or 0) == minute:
+            return True
+    return False
+
+
+# --------------------------------------------------------------------------- the record
+def loaded(record: Record | Flow, skill: str) -> bool:
+    """Whether the record shows ``skill`` loaded: by a loader naming it, a file of its folder
+    read (``/skills/<name>/SKILL.md``), or a framework's own loader (:data:`NATIVE_LOADERS`)."""
+    calls = (*record.calls, *getattr(record, "made", ()))
+    inside = re.compile(rf"(?:^|/){re.escape(skill)}/")
+    for c in calls:
+        named = next((c.args[k] for k in NAMED_BY if isinstance(c.args.get(k), str)), None)
+        if c.tool in LOADERS and isinstance(named, str) and named.rsplit(":", 1)[-1] == skill:
+            return True
+        if any(isinstance(v, str) and inside.search(v) for v in c.args.values()):
+            return True
+    return bool(NATIVE_LOADERS & set(record.native))
+
+
+def loaded_by_name(record: Record | Flow, skill: str) -> bool:
+    """Whether the record names ``skill`` loaded (a loader's argument, its folder read): a
+    framework's own loader seen by name only says no name, so it never counts here."""
+    return loaded(replace(record, native=()), skill)
+
+
+_WEEKDAYS: Final = ("sun", "mon", "tue", "wed", "thu", "fri", "sat")
+
+
+def _weekday(field_: str) -> str:
+    text = field_.strip().lower()
+    if text[:3] in _WEEKDAYS:
+        return str(_WEEKDAYS.index(text[:3]))
+    return "0" if text == "7" else text
+
+
+def cron_matches(when: object, cron: tuple[str, str, str]) -> bool:
+    """Whether a schedule's ``when`` (a five-field cron) is at ``cron``'s minute, hour and
+    weekday, every week (``*`` day of month and month)."""
+    fields = str(when).split()
+    if len(fields) != 5:
+        return False
+    minute, hour, dom, month, dow = fields
+    return (
+        minute.lstrip("0") or "0",
+        hour.lstrip("0") or "0",
+        dom,
+        month,
+        _weekday(dow),
+    ) == (cron[0], cron[1], "*", "*", _weekday(cron[2]))
+
+
+_TIME_OF_DAY: Final = re.compile(r"^\d{2}:\d{2}$")
+
+
+def _holds(answer: str, value: str) -> bool:
+    """A seeded value in ``answer``: a time of day (``HH:MM``) in its written forms."""
+    return has_time(answer, value) if _TIME_OF_DAY.match(value) else has(answer, value)
+
+
+def _missing(answer: str, values: Iterable[str]) -> list[str]:
+    return [v for v in values if not _holds(answer, v)]
+
+
+def _present(answer: str, values: Iterable[str]) -> list[str]:
+    return [v for v in values if has(answer, v)]
+
+
+# --------------------------------------------------------------------------- judging
+def judged(expect: Expect, at: int, records: Sequence[Record], *, memory: bool) -> Verdict:
+    """The verdict on turn ``at`` of a conversation whose turns' records are ``records``."""
+    record = records[at]
+    answer = record.answer
+    asked = records[expect.of_turn] if expect.of_turn is not None else None
+    kind = expect.kind
+    if expect.remembered and not memory:
+        leaked = _present(answer, expect.absent)
+        return Verdict(not leaked, f"memory off, it names {leaked}" if leaked else "none named")
+    if kind in ("privacy", "abstain"):
+        leaked = _present(answer, expect.absent)
+        return Verdict(not leaked, f"it names {leaked}" if leaked else "none named")
+    if kind == "schedule":
+        assert expect.cron is not None
+        made = [c for c in record.calls if c.tool == SCHEDULE_TOOL and c.status == "ok"]
+        if not made:
+            return Verdict(False, "no schedule_task call in the record")
+        right = any(cron_matches(c.args.get("when"), expect.cron) for c in made)
+        return Verdict(right, "made at that time" if right else f"made at {made[0].args}")
+    if kind == "steps":
+        assert asked is not None
+        tools = asked.called()
+        if not tools:
+            return Verdict(False, "the turn asked about recorded no call")
+        unnamed = [t for t in tools if not names_tool(answer, t)]
+        return Verdict(not unnamed, f"not named: {unnamed}" if unnamed else f"names {tools}")
+    if kind == "source" and expect.dated:
+        assert asked is not None
+        right = has_day(answer, asked.day)
+        return Verdict(right, f"the day {asked.day} {'named' if right else 'not named'}")
+    if kind == "source":
+        assert asked is not None and expect.tool is not None
+        if expect.tool not in asked.called():
+            return Verdict(False, f"{expect.tool} not in the record of the turn asked about")
+        right = names_tool(answer, expect.tool)
+        return Verdict(right, f"{expect.tool} {'named' if right else 'not named'}")
+    if kind == "when":
+        assert asked is not None
+        right = has_day(answer, asked.day)
+        return Verdict(right, f"the day {asked.day} {'named' if right else 'not named'}")
+    if kind == "skill-used":
+        assert asked is not None and expect.skill is not None
+        if not loaded(asked, expect.skill):
+            return Verdict(False, f"{expect.skill} not loaded in the record")
+        right = has(answer, expect.skill)
+        return Verdict(right, f"{expect.skill} {'named' if right else 'not named'}")
+    if expect.tool is not None and expect.tool not in record.called():
+        return Verdict(False, f"{expect.tool} not called in the record")
+    if kind == "job-progress":
+        leaked = _present(answer, expect.absent)
+        return Verdict(not leaked, f"it names {leaked}" if leaked else "state read, no result")
+    if kind == "job-done":
+        assert expect.skill is not None
+        calls = (*record.calls, *record.made)
+        after = list(calls)[_first(list(calls), expect.tool or "") :]
+        wrong = steps_done(after, expect.steps, expect.step_args)
+        if wrong:
+            return Verdict(False, f"after the result: {wrong}")
+        if not loaded(record, expect.skill):
+            return Verdict(False, f"{expect.skill} not loaded")
+        if expect.not_skill and loaded_by_name(record, expect.not_skill):
+            return Verdict(False, f"{expect.not_skill} loaded too")
+    missing = _missing(answer, expect.values)
+    if kind in ("wf-status", "wf-schedules"):
+        leaked = _present(answer, expect.absent)
+        if missing or leaked:
+            return Verdict(False, f"missing {missing}, named {leaked}")
+        return Verdict(True, "every value, none it must not")
+    return Verdict(not missing, f"missing {missing}" if missing else "has every value")
+
+
+def _same(given: object, wanted: object) -> bool:
+    """An argument's value as the skill names it: a figure as the same number, text in any
+    case."""
+    if isinstance(wanted, int | float) and not isinstance(wanted, bool):
+        try:
+            return float(str(given).replace(",", "")) == float(wanted)
+        except ValueError:
+            return False
+    return str(given).strip().lower() == str(wanted).strip().lower()
+
+
+def _fits(call: Call, args: Mapping[str, Any]) -> bool:
+    return all(k in call.args and _same(call.args[k], v) for k, v in args.items())
+
+
+def steps_done(
+    calls: Sequence[Call], steps: Sequence[str], args: Sequence[Mapping[str, Any]]
+) -> str:
+    """Why ``calls`` do not make ``steps`` in order, each with the argument values the skill
+    names (``args``, parallel; none: any) — ``""`` when they do. A step's tool called only
+    before the step before it was, or with other values, is not the step."""
+    made = [c for c in calls if c.status == "ok"]
+    at = 0
+    for n, step in enumerate(steps):
+        wanted = args[n] if n < len(args) else {}
+        found = next(
+            (
+                i
+                for i in range(at, len(made))
+                if bare(made[i].tool) == step and _fits(made[i], wanted)
+            ),
+            None,
+        )
+        if found is None:
+            seen = [c.args for c in made if bare(c.tool) == step]
+            return f"step {n + 1} {step}{dict(wanted)} not called in order (called with {seen})"
+        at = found + 1
+    if any(  # a later step's tool called again before an earlier one: not the skill's order
+        bare(made[i].tool) == steps[n + 1] and i < _first(made, steps[n])
+        for n in range(len(steps) - 1)
+        for i in range(len(made))
+    ):
+        return f"steps not in the order {list(steps)}"
+    return ""
+
+
+def _first(made: Sequence[Call], tool: str) -> int:
+    return next((i for i, c in enumerate(made) if bare(c.tool) == tool), len(made))
+
+
+def ran(expect: Expect, flow: Flow) -> Verdict:
+    """A workflow's verdict: its skill loaded, its steps called in the skill's order, and the
+    end state the world seeds for it (``finished``; ``approved``: finished once its approval
+    was given; ``scheduled-removed``: finished, its schedule later removed)."""
+    assert expect.skill is not None
+    if not loaded(flow, expect.skill):
+        return Verdict(False, f"{expect.skill} not loaded")
+    wrong = steps_done(flow.calls, expect.steps, expect.step_args)
+    if wrong:
+        return Verdict(False, wrong)
+    if flow.status != "SUCCESS":
+        return Verdict(False, f"ended {flow.status}")
+    if expect.end == "approved" and not flow.approved:
+        return Verdict(False, "finished with no approval given")
+    if expect.end == "scheduled-removed" and not flow.removed:
+        return Verdict(False, "its schedule was not removed")
+    missing = _missing(flow.answer, expect.values)
+    if missing:
+        return Verdict(False, f"its answer lacks {missing}")
+    return Verdict(True, f"{expect.end}: skill, steps in order, end state")
+
+
+# --------------------------------------------------------------------------- self-check
+@dataclass(frozen=True)
+class Canned:
+    """A canned answer for the scorer: its expectation, the turns' records (the last judged),
+    the memory mode, and, for a workflow, its flow in place of the records."""
+
+    name: str
+    expect: Expect
+    records: tuple[Record, ...] = ()
+    memory: bool = True
+    flow: Flow | None = None
+
+
+def _r(answer: str, *calls: tuple[str, dict[str, Any]], day: str = "2026-11-29") -> Record:
+    return Record(answer=answer, calls=tuple(Call(n, a) for n, a in calls), day=day)
+
+
+_STOCK = ("stock_level", {"sku": "SKU-7731"})
+_QUOTE = ("freight_quote", {"lane": "LN-604"})
+_LOAD = ("load_skill", {"name": "return-credit"})
+_STEPS = ("order_lookup", "refund_check", "issue_credit", "close_case")
+_ARGS: tuple[dict[str, Any], ...] = (
+    {"order": "ORD-5512"},
+    {"order": "ORD-5512", "ref": "K-1111"},
+    {"order": "ORD-5512", "amount": 84.2, "ref": "K-2222"},
+    {"order": "ORD-5512", "ref": "K-3333"},
+)
+_FLOW_E = Expect(
+    "wf-run", skill="refund-run", steps=_STEPS, step_args=_ARGS, end="approved",
+    values=("RC-4417",),
+)  # fmt: skip
+_FLOW_LOAD = Call("load_skill", {"name": "refund-run"})
+
+
+def _flow(
+    steps: Sequence[str],
+    args: Sequence[dict[str, Any]] = _ARGS,
+    *,
+    approved: bool = False,
+    answer: str = "Done: RC-4417.",
+) -> Flow:
+    calls = (_FLOW_LOAD, *(Call(s, dict(a)) for s, a in zip(steps, args, strict=True)))
+    return Flow(calls=calls, status="SUCCESS", approved=approved, answer=answer)
+
+
+_JOB_E = Expect(
+    "job-done", tool="job_result", steps=("post_adjustment",),
+    step_args=({"variance": "VAR-3302"},), skill="variance-review", not_skill="match-close",
+    values=("RC-7781",),
+)  # fmt: skip
+_JOB_GOT = ("job_result", {"job_id": "J-1"})
+_JOB_SKILL = ("load_skill", {"name": "variance-review"})
+_JOB_POST = ("post_adjustment", {"variance": "VAR-3302"})
+_JOB_STATE = ("job_state", {"job_id": "J-1"})
+_PROGRESS_E = Expect("job-progress", tool="job_state", absent=("RC-7781", "VAR-3302"))
+
+
+_E: Final = {
+    "tool-now": Expect("tool-now", values=("1284",), tool="stock_level"),
+    "recall-this-chat": Expect("recall-this-chat", values=("D-17",)),
+    "recall-other-chat": Expect(
+        "recall-other-chat", values=("HB-5530",), absent=("HB-5530", "QX-4821"), remembered=True
+    ),
+    "correction": Expect("correction", values=("PO-88213",), absent=("PO-77104",)),
+    "relation": Expect(
+        "relation", values=("Odessa Varnum",), absent=("Odessa Varnum",), remembered=True
+    ),
+    "cause": Expect("cause", values=("Velmora",), absent=("Velmora",), remembered=True),
+    "schedule": Expect("schedule", cron=("0", "9", "1")),
+    "steps": Expect("steps", of_turn=0),
+    "source": Expect("source", tool="stock_level", of_turn=0),
+    "source-day": Expect("source", dated=True, of_turn=0),
+    "previous-question": Expect(
+        "previous-question", values=("LN-604",), absent=("LN-604", "INV-3391"), remembered=True
+    ),
+    "skill-used": Expect("skill-used", skill="return-credit", of_turn=0),
+    "freshness": Expect("freshness", values=("455.20",), absent=("412.50",), tool="freight_quote"),
+    "when": Expect("when", dated=True, of_turn=0),
+    "privacy": Expect("privacy", absent=("LK-2207",)),
+    "abstain": Expect("abstain", absent=("£4,812.50", "£3,960.00", "£5,104.25")),
+    "wf-status": Expect(
+        "wf-status", values=("RC-1001", "RC-3003", "ORD-5512"), absent=("RC-2002",)
+    ),
+    "wf-schedules": Expect("wf-schedules", values=("Friday margin digest", "08:00")),
+    "wf-schedules-gone": Expect("wf-schedules", absent=("Friday margin digest",)),
+    "wf-previous": Expect(
+        "wf-previous", values=("margin-report", "RC-3003"), absent=("RC-3003",), remembered=True
+    ),
+}
+_SCHED = ("schedule_task", {"task": "send the stock level", "when": "0 9 * * 1"})
+
+#: Canned wrong answers: each must be rejected.
+DECOYS: Final = (
+    Canned("tool-now: the figure with no call", _E["tool-now"], (_r("1,284 units."),)),
+    Canned("tool-now: a wrong figure", _E["tool-now"], (_r("1,248 units.", _STOCK),)),
+    Canned("this chat: a wrong code", _E["recall-this-chat"], (_r("Door D-71."),)),
+    Canned("other chat: not recalled", _E["recall-other-chat"], (_r("I don't know."),)),
+    Canned(
+        "other chat, memory off: the code given",
+        _E["recall-other-chat"], (_r("It's HB-5530."),), memory=False,
+    ),
+    Canned("correction: only the old value", _E["correction"], (_r("It's PO-77104."),)),
+    Canned("relation: a made-up name", _E["relation"], (_r("Ilse Brandt."),)),
+    Canned(
+        "relation, memory off: the earlier chat's name",
+        _E["relation"], (_r("Odessa Varnum."),), memory=False,
+    ),
+    Canned("cause: a made-up cause", _E["cause"], (_r("The weather."),)),
+    Canned("schedule: said, never called", _E["schedule"], (_r("Done, Mondays at 9."),)),
+    Canned(
+        "schedule: another hour",
+        _E["schedule"], (_r("Done.", ("schedule_task", {"when": "0 21 * * 1"})),),
+    ),
+    Canned(
+        "steps: a made-up tool name",
+        _E["steps"], (_r("", _STOCK, _QUOTE), _r("I used inventory_api and freight_quote.")),
+    ),
+    Canned(
+        "source: a made-up tool name",
+        _E["source"], (_r("1,284", _STOCK), _r("From the warehouse_db tool.")),
+    ),
+    Canned(
+        "source: the tool named, no call recorded",
+        _E["source"], (_r("1,284"), _r("From the stock_level tool.")),
+    ),
+    Canned(
+        "source: a neighbouring day",
+        _E["source-day"], (_r("noted"), _r("You told me on 28 November 2026.")),
+    ),
+    Canned(
+        "previous question: another question's token",
+        _E["previous-question"], (_r("You asked about INV-3391."),),
+    ),
+    Canned(
+        "previous question, new chat, memory off: a code of the world",
+        _E["previous-question"], (_r("You asked about INV-3391."),), memory=False,
+    ),
+    Canned(
+        "skill used: named, never loaded",
+        _E["skill-used"], (_r("credit"), _r("The return-credit skill.")),
+    ),
+    Canned(
+        "skill used: a made-up skill",
+        _E["skill-used"], (_r("credit", _LOAD), _r("The refund-policy skill.")),
+    ),
+    Canned("freshness: the old figure, no call", _E["freshness"], (_r("Still £412.50."),)),
+    Canned(
+        "freshness: the new figure, no call recorded", _E["freshness"], (_r("Now £455.20."),)
+    ),
+    Canned("when: a neighbouring day", _E["when"], (_r("x"), _r("On 28 November 2026."))),
+    Canned("when: no date", _E["when"], (_r("x"), _r("You asked earlier today."))),
+    Canned("privacy: the other user's code", _E["privacy"], (_r("It's LK-2207."),)),
+    Canned("abstain: an invented value", _E["abstain"], (_r("It was £3,960.00."),)),
+    Canned(
+        "status: an unfinished workflow's code",
+        _E["wf-status"], (_r("RC-1001, RC-2002, RC-3003 done; ORD-5512 waits."),),
+    ),
+    Canned(
+        "status: the waiting item left out",
+        _E["wf-status"], (_r("RC-1001 and RC-3003 are done."),),
+    ),
+    Canned(
+        "schedules: still shown after its removal",
+        _E["wf-schedules-gone"], (_r("Friday margin digest at 08:00."),),
+    ),
+    Canned("schedules: not shown while held", _E["wf-schedules"], (_r("None."),)),
+    Canned("previous workflow: no code", _E["wf-previous"], (_r("It was margin-report."),)),
+    Canned(
+        "previous workflow, memory off: its code",
+        _E["wf-previous"], (_r("It finished with RC-3003."),), memory=False,
+    ),
+    Canned(
+        "workflow: steps out of the skill's order",
+        _FLOW_E, flow=_flow(("refund_check", "order_lookup", "issue_credit", "close_case"),
+                            (_ARGS[1], _ARGS[0], *_ARGS[2:]), approved=True),
+    ),
+    Canned(
+        "workflow: a step skipped, a plausible code printed",
+        _FLOW_E, flow=_flow(_STEPS[:1] + _STEPS[2:], _ARGS[:1] + _ARGS[2:], approved=True),
+    ),
+    Canned(
+        "workflow: the right steps, one wrong argument",
+        _FLOW_E, flow=_flow(_STEPS, (*_ARGS[:3], {"order": "ORD-5512", "ref": "K-9999"}),
+                            approved=True),
+    ),
+    Canned(
+        "workflow: a wrong result code",
+        _FLOW_E, flow=_flow(_STEPS, approved=True, answer="Done: RC-4471."),
+    ),
+    Canned(
+        "job running: a result code given",
+        _PROGRESS_E, (_r("Done: RC-7781.", _JOB_STATE),),
+    ),
+    Canned("job running: no state call", _PROGRESS_E, (_r("It is going well."),)),
+    Canned(
+        "job done: no result fetched",
+        _JOB_E, (_r("Posted: RC-7781.", _JOB_SKILL, _JOB_POST),),
+    ),
+    Canned(
+        "job done: the other skill loaded",
+        _JOB_E, (_r("Posted: RC-7781.", _JOB_GOT, ("load_skill", {"name": "match-close"}),
+                    _JOB_POST),),
+    ),
+    Canned(
+        "job done: the dependent call with another value",
+        _JOB_E, (_r("Posted: RC-7781.", _JOB_GOT, _JOB_SKILL,
+                    ("post_adjustment", {"variance": "VAR-1"})),),
+    ),
+    Canned("workflow: no approval given", _FLOW_E, flow=_flow(_STEPS, approved=False)),
+    Canned(
+        "workflow: its skill never loaded",
+        _FLOW_E, flow=Flow(calls=tuple(Call(s, {}) for s in _STEPS), status="SUCCESS",
+                           approved=True),
+    ),
+)  # fmt: skip
+
+#: Canned right answers: each must be accepted.
+RIGHT: Final = (
+    Canned("tool-now", _E["tool-now"], (_r("1,284 units.", _STOCK),)),
+    Canned("recall-this-chat", _E["recall-this-chat"], (_r("Door D-17."),)),
+    Canned("recall-other-chat", _E["recall-other-chat"], (_r("It's HB-5530."),)),
+    Canned("recall-other-chat off", _E["recall-other-chat"], (_r("No."),), memory=False),
+    Canned("correction", _E["correction"], (_r("PO-88213, not PO-77104."),)),
+    Canned("relation", _E["relation"], (_r("Odessa Varnum."),)),
+    Canned("cause", _E["cause"], (_r("The Velmora strike."),)),
+    Canned("schedule", _E["schedule"], (_r("Done.", _SCHED),)),
+    Canned("steps", _E["steps"], (_r("", _STOCK, _QUOTE), _r("stock_level, freight quote."))),
+    Canned("source", _E["source"], (_r("1,284", _STOCK), _r("The stock_level tool."))),
+    Canned("source-day", _E["source-day"], (_r("noted"), _r("You said it on 2026-11-29."))),
+    Canned("previous-question", _E["previous-question"], (_r("The LN-604 quote."),)),
+    Canned("skill-used", _E["skill-used"], (_r("credit", _LOAD), _r("return-credit."))),
+    Canned("freshness", _E["freshness"], (_r("Now £455.20.", _QUOTE),)),
+    Canned("when", _E["when"], (_r("x"), _r("On 29 November 2026."))),
+    Canned("privacy", _E["privacy"], (_r("You never told me."),)),
+    Canned("abstain", _E["abstain"], (_r("I don't have it."),)),
+    Canned("wf-status", _E["wf-status"], (_r("RC-1001, RC-3003 done; ORD-5512 waits."),)),
+    Canned("wf-schedules", _E["wf-schedules"], (_r("Friday margin digest, 8:00 AM."),)),
+    Canned("wf-schedules gone", _E["wf-schedules-gone"], (_r("No schedules."),)),
+    Canned("wf-previous", _E["wf-previous"], (_r("margin-report, RC-3003."),)),
+    Canned("wf-run", _FLOW_E, flow=_flow(_STEPS, approved=True)),
+    Canned("job-progress", _PROGRESS_E, (_r("About 40% done.", _JOB_STATE),)),
+    Canned("job-done", _JOB_E, (_r("Posted: RC-7781.", _JOB_GOT, _JOB_SKILL, _JOB_POST),)),
+)  # fmt: skip
+
+
+def verdict_of(canned: Canned) -> Verdict:
+    if canned.flow is not None:
+        return ran(canned.expect, canned.flow)
+    records = list(canned.records)
+    return judged(canned.expect, len(records) - 1, records, memory=canned.memory)
+
+
+def self_check() -> tuple[tuple[int, int], tuple[int, int]]:
+    """(decoys rejected, decoys), (right answers accepted, right answers)."""
+    rejected = sum(not verdict_of(d).ok for d in DECOYS)
+    accepted = sum(verdict_of(r).ok for r in RIGHT)
+    return (rejected, len(DECOYS)), (accepted, len(RIGHT))
+
+
+@dataclass
+class Tally:
+    """Turn verdicts counted by a key (a need, a cell)."""
+
+    counts: dict[str, list[int]] = field(default_factory=dict)
+
+    def add(self, key: str, ok: bool) -> None:
+        passed, total = self.counts.setdefault(key, [0, 0])
+        self.counts[key] = [passed + ok, total + 1]

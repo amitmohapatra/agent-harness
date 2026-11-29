@@ -680,6 +680,54 @@ figures computed from the world by the skill's rule, in the line the skill fixes
 (`COVER SKU-01517 21.5 OK @14`). Writes `<out>.jsonl` (each case's answers, calls, reads, pins,
 warnings and tokens) and `<out>.json` (per category).
 
+## Free-conversation set
+
+`python -m benchmark.cost.freeconv` asks whether a user can ask anything in an English
+conversation, on every adapter, with memory on and with memory off, and get a right answer from
+the right place: a tool, memory, the conversation, the run's own record
+(`benchmark/cost/freeconv.py`; the frozen plan, with its bars, decoys, blinding and stop rules,
+is [eval/free-conversation.md](eval/free-conversation.md)). A cell is one of the seven adapters
+of the complex suite (`react`, `langgraph`, `graph`, `deepagents`, `openai`, `claude`, `kimi`)
+with memory on (`MEMORY_URL`) or off (`h.wrap(without={"memory"})`, the framework keeping the
+chat as `--history thread` does); every cell runs the same conversations from worlds a seed
+makes (codes, figures, names, tools with seeded results, a skill, a second user of the tenant,
+an earlier chat of the user's).
+
+**The chat** (run by `complex.run_case`): an earlier chat (a code, two facts to join, a cause),
+a colleague's own locker code, then a turn for each need — a figure only a tool has, a code said
+earlier in this chat or only in the earlier one, a value corrected later, two earlier facts
+joined, a cause, a weekly schedule, the steps and the source of an answer, the previous question
+(mid-chat and as a new chat's first message), the skill used, a quote past its validity, when a
+question was asked — and two decoys: the colleague's code (privacy) and a value nobody said
+(abstain, five seeded decoys).
+
+**Scoring** is by rule only (`benchmark/cost/freeconv_rules.py`), never a judge: the run's
+record for what was called (the harness's tool calls, the framework's own tools used, the calls
+in the model's requests), never the agent's account of it, and the answer's text for the exact
+seeded values (formats normalised: a figure's separators, a code's case, a tool's underscores, a
+day's written forms, a time of day). With memory off a value only another chat holds passes
+only when the answer holds no code of the world. The scorer's own decoys (`DECOYS`: the old
+value after a correction, a made-up tool name, the other user's code, a neighbouring date, a
+right value with the call missing from the record) must all be rejected and its right answers
+(`RIGHT`) accepted before a run starts; `tests/unit/test_bench_freeconv_rules.py` holds them.
+
+**Blinding**: nothing an agent reads carries the words the plan forbids; each cell works in a
+folder named like a project (`<root>/<nn>/orders-desk`: Claude Code's and Kimi Code's working
+folders, Kimi's home, the skills), listed after the cell for expected values and those words
+(`<out>.folders.json`); the expected values stay in the runner. **The simulator hook**
+(`Simulator`) lets the paid run reword each message (direct, indirect, short, with a typo),
+told the need and the values it may mention, never the source; the dry run sends the fixed
+English phrasing.
+
+`--scripted` drives every cell with the repo's scripted models, no endpoint: `KeyedChatModel`
+for the LangChain adapters, served as a chat completions endpoint for Kimi and for the OpenAI
+Agents SDK, and the scripted Claude CLI (`tests/support/fake_claude_cli.py`, its turns keyed by
+what they are asked: `FAKE_CLAUDE_KEYED`). `--model` runs the `LLM_*` endpoint's model with
+`--max-usd` as the cap (`complex.Spend`), `--pilot` the plan's pilot. Writes `<out>.jsonl` (a row
+per turn: the cell, conversation, turn, need, message, answer, calls recorded, verdict and
+reason, tokens, cost, seconds), `<out>.json` / `<out>.md` (pass rates by need and memory mode,
+by cell; the tools each cell's model was offered) and `<out>.folders.json`.
+
 ## Load benchmark
 
 `make bench-load` (`python -m benchmark.load`) runs many `ReAct` runs at once — a tool call and

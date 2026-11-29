@@ -4472,11 +4472,20 @@ async def run_case(
     adapter: str | None = None,
     agent_id: str | None = None,
     variant: str = "main",
+    system: str = r.SYSTEM,
+    base_tools: Sequence[Any] = r.TOOLS,
+    skills: Any = None,
+    without: Collection[str] = (),
+    adapt: Callable[[Any], Any] | None = None,
 ) -> tuple[dict[str, Any], list[dict[str, Any]]]:
     """One case's conversation: its row and every request it made (``agent_id``: the wrapped
     agent's id, one per case unless given — a learning-over-time run gives one for all). A
     turn sent while the one before it works (``Turn.mode``) runs beside it: the two share
-    their requests (the model is one), and each keeps its own run's calls."""
+    their requests (the model is one), and each keeps its own run's calls. Another set may
+    give its own instructions (``system``) and tools (``base_tools``, the retail ones unless
+    given), skills on ``h.wrap(skills=)``, the features the agent is ``without`` (memory off:
+    ``{"memory"}``) and ``adapt``: the built target changed before it is wrapped (the
+    scripted Claude CLI in the real one's place)."""
     w = r.world()
     w.reset()
     jobs = watched(h)
@@ -4513,11 +4522,23 @@ async def run_case(
         model = await scripted_endpoint(model, wire)
     #: a CLI calling a real model itself: what it sends is not seen (only what it was given)
     unseen = kind in CLIS and isinstance(model, str)
+    bound = await bound_of(h, kind)
+    if skills is not None and kind == "graph":  # a graph's skill tools are bound with the rest
+        from trellis.harness.adapters import convert
+        from trellis.harness.skills import SkillTools
+
+        bound = [*convert("langchain", await SkillTools().resolve()), *bound]
     target, options = target_of(
         model, history, case.window or window, max_steps, adapter=kind, wire=wire,
-        tools=(*r.TOOLS, *case.tools),
-        bound=await bound_of(h, kind), variant=variant,
+        tools=(*base_tools, *case.tools), bound=bound, variant=variant,
+        skilled=skills is not None, system=system,
     )  # fmt: skip
+    if adapt is not None:
+        target = adapt(target)
+    if skills is not None:
+        options = {**options, "skills": skills}
+    if without:
+        options = {**options, "without": {*options.get("without", ()), *without}}
     # each variant its own agent: a worker claims queued runs by agent id, so two variants on
     # one run store (agent-runs) would take each other's runs
     named = kind if variant == "main" else f"{kind}-{variant}"
@@ -4648,6 +4669,7 @@ async def run_case(
         on_langchain = kind in runner.LANGCHAIN_ADAPTERS
         captured: Captured | Accounted = Captured(spend) if on_langchain else Accounted(spend)
         began = time.monotonic()
+        started = datetime.now(UTC).isoformat()
         ended: list[tuple[str, str, str | None, str | None]] = []
         try:
             if spend.reached:
@@ -4711,6 +4733,7 @@ async def run_case(
                 "cache_written_tokens": captured.written_tokens if n == 0 else 0,
                 "model_calls": captured.calls if n == 0 else 0,
                 "seconds": seconds,
+                "started": started,
                 "checks": checked(
                     turn,
                     status,

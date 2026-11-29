@@ -5,6 +5,15 @@ tested with are in [docs/versioning.md](docs/versioning.md).
 
 ## 0.7.0 — any provider: one route strategy, an auth strategy, a model's profile (unreleased)
 
+### Added: the free-conversation set
+
+`python -m benchmark.cost.freeconv` asks a seeded English conversation of every need (a tool's
+figure, this chat, another chat, a correction, joined facts, a cause, a schedule, steps, source,
+the previous question, the skill used, a stale quote, when) on all seven adapters, memory on and
+off, scored by rule from the run's record and exact seeded values
+([docs/evaluation.md](docs/evaluation.md#free-conversation-set),
+[the plan](docs/eval/free-conversation.md)); `--scripted` proves every cell at zero cost.
+
 ### Added: every run is told where its message stands among the user's chats
 
 "What was my previous question?" as a new conversation's first message, "what was my

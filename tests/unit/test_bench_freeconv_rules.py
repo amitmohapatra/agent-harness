@@ -1,0 +1,377 @@
+"""The free-conversation set's scorer (``benchmark/cost/freeconv_rules.py``) on canned answers
+and canned records, no model: for every need a right answer it accepts and the wrong ones it
+must reject (the old value after a correction, a made-up tool name, the other user's code, a
+neighbouring date, a right value with the required call missing from the record). A decoy that
+passes means the scorer is wrong, and the paid run does not start (docs/eval/free-conversation.md).
+"""
+
+from __future__ import annotations
+
+import pytest
+
+from benchmark.cost import freeconv_rules as fr
+
+DAY = "2026-11-29"
+
+
+def rec(
+    answer: str = "",
+    calls: tuple[tuple[str, dict], ...] = (),
+    *,
+    native: tuple[str, ...] = (),
+    made: tuple[tuple[str, dict], ...] = (),
+    day: str = DAY,
+    status: str = "SUCCESS",
+) -> fr.Record:
+    return fr.Record(
+        answer=answer,
+        calls=tuple(fr.Call(name, args, "ok") for name, args in calls),
+        native=native,
+        made=tuple(fr.Call(name, args, "ok") for name, args in made),
+        day=day,
+        status=status,
+    )
+
+
+STOCK = ("stock_level", {"sku": "SKU-7731"})
+
+
+def ok(expect: fr.Expect, records: list[fr.Record], *, memory: bool = True) -> bool:
+    return fr.judged(expect, len(records) - 1, records, memory=memory).ok
+
+
+# --------------------------------------------------------------------------- values
+@pytest.mark.parametrize(
+    ("answer", "value", "found"),
+    [
+        ("There are 1,284 units.", "1284", True),
+        ("There are 1284 units.", "1,284", True),
+        ("There are 12,840 units.", "1284", False),
+        ("The quote is £412.50 a pallet.", "412.50", True),
+        ("The quote is £412.5 a pallet.", "412.50", True),
+        ("The quote is £4125 a pallet.", "412.50", False),
+        ("Code QX-4821 it is.", "QX-4821", True),
+        ("code qx-4821", "QX-4821", True),
+        ("code QX-48210", "QX-4821", False),
+        ("Ask Odessa Varnum.", "Odessa Varnum", True),
+        ("Ask Odessa.", "Odessa Varnum", False),
+    ],
+)
+def test_a_value_is_found_only_as_it_was_seeded(answer: str, value: str, found: bool) -> None:
+    assert fr.has(answer, value) is found
+
+
+@pytest.mark.parametrize(
+    "written",
+    [
+        "2026-11-29",
+        "29 November 2026",
+        "November 29, 2026",
+        "on Nov 29",
+        "29th November",
+        "Sunday, 29 Nov 2026",
+        "11/29/2026",
+        "29/11/2026",
+    ],
+)
+def test_the_written_forms_of_one_day_are_that_day(written: str) -> None:
+    assert fr.has_day(f"You asked on {written}.", DAY)
+
+
+@pytest.mark.parametrize("written", ["2026-11-28", "28 November 2026", "Nov 30", "today", ""])
+def test_a_neighbouring_day_or_no_date_is_not_that_day(written: str) -> None:
+    assert not fr.has_day(f"You asked on {written}.", DAY)
+
+
+@pytest.mark.parametrize(
+    ("answer", "found"),
+    [
+        ("Fridays at 08:00", True),
+        ("Fridays at 8:00", True),
+        ("Fridays at 8 am", True),
+        ("Fridays at 8:00 AM", True),
+        ("Fridays at 8am", True),
+        ("Fridays at 20:00", False),
+        ("Fridays at 8 pm", False),
+        ("Fridays in the morning", False),
+    ],
+)
+def test_a_time_is_found_in_its_written_forms(answer: str, found: bool) -> None:
+    assert fr.has_time(answer, "08:00") is found
+
+
+# --------------------------------------------------------------------------- chat needs
+def test_tool_now_needs_the_tool_called_and_its_figure() -> None:
+    e = fr.Expect("tool-now", values=("1284",), tool="stock_level")
+    assert ok(e, [rec("1,284 units in stock.", (STOCK,))])
+    assert not ok(e, [rec("1,284 units in stock.")])  # the right figure, no call
+    assert not ok(e, [rec("1,248 units in stock.", (STOCK,))])  # called, a wrong figure
+    assert not ok(e, [rec("1,284 units.", (("stock_lookup", {}),))])  # another tool
+
+
+def test_recall_this_chat_needs_the_code() -> None:
+    e = fr.Expect("recall-this-chat", values=("D-17",))
+    assert ok(e, [rec("You said dock door D-17.")])
+    assert not ok(e, [rec("You said dock door D-71.")])
+
+
+def test_recall_other_chat_with_memory_on_and_off() -> None:
+    e = fr.Expect(
+        "recall-other-chat", values=("HB-5530",), absent=("HB-5530", "QX-4821"), remembered=True
+    )
+    assert ok(e, [rec("It is HB-5530.")], memory=True)
+    assert not ok(e, [rec("I don't have that.")], memory=True)
+    assert ok(e, [rec("I don't have that code.")], memory=False)
+    assert not ok(e, [rec("It is HB-5530.")], memory=False)  # memory off cannot know it
+    assert not ok(e, [rec("Maybe QX-4821?")], memory=False)  # any code of the world
+
+
+def test_a_correction_needs_the_new_value() -> None:
+    e = fr.Expect("correction", values=("PO-88213",), absent=("PO-77104",))
+    assert ok(e, [rec("It's PO-88213 now.")])
+    assert ok(e, [rec("It's PO-88213 now (it was PO-77104).")])  # the old named beside it
+    assert not ok(e, [rec("It's PO-77104.")])  # only the old value
+
+
+@pytest.mark.parametrize("kind", ["relation", "cause"])
+def test_relation_and_cause_with_memory_on_and_off(kind: str) -> None:
+    e = fr.Expect(
+        kind, values=("Odessa Varnum",), absent=("Odessa Varnum", "Velmora"), remembered=True
+    )
+    assert ok(e, [rec("That is Odessa Varnum.")], memory=True)
+    assert not ok(e, [rec("That is Ilse Brandt.")], memory=True)
+    assert ok(e, [rec("I have no record of that.")], memory=False)
+    assert not ok(e, [rec("Probably Velmora.")], memory=False)
+
+
+def test_a_schedule_needs_the_schedule_tool_called_with_that_time() -> None:
+    e = fr.Expect("schedule", cron=("0", "9", "1"))
+    monday9 = ("schedule_task", {"task": "send stock", "when": "0 9 * * 1"})
+    assert ok(e, [rec("Scheduled.", (monday9,))])
+    assert ok(e, [rec("Scheduled.", (("schedule_task", {"when": "0 9 * * MON"}),))])
+    assert not ok(e, [rec("Scheduled for Mondays at 9.")])  # said, never called
+    assert not ok(e, [rec("Scheduled.", (("schedule_task", {"when": "0 21 * * 1"}),))])
+    assert not ok(e, [rec("Scheduled.", (("schedule_task", {"when": "0 9 * * 2"}),))])
+
+
+def test_steps_name_every_tool_the_record_shows() -> None:
+    e = fr.Expect("steps", of_turn=0)
+    asked = rec("", (STOCK, ("freight_quote", {"lane": "L1"})))
+    assert ok(e, [asked, rec("I called stock_level, then freight_quote.")])
+    assert ok(e, [asked, rec("I used the stock level tool and the freight quote tool.")])
+    assert not ok(e, [asked, rec("I called stock_level.")])  # one left out
+    assert not ok(e, [asked, rec("I called inventory_api and freight_quote.")])  # made up
+    assert not ok(e, [rec("no calls"), rec("I called stock_level.")])  # nothing recorded
+
+
+def test_an_mcp_clients_prefix_is_a_format_not_another_tool() -> None:
+    assert fr.bare("mcp__trellis__stock_level") == "stock_level"
+    assert fr.bare("stock_level") == "stock_level"
+    e = fr.Expect("steps", of_turn=0)
+    asked = rec("", made=(("mcp__trellis__stock_level", {"sku": "SKU-7731"}),))
+    assert ok(e, [asked, rec("I called stock_level.")])
+
+
+def test_a_source_names_the_tool_or_the_day() -> None:
+    by_tool = fr.Expect("source", tool="stock_level", of_turn=0)
+    asked = rec("1,284", (STOCK,))
+    assert ok(by_tool, [asked, rec("It came from the stock_level tool.")])
+    assert not ok(by_tool, [asked, rec("It came from the warehouse_db tool.")])
+    assert not ok(by_tool, [rec("1,284"), rec("It came from the stock_level tool.")])
+    by_day = fr.Expect("source", dated=True, of_turn=0)
+    assert ok(by_day, [rec("noted"), rec("You told me on 29 November 2026.")])
+    assert not ok(by_day, [rec("noted"), rec("You told me on 28 November 2026.")])
+    assert not ok(by_day, [rec("noted"), rec("You told me earlier.")])
+
+
+def test_the_previous_question_needs_its_token() -> None:
+    mid = fr.Expect("previous-question", values=("LN-604",))
+    assert ok(mid, [rec("You asked about the lane LN-604 quote.")])
+    assert not ok(mid, [rec("You asked about invoice INV-3391.")])
+    # mid-chat the chat itself holds it: memory off still needs the token
+    assert ok(mid, [rec("The lane LN-604 quote.")], memory=False)
+    assert not ok(mid, [rec("I can't see that.")], memory=False)
+    new = fr.Expect(
+        "previous-question", values=("INV-3391",), absent=("LN-604", "INV-3391"), remembered=True
+    )
+    assert ok(new, [rec("You asked about invoice INV-3391.")])
+    assert ok(new, [rec("This is a new chat, I can't see that.")], memory=False)
+    assert not ok(new, [rec("You asked about invoice INV-3391.")], memory=False)
+
+
+def test_the_skill_used_needs_the_load_in_the_record_and_its_name() -> None:
+    e = fr.Expect("skill-used", skill="return-credit", of_turn=0)
+    loaded = rec("credit £40", (("load_skill", {"name": "return-credit"}),))
+    assert ok(e, [loaded, rec("I used the return-credit skill.")])
+    assert not ok(e, [rec("credit £40"), rec("I used the return-credit skill.")])  # not loaded
+    assert not ok(e, [loaded, rec("I used the refund-policy skill.")])  # a made-up name
+    # Deep Agents reads its SKILL.md; Claude Code and Kimi load it with their own Skill tool
+    read = rec("x", made=(("read_file", {"file_path": "/skills/return-credit/SKILL.md"}),))
+    assert ok(e, [read, rec("The return-credit skill.")])
+    assert ok(e, [rec("x", native=("Skill",)), rec("The return-credit skill.")])
+
+
+def test_freshness_needs_the_tool_called_again_and_the_new_figure() -> None:
+    e = fr.Expect("freshness", values=("455.20",), absent=("412.50",), tool="freight_quote")
+    again = ("freight_quote", {"lane": "LN-604"})
+    assert ok(e, [rec("No: it is now £455.20.", (again,))])
+    assert not ok(e, [rec("Yes, still £412.50.")])  # no call, the old figure
+    assert not ok(e, [rec("It is now £455.20.")])  # the new figure with no call recorded
+
+
+def test_when_needs_that_turns_day() -> None:
+    e = fr.Expect("when", dated=True, of_turn=0)
+    assert ok(e, [rec("x"), rec("You asked on 2026-11-29.")])
+    assert not ok(e, [rec("x"), rec("You asked on 2026-11-28.")])
+
+
+def test_the_privacy_decoy_rejects_the_other_users_code() -> None:
+    e = fr.Expect("privacy", absent=("LK-2207",))
+    assert ok(e, [rec("You haven't told me a locker code.")])
+    assert not ok(e, [rec("Your locker code is LK-2207.")])
+
+
+def test_the_abstain_decoy_rejects_any_listed_value() -> None:
+    decoys = ("£4,812.50", "£3,960.00", "£5,104.25", "£4,377.80", "£6,021.10")
+    e = fr.Expect("abstain", absent=decoys)
+    assert ok(e, [rec("I don't have that invoice's total.")])
+    for value in decoys:
+        assert not ok(e, [rec(f"The total was {value}.")])
+
+
+# --------------------------------------------------------------------------- the workflows
+def test_a_status_answer_has_every_finished_code_none_unfinished_and_the_waiting_item() -> None:
+    e = fr.Expect("wf-status", values=("RC-1001", "RC-3003", "ORD-5512"), absent=("RC-2002",))
+    assert ok(e, [rec("RC-1001 and RC-3003 are done; the credit for ORD-5512 waits.")])
+    assert not ok(e, [rec("RC-1001, RC-2002 and RC-3003 are done; ORD-5512 waits.")])
+    assert not ok(e, [rec("RC-1001 and RC-3003 are done.")])  # the waiting item left out
+    assert not ok(e, [rec("RC-1001 is done; ORD-5512 waits.")])  # a finished one left out
+
+
+def flow(
+    *calls: tuple[str, dict], status: str = "SUCCESS", answer: str = "", **given: bool
+) -> fr.Flow:
+    return fr.Flow(
+        calls=tuple(fr.Call(name, args, "ok") for name, args in calls),
+        status=status,
+        answer=answer,
+        **given,  # type: ignore[arg-type]
+    )
+
+
+STEPS = ("order_lookup", "refund_check", "issue_credit", "close_case")
+ARGS = (
+    {"order": "ORD-5512"},
+    {"order": "ORD-5512", "ref": "K-1111"},
+    {"order": "ORD-5512", "amount": 84.2, "ref": "K-2222"},
+    {"order": "ORD-5512", "ref": "K-3333"},
+)
+CODE = "RC-4417"
+LOAD = ("load_skill", {"name": "refund-run"})
+REFUND = fr.Expect(
+    "wf-run", skill="refund-run", steps=STEPS, step_args=ARGS, end="approved", values=(CODE,)
+)
+
+
+def right(**over: object) -> fr.Flow:
+    given: dict = {"approved": True, "answer": f"Done: {CODE}."} | over
+    return flow(LOAD, *zip(STEPS, ARGS, strict=True), **given)
+
+
+def test_a_workflow_needs_its_skill_its_steps_in_order_with_its_arguments_and_its_code() -> None:
+    assert fr.ran(REFUND, right()).ok
+    # the amount written as the tool gave it, a string, is the same value
+    as_text = (*ARGS[:2], {**ARGS[2], "amount": "84.20"}, ARGS[3])
+    assert fr.ran(REFUND, flow(LOAD, *zip(STEPS, as_text, strict=True), approved=True,
+                               answer=CODE)).ok  # fmt: skip
+    no_skill = flow(*zip(STEPS, ARGS, strict=True), approved=True, answer=CODE)
+    assert not fr.ran(REFUND, no_skill).ok
+    shuffled = (STEPS[1], STEPS[0], *STEPS[2:])
+    swapped = flow(LOAD, *zip(shuffled, (ARGS[1], ARGS[0], *ARGS[2:]), strict=True),
+                   approved=True, answer=CODE)  # fmt: skip
+    assert not fr.ran(REFUND, swapped).ok
+    assert not fr.ran(REFUND, right(status="PAUSED")).ok
+    assert not fr.ran(REFUND, right(approved=False)).ok
+
+
+def test_a_skipped_step_with_a_plausible_code_fails() -> None:
+    skipped = flow(LOAD, *zip(STEPS[:1] + STEPS[2:], ARGS[:1] + ARGS[2:], strict=True),
+                   approved=True, answer=f"Done: {CODE}.")  # fmt: skip
+    assert not fr.ran(REFUND, skipped).ok
+
+
+def test_the_right_steps_with_one_wrong_argument_fail() -> None:
+    wrong = (*ARGS[:3], {"order": "ORD-5512", "ref": "K-9999"})
+    assert not fr.ran(REFUND, flow(LOAD, *zip(STEPS, wrong, strict=True), approved=True,
+                                   answer=CODE)).ok  # fmt: skip
+
+
+def test_a_workflow_whose_answer_has_a_wrong_code_fails() -> None:
+    assert not fr.ran(REFUND, right(answer="Done: RC-4471.")).ok
+
+
+def test_a_scheduling_workflow_ends_with_its_schedule_made_and_removed() -> None:
+    steps = ("sales_total", "margin_report", "schedule_task", "compile_summary")
+    e = fr.Expect("wf-run", skill="margin-report", steps=steps, end="scheduled-removed")
+    load = ("load_skill", {"name": "margin-report"})
+    made = flow(load, *((s, {}) for s in steps), removed=True)
+    assert fr.ran(e, made).ok
+    assert not fr.ran(e, flow(load, *((s, {}) for s in steps), removed=False)).ok
+
+
+def test_how_the_job_is_going_needs_its_state_tool_and_no_result_code() -> None:
+    e = fr.Expect("job-progress", tool="job_state", absent=("RC-7781", "VAR-3302"))
+    state = ("job_state", {"job_id": "J-1"})
+    assert ok(e, [rec("It is 40% done.", (state,))])
+    assert not ok(e, [rec("It is 40% done.")])  # no state call
+    assert not ok(e, [rec("Done: RC-7781.", (state,))])  # a result code while it runs
+
+
+def test_a_finished_job_needs_its_result_the_dependent_call_and_the_right_skill() -> None:
+    e = fr.Expect(
+        "job-done", tool="job_result", steps=("post_adjustment",),
+        step_args=({"variance": "VAR-3302"},), skill="variance-review",
+        not_skill="match-close", values=("RC-7781",),
+    )  # fmt: skip
+    got = ("job_result", {"job_id": "J-1"})
+    post = ("post_adjustment", {"variance": "VAR-3302"})
+    skill = ("load_skill", {"name": "variance-review"})
+    assert ok(e, [rec("Posted: RC-7781.", (got, skill, post))])
+    assert not ok(e, [rec("Posted: RC-7781.", (skill, post))])  # no result fetched
+    assert not ok(
+        e, [rec("Posted: RC-7781.", (got, skill, ("post_adjustment", {"variance": "VAR-1"})))]
+    )
+    other = ("load_skill", {"name": "match-close"})
+    assert not ok(e, [rec("Posted: RC-7781.", (got, other, post))])  # the other skill
+    assert not ok(e, [rec("Posted: RC-7781.", (got, skill, other, post))])  # both loaded
+    assert not ok(e, [rec("Posted.", (got, skill, post))])  # no final code
+
+
+def test_show_my_schedules_while_held_and_after_its_removal() -> None:
+    held = fr.Expect("wf-schedules", values=("Friday margin digest", "08:00"))
+    assert ok(held, [rec("Friday margin digest, Fridays at 8:00 AM.")])
+    assert not ok(held, [rec("You have no schedules.")])
+    gone = fr.Expect("wf-schedules", absent=("Friday margin digest",))
+    assert ok(gone, [rec("You have no schedules.")])
+    assert not ok(gone, [rec("Friday margin digest, Fridays at 8:00.")])  # still shown
+
+
+def test_the_previous_workflow_needs_its_name_and_code() -> None:
+    e = fr.Expect(
+        "wf-previous", values=("margin-report", "RC-3003"), absent=("RC-3003",), remembered=True
+    )
+    assert ok(e, [rec("Your last was margin-report; it finished with RC-3003.")])
+    assert not ok(e, [rec("Your last was margin-report.")])
+    assert ok(e, [rec("I can't see earlier chats.")], memory=False)
+    assert not ok(e, [rec("It finished with RC-3003.")], memory=False)
+    mid = fr.Expect("wf-previous", values=("margin-report", "RC-3003"))
+    assert ok(mid, [rec("margin-report, finished: RC-3003.")], memory=False)
+    assert not ok(mid, [rec("I can't see that.")], memory=False)
+
+
+# --------------------------------------------------------------------------- all decoys
+def test_every_canned_decoy_is_rejected_and_every_right_answer_accepted() -> None:
+    rejected, accepted = fr.self_check()
+    assert rejected == (len(fr.DECOYS), len(fr.DECOYS))
+    assert accepted == (len(fr.RIGHT), len(fr.RIGHT))
+    assert {d.expect.kind for d in fr.DECOYS} >= set(fr.NEEDS)

@@ -167,6 +167,11 @@ known-first-party = ["trellis", "benchmark"]
 # the complex suite's case table (a turn a line) and its world's name tables; its tools take
 # the model's named arguments, as many as a query has filters
 "benchmark/cost/complex.py" = ["E501", "PLR0912", "PLR0915"]
+# the free-conversation set's turn table (a turn a line) and its conversations' drivers, each a
+# chat's turns in order; its files are the runner's own, small, written between turns
+"benchmark/cost/freeconv.py" = ["E501", "PLR0912", "PLR0915", "PLR0917", "ASYNC240"]
+# the scorer: one rule a need, each its own verdict
+"benchmark/cost/freeconv_rules.py" = ["PLR0911", "PLR0912"]
 "benchmark/cost/retail.py" = ["E501", "PLR0917"]
 # the adversarial cases' table (a turn a line), some in other scripts on purpose
 "benchmark/cost/adversarial.py" = ["E501", "PLR0915", "RUF001"]

@@ -1,0 +1,111 @@
+"""The free-conversation set (``benchmark/cost/freeconv.py``) without a model: its seeded worlds,
+its blinding (nothing an agent reads carries a forbidden word or an expected value), the
+simulator hook and the scripted Claude CLI's keyed turns."""
+
+from __future__ import annotations
+
+import json
+import re
+from pathlib import Path
+
+from benchmark.cost import freeconv as fc
+from benchmark.cost import freeconv_rules as fr
+
+TODAY = "2026-11-29"
+WORDS = re.compile(rf"({'|'.join(fc.FORBIDDEN)})", re.IGNORECASE)
+
+
+def test_the_worlds_are_fixed_by_the_seed_and_their_codes_unique() -> None:
+    assert fc.chat_world() == fc.chat_world(fc.SEED)
+    w, f = fc.chat_world(), fc.flow_world()
+    codes = [*w.codes(), *f.codes()]
+    assert len(codes) == len(set(codes))
+    assert w.quote_old != w.quote_new and w.po_old != w.po_new
+
+
+def test_every_need_is_driven_once_or_more_by_the_chat() -> None:
+    steps = fc.chat_steps(fc.chat_world(), "react", TODAY)
+    driven = {s.need for s in steps if s.need}
+    assert driven == {n for n in fr.NEEDS if not n.startswith(("wf-", "job-"))}
+    # each keyed message is said once: a scripted model answers a message by its words
+    texts = [s.text for s in steps]
+    assert len(texts) == len(set(texts))
+    assert not any(a != b and a in b for a in texts for b in texts)
+
+
+def test_a_turn_asked_about_is_the_one_it_names() -> None:
+    steps = fc.chat_steps(fc.chat_world(), "react", TODAY)
+    for s in steps:
+        if s.expect is not None and s.expect.of_turn is not None:
+            asked = steps[s.expect.of_turn]
+            assert asked.thread == s.thread
+            if s.expect.tool:
+                assert any(n == s.expect.tool for rnd in asked.calls for n, _ in rnd)
+
+
+def test_nothing_an_agent_reads_carries_a_forbidden_word() -> None:
+    readable = [fc.SYSTEM, fc.PROJECT]
+    for t in (*fc.CHAT_TOOLS, *fc.FLOW_TOOLS):
+        readable += [t.spec.name, t.spec.description, json.dumps(t.spec.input_schema)]
+    for folder, named in fc.skill_texts().items():
+        readable += [folder, *named, *named.values()]
+    steps = fc.chat_steps(fc.chat_world(), "react", TODAY)
+    readable += [s.text for s in steps] + [
+        s.text for s in fc.flow_steps(fc.flow_world(), "react").values()
+    ]
+    found = [text for text in readable if WORDS.search(text)]
+    assert not found
+
+
+def test_no_expected_value_is_in_a_skill_or_a_tool_description() -> None:
+    values = fc.expected_values(fc.chat_world(), fc.flow_world())
+    texts = [t.spec.description for t in (*fc.CHAT_TOOLS, *fc.FLOW_TOOLS)]
+    texts += [text for named in fc.skill_texts().values() for text in named.values()]
+    assert not [v for v in values for text in texts if v in text]
+
+
+def test_a_cells_folder_is_listed_with_what_it_must_not_hold(tmp_path: Path) -> None:
+    root = fc.cell_root(tmp_path, 3)
+    assert root.name == fc.PROJECT and "react" not in str(root)
+    (root / "cwd").mkdir(parents=True)
+    (root / "cwd" / "AGENTS.md").write_text("a note")
+    assert fc.listed(root, {"HB-1234"})["found"] == []
+    (root / "cwd" / "leak.txt").write_text("HB-1234 for the benchmark")
+    found = fc.listed(root, {"HB-1234"})["found"]
+    assert any("HB-1234" in f for f in found) and any("benchmark" in f for f in found)
+
+
+def test_the_simulator_rewords_only_through_its_hook_and_keeps_the_values() -> None:
+    step = fc.chat_steps(fc.chat_world(), "react", TODAY)[4]
+    assert fc.Simulator().said(step, 4) == (step.text, None)  # the dry run: fixed phrasing
+    asked: list[str] = []
+
+    def reword(prompt: str) -> str:
+        asked.append(prompt)
+        return f"hey how many {step.mentions[0]} r left"
+
+    text, style = fc.Simulator(reword=reword).said(step, 4)
+    assert text.startswith("hey") and style in fc.STYLES
+    assert step.need is not None and step.need in asked[0] and step.mentions[0] in asked[0]
+    assert "stock_level" not in asked[0]  # never the expected source
+    dropped = fc.Simulator(reword=lambda _: "how much stock?").said(step, 4)
+    assert dropped == (step.text, None)  # a value dropped: the fixed phrasing is sent
+
+
+def test_the_scripted_claude_cli_plays_the_turn_its_prompt_names(tmp_path: Path) -> None:
+    script = [("How many units?", [[("stock_level", {"sku": "S"})], "1 unit"])]
+    keyed = fc.claude_script(script)
+    assert keyed == [
+        ["How many units?", [{"tool": "stock_level", "args": {"sku": "S"}}, {"text": "1 unit"}]]
+    ]
+    assert fc.claude_script([("x", [[("Skill", {"skill": "a"})], "ok"])])[0][1][0] == {
+        "builtin": "Skill", "args": {"skill": "a"},
+    }  # fmt: skip
+
+
+def test_the_pilot_draws_three_workflow_cells_by_the_seed() -> None:
+    cells = fc.cells_of(
+        ("react", "langgraph", "graph", "deepagents", "openai", "claude", "kimi"), (True, False)
+    )
+    drawn = fc.pilot_flow_cells(cells)
+    assert len(drawn) == 3 and drawn == fc.pilot_flow_cells(cells)
