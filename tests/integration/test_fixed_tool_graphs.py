@@ -1,0 +1,59 @@
+"""A graph built by hand binds its tools as it is built: the harness never adds its own to it
+(``h.harness_tools()`` is the developer's to bind). Wrapped with none of them bound, the
+developer is told once, naming the fix; bound, nothing is said."""
+
+from __future__ import annotations
+
+import logging
+from typing import Any
+
+import pytest
+from langchain_core.messages import SystemMessage
+from langchain_core.tools import tool
+from langgraph.graph import START, MessagesState, StateGraph
+from langgraph.prebuilt import ToolNode, tools_condition
+
+from tests.support.memory import FakeMemoryService
+from tests.support.planned import PlannedChatModel
+from trellis import Harness, Settings
+
+
+@tool
+def stock(sku: str) -> str:
+    """The units of a SKU in stock (sku: a SKU, such as SKU-22)."""
+    return f"{sku}: 140"
+
+
+def _graph(tools: list[Any], name: str) -> Any:
+    model = PlannedChatModel(plan=[])
+    bound = model.bind_tools(tools)
+
+    async def think(state: MessagesState) -> dict[str, Any]:
+        return {"messages": [await bound.ainvoke([SystemMessage("s"), *state["messages"]])]}
+
+    graph = StateGraph(MessagesState)
+    graph.add_node("model", think)
+    graph.add_node("tools", ToolNode(tools))
+    graph.add_edge(START, "model")
+    graph.add_conditional_edges("model", tools_condition)
+    graph.add_edge("tools", "model")
+    return graph.compile(name=name)
+
+
+@pytest.mark.parametrize("given", [False, True])
+async def test_a_hand_built_graph_without_the_harness_tools_is_said_once(
+    caplog: pytest.LogCaptureFixture, given: bool
+) -> None:
+    caplog.set_level(logging.WARNING)
+    async with Harness(config=Settings(), memory=FakeMemoryService().client()) as h:
+        tools: list[Any] = [stock]  # a LangChain tool of the developer's own
+        if given:
+            tools += await h.harness_tools()
+        name = f"by-hand-{given}"
+        for n in range(2):
+            agent = h.wrap(_graph(tools, name), id=f"{name}-{n}")
+            await agent.run("hi", user="ada", thread="t")
+    said = [r.getMessage() for r in caplog.records if "harness_tools()" in r.getMessage()]
+    assert len(said) == (0 if given else 1), said
+    if not given:
+        assert name in said[0] and "memory" in said[0]

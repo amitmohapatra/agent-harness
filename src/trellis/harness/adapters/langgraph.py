@@ -191,6 +191,8 @@ class LangGraphAdapter(Keeps):
         self.narrowed = None if per_call else _narrowed(target)
         if self.narrowed is not None:
             _without_middleware(str(getattr(target, "name", None) or "LangGraph"))
+        elif not per_call and not HARNESS_OWN & {t.name for t in bound_tools(target)}:
+            _without_harness_tools(str(getattr(target, "name", None) or "LangGraph"))
         per_turn = per_call or self.narrowed is not None
         self.narrows: Narrowing = "turn" if per_turn else "none"
         #: its model calls are the harness's to change (``HarnessTools``, the narrowing copy):
@@ -697,6 +699,25 @@ def _without_middleware(name: str) -> None:
         "guard, no "
         "model spans, call_timeout or budget stop, and no checkpoint in the run — build it with "
         "middleware=trellis.middleware() (its checkpoint is then kept in the run)",
+        name,
+    )
+
+
+#: Tools the harness gives every agent (``Harness.harness_tools``): one of them among a hand-built
+#: graph's says the developer bound them.
+HARNESS_OWN: Final = frozenset({"memory_search", "schedule_task", "list_schedules"})
+
+
+@functools.lru_cache(maxsize=SAID_ONCE)  # said once per graph name, of the most recent
+def _without_harness_tools(name: str) -> None:
+    """Said when a graph built by hand, binding its tools as it is built, is wrapped with none
+    of the harness's tools bound: the harness never adds tools to a graph, so its model has no
+    memory, schedule or gateway tools unless the developer binds them."""
+    log.warning(
+        "the graph %s binds its own tools and none of the harness's: its model has no memory, "
+        "schedule or gateway MCP tools — bind await h.harness_tools() to its model and its "
+        "ToolNode where it is built, or build it with create_agent(..., "
+        "middleware=trellis.middleware())",
         name,
     )
 
