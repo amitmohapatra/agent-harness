@@ -70,7 +70,7 @@ from trellis.contracts import (
 )
 from trellis.harness import telemetry
 from trellis.harness.a2a import client as a2a_client
-from trellis.harness.agent import ABSTAIN_NOTES, ASKING
+from trellis.harness.agent import ABSTAIN, ASKING, GUIDANCE
 from trellis.harness.clients import bifrost
 from trellis.harness.credentials import Target
 from trellis.harness.events import WARNING
@@ -762,11 +762,11 @@ async def abstains(w: World) -> None:
     w.memory_service.top_confidence = 0.3  # under NARROW_FLOOR: no tool answers it for sure
     d = Desk()
     o = (await w.go([d.lookup()], [("lookup", {"topic": "contact"})])).succeeded()
-    note = ABSTAIN_NOTES["INSUFFICIENT"]
+    note = ABSTAIN["INSUFFICIENT"]
     if w.on:
         assert json.dumps(note)[1:-1] in w.said() or note in w.said(), "the note never arrived"
     else:
-        assert "## Memory" not in w.said()
+        assert json.dumps(note)[1:-1] not in w.said() and note not in w.said()
     assert o.answer == "Done. facts about contact"
 
 
@@ -782,9 +782,9 @@ async def asking_note(w: World) -> None:
     )
     if w.on or offered:
         assert json.dumps(ASKING)[1:-1] in w.said() or ASKING in w.said(), "no note arrived"
-        assert _first_said(w).count("## Asking the user") == 1, "said more than once"
+        assert _first_said(w).count(GUIDANCE.strip()) == 1, "said more than once"
     else:
-        assert "## Asking the user" not in w.said()
+        assert GUIDANCE.strip() not in w.said()
     assert o.answer == "Done. facts about contact"
 
 
@@ -795,7 +795,7 @@ async def asking_note_offered(w: World) -> None:
 
     o = (await w.go([ask_user(), Desk().lookup()], [("lookup", {"topic": "x"})])).succeeded()
     assert json.dumps(ASKING)[1:-1] in w.said() or ASKING in w.said(), "no note arrived"
-    assert _first_said(w).count("## Asking the user") == 1, "said more than once"
+    assert _first_said(w).count(GUIDANCE.strip()) == 1, "said more than once"
     assert o.answer == "Done. facts about x"
 
 

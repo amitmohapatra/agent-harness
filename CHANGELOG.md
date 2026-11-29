@@ -5,6 +5,18 @@ tested with are in [docs/versioning.md](docs/versioning.md).
 
 ## 0.7.0 — any provider: one route strategy, an auth strategy, a model's profile (unreleased)
 
+### Changed: one memory guidance block in place of nine notes
+
+- **How to use memory and when to ask is one block under one heading** (`## Using memory and
+  asking the user`, `agent.guidance`), where the notes were: what memory holds for the
+  question (nothing, part, or more to search for), memory as background, answering from its
+  entries, remembered rules with their date, an earlier request's values, a superseded rule,
+  and when to ask. Each sentence is the note's own, said once; which ones a context gets is
+  decided in one function from one table (`agent.WHEN`): the profile, memory entries, or a
+  model that searches memory itself. Before, four to five headings came from nine notes chosen
+  in seven places. Memory off, a model with a question tool gets the block with when to ask
+  alone, as it got that note.
+
 ### Added: a skill source given once reaches every adapter; with many skills, the request's first
 
 - **`h.wrap(..., skills=src)`, or `Harness(skills=src)` for every agent:** each adapter is told

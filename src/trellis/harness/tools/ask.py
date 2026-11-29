@@ -3,7 +3,7 @@ among ``options`` (several picks with ``multiple``, one of them ``recommended`` 
 a ``date``, a ``date_range`` or a ``number``, or several such values at once as one form
 (``fields``: each a :class:`Field`, its ``default`` a remembered value shown filled in) —
 through the run's own pause (``Runtime.ask``), and reads the answer as the call's result.
-When to ask at all is the harness's note with the memory context (``agent.ASKING``); the model
+When to ask at all is said in the harness's guidance block (``agent.guidance``); the model
 decides each question's shape.
 
 A run a person is known to read (``Runtime.attended``: a chat front end's) is offered it by

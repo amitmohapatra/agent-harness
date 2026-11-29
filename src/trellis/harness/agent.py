@@ -203,61 +203,167 @@ BLANK: Final = (
     "the message is blank (empty or whitespace only): there is nothing to answer, so no run is "
     "opened and nothing is sent to the model"
 )
-#: What the model is told when memory has nothing for the question (``evidence_status``
-#: INSUFFICIENT) or only part of it (INCOMPLETE): for what depends on the user's history, an
-#: honest "I don't know" instead of a confident guess the memory never held — one that names
-#: the detail it does not have and offers to look it up or to be told it, so the user knows
-#: what is missing and what to do next. Not when a hinted tool answers the question (its
-#: confidence at least :data:`NARROW_FLOOR`): told "do not guess", a weak model searched
+#: The one block of memory guidance a run is sent with its memory context — and, memory off,
+#: where its model has a question tool, with its context alone (``Agent.push``): its heading, and
+#: its sentences, each included where it holds (:func:`guidance`, the one place that decides).
+#: It says once what were nine notes in seven places.
+GUIDANCE: Final = "## Using memory and asking the user\n"
+#: What memory holds for the question when it holds nothing (``evidence_status`` INSUFFICIENT) or
+#: only part (INCOMPLETE): for what depends on the user's history, an honest "I don't know"
+#: instead of a confident guess the memory never held — one that names the detail it does not
+#: have and offers to look it up or to be told it. Not when a hinted tool answers the question
+#: (its confidence at least :data:`NARROW_FLOOR`): told "do not guess", a weak model searched
 #: memory in loops instead of calling it.
-ABSTAIN_NOTES: Final = {
+ABSTAIN: Final = {
     "INSUFFICIENT": (
-        "## Memory\nMemory holds nothing about this question. If the answer depends on "
-        "something the user told you before, do not guess: say which detail you do not "
-        "have, and offer to look it up or ask the user for it."
+        "Memory holds nothing about this question. If the answer depends on something the user "
+        "told you before, do not guess: say which detail you do not have, and offer to look it "
+        "up or ask the user for it."
     ),
     "INCOMPLETE": (
-        "## Memory\nMemory covers only part of this question, or someone else. Answer the "
-        "part it covers; for the rest, do not fill the gap: say which detail you do not "
-        "have, and offer to look it up or ask the user for it."
+        "Memory covers only part of this question, or someone else. Answer the part it covers; "
+        "for the rest, do not fill the gap: say which detail you do not have, and offer to look "
+        "it up or ask the user for it."
     ),
 }
-
-#: The memory service's search tool, and what the note says of it when the run offers it: a
-#: detail the user gave in an earlier conversation is there, and memory's context for this
-#: question does not reach it.
+#: The memory service's search tool, and where else to look when memory holds nothing or part,
+#: said only when the run offers it: a detail the user gave in an earlier conversation is there,
+#: and memory's context for this question does not reach it.
 SEARCH_TOOL: Final = "memory_search"
 EARLIER_CHATS: Final = (
     "It may be in one of the user's earlier conversations: search them first (memory_search "
     'with kinds ["message"]) before you say a detail is missing.'
 )
-#: What the model is told when memory holds something for the question and none of it is
-#: attached (``without=["recall"]``: the model searches memory itself): that there is
-#: something to find, and how. Not when memory holds nothing (the note above says so), and
-#: not when a hinted tool answers the question.
+#: What memory holds when it holds something for the question and none of it is attached
+#: (``without=["recall"]``: the model searches memory itself): that there is something to
+#: find, and how. In place of :data:`ABSTAIN`'s "part"; not when a hinted tool answers.
 ON_DEMAND: Final = (
-    "## Memory\nMemory holds more that bears on this request, and none of it is attached "
-    "here. When the answer depends on something the user said, decided or uploaded before, "
-    "search it first (memory_search: its kinds and options say what each gives) and answer "
-    "from what it returns. Do not guess what a search can tell you."
+    "Memory holds more that bears on this request, and none of it is attached here. When the "
+    "answer depends on something the user said, decided or uploaded before, search it first "
+    "(memory_search: its kinds and options say what each gives) and answer from what it "
+    "returns. Do not guess what a search can tell you."
 )
+#: What memory is, with any context that carries it (its entries or the profile, or entries the
+#: model searches for): what was true when it was said, checked with the agent's tools where it
+#: can have changed since — a stock figure, a status, a price.
+BACKGROUND: Final = (
+    "Memory is background from earlier conversations: what was true when it was said. For "
+    "anything that can change since (a figure, a status, a price, availability), check it with "
+    "your tools before you rely on it, and say which you used."
+)
+#: How to answer from memory entries, with a context that holds them (the service's
+#: ``## Memories``) or entries the model searches for. Without it a model with no reader prompt
+#: of its own stopped at the first entry, declined when the entries said it indirectly, and
+#: answered for the person asked about what another person had said. Measured on LoCoMo through
+#: this path (the service's context, these sentences, a neutral system prompt; 1,528 questions,
+#: the same memories): 0.828 -> 0.851 judged correct, 65 gained and 29 lost, every category up,
+#: and questions with a false premise unchanged (363 -> 365 of 446 declined or corrected).
+ANSWERING: Final = (
+    "Before you answer, go through every memory entry in your reasoning and note each one that "
+    "bears on the question, with its date and what it says: the answer is often spread over "
+    "several entries, so collect every item they hold. Then answer from what you noted: give "
+    "every item, with the names, dates and details the entries give. Answer from what the "
+    "entries say even when they are indirect or worded differently from the question. When they "
+    "do not state the answer but show enough about the person to choose, give the "
+    'best-supported answer and say it is an inference ("Likely: ..."). Say you do not know only '
+    "when no entry bears on the question, or when the entries give what is asked only to "
+    "someone else: then say you do not know it for the one asked and, in a few words, whose it "
+    "is, without answering for them. Work dates out from the entries' own dates."
+)
+#: A remembered rule, preference or value used and said with its date (memory dates each one,
+#: ``standing_rules``), with the profile that holds them (the service's ``## Profile``).
+DATED: Final = (
+    "When you use a remembered rule, preference or value from the profile, say which one and "
+    'the date it was said ("as CSV, as you said on 2026-10-15").'
+)
+#: The values of an earlier request, with a context that holds the profile or memory entries:
+#: what the user asked for in an earlier chat reaches a new one as an entry with no profile, and
+#: told nothing of it the model wrote with those values and said so after the write, the
+#: approval shown without a word of what was filled in ("Create a low-stock alert for SKU-00031
+#: too", 0 of 4 asked first).
+EARLIER_VALUES: Final = (
+    "Values the request leaves out that an earlier one of theirs had (their last alert, order or "
+    "report, 'as before'): ask once before you act, all of them in one question, each filled in "
+    "with the remembered value and where it is from; the values they gave now stand and are not "
+    "asked again. Confirm the same way a rule, preference or value said more than six months "
+    "ago, or one a tool shows was changed since."
+)
+#: A superseded rule asked about, with the profile that shows it.
+SUPERSEDED: Final = (
+    "A rule shown with 'earlier:' replaced that rule by its words, not by the user's say: ask "
+    "which holds (the newer recommended), unless they said to change it."
+)
+#: When and how the model asks its user, for every adapter and every topic, in every block: a
+#: "which one" is asked, never guessed or answered for each (as an app's own "ask which one is
+#: meant" says); else ask only when the model cannot find out itself, the choice is the user's
+#: and a wrong guess costs; otherwise act and say the assumption. The shape of each question is
+#: the model's: the app's own tool when one fits (AG-UI front-end tools), else its question tool
+#: (``ask_user``, Claude's and Kimi's ``AskUserQuestion``), else its reply. A risky action is
+#: never asked about here: governance asks for its approval.
+ASKING: Final = (
+    "Most turns ask nothing. When several things fit the user's words and they mean one (a "
+    "product, a person, a period), ask which one: do not pick one or answer for each. Otherwise "
+    "ask only when all three hold: your tools, memory and this chat cannot tell you; the choice "
+    "is the user's (a preference, a trade-off, scope, a conflict with something they have or a "
+    "rule they set, a missing value with no safe default); and a wrong guess costs (a different "
+    "result, money or time, hard to undo). Otherwise act, and say the assumption you made. Never "
+    "ask to confirm what their request or a rule already settles: approvals are asked for you.\n"
+    "One question (up to 4 related); never what they decided; nothing after 'just do it'. Ask "
+    "with the app's tool when one fits, else your question tool, else in your reply. An open "
+    "question has no options; options only for a few known choices, several picks only when "
+    "they combine; recommend one only for a reason (their earlier choice or newest instruction, "
+    "the safer choice for money, a delete or a send, the best by the data) and say why."
+)
+#: The headings the memory service renders its profile and its memory entries under: the
+#: parts of the context the block's sentences are about.
+PROFILE: Final = "## Profile\n"
+MEMORIES: Final = "## Memories\n"
 
 
-def memory_note(status: str, *, answered: bool, search: bool, recall: bool) -> str | None:
-    """What the model is told of memory beside its context, by the context's
-    ``evidence_status``: nothing when a hinted tool answers the question (``answered``) or
-    memory covers it and is attached; that memory holds nothing or only part
-    (:data:`ABSTAIN_NOTES`), with where else to look when the run offers the ``search`` tool
-    (:data:`EARLIER_CHATS`); and, where what memory ranks is left to the model (``recall``
-    false), that memory holds something to search for (:data:`ON_DEMAND`)."""
+def held(status: str, *, answered: bool, search: bool, recall: bool) -> str | None:
+    """What the block says memory holds for the question, by the context's ``evidence_status``:
+    nothing when a hinted tool answers the question (``answered``) or memory covers it and is
+    attached; that memory holds nothing or only part (:data:`ABSTAIN`), with where else to look
+    when the run offers the ``search`` tool (:data:`EARLIER_CHATS`); and, where what memory
+    ranks is left to the model (``recall`` false), that memory holds something to search for
+    (:data:`ON_DEMAND`)."""
     if answered:
         return None
     if not recall and status != "INSUFFICIENT":
         return ON_DEMAND
-    note = ABSTAIN_NOTES.get(status)
-    if note is not None and search:
-        return f"{note}\n{EARLIER_CHATS}"
-    return note
+    said = ABSTAIN.get(status)
+    if said is not None and search:
+        return f"{said} {EARLIER_CHATS}"
+    return said
+
+
+#: The block's sentences between what memory holds for the question and when to ask, each with
+#: what makes it hold (:func:`guidance`): the context holds the profile (``profile``) or memory
+#: entries (``entries``), or the model searches memory itself (``searched``: ``recall`` off, a
+#: status said).
+WHEN: Final = (
+    (BACKGROUND, ("profile", "entries", "searched")),
+    (ANSWERING, ("entries", "searched")),
+    (DATED, ("profile",)),
+    (EARLIER_VALUES, ("profile", "entries")),
+    (SUPERSEDED, ("profile",)),
+)
+
+
+def guidance(context: str | None, status: str | None = None, *, recall: bool = True) -> str | None:
+    """The one memory guidance block for a memory ``context`` (``None``: memory off): what memory
+    holds for the question (``status``: :func:`held`), the sentences of :data:`WHEN` that hold —
+    ``recall`` saying whether what memory ranks is attached, or the model searches for it — and
+    when to ask (:data:`ASKING`), always. ``None`` when no sentence holds."""
+    text = context or ""
+    holds = {
+        "profile": PROFILE in text,
+        "entries": MEMORIES in text,
+        "searched": not recall and status is not None,
+    }
+    middle = [sentence for sentence, needs in WHEN if any(holds[n] for n in needs)]
+    said = [part for part in (status, *middle, ASKING) if part]
+    return GUIDANCE + "\n".join(said) if said else None
 
 
 #: The memory service's line for what it holds of a question (its ``evidence_status``), last
@@ -265,136 +371,20 @@ def memory_note(status: str, *, answered: bool, search: bool, recall: bool) -> s
 STATUS: Final = "\n\n## Evidence status (long-term memory)\n"
 
 
-def told_once(context: str, note: str | None) -> str:
-    """``context`` without the memory service's status line when ``note`` says the same in
-    words (:func:`memory_note`): the status is said once, with what to do about it."""
-    if note is None or STATUS not in context:
+def told_once(context: str, status: str | None) -> str:
+    """``context`` without the memory service's status line when the block says the same in
+    words (``status``: :func:`held`): the status is said once, with what to do about it."""
+    if status is None or STATUS not in context:
         return context
     head, _, tail = context.rpartition(STATUS)
     rest = tail.split("\n\n", 1)
     return head + ("\n\n" + rest[1] if len(rest) > 1 else "")
 
 
-#: When and how the model asks its user, for every adapter and every topic, sent with every
-#: memory context (as the notes above) and, memory on or off, to every run whose model has a
-#: question tool (``Agent.push``), said once: a "which one" is asked, never guessed or answered for
-#: each (as an app's own "ask which one is meant" says); else ask only when the model cannot
-#: find out itself, the choice is the user's and a wrong guess costs; otherwise act and say the
-#: assumption. The shape of each question is the model's: the
-#: app's own tool when one fits (AG-UI front-end tools), else its question tool (``ask_user``,
-#: Claude's and Kimi's ``AskUserQuestion``), else its reply. A risky action is never asked
-#: about here: governance asks for its approval.
 #: How the line naming out-of-date tools starts (``snapshots.NOTE``): said once a context.
 _NOTE_START: Final = snapshots.NOTE.split("{", 1)[0]
 #: How the line of what the conversation still waits on begins (said once: ``waiting_noted``).
 _WAITING_START: Final = conversation.WAITING.split("{", 1)[0]
-ASKING: Final = (
-    "## Asking the user\n"
-    "Most turns ask nothing. When several things fit the user's words and they mean one (a "
-    "product, a person, a period), ask which one: do not pick one or answer for each. "
-    "Otherwise ask only when all three hold: your tools, memory and this chat cannot tell "
-    "you; the choice is the user's (a preference, a trade-off, scope, a conflict with "
-    "something they have or a rule they set, a missing value with no safe default); and a "
-    "wrong guess costs (a different result, money or time, hard to undo). Otherwise act, and "
-    "say the assumption you made. Never ask to confirm what their request or a rule already "
-    "settles: approvals are asked for you.\n"
-    "One question (up to 4 related); never what they decided; nothing after 'just do it'. "
-    "Ask with the app's tool when one fits, else your question tool, else in your reply. An "
-    "open question has no options; options only for a few known choices, several picks only "
-    "when they combine; recommend one only for a reason (their earlier choice or newest "
-    "instruction, the safer choice for money, a delete or a send, the best by the data) and "
-    "say why."
-)
-#: The values of an earlier request: the part of the note below that comes with the memory
-#: entries too (:data:`MEMORIES`). What the user asked for in an earlier chat reaches a new one
-#: as an entry with no profile, and told nothing of it the model wrote with those values and
-#: said so after the write, the approval shown without a word of what was filled in ("Create
-#: a low-stock alert for SKU-00031 too", 0 of 4 asked first).
-USING: Final = "## Using what you remember\n"
-EARLIER_VALUES: Final = (
-    "Values the request leaves out that an earlier one of theirs had (their last alert, "
-    "order or report, 'as before'): ask once before you act, all of them in one question, "
-    "each filled in with the remembered value and where it is from; the values they gave "
-    "now stand and are not asked again. Confirm the same way a rule, preference or value "
-    "said more than six months ago, or one a tool shows was changed since."
-)
-#: How to use the remembered rules, preferences and values (memory dates each one,
-#: ``standing_rules``), sent only with a context that has them (the service's profile, the
-#: ``## Profile`` heading it renders): a standing rule or preference used and said with its
-#: date; the values of an earlier request confirmed once before they are used again, filled
-#: in (``ask_user``'s ``fields``), as is anything old or changed since; a superseded rule
-#: asked about.
-REMEMBERED: Final = (
-    f"{USING}"
-    "When you use a remembered rule, preference or value from the profile, say which one and "
-    'the date it was said ("as CSV, as you said on 2026-10-15").\n'
-    f"{EARLIER_VALUES}\n"
-    "A rule shown with 'earlier:' replaced that rule by its words, not by the user's say: ask "
-    "which holds (the newer recommended), unless they said to change it."
-)
-#: The heading the memory service renders its profile under (rules, preferences, about the user).
-PROFILE: Final = "## Profile\n"
-
-
-#: The heading the memory service renders its memory entries under.
-MEMORIES: Final = "## Memories\n"
-#: What memory is, sent with any context that carries it (its entries or the profile): what
-#: was true when it was said, to be used where it bears on the request, and checked with the
-#: agent's tools where it can have changed since - a stock figure, a status, a price.
-BACKGROUND: Final = (
-    "## Memory is background\n"
-    "Memory is background from earlier conversations: what was true when it was said. For "
-    "anything that can change since (a figure, a status, a price, availability), check it "
-    "with your tools before you rely on it, and say which you used."
-)
-#: How to answer from the memory entries, sent only with a context that holds them (the
-#: service's ``## Memories`` heading). Without it a model with no reader prompt of its own
-#: stopped at the first entry, declined when the entries said it indirectly, and answered for
-#: the person asked about what another person had said. Measured on LoCoMo through this path
-#: (the service's context, these notes, a neutral system prompt; 1,528 questions, the same
-#: memories): 0.828 -> 0.851 judged correct, 65 gained and 29 lost, every category up, and
-#: questions with a false premise unchanged (363 -> 365 of 446 declined or corrected).
-ANSWERING: Final = (
-    "## Answering from memory\n"
-    "Before you answer, go through every memory entry in your reasoning and note each one "
-    "that bears on the question, with its date and what it says: the answer is often spread "
-    "over several entries, so collect every item they hold. Then answer from what you noted: "
-    "give every item, with the names, dates and details the entries give. Answer from what "
-    "the entries say even when they are indirect or worded differently from the question. "
-    "When they do not state the answer but show enough about the person to choose, give the "
-    'best-supported answer and say it is an inference ("Likely: ..."). Say you do not know '
-    "only when no entry bears on the question, or when the entries give what is asked only "
-    "to someone else: then say you do not know it for the one asked and, in a few words, "
-    "whose it is, without answering for them. Work dates out from the entries' own dates."
-)
-
-
-def background_note(context: str) -> str | None:
-    """The note on what memory is, for a context that carries memory."""
-    return BACKGROUND if MEMORIES in context or PROFILE in context else None
-
-
-def answering_note(context: str) -> str | None:
-    """The note on answering from memory entries, for a context that holds them."""
-    return ANSWERING if MEMORIES in context else None
-
-
-def reading_notes(context: str, *, recall: bool, note: str | None) -> tuple[str | None, ...]:
-    """What memory is and how to answer from its entries: for a context that carries them, and
-    for an agent told to search memory itself (``recall`` off, with a note telling it so),
-    which reads what it finds as it would read an attached context."""
-    if not recall and note is not None:
-        return BACKGROUND, ANSWERING
-    return background_note(context), answering_note(context)
-
-
-def asking_notes(context: str) -> str:
-    """The notes on asking a memory context gets: when to ask, always; how to use remembered
-    rules, preferences and values, with the profile that holds them; the values of an earlier
-    request alone, with memory entries and no profile."""
-    earlier = f"{USING}{EARLIER_VALUES}" if MEMORIES in context else ""
-    remembered = REMEMBERED if PROFILE in context else earlier
-    return f"{ASKING}\n\n{remembered}" if remembered and ASKING else ASKING
 
 
 def conversation_budget(window: int | None, *, holds: int, context: int) -> int | None:
@@ -1360,9 +1350,9 @@ class Agent:
         conversation's earlier turns (:meth:`recalled`) — and after it the front end's
         context and state (``frontend.rendered``), which take at most
         :data:`~trellis.harness.frontend.SHARE` of the context's token budget, the memory
-        context the rest; and when to ask (:data:`ASKING`) where the model has a question
-        tool (:meth:`offers_a_question`) and the memory context did not say it already —
-        once, memory on or off."""
+        context the rest; and, where the model has a question tool
+        (:meth:`offers_a_question`) and no memory context brought the guidance block, the block
+        with when to ask alone (:func:`guidance`) — once, memory on or off."""
         app, used = frontend.rendered(
             runtime.frontend, runtime.state, int(self.context_budget * frontend.SHARE)
         )
@@ -1375,9 +1365,10 @@ class Agent:
         await self.waiting_noted(runtime)
         if app:
             runtime.context = "\n\n".join(p for p in (runtime.pushed_context, app) if p)
-        if ASKING not in (runtime.pushed_context or "") and self.offers_a_question(runtime):
+        if GUIDANCE not in (runtime.pushed_context or "") and self.offers_a_question(runtime):
             # when to ask reaches the model wherever it has a question tool, memory or none
-            runtime.context = "\n\n".join(p for p in (runtime.pushed_context, ASKING) if p)
+            block = guidance(None)
+            runtime.context = "\n\n".join(p for p in (runtime.pushed_context, block) if p)
         return pushed
 
     async def earlier_noted(self, runtime: Runtime) -> None:
@@ -1551,33 +1542,31 @@ class Agent:
             runtime.offered = offered
         if stale and runtime.offered is not None:
             runtime.offered |= set(stale)  # a tool whose earlier values are out of date: again
-        status = pushed.evidence_status
-        runtime.evidence = status
+        evidence = pushed.evidence_status
+        runtime.evidence = evidence
         runtime.pushed = {
             "bundle_id": pushed.bundle_id,
             "memory_ids": pushed.memory_ids[:CITED_MAX],
         }
-        note = memory_note(
-            status,
+        status = held(
+            evidence,
             # a question a hinted tool answers is no question memory must answer
             answered=hints and best >= NARROW_FLOOR,
             search=SEARCH_TOOL in runtime.toolbox,
             recall=recall,
         )
         parts = (
-            told_once(pushed.rendered, note),
+            told_once(pushed.rendered, status),
             self.unwritten_said(runtime, pushed.rendered, on_its_way),
-            note,
             snapshots.note(stale),
-            *reading_notes(pushed.rendered, recall=recall, note=note),
-            asking_notes(pushed.rendered),
+            guidance(pushed.rendered, status, recall=recall),
         )
         rendered = "\n\n".join(part for part in parts if part)
         runtime.context = rendered or None
         runtime.past_results = query.past_refs(pushed.rendered)
         runtime.events.emit(
             RunEventType.CONTEXT_LOADED,
-            data={"chars": len(rendered), "evidence_status": status},
+            data={"chars": len(rendered), "evidence_status": evidence},
         )
         return pushed
 

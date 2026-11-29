@@ -121,11 +121,11 @@ agent = h.wrap(graph, id="inventory", without=["recall"])
 | the conversation (or its replay), the thread's summary | pushed | pushed |
 | learned skills, tool hints | pushed | pushed |
 | memories, document passages, graph facts, earlier conversations' answers | pushed | searched for by the model: `memory_search` |
-| what the model is told beside the context | nothing, or that memory holds nothing / only part | that memory holds more to search for, or that it holds nothing |
+| what the guidance block says memory holds (`agent.guidance`) | nothing, or that memory holds nothing / only part | that memory holds more to search for, or that it holds nothing |
 
 The memory service still says whether it holds something for the request
-(`evidence_status`), so the note is only there when a search is worth making, and it is left
-out when a confidently hinted tool answers the question. `memory_search` is never narrowed
+(`evidence_status`), so the block's sentence on it is only there when a search is worth
+making, and it is left out when a confidently hinted tool answers the question. `memory_search` is never narrowed
 away. A run whose memory service offers no `memory_search` gets the default push whatever it
 left out: recall is left to the model only where the model can search. Sub-agents' and
 helpers' own contexts are pushed as before. The cost of this choice is that an old memory

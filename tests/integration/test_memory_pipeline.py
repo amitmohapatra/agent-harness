@@ -32,11 +32,15 @@ from trellis import Harness, ReAct, Runtime, Settings, tool
 from trellis.contracts import ConfigurationError, RunEventType, RunStatus
 from trellis.harness import budget, snapshots, telemetry
 from trellis.harness.agent import (
+    ABSTAIN,
     ANSWERING,
     ASKING,
     BACKGROUND,
+    DATED,
     EARLIER_VALUES,
-    REMEMBERED,
+    GUIDANCE,
+    ON_DEMAND,
+    SUPERSEDED,
 )
 from trellis.harness.clients.bifrost import CODE_MODE_TOOLS, Gateway
 from trellis.harness.clients.memory import recorded_output
@@ -156,6 +160,26 @@ async def test_push_sends_the_context_with_the_question(
     assert memory_service.named("tool_hints") == []
 
 
+async def test_a_run_carries_exactly_one_memory_guidance_block(
+    memory_harness: Harness, memory_service: FakeMemoryService
+) -> None:
+    """Beside the service's context the harness says how to use memory and when to ask in one
+    block under one heading: nine notes under four headings said it before, chosen in seven
+    places."""
+    memory_service.evidence_status = "INCOMPLETE"
+    memory_service.context_text = (
+        "## Profile\n### rules\n- Reports as CSV (said 2026-10-15)\n\n"
+        "## Memories\n- [m1] 2026-10-15 (Thu), ada: Send me reports as CSV."
+    )
+    model = ScriptedChat(["done"])
+    agent = memory_harness.wrap(ReAct(system_prompt="s", model=model), id="one")
+    result = await agent.run("send the report", user="u")
+    assert result.status is RunStatus.SUCCESS, result.error
+    harness_said = pushed(model.requests[0]).split(memory_service.context_text, 1)[1]
+    headings = [line for line in harness_said.splitlines() if line.startswith("## ")]
+    assert headings == [GUIDANCE.strip()]
+
+
 @pytest.mark.parametrize("profile", [False, True])
 async def test_the_note_on_remembered_values_comes_only_with_a_profile(
     memory_harness: Harness, memory_service: FakeMemoryService, profile: bool
@@ -171,7 +195,8 @@ async def test_the_note_on_remembered_values_comes_only_with_a_profile(
     assert result.status is RunStatus.SUCCESS, result.error
     sent = pushed(model.requests[0])
     assert ASKING in sent
-    assert (REMEMBERED in sent) is profile
+    assert (DATED in sent) is profile and (SUPERSEDED in sent) is profile
+    assert (EARLIER_VALUES in sent) is profile  # no profile, no entries: none to ask about
     assert with_note(memory_service.context_text) in sent  # the helper the tests share
 
 
@@ -193,9 +218,9 @@ async def test_values_of_an_earlier_request_are_asked_about_when_memory_entries_
     result = await agent.run("Create a low-stock alert for SKU-00031 too.", user="u")
     assert result.status is RunStatus.SUCCESS, result.error
     sent = pushed(model.requests[0])
-    assert EARLIER_VALUES in sent and EARLIER_VALUES in REMEMBERED
-    assert REMEMBERED not in sent
-    assert sent.index(ASKING) < sent.index(EARLIER_VALUES)
+    assert EARLIER_VALUES in sent
+    assert DATED not in sent and SUPERSEDED not in sent
+    assert sent.index(EARLIER_VALUES) < sent.index(ASKING)
     assert with_note(memory_service.context_text) in sent  # the helper the tests share
 
 
@@ -217,6 +242,7 @@ async def test_the_note_on_answering_from_memory_comes_only_with_memories(
     assert (ANSWERING in sent) is memories
     if memories:
         assert sent.index(held) < sent.index(ANSWERING) < sent.index(ASKING)
+    assert sent.count(GUIDANCE) == 1
     assert with_note(memory_service.context_text) in sent  # the helper the tests share
 
 
@@ -244,6 +270,7 @@ async def test_memory_is_said_to_be_background_to_check_before_use(
     assert (BACKGROUND in sent) is background
     if background:
         assert sent.index(context) < sent.index(BACKGROUND) < sent.index(ASKING)
+    assert sent.count(GUIDANCE) == 1
     assert with_note(memory_service.context_text) in sent  # the helper the tests share
 
 
@@ -387,7 +414,7 @@ async def test_a_hint_exactly_at_the_floor_narrows_and_one_just_below_does_not(
     offered = [t["function"]["name"] for t in model.requests[0]["tools"]]
     everything = sorted([f"t{i}" for i in range(6)] + list(MEMORY_TOOLS))
     assert offered == (sorted(["t3", *MEMORY_TOOLS]) if narrows else everything)
-    noted = "## Memory" in pushed(model.requests[0])
+    noted = ABSTAIN["INSUFFICIENT"] in pushed(model.requests[0])
     assert noted is not narrows
 
 
@@ -1225,7 +1252,7 @@ async def test_the_model_is_told_when_memory_has_nothing_to_go_on(
     system = pushed(model.requests[0])
     assert system.startswith(ASKED_WITH.split("{context}")[0] + memory_service.context_text)
     if note is None:
-        assert "## Memory" not in system
+        assert all(said not in system for said in ABSTAIN.values())
     else:
         assert note in system
         assert "say which detail you do not have" in system
@@ -1244,7 +1271,7 @@ async def test_no_abstain_note_when_a_hinted_tool_answers_the_question(
     model = ScriptedChat(["done"])
     agent = arm(memory_harness.wrap(ReAct(system_prompt="s", model=model), id="n"), many(6))
     await agent.run("what is the daily meal allowance", user="u")
-    assert "## Memory" not in pushed(model.requests[0])
+    assert ABSTAIN["INSUFFICIENT"] not in pushed(model.requests[0])
 
 
 async def test_nothing_in_memory_sends_the_model_to_the_users_earlier_conversations(
@@ -1302,7 +1329,7 @@ async def test_without_recall_memory_is_asked_for_what_stands_and_the_model_sear
     [asked] = memory_service.named("context")
     assert asked.body["recall"] is False
     system = pushed(model.requests[0])
-    assert note in system and system.count("## Memory\n") == 1
+    assert note in system and system.count(GUIDANCE) == 1
     if status == "INSUFFICIENT":
         assert "search them first (memory_search" in system
     else:
@@ -1323,7 +1350,7 @@ async def test_an_agent_that_searches_on_demand_is_told_how_to_read_what_it_find
     )
     await agent.run("Which concerts has Caroline been to?", user="u1")
     system = pushed(model.requests[0])
-    assert "## Memory is background" in system and "## Answering from memory" in system
+    assert BACKGROUND in system and ANSWERING in system
     assert "without answering for them" in system
 
 
@@ -1336,7 +1363,7 @@ async def test_recall_is_attached_unless_a_run_or_its_agent_says_otherwise(
     agent = memory_harness.wrap(ReAct(system_prompt="You help.", model=model), id="r")
     await agent.run("Which stores are short of the tote?", user="u1")
     assert "recall" not in memory_service.named("context")[-1].body
-    assert "## Memory" not in pushed(model.requests[0])
+    assert ON_DEMAND not in pushed(model.requests[0])
     await agent.run("And of the cardigan?", user="u1", without=["recall"])
     assert memory_service.named("context")[-1].body["recall"] is False
     assert "Memory holds more" in pushed(model.requests[-1])
@@ -1372,7 +1399,7 @@ async def test_no_search_note_when_a_hinted_tool_answers_the_question(
     )
     await agent.run("what is the daily meal allowance", user="u")
     assert memory_service.named("context")[-1].body["recall"] is False
-    assert "## Memory" not in pushed(model.requests[0])
+    assert ON_DEMAND not in pushed(model.requests[0])
 
 
 async def test_a_document_added_for_a_user_is_uploaded_in_their_scope_and_indexed(
