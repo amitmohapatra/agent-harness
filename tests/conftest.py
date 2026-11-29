@@ -1,8 +1,12 @@
 """Shared fixtures: a harness with nothing configured (in-process runs, memory off), and one
-whose memory service is the in-process fake."""
+whose memory service is the in-process fake; and ``TEST_SHARD=i/n``, which runs the i-th of n
+shards of whatever the command line selects (by a stable hash of each test's id), so CI can
+split a suite across jobs: every test is in exactly one shard (``scripts/check_shards.py``)."""
 
 from __future__ import annotations
 
+import os
+import zlib
 from collections.abc import AsyncIterator, Callable, Iterator
 from types import SimpleNamespace
 from typing import Any
@@ -22,6 +26,26 @@ from trellis.harness import agent as agent_module
 from trellis.harness import evals, telemetry
 
 set_tracing_disabled(True)
+
+
+def shard_of(node_id: str, shards: int) -> int:
+    return zlib.crc32(node_id.encode()) % shards + 1
+
+
+def pytest_collection_modifyitems(config: pytest.Config, items: list[pytest.Item]) -> None:
+    chosen = os.environ.get("TEST_SHARD", "").strip()
+    if not chosen:
+        return
+    index, _, total = chosen.partition("/")
+    which, shards = int(index), int(total)
+    if not 1 <= which <= shards:
+        raise pytest.UsageError(f"TEST_SHARD={chosen}: i/n with 1 <= i <= n")
+    kept, dropped = [], []
+    for item in items:
+        (kept if shard_of(item.nodeid, shards) == which else dropped).append(item)
+    if dropped:
+        config.hook.pytest_deselected(items=dropped)
+        items[:] = kept
 
 
 @pytest.fixture(autouse=True)
