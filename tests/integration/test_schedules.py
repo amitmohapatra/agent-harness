@@ -1252,7 +1252,9 @@ async def test_a_one_time_schedule_that_fired_offers_no_next_run_and_never_fires
             assert done is not None and done.status is RunStatus.SUCCESS, done
             assert not local(h)._schedules  # ended by its run
         else:
-            local(h)._expire_interrupts(waits.awaiting.deadline + timedelta(minutes=1))
+            deadline = waits.awaiting.deadline
+            assert deadline is not None, waits.awaiting  # a wait nobody answers ends
+            local(h)._expire_interrupts(deadline + timedelta(minutes=1))
         local(h)._fire_due(schedule.next_fire_at + timedelta(days=366))  # a year on
         assert await h.worker([agent]).run_once() is False  # no second run
 
