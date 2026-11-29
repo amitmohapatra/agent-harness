@@ -17,6 +17,7 @@ from tests.support.chat_model import ScriptedChatModel, StreamingChatModel
 from tests.support.memory import MEMORY_TOOLS, FakeMemoryService, pushed
 from trellis import Harness, current, middleware, tool
 from trellis.contracts import ConfigurationError, Option, RunEventType, RunStatus
+from trellis.harness import chats
 from trellis.harness.harness import LOCAL_TENANT
 from trellis.harness.history import ASKED_WITH
 from trellis.harness.identity import conversation_key
@@ -290,7 +291,9 @@ async def test_a_graph_built_by_hand_pulls_from_memory_with_memory_tools(
     agent = memory_harness.wrap(graph.compile(), id="by-hand")
     result = await agent.run("where is a?", user="u1", thread="t1")
     assert result.answer == "aisle 4"
-    [pulled] = memory_service.named("call_agent_tool")
+    # the model's own search (the harness reads the user's newest messages by time first)
+    calls = memory_service.named("call_agent_tool")
+    [pulled] = [c for c in calls if c.body["args"]["query"] != chats.LAST_SAID]
     assert pulled.path["name"] == "memory_search"
     assert pulled.scope["user_id"] == "u1" and pulled.scope["agent_run_id"] == result.run_id
     await memory_harness.writes.drain()

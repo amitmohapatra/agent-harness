@@ -577,6 +577,7 @@ async def test_the_todo_list_stays_in_view_when_the_turns_that_wrote_it_do_not(
     assert len(unseen) >= (8 if small else 1)
     for seen in unseen:  # said at the start of the turn's question, the instructions as ever
         shown = [m.text for m in seen if isinstance(m, HumanMessage)][-1]
+        shown = shown.rpartition("</memory_context>")[2]  # after the run's context (``chats``)
         assert shown.startswith("Your todo list (write_todos), as you last wrote it:")
         assert "- [completed] check monday tides\n- [pending] check sunday tides" in shown
         assert "check sunday" not in seen[0].text

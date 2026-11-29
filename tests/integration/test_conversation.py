@@ -26,7 +26,7 @@ from tests.support.planned import PlannedChat
 from tests.support.today import dated
 from trellis import Harness, ReAct, Runtime, Settings, tool
 from trellis.contracts import ConfigurationError, RunEventType, RunStatus
-from trellis.harness import conversation, snapshots
+from trellis.harness import chats, conversation, snapshots
 from trellis.harness.bounded import LRU
 from trellis.harness.conversation import (
     Mode,
@@ -152,12 +152,14 @@ async def test_with_memory_off_react_replays_an_earlier_turns_tool_results(
     assert roles[1:] == ["user", "assistant", "tool", "assistant", "user"], roles
     # and the question says so, after it, as a thread the framework keeps is told it: without
     # it a model took an on-hand count of the turn before as an input of the next turn's
-    # formula (``freshness-03``, wrong in 4 of 5 runs); the note is all the context there is
-    [asked] = model.requests[-1]["messages"][-1]["content"]
+    # formula (``freshness-03``, wrong in 4 of 5 runs); before it, the earlier turns' times
+    # and steps (``chats``) are all the context there is
+    told_first, asked = model.requests[-1]["messages"][-1]["content"]
+    assert chats.HEADING in told_first["text"] and "supplier(sku=" in told_first["text"]
     note = snapshots.NOTE.format(tools="supplier")
     assert asked["text"] == f"Why is its lead time so long?\n\n{note}"
     # a turn with no out-of-date result is sent what it was: its question, as asked
-    assert model.requests[0]["messages"][-1]["content"] == "Who supplies NV-1?"
+    assert model.requests[0]["messages"][-1]["content"][-1]["text"] == "Who supplies NV-1?"
     other = await agent.run("Why so long?", user="bob", thread=THREAD)
     assert other.status is RunStatus.SUCCESS
     assert "21 days" not in json.dumps(model.requests[-1]["messages"])  # another user's chat
@@ -253,9 +255,11 @@ async def test_a_function_reads_the_earlier_turns_as_its_history(harness: Harnes
     await agent.run("The locker code is 4242.", user="ada", thread=THREAD)
     await agent.run("What is the locker code?", user="ada", thread=THREAD)
     await agent.run("alone", user="ada")  # no conversation: no history
-    (first, _), (second, context), (alone, _) = given
-    assert first is None and alone is None and context is None
+    (first, _), (second, context), (alone, alone_context) = given
+    assert first is None and alone is None and alone_context is None
     assert second is not None
+    # its context says when the earlier turn was asked (``chats``), and no more
+    assert context is not None and context.startswith(chats.HEADING) and "4242." in context
     assert [(s.role, s.content) for s in second] == [
         (Speaker.USER, "The locker code is 4242."),
         (Speaker.ASSISTANT, "noted: The locker code is 4242."),
@@ -598,7 +602,11 @@ async def test_a_steer_the_working_run_never_takes_runs_as_its_own_turn(
     assert a.status is RunStatus.SUCCESS and b.status is RunStatus.SUCCESS
     # no model call after the message came: the first run did not take it, so it ran itself,
     # its question the last the model was asked, the earlier turn before it
-    said = [m["content"] for m in model.requests[-1]["messages"] if m["role"] == "user"]
+    said = [
+        c if isinstance(c := m["content"], str) else c[-1]["text"]  # the context comes first
+        for m in model.requests[-1]["messages"]
+        if m["role"] == "user"
+    ]
     assert said == ["Look it up.", "Also say hello."]
     assert len(model.requests) == 2
 

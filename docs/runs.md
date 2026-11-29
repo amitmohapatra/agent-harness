@@ -367,6 +367,25 @@ results cleared first, `read_file` reads one back). The transcripts are
 kept with the conversation's saved results (`agent.results`, in this process); a turn another
 process ran, or one with no window known, is its question and answer.
 
+## Where a message stands among the user's chats
+
+Every run of a conversation, on every adapter, memory on or off, is told under
+`## This conversation` (`trellis.harness.chats`):
+
+* on the conversation's **first message**, that it is the first, and the last message the user
+  said in their previous conversation with its day and minute in the user's zone, from
+  memory's messages by time. Only the asking user's own conversations, in their tenant. With
+  memory off each conversation sees only itself: the run is told the user's other
+  conversations cannot be read, and says so if asked;
+* on a **later message with memory off**, each earlier turn (the newest 10): its question,
+  when it was asked, and its tool calls with how each ended — from the run's journal where it
+  ran in this process, else from its event log in agent-runs. With memory on, memory's
+  context carries the conversation and the steps behind its answers.
+
+So "what was my previous question?", "is this my first question here?", "when did I ask
+that?" and "what steps did you follow?" are answered from what was recorded, never from a
+guess about the question's words.
+
 ## A Claude or ACP session across turns
 
 A conversation's turn on the Claude Agent SDK or an ACP agent (Kimi) continues the session its

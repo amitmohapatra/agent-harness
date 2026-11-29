@@ -1093,9 +1093,11 @@ async def test_kimi_runs_its_own_sub_agents_together_and_the_harness_tools_one_b
 
 
 def _said_last(body: dict[str, Any]) -> str:
-    """What the request's last user message says (not a reminder Kimi put before it)."""
+    """What the request's last user message says (not a reminder Kimi put before it, nor the
+    run's context sent with it, which quotes the conversation's earlier turns: ``chats``)."""
     users = [text_of(m.get("content")) for m in body["messages"] if m.get("role") == "user"]
-    return [u for u in users if not u.startswith("<system-reminder>")][-1]
+    last = [u for u in users if not u.startswith("<system-reminder>")][-1]
+    return last.rpartition("</memory_context>")[2].strip()
 
 
 def _backgrounded(sub: Any) -> Any:
@@ -1273,7 +1275,11 @@ def _waits_for_its_command(gate: Path) -> Any:
 
     def turn(body: dict[str, Any]) -> Any:
         messages = body["messages"]
-        said = [unreminded(text_of(m.get("content"))) for m in messages]
+        # each message's own words: not the run's context sent with a prompt (``chats``)
+        said = [
+            unreminded(text_of(m.get("content"))).rpartition("</memory_context>")[2]
+            for m in messages
+        ]
         asked = [
             i for i, m in enumerate(messages) if m["role"] == "user" and _PROMPT.search(said[i])
         ]

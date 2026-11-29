@@ -25,7 +25,7 @@ from trellis.harness.adapters.base import (
     ToolFormat,
     no_options,
 )
-from trellis.harness.history import Said, Speaker
+from trellis.harness.history import Said
 from trellis.harness.journal import Pending
 
 
@@ -79,12 +79,8 @@ class FunctionAdapter(Keeps):
         yield Output(await target(native_input, run.runtime))
 
     def extract(self, target: Any, output: Any) -> Extracted:
-        return Extracted(
-            answer=output,
-            transcript=[Said(Speaker.ASSISTANT, output)]
-            if isinstance(output, str) and output
-            else [],
-        )
+        # no transcript of its own: the run's is the calls its journal ran, then its answer
+        return Extracted(answer=output)
 
     def resume_input(
         self,
