@@ -1463,6 +1463,11 @@ class FigureChecks(logging.Handler):
                 FIGURE_CHECKS[found[1]] = FIGURE_CHECKS.get(found[1], 0) + int(found[2])
 
 
+def _memory_calls(row: Mapping[str, Any]) -> list[dict[str, Any]]:
+    """Memory's context calls of a turn's run: the row's own, else noted by its run id."""
+    return list(row.get("memory_calls") or cx.MEMORY_CALLS.get(str(row.get("run_id")), ()))
+
+
 def _verdict_of(row: Mapping[str, Any], verdict: fr.Verdict | None) -> dict[str, Any]:
     """A turn's verdict, unless its run was left waiting on a question: that is the set's
     fault (it did not answer as the user would), never the cell's."""
@@ -1530,10 +1535,8 @@ def turn_row(
         "paused": list(row.get("paused") or ()),
         # every warning the run gave; whether memory's context arrived (memory on)
         "warnings": list(row.get("warnings") or ()),
-        "memory_calls": list(row.get("memory_calls") or ()),
-        "memory_context": _memory_context(
-            cell.memory, row.get("warnings") or (), row.get("memory_calls") or ()
-        ),
+        "memory_calls": _memory_calls(row),
+        "memory_context": _memory_context(cell.memory, row.get("warnings") or (), _memory_calls(row)),
         **_verdict_of(row, verdict),
         "input_tokens": row.get("input_tokens", 0),
         "output_tokens": row.get("output_tokens", 0),
@@ -2697,6 +2700,7 @@ async def run_flows(
             "output_tokens": captured.output_tokens - before[1],
             "model_calls": captured.calls - before[2],
             "seconds": round(time.monotonic() - began, 3), "started": started,
+            "run_id": result.run_id,
         }  # fmt: skip
         records.append(fr.Record(
             answer=row["answer"] or "", calls=_calls(row["calls"]), native=tuple(row["native"]),
@@ -3552,6 +3556,7 @@ async def run_platform(
             "output_tokens": captured.output_tokens - before[1],
             "model_calls": captured.calls - before[2],
             "seconds": round(time.monotonic() - began, 3), "started": started,
+            "run_id": result.run_id,
         }  # fmt: skip
         records.append(fr.Record(
             answer=row["answer"] or "", calls=_calls(row["calls"]), native=tuple(row["native"]),
@@ -3842,7 +3847,8 @@ async def run_background(
     def row_of(step: Step, result: Any, verdict: fr.Verdict | None, n: int) -> dict[str, Any]:
         return turn_row(cell, "background", n, step,
                         {"answer": cx.said_by(result), "status": result.status.value,
-                         "calls": trace.of(result.run_id)}, verdict, price, step.text, None)  # fmt: skip
+                         "calls": trace.of(result.run_id), "run_id": result.run_id},
+                        verdict, price, step.text, None)  # fmt: skip
 
     captured: cx.Captured | cx.Accounted = cx.Captured(spend)
     with runner.metered(captured, adapter=cell.adapter):
@@ -4728,7 +4734,13 @@ async def bench(args: argparse.Namespace) -> dict[str, Any]:
             if spend.reached:
                 break
     finally:
-        await h.aclose()
+        try:
+            await h.aclose()
+        except Exception as exc:  # the harness's own shutdown failing: said, the rows stand
+            closed_with = f"{type(exc).__name__}: {exc}"[:300]
+            args.progress(f"the harness's close raised {closed_with}")
+            for d in done:
+                d["closed_with"] = closed_with
         if args.scripted:
             await cx.scripted_detached()
     report = {
