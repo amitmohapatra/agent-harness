@@ -5,33 +5,19 @@ tested with are in [docs/versioning.md](docs/versioning.md).
 
 ## 0.7.0 — any provider: one route strategy, an auth strategy, a model's profile (unreleased)
 
-### Fixed: with memory off, a long chat keeps every turn its window holds, not the last 10
+### Fixed: a quantity a tool returned between 1900 and 2099 backs the answer that restates it
 
-- **The run store's earlier turns are bounded by size, never by a count.** With memory off, a
-  chat on `ReAct`, on `ReAct` with a Deep Agents capability and on an OpenAI agent without a
-  `session` forgot its own turns after 10 (`conversation.EARLIER_RUNS`, removed): 14 to 20
-  turns after a freight quote the model said it had sent none, on a 6,600-token request. Now
-  the replay is as many turns as the conversation's budget holds (`Agent.conversation_budget`;
-  `conversation.EARLIER_TOKENS`, 16,000 tokens, where the window is not known): the newest
-  always, no gap, the oldest off first ([ADR 0005](docs/adr/0005-conversations-across-runs.md#amendment-2026-11-29-the-replay-is-bounded-by-size-not-turns)).
-- **The run store is listed past its first page:** 50 runs at a time per ending, until the
-  budget is spent or the conversation's start (at most 20 pages, `EARLIER_PAGES`); each run is
-  read once per agent. A turn of a 100-turn chat lists 4 pages and reads 1 run (the previous
-  turn's); in a new process, 5 pages and the chat's 100 runs once.
-- **A graph that summarizes its own turns is not set off by the replay:** `ReAct` with a Deep
-  Agents capability, and a Deep Agents graph of your own, summarize from 85% of the window.
-  The budget now counts a graph's own tools wherever the harness holds none of them back (a
-  graph without its middleware, or `ReAct` that summarizes: Deep Agents' file, planning and
-  helper tools, in no toolbox of the run) and, with memory off, keeps out the whole pushed
-  context's budget, in whose memory part `## This conversation` says the newest earlier turns
-  that fit (`chats.facts_budget`); what the front end's context and the facts leave of it
-  unused goes to the newest turns whole (`Agent.unused_context`). Left uncounted, either made a long chat spend a summary call on every
-  turn (scripted, 32,000-token window: from the 68th turn of 250-token turns on `ReAct`, the
-  79th on a graph of your own, from the 110th of 100-token turns); now one model call a turn,
-  on plain `ReAct` and the OpenAI Agents adapter too.
-  `held` and `## This conversation` read the turns the replay holds (`conversation.ended`). Three tests that stated the old rule
-  now state the new one: a burst's turns see the newest 10 (here and live), and a long chat's
-  facts list 10.
+A stock lookup whose tool returned `{"on_hand": 1985}` and whose answer said "1,985 units" was
+sent back as stating a figure nothing backs, on ReAct, ReAct on Deep Agents and Deep Agents (6
+of 6 cells): the model ran a shell command to "compute" 1,985 and answered again, two model
+calls more and an answer that apologised for the first. The figure check
+(`trellis.harness.figures`) skipped a year in what the model was given as it does in the
+answer, so the tool's bare 1985 was read as a year and dropped, while the answer's "1,985" is
+no year and was checked. A year is now skipped in the answer only: a number the model was given
+is held whatever it looks like, as "1,985", "1985", "1.99 thousand" or "£2,024.50" from
+`2024.5`. An answer's year ("in 2024") is still no figure, and a year-like figure nothing given
+states is still named. A date's, a clock time's, an id's and a version's digits back no figure
+of the answer, as before.
 
 ### Fixed: a read of a kept result is a step of the run; a graph built by hand gets the readers
 
@@ -81,6 +67,34 @@ every adapter, memory on or off (`trellis.harness.chats`):
   answered in another process came back as its question and answer only, and no turn had a
   time. With memory on, memory's context carries the conversation and its run record, as
   before.
+
+### Fixed: with memory off, a long chat keeps every turn its window holds, not the last 10
+
+- **The run store's earlier turns are bounded by size, never by a count.** With memory off, a
+  chat on `ReAct`, on `ReAct` with a Deep Agents capability and on an OpenAI agent without a
+  `session` forgot its own turns after 10 (`conversation.EARLIER_RUNS`, removed): 14 to 20
+  turns after a freight quote the model said it had sent none, on a 6,600-token request. Now
+  the replay is as many turns as the conversation's budget holds (`Agent.conversation_budget`;
+  `conversation.EARLIER_TOKENS`, 16,000 tokens, where the window is not known): the newest
+  always, no gap, the oldest off first ([ADR 0005](docs/adr/0005-conversations-across-runs.md#amendment-2026-11-29-the-replay-is-bounded-by-size-not-turns)).
+- **The run store is listed past its first page:** 50 runs at a time per ending, until the
+  budget is spent or the conversation's start (at most 20 pages, `EARLIER_PAGES`); each run is
+  read once per agent. A turn of a 100-turn chat lists 4 pages and reads 1 run (the previous
+  turn's); in a new process, 5 pages and the chat's 100 runs once.
+- **A graph that summarizes its own turns is not set off by the replay:** `ReAct` with a Deep
+  Agents capability, and a Deep Agents graph of your own, summarize from 85% of the window.
+  The budget now counts a graph's own tools wherever the harness holds none of them back (a
+  graph without its middleware, or `ReAct` that summarizes: Deep Agents' file, planning and
+  helper tools, in no toolbox of the run) and, with memory off, keeps out the whole pushed
+  context's budget, in whose memory part `## This conversation` says the newest earlier turns
+  that fit (`chats.facts_budget`); what the front end's context and the facts leave of it
+  unused goes to the newest turns whole (`Agent.unused_context`). Left uncounted, either made
+  a long chat spend a summary call on every turn (scripted, 32,000-token window: from the
+  68th turn of 250-token turns on `ReAct`, the 79th on a graph of your own, from the 110th of
+  100-token turns); now one model call a turn, on plain `ReAct` and the OpenAI Agents adapter
+  too. `held` and `## This conversation` read the turns the replay holds
+  (`conversation.ended`). Three tests that stated the old rule now state the new one: a
+  burst's turns see the newest 10 (here and live), and a long chat's facts list 10.
 
 ### Added: `trellis doctor` says when the memory service is recall-only
 
