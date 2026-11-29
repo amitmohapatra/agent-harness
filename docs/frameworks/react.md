@@ -690,7 +690,7 @@ agent = h.wrap(ReAct("You help.", "provider/model", subagents=[optimizer]), id="
 * **Earlier results** — with memory on, a later turn's history holds the earlier calls and
   their results. A start's, an update's and a cancel's are left as they were said (the record
   of what was done: nothing advises starting again); a status and the list are values that
-  change, and an earlier one is marked out of date.
+  change, and an earlier one is marked as read in an earlier turn, possibly changed since.
 * **Your own graph** — the same holds for a graph you build with `middleware()` and no
   checkpointer: `create_deep_agent(..., subagents=[optimizer], middleware=middleware())`, or
   LangChain's `create_agent` with `middleware=[*middleware(), AsyncSubAgentMiddleware(...)]`

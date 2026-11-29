@@ -175,7 +175,7 @@ async def test_a_live_value_past_its_max_age_is_fetched_again(
     asked = model.requests[2]  # the second turn's first request
     [told] = replayed(asked)
     assert told.endswith("40") and "2026-10-30" not in told  # the fetch time: the run record's
-    assert ("out of date" in told) is stale
+    assert told.startswith(snapshots.STALE.format(tool="get_stock")) is stale
     # said after the question, not in the context before it (``snapshots.parted``)
     assert (str(snapshots.note(["get_stock"])) in question(asked)) is stale
     assert snapshots.NOTE.split("{", 1)[0] not in context(asked)

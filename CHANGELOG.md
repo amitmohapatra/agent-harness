@@ -208,7 +208,10 @@ an earlier turn, were current when fetched, and come from a tool whose values ca
 line now says just that ("The values bin_count returned in earlier turns were current when
 fetched and may have changed since.", `snapshots.NOTE`), and so does the mark on such a result in
 a thread the framework keeps (`snapshots.EARLIER`); neither tells the model to call a tool again,
-and the tool stays offered. `list_skills` and `load_skill` (a run
+and the tool stays offered. In those runs the mark was memory's replay stamp, which the run
+store's replay uses too (`snapshots.STALE`: "[out of date: call bin_count again for the current
+value]"); it now says the same as the others ("[bin_count's result from an earlier turn: current
+when fetched; it may have changed since]"), and `EARLIER` is the same words. `list_skills` and `load_skill` (a run
 reads the skills it pinned), `ask_user` (what the user answered) and `read_file` and
 `query_result` reading a kept result declared nothing, so they were live: they now declare
 `freshness="static"`, and their earlier results are sent as they were and named in no line. A

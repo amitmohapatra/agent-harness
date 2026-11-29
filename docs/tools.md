@@ -401,12 +401,12 @@ Where memory owns the conversation, when each tool result was fetched is kept in
 the run record of its call (`custom_metadata["run_record"]["fetched"]`, UTC, with its tool's
 `max_age`), which the memory service's steps list shows on the call's line — the model can say
 where a number came from and when, and the result's own text is never stamped. A replayed result past its
-tool's age (0 unless declared) is marked out of date in the replay, and one line after the
+tool's age (0 unless declared) is marked in the replay as what it is, "[bin_count's result from
+an earlier turn: current when fetched; it may have changed since]", and one line after the
 question names its tool in what the harness knows — not that the value is out of date, and no
 call to make: "The values bin_count returned in earlier turns were current when fetched and may
 have changed since." (as a thread the framework keeps is told it, its earlier results marked
-"[bin_count's result from an earlier turn: current when fetched; it may have changed since]": in
-the context before the question, a model answered follow-ups from earlier values five times as
+the same way: in the context before the question, a model answered follow-ups from earlier values five times as
 often; told the values were out of date, a model asked only which tools it had called said its
 right answer of the turn before was wrong, and told to call the tool again, one called again a
 tool whose result was a job it had started), and the tool stays offered
