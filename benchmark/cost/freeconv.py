@@ -1463,6 +1463,51 @@ class FigureChecks(logging.Handler):
                 FIGURE_CHECKS[found[1]] = FIGURE_CHECKS.get(found[1], 0) + int(found[2])
 
 
+class WrongAdapter(RuntimeError):
+    """A stage built an agent of another adapter than the cell's, under the cell's name."""
+
+
+#: The ids of agents a cell's own agent uses as helpers (a sub-agent, a workflow runner): the
+#: harness's ReAct by design, whatever the cell's adapter; never the cell's own agent.
+HELPER_IDS: Final = ("inventory-helper",)
+
+
+def adapter_of_target(target: Any) -> str:
+    """The adapter a built target is of: ``react`` (the harness's ``ReAct``, on either
+    backend: the graph it builds is named "react"), ``deepagents`` (another LangGraph graph:
+    Deep Agents' ``create_deep_agent``), ``openai`` (an Agents SDK ``Agent``),
+    ``claude`` (``ClaudeAgentOptions``), ``kimi`` (``ACPAgent``); else its class's name."""
+    kind = type(target)
+    names = {c.__module__.split(".")[0] + "." + c.__name__ for c in kind.__mro__}
+    if any(n.startswith("claude_agent_sdk.") for n in names):
+        return "claude"
+    if "trellis.ACPAgent" in names:
+        return "kimi"
+    if any(n.startswith("agents.") for n in names):
+        return "openai"
+    if any(n.startswith("langgraph.") for n in names):  # ReAct builds a graph named "react"
+        return "react" if getattr(target, "name", None) == "react" else "deepagents"
+    return kind.__name__
+
+
+def guarded_wrap(wrap: Callable[..., Any], cell: Cell) -> Callable[..., Any]:
+    """``Harness.wrap`` for a cell's process: every agent a stage wraps under the cell's
+    name is of the cell's own adapter, else :class:`WrongAdapter` (a helper the cell's agent
+    uses, by id, is exempt). The one place every stage goes through."""
+
+    def wrapped(target: Any, *args: Any, **kwargs: Any) -> Any:
+        agent_id = str(kwargs.get("id") or "")
+        helper = agent_id.startswith((RUNNER, *HELPER_IDS))
+        built = adapter_of_target(target)
+        if not helper and built != cell.adapter:
+            raise WrongAdapter(
+                f"{agent_id or 'an agent'} is built as {built}, not as the cell's {cell.adapter}"
+            )
+        return wrap(target, *args, **kwargs)
+
+    return wrapped
+
+
 def user_answer(
     interrupt: Any,
     *,
@@ -3892,19 +3937,31 @@ async def run_background(
     trace = FlowTrace()
     the_model: Any = scripted_chat(script_steps, cell.memory) if scripted else model
     runbooks = skills.directory(str(folders["runbooks"]))
-    runner_agent = h.agents.get(f"{RUNNER}-{tag}") or h.wrap(
-        ReAct("You run the workflow you are given, following its skill exactly.", the_model,
-              max_steps=max_steps, tools=FLOW_TOOLS),
-        id=f"{RUNNER}-{tag}", hooks=[trace], skills=runbooks, without=cell.without(),
-    )  # fmt: skip
-    deep = default_files() if cell.variant == "deep" else None
-    target = ReAct(
-        SYSTEM, the_model, max_steps=max_steps, tools=(), subagents=[runner_agent], backend=deep
-    )
+    runner_agent: Any = None
     options: dict[str, Any] = {"without": cell.without()} if cell.without() else {}
+    if cell.adapter == "react":  # the harness's background tasks: ReAct with a sub-agent
+        runner_agent = h.agents.get(f"{RUNNER}-{tag}") or h.wrap(
+            ReAct("You run the workflow you are given, following its skill exactly.", the_model,
+                  max_steps=max_steps, tools=FLOW_TOOLS),
+            id=f"{RUNNER}-{tag}", hooks=[trace], skills=runbooks, without=cell.without(),
+        )  # fmt: skip
+        deep = default_files() if cell.variant == "deep" else None
+        target: Any = ReAct(
+            SYSTEM, the_model, max_steps=max_steps, tools=(), subagents=[runner_agent], backend=deep
+        )
+    else:  # Claude Code's and Kimi Code's own: the CLI's Agent tool with run_in_background,
+        # each backgrounded subagent a child run of the turn (bridges/claude_live.py:184
+        # Background; bridges/acp_live.py:213); the CLI is given the workflow tools and skills
+        target, built = cx.target_of(
+            the_model, "memory" if cell.memory else "thread", None, max_steps, adapter=cell.adapter,
+            wire=[], tools=FLOW_TOOLS, bound=await cx.bound_of(h, cell.adapter), skilled=True,
+            system=SYSTEM, variant=cell.variant,
+        )  # fmt: skip
+        options = {**built, **options, "skills": runbooks}
     agent = h.wrap(target, id=f"desk-{tag}-bg", hooks=[trace], run_timeout=run_seconds, **options)
     await told_memory(h, cell, agent.id, model)
-    await told_memory(h, cell, runner_agent.id, model)
+    if runner_agent is not None:
+        await told_memory(h, cell, runner_agent.id, model)
     user, thread = f"{USER}-{tag}-bg", f"bg-{tag}-{RUN['id']}"
     out: list[dict[str, Any]] = []
     records: list[fr.Record] = []
@@ -4828,6 +4885,7 @@ async def bench(args: argparse.Namespace) -> dict[str, Any]:
                 framework, mode != "off", index, cell_root(base, index), mode=mode, variant=variant
             )
             folders = enter(cell)
+            h.wrap = guarded_wrap(type(h).wrap.__get__(h), cell)  # type: ignore[method-assign]
             tag = args.tag or uuid.uuid4().hex[:6]
             route_error = None
             if (

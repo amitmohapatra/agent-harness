@@ -559,3 +559,23 @@ def test_a_runs_ledger_spend_is_what_each_job_added_during_it(
     ]
     table = fc.spend_table([], measured, "fc", "http://127.0.0.1:18999/x/v1", start)
     assert [round(t["ledger_usd"], 4) for t in table] == [0.03, 0.0]
+
+
+def test_a_cells_agent_is_of_the_cells_own_adapter_or_the_wrap_refuses_it() -> None:
+    from claude_agent_sdk import ClaudeAgentOptions
+
+    from benchmark.cost import run as runner
+    from tests.support.chat_model import KeyedChatModel
+    from trellis import ReAct
+
+    model = KeyedChatModel(turns=[], script=[], repeats=True)
+    react = ReAct("s", model, max_steps=2)
+    assert fc.adapter_of_target(react) == "react"
+    assert fc.adapter_of_target(ClaudeAgentOptions()) == "claude"
+    h = runner.harness(memory=False)
+    claude_cell = fc.Cell("claude", False, 9, Path("/tmp/x"), mode="off")
+    guarded = fc.guarded_wrap(h.wrap, claude_cell)
+    with pytest.raises(fc.WrongAdapter, match="claude"):
+        guarded(react, id="desk-1-bg")  # a ReAct under Claude's name: refused
+    guarded(react, id=f"{fc.RUNNER}-1")  # the cell's own helper agent (a sub-agent) may be one
+    assert guarded(ClaudeAgentOptions(), id="desk-1-chat") is not None
