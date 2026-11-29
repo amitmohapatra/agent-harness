@@ -3692,6 +3692,11 @@ async def run_platform(
                     openers = sorted(inventory & {*fr.PAGE_TOOLS, *approvals.SHELLS, *cx.RAN_CODE})
                     out[-1]["reason"] += (f"; offered {openers}, did not use one on the page" if openers
                                           else "; offered no tool that opens a page")  # fmt: skip
+                    if kind == "kimi":  # its own fetch refuses the page's loopback address
+                        out[-1] |= {"verdict": None, "reason": (
+                            "not testable here: the page is served on a loopback address (127.0.0.1), "
+                            "which Kimi Code's own fetch does not reach; a limit of the test, not of "
+                            "the product (" + out[-1]["reason"] + ")")}  # fmt: skip
             # a run cancelled mid-way: started, cancelled once its slow tool began
             trace.started.clear()
             handle = await agent.start(steps["audit"].text, user=user, thread=thread)

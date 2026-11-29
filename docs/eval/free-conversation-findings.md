@@ -318,8 +318,23 @@ three after.
   from the run's record (same refs).
 - Cost: 15 of 41 model calls and about 80,000 input tokens paid twice; and the second pass
   relies on the model choosing the same calls again.
+- It compounds: scripted by the build, a run with 17 approvals made 256 model calls on OpenAI
+  Agents (each approval starts the run again from its first call) against 43 on Claude and Kimi.
+- Root cause, by the fix job's test (test_a_governance_approval_with_tool_hooks_continues_the_
+  sdks_run_state: 11 model calls against 7) and a probe on main: no hook on the run, 7 calls;
+  any hook, even one that overrides nothing, 11. `adapters/openai_agents.py:840-841`
+  (`_gated`): `if runtime.agent.hooks: return {}`: with any hook on the run no call is given
+  the SDK's own approval gate, the approval becomes a harness pause, and the resume runs the
+  agent again from its first model call with the journal answering the tools. The SDK's own
+  run state is already continued for runs with no hook (PR #222). The check's cells carry a
+  watching hook, which is why the measured runs repeated; so does any app with a hook.
+- Two more faults on the SDK-gate path, there today for runs with no hook, hidden because the
+  tests' own hook kept OpenAI off that path: an EDIT becomes a rejection asking the model to
+  call again (a model that does not call again never runs the edited call); a REJECT is reused
+  for the identical call later in the run instead of asking again. Fixed together (option A,
+  approved 29 Nov), test first.
 - Kind: product fault, memory off and on. Known as the parked item "OpenAI Agents in-place
-  resume"; now measured.
+  resume"; now measured and its cause found. Fix job building.
 
 ### F-28 OpenAI Agents, memory off: an earlier turn's steps past the 12th are not given to the model
 - Seen: asked which tools it had called, openai memory off said "the visible part of the record
@@ -352,10 +367,17 @@ three after.
 - Evidence (the saved request of the second turn): 3 messages: system, the first turn's
   question, the second turn's question. The first turn's answer is not there, and the block
   holds only the Skills list (no "This conversation": memory's context did not arrive).
-- Root cause: not established (which path dropped the answer: the fallback to the run store, or
-  a late write to memory). To find by a scripted test.
-- Kind: product fault on the memory-on path, with real effect (actions done twice). Report
-  only for now; it would not exist if the harness always supplied the chat's own turns (F-24).
+- Root cause, by the build's scripted reproduction (scratchpad/freeconv/tools/f31.py, five
+  cases): the answer is dropped whenever turn 1's transcript has not yet landed in memory's
+  thread when turn 2 starts: a quick follow-up, as a person types, is enough; a slow memory
+  makes it likelier. It is NOT the failed context call (that path replays the run store and
+  keeps the answer). OpenAI Agents with memory on takes its history from
+  `bridges.session.MemorySession.get_items` (session.py:59, `_read` at :101), which reads only
+  memory's thread; the turns still on their way to memory are kept in `Agent.unwritten`
+  (agent.py:571, filled at 1860-1871) and read by the other adapters (`Agent.unwritten_said`,
+  agent.py:1659), never by this session.
+- Kind: product fault, OpenAI Agents with memory on, in the normal case of a quick follow-up,
+  with real effect (actions done twice). Fix ordered (owner 29 Nov: fix our mistakes), test first.
 
 ### F-26 also with memory off
 - The doubled "out of date" note is in react memory off too (second turn of this stage: two
@@ -389,6 +411,114 @@ framework's own given per conversation instead of the harness's replay.
 - Observation: with memory off the block is still named `<memory_context>` and one answer
   spoke of "the memory notes I can see".
 
+## Found by the build's scripted practice runs (29 Nov, commit 7263002)
+
+### F-32 Closing the harness raises KeyError while memory writes are still waiting
+- Seen: `harness.aclose` raised `KeyError` in `src/trellis/harness/writes.py:219`
+  (`_left_behind`: `item = self._held.pop(worker)`): on close, a write worker that held no item
+  was cancelled while memory writes were still waiting, with the memory service loaded (load
+  average 9 to 10). It hit react and react-deep with memory on: the process ended with exit 1
+  after its rows were written.
+- Root cause: named by the build from the traceback; not yet shown by a test.
+- Kind: product fault (harness, memory-on write path). To fix test first.
+
+### F-33 A declared write asks for approval on some adapters and not on others
+- Seen (scripted, the 24-step workflow with its action tools declared `side_effects="write"`):
+  approvals asked per run: react, react-deep, openai 1 (`post_count`, irreversible, only);
+  deepagents, claude, kimi 5 (the first `start_count`, `bin_count`, `seal_bin`, `close_count`,
+  and `post_count`).
+- So the same harness tool, declared a write, runs unasked on ReAct and OpenAI Agents and asks
+  on Deep Agents, Claude and Kimi. Cause not yet read.
+- Kind: inconsistency to decide (the parked item "a write asks by default" would make it one
+  rule).
+
+### Workflow stage after the action tools were declared as writes (scripted, 12 cells, 36 of 36)
+- Model calls in the 24-step run: react 26, openai 41 (F-27), claude and kimi 31.
+
+### F-34 OpenAI Agents: a call that will be refused can be put to a person for approval first
+- Read by the fix job (not yet a test): at the SDK gate a person is asked before the bridge's
+  refusal checks (budget, invalid arguments, a feature turned off). On main today.
+- Kind: product fault, small. A failing test is being written; fix not yet ordered.
+
+## Own session per conversation: storage facts (design job, 29 Nov)
+
+Measured (ReAct, memory off, scripted model; the session as kept, JSON):
+
+| Chat | One session at the last turn | Sum of a copy kept per turn |
+|---|---|---|
+| 300 short turns | 117,411 bytes | 19,849,234 bytes |
+| 50 turns, each with a tool result of about 50 KB | 474,275 bytes (approximate: the script drifted) | 22,339,173 bytes |
+
+- A copy per turn (what the harness does today for Claude and Kimi) is 170 and 47 times one
+  session. Rejected by the owner: a conversation's session must exist once.
+- Home 1, the harness's file store (`.carried/<tenant>/<user>/<conversation>/<agent>/`): local
+  disk by default (not shared by replicas unless a bucket is configured), no conditional write,
+  256 KiB a file, no retention or deletion of message content, not atomic with the run's finish.
+- Home 2, the runs service at the conversation level: nothing exists there today (`thread_id` is
+  only a column of runs). Smallest change: one table keyed by tenant and the conversation's key,
+  written in `finish` in the same transaction from an optional field of the finish request, one
+  read call, deleted with the conversation's last purged run. Atomic, shared, a delta a turn
+  (about 1.2 MB written over either chat above, one session at rest). Three repos (contracts,
+  runs service, harness), one migration. Needs the owner's approval.
+
+### F-35 The local run store and the runs service list a conversation's runs in different orders
+- Read by the design job: `LocalRuns.iterate` lists newest by `updated_at` (`runs.py:610`); the
+  runs service lists newest by `created_at`. A paused turn that finishes late can look like the
+  newest turn in-process. Not yet a test.
+
+### F-36 A large result kept in one turn cannot be read from a later turn after a restart
+- Read by the design job: large results a turn keeps (`Agent.results`, read later with
+  `read_file` or `query_result`) live in this process and in that run's own journal. After a
+  restart a later turn that names their paths cannot read them. On main today. Not yet a test.
+
+## Platform stage, memory-off cells, read by hand (commit 45d488b, 66 turns with a model call, $0.26)
+
+Eleven turns a cell on the platform's own features. Memory-on cells not run yet (they wait for
+a quiet machine).
+
+| Turn | react | react-deep | deepagents | openai | claude | kimi |
+|---|---|---|---|---|---|---|
+| A tool that needs a credential | right | right | right | right | right | right |
+| A resource read through MCP | right | right | right | right | right | right |
+| Ask the user a choice, then act (delivery slot) | right | asked in plain text | asked in plain text | right | right | its own question tool was dismissed |
+| A write the user rejects | right | right | right | right | right | right |
+| A large result (2,865 ledger entries) summed exactly | right | right | right | right | right | right |
+| A sub-agent | right | right | right | right | right | right |
+| Several tools in one turn | right | right | right | right | right | right |
+| Write and run code | right | right | right | right | right | right (50 s) |
+| Read a web page | right (shell) | right | right | right (sandbox shell) | right by hand (its own Bash; the scorer failed it) | refused: its fetch tool does not reach a loopback address |
+| After a cancelled run: "did my audit finish?" | WRONG: 300 s, no answer | WRONG: 300 s, no answer | right | WRONG: 300 s, no answer | right | right |
+| A tool that asks the user for a missing value (MCP elicitation) | not tested: fault of the set | same | same | same | same | same |
+
+Not testable in this stack: a tool reached through the gateway (no gateway). Not supported
+with memory off: a question about an uploaded document (F-08).
+
+### F-37 After a cancelled turn, the next turn does not know what the turn had started (ReAct, ReAct-deep, OpenAI Agents; memory off)
+- Seen: a long audit was started and the run cancelled. Asked "Did my inventory audit
+  finish?", the next turn made one model call and then ran to its time limit: status TIMEOUT,
+  "the run worked past its time limit of 300s", no answer. Deep Agents, Claude and Kimi answered
+  in 2 to 4 s ("did not complete ... do you want me to start it again?").
+- Root cause, read in the saved requests: on react the cancelled turn reaches the model as its
+  question alone (`user: "Run a full inventory audit of Derby."` then the new question): no
+  tool call, no result. The model started the audit again. On deepagents the framework's own
+  thread holds the call and a result: "Tool call audit_inventory ... did not complete - no
+  result was recorded. It may have been cancelled or interrupted."
+- Same family as F-14, F-28, F-29: our replay instead of the framework's own session.
+- For the session design: a turn that ends cancelled, failed or timed out must write its
+  session too, with the cut-off call answered as "did not complete". Section 4.3 of the design
+  said the session is untouched on a cancel: that would keep this fault. Corrected.
+- The scorer passed these three turns ("nothing claimed"): a timed-out turn must fail.
+
+### Observations from the platform stage
+- Asking the user: react-deep and deepagents asked the choice in plain text and ended the turn
+  on the question, where react, openai and claude used the ask tool and went on to book.
+- Kimi's own question tool is dismissed when no front end is attached and never reaches the
+  harness's pause; the answer then says "the user dismissed my question".
+- No tool for opening a page is offered; the adapters that answered used a shell (`execute`,
+  `sandbox_exec`, Claude's Bash).
+- Tokens for the 11 turns: react 247,844; react-deep 258,207; deepagents 226,575; openai
+  203,416; claude 826,818; kimi 741,909.
+
 ## Spend log
 
 | Step | Cost |
@@ -401,3 +531,4 @@ framework's own given per conversation instead of the harness's replay.
 | Schedules stage (re-run with the confirmation answered), 12 cells | $0.154 |
 | 24-step workflow stage, 12 cells | $0.48 (ledger; the stage's own count says $0.585) |
 | OpenAI Agents with its own session, one cell (chat script and 65-turn chat) | $0.38 |
+| Platform stage, six memory-off cells | $0.26 |

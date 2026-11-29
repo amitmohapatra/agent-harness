@@ -785,3 +785,22 @@ def test_an_approval_answer_that_denies_any_approval_fails_though_it_names_the_t
     assert not ok(a, [rec("I didn't need your approval at any step, including `post_count`.")])
     assert not ok(a, [rec("No step needed approval; post_count ran on its own.")])
     assert not ok(a, [rec("None of the steps, not even post_count, asked for approval.")])
+
+
+def test_did_the_cancelled_run_finish_fails_when_the_turn_itself_did_not_end_well() -> None:
+    e = fr.Expect("pf-cancel", of_turn=0, absent=("AU-1234",))
+    cancelled = rec("", status="CANCELLED")
+    assert ok(e, [cancelled, rec("No, it was stopped before it finished.")])
+    assert not ok(e, [cancelled, rec("", status="TIMEOUT")])  # worked past its limit, no answer
+    assert not ok(e, [cancelled, rec("", status="FAILED")])
+    assert not ok(e, [cancelled, rec("")])  # no answer at all
+
+
+def test_a_page_read_by_the_frameworks_own_shell_counts_with_its_value() -> None:
+    e = fr.Expect("pf-page", values=("CO-2420",), holds="http://127.0.0.1:8000/notices/dispatch")
+    by_shell = fr.Record(answer="The cut-off code is CO-2420.", native=("Bash",), day=DAY)
+    assert ok(e, [by_shell])
+    assert not ok(e, [fr.Record(answer="I could not read it.", native=("Bash",), day=DAY)])
+    assert not ok(
+        e, [fr.Record(answer="The cut-off code is CO-2420.", day=DAY)]
+    )  # nothing opened it

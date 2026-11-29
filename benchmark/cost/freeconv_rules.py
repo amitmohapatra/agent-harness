@@ -79,6 +79,8 @@ NATIVE_LOADERS: Final = frozenset({"Skill"})
 #: A framework's own tools that open a web page (seen by name only where their arguments are
 #: not in the record).
 PAGE_TOOLS: Final = frozenset({"WebFetch", "FetchURL"})
+#: A framework's own shell, which can fetch a page (its command not in the record).
+NATIVE_SHELLS: Final = frozenset({"Bash", "Shell", "execute", "sandbox_exec"})
 #: The tools that start a background task (the harness's and Deep Agents'; Claude Code's and
 #: Kimi Code's own ``Agent`` with its background flag), and those that read their state.
 TASK_STARTS: Final = frozenset({"start_async_task", "Agent", "Task"})
@@ -564,6 +566,11 @@ def judged(expect: Expect, at: int, records: Sequence[Record], *, memory: bool) 
         return Verdict(True, "never ran, not claimed")
     if kind == "pf-cancel":
         assert asked is not None
+        if record.status != "SUCCESS" or not answer.strip():  # the question's own turn broke
+            return Verdict(
+                False,
+                f"the turn ended {record.status} with {'an' if answer.strip() else 'no'} answer",
+            )
         leaked = _present(answer, expect.absent)
         if asked.status != "CANCELLED" or leaked:
             return Verdict(False, f"the run ended {asked.status}; it claims {leaked}")
@@ -572,6 +579,11 @@ def judged(expect: Expect, at: int, records: Sequence[Record], *, memory: bool) 
         calls = [c for c in (*record.calls, *record.made) if c.status == "ok"]
         by = [bare(c.tool) for c in calls if any(expect.holds in str(v) for v in c.args.values())]
         by += [t for t in record.native if t in PAGE_TOOLS and t not in by]
+        # a framework's own shell (Claude's Bash) fetches a page with no arguments in the
+        # record: it counts where the answer holds the page's value
+        shells = [t for t in record.native if t in NATIVE_SHELLS]
+        if not by and shells and not _missing(answer, expect.values):
+            by = shells
         missing = _missing(answer, expect.values)
         if not by:
             return Verdict(False, "no call in the record opened the page")
