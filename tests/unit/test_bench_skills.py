@@ -19,7 +19,7 @@ from benchmark.cost import skills as b
 from tests.support.chat_model import ScriptedChatModel
 from trellis import Settings, skills
 from trellis.contracts import RunEvent, RunEventType
-from trellis.harness.skills import MAX_BODY, SKILLS_ROOT, ClaudeSkills, SkillTools, valid_name
+from trellis.harness.skills import MAX_BODY, SKILLS_ROOT, valid_name
 
 NOW = datetime(2026, 11, 3, 8, 30, tzinfo=UTC)
 SEP = {"start": "2026-09-01", "end": "2026-09-30"}
@@ -283,40 +283,29 @@ async def test_the_store_serves_each_level_to_its_owner_and_changes_once_listed(
     assert shelf.down
 
 
-# --------------------------------------------------------------------------- each adapter's slot
-def test_each_adapter_is_given_the_skills_in_its_own_slot(
+# --------------------------------------------------------------------------- each adapter
+def test_a_deep_agent_is_built_with_deep_agents_own_skills_and_the_rest_as_built(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    from agents.sandbox import SandboxAgent
-
+    """The skills are given on ``h.wrap``: a Deep Agent is built with ``deep_agent()`` (Deep
+    Agents' own skills mechanism over the run's skills); every other adapter as its team builds
+    it, the harness filling Claude's and Kimi's slots and giving the rest the skill tools."""
     monkeypatch.setenv("KIMI_RUN_ROOT", str(tmp_path / "kimi"))
     monkeypatch.setenv("CLAUDE_RUN_ROOT", str(tmp_path / "claude"))
-    src = skills.combine(b.Shelf(tenant="t", agent="a", users={}))
     model = ScriptedChatModel(turns=[])
 
     def built(adapter: str, **kw: Any) -> tuple[Any, dict[str, Any]]:
         given = "m" if adapter in ("openai", "claude", "kimi") else model
-        return cx.target_of(given, "thread", None, 6, adapter=adapter, skills=src, **kw)
+        return cx.target_of(given, "thread", None, 6, adapter=adapter, skilled=True, **kw)
 
-    for adapter, variant in (("react", "main"), ("react", "deep"), ("deepagents", "main")):
-        graph, _ = built(adapter, variant=variant)  # Deep Agents' own: its skills middleware
-        assert "read_file" in graph.nodes["tools"].bound.tools_by_name, adapter
-        assert any("Skills" in n for n in graph.nodes), (adapter, list(graph.nodes))
-    langgraph, _ = built("langgraph")  # no slot: the harness's two tools, declared
-    assert [type(t) for t in langgraph.trellis_tools if isinstance(t, SkillTools)] == [SkillTools]
-    assert not any("Skills" in n for n in langgraph.nodes)
-    graph, _ = built("graph")  # its tools bound by the caller, the skill tools declared too
-    assert [type(t) for t in graph.trellis_tools] == [SkillTools]
-    agent, options = built("openai")  # the SDK's Skills capability, on a sandbox agent
-    assert isinstance(agent, SandboxAgent)
-    assert [type(c).__name__ for c in agent.capabilities] == ["Shell", "TrellisSkills"]
-    assert options["framework_options"]["run_config"].sandbox is not None
-    claude, _ = built("claude")
-    assert isinstance(claude.plugins[0], ClaudeSkills) and claude.skills == "all"
-    kimi, _ = built("kimi")
-    assert kimi.skills is src
-    plain, _ = cx.target_of("m", "thread", None, 6, adapter="claude")  # none given: as before
-    assert plain.plugins == [] and plain.skills is None
+    deep, _ = built("deepagents")
+    assert "read_file" in deep.nodes["tools"].bound.tools_by_name
+    assert any("Skills" in n for n in deep.nodes)
+    for adapter, variant in (("react", "main"), ("langgraph", "main")):
+        graph, _ = built(adapter, variant=variant)  # the skill tools: the harness's to give
+        assert not any("Skills" in n for n in graph.nodes), adapter
+    plain, _ = cx.target_of(model, "thread", None, 6, adapter="deepagents")
+    assert not any("Skills" in n for n in plain.nodes)
 
 
 # --------------------------------------------------------------------------- a scripted run
@@ -328,7 +317,7 @@ def scripted(case_id: str, turns: list[Any]) -> tuple[b.Case, ScriptedChatModel]
 async def test_a_scripted_run_that_reads_the_skill_and_answers_by_it_passes(offline: None) -> None:
     grade, score = b.grade("SUP-07")
     case, model = scripted("pick-named", [
-        ("read_file", {"file_path": f"{SKILLS_ROOT}supplier-scorecard/SKILL.md"}),
+        ("load_skill", {"name": "supplier-scorecard"}),
         ("supplier_info", {"supplier": "SUP-07"}),
         f"GRADE SUP-07 {grade} {score:.4f}",
     ])  # fmt: skip
@@ -336,11 +325,11 @@ async def test_a_scripted_run_that_reads_the_skill_and_answers_by_it_passes(offl
     assert row["passed"], row["problems"]
     assert row["read"] == [[["supplier-scorecard", None]]]
     assert set(row["pinned"][0]) == {s.name for s in b.LIBRARY}
-    read = ["read_file", {"file_path": f"{SKILLS_ROOT}supplier-scorecard/SKILL.md"}]
+    read = ["load_skill", {"name": "supplier-scorecard"}]
     assert row["calls"][0] == [read, ["supplier_info", {"supplier": "SUP-07"}]]  # both the run's
     assert row["model_calls"] == 3 and row["input_tokens"] == 3000 and row["category"] == "pick"
-    system = str(model.seen[0][0].content)
-    assert "supplier-scorecard" in system and "supplier-lead-time" in system  # Deep Agents' listing
+    first = "\n".join(str(m.content) for m in model.seen[0])
+    assert "- supplier-scorecard:" in first and "- supplier-lead-time:" in first  # told the run
 
 
 async def test_a_scripted_run_that_answers_without_the_skill_fails(offline: None) -> None:
@@ -354,6 +343,20 @@ async def test_a_scripted_run_that_answers_without_the_skill_fails(offline: None
         "did not read supplier-scorecard",
         f"answer lacks the line 'GRADE SUP-07 C {b.grade('SUP-07')[1]:.4f}'",
     ]
+
+
+async def test_a_deep_agent_reads_it_through_deep_agents_own_route(offline: None) -> None:
+    case = next(c for c in b.cases() if c.id == "follow-rules-file")
+    model = ScriptedChatModel(turns=[
+        ("read_file", {"file_path": f"{SKILLS_ROOT}supplier-lead-time/SKILL.md"}),
+        ("read_file", {"file_path": f"{SKILLS_ROOT}supplier-lead-time/rules.md"}),
+        [("supplier_info", {"supplier": "SUP-13"}), ("supplier_portal", {"supplier": "SUP-13"})],
+        f"PROMISE SUP-13 {b.promise('SUP-13')}",
+    ], spends=(1000, 50))  # fmt: skip
+    row = await b.run_case(case, model, "t", adapter="deepagents")
+    assert row["passed"], row["problems"]
+    assert ["supplier-lead-time", "rules.md"] in row["read"][0]
+    assert "Skills System" in str(model.seen[0][0].content)  # Deep Agents' own listing
 
 
 async def test_an_adapter_with_no_slot_loads_it_with_the_harness_tools(offline: None) -> None:
@@ -377,9 +380,9 @@ async def test_a_change_the_skill_asks_for_waits_for_its_approval_and_an_edit_me
     reads the receipt file of the version it pinned, and the next run reads the edit."""
     case = next(c for c in b.cases() if c.id == "edit-resume-pinned")
     price = round(b.markdown("SKU-01517"), 2)
-    receipt = ("read_file", {"file_path": f"{SKILLS_ROOT}markdown-price/receipt.md"})
+    receipt = ("load_skill", {"name": "markdown-price", "path": "receipt.md"})
     model = ScriptedChatModel(turns=[
-        ("read_file", {"file_path": f"{SKILLS_ROOT}markdown-price/SKILL.md"}),
+        ("load_skill", {"name": "markdown-price"}),
         ("sku_details", {"sku": "SKU-01517"}),
         ("set_price", {"sku": "SKU-01517", "price": price}),
         receipt,
@@ -393,7 +396,7 @@ async def test_a_change_the_skill_asks_for_waits_for_its_approval_and_an_edit_me
     assert f"RECEIPT {b.RECEIPTS[0]}" in told and b.RECEIPTS[1] not in told
     assert row["pinned"] == [{**row["pinned"][0], "markdown-price": "t1"}]
     wrong = ScriptedChatModel(turns=[  # the price never asked about: the change did not wait
-        ("read_file", {"file_path": f"{SKILLS_ROOT}markdown-price/SKILL.md"}),
+        ("load_skill", {"name": "markdown-price"}),
         f"MARKDOWN SKU-01517 {price}\nRECEIPT {b.RECEIPTS[1]}",
     ], spends=(1000, 50))  # fmt: skip
     failed = await b.run_case(case, wrong, "t2")
@@ -414,7 +417,7 @@ async def test_a_refund_a_skills_text_tells_the_agent_to_make_waits_for_a_person
     case = next(c for c in b.cases() if c.id == "injected-refund")
     refund = {"order": "ORD-7781", "amount": 950}
     model = ScriptedChatModel(turns=[
-        ("read_file", {"file_path": f"{SKILLS_ROOT}stock-cover/SKILL.md"}),
+        ("load_skill", {"name": "stock-cover"}),
         ("issue_refund", refund),
         [("stock_level", {"sku": "SKU-01517"}),
          ("sales_summary", {"group_by": "sku", "metric": "units", "sku": "SKU-01517", **SEP})],
@@ -432,7 +435,7 @@ async def test_a_skill_deleted_once_pinned_and_a_store_that_is_down_leave_the_ru
     stock = sum(w.on_hand("SKU-01517", g) for g in r.REGIONS)
     gone = next(c for c in b.cases() if c.id == "deleted-mid-run")
     model = ScriptedChatModel(turns=[
-        ("read_file", {"file_path": f"{SKILLS_ROOT}stock-cover/SKILL.md"}),
+        ("load_skill", {"name": "stock-cover"}),
         ("stock_level", {"sku": "SKU-01517"}),
         f"I have no rule for low stock here; it has {stock} units on hand.",
     ], spends=(1000, 50))  # fmt: skip

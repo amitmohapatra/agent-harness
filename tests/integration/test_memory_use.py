@@ -128,7 +128,22 @@ async def test_a_sub_agents_run_reads_its_parents_notes_and_binds_its_group(
         result = await top.run("plan it", user="ada", thread="t1")
         await h.writes.drain()
     assert result.status is RunStatus.SUCCESS, result.error
-    scopes = {c.scope["agent_id"]: c.scope for c in memory_service.named("call_agent_tool")}
+    called = memory_service.named("call_agent_tool")
+    # each agent's own call, once; nothing else but the harness's read on the first message
+    assert sorted(
+        (
+            c.scope["agent_id"],
+            c.path["name"],
+            c.body["args"].get("query") or c.body["args"]["content"],
+        )
+        for c in memory_service.agent_tool_calls()
+    ) == [
+        ("deeper", "memory_remember", "found it"),
+        ("helper", "memory_search", "the plan"),
+        ("lead", "memory_remember", "the plan"),
+    ]
+    assert len(called) == 4, called  # and the top run's read of the previous conversation
+    scopes = {c.scope["agent_id"]: c.scope for c in called}
     lead, helper_scope, deeper_scope = scopes["lead"], scopes["helper"], scopes["deeper"]
     assert "parent_agent_run_id" not in lead and "agent_group_id" not in lead
     assert helper_scope["parent_agent_run_id"] == lead["agent_run_id"] == result.run_id

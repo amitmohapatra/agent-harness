@@ -315,7 +315,7 @@ async def test_every_parameter_of_every_tool_the_harness_offers_is_described(tmp
 
     specs = [*SPECS, *CODE_MODE_TOOLS]
     specs += [t.spec for t in await sandbox().tools().resolve()]
-    specs += [t.spec for t in await skills.directory(tmp_path).tools().resolve()]
+    specs += [t.spec for t in await skills.SkillTools(skills.directory(tmp_path)).resolve()]
     specs += [ask_user().spec]
     schemas = {spec.name: spec.input_schema or {} for spec in specs}
     schemas |= {

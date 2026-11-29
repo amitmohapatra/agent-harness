@@ -336,7 +336,8 @@ async def test_each_question_is_asked_of_an_agent_that_searches_memory(
     assert [c.scope["tenant_id"] for c in pushed] == ["bench_conv_0"] * 3
     assert [c.scope["user_id"] for c in pushed] == ["locomo-0-q0", "locomo-0-q1", "locomo-0-q2"]
     assert len({c.scope["thread_id"] for c in pushed}) == 3
-    searched = fake.named("call_agent_tool")
+    # the model's searches (not the harness's read of each user's last message: ``chats``)
+    searched = fake.agent_tool_calls()
     assert [c.body["args"] for c in searched] == [
         {"query": DOG, **SEARCH_ARGS}, {"query": RACE, **SEARCH_ARGS}
     ]  # fmt: skip

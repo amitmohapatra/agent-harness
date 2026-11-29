@@ -216,7 +216,7 @@ record).
 | | Where |
 |---|---|
 | Sandbox | its own: a `SandboxAgent`, its sandbox given as `framework_options={"run_config": RunConfig(sandbox=...)}` ([above](#using-an-existing-openai-agents-project)) |
-| Skills | its own: a `SandboxAgent`'s `Skills` capability, `capabilities=[Shell(), src.openai()]` (the run's pinned skills, copied into the sandbox by its `load_skill`; the default capabilities' `apply_patch` is a hosted tool, kept on the Responses route and refused on a model the gateway serves on chat completions only: [skills.md](../skills.md#the-openai-agents-sdks-sandboxagent)). A plain `Agent` has no skills slot (openai-agents 0.24): `src.tools()` called from a function tool of yours through the run ([skills.md](../skills.md)) |
+| Skills | from `Harness(skills=)` / `h.wrap(skills=)`: a `SandboxAgent` gets the SDK's `Skills` capability, added by the harness to a copy of it (a skill copied into the sandbox by its `load_skill`; give it `Shell()` to read the files); a plain `Agent` gets `list_skills` and `load_skill` and the listing with its context ([skills.md](../skills.md#what-each-framework-does-with-them)) |
 | Hooks | `h.wrap(hooks=[...])`: the run and tool hooks ([hooks.md](../hooks.md)); a model call is the SDK's: the agent's `AgentHooks` (`Agent(hooks=...)`), or the run's `RunHooks` (`framework_options={"hooks": ...}`: every event the SDK reports, beside the harness's own) |
 | Limits | `budget=Budget(...)` (`h.wrap` or `run`) is the one cross-engine cap: tokens, dollars and harness tool calls over the whole run, sub-agents included ([api.md](../api.md#budget)) (its tokens; the SDK reports no dollars); its native turn limit is `framework_options={"max_turns": n}`; a run that reaches it ends `PARTIAL` with what the SDK produced — no model call past the limit, its answer the last message the model wrote (none: `None`), its error `BUDGET_EXCEEDED` naming `max_turns`, so an app can offer "continue"; your own `error_handlers={"max_turns": ...}` answers it instead, as in the SDK; a model looping on one call is told to answer (`bridge.STALLED`) and offered no tool on the turn after, so its reply ends the run before that limit |
 
@@ -231,7 +231,7 @@ record).
   or run it with `Runner.run` yourself and plug the blocks in
   ([blocks/openai-agents.md](../blocks/openai-agents.md),
   [sandbox.md](../sandbox.md#native-sandboxes-theirs-or-ours),
-  [skills.md](../skills.md#native-or-ours)).
+  [skills.md](../skills.md#what-each-framework-does-with-them)).
 * **Prompts:** `Agent(prompt=Prompt(id=..., version=...))` is a prompt stored at OpenAI, for
   OpenAI's models through the Responses API; the harness passes it through untouched, and
   refuses it on a model the gateway serves on chat completions only ([above](#openai-agents-sdk), Models). For a

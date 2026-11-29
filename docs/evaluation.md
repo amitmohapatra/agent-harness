@@ -640,31 +640,29 @@ Writes `<out>.jsonl` (each case's calls, answers, tokens) and `<out>.json` (per 
 chats whether a real model uses skills as [skills.md](skills.md) says
 (`benchmark/cost/skills.py`). Each case has a skill store of its own — ten skills alike in name
 and description (three about stock, three about suppliers, two about reorders), each with a
-rule only it states — given to the framework through that framework's own skills slot:
-`ReAct(skills=)`, a Deep Agent's backend route, Claude's plugin, Kimi's skills folder, an
-OpenAI `SandboxAgent`'s `Skills` capability (with its `Shell` on a local sandbox: the SDK's
-default capabilities hold a hosted tool the chat completions API does not take), and
-`list_skills`/`load_skill` where there is no slot (`langgraph`, `graph`). The tools are the
-retail world's, the asking set's writes, two changes that wait for a person (`issue_refund`,
-`set_price`) and `ask_user`; memory is an in-process memory service. `--adapter` is any
-framework the complex suite wraps, `--variant deep` gives `ReAct` a backend. `--given wrap`
-gives the skills once on `h.wrap(skills=)` instead of in each framework's slot (the harness
-then fills Claude's, Kimi's and nothing else: `--adapter openai` is a plain `Agent`), and
-`--crowd N` adds N skills for other teams' work, named to sort before the case's: a listing
-by name would leave the case's out.
+rule only it states — given once, on `h.wrap(skills=)`: the harness puts them in the
+framework's own skills mechanism (a Deep Agent built with `deep_agent()`, Claude's plugin,
+Kimi's skills folder) or gives the run `list_skills`/`load_skill` (`react`, `langgraph`,
+`graph` binding the harness's tools, a plain OpenAI `Agent`). The tools are the retail world's,
+the asking set's writes, two changes that wait for a person (`issue_refund`, `set_price`) and
+`ask_user`; memory is an in-process memory service. `--adapter` is any framework the complex
+suite wraps, `--variant deep` gives `ReAct` a backend, and `--crowd N` adds N skills for other
+teams' work, named to sort before the case's: a listing by name would leave the case's out.
 
 Measured (Haiku 5.5; `pick`: four questions a skill is for, two none is for; `follow`: the
-skill's steps, threshold, formula, line and second file followed), skills given on `h.wrap`:
+skill's steps, threshold, formula, line and second file followed), skills given on `h.wrap`.
+The first column is the one way as it stands (a Deep Agent through Deep Agents' own skills
+middleware); the other two were measured before it, `deepagents` then on the skill tools:
 
 | adapter | `pick`, 10 skills | `pick`, 310 skills (`--crowd 300`) | `follow`, 10 skills |
 |---|---|---|---|
-| `react` | 6/6 ($0.020) | 6/6 ($0.025) | 6/6 ($0.024) |
-| `langgraph` | 6/6 ($0.021) | 6/6 ($0.020) | 6/6 ($0.022) |
-| `graph` | 6/6 ($0.018) | 6/6 ($0.022) | 6/6 ($0.023) |
-| `deepagents` | 6/6 ($0.030) | 6/6 ($0.026) | 6/6 ($0.034) |
-| `openai` (plain `Agent`) | 6/6 ($0.019) | 6/6 ($0.024) | 6/6 ($0.026) |
-| `claude` | 6/6 ($0.014) | 6/6 ($0.008; 5/6 before `load_skill` took `trellis:<name>`) | 6/6 ($0.015) |
-| `kimi` | 6/6 ($0.060) | 6/6 ($0.059) | 6/6 ($0.073) |
+| `react` | 6/6 ($0.023) | 6/6 ($0.025) | 6/6 ($0.024) |
+| `langgraph` | 6/6 ($0.018) | 6/6 ($0.020) | 6/6 ($0.022) |
+| `graph` | 6/6 ($0.017) | 6/6 ($0.022) | 6/6 ($0.023) |
+| `deepagents` | 6/6 ($0.026) | 6/6 ($0.026) | 6/6 ($0.034) |
+| `openai` (plain `Agent`) | 6/6 ($0.018) | 6/6 ($0.024) | 6/6 ($0.026) |
+| `claude` | 6/6 ($0.011) | 6/6 ($0.008; 5/6 before `load_skill` took `trellis:<name>`) | 6/6 ($0.015) |
+| `kimi` | 6/6 ($0.063) | 6/6 ($0.059) | 6/6 ($0.073) |
 
 | Category | Cases |
 |---|---|

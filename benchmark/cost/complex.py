@@ -4105,7 +4105,7 @@ def target_of(
     tools: Sequence[Any] = r.TOOLS,
     bound: Sequence[Any] = (),
     variant: str = "main",
-    skills: Any = None,
+    skilled: bool = False,
     system: str = r.SYSTEM,
 ) -> tuple[Any, dict[str, Any]]:
     """The agent under test, built as each framework's team builds it, with the retail tools
@@ -4125,12 +4125,10 @@ def target_of(
     ``deepagents`` or ``langgraph`` given a checkpointer of its own (:data:`THREADED`; as built,
     none: memory keeps the conversation), or ``deepagents`` given ``TodoListMiddleware``
     (:data:`PLANNED`, :data:`PLANNED_THREADED`).
-    ``skills``: a skill set (``trellis.skills``) given to each framework in its own skills
-    slot, as docs/skills.md says — ``ReAct(skills=)``, ``create_deep_agent(**deep_agent())``,
-    ``ClaudeAgentOptions(**claude())``, ``kimi(**kimi())``, an OpenAI ``SandboxAgent`` with
-    the SDK's ``Skills`` capability on a local sandbox, and its ``tools()`` declared where
-    there is no slot (``langgraph``; ``graph`` binds its tools itself: among ``bound``, and
-    declared too, so the harness knows the run has them). ``system``: the agent's instructions
+    ``skilled``: the agent is given skills by the harness (``h.wrap(skills=)``): a Deep Agent is
+    built with ``deep_agent()``, Deep Agents' own skills mechanism over the run's skills (the
+    harness fills Claude's, Kimi's; the others take the skill tools, ``graph`` among
+    ``bound``). ``system``: the agent's instructions
     (the retail suite's unless another benchmark gives its own: ``benchmark.locomo``)."""
     from trellis.harness.adapters.base import TOOLS_ATTRIBUTE
 
@@ -4140,7 +4138,6 @@ def target_of(
 
         setup = Setup(
             system=system, model=model, window=window, max_steps=max_steps, tools=tuple(tools),
-            skills=skills,
         )  # fmt: skip
         return VARIANTS[variant].build(setup)
     if kind in ("langgraph", "deepagents"):
@@ -4162,10 +4159,11 @@ def target_of(
                 chat, tools=[], system_prompt=system, middleware=stack,
                 checkpointer=InMemorySaver() if threaded else None, name="complex",
             )  # fmt: skip
-            tools = [*tools, *([skills.tools()] if skills is not None else [])]
         else:
             from deepagents import create_deep_agent
             from langchain.agents.middleware import TodoListMiddleware
+
+            from trellis import deep_agent
 
             # with memory on, no checkpointer of its own unless threaded: memory keeps its turns,
             # and the harness carries its files and todos
@@ -4175,7 +4173,7 @@ def target_of(
             graph = create_deep_agent(
                 model=chat, tools=[], system_prompt=system, middleware=stack,
                 checkpointer=saver, name="complex",
-                **(skills.deep_agent() if skills is not None else {}),
+                **(deep_agent() if skilled else {}),
             )  # fmt: skip
         setattr(graph, TOOLS_ATTRIBUTE, list(tools))
         return graph, {}
@@ -4193,8 +4191,6 @@ def target_of(
             chat, tools=[*own, *(t for t in bound if t.name not in named)], system_prompt=system,
             checkpointer=InMemorySaver(), name="complex",
         )  # fmt: skip
-        if skills is not None:  # bound by the caller, and declared: the harness knows of them
-            setattr(graph, TOOLS_ATTRIBUTE, [skills.tools()])
         return graph, {"framework_options": {"recursion_limit": 2 * max_steps + 1}}
     if kind == "openai":
         import httpx
@@ -4218,10 +4214,7 @@ def target_of(
         )
         served = OpenAIChatCompletionsModel(model=str(model), openai_client=client)
         given: dict[str, Any] = {"max_turns": 2 * max_steps}
-        if skills is None:
-            agent = Agent(name="complex", instructions=system, model=served)
-        else:
-            agent, given["run_config"] = _sandbox_agent(served, skills)
+        agent = Agent(name="complex", instructions=system, model=served)
         setattr(agent, TOOLS_ATTRIBUTE, list(tools))
         return agent, {"framework_options": given}
     if kind == "claude":
@@ -4232,29 +4225,12 @@ def target_of(
         options = ClaudeAgentOptions(
             model=str(model), system_prompt=system, max_turns=2 * max_steps,
             setting_sources=[], cwd=str(work_folder("claude")),
-            **(skills.claude() if skills is not None else {}),
         )  # fmt: skip
         setattr(options, TOOLS_ATTRIBUTE, list(tools))
         return options, {}
     if kind == "kimi":
-        return kimi_target(model, tools, skills, max_steps=max_steps, system=system), {}
+        return kimi_target(model, tools, max_steps=max_steps, system=system), {}
     raise SystemExit(f"no adapter {kind!r}: one of {', '.join(ADAPTERS)}")
-
-
-def _sandbox_agent(chat: Any, skills: Any) -> tuple[Any, Any]:
-    """An OpenAI ``SandboxAgent`` with the SDK's own ``Skills`` capability over ``skills`` and
-    its ``Shell`` (how it reads a skill it loaded), and the run configuration that gives it a
-    sandbox on this machine. The SDK's default capabilities are left out: ``Filesystem``'s
-    ``apply_patch`` is a hosted tool, which the chat completions API does not take."""
-    from agents import RunConfig
-    from agents.sandbox import SandboxAgent, SandboxRunConfig
-    from agents.sandbox.capabilities import Shell
-    from agents.sandbox.sandboxes.unix_local import UnixLocalSandboxClient
-
-    agent = SandboxAgent(
-        name="complex", instructions=r.SYSTEM, model=chat, capabilities=[Shell(), skills.openai()]
-    )
-    return agent, RunConfig(sandbox=SandboxRunConfig(client=UnixLocalSandboxClient()))
 
 
 def work_folder(kind: str) -> Path | None:
@@ -4275,7 +4251,6 @@ def _working(variable: str, default: str) -> Path:
 def kimi_target(
     model: Any,
     tools: Sequence[Any],
-    skills: Any = None,
     *,
     max_steps: int | None = None,
     system: str = r.SYSTEM,
@@ -4284,8 +4259,7 @@ def kimi_target(
     Kimi's ``anthropic`` provider, any other endpoint through its ``openai`` one; or the scripted
     model (``--scripted``) behind the endpoint :func:`scripted_endpoint` serves. No system
     prompt crosses ACP: the suite's instructions are the AGENTS.md of a working directory of its
-    own. ``skills``: a skill set, in Kimi's own skills folder (``kimi(**skills.kimi())``).
-    ``max_steps``: Kimi's own step limit per turn (``KIMI_LOOP_MAX_STEPS_PER_TURN``), the
+    own. ``max_steps``: Kimi's own step limit per turn (``KIMI_LOOP_MAX_STEPS_PER_TURN``), the
     suite's step limit as every other adapter is given it in its own slot. ``system``: the
     instructions that AGENTS.md holds (the retail suite's unless given)."""
     import os
@@ -4321,7 +4295,6 @@ def kimi_target(
     }
     agent = kimi(
         model=name, cwd=str(cwd), env=env, command=os.environ.get("KIMI_BIN", "kimi"),
-        **(skills.kimi() if skills is not None else {}),
     )  # fmt: skip
     object.__setattr__(agent, TOOLS_ATTRIBUTE, list(tools))  # a frozen dataclass
     return agent

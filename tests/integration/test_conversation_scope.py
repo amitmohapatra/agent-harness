@@ -17,12 +17,13 @@ from langgraph.checkpoint.memory import InMemorySaver
 from opentelemetry.sdk.trace.export.in_memory_span_exporter import InMemorySpanExporter
 
 from tests.support.adapters import BUILDERS
-from tests.support.chat_model import ScriptedChatModel
+from tests.support.chat_model import ScriptedChatModel, own_words
 from tests.support.memory import FakeMemoryService
 from tests.support.openai_model import ScriptedModel
 from tests.support.today import dated
 from trellis import Harness, Runtime, Settings
 from trellis.contracts import RunStatus
+from trellis.harness import chats
 from trellis.harness.harness import LOCAL_TENANT
 from trellis.harness.identity import CONVERSATION_PREFIX, Identity, conversation_key
 
@@ -85,13 +86,16 @@ async def test_a_graphs_own_checkpointer_keeps_each_users_conversation_apart(
     agent = harness.wrap(graph, id="kept")
     await agent.run("ada's secret is tides", user="ada", thread=THREAD)
     await agent.run("what is the secret?", user="bob", thread=THREAD)
-    told_bob = [str(m.content) for m in model.seen[1]]
+    # each message's own words: its last part (the run's context comes first)
+    told_bob = [own_words(m.content) for m in model.seen[1]]
     assert told_bob == [dated(), "what is the secret?"]  # ada's thread is not bob's
+    assert chats.FIRST in str(model.seen[1][-1].content)  # his first message, told so
     for user, said in (("ada", "ada's secret is tides"), ("bob", "what is the secret?")):
         key = await harness.conversation(user=user, thread=THREAD)
         assert key == conversation_key(LOCAL_TENANT, user, THREAD)
         state = await graph.aget_state({"configurable": {"thread_id": key}})
-        assert state.values["messages"][0].content == said
+        asked = [m for m in state.values["messages"] if m.type == "human"]
+        assert asked[0].content == said
 
 
 async def test_the_openai_agents_session_reads_only_its_users_thread(

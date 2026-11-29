@@ -11,6 +11,7 @@ fail the ways the service fails (a status with its problem document, a timeout, 
 
 from __future__ import annotations
 
+import asyncio
 import hashlib
 import itertools
 import json
@@ -23,6 +24,7 @@ from typing import Any, Final
 import httpx
 
 from tests.support.openapi import MEMORY_OPENAPI, OpenAPI
+from trellis.harness import chats
 from trellis.harness.agent import answering_note, asking_notes, background_note
 from trellis.memory import MemoryClient
 
@@ -83,6 +85,16 @@ ROUTES: Final = [
     ("GET", r"/v1/threads/(?P<thread_id>[^/]+)/messages", "thread_messages"),
     ("GET", r"/v1/messages/(?P<message_id>[^/]+)", "message"),
 ]
+
+
+#: The harness's own read of the user's previous conversation, as it reaches the service.
+HARNESS_READ: Final = {
+    "query": chats.LAST_SAID,
+    "kinds": ["message"],
+    "order": "newest",
+    "said_by": "user",
+    "k": chats.PREVIOUS_READ,
+}
 
 
 def pushed(context: str) -> str:
@@ -186,6 +198,12 @@ class FakeMemoryService:
     #: how an agent's ``memory_forget`` is refused whatever it names (a 403 whose ``reason`` is
     #: this; ``plain``: one with no details); ``None``: as the service decides
     forget_refusal: str | None = None
+    #: how long each named call takes before it is answered (seconds), and the order calls
+    #: began (``+name``) and were answered (``-name``) in: what overlapped
+    slow: dict[str, float] = field(default_factory=dict)
+    timeline: list[str] = field(default_factory=list)
+    #: ``memory_search`` by time gives each message's time (``said_at``), not its day alone
+    said_at_on_search: bool = False
     #: the tools users allowed always, by permission id, each with its tenant and user (the
     #: service's ``tool_permissions``): one per tenant, user, tool and assignee
     permissions: dict[str, dict[str, Any]] = field(default_factory=dict)
@@ -194,7 +212,7 @@ class FakeMemoryService:
         MADE.append(self)
 
     def client(self, *, max_retries: int = 0) -> MemoryClient:
-        transport = httpx.MockTransport(self._checked)
+        transport = httpx.MockTransport(self._served)
         return MemoryClient(
             URL,
             api_key="test",
@@ -205,7 +223,37 @@ class FakeMemoryService:
     def named(self, name: str) -> list[Call]:
         return [call for call in self.calls if call.name == name]
 
+    def agent_tool_calls(self) -> list[Call]:
+        """The memory tool calls the agents made: every ``call_agent_tool`` but the harness's own
+        read of what the user's previous conversation ended with (``chats.previous``, on a
+        conversation's first message), known by its arguments. That read must be exactly the
+        harness's, at most once a conversation: any other call is an agent's, and counts."""
+        agents: list[Call] = []
+        own: list[Call] = []
+        for call in self.named("call_agent_tool"):
+            harness = call.body["args"].get("query") == chats.LAST_SAID
+            (own if harness else agents).append(call)
+        assert all(
+            c.path["name"] == "memory_search" and c.body["args"] == HARNESS_READ for c in own
+        ), own
+        conversations = [c.scope["thread_id"] for c in own]
+        assert len(conversations) == len(set(conversations)), own
+        return agents
+
     # ------------------------------------------------------------------ the API
+    async def _served(self, request: httpx.Request) -> httpx.Response:
+        """One request, taking what :attr:`slow` says its call takes, on :attr:`timeline`."""
+        name = next(
+            (n for m, p, n in ROUTES if m == request.method and re.fullmatch(p, request.url.path)),
+            request.url.path,
+        )
+        self.timeline.append(f"+{name}")
+        await asyncio.sleep(self.slow.get(name, 0))
+        try:
+            return self._checked(request)
+        finally:
+            self.timeline.append(f"-{name}")
+
     def _checked(self, request: httpx.Request) -> httpx.Response:
         response = self._handle(request)
         self.violations += CONTRACT.request(request) + CONTRACT.response(request, response)
@@ -411,7 +459,38 @@ class FakeMemoryService:
             return {
                 "result": self._hints(str(args.get("task", "")), call.body.get("toolbox") or [])
             }
+        if name == "memory_search" and args.get("order") in ("newest", "oldest"):
+            return {"result": self._by_time(call.scope, args)}
         return {"result": results[name]}
+
+    def _by_time(self, scope: dict[str, Any], args: dict[str, Any]) -> list[dict[str, Any]]:
+        """``memory_search`` by when things were said (the service's ``_by_time``): the visible
+        messages of this conversation (``here``) or of every conversation of the scope's user,
+        of one speaker (``said_by``), the newest or the oldest first, at most ``k`` (10)."""
+        roles = {"user": "USER", "assistant": "ASSISTANT"}
+        said = [
+            m
+            for thread, kept in self.threads.items()
+            if not args.get("here") or thread == scope.get("thread_id")
+            for m in kept
+            if m.get("user_id") == scope.get("user_id")
+            and m["kind"] == "VISIBLE"
+            and m["role"] == roles.get(args.get("said_by") or "", m["role"])
+        ]
+        said.sort(key=lambda m: int(m["message_id"].removeprefix("msg_")))
+        if args.get("order") == "newest":
+            said.reverse()
+        return [
+            {
+                "id": m["message_id"],
+                "kind": "message",
+                "text": f"{m['role']}: {m['content']}",
+                "observed_on": m["occurred_at"][:10],
+                "thread_id": m["thread_id"],
+            }
+            | ({"said_at": m["occurred_at"]} if self.said_at_on_search else {})
+            for m in said[: int(args.get("k") or 10)]
+        ]
 
     def _candidates(self, task: str, available: list[str]) -> list[str]:
         names = self.candidates_for.get(

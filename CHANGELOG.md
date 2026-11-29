@@ -5,20 +5,56 @@ tested with are in [docs/versioning.md](docs/versioning.md).
 
 ## 0.7.0 — any provider: one route strategy, an auth strategy, a model's profile (unreleased)
 
-### Added: a skill source given once reaches every adapter; with many skills, the request's first
+### Added: every run is told where its message stands among the user's chats
 
-- **`h.wrap(..., skills=src)`, or `Harness(skills=src)` for every agent:** each adapter is told
-  the skills of the run's scope, loads one and reads its body and files with nothing set up in
-  the framework — Claude's plugin, Kimi's skills folder and an OpenAI `SandboxAgent`'s
-  `Skills` filled by the harness, `list_skills`/`load_skill` and the listing with the run's
-  context everywhere else (`ReAct`, `create_agent`, a hand-built graph through
-  `h.harness_tools()`, Deep Agents, a plain OpenAI `Agent`, a function).
+"What was my previous question?" as a new conversation's first message, "what was my
+previous question in this thread?" as one's first, "when did I ask that?" and "what steps
+did you follow?" are answered from facts the run is told under `## This conversation`, on
+every adapter, memory on or off (`trellis.harness.chats`):
+
+- **A conversation's first message** is told it is the first, and the last message the user
+  said in their previous conversation, with its day and minute in the user's zone, from
+  memory's messages by time - read while memory builds the context, not after it, and without
+  a second read of the message where the search gives its time (`said_at`). Only the asking user's own conversations, in their tenant. With
+  memory off each conversation sees only itself: the run is told the user's other
+  conversations cannot be read, so it says so rather than make one up.
+- **A function target's tool calls** (`agent.tools`) are written with its turn, as any
+  framework's reported calls are: memory's steps list of the turn names them.
+- **A later message with memory off** is told each earlier turn's question, when it was
+  asked, and its tool calls with how each ended - from the run's journal where it ran in this
+  process, else from its event log in agent-runs (another worker, a restart). Before, a turn
+  answered in another process came back as its question and answer only, and no turn had a
+  time. With memory on, memory's context carries the conversation and its run record, as
+  before.
+
+### Changed: skills are given to the harness, one way, and reach every adapter
+
+- **One way:** `Harness(skills=src)` for every agent, the same parameter on
+  `h.wrap(agent, skills=src)` for an agent that needs another set. Each adapter is told the
+  skills of the run's scope, loads one and reads its body and files: Claude's plugin, Kimi's
+  skills folder, an OpenAI `SandboxAgent`'s `Skills` and Deep Agents' own skills middleware
+  (a graph built with `deep_agent()`) filled by the harness; `list_skills`/`load_skill` and the
+  listing with the run's context everywhere else (`ReAct` and its helpers, `create_agent`, a
+  hand-built graph through `h.harness_tools()`, a plain OpenAI `Agent`, a function). A graph
+  whose tools are fixed and that binds neither skill tool is refused at `h.wrap(skills=)`.
+- **Removed:** `ReAct(skills=)`, `kimi(skills=)`, `src.claude()`, `src.claude_dir()`,
+  `src.kimi()`, `src.openai()`, `src.tools()`, `src.deep_agent()` and `deep_agent()`'s
+  `skills` argument (`deep_agent(backend=None)` now gives a Deep Agent the route that serves the
+  run's skills). Migration: move `skills=` from the agent to `Harness(skills=...)`, or to
+  `h.wrap(..., skills=...)` for one agent; drop `**src.claude()` / `**src.kimi()` /
+  `src.openai()` / `src.tools()`; build a Deep Agent with `**deep_agent()` instead of `**src.deep_agent()`.
 - **Many skills:** the 8,000-character listing was the first skills by name — of 301, the
-  one a question was about was never told when its name sorted late. When they do not all fit,
-  the ones the request is about now come first (BM25 over name and description, in-word
-  trigrams); `list_skills` takes `query` and `page`; a slot holding the skills given once
-  lists the same subset and the run gets the two tools for the rest
-  ([skills.md](docs/skills.md#many-skills)).
+  one a question was about was never told when its name sorted late; `ReAct(skills=)` with 301
+  skills built a 44,000-character prompt and loaded every skill each run. When they do not all
+  fit, the ones the request is about now come first (BM25 over name and description, in-word
+  trigrams); `list_skills` takes `query` and `page`; a framework's slot lists the same subset
+  and the run is told how to find the rest. A skill's terms are kept once computed, and
+  `skills.directory` answers `changed_since` from its files' times: with 5,000 skills a run
+  went from about 0.5 s to 0.04 s (an in-process store) and a folder from 3 s to 0.1-0.15 s.
+- `load_skill` takes a skill's name as Claude's plugin says it (`trellis:<name>`).
+- `ReAct(skills=)`, `kimi(skills=)` and `deep_agent(skills=)` are refused by name, saying to give
+  the skills on the harness; a Deep Agent whose skills middleware reads only skills of its own
+  is refused at `h.wrap(skills=)` (warned of, given the harness's), naming how to read both.
 
 ### Changed: memory is read entry by entry, a question about the wrong person is declined, and an agent searching on demand is told the same
 
