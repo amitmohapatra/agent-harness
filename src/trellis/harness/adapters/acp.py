@@ -195,6 +195,18 @@ FAILED_STOPS: Final = frozenset({"refusal", "max_turn_requests"})
 #: such a reply itself first), and of one that ended as the agent ended it.
 MAX_TOKENS: Final = "max_tokens"
 END_TURN: Final = "end_turn"
+#: How Kimi Code refuses a prompt at its launch, before its turn begins, when the session's
+#: files were changed on disk by another process since this one loaded them: JSON-RPC's
+#: ``invalid_request`` whose data's ``code`` is its ``session.stale`` (``mapPromptLaunchError``
+#: in its ACP server). Nothing reached the model: the prompt is sent once more on the session
+#: reopened (``ACPSession.reopened``).
+INVALID_REQUEST: Final = -32600
+SESSION_STALE: Final = "session.stale"
+STALE_REOPENED: Final = (
+    "the agent refused the prompt before its turn began: the session's files were changed by "
+    "another process since this one loaded them; the session was reopened and the prompt sent "
+    "again"
+)
 #: What the agent is told after a call the run rejected (ACP's answer carries no reason).
 REJECTED: Final = "Your call to {tool} was not run: {why} Carry on with the task without it."
 #: What the agent is told after a call whose arguments a reviewer (or a hook) changed (ACP's
@@ -1326,6 +1338,17 @@ class Started:
     fork: bool = False
 
 
+def _stale(error: BaseException | None) -> bool:
+    """Whether the agent refused the prompt because another process changed the session's
+    files since this one loaded them (:data:`SESSION_STALE`): by its code and data, never its
+    words."""
+    from acp import RequestError
+
+    refused = error if isinstance(error, RequestError) else RequestError(0, "")
+    data = refused.data if isinstance(refused.data, dict) else {}
+    return refused.code == INVALID_REQUEST and data.get("code") == SESSION_STALE
+
+
 def _follows(profile: Profile | None) -> bool:
     """Whether the harness can follow the agent's background work: it keeps a log the harness
     reads (its profile's ``usage``: Kimi's), which says what ACP does not."""
@@ -1578,11 +1601,8 @@ class Attempt:
         assert session is not None  # bound before its turns
         if not await session.settled():
             raise ACPRunError(QUEUED)
-        own, seen = session.own_turns, False
-        if self.usage is not None:
-            self.usage.ended, self.usage.failed = False, None  # this turn's end is to come
-        asking = asyncio.ensure_future(self.conn.prompt(session_id=self.session_id, prompt=prompt))
-        asking.add_done_callback(self._ended)
+        own, seen, again = session.own_turns, False, session.reopens
+        asking = self._prompted(prompt)
         runtime.model_started(STEP)
         try:
             while True:
@@ -1595,6 +1615,12 @@ class Attempt:
                     await self.launched()
                     continue
                 self._died()
+                if isinstance(item, _Ended) and again and not seen and _stale(item.error):
+                    again = False  # once: refused again, it is the turn's error
+                    await session.reopened()
+                    runtime.events.warning(CODE, STALE_REOPENED)
+                    asking = self._prompted(prompt)
+                    continue
                 if isinstance(item, _Ended):
                     yield await self._answer(item, own, seen)
                     return
@@ -1608,6 +1634,14 @@ class Attempt:
             runtime.model_ended(STEP)
             if not asking.done():
                 asking.cancel()
+
+    def _prompted(self, prompt: list[Any]) -> asyncio.Future[Any]:
+        """The prompt sent: its answer (or the agent's error) comes to the turn's queue."""
+        if self.usage is not None:
+            self.usage.ended, self.usage.failed = False, None  # this turn's end is to come
+        asking = asyncio.ensure_future(self.conn.prompt(session_id=self.session_id, prompt=prompt))
+        asking.add_done_callback(self._ended)
+        return asking
 
     async def _answer(self, ended: _Ended, own: int, seen: bool) -> Any:
         """The prompt's answer, its turn over and its usage counted: the agent's error raised

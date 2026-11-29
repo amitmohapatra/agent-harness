@@ -1612,6 +1612,81 @@ async def test_a_kept_session_its_provider_refuses_for_good_is_left_and_the_turn
     assert [s["how"] for s in recorded(tmp_path / "ran")["sessions"]] == ["new", "resume"]
 
 
+def _stale_conversation(
+    harness: Harness, tmp_path: Path, script: list[dict[str, Any]]
+) -> tuple[Any, Path]:
+    """A conversation with the scripted Kimi, which refuses as many of the next prompts as the
+    count's file says, as it refuses one whose session another process changed on disk
+    (``session.stale``, before the turn begins): the agent, and the count's file."""
+    count = tmp_path / "stale-count"
+    target = fake(tmp_path, script, env={"FAKE_ACP_STALE": str(count)})
+    agent = arm(harness.wrap(target, id="stale", without={"schedules"}), [lookup])
+    return agent, count
+
+
+async def test_a_prompt_kimi_refuses_before_its_turn_begins_is_sent_again_on_the_session_reopened(
+    harness: Harness, tmp_path: Path
+) -> None:
+    """Kimi Code refuses a prompt at its launch when the session's files were changed on disk
+    by another process since this one loaded them (its ``session.stale``: a 53-turn chat ended
+    a turn on it). Nothing was sent to the model, nothing ran: the session is closed and
+    resumed in the same process (read again from disk, as Kimi's own CLI does on that refusal)
+    and the prompt sent once more. The turn succeeds in one attempt; the model was asked once."""
+    script = [{"text": "noted"}, {"stop": "end_turn"}, {"text": "it is 4242"}]
+    agent, count = _stale_conversation(harness, tmp_path, script)
+    first = await agent.run("The locker code is 4242.", user="u1", thread="t1")
+    assert first.status is RunStatus.SUCCESS and first.answer == "noted"
+    count.write_text("1")
+    events = [e async for e in agent.stream("What is the code?", user="u1", thread="t1")]
+    done = events[-1]
+    assert done.outcome is RunOutcome.SUCCESS and done.data["result"] == "it is 4242", done
+    kept = recorded(tmp_path)
+    assert len(kept["refused"]) == 1 and "What is the code?" in kept["refused"][0]
+    # the model was asked once in that turn: the refused prompt never reached it
+    assert len(kept["prompts"]) == 2 and "What is the code?" in kept["prompts"][1]
+    [new, resumed, reopened] = kept["sessions"]
+    assert (new["how"], resumed["how"], reopened["how"]) == ("new", "resume", "resume")
+    assert kept["closes"] == [new["id"]] and resumed["id"] == reopened["id"] == new["id"]
+    record = await harness.runs.get(done.run_id)
+    assert record is not None and record.status is RunStatus.SUCCESS
+    assert record.attempt == 1 and record.error is None
+    [said] = [e.data["message"] for e in events if e.data.get("code") == "acp_session"]
+    assert "reopened" in said
+
+
+async def test_a_prompt_kimi_refuses_twice_before_its_turn_begins_fails_the_turn_as_before(
+    harness: Harness, tmp_path: Path
+) -> None:
+    """Refused again on the session reopened, the prompt is not sent a third time: the turn
+    ends with Kimi's refusal, as a refused prompt always ended it."""
+    script = [{"text": "noted"}, {"stop": "end_turn"}, {"text": "it is 4242"}]
+    agent, count = _stale_conversation(harness, tmp_path, script)
+    await agent.run("The locker code is 4242.", user="u1", thread="t1")
+    count.write_text("3")
+    done = await agent.run("What is the code?", user="u1", thread="t1")
+    assert done.status is RunStatus.ERROR and done.error is not None
+    assert "Session was updated by another client" in done.error.message
+    kept = recorded(tmp_path)
+    assert len(kept["refused"]) == 2 and len(kept["prompts"]) == 1  # tried twice, never asked
+    assert [s["how"] for s in kept["sessions"]] == ["new", "resume", "resume"]
+    assert len(kept["closes"]) == 1 and count.read_text() == "1"
+
+
+async def test_a_refusal_after_the_turn_began_is_the_turns_error_and_never_sent_again(
+    harness: Harness, tmp_path: Path
+) -> None:
+    """The same refusal once an update of the turn has come (here a harness tool ran) is the
+    turn's error: sending the prompt again could run that call twice."""
+    script = [{"tool": "lookup", "args": {"topic": "tea"}}, {"stale": True}]
+    agent, _ = _stale_conversation(harness, tmp_path, script)
+    done = await agent.run("Look up tea.", user="u1", thread="t1")
+    assert done.status is RunStatus.ERROR and done.error is not None
+    assert "Session was updated by another client" in done.error.message
+    kept = recorded(tmp_path)
+    assert len(kept["prompts"]) == 1 and "closes" not in kept
+    assert [s["how"] for s in kept["sessions"]] == ["new"]
+
+
 async def test_the_agents_plan_is_an_event_of_the_run(harness: Harness, tmp_path: Path) -> None:
     """Kimi's todo list reaches an ACP client as a plan (``session/update`` ``plan``): its
     entries are the run's ``plan`` event, for a surface that shows what the agent is at."""
