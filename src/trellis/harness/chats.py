@@ -8,17 +8,20 @@ did you follow?" are answered from facts every run is told, on every adapter, me
 never from a guess about the question's words (``Agent.chats_noted``, under :data:`HEADING`):
 
 * **the first message** of a conversation (no earlier turn of it in the run store:
-  ``conversation.ended_turns``) is said to be the first (:data:`FIRST`), with the last message the
+  ``conversation.ended``) is said to be the first (:data:`FIRST`), with the last message the
   user said in their previous conversation and when (:data:`PREVIOUS`) — read from memory's
   messages by time (``memory_search``, the newest of the user's). Only the asking user's own
   conversations, in their tenant: another user's are never read. With memory off each
   conversation sees only itself: the run is told the user's other conversations cannot be read
   (:data:`UNREADABLE`), so it says so rather than make one up.
 * **a later message** with memory off is told its conversation's earlier turns
-  (:data:`TURNS`): when each was asked and its tool calls — as the run's journal had them
-  where it ran in this process (``Agent.results``), else from its event log (agent-runs),
-  read once a run. With memory
-  on, memory's context carries the conversation and the steps behind its answers itself.
+  (:data:`TURNS`) that its replay holds (``conversation.ended``: within the conversation's
+  budget), the newest back as long as they fit the context's part memory's context has with
+  memory on (:func:`facts_budget`; its *latest* turns where older ones are past either): when
+  each was asked and its tool calls — as the run's journal had them where it ran in this
+  process (``Agent.results``), else from its event log (agent-runs), read once a run. With
+  memory on, memory's context carries the conversation and the steps behind its answers
+  itself.
 
 The facts are data (:func:`facts`, :class:`Facts`); :func:`said` renders them as the run's
 context says them today. Times are said to the minute in the user's zone
@@ -35,7 +38,7 @@ from datetime import datetime
 from typing import TYPE_CHECKING, Any, Final
 
 from trellis.contracts import RunEventType
-from trellis.harness import conversation, snapshots
+from trellis.harness import conversation, frontend, snapshots
 from trellis.harness.history import notification_in
 from trellis.harness.runlog import event_log
 
@@ -97,8 +100,8 @@ class Facts:
     """What a run is told of where its message stands among its user's chats, as data: whether
     it is its conversation's first message; on the first, whether the user's other
     conversations can be read here and the last message of the previous one (``None``: there
-    is none); on a later one with memory off, its earlier turns (``latest``: the newest of
-    more)."""
+    is none); on a later one with memory off, its earlier turns — those the replay holds
+    and fit :func:`facts_budget` (``latest``: older ones are past either, not among them)."""
 
     first: bool
     readable: bool = True
@@ -139,18 +142,24 @@ async def facts(runtime: Runtime, early: asyncio.Task[Read] | None = None) -> Fa
         return None  # a turn of it ran here: not its first, and memory says the rest
     # (a store that cannot list them raises here: ``early``, a short read that never raises,
     # then ends on its own)
-    turns = await conversation.ended_turns(runtime)
-    if turns:
+    ended = await conversation.ended(runtime)
+    if turns := ended.turns:
         if early is not None:
             early.cancel()  # not its first: what the last chat ended with is not said
         if memory:
             return None
-        earlier = [
-            EarlierTurn(_question(t.input), t.created_at, await steps_of(runtime, t.run_id))
-            for t in turns
-        ]
-        latest = len(turns) >= conversation.EARLIER_RUNS
-        return Facts(first=False, turns=tuple(earlier), latest=latest)
+        budget, zone = facts_budget(runtime), snapshots.zone(runtime)
+        earlier: list[EarlierTurn] = []
+        used = 0
+        for t in reversed(turns):  # the newest back, while they fit: a list with no gap
+            turn = EarlierTurn(_question(t.input), t.created_at, await steps_of(runtime, t.run_id))
+            cost = _tokens(_line(len(turns), turn, zone))
+            if earlier and used + cost > budget:
+                break
+            earlier.append(turn)
+            used += cost
+        older = ended.older or len(earlier) < len(turns)
+        return Facts(first=False, turns=tuple(earlier[::-1]), latest=older)
     readable, previous = await early if early is not None else await _previous_read(runtime)
     return Facts(first=True, readable=readable, previous=previous)
 
@@ -164,14 +173,32 @@ def _steps_said(steps: tuple[str, ...]) -> str:
     return "; ".join(shown) or NO_CALLS
 
 
+def facts_budget(runtime: Runtime) -> int:
+    """The tokens a later message's earlier turns may take with memory off: the pushed
+    context's part memory's context takes with memory on (the front end's is
+    :data:`~trellis.harness.frontend.SHARE`), which ``Agent.conversation_budget`` keeps out of
+    the replay's."""
+    whole = runtime.agent.context_budget
+    return whole - int(whole * frontend.SHARE)
+
+
+def _line(n: int, turn: EarlierTurn, zone: str | None) -> str:
+    """Earlier turn number ``n`` as said."""
+    done = UNRECORDED if turn.steps is None else _steps_said(turn.steps)
+    asked = json.dumps(turn.asked, ensure_ascii=False)
+    return f"{n}. {snapshots.said_at(turn.at, zone)} {asked}: {done}"
+
+
+def _tokens(text: str) -> int:
+    """``text``'s tokens as LangChain's estimate counts them (4 characters a token)."""
+    return -(-len(text) // 4)
+
+
 def said(found: Facts, zone: str | None) -> str:
     """``found`` as the run's context says it, under :data:`HEADING`, times in ``zone``."""
     if not found.first:
         lines = [TURNS.format(which="latest" if found.latest else "earlier")]
-        for n, turn in enumerate(found.turns, 1):
-            done = UNRECORDED if turn.steps is None else _steps_said(turn.steps)
-            asked = json.dumps(turn.asked, ensure_ascii=False)
-            lines.append(f"{n}. {snapshots.said_at(turn.at, zone)} {asked}: {done}")
+        lines += [_line(n, turn, zone) for n, turn in enumerate(found.turns, 1)]
         return "\n".join((HEADING, *lines))
     if not found.readable:
         last = UNREADABLE
@@ -329,6 +356,7 @@ __all__ = [
     "Previous",
     "early",
     "facts",
+    "facts_budget",
     "noted",
     "previous",
     "ran",

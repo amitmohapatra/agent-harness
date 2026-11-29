@@ -438,6 +438,9 @@ WINDOW_ATTRIBUTES: Final = ("context_window", "max_input_tokens")
 MODEL_METADATA: Final = "trellis_model"
 WINDOW_METADATA: Final = "trellis_context_window"
 PROMPT_METADATA: Final = "trellis_system_prompt"
+#: ... and, where it summarizes its own older turns (Deep Agents' summarization, given a
+#: capability), the share of the window at which that starts (:func:`summarized_at`).
+SUMMARIZED_METADATA: Final = "trellis_summarized_at"
 #: What one model call's request may hold, as a share of the window: what Deep Agents'
 #: summarization budgets (its ``_input_budget``: 95%, less the reply's tokens), so a request
 #: ``FitWindow`` fitted is one the summarization after it never refuses.
@@ -463,6 +466,13 @@ def metadata_of(target: Any) -> dict[str, Any]:
     config = getattr(target, "config", None)
     found = config.get("metadata") if isinstance(config, dict) else None
     return found if isinstance(found, dict) else {}
+
+
+def summarized_at(target: Any) -> float | None:
+    """The share of the model's window at which the target summarizes its own older turns
+    (``ReAct`` given a Deep Agents capability says it in its metadata); ``None`` otherwise."""
+    found = metadata_of(target).get(SUMMARIZED_METADATA)
+    return float(found) if isinstance(found, int | float) and 0 < found <= 1 else None
 
 
 def model_name(target: Any) -> str | None:

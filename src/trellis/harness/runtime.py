@@ -389,9 +389,9 @@ class Runtime:
     #: what the person allowed for this conversation in its runs (``conversation.allowed``),
     #: once read in this attempt
     allowed: frozenset[str] | None = field(default=None, repr=False)
-    #: the conversation's earlier turns the run store lists (``conversation.ended_turns``), once
-    #: read in this attempt
-    turns: list[Any] | None = field(default=None, repr=False)
+    #: the conversation's earlier turns a replay holds (``conversation.ended``: an ``Ended``),
+    #: once read in this attempt
+    turns: Any = field(default=None, repr=False)
     #: what its user allowed always (the memory service's tool permissions:
     #: ``tools.bridge._always``), once read in this attempt
     always: Permissions | None = field(default=None, repr=False)

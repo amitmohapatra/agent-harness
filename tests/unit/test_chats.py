@@ -15,6 +15,7 @@ from trellis import Harness, Runtime, Settings
 from trellis.contracts import RunEvent, RunEventType, RunStatus
 from trellis.harness import chats, conversation
 from trellis.harness.bounded import LRU
+from trellis.harness.history import Said, Speaker
 from trellis.harness.runs import LocalRuns
 from trellis.runs import RunEventEntry
 
@@ -70,19 +71,31 @@ async def test_memory_on_a_later_message_in_another_process_is_told_nothing_more
     assert seen[1] is not None and chats.HEADING not in seen[1]
 
 
-async def test_a_long_conversation_says_its_latest_turns_and_what_was_not_recorded() -> None:
+async def test_a_long_conversation_says_its_latest_turns_and_what_was_not_recorded(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The turns said are those the replay holds (``conversation.ended``): with older ones past
+    the conversation's budget, its latest — as many as fit it, not a count."""
     runs = LocalRuns()
     seen: list[str | None] = []
     async with Harness(config=Settings(), runs=runs) as h:
         agent = h.wrap(_reader(seen), id="long")
-        for n in range(conversation.EARLIER_RUNS):
+        for n in range(12):
             await agent.run(f"question {n} " + "x" * chats.QUOTE_CHARS, user="ada", thread="a")
+        await agent.run("and before?", user="ada", thread="a")
+    assert seen[-1] is not None and chats.TURNS.format(which="earlier") in seen[-1]  # all fit
+    turn = [
+        Said(Speaker.USER, "question 10 " + "x" * chats.QUOTE_CHARS),
+        Said(Speaker.ASSISTANT, "ok"),
+    ]
+    monkeypatch.setattr(conversation, "EARLIER_TOKENS", 7 * conversation._tokens(turn))
     async with Harness(config=Settings(), runs=runs) as h:  # another process, no event log
         await h.wrap(_reader(seen), id="long").run("and now?", user="ada", thread="a")
     said = seen[-1]
     assert said is not None
     assert chats.TURNS.format(which="latest") in said
-    assert said.count(chats.UNRECORDED) == conversation.EARLIER_RUNS
+    assert said.count(chats.UNRECORDED) == 7  # "and before?" and the newest six questions
+    assert "question 6 " in said and "question 5 " not in said
     assert "…" in said  # a long question is said in part
 
 

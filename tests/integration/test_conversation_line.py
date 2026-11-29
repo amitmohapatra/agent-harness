@@ -44,7 +44,7 @@ from trellis.harness.agent import Agent
 from trellis.harness.agui.events import AGUIEventType
 from trellis.harness.agui.translate import translate
 from trellis.harness.bounded import LRU
-from trellis.harness.conversation import EARLIER_RUNS, earlier
+from trellis.harness.conversation import earlier
 from trellis.harness.identity import conversation_key
 from trellis.harness.line import Followers, Line
 from trellis.harness.runlog import RunLog
@@ -355,7 +355,7 @@ async def test_a_burst_of_messages_is_answered_in_the_order_it_was_sent(
     for n, (_, history) in enumerate(turns):
         if history is not None:  # (a session the framework continued holds it instead)
             asked = [said for said in history if said.startswith("message ")]
-            assert asked == questions[max(0, n - EARLIER_RUNS) : n]
+            assert asked == questions[:n]  # every earlier turn: the budget holds them all
 
 
 async def test_a_run_the_store_cancelled_unheld_stops_at_its_next_event() -> None:

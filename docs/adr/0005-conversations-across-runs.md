@@ -1,7 +1,9 @@
 # 0005. A conversation across runs: history where nothing keeps it, busy-conversation modes, one id per message, the framework's session continued
 
 **Status:** Accepted (2026-10-30). Amends [ADR 0003](0003-automatic-features.md) point 6. The
-ownership it sets stays as it is; this ADR fills the case where no owner exists.
+ownership it sets stays as it is; this ADR fills the case where no owner exists. Amended
+2026-11-29: point 1's replay is bounded by the model's window, not by a count of turns
+([below](#amendment-2026-11-29-the-replay-is-bounded-by-size-not-turns)).
 
 ## Context
 
@@ -38,7 +40,8 @@ its thread (`identity.conversation_key`). Reading the code at `main` showed four
    (`thread_store` is `None`, or is the memory thread the run no longer has) and no session
    continues (point 4), the run's history is the conversation's earlier turns from the run
    store (`conversation.earlier`). Those turns are each run's question and answer, from the
-   same agent, tenant, user and thread: at most 10 turns, oldest first. A cancelled turn
+   same agent, tenant, user and thread: at most 10 turns, oldest first (*amended 2026-11-29:*
+   as many as the model's window holds, [below](#amendment-2026-11-29-the-replay-is-bounded-by-size-not-turns)). A cancelled turn
    contributes its question alone. A target that takes messages gets them as its own: LangGraph
    messages, OpenAI Agents input items, and `agent.history` for a function. Claude and an ACP
    agent get them in the context's text. No new store is added, and none of these is a
@@ -84,6 +87,49 @@ its thread (`identity.conversation_key`). Reading the code at `main` showed four
    the store as a field of the run (`placed_at`, optional and read-only) and the run listing
    takes `concurrency_key`: the harness no longer reads answers to compute the place, nor
    another user's runs on a thread named alike.
+
+## Amendment 2026-11-29: the replay is bounded by size, not turns
+
+**Before.** Point 1 kept at most 10 earlier turns (`conversation.EARLIER_RUNS`), read from one
+listing page (50 runs) of each ending, and then, for `ReAct` with a known window, fitted them
+to the conversation's token budget (`Agent.conversation_budget`, `conversation._fitted`).
+
+**Why it changed.** With memory off, a chat on `ReAct`, on `ReAct` with a Deep Agents
+capability and on an OpenAI agent without a `session` forgot its own turns after 10: 14 to 20
+turns after a freight quote the model answered that it had sent none, on a request of about
+6,600 tokens. Nothing about size forced it; the count dropped turns the window had room for.
+Memory off means the conversation is the framework's to hold, and where the framework keeps
+no thread the harness replays it: it should give what the framework's window holds.
+
+**Now.** Where the harness replays a conversation from the run store, what it replays is
+bounded by size, never by a count of turns:
+
+* The bound is the conversation's budget (`conversation.replay_budget`):
+  `Agent.conversation_budget` where the model's window is known; where it is not,
+  `conversation.EARLIER_TOKENS` (16,000 tokens: half of the smallest window the harness offers
+  its long-task tools in, `automatic.MIN_WINDOW`). It is spent as before (`_fitted`): the
+  newest turn always, no gap, the oldest off first.
+* What the request holds beside the replay is counted, so the replay alone never sets off a
+  target's own summarization (`ReAct` with a Deep Agents capability summarizes from 85% of the
+  window, and its summary lives in the run, which ends with it): one owner of the window. Two
+  parts were not counted, and with the replay sized by the window each made a long chat spend
+  a summary call on every turn (scripted, 32,000-token window): the graph's own tools (Deep
+  Agents' file, planning and helper tools, in no toolbox of the run: from the 68th turn of a
+  chat of 250-token turns), and, with memory off, `## This conversation`, which lists the
+  turns the replay holds (from the 110th turn of a chat of 100-token turns). The budget now
+  counts a summarizing graph's own tools, and with memory off it keeps out the whole pushed
+  context's budget: the front end's part, and memory's part, in which `## This conversation`
+  says the newest turns that fit (`chats.facts_budget`; its *latest* turns past it).
+* The listing pages on, a page of 50 runs at a time per ending, until the turns read are past
+  the budget or the conversation's start is reached, at most 20 pages per ending
+  (`EARLIER_PAGES`: 1,000 runs, a bound on one turn's reading where many users share a thread
+  name). Each run is read once per agent (`Agent.earlier_turns`), so a turn of a 100-turn chat
+  in the process that ran it lists 4 pages and reads 1 run.
+* The turns a replay holds (`conversation.ended`) are also what `held` checks the framework's
+  RAM store against, and what `## This conversation` lists with memory off (its *latest* turns
+  where older ones are past the budget).
+* A framework that keeps its own thread (a checkpointer, an SDK session, a CLI session) is
+  untouched: the harness still replays nothing over it. No setting was added.
 
 ## Consequences
 

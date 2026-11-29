@@ -65,6 +65,7 @@ from trellis.harness.adapters.base import (
     MODEL_METADATA,
     PROMPT_METADATA,
     PROVIDER_TOOLS,
+    SUMMARIZED_METADATA,
     TOOLS_ATTRIBUTE,
     WINDOW_METADATA,
     context_window,
@@ -326,7 +327,10 @@ def ReAct(
         from deepagents import create_deep_agent
         from deepagents.backends import StateBackend
         from deepagents.middleware.subagents import GENERAL_PURPOSE_SUBAGENT
-        from deepagents.middleware.summarization import create_summarization_middleware
+        from deepagents.middleware.summarization import (
+            compute_summarization_defaults,
+            create_summarization_middleware,
+        )
 
         from trellis.harness import automatic
         from trellis.harness import middleware as ours
@@ -451,7 +455,16 @@ def ReAct(
     )
     if tasks is not None:
         tasks.compiled(_compiled(graph))
-    described = _described(graph, named, window, instructions, [*run, *helpers])
+    # where its summarization starts: its own tools are counted in what a request holds, so
+    # the replay alone never sets it off (one owner of the window, ``Agent.conversation_budget``)
+    summarized = (
+        _summarized_at(compute_summarization_defaults(profiled)["trigger"], window)
+        if first
+        else None
+    )
+    described = _described(
+        graph, named, window, instructions, [*run, *helpers], summarized=summarized
+    )
     if provided is not None:  # of the run's tool set, beside what its tool nodes run
         setattr(described, PROVIDER_TOOLS, list(provided.specs.values()))
     return described
@@ -583,14 +596,35 @@ def _window(chat: Any, given: int | None, named: str | None) -> int | None:
     return window
 
 
+def _summarized_at(trigger: Any, window: int | None) -> float | None:
+    """The share of ``window`` at which Deep Agents' summarization ``trigger`` (its
+    ``("fraction", f)`` or ``("tokens", n)``) starts; ``None`` where it cannot be said."""
+    kind, value = trigger
+    if kind == "fraction":
+        return float(value)
+    return value / window if kind == "tokens" and window else None
+
+
 def _described(
-    graph: Any, named: str | None, window: int | None, instructions: str | None, run: list[Any]
+    graph: Any,
+    named: str | None,
+    window: int | None,
+    instructions: str | None,
+    run: list[Any],
+    *,
+    summarized: float | None,
 ) -> Any:
     """What the harness reads of the graph: the model's name, the window when known (the
     pushed memory context's budget is a share of it, and the replayed conversation's is what
-    is left of it), its instructions' text, and the tools it runs for the agent."""
+    is left of it, under the share at which its own summarization starts: ``summarized``),
+    its instructions' text, and the tools it runs for the agent."""
     graph = graph.with_config(
-        metadata={MODEL_METADATA: named, WINDOW_METADATA: window, PROMPT_METADATA: instructions}
+        metadata={
+            MODEL_METADATA: named,
+            WINDOW_METADATA: window,
+            PROMPT_METADATA: instructions,
+            SUMMARIZED_METADATA: summarized,
+        }
     )
     setattr(graph, TOOLS_ATTRIBUTE, run)
     return graph

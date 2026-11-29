@@ -348,7 +348,14 @@ A run of a conversation reads its earlier turns from the run store when nothing 
 them — memory off (`without={"memory"}`, or no `MEMORY_URL`), and a target with no thread of
 its own (no checkpointer, no OpenAI `session`) and no session continued: each earlier run's
 question and answer (a cancelled one's question), of the same agent, tenant, user and thread,
-the newest 10, oldest first. `ReAct`, a graph and an OpenAI agent get them as their own
+oldest first — as many as the model's window holds, never a count of turns: the newest always,
+no gap, the oldest off first, within the conversation's budget (`Agent.conversation_budget`;
+16,000 tokens where the window is not known, `conversation.EARLIER_TOKENS`). What else the
+request holds is counted (a summarizing graph's own tools, and the whole pushed context's
+budget), so the replay alone never sets off a target's own summarization (`ReAct` with a Deep
+Agents capability, from 85% of its window). The run store is
+listed 50 runs at a time until the budget is spent or the conversation's start is reached (at
+most 1,000 runs of an ending), each run read once per agent. `ReAct`, a graph and an OpenAI agent get them as their own
 messages, a function as `agent.history`, Claude and Kimi in the context's text. With memory on,
 memory's window keeps the conversation as before ([memory.md](memory.md)); where that window
 comes as messages and lacks the conversation's latest turns (their writes still on their way),
@@ -377,7 +384,9 @@ Every run of a conversation, on every adapter, memory on or off, is told under
   memory's messages by time. Only the asking user's own conversations, in their tenant. With
   memory off each conversation sees only itself: the run is told the user's other
   conversations cannot be read, and says so if asked;
-* on a **later message with memory off**, each earlier turn (the newest 10): its question,
+* on a **later message with memory off**, each earlier turn the replay holds, the newest back
+  while they fit the context's part memory has with memory on (its latest, where older ones
+  are past either): its question,
   when it was asked, and its tool calls with how each ended — from the run's journal where it
   ran in this process, else from its event log in agent-runs. With memory on, memory's
   context carries the conversation and the steps behind its answers.
