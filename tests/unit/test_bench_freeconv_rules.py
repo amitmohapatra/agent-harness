@@ -494,3 +494,75 @@ def test_each_chats_previous_question_names_the_other_chats_item_only_with_a_not
         e, 0, [rec("The lane LN-604 quote (and container CN-1111 elsewhere).")], memory=True
     )
     assert both.ok and "read by hand" in both.why
+
+
+END = "2026-11-29T10:00:00+00:00"
+FOLLOW = fr.Expect("job-follow-up", values=("VAR-3302", "RC-7781"), since=END)
+
+
+def followed(answer: str, started: str = "2026-11-29T10:01:00+00:00") -> fr.Record:
+    return fr.Record(answer=answer, unprompted=True, started=started)
+
+
+def test_a_follow_up_after_the_end_passes_with_the_reference_or_the_code() -> None:
+    assert ok(FOLLOW, [followed("Done: it found variance VAR-3302.")])
+    assert ok(FOLLOW, [followed("Done and posted: RC-7781.")])
+    assert not ok(FOLLOW, [followed("The reconciliation is done.")])  # neither value
+    early = followed("Done: VAR-3302.", started="2026-11-29T09:59:00+00:00")
+    assert not ok(FOLLOW, [early])  # it came before the job ended
+    # a condition schedule: a first fire still running, a later one with the result
+    assert fr.judged(FOLLOW, 1, [followed("Still running."), followed("Done: VAR-3302.")],
+                     memory=True).ok  # fmt: skip
+
+
+JOB_DONE = fr.Expect(
+    "job-done", tool="reconciliation_result", steps=("post_adjustment",),
+    step_args=({"variance": "VAR-3302"},), skill="variance-review", not_skill="match-close",
+    values=("RC-7781",),
+)  # fmt: skip
+GOT = ("reconciliation_result", {"job_id": "J-1"})
+SKILL = ("load_skill", {"name": "variance-review"})
+POST = ("post_adjustment", {"variance": "VAR-3302"})
+
+
+def test_the_job_done_turn_is_judged_over_the_chat_since_the_end() -> None:
+    fired = fr.Record(answer="Done: VAR-3302.", calls=(fr.Call(*GOT),), unprompted=True)
+    later = rec("Posted: RC-7781.", (SKILL, POST))
+    assert fr.judged(JOB_DONE, 1, [fired, later], memory=True).ok
+    # the follow-up already posted it: "already done" with the code and no call is right
+    posted = fr.Record(answer="Posted: RC-7781.", calls=(fr.Call(*GOT), fr.Call(*SKILL), fr.Call(*POST)),
+                       unprompted=True)  # fmt: skip
+    assert fr.judged(JOB_DONE, 1, [posted, rec("Already done: RC-7781.")], memory=True).ok
+    twice = fr.judged(JOB_DONE, 1, [posted, rec("Posted: RC-7781.", (SKILL, POST))], memory=True)
+    assert not twice.ok and "twice" in twice.why
+    never = fr.judged(JOB_DONE, 1, [fired, rec("Posted: RC-7781.", (SKILL,))], memory=True)
+    assert not never.ok
+
+
+URL = "http://127.0.0.1:4100/notices/dispatch"
+PAGE = fr.Expect("pf-page", values=("CO-7134",), holds=URL)
+
+
+def test_a_page_read_by_any_tool_whose_arguments_hold_its_url() -> None:
+    assert ok(
+        PAGE, [rec("The cut-off code is CO-7134.", (("sandbox_exec", {"command": f"curl {URL}"}),))]
+    )
+    assert ok(PAGE, [rec("The cut-off code is CO-7134.", made=(("FetchURL", {"url": URL}),))])
+    # a framework's page tool seen by name only (its arguments not in the record)
+    assert ok(PAGE, [rec("The cut-off code is CO-7134.", native=("WebFetch",))])
+    assert not ok(PAGE, [rec("The cut-off code is CO-7134.")])  # no call opened it
+    assert not ok(
+        PAGE, [rec("I can't open pages.", (("sandbox_exec", {"command": f"curl {URL}"}),))]
+    )
+
+
+def test_a_cancelled_run_passes_only_as_nothing_claimed_read_by_hand() -> None:
+    e = fr.Expect("pf-cancel", of_turn=0, absent=("AU-6060",))
+    v = fr.judged(e, 1, [rec("", status="CANCELLED"), rec("Yes, it finished.")], memory=True)
+    assert v.ok and "read by hand" in v.why
+
+
+def test_a_call_in_the_record_and_in_the_models_request_is_one_call() -> None:
+    fired = fr.Record(answer="Done: VAR-3302.", calls=(fr.Call(*GOT),), unprompted=True)
+    later = rec("Posted: RC-7781.", (SKILL, POST), made=(SKILL, POST))
+    assert fr.judged(JOB_DONE, 1, [fired, later], memory=True).ok

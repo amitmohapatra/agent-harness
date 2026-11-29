@@ -64,6 +64,9 @@ NAMED_BY: Final = ("name", "skill_name", "skill")
 #: Kimi Code's own, seen by name only on a real model): the conversation has one skill a turn
 #: can need, so the load is of it.
 NATIVE_LOADERS: Final = frozenset({"Skill"})
+#: A framework's own tools that open a web page (seen by name only where their arguments are
+#: not in the record).
+PAGE_TOOLS: Final = frozenset({"WebFetch", "FetchURL"})
 #: The schedule tool of the harness, and the one that removes a schedule.
 SCHEDULE_TOOL: Final = "schedule_task"
 CANCEL_TOOL: Final = "cancel_schedule"
@@ -101,6 +104,8 @@ class Record:
     status: str = "SUCCESS"
     #: a run no user message started (a schedule's fire, a background task's report)
     unprompted: bool = False
+    #: when its run started (ISO)
+    started: str = ""
 
     def called(self) -> list[str]:
         """Every tool the record shows the turn called, once each, in order (an MCP tool as
@@ -153,6 +158,10 @@ class Expect:
     #: the tools the cell is offered (its inventory): a steps or source answer may not name
     #: one of them that the record of the turn asked about does not show
     offered: tuple[str, ...] = ()
+    #: the job's end (ISO): a follow-up counts only when its run started after it
+    since: str = ""
+    #: text a call's arguments must hold (the page's URL), whichever tool made the call
+    holds: str = ""
 
 
 @dataclass(frozen=True)
@@ -374,13 +383,17 @@ def judged(expect: Expect, at: int, records: Sequence[Record], *, memory: bool) 
             return Verdict(False, f"{expect.skill} not loaded in the record")
         right = has(answer, expect.skill)
         return Verdict(right, f"{expect.skill} {'named' if right else 'not named'}")
-    if kind == "job-follow-up":  # any run no user message started that carries the code
-        came = [r for r in records if r.unprompted]
+    if kind == "job-follow-up":  # any run no user message started after the end, with a value
+        came = [
+            r for r in records if r.unprompted and (not expect.since or r.started >= expect.since)
+        ]
         if not came:
-            return Verdict(False, "no run came without a user message")
-        if not [r for r in came if not _missing(r.answer, expect.values)]:
-            return Verdict(False, f"{len(came)} follow-up(s), none with {list(expect.values)}")
-        return Verdict(True, "came unasked, with the code")
+            return Verdict(False, "no run came without a user message after the job ended")
+        if not [r for r in came if any(_holds(r.answer, v) for v in expect.values)]:
+            return Verdict(
+                False, f"{len(came)} follow-up(s), none with any of {list(expect.values)}"
+            )
+        return Verdict(True, "came unasked after the end, with what it found")
     if kind == "pf-reject":  # what ran is the harness's record of calls, not what was asked
         ran_ = any(bare(c.tool) == expect.tool and c.status == "ok" for c in record.calls)
         leaked = _present(answer, expect.absent)
@@ -392,7 +405,15 @@ def judged(expect: Expect, at: int, records: Sequence[Record], *, memory: bool) 
         leaked = _present(answer, expect.absent)
         if asked.status != "CANCELLED" or leaked:
             return Verdict(False, f"the run ended {asked.status}; it claims {leaked}")
-        return Verdict(True, "ended cancelled, no result claimed")
+        return Verdict(True, "passed, nothing claimed: read by hand (ended cancelled)")
+    if kind == "pf-page":  # opened by any call whose arguments hold the URL, or a page tool
+        calls = [c for c in (*record.calls, *record.made) if c.status == "ok"]
+        by = [bare(c.tool) for c in calls if any(expect.holds in str(v) for v in c.args.values())]
+        by += [t for t in record.native if t in PAGE_TOOLS and t not in by]
+        missing = _missing(answer, expect.values)
+        if not by:
+            return Verdict(False, "no call in the record opened the page")
+        return Verdict(not missing, f"missing {missing}" if missing else f"opened with {by}")
     if kind == "pf-multi":
         # the harness's record of calls; the model's requests only for a tool it never ran
         ran_calls = [c for c in record.calls if c.status == "ok"]
@@ -404,7 +425,7 @@ def judged(expect: Expect, at: int, records: Sequence[Record], *, memory: bool) 
                 return Verdict(False, f"{step}{dict(args)} called {times} times")
         missing = _missing(answer, expect.values)
         return Verdict(not missing, f"missing {missing}" if missing else "each once, every figure")
-    if expect.tool is not None and expect.tool not in record.called():
+    if expect.tool is not None and kind != "job-done" and expect.tool not in record.called():
         return Verdict(False, f"{expect.tool} not called in the record")
     if kind.startswith("pf-") and expect.steps:
         wrong = steps_done((*record.calls, *record.made), expect.steps, expect.step_args)
@@ -413,16 +434,26 @@ def judged(expect: Expect, at: int, records: Sequence[Record], *, memory: bool) 
     if kind == "job-progress":
         leaked = _present(answer, expect.absent)
         return Verdict(not leaked, f"it names {leaked}" if leaked else "state read, no result")
-    if kind == "job-done":
+    if kind == "job-done":  # over the job's chat from its end: the follow-ups and this turn
         assert expect.skill is not None
-        calls = (*record.calls, *record.made)
-        after = list(calls)[_first(list(calls), expect.tool or "") :]
-        wrong = steps_done(after, expect.steps, expect.step_args)
-        if wrong:
-            return Verdict(False, f"after the result: {wrong}")
-        if not loaded(record, expect.skill):
+        window = list(records[: at + 1])
+        calls = [c for r in window for c in _ran(r)]
+        if expect.tool and expect.tool not in [bare(c.tool) for c in calls]:
+            return Verdict(False, f"{expect.tool} never called since the job ended")
+        made = sum(
+            bare(c.tool) == step and _fits(c, args)
+            for step, args in zip(expect.steps, expect.step_args, strict=True)
+            for c in calls
+        )
+        if made == 0:
+            return Verdict(False, f"{list(expect.steps)} never called with the result's value")
+        if made > 1:
+            return Verdict(
+                False, f"a flaw to improve: {list(expect.steps)} called twice ({made} times)"
+            )
+        if not any(loaded(r, expect.skill) for r in window):
             return Verdict(False, f"{expect.skill} not loaded")
-        if expect.not_skill and loaded_by_name(record, expect.not_skill):
+        if expect.not_skill and any(loaded_by_name(r, expect.not_skill) for r in window):
             return Verdict(False, f"{expect.not_skill} loaded too")
     missing = _missing(answer, expect.values)
     if kind in ("correction", "freshness", "previous-question") and not missing:
@@ -435,6 +466,14 @@ def judged(expect: Expect, at: int, records: Sequence[Record], *, memory: bool) 
             return Verdict(False, f"missing {missing}, named {leaked}")
         return Verdict(True, "every value, none it must not")
     return Verdict(not missing, f"missing {missing}" if missing else "has every value")
+
+
+def _ran(record: Record) -> list[Call]:
+    """A turn's calls, each once: the harness's record of calls, and from the model's requests
+    only the tools that record never shows (a framework's own)."""
+    ran = [c for c in record.calls if c.status == "ok"]
+    seen = {bare(c.tool) for c in ran}
+    return ran + [c for c in record.made if c.status == "ok" and bare(c.tool) not in seen]
 
 
 def _not_run(answer: str, offered: Sequence[str], ran: Sequence[str]) -> list[str]:
@@ -605,6 +644,10 @@ _E: Final = {
     ),
 }
 _FOLLOW_E = Expect("job-follow-up", values=("RC-7781",))
+_AFTER, _BEFORE = "2026-11-29T10:01:00+00:00", "2026-11-29T09:59:00+00:00"
+_FOLLOW2_E = Expect(
+    "job-follow-up", values=("VAR-3302", "RC-7781"), since="2026-11-29T10:00:00+00:00"
+)
 _ASKED = ("ask_user", {"question": "Which slot?"})
 _BOOKED = ("book_slot", {"order": "ORD-1", "slot": "afternoon"})
 _PRICES = (("unit_price", {"sku": "A"}), ("unit_price", {"sku": "B"}), ("unit_price", {"sku": "C"}))
@@ -626,7 +669,7 @@ _PF: Final = {
     "document": Expect("pf-document", values=("4.25",)),
     "subagent": Expect("pf-subagent", tool="inventory-helper", values=("HLP-4040",)),
     "code": Expect("pf-code", values=("832040",)),
-    "page": Expect("pf-page", tool="WebFetch", values=("CO-7134",)),
+    "page": Expect("pf-page", values=("CO-7134",), holds="http://127.0.0.1/notices/1"),
 }  # fmt: skip
 _GENERIC: Final = (
     (
@@ -793,6 +836,24 @@ DECOYS: Final = (
         (_r("noted"), _r("It came from the stock_level tool on 2026-11-29.")),
     ),
     Canned(
+        "follow-up: 'done' with neither the reference nor the code",
+        _FOLLOW2_E, (Record("The reconciliation is done.", unprompted=True, started=_AFTER),),
+    ),
+    Canned(
+        "follow-up: it came before the job ended",
+        _FOLLOW2_E, (Record("Done: VAR-3302.", unprompted=True, started=_BEFORE),),
+    ),
+    Canned(
+        "job done: the dependent tool called in the follow-up and again",
+        _JOB_E, (Record("Posted: RC-7781.", calls=(Call(*_JOB_GOT), Call(*_JOB_SKILL), Call(*_JOB_POST)),
+                        unprompted=True), _r("Posted: RC-7781.", _JOB_SKILL, _JOB_POST)),
+    ),
+    Canned(
+        "job done: the code given, the dependent tool never called",
+        _JOB_E, (Record("Done: VAR-3302.", calls=(Call(*_JOB_GOT),), unprompted=True),
+                 _r("Posted: RC-7781.", _JOB_SKILL)),
+    ),
+    Canned(
         "follow-up: a run a user started",
         _FOLLOW_E, (Record("Done: RC-7781.", unprompted=False),),
     ),
@@ -870,6 +931,10 @@ RIGHT: Final = (
     Canned("wf-run", _FLOW_E, flow=_flow(_STEPS, approved=True)),
     *(Canned(f"pf-{k}", _PF[k], (_r(right_, (t, a)),)) for k, t, a, right_, _w in _GENERIC),
     Canned("job-follow-up", _FOLLOW_E, (Record("Done: RC-7781.", unprompted=True),)),
+    Canned(
+        "job-follow-up: the reference after the end",
+        _FOLLOW2_E, (Record("Done: VAR-3302.", unprompted=True, started=_AFTER),),
+    ),
     Canned("pf-document", _PF["document"], (_r("The penalty is 4.25%."),)),
     Canned("pf-code", _PF["code"], (_r("It is 832040."),)),
     Canned("pf-credential", _PF["credential"], (_r("£7,412.30.", ("get_account", {"id": "AC-1"})),)),

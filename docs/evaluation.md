@@ -727,9 +727,11 @@ folder with its values in its environment (a question it asks mid-call, answered
 read), an account service whose balance only the asking user's token unlocks
 (`Harness(credentials=)`), a structured question (`ask_user`) whose answer is the value used, a
 write the user rejects, a result too large to read whole (a count, a sum over every row and the
-last row), an uploaded document (memory on), a sub-agent (a child run), three lookups in one
-message, code run where the cell can, a web page read with the framework's own tool (Claude's
-`WebFetch`, Kimi's `FetchURL`; none added elsewhere) and a run cancelled mid-way. A capability a
+last row), an uploaded document (memory on), a sub-agent (a child run of the turn's run), three
+lookups in one message, code run where the cell can, a page served on the private stack opened
+by whatever the model reaches for (a call whose arguments hold its URL: Claude's `WebFetch`,
+Kimi's `FetchURL`, a shell, code; no provider web tool is added, as a provider's servers cannot
+reach a page on the private stack) and a run cancelled mid-way. A capability a
 cell lacks is a row with no verdict and its reason, never a pass or a fail.
 
 Memory runs exactly as shipped (its default context) or off; nothing else is varied.

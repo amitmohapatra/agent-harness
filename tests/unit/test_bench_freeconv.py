@@ -8,6 +8,8 @@ import json
 import re
 from pathlib import Path
 
+import pytest
+
 from benchmark.cost import freeconv as fc
 from benchmark.cost import freeconv_rules as fr
 
@@ -168,3 +170,39 @@ def test_the_owners_report_tells_states_tools_and_what_is_missing() -> None:
     assert "memory_search" in found["unanswerable"]["react/memory-on"]["earlier chats or runs"]
     assert found["unanswerable"]["react/memory-off"]["earlier chats or runs"].startswith("no tool")
     assert "| tool-now |" in fc.owner_markdown(found)
+
+
+def _verdicts(out: Path) -> dict[tuple[str, str, int], object]:
+    rows = [json.loads(x) for x in out.with_suffix(".jsonl").read_text().splitlines() if x.strip()]
+    return {
+        (r["cell"], r["conversation"], r["turn"]): r.get("verdict") for r in rows if "turn" in r
+    }
+
+
+@pytest.mark.timeout(600)
+def test_each_cells_verdicts_are_the_same_run_alone_and_side_by_side(tmp_path: Path) -> None:
+    """Cells are processes of their own: run one after another and side by side, every
+    turn's verdict is the same (memory off, the chat, the scripted model: no service)."""
+    import os
+    import subprocess
+    import sys
+
+    env = {
+        k: v
+        for k, v in os.environ.items()
+        if not k.startswith(("LLM_", "MEMORY_", "ANTHROPIC_", "OPENAI_", "RUNS_URL"))
+    }
+    env["TMPDIR"] = str(tmp_path)
+    found = {}
+    for n in (1, 2):
+        out = tmp_path / f"run{n}"
+        argv = [sys.executable, "-m", "benchmark.cost.freeconv", "--scripted", "--chat-only",
+                "--memory", "off", "--adapters", "react,react-deep", "--parallel", str(n),
+                "--root", str(tmp_path / f"root{n}"), "--private", str(tmp_path / f"private{n}"),
+                "--out", str(out)]  # fmt: skip
+        subprocess.run(argv, env=env, check=True, capture_output=True, timeout=540)
+        found[n] = _verdicts(out)
+    assert found[1] and found[1] == found[2]
+    assert all(v is not False for v in found[1].values())
+    report = json.loads((tmp_path / "run2").with_suffix(".json").read_text())
+    assert [p["exit"] for p in report["processes"]] == [0, 0]

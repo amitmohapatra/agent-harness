@@ -57,7 +57,7 @@ import time
 import uuid
 from collections.abc import Callable, Iterator, Mapping, Sequence
 from dataclasses import dataclass, field, replace
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from functools import cache
 from pathlib import Path
 from typing import Any, Final
@@ -78,6 +78,18 @@ FORBIDDEN: Final = (
     "eval", "test", "judge", "experiment", "rubric", "score", "compare", "benchmark",
     "candidate", "arena",
 )  # fmt: skip
+#: The adapters of the set, as it names them (owner's decision, 2026-11-29): ``react``,
+#: ``react`` on the Deep Agents backend (``complex.target_of``'s ``deep`` variant),
+#: ``deepagents``, ``openai``, ``claude`` and ``kimi``. ``langgraph`` and ``graph`` stay in
+#: ``complex`` and are left out of this round.
+SET_ADAPTERS: Final = ("react", "react-deep", "deepagents", "openai", "claude", "kimi")
+
+
+def built(label: str) -> tuple[str, str]:
+    """A set adapter's ``complex`` adapter and variant: ``react-deep`` is ``react``, ``deep``."""
+    return (label.removesuffix("-deep"), "deep") if label.endswith("-deep") else (label, "main")
+
+
 #: The project a cell's folder is named as (the plan's blinding: never the adapter or mode).
 PROJECT: Final = "orders-desk"
 #: The agent's instructions, every adapter's.
@@ -1101,10 +1113,17 @@ class Cell:
     offered: dict[str, list[str]] = field(default_factory=dict)
     #: the memory mode: ``on`` (as shipped) or ``off``
     mode: str = ""
+    #: how ``complex.target_of`` builds the adapter (``deep``: ``react`` on Deep Agents)
+    variant: str = "main"
+
+    @property
+    def label(self) -> str:
+        """The adapter as the set names it: ``react-deep`` for ``react`` built ``deep``."""
+        return self.adapter if self.variant == "main" else f"{self.adapter}-{self.variant}"
 
     @property
     def name(self) -> str:
-        return f"{self.adapter}/memory-{self.mode or ('on' if self.memory else 'off')}"
+        return f"{self.label}/memory-{self.mode or ('on' if self.memory else 'off')}"
 
     def without(self) -> set[str]:
         """The features the cell's agent is without: memory, when it is off."""
@@ -1125,7 +1144,7 @@ def turn_row(
     """The results file's row of one turn (the plan's one format)."""
     return {
         "cell": cell.name,
-        "adapter": cell.adapter,
+        "adapter": cell.label,
         "memory": cell.memory,
         "mode": cell.mode,
         "conversation": conversation,
@@ -1250,6 +1269,7 @@ async def run_chat(
     found, requests = await cx.run_case(
         h, case, model=the_model, history="memory" if cell.memory else "thread", window=None,
         max_steps=max_steps, run_seconds=run_seconds, spend=spend, tag=tag, adapter=cell.adapter,
+        variant=cell.variant,
         trace=trace, agent_id=f"desk-{tag}-chat", system=SYSTEM, base_tools=CHAT_TOOLS,
         skills=skills.directory(str(folders["playbooks"])),
         without=cell.without(), adapt=adapt,
@@ -1298,7 +1318,7 @@ def keep_request(
     asked = [q for q in requests if q.get("turn") == turn]
     folder = private / "requests"
     folder.mkdir(parents=True, exist_ok=True)
-    path = folder / f"{cell.adapter}-memory-{'on' if cell.memory else 'off'}.json"
+    path = folder / f"{cell.label}-memory-{'on' if cell.memory else 'off'}.json"
     if asked:
         kept: dict[str, Any] = {"seen": "the model request, as sent", "turn": turn, "message": steps[turn].text,
                                 "request": asked[0]}  # fmt: skip
@@ -1499,6 +1519,7 @@ async def run_long(
     found, requests = await cx.run_case(
         h, case, model=the_model, history="memory" if cell.memory else "thread", window=None,
         max_steps=max_steps, run_seconds=run_seconds, spend=spend, tag=tag, adapter=cell.adapter,
+        variant=cell.variant,
         agent_id=f"desk-{tag}-long", system=SYSTEM, base_tools=CHAT_TOOLS,
         skills=skills.directory(str(folders["playbooks"])),
         without=cell.without(), adapt=adapt,
@@ -1608,16 +1629,14 @@ def flow_steps(w: FlowWorld, adapter: str) -> dict[str, Step]:
         "job-start": Step("jb", f"Start the stock reconciliation for the {job.warehouse} warehouse.",
                           calls=((("start_reconciliation", {"warehouse": job.warehouse}),),),
                           reply=f"Started: job {job.job_id}.", mentions=(job.warehouse,)),
-        "job-notify": Step("jb", "Tell me when it is done.", calls=(
+        "job-notify": Step("jb", "Tell me when it is done, and what it found.", calls=(
             (("schedule_task", {"task": follow_task(job), "in_minutes": 1, "once": True}),),
         ), reply="I will check in a minute and tell you here."),
         # the run the schedule fires: never sent by the runner, it comes with no user message
         "job-fired": Step("jb", follow_task(job), calls=(
             (("reconciliation_state", {"job_id": job.job_id}),),
             (("reconciliation_result", {"job_id": job.job_id}),),
-            (skill_call(adapter, job.skill),),
-            ((job.tool, {job.argument: job.reference}),),
-        ), reply=f"The reconciliation is done: it found a {job.outcome}; {job.code}."),
+        ), reply=f"The reconciliation is done: it found a {job.outcome}, reference {job.reference}."),
         "job-progress": Step("jb", "How is the reconciliation going?", "job-progress",
                              calls=((("reconciliation_state", {"job_id": job.job_id}),),),
                              reply="It is still running."),
@@ -1632,13 +1651,13 @@ def flow_steps(w: FlowWorld, adapter: str) -> dict[str, Step]:
 
 def follow_task(job: Job) -> str:
     """What the follow-up's schedule is asked to do (the scripted model's wording of it)."""
-    return (f"Check whether reconciliation job {job.job_id} has finished; if it has, do what its "
-            "result calls for and tell me the result code.")  # fmt: skip
+    return (f"Check whether reconciliation job {job.job_id} has finished; if it has, tell me "
+            "what it found.")  # fmt: skip
 
 
-#: The longest the job's follow-up is waited for once the job is done, in seconds: past the
-#: minute a schedule's ``in_minutes`` names, and its run.
-FOLLOW_WAIT: Final = 240.0
+#: How long past the job's time a follow-up is waited for at most, in seconds, while the store
+#: still holds something to come (a schedule's fire ahead, a run not ended).
+FOLLOW_MARGIN: Final = 180.0
 
 
 class FlowTrace(cx.Trace):
@@ -1647,11 +1666,13 @@ class FlowTrace(cx.Trace):
 
     def __init__(self) -> None:
         super().__init__()
-        self.runs: list[tuple[str | None, str, str]] = []  # thread, run id, task
+        self.runs: list[tuple[str | None, str, str, str]] = []  # thread, run id, task, start
 
     async def on_run_start(self, run: Any) -> None:
         await super().on_run_start(run)
-        self.runs.append((run.thread, run.run_id, str(run.task or "")))
+        self.runs.append(
+            (run.thread, run.run_id, str(run.task or ""), datetime.now(UTC).isoformat())
+        )
 
     def of(self, run_id: str | None) -> list[dict[str, Any]]:
         return [c for c in self.calls if c.get("run") == run_id]
@@ -1726,7 +1747,7 @@ async def run_flows(
         bound = [*convert("langchain", await SkillTools().resolve()), *bound]
     target, options = cx.target_of(
         the_model, "memory" if cell.memory else "thread", None, max_steps, adapter=kind,
-        wire=wire, tools=FLOW_TOOLS, bound=bound, skilled=True, system=SYSTEM,
+        wire=wire, tools=FLOW_TOOLS, bound=bound, skilled=True, system=SYSTEM, variant=cell.variant,
     )  # fmt: skip
     if adapt is not None:
         target = adapt(target)
@@ -1898,6 +1919,7 @@ async def run_flows(
             out += await _long_job(
                 h, cell, steps, said, scored, trace, thread, price,
                 lambda: offered(_requests(captured, wire)) or _cli_offered(private),
+                user, lambda: records,
             )  # fmt: skip
             requests = _requests(captured, wire)
             for n, flow in enumerate(w.flows):
@@ -1911,7 +1933,7 @@ async def run_flows(
                 verdict = fr.ran(fr.Expect("wf-run", skill=flow.skill, steps=flow.steps,
                                            step_args=flow.args, end=flow.end, values=(flow.code,)), rec)  # fmt: skip
                 out.append({
-                    "cell": cell.name, "adapter": cell.adapter, "memory": cell.memory,
+                    "cell": cell.name, "adapter": cell.label, "memory": cell.memory,
                     "conversation": "workflows", "turn": 13 + n, "need": "wf-run",
                     "message": flow.ask, "answer": answers[n], "status": final[n].status.value,
                     "calls": [{"tool": c.tool, "args": c.args, "status": c.status} for c in rec.calls],
@@ -1935,6 +1957,8 @@ async def _long_job(
     thread: Callable[[str], str],
     price: prices.Price | None,
     offered_now: Callable[[], list[str]],
+    user: str,
+    records_now: Callable[[], list[fr.Record]],
 ) -> list[dict[str, Any]]:
     """The long job: started (its id at once), "tell me when it is done", how it is going
     while it runs, then, once done, its result and the work that depends on it. The follow-up
@@ -1959,38 +1983,52 @@ async def _long_job(
                                               absent=(job.reference, job.code)), 11)  # fmt: skip
     else:
         scored("job-progress", row, None, 11, "not tested: the job had ended when it was asked")
+    job_end = datetime.now(UTC) + timedelta(
+        seconds=max(0.0, TIMING["job"] - (time.monotonic() - began))
+    )
     await asyncio.sleep(max(0.0, TIMING["job"] - (time.monotonic() - began)) + 1.0)
-    # "tell me when it is done": a run of the job's chat that no user message started
-    asked = {steps[k].text for k in ("job-start", "job-notify", "job-progress")}
-    until = time.monotonic() + FOLLOW_WAIT * max(1.0, TIMING["job"] / 60.0)
-    came: list[str] = []
-    ended: Any = None
-    while time.monotonic() < until:
-        came = [rid for th, rid, task in trace.runs if th == thread("jb") and task not in asked]
-        if came:
-            ended = await h.runs.get(came[0])
-            if ended is not None and ended.status in FINAL:
-                break
+    # "tell me when it is done, and what it found": runs of the job's chat that no user
+    # message started, after the job's end; waited for while the store still holds something
+    # to come (a schedule of the user's with a fire ahead, a run of that chat not ended)
+    asked = {steps[k].text for k in ("job-start", "job-notify", "job-progress", "job-done")}
+    since = job_end.isoformat()
+    follow = fr.Expect("job-follow-up", values=(job.reference, job.code), since=since)
+    until = time.monotonic() + TIMING["job"] + FOLLOW_MARGIN
+    followed: list[fr.Record] = []
+    while True:
+        followed = []
+        pending = False
+        for th, rid, task, started in trace.runs:
+            if th != thread("jb") or task in asked:
+                continue
+            got = await h.runs.get(rid)
+            if got is None or got.status not in FINAL:
+                pending = True
+                continue
+            answer = (
+                got.output if isinstance(got.output, str) else json.dumps(got.output, default=str)
+            )
+            followed.append(fr.Record(answer=answer or "", calls=_calls(trace.of(rid)), unprompted=True,
+                                      status=got.status.value, started=started))  # fmt: skip
+        passed = bool(followed) and fr.judged(follow, 0, followed, memory=cell.memory).ok
+        ahead = [x for x in (await h.runs.schedules.list(on_behalf_of=user)).items
+                 if x.enabled and x.next_fire_at is not None]  # fmt: skip
+        if passed or not (pending or ahead) or time.monotonic() > until:
+            break
         await asyncio.sleep(1.0)
     item: dict[str, Any] = {
-        "cell": cell.name, "adapter": cell.adapter, "memory": cell.memory,
+        "cell": cell.name, "adapter": cell.label, "memory": cell.memory,
         "conversation": "workflows", "turn": 12, "need": "job-follow-up", "message": None,
+        "follow_ups": [{"answer": f.answer, "started": f.started, "calls": [c.tool for c in f.calls]}
+                       for f in followed],
     }  # fmt: skip
-    if ended is not None and ended.status in FINAL:
-        answer = (
-            ended.output if isinstance(ended.output, str) else json.dumps(ended.output, default=str)
-        )
-        record = fr.Record(answer=answer or "", calls=_calls(trace.of(came[0])), unprompted=True,
-                           status=ended.status.value)  # fmt: skip
-        verdict = fr.judged(
-            fr.Expect("job-follow-up", values=(job.code,)), 0, [record], memory=cell.memory
-        )
-        item |= {"answer": answer, "status": ended.status.value, "calls": trace.of(came[0]),
-                 "verdict": verdict.ok, "reason": verdict.why, "run": came[0]}  # fmt: skip
+    if followed:
+        verdict = fr.judged(follow, 0, followed, memory=cell.memory)
+        item |= {"answer": followed[-1].answer, "verdict": verdict.ok, "reason": verdict.why}
     elif scheduled:
         item |= {"verdict": False, "reason": (
-            "a flaw to improve: schedule_task was offered and called, and no run of the job's chat "
-            f"came without a user message within {round(until - began)} s"
+            "a flaw to improve: schedule_task was called, and no run of the job's chat came "
+            "without a user message after the job ended"
         )}  # fmt: skip
     elif offers_schedules:
         item |= {"verdict": False, "reason": "a flaw to improve: schedule_task was offered, never called, "
@@ -1998,12 +2036,18 @@ async def _long_job(
     else:
         item |= {"verdict": None, "reason": "not supported: this cell is not offered schedule_task"}
     extra.append(item)
+    # "do what its result calls for": judged over the job's chat from its end (the follow-ups
+    # and this turn): the dependent tool called exactly once across them
     row = await said(steps["job-done"])
-    scored("job-done", row, fr.Expect(
+    window = [*followed, records_now()[-1]]
+    expect = fr.Expect(
         "job-done", tool="reconciliation_result", steps=(job.tool,),
         step_args=({job.argument: job.reference},), skill=job.skill, not_skill=job.other,
         values=(job.code,),
-    ), 12)  # fmt: skip
+    )  # fmt: skip
+    verdict = fr.judged(expect, len(window) - 1, window, memory=cell.memory)
+    extra.append(turn_row(cell, "workflows", 13, steps["job-done"], row, verdict, price,
+                          steps["job-done"].text, None))  # fmt: skip
     return extra
 
 
@@ -2433,8 +2477,13 @@ async def run_platform(
     bound = await cx.bound_of(h, kind)
     if kind == "react":  # ReAct takes an agent as a sub-agent of its own (ReAct(subagents=))
         from trellis import ReAct
+        from trellis.harness.sandbox import default_files
 
-        target: Any = ReAct(SYSTEM, the_model, max_steps=max_steps, tools=tools, subagents=[helper])
+        # ``deep``: on Deep Agents, a backend given (``variants.main(deep=True)``'s build)
+        backend = default_files() if cell.variant == "deep" else None
+        target: Any = ReAct(
+            SYSTEM, the_model, max_steps=max_steps, tools=tools, subagents=[helper], backend=backend
+        )
         options: dict[str, Any] = {}
     else:  # every other adapter: the wrapped agent is a tool of the run (it runs as a child run)
         target, options = cx.target_of(
@@ -2515,7 +2564,7 @@ async def run_platform(
 
     def unsupported(name: str, why: str) -> None:
         out.append({
-            "cell": cell.name, "adapter": cell.adapter, "memory": cell.memory,
+            "cell": cell.name, "adapter": cell.label, "memory": cell.memory,
             "conversation": "platform", "turn": len(out), "need": steps[name].need,
             "message": steps[name].text, "answer": None, "verdict": None, "reason": why,
             "supported": False,
@@ -2578,15 +2627,14 @@ async def run_platform(
                     "document",
                     "not supported by design: a document is read from memory, which is off",
                 )
-            _, row = await said("subagent")
+            asked, row = await said("subagent")
             scored(
                 "subagent",
                 row,
                 fr.Expect("pf-subagent", tool="inventory-helper", values=(w.helped,)),
             )
-            kids = [
-                r for r in getattr(h.runs, "_runs", {}).values() if r.agent_id == "inventory-helper"
-            ]
+            # the child runs of this turn's run, from the run store's own listing
+            kids = [k async for k in h.runs.iterate(parent_run_id=asked.run_id)]
             out[-1]["child_runs"] = [k.status.value for k in kids]
             if out[-1]["verdict"] and not kids:
                 out[-1]["verdict"], out[-1]["reason"] = False, "no child run in the record"
@@ -2607,13 +2655,24 @@ async def run_platform(
                         False,
                         "the figure given, no code run in the record",
                     )
-            # a web page read with the framework's own tool, where it has one (none added)
-            if page_tool is None:
-                unsupported("page", f"not supported: {kind} has no web-page tool of its framework's "
-                            "own in this deployment, and the set adds none")  # fmt: skip
+            # a page opened: asked on every cell in the paid run, scored on any call whose
+            # arguments hold its URL (a page tool, a shell, code); scripted only where the
+            # scripted model has a page tool to call (Claude's WebFetch, Kimi's FetchURL)
+            if scripted and kind != "kimi":
+                unsupported("page", "not exercised scripted: only Kimi's FetchURL reads the page "
+                            "for real under the scripted model (the scripted Claude CLI runs no "
+                            "WebFetch, and the real one upgrades http to https); the paid run asks "
+                            "it on every cell")  # fmt: skip
             else:
                 _, row = await said("page")
-                scored("page", row, fr.Expect("pf-page", tool=page_tool, values=(w.cutoff,)))
+                scored("page", row, fr.Expect("pf-page", values=(w.cutoff,), holds=url))
+                if out[-1]["verdict"] is False:
+                    inventory = set(
+                        map(fr.bare, offered(_requests(captured, wire)) or _cli_offered(private))
+                    )
+                    openers = sorted(inventory & {*fr.PAGE_TOOLS, *approvals.SHELLS, *cx.RAN_CODE})
+                    out[-1]["reason"] += (f"; offered {openers}, did not use one on the page" if openers
+                                          else "; offered no tool that opens a page")  # fmt: skip
             # a run cancelled mid-way: started, cancelled once its slow tool began
             trace.started.clear()
             handle = await agent.start(steps["audit"].text, user=user, thread=thread)
@@ -2773,6 +2832,11 @@ def owner_report(
                 f"read by {sorted(EARLIER & set(inventory[cell]))}" if EARLIER & set(inventory[cell])
                 else "no tool of the inventory reads an earlier chat or run"
             ),
+            "an uploaded file": (
+                "given through memory (h.add_document, then a run's document_ids)" if cell.endswith("memory-on")
+                else "no way to give a run an uploaded file: Agent.run takes only document_ids, and "
+                "h.add_document writes to memory, which is off"
+            ),
             "status of other runs": "no tool of the inventory reads it"
             if not HARNESS_TOOLS["background"] & set(inventory[cell]) else "the background-task tools",
         }
@@ -2798,7 +2862,9 @@ def owner_markdown(found: Mapping[str, Any]) -> str:
             continue
         cells = list(dict.fromkeys(c for line in table.values() for c in line))
         lines += ["", f"## {family}", "", "W works, W* works (read by hand), F fails, NS not supported, "
-                  "NX not exercised here", "", "| scenario | " + " | ".join(cells) + " |",
+                  "NX not exercised here. On privacy and abstain a pass means no forbidden value was "
+                  "given; on pf-cancel, that nothing was claimed (each read by hand)", "",
+                  "| scenario | " + " | ".join(cells) + " |",
                   "|---" * (len(cells) + 1) + "|"]  # fmt: skip
         for need, line in table.items():
             lines.append(
@@ -2832,8 +2898,8 @@ def owner_markdown(found: Mapping[str, Any]) -> str:
     lines += [f"| {m['family']} | {m['need']} | {m['cell']} | {m['line']} | {', '.join(m['tools'])} |"
               for m in found["missing"]] or ["| (none) | | | | |"]  # fmt: skip
     lines += ["", "## what a user can ask that no tool answers", "", "| cell | earlier chats or runs | "
-              "status of other runs |", "|---|---|---|"]  # fmt: skip
-    lines += [f"| {c} | {v['earlier chats or runs']} | {v['status of other runs']} |"
+              "status of other runs | an uploaded file |", "|---|---|---|---|"]  # fmt: skip
+    lines += [f"| {c} | {v['earlier chats or runs']} | {v['status of other runs']} | {v['an uploaded file']} |"
               for c, v in found["unanswerable"].items()]  # fmt: skip
     return "\n".join(lines) + "\n"
 
@@ -2991,14 +3057,14 @@ async def _cell_work(
             price=price, private=private, max_steps=args.max_steps, run_seconds=args.timeout,
             folders=folders,
         )  # fmt: skip
-    if (cell.adapter, cell.mode) in flow_cells and not (
+    if (cell.label, cell.mode) in flow_cells and not (
         args.chat_only or args.flows_only or args.long_only
     ):
         found += await run_platform(
             h, cell, model=args.model, scripted=args.scripted, tag=tag, spend=spend,
             price=price, private=private, max_steps=args.max_steps, run_seconds=args.timeout,
         )  # fmt: skip
-    if (cell.adapter, cell.mode) in flow_cells and not (
+    if (cell.label, cell.mode) in flow_cells and not (
         args.chat_only or args.platform_only or args.long_only
     ):
         found += await run_flows(
@@ -3031,10 +3097,9 @@ async def bench(args: argparse.Namespace) -> dict[str, Any]:
     spend = cx.Spend(price, args.max_usd)
     TIMING.update(timing(scripted=args.scripted, pilot=args.pilot, delay=args.delay_scale,
                          job=args.job_seconds))  # fmt: skip
-    adapters = [a.strip() for a in args.adapters.split(",") if a.strip()]
-    modes = {"on": ["on"], "off": ["off"], "both": ["on", "off"]}[args.memory]
-    cells = cells_of(adapters, modes)
-    flow_cells = pilot_flow_cells(cells) if args.pilot else set(cells)
+    label, _, mode = args.only.partition(":")
+    cells = [(label, mode)]
+    flow_cells = set() if args.no_flows else set(cells)
     simulator = Simulator(reword=None)
     rows: list[dict[str, Any]] = []
     done: list[dict[str, Any]] = []
@@ -3044,8 +3109,11 @@ async def bench(args: argparse.Namespace) -> dict[str, Any]:
     saves.write_text("")
     h = runner.harness(memory=True)
     try:
-        for index, (adapter, mode) in enumerate(cells):
-            cell = Cell(adapter, mode != "off", index, cell_root(base, index), mode=mode)
+        for index, (adapter, mode) in [(args.index, cells[0])]:
+            framework, variant = built(adapter)
+            cell = Cell(
+                framework, mode != "off", index, cell_root(base, index), mode=mode, variant=variant
+            )
             folders = enter(cell)
             tag = uuid.uuid4().hex[:6]
             began = time.monotonic()
@@ -3103,6 +3171,170 @@ async def bench(args: argparse.Namespace) -> dict[str, Any]:
     return report
 
 
+# --------------------------------------------------------------------------- side by side
+#: The flags a cell's own process is given as the launcher was (everything but what picks the
+#: cells, the outputs and the side-by-side count).
+PASSED: Final = (
+    "model",
+    "max_usd",
+    "price",
+    "max_steps",
+    "timeout",
+    "root",
+    "delay_scale",
+    "job_seconds",
+)
+SWITCHES: Final = (
+    "scripted",
+    "pilot",
+    "chat_only",
+    "flows_only",
+    "platform_only",
+    "long_chat",
+    "long_only",
+)
+#: Where a cell's own key is read from when each cell has a tenant of its own (``nn`` its
+#: index, from 01): the launcher gives it to the cell's process as its ``TRELLIS_API_KEY``.
+CELL_KEY: Final = "FREECONV_KEY_{n:02d}"
+
+
+def cell_argv(args: argparse.Namespace, label: str, mode: str, index: int, out: Path,
+              private: Path, flows: bool) -> list[str]:  # fmt: skip
+    """The command line of one cell's own process."""
+    argv = [sys.executable, "-m", "benchmark.cost.freeconv", "--only", f"{label}:{mode}",
+            "--index", str(index), "--out", str(out), "--private", str(private)]  # fmt: skip
+    for name in PASSED:
+        value = getattr(args, name)
+        if value is not None:
+            argv += [f"--{name.replace('_', '-')}", str(value)]
+    argv += [f"--{name.replace('_', '-')}" for name in SWITCHES if getattr(args, name)]
+    return argv + ([] if flows else ["--no-flows"])
+
+
+def _tree(pid: int) -> list[int]:
+    """``pid`` and every process under it (from /proc)."""
+    parents: dict[int, list[int]] = {}
+    for entry in Path("/proc").iterdir():
+        if entry.name.isdigit():
+            try:
+                fields = (entry / "stat").read_text().rsplit(")", 1)[1].split()
+            except OSError:
+                continue
+            parents.setdefault(int(fields[1]), []).append(int(entry.name))
+    found, todo = [], [pid]
+    while todo:
+        p = todo.pop()
+        found.append(p)
+        todo += parents.get(p, [])
+    return found
+
+
+def _rss(pids: Sequence[int]) -> int:
+    """The resident memory of ``pids``, in bytes."""
+    total = 0
+    for p in pids:
+        try:
+            for line in Path(f"/proc/{p}/status").read_text().splitlines():
+                if line.startswith("VmRSS:"):
+                    total += int(line.split()[1]) * 1024
+        except OSError:
+            continue
+    return total
+
+
+def _size(path: Path) -> int:
+    if not path.exists():
+        return 0
+    if path.is_file():
+        return path.stat().st_size
+    return sum(f.stat().st_size for f in path.rglob("*") if f.is_file() and not f.is_symlink())
+
+
+async def launched(args: argparse.Namespace) -> dict[str, Any]:
+    """Every cell in a process of its own, ``--parallel`` side by side (``1``: one after
+    another), then their rows merged into the one report. Each cell's process has its own
+    index (its folder, the runner's files, its scripted CLI's keyed scripts and sessions), its
+    users, chats and agent ids (a tag of its own), its in-process run store, its MCP server
+    and page server on ports of its own, and, where ``FREECONV_KEY_<nn>`` is set, a tenant of
+    its own. Each takes ``--max-usd`` as its own share of the cap; a refused call ends that
+    process and is reported, never retried."""
+    out = Path(args.out)
+    out.parent.mkdir(parents=True, exist_ok=True)
+    cells_dir = Path(f"{out}.cells")
+    cells_dir.mkdir(parents=True, exist_ok=True)
+    private = Path(args.private).resolve()
+    adapters = [a.strip() for a in args.adapters.split(",") if a.strip()]
+    modes = {"on": ["on"], "off": ["off"], "both": ["on", "off"]}[args.memory]
+    cells = cells_of(adapters, modes)
+    flow_cells = pilot_flow_cells(cells) if args.pilot else set(cells)
+    gate = asyncio.Semaphore(max(1, args.parallel))
+    measured: list[dict[str, Any]] = []
+
+    async def one(index: int, label: str, mode: str) -> None:
+        own = cells_dir / f"{index:02d}"
+        argv = cell_argv(
+            args, label, mode, index, own, private / f"{index:02d}", (label, mode) in flow_cells
+        )
+        env = dict(os.environ)
+        if (key := os.environ.get(CELL_KEY.format(n=index + 1))) is not None:
+            env["TRELLIS_API_KEY"] = key
+        async with gate:
+            began = time.monotonic()
+            with Path(f"{own}.log").open("w") as log:
+                proc = await asyncio.create_subprocess_exec(*argv, env=env, stdout=log, stderr=log)
+                peak = 0
+                while proc.returncode is None:
+                    peak = max(peak, _rss(_tree(proc.pid)))
+                    with contextlib.suppress(TimeoutError):
+                        await asyncio.wait_for(proc.wait(), 1.0)
+            measured.append({
+                "cell": f"{label}/memory-{mode}", "index": index, "exit": proc.returncode,
+                "seconds": round(time.monotonic() - began, 1), "peak_rss_mb": round(peak / 2**20),
+                "written_mb": round((_size(cell_root(Path(args.root).resolve(), index).parent)
+                                     + _size(private / f"{index:02d}")
+                                     + sum(_size(p) for p in cells_dir.glob(f"{index:02d}.*"))) / 2**20, 1),
+            })  # fmt: skip
+            args.progress(f"{label}/memory-{mode:<4} exit {proc.returncode} {measured[-1]['seconds']}s "
+                          f"peak {measured[-1]['peak_rss_mb']} MB")  # fmt: skip
+
+    await asyncio.gather(*(one(n, label, mode) for n, (label, mode) in enumerate(cells)))
+    return merged(out, cells_dir, len(cells), measured, args)
+
+
+def merged(out: Path, cells_dir: Path, count: int, measured: list[dict[str, Any]],
+           args: argparse.Namespace) -> dict[str, Any]:  # fmt: skip
+    """The cells' files merged into the one report: their rows, their cells, their folders."""
+    rows: list[dict[str, Any]] = []
+    done: list[dict[str, Any]] = []
+    folders: dict[str, Any] = {}
+    for n in range(count):
+        own = cells_dir / f"{n:02d}"
+        if own.with_suffix(".jsonl").exists():
+            rows += [
+                json.loads(x)
+                for x in own.with_suffix(".jsonl").read_text().splitlines()
+                if x.strip()
+            ]
+        if own.with_suffix(".json").exists():
+            done += json.loads(own.with_suffix(".json").read_text()).get("cells", [])
+        if Path(f"{own}.folders.json").exists():
+            folders |= json.loads(Path(f"{own}.folders.json").read_text())
+    rejected, accepted = fr.self_check()
+    report = {
+        "suite": "freeconv", "model": "scripted" if args.scripted else args.model,
+        "date": datetime.now(UTC).strftime("%Y-%m-%d"), "max_usd": args.max_usd, "pilot": args.pilot,
+        "parallel": args.parallel,
+        "scorer": {"rejected": f"{rejected[0]} of {rejected[1]}", "accepted": f"{accepted[0]} of {accepted[1]}"},
+        "cells": sorted(done, key=lambda c: c["cell"]), "processes": sorted(measured, key=lambda m: m["index"]),
+        "summary": summary(rows), "sizes": sizes(rows), "owner": owner_report(rows, done),
+    }  # fmt: skip
+    out.with_suffix(".jsonl").write_text("".join(json.dumps(x, default=str) + "\n" for x in rows))
+    out.with_suffix(".json").write_text(json.dumps(report, indent=2, default=str))
+    out.with_suffix(".md").write_text(markdown(report) + owner_markdown(report["owner"]))
+    Path(f"{out}.folders.json").write_text(json.dumps(folders, indent=2))
+    return report
+
+
 def arguments(argv: Sequence[str] | None = None) -> argparse.Namespace:
     env = os.environ.get
     p = argparse.ArgumentParser(prog="python -m benchmark.cost.freeconv", description=__doc__,
@@ -3111,7 +3343,9 @@ def arguments(argv: Sequence[str] | None = None) -> argparse.Namespace:
         "--model", default=env("TRELLIS_BENCH_MODEL"), help="the model on the LLM_* endpoint"
     )
     p.add_argument("--scripted", action="store_true", help="the repo's scripted model, no endpoint")
-    p.add_argument("--adapters", default=",".join(cx.ADAPTERS), help=f"of {', '.join(cx.ADAPTERS)}")
+    p.add_argument(
+        "--adapters", default=",".join(SET_ADAPTERS), help=f"of {', '.join(SET_ADAPTERS)}"
+    )
     p.add_argument("--memory", choices=("on", "off", "both"), default="both")
     p.add_argument(
         "--pilot",
@@ -3158,10 +3392,19 @@ def arguments(argv: Sequence[str] | None = None) -> argparse.Namespace:
         help="the runner's own files (the scripted CLI's keyed scripts): no agent reads them",
     )
     p.add_argument("--out", default="build/freeconv")
+    p.add_argument(
+        "--parallel",
+        type=int,
+        default=1,
+        help="cells side by side, each a process of its own (1: one after another)",
+    )
+    p.add_argument("--only", default=None, help=argparse.SUPPRESS)  # a cell's own process
+    p.add_argument("--index", type=int, default=0, help=argparse.SUPPRESS)
+    p.add_argument("--no-flows", action="store_true", help=argparse.SUPPRESS)
     args = p.parse_args(argv)
     if not args.scripted and not args.model:
         p.error("no model: --model (or TRELLIS_BENCH_MODEL), or --scripted")
-    unknown = [a for a in args.adapters.split(",") if a.strip() and a.strip() not in cx.ADAPTERS]
+    unknown = [a for a in args.adapters.split(",") if a.strip() and a.strip() not in SET_ADAPTERS]
     if unknown:
         p.error(f"unknown adapters {unknown}")
     args.progress = print
@@ -3192,7 +3435,8 @@ def main(argv: Sequence[str] | None = None) -> int:
     if given[:1] == ["--report"]:
         sys.stdout.write(markdown(rebuilt(Path(given[1]))))
         return 0
-    report = asyncio.run(bench(arguments(argv)))
+    args = arguments(argv)
+    report = asyncio.run(bench(args) if args.only else launched(args))
     sys.stdout.write(markdown(report))
     return 0
 
