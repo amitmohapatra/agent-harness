@@ -39,6 +39,7 @@ from langgraph.prebuilt import ToolRuntime
 from langgraph.store.memory import InMemoryStore
 from pydantic import BaseModel
 
+from tests.support.arm import Governed
 from tests.support.chat_model import ScriptedChatModel
 from tests.support.memory import FakeMemoryService
 from tests.support.runlog import LoggedRuns
@@ -282,7 +283,9 @@ async def test_a_composite_backend_routes_each_path_to_its_backend(
     """SEC: ``CompositeBackend``, ``/kept/`` on a disk and the rest in the graph's state. Each
     path lands where its route says, and each call is what its path makes it: a file in the
     graph's state is the graph's scratch (no call of the run), a file on the disk is a write
-    of the run — governed, announced and recorded — though the graph has a ``files`` channel."""
+    of the run — governed, announced and recorded — though the graph has a ``files`` channel.
+    Each call is recorded once, whichever path it took: the scratch ones as the framework ran
+    them (never governed), the disk ones as governed calls (not observed again)."""
     model = ScriptedChatModel(
         turns=[
             [
@@ -297,11 +300,20 @@ async def test_a_composite_backend_routes_each_path_to_its_backend(
         ]
     )
     graph = create_deep_agent(model=model, backend=routed(tmp_path), checkpointer=InMemorySaver())
-    events = [e async for e in harness.wrap(graph, id="deep").stream("w", user="u", thread="t")]
+    governed = Governed()
+    agent = harness.wrap(graph, id="deep", hooks=[governed])
+    events = [e async for e in agent.stream("w", user="u", thread="t")]
     assert events[-1].data["result"] == "written"
-    assert results(events) == [("write_file", "ok"), ("read_file", "ok")]
-    said = [e.data for e in events if e.type is RunEventType.TOOL_CALL_ARGS]
-    assert all("/kept/final.md" in str(d) for d in said) and len(said) == 2
+    assert results(events) == [("write_file", "ok")] * 2 + [("read_file", "ok")] * 2
+    ended = [e.tool_call_id for e in events if e.type is RunEventType.TOOL_CALL_RESULT]
+    assert len(set(ended)) == 4  # one record a call
+    said = [e.data["args"]["file_path"] for e in events if e.type is RunEventType.TOOL_CALL_ARGS]
+    assert sorted(said) == ["/kept/final.md"] * 2 + ["/scratch.md"] * 2
+    kept = [("write_file", {"file_path": "/kept/final.md", "content": "final"})]
+    kept += [("read_file", {"file_path": "/kept/final.md"})]
+    scratch = [("write_file", {"file_path": "/scratch.md", "content": "draft"})]
+    scratch += [("read_file", {"file_path": "/scratch.md"})]
+    assert governed.of(kept) == ["write_file", "read_file"] and governed.of(scratch) == []
     assert [e.data["tool"] for e in events if e.data.get("name") == "tool_notice"] == ["write_file"]
     assert (tmp_path / "final.md").read_text() == "final"
     files = (await state_of(harness, graph, "t"))["files"]
@@ -332,13 +344,17 @@ async def test_a_composite_backends_call_is_governed_when_it_reaches_past_the_st
     harness: Harness, tmp_path: Path, call: tuple[str, dict[str, Any]], governed: bool
 ) -> None:
     """SEC, the boundary: a search or a listing from a folder that holds a route outside the
-    state reads that route too, so it is the run's call; one within the state alone is not."""
+    state reads that route too, so it is the run's governed call; one within the state alone is
+    not governed — recorded once all the same, as the framework ran it."""
     (tmp_path / "final.md").write_text("a final")
     model = ScriptedChatModel(turns=[call, "done"])
     graph = create_deep_agent(model=model, backend=routed(tmp_path), checkpointer=InMemorySaver())
-    events = [e async for e in harness.wrap(graph, id="deep").stream("w", user="u", thread="t")]
+    journaled = Governed()
+    agent = harness.wrap(graph, id="deep", hooks=[journaled])
+    events = [e async for e in agent.stream("w", user="u", thread="t")]
     assert events[-1].data["result"] == "done"
-    assert [tool for tool, _ in results(events)] == ([call[0]] if governed else [])
+    assert [tool for tool, _ in results(events)] == [call[0]]  # recorded once, either way
+    assert journaled.of([call]) == ([call[0]] if governed else [])
 
 
 async def test_a_composite_backends_write_past_the_state_waits_for_its_approval(

@@ -21,12 +21,13 @@ from collections.abc import Collection, Sequence
 from typing import Any, Final
 
 from tests.support.catalog import FakeCatalog
-from trellis import Harness
+from trellis import Harness, Hooks
 from trellis.harness.adapters import convert
 from trellis.harness.agent import Agent
 from trellis.harness.features import features
 from trellis.harness.governance import Governance, decision
 from trellis.harness.governance.catalog import Rule
+from trellis.harness.journal import call_key
 from trellis.harness.schedules import schedule_tools
 from trellis.harness.tools.sources import as_source
 
@@ -93,3 +94,23 @@ def writes_unasked_here(environ: Any) -> None:
     started it has the ``writes_unasked`` fixture (``environ`` names it: :data:`WRITES_UNASKED`)."""
     if environ.get(WRITES_UNASKED):
         decision.ACTIONS["write"] = decision.Action.ANNOUNCE
+
+
+class Governed(Hooks):
+    """The calls a run governed (``bridge.call``: each a step keyed for its service, however
+    it ended) — not a framework's own state tool's, recorded as the framework ran it with no
+    key, never governed (``middleware._scratch_recorded``)."""
+
+    def __init__(self) -> None:
+        self.keys: set[str] = set()
+        #: the run's recorded steps, by tool, at its last end
+        self.steps: list[str] = []
+
+    async def on_run_end(self, run: Any, result: Any) -> None:
+        trajectory = run.replay.journal.trajectory
+        self.keys |= {call_key(c.tool, c.args) for c, _ in trajectory if c.idempotency_key}
+        self.steps = [c.tool for c, _ in trajectory]
+
+    def of(self, calls: Sequence[tuple[str, dict[str, Any]]]) -> list[str]:
+        """The tools of ``calls`` the run governed, in order."""
+        return [name for name, args in calls if call_key(name, args) in self.keys]

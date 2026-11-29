@@ -125,6 +125,7 @@ from trellis.contracts import (
     ConfigurationError,
     HarnessError,
     ModelError,
+    ToolCall,
     ToolError,
     ToolOutcome,
     ToolSpec,
@@ -597,8 +598,7 @@ async def governed_call(
     if runtime is None or own is None or _GOVERNING.get() == (call["name"], str(call["id"])):
         return await handler(request)
     if call["name"] in STATE_TOOLS and framework_made(own) and scratch(own, call):
-        traced = await _scratch_traced(runtime, own, request, handler)
-        return _scratch_said(runtime, call["name"], traced, request.state)
+        return await _scratch_call(runtime, own, request, handler)
     if converted.made(own) or call["name"] in runtime.toolbox:
         # the harness's own: its call goes through the bridge, a repeat of its step's too
         first = _repeats(_step_of(request)[1]).get(str(call["id"]))
@@ -1397,6 +1397,51 @@ async def _scratch_traced(
         if _errored(done):
             failed(span, ToolOutcome(tool=call["name"], status=ToolStatus.ERROR, output=told))
     return done
+
+
+async def _scratch_call(
+    runtime: Runtime,
+    own: BaseTool,
+    request: ToolCallRequest,
+    handler: Callable[[ToolCallRequest], Awaitable[ToolMessage | Command[Any]]],
+) -> ToolMessage | Command[Any]:
+    """A state tool's call: run its own way (traced: :func:`_scratch_traced`), recorded
+    (:func:`_scratch_recorded`), and what it says (:func:`_scratch_said`)."""
+    call = request.tool_call
+    started = time.time()
+    token = _GOVERNING.set((call["name"], str(call["id"])))  # a node within: let through
+    try:
+        traced = await _scratch_traced(runtime, own, request, handler)
+    finally:
+        _GOVERNING.reset(token)
+    await _scratch_recorded(runtime, call, traced, started)
+    return _scratch_said(runtime, call["name"], traced, request.state)
+
+
+async def _scratch_recorded(
+    runtime: Runtime, call: Mapping[str, Any], done: Any, started: float
+) -> None:
+    """A state tool's call, run its own way, recorded as the run's call as every framework's
+    own tool is (``bridge.answered``: on the stream, a step, counted, in memory's record),
+    under the model's id of it — failed where its result is (a failed message, or an ``Error``
+    it answered: ``results.failed``). It only observes: nothing is governed, and no result is
+    journaled for a resume to replay — the tool always runs (the graph's checkpoint keeps the
+    state; a graph with none makes its calls again from its input). The journal keeps only
+    that the call was recorded, so a call made again in a later attempt is not recorded twice."""
+    name, told = str(call["name"]), text_of(_told(done))
+    key = f"state:{call_key(name, dict(call['args']))}"
+    if runtime.replay.call(key)[0]:
+        return  # made again by a graph that starts over: recorded by the attempt that made it
+    runtime.replay.record_call(key, {"recorded": True})
+    failed = _errored(done) or results.failed(name, told)
+    outcome = ToolOutcome(
+        tool=name,
+        status=ToolStatus.ERROR if failed else ToolStatus.OK,
+        output=told,
+        latency_ms=round(max(0.0, time.time() - started) * 1000, 3),
+    )
+    called = ToolCall(tool=name, args=dict(call["args"]), step=runtime.next_step())
+    await bridge.answered(runtime, str(call["id"]), called, outcome)
 
 
 def _errored(done: Any) -> bool:
