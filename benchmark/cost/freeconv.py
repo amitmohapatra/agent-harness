@@ -68,7 +68,7 @@ from benchmark.cost import freeconv_rules as fr
 from benchmark.cost import retail as r
 from benchmark.cost import run as runner
 from benchmark.cost.skills import model_calls
-from trellis import Harness, ask_user, current, mcp, skills, stdio, tool
+from trellis import Harness, ask_user, mcp, skills, stdio, tool
 from trellis.contracts import RunStatus
 
 #: The plan's seed: every world, and the pilot's draw.
@@ -1077,15 +1077,6 @@ def _dollars(price: prices.Price | None, row: Mapping[str, Any]) -> float:
     )
 
 
-#: The small memory context of the ``small`` mode, in tokens (the harness's own floor,
-#: ``clients.memory.CONTEXT_TOKEN_MIN``).
-SMALL_BUDGET: Final = 2000
-#: The adapters the four memory modes are compared on (memory is one service behind all).
-COMPARED: Final = ("react", "claude")
-#: The memory modes a run may ask for.
-MODES: Final = ("on", "off", "small", "search")
-
-
 @dataclass
 class Cell:
     """One adapter with memory on or off: what it runs in and what it found."""
@@ -1100,8 +1091,7 @@ class Cell:
     seconds: float = 0.0
     #: the tools the model was offered, by conversation (the inventory)
     offered: dict[str, list[str]] = field(default_factory=dict)
-    #: the memory mode: ``on`` (as deployed), ``off``, ``small`` (a 2,000-token context, the
-    #: model free to search) or ``search`` (nothing ranked attached: ``without={"recall"}``)
+    #: the memory mode: ``on`` (as shipped) or ``off``
     mode: str = ""
 
     @property
@@ -1109,14 +1099,8 @@ class Cell:
         return f"{self.adapter}/memory-{self.mode or ('on' if self.memory else 'off')}"
 
     def without(self) -> set[str]:
-        """The features the cell's agent is without: memory off, or memory's ranked context."""
-        if not self.memory:
-            return {"memory"}
-        return {"recall"} if self.mode == "search" else set()
-
-    def budget(self) -> int | None:
-        """The memory context's token budget the cell's agent asks for (``small``: 2,000)."""
-        return SMALL_BUDGET if self.mode == "small" else None
+        """The features the cell's agent is without: memory, when it is off."""
+        return set() if self.memory else {"memory"}
 
 
 def turn_row(
@@ -1254,13 +1238,13 @@ async def run_chat(
             adapt = fake_claude(keyed, private / "sessions")
     if cell.memory and limit is None:  # the earlier chats' statements, as a real user's store
         await preload(h, f"{USER}-{tag}-desk-chat", tag)
-    trace = SizedTrace()
+    trace = cx.Trace()
     found, requests = await cx.run_case(
         h, case, model=the_model, history="memory" if cell.memory else "thread", window=None,
         max_steps=max_steps, run_seconds=run_seconds, spend=spend, tag=tag, adapter=cell.adapter,
         trace=trace, agent_id=f"desk-{tag}-chat", system=SYSTEM, base_tools=CHAT_TOOLS,
         skills=skills.directory(str(folders["playbooks"])),
-        without=cell.without(), adapt=adapt, budget=cell.budget(),
+        without=cell.without(), adapt=adapt,
     )  # fmt: skip
     if found.get("not_applicable"):
         raise RuntimeError(f"not applicable: {found['not_applicable']}")
@@ -1284,29 +1268,39 @@ async def run_chat(
             | sized(requests, n)
             | asked_about(step, records)
             | attached(row.get("pushed_context"), needed(step))
-            | searched(trace, row.get("run_id"))
         )
     if found.get("stopped"):
         out.append({"cell": cell.name, "conversation": "chat", "stopped": found["stopped"]})
     cell.offered["chat"] = offered(requests) or _cli_offered(private)
+    keep_request(cell, steps, requests, private)
     return out
 
 
-class SizedTrace(cx.Trace):
-    """``complex.Trace`` that also keeps, per run, what each ``memory_search`` returned (its
-    characters): what the model fetched from memory itself."""
-
-    def __init__(self) -> None:
-        super().__init__()
-        self.searched: dict[str, list[int]] = {}
-
-    async def after_tool(self, call: Any, outcome: Any) -> Any:
-        outcome = await super().after_tool(call, outcome)
-        if fr.bare(call.tool) == "memory_search":
-            runtime = current()
-            rid = runtime.run_id if runtime is not None else ""
-            self.searched.setdefault(rid, []).append(len(str(outcome.output or "")))
-        return outcome
+def keep_request(
+    cell: Cell, steps: Sequence[Step], requests: Sequence[Mapping[str, Any]], private: Path
+) -> Path:
+    """The exact request the model received on one chat turn (the first tool turn's first
+    call: its system text, the memory text, the tools by name and schema, the messages), in a
+    file of the cell's own under the runner's folder. A CLI calling its model itself (Claude
+    Code) sends what no one here sees: its file holds what the CLI was started with and told
+    on its latest turn (system prompt, tools, prompt, the context its hook added)."""
+    turn = next(n for n, s in enumerate(steps) if s.need == "tool-now")
+    asked = [q for q in requests if q.get("turn") == turn]
+    folder = private / "requests"
+    folder.mkdir(parents=True, exist_ok=True)
+    path = folder / f"{cell.adapter}-memory-{'on' if cell.memory else 'off'}.json"
+    if asked:
+        kept: dict[str, Any] = {"seen": "the model request, as sent", "turn": turn, "message": steps[turn].text,
+                                "request": asked[0]}  # fmt: skip
+    else:
+        record = private / "sessions" / "record.json"
+        kept = {
+            "seen": "not the model request: what the CLI was started with and told (its own "
+            "request to its model is not visible here)",
+            "record": json.loads(record.read_text()) if record.exists() else None,
+        }
+    path.write_text(json.dumps(kept, indent=2, default=str))
+    return path
 
 
 #: The lines of a memory context that frame it rather than carry an item: its tags, its
@@ -1340,11 +1334,6 @@ def attached(context: str | None, wanted: Sequence[str]) -> dict[str, Any]:
         "attached_tokens": total, "useful_tokens": good, "attached_items": len(items),
         "useful_items": len(useful), "useful_share": round(good / total, 4) if total else None,
     }  # fmt: skip
-
-
-def searched(trace: SizedTrace, run_id: str | None) -> dict[str, Any]:
-    found = trace.searched.get(run_id or "", [])
-    return {"memory_searches": len(found), "searched_tokens": sum(found) // CHARS_PER_TOKEN}
 
 
 #: How many unrelated statements of earlier chats the user's memory holds before the chat
@@ -1502,7 +1491,7 @@ async def run_long(
         max_steps=max_steps, run_seconds=run_seconds, spend=spend, tag=tag, adapter=cell.adapter,
         agent_id=f"desk-{tag}-long", system=SYSTEM, base_tools=CHAT_TOOLS,
         skills=skills.directory(str(folders["playbooks"])),
-        without=cell.without(), adapt=adapt, budget=cell.budget(),
+        without=cell.without(), adapt=adapt,
     )  # fmt: skip
     out = []
     records = records_of(found["turns"], requests)
@@ -1707,8 +1696,6 @@ async def run_flows(
     agent = h.wrap(
         target, id=f"desk-{tag}-flows", hooks=[trace], run_timeout=run_seconds, **options
     )
-    if (asked := cell.budget()) is not None:
-        agent.context_budget = asked
     user = f"{USER}-{tag}-flows"
     captured: cx.Captured | cx.Accounted = (
         cx.Captured(spend) if kind in runner.LANGCHAIN_ADAPTERS else cx.Accounted(spend)
@@ -2382,8 +2369,6 @@ async def run_platform(
     if cell.without():
         options["without"] = {*options.get("without", ()), *cell.without()}
     agent = h.wrap(target, id=f"desk-{tag}-pf", hooks=[trace], run_timeout=run_seconds, **options)
-    if (asked := cell.budget()) is not None:
-        agent.context_budget = asked
     captured: cx.Captured | cx.Accounted = (
         cx.Captured(spend) if kind in runner.LANGCHAIN_ADAPTERS else cx.Accounted(spend)
     )
@@ -2588,9 +2573,8 @@ async def _credential(run: Any, target: Any) -> dict[str, str]:
 
 # --------------------------------------------------------------------------- the run
 def cells_of(adapters: Sequence[str], modes: Sequence[str]) -> list[tuple[str, str]]:
-    """Each adapter with each memory mode asked for: ``small`` and ``search`` on the
-    compared adapters only (:data:`COMPARED`)."""
-    return [(a, m) for a in adapters for m in modes if m in ("on", "off") or a in COMPARED]
+    """Each adapter with each memory mode asked for (``on``, ``off``)."""
+    return [(a, m) for a in adapters for m in modes]
 
 
 def pilot_flow_cells(
@@ -2781,7 +2765,7 @@ async def bench(args: argparse.Namespace) -> dict[str, Any]:
     TIMING.update(timing(scripted=args.scripted, pilot=args.pilot, delay=args.delay_scale,
                          job=args.job_seconds))  # fmt: skip
     adapters = [a.strip() for a in args.adapters.split(",") if a.strip()]
-    modes = {"on": ["on"], "off": ["off"], "both": ["on", "off"], "all": list(MODES)}[args.memory]
+    modes = {"on": ["on"], "off": ["off"], "both": ["on", "off"]}[args.memory]
     cells = cells_of(adapters, modes)
     flow_cells = pilot_flow_cells(cells) if args.pilot else set(cells)
     simulator = Simulator(reword=None)
@@ -2860,12 +2844,7 @@ def arguments(argv: Sequence[str] | None = None) -> argparse.Namespace:
     )
     p.add_argument("--scripted", action="store_true", help="the repo's scripted model, no endpoint")
     p.add_argument("--adapters", default=",".join(cx.ADAPTERS), help=f"of {', '.join(cx.ADAPTERS)}")
-    p.add_argument(
-        "--memory",
-        choices=("on", "off", "both", "all"),
-        default="both",
-        help="all: also the small-context and search-only modes, on react and claude",
-    )
+    p.add_argument("--memory", choices=("on", "off", "both"), default="both")
     p.add_argument(
         "--pilot",
         action="store_true",

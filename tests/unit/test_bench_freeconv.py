@@ -111,16 +111,6 @@ def test_the_pilot_draws_three_workflow_cells_by_the_seed() -> None:
     assert len(drawn) == 3 and drawn == fc.pilot_flow_cells(cells)
 
 
-def test_the_four_memory_modes_run_on_the_compared_adapters_only() -> None:
-    cells = fc.cells_of(("react", "openai", "claude"), fc.MODES)
-    assert [c for c in cells if c[1] in ("small", "search")] == [
-        ("react", "small"), ("react", "search"), ("claude", "small"), ("claude", "search"),
-    ]  # fmt: skip
-    assert fc.Cell("react", True, 0, Path("x"), mode="search").without() == {"recall"}
-    assert fc.Cell("react", True, 0, Path("x"), mode="small").budget() == fc.SMALL_BUDGET
-    assert fc.Cell("react", False, 0, Path("x"), mode="off").without() == {"memory"}
-
-
 def test_what_memory_attached_is_split_and_marked_by_the_values_the_turn_needs() -> None:
     context = (
         "<memory_context>\nWhat memory holds for this message:\n\n## Memories\n"

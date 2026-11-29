@@ -705,8 +705,7 @@ Before the chat, memory on, the user's store is loaded with 300 seeded statement
 earlier chats (`preload_statements`), so what memory attaches is measured against a store that
 is not empty: each turn records the memory context its run was given, split into items, each
 marked useful when it carries a value the turn needs (`attached`: attached and useful tokens,
-the useful share), how many `memory_search` calls the model made and what they returned, and
-the size of every request (characters and estimated tokens). A second chat is open beside the
+the useful share), and the size of every request (characters and estimated tokens). A second chat is open beside the
 main one (`m2`): a value said there is asked for in the main chat, and each chat's previous
 question is its own.
 
@@ -733,9 +732,8 @@ message, code run where the cell can, a web page read with the framework's own t
 `WebFetch`, Kimi's `FetchURL`; none added elsewhere) and a run cancelled mid-way. A capability a
 cell lacks is a row with no verdict and its reason, never a pass or a fail.
 
-`--memory all` adds two memory modes on `react` and `claude`: `small` (the agent's memory
-context budget 2,000 tokens, the model free to search) and `search` (`without={"recall"}`:
-nothing ranked attached). `--long-chat` adds a scored 64-turn chat whose last four turns ask for
+Memory runs exactly as shipped (its default context) or off; nothing else is varied.
+`--long-chat` adds a scored 64-turn chat whose last four turns ask for
 values of its first ten, each request's size kept (the report's size table and its trend).
 
 **Scoring** is by rule only (`benchmark/cost/freeconv_rules.py`), never a judge: the run's

@@ -4480,7 +4480,6 @@ async def run_case(
     skills: Any = None,
     without: Collection[str] = (),
     adapt: Callable[[Any], Any] | None = None,
-    budget: int | None = None,
     trace: Trace | None = None,
 ) -> tuple[dict[str, Any], list[dict[str, Any]]]:
     """One case's conversation: its row and every request it made (``agent_id``: the wrapped
@@ -4552,8 +4551,6 @@ async def run_case(
         run_timeout=run_seconds,
         **options,
     )  # fmt: skip
-    if budget is not None:
-        agent.context_budget = budget
     records: list[dict[str, Any]] = []
     requests: list[dict[str, Any]] = []
     stopped = None
