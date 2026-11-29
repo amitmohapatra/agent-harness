@@ -920,14 +920,40 @@ async def test_the_harness_closing_cuts_a_task_at_work_off(gate: Gate) -> None:
 
 
 # --------------------------------------------------------------------------- more of its life
-async def test_a_turn_out_of_time_leaves_its_tasks_working(harness: Harness, gate: Gate) -> None:
+class Clocks:
+    """``pipeline``'s ``asyncio``, but each attempt's clock (its run's time limit,
+    ``asyncio.timeout``) is kept by the task it times: a test runs a turn out of time when it
+    chooses, not when a runner's speed does."""
+
+    def __init__(self) -> None:
+        self.of: dict[asyncio.Task[Any] | None, asyncio.Timeout] = {}
+
+    def __getattr__(self, name: str) -> Any:
+        return getattr(asyncio, name)
+
+    def timeout(self, delay: float | None) -> asyncio.Timeout:
+        clock = asyncio.timeout(delay)
+        self.of[asyncio.current_task()] = clock
+        return clock
+
+
+async def test_a_turn_out_of_time_leaves_its_tasks_working(
+    harness: Harness, gate: Gate, monkeypatch: pytest.MonkeyPatch
+) -> None:
     """A turn's clock is not its tasks': a turn that runs out of time ends the children in its
-    call, not the tasks it started in the background."""
+    call, not the tasks it started in the background. Its time runs out once its task works
+    and its next model call hangs (a limit of its own would race its first step's speed)."""
+    clocks = Clocks()
+    monkeypatch.setattr(pipeline, "asyncio", clocks)
     model = Model(turns=[START, "never said"], hold_from=1)
     research = harness.wrap(gate.researcher, id="research")
     target = ReAct("You help.", model, subagents=[research])
-    agent = harness.wrap(target, id="chat", run_timeout=0.5)
-    turn = await chatted(agent, "research lighthouses")
+    agent = harness.wrap(target, id="chat", run_timeout=30)
+    turning = asyncio.create_task(chatted(agent, "research lighthouses"))
+    await until(lambda: gate.started and model.stopped)  # the task's start is in its state
+    [run_id] = agent.running
+    clocks.of[agent.running[run_id].running_in].reschedule(asyncio.get_running_loop().time())
+    turn = await turning
     assert turn.status is RunStatus.TIMEOUT
     task = await task_run(harness, turn.run_id)
     assert task.status is RunStatus.RUNNING
