@@ -1,0 +1,71 @@
+name: setup
+description: >-
+  What every ci job starts from, after checking out agent-harness into agent-harness/: its
+  siblings next to it, the venv with every extra, and, when asked, Node and Kimi Code.
+inputs:
+  python-version:
+    description: the Python the venv is made with
+    required: true
+  node:
+    description: "'true' sets up Node 22 (the Mermaid check, Kimi Code)"
+    default: "false"
+  kimi:
+    description: "'true' also installs Kimi Code and ripgrep (the tests and the matrix run them)"
+    default: "false"
+runs:
+  using: composite
+  steps:
+    # The platform is unpublished: the harness resolves its siblings by path (pyproject
+    # [tool.uv.sources] ../agent-contracts, ../bifrost-sdk,
+    # ../agent-memory-service/sdk/python, ../agent-runs/sdk/python), so they are checked out
+    # next to it, on main.
+    - uses: actions/checkout@v4
+      with:
+        repository: amitmohapatra/agent-contracts
+        path: agent-contracts
+    - uses: actions/checkout@v4
+      with:
+        repository: amitmohapatra/bifrost-sdk
+        path: bifrost-sdk
+    - uses: actions/checkout@v4
+      with:
+        repository: amitmohapatra/agent-memory-service
+        path: agent-memory-service
+    # trellis-runs (sdk/python) is a dependency, and its committed docs/openapi.json is what
+    # tests/contract checks the harness's run store against (as
+    # agent-memory-service/docs/openapi.json is for the memory fake)
+    - uses: actions/checkout@v4
+      with:
+        repository: amitmohapatra/agent-runs
+        path: agent-runs
+    - uses: astral-sh/setup-uv@v6
+      with:
+        python-version: ${{ inputs.python-version }}
+        enable-cache: true
+        cache-dependency-glob: agent-harness/uv.lock
+    - name: Install
+      shell: bash
+      working-directory: agent-harness
+      run: uv sync --all-extras
+    - if: inputs.node == 'true' || inputs.kimi == 'true'
+      uses: actions/setup-node@v4
+      with:
+        node-version: "22"
+    # Kimi Code, the program kimi() drives over ACP: the version compat.BINARIES pins, in a
+    # prefix of its own, cached. The Kimi tests run it (tests/integration/test_kimi.py, the
+    # matrix's Kimi column), its model a planned endpoint on the runner: no Moonshot key.
+    - if: inputs.kimi == 'true'
+      uses: actions/cache@v4
+      with:
+        path: ~/.kimi-code-npm
+        key: kimi-code-2.6.2-node22-${{ runner.os }}
+    - name: Install Kimi Code
+      if: inputs.kimi == 'true'
+      shell: bash
+      # and ripgrep, which Kimi's Glob runs: the image has none, and Kimi downloads it from
+      # its CDN on the first Glob, which fails when the download does
+      run: |
+        sudo apt-get update -q && sudo apt-get install -y -q ripgrep && rg --version
+        [ -x ~/.kimi-code-npm/bin/kimi ] || npm install -g --prefix ~/.kimi-code-npm @moonshot-ai/kimi-code@2.6.2
+        echo "$HOME/.kimi-code-npm/bin" >> "$GITHUB_PATH"
+        ~/.kimi-code-npm/bin/kimi --version
