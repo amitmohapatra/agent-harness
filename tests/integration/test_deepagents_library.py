@@ -282,8 +282,9 @@ async def test_a_composite_backend_routes_each_path_to_its_backend(
 ) -> None:
     """SEC: ``CompositeBackend``, ``/kept/`` on a disk and the rest in the graph's state. Each
     path lands where its route says, and each call is what its path makes it: a file in the
-    graph's state is the graph's scratch (no call of the run), a file on the disk is a write
-    of the run — governed, announced and recorded — though the graph has a ``files`` channel.
+    graph's state is the graph's scratch (the run's recorded call, not governed), a file on
+    the disk is a write of the run — governed, announced and recorded — though the graph has a
+    ``files`` channel.
     Each call is recorded once, whichever path it took: the scratch ones as the framework ran
     them (never governed), the disk ones as governed calls (not observed again)."""
     model = ScriptedChatModel(
