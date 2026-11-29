@@ -3775,10 +3775,13 @@ BACKGROUND: Final = {
     "kimi": "Kimi Code's own Agent(run_in_background=true) (adapters/acp.py)",
 }
 NO_BACKGROUND: Final = {
-    "deepagents": "no background tasks: done in sequence (its own async sub-agents need an Agent "
-    "Protocol server, bridges/async_tasks.py; the private stack has none)",
-    "openai": "no background tasks: done in sequence (no background-task code in "
-    "adapters/openai_agents.py)",
+    "deepagents": "the harness's own background tasks (bridges/background_tasks.py) are offered "
+    "only inside ReAct (react.py:362, 495-520), not to a Deep Agents graph; Deep Agents' own "
+    "async sub-agents need an Agent Protocol server (bridges/async_tasks.py:1-3), which the "
+    "private stack does not run",
+    "openai": "the harness's task tools exist only as a LangChain middleware offered through "
+    "ReAct (bridges/background_tasks.py, react.py:495); adapters/openai_agents.py has no "
+    "background-task code and nothing converts them to OpenAI Agents tools",
 }
 BG_STATUS: Final = "How are the three background tasks going?"
 BG_FINAL: Final = "Which of the three background tasks finished, and with which codes?"
@@ -3837,7 +3840,7 @@ async def run_background(
     }
     if cell.adapter in NO_BACKGROUND:
         return [item | {"turn": 0, "need": "bg-start", "verdict": None,
-                        "reason": "not supported: " + NO_BACKGROUND[cell.adapter]}]  # fmt: skip
+                        "reason": "not offered by the harness: " + NO_BACKGROUND[cell.adapter]}]  # fmt: skip
     if scripted and cell.adapter != "react":
         return [item | {"turn": 0, "need": "bg-start", "verdict": None, "reason": (
             "not exercised scripted: " + BACKGROUND[cell.adapter] + " are driven by the real CLI "
@@ -4203,8 +4206,8 @@ def state_of(row: Mapping[str, Any]) -> str:
         return "works, read by hand" if "read by hand" in reason else "works"
     if row.get("verdict") is False:
         return "fails"
-    if reason.startswith("not supported"):
-        return "not supported"
+    if reason.startswith(("not supported", "not offered by the harness")):
+        return "not supported"  # the reason says whose gap it is
     return "not exercised here"
 
 
