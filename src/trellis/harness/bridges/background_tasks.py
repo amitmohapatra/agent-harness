@@ -177,13 +177,13 @@ class BackgroundTasks(AgentMiddleware):
         message per new outcome (``background.notification``) — after which, in a run a person
         reads, the questions the tasks wait on are asked (``Offered.asked``; ``every``: a
         turn's start, every unfinished task's run read for one): a question answered there is
-        told no more as waiting."""
+        told no more as waiting, but as answered and handed to the task."""
         updated, told = await background.pulled(run, tasks)
         if run.attended:
-            asked = await self.offered.asked(run, {**tasks, **updated}, every=every)
+            asked, handed = await self.offered.asked(run, {**tasks, **updated}, every=every)
             updated |= asked
-            moved = {key for key, task in asked.items() if task["status"] != "waiting"}
-            told = [update for update in told if update["task_id"] not in moved]
+            moved = {update["task_id"] for update in handed}
+            told = [update for update in told if update["task_id"] not in moved] + handed
         found: dict[str, Any] = {"async_tasks": updated} if updated else {}
         if told:
             found["messages"] = [

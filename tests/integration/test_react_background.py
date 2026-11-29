@@ -848,11 +848,12 @@ async def test_an_approval_inside_the_task_is_asked_through_the_chat(
     ended = await harness.runs.get(task.run_id)
     assert ended is not None and ended.output == "DONE: published tides"
     await until(lambda: _all_final(harness))
-    # the model was told the result; the question too where it was told before it was asked
-    # (a turn of the chat's own, whose input it is), never once it was asked and answered
+    # the model was told the question where it was told before it was asked (a turn of the
+    # chat's own, whose input it is), then that the answer was handed to the task (it runs),
+    # then the result
     statuses = [u["status"] for u in told(model.seen[-1])]
     own = background.NOTIFIED in asking.metadata
-    assert statuses == (["waiting", "success"] if own else ["success"]), (own, statuses)
+    assert statuses == [*(["waiting"] if own else []), "running", "success"], (own, statuses)
 
 
 async def test_an_answer_reaching_a_server_with_no_room_leaves_the_question_the_tasks(

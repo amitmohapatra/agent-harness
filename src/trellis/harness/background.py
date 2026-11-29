@@ -36,13 +36,16 @@ a server (``AsyncSubAgent``) or here.
   it is idle, the next turn at its start, a turn at work before its next model call — once
   (:func:`asked_elsewhere`), in a run a person reads, as a sub-agent's question is asked
   through its parent; the answer resumes the task where the answer reached (:func:`answered`),
-  on any replica, and what was asked and answered is told with the task (:func:`asked_of`).
+  on any replica; the turn that handed the answer on tells its model so (:data:`HANDED_STEP`),
+  and what was asked and answered is told with the task (:func:`asked_of`).
 * **Follow-ups** (``update_async_task``) are a new run of the task's conversation, in the mode
-  Deep Agents' ``update_strategy`` names: ``interrupt`` cancels the run at work and continues
-  the conversation (``conversation.Mode.INTERRUPT``), ``enqueue`` waits for it
-  (``Mode.QUEUE``). The follow-up is the task's run from then on (``replaced_run_ids``: a
+  Deep Agents' ``update_strategy`` names: ``interrupt`` cancels the run at work and starts
+  the follow-up (``conversation.Mode.INTERRUPT``), ``enqueue`` waits for it (``Mode.QUEUE``).
+  The follow-up is a child run of the turn, given no earlier turns: it sees its message only,
+  not what the task did so far. It is the task's run from then on (``replaced_run_ids``: a
   record of a run it replaced never stands over it, :func:`successor`). A task that waits for
-  a person takes none (:data:`WAITS`): the person's question is never thrown away.
+  a person takes none (:data:`WAITS`): the person's question is never thrown away; nor does
+  one the turn handed a person's answer to (:data:`HANDED`): the answer is acted on.
 """
 
 from __future__ import annotations
@@ -110,7 +113,10 @@ NOTE: Final = (
     "An async subagent task you started has an update. This is not a message from the user: "
     "don't treat it as their answer to any question."
 )
-#: What a notification says to do next, by the task's status.
+#: The step a notification of a question answered in the turn says next (:data:`NEXT`): the
+#: answer was handed to the task (``Offered.asked``).
+HANDED_STEP: Final = "handed"
+#: What a notification says to do next, by the task's status (or its ``step``).
 NEXT: Final[Mapping[str, str]] = {
     "success": "Use the result to continue; report back to the user if they're waiting on it.",
     "error": "Use `check_async_task` for details, then decide whether to retry, try another "
@@ -121,6 +127,9 @@ NEXT: Final[Mapping[str, str]] = {
     "whether to start it again, or tell the user.",
     "waiting": "The subagent waits for the user: its question is asked in this chat, and you "
     "can't answer or approve it for them. Keep working; once they answer, it goes on.",
+    HANDED_STEP: "The user answered the subagent's question in this chat, and their answer was "
+    "handed to the task: it goes on with it. Nothing needs passing on; don't send the answer "
+    "with `update_async_task`. Use `check_async_task` to see how it goes, or wait for its result.",
 }
 #: :data:`NEXT` in a run nobody reads (``Runtime.attended``: no front end), which asks nothing:
 #: a task's question is not asked there.
@@ -130,6 +139,13 @@ UNATTENDED: Final[Mapping[str, str]] = {
     "run, so it is not asked here, and you can't answer or approve it for them: say that it "
     "waits for the user.",
 }
+#: What ``update_async_task`` answers for a task the turn handed a person's answer to: the turn
+#: has no newer instruction from the user for it (``handed_in``: the run that handed it on).
+HANDED: Final = (
+    'Not sent: the user\'s answer to "{question}" was handed to task {task_id} in this turn, and '
+    "the task is acting on it. Check it with `check_async_task`; it takes new instructions in a "
+    "later turn."
+)
 #: What ``update_async_task`` answers for a task that waits for a person: its question is never
 #: thrown away by new instructions (the person answers it, in this chat).
 WAITS: Final = (
@@ -287,7 +303,8 @@ def content(update: Mapping[str, Any], steps: Mapping[str, str] = NEXT) -> list[
     if details:
         said = _escape(_clip(json.dumps(details, default=str)))
         blocks.append(_block(f"<details>{said}</details>\n"))
-    blocks.append(_block(f"</task-notification>\n{steps[update['status']]}"))
+    step = update.get("step", update["status"])
+    blocks.append(_block(f"</task-notification>\n{steps[step]}"))
     return blocks
 
 
@@ -567,8 +584,9 @@ async def follow_up(
     mode: Mode,
 ) -> dict[str, Any]:
     """``message`` sent to ``task``, whose run of now is ``latest`` (the conversation's:
-    :func:`owned`): a new run of its conversation, which sees what it did so
-    far, under the task's id. ``mode`` is what Deep Agents' ``update_strategy`` says of the
+    :func:`owned`): a new run of its conversation under the task's id — a child run of the
+    turn, given no earlier turns (``conversation.ended_turns``): it sees ``message`` only,
+    not what the task did so far. ``mode`` is what Deep Agents' ``update_strategy`` says of the
     run at work: ``Mode.INTERRUPT`` stops it first (here, as the conversation's line does;
     elsewhere, by its cancel), ``Mode.QUEUE`` waits for it. The task's record, updated.
     Admitted as a start is, but for the count (it is no new task): :class:`Refused` otherwise."""
@@ -1100,8 +1118,9 @@ CHECK: Final = (
 )
 UPDATE: Final = (
     "Send a background task new instructions: its current run is stopped and a new one starts "
-    "on the same task, which sees what it did so far and your message. The task_id stays the "
-    "same. A task that waits for the user (status `waiting`) takes none until they answer."
+    "on the same task with your message alone: it does not see what the task did so far, so "
+    "say everything it needs. The task_id stays the same. A task that waits for the user "
+    "(status `waiting`) takes none until they answer."
 )
 #: What ``update_async_task`` adds for sub-agents whose follow-ups queue (Deep Agents' words).
 QUEUED: Final = (
@@ -1225,6 +1244,10 @@ class Offered:
     ) -> Answer:
         task, record = await self._task(runtime, tasks, args)
         name, task_id = task["agent_name"], task["task_id"]
+        if task.get("handed_in") == runtime.run_id:
+            # the turn handed a person's answer to it: it has no newer instruction from them
+            [asked] = (await asked_of(runtime.agent.harness.runs, record))[-1:]
+            return HANDED.format(question=asked["question"], task_id=task_id), {}
         if record.status is RunStatus.PAUSED and record.awaiting is not None:
             # a person's question is theirs to answer: never thrown away by new instructions
             question = record.awaiting.question or ""
@@ -1277,27 +1300,35 @@ class Offered:
 
     async def asked(
         self, runtime: Runtime, tasks: Mapping[str, Any], *, every: bool = False
-    ) -> dict[str, dict[str, Any]]:
+    ) -> tuple[dict[str, dict[str, Any]], list[dict[str, Any]]]:
         """The questions ``tasks`` wait on asked in ``runtime``'s turn (:func:`ask`) — a
         task's whose record says ``waiting``, and with ``every`` (a turn's start) any unfinished
         task's not at work here: its run's record says whether it waits — each answer handed on
         to its task (:func:`answered`). A question a run of the chat waits on already is not
         asked again (:func:`asked_elsewhere`): a question is asked once. The records of the
-        tasks whose question was answered, as their runs are now."""
+        tasks whose question was answered, as their runs are now, and the update telling each
+        answer handed on (:data:`HANDED_STEP`)."""
         here = runtime.agent.harness.background
         found: dict[str, dict[str, Any]] = {}
+        handed: list[dict[str, Any]] = []
         for task in list(tasks.values()):
             mine = isinstance(task, Mapping) and task.get("agent_name") in self.subagents
             if not mine or not _may_wait(task, every=every, at_work=here.at_work):
                 continue
-            now_ = await self._asked_one(runtime, task)
-            if now_ is not None:
-                found[task["task_id"]] = now_
-        return found
+            asked = await self._asked_one(runtime, task)
+            if asked is not None:
+                found[task["task_id"]], told = asked
+                handed += [told] if told is not None else []
+        return found, handed
 
-    async def _asked_one(self, runtime: Runtime, task: Mapping[str, Any]) -> dict[str, Any] | None:
+    async def _asked_one(
+        self, runtime: Runtime, task: Mapping[str, Any]
+    ) -> tuple[dict[str, Any], dict[str, Any] | None] | None:
         """``task``'s question, when its run waits on one nobody in the chat is asked yet,
-        asked in ``runtime``'s turn and its answer handed on: ``task`` as its run is then."""
+        asked in ``runtime``'s turn and its answer handed on: ``task`` as its run is then —
+        naming the turn that handed the answer on (``handed_in``) — and the update that tells
+        the turn's model so (what was asked and answered: :func:`asked_of`); ``None`` for the
+        update when the answer was not handed on (no room here: the question stays the task's)."""
         record = await owned(runtime, task)
         if record is None or await asked_elsewhere(runtime, record):
             return None
@@ -1305,7 +1336,14 @@ class Offered:
         if resolution is None:  # it waits on nothing (at work elsewhere, or ended)
             return None
         await answered(runtime.agent, self.agent(runtime, task["agent_name"]), record, resolution)
-        return observed(task, await owned(runtime, task) or record)
+        now_ = await owned(runtime, task) or record
+        found = observed(task, now_)
+        last = now_.last_resolution
+        if last is None or last.interrupt_id != resolution.interrupt_id:
+            return found, None
+        found["handed_in"] = runtime.run_id
+        asked = (await asked_of(runtime.agent.harness.runs, now_))[-1:]
+        return found, {**event_of(found, now_), "asked": asked, "step": HANDED_STEP}
 
 
 async def pulled(

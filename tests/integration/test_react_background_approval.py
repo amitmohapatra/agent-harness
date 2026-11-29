@@ -576,12 +576,6 @@ async def asked_in_chat_runs(harness: Harness) -> int:
     return count
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason="Fault (b): update_async_task right after the person answered the task's question, "
-    "its approved call still in flight: INTERRUPT cancels the run that carries the approval and "
-    "starts a follow-up that asks again (background.follow_up; no rule yet for this moment)",
-)
 async def test_b2_an_update_right_after_the_answer_loses_neither_the_approval_nor_the_call(
     harness: Harness,
 ) -> None:
@@ -589,7 +583,8 @@ async def test_b2_an_update_right_after_the_answer_loses_neither_the_approval_no
     turn of its own; the person approves; that same turn's model, told the user allowed it,
     calls ``update_async_task`` at once "to pass it on". The approved call runs exactly once,
     the person is not asked a second time, the task ends, and the chat's model is told it
-    ended."""
+    ended: that turn refuses the update (it handed the answer on and has no newer instruction
+    from the user)."""
     refund = Refund()
     wrapped = arm(harness.wrap(refund.refunder, id="refunder"), [refund.credit])
     model = Model(
@@ -624,3 +619,76 @@ async def test_b2_an_update_right_after_the_answer_loses_neither_the_approval_no
         "task": RunStatus.SUCCESS,
         "told success": True,
     }, outcome
+
+
+def refunding(harness: Harness, refund: Refund, *turns: Any) -> tuple[Agent, Model]:
+    """A chat whose sub-agent refunds (:class:`Refund`), its model scripted with ``turns``
+    after the start."""
+    wrapped = arm(harness.wrap(refund.refunder, id="refunder"), [refund.credit])
+    model = Model(
+        turns=[
+            ("start_async_task", {"description": "refund ORD-1", "subagent_type": "refunder"}),
+            "Started.",
+            *turns,
+        ]
+    )
+    return harness.wrap(ReAct("You help.", model, subagents=[wrapped]), id="chat"), model
+
+
+async def answered_in_the_chat(harness: Harness, agent: Agent, refund: Refund) -> Any:
+    """The task pauses on the approval of ``credit``; the chat's own turn asks it; the person
+    approves: the task, whose approved call is then in flight."""
+    task = await started(harness, agent)
+    refund.go.set()
+    await until(lambda: _paused(harness, task.run_id))
+    own = await asked_in_the_chat(harness)
+    await agent.resume(own.awaiting.interrupt_id, "approve", reviewer=USER)
+    await until(lambda: refund.started == 1)
+    return task
+
+
+async def test_b2_the_turn_that_handed_the_answer_on_tells_its_model_so(harness: Harness) -> None:
+    """After the person's answer, the next request of the turn that handed it to the task says,
+    once: which task, the question, the answer (no reviewer), that it was handed to the task,
+    which goes on with it, and that nothing needs passing on."""
+    refund = Refund()
+    agent, model = refunding(harness, refund, *["Noted."] * 8)
+    task = await answered_in_the_chat(harness, agent, refund)
+    shown = model.seen[2]  # the own turn's first model call, after the answer
+    notes = notification_text(shown)
+    handed = [t for t in notes if background.NEXT[background.HANDED_STEP] in t]
+    assert len(handed) == 1, notes
+    [note] = handed
+    assert task.thread_id in note
+    assert "Approve credit? credit is irreversible." in note and '"answer": "approve"' in note
+    assert "reviewer" not in note
+    assert notes.index(note) == len(notes) - 1  # after the notification that it waited
+    refund.paid.set()
+    await until(lambda: _final(harness, task.run_id))
+
+
+async def test_b2_the_next_turns_update_reaches_the_task(harness: Harness) -> None:
+    """The refusal does not outlive the turn that handed the answer on: the user's next turn
+    sends the task new instructions as today (``interrupt``: its run at work cancelled, a
+    follow-up started)."""
+    refund = Refund()
+    agent, _ = refunding(
+        harness,
+        refund,
+        "Noted.",
+        with_task("update_async_task", message="Refund ORD-2 instead."),
+        *["Noted."] * 4,
+    )
+    task = await answered_in_the_chat(harness, agent, refund)
+    sent = await chatted(agent, "refund ORD-2 instead")
+    await until(lambda: _two_runs(harness, task))
+    old, new = await task_runs(harness, task)
+    assert old.run_id == task.run_id and old.status is RunStatus.CANCELLED
+    # the follow-up is a new run: its call is asked about again, in this turn (as today)
+    assert sent.status is RunStatus.PAUSED and sent.interrupt is not None
+    assert sent.interrupt.payload["subagent"]["run_id"] == new.run_id
+    refund.paid.set()
+
+
+async def _two_runs(harness: Harness, task: Any) -> bool:
+    return len(await task_runs(harness, task)) == 2

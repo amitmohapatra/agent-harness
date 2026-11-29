@@ -99,6 +99,14 @@ schedule never made:
   is never told as cancelled "outside your tools".
 - **An answered question is told:** once a person answered a task's question, the check's result
   and its notification carry `asked` — what was asked, what was answered, when; never who.
+- **A person's answer is not lost to the model's update.** The turn that handed an answer to a
+  task tells its model so (the task, the question, the answer, and that nothing needs passing
+  on), and refuses `update_async_task` for that task in that turn, saying to check it instead;
+  the next turn's update goes through. Before, the model passed the answer on with an update,
+  which cancelled the run carrying the approval before its call ran, and the person was asked
+  again.
+- **`update_async_task` says what it does:** the follow-up sees its message only, not what the
+  task did so far (its tool description, the docs and the module said otherwise).
 
 ### Changed: a memory context answered at its deadline is used, and said once
 
