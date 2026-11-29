@@ -392,15 +392,24 @@ description (`tools.base.CHANGES`). The same keys go in a LangChain tool's `meta
 `side_effects`) and an MCP tool's `_meta` (`{"freshness": "static"}`, `{"maxAge": 300}`). A tool
 that writes (`side_effects="write"` or `"irreversible"`) and declares no age returns the record
 of what it did, not a value that changes: its earlier result is never called out of date, so the
-model is never told to call it again (which would do it again).
+model is never told to call it again (which would do it again). The harness's own tools whose
+results do not change declare `freshness="static"`: `list_skills` and `load_skill` (a run reads
+the skills it pinned; an edit applies from the next run), `ask_user` (what the user answered
+then) and `read_file` and `query_result` reading a kept result.
 
 Where memory owns the conversation, when each tool result was fetched is kept in one place:
 the run record of its call (`custom_metadata["run_record"]["fetched"]`, UTC, with its tool's
 `max_age`), which the memory service's steps list shows on the call's line — the model can say
 where a number came from and when, and the result's own text is never stamped. A replayed result past its
-tool's age (0 unless declared) is marked out of date in the replay, one line after the question
-says the same (as a thread the framework keeps is told it: in the context before the question, a
-model answered follow-ups from earlier values five times as often), and the tool stays offered
+tool's age (0 unless declared) is marked out of date in the replay, and one line after the
+question names its tool in what the harness knows — not that the value is out of date, and no
+call to make: "The values bin_count returned in earlier turns were current when fetched and may
+have changed since." (as a thread the framework keeps is told it, its earlier results marked
+"[bin_count's result from an earlier turn: current when fetched; it may have changed since]": in
+the context before the question, a model answered follow-ups from earlier values five times as
+often; told the values were out of date, a model asked only which tools it had called said its
+right answer of the turn before was wrong, and told to call the tool again, one called again a
+tool whose result was a job it had started), and the tool stays offered
 even when the tool hints narrow the rest: the model
 fetches the value again instead of answering from the old one, and the fresh result, with the
 older one dated beside it, is what the answer uses (`trellis.harness.snapshots`). Only a call

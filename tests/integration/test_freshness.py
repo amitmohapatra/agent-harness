@@ -18,7 +18,7 @@ from tests.integration.test_memory_pipeline import many
 from tests.support.arm import arm
 from tests.support.memory import FakeMemoryService
 from tests.support.models import ScriptedChat
-from trellis import Harness, ReAct, tool
+from trellis import Harness, ReAct, Settings, tool
 from trellis.contracts import ConfigurationError, RunStatus, ToolSpec
 from trellis.harness import snapshots
 from trellis.harness.identity import conversation_key
@@ -135,7 +135,8 @@ async def test_a_replayed_result_says_which_tool_fetched_it_and_when(
     facts = stored[0]["custom_metadata"]["run_record"]
     assert facts["fetched"] == "2026-10-30T09:00:00Z" and facts["max_age"] == 0.0
     assert told == snapshots.STALE.format(tool="get_stock") + "\n40"
-    assert "out of date" in question(model.requests[-1])  # live by default: call it again
+    # live by default: the question says when to call it again
+    assert str(snapshots.note(["get_stock"])) in question(model.requests[-1])
 
 
 #: (what the tool declares, how much later the second turn is, whether the first value is stale)
@@ -618,3 +619,172 @@ async def test_a_tool_the_graph_binds_itself_has_its_age_recorded_and_read_back(
     marked, stale = snapshots.out_of_date(said, lambda name: None)  # the run cannot say
     assert stale == ["get_stock"]
     assert str(marked[-2].content).startswith(snapshots.STALE.format(tool="get_stock"))
+
+
+# --------------------------------------------------------------------------- what is said
+#: The targets whose next turn's request the harness marks, and how: ``ReAct`` (alone, or on
+#: Deep Agents) is replayed its earlier turns by the harness (memory's window, else the run
+#: store's), stamped where they are read (``snapshots.STALE``); a ``create_agent`` graph keeps
+#: its own thread (a checkpointer), marked in the request (``snapshots.EARLIER``).
+MARKS = {"react": snapshots.STALE, "react-deep": snapshots.STALE, "graph": snapshots.EARLIER}
+#: How the line naming the tools whose earlier values may have changed starts.
+NOTED = snapshots.NOTE.split("{", 1)[0]
+#: What the counting turn reads: a skill (reference data), then a bin's count (live).
+COUNTED = [("load_skill", {"name": "count"}), ("bin_count", {"bin": "A"})]
+
+
+def counting(h: Harness, target: str, model: Any, tools: list[Any], *, memory: bool) -> Any:
+    """``target`` wrapped with ``tools`` and the skill ``count`` (its tenant's)."""
+    from deepagents.backends import StateBackend
+    from langchain.agents import create_agent
+    from langgraph.checkpoint.memory import InMemorySaver
+
+    from tests.support.skills import SkillStore
+    from trellis import middleware
+    from trellis.harness.adapters.base import TOOLS_ATTRIBUTE
+    from trellis.harness.skills import combine
+
+    store = SkillStore()
+    store.put("count", "Count every bin.", description="Counting.", owner=TENANT[memory])
+    skills = combine(store)
+    if target == "graph":
+        graph = create_agent(model, tools=[], middleware=middleware(), checkpointer=InMemorySaver())
+        setattr(graph, TOOLS_ATTRIBUTE, tools)
+        return h.wrap(graph, id=f"count-{target}", skills=skills)
+    deep: dict[str, Any] = {"backend": StateBackend()} if target == "react-deep" else {}
+    react = ReAct("s", model, tools=tools, context_window=128_000, **deep)
+    return h.wrap(react, id=f"count-{target}", skills=skills)
+
+
+#: The tenant a skill is kept under: the memory service's key names ``acme``.
+TENANT = {False: "default", True: "acme"}
+
+
+def bin_tool() -> Any:
+    @tool(side_effects="read")
+    def bin_count(bin: str) -> int:
+        """Units counted in a bin now."""
+        return 40
+
+    return bin_count
+
+
+def tool_results(messages: list[Any]) -> list[str]:
+    return [str(m.content) for m in messages if m.type == "tool"]
+
+
+@pytest.mark.parametrize("memory", [False, True])
+@pytest.mark.parametrize("target", list(MARKS))
+async def test_an_earlier_live_result_is_marked_once_noted_and_a_skill_never(
+    target: str, memory: bool, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A count read a skill and a bin's count; the next turn asked only which tools it had
+    called. The bin's earlier count is marked as a live tool's value of an earlier turn, the
+    question names its tool once, and the skill — reference data, not a value that changes —
+    is sent as it was: ``load_skill`` declared nothing, so it was live, marked and named, and a
+    model told it said its own right answer of the turn before was out of date (Haiku, 4 of
+    4). Neither the mark nor the note says a value is out of date, which the harness does not
+    know, nor tells the model to call a tool again."""
+    from tests.support.chat_model import ScriptedChatModel
+
+    service = FakeMemoryService()
+    given: dict[str, Any] = {"memory": service.client()} if memory else {}
+    async with Harness(config=Settings(), **given) as h:
+        model = ScriptedChatModel(turns=[COUNTED, "40", "load_skill and bin_count, two steps"])
+        agent = counting(h, target, model, [bin_tool()], memory=memory)
+        monkeypatch.setattr(snapshots, "now", at(FETCHED))
+        first = await agent.run("count bin A", user="u1", thread=THREAD)
+        monkeypatch.setattr(snapshots, "now", at(FETCHED + timedelta(minutes=1)))
+        later = await agent.run("Which tools did you call for that?", user="u1", thread=THREAD)
+    assert first.status is later.status is RunStatus.SUCCESS, (first.error, later.error)
+    skill, count = tool_results(model.seen[1])  # as the counting turn was sent them
+    assert "Count every bin." in skill and count == "40"
+    sent = model.seen[2]  # the next turn's first request
+    assert tool_results(sent) == [skill, f"{MARKS[target].format(tool='bin_count')}\n{count}"]
+    said = "\n".join(str(m.content) for m in sent)
+    # one line, naming the live tool alone
+    assert said.count(NOTED) == 1 and str(snapshots.note(["bin_count"])) in said
+    for said in (snapshots.EARLIER, snapshots.NOTE):  # what is known: no claim, no call
+        assert "out of date" not in said and "never answer" not in said and "again" not in said
+
+
+@pytest.mark.parametrize("target", list(MARKS))
+async def test_a_turn_after_no_live_result_is_sent_nothing_more(target: str) -> None:
+    """The earlier turn read only what does not change — a skill, reference data a tool
+    declared static: the next turn is sent those results exactly as they were, and no line
+    about earlier values."""
+    from tests.support.chat_model import ScriptedChatModel
+
+    @tool(side_effects="read", freshness="static")
+    def pack_size(sku: str) -> int:
+        """A SKU's catalogue pack size (reference data)."""
+        return 12
+
+    read = [("load_skill", {"name": "count"}), ("pack_size", {"sku": "SKU-00123"})]
+    async with Harness(config=Settings()) as h:
+        model = ScriptedChatModel(turns=[read, "12 a pack", "two tools"])
+        agent = counting(h, target, model, [pack_size], memory=False)
+        await agent.run("pack size of SKU-00123?", user="u1", thread=THREAD)
+        await agent.run("Which tools did you call?", user="u1", thread=THREAD)
+    assert tool_results(model.seen[2]) == tool_results(model.seen[1])
+    assert NOTED not in "\n".join(str(m.content) for m in model.seen[2])
+
+
+async def test_what_the_harnesss_own_tools_return_does_not_go_stale() -> None:
+    """A skill's listing and text (pinned for the run), the user's answer to ``ask_user`` and a
+    kept result read back do not change: each declares it (``freshness="static"``), so no
+    earlier result of one is marked or named; a status that changes (a background task's, the
+    schedules' list) stays live."""
+    from trellis.harness.middleware import _OWN_READERS
+    from trellis.harness.schedules import SPECS
+    from trellis.harness.skills import SkillTools
+    from trellis.harness.task_tools import CHECK, result_of
+    from trellis.harness.tools.ask import ask_user
+
+    own = [t.spec for t in await SkillTools().resolve()] + [ask_user().spec]
+    own += [spec_of(t) for t in _OWN_READERS]
+    assert {s.name: max_age(s) for s in own} == dict.fromkeys(
+        ["list_skills", "load_skill", "ask_user", "read_file", "query_result"]
+    )
+    listing = next(s for s in SPECS if s.name == "list_schedules")
+    assert max_age(listing) == 0 and result_of(CHECK) == {}
+
+
+async def test_a_replayed_failed_call_is_named_in_no_second_line(
+    memory_service: FakeMemoryService, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Memory's window replays a turn whose price lookup failed: the replay leaves the failed
+    result as it was (its record says it failed) and names the live tool that answered. The
+    request pass marked the failed result all the same — its replayed message no longer says it
+    failed — and named it in a second line about earlier values. A run whose earlier turns the
+    harness replayed is marked and named by the replay alone."""
+    from tests.support.chat_model import ScriptedChatModel
+
+    @tool(side_effects="read")
+    def get_price(sku: str) -> float:
+        """The price of a SKU now."""
+        raise RuntimeError("the price list is down")
+
+    get_stock = stock_tool()
+    model = ScriptedChatModel(
+        turns=[
+            [("get_stock", {"sku": "SKU-00123"}), ("get_price", {"sku": "SKU-00123"})],
+            "40 in stock; no price",
+            "get_stock and get_price",
+        ]
+    )
+    async with Harness(config=Settings(), memory=memory_service.client()) as h:
+        react = ReAct("s", model, context_window=128_000)
+        agent = arm(h.wrap(react, id="replayed-failed"), [get_stock, get_price])
+        monkeypatch.setattr(snapshots, "now", at(FETCHED))
+        await agent.run("stock and price of SKU-00123?", user="u1", thread=THREAD)
+        monkeypatch.setattr(snapshots, "now", at(FETCHED + timedelta(minutes=1)))
+        await agent.run("Which tools did you call?", user="u1", thread=THREAD)
+    stock, price = tool_results(model.seen[1])
+    assert "the price list is down" in price
+    assert tool_results(model.seen[2]) == [
+        f"{snapshots.STALE.format(tool='get_stock')}\n{stock}",
+        price,  # no value: nothing to call again
+    ]
+    said = "\n".join(str(m.content) for m in model.seen[2])
+    assert said.count(NOTED) == 1 and str(snapshots.note(["get_stock"])) in said

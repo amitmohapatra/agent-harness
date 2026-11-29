@@ -195,6 +195,30 @@ Needs `trellis-memory` 0.6.18 or later (the dependency's floor is raised).
   to 89.7% of real questions (81.6% to 86.2% overall); questions about the wrong person
   from 65% to 75%.
 
+### Fixed: an earlier turn's values are said as what the harness knows, and a skill is not one that changes
+
+A 24-step count ran in one turn (`load_skill`, then the count's tools); the next turn asked only
+which tools it had called and how many steps there were. `ReAct` and `ReAct` on Deep Agents
+answered that right, then said, unasked, that their earlier answer reported out-of-date values
+as current (real Haiku, memory off, 4 answers of 4 over two runs): the line sent with the
+question said those values "are out of date ... never answer with an earlier one". In the same
+run a turn asked to say when a job started the turn before was done: the model started it again,
+told by the mark to call the tool again. The harness knows neither: it knows the values are from
+an earlier turn, were current when fetched, and come from a tool whose values can change. The
+line now says just that ("The values bin_count returned in earlier turns were current when
+fetched and may have changed since.", `snapshots.NOTE`), and so does the mark on such a result in
+a thread the framework keeps (`snapshots.EARLIER`); neither tells the model to call a tool again,
+and the tool stays offered. `list_skills` and `load_skill` (a run
+reads the skills it pinned), `ask_user` (what the user answered) and `read_file` and
+`query_result` reading a kept result declared nothing, so they were live: they now declare
+`freshness="static"`, and their earlier results are sent as they were and named in no line. A
+run whose earlier turns the harness replays (memory's window, the run store's) was marked a
+second time in the request: a failed call's replayed result, which the replay rightly left, was
+marked and named in a second line; the replay alone marks and names them now. A turn after no
+live result is sent what it was before. Scripted tests pin what is sent, not what a model says
+of it: a softer wording of the mark was dropped once before for making answers worse on the
+hard set, so this one is measured on a real model before it is relied on.
+
 ### Fixed: a GitHub token, an AWS key, a private key and a labelled password inside a traced value are masked
 
 A trace masked a credential inside longer text only when it was an `sk-`/`pk-`/`rk-` key, a
