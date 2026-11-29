@@ -152,10 +152,10 @@ async def previous(runtime: Runtime) -> Previous | None:
         (
             i
             for i in found
-            # not this conversation's: by the service's mark, or by the thread it names
+            # not this conversation's: by the service's mark where it gives one, else by the
+            # thread it names
             if isinstance(i, Mapping)
-            and i.get("here") is not True
-            and i.get("thread_id") != runtime.conversation
+            and (i["here"] is False if "here" in i else i.get("thread_id") != runtime.conversation)
         ),
         None,
     )

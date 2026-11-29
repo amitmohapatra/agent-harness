@@ -152,3 +152,32 @@ async def test_a_run_store_that_cannot_list_the_conversation_tells_nothing() -> 
     async with Harness(config=Settings(), runs=_Unreadable()) as h:
         result = await h.wrap(_reader(seen), id="unreadable").run("hi", user="ada", thread="a")
     assert result.status is RunStatus.SUCCESS and seen == [None]
+
+
+async def test_memorys_marks_say_which_message_is_another_conversations_and_when() -> None:
+    """Where memory marks each item as this conversation's or not (``here``) and gives its time
+    (``said_at``), those decide: this conversation's own is passed over whatever thread it
+    names, and the message is not read again for its time."""
+    read: list[str] = []
+
+    async def search(name: str, args: Any) -> Any:
+        return [
+            {"id": "m1", "text": "USER: said here", "thread_id": "elsewhere", "here": True},
+            {
+                "id": "m2",
+                "text": "USER: said before",
+                "thread_id": "conv_b",
+                "here": False,
+                "said_at": "2026-11-27T18:02:05+00:00",
+            },
+        ]
+
+    async def past_result(message_id: str) -> Any:
+        read.append(message_id)
+        raise AssertionError("not read: the search gave its time")
+
+    memory = SimpleNamespace(call_agent_tool=search, past_result=past_result)
+    runtime = _runtime(harness=None, run_memory=memory, task="hi")
+    found = await chats.previous(runtime)
+    assert found is not None and found.said == "said before" and read == []
+    assert found.at is not None and found.at.isoformat() == "2026-11-27T18:02:05+00:00"
