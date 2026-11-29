@@ -108,3 +108,28 @@ async def test_a_reply_with_neither_answer_nor_call_leaves_the_first_answer(
     )
     done = await agent.run("what would east need?", user="ada")
     assert done.status is RunStatus.SUCCESS and done.answer == answer
+
+
+@tool(side_effects="read")
+def stock(sku: str) -> str:
+    """A SKU's units on hand in the warehouse."""
+    return '{"sku": "SKU-6810", "on_hand": 1985}'
+
+
+async def test_a_year_like_stock_a_tool_returned_is_backed_as_the_answer_writes_it(
+    harness: Harness, boxes: FakeSandboxes, caplog: pytest.LogCaptureFixture
+) -> None:
+    """A stock of 1985 restated as "1,985": the answer the tool backs is the run's, after two
+    model calls. It was sent back as unbacked (a year is no figure, and the tool's bare 1985
+    was read as one), and the model ran a shell command to "compute" it and answered again."""
+    answer = "SKU-6810 has 1,985 units on hand in the warehouse right now."
+    model = ScriptedChatModel(turns=[("stock", {"sku": "SKU-6810"}), answer])
+    agent = harness.wrap(
+        ReAct(model=model, tools=[stock], system_prompt="You track stock."), id="figures-year"
+    )
+    events = [e async for e in agent.stream("how many SKU-6810 are on hand?", user="ada")]
+    done = events[-1]
+    assert done.outcome is not None and done.outcome.value == "success", done
+    assert done.data["result"] == answer and len(model.seen) == 2
+    assert not boxes.commands and "figures" not in warned(events)
+    assert "asked again" not in caplog.text
