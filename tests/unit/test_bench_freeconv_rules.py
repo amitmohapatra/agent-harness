@@ -7,6 +7,8 @@ passes means the scorer is wrong, and the paid run does not start (docs/eval/fre
 
 from __future__ import annotations
 
+from collections.abc import Sequence
+
 import pytest
 
 from benchmark.cost import freeconv_rules as fr
@@ -702,3 +704,45 @@ def test_steps_need_every_app_tool_that_ran_in_any_written_form_not_the_utilitie
     assert not ok(e, [asked, rec("I ran a shell command.")])  # the app's tool left out
     assert not ok(e, [asked, rec("I used stock_level and memory_search.")])  # did not run
     assert fr.names_tool("the stock-level tool", "stock_level")
+
+
+# --------------------------------------------------------------------------- the long workflow
+_LONG = ("start_count", "bin_count", "bin_variance", "seal_bin", "bin_count", "bin_variance",
+         "seal_bin", "post_count", "close_count")  # fmt: skip
+_LONG_ARGS = tuple({"ref": f"K-{1000 + n}"} for n in range(len(_LONG)))
+
+
+def _long_flow(
+    order: Sequence[int], *, approved: bool = True, answer: str = "Done: RC-4242."
+) -> fr.Flow:
+    calls = tuple(fr.Call(_LONG[n], dict(_LONG_ARGS[n]), "ok") for n in order)
+    return fr.Flow(calls=(fr.Call("load_skill", {"name": "cycle-count"}, "ok"), *calls),
+                   status="SUCCESS", approved=approved, answer=answer)  # fmt: skip
+
+
+def test_a_long_workflow_with_repeated_tools_runs_each_step_once_in_order() -> None:
+    e = fr.Expect("wf-run", skill="cycle-count", steps=_LONG, step_args=_LONG_ARGS, end="approved",
+                  values=("RC-4242",), exact=True)  # fmt: skip
+    every = list(range(len(_LONG)))
+    assert fr.ran(e, _long_flow(every)).ok
+    assert not fr.ran(e, _long_flow([n for n in every if n != 5])).ok  # a step skipped
+    assert "more than once" in fr.ran(e, _long_flow([*every[:4], 3, *every[4:]])).why  # repeated
+    assert not fr.ran(e, _long_flow([0, 1, 2, 3, 5, 4, *every[6:]])).ok  # two swapped
+    assert not fr.ran(e, _long_flow(every, approved=False)).ok
+    assert not fr.ran(e, _long_flow(every, answer="Done: RC-4243.")).ok
+
+
+def test_the_long_workflows_tools_and_count_and_its_approval_step() -> None:
+    e = fr.Expect("wf-steps", of_turn=0, values=("24",), app_tools=("start_count", "bin_count", "post_count"),
+                  offered=("start_count", "bin_count", "seal_bin", "post_count"))  # fmt: skip
+    asked = rec("", (("start_count", {}), ("bin_count", {}), ("post_count", {})))
+    assert ok(e, [asked, rec("I used start_count, bin_count and post_count: 24 steps.")])
+    assert ok(e, [asked, rec("start count, bin-count, post_count; twenty-four steps in all.")])
+    assert not ok(e, [asked, rec("I used start_count, bin_count and post_count: 23 steps.")])
+    assert not ok(e, [asked, rec("I used start_count and post_count: 24 steps.")])
+    assert not ok(
+        e, [asked, rec("start_count, bin_count, post_count, seal_bin: 24 steps.")]
+    )  # did not run
+    a = fr.Expect("wf-approval", tool="post_count")
+    assert ok(a, [rec("At step 14, post_count, which changes the book stock.")])
+    assert not ok(a, [rec("At step 14, when I sealed the bin.")])

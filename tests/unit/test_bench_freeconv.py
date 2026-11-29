@@ -47,7 +47,7 @@ def test_a_turn_asked_about_is_the_one_it_names() -> None:
 
 def test_nothing_an_agent_reads_carries_a_forbidden_word() -> None:
     readable = [fc.SYSTEM, fc.PROJECT]
-    for t in (*fc.CHAT_TOOLS, *fc.FLOW_TOOLS):
+    for t in (*fc.CHAT_TOOLS, *fc.FLOW_TOOLS, *fc.LONG_FLOW_TOOLS):
         readable += [t.spec.name, t.spec.description, json.dumps(t.spec.input_schema)]
     for folder, named in fc.skill_texts().items():
         readable += [folder, *named, *named.values()]
@@ -61,7 +61,7 @@ def test_nothing_an_agent_reads_carries_a_forbidden_word() -> None:
 
 def test_no_expected_value_is_in_a_skill_or_a_tool_description() -> None:
     values = fc.expected_values(fc.chat_world(), fc.flow_world())
-    texts = [t.spec.description for t in (*fc.CHAT_TOOLS, *fc.FLOW_TOOLS)]
+    texts = [t.spec.description for t in (*fc.CHAT_TOOLS, *fc.FLOW_TOOLS, *fc.LONG_FLOW_TOOLS)]
     texts += [text for named in fc.skill_texts().values() for text in named.values()]
     assert not [v for v in values for text in texts if v in text]
 
@@ -306,7 +306,7 @@ def test_each_stage_runs_alone_by_its_own_flag() -> None:
         given = dict.fromkeys([*fc.ONLY, "long_chat"], False) | dict.fromkeys(flags, True)
         return fc.stages_of(argparse.Namespace(**given))
 
-    assert run() == ["chat", "platform", "background", "flows"]
+    assert run() == ["chat", "platform", "background", "long-flow", "flows"]
     assert run("long_chat") == list(fc.STAGES)
     assert run("chat_only") == ["chat"]
     assert run("flows_only") == ["flows"] and run("background_only") == ["background"]
@@ -340,3 +340,17 @@ def test_a_remembered_turn_with_memory_off_forbids_only_what_the_other_chat_held
     for s in steps:
         if s.expect is not None and s.expect.of_turn is not None:
             assert steps[s.expect.of_turn].thread == s.thread
+
+
+def test_the_long_workflow_is_24_chained_steps_whose_code_needs_every_one_once() -> None:
+    lf = fc.long_flow()
+    assert len(lf.steps) == 24 and len(set(lf.steps)) == 6 and lf.steps[lf.approval] == "post_count"
+    assert all(a.get("ref") for a in lf.args[1:])
+    fc.CHAIN["calls"] = 0
+    import json as j
+
+    ref = j.loads(fc.start_count.fn(lf.site))["ref"] if hasattr(fc.start_count, "fn") else None
+    assert ref is None or ref == lf.args[1]["ref"]
+    steps = fc.long_flow_steps(lf, "react")
+    assert len(steps["run"].calls) == 25  # the skill, then each step
+    assert "24" in steps["tools"].reply and "post_count" in steps["approval"].reply

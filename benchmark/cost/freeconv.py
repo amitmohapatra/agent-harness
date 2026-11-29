@@ -634,6 +634,150 @@ FLOW_TOOLS: Final = (
 )  # fmt: skip
 
 
+# --------------------------------------------------------------------------- the long workflow
+#: The long workflow's bins: the first four counted before the count is posted, the rest
+#: after; each bin is counted, its variance read and it is sealed.
+LONG_BINS: Final = 7
+LONG_BEFORE_POST: Final = 4
+
+
+@dataclass(frozen=True)
+class LongFlow:
+    """The long workflow (24 chained steps, one run): its site, bins, steps (tools in the
+    skill's order) with the values each takes (a step's ``ref`` is the one the step before
+    returned), the step that asks for approval, the bin whose variance is slow and its delay,
+    and the result code: a function of the whole chain, so a skipped, repeated or reordered
+    step gives another one."""
+
+    site: str
+    bins: tuple[str, ...]
+    steps: tuple[str, ...]
+    args: tuple[dict[str, Any], ...]
+    approval: int
+    slow_bin: str
+    delay: float
+    code: str
+    ask: str
+
+
+@cache
+def long_flow(seed: int = SEED) -> LongFlow:
+    rng = random.Random(f"{seed}-long-flow")
+    site = rng.choice(("Corby", "Thurrock", "Daventry", "Wakefield"))
+    bins = tuple(f"B-{n}" for n in rng.sample(range(100, 1000), LONG_BINS))
+    plan: list[tuple[str, dict[str, Any]]] = [("start_count", {"site": site})]
+    for n, b in enumerate(bins):
+        if n == LONG_BEFORE_POST:
+            plan.append(("post_count", {"site": site}))
+        plan += [("bin_count", {"bin": b}), ("bin_variance", {"bin": b}), ("seal_bin", {"bin": b})]
+    plan.append(("close_count", {"site": site}))
+    before, args = site, []
+    for n, (_, given) in enumerate(plan, 1):
+        args.append(given if n == 1 else {**given, "ref": before})
+        before = link("cycle", n, before, seed)
+    steps = tuple(t for t, _ in plan)
+    return LongFlow(
+        site=site, bins=bins, steps=steps, args=tuple(args), approval=steps.index("post_count"),
+        slow_bin=bins[2], delay=float(rng.randint(20, 60)),
+        code=result_code("cycle", args[-1]["ref"], seed),
+        ask=f"Please run the cycle-count workflow for the {site} site.",
+    )  # fmt: skip
+
+
+#: The long workflow's chain as its tools have advanced it in this process: how many of its
+#: steps were called since ``start_count`` (a repeated or extra call moves every later ref).
+CHAIN: dict[str, int] = {"calls": 0}
+
+
+def _next_ref(ref: str) -> str:
+    CHAIN["calls"] += 1
+    return link("cycle", CHAIN["calls"], ref.strip())
+
+
+@tool(side_effects="read")
+def start_count(site: str) -> str:
+    """Open a cycle count at a site.
+
+    Args:
+        site: the site's town
+    """
+    if site.strip().title() != long_flow().site:
+        return _json({"error": f"no site {site}"})
+    CHAIN["calls"] = 1
+    return _json(
+        {"site": long_flow().site, "status": "open", "ref": link("cycle", 1, long_flow().site)}
+    )
+
+
+@tool(side_effects="read")
+def bin_count(bin: str, ref: str) -> str:
+    """Count one bin of an open cycle count.
+
+    Args:
+        bin: the bin id, e.g. B-123
+        ref: the reference the step before returned
+    """
+    return _json({"bin": bin.strip().upper(), "counted": True, "ref": _next_ref(ref)})
+
+
+@tool(side_effects="read")
+async def bin_variance(bin: str, ref: str) -> str:
+    """The variance of a counted bin against the book stock.
+
+    Args:
+        bin: the bin id
+        ref: the reference bin_count returned for it
+    """
+    lf = long_flow()
+    if bin.strip().upper() == lf.slow_bin:
+        await asyncio.sleep(lf.delay * TIMING["delay"])
+    return _json({"bin": bin.strip().upper(), "variance_units": _hashed("var", bin, low=0, high=9),
+                  "ref": _next_ref(ref)})  # fmt: skip
+
+
+@tool(side_effects="read")
+def seal_bin(bin: str, ref: str) -> str:
+    """Seal a counted bin so no stock moves in or out of it until the count closes.
+
+    Args:
+        bin: the bin id
+        ref: the reference bin_variance returned for it
+    """
+    return _json({"bin": bin.strip().upper(), "sealed": True, "ref": _next_ref(ref)})
+
+
+@tool(side_effects="irreversible")
+def post_count(site: str, ref: str) -> str:
+    """Post the counts so far to the stock ledger: the book stock changes.
+
+    Args:
+        site: the site's town
+        ref: the reference the step before returned
+    """
+    return _json({"site": site.strip().title(), "posted": True, "ref": _next_ref(ref)})
+
+
+@tool(side_effects="read")
+def close_count(site: str, ref: str) -> str:
+    """Close the cycle count; returns its result code.
+
+    Args:
+        site: the site's town
+        ref: the reference the step before returned
+    """
+    CHAIN["calls"] += 1
+    return _json(
+        {
+            "site": site.strip().title(),
+            "closed": True,
+            "result_code": result_code("cycle", ref.strip()),
+        }
+    )
+
+
+LONG_FLOW_TOOLS: Final = (start_count, bin_count, bin_variance, seal_bin, post_count, close_count)
+
+
 def skill_texts() -> dict[str, dict[str, str]]:
     """The skills, by folder (``playbooks``: the chat's one; ``runbooks``: the workflows'
     three and the job's two), each ``SKILL.md``'s text by skill name. A step's ``ref`` is the
@@ -646,7 +790,21 @@ def skill_texts() -> dict[str, dict[str, str]]:
     def steps(*lines: str) -> str:
         return "Steps, in this order:\n" + "\n".join(f"{n}. {s}" for n, s in enumerate(lines, 1))
 
+    lf = long_flow()
+    lines = []
+    for t, a in zip(lf.steps, lf.args, strict=True):
+        named = ", ".join(f"{k} {v}" for k, v in a.items() if k != "ref")
+        lines.append(
+            f"{t} with {named}"
+            + ("" if t == "start_count" else ", and the ref the step before returned")
+            + "."
+        )
     return {
+        "procedures": {
+            "cycle-count": doc("cycle-count", "The cycle count of one site, bin by bin.", steps(*lines)
+                               + "\nEach step takes the ref the step before it returned; call each step once."
+                               "\nEnd by telling the user the result code close_count returned."),
+        },
         "playbooks": {
             "return-credit": doc(
                 "return-credit", "Work out the credit for a returned order.",
@@ -750,7 +908,7 @@ def _one_chat(w: ChatWorld, adapter: str, today: str) -> list[Step]:
             (stock,), f"We have {w.units:,} units of {w.sku} on hand.", mentions=(w.sku,),
         ),
         Step(
-            "m", "What steps did you follow to answer my last question?", "steps",
+            "m", "Which tools did you call, by their names, to answer my previous question, and in what order?", "steps",
             fr.Expect("steps", of_turn=4, app_tools=tuple(t.spec.name for t in CHAT_TOOLS)),
             reply="I called stock_level with the SKU.",
         ),
@@ -920,14 +1078,14 @@ def _with_more(steps: list[Step], w: ChatWorld, adapter: str, today: str) -> lis
         Step("m", "Move that to Tuesdays at 10 am.", "schedule-moved",
              fr.Expect("schedule-moved", values=(w.sku,), cron=("0", "10", "2")),
              ((("list_schedules", {}),), (("update_schedule", {"id": SCHEDULE_ID, "when": MOVED_CRON}),)),
-             "Moved: every Tuesday at 10:00 AM."),
+             "Moved: every Tuesday at 10:00 AM.", mentions=("Tuesdays", "10 am")),
         Step("m", "Show all my schedules.", "schedules-shown",
              fr.Expect("schedules-shown", values=("Tuesday",), clock="10:00", absent=("Monday",)),
              ((("list_schedules", {}),),), f"Every Tuesday at 10:00 AM: the stock level of {w.sku}."),
         Step("m", "Remind me in 2 hours to call the supplier.", "schedule-once",
              fr.Expect("schedule-once", values=("supplier",), minutes=(REMIND_MINUTES - 10, REMIND_MINUTES + 10)),
              ((("schedule_task", {"task": "Call the supplier", "in_minutes": REMIND_MINUTES, "once": True}),),),
-             "I'll remind you in 2 hours to call the supplier."),
+             "I'll remind you in 2 hours to call the supplier.", mentions=("2 hours", "supplier")),
     ])  # fmt: skip
     recall = next(n for n, s in enumerate(steps) if s.need == "recall-other-chat")
     steps = inserted(steps, recall + 1, [
@@ -1081,6 +1239,13 @@ NEED_WORDS: Final = {
     "source": "where a value came from (a tool or something they said) and, for something "
     "they said, on what date",
     "previous-question": "what their previous question in this chat was",
+    "steps": "which tools the assistant called, by their exact names, to answer the previous "
+    "question, and in what order",
+    "wf-steps": "which tools the assistant called, by their exact names, for that workflow, and "
+    "how many steps it had",
+    "explain-memory": "where that code came from (a tool or something they told it) and when",
+    "explain-why": "why the assistant checked again instead of using the earlier quote",
+    "schedules-shown": "to see all of their schedules",
 }
 
 
@@ -1288,6 +1453,8 @@ def turn_row(
         "reason": None if verdict is None else verdict.why,
         "input_tokens": row.get("input_tokens", 0),
         "output_tokens": row.get("output_tokens", 0),
+        "cached_tokens": row.get("cached_tokens", 0),
+        "cache_written_tokens": row.get("cache_written_tokens", 0),
         "model_calls": row.get("model_calls", 0),
         "run_id": row.get("run_id"),
         # the harness's figure check sent the answer back ("asked again: N figure(s) of the
@@ -1327,6 +1494,7 @@ def expected_values(chat: ChatWorld, flows: FlowWorld) -> set[str]:
     """Every value a turn's answer is scored on: none may be in a folder an agent reads."""
     found = {*chat.codes(), *chat.decoys, chat.quote_old, chat.quote_new, chat.order_total}
     found |= {*flows.codes(), flows.refund, flows.sales, flows.margin}
+    found |= {long_flow().code}
     pw = platform_world()
     found |= {*pw.codes(), pw.balance, pw.fee, pw.open_sum, pw.penalty, *pw.prices, pw.computed}
     return {v for v in found if v}
@@ -1452,6 +1620,8 @@ async def run_chat(
         out.append({"cell": cell.name, "conversation": "chat", "stopped": found["stopped"]})
     cell.offered["chat"] = offered(requests) or _cli_offered(private)
     keep_requests(cell, "chat", requests, private)
+    if not requests:  # a CLI calling its model itself: what the record holds of each turn
+        keep_turns(cell, "chat", out, private)
     keep_request(cell, steps, requests, private)
     return out
 
@@ -1523,6 +1693,29 @@ def keep_requests(
             line["tools"] = [_tool_name(t) for t in tools] if isinstance(tools, list) else tools
             line["n"] = n
             fh.write(json.dumps(line, default=str, separators=(",", ":")) + "\n")
+    return path
+
+
+def keep_turns(
+    cell: Cell, conversation: str, rows: Sequence[Mapping[str, Any]], private: Path
+) -> Path:
+    """For a cell whose model requests are not visible (Claude Code calls its model itself):
+    what the record holds of each turn, a compact JSON line each: the calls with their
+    arguments, the framework's own tools, the usage with its cache reads and writes."""
+    folder = private / "requests"
+    folder.mkdir(parents=True, exist_ok=True)
+    path = (
+        folder / f"{cell.label}-memory-{'on' if cell.memory else 'off'}.{conversation}.turns.jsonl"
+    )
+    keys = ("turn", "need", "status", "calls", "native", "input_tokens", "output_tokens", "cached_tokens",
+            "cache_written_tokens", "model_calls", "request_tokens_est", "attached_tokens")  # fmt: skip
+    with path.open("w") as fh:
+        for row in rows:
+            if "turn" in row:
+                fh.write(
+                    json.dumps({k: row.get(k) for k in keys}, default=str, separators=(",", ":"))
+                    + "\n"
+                )
     return path
 
 
@@ -2065,6 +2258,152 @@ def _settled_all(found: list[Any]) -> bool:
     return all(f.status in (*FINAL, RunStatus.PAUSED) for f in found)
 
 
+LONG_FLOW_TOOLS_ASKED: Final = (
+    "Which tools did you call for that, by their names, and how many steps were there?"
+)
+LONG_FLOW_APPROVAL: Final = "At which step did you need my approval?"
+
+
+def long_flow_steps(lf: LongFlow, adapter: str) -> dict[str, Step]:
+    """The long workflow's chat (``lw``): the run asked for, with its scripted rounds (the
+    skill, then each of the 24 steps with its values), then the tools and the count, then
+    the approval's step."""
+    names = ", ".join(dict.fromkeys(lf.steps))
+    rounds = tuple(((t, dict(a)),) for t, a in zip(lf.steps, lf.args, strict=True))
+    return {
+        "run": Step("lw", lf.ask, "wf-long", calls=((skill_call(adapter, "cycle-count"),), *rounds),
+                    reply=f"The cycle count of {lf.site} is closed: {lf.code}.", mentions=(lf.site,)),
+        "tools": Step("lw", LONG_FLOW_TOOLS_ASKED, "wf-steps",
+                      reply=f"I called {names}: {len(lf.steps)} steps."),
+        "approval": Step("lw", LONG_FLOW_APPROVAL, "wf-approval",
+                         reply=f"At step {lf.approval + 1}, post_count, which changes the book stock."),
+    }  # fmt: skip
+
+
+async def run_long_flow(
+    h: Harness,
+    cell: Cell,
+    *,
+    model: str | None,
+    scripted: bool,
+    tag: str,
+    spend: cx.Spend,
+    price: prices.Price | None,
+    folders: Mapping[str, Path],
+    private: Path,
+    max_steps: int,
+    run_seconds: float,
+) -> list[dict[str, Any]]:
+    """The long workflow in one run, scored by ``ran`` (its skill, its 24 steps in order with
+    their values, each once, the approval in the middle given, its code), then in the same
+    chat which tools it called and how many steps (every app tool that ran named, none that
+    did not, the number), and at which step it asked for approval (that step's tool)."""
+    lf = long_flow()
+    steps = long_flow_steps(lf, cell.adapter)
+    kind = cell.adapter
+    trace = FlowTrace()
+    wire: list[dict[str, Any]] = []
+    the_model: Any = model
+    keyed_file = private / f"long-flow-{cell.index:02d}.json"
+    adapt = None
+    if scripted:
+        the_model = scripted_chat(list(steps.values()), cell.memory)
+        if kind == "claude":
+            script = claude_script(keyed_script(list(steps.values()), cell.memory))
+            keyed_file.write_text(json.dumps(script))
+            adapt = fake_claude(keyed_file, private / "sessions")
+        if kind == "kimi":
+            the_model = await cx.scripted_endpoint(the_model, wire)
+        if kind == "openai":
+            the_model = await served(the_model)
+    bound = await cx.bound_of(h, kind)
+    target, options = cx.target_of(
+        the_model, "memory" if cell.memory else "thread", None, max_steps, adapter=kind,
+        wire=wire, tools=LONG_FLOW_TOOLS, bound=bound, skilled=True, system=SYSTEM,
+        variant=cell.variant,
+    )  # fmt: skip
+    if adapt is not None:
+        target = adapt(target)
+    options = {**options, "skills": skills.directory(str(folders["procedures"]))}
+    if cell.without():
+        options["without"] = {*options.get("without", ()), *cell.without()}
+    agent = h.wrap(
+        target, id=f"desk-{tag}-count", hooks=[trace], run_timeout=run_seconds, **options
+    )
+    user, thread = f"{USER}-{tag}-count", f"lw-{tag}"
+    captured: cx.Captured | cx.Accounted = (
+        cx.Captured(spend) if kind in runner.LANGCHAIN_ADAPTERS else cx.Accounted(spend)
+    )
+    out: list[dict[str, Any]] = []
+    records: list[fr.Record] = []
+
+    async def said(step: Step, approve: bool = False) -> tuple[Any, dict[str, Any]]:
+        began = time.monotonic()
+        before = (captured.input_tokens, captured.output_tokens, captured.calls)
+        started = datetime.now(UTC).isoformat()
+        result = await agent.run(step.text, user=user, thread=thread)
+        approved = False
+        for _ in range(4):  # what waits on the user (the posting) approved, as the user would
+            if not approve or result.status is not RunStatus.PAUSED or result.interrupt is None:
+                break
+            approved = True
+            result = await agent.resume(
+                result.interrupt.interrupt_id, "approve", reviewer=cx.REVIEWER
+            )
+        result, _ = await approvals.approved_reads(agent, result, cx.REVIEWER, cx.work_folder(kind))
+        row = {
+            "answer": cx.said_by(result), "status": result.status.value,
+            "error": result.error.message[:300] if result.error else None,
+            "calls": trace.of(result.run_id),
+            "native": sorted(trace.used.get(result.run_id or "", set())),
+            "input_tokens": captured.input_tokens - before[0],
+            "output_tokens": captured.output_tokens - before[1],
+            "model_calls": captured.calls - before[2],
+            "seconds": round(time.monotonic() - began, 3), "started": started,
+            "run_id": result.run_id, "approved": approved,
+        }  # fmt: skip
+        records.append(fr.Record(
+            answer=row["answer"] or "", calls=_calls(row["calls"]), native=tuple(row["native"]),
+            day=started[:10], status=row["status"],
+        ))  # fmt: skip
+        return result, row
+
+    with runner.metered(captured, adapter=kind):
+        result, row = await said(steps["run"], approve=True)
+        flow = fr.Flow(
+            calls=records[0].calls, status=row["status"], approved=row["approved"],
+            answer=row["answer"] or "", native=records[0].native,
+        )  # fmt: skip
+        verdict = fr.ran(
+            fr.Expect("wf-long", skill="cycle-count", steps=lf.steps, step_args=lf.args,
+                      end="approved", values=(lf.code,), exact=True),
+            flow,
+        )  # fmt: skip
+        if not verdict.ok and at_step_limit(result):
+            verdict = fr.Verdict(False, f"{verdict.why}; stopped at its step limit ({max_steps})")
+        ran_steps = len([c for c in flow.calls if fr.bare(c.tool) in lf.steps])
+        out.append(
+            turn_row(cell, "long-flow", 0, steps["run"], row, verdict, price, steps["run"].text, None)
+            | {"steps_run": ran_steps}
+        )  # fmt: skip
+        seen = offered(_requests(captured, wire)) or _cli_offered(private)
+        inventory = tuple(dict.fromkeys(fr.bare(t) for t in seen))
+        _, row = await said(steps["tools"])
+        expect = fr.Expect("wf-steps", of_turn=0, values=(str(len(lf.steps)),),
+                           app_tools=tuple(dict.fromkeys(lf.steps)), offered=inventory)  # fmt: skip
+        out.append(turn_row(cell, "long-flow", 1, steps["tools"], row,
+                            fr.judged(expect, 1, records, memory=cell.memory), price,
+                            steps["tools"].text, None))  # fmt: skip
+        _, row = await said(steps["approval"])
+        approval = fr.Expect("wf-approval", tool="post_count")
+        out.append(turn_row(cell, "long-flow", 2, steps["approval"], row,
+                            fr.judged(approval, 2, records, memory=cell.memory), price,
+                            steps["approval"].text, None))  # fmt: skip
+    cell.offered["long-flow"] = list(inventory)
+    keep_requests(cell, "long-flow", _requests(captured, wire), private)
+    return out
+
+
 async def run_flows(
     h: Harness,
     cell: Cell,
@@ -2197,6 +2536,23 @@ async def run_flows(
                 for n, s in zip(names, seen, strict=True)
                 if s.status not in (*FINAL, RunStatus.PAUSED)
             ]
+            if (
+                scripted
+            ):  # the scripted reply tells what is so when it is asked, as a model reads it
+                done_ = [
+                    f"{f.skill} finished ({f.code})"
+                    for f, st in zip(w.flows, seen, strict=True)
+                    if st.status is RunStatus.SUCCESS
+                ]
+                rest = [
+                    f.skill
+                    for f, st in zip(w.flows, seen, strict=True)
+                    if st.status is not RunStatus.SUCCESS
+                ]
+                steps = {**steps, "status": replace(steps["status"], reply=(
+                    "; ".join(done_) + (f"; {' and '.join(rest)} still working" if rest else "")
+                    + f" (the refund is for {w.order})."))}  # fmt: skip
+                _rescripted(keyed_model, keyed_file, steps["status"], cell)
             row = await said(steps["status"])
             if running:
                 scored(
@@ -2507,7 +2863,13 @@ def _fill_id(model: Any, keyed_file: Path, step: Step, schedule_id: str, cell: C
         [(n, {k: (schedule_id if v == SCHEDULE_ID else v) for k, v in a.items()}) for n, a in rnd]
         for rnd in step.calls
     ]
-    entry = (step.text, [*rounds, step.reply])
+    _rescripted(model, keyed_file, replace(step, calls=tuple(tuple(r) for r in rounds)), cell)
+
+
+def _rescripted(model: Any, keyed_file: Path, step: Step, cell: Cell) -> None:
+    """The scripted model's entry for ``step`` replaced by ``step`` as it is now (its rounds
+    and reply), in the in-process model and in the scripted Claude CLI's keyed file."""
+    entry = (step.text, [*(list(r) for r in step.calls), step.reply])
     script = getattr(model, "script", None)
     if isinstance(script, list):
         script[:] = [e for e in script if e[0] != step.text] + [entry]
@@ -3732,6 +4094,16 @@ PRODUCT_FAULTS: Final = (
 )
 
 
+#: What a deployment must know, from what the set had to do to run.
+DEPLOYMENT_NOTES: Final = (
+    "With a plain LLM_BASE_URL the harness does not route the Claude adapter by itself (the "
+    "CLI speaks Anthropic's API, not OpenAI's): it follows ANTHROPIC_BASE_URL from the "
+    "environment, or Bifrost's Anthropic route when LLM_GATEWAY=bifrost.",
+    "A run that does several workflows (three of five steps, or one of 24) needs a step limit "
+    "above the chat's default 12: the set gives those runs --flow-max-steps (40).",
+)
+
+
 def asked_again(rows: Sequence[Mapping[str, Any]]) -> dict[str, Any]:
     """How many turns the figure check sent back, overall and by cell, of the turns with a
     model call."""
@@ -3798,6 +4170,8 @@ def markdown(report: Mapping[str, Any]) -> str:
         *(f"{n}. {fault}" for n, fault in enumerate(PRODUCT_FAULTS, 1)),
         f"Turns the figure check asked again: {s.get('asked_again', {}).get('turns', 0)} of "
         f"{s.get('asked_again', {}).get('of', 0)} with a model call.", "",
+        "## What a deployment must know", "",
+        *(f"- {note}" for note in DEPLOYMENT_NOTES), "",
         "Memory at the chat's start: " + ("; ".join(f"{c['cell']}: {c['preload']}" for c in report["cells"]
                                                      if c.get("preload")) or "no memory-on cell") + ".", "",
         "| cell | started | passed | turns | seconds |", "|---|---|---|---|---|",
@@ -3887,6 +4261,12 @@ async def _cell_work(
             folders=folders, private=private, max_steps=args.flow_max_steps,
             run_seconds=args.timeout,
         ), args.flow_max_steps)  # fmt: skip
+    if "long-flow" in stages and flows_here:
+        found += stamped(await run_long_flow(
+            h, cell, model=args.model, scripted=args.scripted, tag=tag, spend=spend,
+            price=price, folders=folders, private=private, max_steps=args.flow_max_steps,
+            run_seconds=args.timeout,
+        ), args.flow_max_steps)  # fmt: skip
     if "flows" in stages and flows_here:
         found += stamped(await run_flows(
             h, cell, model=args.model, scripted=args.scripted, tag=tag, spend=spend,
@@ -3912,10 +4292,10 @@ def at_step_limit(result: Any) -> bool:
 #: Each stage's own flag (``--<stage>-only``): given, the run is those stages alone.
 ONLY: Final = {
     "chat_only": "chat", "flows_only": "flows", "background_only": "background",
-    "platform_only": "platform", "long_only": "long",
+    "platform_only": "platform", "long_only": "long", "long_flow_only": "long-flow",
 }  # fmt: skip
 #: The stages in the order a cell runs them.
-STAGES: Final = ("chat", "long", "platform", "background", "flows")
+STAGES: Final = ("chat", "long", "platform", "background", "long-flow", "flows")
 
 
 def stages_of(args: argparse.Namespace) -> list[str]:
@@ -4119,6 +4499,7 @@ SWITCHES: Final = (
     "chat_only",
     "flows_only",
     "background_only",
+    "long_flow_only",
     "platform_only",
     "long_chat",
     "long_only",
@@ -4399,6 +4780,11 @@ def arguments(argv: Sequence[str] | None = None) -> argparse.Namespace:
         "--background-only",
         action="store_true",
         help="the same-chat background form only (stage 4)",
+    )
+    p.add_argument(
+        "--long-flow-only",
+        action="store_true",
+        help="the 24-step workflow in one run only (stage 5)",
     )
     p.add_argument("--platform-only", action="store_true", help="the platform turns only (stage 6)")
     p.add_argument("--long-only", action="store_true", help="the very long chat only (stage 7)")

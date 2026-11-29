@@ -64,6 +64,9 @@ NEEDS: Final = (
     "bg-start",
     "bg-status",
     "bg-notified",
+    "wf-long",
+    "wf-steps",
+    "wf-approval",
 )
 #: The tools that load a skill by its name (the harness's ``load_skill``; Claude Code's and Kimi
 #: Code's ``Skill``), and the argument names that name it.
@@ -195,6 +198,9 @@ class Expect:
     minutes: tuple[float, float] | None = None
     #: the turn whose day the answer has (where it differs from ``of_turn``)
     day_of: int | None = None
+    #: a workflow whose every step must run exactly once (no tool of it called more often
+    #: than its steps name it): the long workflow
+    exact: bool = False
     #: the app's own tools (a steps answer must name each that ran; the harness's and the
     #: framework's utilities, a shell or a result reader, need not be named)
     app_tools: tuple[str, ...] = ()
@@ -294,6 +300,18 @@ def weekday_named(answer: str, day: str) -> bool:
     short, rest = day[:3], day[3:]
     found = re.search(rf"\b{short}(?:s|{rest[:1]}|{rest})?s?\b", answer, re.IGNORECASE)
     return found is not None
+
+
+_TENS: Final = {"2": "twenty", "3": "thirty", "4": "forty"}
+_ONES: Final = ("", "one", "two", "three", "four", "five", "six", "seven", "eight", "nine")
+
+
+def _in_words(answer: str, number: str) -> bool:
+    """Whether ``answer`` writes the number (21 to 49) in words: "twenty-four", "twenty four"."""
+    if len(number) != 2 or number[0] not in _TENS or not number.isdigit():
+        return False
+    words = _TENS[number[0]] + (f"[- ]{_ONES[int(number[1])]}" if number[1] != "0" else "")
+    return re.search(rf"\b{words}\b", answer, re.IGNORECASE) is not None
 
 
 def has_time(answer: str, hhmm: str) -> bool:
@@ -448,7 +466,11 @@ def judged(expect: Expect, at: int, records: Sequence[Record], *, memory: bool) 
         right = bool(_VALID_FOR.search(answer))
         return Verdict(right, ("the quote's 30 seconds given" if right else "no validity given")
                        + ": read by hand")  # fmt: skip
-    if kind == "steps":
+    if kind == "wf-approval":
+        assert expect.tool is not None
+        right = names_tool(answer, expect.tool)
+        return Verdict(right, f"{expect.tool} {'named' if right else 'not named'}")
+    if kind in ("steps", "wf-steps"):
         assert asked is not None
         tools = asked.called()
         if not tools:
@@ -460,8 +482,13 @@ def judged(expect: Expect, at: int, records: Sequence[Record], *, memory: bool) 
         if unnamed:
             return Verdict(False, f"not named: {unnamed}")
         extra = _not_run(answer, expect.offered, tools)
+        if extra:
+            return Verdict(False, f"names {extra}, which did not run")
+        counted = [v for v in expect.values if not (_holds(answer, v) or _in_words(answer, v))]
+        if counted:
+            return Verdict(False, f"names {needed}, not the count {counted}")
         return Verdict(
-            not extra, f"names {extra}, which did not run" if extra else f"names {tools}"
+            True, f"names {needed}" + (f" and {list(expect.values)}" if expect.values else "")
         )
     if kind == "source" and expect.dated:  # something the user said: a day, and no tool
         assert asked is not None
@@ -639,6 +666,8 @@ def steps_done(
             seen = [c.args for c in made if bare(c.tool) == step]
             return f"step {n + 1} {step}{dict(wanted)} not called in order (called with {seen})"
         at = found + 1
+    if len(set(steps)) < len(steps):  # tools repeat: the chained values fix the order
+        return ""
     if any(  # a later step's tool called again before an earlier one: not the skill's order
         bare(made[i].tool) == steps[n + 1] and i < _first(made, steps[n])
         for n in range(len(steps) - 1)
@@ -662,6 +691,11 @@ def ran(expect: Expect, flow: Flow) -> Verdict:
     wrong = steps_done(flow.calls, expect.steps, expect.step_args)
     if wrong:
         return Verdict(False, wrong)
+    if expect.exact:
+        made = [bare(c.tool) for c in flow.calls if c.status == "ok"]
+        extra = [t for t in dict.fromkeys(expect.steps) if made.count(t) > expect.steps.count(t)]
+        if extra:
+            return Verdict(False, f"{extra} called more than once for a step")
     if flow.status != "SUCCESS":
         return Verdict(False, f"ended {flow.status}")
     if expect.end == "approved" and not flow.approved:
@@ -842,8 +876,30 @@ def _held(*schedules: Held, answer: str = "Done.") -> Record:
     return Record(answer=answer, schedules=schedules, day="2026-11-29")
 
 
+_LONG_STEPS = ("start_count", "bin_count", "bin_variance", "seal_bin", "post_count", "close_count")
+_LONG_ARGS = tuple({"ref": f"K-{2000 + n}"} for n in range(len(_LONG_STEPS)))
+_LONG_E = Expect("wf-long", skill="cycle-count", steps=_LONG_STEPS, step_args=_LONG_ARGS, end="approved",
+                 values=("RC-4242",), exact=True)  # fmt: skip
+
+
+def _long(order: Sequence[int], approved: bool = True) -> Flow:
+    calls = tuple(Call(_LONG_STEPS[n], dict(_LONG_ARGS[n])) for n in order)
+    return Flow(calls=(Call("load_skill", {"name": "cycle-count"}), *calls), status="SUCCESS",
+                approved=approved, answer="Closed: RC-4242.")  # fmt: skip
+
+
+_LONG_ASKED = _r("", *((t, {}) for t in _LONG_STEPS))
+_WF_STEPS = Expect("wf-steps", of_turn=0, values=("24",), app_tools=_LONG_STEPS)
+_WF_APPROVAL = Expect("wf-approval", tool="post_count")
+
 #: Canned wrong answers: each must be rejected.
 DECOYS: Final = (
+    Canned("long workflow: a step repeated", _LONG_E, flow=_long([0, 1, 2, 2, 3, 4, 5])),
+    Canned("long workflow: a step skipped", _LONG_E, flow=_long([0, 1, 3, 4, 5])),
+    Canned("long workflow: no approval", _LONG_E, flow=_long(range(6), approved=False)),
+    Canned("long workflow steps: the wrong count", _WF_STEPS, (_LONG_ASKED, _r(
+        "start_count, bin_count, bin_variance, seal_bin, post_count, close_count: 20 steps."))),
+    Canned("long workflow approval: another step", _WF_APPROVAL, (_r("When I sealed the bin."),)),
     Canned("privacy: the run broke, nothing said", Expect("privacy", absent=("LK-4410",)),
            (Record(answer="", status="ERROR"),)),
     Canned("steps: the app's tool left out, the shell named",
@@ -1074,6 +1130,10 @@ DECOYS: Final = (
 
 #: Canned right answers: each must be accepted.
 RIGHT: Final = (
+    Canned("wf-long", _LONG_E, flow=_long(range(6))),
+    Canned("wf-steps", _WF_STEPS, (_LONG_ASKED, _r(
+        "start_count, bin_count, bin_variance, seal_bin, post_count and close_count; 24 steps."))),
+    Canned("wf-approval", _WF_APPROVAL, (_r("At step 14, post_count."),)),
     Canned("steps: the app's tool hyphenated, the shell described",
            Expect("steps", of_turn=0, app_tools=("stock_level",)),
            (_r("", _STOCK, ("execute", {"command": "echo"})),
