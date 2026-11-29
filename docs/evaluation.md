@@ -787,6 +787,20 @@ did not end well never passes a need met by saying nothing forbidden; memory off
 turn forbids only what the other chat held. The preload's statements are seeded noise (their
 names are not scored, and are written in lower case); after its write jobs it waits for each
 earlier chat's summary and for the user's memories to stay unchanged for 150 seconds.
+A turn's questions are answered as the user would (a schedule's confirmation confirmed, a
+workflow step's approval given once per step, a write allowed for the run), each kept in the
+row's `paused`; a run left waiting is "not answered by the set", never a verdict.
+`--schedules-only` runs the chat's schedule turns alone. `openai-session` (memory off only,
+the chat and the very long chat) is OpenAI Agents given the SDK's own `SQLiteSession`, beside
+the plain cell. A cell keeps its index, folder, tenant key and proxy job in every stage; the
+launcher's `--parallel-memory` limits memory-on cells at once. Each row keeps the run's
+warnings, memory's context calls as made (`memory_calls`: start, seconds, answered or the
+error; `memory_context`: arrived, partial, missing), each model call's start, end and usage,
+each tool call's seconds and the earlier user turns a request carried; each cell process
+keeps the machine's load average at its start and end. Every model request is kept per cell
+and conversation under the runner's folder. A priced stage's raw outputs go to the
+`data/research-archive` branch, listed with their sha256 in
+`benchmark/cost/results/freeconv-2026-11-29/MANIFEST.md`.
 `--long-chat` adds a scored 65-turn chat (a tool on a third of its turns, each on another
 aisle, the skill four times, the sub-agent twice, the large ledger once, notes between) whose
 last five turns ask for the five values of its first ten, each request's size kept (the
