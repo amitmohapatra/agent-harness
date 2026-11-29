@@ -544,3 +544,18 @@ def test_a_form_of_several_fields_is_filled_each_as_the_user_would() -> None:
         "answer",
         {"slot": "afternoon", "go_ahead": True, "note": "yes"},
     )
+
+
+def test_a_runs_ledger_spend_is_what_each_job_added_during_it(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(
+        fc, "ledger_of", lambda base: {"fc-02": {"usd": 0.30}, "fc-04": {"usd": 0.25}}
+    )
+    start = {"fc-02": {"usd": 0.27}, "fc-04": {"usd": 0.25}}
+    measured = [
+        {"cell": "react/memory-off", "index": 1},
+        {"cell": "react-deep/memory-off", "index": 3},
+    ]
+    table = fc.spend_table([], measured, "fc", "http://127.0.0.1:18999/x/v1", start)
+    assert [round(t["ledger_usd"], 4) for t in table] == [0.03, 0.0]

@@ -3910,6 +3910,7 @@ async def run_background(
     records: list[fr.Record] = []
 
     asked_pauses: list[dict[str, Any]] = []
+    usage: dict[str, dict[str, int]] = {}
 
     async def chatted(step: Step) -> Any:
         """A chat turn as a front end starts one (a person reads it: the task tools offered),
@@ -3917,6 +3918,8 @@ async def run_background(
         record = await agent._opened(
             step.text, user=user, thread=thread, tenant=None, app=Frontend()
         )
+        before = (captured.input_tokens, captured.output_tokens, captured.cached_tokens,
+                  captured.written_tokens, captured.calls)  # fmt: skip
         result = await pipeline.attempt(agent, record, step.text)
         asked_pauses.clear()
         for _ in range(4):  # a question answered (its confirming option), a call approved
@@ -3931,13 +3934,18 @@ async def run_background(
             )
         records.append(fr.Record(answer=cx.said_by(result), calls=_calls(trace.of(result.run_id)),
                                  status=result.status.value))  # fmt: skip
+        usage[result.run_id] = {
+            "input_tokens": captured.input_tokens - before[0], "output_tokens": captured.output_tokens - before[1],
+            "cached_tokens": captured.cached_tokens - before[2],
+            "cache_written_tokens": captured.written_tokens - before[3], "model_calls": captured.calls - before[4],
+        }  # fmt: skip
         return result
 
     def row_of(step: Step, result: Any, verdict: fr.Verdict | None, n: int) -> dict[str, Any]:
         return turn_row(cell, "background", n, step,
                         {"answer": cx.said_by(result), "status": result.status.value,
                          "calls": trace.of(result.run_id), "run_id": result.run_id,
-                         "paused": list(asked_pauses)},
+                         "paused": list(asked_pauses), **usage.get(result.run_id, {})},
                         verdict, price, step.text, None)  # fmt: skip
 
     captured: cx.Captured | cx.Accounted = cx.Captured(spend)
@@ -3977,6 +3985,7 @@ async def run_background(
                 break
             await asyncio.sleep(0.2)
         approvals: list[str] = []
+        idle_pauses: dict[str, list[dict[str, Any]]] = {}
 
         async def approve_waiting() -> None:
             """What waits on the user in the chat, answered as the user would, once each: a
@@ -3995,6 +4004,13 @@ async def run_background(
                 approvals.append(rec.awaiting.interrupt_id)
                 decision, value = user_answer(rec.awaiting)
                 given = {"answer": value} if decision == "answer" else {}
+                idle_pauses.setdefault(rid, []).append({
+                    "question": str(rec.awaiting.question or rec.awaiting.reason or "")[:300],
+                    "options": [str(o if isinstance(o, str) else (o.value or o.label))
+                                for o in rec.awaiting.options or ()],
+                    "tool": rec.awaiting.tool_call.tool if rec.awaiting.tool_call is not None else None,
+                    "decision": decision, "answer": value,
+                })  # fmt: skip
                 with contextlib.suppress(Exception):  # resolved meanwhile: nothing to answer
                     await owner.resume(rec.awaiting.interrupt_id, decision, reviewer=user, **given)
 
@@ -4047,6 +4063,18 @@ async def run_background(
                     else json.dumps(got.output, default=str)
                 )
                 unprompted.append(fr.Record(answer=answer or "", unprompted=True, started=began))
+            if got is not None:  # the chat's own turn: who asked what, what was answered
+                out.append(item | {
+                    "turn": 100 + len([r for r in out if r.get("row_kind", "").startswith("chat's own")]),
+                    "need": None, "row_kind": "chat's own turn: a run of the chat no user message started",
+                    "run_id": rid, "started": began, "status": got.status.value,
+                    "message": str(task)[:300],
+                    "answer": (got.output if isinstance(got.output, str)
+                               else json.dumps(got.output, default=str))[:800] if got.output else None,
+                    "calls": [{"tool": c["tool"], "args": c.get("args"), "status": c.get("status")}
+                              for c in trace.of(rid)],
+                    "paused": idle_pauses.get(rid, []),
+                })  # fmt: skip
         for n, f in enumerate(w.flows):
             child = by_flow.get(f.skill)
             got = await h.runs.get(child.run_id) if child else None
@@ -4078,7 +4106,10 @@ async def run_background(
                                "calls": [{"tool": c.tool, "args": c.args, "status": c.status}
                                          for c in flow_record.calls]})  # fmt: skip
             verdict, why = told.ok, told.why
-            ended = getattr(got, "updated_at", None)
+            if got is not None and got.status is not RunStatus.SUCCESS and not told.ok:
+                verdict, why = None, (f"not scored: the task ended {got.status.value}, with no result "
+                                      "to tell; what the chat said of it is in its own turns' rows")  # fmt: skip
+            ended = getattr(got, "updated_at", None) if verdict is not None else None
             if (
                 not told.ok
                 and ended is not None
@@ -4099,8 +4130,14 @@ async def run_background(
                 "started": news.started if news else None,
             })  # fmt: skip
         final = await chatted(steps["final"])
+        ends = {f.skill: (await h.runs.get(by_flow[f.skill].run_id)) if by_flow.get(f.skill) else None
+                for f in w.flows}  # fmt: skip
+        done_ = tuple(
+            f.code for f in w.flows if getattr(ends[f.skill], "status", None) is RunStatus.SUCCESS
+        )
+        not_done = tuple(f.code for f in w.flows if f.code not in done_)
         out.append(row_of(steps["final"], final, fr.judged(
-            fr.Expect("wf-status", values=tuple(f.code for f in w.flows)), len(records) - 1, records,
+            fr.Expect("wf-status", values=done_, absent=not_done), len(records) - 1, records,
             memory=cell.memory), 8))  # fmt: skip
     cell.offered["background"] = offered(captured.requests)
     keep_requests(cell, "background", captured.requests, private)
@@ -4515,7 +4552,7 @@ def markdown(report: Mapping[str, Any]) -> str:
     lines = [
         f"# free conversation: {report['model']}", "",
         f"Spend: ${s['usd']:.4f} in the rows"
-        + (f"; ${sum(float(t.get('ledger_usd') or 0) for t in report['spend']):.4f} on the proxy's ledger" if report.get("spend") else "")
+        + (f"; ${sum(float(t.get('ledger_usd') or 0) for t in report['spend']):.4f} on the proxy's ledger in this run" if report.get("spend") else "")
         + (f" (cap ${report['max_usd']})" if report.get("max_usd") else ""),
         *([f"CELLS THAT ERRORED ({len(report['errored'])}): "
            + "; ".join(f"{e['cell']}: {str(e['error'] or '')[:160]}" for e in report["errored"])]
@@ -5024,6 +5061,8 @@ async def launched(args: argparse.Namespace) -> dict[str, Any]:
         args.messages = await reworded_once(args, private)
     procs: dict[int, Any] = {}
     stopped: list[str] = []
+    # the proxy's ledger as the run began: its spend is what each job adds from here
+    args.ledger_start = ledger_of(os.environ.get("LLM_BASE_URL", "")) if args.jobs else {}
 
     async def one(index: int, label: str, mode: str) -> None:
         own = cells_dir / f"{index:02d}"
@@ -5100,7 +5139,7 @@ def ledger_of(base: str) -> dict[str, Any]:
 
 
 def spend_table(rows: Sequence[Mapping[str, Any]], measured: Sequence[Mapping[str, Any]],
-                jobs: str | None, base: str) -> list[dict[str, Any]]:  # fmt: skip
+                jobs: str | None, base: str, start: Mapping[str, Any] | None = None) -> list[dict[str, Any]]:  # fmt: skip
     """Per cell: its job's spend in the proxy's ledger, the agent's share from its rows and
     memory's as the ledger less that (memory calls the agent's endpoint, so the same job)."""
     if not jobs:
@@ -5109,7 +5148,10 @@ def spend_table(rows: Sequence[Mapping[str, Any]], measured: Sequence[Mapping[st
     table = []
     for m in measured:
         job = f"{jobs}-{m['index'] + 1:02d}"
-        spent = float((ledger.get(job) or {}).get("usd") or 0.0)
+        # this run's: the job's total now less its total as the run began
+        spent = float((ledger.get(job) or {}).get("usd") or 0.0) - float(
+            ((start or {}).get(job) or {}).get("usd") or 0.0
+        )
         agent = round(sum(float(r.get("usd") or 0) for r in rows if r.get("cell") == m["cell"]), 6)
         table.append({"cell": m["cell"], "job": job, "ledger_usd": round(spent, 6), "agent_usd": agent,
                       "memory_usd": round(spent - agent, 6)})  # fmt: skip
@@ -5163,7 +5205,8 @@ def merged(out: Path, cells_dir: Path, count: int | Sequence[int], measured: lis
         # a cell that errored or wrote nothing: never an empty success
         "errored": [{"cell": c["cell"], "error": c.get("error")} for c in done
                     if c.get("error") or c.get("did_not_run")],
-        "spend": spend_table(rows, measured, args.jobs, os.environ.get("LLM_BASE_URL", "")),
+        "spend": spend_table(rows, measured, args.jobs, os.environ.get("LLM_BASE_URL", ""),
+                             getattr(args, "ledger_start", None)),
     }  # fmt: skip
     out.with_suffix(".jsonl").write_text("".join(json.dumps(x, default=str) + "\n" for x in rows))
     out.with_suffix(".json").write_text(json.dumps(report, indent=2, default=str))

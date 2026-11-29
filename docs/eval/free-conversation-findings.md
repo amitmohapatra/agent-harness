@@ -538,6 +538,38 @@ The set's own verdicts (15 of 36) are not usable as they stand: "bg-task: not lo
 12 task rows though the tasks' results are right, and "bg-status" failed answers that truthfully
 named finished tasks. Sent back to the build.
 
+### Third run of the background stage with a corrected driver (commit 25c0126, memory off, $0.12)
+
+The build found its driver had answered a waiting task by resuming the task's own run, which no
+front end does, and had never answered the chat's own pauses. Corrected: it answers only pauses
+of the chat's runs. The faults remain, now clear of the test. Read from the saved requests of
+the ReAct cell (/var/tmp/cons/freeconv-paid/01/requests/react-memory-off.background.jsonl, 13
+requests) and the rows (/var/tmp/cons/fc-run/build/fc-bg-off3.jsonl):
+
+1. A task pauses on its own question (margin report: "Set up this schedule? ..."; refund:
+   "Approve issue_credit? ... Allow once, or deny.").
+2. The chat is told: status waiting, the question, and "its question is asked in this chat, and
+   you can't answer or approve it for them."
+3. The harness does not ask the question. The MODEL asks it, in its own words, with `ask_user`
+   (in the chat's own idle turn and again in the user's turn). The person answers the model.
+4. The model sends the answer on with `update_async_task(task, "The user approved: ...")`.
+5. The task ends `cancelled` ("cancelled ... outside your tools") or reads `running` and never
+   gets to the step. Nothing the person approved happens.
+
+| Cell | Restock | Margin report (asks to set up a schedule) | Refund (asks approval) |
+|---|---|---|---|
+| react | finished | cancelled after the model's update; no schedule | never ran `issue_credit`; cancelled at the end |
+| react-deep | finished | finished (schedule made) | cancelled after the model's update |
+| claude | finished | cancelled after the model's update | cancelled after the model's updates |
+| kimi | finished | finished (schedule made) | never ran `issue_credit`; the chat says the approval "has been passed on" (to explain) |
+
+So F-40 and F-41 stand as product faults (F-41 sharper: the harness says the question is asked
+in the chat and does not ask it). F-42 was not exercised in this run (no approval reached a
+task). Causes: under investigation, test first.
+
+Faults of the set in this run: the spend line ("$0.0000 in the rows; $1.1625 on the proxy's
+ledger" for a run that cost $0.121); the chat's idle turns have no rows of their own.
+
 ### F-38 Deep Agents graphs are offered no background-task tools (found by the build, to confirm)
 - The harness's task tools (`start_async_task` and four more, bridges/background_tasks.py) are
   attached only inside ReAct (react.py ~362, ~495-520). A graph built by `create_deep_agent`
@@ -588,3 +620,4 @@ named finished tasks. Sent back to the build.
 | OpenAI Agents with its own session, one cell (chat script and 65-turn chat) | $0.38 |
 | Platform stage, six memory-off cells | $0.26 |
 | Background stage, memory off: a wasted first run and the second run | $0.20 |
+| Background stage, memory off: third run with the corrected driver | $0.12 |
