@@ -180,6 +180,7 @@ async def test_b_a_turn_starts_by_asking_the_question_a_task_went_waiting_on(
     status = await chatted(agent, "How are the background tasks going?")
     assert status.status is RunStatus.PAUSED, (status.answer, status.error)
     assert status.interrupt is not None and status.interrupt.question == QUESTION
+    assert status.interrupt.payload is not None  # it names the task
     assert status.interrupt.payload["subagent"]["run_id"] == task.run_id
     done = await agent.resume(status.interrupt.interrupt_id, "approve", reviewer=USER)
     assert done.status is RunStatus.SUCCESS, done.error
@@ -211,6 +212,7 @@ async def test_b_a_task_going_waiting_mid_turn_is_asked_before_the_next_model_ca
     task_id.append(task.run_id)
     turn = await chatted(agent, "Look up the tides.")
     assert turn.status is RunStatus.PAUSED and turn.interrupt is not None, turn.answer
+    assert turn.interrupt.payload is not None  # it names the task
     assert turn.interrupt.payload["subagent"]["run_id"] == task.run_id
     assert len(model.seen) == 3  # asked before the turn's second model call
     done = await agent.resume(turn.interrupt.interrupt_id, "approve", reviewer=USER)
@@ -273,6 +275,7 @@ async def test_b_a_turn_paused_on_its_models_own_question_does_not_ask_the_tasks
     assert not await paused_on(harness, task)
     status = await chatted(agent, "How are the background tasks going?")
     assert status.status is RunStatus.PAUSED and status.interrupt is not None, status.answer
+    assert status.interrupt.payload is not None  # it names the task
     assert status.interrupt.payload["subagent"]["run_id"] == task.run_id
 
 
@@ -686,6 +689,7 @@ async def test_b2_the_next_turns_update_reaches_the_task(harness: Harness) -> No
     assert old.run_id == task.run_id and old.status is RunStatus.CANCELLED
     # the follow-up is a new run: its call is asked about again, in this turn (as today)
     assert sent.status is RunStatus.PAUSED and sent.interrupt is not None
+    assert sent.interrupt.payload is not None  # it names the task
     assert sent.interrupt.payload["subagent"]["run_id"] == new.run_id
     refund.paid.set()
 

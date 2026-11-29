@@ -819,6 +819,7 @@ async def asked_in_the_chat(harness: Harness) -> Any:
     found = await paused()
     record = await harness.runs.get(found.run_id)
     assert record is not None and record.awaiting is not None
+    assert record.awaiting.payload is not None  # it names the task it asks for
     assert record.awaiting.payload["subagent"]["background"] is True
     return record
 
