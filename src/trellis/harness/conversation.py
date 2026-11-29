@@ -327,16 +327,35 @@ async def ended(runtime: Runtime) -> Ended:
         return Ended()
     if runtime.turns is None:
         budget = replay_budget(runtime)
-        found: list[Turn] = []
-        older = False
-        for status in sorted(ENDED):
-            listed, more = await _asked(runtime, thread, status, budget)
-            found += listed
-            older |= more
-        found.sort(key=lambda turn: turn.created_at)
-        fits = len(_fitted([_text(turn) for turn in found], budget)) if found else 0
-        runtime.turns = Ended(tuple(found[len(found) - fits :]), older or fits < len(found))
+        asked, older = await _listed(runtime, thread, ASKED, budget)
+        # the replay's budget is the asked turns' alone: a turn that failed or ran out of
+        # time is never replayed, and is said when it is not older than the replay's oldest
+        fits = len(_fitted([_text(turn) for turn in asked], budget)) if asked else 0
+        replayed = asked[len(asked) - fits :]
+        since = replayed[0].created_at if replayed else None
+        unanswered, cut = await _listed(runtime, thread, ENDED - ASKED, budget, since)
+        turns = sorted([*replayed, *unanswered], key=lambda turn: turn.created_at)
+        runtime.turns = Ended(tuple(turns), older or cut or fits < len(asked))
     return runtime.turns
+
+
+async def _listed(
+    runtime: Runtime,
+    thread: str,
+    endings: Set[RunStatus],
+    budget: int,
+    since: datetime | None = None,
+) -> tuple[list[Turn], bool]:
+    """The conversation's turns that ended one of ``endings`` (:func:`_asked`), oldest first,
+    and whether older ones may be past them."""
+    found: list[Turn] = []
+    older = False
+    for status in sorted(endings):
+        listed, more = await _asked(runtime, thread, status, budget, since)
+        found += listed
+        older |= more
+    found.sort(key=lambda turn: turn.created_at)
+    return found, older
 
 
 async def held(runtime: Runtime, runs: Set[str]) -> bool:
@@ -411,12 +430,13 @@ class Turn:
 
 
 async def _asked(
-    runtime: Runtime, thread: str, status: RunStatus, budget: int
+    runtime: Runtime, thread: str, status: RunStatus, budget: int, since: datetime | None
 ) -> tuple[list[Turn], bool]:
     """The conversation's turns that ended ``status``, newest first, listed a page of
     :data:`EARLIER_PAGE` at a time until their questions and answers are past ``budget`` —
-    the older ones would not fit a replay — or the conversation's start, at most
-    :data:`EARLIER_PAGES` pages; and whether older ones may be past them. Only the endings
+    the older ones would not fit a replay — or one is older than ``since`` (the oldest turn
+    the replay holds: a failed turn older than it is not said), or the conversation's start,
+    at most :data:`EARLIER_PAGES` pages; and whether older ones may be past them. Only the endings
     that are turns are listed: the messages sent after this one, waiting their turn, never
     are. Each ended run is read once (``Agent.earlier_turns``)."""
     agent, tenant = runtime.agent, runtime.tenant
@@ -447,6 +467,8 @@ async def _asked(
                 steered_into=record.metadata.get(STEERED_INTO),
             )
         if turn.user == runtime.user and not turn.child and turn.run_id != runtime.run_id:
+            if since is not None and turn.created_at < since:
+                return found, True
             found.append(turn)
             spent += _tokens(_text(turn))
             if spent > budget:

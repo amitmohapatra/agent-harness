@@ -15,6 +15,7 @@ from __future__ import annotations
 
 import asyncio
 from collections.abc import Iterator
+from datetime import UTC, datetime, timedelta
 from typing import Any, Final
 
 import pytest
@@ -28,7 +29,7 @@ from tests.support.openai_model import ScriptedModel
 from tests.support.planned import PlannedChat, PlannedChatModel, PlannedModel
 from trellis import Harness, ReAct, tool
 from trellis.contracts import RunStatus
-from trellis.harness import chats, frontend
+from trellis.harness import chats, conversation, frontend
 from trellis.harness.automatic import JournalBackend
 
 KINDS: Final = ["react", "react_deepagents", "deepagents", "openai_agents"]
@@ -244,3 +245,33 @@ async def test_a_long_chat_keeps_the_newest_steps_whole_and_shortens_the_oldest_
     for t, line in enumerate(lines):
         if shown[t] < 24:  # each shortened turn says how many it left out
             assert chats.LEFT_OUT.format(left=24 - shown[t]) in line, line
+
+
+@pytest.mark.parametrize("ending", [RunStatus.ERROR, RunStatus.TIMEOUT])
+@pytest.mark.parametrize("kind", ["react", "openai_agents"])
+async def test_a_failed_turn_larger_than_the_replay_leaves_the_turns_before_it_replayed(
+    harness: Harness, kind: str, ending: RunStatus
+) -> None:
+    """A failed or timed-out turn is never replayed: its question, however large (a pasted
+    document), takes none of the replay's budget, so the answered turn before it is still
+    replayed — and the list still names it, with how it ended."""
+    model = _model(kind, turns=["Freight for order 7 to Lyon is 412 EUR."])
+    agent = await _agent(harness, kind, model, [])
+    await _ran(agent, "Quote freight for order 7 to Lyon.")
+    pasted = "Audit this document: " + "lorem ipsum " * (conversation.EARLIER_TOKENS // 2)
+    if ending is RunStatus.ERROR:  # no reply is scripted: the model call fails
+        await _ran(agent, pasted, ending)
+    else:  # past its deadline before it starts
+        late = datetime.now(UTC) - timedelta(seconds=1)
+        await _ran(agent, pasted, ending, run_timeout=60, deadline=late)
+    _again(kind, model, "412 EUR.")
+    await _ran(agent, "What freight did I get?")
+    sent = "\n".join(
+        _strings([model.system[-1], model.inputs[-1]])
+        if kind == "openai_agents"
+        else _strings(model.requests[-1]["messages"])
+    )
+    assert "Quote freight for order 7 to Lyon." in sent, sent[:2000]
+    assert "Freight for order 7 to Lyon is 412 EUR." in sent, sent[:2000]
+    listed = _listed(kind, model)
+    assert '"Audit this document: lorem ipsum' in listed and chats.ENDINGS[ending] in listed, listed

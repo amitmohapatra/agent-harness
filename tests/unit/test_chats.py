@@ -319,3 +319,29 @@ def test_a_list_past_its_budget_with_every_step_left_out_leaves_out_its_oldest_t
     assert all(turn.shown == 0 for turn in said[:-1] if turn.steps)
     text = chats.said(chats.Facts(first=False, turns=said, latest=True), "UTC")
     assert chats.tokens(text) <= budget, text
+
+
+async def test_a_failed_turn_older_than_the_oldest_replayed_one_is_not_said(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A failed turn is said only when it is not older than the oldest turn the replay holds:
+    one before them is past the list, as the older answered ones are (its *latest* turns)."""
+    seen: list[str | None] = []
+
+    async def answer(input: Any, agent: Runtime) -> str:
+        if input == "fail":
+            raise RuntimeError("the model is not there now")
+        seen.append(agent.context)
+        return "ok"
+
+    turn = [Said(Speaker.USER, "question 0 " + "x" * 200), Said(Speaker.ASSISTANT, "ok")]
+    monkeypatch.setattr(conversation, "EARLIER_TOKENS", 3 * conversation._tokens(turn))
+    async with Harness(config=Settings()) as h:
+        agent = h.wrap(answer, id="failed-old")
+        assert (await agent.run("fail", user="ada", thread="a")).status is RunStatus.ERROR
+        for n in range(5):
+            await agent.run(f"question {n} " + "x" * 200, user="ada", thread="a")
+        await agent.run("and now?", user="ada", thread="a")
+    said = seen[-1]
+    assert said is not None and chats.TURNS.format(which="latest") in said
+    assert '"fail"' not in said and "question 4 " in said and "question 0 " not in said
