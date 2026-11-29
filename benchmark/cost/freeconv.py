@@ -1472,19 +1472,24 @@ def _verdict_of(row: Mapping[str, Any], verdict: fr.Verdict | None) -> dict[str,
     }
 
 
-def _memory_context(memory: bool, warnings: Sequence[Mapping[str, Any]]) -> str | None:
-    """Whether memory's context reached the run: ``missing`` (memory_unavailable), ``partial``
-    (memory_partial), else ``arrived``; memory off: ``None``."""
+def _memory_context(
+    memory: bool, warnings: Sequence[Mapping[str, Any]], calls: Sequence[Mapping[str, Any]] = ()
+) -> str | None:
+    """Whether memory's context reached the run, from its context call itself (the turn's
+    run's last): ``missing`` (it raised: a timeout, a 504), ``partial`` (it answered without
+    some sections), ``arrived``; from the warnings where no call was recorded, ``not asked``
+    where neither says anything. Memory off: ``None``."""
     if not memory:
         return None
+    if calls:
+        last = calls[-1]
+        if not last.get("ok"):
+            return "missing"
+        return "partial" if last.get("missing") else "arrived"
     codes = {str(w.get("code")) for w in warnings}
-    return (
-        "missing"
-        if "memory_unavailable" in codes
-        else "partial"
-        if "memory_partial" in codes
-        else "arrived"
-    )
+    if "memory_unavailable" in codes:
+        return "missing"
+    return "partial" if "memory_partial" in codes else "not asked"
 
 
 def turn_row(
@@ -1521,7 +1526,10 @@ def turn_row(
         "paused": list(row.get("paused") or ()),
         # every warning the run gave; whether memory's context arrived (memory on)
         "warnings": list(row.get("warnings") or ()),
-        "memory_context": _memory_context(cell.memory, row.get("warnings") or ()),
+        "memory_calls": list(row.get("memory_calls") or ()),
+        "memory_context": _memory_context(
+            cell.memory, row.get("warnings") or (), row.get("memory_calls") or ()
+        ),
         **_verdict_of(row, verdict),
         "input_tokens": row.get("input_tokens", 0),
         "output_tokens": row.get("output_tokens", 0),
@@ -4370,6 +4378,11 @@ def markdown(report: Mapping[str, Any]) -> str:
         *(f"| {k} | {v['turns']} | {v['median_s']} | {v['p90_s']} | {v['model_calls_a_turn']} | "
           f"{v['input_tokens_a_call']} | {v['tools_share']} | {v['model_share']} |"
           for k, v in report.get("latency", {}).items()), "",
+        "| cell process | exit | seconds | peak MB | load at start | load at end |",
+        "|---|---|---|---|---|---|",
+        *(f"| {m['cell']} | {m.get('exit')} | {m.get('seconds')} | {m.get('peak_rss_mb')} | "
+          f"{(m.get('load_start') or [None])[0]} | {(m.get('load_end') or [None])[0]} |"
+          for m in report.get("processes", [])), "",
         "## What a deployment must know", "",
         *(f"- {note}" for note in DEPLOYMENT_NOTES), "",
         "Memory at the chat's start: " + ("; ".join(f"{c['cell']}: {c['preload']}" for c in report["cells"]
@@ -4776,6 +4789,14 @@ def cell_key(args: argparse.Namespace, label: str, mode: str, index: int,
     return environ.get(CELL_KEY.format(n=index + 1))
 
 
+def _load() -> list[float] | None:
+    """The machine's load average over 1, 5 and 15 minutes."""
+    try:
+        return [round(x, 2) for x in os.getloadavg()]
+    except OSError:
+        return None
+
+
 def _tree(pid: int) -> list[int]:
     """``pid`` and every process under it (from /proc)."""
     parents: dict[int, list[int]] = {}
@@ -4861,6 +4882,7 @@ async def launched(args: argparse.Namespace) -> dict[str, Any]:
                                  "seconds": 0, "peak_rss_mb": 0, "written_mb": 0, "not_started": stopped[0]})  # fmt: skip
                 return
             began = time.monotonic()
+            load_start = _load()
             with Path(f"{own}.log").open("w") as log:
                 proc = procs[index] = await asyncio.create_subprocess_exec(
                     *argv, env=env, stdout=log, stderr=log
@@ -4878,6 +4900,9 @@ async def launched(args: argparse.Namespace) -> dict[str, Any]:
             measured.append({
                 "cell": f"{label}/memory-{mode}", "index": index, "exit": proc.returncode,
                 "seconds": round(time.monotonic() - began, 1), "peak_rss_mb": round(peak / 2**20),
+                # the machine's load (1, 5, 15 minutes) as the cell began and ended: a slow
+                # cell told from a busy machine
+                "load_start": load_start, "load_end": _load(),
                 "written_mb": round((_size(cell_root(Path(args.root).resolve(), index).parent)
                                      + _size(private / f"{index:02d}")
                                      + sum(_size(p) for p in cells_dir.glob(f"{index:02d}.*"))) / 2**20, 1),
@@ -5175,6 +5200,7 @@ def _dumps_tasks_on_usr1() -> None:
 async def _cell(args: argparse.Namespace) -> dict[str, Any]:
     _dumps_tasks_on_usr1()
     logging.getLogger("trellis.run").addHandler(FigureChecks())
+    cx.record_memory_calls()
     return await bench(args)
 
 

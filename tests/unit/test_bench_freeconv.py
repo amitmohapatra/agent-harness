@@ -404,3 +404,59 @@ def test_the_sdk_session_cell_is_openai_with_memory_off_only() -> None:
 def test_a_cell_keeps_its_index_and_job_in_every_stage() -> None:
     assert fc.cell_index("react", "on") == 0 and fc.cell_index("kimi", "off") == 11
     assert fc.cell_index("openai-session", "off") == 12
+
+
+async def test_memorys_context_warning_comes_before_the_hooks_start_so_the_call_is_recorded_itself(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Why a row said memory_context "arrived" when the context call timed out: the pipeline
+    asks memory (``agent.push``) before it tells the hooks the run started, so a listener
+    attached in ``on_run_start`` never sees ``memory_unavailable``. The set records memory's
+    context call itself (``complex.MEMORY_CALLS``): its seconds and how it ended."""
+    import asyncio
+
+    from benchmark.cost import complex as cx
+    from benchmark.cost import run as runner
+    from tests.support.chat_model import KeyedChatModel
+    from trellis import ReAct
+    from trellis.harness import agent as agent_module
+
+    given: list[str] = []
+
+    async def failing_push(self: object, runtime: object, budget: object = None) -> None:
+        # what agent.push does when memory's context call raises (agent.py: memory_unavailable)
+        runtime.events.warning("memory_unavailable", "no memory context: 504")  # type: ignore[attr-defined]
+        given.append(runtime.run_id)  # type: ignore[attr-defined]
+
+    class Later(cx.Hooks):  # a warning given once the hooks started: the listener has it
+        async def on_run_start(self, run: object) -> None:
+            run.events.warning("late", "given after the start")  # type: ignore[attr-defined]
+
+    monkeypatch.setattr(agent_module.Agent, "push", failing_push)
+    h = runner.harness(memory=False)
+    trace = cx.Trace()
+    model = KeyedChatModel(turns=[], script=[("Hello?", ["Hi."])], repeats=True)
+    agent = h.wrap(ReAct("You help.", model, max_steps=3), id="warned", hooks=[trace, Later()],
+                   without={"memory"})  # fmt: skip
+    done = await agent.run("Hello?", user="u", thread="t")
+    assert given == [done.run_id]  # given, on this run
+    codes = [w["code"] for w in trace.warnings[done.run_id]]
+    assert codes == ["late"]  # memory's, given before the hooks started, never reached it
+
+    # the recorder: memory's context call, its seconds and how it ended, by run
+    class Slow:
+        async def context(self, query: str, **kw: object) -> object:
+            await asyncio.sleep(0.01)
+            raise TimeoutError("504 from memory")
+
+    wrapped = cx.recorded_context(Slow.context)
+    running = type("R", (), {"run_id": "run-1"})()
+    monkeypatch.setattr(cx, "current", lambda: running)
+    with pytest.raises(TimeoutError):
+        await wrapped(Slow(), "q", window=None)
+    (call,) = cx.MEMORY_CALLS["run-1"]
+    assert call["ok"] is False and "504" in call["error"] and call["seconds"] >= 0.01
+    assert fc._memory_context(True, [], [call]) == "missing"
+    assert fc._memory_context(True, [], [{"ok": True, "missing": ["memories"]}]) == "partial"
+    assert fc._memory_context(True, [], [{"ok": True, "missing": []}]) == "arrived"
+    assert fc._memory_context(False, [], [call]) is None

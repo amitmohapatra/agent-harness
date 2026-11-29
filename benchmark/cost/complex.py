@@ -4023,6 +4023,44 @@ class Trace(Hooks):
         return outcome
 
 
+#: Each run's calls of memory's context (by run id): when, how long, how it ended — recorded
+#: at the call itself, since the pipeline asks memory before it tells the hooks a run started
+#: (a warning it gives then, ``memory_unavailable``, reaches no hook's listener).
+MEMORY_CALLS: dict[str, list[dict[str, Any]]] = {}
+
+
+def recorded_context(context: Callable[..., Any]) -> Callable[..., Any]:
+    """``RunMemory.context`` with each call noted in :data:`MEMORY_CALLS` under the current
+    run: its start, seconds, and whether it answered (with the sections it went without) or
+    raised (its error)."""
+
+    async def noted(self: Any, *args: Any, **kwargs: Any) -> Any:
+        runtime = current()
+        kept = MEMORY_CALLS.setdefault(getattr(runtime, "run_id", None) or "-", [])
+        began = time.time()
+        try:
+            found = await context(self, *args, **kwargs)
+        except BaseException as exc:
+            kept.append({"started": began, "seconds": round(time.time() - began, 3), "ok": False,
+                         "error": f"{type(exc).__name__}: {exc}"[:300]})  # fmt: skip
+            raise
+        kept.append({"started": began, "seconds": round(time.time() - began, 3), "ok": True,
+                     "missing": list(getattr(found, "missing_sections", None) or ())})  # fmt: skip
+        return found
+
+    noted.__wrapped__ = context  # type: ignore[attr-defined]
+    return noted
+
+
+def record_memory_calls() -> None:
+    """Every ``RunMemory.context`` call of this process noted (:func:`recorded_context`):
+    once."""
+    from trellis.harness.clients.memory import RunMemory
+
+    if not hasattr(RunMemory.context, "__wrapped__"):
+        RunMemory.context = recorded_context(RunMemory.context)  # type: ignore[method-assign]
+
+
 class _Warnings:
     """A run's warnings as its stream gives them (``CUSTOM`` events named ``warning``)."""
 
@@ -4839,8 +4877,10 @@ async def run_case(
                 "calls": calls,
                 "approved": approved.get(id(turn), []),
                 "paused": paused.get(id(turn), []),
-                # every warning the turn's run gave (memory's context missing or partial, ...)
+                # every warning the turn's run gave once its hooks started (the figure
+                # check's, ...), and memory's context calls themselves (asked before that)
                 "warnings": trace.warnings.get(run_id or "", []),
+                "memory_calls": MEMORY_CALLS.get(run_id or "", []),
                 # the framework's own tools the run used (its WebSearch, its Bash)
                 "native": sorted(trace.used.get(run_id or "", set()) - {c["tool"] for c in calls}),
                 # the files the run kept for its user, each with its size
