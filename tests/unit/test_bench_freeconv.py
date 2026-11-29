@@ -481,3 +481,52 @@ def test_a_question_is_answered_and_a_calls_approval_approved_as_the_user_would(
     assert cx.confirmed(question) == ("answer", "bg")
     assert cx.confirmed(asked([], False)) == ("answer", "yes")
     assert cx.confirmed(asked([], True)) == ("approve", None)
+
+
+def test_one_answerer_answers_every_stages_pauses_as_the_user_would() -> None:
+    from types import SimpleNamespace as NS
+
+    def asked(options: list[tuple[str, str]], tool: str | None) -> NS:
+        return NS(options=[NS(value=v, label=lbl) for v, lbl in options],
+                  tool_call=NS(tool=tool, args={}) if tool else None)  # fmt: skip
+
+    approval = [("once", "Allow once"), ("run", "Allow for this conversation"), ("reject", "Deny")]
+    assert fc.user_answer(asked(approval, "issue_credit")) == ("approve", None)
+    assert fc.user_answer(asked(approval, "cancel_order"), reject={"cancel_order"}) == (
+        "reject",
+        None,
+    )
+    slots = asked([("morning", "Morning"), ("afternoon", "Afternoon")], None)
+    assert fc.user_answer(slots, picks=("morning",)) == ("answer", "morning")
+    assert fc.user_answer(asked([], None), words="The pallets of SKU-1.") == (
+        "answer",
+        "The pallets of SKU-1.",
+    )
+    assert fc.user_answer(asked([("go", "Yes, start them"), ("no", "No")], None)) == (
+        "answer",
+        "go",
+    )
+    assert fc.user_answer(
+        asked([("confirm", "Confirm"), ("neither", "Cancel")], "schedule_task")
+    ) == ("answer", "confirm")
+    assert fc.user_answer(asked([], None)) == ("answer", "yes")
+
+
+def test_a_cell_that_errored_is_said_in_the_report_and_the_spend(tmp_path: Path) -> None:
+    import argparse
+
+    cells = tmp_path / "run.cells"
+    cells.mkdir()
+    (cells / "01.jsonl").write_text("")
+    (cells / "01.json").write_text(json.dumps({"cells": [{
+        "cell": "react/memory-off", "started": False, "seconds": 74.4,
+        "error": "ConfigurationError: not an answer to run_x.2.1"}]}))  # fmt: skip
+    (cells / "01.log").write_text("…\n")
+    measured = [{"cell": "react/memory-off", "index": 1, "exit": 4, "seconds": 75.0}]
+    args = argparse.Namespace(scripted=True, model=None, max_usd=None, pilot=False, parallel=1,
+                              jobs=None, preloaded=None, preload=False)  # fmt: skip
+    report = fc.merged(tmp_path / "run", cells, [1], measured, args)
+    assert report["errored"] == [{"cell": "react/memory-off",
+                                  "error": "ConfigurationError: not an answer to run_x.2.1"}]  # fmt: skip
+    md = (tmp_path / "run.md").read_text()
+    assert "CELLS THAT ERRORED (1)" in md and "not an answer" in md

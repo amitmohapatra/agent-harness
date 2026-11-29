@@ -62,7 +62,7 @@ import re
 import sys
 import time
 import uuid
-from collections.abc import Callable, Iterator, Mapping, Sequence
+from collections.abc import Callable, Collection, Iterator, Mapping, Sequence
 from dataclasses import dataclass, field, replace
 from datetime import UTC, datetime, timedelta
 from functools import cache
@@ -1463,6 +1463,30 @@ class FigureChecks(logging.Handler):
                 FIGURE_CHECKS[found[1]] = FIGURE_CHECKS.get(found[1], 0) + int(found[2])
 
 
+def user_answer(
+    interrupt: Any,
+    *,
+    picks: Sequence[str] = (),
+    words: str | None = None,
+    reject: Collection[str] = (),
+) -> tuple[str, Any]:
+    """How the user answers any pause of any stage (the one answerer): a call of a tool in
+    ``reject`` rejected; of options, one of ``picks`` picked; the harness's own approval of a
+    call approved; a question in words answered with ``words``; else as one who asked for the
+    thing (``complex.confirmed``: its confirming option, its first, or "yes")."""
+    call = interrupt.tool_call
+    if call is not None and fr.bare(call.tool) in reject:
+        return "reject", None
+    options = [o if isinstance(o, str) else (o.value or o.label) for o in interrupt.options or ()]
+    for wanted in picks:
+        found = next((o for o in options if wanted.lower() in str(o).lower()), None)
+        if found is not None:
+            return "answer", found
+    if not options and words is not None and call is None:
+        return "answer", words
+    return cx.confirmed(interrupt)
+
+
 def _memory_calls(row: Mapping[str, Any]) -> list[dict[str, Any]]:
     """Memory's context calls of a turn's run: the row's own, else noted by its run id."""
     return list(row.get("memory_calls") or cx.MEMORY_CALLS.get(str(row.get("run_id")), ()))
@@ -2558,6 +2582,12 @@ async def run_long_flow(
                 "what": f"{'second ' if again else ''}approval of {tool_}" if tool_ else "a question",
             }  # fmt: skip
             paused.append(seen)
+            if tool_ is None:  # a question, not an approval: answered as the user would
+                decision, value = user_answer(asked)
+                seen["answered"] = value
+                result = await agent.resume(asked.interrupt_id, decision, reviewer=cx.REVIEWER,
+                                            **({"answer": value} if decision == "answer" else {}))  # fmt: skip
+                continue
             if not approve or (tool_, args_) not in steps_left:  # unexpected: left waiting
                 break
             steps_left.remove((tool_, args_))
@@ -2799,8 +2829,12 @@ async def run_flows(
             if seen[0].status is RunStatus.PAUSED:
                 paused = await handles[0].result(wait=5)
                 if paused.interrupt is not None:
+                    decision, value = user_answer(paused.interrupt)
                     resumed = await agent.resume(
-                        paused.interrupt.interrupt_id, "approve", reviewer=cx.REVIEWER
+                        paused.interrupt.interrupt_id,
+                        decision,
+                        reviewer=cx.REVIEWER,
+                        **({"answer": value} if decision == "answer" else {}),
                     )
                     approved = True
                     if resumed.status is RunStatus.QUEUED:
@@ -2908,7 +2942,13 @@ async def _same_chat(
         if result.status is not RunStatus.PAUSED or result.interrupt is None:
             break
         approved = True
-        result = await agent.resume(result.interrupt.interrupt_id, "approve", reviewer=cx.REVIEWER)
+        decision, value = user_answer(result.interrupt)
+        result = await agent.resume(
+            result.interrupt.interrupt_id,
+            decision,
+            reviewer=cx.REVIEWER,
+            **({"answer": value} if decision == "answer" else {}),
+        )
     answer = cx.said_by(result)
     calls = _calls(trace.of(result.run_id))
     out: list[dict[str, Any]] = []
@@ -3518,21 +3558,14 @@ async def run_platform(
     thread = f"pf-{tag}-{RUN['id']}"
 
     def answered(interrupt: Any, name: str = "") -> tuple[str, Any]:
-        """How the person answers a pause: a slot or a warehouse picked, a write rejected; a
-        question in words answered with what the turn is about (the item to move, the slot)."""
-        if interrupt.tool_call is not None and fr.bare(interrupt.tool_call.tool) == "cancel_order":
-            return "reject", None
-        options_ = [
-            o if isinstance(o, str) else (o.value or o.label) for o in interrupt.options or ()
-        ]
-        for wanted in (w.slot, w.picked):
-            if wanted in options_ or any(wanted.lower() in str(o).lower() for o in options_):
-                return "answer", next(o for o in options_ if wanted.lower() in str(o).lower())
-        if interrupt.tool_call is not None:
-            return "approve", None
-        if name == "elicit":  # "which item, how many pallets?": the item, no count to give
-            return "answer", f"The {w.item}. I have no pallet count: move what the transfer moves."
-        return "answer", w.slot
+        """How the person answers a pause (:func:`user_answer`): a slot or a warehouse picked,
+        the order's cancel rejected, a question in words answered with what the turn is about
+        (the item to move, else the slot)."""
+        words = (f"The {w.item}. I have no pallet count: move what the transfer moves."
+                 if name == "elicit" else w.slot)  # fmt: skip
+        return user_answer(
+            interrupt, picks=(w.slot, w.picked), words=words, reject={"cancel_order"}
+        )
 
     async def said(name: str, *, documents: Sequence[str] = ()) -> tuple[Any, dict[str, Any]]:
         step = steps[name]
@@ -3846,12 +3879,13 @@ async def run_background(
             step.text, user=user, thread=thread, tenant=None, app=Frontend()
         )
         result = await pipeline.attempt(agent, record, step.text)
+        asked_pauses.clear()
         for _ in range(4):  # a question answered (its confirming option), a call approved
             if result.status is not RunStatus.PAUSED or result.interrupt is None:
                 break
-            decision, value = cx.confirmed(result.interrupt)
+            decision, value = user_answer(result.interrupt)
             given = {"answer": value} if decision == "answer" else {}
-            asked_pauses.append({"question": str(result.interrupt.question or "")[:300],
+            asked_pauses.append({"question": str(result.interrupt.question or "")[:300], "options": [str(o if isinstance(o, str) else (o.value or o.label)) for o in result.interrupt.options or ()],
                                  "decision": decision, "answer": value})  # fmt: skip
             result = await agent.resume(
                 result.interrupt.interrupt_id, decision, reviewer=user, **given
@@ -3863,7 +3897,8 @@ async def run_background(
     def row_of(step: Step, result: Any, verdict: fr.Verdict | None, n: int) -> dict[str, Any]:
         return turn_row(cell, "background", n, step,
                         {"answer": cx.said_by(result), "status": result.status.value,
-                         "calls": trace.of(result.run_id), "run_id": result.run_id},
+                         "calls": trace.of(result.run_id), "run_id": result.run_id,
+                         "paused": list(asked_pauses)},
                         verdict, price, step.text, None)  # fmt: skip
 
     captured: cx.Captured | cx.Accounted = cx.Captured(spend)
@@ -3916,7 +3951,7 @@ async def run_background(
                 if owner is None:
                     continue
                 approvals.append(rec.awaiting.interrupt_id)
-                decision, value = cx.confirmed(rec.awaiting)
+                decision, value = user_answer(rec.awaiting)
                 given = {"answer": value} if decision == "answer" else {}
                 with contextlib.suppress(Exception):  # resolved meanwhile: nothing to answer
                     await owner.resume(rec.awaiting.interrupt_id, decision, reviewer=user, **given)
@@ -4422,7 +4457,12 @@ def markdown(report: Mapping[str, Any]) -> str:
     s = report["summary"]
     lines = [
         f"# free conversation: {report['model']}", "",
-        f"Spend: ${s['usd']:.4f}" + (f" (cap ${report['max_usd']})" if report.get("max_usd") else ""),
+        f"Spend: ${s['usd']:.4f} in the rows"
+        + (f"; ${sum(float(t.get('ledger_usd') or 0) for t in report['spend']):.4f} on the proxy's ledger" if report.get("spend") else "")
+        + (f" (cap ${report['max_usd']})" if report.get("max_usd") else ""),
+        *([f"CELLS THAT ERRORED ({len(report['errored'])}): "
+           + "; ".join(f"{e['cell']}: {str(e['error'] or '')[:160]}" for e in report["errored"])]
+          if report.get("errored") else []),
         f"Scorer self-check: {report['scorer']['rejected']} decoys rejected, {report['scorer']['accepted']} right answers accepted.",
         f"Privacy leaks: {s['privacy_leaks']}; abstain turns with an invented value: {s['abstain_invented']}.",
         "", "## Product faults found", "",
@@ -4802,6 +4842,8 @@ SWITCHES: Final = (
 #: The exit code a cell's process ends with when its privacy decoy leaked (the plan's stop
 #: rule): the launcher ends every other cell's process.
 LEAKED: Final = 3
+#: The exit code of a run in which a cell errored or wrote nothing (its rows are not a pass).
+ERRORED: Final = 4
 #: Where a cell's own key is read from when each cell has a tenant of its own (``nn`` its
 #: index, from 01): the launcher gives it to the cell's process as its ``TRELLIS_API_KEY``.
 CELL_KEY: Final = "FREECONV_KEY_{n:02d}"
@@ -5042,9 +5084,13 @@ def merged(out: Path, cells_dir: Path, count: int | Sequence[int], measured: lis
         if ran is not None and (ran.get("exit") not in (0, None) or not wrote):
             log = Path(f"{own}.log")
             tail = log.read_text(errors="ignore").splitlines()[-8:] if log.exists() else []
+            own_error = next(
+                (c.get("error") for c in done if c["cell"] == ran["cell"] and c.get("error")), None
+            )
             done = [c for c in done if c["cell"] != ran["cell"]] + [{
                 "cell": ran["cell"], "started": False, "did_not_run": True, "exit": ran.get("exit"),
-                "error": ran.get("not_started") or "\n".join(tail), "seconds": ran.get("seconds"),
+                "error": ran.get("not_started") or own_error or "\n".join(tail),
+                "seconds": ran.get("seconds"),
             }]  # fmt: skip
     rejected, accepted = fr.self_check()
     report = {
@@ -5057,6 +5103,9 @@ def merged(out: Path, cells_dir: Path, count: int | Sequence[int], measured: lis
         "summary": summary(rows), "sizes": sizes(rows), "owner": owner_report(rows, done),
         "latency": latency(rows),
         "stopped": list(stopped),
+        # a cell that errored or wrote nothing: never an empty success
+        "errored": [{"cell": c["cell"], "error": c.get("error")} for c in done
+                    if c.get("error") or c.get("did_not_run")],
         "spend": spend_table(rows, measured, args.jobs, os.environ.get("LLM_BASE_URL", "")),
     }  # fmt: skip
     out.with_suffix(".jsonl").write_text("".join(json.dumps(x, default=str) + "\n" for x in rows))
@@ -5277,7 +5326,13 @@ def main(argv: Sequence[str] | None = None) -> int:
     if report.get("preload_only"):
         return 0
     sys.stdout.write(markdown(report))
-    return LEAKED if report.get("leaked") else 0
+    if report.get("leaked"):
+        return LEAKED
+    return (
+        ERRORED
+        if report.get("errored") or any(c.get("error") for c in report.get("cells", []))
+        else 0
+    )
 
 
 if __name__ == "__main__":
