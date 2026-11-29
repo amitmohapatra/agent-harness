@@ -315,6 +315,14 @@ the call (the approved call runs once). Every decision works: `approve`, `reject
 (the tool result Claude reads: "… was not run: the approver rejected it (why)"), `edit`,
 `answer`, `cancel`.
 
+**A call the run did not get to.** Claude may make several calls in one reply. When one of
+them pauses the run, each other call of that reply — and any call Claude makes answering the
+pause's placeholder before the CLI ends its turn — is refused without running and without
+asking anyone, and Claude reads: "Not run: the run paused on another call, which waits for a
+person's approval. Make this call again when the run goes on." (also the hook's `stopReason`:
+the turn still stops there). Such a call is no step of the run. Resumed, Claude is told to make
+the paused call again; a sibling it makes again runs then, once, as any call.
+
 **On failure.** The CLI keeps its sessions on its machine (or in your `session_store`). A run
 resumed where the CLI does not hold the session (another worker's machine) gets a `warning`
 event (`claude_session`) and runs the query again from its prompt, against the journal — the

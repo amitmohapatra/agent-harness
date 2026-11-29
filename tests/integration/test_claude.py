@@ -45,7 +45,7 @@ from trellis.harness.governance.catalog import Rule
 from trellis.harness.journal import content_key
 from trellis.harness.sandbox import DELIVERS_HERE
 from trellis.harness.tools.base import Tool
-from trellis.harness.tools.convert.claude import _schema
+from trellis.harness.tools.convert.claude import NOT_RUN, WAITING, _schema
 
 #: These tests are about what a write does once it runs, not whether it asks.
 #: Claude Code runs its shell in a folder of this machine: the tests' deployment allows it
@@ -63,6 +63,16 @@ def refund(order: str) -> str:
     """Refund an order."""
     refunds.append(order)
     return f"refunded {order}"
+
+
+stocked: list[str] = []
+
+
+@tool(side_effects="read")
+def stock(sku: str) -> str:
+    """Units of a SKU in stock."""
+    stocked.append(sku)
+    return f"{sku}: 3"
 
 
 def options(tmp_path: Path, script: list[dict[str, Any]], **fields: Any) -> ClaudeAgentOptions:
@@ -343,6 +353,120 @@ async def test_a_call_in_the_reply_to_the_pause_is_refused_and_ends_the_turn(
     assert built_ins(tmp_path) == []
     done = await agent.resume(paused.interrupt.interrupt_id, "approve", reviewer="u1")
     assert done.status is RunStatus.SUCCESS and refunds == ["o5"] and built_ins(tmp_path) == []
+
+
+def given_to_model(tmp_path: Path) -> list[tuple[str, str, str | None]]:
+    """Each tool result the "model" was given: the tool, what it read, the stop reason."""
+    log = tmp_path / "reads.jsonl"
+    lines = log.read_text().splitlines() if log.exists() else []
+    return [(r["tool"], r["read"], r["stop"]) for r in map(json.loads, lines)]
+
+
+def reading(tmp_path: Path, script: list[dict[str, Any]], **fields: Any) -> ClaudeAgentOptions:
+    target = options(tmp_path, script, **fields)
+    target.env["FAKE_CLAUDE_READS"] = str(tmp_path / "reads.jsonl")
+    return target
+
+
+REFUND, STOCK = "mcp__trellis__refund", "mcp__trellis__stock"
+
+
+async def test_a_call_beside_the_one_the_run_pauses_at_is_told_it_was_not_run(
+    harness: Harness, tmp_path: Path
+) -> None:
+    """Claude makes two calls in one reply and the first pauses the run for a person: the
+    second is refused, and the model is told truthfully that it did not run because the run
+    paused on another call, to be made again when the run goes on — not that a person's
+    approval of it is awaited (nobody is asked about it)."""
+    refunds.clear()
+    stocked.clear()
+    calls = [{"tool": "refund", "args": {"order": "o7"}}, {"tool": "stock", "args": {"sku": "s1"}}]
+    agent = arm(
+        harness.wrap(reading(tmp_path, [{"calls": calls}, {"text": "done"}]), id="refunds"),
+        [refund, stock],
+    )
+    paused = await agent.run("refund o7 and check s1", user="u1")
+    assert paused.status is RunStatus.PAUSED and paused.interrupt is not None
+    assert paused.interrupt.tool_call is not None and paused.interrupt.tool_call.tool == "refund"
+    assert given_to_model(tmp_path) == [(REFUND, WAITING, None), (STOCK, NOT_RUN, NOT_RUN)]
+    assert refunds == [] and stocked == []
+
+
+async def test_a_call_beside_the_paused_one_made_again_after_the_approval_runs_once(
+    harness: Harness, tmp_path: Path
+) -> None:
+    """Resumed after the approval, the model makes the approved call and the sibling it was
+    told to make again: each runs exactly once, nobody is asked about the sibling, and the
+    turn's answer has both results."""
+    refunds.clear()
+    stocked.clear()
+    calls = [{"tool": "refund", "args": {"order": "o8"}}, {"tool": "stock", "args": {"sku": "s2"}}]
+    script = [{"calls": calls, "again": calls}, {"text": "done: {last}"}]
+    agent = arm(harness.wrap(reading(tmp_path, script), id="refunds"), [refund, stock])
+    paused = await agent.run("refund o8 and check s2", user="u1")
+    assert paused.status is RunStatus.PAUSED and paused.interrupt is not None
+    done = await agent.resume(paused.interrupt.interrupt_id, "approve", reviewer="u1")
+    assert done.status is RunStatus.SUCCESS and done.interrupt is None, done.error
+    assert done.answer == "done: refunded o8 | s2: 3"
+    assert refunds == ["o8"] and stocked == ["s2"]
+    told = [read for tool_, read, _ in given_to_model(tmp_path) if tool_ == STOCK]
+    assert told == [NOT_RUN, "s2: 3"]
+
+
+async def test_a_harness_call_in_the_reply_to_the_pause_is_told_it_was_not_run(
+    harness: Harness, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A call the model makes in the paused process's remaining reply is refused the same
+    truthful way, takes no step of the run (it does not run, and the run records no call of
+    it), and the reply's cost is charged as before."""
+    from trellis.harness import budget
+
+    counted: list[dict[str, Any]] = []
+    account = budget.account
+    monkeypatch.setattr(
+        budget, "account", lambda run, **kw: (counted.append(kw), account(run, **kw))
+    )
+    refunds.clear()
+    stocked.clear()
+    target = reading(tmp_path, [{"tool": "refund", "args": {"order": "o9"}}, {"text": "done"}])
+    answer = {"id": "toolu_again", "tool": "stock", "args": {"sku": "s3"}}
+    target.env["FAKE_CLAUDE_ANSWERS_WAITING"] = json.dumps(answer)
+    agent = arm(harness.wrap(target, id="refunds"), [refund, stock])
+    events = [e async for e in agent.stream("refund o9", user="u1")]
+    assert [e for e in events if e.type is RunEventType.INTERRUPT]
+    assert given_to_model(tmp_path) == [(REFUND, WAITING, None), (STOCK, NOT_RUN, NOT_RUN)]
+    assert stocked == [] and refunds == []
+    started = {e.data.get("tool") for e in events if e.type.value.startswith("TOOL_CALL")}
+    assert "stock" not in started and STOCK not in started
+    assert [(c["input_tokens"], c["output_tokens"]) for c in counted] == [(20, 10)]
+    done = await agent.resume(events[0].run_id, "approve", reviewer="u1")
+    assert done.status is RunStatus.SUCCESS and refunds == ["o9"] and stocked == []
+
+
+async def test_a_call_that_waits_on_a_person_is_still_told_so(
+    harness: Harness, tmp_path: Path
+) -> None:
+    """A call that really waits for a person — a harness tool's, and a built-in Claude Code
+    would ask its user about — is told a person's approval is awaited, as ever."""
+    refunds.clear()
+    agent = arm(
+        harness.wrap(
+            reading(tmp_path, [{"tool": "refund", "args": {"order": "o10"}}, {"text": "done"}]),
+            id="refunds",
+        ),
+        [refund],
+    )
+    paused = await agent.run("refund o10", user="u1")
+    assert paused.status is RunStatus.PAUSED
+    assert given_to_model(tmp_path) == [(REFUND, WAITING, None)]
+    other = tmp_path / "b"
+    other.mkdir()
+    write = {"builtin": "Write", "args": {"file_path": "/srv/elsewhere.md"}}
+    asked = await harness.wrap(reading(other, [write, {"text": "saved"}]), id="writer").run(
+        "save", user="u1"
+    )
+    assert asked.status is RunStatus.PAUSED and built_ins(other) == []
+    assert given_to_model(other) == [("Write", WAITING, None)]
 
 
 async def test_a_paused_query_whose_result_does_not_come_pauses_all_the_same(
