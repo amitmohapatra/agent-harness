@@ -784,8 +784,13 @@ class Cli:
 
     def listed(self) -> list[str]:
         """The tools the ``trellis`` server lists."""
+        return list(self.described())
+
+    def described(self) -> dict[str, str]:
+        """The tools the ``trellis`` server lists, each with its description."""
         self.ready()
-        return [t["name"] for t in self.mcp("tools/list", {})["result"]["tools"]]
+        listed = self.mcp("tools/list", {})["result"]["tools"]
+        return {t["name"]: t.get("description") or "" for t in listed}
 
     def call_tool(
         self, name: str, args: dict[str, Any], server: str, tool_id: str
@@ -977,6 +982,7 @@ class Cli:
         record = os.environ.get("FAKE_CLAUDE_RECORD")
         if record:
             servers = json.loads(argument("--mcp-config") or "{}").get("mcpServers", {})
+            described = self.described() if SERVER in servers else {}
             said = {
                 "pid": os.getpid(),
                 "session": session,
@@ -984,7 +990,8 @@ class Cli:
                 "system_prompt": argument("--system-prompt"),
                 "allowed_tools": argument("--allowedTools"),
                 "mcp_config": argument("--mcp-config"),
-                "tools": self.listed() if SERVER in servers else [],
+                "tools": list(described),
+                "described": described,
                 "permission_prompt_tool": argument("--permission-prompt-tool"),
                 "resume": argument("--resume") if first else None,
                 "prompt": prompt,

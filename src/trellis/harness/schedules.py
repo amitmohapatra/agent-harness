@@ -523,6 +523,16 @@ _NEW_WHEN: Final = {"type": "string", "description": "A new 5-field cron."}
 _ENABLED: Final = {"type": "boolean", "description": "false pauses it, true resumes it."}
 
 
+#: ``schedule_task``'s sentence on a deferred answer: what the user asked to hear is not known
+#: yet (a job still running), so the answer is a check that reports back to this chat, or a
+#: question asking when. Told nothing of it, a model offered the tool answered "I can check
+#: again when you ask" and arranged nothing (``ReAct`` on Haiku, 2026-11-29).
+LATER: Final = (
+    "An ask to be told when something still under way is done, or to be reminded: schedule a "
+    "check that reports back, or ask the user when if the time is unclear."
+)
+
+
 def _spec(name: str, description: str, properties: dict[str, Any], required: list[str]) -> ToolSpec:
     side_effects = "read" if name == "list_schedules" else "write"
     schema = {"type": "object", "properties": properties, "required": required}
@@ -540,7 +550,8 @@ SPECS: Final = (
         "schedule_task",
         "Run a task later or on a timetable when the user asks for that ('every Monday...', "
         "'tomorrow at 9...', 'tell me when...'), not when a question only mentions a time or a "
-        "habit; the reply comes back to this chat. A condition: first check it once now with "
+        "habit; the reply comes back to this chat. "
+        f"{LATER} A condition: first check it once now with "
         "your tools and tell the user the value; one that holds already: say so, and "
         "schedule only if they want to hear again. If no tool of yours can check it, do not "
         "schedule: say so and offer two or three things your tools can watch, by name. A "
