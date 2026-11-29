@@ -21,7 +21,7 @@ import logging
 from datetime import datetime
 from typing import TYPE_CHECKING, Any, Final, Protocol
 
-from trellis.contracts import RunStatus
+from trellis.contracts import RunRecord, RunStatus
 from trellis.harness.journal import Journal, collapsed
 
 if TYPE_CHECKING:
@@ -80,13 +80,7 @@ class RunCheckpoints:
                 if summary.run_id == identity.run_id or summary.status is RunStatus.QUEUED:
                     continue
                 turn = await runs.get(summary.run_id, tenant=tenant)
-                if (
-                    turn is None
-                    or turn.parent_run_id is not None
-                    or turn.user_id != identity.user
-                    or turn.created_at >= asked
-                    or turn.status is RunStatus.PAUSED
-                ):
+                if not _before(turn, identity, asked):
                     continue
                 if not turn.status.final or not turn.checkpoint:
                     return None
@@ -117,6 +111,18 @@ class RunCheckpoints:
             log.warning(SESSION_UNKEPT, identity.run_id, identity.conversation, exc)
             return None
         return {"keep_checkpoint": True, "checkpoint": checkpoint}
+
+
+def _before(turn: RunRecord | None, identity: Identity, asked: datetime) -> bool:
+    """Whether ``turn`` is an earlier turn of ``identity``'s conversation (its user's, asked
+    before ``asked``) whose session the turn may continue: not one waiting for a person."""
+    return (
+        turn is not None
+        and turn.parent_run_id is None
+        and turn.user_id == identity.user
+        and turn.created_at < asked
+        and turn.status is not RunStatus.PAUSED
+    )
 
 
 #: Where sessions are kept.

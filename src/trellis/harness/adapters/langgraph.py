@@ -1049,7 +1049,7 @@ async def _continued(target: Any, native_input: Any, run: Invocation) -> Any:
 
 def _stamped(native_input: Any, runtime: Any) -> Any:
     """A new turn's input (``native_input``), its question — the last user message it gives
-    — saying when it was asked (``snapshots.stamped``), where the run's graph state is the
+    as text — saying when it was asked (``snapshots.stamped``), where the run's graph state is the
     conversation's session (``Runtime.session_kept``): the session holds every turn's time as
     it holds the turn, so "on what day did I ask" is answered from it. Only the session's copy:
     the run's input, as recorded and streamed, is the user's own. Anything else as it is."""
@@ -1059,19 +1059,11 @@ def _stamped(native_input: Any, runtime: Any) -> Any:
     if not isinstance(native_input, dict) or not isinstance(native_input.get("messages"), list):
         return native_input
     messages = list(native_input["messages"])
-    zone = snapshots.zone(runtime)
-    for n in range(len(messages) - 1, -1, -1):
-        message = messages[n]
-        if isinstance(message, dict) and message.get("role") == "user":
-            content = message.get("content")
-            if isinstance(content, str):
-                messages[n] = {**message, "content": snapshots.stamped(content, asked, zone)}
-            break
-        if getattr(message, "type", None) == "human" and not _steered(message):
-            if isinstance(message.content, str):
-                stamped = snapshots.stamped(message.content, asked, zone)
-                messages[n] = message.model_copy(update={"content": stamped})
-            break
+    users = [n for n, m in enumerate(messages) if isinstance(m, dict) and m.get("role") == "user"]
+    content = messages[users[-1]].get("content") if users else None
+    if isinstance(content, str):
+        stamped = snapshots.stamped(content, asked, snapshots.zone(runtime))
+        messages[users[-1]] = {**messages[users[-1]], "content": stamped}
     return {**native_input, "messages": messages}
 
 

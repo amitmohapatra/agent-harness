@@ -1019,27 +1019,34 @@ def _earlier(
     for n, m in enumerate(messages[:asked]):
         if isinstance(m, HumanMessage) and isinstance(m.content, str):
             when = snapshots.asked_when(m.content) or when
-        if not isinstance(m, ToolMessage) or not isinstance(m.content, str) or m.status == "error":
-            continue
-        tool = called.get(m.tool_call_id) or m.name or ""
-        marked = m.content.startswith(snapshots.STALE.format(tool=tool))  # memory's replay
-        # a tool the graph binds itself is its request's (a harness tool it converted is in
-        # neither the toolbox nor the graph's own: ``LangGraphAdapter.native``), recorded above
-        age = snapshots.declared_max_age(runtime, tool)
-        if marked or age is None:
-            continue
-        if age == 0:
-            mark = snapshots.EARLIER.format(tool=tool)
-        elif when is not None and (snapshots.now() - when).total_seconds() > age:
-            # a session the conversation keeps says when each turn was asked: its result is
-            # at least that old (``snapshots.asked_when``)
-            mark = snapshots.STALE.format(tool=tool)
-        else:
-            continue
-        stale.add(tool)
-        # the request's copy is marked, never the graph's state: each call marks it anew
-        out[n] = m.model_copy(update={"content": f"{mark}\n{m.content}"})
+        found = _earlier_mark(runtime, m, called, when)
+        if found is not None:
+            tool, mark = found
+            stale.add(tool)
+            # the request's copy is marked, never the graph's state: each call marks it anew
+            out[n] = m.model_copy(update={"content": f"{mark}\n{m.content}"})
     return out, stale
+
+
+def _earlier_mark(
+    runtime: Runtime, m: AnyMessage, called: Mapping[str, str], when: datetime | None
+) -> tuple[str, str] | None:
+    """The tool of an earlier turn's result ``m`` and the mark it is shown with
+    (:func:`_earlier`), or ``None``: not a result, failed, marked already, or current."""
+    if not isinstance(m, ToolMessage) or not isinstance(m.content, str) or m.status == "error":
+        return None
+    tool = called.get(m.tool_call_id) or m.name or ""
+    # a tool the graph binds itself is its request's (a harness tool it converted is in
+    # neither the toolbox nor the graph's own: ``LangGraphAdapter.native``), recorded first
+    age = snapshots.declared_max_age(runtime, tool)
+    if age is None or m.content.startswith(snapshots.STALE.format(tool=tool)):  # memory's
+        return None
+    if age == 0:
+        return tool, snapshots.EARLIER.format(tool=tool)
+    # a session the conversation keeps says when each turn was asked: its result is at least
+    # that old (``snapshots.asked_when``)
+    old = when is not None and (snapshots.now() - when).total_seconds() > age
+    return (tool, snapshots.STALE.format(tool=tool)) if old else None
 
 
 def _with_readers(runtime: Runtime, request: ModelRequest[Any]) -> ModelRequest[Any]:
