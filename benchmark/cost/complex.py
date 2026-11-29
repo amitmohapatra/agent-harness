@@ -4481,6 +4481,7 @@ async def run_case(
     without: Collection[str] = (),
     adapt: Callable[[Any], Any] | None = None,
     trace: Trace | None = None,
+    conversations: str = "",
 ) -> tuple[dict[str, Any], list[dict[str, Any]]]:
     """One case's conversation: its row and every request it made (``agent_id``: the wrapped
     agent's id, one per case unless given — a learning-over-time run gives one for all). A
@@ -4489,7 +4490,9 @@ async def run_case(
     give its own instructions (``system``) and tools (``base_tools``, the retail ones unless
     given), skills on ``h.wrap(skills=)``, the features the agent is ``without`` (memory off:
     ``{"memory"}``) and ``adapt``: the built target changed before it is wrapped (the
-    scripted Claude CLI in the real one's place)."""
+    scripted Claude CLI in the real one's place). ``conversations``: a run's own mark in its
+    conversations' names (never in a user's or agent's id), so a run on an earlier run's tag
+    continues none of that run's chats."""
     w = r.world()
     w.reset()
     jobs = watched(h)
@@ -4572,7 +4575,7 @@ async def run_case(
     sent: dict[str, list[str]] = {}
 
     def conversation(t: Turn) -> str:
-        return f"cx-{tag}-{case.id}-{t.thread}"
+        return f"cx-{tag}-{conversations + '-' if conversations else ''}{case.id}-{t.thread}"
 
     async def taken_over(t: Turn) -> Any:
         """The turn's run queued and run by a worker that dies mid-run (a tool raises

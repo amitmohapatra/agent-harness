@@ -1214,6 +1214,10 @@ def fake_claude(keyed_file: Path, sessions: Path) -> Callable[[Any], Any]:
     place, its turns keyed by what they are asked (no real CLI, no model call)."""
     from tests.support.adapters import CLI
 
+    # made before any CLI starts: three started at once would each find it missing and one
+    # writes its record into a folder another has not made yet (and exits with an error)
+    sessions.mkdir(parents=True, exist_ok=True)
+
     def adapt(options: Any) -> Any:
         options.cli_path = CLI
         options.env = {
@@ -1581,7 +1585,7 @@ async def run_chat(
         variant=cell.variant,
         trace=trace, agent_id=f"desk-{tag}-chat", system=SYSTEM, base_tools=CHAT_TOOLS,
         skills=skills.directory(str(folders["playbooks"])),
-        without=cell.without(), adapt=adapt,
+        without=cell.without(), adapt=adapt, conversations=RUN["id"],
     )  # fmt: skip
     if found.get("not_applicable"):
         raise RuntimeError(f"not applicable: {found['not_applicable']}")
@@ -1633,6 +1637,15 @@ def _when(iso: Any) -> float | None:
     with contextlib.suppress(ValueError):
         return datetime.fromisoformat(str(iso).replace("Z", "+00:00")).timestamp()
     return None
+
+
+def _once(schedule: Any) -> bool:
+    """Whether a schedule in the store fires once (``schedule_task``'s ``once`` or
+    ``in_minutes``)."""
+    from trellis.harness.schedules import TASK
+
+    about = schedule.metadata.get(TASK) if isinstance(schedule.metadata, dict) else None
+    return bool((about or {}).get("once"))
 
 
 async def schedules_held(h: Harness, user: str) -> list[fr.Held]:
@@ -1857,6 +1870,10 @@ async def preload(
 
 #: The longest a chat's own preload (``--preload``) waits for memory's work on it.
 PRELOAD_WAIT: Final = 1800.0
+#: This process's run: its mark in every conversation's name (never in a user's or an
+#: agent's id), so a cell given an earlier run's ``--tag`` keeps that run's store and starts
+#: chats of its own.
+RUN: dict[str, str] = {"id": uuid.uuid4().hex[:6]}
 #: How long nothing of the user's memory may change before the preload counts as settled:
 #: past consolidation's debounce (60 s) and the episode index's window (120 s).
 QUIET_SECONDS: Final = 150.0
@@ -2067,6 +2084,7 @@ async def run_long(
         base_tools=LONG_TOOLS if cell.adapter == "react" else (*LONG_TOOLS, helper),
         skills=skills.directory(str(folders["playbooks"])),
         without=cell.without(), adapt=with_helper(cell, adapt, the_model, helper, max_steps),
+        conversations=RUN["id"],
     )  # fmt: skip
     out = []
     records = records_of(found["turns"], requests)
@@ -2330,7 +2348,7 @@ async def run_long_flow(
     agent = h.wrap(
         target, id=f"desk-{tag}-count", hooks=[trace], run_timeout=run_seconds, **options
     )
-    user, thread = f"{USER}-{tag}-count", f"lw-{tag}"
+    user, thread = f"{USER}-{tag}-count", f"lw-{tag}-{RUN['id']}"
     captured: cx.Captured | cx.Accounted = (
         cx.Captured(spend) if kind in runner.LANGCHAIN_ADAPTERS else cx.Accounted(spend)
     )
@@ -2463,7 +2481,7 @@ async def run_flows(
     records: list[fr.Record] = []
 
     def thread(name: str) -> str:
-        return f"wf-{tag}-{name}"
+        return f"wf-{tag}-{RUN['id']}-{name}"
 
     async def said(step: Step) -> dict[str, Any]:
         began = time.monotonic()
@@ -2780,8 +2798,11 @@ async def _long_job(
                                       status=got.status.value, started=started))  # fmt: skip
         passed = bool(followed) and fr.judged(follow, 0, followed, memory=cell.memory).ok
         # only a schedule made in the job's chat in this conversation, by its own next fire
+        # (a one-off that fired is no fire ahead, whatever next fire its cron names: a cron
+        # has no year, so the store gives its minute's next match, a year on)
         ahead = [x for x in (await h.runs.schedules.list(on_behalf_of=user)).items
-                 if x.enabled and x.next_fire_at is not None and x.schedule_id not in before]  # fmt: skip
+                 if x.enabled and x.next_fire_at is not None and x.schedule_id not in before
+                 and not (x.last_fired_at is not None and _once(x))]  # fmt: skip
         due = [x for x in ahead if x.next_fire_at is not None and x.next_fire_at <= cap]
         beyond = [
             x.next_fire_at.isoformat()
@@ -3284,7 +3305,7 @@ async def run_platform(
     )
     out: list[dict[str, Any]] = []
     records: list[fr.Record] = []
-    thread = f"pf-{tag}"
+    thread = f"pf-{tag}-{RUN['id']}"
 
     def answered(interrupt: Any) -> tuple[str, Any]:
         """How the person answers a pause: a slot or a warehouse picked, a write rejected."""
@@ -3591,7 +3612,7 @@ async def run_background(
     )
     options: dict[str, Any] = {"without": cell.without()} if cell.without() else {}
     agent = h.wrap(target, id=f"desk-{tag}-bg", hooks=[trace], run_timeout=run_seconds, **options)
-    user, thread = f"{USER}-{tag}-bg", f"bg-{tag}"
+    user, thread = f"{USER}-{tag}-bg", f"bg-{tag}-{RUN['id']}"
     out: list[dict[str, Any]] = []
     records: list[fr.Record] = []
 

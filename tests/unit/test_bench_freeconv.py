@@ -297,6 +297,17 @@ def test_a_cell_given_a_tag_runs_on_that_users_store_and_loads_nothing(tmp_path:
     rows = [json.loads(x) for x in out.with_suffix(".jsonl").read_text().splitlines() if x.strip()]
     assert rows and all(r.get("verdict") is not False for r in rows if "turn" in r)
     assert rows[0]["turn"] == 0 and rows[0]["attached_items"] > 0  # the first turn: the old store
+    # a second run on the same tag: the same store, conversations of its own (its first
+    # message is the first of its chat)
+    again = tmp_path / "again"
+    subprocess.run([sys.executable, "-m", "benchmark.cost.freeconv", "--scripted", "--root",
+                    str(tmp_path / "root2"), "--private", str(tmp_path / "private2"), "--only",
+                    "react:on", "--chat-only", "--pilot", "--tag", tag, "--no-preload", "--out",
+                    str(again)], env=env, check=True, capture_output=True, timeout=540)  # fmt: skip
+    first = json.loads((tmp_path / "private2" / "requests" / "react-memory-on.chat.jsonl")
+                       .read_text().splitlines()[0])  # fmt: skip
+    said = [m for m in first["messages"] if m.get("role") == "user"]
+    assert len(said) == 1
 
 
 def test_each_stage_runs_alone_by_its_own_flag() -> None:
