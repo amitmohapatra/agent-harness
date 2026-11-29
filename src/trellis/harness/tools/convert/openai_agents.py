@@ -493,9 +493,9 @@ def _reader(
 
     async def invoke(context: ToolContext[Any], arguments: str) -> str:
         args = arguments_of(arguments)
-        if isinstance(args, str):
-            return not_run(name, args)
-        return await answer(args, ref=context.tool_call_id)  # the model's id of the call
+        # recorded under the model's id of the call
+        ref = context.tool_call_id
+        return not_run(name, args) if isinstance(args, str) else await answer(args, ref=ref)
 
     return FunctionTool(
         name=name,
