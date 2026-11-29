@@ -32,9 +32,12 @@
   (:func:`_decided`: the SDK keeps them waiting and does not ask the gate again). The SDK
   takes no edited arguments and no answer in place of a tool's result, so: a reject carries the
   reviewer's reason (``rejection_message``, the text the model reads); an answer is a reject
-  whose message is the answer; an edit is a reject telling the model to call the tool again
-  with the edited arguments — and that call, when the model makes it with exactly those
-  arguments, is approved in the same attempt instead of asking again;
+  whose message is the answer. An edit of governance's question approves the call on that
+  state, and the call runs with the edited arguments (the bridge reads the edit from the
+  journal, as for a harness pause); an edit of the SDK's own gate is a reject telling the
+  model to call the tool again with the edited arguments — and that call, when the model
+  makes it with exactly those arguments, is approved in the same attempt instead of asking
+  again;
 * framework options: keyword arguments of ``Runner.run``/``run_streamed`` (``max_turns``,
   ``run_config``, ``context``, ``hooks``...), except the ones the harness gives itself
   (:data:`OWN_ARGUMENTS`), which are refused; a call to a tool the model made up is an error
@@ -88,7 +91,7 @@ from trellis.harness.conversation import remembered
 from trellis.harness.features import MEMORY_TOOLS
 from trellis.harness.gateways import Capability, per_loop
 from trellis.harness.history import ASKED_WITH, MEMORY_THREAD, Called, Said, Speaker, answered
-from trellis.harness.journal import Pending
+from trellis.harness.journal import Pending, governance_held
 from trellis.harness.runtime import Runtime, current, reason_of
 from trellis.harness.tools import bridge
 from trellis.harness.tools.mcp import data_of_listed, side_effects_of
@@ -375,8 +378,11 @@ class OpenAIAgentsAdapter(Keeps):
         state, call_id = pending.native_state, pending.native_id
         decision = resolution.decision
         always = remembered(pending.interrupt, resolution)
-        if decision is InterruptDecision.APPROVE:
-            return _Continue(state, call_id, approve=True, always=always)
+        # an edit of governance's question: the call runs, edited where it asks again (the
+        # bridge reads the person's edit from the journal, as for any harness pause)
+        edited = decision is InterruptDecision.EDIT and governance_held(pending)
+        if decision is InterruptDecision.APPROVE or edited:
+            return _Continue(state, call_id, approve=True, always=always and not edited)
         if decision is InterruptDecision.EDIT and pending.interrupt.tool_call is not None:
             tool = pending.interrupt.tool_call.tool
             edited = resolution.payload or {}
@@ -668,8 +674,7 @@ def _governing(kind: type) -> type:
     """``kind`` (a sandbox ``Capability`` class) whose tools are governed
     (:func:`governed_capability`) and, like the agent's own (:func:`_gated`), held at the SDK's
     approval gate when governance asks — the approved call continues the SDK's paused run, in
-    the same sandbox — unless the run has tool hooks (their question comes first: the call
-    pauses as a harness pause does)."""
+    the same sandbox; the run's tool hooks decide first, at the gate (``bridge.asks_first``)."""
     from agents import FunctionTool
 
     from trellis.harness.tools.convert.openai_agents import (
@@ -688,8 +693,8 @@ def _governing(kind: type) -> type:
                     setattr(tool, CAPABILITY_TOOL, kind)  # which capability made it
             made = [governed(tool) for tool in own]
             runtime = current()
-            if runtime is None or runtime.agent.hooks:
-                return made
+            # the SDK makes them as it prepares the run's sandbox agent, in ``Runner.run``
+            assert runtime is not None
             return [
                 held(tool, own_spec(runtime, tool), confined=shell_of_sandbox(tool))
                 if isinstance(tool, FunctionTool)
@@ -832,13 +837,12 @@ def _said_memory(name: str) -> None:
 async def _gated(run: Invocation) -> dict[str, ToolSpec]:
     """The run's tools — the harness's and the agents' own — whose calls governance may ask a
     person about, as the catalog says now (``Governance.may_ask``), by name: these are held at
-    the SDK's own approval gate, so an approved call continues the paused run. Any other tool
-    the SDK runs as ever (a call it cannot read the arguments of is not held for a person); a
-    call the catalog starts asking about later in the run, and every call of a run with tool
-    hooks, pause as a harness pause does."""
+    the SDK's own approval gate, so an approved call continues the paused run — the run's tool
+    hooks decide first, at the gate (``bridge.asks_first``). Any other tool the SDK runs as
+    ever (a call it cannot read the arguments of is not held for a person); a call the catalog
+    starts asking about later in the run, and one a tool hook rewrites or asks about, pause as
+    a harness pause does."""
     runtime = run.runtime
-    if runtime.agent.hooks:  # a tool hook may rewrite the call, deny it or ask its own question
-        return {}  # first: its calls pause as the harness's do
     own = [t.spec for t in run.tools if not t.confined]  # a confined write is announced
     specs = {s.name: s for s in [*runtime.native.values(), *own]}
     governance = runtime.agent.harness._governance(runtime.tenant)

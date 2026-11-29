@@ -381,7 +381,9 @@ def remembered(runtime: Runtime, tool: str) -> bool:
     return reach(tool, None) in runtime.replay.journal.remembered
 
 
-async def asks_first(spec: ToolSpec, args: dict[str, Any], *, confined: bool = False) -> bool:
+async def asks_first(
+    spec: ToolSpec, args: dict[str, Any], *, confined: bool = False, call_id: str | None = None
+) -> bool:
     """For a framework that holds a call at its own approval gate before it runs it (OpenAI
     Agents' ``needs_approval``): whether governance asks a person about this call, as it would
     when the call runs — and if so, asked now (the run's pause, governance's question), so the
@@ -389,26 +391,35 @@ async def asks_first(spec: ToolSpec, args: dict[str, Any], *, confined: bool = F
     attempt that asks the model again. Not for a call governance lets run, one allowed for the
     conversation (or its schedule), or one already approved or answered: the call decides those
     as ever. A ``confined`` tool (a sandbox's shell) asks only where its rule or its risk past
-    a write does, as when it runs (``Decision.unasked``)."""
+    a write does, as when it runs (``Decision.unasked``). The run's ``before_tool`` hooks
+    decide first, as at the call (their decision journaled, and read there): one that denies,
+    rewrites or asks leaves the call to decide as ever. ``call_id``: the framework's id of the
+    call — an answer is the call's it answered (``Replay.calling``), so the same call made
+    again after a rejection asks again."""
     runtime = current()
     assert runtime is not None  # a framework asks inside the run it works for
-    decision = await _checked(runtime, spec, args)
-    if confined:
-        decision = decision.unasked()
-    journal = runtime.replay.journal
-    if (
-        not decision.asks
-        or await _allowed(runtime, decision, ours=True) is not None
-        or content_key("approved", spec.name, args) in journal.approved
-        or runtime.replay.answered(content_key("approve", spec.name, args))
-    ):
-        return False
     key = call_key(spec.name, args)
-    call = ToolCall(tool=spec.name, args=args, task=runtime.task, idempotency_key=key)
-    try:
-        await runtime.approve(call, decision, await _offered(runtime, decision))
-    except Paused:
-        return True
+    with runtime.replay.calling(key, ident=call_id):
+        decision = await _checked(runtime, spec, args)
+        if confined:
+            decision = decision.unasked()
+        journal = runtime.replay.journal
+        if (
+            not decision.asks
+            or await _allowed(runtime, decision, ours=True) is not None
+            or content_key("approved", spec.name, args) in journal.approved
+            or runtime.replay.answered(content_key("approve", spec.name, args))
+        ):
+            return False
+        call = ToolCall(tool=spec.name, args=args, task=runtime.task, idempotency_key=key)
+        hooked, verdict = await _hooked(runtime, call, key)
+        runtime.replay.read_again()  # the call reads the hooks' decision when it runs
+        if verdict is not None or hooked.args != args:
+            return False
+        try:
+            await runtime.approve(call, decision, await _offered(runtime, decision))
+        except Paused:
+            return True
     raise AssertionError("an approval not answered yet pauses")  # pragma: no cover
 
 

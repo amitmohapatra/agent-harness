@@ -576,7 +576,7 @@ class Journal(BaseModel):
         elif resolution.decision not in (InterruptDecision.APPROVE, InterruptDecision.EDIT):
             return
         elif self.pending.native_state is not None and interrupt.tool_call is not None:
-            if governance_held(self.pending) and resolution.decision is InterruptDecision.APPROVE:
+            if governance_held(self.pending):
                 return  # governance's own question: its answer is read where the call asks
             edited = resolution.payload if resolution.decision is InterruptDecision.EDIT else None
             args = edited if isinstance(edited, dict) else interrupt.tool_call.args
@@ -680,6 +680,14 @@ class Replay:
         finally:
             _IDENT.reset(named)
             _CALLING.reset(token)
+
+    def read_again(self) -> None:
+        """What the code inside :meth:`calling` read and recorded of the journal so far is read
+        again by the code that makes the call next: a framework's gate decided the call before
+        its framework makes it (``bridge.asks_first``)."""
+        calling = _CALLING.get()
+        assert calling is not None  # called inside :meth:`calling`, the call it decides
+        self._seen.update(self._began.pop(calling, {}))
 
     @contextlib.contextmanager
     def by_content(self) -> Iterator[None]:
