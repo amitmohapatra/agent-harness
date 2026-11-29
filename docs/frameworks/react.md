@@ -560,19 +560,40 @@ chat.serve_chat(app)  # a chat a person reads: the five tools are offered
   start made it: two servers that find the chat idle at once start one turn. An outcome the
   conversation was told already is not told again: such a turn answers `NO_REPORT` without a
   model call, and the stream leaves it out.
-* **Its questions** — an approval or a question inside the task pauses its run (`waiting`):
-  the chat's next turn, or a turn of its own when it is idle, asks it as a sub-agent's question
-  is asked through its parent (`payload["subagent"]` names the task's run, `background: true`),
-  and the answer resumes the task where the answer reached — on another server sharing the run
-  store too.
+* **Its questions** — an approval or a question inside the task pauses its run (`waiting`).
+  The harness asks it in the chat as soon as it knows, as a sub-agent's question is asked
+  through its parent (`payload["subagent"]` names the task's run, `background: true`): a turn
+  of the chat's own when the chat is idle; the next turn at its start (every unfinished task's
+  run read for one first); a turn at work before its next model call, when a read finds the
+  task newly waiting. It is asked once: a turn does not ask a question another turn of the
+  chat waits on (it is told it is asked in this chat, and the earlier turn that waits is named
+  in its context). The answer resumes the task where the answer reached — on another server
+  sharing the run store too; the turn that handed the answer on tells its model it did. Only a
+  run a person reads (a front end's) asks; a run nobody reads
+  is told the task waits for the user and that it is not asked there. Once answered, the
+  check's result and the task's next notification say what was asked, what was answered and
+  when (`asked`: `question`, `answer`, `answered_at`; never who answered).
 * **Check, list, update, cancel** — read the run store from any server (the list, only the
   unfinished tasks). The turn's own reads of its tasks cost at most one request of the run
   store per model call: a task at work, or ended, in the turn's process is known there, and
   the others — at work on another server, waiting for a person — are read one per model
   call, in turn, so with several of them an outcome may be told a model call or two later. `update_async_task`
   follows Deep Agents' `update_strategy` (a `SubAgent` dict may carry it): `interrupt`, the
-  default, cancels the task's run at work and continues its conversation
-  (`conversation.Mode.INTERRUPT`); `enqueue` waits for it (`Mode.QUEUE`).
+  default, cancels the task's run at work and starts a new run of the task with the message
+  (`conversation.Mode.INTERRUPT`); `enqueue` waits for it (`Mode.QUEUE`). The new run does
+  **not** see what the task did so far (below): the message must say everything it needs. The follow-up is the
+  task's run from then on: a record of the run it replaced, read before it was known (a check
+  in the same model step, a turn that overlapped the update), never stands over it, and the
+  replaced run is not told as cancelled. A task that waits for a person is not sent new
+  instructions, on either strategy: the tool answers that it waits for the user's answer to its
+  question, asked in this chat, that it takes new instructions once that is answered, and that
+  `cancel_async_task` stops it instead — a person's question is never thrown away by the model.
+  Nor is a person's answer: the turn that handed it to the task tells its model so (the task,
+  the question, the answer, and that nothing needs passing on), and refuses
+  `update_async_task` for that task in that turn — it has no newer instruction from the user —
+  saying to check it instead; the next turn's update goes through. The follow-up is a child run
+  of the turn that sent it, and a child run is given no earlier turns: it sees the new
+  instructions only, not what the task did so far, whatever memory says.
 * **Approvals** — as for a task on a server (below): a check and the list
   are reads; a start, an update and a cancel are writes, announced on the stream and not
   asked about (each call the sub-agent makes is governed in its own run). To have a person

@@ -42,3 +42,34 @@ def result_of(name: str) -> Mapping[str, Any]:
     second task. A status and the list are values that change: live, as any tool's by default
     (it says nothing)."""
     return {FRESHNESS: STATIC} if TOOLS[name] == "write" else {}
+
+
+#: The fields of a task's record (Deep Agents' ``AsyncTask``, as the harness keeps it) naming
+#: the earlier runs of the task a follow-up (``update_async_task``) replaced (``interrupt``, or
+#: one that had ended) or queued behind (``enqueue``): the record of a later run.
+EARLIER: Final = ("replaced_run_ids", "superseded_run_ids")
+
+
+def earlier_runs(task: Mapping[str, Any]) -> set[str]:
+    """The runs of the task ``task`` (a record) says a follow-up came after."""
+    return {str(run_id) for name in EARLIER for run_id in task.get(name) or ()}
+
+
+def outdated(kept: Mapping[str, Any], given: Mapping[str, Any]) -> bool:
+    """Whether ``given``, a record of a task, is of a run that ``kept``, another record of it,
+    says a follow-up came after: read before the follow-up was known (a check in the same model
+    step as the update, a turn that overlapped it), it never stands over ``kept``."""
+    run_id = given.get("run_id")
+    return run_id != kept.get("run_id") and str(run_id) in earlier_runs(kept)
+
+
+def merged_tasks(existing: Mapping[str, Any] | None, update: Mapping[str, Any]) -> dict[str, Any]:
+    """Deep Agents' merge of the task list (``_tasks_reducer``: each update's records over the
+    list's), but for a record of a run a follow-up came after (:func:`outdated`): the record of
+    the follow-up stays."""
+    found = dict(existing or {})
+    for key, task in update.items():
+        before = found.get(key)
+        if not (isinstance(before, Mapping) and outdated(before, task)):
+            found[key] = task
+    return found
