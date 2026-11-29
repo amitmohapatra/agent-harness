@@ -5,6 +5,21 @@ tested with are in [docs/versioning.md](docs/versioning.md).
 
 ## 0.7.0 — any provider: one route strategy, an auth strategy, a model's profile (unreleased)
 
+### Fixed: closing the harness while memory writes wait no longer raises `KeyError`
+
+- **A write worker told to stop takes no other write** (F-32). With the memory service
+  loaded, `harness.aclose()` raised `KeyError` from `writes._left_behind` after the work was
+  done (the process exited 1): a worker's cancellation reached a write's call, which ended
+  with its own read timeout instead, so the write was tried again, as a timeout is, and the
+  worker went on as if never cancelled — it took a waiting write that never ended, or waited
+  on the empty queue with nothing in hand, and the close found a worker left behind holding
+  nothing. The workers after it were neither given up nor stopped: a waiting write they held
+  was neither written nor kept nor said. A worker now stops once the write in its hand ends,
+  as a cancelled one does (`Writes._work`), and stops attempting once its bound or the close's
+  is spent (`Writes._finish`): the writes in hand land once each, the waiting ones are given
+  up as ever — kept in the spool for the next start when there is one, else counted lost and
+  said — and every worker ends.
+
 ### Fixed: a quantity a tool returned between 1900 and 2099 backs the answer that restates it
 
 A stock lookup whose tool returned `{"on_hand": 1985}` and whose answer said "1,985 units" was
