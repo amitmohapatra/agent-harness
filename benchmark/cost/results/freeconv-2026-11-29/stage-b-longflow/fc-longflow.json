@@ -1,0 +1,1304 @@
+{
+  "suite": "freeconv",
+  "model": "claude-haiku-5-5",
+  "date": "2026-11-29",
+  "max_usd": 1.5,
+  "pilot": false,
+  "parallel": 6,
+  "preloaded": null,
+  "preload": false,
+  "scorer": {
+    "rejected": "95 of 95",
+    "accepted": "50 of 50"
+  },
+  "cells": [
+    {
+      "cell": "claude/memory-off",
+      "started": true,
+      "error": null,
+      "seconds": 117.14,
+      "offered": {
+        "long-flow": []
+      },
+      "started_with": {
+        "LLM_BASE_URL": "http://127.0.0.1:18999/fc-10/v1",
+        "job": "fc-10",
+        "memory_endpoint": "http://127.0.0.1:18999/fc-10/v1"
+      },
+      "tag": "4339b3",
+      "preload": null,
+      "memory_told": {}
+    },
+    {
+      "cell": "claude/memory-on",
+      "started": true,
+      "error": null,
+      "seconds": 208.9,
+      "offered": {
+        "long-flow": []
+      },
+      "started_with": {
+        "LLM_BASE_URL": "http://127.0.0.1:18999/fc-09/v1",
+        "job": "fc-09",
+        "memory_endpoint": "http://127.0.0.1:18999/fc-09/v1"
+      },
+      "tag": "485e2b",
+      "preload": null,
+      "memory_told": {
+        "desk-485e2b-count": "stored"
+      }
+    },
+    {
+      "cell": "deepagents/memory-off",
+      "started": true,
+      "error": null,
+      "seconds": 85.64,
+      "offered": {
+        "long-flow": [
+          "bin_count",
+          "bin_variance",
+          "cancel_schedule",
+          "close_count",
+          "delete",
+          "edit_file",
+          "execute",
+          "glob",
+          "grep",
+          "list_schedules",
+          "ls",
+          "post_count",
+          "read_file",
+          "schedule_task",
+          "seal_bin",
+          "start_count",
+          "task",
+          "update_schedule",
+          "write_file"
+        ]
+      },
+      "started_with": {
+        "LLM_BASE_URL": "http://127.0.0.1:18999/fc-06/v1",
+        "job": "fc-06",
+        "memory_endpoint": "http://127.0.0.1:18999/fc-06/v1"
+      },
+      "tag": "abf0e3",
+      "preload": null,
+      "memory_told": {}
+    },
+    {
+      "cell": "deepagents/memory-on",
+      "started": true,
+      "error": null,
+      "seconds": 176.56,
+      "offered": {
+        "long-flow": [
+          "bin_count",
+          "bin_variance",
+          "cancel_schedule",
+          "close_count",
+          "delete",
+          "edit_file",
+          "execute",
+          "glob",
+          "grep",
+          "list_schedules",
+          "ls",
+          "memory_forget",
+          "memory_remember",
+          "memory_search",
+          "memory_update",
+          "post_count",
+          "profile_edit",
+          "read_file",
+          "schedule_task",
+          "seal_bin",
+          "start_count",
+          "task",
+          "tool_search",
+          "update_schedule",
+          "write_file"
+        ]
+      },
+      "started_with": {
+        "LLM_BASE_URL": "http://127.0.0.1:18999/fc-05/v1",
+        "job": "fc-05",
+        "memory_endpoint": "http://127.0.0.1:18999/fc-05/v1"
+      },
+      "tag": "3fa958",
+      "preload": null,
+      "memory_told": {
+        "desk-3fa958-count": "stored"
+      }
+    },
+    {
+      "cell": "kimi/memory-off",
+      "started": true,
+      "error": null,
+      "seconds": 111.71,
+      "offered": {
+        "long-flow": []
+      },
+      "started_with": {
+        "LLM_BASE_URL": "http://127.0.0.1:18999/fc-12/v1",
+        "job": "fc-12",
+        "memory_endpoint": "http://127.0.0.1:18999/fc-12/v1"
+      },
+      "tag": "c7cf2b",
+      "preload": null,
+      "memory_told": {}
+    },
+    {
+      "cell": "kimi/memory-on",
+      "started": true,
+      "error": null,
+      "seconds": 154.19,
+      "offered": {
+        "long-flow": []
+      },
+      "started_with": {
+        "LLM_BASE_URL": "http://127.0.0.1:18999/fc-11/v1",
+        "job": "fc-11",
+        "memory_endpoint": "http://127.0.0.1:18999/fc-11/v1"
+      },
+      "tag": "bfcecc",
+      "preload": null,
+      "memory_told": {
+        "desk-bfcecc-count": "stored"
+      }
+    },
+    {
+      "cell": "openai/memory-off",
+      "started": true,
+      "error": null,
+      "seconds": 150.61,
+      "offered": {
+        "long-flow": [
+          "bin_count",
+          "bin_variance",
+          "cancel_schedule",
+          "close_count",
+          "list_schedules",
+          "list_skills",
+          "load_skill",
+          "post_count",
+          "sandbox_exec",
+          "schedule_task",
+          "seal_bin",
+          "start_count",
+          "update_schedule"
+        ]
+      },
+      "started_with": {
+        "LLM_BASE_URL": "http://127.0.0.1:18999/fc-08/v1",
+        "job": "fc-08",
+        "memory_endpoint": "http://127.0.0.1:18999/fc-08/v1"
+      },
+      "tag": "c4a45b",
+      "preload": null,
+      "memory_told": {}
+    },
+    {
+      "cell": "openai/memory-on",
+      "started": true,
+      "error": null,
+      "seconds": 191.64,
+      "offered": {
+        "long-flow": [
+          "bin_count",
+          "bin_variance",
+          "cancel_schedule",
+          "close_count",
+          "list_schedules",
+          "list_skills",
+          "load_skill",
+          "memory_forget",
+          "memory_remember",
+          "memory_search",
+          "memory_update",
+          "post_count",
+          "profile_edit",
+          "sandbox_exec",
+          "schedule_task",
+          "seal_bin",
+          "start_count",
+          "tool_search",
+          "update_schedule"
+        ]
+      },
+      "started_with": {
+        "LLM_BASE_URL": "http://127.0.0.1:18999/fc-07/v1",
+        "job": "fc-07",
+        "memory_endpoint": "http://127.0.0.1:18999/fc-07/v1"
+      },
+      "tag": "361bcc",
+      "preload": null,
+      "memory_told": {
+        "desk-361bcc-count": "stored"
+      }
+    },
+    {
+      "cell": "react-deep/memory-off",
+      "started": true,
+      "error": null,
+      "seconds": 139.01,
+      "offered": {
+        "long-flow": [
+          "bin_count",
+          "bin_variance",
+          "cancel_schedule",
+          "close_count",
+          "delete",
+          "edit_file",
+          "execute",
+          "glob",
+          "grep",
+          "list_schedules",
+          "list_skills",
+          "load_skill",
+          "ls",
+          "post_count",
+          "read_file",
+          "schedule_task",
+          "seal_bin",
+          "start_count",
+          "task",
+          "update_schedule",
+          "write_file",
+          "write_todos"
+        ]
+      },
+      "started_with": {
+        "LLM_BASE_URL": "http://127.0.0.1:18999/fc-04/v1",
+        "job": "fc-04",
+        "memory_endpoint": "http://127.0.0.1:18999/fc-04/v1"
+      },
+      "tag": "433600",
+      "preload": null,
+      "memory_told": {}
+    },
+    {
+      "cell": "react-deep/memory-on",
+      "started": true,
+      "error": null,
+      "seconds": 83.25,
+      "offered": {
+        "long-flow": [
+          "bin_count",
+          "bin_variance",
+          "cancel_schedule",
+          "close_count",
+          "delete",
+          "edit_file",
+          "execute",
+          "glob",
+          "grep",
+          "list_schedules",
+          "list_skills",
+          "load_skill",
+          "ls",
+          "memory_forget",
+          "memory_remember",
+          "memory_search",
+          "memory_update",
+          "post_count",
+          "profile_edit",
+          "read_file",
+          "schedule_task",
+          "seal_bin",
+          "start_count",
+          "task",
+          "tool_search",
+          "update_schedule",
+          "write_file",
+          "write_todos"
+        ]
+      },
+      "started_with": {
+        "LLM_BASE_URL": "http://127.0.0.1:18999/fc-03/v1",
+        "job": "fc-03",
+        "memory_endpoint": "http://127.0.0.1:18999/fc-03/v1"
+      },
+      "tag": "96aa44",
+      "preload": null,
+      "memory_told": {
+        "desk-96aa44-count": "stored"
+      }
+    },
+    {
+      "cell": "react/memory-off",
+      "started": true,
+      "error": null,
+      "seconds": 89.49,
+      "offered": {
+        "long-flow": [
+          "bin_count",
+          "bin_variance",
+          "cancel_schedule",
+          "close_count",
+          "execute",
+          "list_schedules",
+          "list_skills",
+          "load_skill",
+          "post_count",
+          "schedule_task",
+          "seal_bin",
+          "start_count",
+          "update_schedule"
+        ]
+      },
+      "started_with": {
+        "LLM_BASE_URL": "http://127.0.0.1:18999/fc-02/v1",
+        "job": "fc-02",
+        "memory_endpoint": "http://127.0.0.1:18999/fc-02/v1"
+      },
+      "tag": "7cc75f",
+      "preload": null,
+      "memory_told": {}
+    },
+    {
+      "cell": "react/memory-on",
+      "started": true,
+      "error": null,
+      "seconds": 87.31,
+      "offered": {
+        "long-flow": [
+          "bin_count",
+          "bin_variance",
+          "cancel_schedule",
+          "close_count",
+          "execute",
+          "list_schedules",
+          "list_skills",
+          "load_skill",
+          "memory_forget",
+          "memory_remember",
+          "memory_search",
+          "memory_update",
+          "post_count",
+          "profile_edit",
+          "schedule_task",
+          "seal_bin",
+          "start_count",
+          "tool_search",
+          "update_schedule"
+        ]
+      },
+      "started_with": {
+        "LLM_BASE_URL": "http://127.0.0.1:18999/fc-01/v1",
+        "job": "fc-01",
+        "memory_endpoint": "http://127.0.0.1:18999/fc-01/v1"
+      },
+      "tag": "0a62b7",
+      "preload": null,
+      "memory_told": {
+        "desk-0a62b7-count": "stored"
+      }
+    }
+  ],
+  "processes": [
+    {
+      "cell": "react/memory-on",
+      "index": 0,
+      "exit": 0,
+      "seconds": 114.5,
+      "peak_rss_mb": 188,
+      "written_mb": 0.3
+    },
+    {
+      "cell": "react/memory-off",
+      "index": 1,
+      "exit": 0,
+      "seconds": 102.3,
+      "peak_rss_mb": 187,
+      "written_mb": 0.3
+    },
+    {
+      "cell": "react-deep/memory-on",
+      "index": 2,
+      "exit": 0,
+      "seconds": 110.2,
+      "peak_rss_mb": 189,
+      "written_mb": 0.4
+    },
+    {
+      "cell": "react-deep/memory-off",
+      "index": 3,
+      "exit": 0,
+      "seconds": 149.2,
+      "peak_rss_mb": 187,
+      "written_mb": 0.3
+    },
+    {
+      "cell": "deepagents/memory-on",
+      "index": 4,
+      "exit": 0,
+      "seconds": 192.7,
+      "peak_rss_mb": 186,
+      "written_mb": 0.5
+    },
+    {
+      "cell": "deepagents/memory-off",
+      "index": 5,
+      "exit": 0,
+      "seconds": 103.4,
+      "peak_rss_mb": 186,
+      "written_mb": 0.4
+    },
+    {
+      "cell": "openai/memory-on",
+      "index": 6,
+      "exit": 0,
+      "seconds": 206.6,
+      "peak_rss_mb": 206,
+      "written_mb": 0.5
+    },
+    {
+      "cell": "openai/memory-off",
+      "index": 7,
+      "exit": 0,
+      "seconds": 160.1,
+      "peak_rss_mb": 206,
+      "written_mb": 0.3
+    },
+    {
+      "cell": "claude/memory-on",
+      "index": 8,
+      "exit": 0,
+      "seconds": 246.2,
+      "peak_rss_mb": 404,
+      "written_mb": 0.0
+    },
+    {
+      "cell": "claude/memory-off",
+      "index": 9,
+      "exit": 0,
+      "seconds": 122.8,
+      "peak_rss_mb": 398,
+      "written_mb": 0.0
+    },
+    {
+      "cell": "kimi/memory-on",
+      "index": 10,
+      "exit": 0,
+      "seconds": 167.9,
+      "peak_rss_mb": 564,
+      "written_mb": 0.0
+    },
+    {
+      "cell": "kimi/memory-off",
+      "index": 11,
+      "exit": 0,
+      "seconds": 119.0,
+      "peak_rss_mb": 558,
+      "written_mb": 0.0
+    }
+  ],
+  "summary": {
+    "by_need": {
+      "wf-approval (off)": {
+        "passed": 2,
+        "turns": 6,
+        "rate": {
+          "mean": 0.3333333333333333,
+          "ci95": 0.5420143909528603,
+          "n": 6
+        }
+      },
+      "wf-approval (on)": {
+        "passed": 4,
+        "turns": 6,
+        "rate": {
+          "mean": 0.6666666666666666,
+          "ci95": 0.5420143909528603,
+          "n": 6
+        }
+      },
+      "wf-long (off)": {
+        "passed": 6,
+        "turns": 6,
+        "rate": {
+          "mean": 1.0,
+          "ci95": 0.0,
+          "n": 6
+        }
+      },
+      "wf-long (on)": {
+        "passed": 6,
+        "turns": 6,
+        "rate": {
+          "mean": 1.0,
+          "ci95": 0.0,
+          "n": 6
+        }
+      },
+      "wf-steps (off)": {
+        "passed": 3,
+        "turns": 6,
+        "rate": {
+          "mean": 0.5,
+          "ci95": 0.574893077015196,
+          "n": 6
+        }
+      },
+      "wf-steps (on)": {
+        "passed": 3,
+        "turns": 5,
+        "rate": {
+          "mean": 0.6,
+          "ci95": 0.6799783525966101,
+          "n": 5
+        }
+      }
+    },
+    "by_cell": {
+      "claude/memory-off": {
+        "passed": 2,
+        "turns": 3,
+        "rate": {
+          "mean": 0.6666666666666666,
+          "ci95": 1.4343333333333332,
+          "n": 3
+        }
+      },
+      "claude/memory-on": {
+        "passed": 2,
+        "turns": 3,
+        "rate": {
+          "mean": 0.6666666666666666,
+          "ci95": 1.4343333333333332,
+          "n": 3
+        }
+      },
+      "deepagents/memory-off": {
+        "passed": 2,
+        "turns": 3,
+        "rate": {
+          "mean": 0.6666666666666666,
+          "ci95": 1.4343333333333332,
+          "n": 3
+        }
+      },
+      "deepagents/memory-on": {
+        "passed": 3,
+        "turns": 3,
+        "rate": {
+          "mean": 1.0,
+          "ci95": 0.0,
+          "n": 3
+        }
+      },
+      "kimi/memory-off": {
+        "passed": 2,
+        "turns": 3,
+        "rate": {
+          "mean": 0.6666666666666666,
+          "ci95": 1.4343333333333332,
+          "n": 3
+        }
+      },
+      "kimi/memory-on": {
+        "passed": 2,
+        "turns": 3,
+        "rate": {
+          "mean": 0.6666666666666666,
+          "ci95": 1.4343333333333332,
+          "n": 3
+        }
+      },
+      "openai/memory-off": {
+        "passed": 1,
+        "turns": 3,
+        "rate": {
+          "mean": 0.3333333333333333,
+          "ci95": 1.4343333333333332,
+          "n": 3
+        }
+      },
+      "openai/memory-on": {
+        "passed": 2,
+        "turns": 2,
+        "rate": {
+          "mean": 1.0,
+          "ci95": 0.0,
+          "n": 2
+        }
+      },
+      "react-deep/memory-off": {
+        "passed": 2,
+        "turns": 3,
+        "rate": {
+          "mean": 0.6666666666666666,
+          "ci95": 1.4343333333333332,
+          "n": 3
+        }
+      },
+      "react-deep/memory-on": {
+        "passed": 2,
+        "turns": 3,
+        "rate": {
+          "mean": 0.6666666666666666,
+          "ci95": 1.4343333333333332,
+          "n": 3
+        }
+      },
+      "react/memory-off": {
+        "passed": 2,
+        "turns": 3,
+        "rate": {
+          "mean": 0.6666666666666666,
+          "ci95": 1.4343333333333332,
+          "n": 3
+        }
+      },
+      "react/memory-on": {
+        "passed": 2,
+        "turns": 3,
+        "rate": {
+          "mean": 0.6666666666666666,
+          "ci95": 1.4343333333333332,
+          "n": 3
+        }
+      }
+    },
+    "privacy_leaks": 0,
+    "abstain_invented": 0,
+    "workflows": {
+      "passed": 0,
+      "turns": 0,
+      "rate": {
+        "mean": null,
+        "ci95": null,
+        "n": 0
+      }
+    },
+    "usd": 0.584895,
+    "asked_again": {
+      "turns": 0,
+      "of": 36,
+      "by_cell": {
+        "claude/memory-off": 0,
+        "claude/memory-on": 0,
+        "deepagents/memory-off": 0,
+        "deepagents/memory-on": 0,
+        "kimi/memory-off": 0,
+        "kimi/memory-on": 0,
+        "openai/memory-off": 0,
+        "openai/memory-on": 0,
+        "react-deep/memory-off": 0,
+        "react-deep/memory-on": 0,
+        "react/memory-off": 0,
+        "react/memory-on": 0
+      }
+    }
+  },
+  "sizes": {
+    "claude/memory-off": {
+      "chat": {
+        "1": null,
+        "10": null,
+        "last": null
+      },
+      "long": {
+        "1": null,
+        "10": null,
+        "30": null,
+        "60": null
+      },
+      "long_trend": "not seen",
+      "long_failed": 0
+    },
+    "claude/memory-on": {
+      "chat": {
+        "1": null,
+        "10": null,
+        "last": null
+      },
+      "long": {
+        "1": null,
+        "10": null,
+        "30": null,
+        "60": null
+      },
+      "long_trend": "not seen",
+      "long_failed": 0
+    },
+    "deepagents/memory-off": {
+      "chat": {
+        "1": null,
+        "10": null,
+        "last": null
+      },
+      "long": {
+        "1": null,
+        "10": null,
+        "30": null,
+        "60": null
+      },
+      "long_trend": "not seen",
+      "long_failed": 0
+    },
+    "deepagents/memory-on": {
+      "chat": {
+        "1": null,
+        "10": null,
+        "last": null
+      },
+      "long": {
+        "1": null,
+        "10": null,
+        "30": null,
+        "60": null
+      },
+      "long_trend": "not seen",
+      "long_failed": 0
+    },
+    "kimi/memory-off": {
+      "chat": {
+        "1": null,
+        "10": null,
+        "last": null
+      },
+      "long": {
+        "1": null,
+        "10": null,
+        "30": null,
+        "60": null
+      },
+      "long_trend": "not seen",
+      "long_failed": 0
+    },
+    "kimi/memory-on": {
+      "chat": {
+        "1": null,
+        "10": null,
+        "last": null
+      },
+      "long": {
+        "1": null,
+        "10": null,
+        "30": null,
+        "60": null
+      },
+      "long_trend": "not seen",
+      "long_failed": 0
+    },
+    "openai/memory-off": {
+      "chat": {
+        "1": null,
+        "10": null,
+        "last": null
+      },
+      "long": {
+        "1": null,
+        "10": null,
+        "30": null,
+        "60": null
+      },
+      "long_trend": "not seen",
+      "long_failed": 0
+    },
+    "openai/memory-on": {
+      "chat": {
+        "1": null,
+        "10": null,
+        "last": null
+      },
+      "long": {
+        "1": null,
+        "10": null,
+        "30": null,
+        "60": null
+      },
+      "long_trend": "not seen",
+      "long_failed": 0
+    },
+    "react-deep/memory-off": {
+      "chat": {
+        "1": null,
+        "10": null,
+        "last": null
+      },
+      "long": {
+        "1": null,
+        "10": null,
+        "30": null,
+        "60": null
+      },
+      "long_trend": "not seen",
+      "long_failed": 0
+    },
+    "react-deep/memory-on": {
+      "chat": {
+        "1": null,
+        "10": null,
+        "last": null
+      },
+      "long": {
+        "1": null,
+        "10": null,
+        "30": null,
+        "60": null
+      },
+      "long_trend": "not seen",
+      "long_failed": 0
+    },
+    "react/memory-off": {
+      "chat": {
+        "1": null,
+        "10": null,
+        "last": null
+      },
+      "long": {
+        "1": null,
+        "10": null,
+        "30": null,
+        "60": null
+      },
+      "long_trend": "not seen",
+      "long_failed": 0
+    },
+    "react/memory-on": {
+      "chat": {
+        "1": null,
+        "10": null,
+        "last": null
+      },
+      "long": {
+        "1": null,
+        "10": null,
+        "30": null,
+        "60": null
+      },
+      "long_trend": "not seen",
+      "long_failed": 0
+    }
+  },
+  "owner": {
+    "tables": {
+      "chat": {},
+      "workflows and long job": {},
+      "platform": {},
+      "very long chat": {}
+    },
+    "missing": [],
+    "unanswerable": {
+      "react/memory-on": {
+        "earlier chats or runs": "read by ['memory_search']",
+        "an uploaded file": "given through memory (h.add_document, then a run's document_ids)",
+        "status of other runs": "the user's other runs: no tool; memory on only"
+      },
+      "react/memory-off": {
+        "earlier chats or runs": "no tool of the inventory reads an earlier chat or run",
+        "an uploaded file": "no way to give a run an uploaded file: Agent.run takes only document_ids, and h.add_document writes to memory, which is off",
+        "status of other runs": "the user's other runs: no tool; memory on only"
+      },
+      "react-deep/memory-on": {
+        "earlier chats or runs": "read by ['memory_search']",
+        "an uploaded file": "given through memory (h.add_document, then a run's document_ids)",
+        "status of other runs": "the user's other runs: no tool; memory on only"
+      },
+      "react-deep/memory-off": {
+        "earlier chats or runs": "no tool of the inventory reads an earlier chat or run",
+        "an uploaded file": "no way to give a run an uploaded file: Agent.run takes only document_ids, and h.add_document writes to memory, which is off",
+        "status of other runs": "the user's other runs: no tool; memory on only"
+      },
+      "deepagents/memory-on": {
+        "earlier chats or runs": "read by ['memory_search']",
+        "an uploaded file": "given through memory (h.add_document, then a run's document_ids)",
+        "status of other runs": "the user's other runs: no tool; memory on only"
+      },
+      "deepagents/memory-off": {
+        "earlier chats or runs": "no tool of the inventory reads an earlier chat or run",
+        "an uploaded file": "no way to give a run an uploaded file: Agent.run takes only document_ids, and h.add_document writes to memory, which is off",
+        "status of other runs": "the user's other runs: no tool; memory on only"
+      },
+      "openai/memory-on": {
+        "earlier chats or runs": "read by ['memory_search']",
+        "an uploaded file": "given through memory (h.add_document, then a run's document_ids)",
+        "status of other runs": "the user's other runs: no tool; memory on only"
+      },
+      "openai/memory-off": {
+        "earlier chats or runs": "no tool of the inventory reads an earlier chat or run",
+        "an uploaded file": "no way to give a run an uploaded file: Agent.run takes only document_ids, and h.add_document writes to memory, which is off",
+        "status of other runs": "the user's other runs: no tool; memory on only"
+      }
+    },
+    "inventory": {
+      "react/memory-on": [
+        "bin_count",
+        "bin_variance",
+        "cancel_schedule",
+        "close_count",
+        "execute",
+        "list_schedules",
+        "list_skills",
+        "load_skill",
+        "memory_forget",
+        "memory_remember",
+        "memory_search",
+        "memory_update",
+        "post_count",
+        "profile_edit",
+        "schedule_task",
+        "seal_bin",
+        "start_count",
+        "tool_search",
+        "update_schedule"
+      ],
+      "react/memory-off": [
+        "bin_count",
+        "bin_variance",
+        "cancel_schedule",
+        "close_count",
+        "execute",
+        "list_schedules",
+        "list_skills",
+        "load_skill",
+        "post_count",
+        "schedule_task",
+        "seal_bin",
+        "start_count",
+        "update_schedule"
+      ],
+      "react-deep/memory-on": [
+        "bin_count",
+        "bin_variance",
+        "cancel_schedule",
+        "close_count",
+        "delete",
+        "edit_file",
+        "execute",
+        "glob",
+        "grep",
+        "list_schedules",
+        "list_skills",
+        "load_skill",
+        "ls",
+        "memory_forget",
+        "memory_remember",
+        "memory_search",
+        "memory_update",
+        "post_count",
+        "profile_edit",
+        "read_file",
+        "schedule_task",
+        "seal_bin",
+        "start_count",
+        "task",
+        "tool_search",
+        "update_schedule",
+        "write_file",
+        "write_todos"
+      ],
+      "react-deep/memory-off": [
+        "bin_count",
+        "bin_variance",
+        "cancel_schedule",
+        "close_count",
+        "delete",
+        "edit_file",
+        "execute",
+        "glob",
+        "grep",
+        "list_schedules",
+        "list_skills",
+        "load_skill",
+        "ls",
+        "post_count",
+        "read_file",
+        "schedule_task",
+        "seal_bin",
+        "start_count",
+        "task",
+        "update_schedule",
+        "write_file",
+        "write_todos"
+      ],
+      "deepagents/memory-on": [
+        "bin_count",
+        "bin_variance",
+        "cancel_schedule",
+        "close_count",
+        "delete",
+        "edit_file",
+        "execute",
+        "glob",
+        "grep",
+        "list_schedules",
+        "ls",
+        "memory_forget",
+        "memory_remember",
+        "memory_search",
+        "memory_update",
+        "post_count",
+        "profile_edit",
+        "read_file",
+        "schedule_task",
+        "seal_bin",
+        "start_count",
+        "task",
+        "tool_search",
+        "update_schedule",
+        "write_file"
+      ],
+      "deepagents/memory-off": [
+        "bin_count",
+        "bin_variance",
+        "cancel_schedule",
+        "close_count",
+        "delete",
+        "edit_file",
+        "execute",
+        "glob",
+        "grep",
+        "list_schedules",
+        "ls",
+        "post_count",
+        "read_file",
+        "schedule_task",
+        "seal_bin",
+        "start_count",
+        "task",
+        "update_schedule",
+        "write_file"
+      ],
+      "openai/memory-on": [
+        "bin_count",
+        "bin_variance",
+        "cancel_schedule",
+        "close_count",
+        "list_schedules",
+        "list_skills",
+        "load_skill",
+        "memory_forget",
+        "memory_remember",
+        "memory_search",
+        "memory_update",
+        "post_count",
+        "profile_edit",
+        "sandbox_exec",
+        "schedule_task",
+        "seal_bin",
+        "start_count",
+        "tool_search",
+        "update_schedule"
+      ],
+      "openai/memory-off": [
+        "bin_count",
+        "bin_variance",
+        "cancel_schedule",
+        "close_count",
+        "list_schedules",
+        "list_skills",
+        "load_skill",
+        "post_count",
+        "sandbox_exec",
+        "schedule_task",
+        "seal_bin",
+        "start_count",
+        "update_schedule"
+      ],
+      "claude/memory-on": [],
+      "claude/memory-off": [],
+      "kimi/memory-on": [],
+      "kimi/memory-off": []
+    }
+  },
+  "latency": {
+    "claude/memory-off": {
+      "turns": 3,
+      "median_s": 5.03,
+      "p90_s": 107.5,
+      "model_calls_a_turn": 10.0,
+      "input_tokens_a_call": 21166,
+      "tools_share": 0.0,
+      "model_share": null
+    },
+    "claude/memory-on": {
+      "turns": 3,
+      "median_s": 11.61,
+      "p90_s": 146.14,
+      "model_calls_a_turn": 10.0,
+      "input_tokens_a_call": 24053,
+      "tools_share": 0.0,
+      "model_share": null
+    },
+    "deepagents/memory-off": {
+      "turns": 3,
+      "median_s": 5.39,
+      "p90_s": 75.21,
+      "model_calls_a_turn": 9.33,
+      "input_tokens_a_call": 10748,
+      "tools_share": 0.0,
+      "model_share": null
+    },
+    "deepagents/memory-on": {
+      "turns": 3,
+      "median_s": 14.58,
+      "p90_s": 122.89,
+      "model_calls_a_turn": 9.33,
+      "input_tokens_a_call": 14123,
+      "tools_share": 0.0,
+      "model_share": null
+    },
+    "kimi/memory-off": {
+      "turns": 3,
+      "median_s": 8.27,
+      "p90_s": 97.78,
+      "model_calls_a_turn": 9.67,
+      "input_tokens_a_call": 26444,
+      "tools_share": 0.041,
+      "model_share": null
+    },
+    "kimi/memory-on": {
+      "turns": 3,
+      "median_s": 9.0,
+      "p90_s": 112.6,
+      "model_calls_a_turn": 9.67,
+      "input_tokens_a_call": 29951,
+      "tools_share": 0.0,
+      "model_share": null
+    },
+    "openai/memory-off": {
+      "turns": 3,
+      "median_s": 5.58,
+      "p90_s": 131.18,
+      "model_calls_a_turn": 14.33,
+      "input_tokens_a_call": 5785,
+      "tools_share": 0.0,
+      "model_share": null
+    },
+    "openai/memory-on": {
+      "turns": 3,
+      "median_s": 74.12,
+      "p90_s": 80.98,
+      "model_calls_a_turn": 19.0,
+      "input_tokens_a_call": 9035,
+      "tools_share": 0.0,
+      "model_share": null
+    },
+    "react-deep/memory-off": {
+      "turns": 3,
+      "median_s": 47.89,
+      "p90_s": 81.85,
+      "model_calls_a_turn": 9.33,
+      "input_tokens_a_call": 11283,
+      "tools_share": 0.0,
+      "model_share": null
+    },
+    "react-deep/memory-on": {
+      "turns": 3,
+      "median_s": 3.66,
+      "p90_s": 56.38,
+      "model_calls_a_turn": 9.33,
+      "input_tokens_a_call": 14195,
+      "tools_share": 0.0,
+      "model_share": null
+    },
+    "react/memory-off": {
+      "turns": 3,
+      "median_s": 4.22,
+      "p90_s": 79.81,
+      "model_calls_a_turn": 9.33,
+      "input_tokens_a_call": 6222,
+      "tools_share": 0.0,
+      "model_share": null
+    },
+    "react/memory-on": {
+      "turns": 3,
+      "median_s": 6.54,
+      "p90_s": 53.13,
+      "model_calls_a_turn": 9.33,
+      "input_tokens_a_call": 9137,
+      "tools_share": 0.0,
+      "model_share": null
+    }
+  },
+  "stopped": [],
+  "spend": [
+    {
+      "cell": "react/memory-off",
+      "job": "fc-02",
+      "ledger_usd": 0.056683,
+      "agent_usd": 0.019212,
+      "memory_usd": 0.037471
+    },
+    {
+      "cell": "deepagents/memory-off",
+      "job": "fc-06",
+      "ledger_usd": 0.102434,
+      "agent_usd": 0.03203,
+      "memory_usd": 0.070404
+    },
+    {
+      "cell": "react-deep/memory-on",
+      "job": "fc-03",
+      "ledger_usd": 0.203008,
+      "agent_usd": 0.041443,
+      "memory_usd": 0.161565
+    },
+    {
+      "cell": "react/memory-on",
+      "job": "fc-01",
+      "ledger_usd": 0.210718,
+      "agent_usd": 0.027736,
+      "memory_usd": 0.182982
+    },
+    {
+      "cell": "react-deep/memory-off",
+      "job": "fc-04",
+      "ledger_usd": 0.10823,
+      "agent_usd": 0.033624,
+      "memory_usd": 0.074606
+    },
+    {
+      "cell": "openai/memory-off",
+      "job": "fc-08",
+      "ledger_usd": 0.062799,
+      "agent_usd": 0.027567,
+      "memory_usd": 0.035232
+    },
+    {
+      "cell": "kimi/memory-off",
+      "job": "fc-12",
+      "ledger_usd": 0.264449,
+      "agent_usd": 0.078628,
+      "memory_usd": 0.185821
+    },
+    {
+      "cell": "claude/memory-off",
+      "job": "fc-10",
+      "ledger_usd": 0.041566,
+      "agent_usd": 0.065697,
+      "memory_usd": -0.024131
+    },
+    {
+      "cell": "deepagents/memory-on",
+      "job": "fc-05",
+      "ledger_usd": 0.187825,
+      "agent_usd": 0.041548,
+      "memory_usd": 0.146277
+    },
+    {
+      "cell": "openai/memory-on",
+      "job": "fc-07",
+      "ledger_usd": 0.143386,
+      "agent_usd": 0.054357,
+      "memory_usd": 0.089029
+    },
+    {
+      "cell": "kimi/memory-on",
+      "job": "fc-11",
+      "ledger_usd": 0.373786,
+      "agent_usd": 0.088874,
+      "memory_usd": 0.284912
+    },
+    {
+      "cell": "claude/memory-on",
+      "job": "fc-09",
+      "ledger_usd": 0.061414,
+      "agent_usd": 0.074179,
+      "memory_usd": -0.012765
+    }
+  ]
+}

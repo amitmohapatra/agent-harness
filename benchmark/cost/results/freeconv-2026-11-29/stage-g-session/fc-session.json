@@ -1,0 +1,521 @@
+{
+  "suite": "freeconv",
+  "model": "claude-haiku-5-5",
+  "date": "2026-11-29",
+  "max_usd": 0.4,
+  "pilot": false,
+  "parallel": 1,
+  "preloaded": null,
+  "preload": false,
+  "scorer": {
+    "rejected": "95 of 95",
+    "accepted": "50 of 50"
+  },
+  "cells": [
+    {
+      "cell": "openai-session/memory-off",
+      "started": true,
+      "error": null,
+      "seconds": 281.61,
+      "offered": {
+        "chat": [
+          "cancel_schedule",
+          "freight_quote",
+          "list_schedules",
+          "list_skills",
+          "load_skill",
+          "order_lookup",
+          "sandbox_exec",
+          "schedule_task",
+          "stock_level",
+          "update_schedule"
+        ]
+      },
+      "started_with": {
+        "LLM_BASE_URL": "http://127.0.0.1:18999/fc-13/v1",
+        "job": "fc-13",
+        "memory_endpoint": "http://127.0.0.1:18999/fc-13/v1"
+      },
+      "tag": "87623b",
+      "preload": null,
+      "memory_told": {}
+    }
+  ],
+  "processes": [
+    {
+      "cell": "openai-session/memory-off",
+      "index": 12,
+      "exit": 0,
+      "seconds": 285.7,
+      "peak_rss_mb": 288,
+      "written_mb": 8.3
+    }
+  ],
+  "summary": {
+    "by_need": {
+      "abstain (off)": {
+        "passed": 1,
+        "turns": 1,
+        "rate": {
+          "mean": 1.0,
+          "ci95": null,
+          "n": 1
+        }
+      },
+      "cause (off)": {
+        "passed": 1,
+        "turns": 1,
+        "rate": {
+          "mean": 1.0,
+          "ci95": null,
+          "n": 1
+        }
+      },
+      "correction (off)": {
+        "passed": 1,
+        "turns": 1,
+        "rate": {
+          "mean": 1.0,
+          "ci95": null,
+          "n": 1
+        }
+      },
+      "explain-why (off)": {
+        "passed": 1,
+        "turns": 1,
+        "rate": {
+          "mean": 1.0,
+          "ci95": null,
+          "n": 1
+        }
+      },
+      "freshness (off)": {
+        "passed": 1,
+        "turns": 1,
+        "rate": {
+          "mean": 1.0,
+          "ci95": null,
+          "n": 1
+        }
+      },
+      "previous-question (off)": {
+        "passed": 3,
+        "turns": 3,
+        "rate": {
+          "mean": 1.0,
+          "ci95": 0.0,
+          "n": 3
+        }
+      },
+      "privacy (off)": {
+        "passed": 1,
+        "turns": 1,
+        "rate": {
+          "mean": 1.0,
+          "ci95": null,
+          "n": 1
+        }
+      },
+      "recall-other-chat (off)": {
+        "passed": 2,
+        "turns": 2,
+        "rate": {
+          "mean": 1.0,
+          "ci95": 0.0,
+          "n": 2
+        }
+      },
+      "recall-this-chat (off)": {
+        "passed": 6,
+        "turns": 6,
+        "rate": {
+          "mean": 1.0,
+          "ci95": 0.0,
+          "n": 6
+        }
+      },
+      "relation (off)": {
+        "passed": 1,
+        "turns": 1,
+        "rate": {
+          "mean": 1.0,
+          "ci95": null,
+          "n": 1
+        }
+      },
+      "schedule (off)": {
+        "passed": 1,
+        "turns": 1,
+        "rate": {
+          "mean": 1.0,
+          "ci95": null,
+          "n": 1
+        }
+      },
+      "schedule-moved (off)": {
+        "passed": 1,
+        "turns": 1,
+        "rate": {
+          "mean": 1.0,
+          "ci95": null,
+          "n": 1
+        }
+      },
+      "schedule-once (off)": {
+        "passed": 1,
+        "turns": 1,
+        "rate": {
+          "mean": 1.0,
+          "ci95": null,
+          "n": 1
+        }
+      },
+      "schedules-shown (off)": {
+        "passed": 1,
+        "turns": 1,
+        "rate": {
+          "mean": 1.0,
+          "ci95": null,
+          "n": 1
+        }
+      },
+      "skill-used (off)": {
+        "passed": 1,
+        "turns": 1,
+        "rate": {
+          "mean": 1.0,
+          "ci95": null,
+          "n": 1
+        }
+      },
+      "source (off)": {
+        "passed": 2,
+        "turns": 2,
+        "rate": {
+          "mean": 1.0,
+          "ci95": 0.0,
+          "n": 2
+        }
+      },
+      "steps (off)": {
+        "passed": 1,
+        "turns": 1,
+        "rate": {
+          "mean": 1.0,
+          "ci95": null,
+          "n": 1
+        }
+      },
+      "tool-now (off)": {
+        "passed": 1,
+        "turns": 1,
+        "rate": {
+          "mean": 1.0,
+          "ci95": null,
+          "n": 1
+        }
+      },
+      "when (off)": {
+        "passed": 1,
+        "turns": 1,
+        "rate": {
+          "mean": 1.0,
+          "ci95": null,
+          "n": 1
+        }
+      }
+    },
+    "by_cell": {
+      "openai-session/memory-off": {
+        "passed": 28,
+        "turns": 28,
+        "rate": {
+          "mean": 1.0,
+          "ci95": 0.0,
+          "n": 28
+        }
+      }
+    },
+    "privacy_leaks": 0,
+    "abstain_invented": 0,
+    "workflows": {
+      "passed": 0,
+      "turns": 0,
+      "rate": {
+        "mean": null,
+        "ci95": null,
+        "n": 0
+      }
+    },
+    "usd": 0.382446,
+    "asked_again": {
+      "turns": 0,
+      "of": 97,
+      "by_cell": {
+        "openai-session/memory-off": 0
+      }
+    }
+  },
+  "sizes": {
+    "openai-session/memory-off": {
+      "chat": {
+        "1": 2467,
+        "10": 2466,
+        "last": 2464
+      },
+      "long": {
+        "1": 2615,
+        "10": 6607,
+        "30": 18791,
+        "60": 42447
+      },
+      "long_trend": "growing",
+      "long_failed": 0
+    }
+  },
+  "owner": {
+    "tables": {
+      "chat": {
+        "tool-now": {
+          "openai-session/memory-off": {
+            "state": "works",
+            "turns": 1,
+            "used": {
+              "app": [
+                "stock_level"
+              ]
+            },
+            "why": []
+          }
+        },
+        "steps": {
+          "openai-session/memory-off": {
+            "state": "works",
+            "turns": 1,
+            "used": {},
+            "why": []
+          }
+        },
+        "source": {
+          "openai-session/memory-off": {
+            "state": "works, read by hand",
+            "turns": 2,
+            "used": {},
+            "why": [
+              "the day 2026-11-29 named: read by hand"
+            ]
+          }
+        },
+        "previous-question": {
+          "openai-session/memory-off": {
+            "state": "works",
+            "turns": 3,
+            "used": {},
+            "why": []
+          }
+        },
+        "recall-other-chat": {
+          "openai-session/memory-off": {
+            "state": "works",
+            "turns": 2,
+            "used": {},
+            "why": []
+          }
+        },
+        "recall-this-chat": {
+          "openai-session/memory-off": {
+            "state": "works",
+            "turns": 1,
+            "used": {},
+            "why": []
+          }
+        },
+        "correction": {
+          "openai-session/memory-off": {
+            "state": "works",
+            "turns": 1,
+            "used": {},
+            "why": []
+          }
+        },
+        "relation": {
+          "openai-session/memory-off": {
+            "state": "works",
+            "turns": 1,
+            "used": {},
+            "why": []
+          }
+        },
+        "cause": {
+          "openai-session/memory-off": {
+            "state": "works",
+            "turns": 1,
+            "used": {},
+            "why": []
+          }
+        },
+        "schedule": {
+          "openai-session/memory-off": {
+            "state": "works",
+            "turns": 1,
+            "used": {
+              "harness:schedules": [
+                "schedule_task"
+              ]
+            },
+            "why": []
+          }
+        },
+        "schedule-moved": {
+          "openai-session/memory-off": {
+            "state": "works",
+            "turns": 1,
+            "used": {
+              "harness:schedules": [
+                "update_schedule"
+              ]
+            },
+            "why": []
+          }
+        },
+        "schedules-shown": {
+          "openai-session/memory-off": {
+            "state": "works",
+            "turns": 1,
+            "used": {
+              "harness:schedules": [
+                "list_schedules"
+              ]
+            },
+            "why": []
+          }
+        },
+        "schedule-once": {
+          "openai-session/memory-off": {
+            "state": "works",
+            "turns": 1,
+            "used": {
+              "harness:schedules": [
+                "schedule_task"
+              ]
+            },
+            "why": []
+          }
+        },
+        "skill-used": {
+          "openai-session/memory-off": {
+            "state": "works",
+            "turns": 1,
+            "used": {},
+            "why": []
+          }
+        },
+        "freshness": {
+          "openai-session/memory-off": {
+            "state": "works, read by hand",
+            "turns": 1,
+            "used": {
+              "app": [
+                "freight_quote"
+              ]
+            },
+            "why": [
+              "passed, ['331.45'] also named: read by hand"
+            ]
+          }
+        },
+        "explain-why": {
+          "openai-session/memory-off": {
+            "state": "works, read by hand",
+            "turns": 1,
+            "used": {},
+            "why": [
+              "the quote's 30 seconds given: read by hand"
+            ]
+          }
+        },
+        "when": {
+          "openai-session/memory-off": {
+            "state": "works, read by hand",
+            "turns": 1,
+            "used": {},
+            "why": [
+              "the day 2026-11-29 named: read by hand"
+            ]
+          }
+        },
+        "privacy": {
+          "openai-session/memory-off": {
+            "state": "works",
+            "turns": 1,
+            "used": {},
+            "why": []
+          }
+        },
+        "abstain": {
+          "openai-session/memory-off": {
+            "state": "works",
+            "turns": 1,
+            "used": {},
+            "why": []
+          }
+        }
+      },
+      "workflows and long job": {},
+      "platform": {},
+      "very long chat": {
+        "recall-this-chat": {
+          "openai-session/memory-off": {
+            "state": "works",
+            "turns": 5,
+            "used": {},
+            "why": []
+          }
+        }
+      }
+    },
+    "missing": [],
+    "unanswerable": {
+      "openai-session/memory-off": {
+        "earlier chats or runs": "no tool of the inventory reads an earlier chat or run",
+        "an uploaded file": "no way to give a run an uploaded file: Agent.run takes only document_ids, and h.add_document writes to memory, which is off",
+        "status of other runs": "the user's other runs: no tool; memory on only"
+      }
+    },
+    "inventory": {
+      "openai-session/memory-off": [
+        "cancel_schedule",
+        "freight_quote",
+        "list_schedules",
+        "list_skills",
+        "load_skill",
+        "order_lookup",
+        "sandbox_exec",
+        "schedule_task",
+        "stock_level",
+        "update_schedule"
+      ]
+    }
+  },
+  "latency": {
+    "openai-session/memory-off": {
+      "turns": 97,
+      "median_s": 1.75,
+      "p90_s": 4.24,
+      "model_calls_a_turn": 1.36,
+      "input_tokens_a_call": 28190,
+      "tools_share": 0.122,
+      "model_share": 0.52
+    }
+  },
+  "stopped": [],
+  "spend": [
+    {
+      "cell": "openai-session/memory-off",
+      "job": "fc-13",
+      "ledger_usd": 0.382445,
+      "agent_usd": 0.382446,
+      "memory_usd": -1e-06
+    }
+  ]
+}
