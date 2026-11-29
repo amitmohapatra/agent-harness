@@ -1,0 +1,305 @@
+{
+  "suite": "freeconv",
+  "model": "claude-haiku-5-5",
+  "date": "2026-11-29",
+  "max_usd": 0.6,
+  "pilot": false,
+  "parallel": 6,
+  "preloaded": null,
+  "preload": false,
+  "scorer": {
+    "rejected": "96 of 96",
+    "accepted": "50 of 50"
+  },
+  "cells": [
+    {
+      "cell": "claude/memory-off",
+      "started": false,
+      "did_not_run": true,
+      "exit": 0,
+      "error": "\nEstimated tokens a request (chat turn 1 / 10 / last; long chat 1 / 10 / 30 / 60):\n\n| cell | chat | long | long chat |\n|---|---|---|---|\n\n| need (memory) | passed | turns |\n|---|---|---|",
+      "seconds": 78.0
+    },
+    {
+      "cell": "deepagents/memory-off",
+      "started": true,
+      "error": null,
+      "seconds": 0.0,
+      "offered": {},
+      "started_with": {
+        "LLM_BASE_URL": "http://127.0.0.1:18999/fc-06/v1",
+        "job": "fc-06",
+        "memory_endpoint": "http://127.0.0.1:18999/fc-06/v1"
+      },
+      "tag": "2c33f5",
+      "preload": null,
+      "memory_told": {}
+    },
+    {
+      "cell": "kimi/memory-off",
+      "started": false,
+      "did_not_run": true,
+      "exit": 0,
+      "error": "\nEstimated tokens a request (chat turn 1 / 10 / last; long chat 1 / 10 / 30 / 60):\n\n| cell | chat | long | long chat |\n|---|---|---|---|\n\n| need (memory) | passed | turns |\n|---|---|---|",
+      "seconds": 80.4
+    },
+    {
+      "cell": "openai/memory-off",
+      "started": true,
+      "error": null,
+      "seconds": 0.0,
+      "offered": {},
+      "started_with": {
+        "LLM_BASE_URL": "http://127.0.0.1:18999/fc-08/v1",
+        "job": "fc-08",
+        "memory_endpoint": "http://127.0.0.1:18999/fc-08/v1"
+      },
+      "tag": "e9036b",
+      "preload": null,
+      "memory_told": {}
+    },
+    {
+      "cell": "react-deep/memory-off",
+      "started": false,
+      "did_not_run": true,
+      "exit": 0,
+      "error": "\nEstimated tokens a request (chat turn 1 / 10 / last; long chat 1 / 10 / 30 / 60):\n\n| cell | chat | long | long chat |\n|---|---|---|---|\n\n| need (memory) | passed | turns |\n|---|---|---|",
+      "seconds": 82.3
+    },
+    {
+      "cell": "react/memory-off",
+      "started": false,
+      "did_not_run": true,
+      "exit": 0,
+      "error": "\nEstimated tokens a request (chat turn 1 / 10 / last; long chat 1 / 10 / 30 / 60):\n\n| cell | chat | long | long chat |\n|---|---|---|---|\n\n| need (memory) | passed | turns |\n|---|---|---|",
+      "seconds": 83.0
+    }
+  ],
+  "processes": [
+    {
+      "cell": "react/memory-off",
+      "index": 1,
+      "exit": 0,
+      "seconds": 83.0,
+      "peak_rss_mb": 187,
+      "load_start": [
+        5.52,
+        6.7,
+        7.89
+      ],
+      "load_end": [
+        5.16,
+        6.36,
+        7.68
+      ],
+      "written_mb": 0.6
+    },
+    {
+      "cell": "react-deep/memory-off",
+      "index": 3,
+      "exit": 0,
+      "seconds": 82.3,
+      "peak_rss_mb": 187,
+      "load_start": [
+        5.52,
+        6.7,
+        7.89
+      ],
+      "load_end": [
+        5.16,
+        6.36,
+        7.68
+      ],
+      "written_mb": 0.5
+    },
+    {
+      "cell": "deepagents/memory-off",
+      "index": 5,
+      "exit": 0,
+      "seconds": 10.0,
+      "peak_rss_mb": 142,
+      "load_start": [
+        5.52,
+        6.7,
+        7.89
+      ],
+      "load_end": [
+        6.22,
+        6.81,
+        7.92
+      ],
+      "written_mb": 0.6
+    },
+    {
+      "cell": "openai/memory-off",
+      "index": 7,
+      "exit": 0,
+      "seconds": 12.0,
+      "peak_rss_mb": 142,
+      "load_start": [
+        5.52,
+        6.7,
+        7.89
+      ],
+      "load_end": [
+        6.22,
+        6.81,
+        7.92
+      ],
+      "written_mb": 0.5
+    },
+    {
+      "cell": "claude/memory-off",
+      "index": 9,
+      "exit": 0,
+      "seconds": 78.0,
+      "peak_rss_mb": 187,
+      "load_start": [
+        5.52,
+        6.7,
+        7.89
+      ],
+      "load_end": [
+        5.17,
+        6.38,
+        7.69
+      ],
+      "written_mb": 0.0
+    },
+    {
+      "cell": "kimi/memory-off",
+      "index": 11,
+      "exit": 0,
+      "seconds": 80.4,
+      "peak_rss_mb": 187,
+      "load_start": [
+        5.52,
+        6.7,
+        7.89
+      ],
+      "load_end": [
+        5.16,
+        6.36,
+        7.68
+      ],
+      "written_mb": 0.0
+    }
+  ],
+  "summary": {
+    "by_need": {},
+    "by_cell": {},
+    "privacy_leaks": 0,
+    "abstain_invented": 0,
+    "workflows": {
+      "passed": 0,
+      "turns": 0,
+      "rate": {
+        "mean": null,
+        "ci95": null,
+        "n": 0
+      }
+    },
+    "usd": 0.0,
+    "asked_again": {
+      "turns": 0,
+      "of": 0,
+      "by_cell": {}
+    }
+  },
+  "sizes": {
+    "deepagents/memory-off": {
+      "chat": {
+        "1": null,
+        "10": null,
+        "last": null
+      },
+      "long": {
+        "1": null,
+        "10": null,
+        "30": null,
+        "60": null
+      },
+      "long_trend": "not seen",
+      "long_failed": 0
+    },
+    "openai/memory-off": {
+      "chat": {
+        "1": null,
+        "10": null,
+        "last": null
+      },
+      "long": {
+        "1": null,
+        "10": null,
+        "30": null,
+        "60": null
+      },
+      "long_trend": "not seen",
+      "long_failed": 0
+    }
+  },
+  "owner": {
+    "tables": {
+      "chat": {},
+      "workflows and long job": {},
+      "platform": {},
+      "very long chat": {}
+    },
+    "missing": [],
+    "unanswerable": {},
+    "inventory": {
+      "react/memory-off": [],
+      "react-deep/memory-off": [],
+      "deepagents/memory-off": [],
+      "openai/memory-off": [],
+      "claude/memory-off": [],
+      "kimi/memory-off": []
+    }
+  },
+  "latency": {},
+  "stopped": [],
+  "spend": [
+    {
+      "cell": "deepagents/memory-off",
+      "job": "fc-06",
+      "ledger_usd": 0.127733,
+      "agent_usd": 0.0,
+      "memory_usd": 0.127733
+    },
+    {
+      "cell": "openai/memory-off",
+      "job": "fc-08",
+      "ledger_usd": 0.087485,
+      "agent_usd": 0.0,
+      "memory_usd": 0.087485
+    },
+    {
+      "cell": "claude/memory-off",
+      "job": "fc-10",
+      "ledger_usd": 0.076024,
+      "agent_usd": 0,
+      "memory_usd": 0.076024
+    },
+    {
+      "cell": "kimi/memory-off",
+      "job": "fc-12",
+      "ledger_usd": 0.369754,
+      "agent_usd": 0,
+      "memory_usd": 0.369754
+    },
+    {
+      "cell": "react-deep/memory-off",
+      "job": "fc-04",
+      "ledger_usd": 0.158203,
+      "agent_usd": 0,
+      "memory_usd": 0.158203
+    },
+    {
+      "cell": "react/memory-off",
+      "job": "fc-02",
+      "ledger_usd": 0.101166,
+      "agent_usd": 0,
+      "memory_usd": 0.101166
+    }
+  ]
+}

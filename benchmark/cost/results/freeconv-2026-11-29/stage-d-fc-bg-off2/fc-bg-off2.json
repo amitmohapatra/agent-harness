@@ -1,0 +1,565 @@
+{
+  "suite": "freeconv",
+  "model": "claude-haiku-5-5",
+  "date": "2026-11-29",
+  "max_usd": 0.6,
+  "pilot": false,
+  "parallel": 6,
+  "preloaded": null,
+  "preload": false,
+  "scorer": {
+    "rejected": "96 of 96",
+    "accepted": "50 of 50"
+  },
+  "cells": [
+    {
+      "cell": "claude/memory-off",
+      "started": true,
+      "error": null,
+      "seconds": 94.82,
+      "offered": {
+        "background": []
+      },
+      "started_with": {
+        "LLM_BASE_URL": "http://127.0.0.1:18999/fc-10/v1",
+        "job": "fc-10",
+        "memory_endpoint": "http://127.0.0.1:18999/fc-10/v1"
+      },
+      "tag": "4d0a58",
+      "preload": null,
+      "memory_told": {}
+    },
+    {
+      "cell": "deepagents/memory-off",
+      "started": true,
+      "error": null,
+      "seconds": 0.0,
+      "offered": {},
+      "started_with": {
+        "LLM_BASE_URL": "http://127.0.0.1:18999/fc-06/v1",
+        "job": "fc-06",
+        "memory_endpoint": "http://127.0.0.1:18999/fc-06/v1"
+      },
+      "tag": "9f0687",
+      "preload": null,
+      "memory_told": {}
+    },
+    {
+      "cell": "kimi/memory-off",
+      "started": true,
+      "error": null,
+      "seconds": 119.27,
+      "offered": {
+        "background": []
+      },
+      "started_with": {
+        "LLM_BASE_URL": "http://127.0.0.1:18999/fc-12/v1",
+        "job": "fc-12",
+        "memory_endpoint": "http://127.0.0.1:18999/fc-12/v1"
+      },
+      "tag": "a1f540",
+      "preload": null,
+      "memory_told": {}
+    },
+    {
+      "cell": "openai/memory-off",
+      "started": true,
+      "error": null,
+      "seconds": 0.0,
+      "offered": {},
+      "started_with": {
+        "LLM_BASE_URL": "http://127.0.0.1:18999/fc-08/v1",
+        "job": "fc-08",
+        "memory_endpoint": "http://127.0.0.1:18999/fc-08/v1"
+      },
+      "tag": "43e67d",
+      "preload": null,
+      "memory_told": {}
+    },
+    {
+      "cell": "react-deep/memory-off",
+      "started": true,
+      "error": null,
+      "seconds": 98.87,
+      "offered": {
+        "background": [
+          "ask_user",
+          "cancel_async_task",
+          "cancel_schedule",
+          "check_async_task",
+          "delete",
+          "edit_file",
+          "execute",
+          "glob",
+          "grep",
+          "list_async_tasks",
+          "list_schedules",
+          "ls",
+          "read_file",
+          "schedule_task",
+          "start_async_task",
+          "task",
+          "update_async_task",
+          "update_schedule",
+          "workflow-runner-8d79cd",
+          "write_file",
+          "write_todos"
+        ]
+      },
+      "started_with": {
+        "LLM_BASE_URL": "http://127.0.0.1:18999/fc-04/v1",
+        "job": "fc-04",
+        "memory_endpoint": "http://127.0.0.1:18999/fc-04/v1"
+      },
+      "tag": "8d79cd",
+      "preload": null,
+      "memory_told": {}
+    },
+    {
+      "cell": "react/memory-off",
+      "started": true,
+      "error": null,
+      "seconds": 114.48,
+      "offered": {
+        "background": [
+          "ask_user",
+          "cancel_async_task",
+          "cancel_schedule",
+          "check_async_task",
+          "execute",
+          "list_async_tasks",
+          "list_schedules",
+          "schedule_task",
+          "start_async_task",
+          "update_async_task",
+          "update_schedule",
+          "workflow-runner-65d11b"
+        ]
+      },
+      "started_with": {
+        "LLM_BASE_URL": "http://127.0.0.1:18999/fc-02/v1",
+        "job": "fc-02",
+        "memory_endpoint": "http://127.0.0.1:18999/fc-02/v1"
+      },
+      "tag": "65d11b",
+      "preload": null,
+      "memory_told": {}
+    }
+  ],
+  "processes": [
+    {
+      "cell": "react/memory-off",
+      "index": 1,
+      "exit": 0,
+      "seconds": 121.4,
+      "peak_rss_mb": 187,
+      "load_start": [
+        6.28,
+        6.18,
+        7.02
+      ],
+      "load_end": [
+        6.02,
+        6.18,
+        6.92
+      ],
+      "written_mb": 0.8
+    },
+    {
+      "cell": "react-deep/memory-off",
+      "index": 3,
+      "exit": 0,
+      "seconds": 105.8,
+      "peak_rss_mb": 188,
+      "load_start": [
+        6.01,
+        6.12,
+        7.0
+      ],
+      "load_end": [
+        5.89,
+        6.17,
+        6.93
+      ],
+      "written_mb": 0.6
+    },
+    {
+      "cell": "deepagents/memory-off",
+      "index": 5,
+      "exit": 0,
+      "seconds": 12.8,
+      "peak_rss_mb": 142,
+      "load_start": [
+        6.01,
+        6.12,
+        7.0
+      ],
+      "load_end": [
+        6.79,
+        6.28,
+        7.04
+      ],
+      "written_mb": 0.6
+    },
+    {
+      "cell": "openai/memory-off",
+      "index": 7,
+      "exit": 0,
+      "seconds": 12.3,
+      "peak_rss_mb": 142,
+      "load_start": [
+        6.01,
+        6.12,
+        7.0
+      ],
+      "load_end": [
+        6.79,
+        6.28,
+        7.04
+      ],
+      "written_mb": 0.5
+    },
+    {
+      "cell": "claude/memory-off",
+      "index": 9,
+      "exit": 0,
+      "seconds": 108.0,
+      "peak_rss_mb": 188,
+      "load_start": [
+        6.01,
+        6.12,
+        7.0
+      ],
+      "load_end": [
+        5.89,
+        6.17,
+        6.93
+      ],
+      "written_mb": 0.0
+    },
+    {
+      "cell": "kimi/memory-off",
+      "index": 11,
+      "exit": 0,
+      "seconds": 124.5,
+      "peak_rss_mb": 189,
+      "load_start": [
+        6.01,
+        6.12,
+        7.0
+      ],
+      "load_end": [
+        6.02,
+        6.18,
+        6.92
+      ],
+      "written_mb": 0.0
+    }
+  ],
+  "summary": {
+    "by_need": {
+      "bg-notified (off)": {
+        "passed": 9,
+        "turns": 12,
+        "rate": {
+          "mean": 0.75,
+          "ci95": 0.28735869056886826,
+          "n": 12
+        }
+      },
+      "bg-status (off)": {
+        "passed": 0,
+        "turns": 4,
+        "rate": {
+          "mean": 0.0,
+          "ci95": 0.0,
+          "n": 4
+        }
+      },
+      "bg-task (off)": {
+        "passed": 0,
+        "turns": 12,
+        "rate": {
+          "mean": 0.0,
+          "ci95": 0.0,
+          "n": 12
+        }
+      },
+      "wf-status (off)": {
+        "passed": 2,
+        "turns": 4,
+        "rate": {
+          "mean": 0.5,
+          "ci95": 0.9185642782806945,
+          "n": 4
+        }
+      },
+      "None (off)": {
+        "passed": 4,
+        "turns": 4,
+        "rate": {
+          "mean": 1.0,
+          "ci95": 0.0,
+          "n": 4
+        }
+      }
+    },
+    "by_cell": {
+      "claude/memory-off": {
+        "passed": 3,
+        "turns": 9,
+        "rate": {
+          "mean": 0.3333333333333333,
+          "ci95": 0.38433333333333336,
+          "n": 9
+        }
+      },
+      "kimi/memory-off": {
+        "passed": 4,
+        "turns": 9,
+        "rate": {
+          "mean": 0.4444444444444444,
+          "ci95": 0.4051229046860157,
+          "n": 9
+        }
+      },
+      "react-deep/memory-off": {
+        "passed": 5,
+        "turns": 9,
+        "rate": {
+          "mean": 0.5555555555555556,
+          "ci95": 0.4051229046860157,
+          "n": 9
+        }
+      },
+      "react/memory-off": {
+        "passed": 3,
+        "turns": 9,
+        "rate": {
+          "mean": 0.3333333333333333,
+          "ci95": 0.38433333333333336,
+          "n": 9
+        }
+      }
+    },
+    "privacy_leaks": 0,
+    "abstain_invented": 0,
+    "workflows": {
+      "passed": 0,
+      "turns": 0,
+      "rate": {
+        "mean": null,
+        "ci95": null,
+        "n": 0
+      }
+    },
+    "usd": 0.0,
+    "asked_again": {
+      "turns": 0,
+      "of": 0,
+      "by_cell": {}
+    }
+  },
+  "sizes": {
+    "claude/memory-off": {
+      "chat": {
+        "1": null,
+        "10": null,
+        "last": null
+      },
+      "long": {
+        "1": null,
+        "10": null,
+        "30": null,
+        "60": null
+      },
+      "long_trend": "not seen",
+      "long_failed": 0
+    },
+    "deepagents/memory-off": {
+      "chat": {
+        "1": null,
+        "10": null,
+        "last": null
+      },
+      "long": {
+        "1": null,
+        "10": null,
+        "30": null,
+        "60": null
+      },
+      "long_trend": "not seen",
+      "long_failed": 0
+    },
+    "kimi/memory-off": {
+      "chat": {
+        "1": null,
+        "10": null,
+        "last": null
+      },
+      "long": {
+        "1": null,
+        "10": null,
+        "30": null,
+        "60": null
+      },
+      "long_trend": "not seen",
+      "long_failed": 0
+    },
+    "openai/memory-off": {
+      "chat": {
+        "1": null,
+        "10": null,
+        "last": null
+      },
+      "long": {
+        "1": null,
+        "10": null,
+        "30": null,
+        "60": null
+      },
+      "long_trend": "not seen",
+      "long_failed": 0
+    },
+    "react-deep/memory-off": {
+      "chat": {
+        "1": null,
+        "10": null,
+        "last": null
+      },
+      "long": {
+        "1": null,
+        "10": null,
+        "30": null,
+        "60": null
+      },
+      "long_trend": "not seen",
+      "long_failed": 0
+    },
+    "react/memory-off": {
+      "chat": {
+        "1": null,
+        "10": null,
+        "last": null
+      },
+      "long": {
+        "1": null,
+        "10": null,
+        "30": null,
+        "60": null
+      },
+      "long_trend": "not seen",
+      "long_failed": 0
+    }
+  },
+  "owner": {
+    "tables": {
+      "chat": {},
+      "workflows and long job": {},
+      "platform": {},
+      "very long chat": {}
+    },
+    "missing": [],
+    "unanswerable": {
+      "react/memory-off": {
+        "earlier chats or runs": "no tool of the inventory reads an earlier chat or run",
+        "an uploaded file": "no way to give a run an uploaded file: Agent.run takes only document_ids, and h.add_document writes to memory, which is off",
+        "status of other runs": "the background-task tools"
+      },
+      "react-deep/memory-off": {
+        "earlier chats or runs": "no tool of the inventory reads an earlier chat or run",
+        "an uploaded file": "no way to give a run an uploaded file: Agent.run takes only document_ids, and h.add_document writes to memory, which is off",
+        "status of other runs": "the background-task tools"
+      }
+    },
+    "inventory": {
+      "react/memory-off": [
+        "ask_user",
+        "cancel_async_task",
+        "cancel_schedule",
+        "check_async_task",
+        "execute",
+        "list_async_tasks",
+        "list_schedules",
+        "schedule_task",
+        "start_async_task",
+        "update_async_task",
+        "update_schedule",
+        "workflow-runner-65d11b"
+      ],
+      "react-deep/memory-off": [
+        "ask_user",
+        "cancel_async_task",
+        "cancel_schedule",
+        "check_async_task",
+        "delete",
+        "edit_file",
+        "execute",
+        "glob",
+        "grep",
+        "list_async_tasks",
+        "list_schedules",
+        "ls",
+        "read_file",
+        "schedule_task",
+        "start_async_task",
+        "task",
+        "update_async_task",
+        "update_schedule",
+        "workflow-runner-8d79cd",
+        "write_file",
+        "write_todos"
+      ],
+      "deepagents/memory-off": [],
+      "openai/memory-off": [],
+      "claude/memory-off": [],
+      "kimi/memory-off": []
+    }
+  },
+  "latency": {},
+  "stopped": [],
+  "spend": [
+    {
+      "cell": "openai/memory-off",
+      "job": "fc-08",
+      "ledger_usd": 0.087485,
+      "agent_usd": 0.0,
+      "memory_usd": 0.087485
+    },
+    {
+      "cell": "deepagents/memory-off",
+      "job": "fc-06",
+      "ledger_usd": 0.127733,
+      "agent_usd": 0.0,
+      "memory_usd": 0.127733
+    },
+    {
+      "cell": "react-deep/memory-off",
+      "job": "fc-04",
+      "ledger_usd": 0.195957,
+      "agent_usd": 0.0,
+      "memory_usd": 0.195957
+    },
+    {
+      "cell": "claude/memory-off",
+      "job": "fc-10",
+      "ledger_usd": 0.100293,
+      "agent_usd": 0.0,
+      "memory_usd": 0.100293
+    },
+    {
+      "cell": "react/memory-off",
+      "job": "fc-02",
+      "ledger_usd": 0.13018,
+      "agent_usd": 0.0,
+      "memory_usd": 0.13018
+    },
+    {
+      "cell": "kimi/memory-off",
+      "job": "fc-12",
+      "ledger_usd": 0.401847,
+      "agent_usd": 0.0,
+      "memory_usd": 0.401847
+    }
+  ]
+}
