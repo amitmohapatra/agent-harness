@@ -261,6 +261,27 @@ def memory_note(status: str, *, answered: bool, search: bool, recall: bool) -> s
     return note
 
 
+#: The line beside a memory context the service answered at its deadline without some of its
+#: parts (its ``missing_sections``): a fact, said once, with where the rest is when the run
+#: has the search tool (:data:`PARTIAL_SEARCH`), else a full stop.
+PARTIAL: Final = "Memory was not read whole in time: {sections} were not ready"
+PARTIAL_SEARCH: Final = "; memory_search reaches them."
+
+
+#: The section of missing tool hints: advice on the run's own tools, not what memory holds -
+#: missing, it narrows nothing, and memory_search does not reach it - so the model is not told.
+HINTS_SECTION: Final = "tools"
+
+
+def partial_line(missing: Sequence[str], *, search: bool) -> str | None:
+    """The line for a context answered without ``missing``: the parts of memory among them
+    (none: ``None``)."""
+    told = [name for name in missing if name != HINTS_SECTION]
+    if not told:
+        return None
+    return PARTIAL.format(sections=", ".join(told)) + (PARTIAL_SEARCH if search else ".")
+
+
 #: The memory service's line for what it holds of a question (its ``evidence_status``), last
 #: in its context when it holds nothing or only part.
 STATUS: Final = "\n\n## Evidence status (long-term memory)\n"
@@ -1581,8 +1602,14 @@ class Agent:
             search=SEARCH_TOOL in runtime.toolbox,
             recall=recall,
         )
+        missing = pushed.missing_sections
+        if missing:
+            runtime.events.warning(
+                "memory_partial", f"memory context answered without: {', '.join(missing)}"
+            )
         parts = (
             told_once(pushed.rendered, note),
+            partial_line(missing, search=SEARCH_TOOL in runtime.toolbox),
             self.unwritten_said(runtime, pushed.rendered, on_its_way),
             note,
             snapshots.note(stale),

@@ -83,6 +83,13 @@ it. Where memory replays the conversation (its window), the conversation's earli
 come from the run store, each one's question and answer, as with memory off: an outage mid-chat
 does not lose the chat. A `CONTEXT_LOADED` event reports its size; the call is a `retrieve memory` span.
 
+The service answers a context at its read deadline with the parts that are ready and names the
+rest (`missing_sections`). The run is then told so in one line beside the context, with
+`memory_search` as where the rest is when the run has that tool, and a `warning` event
+(`memory_partial`) names every missing part. Missing tool hints are in the warning only: the
+run has its whole toolbox, so the model is told nothing of them. A context call that times
+out anyway is asked for once, not retried: the run goes on without it, as above.
+
 ## Pull
 
 The service's agent tools (listed again every 10 minutes; while the service cannot be reached
