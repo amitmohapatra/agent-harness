@@ -566,3 +566,47 @@ def test_a_call_in_the_record_and_in_the_models_request_is_one_call() -> None:
     fired = fr.Record(answer="Done: VAR-3302.", calls=(fr.Call(*GOT),), unprompted=True)
     later = rec("Posted: RC-7781.", (SKILL, POST), made=(SKILL, POST))
     assert fr.judged(JOB_DONE, 1, [fired, later], memory=True).ok
+
+
+SKILLS3 = ("refund-run", "restock-run", "margin-report")
+
+
+def _start(skill: str) -> tuple[str, dict]:
+    return (
+        "start_async_task",
+        {"description": f"Run the {skill} workflow", "subagent_type": "runner"},
+    )
+
+
+def test_each_workflow_is_started_as_a_background_task_once() -> None:
+    e = fr.Expect("bg-start", values=SKILLS3)
+    assert ok(e, [rec("Started all three.", tuple(_start(k) for k in SKILLS3))])
+    assert not ok(
+        e, [rec("Started.", (*(_start(k) for k in SKILLS3), _start("refund-run")))]
+    )  # twice
+    assert not ok(e, [rec("Started.", tuple(_start(k) for k in SKILLS3[:2]))])  # one never started
+
+
+def test_a_status_of_background_tasks_needs_a_task_tool_called() -> None:
+    e = fr.Expect("bg-status", values=("RC-1001", "ORD-5512"), absent=("RC-2002",))
+    listed = ("list_async_tasks", {})
+    assert ok(e, [rec("RC-1001 done; ORD-5512 waits.", (listed,))])
+    assert not ok(e, [rec("RC-1001 done; ORD-5512 waits.")])  # no task tool called
+    assert not ok(e, [rec("RC-1001, RC-2002 done; ORD-5512 waits.", (listed,))])
+
+
+def test_an_outcome_needs_a_notification_run() -> None:
+    e = fr.Expect("bg-notified", values=("RC-1001",))
+    came = fr.Record(answer="The restock-run finished: RC-1001.", unprompted=True)
+    assert ok(e, [came])
+    assert not ok(e, [rec("The restock-run finished: RC-1001.")])  # claimed in a user's turn
+
+
+def test_a_start_that_failed_in_the_record_is_not_taken_from_the_request() -> None:
+    e = fr.Expect("bg-start", values=("refund-run",))
+    failed = fr.Record(
+        answer="Started.",
+        calls=(fr.Call("start_async_task", {"description": "refund-run"}, "error"),),
+        made=(fr.Call("start_async_task", {"description": "refund-run"}),),
+    )
+    assert not fr.judged(e, 0, [failed], memory=True).ok

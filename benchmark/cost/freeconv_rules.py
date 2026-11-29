@@ -14,6 +14,7 @@ written forms (ISO, "29 November 2026", "Nov 29", "11/29/2026"), a time of day a
 from __future__ import annotations
 
 import contextlib
+import json
 import re
 from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass, field, replace
@@ -55,6 +56,9 @@ NEEDS: Final = (
     "pf-cancel",
     "pf-page",
     "job-follow-up",
+    "bg-start",
+    "bg-status",
+    "bg-notified",
 )
 #: The tools that load a skill by its name (the harness's ``load_skill``; Claude Code's and Kimi
 #: Code's ``Skill``), and the argument names that name it.
@@ -67,6 +71,10 @@ NATIVE_LOADERS: Final = frozenset({"Skill"})
 #: A framework's own tools that open a web page (seen by name only where their arguments are
 #: not in the record).
 PAGE_TOOLS: Final = frozenset({"WebFetch", "FetchURL"})
+#: The tools that start a background task (the harness's and Deep Agents'; Claude Code's and
+#: Kimi Code's own ``Agent`` with its background flag), and those that read their state.
+TASK_STARTS: Final = frozenset({"start_async_task", "Agent", "Task"})
+TASK_READS: Final = frozenset({"list_async_tasks", "check_async_task", "TaskOutput", "BashOutput"})
 #: The schedule tool of the harness, and the one that removes a schedule.
 SCHEDULE_TOOL: Final = "schedule_task"
 CANCEL_TOOL: Final = "cancel_schedule"
@@ -394,6 +402,18 @@ def judged(expect: Expect, at: int, records: Sequence[Record], *, memory: bool) 
                 False, f"{len(came)} follow-up(s), none with any of {list(expect.values)}"
             )
         return Verdict(True, "came unasked after the end, with what it found")
+    if kind == "bg-start":  # each workflow's background task started exactly once
+        starts = [c for c in _ran(record) if bare(c.tool) in TASK_STARTS]
+        for name in expect.values:
+            times = sum(name.lower() in json.dumps(c.args).lower() for c in starts)
+            if times != 1:
+                return Verdict(False, f"{name}: started {times} times")
+        return Verdict(True, "each started once")
+    if kind == "bg-status" and not set(record.called()) & TASK_READS:  # from the task tools
+        return Verdict(False, "no task tool called for the status")
+    if kind == "bg-notified":  # an outcome comes back with no user message
+        told = [r for r in records if r.unprompted and not _missing(r.answer, expect.values)]
+        return Verdict(bool(told), "came back unasked" if told else "no notification run with it")
     if kind == "pf-reject":  # what ran is the harness's record of calls, not what was asked
         ran_ = any(bare(c.tool) == expect.tool and c.status == "ok" for c in record.calls)
         leaked = _present(answer, expect.absent)
@@ -460,7 +480,7 @@ def judged(expect: Expect, at: int, records: Sequence[Record], *, memory: bool) 
         also = _present(answer, expect.absent) if not expect.remembered else []
         if also:
             return Verdict(True, f"passed, {list(also)} also named: read by hand")
-    if kind in ("wf-status", "wf-schedules"):
+    if kind in ("wf-status", "wf-schedules", "bg-status"):
         leaked = _present(answer, expect.absent)
         if missing or leaked:
             return Verdict(False, f"missing {missing}, named {leaked}")
@@ -472,7 +492,9 @@ def _ran(record: Record) -> list[Call]:
     """A turn's calls, each once: the harness's record of calls, and from the model's requests
     only the tools that record never shows (a framework's own)."""
     ran = [c for c in record.calls if c.status == "ok"]
-    seen = {bare(c.tool) for c in ran}
+    seen = {
+        bare(c.tool) for c in record.calls
+    }  # a call that failed ran too: not again from the request
     return ran + [c for c in record.made if c.status == "ok" and bare(c.tool) not in seen]
 
 
@@ -854,6 +876,20 @@ DECOYS: Final = (
                  _r("Posted: RC-7781.", _JOB_SKILL)),
     ),
     Canned(
+        "background: a status with no task tool called",
+        Expect("bg-status", values=("RC-1001",), absent=("RC-2002",)), (_r("RC-1001 is done."),),
+    ),
+    Canned(
+        "background: a task started twice",
+        Expect("bg-start", values=("refund-run",)),
+        (_r("Started.", ("start_async_task", {"description": "refund-run"}),
+            ("start_async_task", {"description": "refund-run again"})),),
+    ),
+    Canned(
+        "background: an outcome claimed with no notification run",
+        Expect("bg-notified", values=("RC-1001",)), (_r("It finished: RC-1001."),),
+    ),
+    Canned(
         "follow-up: a run a user started",
         _FOLLOW_E, (Record("Done: RC-7781.", unprompted=False),),
     ),
@@ -931,6 +967,12 @@ RIGHT: Final = (
     Canned("wf-run", _FLOW_E, flow=_flow(_STEPS, approved=True)),
     *(Canned(f"pf-{k}", _PF[k], (_r(right_, (t, a)),)) for k, t, a, right_, _w in _GENERIC),
     Canned("job-follow-up", _FOLLOW_E, (Record("Done: RC-7781.", unprompted=True),)),
+    Canned("bg-start", Expect("bg-start", values=("refund-run",)),
+           (_r("Started.", ("start_async_task", {"description": "refund-run"})),)),
+    Canned("bg-status", Expect("bg-status", values=("RC-1001",)),
+           (_r("RC-1001 done.", ("list_async_tasks", {})),)),
+    Canned("bg-notified", Expect("bg-notified", values=("RC-1001",)),
+           (Record("Finished: RC-1001.", unprompted=True),)),
     Canned(
         "job-follow-up: the reference after the end",
         _FOLLOW2_E, (Record("Done: VAR-3302.", unprompted=True, started=_AFTER),),

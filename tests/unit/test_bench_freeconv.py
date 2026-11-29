@@ -28,7 +28,7 @@ def test_the_worlds_are_fixed_by_the_seed_and_their_codes_unique() -> None:
 def test_every_need_is_driven_once_or_more_by_the_chat() -> None:
     steps = fc.chat_steps(fc.chat_world(), "react", TODAY)
     driven = {s.need for s in steps if s.need}
-    assert driven == {n for n in fr.NEEDS if not n.startswith(("wf-", "job-", "pf-"))}
+    assert driven == {n for n in fr.NEEDS if not n.startswith(("wf-", "job-", "pf-", "bg-"))}
     # each keyed message is said once: a scripted model answers a message by its words
     texts = [s.text for s in steps]
     assert len(texts) == len(set(texts))
@@ -206,3 +206,15 @@ def test_each_cells_verdicts_are_the_same_run_alone_and_side_by_side(tmp_path: P
     assert all(v is not False for v in found[1].values())
     report = json.loads((tmp_path / "run2").with_suffix(".json").read_text())
     assert [p["exit"] for p in report["processes"]] == [0, 0]
+
+
+def test_each_cell_gets_its_own_job_on_the_proxy_and_its_share_of_the_cap() -> None:
+    assert fc.job_url("http://127.0.0.1:18999/x/v1", "fc-03") == "http://127.0.0.1:18999/fc-03/v1"
+    assert fc.job_of("http://127.0.0.1:18999/fc-pre/v1") == "fc-pre"
+    import argparse
+
+    args = argparse.Namespace(**dict.fromkeys(fc.PASSED), **dict.fromkeys(fc.SWITCHES, False),
+                              messages=None)  # fmt: skip
+    argv = fc.cell_argv(args, "react", "on", 2, Path("o"), Path("p"), True, share=0.25)
+    assert argv[argv.index("--max-usd") + 1] == "0.250000"
+    assert "--only" in argv and argv[argv.index("--only") + 1] == "react:on"
