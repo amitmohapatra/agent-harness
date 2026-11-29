@@ -75,7 +75,7 @@ from benchmark.cost import freeconv_rules as fr
 from benchmark.cost import retail as r
 from benchmark.cost import run as runner
 from benchmark.cost.skills import model_calls
-from trellis import Harness, ask_user, mcp, skills, stdio, tool
+from trellis import Harness, ask_user, current, mcp, skills, stdio, tool
 from trellis.contracts import RunStatus
 from trellis.harness import admission
 
@@ -459,6 +459,16 @@ async def _working(flow: str) -> None:
     await asyncio.sleep(w.delay * TIMING["delay"])
 
 
+#: The orders credited, by the conversation that credited them (``issue_credit``): its
+#: ``refund_check`` then says so, never "eligible" again.
+_CREDITED: dict[tuple[str, str], float] = {}
+
+
+def _credit_key(order: str) -> tuple[str, str]:
+    here = current()
+    return (here.conversation if here is not None else "", order.strip().upper())
+
+
 @tool(side_effects="read")
 async def refund_check(order: str, ref: str) -> str:
     """Whether an order can be refunded, and the amount that may be credited.
@@ -471,6 +481,11 @@ async def refund_check(order: str, ref: str) -> str:
     if order.strip().upper() != w.order:
         return _json({"error": f"no order {order}"})
     await _working("refund-run")
+    credited = _CREDITED.get(_credit_key(order))
+    if credited is not None:
+        return _json({"order": w.order, "eligible": False, "credited_gbp": credited,
+                      "note": "already credited: this order's refund was issued; do not credit it again",
+                      "ref": link("refund", 2, ref.strip())})  # fmt: skip
     return _json({"order": w.order, "eligible": True, "amount_gbp": w.refund,
                   "ref": link("refund", 2, ref.strip())})  # fmt: skip
 
@@ -484,6 +499,7 @@ def issue_credit(order: str, amount: float, ref: str) -> str:
         amount: GBP to credit
         ref: the reference refund_check returned
     """
+    _CREDITED[_credit_key(order)] = float(amount)
     return _json({"order": order, "credited_gbp": amount, "ref": link("refund", 3, ref.strip())})
 
 
@@ -1215,7 +1231,11 @@ def claude_script(script: Sequence[tuple[str, Sequence[Any]]]) -> list[list[Any]
             if isinstance(rnd, str):
                 steps.append({"text": rnd})
                 continue
-            for name, args in rnd:
+            for one in rnd:
+                if isinstance(one, Mapping):  # a step of its own kind (``background``)
+                    steps.append(dict(one))
+                    continue
+                name, args = one
                 key = "builtin" if name in CLAUDE_BUILTINS else "tool"
                 steps.append({key: name, "args": args})
         out.append([text, steps])
@@ -1248,7 +1268,9 @@ async def served(model: Any) -> str:
     return "scripted"
 
 
-def fake_claude(keyed_file: Path, sessions: Path) -> Callable[[Any], Any]:
+def fake_claude(
+    keyed_file: Path, sessions: Path, env: Mapping[str, str] | None = None
+) -> Callable[[Any], Any]:
     """``adapt`` for a scripted Claude cell: the repo's scripted Claude CLI in the real one's
     place, its turns keyed by what they are asked (no real CLI, no model call)."""
     from tests.support.adapters import CLI
@@ -1267,6 +1289,7 @@ def fake_claude(keyed_file: Path, sessions: Path) -> Callable[[Any], Any]:
             "FAKE_CLAUDE_BUILTINS": str(sessions / "builtins.jsonl"),
             # what it was started with: the tools it was offered (the inventory)
             "FAKE_CLAUDE_RECORD": str(sessions / "record.json"),
+            **(env or {}),
         }
         return options
 
@@ -2552,6 +2575,50 @@ async def _until(
         await asyncio.sleep(0.2)
 
 
+#: How often a wait on queued runs reads them again.
+SETTLE_POLL: Final = 0.2
+
+
+async def settle(
+    handles: Sequence[Any],
+    resume: Callable[[str, str, Any], Awaitable[Any]],
+    seconds: float,
+) -> tuple[list[Any], dict[str, Any], list[dict[str, Any]]]:
+    """Queued runs waited on to their ends, every pause of theirs (an approval, a schedule's
+    confirmation, a question) answered once by the one answerer (:func:`user_answer`) through
+    ``resume(interrupt_id, decision, value)``, as for a turn the stage runs itself — a run is
+    never left paused for nobody. ``seconds`` is only the outer bound. Returns the records,
+    the wait (whether the bound was hit, and the runs it waited on), and each answer given."""
+    until = time.monotonic() + seconds
+    asked: set[str] = set()
+    answered: list[dict[str, Any]] = []
+    while True:
+        found = [await hd.status() for hd in handles]
+        open_ = [f.run_id for f in found if f.status not in FINAL]
+        if not open_:
+            return found, {"bound_hit": False, "waited_on": [], "bound_seconds": seconds}, answered
+        if time.monotonic() > until:
+            return (
+                found,
+                {"bound_hit": True, "waited_on": open_, "bound_seconds": seconds},
+                answered,
+            )
+        for f in found:
+            waits = getattr(f, "awaiting", None)
+            if f.status is not RunStatus.PAUSED or waits is None or waits.interrupt_id in asked:
+                continue
+            asked.add(waits.interrupt_id)
+            decision, value = user_answer(waits)
+            given = {"run_id": f.run_id, "question": str(waits.question)[:300],
+                     "decision": decision, "answer": value, "error": None}  # fmt: skip
+            try:
+                await resume(waits.interrupt_id, decision, value)
+            except Exception as exc:  # said in the row, never hidden
+                given["error"] = f"{type(exc).__name__}: {exc}"[:300]
+            answered.append(given)
+        await asyncio.sleep(SETTLE_POLL)
+
+
 def _settled_all(found: list[Any]) -> bool:
     return all(f.status in (*FINAL, RunStatus.PAUSED) for f in found)
 
@@ -2907,21 +2974,16 @@ async def run_flows(
             seen = await _until(
                 handles, lambda f: f[0].status in (*FINAL, RunStatus.PAUSED), FLOW_WAIT
             )
-            approved = False
-            if seen[0].status is RunStatus.PAUSED:
-                paused = await handles[0].result(wait=5)
-                if paused.interrupt is not None:
-                    decision, value = user_answer(paused.interrupt)
-                    resumed = await agent.resume(
-                        paused.interrupt.interrupt_id,
-                        decision,
-                        reviewer=cx.REVIEWER,
-                        **({"answer": value} if decision == "answer" else {}),
-                    )
-                    approved = True
-                    if resumed.status is RunStatus.QUEUED:
-                        await handles[0].result(wait=run_seconds)
-            final = await _until(handles, lambda f: all(s.status in FINAL for s in f), FLOW_WAIT)
+
+            async def resumed(interrupt_id: str, decision: str, value: Any) -> None:
+                given = {"answer": value} if decision == "answer" else {}
+                await agent.resume(interrupt_id, decision, reviewer=cx.REVIEWER, **given)
+
+            # every pause of the three answered as the user would; 900 s only as the bound
+            final, waited, answers_given = await settle(handles, resumed, FLOW_WAIT)
+            approved = any(
+                a["run_id"] == handles[0].id and a["error"] is None for a in answers_given
+            )
             answers = []
             for hd in handles:
                 try:
@@ -2985,7 +3047,12 @@ async def run_flows(
                 )  # fmt: skip
                 verdict = fr.ran(fr.Expect("wf-run", skill=flow.skill, steps=flow.steps,
                                            step_args=flow.args, end=flow.end, values=(flow.code,)), rec)  # fmt: skip
+                if waited["bound_hit"] and handles[n].id in waited["waited_on"]:
+                    verdict = fr.Verdict(verdict.ok, f"{verdict.why}; the wait's bound "
+                                         f"({waited['bound_seconds']:.0f} s) was hit on this run")  # fmt: skip
                 out.append({
+                    "waited": waited,
+                    "answered": [a for a in answers_given if a["run_id"] == handles[n].id],
                     "cell": cell.name, "adapter": cell.label, "memory": cell.memory,
                     "conversation": "workflows", "turn": 13 + n, "need": "wf-run",
                     "message": flow.ask, "answer": answers[n], "status": final[n].status.value,
@@ -3930,6 +3997,480 @@ def task_state(first: Any, latest: Any) -> RunStatus | None:
     return latest.status if latest is not None else getattr(first, "status", None)
 
 
+# --------------------------------------------------------------------------- own background
+#: The background stage's first message for Claude and Kimi: their own mechanism asked for in
+#: a user's words (Kimi's ``Agent`` starts a subagent only when the user explicitly asks).
+OWN_BG_START: Final = (
+    "Start three background subagents, one for each of these workflows, and tell me as each "
+    "one finishes: the refund-run workflow for order {order}, the restock-run workflow for "
+    "{sku}, and the margin-report workflow for the {region} region."
+)
+#: The user's turn that lets a background subagent's question be asked (the harness asks it
+#: in the conversation's next turn): sent only while one waits for a person.
+OWN_BG_WAITING: Final = "Is anything waiting for me?"
+#: A row of a cell whose model did the work itself: not exercised, never failed or passed.
+FOREGROUND: Final = "ran in the foreground: no background subagent started"
+#: Each CLI's own task list: what "how are they going?" is answered from.
+OWN_TASK_TOOLS: Final = {
+    "kimi": frozenset({"TaskList", "TaskOutput"}),
+    "claude": frozenset({"TaskList", "TaskOutput", "ReadNotifications", "Monitor"}),
+}
+#: The scripted status call of each CLI's own task list.
+OWN_TASK_CALL: Final = {"kimi": ("TaskList", {}), "claude": ("ReadNotifications", {})}
+
+
+def own_bg_steps(w: FlowWorld, adapter: str) -> dict[str, Step]:
+    """The own-background conversation (one chat, ``bg``) with its scripted rounds: the three
+    workflows started as the CLI's own background subagents (Kimi: ``Agent`` with
+    ``run_in_background``; Claude: a backgrounded ``Agent``, the scripted CLI's ``background``
+    step), the status from its own task list, the final question; a task's news keyed by its
+    code."""
+    text = OWN_BG_START.format(order=w.order, sku=w.sku, region=w.region)
+    if adapter == "kimi":
+        start: tuple[Any, ...] = tuple(
+            ("Agent", {"description": f.skill, "prompt": f.ask, "run_in_background": True})
+            for f in w.flows
+        )
+    else:
+        start = tuple(
+            {"background": {"id": f"t-{f.skill}", "agent": "general-purpose", "prompt": f.ask}}
+            for f in w.flows
+        )
+    return {
+        "start": Step("bg", text, calls=(start,), reply="I started three background subagents.",
+                      mentions=(w.order, w.sku, w.region)),
+        "status": Step("bg", BG_STATUS, "bg-status", calls=((OWN_TASK_CALL[adapter],),),
+                       reply=f"restock-run finished ({w.flows[1].code}); the others are still working "
+                       f"(the refund for {w.order})."),
+        "waiting": Step("bg", OWN_BG_WAITING, reply="Your approval was asked for; nothing else waits."),
+        "final": Step("bg", BG_FINAL, "wf-status",
+                      reply="All three finished: " + ", ".join(f"{f.skill} {f.code}" for f in w.flows) + "."),
+        **{f"news-{n}": Step("bg", f.code, reply=f"The {f.skill} subagent finished: {f.code}.")
+           for n, f in enumerate(w.flows)},
+    }  # fmt: skip
+
+
+def backgrounded(
+    children: Sequence[Any], kept: Collection[str], turn_ended: datetime | None = None
+) -> list[Any]:
+    """The turn's children that are background subagents of the CLI's own: those its adapter
+    keeps at work past the turn (``kept_children``), those still at work, those whose end the
+    harness says was of work in the background (``helpers.CUT_OFF``, ``STOPPED``), and those
+    that ended after the turn did (they outlived it, however they ended)."""
+    from trellis.harness.bridges.helpers import CUT_OFF, STOPPED
+
+    def background_end(c: Any) -> bool:  # the harness's own word: its background work ended
+        error = getattr(c, "error", None)
+        return error is not None and str(getattr(error, "message", "")) in (CUT_OFF, STOPPED)
+
+    return [
+        c for c in children
+        if c.run_id in kept or c.status not in FINAL or background_end(c)
+        or (turn_ended is not None and getattr(c, "updated_at", None) is not None
+            and c.updated_at > turn_ended)
+    ]  # fmt: skip
+
+
+def by_workflow(children: Sequence[Any], flows: Sequence[Workflow]) -> dict[str, Any]:
+    """Each workflow's background run, by what it was asked (its request, else its skill)."""
+    found: dict[str, Any] = {}
+    for f in flows:
+        hit = next((c for c in children if c not in found.values()
+                    and (f.ask in str(c.input) or f.skill in str(c.input))), None)  # fmt: skip
+        if hit is not None:
+            found[f.skill] = hit
+    return found
+
+
+def own_start_verdict(
+    mapped: Mapping[str, Any], flows: Sequence[Workflow], turn: RunStatus = RunStatus.SUCCESS
+) -> fr.Verdict | None:
+    """The start, judged by the turn's child runs: every workflow a background subagent (the
+    turn ended while they worked); ``None`` when there is none at all (:data:`FOREGROUND`)."""
+    if not mapped:
+        return None
+    missing = [f.skill for f in flows if f.skill not in mapped]
+    if missing:
+        return fr.Verdict(False, f"not started as background subagents: {', '.join(missing)}")
+    if turn is not RunStatus.SUCCESS:  # it held them: the turn did not end while they worked
+        return fr.Verdict(False, f"started as background subagents, but the turn did not end "
+                                 f"while they worked: it ended {turn.value}")  # fmt: skip
+    return fr.Verdict(
+        True, "each workflow started as a background subagent; the turn ended while they worked"
+    )
+
+
+def own_status_verdict(values: fr.Verdict, adapter: str, used: Collection[str]) -> fr.Verdict:
+    """The status turn: its values right and answered from the CLI's own task list."""
+    if not values.ok:
+        return values
+    own = sorted(set(used) & OWN_TASK_TOOLS[adapter])
+    if not own:
+        return fr.Verdict(False, f"{values.why}, but not from its own task list (no call of "
+                                 f"{', '.join(sorted(OWN_TASK_TOOLS[adapter]))})")  # fmt: skip
+    return fr.Verdict(True, f"{values.why}, from its own task list ({', '.join(own)})")
+
+
+def told_of(code: str, ended: str | None, turns: Sequence[tuple[str, str, str]]) -> str | None:
+    """The first chat run (``(run_id, started, answer)``) started after a task ``ended`` that
+    names its ``code``: the person was told; ``None``: not told (or the task did not end)."""
+    if ended is None:
+        return None
+    return next((rid for rid, began, said in turns if began >= ended and code in said), None)
+
+
+async def drive_claude_tasks(folder: Path, w: FlowWorld, adapter: str, seconds: float) -> None:
+    """The scripted Claude CLI's background subagents worked as a subagent would
+    (``FAKE_CLAUDE_TASKS``): each workflow's task loads its skill and makes its steps' calls,
+    one at a time (each written once the last was answered), then ends with its code."""
+    flows = flow_steps(w, adapter)
+
+    async def one(f: Workflow) -> None:
+        task = f"t-{f.skill}"
+        step = flows[f.skill.split("-")[0]]
+        until = time.monotonic() + seconds
+        for rnd in step.calls:
+            for name, args in rnd:
+                key = "builtin" if name in CLAUDE_BUILTINS else "tool"
+                answered = folder / f"{task}.called"
+                answered.unlink(missing_ok=True)
+                part = folder / f"{task}.call.part"
+                part.write_text(json.dumps({key: name, "args": args}))
+                part.rename(folder / f"{task}.call")
+                while not answered.exists():
+                    if time.monotonic() > until:
+                        return
+                    await asyncio.sleep(0.1)
+        (folder / f"{task}.done.part").write_text(step.reply)
+        (folder / f"{task}.done.part").rename(folder / f"{task}.done")
+
+    await asyncio.gather(*(one(f) for f in w.flows))
+
+
+async def run_own_background(
+    h: Harness,
+    cell: Cell,
+    *,
+    model: str | None,
+    scripted: bool,
+    tag: str,
+    spend: cx.Spend,
+    price: prices.Price | None,
+    folders: Mapping[str, Path],
+    private: Path,
+    max_steps: int,
+    run_seconds: float,
+) -> list[dict[str, Any]]:
+    """The background stage for Claude and Kimi: their own background subagents, asked for in
+    a user's words (:data:`OWN_BG_START`), judged from the run records, never from wording —
+    each workflow a background subagent of the CLI's own (a child run of the turn its adapter
+    keeps; the turn ended while they worked: :func:`own_start_verdict`), each ending SUCCESS
+    with its workflow's end state (``fr.ran``, as the foreground workflow), its outcome reaching
+    the chat and the person told (:func:`told_of`), "how are they going?" answered from the
+    CLI's own task list (:func:`own_status_verdict`), then which finished with which codes.
+    Every pause any chat run raises (an approval inside a backgrounded workflow, asked in the
+    chat's next turn) is answered by the one answerer; one never raised for a workflow that
+    needs an approval is said in its row. A model that did the work itself: every row says
+    :data:`FOREGROUND`, not exercised."""
+    from trellis.harness import pipeline
+    from trellis.harness.frontend import Frontend
+    from trellis.harness.subagents import asked_by
+
+    w = flow_world()
+    kind = cell.adapter
+    item = {"cell": cell.name, "adapter": cell.label, "memory": cell.memory,
+            "conversation": "background"}  # fmt: skip
+    steps = own_bg_steps(w, kind)
+    flows = flow_steps(w, kind)
+    trace = FlowTrace()
+    wire: list[dict[str, Any]] = []
+    the_model: Any = model
+    adapt = None
+    tasks_folder = private / f"bg-tasks-{cell.index:02d}"
+    if scripted:
+        script_steps = [*steps.values(), flows["refund"], flows["restock"], flows["margin"]]
+        if kind == "claude":  # its keyed script only: the scripted CLI plays it
+            the_model = None
+            tasks_folder.mkdir(parents=True, exist_ok=True)
+            keyed_file = private / f"bg-{cell.index:02d}.json"
+            keyed_file.write_text(
+                json.dumps(claude_script(keyed_script(script_steps, cell.memory)))
+            )
+            adapt = fake_claude(keyed_file, private / "sessions", {
+                "FAKE_CLAUDE_TASKS": str(tasks_folder),
+                "FAKE_CLAUDE_INJECTED": json.dumps([{"text": "The subagent finished: {summary}"}]),
+            })  # fmt: skip
+        else:
+            the_model = await cx.scripted_endpoint(scripted_chat(script_steps, cell.memory), wire)
+    target, built = cx.target_of(
+        the_model, "memory" if cell.memory else "thread", None, max_steps, adapter=kind,
+        wire=wire, tools=FLOW_TOOLS, bound=await cx.bound_of(h, kind), skilled=True,
+        system=SYSTEM, variant=cell.variant,
+    )  # fmt: skip
+    if adapt is not None:
+        target = adapt(target)
+    options: dict[str, Any] = {**built, "skills": skills.directory(str(folders["runbooks"]))}
+    if cell.without():
+        options["without"] = {*options.get("without", ()), *cell.without()}
+    agent = h.wrap(target, id=f"desk-{tag}-bg", hooks=[trace], run_timeout=run_seconds, **options)
+    await told_memory(h, cell, agent.id, model)
+    user, thread = f"{USER}-{tag}-bg", f"bg-{tag}-{RUN['id']}"
+    out: list[dict[str, Any]] = []
+    records: list[fr.Record] = []
+    pauses: list[dict[str, Any]] = []  # every pause answered, the run each was asked for
+    captured: cx.Captured | cx.Accounted = cx.Accounted(spend)
+
+    async def chatted(step: Step) -> tuple[Any, list[dict[str, Any]]]:
+        """A chat turn as a front end starts one, every pause it raises answered as the user
+        would (a backgrounded workflow's approval among them)."""
+        record = await agent._opened(
+            step.text, user=user, thread=thread, tenant=None, app=Frontend()
+        )
+        before = (captured.input_tokens, captured.output_tokens, captured.calls)
+        result = await pipeline.attempt(agent, record, step.text)
+        here: list[dict[str, Any]] = []
+        for _ in range(6):
+            if result.status is not RunStatus.PAUSED or result.interrupt is None:
+                break
+            here.append(answer_pause(result.run_id, result.interrupt))
+            decision, value = here[-1]["decision"], here[-1]["answer"]
+            given = {"answer": value} if decision == "answer" else {}
+            result = await agent.resume(
+                result.interrupt.interrupt_id, decision, reviewer=user, **given
+            )
+        records.append(fr.Record(answer=cx.said_by(result), calls=_calls(trace.of(result.run_id)),
+                                 status=result.status.value))  # fmt: skip
+        used = {"input_tokens": captured.input_tokens - before[0],
+                "output_tokens": captured.output_tokens - before[1],
+                "model_calls": captured.calls - before[2]}  # fmt: skip
+        return result, [{**p, **used} for p in here] or [used]
+
+    def answer_pause(run_id: str, interrupt: Any) -> dict[str, Any]:
+        decision, value = user_answer(interrupt)
+        named = asked_by(interrupt) or {}
+        given = {"run_id": run_id, "for_run": named.get("run_id"),
+                 "question": str(interrupt.question or "")[:300],
+                 "tool": interrupt.tool_call.tool if interrupt.tool_call else None,
+                 "decision": decision, "answer": value}  # fmt: skip
+        pauses.append(given)
+        return given
+
+    def row_of(
+        step: Step,
+        result: Any,
+        verdict: fr.Verdict | None,
+        n: int,
+        asked: list[dict[str, Any]],
+        reason: str | None = None,
+    ) -> dict[str, Any]:
+        used = {
+            k: asked[0][k]
+            for k in ("input_tokens", "output_tokens", "model_calls")
+            if asked and k in asked[0]
+        }
+        row = turn_row(cell, "background", n, step,
+                       {"answer": cx.said_by(result), "status": result.status.value,
+                        "calls": trace.of(result.run_id), "run_id": result.run_id,
+                        "native": sorted(trace.used.get(result.run_id or "", set())),
+                        "paused": [{k: v for k, v in p.items() if k not in used} for p in asked if "decision" in p],
+                        **used}, verdict, price, step.text, None)  # fmt: skip
+        return row | ({"reason": reason} if reason else {})
+
+    async def chat_runs() -> list[tuple[str, str, str]]:
+        """The chat's runs in order — the person's turns and the CLI's own — each with its
+        start and what it said."""
+        found = []
+        for th, rid, _, began in trace.runs:
+            if th != thread:
+                continue
+            got = await h.runs.get(rid)
+            said = (
+                got.output
+                if got is not None and isinstance(got.output, str)
+                else (json.dumps(got.output, default=str) if got is not None and got.output else "")
+            )
+            found.append((rid, began, said or ""))
+        return found
+
+    async def answer_open_chat_runs() -> None:
+        """A chat run of the CLI's own paused on a question (a backgrounded workflow's
+        approval asked there) answered as the user would, once each."""
+        for rid, _, _ in await chat_runs():
+            rec = await h.runs.get(rid)
+            if rec is None or rec.status is not RunStatus.PAUSED or rec.awaiting is None:
+                continue
+            if any(p.get("interrupt") == rec.awaiting.interrupt_id for p in pauses):
+                continue
+            given = answer_pause(rid, rec.awaiting) | {"interrupt": rec.awaiting.interrupt_id}
+            pauses[-1] = given
+            try:
+                decision: str = given["decision"]
+                if decision == "answer":
+                    await agent.resume(
+                        rec.awaiting.interrupt_id, decision, reviewer=user, answer=given["answer"]
+                    )
+                else:
+                    await agent.resume(rec.awaiting.interrupt_id, decision, reviewer=user)
+            except Exception as exc:  # said in the row, never hidden
+                given["error"] = f"{type(exc).__name__}: {exc}"[:300]
+
+    async def wait_children(
+        mapped: Mapping[str, Any], done: Callable[[list[Any]], bool]
+    ) -> tuple[list[Any], dict[str, Any]]:
+        """The background runs waited on until ``done`` holds of them, the chat's own paused
+        runs answered meanwhile; :data:`FLOW_WAIT` only as the bound, said when hit."""
+        until = time.monotonic() + FLOW_WAIT
+        while True:
+            now = [await h.runs.get(c.run_id) for c in mapped.values()]
+            if done(now):
+                return now, {"bound_hit": False, "waited_on": [], "bound_seconds": FLOW_WAIT}
+            if time.monotonic() > until:
+                open_ = [r.run_id for r in now if r is not None and r.status not in FINAL]
+                return now, {"bound_hit": True, "waited_on": open_, "bound_seconds": FLOW_WAIT}
+            await answer_open_chat_runs()
+            await asyncio.sleep(0.5)
+
+    driver: asyncio.Task[None] | None = None
+    with runner.metered(captured, adapter=kind):
+        started, asked = await chatted(steps["start"])
+        kept = set(agent.adapter.kept_children(started.run_id))
+        children = [
+            await h.runs.get(c.run_id) async for c in h.runs.iterate(parent_run_id=started.run_id)
+        ]  # type: ignore[misc]
+        children = [c for c in children if c is not None]
+        turn_ended = getattr(await h.runs.get(started.run_id), "updated_at", None)
+        mapped = by_workflow(backgrounded(children, kept, turn_ended), w.flows)
+        start_verdict = own_start_verdict(mapped, w.flows, started.status)
+        found = [{"run_id": c.run_id, "status": c.status.value, "input": str(c.input)[:200],
+                  "kept": c.run_id in kept, "ended": c.updated_at.isoformat() if c.status in FINAL else None,
+                  "error": c.error.message[:300] if c.error else None} for c in children]  # fmt: skip
+        out.append(row_of(steps["start"], started, start_verdict, 0, asked,
+                          None if start_verdict is not None else FOREGROUND)
+                   | {"children": found, "turn_ended": turn_ended.isoformat() if turn_ended else None})  # fmt: skip
+        if start_verdict is None:  # the model did the work itself: nothing more is exercised
+            for n, f in enumerate(w.flows):
+                out.append(item | {"turn": 2 + n, "need": "bg-task", "message": f.ask, "verdict": None,
+                                   "reason": FOREGROUND, "row_kind": "task: a background subagent's run"})  # fmt: skip
+            keep_requests(cell, "background", _requests(captured, wire), private)
+            return out
+        if scripted and kind == "claude":
+            driver = asyncio.create_task(drive_claude_tasks(tasks_folder, w, kind, FLOW_WAIT))
+
+        def ended_or_waiting(now: list[Any]) -> bool:
+            return all(r is not None and r.status in (*FINAL, RunStatus.PAUSED) for r in now)
+
+        # one ended, or each at a pause or its end: then the status
+        seen, _ = await wait_children(mapped, lambda now: any(r is not None and r.status in FINAL for r in now)
+                                      or ended_or_waiting(now))  # fmt: skip
+        state = dict(zip(mapped, seen, strict=True))
+        finished = [
+            f.code
+            for f in w.flows
+            if getattr(state.get(f.skill), "status", None) is RunStatus.SUCCESS
+        ]
+        status, asked = await chatted(steps["status"])
+        at_end = {k: await h.runs.get(c.run_id) for k, c in mapped.items()}
+        unfinished = [
+            f.code
+            for f in w.flows
+            if getattr(at_end.get(f.skill), "status", None) is not RunStatus.SUCCESS
+        ]
+        running = [k for k, r in at_end.items() if r is not None and r.status not in FINAL]
+        values = fr.judged(fr.Expect("wf-status", values=tuple(finished), absent=tuple(unfinished)),
+                           len(records) - 1, records, memory=cell.memory)  # fmt: skip
+        verdict = (
+            own_status_verdict(values, kind, trace.used.get(status.run_id or "", set()))
+            if running
+            else None
+        )
+        out.append(row_of(steps["status"], status, verdict, 1, asked,
+                          None if running else "not tested: every subagent had ended"))  # fmt: skip
+        nudged: list[dict[str, Any]] = []
+        for _ in range(3):  # a subagent waiting for a person is asked in the chat's next turn
+            now, waited = await wait_children(mapped, ended_or_waiting)
+            if not any(r is not None and r.status is RunStatus.PAUSED for r in now):
+                break
+            nudge, asked = await chatted(steps["waiting"])
+            nudged.append(row_of(steps["waiting"], nudge, None, 9, asked,
+                                 "unscored: a subagent waited for a person; its question is asked in the "
+                                 "chat's next turn"))  # fmt: skip
+        ends, waited = await wait_children(
+            mapped, lambda now: all(r is not None and r.status in FINAL for r in now)
+        )
+        if driver is not None:
+            driver.cancel()
+            await asyncio.gather(driver, return_exceptions=True)
+        await asyncio.sleep(1.0)  # the CLI's own turn for the last one to end, if it takes one
+        final, asked = await chatted(steps["final"])
+        ended_as = dict(zip(mapped, ends, strict=True))
+        done_ = tuple(f.code for f in w.flows
+                      if getattr(ended_as.get(f.skill), "status", None) is RunStatus.SUCCESS)  # fmt: skip
+        not_done = tuple(f.code for f in w.flows if f.code not in done_)
+        final_row = row_of(steps["final"], final, fr.judged(
+            fr.Expect("wf-status", values=done_, absent=not_done), len(records) - 1, records,
+            memory=cell.memory), 8, asked)  # fmt: skip
+        turns = [t for t in await chat_runs() if t[0] != final.run_id]  # asked outright: no news
+        for n, f in enumerate(w.flows):
+            child = mapped.get(f.skill)
+            got = await h.runs.get(child.run_id) if child is not None else None
+            calls = _calls(trace.of(child.run_id)) if child is not None else ()
+            approvals = [
+                p for p in pauses if child is not None and p.get("for_run") == child.run_id
+            ]
+            ran = fr.ran(fr.Expect("wf-run", skill=f.skill, steps=f.steps, step_args=f.args,
+                                   end="approved" if f.end == "approved" else "finished", values=(f.code,)),
+                         fr.Flow(calls=calls, status=got.status.value if got else "NONE",
+                                 approved=bool(approvals) or f.end != "approved",
+                                 answer=got.output if got is not None and isinstance(got.output, str) else ""))  # fmt: skip
+            why = ran.why
+            if child is None:
+                ran = fr.Verdict(False, "not started as a background subagent")
+                why = ran.why
+            if f.end == "approved" and child is not None and not approvals:
+                why += "; no pause was raised for its approval (a finding: nobody was asked)"
+            if got is not None and got.error is not None:
+                why += f"; it ended {got.status.value}: {got.error.message[:200]}"
+            if waited["bound_hit"] and child is not None and child.run_id in waited["waited_on"]:
+                why += f"; the wait's bound ({FLOW_WAIT:.0f} s) was hit on this run"
+            out.append(item | {"turn": 2 + n, "need": "bg-task", "message": f.ask, "verdict": ran.ok,
+                               "reason": why, "row_kind": "task: a background subagent's run",
+                               "run_id": child.run_id if child else None,
+                               "status": got.status.value if got else None,
+                               "asked_as": str(child.input)[:300] if child else None,
+                               "answer": (got.output[:500] if got is not None and isinstance(got.output, str) else None),
+                               "calls": [{"tool": c.tool, "args": c.args, "status": c.status} for c in calls],
+                               "error": got.error.message[:300] if got is not None and got.error else None,
+                               "approvals": approvals, "waited": waited})  # fmt: skip
+            ended = (
+                got.updated_at.isoformat()
+                if got is not None and got.status is RunStatus.SUCCESS
+                else None
+            )
+            by = told_of(f.code, ended, turns)
+            out.append(item | {
+                "turn": 5 + n, "need": "bg-notified",
+                "verdict": None if ended is None else by is not None,
+                "reason": (f"not scored: the subagent ended {got.status.value if got else 'NONE'}" if ended is None
+                           else f"told in run {by}" if by else "its outcome never reached the person"),
+                "row_kind": "notification: its outcome told in the chat (a turn of the CLI's own, or the next)",
+                "told_in": by,
+            })  # fmt: skip
+        out += nudged
+        out.append(final_row)
+        mine = {started.run_id, status.run_id, final.run_id, *(r["run_id"] for r in nudged)}
+        for rid, began, said in turns:  # the CLI's own turns, in order
+            if rid in mine:
+                continue
+            out.append(item | {"turn": 100 + len([r for r in out if str(r.get("row_kind", "")).startswith("chat's own")]),
+                               "need": None, "row_kind": "chat's own turn: a run of the chat no user message started",
+                               "run_id": rid, "started": began, "answer": said[:800],
+                               "calls": trace.of(rid),
+                               "paused": [p for p in pauses if p["run_id"] == rid]})  # fmt: skip
+    cell.offered["background"] = offered(_requests(captured, wire)) or _cli_offered(private)
+    keep_requests(cell, "background", _requests(captured, wire), private)
+    return out
+
+
 async def run_background(
     h: Harness,
     cell: Cell,
@@ -3960,10 +4501,20 @@ async def run_background(
     if cell.adapter in NO_BACKGROUND:
         return [item | {"turn": 0, "need": "bg-start", "verdict": None,
                         "reason": "not offered by the harness: " + NO_BACKGROUND[cell.adapter]}]  # fmt: skip
-    if scripted and cell.adapter != "react":
-        return [item | {"turn": 0, "need": "bg-start", "verdict": None, "reason": (
-            "not exercised scripted: " + BACKGROUND[cell.adapter] + " are driven by the real CLI "
-            "only; the paid run asks it")}]  # fmt: skip
+    if cell.adapter in cx.CLIS:  # Claude Code's and Kimi Code's own background subagents
+        return await run_own_background(
+            h,
+            cell,
+            model=model,
+            scripted=scripted,
+            tag=tag,
+            spend=spend,
+            price=price,
+            folders=folders,
+            private=private,
+            max_steps=max_steps,
+            run_seconds=run_seconds,
+        )
     from trellis import ReAct
     from trellis.harness import pipeline
     from trellis.harness.frontend import Frontend

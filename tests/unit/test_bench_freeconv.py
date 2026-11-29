@@ -7,6 +7,7 @@ from __future__ import annotations
 import json
 import re
 from pathlib import Path
+from typing import Any
 
 import pytest
 
@@ -589,7 +590,6 @@ def test_each_stage_starts_with_a_fresh_child_run_limit_and_its_rows_say_what_it
     with; each row says the limit the stage found and the limit it ended with."""
     import argparse
     import asyncio
-    from typing import Any
 
     from trellis.harness import admission
 
@@ -704,3 +704,168 @@ def test_a_task_is_followed_to_its_latest_run_and_its_row_names_the_runs_it_repl
     )
     assert fc.task_state(first, done) is fc.RunStatus.SUCCESS
     assert fc.task_state(None, None) is None
+
+
+def test_once_an_order_is_credited_its_refund_check_says_so_in_that_conversation(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """``refund_check`` after ``issue_credit`` in the same conversation says the order was
+    credited, not "eligible" again (a second credit would pay twice); another conversation
+    still finds it eligible."""
+    import asyncio
+    import json as js
+    from types import SimpleNamespace
+
+    monkeypatch.setitem(fc.TIMING, "delay", 0.0)
+    monkeypatch.setattr(fc, "_CREDITED", {})
+    w = fc.flow_world()
+    here = SimpleNamespace(conversation="t1:u:chat-a")
+    monkeypatch.setattr(fc, "current", lambda: here)
+    first = js.loads(asyncio.run(fc.refund_check.fn(w.order, "K-1")))
+    assert first["eligible"] is True
+    fc.issue_credit.fn(w.order, float(w.refund), first["ref"])
+    again = js.loads(asyncio.run(fc.refund_check.fn(w.order, "K-1")))
+    assert again["eligible"] is False and again["credited_gbp"] == float(w.refund)
+    assert "credited" in again["note"]
+    here.conversation = "t1:u:chat-b"
+    assert js.loads(asyncio.run(fc.refund_check.fn(w.order, "K-1")))["eligible"] is True
+
+
+def test_queued_runs_settle_with_every_pause_answered_and_the_bound_says_who_it_waited_on(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """While the stage waits for queued runs, every pause of theirs (an approval, a
+    confirmation, a question) is answered once by the one answerer; the outer bound, when it
+    is hit, says which runs it waited on."""
+    import asyncio
+    from types import SimpleNamespace
+
+    from trellis.harness.asking import Question
+
+    S = fc.RunStatus
+    confirm = Question("Set up this schedule?", options=["confirm", "none"]).interrupt(
+        tenant="t", run_id="run_m"
+    )
+    runs = {
+        "run_r": SimpleNamespace(run_id="run_r", status=S.SUCCESS, awaiting=None),
+        "run_m": SimpleNamespace(run_id="run_m", status=S.PAUSED, awaiting=confirm),
+    }
+    handles = [SimpleNamespace(status=lambda k=k: asyncio.sleep(0, runs[k])) for k in runs]
+    given: list[tuple[str, str, object]] = []
+
+    async def resume(interrupt_id: str, decision: str, value: object) -> None:
+        given.append((interrupt_id, decision, value))
+        runs["run_m"].status, runs["run_m"].awaiting = S.SUCCESS, None
+
+    monkeypatch.setattr(fc, "SETTLE_POLL", 0.0)
+    found, waited, answered = asyncio.run(fc.settle(handles, resume, 5.0))
+    assert [f.status for f in found] == [S.SUCCESS, S.SUCCESS]
+    assert given == [(confirm.interrupt_id, "answer", "confirm")]
+    assert waited == {"bound_hit": False, "waited_on": [], "bound_seconds": 5.0}
+    assert answered[0]["run_id"] == "run_m" and answered[0]["answer"] == "confirm"
+
+    # a run that never ends: the bound is hit, and the row says which run it waited on
+    runs["stuck"] = SimpleNamespace(run_id="run_s", status=S.RUNNING, awaiting=None)
+    handles.append(SimpleNamespace(status=lambda: asyncio.sleep(0, runs["stuck"])))
+    _, waited, _ = asyncio.run(fc.settle(handles, resume, 0.05))
+    assert waited == {"bound_hit": True, "waited_on": ["run_s"], "bound_seconds": 0.05}
+
+
+def test_claude_and_kimi_are_asked_for_their_own_background_subagents_in_a_users_words() -> None:
+    """The background stage's first message asks for the CLI's own mechanism explicitly (Kimi's
+    Agent tool starts a subagent only when the user asks for one); the scripted start uses that
+    mechanism: Kimi's ``Agent`` with ``run_in_background``, Claude's backgrounded ``Agent``."""
+    w = fc.flow_world()
+    for adapter in ("claude", "kimi"):
+        steps = fc.own_bg_steps(w, adapter)
+        assert steps["start"].text.startswith("Start three background subagents, one for each")
+        assert "tell me as each one finishes" in steps["start"].text
+        for word in (w.order, w.sku, w.region):
+            assert word in steps["start"].text
+    (kimi_round,) = fc.own_bg_steps(w, "kimi")["start"].calls
+    assert [(n, a["prompt"], a["run_in_background"]) for n, a in kimi_round] == [
+        ("Agent", f.ask, True) for f in w.flows
+    ]
+    (claude_round,) = fc.own_bg_steps(w, "claude")["start"].calls
+    claude_items: list[Any] = list(claude_round)
+    assert [item["background"]["prompt"] for item in claude_items] == [f.ask for f in w.flows]
+    assert fc.own_bg_steps(w, "kimi")["status"].calls == ((("TaskList", {}),),)
+    # a subagent waiting for a person is asked in the chat's next turn: the user's own nudge
+    assert fc.own_bg_steps(w, "kimi")["waiting"].text == fc.OWN_BG_WAITING
+
+
+def test_own_background_is_judged_from_the_turns_child_runs_never_from_wording() -> None:
+    """Each workflow must be a background subagent of the CLI's own: a child run of the turn
+    the adapter keeps, or one still at work when the turn ended. None at all: the work ran in
+    the foreground — not exercised, never failed or passed. Some: those missing fail."""
+    from types import SimpleNamespace
+
+    S = fc.RunStatus
+    w = fc.flow_world()
+
+    def child(run_id: str, f: Any, status: Any) -> Any:
+        return SimpleNamespace(run_id=run_id, input=f"Run this: {f.ask}", status=status)
+
+    kids = [
+        child("r1", w.flows[0], S.RUNNING),
+        child("r2", w.flows[1], S.SUCCESS),
+        child("r3", w.flows[2], S.PAUSED),
+    ]
+    found = fc.backgrounded(kids, kept={"r2"})
+    assert [c.run_id for c in found] == ["r1", "r2", "r3"]
+    assert fc.backgrounded([child("r9", w.flows[0], S.SUCCESS)], kept=set()) == []
+    # one that ended after the turn did outlived it: a background subagent, however it ended
+    from datetime import UTC, datetime, timedelta
+
+    turn_end = datetime(2026, 11, 29, tzinfo=UTC)
+    late = child("r8", w.flows[0], S.ERROR)
+    late.updated_at = turn_end + timedelta(seconds=1)
+    early = child("r7", w.flows[0], S.SUCCESS)
+    early.updated_at = turn_end - timedelta(seconds=1)
+    assert [c.run_id for c in fc.backgrounded([late, early], set(), turn_end)] == ["r8"]
+    # one whose end the harness says was of work in the background (its process ended first)
+    from trellis.harness.bridges.helpers import CUT_OFF
+
+    cut = child("r6", w.flows[0], S.ERROR)
+    cut.updated_at, cut.error = turn_end, SimpleNamespace(message=CUT_OFF)
+    assert [c.run_id for c in fc.backgrounded([cut], set(), turn_end)] == ["r6"]
+    mapped = fc.by_workflow(found, w.flows)
+    assert {k: c.run_id for k, c in mapped.items()} == {
+        "refund-run": "r1",
+        "restock-run": "r2",
+        "margin-report": "r3",
+    }
+    assert fc.own_start_verdict(mapped, w.flows) == fc.fr.Verdict(
+        True, "each workflow started as a background subagent; the turn ended while they worked"
+    )
+    assert fc.own_start_verdict({}, w.flows) is None
+    held = fc.own_start_verdict(mapped, w.flows, S.TIMEOUT)
+    assert held is not None and not held.ok and "did not end while they worked" in held.why
+    partial = fc.own_start_verdict({"refund-run": kids[0]}, w.flows)
+    assert partial is not None and not partial.ok
+    assert "restock-run" in partial.why and "margin-report" in partial.why
+
+
+def test_own_status_is_answered_from_the_clis_own_task_list() -> None:
+    """ "How are they going?" passes only with the right values and a call of the CLI's own
+    task list (Kimi's TaskList or TaskOutput); right values with no such call fail, saying so."""
+    good = fc.fr.Verdict(True, "every value, none it must not")
+    assert fc.own_status_verdict(good, "kimi", {"TaskList"}).ok
+    v = fc.own_status_verdict(good, "kimi", set())
+    assert not v.ok and "task list" in v.why
+    bad = fc.fr.Verdict(False, "missing ['RC-1']")
+    assert not fc.own_status_verdict(bad, "kimi", {"TaskList"}).ok
+
+
+def test_a_background_outcome_counts_as_told_once_a_chat_turn_after_its_end_names_it() -> None:
+    told = fc.told_of(
+        "RC-7",
+        "2026-11-29T10:00:00+00:00",
+        [
+            ("run_a", "2026-11-29T09:59:00+00:00", "RC-7 done"),  # before the end: not news
+            ("run_b", "2026-11-29T10:00:05+00:00", "the margin report is done"),
+            ("run_c", "2026-11-29T10:00:09+00:00", "Refund finished: RC-7."),
+        ],
+    )
+    assert told == "run_c"
+    assert fc.told_of("RC-7", None, [("run_c", "2026-11-29T10:00:09+00:00", "RC-7")]) is None

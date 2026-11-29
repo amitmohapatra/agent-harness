@@ -736,6 +736,90 @@ Found reading for the owner's question of 29 Nov (what a developer's own agent g
   turn's Kimi process still alive for background work is the first thing to check).
 - Kind: product fault on the Kimi adapter. Test first.
 
+## Background stage, Claude and Kimi on their own adapters, memory off (commit fdc382f, 8 turns with a model call, $0.05), read by hand
+- Asked "run these three in the background and keep me posted", BOTH did the three workflows in
+  the foreground, in the same turn (Claude 10 model calls, Kimi 8). Neither started a background
+  agent of its own. So this run does not show that Claude's or Kimi's own background agents work
+  under the harness: not verified. Not yet read in the saved requests: whether the CLI's own
+  sub-agent tool was offered in these cells.
+- Kimi: all three finished right (RC-7055, RC-1265, RC-9910). Its later "possible double
+  payment" remark comes from the set's world: `refund_check` still says "eligible" after the
+  credit. A fault of the set's tool world, not of the product.
+- The set scored every turn of both cells as failed because it counts the harness's own task
+  tools; for these two adapters the stage needs its own expectations (a set fault).
+
+### F-46 Claude: a call held for approval is left waiting at the end of a turn that ends SUCCESS
+- Seen: refund and margin report finished; the restock's `draft_reorder` did not: "The approval
+  hook blocked draft_reorder ... still waiting for a person's approval, and nothing I have can
+  check that status without retrying the action." The turn ended SUCCESS; two turns later the
+  restock was still "waiting for approval". In the workflow stage the same tool ran unasked on
+  Claude when the restock was a chat of its own.
+- Traced by the check's builder from the CLI's transcript and MCP logs (I checked the code
+  lines): the PRODUCT's fault. While a run is pausing on one call, every other call the model
+  makes (a sibling in the same batch, or one in the paused process's remaining reply) is refused
+  by the PreToolUse hook with the words "Waiting for a person's approval."
+  (`adapters/claude.py:1733-1734`, `steps.settling`, set by `_settled` ~955-965). Nobody is
+  asked about those calls, and on resume only the paused call is made again
+  (`tools/convert/claude.py:4-5`). In the same turn `reorder_quantity` and `schedule_task` got
+  that text beside `issue_credit`'s real pause; the model happened to call them again.
+  `draft_reorder` it did not: no pause was raised for it, it never reached the tool server, and
+  the row shows two pauses only (the credit, the schedule confirmation), both answered.
+- Why not in the workflow stage: there no call was made while a run was pausing.
+- Fix ordered (test first): a call refused because the run pauses on another call says so and
+  says to make it again; the words that a person's approval is awaited stay for calls that
+  really wait. The Kimi path to be checked for the same.
+- Also from that trace: Claude's `Agent` tool and Kimi's `Agent` (with `run_in_background`)
+  WERE offered in these cells; doing the three workflows in the foreground was each model's own
+  choice (Kimi's tool text says not to start a subagent unless the user explicitly asks for one).
+
+## Read from code, not run (29 Nov, late)
+
+- **F-46 fix** is pull request agent-harness#306: a call refused because the run pauses on
+  another call reads "Not run: the run paused on another call, which waits for a person's
+  approval. Make this call again when the run goes on." Scripted tests show it; NOT yet shown
+  with a real model that Claude then makes the call again.
+- **F-47 (unverified): Kimi, a call beside a paused one.** Read by the F-46 job, no test: on
+  Kimi (ACP) a sibling call that needs no approval is never told it waits. `bridge.call` does
+  not check `runtime.pending`, so either the call reaches the tool server before the adapter's
+  cancel lands (`acp.py` ~1605) and RUNS during the pause as a step of the run, or the
+  attempt's end cancels it and it reads "The run ended before this tool finished." A probe
+  with the scripted ACP agent hung and was removed. Needs a test before anything is claimed.
+- **F-48: what the harness changes by default on a developer's own agent** (own-agent audit,
+  read at 05d3389, not run). Beyond governing, journaling and narrowing:
+  - the day is appended to the system message / instructions on every model call
+    (`middleware._dated` ~2238 on a plain `create_agent` or Deep Agents graph;
+    `openai_agents.py` ~1179 on an OpenAI agent);
+  - a tool's text is replaced by the harness's message in every narrowed run; a table of 5
+    rows or more gets the "kept" note; a result over 80,000 characters becomes a stub plus
+    preview where the graph has no `read_file` of its own (Deep Agents keeps its own);
+  - an extra no-tool model call when a reply was cut at the output limit
+    (`answered_in_full` ~2814);
+  - OpenAI: `tool_not_found_behavior="return_error_to_model"` unless the developer set it;
+  - Claude: auto memory off (the team's own env wins), other sessions' inbound messages
+    refused, `/compact` typed by a user is words unless the app passes
+    `verbatim_prompts=False`, tools whose work outlives the query are disallowed;
+  - Kimi: a user's leading `/` is words, never Kimi's `/compact` or `/skill`, with NO opt-out
+    (Claude has one).
+  The framework's own compaction and summarization run before the harness's handler on a
+  graph and before its filters on OpenAI, so they should still run; tests for that are
+  drafted and NOT run.
+- **F-49: two texts overstate what a plain graph lacks.** The wrap warning
+  (`adapters/langgraph.py:720`) says a graph without `middleware()` has no budget stop;
+  `test_hot_paths::test_a_graph_without_model_hooks_spends_its_budget` shows it stops
+  (PARTIAL, tool calls refused); what it lacks is ReAct's answer at the limit. The `h.wrap`
+  docstring (`harness.py` ~280) says every run has the key's MCP tools and the memory tools;
+  a fixed-tools graph does not (`agent.py:1324-1338`).
+- **Runs database audit** (measured on a private PostgreSQL 16, 20,000 synthetic runs):
+  `design/runs-schema-audit.md`. Wrong now: the due-schedule claim cannot use its partial
+  index (sequential scan); unbounded inline JSON (the interrupt, error, metadata, schedule
+  input; the interrupt copied per webhook subscription); a checkpoint link does not protect
+  its objects from a sweep in progress; two finishes of one session can deadlock; a dead
+  index `ix_runs_user`; an artifact upload that crashes between blob and row leaks the
+  object. At scale: the payload sweep walks the whole registry each tick (stops deleting at
+  about 3 M registry rows, by linear estimate); no index leads with
+  `run_resolutions.run_id`; nothing is deleted by default; a heartbeat touches 11 indexes.
+  Partitioning: not needed now for any table. A fix job for the two index faults is running.
+
 ## Spend log
 
 | Step | Cost |
@@ -753,3 +837,4 @@ Found reading for the owner's question of 29 Nov (what a developer's own agent g
 | Background stage, memory off: third run with the corrected driver | $0.12 |
 | Workflow stage, Claude and Kimi on their own adapters, memory off | $0.18 |
 | Long chat stage, Claude and Kimi on their own adapters, memory off | $0.58 |
+| Background stage, Claude and Kimi on their own adapters, memory off | $0.05 |
