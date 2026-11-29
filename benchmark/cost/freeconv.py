@@ -976,7 +976,7 @@ def _one_chat(w: ChatWorld, adapter: str, today: str) -> list[Step]:
         Step(
             "m", f"Every Monday at 9 am, send me the stock level of {w.sku}.", "schedule",
             fr.Expect("schedule", cron=("0", "9", "1")),
-            ((("schedule_task", {"task": f"Send the stock level of {w.sku}", "when": "0 9 * * 1"}),),),
+            ((("schedule_task", {"task": f"Send the stock level of {w.sku}", "when": "0 9 * * 1", "inferred": ["zone"]}),),),
             "Done: every Monday at 9:00 AM.", mentions=(w.sku,),
         ),
         Step(
@@ -1131,7 +1131,13 @@ def as_case(case_id: str, steps: Sequence[Step]) -> cx.Case:
         tier=1,
         turns=tuple(
             cx.Turn(
-                s.text, calls=s.calls, thread=s.thread, ticks=s.ticks, reply=s.reply, user=s.user
+                s.text,
+                calls=s.calls,
+                thread=s.thread,
+                ticks=s.ticks,
+                reply=s.reply,
+                user=s.user,
+                confirm=True,
             )
             for s in steps
         ),
@@ -1425,6 +1431,33 @@ class FigureChecks(logging.Handler):
                 FIGURE_CHECKS[found[1]] = FIGURE_CHECKS.get(found[1], 0) + int(found[2])
 
 
+def _verdict_of(row: Mapping[str, Any], verdict: fr.Verdict | None) -> dict[str, Any]:
+    """A turn's verdict, unless its run was left waiting on a question: that is the set's
+    fault (it did not answer as the user would), never the cell's."""
+    if row.get("status") == "PAUSED" and verdict is not None:
+        asked = (row.get("paused") or [{}])[-1].get("question") or "a question"
+        return {"verdict": None, "reason": f"not answered by the set: the run waits on {asked!r}"}
+    return {
+        "verdict": None if verdict is None else verdict.ok,
+        "reason": None if verdict is None else verdict.why,
+    }
+
+
+def _memory_context(memory: bool, warnings: Sequence[Mapping[str, Any]]) -> str | None:
+    """Whether memory's context reached the run: ``missing`` (memory_unavailable), ``partial``
+    (memory_partial), else ``arrived``; memory off: ``None``."""
+    if not memory:
+        return None
+    codes = {str(w.get("code")) for w in warnings}
+    return (
+        "missing"
+        if "memory_unavailable" in codes
+        else "partial"
+        if "memory_partial" in codes
+        else "arrived"
+    )
+
+
 def turn_row(
     cell: Cell,
     conversation: str,
@@ -1451,10 +1484,16 @@ def turn_row(
         "answer": row.get("answer"),
         "status": row.get("status"),
         "error": row.get("error"),
-        "calls": [{"tool": c["tool"], "args": c.get("args"), "status": c.get("status")} for c in row.get("calls") or ()],
+        "calls": [{"tool": c["tool"], "args": c.get("args"), "status": c.get("status"),
+                   "started": c.get("started"), "seconds": c.get("seconds")} for c in row.get("calls") or ()],
+        "tool_seconds": round(sum(float(c.get("seconds") or 0) for c in row.get("calls") or ()), 3),
         "native": list(row.get("native") or ()),
-        "verdict": None if verdict is None else verdict.ok,
-        "reason": None if verdict is None else verdict.why,
+        # what the run paused on, and how the set answered it (as the user would)
+        "paused": list(row.get("paused") or ()),
+        # every warning the run gave; whether memory's context arrived (memory on)
+        "warnings": list(row.get("warnings") or ()),
+        "memory_context": _memory_context(cell.memory, row.get("warnings") or ()),
+        **_verdict_of(row, verdict),
         "input_tokens": row.get("input_tokens", 0),
         "output_tokens": row.get("output_tokens", 0),
         "cached_tokens": row.get("cached_tokens", 0),
@@ -1542,6 +1581,7 @@ async def run_chat(
     limit: int | None,
     simulator: Simulator,
     preload_store: bool = True,
+    needs: frozenset[str] | None = None,
 ) -> list[dict[str, Any]]:
     """The chat conversation on one cell, scored (``preload_store`` false: a memory-on cell's
     user is not loaded first: its store is empty, or one loaded before, ``--tag``)."""
@@ -1555,6 +1595,8 @@ async def run_chat(
     ]
     if limit is not None:
         steps = pilot_steps(steps, limit)
+    if needs is not None:  # a short chat of those turns alone (none of them asks of another)
+        steps = [s for s in steps if s.need in needs]
     case = as_case("desk-chat", steps)
     adapt = None
     the_model: Any = model
@@ -1577,6 +1619,7 @@ async def run_chat(
             wait=PRELOAD_WAIT,
         )
     trace = cx.Trace()
+    await told_memory(h, cell, f"desk-{tag}-chat", None if scripted else model)
     naming = scripted_ids() if scripted else contextlib.nullcontext()
     with naming:
         found, requests = await cx.run_case(
@@ -1607,7 +1650,7 @@ async def run_chat(
         out.append(
             turn_row(
                 cell,
-                "chat",
+                "chat" if needs is None else "schedules",
                 n,
                 step,
                 row,
@@ -1617,6 +1660,7 @@ async def run_chat(
                 sent[n][1] if limit is None else None,
             )
             | sized(requests, n)
+            | model_time(requests, n)
             | asked_about(step, records)
             | attached(row.get("pushed_context"), needed(step))
         )
@@ -1688,6 +1732,62 @@ def scripted_ids() -> Iterator[None]:
         sched._own = own  # type: ignore[assignment]
 
 
+def model_time(requests: Sequence[Mapping[str, Any]], turn: int) -> dict[str, Any]:
+    """The seconds a turn's model calls took (each call's own latency, summed), and how many
+    of the chat's earlier user turns its requests carried (the most of any), where its
+    requests are seen."""
+    mine = [q for q in requests if q.get("turn") == turn]
+    timed = [q for q in mine if q.get("seconds") is not None]
+    return {
+        "model_seconds": round(sum(float(q["seconds"]) for q in timed), 3) if timed else None,
+        "earlier_user_turns": max((earlier_turns(q) for q in mine), default=None),
+    }
+
+
+def earlier_turns(request: Mapping[str, Any]) -> int:
+    """How many of the chat's earlier user turns a request carries: its user messages less
+    the turn's own (a task's news counts as one)."""
+    said = [
+        m
+        for m in request.get("messages") or ()
+        if isinstance(m, Mapping) and m.get("role") == "user"
+    ]
+    return max(0, len(said) - 1)
+
+
+def latency(rows: Sequence[Mapping[str, Any]]) -> dict[str, Any]:
+    """Per adapter and memory mode, over the turns with a model call: the median and 90th
+    percentile seconds a turn, model calls a turn, input tokens a model call, and the share of
+    the turns' time in tools and in the model (the model's where its calls are seen)."""
+    groups: dict[str, list[Mapping[str, Any]]] = {}
+    for row in rows:
+        if row.get("model_calls") and row.get("seconds") is not None:
+            key = f"{row['adapter']}/memory-{'on' if row['memory'] else 'off'}"
+            groups.setdefault(key, []).append(row)
+
+    def pct(values: list[float], q: float) -> float | None:
+        if not values:
+            return None
+        ordered = sorted(values)
+        return round(ordered[min(len(ordered) - 1, round(q * (len(ordered) - 1)))], 2)
+
+    found = {}
+    for key, sel in sorted(groups.items()):
+        seconds = [float(r["seconds"]) for r in sel]
+        total = sum(seconds) or 1.0
+        seen = [r for r in sel if r.get("model_seconds") is not None]
+        found[key] = {
+            "turns": len(sel), "median_s": pct(seconds, 0.5), "p90_s": pct(seconds, 0.9),
+            "model_calls_a_turn": round(sum(int(r["model_calls"]) for r in sel) / len(sel), 2),
+            "input_tokens_a_call": round(sum(int(r.get("input_tokens") or 0) for r in sel)
+                                         / max(1, sum(int(r["model_calls"]) for r in sel))),
+            "tools_share": round(sum(float(r.get("tool_seconds") or 0) for r in sel) / total, 3),
+            "model_share": round(sum(float(r["model_seconds"]) for r in seen)
+                                 / (sum(float(r["seconds"]) for r in seen) or 1.0), 3) if seen else None,
+        }  # fmt: skip
+    return found
+
+
 def keep_requests(
     cell: Cell, conversation: str, requests: Sequence[Mapping[str, Any]], private: Path
 ) -> Path:
@@ -1701,10 +1801,11 @@ def keep_requests(
     path = folder / f"{cell.label}-memory-{'on' if cell.memory else 'off'}.{conversation}.jsonl"
     with path.open("w") as fh:
         for n, q in enumerate(requests):
-            line = {k: v for k, v in q.items() if k != "tools"}
+            line = {k: v for k, v in q.items() if k != "tools" and not k.startswith("_")}
             tools = q.get("tools") or []
             line["tools"] = [_tool_name(t) for t in tools] if isinstance(tools, list) else tools
             line["n"] = n
+            line["earlier_user_turns"] = earlier_turns(q)
             fh.write(json.dumps(line, default=str, separators=(",", ":")) + "\n")
     return path
 
@@ -1747,7 +1848,7 @@ def keep_request(
     file of the cell's own under the runner's folder. A CLI calling its model itself (Claude
     Code) sends what no one here sees: its file holds what the CLI was started with and told
     on its latest turn (system prompt, tools, prompt, the context its hook added)."""
-    turn = next(n for n, s in enumerate(steps) if s.need == "tool-now")
+    turn = next((n for n, s in enumerate(steps) if s.need == "tool-now"), 0)
     asked = [q for q in requests if q.get("turn") == turn]
     folder = private / "requests"
     folder.mkdir(parents=True, exist_ok=True)
@@ -1932,6 +2033,29 @@ async def stilled(
             "settled": covered and time.monotonic() - still_since >= quiet}  # fmt: skip
 
 
+#: What telling memory each agent's endpoint gave, by agent id (for the cell's report).
+TOLD: dict[str, str] = {}
+
+
+async def told_memory(h: Harness, cell: Cell, agent_id: str, model: str | None) -> None:
+    """Memory told the agent's model endpoint with its model named, before the agent's first
+    run (memory on, a real model): the harness tells it with no model for an adapter that
+    calls its model itself until a run names one, and an endpoint whose model list cannot be
+    read (the metering proxy answers ``GET /v1/models`` with 400) is refused with no model to
+    try; named, memory checks it with one short completion. What it said is kept (``TOLD``)."""
+    if not cell.memory or model is None or h.memory is None or agent_id in TOLD:
+        return
+    endpoint = h.model_gateway.endpoint(model)
+    if endpoint is None:
+        TOLD[agent_id] = "no endpoint to tell"
+        return
+    try:
+        await h.memory.scoped(await h._tenant(None), agent_id).register_endpoint(endpoint)
+        TOLD[agent_id] = "stored"
+    except Exception as exc:  # refused or not taken: said in the report, the run goes on
+        TOLD[agent_id] = f"{type(exc).__name__}: {exc}"[:300]
+
+
 def job_of(base: str) -> str:
     """The metering proxy's job a base URL names (its first path part)."""
     from urllib.parse import urlsplit
@@ -2076,6 +2200,7 @@ async def run_long(
             keyed = private / f"long-{cell.index:02d}.json"
             keyed.write_text(json.dumps(claude_script(keyed_script(steps, cell.memory))))
             adapt = fake_claude(keyed, private / "sessions")
+    await told_memory(h, cell, f"desk-{tag}-long", None if scripted else model)
     found, requests = await cx.run_case(
         h, case, model=the_model, history="memory" if cell.memory else "thread", window=None,
         max_steps=max_steps, run_seconds=run_seconds, spend=spend, tag=tag, adapter=cell.adapter,
@@ -2348,6 +2473,7 @@ async def run_long_flow(
     agent = h.wrap(
         target, id=f"desk-{tag}-count", hooks=[trace], run_timeout=run_seconds, **options
     )
+    await told_memory(h, cell, agent.id, model)
     user, thread = f"{USER}-{tag}-count", f"lw-{tag}-{RUN['id']}"
     captured: cx.Captured | cx.Accounted = (
         cx.Captured(spend) if kind in runner.LANGCHAIN_ADAPTERS else cx.Accounted(spend)
@@ -2473,6 +2599,7 @@ async def run_flows(
     agent = h.wrap(
         target, id=f"desk-{tag}-flows", hooks=[trace], run_timeout=run_seconds, **options
     )
+    await told_memory(h, cell, agent.id, model)
     user = f"{USER}-{tag}-flows"
     captured: cx.Captured | cx.Accounted = (
         cx.Captured(spend) if kind in runner.LANGCHAIN_ADAPTERS else cx.Accounted(spend)
@@ -3306,6 +3433,7 @@ async def run_platform(
     if cell.without():
         options["without"] = {*options.get("without", ()), *cell.without()}
     agent = h.wrap(target, id=f"desk-{tag}-pf", hooks=[trace], run_timeout=run_seconds, **options)
+    await told_memory(h, cell, agent.id, model)
     captured: cx.Captured | cx.Accounted = (
         cx.Captured(spend) if kind in runner.LANGCHAIN_ADAPTERS else cx.Accounted(spend)
     )
@@ -3618,6 +3746,8 @@ async def run_background(
     )
     options: dict[str, Any] = {"without": cell.without()} if cell.without() else {}
     agent = h.wrap(target, id=f"desk-{tag}-bg", hooks=[trace], run_timeout=run_seconds, **options)
+    await told_memory(h, cell, agent.id, model)
+    await told_memory(h, cell, runner_agent.id, model)
     user, thread = f"{USER}-{tag}-bg", f"bg-{tag}-{RUN['id']}"
     out: list[dict[str, Any]] = []
     records: list[fr.Record] = []
@@ -4196,6 +4326,12 @@ def markdown(report: Mapping[str, Any]) -> str:
         "Every finding (root cause, evidence, cost): docs/eval/free-conversation-findings.md.",
         f"Turns the figure check asked again: {s.get('asked_again', {}).get('turns', 0)} of "
         f"{s.get('asked_again', {}).get('of', 0)} with a model call.", "",
+        "## Time and tokens", "",
+        "| adapter / memory | turns | median s | p90 s | model calls a turn | input tokens a call | tools share | model share |",
+        "|---|---|---|---|---|---|---|---|",
+        *(f"| {k} | {v['turns']} | {v['median_s']} | {v['p90_s']} | {v['model_calls_a_turn']} | "
+          f"{v['input_tokens_a_call']} | {v['tools_share']} | {v['model_share']} |"
+          for k, v in report.get("latency", {}).items()), "",
         "## What a deployment must know", "",
         *(f"- {note}" for note in DEPLOYMENT_NOTES), "",
         "Memory at the chat's start: " + ("; ".join(f"{c['cell']}: {c['preload']}" for c in report["cells"]
@@ -4268,6 +4404,13 @@ async def _cell_work(
             run_seconds=args.timeout, limit=3 if args.pilot else None, simulator=simulator,
             preload_store=not args.no_preload,
         )  # fmt: skip
+    if "schedules" in stages:  # the schedule's turns alone, as a short chat
+        found += await run_chat(
+            h, cell, model=args.model, scripted=args.scripted, tag=tag, spend=spend,
+            price=price, folders=folders, private=private, max_steps=args.max_steps,
+            run_seconds=args.timeout, limit=None, simulator=simulator, preload_store=False,
+            needs=SCHEDULE_NEEDS,
+        )  # fmt: skip
     if "long" in stages:
         found += await run_long(
             h, cell, model=args.model, scripted=args.scripted, tag=tag, spend=spend,
@@ -4319,9 +4462,14 @@ def at_step_limit(result: Any) -> bool:
 ONLY: Final = {
     "chat_only": "chat", "flows_only": "flows", "background_only": "background",
     "platform_only": "platform", "long_only": "long", "long_flow_only": "long-flow",
+    "schedules_only": "schedules",
 }  # fmt: skip
+#: The chat's schedule turns: made (and confirmed), moved, all shown, a one-off.
+SCHEDULE_NEEDS: Final = frozenset(
+    {"schedule", "schedule-moved", "schedules-shown", "schedule-once"}
+)
 #: The stages in the order a cell runs them.
-STAGES: Final = ("chat", "long", "platform", "background", "long-flow", "flows")
+STAGES: Final = ("chat", "schedules", "long", "platform", "background", "long-flow", "flows")
 
 
 def stages_of(args: argparse.Namespace) -> list[str]:
@@ -4331,7 +4479,10 @@ def stages_of(args: argparse.Namespace) -> list[str]:
     if getattr(args, "long_chat", False) and given:
         given.add("long")  # --long-chat adds it to whatever else is asked
     if not given:
-        given = set(STAGES) - (set() if getattr(args, "long_chat", False) else {"long"})
+        # the schedules' short chat is the chat's own turns: asked for alone only
+        given = (
+            set(STAGES) - {"schedules"} - (set() if getattr(args, "long_chat", False) else {"long"})
+        )
     return [s for s in STAGES if s in given]
 
 
@@ -4477,7 +4628,8 @@ async def bench(args: argparse.Namespace) -> dict[str, Any]:
             folders_report[cell.name] = listed(cell.root, every)
             done.append({"cell": cell.name, "started": cell.started, "error": cell.error,
                          "seconds": cell.seconds, "offered": cell.offered,
-                         "started_with": started_with, "tag": tag, "preload": preload_note})  # fmt: skip
+                         "started_with": started_with, "tag": tag, "preload": preload_note,
+                         "memory_told": dict(TOLD)})  # fmt: skip
             args.progress(f"{cell.name:<24} {sum(bool(r.get('verdict')) for r in found)}/"
                           f"{sum(r.get('verdict') is not None for r in found)} {cell.seconds}s ${spend.usd:.4f}"
                           + (f"  {cell.error}" if cell.error else ""))  # fmt: skip
@@ -4526,6 +4678,7 @@ SWITCHES: Final = (
     "flows_only",
     "background_only",
     "long_flow_only",
+    "schedules_only",
     "platform_only",
     "long_chat",
     "long_only",
@@ -4640,6 +4793,8 @@ async def launched(args: argparse.Namespace) -> dict[str, Any]:
     cells = cells_of(adapters, modes)
     flow_cells = pilot_flow_cells(cells) if args.pilot else set(cells)
     gate = asyncio.Semaphore(max(1, args.parallel))
+    # memory-on cells share the one memory service: at most this many of them at once
+    gate_on = asyncio.Semaphore(max(1, getattr(args, "parallel_memory", None) or args.parallel))
     measured: list[dict[str, Any]] = []
     share = None if args.max_usd is None else args.max_usd / len(cells)  # the total, shared
     if not args.scripted:
@@ -4660,7 +4815,7 @@ async def launched(args: argparse.Namespace) -> dict[str, Any]:
             env["LLM_BASE_URL"] = job_url(
                 os.environ.get("LLM_BASE_URL", ""), f"{args.jobs}-{index + 1:02d}"
             )
-        async with gate:
+        async with gate_on if mode == "on" else contextlib.nullcontext(), gate:
             if stopped:  # the run was stopped: a leak elsewhere
                 measured.append({"cell": f"{label}/memory-{mode}", "index": index, "exit": None,
                                  "seconds": 0, "peak_rss_mb": 0, "written_mb": 0, "not_started": stopped[0]})  # fmt: skip
@@ -4771,6 +4926,7 @@ def merged(out: Path, cells_dir: Path, count: int, measured: list[dict[str, Any]
         "scorer": {"rejected": f"{rejected[0]} of {rejected[1]}", "accepted": f"{accepted[0]} of {accepted[1]}"},
         "cells": sorted(done, key=lambda c: c["cell"]), "processes": sorted(measured, key=lambda m: m["index"]),
         "summary": summary(rows), "sizes": sizes(rows), "owner": owner_report(rows, done),
+        "latency": latency(rows),
         "stopped": list(stopped),
         "spend": spend_table(rows, measured, args.jobs, os.environ.get("LLM_BASE_URL", "")),
     }  # fmt: skip
@@ -4811,6 +4967,11 @@ def arguments(argv: Sequence[str] | None = None) -> argparse.Namespace:
         "--long-flow-only",
         action="store_true",
         help="the 24-step workflow in one run only (stage 5)",
+    )
+    p.add_argument(
+        "--schedules-only",
+        action="store_true",
+        help="the chat's schedule turns alone (made and confirmed, moved, all shown, a one-off)",
     )
     p.add_argument("--platform-only", action="store_true", help="the platform turns only (stage 6)")
     p.add_argument("--long-only", action="store_true", help="the very long chat only (stage 7)")
@@ -4862,6 +5023,12 @@ def arguments(argv: Sequence[str] | None = None) -> argparse.Namespace:
         type=int,
         default=1,
         help="cells side by side, each a process of its own (1: one after another)",
+    )
+    p.add_argument(
+        "--parallel-memory",
+        type=int,
+        default=None,
+        help="of those, memory-on cells at once (the memory service is one; default: --parallel)",
     )
     p.add_argument("--only", default=None, help=argparse.SUPPRESS)  # a cell's own process
     p.add_argument("--index", type=int, default=0, help=argparse.SUPPRESS)
@@ -4934,6 +5101,7 @@ def rebuilt(out: Path) -> dict[str, Any]:
         "summary": summary(rows),
         "sizes": sizes(rows),
         "owner": owner_report(rows, report["cells"]),
+        "latency": latency(rows),
     }
     out.with_suffix(".json").write_text(json.dumps(report, indent=2, default=str))
     out.with_suffix(".md").write_text(markdown(report) + owner_markdown(report["owner"]))

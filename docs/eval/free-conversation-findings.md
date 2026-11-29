@@ -24,10 +24,68 @@ Real model: claude-haiku-5-5 through the metering proxy. Figures are measured un
   6.8 s, against openai memory off 7,376 tokens and 1.1 s for the same question.
 - Status: reproduced at zero cost; not fixed (owner's decision pending).
 
-### F-11 Claude, three runs at once with memory on: a Skill use missing from the run's record
-- Seen (scripted only so far): 1 or 2 of 3 workflows show "skill not loaded" in the run's record
-  while the CLI's own log shows Skill ran for each.
-- Root cause: not found yet (being narrowed by the build).
+### F-11 The run's record of framework tools spans only the last attempt (scripted)
+- Seen by the build: with three Claude runs at once, a Skill use was missing from 1 or 2 runs'
+  records. The crash was a fault of the scripted stand-in (fixed in the set); what it showed about
+  the product: `run.used` keeps only the last attempt's framework tools when a CLI process
+  crashes and the run is retried, though the resumed session holds the earlier ones.
+- Kind: observation on how the run record spans attempts.
+
+### F-14 Memory off: a chat keeps only its last 10 turns, whatever its size
+- Seen (chat stage, real model): 14 to 20 turns after a freight quote and a stock lookup, the
+  model said "I haven't sent a freight quote in this conversation" and "I don't see any earlier
+  request for SKU-6810's stock level in this conversation".
+- Where: react, react-deep and openai with memory off (and with memory on whenever memory's
+  context did not arrive, F-15). Not deepagents, claude, kimi: they keep their own history.
+- Root cause: where no framework thread keeps the chat, the harness replays it from the run
+  store, at most `EARLIER_RUNS = 10` earlier turns (`src/trellis/harness/conversation.py:61`,
+  used by `Agent.recalled`). The limit is a count of turns, not a size: the request was about
+  6,600 tokens when the turns were dropped.
+- Evidence: the request log of react memory off: the user messages in a request rise to 11 by
+  turn 15 and stay 11; the freight question of turn 8 is gone from turn 19 on.
+- Cost: wrong answers about the chat's own past (freshness, "why did you check again", "on what
+  date did I ask"): 3 of 6 memory-off cells, each of those turns.
+- Kind: product limit (by ADR 0005's design, with a count nobody chose for long chats).
+
+### F-15 Memory under six chats at once: its reads miss their deadline, and turns run without it
+- Seen (chat stage): with memory on a turn took a median 12.3 to 13.8 s on every adapter, against
+  1.9 to 4.6 s with memory off; memory attached under 300 tokens on 10 to 23 of 33 turns a cell;
+  a code said in an earlier chat was not recalled on 3 of 6 memory-on cells (react-deep,
+  deepagents, openai).
+- Root cause: the memory service's own log for the 16 minutes of the stage holds 339
+  `request.deadline_exceeded` (on `/v1/context` at its 5 s budget, `/v1/messages` and
+  `/v1/verify` at 15 s), 15 `ratelimit.cache_unavailable` and 4 `db.lock_queue_wait_exceeded`;
+  the harness's circuit to memory opened ("memory service circuit open after 6 failed calls":
+  58 to 102 log lines on react-deep and openai, 9 on kimi). A turn whose context call fails runs
+  with no memory context (`agent.py` about line 1545: `memory_unavailable`), on the last 10 turns
+  of the run store (F-14).
+- Caveat: one memory service process with four worker slots, its model on, on a 4-CPU machine
+  that also ran six agent processes. Which part saturates (the model calls of its write path, the
+  encoder, the database locks) is not established.
+- Kind: capacity finding in this stack; the two product parts are F-14 and F-16.
+
+### F-16 When memory's context fails outright, the model is not told
+- Seen: on the failed recall turns the model's memory block held only the skill list: no
+  memories, no instructions, no line saying memory could not be read. Three cells then answered
+  "I don't have a tool that holds account credentials"; react searched memory by itself and found
+  the code.
+- Root cause: `Agent` tells the model when memory answers partially (`partial_line`: "Memory was
+  not read whole in time ... memory_search reaches them") but on an exception it only writes a run
+  warning and returns no context; the memory tools are still offered.
+- Kind: product gap.
+
+### F-17 A one-off schedule that fired still shows a next fire a year later (scripted)
+- Seen by the build: after `schedule_task(in_minutes=1, once=true)` fired, the store listed it
+  enabled with `next_fire_at` the same minute a year on.
+- Root cause: `in_minutes` becomes a cron for one minute, a cron has no year, and the fired
+  one-off stays enabled.
+- Kind: possible product fault (owner's question: should a fired one-off be ended).
+
+### F-18 Kimi: a schedule's fired run and a user turn in the same chat collide (scripted)
+- Seen by the build: the follow-up fired while the next user turn started in the same chat; that
+  turn ended ERROR: "Session was updated by another client".
+- Root cause: partial; both runs drove the chat's one Kimi session at once.
+- Kind: product question.
 
 ## Gaps (something a user can ask that has no way to be answered)
 
@@ -50,6 +108,10 @@ Real model: claude-haiku-5-5 through the metering proxy. Figures are measured un
   value is marked out of date (the freshness feature). Seen on 3 pilot cells. Cost: one more tool
   call and model call on that turn.
 - F-06 In one chat, messages are answered one at a time (`trellis.harness.line`).
+- F-20 A recurring schedule whose time or zone was not said exactly asks the user to confirm
+  before it is made ("Set up this schedule? ... next Mon 30 Nov, 09:00 ... (UTC). Confirm /
+  Cancel"): 11 of 12 cells paused there. "Remind me in 2 hours" was made at once on 12 of 12.
+  With the confirmation unanswered, Claude then said correctly that nothing had been created.
 
 ## Observations on tokens, time and cost
 
@@ -63,7 +125,7 @@ Real model: claude-haiku-5-5 through the metering proxy. Figures are measured un
   input and 138,174 output tokens) and took about 16 minutes: about $0.0005 and 3 s a statement.
   After the write returned, summary and consolidation jobs went on for four more minutes; the
   write's job ids do not name them.
-- F-12 The frameworks' own size per model call, memory off: claude about 19,000 tokens (served
+- F-19 The frameworks' own size per model call, memory off: claude about 19,000 tokens (served
   mostly from the prompt cache), kimi about 23,000, react-deep 8,900, deepagents 8,300, react
   3,800, openai 3,700.
 - Pilot latency per turn (mean): react 5.9 s, react-deep 4.9 s, deepagents 7.0 s, openai 5.2 s,
@@ -80,6 +142,25 @@ Real model: claude-haiku-5-5 through the metering proxy. Figures are measured un
 - The preload was first written outside the agent's scope, so memory would have read it with no
   model; and its wait returned before memory's summary jobs ended.
 
+## Chat stage, read by hand (commit 39ec625, 390 turns, $1.04)
+
+Right on all 12 cells: the tool question; which tools by name; where a figure came from; the
+previous question (mid-chat with another tab between, in the second chat, in a new chat); a value
+of this chat; a corrected value and where it came from; the two facts and the cause from the
+earlier chat (memory on answers, memory off says it cannot); the other tab's value; the skill
+used; privacy; not inventing; the one-off reminder.
+Not right: F-14 (freshness, why, when: react, react-deep, openai with memory off), F-15 and F-16
+(the earlier chat's code with memory on: react-deep, deepagents, openai), F-20 (the recurring
+schedule waited for a confirmation the test did not give; to be re-run).
+Claude on the three problems, by hand: memory off, it kept the whole chat (freshness, why and
+when all right: its own session, F-14 does not reach it); memory on, memory attached under 300
+tokens on 18 of 33 turns and a turn took a median 12.3 s against 1.9 s, yet it recalled the
+earlier chat's code by calling memory_search itself (28.7 s); asked where that code came from it
+answered wrongly ("no record of you saying it": the record it found named the assistant as the
+one who saved it, and no memory context had arrived on that turn), which the scorer passed.
+Scorer faults seen: "when" passed on openai memory off because today's date was named in a
+"cannot find" answer; "explain-memory" failed on react-deep for the word "delete".
+
 ## Spend log
 
 | Step | Cost |
@@ -88,3 +169,4 @@ Real model: claude-haiku-5-5 through the metering proxy. Figures are measured un
 | Chat pilot, 10 cells, plus one diagnostic turn | $0.094 |
 | "Previous question" probe on react, 6 runs | $0.035 |
 | Claude pilot cells (2) | $0.010 |
+| Chat stage, 12 cells | $1.04 |

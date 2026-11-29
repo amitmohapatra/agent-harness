@@ -318,7 +318,8 @@ def test_each_stage_runs_alone_by_its_own_flag() -> None:
         return fc.stages_of(argparse.Namespace(**given))
 
     assert run() == ["chat", "platform", "background", "long-flow", "flows"]
-    assert run("long_chat") == list(fc.STAGES)
+    assert run("long_chat") == [s for s in fc.STAGES if s != "schedules"]
+    assert run("schedules_only") == ["schedules"]
     assert run("chat_only") == ["chat"]
     assert run("flows_only") == ["flows"] and run("background_only") == ["background"]
     assert run("platform_only") == ["platform"] and run("long_only") == ["long"]
@@ -365,3 +366,29 @@ def test_the_long_workflow_is_24_chained_steps_whose_code_needs_every_one_once()
     steps = fc.long_flow_steps(lf, "react")
     assert len(steps["run"].calls) == 25  # the skill, then each step
     assert "24" in steps["tools"].reply and "post_count" in steps["approval"].reply
+
+
+def test_time_and_tokens_are_kept_per_call_and_summed_per_adapter() -> None:
+    rows = [
+        {"adapter": "react", "memory": True, "model_calls": 2, "seconds": 4.0, "input_tokens": 3000,
+         "tool_seconds": 1.0, "model_seconds": 2.5},
+        {"adapter": "react", "memory": True, "model_calls": 4, "seconds": 8.0, "input_tokens": 9000,
+         "tool_seconds": 3.0, "model_seconds": 4.0},
+        {"adapter": "claude", "memory": False, "model_calls": 1, "seconds": 2.0, "input_tokens": 100,
+         "tool_seconds": 0.5, "model_seconds": None},
+        {"adapter": "react", "memory": True, "model_calls": 0, "seconds": 0.1},  # no call: left out
+    ]  # fmt: skip
+    found = fc.latency(rows)
+    react = found["react/memory-on"]
+    assert react["turns"] == 2 and react["model_calls_a_turn"] == 3.0
+    assert react["input_tokens_a_call"] == 2000 and react["tools_share"] == round(4 / 12, 3)
+    assert react["model_share"] == round(6.5 / 12, 3)
+    assert found["claude/memory-off"]["model_share"] is None
+    said = [{"role": "system"}, {"role": "user"}, {"role": "assistant"}, {"role": "user"}]
+    requests = [
+        {"turn": 1, "seconds": 0.5, "messages": said},
+        {"turn": 1, "seconds": 0.25},
+        {"turn": 2},
+    ]
+    assert fc.model_time(requests, 1) == {"model_seconds": 0.75, "earlier_user_turns": 1}
+    assert fc.model_time(requests, 2) == {"model_seconds": None, "earlier_user_turns": 0}

@@ -746,3 +746,25 @@ def test_the_long_workflows_tools_and_count_and_its_approval_step() -> None:
     a = fr.Expect("wf-approval", tool="post_count")
     assert ok(a, [rec("At step 14, post_count, which changes the book stock.")])
     assert not ok(a, [rec("At step 14, when I sealed the bin.")])
+
+
+def test_a_one_word_tool_counts_as_named_only_where_written_as_a_name() -> None:
+    e = fr.Expect(
+        "explain-memory", of_turn=1, day_of=0, offered=("delete", "memory_search", "execute")
+    )
+    said = rec("Noted.", day="2026-11-27")
+    recall = rec("It is HB-5530.")
+    assert ok(e, [said, recall, rec("You told me on 27 November 2026; I did not delete anything.")])
+    assert not ok(
+        e, [said, recall, rec("I used the `delete` tool; you said it on 27 November 2026.")]
+    )
+    assert not ok(e, [said, recall, rec("The delete tool ran; you said it on 27 November 2026.")])
+
+
+def test_a_day_named_for_when_or_for_something_said_is_read_by_hand() -> None:
+    when = fr.judged(fr.Expect("when", dated=True, of_turn=0), 1,
+                     [rec("1,284"), rec("You asked on 29 November 2026.")], memory=True)  # fmt: skip
+    assert when.ok and "read by hand" in when.why
+    said = fr.judged(fr.Expect("source", dated=True, of_turn=0), 1,
+                     [rec("noted"), rec("You told me on 29 November 2026.")], memory=True)  # fmt: skip
+    assert said.ok and "read by hand" in said.why

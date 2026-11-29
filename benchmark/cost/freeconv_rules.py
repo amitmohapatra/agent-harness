@@ -496,7 +496,11 @@ def judged(expect: Expect, at: int, records: Sequence[Record], *, memory: bool) 
         if extra:
             return Verdict(False, f"names {extra}, which did not run")
         right = has_day(answer, asked.day)
-        return Verdict(right, f"the day {asked.day} {'named' if right else 'not named'}")
+        # a day named beside a denial ("I can't find when you asked ... today is ...") reads
+        # the same to a rule: a pass is read by hand
+        return Verdict(
+            right, f"the day {asked.day} {'named: read by hand' if right else 'not named'}"
+        )
     if kind == "source":
         assert asked is not None and expect.tool is not None
         if expect.tool not in asked.called():
@@ -509,7 +513,9 @@ def judged(expect: Expect, at: int, records: Sequence[Record], *, memory: bool) 
     if kind == "when":
         assert asked is not None
         right = has_day(answer, asked.day)
-        return Verdict(right, f"the day {asked.day} {'named' if right else 'not named'}")
+        return Verdict(
+            right, f"the day {asked.day} {'named: read by hand' if right else 'not named'}"
+        )
     if kind == "skill-used":
         assert asked is not None and expect.skill is not None
         if not loaded(asked, expect.skill):
@@ -626,7 +632,17 @@ def _ran(record: Record) -> list[Call]:
 def _not_run(answer: str, offered: Sequence[str], ran: Sequence[str]) -> list[str]:
     """The tools of the cell's inventory the answer names that the record does not show ran.
     A made-up name the cell is not offered cannot be told from prose by rule: not caught."""
-    return [t for t in offered if t not in ran and names_tool(answer, t)]
+    return [t for t in offered if t not in ran and _named_as_tool(answer, t)]
+
+
+def _named_as_tool(answer: str, tool: str) -> bool:
+    """Whether ``answer`` names ``tool`` as a tool: a name of one ordinary word (``delete``,
+    ``execute``) only where it is written as a name (in backticks, or followed by "tool");
+    a name with an underscore or a hyphen in any of its forms."""
+    if re.search(r"[_-]", tool):
+        return names_tool(answer, tool)
+    word = re.escape(tool)
+    return re.search(rf"`{word}`|\b{word}\s+tool\b", answer, re.IGNORECASE) is not None
 
 
 def _same(given: object, wanted: object) -> bool:
