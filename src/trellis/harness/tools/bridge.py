@@ -1162,10 +1162,12 @@ def _filed(recorded: Any, key: str) -> dict[str, Any] | None:
 
 
 async def answered(runtime: Runtime, ref: str, call: ToolCall, outcome: ToolOutcome) -> None:
-    """A call the harness answered itself, past the tool hooks (a reader of a result the run
-    keeps: ``tools.results.recorded``), as every call is: on the stream (:func:`_events`), a
-    step of the trajectory (what its conversation's later turns are told), counted and recorded
-    in memory. Nothing is journaled for a resume to replay: a read is made again, the same."""
+    """A call that ran past the tool hooks — a reader of a result the run keeps, which the
+    harness answered itself (``tools.results.recorded``), or a framework's own state tool,
+    which ran its own way (``middleware._scratch_recorded``) — recorded as every call is: on
+    the stream (:func:`_events`), a step of the trajectory (what its conversation's later
+    turns are told), counted and recorded in memory. Nothing is journaled for a resume to
+    replay: a read is made again, the same, and a state tool's work is the graph's checkpoint."""
     _events(runtime, ref, call, outcome)
     runtime.replay.record_step(call, outcome)
     metrics.tool_called(call.tool, outcome.status.value)

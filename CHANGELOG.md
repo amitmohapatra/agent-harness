@@ -23,6 +23,14 @@ tested with are in [docs/versioning.md](docs/versioning.md).
   run, naming only what it lacks and the fix; nothing is bound for the developer.
 - **One "now" reaches a request:** the files note says the run's start, as the day line does
   (it said the minute it was built).
+- **A framework's own state tool calls are recorded** (Deep Agents' files on the graph's state
+  and `write_todos`, in `ReAct`, `create_agent` and Deep Agents): each once, as the run's call
+  — on its stream, a step, in memory's record — with its real status, never governed or
+  journaled; a resumed run records each once. Before, they left no record, and a read of a
+  file the graph holds had no status in memory's run record. Four tests that stated the old
+  rule (a state call is no call of the run) now state the new one.
+- **A turn says at most 12 of its steps** in "This conversation" (`chats.MAX_STEPS`, about 600
+  tokens a turn), then how many more ("and 18 more").
 
 ### Added: every run is told where its message stands among the user's chats
 
