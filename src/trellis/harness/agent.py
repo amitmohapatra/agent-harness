@@ -46,6 +46,7 @@ from trellis.contracts import (
 )
 from trellis.harness import (
     background,
+    chats,
     children,
     compat,
     conversation,
@@ -54,6 +55,7 @@ from trellis.harness import (
     host,
     pipeline,
     sandbox,
+    skills,
     snapshots,
     stopping,
     telemetry,
@@ -440,6 +442,7 @@ class Agent:
         without: Collection[str] = (),
         framework_options: Mapping[str, Any] | None = None,
         rewindable: bool = False,
+        skills_given: Any = None,
     ):
         if run_timeout is not None and run_timeout <= 0:
             raise ConfigurationError(f"{id}: run_timeout is a number of seconds over 0")
@@ -508,6 +511,10 @@ class Agent:
         #: (``ReAct(tools=, subagents=)``); besides them every run has the MCP tools the
         #: virtual key allows and the memory tools (``tools_for``)
         self.sources: list[Source] = [as_source(t) for t in declared_tools(target)]
+        #: the skills given once for it (``h.wrap(skills=)``, else ``Harness(skills=)``), in
+        #: its framework's own slot or as the skill tools (``skills.give``)
+        self.skills: skills.SkillSet | None = None
+        skills.give(self, skills_given)
         #: what runs code in the agent (``Adapter.code``), and the sandbox the harness gives it
         #: by itself (``sandbox.code_for``; ``None``: none) with the tool source added to its
         #: tools for it (``sandbox_exec``; none where its own ``execute`` runs there: ReAct's)
@@ -1375,12 +1382,16 @@ class Agent:
             runtime.frontend, runtime.state, int(self.context_budget * frontend.SHARE)
         )
         pushed = None
+        # what the user's previous conversation ended with, read while memory builds the
+        # context (a conversation's first message, memory on: ``chats.early``)
+        early = chats.early(runtime)
         if runtime.run_memory is None:
             await self.recalled(runtime)
         else:
             pushed = await self.remembered(runtime, budget=self.context_budget - used)
         await self.earlier_noted(runtime)
         await self.waiting_noted(runtime)
+        await self.chats_noted(runtime, early)
         if app:
             runtime.context = "\n\n".join(p for p in (runtime.pushed_context, app) if p)
         if ASKING not in (runtime.pushed_context or "") and self.offers_a_question(runtime):
@@ -1421,6 +1432,18 @@ class Agent:
             return
         if line is not None:
             runtime.context = "\n\n".join(p for p in (runtime.pushed_context, line) if p)
+
+    async def chats_noted(self, runtime: Runtime, early: Any = None) -> None:
+        """The run's context says where its message stands among its user's chats
+        (``chats.noted``: its conversation's first message, what the previous one ended with —
+        ``early``: as read beside the context call —; with memory off, the earlier turns' times
+        and steps), on every adapter; nothing when the stores cannot say."""
+        try:
+            said = await chats.noted(runtime, early)
+        except Exception:  # a store that cannot say: nothing is said
+            return
+        if said is not None:
+            runtime.context = "\n\n".join(p for p in (runtime.pushed_context, said) if p)
 
     async def _earlier_turns(self, runtime: Runtime) -> list[Said]:
         """The earlier turns :meth:`earlier_noted` reads: memory's thread where an OpenAI
@@ -1790,6 +1813,7 @@ class Agent:
         ``conversation.earlier``): their earlier turns with memory off, and with memory on
         which tools' earlier results are out of date (:meth:`earlier_noted`)."""
         memory = runtime.run_memory
+        chats.ran(runtime)  # its tool calls, for its conversation's later turns to be told
         if not messages:
             return
         if runtime.parent is None and runtime.conversation != runtime.run_id:

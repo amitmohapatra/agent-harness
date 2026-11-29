@@ -88,6 +88,13 @@ def said(when: datetime, zone: str | None, *, hour: bool = False) -> str:
     return f"It is now {local:%a %Y-%m-%d}{at} ({whose})."
 
 
+def said_at(when: datetime, zone: str | None) -> str:
+    """When something was said, as a model reads it: the day and the minute in the user's
+    ``zone``, named, or in UTC (``chats``: when a message of a conversation was said)."""
+    local = when.astimezone(ZoneInfo(zone or "UTC"))
+    return f"{local:%a %Y-%m-%d %H:%M} {zone or 'UTC'}"
+
+
 def today(runtime: Any) -> str:
     """The day it is, as ``runtime``'s model is told in its instructions: the day its run
     started (``Runtime.started_at``), so every model call of the run reads the same line."""

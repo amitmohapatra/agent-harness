@@ -647,7 +647,24 @@ default capabilities hold a hosted tool the chat completions API does not take),
 `list_skills`/`load_skill` where there is no slot (`langgraph`, `graph`). The tools are the
 retail world's, the asking set's writes, two changes that wait for a person (`issue_refund`,
 `set_price`) and `ask_user`; memory is an in-process memory service. `--adapter` is any
-framework the complex suite wraps, `--variant deep` gives `ReAct` a backend.
+framework the complex suite wraps, `--variant deep` gives `ReAct` a backend. `--given wrap`
+gives the skills once on `h.wrap(skills=)` instead of in each framework's slot (the harness
+then fills Claude's, Kimi's and nothing else: `--adapter openai` is a plain `Agent`), and
+`--crowd N` adds N skills for other teams' work, named to sort before the case's: a listing
+by name would leave the case's out.
+
+Measured (Haiku 5.5; `pick`: four questions a skill is for, two none is for; `follow`: the
+skill's steps, threshold, formula, line and second file followed), skills given on `h.wrap`:
+
+| adapter | `pick`, 10 skills | `pick`, 310 skills (`--crowd 300`) | `follow`, 10 skills |
+|---|---|---|---|
+| `react` | 6/6 ($0.020) | 6/6 ($0.025) | 6/6 ($0.024) |
+| `langgraph` | 6/6 ($0.021) | 6/6 ($0.020) | 6/6 ($0.022) |
+| `graph` | 6/6 ($0.018) | 6/6 ($0.022) | 6/6 ($0.023) |
+| `deepagents` | 6/6 ($0.030) | 6/6 ($0.026) | 6/6 ($0.034) |
+| `openai` (plain `Agent`) | 6/6 ($0.019) | 6/6 ($0.024) | 6/6 ($0.026) |
+| `claude` | 6/6 ($0.014) | 6/6 ($0.008; 5/6 before `load_skill` took `trellis:<name>`) | 6/6 ($0.015) |
+| `kimi` | 6/6 ($0.060) | 6/6 ($0.059) | 6/6 ($0.073) |
 
 | Category | Cases |
 |---|---|

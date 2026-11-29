@@ -239,8 +239,10 @@ async def test_a_scripted_run_scores_and_keeps_every_request(tmp_path: Path, off
     last = next(q for q in asked if q["case"] == "conversation-01" and q["turn"] == 2)
     said = [m["content"] for m in last["messages"] if m["role"] == "user"]
     assert said[0].startswith("What was the top SKU")
-    # the latest question, then the line naming the tools whose earlier results are out of date
-    assert said[-1].startswith("And what's their lead time?\n\nThe values sales_summary")
+    # the latest question after its context (``chats``: the earlier turns' times and steps),
+    # then the line naming the tools whose earlier results are out of date
+    asked_now = said[-1].rpartition("</memory_context>")[2].strip()
+    assert asked_now.startswith("And what's their lead time?\n\nThe values sales_summary")
     # and the built-in ones: the schedule tools, and the code tool every run has by default
     assert len(last["tools"]) == len(r.TOOLS) + len(SCHEDULE_TOOLS) + 1
     assert {"execute", "sandbox_exec"} & set(last["tools"])
