@@ -122,8 +122,7 @@ def found(adapter: str, target: Any, options: Mapping[str, Any]) -> list[HostShe
 def _graph(target: Any, options: Mapping[str, Any]) -> list[HostShell]:
     """A compiled graph's: Deep Agents' ``execute`` on a ``LocalShellBackend``, LangChain's
     ``ShellToolMiddleware`` on the host — in its tool nodes and its sub-agents' graphs."""
-    from trellis.harness.adapters.langgraph import graph_tools
-    from trellis.harness.middleware import files_backend
+    from trellis.harness.adapters.langgraph import files_backend, graph_tools
 
     shells: list[HostShell] = []
     for tool in graph_tools(target):

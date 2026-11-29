@@ -63,7 +63,7 @@ async def test_a_source_given_on_wrap_is_told_loaded_and_read_on_every_adapter(
     harness: Harness, tmp_path: Path, framework: str
 ) -> None:
     seen: list[Any] = []
-    bound = [SkillTools(None, None)] if framework in FIXED else []
+    bound = [SkillTools()] if framework in FIXED else []
     target, _ = await BUILDERS[framework](harness, bound, tmp_path, LOAD, seen=seen)
     agent = harness.wrap(target, id=f"once-{framework}", skills=source())
     events = [e async for e in agent.stream("review my SQL", user="ada")]
@@ -253,13 +253,12 @@ async def test_list_skills_pages_and_searches(harness: Harness) -> None:
     src = combine(many())
 
     async def work(input: str, agent: Runtime) -> list[str]:
-        await agent.tools.use(src.tools())
         return [
             str(await agent.tools.call("list_skills")),
             str(await agent.tools.call("list_skills", query="disputes invoice")),
         ]
 
-    result = await harness.wrap(work, id="pages").run("go", user="ada")
+    result = await harness.wrap(work, id="pages", skills=src).run("go", user="ada")
     whole, searched = result.answer
     assert len(whole) < NOTE_CHARS + 1_000 and "list_skills(query)" in whole
     assert searched.splitlines()[0].startswith("- wire-dispute:")
@@ -272,7 +271,7 @@ async def test_the_harness_tools_a_graph_binds_have_the_skill_tools_with_a_harne
 
 
 async def test_a_run_given_no_skills_reads_so_from_the_bound_skill_tools(harness: Harness) -> None:
-    tools = {t.spec.name: t for t in await SkillTools(None, None).resolve()}
+    tools = {t.spec.name: t for t in await SkillTools().resolve()}
 
     async def work(input: str, agent: Runtime) -> str:
         return await tools["load_skill"].run({"name": "x"})
@@ -347,19 +346,6 @@ async def test_with_many_skills_an_openai_sandbox_agent_lists_the_relevant_ones(
     assert "- wire-dispute:" in system and system.count("- skill-") < 150  # a line each
 
 
-async def test_a_slot_of_your_own_lists_every_skill(harness: Harness, tmp_path: Path) -> None:
-    """Skills you put in a framework's slot yourself (``src.claude()``, ``ReAct(skills=)``) are
-    listed whole: the harness has no tools of its own there for any it left out."""
-    from tests.support.chat_model import ScriptedChatModel
-    from trellis import ReAct
-
-    store = many()
-    model = ScriptedChatModel(turns=["ok"])
-    agent = harness.wrap(ReAct("You work.", model, skills=combine(store)), id="react-own")
-    assert (await agent.run(QUESTION, user="ada")).status is RunStatus.SUCCESS
-    assert str(model.seen[0][0].content).count("skill-") >= 300
-
-
 @pytest.mark.parametrize("framework", sorted(FIXED))
 async def test_a_graph_with_fixed_tools_and_no_skill_tool_bound_is_refused_at_wrap(
     harness: Harness, tmp_path: Path, framework: str
@@ -382,3 +368,53 @@ async def test_a_harness_source_skips_a_fixed_graph_that_binds_no_skill_tool(
         result = await agent.run("review my SQL", user="ada")
     assert result.status is RunStatus.SUCCESS, result.error
     assert agent.skills is None and "load_skill" not in seen[0].said()
+
+
+def thousands(n: int = 5_000) -> SkillStore:
+    """``n`` skills of other kinds in one source, and one about a disputed invoice, named to
+    sort last."""
+    store = SkillStore(cheap_checks=True)
+    for i in range(n):
+        a, b = WORDS[i % len(WORDS)], WORDS[(i * 7 + 3) % len(WORDS)]
+        store.put(f"skill-{i:04d}", "x", description=f"Handles {a} and {b} for team {i}.")
+    store.put(
+        "wire-dispute",
+        "Open a dispute ticket.",
+        description="When a customer disputes an invoice charge.",
+    )
+    return store
+
+
+async def test_with_5000_skills_a_run_is_told_the_capped_listing_and_finds_the_rest(
+    harness: Harness,
+) -> None:
+    store = thousands()
+
+    async def work(input: str, agent: Runtime) -> list[str]:
+        pages, page = [], 1
+        while True:
+            said = str(await agent.tools.call("list_skills", page=page))
+            pages.append(said)
+            if "list_skills(page=" not in said:
+                break
+            page += 1
+        found = str(await agent.tools.call("list_skills", query="team 4321 skill-4321"))
+        return [str(agent.context), found, *pages]
+
+    agent = harness.wrap(work, id="thousands", skills=combine(store))
+    result = await agent.run(QUESTION, user="ada")
+    assert result.status is RunStatus.SUCCESS, result.error
+    told, found, *pages = result.answer
+    listing = told[told.index("## Skills") :]
+    assert len(listing) < NOTE_CHARS + 1_000 and "- wire-dispute:" in listing
+    assert listing.splitlines()[-1].startswith("- and ") and "list_skills(query)" in listing
+    assert "skill-4321" not in listing and found.startswith("- skill-4321:")  # not told: found
+    listed = [
+        x
+        for p in pages
+        for x in p.splitlines()
+        if x.startswith("- skill-") or x.startswith("- wire")
+    ]
+    assert len(listed) == 5_001  # paging reaches the end, each once
+    again = await agent.run(QUESTION, user="ada")
+    assert again.status is RunStatus.SUCCESS and store.lists == 1  # unchanged: not listed again

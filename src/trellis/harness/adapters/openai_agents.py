@@ -239,8 +239,8 @@ class OpenAIAgentsAdapter(Keeps):
         return "own" if boxed or any(map(_codes, reachable(target))) else "none"
 
     def give_skills(self, target: Any, given: Any) -> Any | None:
-        """A ``SandboxAgent``'s slot, the SDK's ``Skills`` capability (``skills.openai()``,
-        added to a copy of the agent); a plain ``Agent`` has none."""
+        """A ``SandboxAgent``'s slot, the SDK's ``Skills`` capability (``skills_openai``, added
+        to a copy of the agent); a plain ``Agent`` has none."""
         capabilities = getattr(target, "capabilities", None)
         if capabilities is None:
             return None
@@ -248,7 +248,9 @@ class OpenAIAgentsAdapter(Keeps):
 
         if any(isinstance(c, Skills) for c in capabilities):
             return target
-        return target.clone(capabilities=[*capabilities, given.openai()])
+        from trellis.harness.skills_openai import capability
+
+        return target.clone(capabilities=[*capabilities, capability(given)])
 
     def steers(self, target: Any) -> bool:
         """Every agent: a steered message joins the input of its next model call

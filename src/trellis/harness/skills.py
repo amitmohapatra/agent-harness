@@ -1,13 +1,14 @@
 """Skills from the stores teams keep them in — edited at any time, per tenant, workspace, user
-and agent — fed to each framework's own skills slot:
+and agent — given once, for every agent of a harness or for one:
 
     src = skills.combine(skills.directory("skills"), my_store)   # trellis.skills
-    ReAct("You review SQL.", model, skills=src)                  # ReAct
-    create_deep_agent(model, **src.deep_agent())                 # Deep Agents: skills= and backend=
-    ClaudeAgentOptions(**src.claude())                           # Claude: a local plugin of skills
-    kimi(model="anthropic/claude-sonnet-4-5", **src.kimi())       # Kimi Code: its skills folder
-    SandboxAgent(..., capabilities=[*Capabilities.default(), src.openai()])  # OpenAI: Skills
-    await agent.tools.use(src.tools())                           # no skills slot: list/load tools
+    h = Harness(skills=src)                                      # every agent it wraps
+    h.wrap(agent, id="writer", skills=team_src)                  # this agent: another set
+
+Each run of an agent gets them where its framework reads skills (:func:`give`): Claude's
+plugin, Kimi's skills folder, an OpenAI ``SandboxAgent``'s ``Skills`` capability, filled by the
+harness; anywhere else :data:`LIST_SKILLS` and :data:`LOAD_SKILL` and the listing with its
+context (:func:`told`).
 
 A source (:class:`SkillSource`, a customer's store implements it) answers three questions for a
 :class:`Scope`: ``list`` — the skills it has there (:class:`SkillInfo`: name, description,
@@ -22,8 +23,8 @@ the one at the most specific level winning — agent over user over workspace ov
 the platform-wide sources — then the first source in the order given; a winner that is
 disabled hides the name. Per run:
 
-* **the scope** is the run's (its tenant, workspace, user and agent); code that is not wrapped
-  gives one (``scope=``), else the default tenant's;
+* **the scope** is the run's (its tenant, workspace, user and agent); outside a run, the one
+  given (``scope=``), else the default tenant's;
 * **the versions are pinned** at the run's first use and kept in its journal
   (``repository.journaled``, the stored prompts' pin): a resumed run uses the versions it saw;
   an edit applies from the next run, never mid-run;
@@ -40,7 +41,7 @@ from __future__ import annotations
 
 import asyncio
 import contextvars
-import dataclasses
+import functools
 import json
 import logging
 import math
@@ -61,6 +62,7 @@ from trellis.contracts import ConfigurationError, ToolError, ToolSpec, stable_id
 from trellis.harness import telemetry
 from trellis.harness.bounded import LRU
 from trellis.harness.journal import content_key
+from trellis.harness.removed import removed as refused  # skills.removed: a run's folders
 from trellis.harness.repository import (
     BIFROST,
     RETRY_SECONDS,
@@ -100,6 +102,7 @@ UNAVAILABLE: Final = "skills_unavailable"
 #: The tools of an engine with no skills slot (:meth:`SkillSet.tools`).
 LIST_SKILLS: Final = "list_skills"
 LOAD_SKILL: Final = "load_skill"
+SKILL_TOOLS: Final = (LIST_SKILLS, LOAD_SKILL)
 #: What a run offered those tools is told with its context (:func:`told`), before its skills
 #: (a line each); the most characters of those lines, and what is said of the rest.
 NOTE: Final = (
@@ -120,17 +123,40 @@ REST: Final = (
     f"{LOAD_SKILL}(name) reads one. Before you work on a task one of them covers, read it and "
     "follow it."
 )
+#: What a Deep Agent whose tools are fixed is told when its skills route lists only some:
+#: the route serves every one, found with its own search.
+REST_ROUTE: Final = (
+    "## Skills\n"
+    "{more} more skills than your skills listing shows: search {root} with grep or glob and "
+    "read the SKILL.md of the one a task needs. Before you work on a task one of them covers, "
+    "read it and follow it."
+)
 #: Why a graph whose tools are fixed, bound without the skill tools, takes no skills.
 UNBOUND: Final = (
     f"its tools are fixed when it is built and none is {LOAD_SKILL} or {LIST_SKILLS}: give "
-    "the skills on the harness (Harness(skills=...)) and bind h.harness_tools() into the "
-    "graph, or bind src.tools()"
+    "the skills on the harness (Harness(skills=...)) and bind h.harness_tools() into the graph, "
+    "or build a Deep Agent with deep_agent() (Deep Agents' own skills)"
+)
+#: Why a Deep Agent whose skills middleware reads skills of its own only takes none of the
+#: run's (:class:`SlotOfItsOwn`): how to build it so it reads both.
+SLOT_OF_ITS_OWN: Final = (
+    "its Deep Agents skills middleware reads skills of its own, never the run's: build it with "
+    "create_deep_agent(model, **deep_agent()), or keep your own skill paths beside the run's "
+    "with given = deep_agent(your_backend) and create_deep_agent(model, "
+    "backend=given['backend'], skills=[*given['skills'], '/your/skills/'])"
+)
+#: What a framework's removed ``skills=`` says to do instead (``removed``).
+SKILLS_GIVEN: Final = (
+    "give the skills on the harness: Harness(skills=...), or h.wrap(..., skills=...) for one agent"
 )
 #: What a skill tool says in a run given no skills (``h.harness_tools()`` bound to a graph).
 NO_SKILLS: Final = "this run has no skills"
 #: BM25's constants (term saturation, length normalisation) for ranking skills to a request.
 BM25_K1: Final = 1.2
 BM25_B: Final = 0.75
+#: The skills' texts whose terms are kept, computed once: a listing of thousands is ranked
+#: for every run.
+TERMS_KEPT: Final = 20_000
 #: What a skill's text may hold: it is data, never the system's own instructions.
 MAX_DESCRIPTION: Final = 1024
 MAX_BODY: Final = 32_000
@@ -139,7 +165,7 @@ MAX_NAME: Final = 64
 NAME: Final = re.compile(r"[a-z0-9]+(?:-[a-z0-9]+)*")
 #: How many skills are loaded at once when a framework reads them all (Deep Agents' listing).
 LOADS_AT_ONCE: Final = 16
-#: How long code that is not wrapped keeps a listing (a wrapped run lists at its start).
+#: How long a listing asked outside a run is kept (a run lists at its start).
 OUTSIDE_TTL_SECONDS: Final = 30.0
 
 
@@ -211,7 +237,13 @@ class Chosen:
     level: Level
 
     def record(self) -> dict[str, Any]:
-        return dataclasses.asdict(self)
+        return {
+            "name": self.name,
+            "description": self.description,
+            "version": self.version,
+            "source": self.source,
+            "level": self.level,
+        }
 
     @classmethod
     def of_record(cls, data: Mapping[str, Any]) -> Chosen:
@@ -259,14 +291,15 @@ def allowed(meta: Mapping[str, Any], scope: Scope) -> bool:
 
 
 # --------------------------------------------------------------------------- relevance
-def _terms(text: str) -> list[str]:
+@functools.lru_cache(maxsize=TERMS_KEPT)
+def _terms(text: str) -> tuple[str, ...]:
     """``text``'s terms for matching: each word's character trigrams (a word of three
     characters or fewer whole), lowercased. No word list and no language's rules: a word's
     other forms share most of its trigrams."""
     out: list[str] = []
     for word in re.findall(r"\w+", text.lower()):
         out.extend([word] if len(word) <= 3 else [word[i : i + 3] for i in range(len(word) - 2)])
-    return out
+    return tuple(out)
 
 
 def ranked(chosen: Sequence[Chosen], query: str) -> list[Chosen]:
@@ -280,7 +313,7 @@ def ranked(chosen: Sequence[Chosen], query: str) -> list[Chosen]:
     held = Counter(t for doc in docs for t in set(doc))
     asked = set(_terms(query))
 
-    def score(doc: list[str]) -> float:
+    def score(doc: tuple[str, ...]) -> float:
         counts = Counter(doc)
         norm = BM25_K1 * (1 - BM25_B + BM25_B * len(doc) / average)
         return sum(
@@ -397,11 +430,11 @@ class SkillSet:
         telemetry.attribute("trellis.skills", ",".join(f"{n}@{v}" for n, v in versions.items()))
         return listed
 
-    async def listed(self, scope: Scope | None = None) -> tuple[list[Chosen], int]:
+    async def listed(self) -> tuple[list[Chosen], int]:
         """What a listing of the run's skills shows, and how many it leaves out: every pinned
         skill, by name, when their lines fit :data:`NOTE_CHARS`; else the ones the run's
         request is about first (:func:`ranked`) that fit."""
-        chosen = list((await self.pinned(scope)).values())
+        chosen = list((await self.pinned()).values())
         runtime = current()
         task = runtime.task if runtime is not None else ""
         if task and sum(len(line(c)) for c in chosen) > NOTE_CHARS:
@@ -409,33 +442,25 @@ class SkillSet:
         shown, rest = paged([line(c) for c in chosen])
         return chosen[: len(shown)], rest
 
-    async def in_slot(self, scope: Scope | None = None) -> dict[str, Chosen]:
-        """The skills a framework's own slot lists in the run: :meth:`listed`'s where these
-        are the skills given once for the run's agent (``h.wrap(skills=)``) and its runs take
-        the skill tools for the rest (:func:`told`); every pinned one otherwise."""
+    async def in_slot(self) -> dict[str, Chosen]:
+        """The skills a framework's own slot lists in the run (:meth:`listed`'s, by name): its
+        run takes the skill tools for the rest (:func:`told`). Outside a run, every one."""
         runtime = current()
-        if runtime is None or not cuts(runtime, self):
-            return await self.pinned(scope)
+        if runtime is None:  # outside a run: the default tenant's, every one
+            return await self.pinned()
         found = self._shown.get(runtime)
         if found is None:
-            shown, _ = await self.listed(scope)
+            shown, _ = await self.listed()
             found = self._shown[runtime] = {c.name: c for c in sorted(shown, key=lambda c: c.name)}
         return found
 
-    def in_slot_now(self, scope: Scope | None = None) -> dict[str, Chosen]:
-        """What :meth:`in_slot` gave last for the run, without asking (:meth:`pinned_now`)."""
-        runtime = current()
-        if runtime is not None and runtime in self._shown:
-            return self._shown[runtime]
-        return self.pinned_now(scope)
-
-    def pinned_now(self, scope: Scope | None = None) -> dict[str, Chosen]:
-        """What :meth:`pinned` gave last for the run (or ``scope``), without asking: for a
-        framework that reads the listing synchronously, after it was pinned."""
+    def in_slot_now(self) -> dict[str, Chosen]:
+        """What :meth:`in_slot` gave last for the run, without asking: for a framework that
+        reads the listing synchronously, after it was chosen."""
         runtime = current()
         if runtime is not None:
-            return self._runs.get(runtime) or {}
-        kept = self._outside.get((scope or Scope()).key())
+            return self._shown.get(runtime, {})
+        kept = self._outside.get(Scope().key())
         return kept[1] if kept is not None else {}
 
     async def _outside_pinned(self, scope: Scope) -> dict[str, Chosen]:
@@ -550,56 +575,6 @@ class SkillSet:
             runtime.events.warning(UNAVAILABLE, said)
         return ToolError(said, source="tools")
 
-    # ------------------------------------------------------------------ the adapters
-    def deep_agent(self, backend: Any = None, *, scope: Scope | None = None) -> dict[str, Any]:
-        """``create_deep_agent``'s arguments for these skills: ``skills=[SKILLS_ROOT]`` and a
-        ``backend`` whose :data:`SKILLS_ROOT` route serves them (Deep Agents'
-        ``CompositeBackend``) and whose default is ``backend`` — a Deep Agents backend, or
-        ``sandbox()`` — else the graph's state. ``scope``: whose, outside a harness run."""
-        from deepagents.backends import CompositeBackend, StateBackend  # noqa: PLC0415 - extra
-
-        if isinstance(backend, SandboxSource):
-            backend = backend.deep_agent()["backend"]
-        routes = {SKILLS_ROOT: SkillsBackend(self, scope)}
-        default = backend if backend is not None else StateBackend()
-        return {
-            "backend": CompositeBackend(default=default, routes=routes),
-            "skills": [SKILLS_ROOT],
-        }
-
-    def claude(self) -> dict[str, Any]:
-        """``ClaudeAgentOptions``' arguments for these skills: a local plugin (:data:`PLUGIN`)
-        holding the run's pinned skills — written for each run by the harness, removed after
-        it — and ``skills="all"``. Code that is not wrapped writes one itself:
-        :meth:`claude_dir`."""
-        return {"plugins": [ClaudeSkills(self)], "skills": "all"}
-
-    async def claude_dir(
-        self, path: str | os.PathLike[str], scope: Scope | None = None
-    ) -> dict[str, Any]:
-        """The skills of ``scope`` written as a Claude plugin at ``path``, and
-        ``ClaudeAgentOptions``' arguments for it — for code that runs the SDK itself."""
-        await write_plugin(self, Path(path), scope)
-        return {"plugins": [{"type": "local", "path": str(path)}], "skills": "all"}
-
-    def kimi(self) -> dict[str, Any]:
-        """``kimi()``'s arguments for these skills: the run's pinned skills written into a home
-        of the run's own for Kimi Code (``KIMI_CODE_HOME/skills``, which ``kimi acp`` reads),
-        each attempt, removed with the run (``adapters.acp.RunHome``) — ``kimi(**src.kimi())``."""
-        return {"skills": self}
-
-    def openai(self, scope: Scope | None = None) -> Any:
-        """The OpenAI Agents SDK's own ``Skills`` capability for a ``SandboxAgent``: the run's
-        pinned skills listed, each copied into the sandbox by its ``load_skill``."""
-        from trellis.harness.skills_openai import capability  # noqa: PLC0415 - its extra
-
-        return capability(self, scope)
-
-    def tools(self, scope: Scope | None = None) -> SkillTools:
-        """:data:`LIST_SKILLS` and :data:`LOAD_SKILL`, harness tools, for an engine with no
-        skills slot of its own (a function, a LangGraph graph, an OpenAI ``Agent``)."""
-        return SkillTools(self, scope)
-
 
 def combine(*sources: SkillSource | SkillSet) -> SkillSet:
     """Skill sources as one: a name kept at a more specific level wins (agent, user,
@@ -618,6 +593,11 @@ def skill_set(given: Any) -> SkillSet | None:
     return SkillSet([given]) if isinstance(given, SkillSource) else None
 
 
+class SlotOfItsOwn(ConfigurationError):
+    """A framework's own skills slot holds skills of its own only: the run's would never reach
+    it (``Adapter.give_skills``)."""
+
+
 def given_set(given: Any) -> SkillSet | None:
     """``given`` (a skill source, or several combined) as a :class:`SkillSet`; ``None`` for
     none; anything else refused."""
@@ -625,13 +605,6 @@ def given_set(given: Any) -> SkillSet | None:
     if given is not None and found is None:
         raise ConfigurationError(f"not skills: {given!r} (a skill source, or skills.combine)")
     return found
-
-
-def cuts(runtime: Runtime, skills: SkillSet) -> bool:
-    """Whether a slot listing of ``skills`` may leave some out in ``runtime``: they are its
-    agent's, given once, and the agent's framework takes the run's tools for the rest."""
-    agent = runtime.agent
-    return getattr(agent, "skills", None) is skills and not agent.adapter.fixed_tools
 
 
 def give(agent: Any, given: Any) -> None:
@@ -648,34 +621,45 @@ def give(agent: Any, given: Any) -> None:
     found = agent.skills = given_set(given) or agent.harness.skills
     if found is None:
         return
-    if agent.adapter.fixed_tools and not agent.adapter.binds(
-        agent.target, (LIST_SKILLS, LOAD_SKILL)
-    ):
+    try:
+        slotted = agent.adapter.give_skills(agent.target, found)
+    except SlotOfItsOwn as exc:  # asked on h.wrap: refused; the harness's: its own, said once
+        if given is not None:
+            raise ConfigurationError(f"{agent.id}: {exc}") from None
+        log.warning("%s: %s; it runs with its own skills", agent.id, exc)
+        agent.skills = None
+        return
+    if slotted is not None:
+        agent.target = slotted
+        return
+    if agent.adapter.fixed_tools and not agent.adapter.binds(agent.target, SKILL_TOOLS):
         if given is not None:
             raise ConfigurationError(f"{agent.id}: {UNBOUND}")
         log.warning("%s: %s; it is given no skills", agent.id, UNBOUND)
         agent.skills = None
         return
-    slotted = agent.adapter.give_skills(agent.target, found)
-    if slotted is not None:
-        agent.target = slotted
-    else:
-        agent.sources.append(SkillTools(None, None))
+    agent.sources.append(SkillTools())
 
 
-def deep_agent(sandbox: Any = None, skills: SkillSet | SkillSource | None = None) -> dict[str, Any]:
-    """``create_deep_agent``'s arguments for a sandbox and skills in its one ``backend=``:
-    ``create_deep_agent(model, **deep_agent(sandbox(), src))`` — the sandbox the default of a
-    ``CompositeBackend``, the skills its :data:`SKILLS_ROOT` route (``skills=``). ``sandbox``
-    may be any Deep Agents backend."""
-    found = skill_set(skills) if skills is not None else None
-    if skills is not None and found is None:
-        raise ConfigurationError(f"not skills: {skills!r}")
-    if found is not None:
-        return found.deep_agent(sandbox)
-    if sandbox is None:
-        raise ConfigurationError("deep_agent(sandbox, skills): give a sandbox, skills or both")
-    return sandbox.deep_agent() if isinstance(sandbox, SandboxSource) else {"backend": sandbox}
+@refused(
+    skills="the skills come from the harness (Harness(skills=...), h.wrap(..., skills=...)); "
+    "deep_agent(backend) only adds the route Deep Agents reads them through"
+)
+def deep_agent(backend: Any = None) -> dict[str, Any]:
+    """``create_deep_agent``'s arguments for a graph the harness gives skills to, through
+    Deep Agents' own skills mechanism: ``skills=[SKILLS_ROOT]`` and a ``CompositeBackend``
+    whose :data:`SKILLS_ROOT` route serves the calling run's skills (:func:`SkillsBackend`) and
+    whose default is ``backend`` — a Deep Agents backend, or ``sandbox()`` — else the graph's
+    state: ``create_deep_agent(model, **deep_agent(sandbox()))``. The skills themselves are
+    the harness's (``Harness(skills=)``, ``h.wrap(skills=)``); a run given none has an empty
+    route, which Deep Agents' own prompt says has no skills yet."""
+    from deepagents.backends import CompositeBackend, StateBackend  # noqa: PLC0415 - extra
+
+    if isinstance(backend, SandboxSource):
+        backend = backend.deep_agent()["backend"]
+    default = backend if backend is not None else StateBackend()
+    routes = {SKILLS_ROOT: SkillsBackend()}
+    return {"backend": CompositeBackend(default=default, routes=routes), "skills": [SKILLS_ROOT]}
 
 
 # --------------------------------------------------------------------------- Deep Agents
@@ -708,10 +692,8 @@ def _make_backend_class() -> type:
         matter and body) and ``/<name>/<file>`` — Deep Agents' ``StateBackend`` reading them,
         one call's files at a time."""
 
-        def __init__(self, skills: SkillSet, scope: Scope | None = None) -> None:
+        def __init__(self) -> None:
             super().__init__()
-            self.skills = skills
-            self.scope = scope
 
         def _read_files(self) -> dict[str, Any]:
             files = _FILES.get()
@@ -724,23 +706,23 @@ def _make_backend_class() -> type:
 
         async def _files(self, names: Sequence[str] | None, *, contents: bool) -> dict[str, Any]:
             """The files of ``names`` (``None``: every skill's): their paths, and with
-            ``contents`` their text; a skill that cannot be read is left out."""
-            pinned = await self.skills.pinned(self.scope)
+            ``contents`` their text; a skill that cannot be read is left out, and a run given
+            no skills has none."""
+            skills = _of_run()
+            if skills is None:
+                return {}
+            pinned = await skills.pinned()
             chosen = list(pinned) if names is None else [n for n in names if n in pinned]
             semaphore = asyncio.Semaphore(LOADS_AT_ONCE)
 
             async def one(name: str) -> dict[str, Any]:
                 async with semaphore:
                     try:
-                        doc = await self.skills.document(name, self.scope)
-                        found = {
-                            f"/{name}/{SKILL_MD}": await self.skills.full_text(name, self.scope)
-                        }
+                        doc = await skills.document(name)
+                        found = {f"/{name}/{SKILL_MD}": await skills.full_text(name)}
                         for path in doc.files:
                             found[f"/{name}/{path}"] = (
-                                await self.skills.read_file(name, path, self.scope)
-                                if contents
-                                else ""
+                                await skills.read_file(name, path) if contents else ""
                             )
                     except ToolError:
                         return {}
@@ -761,8 +743,9 @@ def _make_backend_class() -> type:
         async def als(self, path: str) -> Any:
             names = _names_in(path)
             if names is None:  # the root: one folder per skill, as the slot lists them
-                pinned = await self.skills.in_slot(self.scope)
-                files = {f"/{n}/{SKILL_MD}": _file("") for n in pinned}
+                skills = _of_run()
+                listed = await skills.in_slot() if skills is not None else {}
+                files = {f"/{n}/{SKILL_MD}": _file("") for n in listed}
             else:
                 files = await self._files(names, contents=False)
             with self._serving(files):
@@ -817,12 +800,19 @@ def _names_in(path: str) -> list[str] | None:
 _BACKEND: type | None = None
 
 
-def SkillsBackend(skills: SkillSet, scope: Scope | None = None) -> Any:
-    """A Deep Agents backend serving ``skills`` (read-only), built on its ``StateBackend``."""
+def _of_run() -> SkillSet | None:
+    """The calling run's skills: its agent's (``Harness(skills=)``, ``h.wrap(skills=)``)."""
+    runtime = current()
+    return runtime.agent.skills if runtime is not None else None
+
+
+def SkillsBackend() -> Any:
+    """A Deep Agents backend serving the calling run's skills (read-only), built on its
+    ``StateBackend``: the route :func:`deep_agent` gives a graph."""
     global _BACKEND  # noqa: PLW0603 - the class is built once Deep Agents is imported
     if _BACKEND is None:
         _BACKEND = _make_backend_class()
-    return _BACKEND(skills, scope)
+    return _BACKEND()
 
 
 def serves_skills(backend: Any) -> bool:
@@ -842,18 +832,19 @@ class ClaudeSkills(dict[str, str]):
         self.skills = skills
 
 
-async def write_plugin(skills: SkillSet, root: Path, scope: Scope | None = None) -> None:
-    """``skills`` of the run (or ``scope``) as a Claude plugin at ``root``:
+async def write_plugin(skills: SkillSet, root: Path) -> None:
+    """``skills`` of the run, as its slot lists them (:meth:`SkillSet.in_slot`), as a Claude
+    plugin at ``root``:
     ``.claude-plugin/plugin.json`` and ``skills/<name>/SKILL.md`` with its files. A skill that
     cannot be read is left out (said as a warning)."""
-    pinned = await skills.in_slot(scope if current() is None else None)
+    pinned = await skills.in_slot()
     manifest = {"name": PLUGIN, "description": "Skills served by Trellis", "version": "1.0.0"}
     written = {".claude-plugin/plugin.json": json.dumps(manifest)}
     for name in pinned:
         try:
-            files = {SKILL_MD: await skills.full_text(name, scope)}
-            for path in (await skills.document(name, scope)).files:
-                files[path] = await skills.read_file(name, path, scope)
+            files = {SKILL_MD: await skills.full_text(name)}
+            for path in (await skills.document(name)).files:
+                files[path] = await skills.read_file(name, path)
         except ToolError:
             continue
         written |= {f"skills/{name}/{path}": text for path, text in files.items()}
@@ -903,13 +894,13 @@ def removed(folders: Sequence[Path]) -> None:
 
 # --------------------------------------------------------------------------- tools
 class SkillTools:
-    """:data:`LIST_SKILLS` and :data:`LOAD_SKILL` as a tool source (:meth:`SkillSet.tools`);
-    with no ``skills``, the calling run's (its agent's, ``h.wrap(skills=)``): the tools
-    ``h.harness_tools()`` binds to a graph before any run."""
+    """:data:`LIST_SKILLS` and :data:`LOAD_SKILL` as a tool source: ``skills``' (a run whose
+    framework's slot lists only some, :func:`told`), else the calling run's (its agent's): the
+    tools a run with no skills slot is given, and those ``h.harness_tools()`` binds to a graph
+    before any run."""
 
-    def __init__(self, skills: SkillSet | None, scope: Scope | None) -> None:
+    def __init__(self, skills: SkillSet | None = None) -> None:
         self.skills = skills
-        self.scope = scope
 
     async def resolve(self) -> list[Tool]:
         listing = ToolSpec(
@@ -963,7 +954,7 @@ class SkillTools:
 
     async def _list(self, args: dict[str, Any]) -> str:
         found = self.of_run()
-        chosen = list((await found.pinned(self.scope)).values()) if found is not None else []
+        chosen = list((await found.pinned()).values()) if found is not None else []
         query = str(args.get("query") or "")
         page = max(int(args.get("page") or 1), 1)
         shown, rest = paged([line(c) for c in (ranked(chosen, query) if query else chosen)], page)
@@ -976,11 +967,11 @@ class SkillTools:
         # as Claude Code names a skill of the harness's plugin (``trellis:<name>``)
         name, path = str(args["name"]).removeprefix(f"{PLUGIN}:"), args.get("path")
         if path:
-            return await skills.read_file(name, str(path), self.scope)
-        doc = await skills.document(name, self.scope)
+            return await skills.read_file(name, str(path))
+        doc = await skills.document(name)
         listed = "".join(f"\n- {f}" for f in doc.files)
         files = f"\n\nFiles ({LOAD_SKILL}(name, path)):{listed}" if listed else ""
-        text = await skills.full_text(name, self.scope)
+        text = await skills.full_text(name)
         offer_named(current(), text)
         return f"{text}{files}"
 
@@ -1078,7 +1069,7 @@ async def _listing(tools: SkillTools) -> str | None:
     """:data:`NOTE` and the skills ``tools`` read, as :meth:`SkillSet.listed` shows them,
     then how many more :data:`LIST_SKILLS` finds; ``None`` for none."""
     source = tools.of_run()
-    shown, rest = await source.listed(tools.scope) if source is not None else ([], 0)
+    shown, rest = await source.listed() if source is not None else ([], 0)
     if not shown:
         return None
     more = [MORE.format(more=rest)] if rest else []
@@ -1089,12 +1080,14 @@ async def _rest(runtime: Runtime) -> tuple[str | None, list[Tool]]:
     """:data:`REST` and the skill tools, where the skills given once for the run's agent are
     in its framework's slot and the slot lists only some (:meth:`SkillSet.in_slot`)."""
     given = runtime.agent.skills
-    if given is None or not cuts(runtime, given):
+    if given is None:
         return None, []
     _, rest = await given.listed()
     if not rest:
         return None, []
-    added = await SkillTools(given, None).resolve()
+    if runtime.agent.adapter.fixed_tools:  # a Deep Agent's route: its own search
+        return REST_ROUTE.format(more=rest, root=SKILLS_ROOT), []
+    added = await SkillTools(given).resolve()
     runtime.toolbox.update({t.name: t for t in added})
     return REST.format(more=rest), added
 
@@ -1117,6 +1110,15 @@ class DirectorySource:
 
     async def list(self, scope: Scope) -> list[SkillInfo]:
         return await asyncio.to_thread(self._list, scope)
+
+    async def changed_since(self, scope: Scope, cursor: datetime) -> bool:
+        """Whether a file or folder of it was written, added or removed since ``cursor``: a
+        look at their times, not a read of each ``SKILL.md`` (a folder of thousands is listed
+        for every run)."""
+        return await asyncio.to_thread(self._changed_since, cursor.timestamp())
+
+    def _changed_since(self, at: float) -> bool:
+        return any(p.stat().st_mtime >= at for p in (self.root, *self.root.rglob("*")))
 
     async def load(self, name: str, version: str, scope: Scope) -> SkillDoc:
         meta, doc = await asyncio.to_thread(self._read, name)

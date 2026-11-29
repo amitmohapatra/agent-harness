@@ -126,9 +126,7 @@ FIRST_MESSAGE = "\n".join((chats.HEADING, chats.FIRST, chats.NONE_BEFORE))
 def model_searches(service: FakeMemoryService) -> list[Any]:
     """The memory tool calls the model made: not the harness's own read of the user's newest
     messages for a conversation's first message (``chats``: by time)."""
-    return [
-        c for c in service.named("call_agent_tool") if c.body["args"]["query"] != chats.LAST_SAID
-    ]
+    return service.agent_tool_calls()
 
 
 # --------------------------------------------------------------------------- push

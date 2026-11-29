@@ -108,8 +108,12 @@ from trellis.harness.events import STREAMED
 from trellis.harness.history import Called, Said, Speaker
 from trellis.harness.journal import Journal, Pending
 from trellis.harness.runtime import DEFERRED, MARKER, Runtime, reason_of
+from trellis.harness.skills import SKILLS_ROOT, SLOT_OF_ITS_OWN, SlotOfItsOwn, serves_skills
 
 log = logging.getLogger("trellis.harness")
+
+#: The nodes of Deep Agents' skills middleware in a graph: its own skills mechanism.
+SKILLS_MIDDLEWARE: Final = "SkillsMiddleware."
 
 #: The journal key a graph's own ``interrupt(...)`` (not ``ask``) is filed under.
 FOREIGN: Final = "langgraph"
@@ -228,6 +232,23 @@ class LangGraphAdapter(Keeps):
         commands, or LangChain's shell (``own``); else ``none``."""
         found = {_code_of(t) for t in graph_tools(target)}
         return "default" if "default" in found else ("own" if "own" in found else "none")
+
+    def give_skills(self, target: Any, given: Any) -> Any | None:
+        """A graph with Deep Agents' own skills mechanism reading the calling run's skills
+        (built with ``deep_agent()``: its skills middleware lists :data:`~.skills.SKILLS_ROOT`,
+        its backend routes that to the run's skills) is its own slot; a graph with no skills
+        middleware has none: the skill tools instead. One whose skills middleware reads skills
+        of its own only (Deep Agents' ``skills=[...]`` on a backend of yours) is
+        :class:`~.skills.SlotOfItsOwn`: the run's skills would never reach it."""
+        middlewares = skills_middlewares(target)
+        if not middlewares:
+            return None
+        listed = any(SKILLS_ROOT in getattr(m, "sources", ()) for m in middlewares)
+        backends = (files_backend(t) for t in graph_tools(target))
+        routed = any(serves_skills(getattr(b, "routes", {}).get(SKILLS_ROOT)) for b in backends)
+        if listed and routed:
+            return target
+        raise SlotOfItsOwn(SLOT_OF_ITS_OWN)
 
     def binds(self, target: Any, names: Collection[str]) -> bool:
         """What the graph's tool nodes run (:func:`graph_tools`) holds one of ``names``."""
@@ -1251,6 +1272,39 @@ def _code_of(tool: Any) -> Code:
         return "default"  # a ``CodeBackend``, or a composite on one (the skills' route)
     shell = getattr(tool, "name", None) == "shell" or not (backend is None or idle_execute(tool))
     return "own" if shell else "none"
+
+
+def files_backend(tool: Any) -> Any | None:
+    """The backend of a Deep Agents file tool, as the ``FilesystemMiddleware`` that made it
+    holds it (the tool's code closes over its middleware); ``None`` when it cannot be read: a
+    tool of another middleware, a release laid out otherwise, or a backend made per call (a
+    factory)."""
+    from deepagents.backends.protocol import BackendProtocol
+    from deepagents.middleware.filesystem import FilesystemMiddleware
+
+    for code in (getattr(tool, "coroutine", None), getattr(tool, "func", None)):
+        for cell in getattr(code, "__closure__", None) or ():
+            try:
+                held = cell.cell_contents
+            except ValueError:  # an empty cell
+                continue
+            if isinstance(held, FilesystemMiddleware):
+                backend = held.backend
+                return backend if isinstance(backend, BackendProtocol) else None
+    return None
+
+
+def skills_middlewares(target: Any) -> list[Any]:
+    """The Deep Agents skills middleware a compiled graph runs: the object its
+    :data:`SKILLS_MIDDLEWARE` nodes' functions are methods of (LangGraph's ``RunnableCallable``
+    keeps the node's function as ``func``); none where a node holds no such method."""
+    found: dict[int, Any] = {}
+    for name, node in (getattr(target, "nodes", None) or {}).items():
+        func = getattr(getattr(node, "bound", None), "func", None)
+        owner = getattr(func, "__self__", None)
+        if str(name).startswith(SKILLS_MIDDLEWARE) and owner is not None:
+            found[id(owner)] = owner
+    return list(found.values())
 
 
 def graph_tools(target: Any, depth: int = SUBAGENT_DEPTH) -> list[Any]:

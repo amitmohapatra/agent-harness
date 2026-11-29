@@ -728,7 +728,7 @@ class Harness:
         tools = [*await box.tools(code_mode=False), *await self._pulled(tenant)]
         code = sandbox.given_code(self.settings.host_execution)
         # the calling run's skills (``skills.SkillTools``): a graph's tools are bound before it
-        given = await SkillTools(None, None).resolve() if self.skills is not None else []
+        given = await SkillTools().resolve() if self.skills is not None else []
         made = convert("langchain", [*tools, *schedule_tools(), ask.offered(), *code, *given])
         # the readers of a result too large to read (``read_file``, ``query_result``), as the
         # middleware offers them: each call answered over the calling run's kept results
