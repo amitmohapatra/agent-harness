@@ -1242,3 +1242,25 @@ def test_any_other_endpoint_keeps_the_openai_compatible_client(settings: Setting
     chat = model_gateway(settings).chat_model("claude-x", effort=None)
     assert not isinstance(chat, ChatAnthropic)
     assert chat.openai_api_base == settings.llm_base_url
+
+
+def test_a_claude_model_on_the_openai_compatible_client_is_said_to_cache_nothing(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    """A Claude model called through an OpenAI-compatible endpoint in front of Anthropic (a
+    metering or corporate proxy, LiteLLM) gets the OpenAI-compatible client, which sends no
+    cache markers: nothing is read from the prompt cache, and nothing said so. A benchmark
+    read 64.9M input tokens through such a route, none from the cache. Said once, with what
+    turns it on; not for another provider's model, nor for Anthropic's own URL."""
+    gateways._uncached.cache_clear()
+    proxy = gateways.OpenAICompatible("http://proxy.test/v1", "k")
+    with caplog.at_level(logging.WARNING, logger="trellis.harness"):
+        gateways.warn_uncached(proxy, "claude-haiku-x")
+        gateways.warn_uncached(proxy, "claude-sonnet-x")
+        gateways.warn_uncached(proxy, "gpt-x")
+        gateways.warn_uncached(
+            gateways.OpenAICompatible(gateways.ANTHROPIC_API + "/v1", "k"), "claude-x"
+        )
+    said = [r.getMessage() for r in caplog.records if "prompt caching is off" in r.getMessage()]
+    assert len(said) == 1 and "ANTHROPIC_BASE_URL" in said[0] and "bifrost" in said[0]
+    assert any("prompt caching is off" in n for n in proxy.notes())

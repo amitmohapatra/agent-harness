@@ -371,6 +371,7 @@ async def test_each_question_is_asked_of_an_agent_that_searches_memory(
     assert result["usage"] == {
         "input_tokens": 50, "output_tokens": 25, "model_calls": 5, "searches": 2,
         "seconds": result["usage"]["seconds"], "usd": round((50 * 0.1 + 25 * 0.4) / 1e6, 4),
+        "cached_tokens": None,  # the scripted model reports no cache: none said, not 0
     }  # fmt: skip
     assert result["unanswered"] == 0 and result["answers_over_direct_cut"] == 0
     assert result["direct"]["source_sha256"] == direct.source_sha256
@@ -770,3 +771,12 @@ def test_the_full_arm_reads_the_whole_conversation_and_has_no_memory(repo: Path)
     assert run.instructions(direct, run.Setup(arm="off"), asked.reference) == run.instructions(
         direct, run.Setup(arm="off"), asked.reference, d.transcript(CONVERSATION["conversation"])
     ), "only the full arm reads the conversation"
+
+
+def test_the_tokens_read_from_the_cache_are_counted_beside_the_input() -> None:
+    """What a run read from the prompt cache is said beside its input tokens, where the route
+    reports it: a route that caches nothing (the OpenAI-compatible client on a Claude model)
+    shows as cached 0 against the input, not as nothing."""
+    rows = [{"cached_tokens": 3000}, {"cached_tokens": None}, {"cached_tokens": 500}]
+    assert run.cached_of(rows) == 3500
+    assert run.cached_of([{"cached_tokens": None}]) is None

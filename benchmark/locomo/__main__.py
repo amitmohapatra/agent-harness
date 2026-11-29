@@ -290,7 +290,13 @@ async def _asked(
     say(
         f"{found['dataset']['questions']} of {found['dataset']['planned_questions']} questions, "
         f"{found['unanswered']} without an answer; {used['model_calls']} model calls, "
-        f"{used['input_tokens']} in / {used['output_tokens']} out"
+        f"{used['input_tokens']} in"
+        + (
+            f" ({used['cached_tokens']} from the cache)"
+            if used["cached_tokens"] is not None
+            else ""
+        )
+        + f" / {used['output_tokens']} out"
         + (f", ${used['usd']:.4f}" if used["usd"] is not None else "")
     )
     say(f"wrote {args.out}.json (the scorer's shape) and {run.rows_path(args.out)}")

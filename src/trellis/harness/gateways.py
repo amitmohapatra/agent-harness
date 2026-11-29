@@ -424,7 +424,8 @@ class OpenAICompatible(ModelGateway):
 
     def notes(self) -> list[str]:
         if not self.anthropic:
-            return []
+            # Bifrost marks the cache itself: only this client sends a Claude model none
+            return [UNCACHED] if type(self) is OpenAICompatible else []
         return [
             "client: Anthropic's own, on its API (its OpenAI compatibility layer drops prompt "
             "caching); LLM_GATEWAY=openai-compatible keeps the OpenAI-compatible client"
@@ -675,6 +676,33 @@ def model_gateway(settings: Settings) -> ModelGateway:
     return routes[name].of(settings)
 
 
+#: What a Claude model on the OpenAI-compatible client is told: that client sends no cache
+#: markers, so nothing is read from the prompt cache.
+UNCACHED: Final = (
+    "prompt caching is off for a Claude model on this route: the OpenAI-compatible client "
+    "sends no cache markers. Turn it on with Anthropic's own URL as LLM_BASE_URL (and "
+    "LLM_GATEWAY unset), with the provider route (no LLM_BASE_URL; ANTHROPIC_BASE_URL for a "
+    "proxy in front of Anthropic), or with LLM_GATEWAY=bifrost"
+)
+
+
+def warn_uncached(gateway: ModelGateway, model: str) -> None:
+    """Say once (:func:`_uncached`) when ``model`` is a Claude model - its provider by its
+    name (:func:`split`, :data:`PROVIDER_PREFIXES`) - that ``gateway`` calls with the
+    OpenAI-compatible client."""
+    if (
+        type(gateway) is OpenAICompatible
+        and not gateway.anthropic
+        and split(model)[0] == "anthropic"
+    ):
+        _uncached(gateway.where)
+
+
+@functools.cache  # said once per process and endpoint
+def _uncached(where: str) -> None:
+    log.warning("model calls at %s: %s", where, UNCACHED)
+
+
 @functools.cache  # said once per process
 def _endpoint_wins(title: str, keys: tuple[str, ...]) -> None:
     log.info(
@@ -770,6 +798,7 @@ def _resolved(model: str, effort: str | None) -> Any:
     key = (gateway.name, gateway.url, gateway.key, gateway.auth, forced, model, effort)
     found = made.get(key)
     if found is None:
+        warn_uncached(gateway, model)
         found = made[key] = _output_limited(gateway.chat_model(model, effort=effort), model)
     return found
 

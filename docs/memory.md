@@ -113,8 +113,8 @@ about it.
 `without=["deep_recall"]` the one between them:
 
 ```python
-agent = h.wrap(graph, id="inventory", without=["recall"])        # nothing ranked
-agent = h.wrap(graph, id="inventory", without=["deep_recall"])   # the most related few
+agent = h.wrap(graph, id="inventory", without=["recall"])  # nothing ranked
+agent = h.wrap(graph, id="inventory", without=["deep_recall"])  # the most related few
 ```
 
 | | default | `without=["deep_recall"]` | `without=["recall"]` |

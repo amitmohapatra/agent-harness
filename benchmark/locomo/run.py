@@ -512,6 +512,12 @@ def same_run(rows: Mapping[str, Mapping[str, Any]], setup: Setup) -> None:
             )
 
 
+def cached_of(rows: Sequence[Mapping[str, Any]]) -> int | None:
+    """The input tokens ``rows`` read from the prompt cache; None when no row's route said."""
+    said = [r["cached_tokens"] for r in rows if r.get("cached_tokens") is not None]
+    return sum(said) if said else None
+
+
 def record_of(row: Mapping[str, Any]) -> dict[str, Any]:
     """A row as the scorer reads a record (``benchmark/locomo_rescore.py`` 56-82: the
     question, the gold ``answer``, the category's name and ``judged.produced``). A question
@@ -598,6 +604,7 @@ def result_of(
             "searches": sum(r["searches"] for r in rows),
             "seconds": round(sum(r["seconds"] for r in rows), 1),
             "usd": usd,
+            "cached_tokens": cached_of(rows),
         },
         "stopped": stopped,
         "records": [record_of(r) for r in rows],

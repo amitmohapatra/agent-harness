@@ -5,6 +5,16 @@ tested with are in [docs/versioning.md](docs/versioning.md).
 
 ## 0.7.0 — any provider: one route strategy, an auth strategy, a model's profile (unreleased)
 
+### Added: a Claude model on the OpenAI-compatible client is said to cache nothing
+
+- **Said once at start and by `trellis doctor`:** a Claude model (its provider by its name,
+  `PROVIDER_PREFIXES`) called through an OpenAI-compatible endpoint other than Anthropic's own
+  (a metering or corporate proxy, LiteLLM) gets the OpenAI-compatible client, which sends no
+  cache markers: nothing is read from the prompt cache. The notice names what turns it on.
+  A LoCoMo run read 64.9M input tokens through such a route, none from the cache.
+- **The LoCoMo runner reports cached tokens** beside input tokens (`usage.cached_tokens`; the
+  summary line), and its README runs through a route that caches.
+
 ### Added: the most related few of memory, and the rest searched for (`without=["deep_recall"]`)
 
 - **A third choice between everything memory ranks and nothing:** `without=["deep_recall"]`

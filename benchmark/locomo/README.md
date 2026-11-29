@@ -88,6 +88,14 @@ LLM_BASE_URL=<endpoint>/v1 LLM_GATEWAY=<gateway> LLM_API_KEY=<key> \
   --price-in <in> --price-out <out> --max-usd <cap> --yes
 ```
 
+Run a Claude model through a route that caches the stable prefix (the instructions and the
+tools), as production would: the provider route (no `LLM_BASE_URL`, `ANTHROPIC_API_KEY`, and
+`ANTHROPIC_BASE_URL` for a proxy in front of Anthropic, the model as `anthropic:<model>`),
+Anthropic's own URL as `LLM_BASE_URL`, or Bifrost. Any other URL in front of Anthropic gets
+the OpenAI-compatible client, which caches nothing (the harness says so at start). The run
+reports what was read from the cache beside the input tokens (`usage.cached_tokens`, and per
+question `cached_tokens` in the rows file).
+
 Without `--yes` nothing is sent: the estimate is printed and the command ends with status 2.
 A run that stopped (a cap, an error, Ctrl-C) is started again with the same command: a
 question `--out` already answers is not asked again, one that failed is. `--dataset` names
