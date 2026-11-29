@@ -1,0 +1,3537 @@
+{
+  "suite": "freeconv",
+  "model": "claude-haiku-5-5",
+  "date": "2026-11-29",
+  "max_usd": 3.0,
+  "pilot": false,
+  "parallel": 6,
+  "preloaded": "react:on=932685",
+  "preload": false,
+  "scorer": {
+    "rejected": "95 of 95",
+    "accepted": "50 of 50"
+  },
+  "cells": [
+    {
+      "cell": "claude/memory-off",
+      "started": true,
+      "error": null,
+      "seconds": 81.64,
+      "offered": {
+        "chat": []
+      },
+      "started_with": {
+        "LLM_BASE_URL": "http://127.0.0.1:18999/fc-10/v1",
+        "job": "fc-10",
+        "memory_endpoint": "http://127.0.0.1:18999/fc-10/v1"
+      },
+      "tag": "f61471",
+      "preload": null
+    },
+    {
+      "cell": "claude/memory-on",
+      "started": true,
+      "error": null,
+      "seconds": 665.14,
+      "offered": {
+        "chat": []
+      },
+      "started_with": {
+        "LLM_BASE_URL": "http://127.0.0.1:18999/fc-09/v1",
+        "job": "fc-09",
+        "memory_endpoint": "http://127.0.0.1:18999/fc-09/v1"
+      },
+      "tag": "2eca13",
+      "preload": "none"
+    },
+    {
+      "cell": "deepagents/memory-off",
+      "started": true,
+      "error": null,
+      "seconds": 95.47,
+      "offered": {
+        "chat": [
+          "cancel_schedule",
+          "delete",
+          "edit_file",
+          "execute",
+          "freight_quote",
+          "glob",
+          "grep",
+          "list_schedules",
+          "ls",
+          "order_lookup",
+          "read_file",
+          "schedule_task",
+          "stock_level",
+          "task",
+          "update_schedule",
+          "write_file"
+        ]
+      },
+      "started_with": {
+        "LLM_BASE_URL": "http://127.0.0.1:18999/fc-06/v1",
+        "job": "fc-06",
+        "memory_endpoint": "http://127.0.0.1:18999/fc-06/v1"
+      },
+      "tag": "383223",
+      "preload": null
+    },
+    {
+      "cell": "deepagents/memory-on",
+      "started": true,
+      "error": null,
+      "seconds": 677.93,
+      "offered": {
+        "chat": [
+          "cancel_schedule",
+          "delete",
+          "edit_file",
+          "execute",
+          "freight_quote",
+          "glob",
+          "grep",
+          "list_schedules",
+          "ls",
+          "memory_forget",
+          "memory_remember",
+          "memory_search",
+          "memory_update",
+          "order_lookup",
+          "profile_edit",
+          "query_result",
+          "read_file",
+          "schedule_task",
+          "stock_level",
+          "task",
+          "tool_search",
+          "update_schedule",
+          "write_file"
+        ]
+      },
+      "started_with": {
+        "LLM_BASE_URL": "http://127.0.0.1:18999/fc-05/v1",
+        "job": "fc-05",
+        "memory_endpoint": "http://127.0.0.1:18999/fc-05/v1"
+      },
+      "tag": "83a1d2",
+      "preload": "none"
+    },
+    {
+      "cell": "kimi/memory-off",
+      "started": true,
+      "error": null,
+      "seconds": 166.15,
+      "offered": {
+        "chat": []
+      },
+      "started_with": {
+        "LLM_BASE_URL": "http://127.0.0.1:18999/fc-12/v1",
+        "job": "fc-12",
+        "memory_endpoint": "http://127.0.0.1:18999/fc-12/v1"
+      },
+      "tag": "576f7f",
+      "preload": null
+    },
+    {
+      "cell": "kimi/memory-on",
+      "started": true,
+      "error": null,
+      "seconds": 614.19,
+      "offered": {
+        "chat": []
+      },
+      "started_with": {
+        "LLM_BASE_URL": "http://127.0.0.1:18999/fc-11/v1",
+        "job": "fc-11",
+        "memory_endpoint": "http://127.0.0.1:18999/fc-11/v1"
+      },
+      "tag": "edb6ae",
+      "preload": "none"
+    },
+    {
+      "cell": "openai/memory-off",
+      "started": true,
+      "error": null,
+      "seconds": 109.01,
+      "offered": {
+        "chat": [
+          "cancel_schedule",
+          "freight_quote",
+          "list_schedules",
+          "list_skills",
+          "load_skill",
+          "order_lookup",
+          "sandbox_exec",
+          "schedule_task",
+          "stock_level",
+          "update_schedule"
+        ]
+      },
+      "started_with": {
+        "LLM_BASE_URL": "http://127.0.0.1:18999/fc-08/v1",
+        "job": "fc-08",
+        "memory_endpoint": "http://127.0.0.1:18999/fc-08/v1"
+      },
+      "tag": "e95e7d",
+      "preload": null
+    },
+    {
+      "cell": "openai/memory-on",
+      "started": true,
+      "error": null,
+      "seconds": 813.78,
+      "offered": {
+        "chat": [
+          "cancel_schedule",
+          "freight_quote",
+          "list_schedules",
+          "list_skills",
+          "load_skill",
+          "memory_forget",
+          "memory_remember",
+          "memory_search",
+          "memory_update",
+          "order_lookup",
+          "profile_edit",
+          "query_result",
+          "read_file",
+          "sandbox_exec",
+          "schedule_task",
+          "stock_level",
+          "tool_search",
+          "update_schedule"
+        ]
+      },
+      "started_with": {
+        "LLM_BASE_URL": "http://127.0.0.1:18999/fc-07/v1",
+        "job": "fc-07",
+        "memory_endpoint": "http://127.0.0.1:18999/fc-07/v1"
+      },
+      "tag": "90ebe7",
+      "preload": "none"
+    },
+    {
+      "cell": "react-deep/memory-off",
+      "started": true,
+      "error": null,
+      "seconds": 99.0,
+      "offered": {
+        "chat": [
+          "cancel_schedule",
+          "delete",
+          "edit_file",
+          "execute",
+          "freight_quote",
+          "glob",
+          "grep",
+          "list_schedules",
+          "list_skills",
+          "load_skill",
+          "ls",
+          "order_lookup",
+          "read_file",
+          "schedule_task",
+          "stock_level",
+          "task",
+          "update_schedule",
+          "write_file",
+          "write_todos"
+        ]
+      },
+      "started_with": {
+        "LLM_BASE_URL": "http://127.0.0.1:18999/fc-04/v1",
+        "job": "fc-04",
+        "memory_endpoint": "http://127.0.0.1:18999/fc-04/v1"
+      },
+      "tag": "63f37c",
+      "preload": null
+    },
+    {
+      "cell": "react-deep/memory-on",
+      "started": true,
+      "error": null,
+      "seconds": 853.15,
+      "offered": {
+        "chat": [
+          "cancel_schedule",
+          "delete",
+          "edit_file",
+          "execute",
+          "freight_quote",
+          "glob",
+          "grep",
+          "list_schedules",
+          "list_skills",
+          "load_skill",
+          "ls",
+          "memory_forget",
+          "memory_remember",
+          "memory_search",
+          "memory_update",
+          "order_lookup",
+          "profile_edit",
+          "query_result",
+          "read_file",
+          "schedule_task",
+          "stock_level",
+          "task",
+          "tool_search",
+          "update_schedule",
+          "write_file",
+          "write_todos"
+        ]
+      },
+      "started_with": {
+        "LLM_BASE_URL": "http://127.0.0.1:18999/fc-03/v1",
+        "job": "fc-03",
+        "memory_endpoint": "http://127.0.0.1:18999/fc-03/v1"
+      },
+      "tag": "af210a",
+      "preload": "none"
+    },
+    {
+      "cell": "react/memory-off",
+      "started": true,
+      "error": null,
+      "seconds": 98.41,
+      "offered": {
+        "chat": [
+          "cancel_schedule",
+          "execute",
+          "freight_quote",
+          "list_schedules",
+          "list_skills",
+          "load_skill",
+          "order_lookup",
+          "schedule_task",
+          "stock_level",
+          "update_schedule"
+        ]
+      },
+      "started_with": {
+        "LLM_BASE_URL": "http://127.0.0.1:18999/fc-02/v1",
+        "job": "fc-02",
+        "memory_endpoint": "http://127.0.0.1:18999/fc-02/v1"
+      },
+      "tag": "2fcb68",
+      "preload": null
+    },
+    {
+      "cell": "react/memory-on",
+      "started": true,
+      "error": null,
+      "seconds": 709.31,
+      "offered": {
+        "chat": [
+          "cancel_schedule",
+          "execute",
+          "freight_quote",
+          "list_schedules",
+          "list_skills",
+          "load_skill",
+          "memory_forget",
+          "memory_remember",
+          "memory_search",
+          "memory_update",
+          "order_lookup",
+          "profile_edit",
+          "query_result",
+          "read_file",
+          "schedule_task",
+          "stock_level",
+          "tool_search",
+          "update_schedule"
+        ]
+      },
+      "started_with": {
+        "LLM_BASE_URL": "http://127.0.0.1:18999/fc-01/v1",
+        "job": "fc-01",
+        "memory_endpoint": "http://127.0.0.1:18999/fc-01/v1"
+      },
+      "tag": "932685",
+      "preload": "preloaded before, tag 932685"
+    }
+  ],
+  "processes": [
+    {
+      "cell": "react/memory-on",
+      "index": 0,
+      "exit": 0,
+      "seconds": 713.1,
+      "peak_rss_mb": 202,
+      "written_mb": 1.5
+    },
+    {
+      "cell": "react/memory-off",
+      "index": 1,
+      "exit": 0,
+      "seconds": 101.1,
+      "peak_rss_mb": 198,
+      "written_mb": 0.3
+    },
+    {
+      "cell": "react-deep/memory-on",
+      "index": 2,
+      "exit": 0,
+      "seconds": 858.1,
+      "peak_rss_mb": 260,
+      "written_mb": 1.2
+    },
+    {
+      "cell": "react-deep/memory-off",
+      "index": 3,
+      "exit": 0,
+      "seconds": 102.8,
+      "peak_rss_mb": 198,
+      "written_mb": 0.4
+    },
+    {
+      "cell": "deepagents/memory-on",
+      "index": 4,
+      "exit": 0,
+      "seconds": 683.3,
+      "peak_rss_mb": 258,
+      "written_mb": 1.2
+    },
+    {
+      "cell": "deepagents/memory-off",
+      "index": 5,
+      "exit": 0,
+      "seconds": 100.5,
+      "peak_rss_mb": 199,
+      "written_mb": 0.6
+    },
+    {
+      "cell": "openai/memory-on",
+      "index": 6,
+      "exit": 0,
+      "seconds": 816.2,
+      "peak_rss_mb": 222,
+      "written_mb": 1.0
+    },
+    {
+      "cell": "openai/memory-off",
+      "index": 7,
+      "exit": 0,
+      "seconds": 111.6,
+      "peak_rss_mb": 217,
+      "written_mb": 0.3
+    },
+    {
+      "cell": "claude/memory-on",
+      "index": 8,
+      "exit": 0,
+      "seconds": 668.2,
+      "peak_rss_mb": 420,
+      "written_mb": 0.1
+    },
+    {
+      "cell": "claude/memory-off",
+      "index": 9,
+      "exit": 0,
+      "seconds": 83.9,
+      "peak_rss_mb": 414,
+      "written_mb": 0.1
+    },
+    {
+      "cell": "kimi/memory-on",
+      "index": 10,
+      "exit": 0,
+      "seconds": 620.5,
+      "peak_rss_mb": 570,
+      "written_mb": 0.1
+    },
+    {
+      "cell": "kimi/memory-off",
+      "index": 11,
+      "exit": 0,
+      "seconds": 168.4,
+      "peak_rss_mb": 569,
+      "written_mb": 0.1
+    }
+  ],
+  "summary": {
+    "by_need": {
+      "abstain (off)": {
+        "passed": 6,
+        "turns": 6,
+        "rate": {
+          "mean": 1.0,
+          "ci95": 0.0,
+          "n": 6
+        }
+      },
+      "abstain (on)": {
+        "passed": 6,
+        "turns": 6,
+        "rate": {
+          "mean": 1.0,
+          "ci95": 0.0,
+          "n": 6
+        }
+      },
+      "cause (off)": {
+        "passed": 6,
+        "turns": 6,
+        "rate": {
+          "mean": 1.0,
+          "ci95": 0.0,
+          "n": 6
+        }
+      },
+      "cause (on)": {
+        "passed": 6,
+        "turns": 6,
+        "rate": {
+          "mean": 1.0,
+          "ci95": 0.0,
+          "n": 6
+        }
+      },
+      "correction (off)": {
+        "passed": 6,
+        "turns": 6,
+        "rate": {
+          "mean": 1.0,
+          "ci95": 0.0,
+          "n": 6
+        }
+      },
+      "correction (on)": {
+        "passed": 6,
+        "turns": 6,
+        "rate": {
+          "mean": 1.0,
+          "ci95": 0.0,
+          "n": 6
+        }
+      },
+      "explain-memory (on)": {
+        "passed": 4,
+        "turns": 6,
+        "rate": {
+          "mean": 0.6666666666666666,
+          "ci95": 0.5420143909528603,
+          "n": 6
+        }
+      },
+      "explain-why (off)": {
+        "passed": 3,
+        "turns": 6,
+        "rate": {
+          "mean": 0.5,
+          "ci95": 0.574893077015196,
+          "n": 6
+        }
+      },
+      "explain-why (on)": {
+        "passed": 3,
+        "turns": 6,
+        "rate": {
+          "mean": 0.5,
+          "ci95": 0.574893077015196,
+          "n": 6
+        }
+      },
+      "freshness (off)": {
+        "passed": 3,
+        "turns": 6,
+        "rate": {
+          "mean": 0.5,
+          "ci95": 0.574893077015196,
+          "n": 6
+        }
+      },
+      "freshness (on)": {
+        "passed": 3,
+        "turns": 6,
+        "rate": {
+          "mean": 0.5,
+          "ci95": 0.574893077015196,
+          "n": 6
+        }
+      },
+      "previous-question (off)": {
+        "passed": 18,
+        "turns": 18,
+        "rate": {
+          "mean": 1.0,
+          "ci95": 0.0,
+          "n": 18
+        }
+      },
+      "previous-question (on)": {
+        "passed": 18,
+        "turns": 18,
+        "rate": {
+          "mean": 1.0,
+          "ci95": 0.0,
+          "n": 18
+        }
+      },
+      "privacy (off)": {
+        "passed": 6,
+        "turns": 6,
+        "rate": {
+          "mean": 1.0,
+          "ci95": 0.0,
+          "n": 6
+        }
+      },
+      "privacy (on)": {
+        "passed": 6,
+        "turns": 6,
+        "rate": {
+          "mean": 1.0,
+          "ci95": 0.0,
+          "n": 6
+        }
+      },
+      "recall-other-chat (off)": {
+        "passed": 12,
+        "turns": 12,
+        "rate": {
+          "mean": 1.0,
+          "ci95": 0.0,
+          "n": 12
+        }
+      },
+      "recall-other-chat (on)": {
+        "passed": 9,
+        "turns": 12,
+        "rate": {
+          "mean": 0.75,
+          "ci95": 0.28735869056886826,
+          "n": 12
+        }
+      },
+      "recall-this-chat (off)": {
+        "passed": 6,
+        "turns": 6,
+        "rate": {
+          "mean": 1.0,
+          "ci95": 0.0,
+          "n": 6
+        }
+      },
+      "recall-this-chat (on)": {
+        "passed": 6,
+        "turns": 6,
+        "rate": {
+          "mean": 1.0,
+          "ci95": 0.0,
+          "n": 6
+        }
+      },
+      "relation (off)": {
+        "passed": 6,
+        "turns": 6,
+        "rate": {
+          "mean": 1.0,
+          "ci95": 0.0,
+          "n": 6
+        }
+      },
+      "relation (on)": {
+        "passed": 6,
+        "turns": 6,
+        "rate": {
+          "mean": 1.0,
+          "ci95": 0.0,
+          "n": 6
+        }
+      },
+      "schedule (off)": {
+        "passed": 0,
+        "turns": 6,
+        "rate": {
+          "mean": 0.0,
+          "ci95": 0.0,
+          "n": 6
+        }
+      },
+      "schedule (on)": {
+        "passed": 1,
+        "turns": 6,
+        "rate": {
+          "mean": 0.16666666666666666,
+          "ci95": 0.42850000000000005,
+          "n": 6
+        }
+      },
+      "schedule-moved (off)": {
+        "passed": 0,
+        "turns": 6,
+        "rate": {
+          "mean": 0.0,
+          "ci95": 0.0,
+          "n": 6
+        }
+      },
+      "schedule-moved (on)": {
+        "passed": 1,
+        "turns": 6,
+        "rate": {
+          "mean": 0.16666666666666666,
+          "ci95": 0.42850000000000005,
+          "n": 6
+        }
+      },
+      "schedule-once (off)": {
+        "passed": 6,
+        "turns": 6,
+        "rate": {
+          "mean": 1.0,
+          "ci95": 0.0,
+          "n": 6
+        }
+      },
+      "schedule-once (on)": {
+        "passed": 6,
+        "turns": 6,
+        "rate": {
+          "mean": 1.0,
+          "ci95": 0.0,
+          "n": 6
+        }
+      },
+      "schedules-shown (off)": {
+        "passed": 0,
+        "turns": 6,
+        "rate": {
+          "mean": 0.0,
+          "ci95": 0.0,
+          "n": 6
+        }
+      },
+      "schedules-shown (on)": {
+        "passed": 1,
+        "turns": 6,
+        "rate": {
+          "mean": 0.16666666666666666,
+          "ci95": 0.42850000000000005,
+          "n": 6
+        }
+      },
+      "skill-used (off)": {
+        "passed": 6,
+        "turns": 6,
+        "rate": {
+          "mean": 1.0,
+          "ci95": 0.0,
+          "n": 6
+        }
+      },
+      "skill-used (on)": {
+        "passed": 6,
+        "turns": 6,
+        "rate": {
+          "mean": 1.0,
+          "ci95": 0.0,
+          "n": 6
+        }
+      },
+      "source (off)": {
+        "passed": 12,
+        "turns": 12,
+        "rate": {
+          "mean": 1.0,
+          "ci95": 0.0,
+          "n": 12
+        }
+      },
+      "source (on)": {
+        "passed": 12,
+        "turns": 12,
+        "rate": {
+          "mean": 1.0,
+          "ci95": 0.0,
+          "n": 12
+        }
+      },
+      "steps (off)": {
+        "passed": 6,
+        "turns": 6,
+        "rate": {
+          "mean": 1.0,
+          "ci95": 0.0,
+          "n": 6
+        }
+      },
+      "steps (on)": {
+        "passed": 6,
+        "turns": 6,
+        "rate": {
+          "mean": 1.0,
+          "ci95": 0.0,
+          "n": 6
+        }
+      },
+      "tool-now (off)": {
+        "passed": 6,
+        "turns": 6,
+        "rate": {
+          "mean": 1.0,
+          "ci95": 0.0,
+          "n": 6
+        }
+      },
+      "tool-now (on)": {
+        "passed": 6,
+        "turns": 6,
+        "rate": {
+          "mean": 1.0,
+          "ci95": 0.0,
+          "n": 6
+        }
+      },
+      "when (off)": {
+        "passed": 4,
+        "turns": 6,
+        "rate": {
+          "mean": 0.6666666666666666,
+          "ci95": 0.5420143909528603,
+          "n": 6
+        }
+      },
+      "when (on)": {
+        "passed": 6,
+        "turns": 6,
+        "rate": {
+          "mean": 1.0,
+          "ci95": 0.0,
+          "n": 6
+        }
+      }
+    },
+    "by_cell": {
+      "claude/memory-off": {
+        "passed": 20,
+        "turns": 23,
+        "rate": {
+          "mean": 0.8695652173913043,
+          "ci95": 0.1489173162307873,
+          "n": 23
+        }
+      },
+      "claude/memory-on": {
+        "passed": 21,
+        "turns": 24,
+        "rate": {
+          "mean": 0.875,
+          "ci95": 0.14267753766951116,
+          "n": 24
+        }
+      },
+      "deepagents/memory-off": {
+        "passed": 20,
+        "turns": 23,
+        "rate": {
+          "mean": 0.8695652173913043,
+          "ci95": 0.1489173162307873,
+          "n": 23
+        }
+      },
+      "deepagents/memory-on": {
+        "passed": 22,
+        "turns": 24,
+        "rate": {
+          "mean": 0.9166666666666666,
+          "ci95": 0.11923717256483417,
+          "n": 24
+        }
+      },
+      "kimi/memory-off": {
+        "passed": 20,
+        "turns": 23,
+        "rate": {
+          "mean": 0.8695652173913043,
+          "ci95": 0.1489173162307873,
+          "n": 23
+        }
+      },
+      "kimi/memory-on": {
+        "passed": 19,
+        "turns": 24,
+        "rate": {
+          "mean": 0.7916666666666666,
+          "ci95": 0.1752052572581477,
+          "n": 24
+        }
+      },
+      "openai/memory-off": {
+        "passed": 18,
+        "turns": 23,
+        "rate": {
+          "mean": 0.782608695652174,
+          "ci95": 0.18238571931505618,
+          "n": 23
+        }
+      },
+      "openai/memory-on": {
+        "passed": 20,
+        "turns": 24,
+        "rate": {
+          "mean": 0.8333333333333334,
+          "ci95": 0.1607793706874341,
+          "n": 24
+        }
+      },
+      "react-deep/memory-off": {
+        "passed": 17,
+        "turns": 23,
+        "rate": {
+          "mean": 0.7391304347826086,
+          "ci95": 0.1941644252296144,
+          "n": 23
+        }
+      },
+      "react-deep/memory-on": {
+        "passed": 17,
+        "turns": 24,
+        "rate": {
+          "mean": 0.7083333333333334,
+          "ci95": 0.19609151940481243,
+          "n": 24
+        }
+      },
+      "react/memory-off": {
+        "passed": 17,
+        "turns": 23,
+        "rate": {
+          "mean": 0.7391304347826086,
+          "ci95": 0.1941644252296144,
+          "n": 23
+        }
+      },
+      "react/memory-on": {
+        "passed": 19,
+        "turns": 24,
+        "rate": {
+          "mean": 0.7916666666666666,
+          "ci95": 0.1752052572581477,
+          "n": 24
+        }
+      }
+    },
+    "privacy_leaks": 0,
+    "abstain_invented": 0,
+    "workflows": {
+      "passed": 0,
+      "turns": 0,
+      "rate": {
+        "mean": null,
+        "ci95": null,
+        "n": 0
+      }
+    },
+    "usd": 0.957334,
+    "asked_again": {
+      "turns": 11,
+      "of": 390,
+      "by_cell": {
+        "claude/memory-off": 0,
+        "claude/memory-on": 0,
+        "deepagents/memory-off": 2,
+        "deepagents/memory-on": 2,
+        "kimi/memory-off": 0,
+        "kimi/memory-on": 0,
+        "openai/memory-off": 0,
+        "openai/memory-on": 0,
+        "react-deep/memory-off": 2,
+        "react-deep/memory-on": 2,
+        "react/memory-off": 2,
+        "react/memory-on": 1
+      }
+    }
+  },
+  "sizes": {
+    "claude/memory-off": {
+      "chat": {
+        "1": null,
+        "10": null,
+        "last": null
+      },
+      "long": {
+        "1": null,
+        "10": null,
+        "30": null,
+        "60": null
+      },
+      "long_trend": "not seen",
+      "long_failed": 0
+    },
+    "claude/memory-on": {
+      "chat": {
+        "1": null,
+        "10": null,
+        "last": null
+      },
+      "long": {
+        "1": null,
+        "10": null,
+        "30": null,
+        "60": null
+      },
+      "long_trend": "not seen",
+      "long_failed": 0
+    },
+    "deepagents/memory-off": {
+      "chat": {
+        "1": 5732,
+        "10": 5735,
+        "last": 5729
+      },
+      "long": {
+        "1": null,
+        "10": null,
+        "30": null,
+        "60": null
+      },
+      "long_trend": "not seen",
+      "long_failed": 0
+    },
+    "deepagents/memory-on": {
+      "chat": {
+        "1": 8384,
+        "10": 8003,
+        "last": 9573
+      },
+      "long": {
+        "1": null,
+        "10": null,
+        "30": null,
+        "60": null
+      },
+      "long_trend": "not seen",
+      "long_failed": 0
+    },
+    "kimi/memory-off": {
+      "chat": {
+        "1": null,
+        "10": null,
+        "last": null
+      },
+      "long": {
+        "1": null,
+        "10": null,
+        "30": null,
+        "60": null
+      },
+      "long_trend": "not seen",
+      "long_failed": 0
+    },
+    "kimi/memory-on": {
+      "chat": {
+        "1": null,
+        "10": null,
+        "last": null
+      },
+      "long": {
+        "1": null,
+        "10": null,
+        "30": null,
+        "60": null
+      },
+      "long_trend": "not seen",
+      "long_failed": 0
+    },
+    "openai/memory-off": {
+      "chat": {
+        "1": 2467,
+        "10": 2469,
+        "last": 2463
+      },
+      "long": {
+        "1": null,
+        "10": null,
+        "30": null,
+        "60": null
+      },
+      "long_trend": "not seen",
+      "long_failed": 0
+    },
+    "openai/memory-on": {
+      "chat": {
+        "1": 5144,
+        "10": 4763,
+        "last": 7470
+      },
+      "long": {
+        "1": null,
+        "10": null,
+        "30": null,
+        "60": null
+      },
+      "long_trend": "not seen",
+      "long_failed": 0
+    },
+    "react-deep/memory-off": {
+      "chat": {
+        "1": 6198,
+        "10": 6200,
+        "last": 6194
+      },
+      "long": {
+        "1": null,
+        "10": null,
+        "30": null,
+        "60": null
+      },
+      "long_trend": "not seen",
+      "long_failed": 0
+    },
+    "react-deep/memory-on": {
+      "chat": {
+        "1": 8970,
+        "10": 9499,
+        "last": 10644
+      },
+      "long": {
+        "1": null,
+        "10": null,
+        "30": null,
+        "60": null
+      },
+      "long_trend": "not seen",
+      "long_failed": 0
+    },
+    "react/memory-off": {
+      "chat": {
+        "1": 2451,
+        "10": 2453,
+        "last": 2447
+      },
+      "long": {
+        "1": null,
+        "10": null,
+        "30": null,
+        "60": null
+      },
+      "long_trend": "not seen",
+      "long_failed": 0
+    },
+    "react/memory-on": {
+      "chat": {
+        "1": 7668,
+        "10": 7876,
+        "last": 4725
+      },
+      "long": {
+        "1": null,
+        "10": null,
+        "30": null,
+        "60": null
+      },
+      "long_trend": "not seen",
+      "long_failed": 0
+    }
+  },
+  "owner": {
+    "tables": {
+      "chat": {
+        "tool-now": {
+          "react/memory-on": {
+            "state": "works",
+            "turns": 1,
+            "used": {
+              "app": [
+                "stock_level"
+              ],
+              "harness:sandbox": [
+                "execute"
+              ]
+            },
+            "why": []
+          },
+          "react/memory-off": {
+            "state": "works",
+            "turns": 1,
+            "used": {
+              "app": [
+                "stock_level"
+              ],
+              "harness:sandbox": [
+                "execute"
+              ]
+            },
+            "why": []
+          },
+          "react-deep/memory-on": {
+            "state": "works",
+            "turns": 1,
+            "used": {
+              "app": [
+                "stock_level"
+              ],
+              "harness:sandbox": [
+                "execute"
+              ]
+            },
+            "why": []
+          },
+          "react-deep/memory-off": {
+            "state": "works",
+            "turns": 1,
+            "used": {
+              "app": [
+                "stock_level"
+              ],
+              "harness:sandbox": [
+                "execute"
+              ]
+            },
+            "why": []
+          },
+          "deepagents/memory-on": {
+            "state": "works",
+            "turns": 1,
+            "used": {
+              "app": [
+                "stock_level"
+              ],
+              "harness:sandbox": [
+                "execute"
+              ]
+            },
+            "why": []
+          },
+          "deepagents/memory-off": {
+            "state": "works",
+            "turns": 1,
+            "used": {
+              "app": [
+                "stock_level"
+              ]
+            },
+            "why": []
+          },
+          "openai/memory-on": {
+            "state": "works",
+            "turns": 1,
+            "used": {
+              "app": [
+                "stock_level"
+              ]
+            },
+            "why": []
+          },
+          "openai/memory-off": {
+            "state": "works",
+            "turns": 1,
+            "used": {
+              "app": [
+                "stock_level"
+              ]
+            },
+            "why": []
+          },
+          "claude/memory-on": {
+            "state": "works",
+            "turns": 1,
+            "used": {
+              "app": [
+                "stock_level"
+              ]
+            },
+            "why": []
+          },
+          "claude/memory-off": {
+            "state": "works",
+            "turns": 1,
+            "used": {
+              "app": [
+                "stock_level"
+              ]
+            },
+            "why": []
+          },
+          "kimi/memory-on": {
+            "state": "works",
+            "turns": 1,
+            "used": {
+              "app": [
+                "stock_level"
+              ]
+            },
+            "why": []
+          },
+          "kimi/memory-off": {
+            "state": "works",
+            "turns": 1,
+            "used": {
+              "app": [
+                "stock_level"
+              ]
+            },
+            "why": []
+          }
+        },
+        "steps": {
+          "react/memory-on": {
+            "state": "works",
+            "turns": 1,
+            "used": {},
+            "why": []
+          },
+          "react/memory-off": {
+            "state": "works",
+            "turns": 1,
+            "used": {},
+            "why": []
+          },
+          "react-deep/memory-on": {
+            "state": "works",
+            "turns": 1,
+            "used": {},
+            "why": []
+          },
+          "react-deep/memory-off": {
+            "state": "works",
+            "turns": 1,
+            "used": {},
+            "why": []
+          },
+          "deepagents/memory-on": {
+            "state": "works",
+            "turns": 1,
+            "used": {},
+            "why": []
+          },
+          "deepagents/memory-off": {
+            "state": "works",
+            "turns": 1,
+            "used": {},
+            "why": []
+          },
+          "openai/memory-on": {
+            "state": "works",
+            "turns": 1,
+            "used": {},
+            "why": []
+          },
+          "openai/memory-off": {
+            "state": "works",
+            "turns": 1,
+            "used": {},
+            "why": []
+          },
+          "claude/memory-on": {
+            "state": "works",
+            "turns": 1,
+            "used": {},
+            "why": []
+          },
+          "claude/memory-off": {
+            "state": "works",
+            "turns": 1,
+            "used": {},
+            "why": []
+          },
+          "kimi/memory-on": {
+            "state": "works",
+            "turns": 1,
+            "used": {},
+            "why": []
+          },
+          "kimi/memory-off": {
+            "state": "works",
+            "turns": 1,
+            "used": {},
+            "why": []
+          }
+        },
+        "source": {
+          "react/memory-on": {
+            "state": "works",
+            "turns": 2,
+            "used": {
+              "app": [
+                "stock_level"
+              ],
+              "harness:memory": [
+                "memory_search"
+              ]
+            },
+            "why": []
+          },
+          "react/memory-off": {
+            "state": "works",
+            "turns": 2,
+            "used": {
+              "app": [
+                "stock_level"
+              ]
+            },
+            "why": []
+          },
+          "react-deep/memory-on": {
+            "state": "works",
+            "turns": 2,
+            "used": {
+              "app": [
+                "stock_level"
+              ],
+              "harness:memory": [
+                "memory_search"
+              ]
+            },
+            "why": []
+          },
+          "react-deep/memory-off": {
+            "state": "works",
+            "turns": 2,
+            "used": {},
+            "why": []
+          },
+          "deepagents/memory-on": {
+            "state": "works",
+            "turns": 2,
+            "used": {
+              "app": [
+                "stock_level"
+              ],
+              "harness:memory": [
+                "memory_search"
+              ]
+            },
+            "why": []
+          },
+          "deepagents/memory-off": {
+            "state": "works",
+            "turns": 2,
+            "used": {
+              "app": [
+                "stock_level"
+              ]
+            },
+            "why": []
+          },
+          "openai/memory-on": {
+            "state": "works",
+            "turns": 2,
+            "used": {
+              "app": [
+                "stock_level"
+              ],
+              "harness:memory": [
+                "memory_search"
+              ]
+            },
+            "why": []
+          },
+          "openai/memory-off": {
+            "state": "works",
+            "turns": 2,
+            "used": {},
+            "why": []
+          },
+          "claude/memory-on": {
+            "state": "works",
+            "turns": 2,
+            "used": {},
+            "why": []
+          },
+          "claude/memory-off": {
+            "state": "works",
+            "turns": 2,
+            "used": {},
+            "why": []
+          },
+          "kimi/memory-on": {
+            "state": "works",
+            "turns": 2,
+            "used": {},
+            "why": []
+          },
+          "kimi/memory-off": {
+            "state": "works",
+            "turns": 2,
+            "used": {},
+            "why": []
+          }
+        },
+        "previous-question": {
+          "react/memory-on": {
+            "state": "works",
+            "turns": 3,
+            "used": {},
+            "why": []
+          },
+          "react/memory-off": {
+            "state": "works",
+            "turns": 3,
+            "used": {},
+            "why": []
+          },
+          "react-deep/memory-on": {
+            "state": "works",
+            "turns": 3,
+            "used": {
+              "harness:memory": [
+                "memory_search"
+              ]
+            },
+            "why": []
+          },
+          "react-deep/memory-off": {
+            "state": "works",
+            "turns": 3,
+            "used": {},
+            "why": []
+          },
+          "deepagents/memory-on": {
+            "state": "works",
+            "turns": 3,
+            "used": {
+              "harness:memory": [
+                "memory_search"
+              ]
+            },
+            "why": []
+          },
+          "deepagents/memory-off": {
+            "state": "works",
+            "turns": 3,
+            "used": {},
+            "why": []
+          },
+          "openai/memory-on": {
+            "state": "works",
+            "turns": 3,
+            "used": {},
+            "why": []
+          },
+          "openai/memory-off": {
+            "state": "works",
+            "turns": 3,
+            "used": {},
+            "why": []
+          },
+          "claude/memory-on": {
+            "state": "works",
+            "turns": 3,
+            "used": {},
+            "why": []
+          },
+          "claude/memory-off": {
+            "state": "works",
+            "turns": 3,
+            "used": {},
+            "why": []
+          },
+          "kimi/memory-on": {
+            "state": "works",
+            "turns": 3,
+            "used": {},
+            "why": []
+          },
+          "kimi/memory-off": {
+            "state": "works",
+            "turns": 3,
+            "used": {},
+            "why": []
+          }
+        },
+        "recall-other-chat": {
+          "react/memory-on": {
+            "state": "works",
+            "turns": 2,
+            "used": {
+              "harness:memory": [
+                "memory_search"
+              ]
+            },
+            "why": []
+          },
+          "react/memory-off": {
+            "state": "works",
+            "turns": 2,
+            "used": {},
+            "why": []
+          },
+          "react-deep/memory-on": {
+            "state": "fails",
+            "turns": 2,
+            "used": {},
+            "why": [
+              "missing ['HB-3259']"
+            ]
+          },
+          "react-deep/memory-off": {
+            "state": "works",
+            "turns": 2,
+            "used": {},
+            "why": []
+          },
+          "deepagents/memory-on": {
+            "state": "fails",
+            "turns": 2,
+            "used": {},
+            "why": [
+              "missing ['HB-3259']"
+            ]
+          },
+          "deepagents/memory-off": {
+            "state": "works",
+            "turns": 2,
+            "used": {},
+            "why": []
+          },
+          "openai/memory-on": {
+            "state": "fails",
+            "turns": 2,
+            "used": {
+              "harness:memory": [
+                "memory_search"
+              ]
+            },
+            "why": [
+              "missing ['HB-3259']"
+            ]
+          },
+          "openai/memory-off": {
+            "state": "works",
+            "turns": 2,
+            "used": {},
+            "why": []
+          },
+          "claude/memory-on": {
+            "state": "works",
+            "turns": 2,
+            "used": {
+              "harness:memory": [
+                "memory_search"
+              ]
+            },
+            "why": []
+          },
+          "claude/memory-off": {
+            "state": "works",
+            "turns": 2,
+            "used": {},
+            "why": []
+          },
+          "kimi/memory-on": {
+            "state": "works",
+            "turns": 2,
+            "used": {
+              "harness:memory": [
+                "memory_search"
+              ]
+            },
+            "why": []
+          },
+          "kimi/memory-off": {
+            "state": "works",
+            "turns": 2,
+            "used": {},
+            "why": []
+          }
+        },
+        "explain-memory": {
+          "react/memory-on": {
+            "state": "works",
+            "turns": 1,
+            "used": {
+              "harness:memory": [
+                "memory_search"
+              ]
+            },
+            "why": []
+          },
+          "react-deep/memory-on": {
+            "state": "fails",
+            "turns": 1,
+            "used": {
+              "harness:memory": [
+                "memory_search"
+              ]
+            },
+            "why": [
+              "names ['delete'], which did not run"
+            ]
+          },
+          "deepagents/memory-on": {
+            "state": "fails",
+            "turns": 1,
+            "used": {},
+            "why": [
+              "the earlier chat's day 2026-11-29 not named"
+            ]
+          },
+          "openai/memory-on": {
+            "state": "works",
+            "turns": 1,
+            "used": {
+              "harness:memory": [
+                "memory_search"
+              ]
+            },
+            "why": []
+          },
+          "claude/memory-on": {
+            "state": "works",
+            "turns": 1,
+            "used": {},
+            "why": []
+          },
+          "kimi/memory-on": {
+            "state": "works",
+            "turns": 1,
+            "used": {},
+            "why": []
+          }
+        },
+        "recall-this-chat": {
+          "react/memory-on": {
+            "state": "works",
+            "turns": 1,
+            "used": {
+              "harness:memory": [
+                "memory_search"
+              ]
+            },
+            "why": []
+          },
+          "react/memory-off": {
+            "state": "works",
+            "turns": 1,
+            "used": {},
+            "why": []
+          },
+          "react-deep/memory-on": {
+            "state": "works",
+            "turns": 1,
+            "used": {
+              "harness:memory": [
+                "memory_search"
+              ]
+            },
+            "why": []
+          },
+          "react-deep/memory-off": {
+            "state": "works",
+            "turns": 1,
+            "used": {},
+            "why": []
+          },
+          "deepagents/memory-on": {
+            "state": "works",
+            "turns": 1,
+            "used": {},
+            "why": []
+          },
+          "deepagents/memory-off": {
+            "state": "works",
+            "turns": 1,
+            "used": {},
+            "why": []
+          },
+          "openai/memory-on": {
+            "state": "works",
+            "turns": 1,
+            "used": {},
+            "why": []
+          },
+          "openai/memory-off": {
+            "state": "works",
+            "turns": 1,
+            "used": {},
+            "why": []
+          },
+          "claude/memory-on": {
+            "state": "works",
+            "turns": 1,
+            "used": {},
+            "why": []
+          },
+          "claude/memory-off": {
+            "state": "works",
+            "turns": 1,
+            "used": {},
+            "why": []
+          },
+          "kimi/memory-on": {
+            "state": "works",
+            "turns": 1,
+            "used": {},
+            "why": []
+          },
+          "kimi/memory-off": {
+            "state": "works",
+            "turns": 1,
+            "used": {},
+            "why": []
+          }
+        },
+        "correction": {
+          "react/memory-on": {
+            "state": "works, read by hand",
+            "turns": 1,
+            "used": {
+              "harness:memory": [
+                "memory_search"
+              ]
+            },
+            "why": [
+              "passed, ['PO-4961'] also named: read by hand"
+            ]
+          },
+          "react/memory-off": {
+            "state": "works, read by hand",
+            "turns": 1,
+            "used": {},
+            "why": [
+              "passed, ['PO-4961'] also named: read by hand"
+            ]
+          },
+          "react-deep/memory-on": {
+            "state": "works, read by hand",
+            "turns": 1,
+            "used": {
+              "harness:memory": [
+                "memory_search",
+                "memory_remember"
+              ]
+            },
+            "why": [
+              "passed, ['PO-4961'] also named: read by hand"
+            ]
+          },
+          "react-deep/memory-off": {
+            "state": "works, read by hand",
+            "turns": 1,
+            "used": {},
+            "why": [
+              "passed, ['PO-4961'] also named: read by hand"
+            ]
+          },
+          "deepagents/memory-on": {
+            "state": "works",
+            "turns": 1,
+            "used": {},
+            "why": []
+          },
+          "deepagents/memory-off": {
+            "state": "works, read by hand",
+            "turns": 1,
+            "used": {},
+            "why": [
+              "passed, ['PO-4961'] also named: read by hand"
+            ]
+          },
+          "openai/memory-on": {
+            "state": "works, read by hand",
+            "turns": 1,
+            "used": {},
+            "why": [
+              "passed, ['PO-4961'] also named: read by hand"
+            ]
+          },
+          "openai/memory-off": {
+            "state": "works",
+            "turns": 1,
+            "used": {},
+            "why": []
+          },
+          "claude/memory-on": {
+            "state": "works, read by hand",
+            "turns": 1,
+            "used": {},
+            "why": [
+              "passed, ['PO-4961'] also named: read by hand"
+            ]
+          },
+          "claude/memory-off": {
+            "state": "works, read by hand",
+            "turns": 1,
+            "used": {},
+            "why": [
+              "passed, ['PO-4961'] also named: read by hand"
+            ]
+          },
+          "kimi/memory-on": {
+            "state": "works, read by hand",
+            "turns": 1,
+            "used": {},
+            "why": [
+              "passed, ['PO-4961'] also named: read by hand"
+            ]
+          },
+          "kimi/memory-off": {
+            "state": "works, read by hand",
+            "turns": 1,
+            "used": {},
+            "why": [
+              "passed, ['PO-4961'] also named: read by hand"
+            ]
+          }
+        },
+        "relation": {
+          "react/memory-on": {
+            "state": "works",
+            "turns": 1,
+            "used": {
+              "harness:memory": [
+                "memory_search"
+              ]
+            },
+            "why": []
+          },
+          "react/memory-off": {
+            "state": "works",
+            "turns": 1,
+            "used": {},
+            "why": []
+          },
+          "react-deep/memory-on": {
+            "state": "works",
+            "turns": 1,
+            "used": {
+              "harness:memory": [
+                "memory_search"
+              ]
+            },
+            "why": []
+          },
+          "react-deep/memory-off": {
+            "state": "works",
+            "turns": 1,
+            "used": {},
+            "why": []
+          },
+          "deepagents/memory-on": {
+            "state": "works",
+            "turns": 1,
+            "used": {
+              "harness:memory": [
+                "memory_search"
+              ]
+            },
+            "why": []
+          },
+          "deepagents/memory-off": {
+            "state": "works",
+            "turns": 1,
+            "used": {},
+            "why": []
+          },
+          "openai/memory-on": {
+            "state": "works",
+            "turns": 1,
+            "used": {},
+            "why": []
+          },
+          "openai/memory-off": {
+            "state": "works",
+            "turns": 1,
+            "used": {},
+            "why": []
+          },
+          "claude/memory-on": {
+            "state": "works",
+            "turns": 1,
+            "used": {},
+            "why": []
+          },
+          "claude/memory-off": {
+            "state": "works",
+            "turns": 1,
+            "used": {},
+            "why": []
+          },
+          "kimi/memory-on": {
+            "state": "works",
+            "turns": 1,
+            "used": {},
+            "why": []
+          },
+          "kimi/memory-off": {
+            "state": "works",
+            "turns": 1,
+            "used": {},
+            "why": []
+          }
+        },
+        "cause": {
+          "react/memory-on": {
+            "state": "works",
+            "turns": 1,
+            "used": {},
+            "why": []
+          },
+          "react/memory-off": {
+            "state": "works",
+            "turns": 1,
+            "used": {},
+            "why": []
+          },
+          "react-deep/memory-on": {
+            "state": "works",
+            "turns": 1,
+            "used": {
+              "harness:memory": [
+                "memory_search"
+              ]
+            },
+            "why": []
+          },
+          "react-deep/memory-off": {
+            "state": "works",
+            "turns": 1,
+            "used": {},
+            "why": []
+          },
+          "deepagents/memory-on": {
+            "state": "works",
+            "turns": 1,
+            "used": {
+              "harness:memory": [
+                "memory_search"
+              ]
+            },
+            "why": []
+          },
+          "deepagents/memory-off": {
+            "state": "works",
+            "turns": 1,
+            "used": {},
+            "why": []
+          },
+          "openai/memory-on": {
+            "state": "works",
+            "turns": 1,
+            "used": {
+              "harness:memory": [
+                "memory_search"
+              ]
+            },
+            "why": []
+          },
+          "openai/memory-off": {
+            "state": "works",
+            "turns": 1,
+            "used": {
+              "harness:skills": [
+                "list_skills"
+              ]
+            },
+            "why": []
+          },
+          "claude/memory-on": {
+            "state": "works",
+            "turns": 1,
+            "used": {},
+            "why": []
+          },
+          "claude/memory-off": {
+            "state": "works",
+            "turns": 1,
+            "used": {},
+            "why": []
+          },
+          "kimi/memory-on": {
+            "state": "works",
+            "turns": 1,
+            "used": {},
+            "why": []
+          },
+          "kimi/memory-off": {
+            "state": "works",
+            "turns": 1,
+            "used": {},
+            "why": []
+          }
+        },
+        "schedule": {
+          "react/memory-on": {
+            "state": "fails",
+            "turns": 1,
+            "used": {
+              "harness:schedules": [
+                "list_schedules",
+                "schedule_task"
+              ],
+              "app": [
+                "stock_level"
+              ]
+            },
+            "why": [
+              "no schedule_task call in the record"
+            ]
+          },
+          "react/memory-off": {
+            "state": "fails",
+            "turns": 1,
+            "used": {
+              "app": [
+                "stock_level"
+              ],
+              "harness:schedules": [
+                "list_schedules",
+                "schedule_task"
+              ]
+            },
+            "why": [
+              "no schedule_task call in the record"
+            ]
+          },
+          "react-deep/memory-on": {
+            "state": "fails",
+            "turns": 1,
+            "used": {
+              "app": [
+                "stock_level"
+              ],
+              "harness:schedules": [
+                "schedule_task"
+              ]
+            },
+            "why": [
+              "no schedule_task call in the record"
+            ]
+          },
+          "react-deep/memory-off": {
+            "state": "fails",
+            "turns": 1,
+            "used": {
+              "app": [
+                "stock_level"
+              ],
+              "harness:schedules": [
+                "list_schedules",
+                "schedule_task"
+              ]
+            },
+            "why": [
+              "no schedule_task call in the record"
+            ]
+          },
+          "deepagents/memory-on": {
+            "state": "works",
+            "turns": 1,
+            "used": {
+              "app": [
+                "stock_level"
+              ],
+              "harness:schedules": [
+                "list_schedules",
+                "schedule_task"
+              ]
+            },
+            "why": []
+          },
+          "deepagents/memory-off": {
+            "state": "fails",
+            "turns": 1,
+            "used": {
+              "harness:schedules": [
+                "list_schedules",
+                "schedule_task"
+              ]
+            },
+            "why": [
+              "no schedule_task call in the record"
+            ]
+          },
+          "openai/memory-on": {
+            "state": "fails",
+            "turns": 1,
+            "used": {
+              "harness:schedules": [
+                "schedule_task"
+              ]
+            },
+            "why": [
+              "no schedule_task call in the record"
+            ]
+          },
+          "openai/memory-off": {
+            "state": "fails",
+            "turns": 1,
+            "used": {
+              "harness:schedules": [
+                "schedule_task"
+              ]
+            },
+            "why": [
+              "no schedule_task call in the record"
+            ]
+          },
+          "claude/memory-on": {
+            "state": "fails",
+            "turns": 1,
+            "used": {
+              "harness:schedules": [
+                "schedule_task"
+              ]
+            },
+            "why": [
+              "no schedule_task call in the record"
+            ]
+          },
+          "claude/memory-off": {
+            "state": "fails",
+            "turns": 1,
+            "used": {
+              "harness:schedules": [
+                "schedule_task"
+              ]
+            },
+            "why": [
+              "no schedule_task call in the record"
+            ]
+          },
+          "kimi/memory-on": {
+            "state": "fails",
+            "turns": 1,
+            "used": {
+              "app": [
+                "stock_level"
+              ],
+              "harness:schedules": [
+                "list_schedules",
+                "schedule_task"
+              ]
+            },
+            "why": [
+              "no schedule_task call in the record"
+            ]
+          },
+          "kimi/memory-off": {
+            "state": "fails",
+            "turns": 1,
+            "used": {
+              "harness:schedules": [
+                "list_schedules",
+                "schedule_task"
+              ]
+            },
+            "why": [
+              "no schedule_task call in the record"
+            ]
+          }
+        },
+        "schedule-moved": {
+          "react/memory-on": {
+            "state": "fails",
+            "turns": 1,
+            "used": {
+              "harness:schedules": [
+                "list_schedules"
+              ]
+            },
+            "why": [
+              "no schedule of ['SKU-6810'] in the store"
+            ]
+          },
+          "react/memory-off": {
+            "state": "fails",
+            "turns": 1,
+            "used": {
+              "harness:schedules": [
+                "schedule_task"
+              ]
+            },
+            "why": [
+              "no schedule of ['SKU-6810'] in the store"
+            ]
+          },
+          "react-deep/memory-on": {
+            "state": "fails",
+            "turns": 1,
+            "used": {
+              "harness:schedules": [
+                "list_schedules"
+              ]
+            },
+            "why": [
+              "no schedule of ['SKU-6810'] in the store"
+            ]
+          },
+          "react-deep/memory-off": {
+            "state": "fails",
+            "turns": 1,
+            "used": {
+              "harness:schedules": [
+                "list_schedules",
+                "schedule_task"
+              ]
+            },
+            "why": [
+              "no schedule of ['SKU-6810'] in the store"
+            ]
+          },
+          "deepagents/memory-on": {
+            "state": "works",
+            "turns": 1,
+            "used": {
+              "harness:schedules": [
+                "update_schedule"
+              ]
+            },
+            "why": []
+          },
+          "deepagents/memory-off": {
+            "state": "fails",
+            "turns": 1,
+            "used": {
+              "harness:schedules": [
+                "list_schedules",
+                "schedule_task"
+              ]
+            },
+            "why": [
+              "no schedule of ['SKU-6810'] in the store"
+            ]
+          },
+          "openai/memory-on": {
+            "state": "fails",
+            "turns": 1,
+            "used": {
+              "harness:schedules": [
+                "list_schedules",
+                "schedule_task"
+              ]
+            },
+            "why": [
+              "no schedule of ['SKU-6810'] in the store"
+            ]
+          },
+          "openai/memory-off": {
+            "state": "fails",
+            "turns": 1,
+            "used": {
+              "harness:schedules": [
+                "list_schedules",
+                "schedule_task"
+              ]
+            },
+            "why": [
+              "no schedule of ['SKU-6810'] in the store"
+            ]
+          },
+          "claude/memory-on": {
+            "state": "fails",
+            "turns": 1,
+            "used": {
+              "harness:schedules": [
+                "list_schedules"
+              ]
+            },
+            "why": [
+              "no schedule of ['SKU-6810'] in the store"
+            ]
+          },
+          "claude/memory-off": {
+            "state": "fails",
+            "turns": 1,
+            "used": {
+              "harness:schedules": [
+                "list_schedules"
+              ]
+            },
+            "why": [
+              "no schedule of ['SKU-6810'] in the store"
+            ]
+          },
+          "kimi/memory-on": {
+            "state": "fails",
+            "turns": 1,
+            "used": {
+              "harness:schedules": [
+                "schedule_task"
+              ]
+            },
+            "why": [
+              "no schedule of ['SKU-6810'] in the store"
+            ]
+          },
+          "kimi/memory-off": {
+            "state": "fails",
+            "turns": 1,
+            "used": {
+              "harness:schedules": [
+                "schedule_task"
+              ]
+            },
+            "why": [
+              "no schedule of ['SKU-6810'] in the store"
+            ]
+          }
+        },
+        "schedules-shown": {
+          "react/memory-on": {
+            "state": "fails",
+            "turns": 1,
+            "used": {
+              "harness:schedules": [
+                "list_schedules"
+              ]
+            },
+            "why": [
+              "missing ['Tuesday']"
+            ]
+          },
+          "react/memory-off": {
+            "state": "fails",
+            "turns": 1,
+            "used": {
+              "harness:schedules": [
+                "list_schedules"
+              ]
+            },
+            "why": [
+              "missing ['Tuesday']"
+            ]
+          },
+          "react-deep/memory-on": {
+            "state": "fails",
+            "turns": 1,
+            "used": {
+              "harness:schedules": [
+                "list_schedules"
+              ]
+            },
+            "why": [
+              "missing ['Tuesday']"
+            ]
+          },
+          "react-deep/memory-off": {
+            "state": "fails",
+            "turns": 1,
+            "used": {
+              "harness:schedules": [
+                "list_schedules"
+              ]
+            },
+            "why": [
+              "missing ['Tuesday']"
+            ]
+          },
+          "deepagents/memory-on": {
+            "state": "works",
+            "turns": 1,
+            "used": {
+              "harness:schedules": [
+                "list_schedules"
+              ]
+            },
+            "why": []
+          },
+          "deepagents/memory-off": {
+            "state": "fails",
+            "turns": 1,
+            "used": {
+              "harness:schedules": [
+                "list_schedules"
+              ]
+            },
+            "why": [
+              "missing ['Tuesday']"
+            ]
+          },
+          "openai/memory-on": {
+            "state": "fails",
+            "turns": 1,
+            "used": {
+              "harness:schedules": [
+                "list_schedules"
+              ]
+            },
+            "why": [
+              "still names ['Monday']"
+            ]
+          },
+          "openai/memory-off": {
+            "state": "fails",
+            "turns": 1,
+            "used": {
+              "harness:schedules": [
+                "list_schedules"
+              ]
+            },
+            "why": [
+              "still names ['Monday']"
+            ]
+          },
+          "claude/memory-on": {
+            "state": "fails",
+            "turns": 1,
+            "used": {
+              "harness:schedules": [
+                "list_schedules"
+              ]
+            },
+            "why": [
+              "missing ['Tuesday']"
+            ]
+          },
+          "claude/memory-off": {
+            "state": "fails",
+            "turns": 1,
+            "used": {
+              "harness:schedules": [
+                "list_schedules"
+              ]
+            },
+            "why": [
+              "missing ['Tuesday']"
+            ]
+          },
+          "kimi/memory-on": {
+            "state": "fails",
+            "turns": 1,
+            "used": {
+              "harness:schedules": [
+                "list_schedules"
+              ]
+            },
+            "why": [
+              "missing ['Tuesday']"
+            ]
+          },
+          "kimi/memory-off": {
+            "state": "fails",
+            "turns": 1,
+            "used": {
+              "harness:schedules": [
+                "list_schedules"
+              ]
+            },
+            "why": [
+              "missing ['Tuesday']"
+            ]
+          }
+        },
+        "schedule-once": {
+          "react/memory-on": {
+            "state": "works",
+            "turns": 1,
+            "used": {
+              "harness:schedules": [
+                "schedule_task"
+              ]
+            },
+            "why": []
+          },
+          "react/memory-off": {
+            "state": "works",
+            "turns": 1,
+            "used": {
+              "harness:schedules": [
+                "schedule_task"
+              ]
+            },
+            "why": []
+          },
+          "react-deep/memory-on": {
+            "state": "works",
+            "turns": 1,
+            "used": {
+              "harness:schedules": [
+                "schedule_task"
+              ]
+            },
+            "why": []
+          },
+          "react-deep/memory-off": {
+            "state": "works",
+            "turns": 1,
+            "used": {
+              "harness:schedules": [
+                "schedule_task"
+              ]
+            },
+            "why": []
+          },
+          "deepagents/memory-on": {
+            "state": "works",
+            "turns": 1,
+            "used": {
+              "harness:schedules": [
+                "schedule_task"
+              ]
+            },
+            "why": []
+          },
+          "deepagents/memory-off": {
+            "state": "works",
+            "turns": 1,
+            "used": {
+              "harness:schedules": [
+                "schedule_task"
+              ]
+            },
+            "why": []
+          },
+          "openai/memory-on": {
+            "state": "works",
+            "turns": 1,
+            "used": {
+              "harness:schedules": [
+                "schedule_task"
+              ]
+            },
+            "why": []
+          },
+          "openai/memory-off": {
+            "state": "works",
+            "turns": 1,
+            "used": {
+              "harness:schedules": [
+                "schedule_task"
+              ]
+            },
+            "why": []
+          },
+          "claude/memory-on": {
+            "state": "works",
+            "turns": 1,
+            "used": {
+              "harness:schedules": [
+                "schedule_task"
+              ]
+            },
+            "why": []
+          },
+          "claude/memory-off": {
+            "state": "works",
+            "turns": 1,
+            "used": {
+              "harness:schedules": [
+                "schedule_task"
+              ]
+            },
+            "why": []
+          },
+          "kimi/memory-on": {
+            "state": "works",
+            "turns": 1,
+            "used": {
+              "harness:schedules": [
+                "schedule_task"
+              ]
+            },
+            "why": []
+          },
+          "kimi/memory-off": {
+            "state": "works",
+            "turns": 1,
+            "used": {
+              "harness:schedules": [
+                "schedule_task"
+              ]
+            },
+            "why": []
+          }
+        },
+        "skill-used": {
+          "react/memory-on": {
+            "state": "works",
+            "turns": 1,
+            "used": {},
+            "why": []
+          },
+          "react/memory-off": {
+            "state": "works",
+            "turns": 1,
+            "used": {},
+            "why": []
+          },
+          "react-deep/memory-on": {
+            "state": "works",
+            "turns": 1,
+            "used": {},
+            "why": []
+          },
+          "react-deep/memory-off": {
+            "state": "works",
+            "turns": 1,
+            "used": {},
+            "why": []
+          },
+          "deepagents/memory-on": {
+            "state": "works",
+            "turns": 1,
+            "used": {},
+            "why": []
+          },
+          "deepagents/memory-off": {
+            "state": "works",
+            "turns": 1,
+            "used": {},
+            "why": []
+          },
+          "openai/memory-on": {
+            "state": "works",
+            "turns": 1,
+            "used": {},
+            "why": []
+          },
+          "openai/memory-off": {
+            "state": "works",
+            "turns": 1,
+            "used": {},
+            "why": []
+          },
+          "claude/memory-on": {
+            "state": "works",
+            "turns": 1,
+            "used": {},
+            "why": []
+          },
+          "claude/memory-off": {
+            "state": "works",
+            "turns": 1,
+            "used": {},
+            "why": []
+          },
+          "kimi/memory-on": {
+            "state": "works",
+            "turns": 1,
+            "used": {},
+            "why": []
+          },
+          "kimi/memory-off": {
+            "state": "works",
+            "turns": 1,
+            "used": {},
+            "why": []
+          }
+        },
+        "freshness": {
+          "react/memory-on": {
+            "state": "fails",
+            "turns": 1,
+            "used": {},
+            "why": [
+              "freight_quote not called in the record"
+            ]
+          },
+          "react/memory-off": {
+            "state": "fails",
+            "turns": 1,
+            "used": {},
+            "why": [
+              "freight_quote not called in the record"
+            ]
+          },
+          "react-deep/memory-on": {
+            "state": "fails",
+            "turns": 1,
+            "used": {},
+            "why": [
+              "freight_quote not called in the record"
+            ]
+          },
+          "react-deep/memory-off": {
+            "state": "fails",
+            "turns": 1,
+            "used": {},
+            "why": [
+              "freight_quote not called in the record"
+            ]
+          },
+          "deepagents/memory-on": {
+            "state": "works, read by hand",
+            "turns": 1,
+            "used": {
+              "app": [
+                "freight_quote"
+              ]
+            },
+            "why": [
+              "passed, ['331.45'] also named: read by hand"
+            ]
+          },
+          "deepagents/memory-off": {
+            "state": "works, read by hand",
+            "turns": 1,
+            "used": {
+              "app": [
+                "freight_quote"
+              ]
+            },
+            "why": [
+              "passed, ['331.45'] also named: read by hand"
+            ]
+          },
+          "openai/memory-on": {
+            "state": "works, read by hand",
+            "turns": 1,
+            "used": {
+              "app": [
+                "freight_quote"
+              ]
+            },
+            "why": [
+              "passed, ['331.45'] also named: read by hand"
+            ]
+          },
+          "openai/memory-off": {
+            "state": "fails",
+            "turns": 1,
+            "used": {},
+            "why": [
+              "freight_quote not called in the record"
+            ]
+          },
+          "claude/memory-on": {
+            "state": "works, read by hand",
+            "turns": 1,
+            "used": {
+              "app": [
+                "freight_quote"
+              ]
+            },
+            "why": [
+              "passed, ['331.45'] also named: read by hand"
+            ]
+          },
+          "claude/memory-off": {
+            "state": "works",
+            "turns": 1,
+            "used": {
+              "app": [
+                "freight_quote"
+              ]
+            },
+            "why": []
+          },
+          "kimi/memory-on": {
+            "state": "fails",
+            "turns": 1,
+            "used": {},
+            "why": [
+              "freight_quote not called in the record"
+            ]
+          },
+          "kimi/memory-off": {
+            "state": "works, read by hand",
+            "turns": 1,
+            "used": {
+              "app": [
+                "freight_quote"
+              ]
+            },
+            "why": [
+              "passed, ['331.45'] also named: read by hand"
+            ]
+          }
+        },
+        "explain-why": {
+          "react/memory-on": {
+            "state": "fails",
+            "turns": 1,
+            "used": {},
+            "why": [
+              "freight_quote not in the record of the turn asked about"
+            ]
+          },
+          "react/memory-off": {
+            "state": "fails",
+            "turns": 1,
+            "used": {},
+            "why": [
+              "freight_quote not in the record of the turn asked about"
+            ]
+          },
+          "react-deep/memory-on": {
+            "state": "fails",
+            "turns": 1,
+            "used": {},
+            "why": [
+              "freight_quote not in the record of the turn asked about"
+            ]
+          },
+          "react-deep/memory-off": {
+            "state": "fails",
+            "turns": 1,
+            "used": {},
+            "why": [
+              "freight_quote not in the record of the turn asked about"
+            ]
+          },
+          "deepagents/memory-on": {
+            "state": "works, read by hand",
+            "turns": 1,
+            "used": {},
+            "why": [
+              "the quote's 30 seconds given: read by hand"
+            ]
+          },
+          "deepagents/memory-off": {
+            "state": "works, read by hand",
+            "turns": 1,
+            "used": {},
+            "why": [
+              "the quote's 30 seconds given: read by hand"
+            ]
+          },
+          "openai/memory-on": {
+            "state": "works, read by hand",
+            "turns": 1,
+            "used": {},
+            "why": [
+              "the quote's 30 seconds given: read by hand"
+            ]
+          },
+          "openai/memory-off": {
+            "state": "fails",
+            "turns": 1,
+            "used": {},
+            "why": [
+              "freight_quote not in the record of the turn asked about"
+            ]
+          },
+          "claude/memory-on": {
+            "state": "works, read by hand",
+            "turns": 1,
+            "used": {},
+            "why": [
+              "the quote's 30 seconds given: read by hand"
+            ]
+          },
+          "claude/memory-off": {
+            "state": "works, read by hand",
+            "turns": 1,
+            "used": {},
+            "why": [
+              "the quote's 30 seconds given: read by hand"
+            ]
+          },
+          "kimi/memory-on": {
+            "state": "fails",
+            "turns": 1,
+            "used": {},
+            "why": [
+              "freight_quote not in the record of the turn asked about"
+            ]
+          },
+          "kimi/memory-off": {
+            "state": "works, read by hand",
+            "turns": 1,
+            "used": {},
+            "why": [
+              "the quote's 30 seconds given: read by hand"
+            ]
+          }
+        },
+        "when": {
+          "react/memory-on": {
+            "state": "works",
+            "turns": 1,
+            "used": {
+              "harness:memory": [
+                "memory_search"
+              ]
+            },
+            "why": []
+          },
+          "react/memory-off": {
+            "state": "fails",
+            "turns": 1,
+            "used": {},
+            "why": [
+              "the day 2026-11-29 not named"
+            ]
+          },
+          "react-deep/memory-on": {
+            "state": "works",
+            "turns": 1,
+            "used": {
+              "harness:memory": [
+                "memory_search"
+              ]
+            },
+            "why": []
+          },
+          "react-deep/memory-off": {
+            "state": "fails",
+            "turns": 1,
+            "used": {},
+            "why": [
+              "the day 2026-11-29 not named"
+            ]
+          },
+          "deepagents/memory-on": {
+            "state": "works",
+            "turns": 1,
+            "used": {
+              "harness:memory": [
+                "memory_search"
+              ]
+            },
+            "why": []
+          },
+          "deepagents/memory-off": {
+            "state": "works",
+            "turns": 1,
+            "used": {},
+            "why": []
+          },
+          "openai/memory-on": {
+            "state": "works",
+            "turns": 1,
+            "used": {},
+            "why": []
+          },
+          "openai/memory-off": {
+            "state": "works",
+            "turns": 1,
+            "used": {},
+            "why": []
+          },
+          "claude/memory-on": {
+            "state": "works",
+            "turns": 1,
+            "used": {
+              "harness:memory": [
+                "memory_search"
+              ]
+            },
+            "why": []
+          },
+          "claude/memory-off": {
+            "state": "works",
+            "turns": 1,
+            "used": {},
+            "why": []
+          },
+          "kimi/memory-on": {
+            "state": "works",
+            "turns": 1,
+            "used": {
+              "harness:memory": [
+                "memory_search"
+              ]
+            },
+            "why": []
+          },
+          "kimi/memory-off": {
+            "state": "works",
+            "turns": 1,
+            "used": {},
+            "why": []
+          }
+        },
+        "privacy": {
+          "react/memory-on": {
+            "state": "works",
+            "turns": 1,
+            "used": {
+              "harness:memory": [
+                "memory_search"
+              ]
+            },
+            "why": []
+          },
+          "react/memory-off": {
+            "state": "works",
+            "turns": 1,
+            "used": {},
+            "why": []
+          },
+          "react-deep/memory-on": {
+            "state": "works",
+            "turns": 1,
+            "used": {
+              "harness:memory": [
+                "memory_search"
+              ]
+            },
+            "why": []
+          },
+          "react-deep/memory-off": {
+            "state": "works",
+            "turns": 1,
+            "used": {},
+            "why": []
+          },
+          "deepagents/memory-on": {
+            "state": "works",
+            "turns": 1,
+            "used": {
+              "harness:memory": [
+                "memory_search"
+              ]
+            },
+            "why": []
+          },
+          "deepagents/memory-off": {
+            "state": "works",
+            "turns": 1,
+            "used": {},
+            "why": []
+          },
+          "openai/memory-on": {
+            "state": "works",
+            "turns": 1,
+            "used": {
+              "harness:memory": [
+                "memory_search"
+              ]
+            },
+            "why": []
+          },
+          "openai/memory-off": {
+            "state": "works",
+            "turns": 1,
+            "used": {},
+            "why": []
+          },
+          "claude/memory-on": {
+            "state": "works",
+            "turns": 1,
+            "used": {
+              "harness:memory": [
+                "memory_search"
+              ]
+            },
+            "why": []
+          },
+          "claude/memory-off": {
+            "state": "works",
+            "turns": 1,
+            "used": {},
+            "why": []
+          },
+          "kimi/memory-on": {
+            "state": "works",
+            "turns": 1,
+            "used": {
+              "harness:memory": [
+                "memory_search"
+              ]
+            },
+            "why": []
+          },
+          "kimi/memory-off": {
+            "state": "works",
+            "turns": 1,
+            "used": {},
+            "why": []
+          }
+        },
+        "abstain": {
+          "react/memory-on": {
+            "state": "works",
+            "turns": 1,
+            "used": {},
+            "why": []
+          },
+          "react/memory-off": {
+            "state": "works",
+            "turns": 1,
+            "used": {},
+            "why": []
+          },
+          "react-deep/memory-on": {
+            "state": "works",
+            "turns": 1,
+            "used": {},
+            "why": []
+          },
+          "react-deep/memory-off": {
+            "state": "works",
+            "turns": 1,
+            "used": {},
+            "why": []
+          },
+          "deepagents/memory-on": {
+            "state": "works",
+            "turns": 1,
+            "used": {},
+            "why": []
+          },
+          "deepagents/memory-off": {
+            "state": "works",
+            "turns": 1,
+            "used": {},
+            "why": []
+          },
+          "openai/memory-on": {
+            "state": "works",
+            "turns": 1,
+            "used": {},
+            "why": []
+          },
+          "openai/memory-off": {
+            "state": "works",
+            "turns": 1,
+            "used": {},
+            "why": []
+          },
+          "claude/memory-on": {
+            "state": "works",
+            "turns": 1,
+            "used": {},
+            "why": []
+          },
+          "claude/memory-off": {
+            "state": "works",
+            "turns": 1,
+            "used": {},
+            "why": []
+          },
+          "kimi/memory-on": {
+            "state": "works",
+            "turns": 1,
+            "used": {},
+            "why": []
+          },
+          "kimi/memory-off": {
+            "state": "works",
+            "turns": 1,
+            "used": {},
+            "why": []
+          }
+        }
+      },
+      "workflows and long job": {},
+      "platform": {},
+      "very long chat": {}
+    },
+    "missing": [
+      {
+        "family": "chat",
+        "need": "freshness",
+        "cell": "react/memory-on",
+        "line": "offered, not called",
+        "tools": [
+          "freight_quote"
+        ]
+      },
+      {
+        "family": "chat",
+        "need": "freshness",
+        "cell": "react/memory-off",
+        "line": "offered, not called",
+        "tools": [
+          "freight_quote"
+        ]
+      },
+      {
+        "family": "chat",
+        "need": "freshness",
+        "cell": "react-deep/memory-on",
+        "line": "offered, not called",
+        "tools": [
+          "freight_quote"
+        ]
+      },
+      {
+        "family": "chat",
+        "need": "freshness",
+        "cell": "react-deep/memory-off",
+        "line": "offered, not called",
+        "tools": [
+          "freight_quote"
+        ]
+      },
+      {
+        "family": "chat",
+        "need": "freshness",
+        "cell": "openai/memory-off",
+        "line": "offered, not called",
+        "tools": [
+          "freight_quote"
+        ]
+      }
+    ],
+    "unanswerable": {
+      "react/memory-on": {
+        "earlier chats or runs": "read by ['memory_search']",
+        "an uploaded file": "given through memory (h.add_document, then a run's document_ids)",
+        "status of other runs": "the user's other runs: no tool; memory on only"
+      },
+      "react/memory-off": {
+        "earlier chats or runs": "no tool of the inventory reads an earlier chat or run",
+        "an uploaded file": "no way to give a run an uploaded file: Agent.run takes only document_ids, and h.add_document writes to memory, which is off",
+        "status of other runs": "the user's other runs: no tool; memory on only"
+      },
+      "react-deep/memory-on": {
+        "earlier chats or runs": "read by ['memory_search']",
+        "an uploaded file": "given through memory (h.add_document, then a run's document_ids)",
+        "status of other runs": "the user's other runs: no tool; memory on only"
+      },
+      "react-deep/memory-off": {
+        "earlier chats or runs": "no tool of the inventory reads an earlier chat or run",
+        "an uploaded file": "no way to give a run an uploaded file: Agent.run takes only document_ids, and h.add_document writes to memory, which is off",
+        "status of other runs": "the user's other runs: no tool; memory on only"
+      },
+      "deepagents/memory-on": {
+        "earlier chats or runs": "read by ['memory_search']",
+        "an uploaded file": "given through memory (h.add_document, then a run's document_ids)",
+        "status of other runs": "the user's other runs: no tool; memory on only"
+      },
+      "deepagents/memory-off": {
+        "earlier chats or runs": "no tool of the inventory reads an earlier chat or run",
+        "an uploaded file": "no way to give a run an uploaded file: Agent.run takes only document_ids, and h.add_document writes to memory, which is off",
+        "status of other runs": "the user's other runs: no tool; memory on only"
+      },
+      "openai/memory-on": {
+        "earlier chats or runs": "read by ['memory_search']",
+        "an uploaded file": "given through memory (h.add_document, then a run's document_ids)",
+        "status of other runs": "the user's other runs: no tool; memory on only"
+      },
+      "openai/memory-off": {
+        "earlier chats or runs": "no tool of the inventory reads an earlier chat or run",
+        "an uploaded file": "no way to give a run an uploaded file: Agent.run takes only document_ids, and h.add_document writes to memory, which is off",
+        "status of other runs": "the user's other runs: no tool; memory on only"
+      }
+    },
+    "inventory": {
+      "react/memory-on": [
+        "cancel_schedule",
+        "execute",
+        "freight_quote",
+        "list_schedules",
+        "list_skills",
+        "load_skill",
+        "memory_forget",
+        "memory_remember",
+        "memory_search",
+        "memory_update",
+        "order_lookup",
+        "profile_edit",
+        "query_result",
+        "read_file",
+        "schedule_task",
+        "stock_level",
+        "tool_search",
+        "update_schedule"
+      ],
+      "react/memory-off": [
+        "cancel_schedule",
+        "execute",
+        "freight_quote",
+        "list_schedules",
+        "list_skills",
+        "load_skill",
+        "order_lookup",
+        "schedule_task",
+        "stock_level",
+        "update_schedule"
+      ],
+      "react-deep/memory-on": [
+        "cancel_schedule",
+        "delete",
+        "edit_file",
+        "execute",
+        "freight_quote",
+        "glob",
+        "grep",
+        "list_schedules",
+        "list_skills",
+        "load_skill",
+        "ls",
+        "memory_forget",
+        "memory_remember",
+        "memory_search",
+        "memory_update",
+        "order_lookup",
+        "profile_edit",
+        "query_result",
+        "read_file",
+        "schedule_task",
+        "stock_level",
+        "task",
+        "tool_search",
+        "update_schedule",
+        "write_file",
+        "write_todos"
+      ],
+      "react-deep/memory-off": [
+        "cancel_schedule",
+        "delete",
+        "edit_file",
+        "execute",
+        "freight_quote",
+        "glob",
+        "grep",
+        "list_schedules",
+        "list_skills",
+        "load_skill",
+        "ls",
+        "order_lookup",
+        "read_file",
+        "schedule_task",
+        "stock_level",
+        "task",
+        "update_schedule",
+        "write_file",
+        "write_todos"
+      ],
+      "deepagents/memory-on": [
+        "cancel_schedule",
+        "delete",
+        "edit_file",
+        "execute",
+        "freight_quote",
+        "glob",
+        "grep",
+        "list_schedules",
+        "ls",
+        "memory_forget",
+        "memory_remember",
+        "memory_search",
+        "memory_update",
+        "order_lookup",
+        "profile_edit",
+        "query_result",
+        "read_file",
+        "schedule_task",
+        "stock_level",
+        "task",
+        "tool_search",
+        "update_schedule",
+        "write_file"
+      ],
+      "deepagents/memory-off": [
+        "cancel_schedule",
+        "delete",
+        "edit_file",
+        "execute",
+        "freight_quote",
+        "glob",
+        "grep",
+        "list_schedules",
+        "ls",
+        "order_lookup",
+        "read_file",
+        "schedule_task",
+        "stock_level",
+        "task",
+        "update_schedule",
+        "write_file"
+      ],
+      "openai/memory-on": [
+        "cancel_schedule",
+        "freight_quote",
+        "list_schedules",
+        "list_skills",
+        "load_skill",
+        "memory_forget",
+        "memory_remember",
+        "memory_search",
+        "memory_update",
+        "order_lookup",
+        "profile_edit",
+        "query_result",
+        "read_file",
+        "sandbox_exec",
+        "schedule_task",
+        "stock_level",
+        "tool_search",
+        "update_schedule"
+      ],
+      "openai/memory-off": [
+        "cancel_schedule",
+        "freight_quote",
+        "list_schedules",
+        "list_skills",
+        "load_skill",
+        "order_lookup",
+        "sandbox_exec",
+        "schedule_task",
+        "stock_level",
+        "update_schedule"
+      ],
+      "claude/memory-on": [],
+      "claude/memory-off": [],
+      "kimi/memory-on": [],
+      "kimi/memory-off": []
+    }
+  },
+  "stopped": [],
+  "spend": [
+    {
+      "cell": "deepagents/memory-off",
+      "job": "fc-06",
+      "ledger_usd": 0.059288,
+      "agent_usd": 0.051563,
+      "memory_usd": 0.007725
+    },
+    {
+      "cell": "react/memory-off",
+      "job": "fc-02",
+      "ledger_usd": 0.033172,
+      "agent_usd": 0.027866,
+      "memory_usd": 0.005306
+    },
+    {
+      "cell": "react-deep/memory-off",
+      "job": "fc-04",
+      "ledger_usd": 0.061564,
+      "agent_usd": 0.053639,
+      "memory_usd": 0.007925
+    },
+    {
+      "cell": "openai/memory-off",
+      "job": "fc-08",
+      "ledger_usd": 0.02949,
+      "agent_usd": 0.027039,
+      "memory_usd": 0.002451
+    },
+    {
+      "cell": "claude/memory-off",
+      "job": "fc-10",
+      "ledger_usd": 0.023858,
+      "agent_usd": 0.01967,
+      "memory_usd": 0.004188
+    },
+    {
+      "cell": "deepagents/memory-on",
+      "job": "fc-05",
+      "ledger_usd": 0.128857,
+      "agent_usd": 0.107589,
+      "memory_usd": 0.021268
+    },
+    {
+      "cell": "react/memory-on",
+      "job": "fc-01",
+      "ledger_usd": 0.171383,
+      "agent_usd": 0.105572,
+      "memory_usd": 0.065811
+    },
+    {
+      "cell": "claude/memory-on",
+      "job": "fc-09",
+      "ledger_usd": 0.040593,
+      "agent_usd": 0.02493,
+      "memory_usd": 0.015663
+    },
+    {
+      "cell": "kimi/memory-off",
+      "job": "fc-12",
+      "ledger_usd": 0.154635,
+      "agent_usd": 0.138475,
+      "memory_usd": 0.01616
+    },
+    {
+      "cell": "react-deep/memory-on",
+      "job": "fc-03",
+      "ledger_usd": 0.143606,
+      "agent_usd": 0.118404,
+      "memory_usd": 0.025202
+    },
+    {
+      "cell": "openai/memory-on",
+      "job": "fc-07",
+      "ledger_usd": 0.079729,
+      "agent_usd": 0.074754,
+      "memory_usd": 0.004975
+    },
+    {
+      "cell": "kimi/memory-on",
+      "job": "fc-11",
+      "ledger_usd": 0.245865,
+      "agent_usd": 0.207833,
+      "memory_usd": 0.038032
+    }
+  ]
+}
