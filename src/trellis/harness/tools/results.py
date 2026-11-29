@@ -24,7 +24,7 @@ from __future__ import annotations
 from collections import OrderedDict
 from collections.abc import Awaitable, Callable, Iterable, Mapping, Sequence
 from dataclasses import dataclass, field
-from typing import Any, Final, Protocol
+from typing import TYPE_CHECKING, Any, Final, Protocol
 
 from trellis.contracts import ToolCall, ToolOutcome, ToolStatus
 from trellis.harness import snapshots
@@ -36,6 +36,9 @@ from trellis.harness.task_tools import UNFINISHED
 from trellis.harness.tools import bridge, query
 from trellis.harness.tools.base import arguments_problem, not_run
 from trellis.harness.tools.convert import text_of
+
+if TYPE_CHECKING:
+    from trellis.harness.chats import Steps
 
 #: The most characters a result is read as it is; a longer one is kept and previewed.
 MAX_CHARS: Final = 20_000 * 4
@@ -319,7 +322,7 @@ class Conversations:
         self._kept: OrderedDict[str, _Kept] = OrderedDict()
         #: each run's tool calls as said, by run (``chats.steps_of``): from its journal where
         #: it ran here, else as its event log was read here once
-        self.steps: LRU[str, tuple[str, ...]] = LRU()
+        self.steps: LRU[str, Steps] = LRU()
 
     def of(self, conversation: str) -> tuple[dict[str, str], dict[str, str]]:
         """The results ``conversation``'s earlier turns saved, by path, and the tool each came

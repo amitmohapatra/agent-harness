@@ -153,6 +153,8 @@ async def test_after_a_turn_of_24_tool_calls_the_next_request_names_all_24(
     await _ran(agent, "Which tools did you call and how many steps?")
     listed = _listed(kind, model)
     assert [n for n in range(1, 25) if f"count(n={n}) ok" not in listed] == [], listed
+    # no step was decided: the list is as ever, its turns right under its first line
+    assert chats.DECISIONS not in listed and listed.splitlines()[2].startswith("1. "), listed
 
 
 @pytest.mark.parametrize("kind", KINDS)
@@ -175,6 +177,42 @@ async def test_the_next_request_says_which_step_a_person_approved_and_which_they
     assert f"post_count(n=24) ok ({chats.APPROVED})" in listed, listed
     assert f"post_count(n=25) rejected ({chats.REJECTED})" in listed, listed
     assert "ada" not in listed  # no person's name
+
+
+#: Each decision a person makes of a call, and the step the list then says. OpenAI Agents'
+#: ``edit`` is the SDK's rejection telling its model to call again with the edited arguments
+#: (docs/frameworks/openai-agents.md): a planned model, which makes its plan's call, does not.
+DECIDING: Final = [
+    pytest.param(kind, decision, said, id=f"{kind}-{decision}")
+    for kind in KINDS
+    for decision, said in [
+        ("approve", f"post_count(n=24) ok ({chats.APPROVED})"),
+        ("reject", f"post_count(n=24) rejected ({chats.REJECTED})"),
+        ("edit", f"post_count(n=26) ok ({chats.EDITED})"),
+    ]
+    if (kind, decision) != ("openai_agents", "edit")
+]
+
+
+@pytest.mark.parametrize(("kind", "decision", "said"), DECIDING)
+async def test_a_decided_step_is_said_with_where_the_decision_comes_from(
+    harness: Harness, kind: str, decision: str, said: str
+) -> None:
+    """A real model told a step was approved trusted its transcript instead, where the call
+    and its result show no approval: the list says once, under its first line, that a
+    person's decision is the system's record, asked outside the tool (``chats.DECISIONS``)."""
+    model = _model(kind, plan=[("post_count", {"n": 24})])
+    agent = await _agent(harness, kind, model, [post_count])
+    paused = await _ran(agent, "Post the count 24.", RunStatus.PAUSED)
+    edited = {"answer": {"n": 26}} if decision == "edit" else {}
+    done = await agent.resume(paused.interrupt.interrupt_id, decision, reviewer="ada", **edited)
+    assert done.status is RunStatus.SUCCESS, done.error
+    _again(kind, model, "At the first step.")
+    await _ran(agent, "At which step did you need my approval?")
+    listed = _listed(kind, model)
+    assert said in listed, listed
+    assert listed.splitlines()[2] == chats.DECISIONS, listed  # once, under its first line
+    assert listed.count(chats.DECISIONS) == 1
 
 
 async def _cancelled(agent: Any) -> None:

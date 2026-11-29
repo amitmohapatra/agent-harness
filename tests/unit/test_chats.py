@@ -150,7 +150,8 @@ def _decision(tool: str | None, decision: InterruptDecision, **args: Any) -> Any
     """An answered interrupt as the run store keeps it (``resolutions``)."""
     call = None if tool is None else SimpleNamespace(tool=tool, args=args)
     return SimpleNamespace(
-        interrupt=SimpleNamespace(tool_call=call), resolution=SimpleNamespace(decision=decision)
+        interrupt=SimpleNamespace(tool_call=call),
+        resolution=SimpleNamespace(decision=decision, payload=None),
     )
 
 
@@ -312,13 +313,15 @@ def test_a_list_past_its_budget_with_every_step_left_out_leaves_out_its_oldest_t
     at = datetime(2026, 11, 29, 9, 0, tzinfo=UTC)
     # the oldest turn's steps not recorded here, the next with none: nothing to shorten
     turns = [chats.EarlierTurn("q" * 200, at, None), chats.EarlierTurn("q" * 200, at, ())]
-    turns += [chats.EarlierTurn("q" * 200, at, ("s() ok",) * 40) for _ in range(6)]
+    turns += [chats.EarlierTurn("q" * 200, at, ("s() ok",) * 40) for _ in range(5)]
+    # a person decided a step of the newest: the list says so, its line counted too
+    turns += [chats.EarlierTurn("q" * 200, at, ("s() ok",) * 40, decided=True)]
     budget = 200
     said = chats._within(list(turns), budget, "UTC")
     assert 0 < len(said) < len(turns)
     assert all(turn.shown == 0 for turn in said[:-1] if turn.steps)
     text = chats.said(chats.Facts(first=False, turns=said, latest=True), "UTC")
-    assert chats.tokens(text) <= budget, text
+    assert chats.DECISIONS in text and chats.tokens(text) <= budget, text
 
 
 async def test_a_failed_turn_older_than_the_oldest_replayed_one_is_not_said(

@@ -133,7 +133,10 @@ not answer, found on a real model:
   `MORE_STEPS` are gone.
 - **Approvals were never said.** "At which step did you need my approval?" was answered
   "none". A step a person approved, or rejected, now says so, from the run store's answered
-  approvals; no person is named.
+  approvals; no person is named. Where a step carries such a decision, the list says once
+  that it is the system's record of what the person was asked and answered, which the tool's
+  result never shows (`chats.DECISIONS`): a real model otherwise trusted its transcript, where
+  an approved call shows no approval. A chat with no decided step is told the list as before.
 - **An unfinished turn was its question alone.** After a cancelled audit, "did my audit
   finish?" started the audit again. A turn that was cancelled, failed or ran out of time is
   now listed with its steps and how it ended, the step it cut short said as not completed (a

@@ -76,6 +76,13 @@ DECIDED: Final = {
     InterruptDecision.EDIT: EDITED,
     InterruptDecision.REJECT: REJECTED,
 }
+#: Said once under the list's first line when a step in it carries a person's decision: a
+#: person is asked before the step runs, outside the tool, so its result never shows it.
+DECISIONS: Final = (
+    "Where a step says a person approved or rejected it, that is the system's record of what "
+    "the person was asked and answered: a person is asked before the step runs, outside the "
+    "tool, so the tool's result never shows it."
+)
 #: A step with no result recorded: the turn ended while it was under way.
 NOT_COMPLETED: Final = "did not complete"
 #: How a turn that did not answer ended, said after its steps.
@@ -114,6 +121,8 @@ class EarlierTurn:
     steps: tuple[str, ...] | None
     ended: RunStatus = RunStatus.SUCCESS
     shown: int | None = None
+    #: a person decided one of its steps (:class:`Steps`)
+    decided: bool = False
 
 
 @dataclass(frozen=True, slots=True)
@@ -183,13 +192,15 @@ async def _read(
     the newest back while they fit ``budget`` with no step said — an older one would not be
     said, whatever its steps were shortened to."""
     found: list[EarlierTurn] = []
-    used = _head()
+    used = _head(decided=False)
     for t in reversed(turns):
         turn = EarlierTurn(_question(t.input), t.created_at, (), t.status)
         used += _cost(len(turns), turn, zone)
         if found and used > budget:
             break
-        found.append(dataclasses.replace(turn, steps=await steps_of(runtime, t.run_id)))
+        steps = await steps_of(runtime, t.run_id)
+        decided = steps is not None and steps.decided
+        found.append(dataclasses.replace(turn, steps=steps, decided=decided))
     return found[::-1]
 
 
@@ -203,7 +214,7 @@ def _within(turns: list[EarlierTurn], budget: int, zone: str | None) -> tuple[Ea
         return _cost(len(turns), turn, zone)
 
     costs = [cost(t) for t in turns]
-    over = _head() + sum(costs) - budget
+    over = _head(any(t.decided for t in turns)) + sum(costs) - budget
     for n, turn in enumerate(turns):  # the oldest first
         if over <= 0:
             break
@@ -238,9 +249,11 @@ def _steps_said(steps: tuple[str, ...], shown: int | None) -> str:
     return "; ".join([*steps[:shown], LEFT_OUT.format(left=len(steps) - shown)])
 
 
-def _head() -> int:
-    """The tokens the list's heading and first line take, the line breaks counted."""
-    return tokens(HEADING) + tokens(TURNS.format(which="earlier")) + 2
+def _head(decided: bool) -> int:
+    """The tokens the list's heading and first lines take, the line breaks counted: with
+    :data:`DECISIONS` where a step of it carries a person's decision (``decided``)."""
+    said = tokens(DECISIONS) + 1 if decided else 0
+    return tokens(HEADING) + tokens(TURNS.format(which="earlier")) + 2 + said
 
 
 def _cost(n: int, turn: EarlierTurn, zone: str | None) -> int:
@@ -276,6 +289,7 @@ def said(found: Facts, zone: str | None) -> str:
     """``found`` as the run's context says it, under :data:`HEADING`, times in ``zone``."""
     if not found.first:
         lines = [TURNS.format(which="latest" if found.latest else "earlier")]
+        lines += [DECISIONS] if any(turn.decided for turn in found.turns) else []
         lines += [_line(n, turn, zone) for n, turn in enumerate(found.turns, 1)]
         return "\n".join((HEADING, *lines))
     if not found.readable:
@@ -354,6 +368,23 @@ async def previous(runtime: Runtime) -> Previous | None:
 
 
 # --------------------------------------------------------------------------- earlier turns
+class Steps(tuple[str, ...]):
+    """A run's tool calls as said (:func:`steps_of`), and whether a person decided one of
+    them (``decided``: the list then says :data:`DECISIONS`)."""
+
+    decided: bool
+
+    def __new__(cls, said: Sequence[str], *, decided: bool = False) -> Steps:
+        made = super().__new__(cls, said)
+        made.decided = decided
+        return made
+
+
+def _as_said(steps: Sequence[_Step]) -> Steps:
+    """``steps`` as said, and whether a person decided one of them."""
+    return Steps(tuple(map(_said, steps)), decided=any(s.decided is not None for s in steps))
+
+
 @dataclass(frozen=True, slots=True)
 class _Step:
     """One tool call of a run: its tool, its arguments, how it ended (``None``: no result was
@@ -377,10 +408,10 @@ async def ran(runtime: Runtime) -> None:
         runs = runtime.agent.harness.runs
         with contextlib.suppress(Exception):  # the store cannot say now: nothing is claimed
             steps = _decided(steps, await _decisions(runs, runtime.run_id, runtime.tenant))
-    runtime.agent.results.steps[runtime.run_id] = tuple(map(_said, steps))
+    runtime.agent.results.steps[runtime.run_id] = _as_said(steps)
 
 
-async def steps_of(runtime: Runtime, run_id: str) -> tuple[str, ...] | None:
+async def steps_of(runtime: Runtime, run_id: str) -> Steps | None:
     """The tool calls run ``run_id`` of this conversation made, each with how it ended and what
     a person decided of it: as this process kept them (:func:`ran`), else from its event log
     and its answered approvals (agent-runs), read once; ``None`` where neither is there, or the
@@ -396,7 +427,7 @@ async def steps_of(runtime: Runtime, run_id: str) -> tuple[str, ...] | None:
     return found
 
 
-async def _calls_logged(log: Any, run_id: str, tenant: str) -> tuple[str, ...]:
+async def _calls_logged(log: Any, run_id: str, tenant: str) -> Steps:
     """A run's tool calls as its event log keeps them: each call's tool, arguments and how its
     result ended (a call the run's end cut short: not completed), in the order the calls
     started, with what a person decided of them."""
@@ -411,7 +442,7 @@ async def _calls_logged(log: Any, run_id: str, tenant: str) -> tuple[str, ...]:
         elif event.tool_call_id in calls and event.type is RunEventType.TOOL_CALL_RESULT:
             calls[event.tool_call_id]["status"] = _ended_as(data, calls[event.tool_call_id])
     steps = [_Step(str(c["tool"]), c["args"], c.get("status")) for c in calls.values()]
-    return tuple(map(_said, _decided(steps, await _decisions(log, run_id, tenant))))
+    return _as_said(_decided(steps, await _decisions(log, run_id, tenant)))
 
 
 def _ended_as(result: Mapping[str, Any], call: Mapping[str, Any]) -> Any:
@@ -440,8 +471,12 @@ async def _decisions(runs: Any, run_id: str, tenant: str) -> list[tuple[str, Any
         )
         for entry in page.items:
             call = entry.interrupt.tool_call
-            if call is not None and entry.resolution.decision in DECIDED:
-                found.append((call.tool, call.args, entry.resolution.decision))
+            decision, edited = entry.resolution.decision, entry.resolution.payload
+            if call is not None and decision in DECIDED:
+                # approved with changes: the call made is the edited one
+                edits = decision is InterruptDecision.EDIT and isinstance(edited, dict)
+                args = edited if edits else call.args
+                found.append((call.tool, args, decision))
         if (cursor := page.next_cursor) is None:
             return found
 
@@ -500,6 +535,7 @@ def _clipped(text: str, most: int) -> str:
 
 __all__ = [
     "APPROVED",
+    "DECISIONS",
     "EDITED",
     "ENDINGS",
     "FIRST",
@@ -515,6 +551,7 @@ __all__ = [
     "EarlierTurn",
     "Facts",
     "Previous",
+    "Steps",
     "early",
     "facts",
     "facts_budget",
