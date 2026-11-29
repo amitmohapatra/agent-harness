@@ -198,6 +198,25 @@ async def test_a_provider_sdk_route_is_not_asked() -> None:
 
 
 @respx.mock
+async def test_a_memory_service_with_no_model_is_said_to_be_recall_only() -> None:
+    """The service says it in ``/version``'s ``degraded`` (memory ADR 0056): with no model it
+    keeps each message as said and reads nothing from it, so no rule, preference or profile
+    of the person is learned. Still a working service: the check passes, and says so."""
+    note = (
+        "memory: recall-only - no model is configured, so each message is kept as said and "
+        "retrieved, and nothing is read from it (no rule, preference or profile of the "
+        "person); production needs a model"
+    )
+    memory_answers()
+    respx.get(f"{MEM}{doctor.VERSION_PATH}").mock(
+        return_value=httpx.Response(200, json={**VERSION, "degraded": [note]})
+    )
+    found = {c.name: c for c in await doctor.checks(Settings(memory_url=MEM, api_key="k"))}
+    check = found["memory version"]
+    assert check.ok and check.said == f"trellis-memory 0.4.1 (API v1); {note}"
+
+
+@respx.mock
 async def test_the_memory_service_is_ready_and_its_version_said() -> None:
     memory_answers()
     found = {c.name: c for c in await doctor.checks(Settings(memory_url=MEM, api_key="k"))}

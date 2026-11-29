@@ -59,6 +59,8 @@ SUGGESTIONS_PATH: Final = "/v1/tools/approval-suggestions"
 KEY_PATH: Final = "/v1/keys/self"
 READY_PATH: Final = "/health/ready"
 VERSION_PATH: Final = "/version"
+#: How the memory service's ``/version`` names a memory with no model (its ``degraded``)
+RECALL_ONLY: Final = "memory: recall-only"
 MODEL_KEY_PATH: Final = "/v1/agents/model-key"
 #: Where a gateway with MCP (``Capability.MCP``: Bifrost) answers MCP's JSON-RPC, under its
 #: root: the request ``doctor`` checks a declared route with.
@@ -367,7 +369,8 @@ async def _ready(client: httpx.AsyncClient, base: str) -> Check:
 
 
 async def _version(client: httpx.AsyncClient, base: str) -> Check:
-    """``/version``: the memory service's version and API version."""
+    """``/version``: the memory service's version and API version, and whether its memory
+    is recall-only (no model: each message kept as said, nothing read from it)."""
     url = f"{base}{VERSION_PATH}"
     try:
         response = await client.get(url)
@@ -375,11 +378,10 @@ async def _version(client: httpx.AsyncClient, base: str) -> Check:
         body = response.json()
     except (httpx.HTTPError, ValueError) as exc:
         return Check("memory version", False, f"{url} cannot be read ({type(exc).__name__})")
-    return Check(
-        "memory version",
-        True,
-        f"{body.get('service')} {body.get('version')} (API {body.get('api_version')})",
-    )
+    said = f"{body.get('service')} {body.get('version')} (API {body.get('api_version')})"
+    # with no model the service's memory is recall-only, and says so (memory ADR 0056)
+    recall = [n for n in body.get("degraded") or [] if str(n).startswith(RECALL_ONLY)]
+    return Check("memory version", True, "; ".join([said, *recall]))
 
 
 async def _approval_rules(

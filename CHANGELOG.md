@@ -54,6 +54,13 @@ every adapter, memory on or off (`trellis.harness.chats`):
   time. With memory on, memory's context carries the conversation and its run record, as
   before.
 
+### Added: `trellis doctor` says when the memory service is recall-only
+
+With no model the memory service keeps each message as said and reads nothing from it (no
+rule, preference or profile of the person; its ADR 0056), and says so in `/version`. The
+`memory version` check now repeats that line, so an operator sees it where they check a
+deployment. Nothing else changes: a service with a model reads as before.
+
 ### Changed: a memory context answered at its deadline is used, and said once
 
 The memory service now answers a context at its read deadline with the parts that are
