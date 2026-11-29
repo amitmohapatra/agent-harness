@@ -197,12 +197,19 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           PYTHON: ${{ matrix.python-version }}
         run: |
-          gh api "repos/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID/jobs?filter=latest&per_page=100" \
-            | jq -r --arg python "$PYTHON" '.jobs[]
-              | select((.name | capture("^(checks|tests|coverage|examples) \\(Python (?<v>[0-9.]+)[,)]").v) == $python)
-              | "\(.conclusion) \(.name)"' \
-            | sort -k2 | tee jobs.txt
+          # every job in `needs` has ended, so a null conclusion is only the API lagging: read again
+          for read in $(seq 1 12); do
+            gh api "repos/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID/jobs?filter=latest&per_page=100" \
+              | jq -r --arg python "$PYTHON" '.jobs[]
+                | select((.name | capture("^(checks|tests|coverage|examples) \\(Python (?<v>[0-9.]+)[,)]").v) == $python)
+                | "\(.conclusion) \(.name)"' \
+              | sort -k2 > jobs.txt
+            if ! grep -q '^null ' jobs.txt; then break; fi
+            if [ "$read" -lt 12 ]; then echo "read $read: a conclusion is not published yet"; sleep 5; fi
+          done
+          cat jobs.txt
           [ "$(wc -l < jobs.txt)" -eq $((3 + TEST_SHARDS)) ] || { echo "expected $((3 + TEST_SHARDS)) jobs"; exit 1; }
+          if grep -q '^null ' jobs.txt; then echo "the null job above never got a conclusion in $read reads"; exit 1; fi
           ! grep -v '^success ' jobs.txt
 
   matrix:
