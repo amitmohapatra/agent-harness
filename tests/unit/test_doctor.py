@@ -199,7 +199,7 @@ async def test_a_provider_sdk_route_is_not_asked() -> None:
 
 @respx.mock
 async def test_a_memory_service_with_no_model_is_said_to_be_recall_only() -> None:
-    """The service says it in ``/version``'s ``degraded`` (memory ADR 0055): with no model it
+    """The service says it in ``/version``'s ``degraded`` (memory ADR 0056): with no model it
     keeps each message as said and reads nothing from it, so no rule, preference or profile
     of the person is learned. Still a working service: the check passes, and says so."""
     note = (

@@ -379,7 +379,7 @@ async def _version(client: httpx.AsyncClient, base: str) -> Check:
     except (httpx.HTTPError, ValueError) as exc:
         return Check("memory version", False, f"{url} cannot be read ({type(exc).__name__})")
     said = f"{body.get('service')} {body.get('version')} (API {body.get('api_version')})"
-    # with no model the service's memory is recall-only, and says so (memory ADR 0055)
+    # with no model the service's memory is recall-only, and says so (memory ADR 0056)
     recall = [n for n in body.get("degraded") or [] if str(n).startswith(RECALL_ONLY)]
     return Check("memory version", True, "; ".join([said, *recall]))
 
