@@ -739,11 +739,11 @@ async def test_a_call_a_newer_message_stopped_is_answered_in_the_kept_thread(
     assert stopped.status == "error" and "slow_count" in str(stopped.content), stopped
     ours = str(stopped.content) == STOPPED_CALL.format(tool="slow_count")
     assert ours is (built != "deep"), stopped.content
-    # a call with no result has no value to be out of date: no turn is told to call it again
-    mark = snapshots.EARLIER.format(tool="slow_count")
+    # a call with no result has no value that may have changed: no turn names it, nor marks it
     for sent in model.seen[1:]:
         [told] = [str(m.content) for m in sent if isinstance(m, ToolMessage)]
-        assert mark not in told, told
+        assert told == str(stopped.content), told
+        assert snapshots.NOTE.split("{", 1)[0] not in str([m.content for m in sent])
 
 
 async def test_a_call_left_waiting_for_an_approval_is_answered_when_the_user_moves_on(

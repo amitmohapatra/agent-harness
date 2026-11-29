@@ -36,17 +36,16 @@ FETCHED: Final = "fetched"
 MAX_AGE: Final = "max_age"
 #: The line a replayed result past its tool's max age starts with.
 STALE: Final = "[out of date: call {tool} again for the current value]"
-#: The mark of a live tool's result from an earlier turn of a thread its framework keeps (a
-#: graph's checkpointer: no fetch time is kept with it, and it is from before this turn).
-EARLIER: Final = (
-    "[{tool}'s result from an earlier turn: out of date, {tool}'s values change — call {tool} "
-    "again for the current value]"
-)
-#: What the context says of the tools whose replayed results are out of date.
+#: What the context says of the tools whose earlier results are past their age — on a thread
+#: its framework keeps (a graph's checkpointer), the one word on them: no result is marked.
+#: What the harness knows, and no more: the values were read in an earlier turn, current then,
+#: from tools whose values can change (live by default) — not that they are out of date, and no
+#: call to make: told they were out of date, a careful model said its own right answer of that
+#: turn was wrong, unasked; told to call the tool again, it called again a tool whose result
+#: was a job it had started.
 NOTE: Final = (
-    "The values {tools} returned in earlier turns are out of date (older than they stay "
-    "current): for a value the question needs, call its tool again; never answer with an "
-    "earlier one."
+    "The values {tools} returned in earlier turns were current when fetched and may have "
+    "changed since."
 )
 #: The time format of a fetch time: to the second, UTC.
 TIME: Final = "%Y-%m-%dT%H:%M:%SZ"
@@ -137,7 +136,7 @@ def _first(said: float | None, recorded: object) -> float | None:
 
 
 def note(tools: Iterable[str]) -> str | None:
-    """The context's line for the tools whose replayed results are out of date (``None``:
+    """The context's line for the tools whose earlier results are past their age (``None``:
     none)."""
     named = ", ".join(tools)
     return NOTE.format(tools=named) if named else None
@@ -170,7 +169,6 @@ def _parsed(text: object) -> datetime | None:
 
 
 __all__ = [
-    "EARLIER",
     "FETCHED",
     "MAX_AGE",
     "NOTE",

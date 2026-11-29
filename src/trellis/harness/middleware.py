@@ -171,6 +171,8 @@ from trellis.harness.tools import ask, bridge, export, query, results, stored
 from trellis.harness.tools.base import (
     CUT_SHORT,
     FAILED,
+    FRESHNESS,
+    STATIC,
     UNDECLARED,
     SideEffects,
     Sourced,
@@ -991,13 +993,20 @@ def _asked_at(messages: Sequence[AnyMessage]) -> int:
 
 def _earlier(
     runtime: Runtime, messages: Sequence[AnyMessage], tools: Sequence[Any] = ()
-) -> tuple[list[AnyMessage], set[str]]:
-    """``messages`` (a thread the framework keeps, as the model is sent it) with each result
-    from before the run's question (:func:`_asked_at`) of a live tool of the run (``max_age``
-    0: every earlier value is out of date) marked ``snapshots.EARLIER``, and those tools. A result
-    already stamped (a memory window's replay), or of a tool whose value stays current a while
-    (its age is not known here) or for good, is left as it is; and so is the result of a call
-    that failed or was stopped before it came back: it returned no value to be out of date."""
+) -> set[str]:
+    """The live tools of the run (``max_age`` 0: their values change) whose results
+    ``messages`` (a thread the framework keeps, as the model is sent it) hold from before the
+    run's question (:func:`_asked_at`): the question names them (:func:`_stale_noted`), and no
+    result is marked — one line says what the harness knows of them all. A result already
+    stamped (a memory window's replay), or of a tool whose value stays current a while (its
+    age is not known here) or for good, is not counted; nor is the result of a call that
+    failed or was stopped before it came back: it returned no value. A run whose earlier turns
+    the harness replayed itself (``Runtime.history``: memory's window, the run store's turns)
+    is left whole: the replay marked and named them where it knew when each was fetched
+    (``snapshots.out_of_date``) — marked here again, a replayed result it left (a failed call,
+    whose message no longer says so) was named in a second note."""
+    if runtime.history:
+        return set()
     asked = _asked_at(messages)
     called = {
         c["id"]: c["name"]
@@ -1009,9 +1018,8 @@ def _earlier(
     runtime.bound.update(
         (t.name, spec_of(t)) for t in tools if isinstance(t, BaseTool) and t.name not in known
     )
-    out = list(messages)
     stale: set[str] = set()
-    for n, m in enumerate(messages[:asked]):
+    for m in messages[:asked]:
         if not isinstance(m, ToolMessage) or not isinstance(m.content, str) or m.status == "error":
             continue
         tool = called.get(m.tool_call_id) or m.name or ""
@@ -1021,10 +1029,7 @@ def _earlier(
         if marked or snapshots.declared_max_age(runtime, tool) != 0:
             continue
         stale.add(tool)
-        # the request's copy is marked, never the graph's state: each call marks it anew
-        mark = snapshots.EARLIER.format(tool=tool)
-        out[n] = m.model_copy(update={"content": f"{mark}\n{m.content}"})
-    return out, stale
+    return stale
 
 
 def _with_readers(runtime: Runtime, request: ModelRequest[Any]) -> ModelRequest[Any]:
@@ -1036,18 +1041,20 @@ def _with_readers(runtime: Runtime, request: ModelRequest[Any]) -> ModelRequest[
     return request.override(tools=[*request.tools, *held]) if held else request
 
 
-def _stale_marked(
+def _earlier_noted(
     runtime: Runtime, request: ModelRequest[Any]
 ) -> tuple[ModelRequest[Any], set[str]]:
-    """The request with each earlier turn's live result marked out of date (:func:`_earlier`)
-    and its latest question saying which tools (:func:`_stale_noted`), and those tools."""
-    messages, stale = _earlier(runtime, request.messages, request.tools)
-    return (request.override(messages=_stale_noted(messages, stale)) if stale else request), stale
+    """The request with its latest question naming the tools whose results its earlier turns
+    hold (:func:`_earlier`, :func:`_stale_noted`), and those tools."""
+    stale = _earlier(runtime, request.messages, request.tools)
+    if not stale:
+        return request, stale
+    return request.override(messages=_stale_noted(list(request.messages), stale)), stale
 
 
 def _stale_noted(messages: list[AnyMessage], stale: Collection[str]) -> list[AnyMessage]:
-    """``messages`` with the latest user message saying which tools' earlier results are out of
-    date (``snapshots.note``, as a memory window's replay says it in the run's context), after
+    """``messages`` with the latest user message saying which tools' earlier values can have
+    changed (``snapshots.note``, as a memory window's replay says it in the run's context), after
     its text: the request's copy, the earlier messages untouched (one cached prefix)."""
     asked = _asked_at(messages)
     note = snapshots.note(sorted(stale))
@@ -1287,13 +1294,14 @@ def _reader(name: str, description: str, schema: dict[str, Any], answer: Any) ->
             )
         return str(await answer(args))
 
-    # a read, as a graph that binds it itself (``Harness.harness_tools``) is governed by it
+    # a read, as a graph that binds it itself (``Harness.harness_tools``) is governed by it;
+    # of a kept result, which does not change: static (never a value to fetch again)
     return StructuredTool.from_function(
         coroutine=run,
         name=name,
         description=description,
         args_schema=schema,
-        metadata={"side_effects": "read"},
+        metadata={"side_effects": "read", FRESHNESS: STATIC},
     )
 
 
@@ -1767,9 +1775,10 @@ class HarnessTools(AgentMiddleware):
         if harness is None:
             harness = self._tools[runtime] = self._converted(runtime)
         _PAGED.add(runtime)
-        # a thread the framework keeps: an earlier turn's live value is out of date, and its
-        # tool stays offered (the memory window's replay is stamped where it is read)
-        request, stale = _stale_marked(runtime, request)
+        # a thread the framework keeps: the question names the tools of its earlier turns'
+        # live values, and they stay offered (the memory window's replay is stamped where it
+        # is read)
+        request, stale = _earlier_noted(runtime, request)
         if stale and runtime.offered is not None:
             runtime.offered |= stale
         request = _stubs_tabled(runtime, request)
@@ -1999,12 +2008,12 @@ async def _narrow(
     the instructions (:func:`_dated`). The run's results are kept as ``HarnessTools`` keeps
     them (:data:`_PAGED`: a table read whole kept for ``query_result``, its calls answered by
     the governed tool node), and the harness's readers offered once one is held
-    (:func:`_readers`: a run that holds none is sent nothing more); an earlier turn's live
-    result is marked out of date, and the question says which (:func:`_stale_noted`)."""
+    (:func:`_readers`: a run that holds none is sent nothing more); the question names the
+    tools of an earlier turn's live results (:func:`_stale_noted`)."""
     runtime = current()
     if runtime is not None:
         _PAGED.add(runtime)
-        request = _with_readers(runtime, _stale_marked(runtime, request)[0])
+        request = _with_readers(runtime, _earlier_noted(runtime, request)[0])
     asked = history_marked(with_question(_offered(request, runtime)))
     return await handler(_dated(asked, runtime))
 
