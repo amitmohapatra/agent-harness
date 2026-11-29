@@ -20,14 +20,16 @@ never from a guess about the question's words (``Agent.chats_noted``, under :dat
   read once a run. With memory
   on, memory's context carries the conversation and the steps behind its answers itself.
 
-Times are said to the minute in the user's zone (``snapshots.said_at``), as schedules say them.
+The facts are data (:func:`facts`, :class:`Facts`); :func:`said` renders them as the run's
+context says them today. Times are said to the minute in the user's zone
+(``snapshots.said_at``), as schedules say them.
 """
 
 from __future__ import annotations
 
 import asyncio
 import json
-from collections.abc import Mapping, Sequence
+from collections.abc import Mapping
 from dataclasses import dataclass
 from datetime import datetime
 from typing import TYPE_CHECKING, Any, Final
@@ -38,7 +40,6 @@ from trellis.harness.history import notification_in
 from trellis.harness.runlog import event_log
 
 if TYPE_CHECKING:
-    from trellis.harness.conversation import Turn
     from trellis.harness.runtime import Runtime
 
 HEADING: Final = "## This conversation"
@@ -76,25 +77,55 @@ class Previous:
     day: str | None = None
 
 
-def early(runtime: Runtime) -> asyncio.Task[str] | None:
-    """What the user's previous conversation ended with (:func:`_previous_said`), begun now so
+@dataclass(frozen=True, slots=True)
+class EarlierTurn:
+    """An earlier turn of the conversation: its question, when it was asked, and its tool
+    calls with how each ended (``None``: not recorded here)."""
+
+    asked: str
+    at: datetime
+    steps: tuple[str, ...] | None
+
+
+@dataclass(frozen=True, slots=True)
+class Facts:
+    """What a run is told of where its message stands among its user's chats, as data: whether
+    it is its conversation's first message; on the first, whether the user's other
+    conversations can be read here and the last message of the previous one (``None``: there
+    is none); on a later one with memory off, its earlier turns (``latest``: the newest of
+    more)."""
+
+    first: bool
+    readable: bool = True
+    previous: Previous | None = None
+    turns: tuple[EarlierTurn, ...] = ()
+    latest: bool = False
+
+
+#: What :func:`early` reads: whether the user's other conversations can be read, and the
+#: previous one's last message.
+Read = tuple[bool, Previous | None]
+
+
+def early(runtime: Runtime) -> asyncio.Task[Read] | None:
+    """What the user's previous conversation ended with (:func:`_previous_read`), begun now so
     it is read while memory builds the run's context: for a run in a conversation with memory
     on that may be its first message (no turn of it ran in this process); ``None`` otherwise.
-    Whether it is the first is known only after the context (:func:`noted`): a later message
+    Whether it is the first is known only after the context (:func:`facts`): a later message
     in a new process reads it for nothing."""
     thread = runtime.thread
     if runtime.parent is not None or thread is None or thread == runtime.run_id:
         return None
     if runtime.run_memory is None or set(_kept(runtime)) - {runtime.run_id}:
         return None
-    return asyncio.ensure_future(_previous_said(runtime))
+    return asyncio.ensure_future(_previous_read(runtime))
 
 
-async def noted(runtime: Runtime, early: asyncio.Task[str] | None = None) -> str | None:
-    """What :data:`HEADING` says for ``runtime``: on its conversation's first message, that it
-    is the first and what the previous one ended with (``early``: as :func:`early` began it);
-    on a later one with memory off, the earlier turns' times and steps; ``None`` for a run
-    outside a conversation, a child run, and a later message with memory on."""
+async def facts(runtime: Runtime, early: asyncio.Task[Read] | None = None) -> Facts | None:
+    """The :class:`Facts` of ``runtime``: on its conversation's first message, that it is the
+    first and what the previous one ended with (``early``: as :func:`early` began it); on a
+    later one with memory off, the earlier turns' times and steps; ``None`` for a run outside a
+    conversation, a child run, and a later message with memory on (memory's context says it)."""
     thread = runtime.thread
     if runtime.parent is not None or thread is None or thread == runtime.run_id:
         return None
@@ -107,9 +138,42 @@ async def noted(runtime: Runtime, early: asyncio.Task[str] | None = None) -> str
     if turns:
         if early is not None:
             early.cancel()  # not its first: what the last chat ended with is not said
-        return None if memory else "\n".join((HEADING, *await _turns_said(runtime, turns)))
-    previous = await early if early is not None else await _previous_said(runtime)
-    return "\n".join((HEADING, FIRST, previous))
+        if memory:
+            return None
+        earlier = [
+            EarlierTurn(_question(t.input), t.created_at, await steps_of(runtime, t.run_id))
+            for t in turns
+        ]
+        latest = len(turns) >= conversation.EARLIER_RUNS
+        return Facts(first=False, turns=tuple(earlier), latest=latest)
+    readable, previous = await early if early is not None else await _previous_read(runtime)
+    return Facts(first=True, readable=readable, previous=previous)
+
+
+def said(found: Facts, zone: str | None) -> str:
+    """``found`` as the run's context says it, under :data:`HEADING`, times in ``zone``."""
+    if not found.first:
+        lines = [TURNS.format(which="latest" if found.latest else "earlier")]
+        for n, turn in enumerate(found.turns, 1):
+            done = UNRECORDED if turn.steps is None else "; ".join(turn.steps) or NO_CALLS
+            asked = json.dumps(turn.asked, ensure_ascii=False)
+            lines.append(f"{n}. {snapshots.said_at(turn.at, zone)} {asked}: {done}")
+        return "\n".join((HEADING, *lines))
+    if not found.readable:
+        last = UNREADABLE
+    elif found.previous is None:
+        last = NONE_BEFORE
+    else:
+        p = found.previous
+        when = snapshots.said_at(p.at, zone) if p.at else p.day
+        last = PREVIOUS.format(at=when, said=json.dumps(p.said, ensure_ascii=False))
+    return "\n".join((HEADING, FIRST, last))
+
+
+async def noted(runtime: Runtime, early: asyncio.Task[Read] | None = None) -> str | None:
+    """What :data:`HEADING` says for ``runtime`` (:func:`facts`, :func:`said`)."""
+    found = await facts(runtime, early)
+    return None if found is None else said(found, snapshots.zone(runtime))
 
 
 def _kept(runtime: Runtime) -> dict[str, Any]:
@@ -118,17 +182,16 @@ def _kept(runtime: Runtime) -> dict[str, Any]:
 
 
 # --------------------------------------------------------------------------- the previous chat
-async def _previous_said(runtime: Runtime) -> str:
+async def _previous_read(runtime: Runtime) -> Read:
+    """Whether the user's other conversations can be read here, and the previous one's last
+    message: with memory off, never (each conversation sees only itself); with memory, unless
+    it cannot say now."""
     if runtime.run_memory is None:
-        return UNREADABLE  # memory off: each conversation sees only itself
+        return False, None
     try:
-        found = await previous(runtime)
+        return True, await previous(runtime)
     except Exception:  # memory cannot say now: nothing is claimed
-        return UNREADABLE
-    if found is None:
-        return NONE_BEFORE
-    when = snapshots.said_at(found.at, snapshots.zone(runtime)) if found.at else found.day
-    return PREVIOUS.format(at=when, said=json.dumps(found.said, ensure_ascii=False))
+        return False, None
 
 
 async def previous(runtime: Runtime) -> Previous | None:
@@ -172,19 +235,6 @@ async def previous(runtime: Runtime) -> Previous | None:
 
 
 # --------------------------------------------------------------------------- earlier turns
-async def _turns_said(runtime: Runtime, turns: Sequence[Turn]) -> list[str]:
-    """One line a turn: when it was asked, its question and its tool calls."""
-    zone = snapshots.zone(runtime)
-    which = "latest" if len(turns) >= conversation.EARLIER_RUNS else "earlier"
-    lines = [TURNS.format(which=which)]
-    for n, turn in enumerate(turns, 1):
-        steps = await steps_of(runtime, turn.run_id)
-        done = UNRECORDED if steps is None else "; ".join(steps) or NO_CALLS
-        asked = json.dumps(_question(turn.input), ensure_ascii=False)
-        lines.append(f"{n}. {snapshots.said_at(turn.created_at, zone)} {asked}: {done}")
-    return lines
-
-
 def ran(runtime: Runtime) -> None:
     """Run ``runtime``'s tool calls so far, each with how it ended (its journal's trajectory,
     across its attempts), kept in this process for its conversation's later turns."""
@@ -258,10 +308,14 @@ __all__ = [
     "PREVIOUS",
     "TURNS",
     "UNREADABLE",
+    "EarlierTurn",
+    "Facts",
     "Previous",
     "early",
+    "facts",
     "noted",
     "previous",
     "ran",
+    "said",
     "steps_of",
 ]
