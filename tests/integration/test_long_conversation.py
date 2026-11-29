@@ -197,6 +197,9 @@ PAST_THE_WINDOW = [
     ("react_deepagents", 40, 170),
     ("react_deepagents", 80, 50),
     ("react_deepagents", 150, 20),
+    ("deepagents", 40, 170),
+    ("deepagents", 80, 50),
+    ("deepagents", 200, 20),
     ("react", 40, 170),
     ("react", 80, 50),
     ("openai_agents", 40, 170),
@@ -214,7 +217,10 @@ async def test_a_chat_past_the_window_costs_one_model_call_a_turn(
     (``summarized_at``), and ``## This conversation`` within the context's budget,
     so it never sets the summarization off (before: one summary call every turn from the 68th
     of the 250-token turns without the tools counted, the 110th of the 100-token turns without
-    the facts within their budget). Plain ``ReAct`` (``FitWindow``) and the OpenAI
+    the facts within their budget). A Deep Agents graph of the developer's own, with the same
+    summarization and tools and no word from ``ReAct``, the same (before: one summary call
+    every turn from the 79th of the 250-token turns): a graph without the harness's middleware
+    holds none of its tools back, so all of them are counted. Plain ``ReAct`` (``FitWindow``) and the OpenAI
     Agents adapter (no window known: ``EARLIER_TOKENS``) the same: one call a turn."""
     from tests.support.planned import SUMMARIZE, PlannedChat
     from trellis.harness.adapters.base import summarized_at
@@ -227,6 +233,12 @@ async def test_a_chat_past_the_window_costs_one_model_call_a_turn(
 
         model: Any = ScriptedModel(["Noted."] * turns)
         target: Any = OpenAIAgent(name="worker", instructions="You work.", model=model)
+    elif kind == "deepagents":  # a Deep Agents graph of the developer's own, its window said
+        from deepagents import create_deep_agent
+
+        model = PlannedChat([])
+        model.profile = {"max_input_tokens": 32_000}
+        target = create_deep_agent(model=model, tools=[], system_prompt="You work.")
     else:
         model = PlannedChat([])
         backend = JournalBackend() if kind == "react_deepagents" else None

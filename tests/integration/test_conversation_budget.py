@@ -100,6 +100,17 @@ async def test_the_budget_counts_the_graphs_own_tools(harness: Harness) -> None:
     budget = files.conversation_budget(runtime)  # type: ignore[arg-type]
     assert room is not None and budget is not None
     assert room - budget > 3_000  # Deep Agents' file, planning and helper tools
+    # a Deep Agents graph of the developer's own: no harness middleware holds them back either
+    from deepagents import create_deep_agent
+    from langchain.agents import create_agent
+
+    model = ScriptedChat([])
+    model.profile = {"max_input_tokens": 200_000}
+    bare = harness.wrap(create_agent(model, tools=[]), id="bare")
+    own = harness.wrap(create_deep_agent(model=model, tools=[]), id="own")
+    room = bare.conversation_budget(runtime)  # type: ignore[arg-type]
+    budget = own.conversation_budget(runtime)  # type: ignore[arg-type]
+    assert room is not None and budget is not None and room - budget > 3_000
 
 
 def _turns() -> list:

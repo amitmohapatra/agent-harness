@@ -19,17 +19,19 @@ tested with are in [docs/versioning.md](docs/versioning.md).
   read once per agent. A turn of a 100-turn chat lists 4 pages and reads 1 run (the previous
   turn's); in a new process, 5 pages and the chat's 100 runs once.
 - **A graph that summarizes its own turns is not set off by the replay:** `ReAct` with a Deep
-  Agents capability summarizes from 85% of the window. The budget now counts the graph's own
-  tools (Deep Agents' file, planning and helper tools, in no toolbox of the run) and, with
-  memory off, keeps out the whole pushed context's budget, in whose memory part
-  `## This conversation` says the newest earlier turns that fit (`chats.facts_budget`). Left
-  uncounted, either made a long chat spend a summary call on every turn (scripted,
-  32,000-token window: from the 68th turn of 250-token turns, from the 110th of 100-token
-  turns); now one model call a turn, on plain `ReAct` and the OpenAI Agents adapter too.
-  `held` and `## This conversation` read the turns the replay holds (`conversation.ended`). Four tests that stated the old rule
-  now state the new one: a burst's turns see the newest 10 (here and live), a long chat's
-  facts list 10, and on a 6,000-token window with memory off the newest turn's 250-row result
-  was replayed whole (the whole pushed context's budget now kept out leaves it no room there).
+  Agents capability, and a Deep Agents graph of your own, summarize from 85% of the window.
+  The budget now counts a graph's own tools wherever the harness holds none of them back (a
+  graph without its middleware, or `ReAct` that summarizes: Deep Agents' file, planning and
+  helper tools, in no toolbox of the run) and, with memory off, keeps out the whole pushed
+  context's budget, in whose memory part `## This conversation` says the newest earlier turns
+  that fit (`chats.facts_budget`); what the front end's context and the facts leave of it
+  unused goes to the newest turns whole (`Agent.unused_context`). Left uncounted, either made a long chat spend a summary call on every
+  turn (scripted, 32,000-token window: from the 68th turn of 250-token turns on `ReAct`, the
+  79th on a graph of your own, from the 110th of 100-token turns); now one model call a turn,
+  on plain `ReAct` and the OpenAI Agents adapter too.
+  `held` and `## This conversation` read the turns the replay holds (`conversation.ended`). Three tests that stated the old rule
+  now state the new one: a burst's turns see the newest 10 (here and live), and a long chat's
+  facts list 10.
 
 ### Fixed: a read of a kept result is a step of the run; a graph built by hand gets the readers
 

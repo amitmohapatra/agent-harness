@@ -153,7 +153,7 @@ async def facts(runtime: Runtime, early: asyncio.Task[Read] | None = None) -> Fa
         used = 0
         for t in reversed(turns):  # the newest back, while they fit: a list with no gap
             turn = EarlierTurn(_question(t.input), t.created_at, await steps_of(runtime, t.run_id))
-            cost = _tokens(_line(len(turns), turn, zone))
+            cost = tokens(_line(len(turns), turn, zone))
             if earlier and used + cost > budget:
                 break
             earlier.append(turn)
@@ -189,7 +189,7 @@ def _line(n: int, turn: EarlierTurn, zone: str | None) -> str:
     return f"{n}. {snapshots.said_at(turn.at, zone)} {asked}: {done}"
 
 
-def _tokens(text: str) -> int:
+def tokens(text: str) -> int:
     """``text``'s tokens as LangChain's estimate counts them (4 characters a token)."""
     return -(-len(text) // 4)
 
@@ -362,4 +362,5 @@ __all__ = [
     "ran",
     "said",
     "steps_of",
+    "tokens",
 ]

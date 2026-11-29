@@ -117,9 +117,15 @@ bounded by size, never by a count of turns:
   Agents' file, planning and helper tools, in no toolbox of the run: from the 68th turn of a
   chat of 250-token turns), and, with memory off, `## This conversation`, which lists the
   turns the replay holds (from the 110th turn of a chat of 100-token turns). The budget now
-  counts a summarizing graph's own tools, and with memory off it keeps out the whole pushed
-  context's budget: the front end's part, and memory's part, in which `## This conversation`
-  says the newest turns that fit (`chats.facts_budget`; its *latest* turns past it).
+  counts a graph's own tools wherever the harness holds none of them back: a graph without
+  its middleware (a Deep Agents graph of the developer's own summarized every turn from the
+  79th the same way), or `ReAct` that summarizes. With memory off it keeps out the whole
+  pushed context's budget: the front end's part, and memory's part, in which
+  `## This conversation` says the newest turns that fit (`chats.facts_budget`; its *latest*
+  turns past it). The turns are chosen before the facts are said, so the turns' choice keeps
+  the whole context budget out; what the front end's context and the facts leave of it
+  unused goes to the newest turns whole (`Agent.unused_context`): on a 6,000-token window the
+  newest turn's figures are still replayed whole.
 * The listing pages on, a page of 50 runs at a time per ending, until the turns read are past
   the budget or the conversation's start is reached, at most 20 pages per ending
   (`EARLIER_PAGES`: 1,000 runs, a bound on one turn's reading where many users share a thread

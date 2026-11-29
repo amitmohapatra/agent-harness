@@ -170,8 +170,7 @@ async def test_with_memory_off_the_replayed_turns_fit_what_the_window_leaves(
 ) -> None:
     """On a small window, the earlier turns ``ReAct`` replays with memory off are sized for the
     request they go into, as memory's window is (``Agent.conversation_budget``): each turn's
-    question and answer from the newest back, then the newest whole while it fits (here it does
-    not: the whole pushed context's budget is kept out) — not every
+    question and answer from the newest back, then the newest whole while it fits — not every
     turn's 250-row result, which left the window no room (on Deep Agents, one summary request
     of 23,000 tokens on a 6,000-token window; on ``create_agent``, every earlier turn left
     out)."""
@@ -198,10 +197,7 @@ async def test_with_memory_off_the_replayed_turns_fit_what_the_window_leaves(
     for n, category in enumerate(categories):  # every earlier question and answer
         assert f"How many {category} SKUs?" in sent and f"{120 + n} {category} SKUs." in sent
     assert ",shirts," not in sent and ",knitwear," not in sent  # older results: not replayed
-    # nor the newest's: with memory off the whole pushed context's budget is kept out (the front
-    # end's part and the earlier turns' facts, ``chats.facts_budget``), which on this window
-    # leaves its 250 rows no room (they fitted while only the front end's part was kept out)
-    assert ",footwear," not in sent
+    assert ",footwear," in sent  # the newest turn whole: its result fits
     assert sum(FITTED.values()) == fitted  # nothing left out or cut to fit the window
 
 

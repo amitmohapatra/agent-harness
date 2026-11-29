@@ -232,6 +232,7 @@ async def earlier(
     *,
     whole: bool = False,
     held: Set[str] = frozenset(),
+    spare: int = 0,
 ) -> list[Said]:
     """The conversation's earlier turns, oldest first, as the run store keeps them: each
     turn's question and answer (a cancelled turn's question alone), of this agent, tenant,
@@ -240,7 +241,9 @@ async def earlier(
     window's (:func:`_fitted`): the newest always, no gap, the oldest off first — never a
     count of turns. ``whole``: a turn this process kept the transcript of
     (``Agent.results``) is that transcript — its tool calls and their results too, the
-    figures behind its answer — for a follow-up ("why was that?", "redo it with X").
+    figures behind its answer — for a follow-up ("why was that?", "redo it with X"); ``spare``:
+    the tokens of the budget's context part the run's context leaves unused
+    (``Agent.unused_context``), which those transcripts may take too — never the turns chosen.
     ``held``: the message ids the caller has of the conversation already (memory's window:
     ``Agent.caught_up``) — only the turns after the newest one among them are given, none
     when the newest is, or when none of the listed turns is among them (nothing says where
@@ -288,7 +291,7 @@ async def earlier(
                 Said(Speaker.ASSISTANT, text_of(answer), id=answer_id(conversation, record.run_id))
             )
         previous = record if answer not in (None, "") else None
-    return [s for turn in _fitted(turns, replay_budget(runtime)) for s in turn]
+    return [s for turn in _fitted(turns, replay_budget(runtime), spare) for s in turn]
 
 
 def replay_budget(runtime: Runtime) -> int:
@@ -463,12 +466,13 @@ def _lacking(held: Set[str], conversation: str, run_id: str) -> bool:
     return held.isdisjoint((question_id(conversation, run_id), answer_id(conversation, run_id)))
 
 
-def _fitted(turns: Sequence[Sequence[Said]], budget: int) -> list[Sequence[Said]]:
+def _fitted(turns: Sequence[Sequence[Said]], budget: int, spare: int = 0) -> list[Sequence[Said]]:
     """``turns`` (oldest first) within ``budget`` tokens (LangChain's estimate, as the budget
     and ``FitWindow`` count), spent as the memory service spends its window's (its
     ``replay_window``): each turn's text — its questions and what the assistant said, without
     the calls and their results — from the newest back while it fits (the newest always, a
-    window has no gaps), then each of those whole, from the newest back, while it fits."""
+    window has no gaps), then each of those whole, from the newest back, while it fits — in
+    ``budget`` and the ``spare`` tokens the request's context left unused."""
     texts = [[dataclasses.replace(s, tool_calls=()) for s in turn if _spoken(s)] for turn in turns]
     shown: list[Sequence[Said]] = []
     used = 0
@@ -481,7 +485,7 @@ def _fitted(turns: Sequence[Sequence[Said]], budget: int) -> list[Sequence[Said]
     for n, text in enumerate(shown):  # newest first
         turn = turns[len(turns) - 1 - n]
         more = _tokens(turn) - _tokens(text)
-        if used + more > budget:
+        if used + more > budget + spare:
             break
         shown[n] = turn
         used += more

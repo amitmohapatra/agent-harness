@@ -74,6 +74,7 @@ from trellis.harness.adapters.base import (
     summarized_at,
 )
 from trellis.harness.adapters.langgraph import (
+    HARNESS_TOOLS,
     bound_tools,
     checkpointing,
     hitl_response,
@@ -1494,7 +1495,8 @@ class Agent:
             return
         whole = self.adapter.history_in == "messages" and self.model_window is not None
         try:
-            earlier = await conversation.earlier(runtime, whole=whole)
+            spare = await self.unused_context(runtime) if whole else 0
+            earlier = await conversation.earlier(runtime, whole=whole, spare=spare)
         except Exception as exc:
             runtime.events.warning("earlier_turns", f"the conversation's earlier turns: {exc}")
             return
@@ -1509,6 +1511,25 @@ class Agent:
             runtime.context = snapshots.note(stale)
         else:
             runtime.context = conversation.rendered(earlier)
+
+    async def unused_context(self, runtime: Runtime) -> int:
+        """With memory off, the tokens of the pushed context's budget its two parts leave
+        unused — the front end's context and state (``frontend.rendered``), and the earlier
+        turns said under ``## This conversation`` (``chats.facts``, within
+        ``chats.facts_budget``): :meth:`conversation_budget` keeps all of it out, as the turns
+        are chosen before the facts are said (and the facts say those turns), so what they do
+        not take is room the replay's newest turns whole may take too. None where memory is on
+        or unreachable (its part is its own), or the facts cannot be read."""
+        if runtime.run_memory is not None:
+            return 0
+        try:
+            found = await chats.facts(runtime)
+        except Exception:  # a store that cannot say: nothing is spared
+            return 0
+        said = chats.said(found, snapshots.zone(runtime)) if found is not None else ""
+        share = int(self.context_budget * frontend.SHARE)
+        _, app = frontend.rendered(runtime.frontend, runtime.state, share)
+        return max(0, self.context_budget - app - chats.tokens(said))
 
     async def remembered(
         self, runtime: Runtime, *, budget: int | None = None
@@ -1677,7 +1698,7 @@ class Agent:
         """The tokens the replayed conversation may take — memory's window, or the run store's
         turns the harness replays itself (``conversation.replay_budget``): what the run's next
         request leaves of the model's window once its instructions, offered tools (a
-        summarizing graph's own among them) and question are in (LangChain's
+        graph's own among them where the harness holds none back) and question are in (LangChain's
         ``count_tokens_approximately``), with the pushed context's budget (memory's and the
         front end's; with memory off, the earlier turns' facts in memory's part:
         ``chats.facts_budget``) and a reply's room kept (:func:`conversation_budget`); ``None``
@@ -1700,11 +1721,13 @@ class Agent:
             }
             for s in specs
         ]
-        if summarized_at(self.target) is not None:
-            # a graph that summarizes its own older turns (nothing else fits the replay to its
-            # window) offers its own tools on every request, none held: Deep Agents' file,
+        harnessed = HARNESS_TOOLS in (getattr(self.target, "channels", None) or {})
+        if summarized_at(self.target) is not None or not harnessed:
+            # a graph's own tools the harness holds none of — a graph without its middleware
+            # (``HarnessTools``: nothing holds them back), or ``ReAct`` that summarizes its own
+            # older turns (holds none) — are offered on every request: Deep Agents' file,
             # planning and helper tools, in no toolbox of the run. Left out, a long chat's
-            # replay set its summarization off on every turn
+            # replay set Deep Agents' summarization off on every turn
             named = {s.name for s in specs}
             tools += [t for t in bound_tools(self.target) if getattr(t, "name", None) not in named]
         said = [SystemMessage(self.instructions or ""), HumanMessage(runtime.task)]

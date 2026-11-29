@@ -351,8 +351,9 @@ question and answer (a cancelled one's question), of the same agent, tenant, use
 oldest first — as many as the model's window holds, never a count of turns: the newest always,
 no gap, the oldest off first, within the conversation's budget (`Agent.conversation_budget`;
 16,000 tokens where the window is not known, `conversation.EARLIER_TOKENS`). What else the
-request holds is counted (a summarizing graph's own tools, and the whole pushed context's
-budget), so the replay alone never sets off a target's own summarization (`ReAct` with a Deep
+request holds is counted (a graph's own tools where the harness holds none back, and the whole
+pushed context's budget, what `## This conversation` leaves of it going to the newest turns
+whole), so the replay alone never sets off a target's own summarization (`ReAct` with a Deep
 Agents capability, from 85% of its window). The run store is
 listed 50 runs at a time until the budget is spent or the conversation's start is reached (at
 most 1,000 runs of an ending), each run read once per agent. `ReAct`, a graph and an OpenAI agent get them as their own
