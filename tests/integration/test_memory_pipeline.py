@@ -32,6 +32,7 @@ from trellis import Harness, ReAct, Runtime, Settings, tool
 from trellis.contracts import ConfigurationError, RunEventType, RunStatus
 from trellis.harness import budget, chats, snapshots, telemetry
 from trellis.harness.agent import (
+    ABSTAIN_NOTES,
     ANSWERING,
     ASKING,
     BACKGROUND,
@@ -297,6 +298,27 @@ async def test_a_memory_outage_is_a_warning_not_a_failure(
     assert events[-1].type is RunEventType.RUN_FINISHED
     await memory_harness.writes.drain()
     assert memory_harness.writes.failed == 1  # the transcript write, reported and counted
+
+
+async def test_a_context_cut_before_its_ranking_is_never_said_to_hold_nothing(
+    memory_harness: Harness, memory_service: FakeMemoryService
+) -> None:
+    """The service answers a context whose ranking was cut INCOMPLETE, naming memories: the
+    run is told what was not read and to fill no gap, never that memory holds nothing."""
+    memory_service.missing_sections = ["memories"]
+    memory_service.evidence_status = "INCOMPLETE"
+    seen: list[str | None] = []
+
+    async def fn(input: str, agent: Runtime) -> str:
+        seen.append(agent.context)
+        return "fine"
+
+    await memory_harness.wrap(fn, id="cut").run("x", user="u")
+    [context] = seen
+    assert context is not None
+    assert "Memory holds nothing" not in context
+    assert PARTIAL.format(sections="memories") in context
+    assert ABSTAIN_NOTES["INCOMPLETE"].split("\n", 1)[1] in context
 
 
 @pytest.mark.parametrize("search", [True, False])
