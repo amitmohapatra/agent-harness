@@ -123,20 +123,29 @@ async def _read(
         {"role": m.role, "content": m.content, "kind": m.kind, **(m.model_extra or {})}
         for m in messages
     ]
-    held = {(m.get("custom_metadata") or {}).get(MESSAGE_ID) for m in stored} - {None}
-    runs = {m.get("agent_run_id") for m in stored}
-    stored += [
-        {"kind": "VISIBLE", **recorded(s), "agent_run_id": run_id}
-        for run_id, said in on_its_way.items()
-        for s in said
-        if not ((s.id in held) if s.id is not None else (run_id in runs))
-    ]
+    stored += _not_held(stored, on_its_way)
     return [
         said_of(m)
         for m in stored
         if m["role"] in ROLES
         and (m["kind"] == "VISIBLE" or m.get("tool_call_id"))
         and m.get("agent_run_id") != runtime.run_id
+    ]
+
+
+def _not_held(
+    stored: Sequence[Mapping[str, Any]], on_its_way: Mapping[str, Sequence[Said]]
+) -> list[dict[str, Any]]:
+    """The messages of the turns ``on_its_way`` that memory's ``stored`` thread does not hold
+    yet, as stored messages of their run — by the message's harness id (the service stores a
+    message once, under it), else by its run."""
+    held = {(m.get("custom_metadata") or {}).get(MESSAGE_ID) for m in stored} - {None}
+    runs = {m.get("agent_run_id") for m in stored}
+    return [
+        {"kind": "VISIBLE", **recorded(s), "agent_run_id": run_id}
+        for run_id, said in on_its_way.items()
+        for s in said
+        if not ((s.id in held) if s.id is not None else (run_id in runs))
     ]
 
 
