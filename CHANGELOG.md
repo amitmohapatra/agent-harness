@@ -5,6 +5,28 @@ tested with are in [docs/versioning.md](docs/versioning.md).
 
 ## 0.7.0 — any provider: one route strategy, an auth strategy, a model's profile (unreleased)
 
+### Added: every run is told where its message stands among the user's chats
+
+"What was my previous question?" as a new conversation's first message, "what was my
+previous question in this thread?" as one's first, "when did I ask that?" and "what steps
+did you follow?" are answered from facts the run is told under `## This conversation`, on
+every adapter, memory on or off (`trellis.harness.chats`):
+
+- **A conversation's first message** is told it is the first, and the last message the user
+  said in their previous conversation, with its day and minute in the user's zone, from
+  memory's messages by time - read while memory builds the context, not after it, and without
+  a second read of the message where the search gives its time (`said_at`). Only the asking user's own conversations, in their tenant. With
+  memory off each conversation sees only itself: the run is told the user's other
+  conversations cannot be read, so it says so rather than make one up.
+- **A function target's tool calls** (`agent.tools`) are written with its turn, as any
+  framework's reported calls are: memory's steps list of the turn names them.
+- **A later message with memory off** is told each earlier turn's question, when it was
+  asked, and its tool calls with how each ended - from the run's journal where it ran in this
+  process, else from its event log in agent-runs (another worker, a restart). Before, a turn
+  answered in another process came back as its question and answer only, and no turn had a
+  time. With memory on, memory's context carries the conversation and its run record, as
+  before.
+
 ### Changed: skills are given to the harness, one way, and reach every adapter
 
 - **One way:** `Harness(skills=src)` for every agent, the same parameter on

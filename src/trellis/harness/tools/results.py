@@ -27,6 +27,7 @@ from dataclasses import dataclass, field
 from typing import Any, Final
 
 from trellis.harness import snapshots
+from trellis.harness.bounded import LRU
 from trellis.harness.history import Said
 from trellis.harness.journal import content_key
 from trellis.harness.runtime import current
@@ -315,6 +316,9 @@ class Conversations:
         self.most = most
         self.chars = 0
         self._kept: OrderedDict[str, _Kept] = OrderedDict()
+        #: each run's tool calls as said, by run (``chats.steps_of``): from its journal where
+        #: it ran here, else as its event log was read here once
+        self.steps: LRU[str, tuple[str, ...]] = LRU()
 
     def of(self, conversation: str) -> tuple[dict[str, str], dict[str, str]]:
         """The results ``conversation``'s earlier turns saved, by path, and the tool each came

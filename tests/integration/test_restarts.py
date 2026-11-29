@@ -32,7 +32,7 @@ from langgraph.checkpoint.memory import InMemorySaver
 
 from tests.support import resume_worker
 from tests.support.arm import arm, declaring, native_tools
-from tests.support.chat_model import ScriptedChatModel
+from tests.support.chat_model import ScriptedChatModel, own_words
 from tests.support.durable import SharedSaver
 from tests.support.journals import journal_of
 from tests.support.openai_model import ScriptedModel
@@ -432,7 +432,8 @@ def results(model: ScriptedChatModel, call: int) -> list[Any]:
 
 
 def asked_of(model: ScriptedChatModel, call: int) -> list[Any]:
-    return [m.content for m in model.seen[call] if isinstance(m, HumanMessage)]
+    """Each user message's own words: its last part (the run's context comes first)."""
+    return [own_words(m.content) for m in model.seen[call] if isinstance(m, HumanMessage)]
 
 
 @pytest.fixture

@@ -29,6 +29,7 @@ from agents.models.openai_provider import OpenAIProvider
 from pydantic import BaseModel
 
 from tests.support.arm import declaring
+from tests.support.chat_model import own_words
 from tests.support.memory import FakeMemoryService
 from tests.support.openai_model import ScriptedModel
 from trellis import Harness
@@ -48,7 +49,12 @@ GOLDEN = Path(__file__).parent / "golden"
 
 
 def said_by_user(items: Any) -> list[Any]:
-    return [i.get("content") for i in items if isinstance(i, dict) and i.get("role") == "user"]
+    """What each user message said: its last part (the run's context comes first)."""
+    return [
+        own_words(i.get("content"))
+        for i in items
+        if isinstance(i, dict) and i.get("role") == "user"
+    ]
 
 
 # --------------------------------------------------------------------------- sessions

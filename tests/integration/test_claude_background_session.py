@@ -44,7 +44,7 @@ from trellis.contracts import (
     RunStatus,
     ToolCall,
 )
-from trellis.harness import budget, holding
+from trellis.harness import budget, chats, holding
 from trellis.harness.adapters.claude import (
     BUILTIN_SIDE_EFFECTS,
     OUTLIVES_THE_QUERY,
@@ -1055,16 +1055,22 @@ async def test_a_live_session_with_nothing_to_tell_adds_nothing_to_its_prompts(
 ) -> None:
     """A turn a live session may serve keeps a prompt hook for the context its later turns
     bring; with no memory, no ``schedule_task`` and nobody known to read the run (no question
-    tool, so no note on when to ask: ``Agent.push``) it adds nothing, the same each turn."""
+    tool, so no note on when to ask: ``Agent.push``) it adds only where the message stands
+    among the user's chats (``chats``): the first, then the turn before it."""
     scripts = [[{"text": "one: {context}"}], [{"text": "two: {context}"}]]
     target = options(tmp_path, scripts, system_prompt="You help.")  # told of outputs/ there
     agent = harness.wrap(target, id="quiet", without={"schedules"})
     first = await agent.run("hello", user="u1", thread="t1")
     second = await agent.run("again", user="u1", thread="t1")
-    assert (first.answer, second.answer) == ("one: ", "two: ")
+    first_said = "\n".join((chats.HEADING, chats.FIRST, chats.UNREADABLE))
+    assert first.answer == f"one: {first_said}"
+    assert second.answer.startswith(f"two: {chats.HEADING}\n{chats.TURNS.format(which='earlier')}")
+    assert second.answer.endswith('"hello": no tool calls')
     one, two = served(tmp_path)
     assert two["pid"] == one["pid"]  # the same process, its hook asked each turn
-    assert one["context"] == two["context"] == ""
+    # what its hook gave each turn is what the turn's prompt said
+    told = (first.answer.removeprefix("one: "), second.answer.removeprefix("two: "))
+    assert (one["context"], two["context"]) == told
 
 
 async def test_each_turn_of_a_live_session_is_told_the_day_and_hour_it_is(

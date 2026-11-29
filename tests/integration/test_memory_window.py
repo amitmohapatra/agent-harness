@@ -24,7 +24,7 @@ from tests.support.openai_model import ScriptedModel
 from tests.support.today import dated, kept_dated
 from trellis import Harness, ReAct, Runtime, Settings, tool
 from trellis.contracts import RunEventType, RunStatus
-from trellis.harness import snapshots
+from trellis.harness import chats, snapshots
 from trellis.harness import writes as writes_module
 from trellis.harness.agent import TURN_WRITE_SECONDS
 from trellis.harness.history import ASKED_WITH, Speaker, from_window
@@ -206,7 +206,9 @@ async def test_a_function_target_gets_the_window_in_its_context_text(
     await agent.run("hi", user="u1", thread=THREAD)
     [call] = memory_service.named("context")
     assert call.body["window"] is True and "window_format" not in call.body
-    assert seen == [pushed(memory_service.context_text)]
+    # the conversation's first message, told so (``chats``)
+    first = "\n".join((chats.HEADING, chats.FIRST, chats.NONE_BEFORE))
+    assert seen == [f"{pushed(memory_service.context_text)}\n\n{first}"]
 
 
 async def test_a_child_runs_question_is_its_parents_words_not_the_users(
