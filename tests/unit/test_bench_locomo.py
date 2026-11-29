@@ -29,7 +29,6 @@ from benchmark.locomo.__main__ import arguments, main
 from tests.support.memory import AGENT_TOOLS, FakeMemoryService
 from tests.support.models import Script, ScriptedChat
 from trellis import Harness, Settings
-from trellis.harness import chats
 
 ANSWER_SYSTEM = (
     "You answer questions about a person's life using only the CONTEXT. "
@@ -338,8 +337,7 @@ async def test_each_question_is_asked_of_an_agent_that_searches_memory(
     assert [c.scope["user_id"] for c in pushed] == ["locomo-0-q0", "locomo-0-q1", "locomo-0-q2"]
     assert len({c.scope["thread_id"] for c in pushed}) == 3
     # the model's searches (not the harness's read of each user's last message: ``chats``)
-    calls = fake.named("call_agent_tool")
-    searched = [c for c in calls if c.body["args"]["query"] != chats.LAST_SAID]
+    searched = fake.agent_tool_calls()
     assert [c.body["args"] for c in searched] == [
         {"query": DOG, **SEARCH_ARGS}, {"query": RACE, **SEARCH_ARGS}
     ]  # fmt: skip

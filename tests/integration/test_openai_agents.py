@@ -373,7 +373,8 @@ async def test_the_context_is_marked_off_in_the_question_and_memory_tools_are_ad
         "how to reach me?",
     ]
     assert not any(i.get("role") == "system" for i in model.inputs[0])
-    assert memory_service.named("call_agent_tool")[0].path["name"] == "memory_search"
+    [call] = memory_service.named("call_agent_tool")  # no thread: the agent's search only
+    assert call.path["name"] == "memory_search" and call.body["args"] == {"query": "prefs"}
 
 
 async def test_the_freshness_note_is_said_after_the_question(
@@ -731,7 +732,8 @@ async def test_an_agent_handed_off_to_pulls_from_memory_and_is_narrowed(
     assert sorted(model.tools[0]) == sorted(["t2", *MEMORY_TOOLS])
     # billing: its own refund narrowed away, the memory tools added (not triage's t0..t5)
     assert sorted(model.tools[1]) == sorted(MEMORY_TOOLS)
-    assert memory_service.named("call_agent_tool")[0].path["name"] == "memory_search"
+    [call] = memory_service.named("call_agent_tool")  # no thread: billing's search only
+    assert call.path["name"] == "memory_search" and call.body["args"] == {"query": "orders"}
     assert [t.name for t in billing.tools] == ["refund"]  # yours, unchanged
 
 
