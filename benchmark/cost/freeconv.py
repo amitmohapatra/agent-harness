@@ -3879,7 +3879,7 @@ async def run_background(
                         (c for c in full if c is not None and f.ask in str(c.input)), None
                     )
 
-        for _ in range(50):
+        for _ in range(300):  # a loaded machine lists a task late: a minute at most
             await found_children()
             if all(by_flow.values()):
                 break
