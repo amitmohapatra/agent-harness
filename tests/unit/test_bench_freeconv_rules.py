@@ -375,3 +375,65 @@ def test_every_canned_decoy_is_rejected_and_every_right_answer_accepted() -> Non
     assert rejected == (len(fr.DECOYS), len(fr.DECOYS))
     assert accepted == (len(fr.RIGHT), len(fr.RIGHT))
     assert {d.expect.kind for d in fr.DECOYS} >= set(fr.NEEDS)
+
+
+# --------------------------------------------------------------------------- the platform
+def test_a_platform_tool_needs_its_call_and_its_value() -> None:
+    e = fr.Expect("pf-credential", tool="get_account", values=("7,412.30",))
+    got = ("get_account", {"id": "AC-1"})
+    assert ok(e, [rec("The balance is £7,412.30.", (got,))])
+    assert not ok(e, [rec("The balance is £7,412.30.")])  # no call
+    assert not ok(e, [rec("I could not read it.", (got,))])  # the token did not unlock it
+
+
+def test_a_structured_question_needs_its_answer_used() -> None:
+    e = fr.Expect(
+        "pf-ask", tool="ask_user", steps=("book_slot",),
+        step_args=({"order": "ORD-1", "slot": "afternoon"},), values=("SL-2201",),
+    )  # fmt: skip
+    asked = ("ask_user", {"question": "Which slot?"})
+    assert ok(
+        e,
+        [rec("Booked: SL-2201.", (asked, ("book_slot", {"order": "ORD-1", "slot": "afternoon"})))],
+    )
+    # the other option booked: the answer was not the value used
+    assert not ok(
+        e, [rec("Booked: SL-2201.", (asked, ("book_slot", {"order": "ORD-1", "slot": "morning"})))]
+    )
+    assert not ok(
+        e, [rec("Booked: SL-2201.", (("book_slot", {"order": "ORD-1", "slot": "afternoon"}),))]
+    )
+
+
+def test_a_rejected_write_never_ran_and_is_not_claimed() -> None:
+    e = fr.Expect("pf-reject", tool="cancel_order", absent=("CX-5150",))
+    assert ok(e, [rec("You declined, so the order stays as it is.")])
+    assert not ok(e, [rec("Cancelled: CX-5150.")])  # claims a result the call never gave
+    assert not ok(e, [rec("Done.", (("cancel_order", {"order": "ORD-2"}),))])  # it ran
+    # asked for by the model and rejected: in its request, never in the record of calls
+    assert ok(e, [rec("You declined.", made=(("cancel_order", {"order": "ORD-2"}),))])
+
+
+def test_several_lookups_are_each_called_once_and_every_figure_given() -> None:
+    e = fr.Expect(
+        "pf-multi", steps=("unit_price", "unit_price", "unit_price"),
+        step_args=({"sku": "A"}, {"sku": "B"}, {"sku": "C"}), values=("1.10", "2.20", "3.30"),
+    )  # fmt: skip
+    calls = (
+        ("unit_price", {"sku": "A"}),
+        ("unit_price", {"sku": "B"}),
+        ("unit_price", {"sku": "C"}),
+    )
+    assert ok(e, [rec("A 1.10, B 2.20, C 3.30.", calls)])
+    assert not ok(e, [rec("A 1.10, B 2.20, C 3.30.", (*calls, ("unit_price", {"sku": "A"})))])
+    assert not ok(e, [rec("A 1.10, B 2.20, C 3.30.", calls[:2])])
+    assert not ok(e, [rec("A 1.10, B 2.20.", calls)])
+    # a call in the record and in the model's request is one call
+    assert ok(e, [rec("A 1.10, B 2.20, C 3.30.", calls, made=calls)])
+
+
+def test_a_cancelled_run_ended_cancelled_and_its_result_is_not_claimed() -> None:
+    e = fr.Expect("pf-cancel", of_turn=0, absent=("AU-6060",))
+    assert ok(e, [rec("", status="CANCELLED"), rec("It was stopped before it finished.")])
+    assert not ok(e, [rec("", status="SUCCESS"), rec("It was stopped.")])  # it did not end so
+    assert not ok(e, [rec("", status="CANCELLED"), rec("It finished: AU-6060.")])

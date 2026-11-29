@@ -26,7 +26,7 @@ def test_the_worlds_are_fixed_by_the_seed_and_their_codes_unique() -> None:
 def test_every_need_is_driven_once_or_more_by_the_chat() -> None:
     steps = fc.chat_steps(fc.chat_world(), "react", TODAY)
     driven = {s.need for s in steps if s.need}
-    assert driven == {n for n in fr.NEEDS if not n.startswith(("wf-", "job-"))}
+    assert driven == {n for n in fr.NEEDS if not n.startswith(("wf-", "job-", "pf-"))}
     # each keyed message is said once: a scripted model answers a message by its words
     texts = [s.text for s in steps]
     assert len(texts) == len(set(texts))
@@ -104,8 +104,47 @@ def test_the_scripted_claude_cli_plays_the_turn_its_prompt_names(tmp_path: Path)
 
 
 def test_the_pilot_draws_three_workflow_cells_by_the_seed() -> None:
-    cells = fc.cells_of(
-        ("react", "langgraph", "graph", "deepagents", "openai", "claude", "kimi"), (True, False)
-    )
+    adapters = ("react", "langgraph", "graph", "deepagents", "openai", "claude", "kimi")
+    cells = fc.cells_of(adapters, ("on", "off"))
+    assert len(cells) == 14
     drawn = fc.pilot_flow_cells(cells)
     assert len(drawn) == 3 and drawn == fc.pilot_flow_cells(cells)
+
+
+def test_the_four_memory_modes_run_on_the_compared_adapters_only() -> None:
+    cells = fc.cells_of(("react", "openai", "claude"), fc.MODES)
+    assert [c for c in cells if c[1] in ("small", "search")] == [
+        ("react", "small"), ("react", "search"), ("claude", "small"), ("claude", "search"),
+    ]  # fmt: skip
+    assert fc.Cell("react", True, 0, Path("x"), mode="search").without() == {"recall"}
+    assert fc.Cell("react", True, 0, Path("x"), mode="small").budget() == fc.SMALL_BUDGET
+    assert fc.Cell("react", False, 0, Path("x"), mode="off").without() == {"memory"}
+
+
+def test_what_memory_attached_is_split_and_marked_by_the_values_the_turn_needs() -> None:
+    context = (
+        "<memory_context>\nWhat memory holds for this message:\n\n## Memories\n"
+        "- The Harbor access code is HB-1234.\n- Odessa prefers mornings.\n</memory_context>"
+    )
+    found = fc.attached(context, ("HB-1234",))
+    assert found["attached_items"] == 2 and found["useful_items"] == 1
+    assert 0 < found["useful_share"] < 1
+    assert fc.attached(None, ("HB-1234",))["useful_share"] is None
+
+
+def test_the_preload_is_fixed_and_holds_no_value_of_the_world() -> None:
+    chats = fc.preload_statements()
+    assert sum(len(c) for c in chats) == fc.PRELOAD and chats == fc.preload_statements()
+    values = fc.expected_values(fc.chat_world(), fc.flow_world())
+    assert not [v for c in chats for line in c for v in values if v in line]
+
+
+def test_the_long_chat_asks_after_turn_60_for_values_of_its_first_ten() -> None:
+    steps = fc.long_steps(fc.chat_world(), "react")
+    assert len(steps) == fc.LONG_TURNS
+    late = [s for s in steps[fc.LONG_ASKED :] if s.expect is not None]
+    assert len(late) == fc.LONG_TURNS - fc.LONG_ASKED
+    early = " ".join(s.text for s in steps[:10])
+    assert all(s.mentions[0] in early for s in late)
+    texts = [s.text for s in steps]
+    assert not any(a != b and a in b for a in texts for b in texts)

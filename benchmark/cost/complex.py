@@ -3941,6 +3941,8 @@ class Trace(Hooks):
         self.used: dict[str, set[str]] = {}
         #: where each run (by id) keeps its files for its user, in the harness's file store
         self.folders: dict[str, tuple[Any, str]] = {}
+        #: the memory context each run (by id) was given (``Runtime.pushed_context``)
+        self.pushed: dict[str, str] = {}
 
     async def on_run_start(self, run: Any) -> None:
         if run.task:  # the user's message: a later turn may cite its figures
@@ -3962,6 +3964,7 @@ class Trace(Hooks):
         self.used.setdefault(run.run_id, set()).update(run.used)
         if run.pushed_context:
             self.told.setdefault(run.thread, []).append(run.pushed_context)
+            self.pushed[run.run_id] = run.pushed_context
         if isinstance(getattr(result, "answer", None), str):  # its own answer, in its session
             self.told.setdefault(run.thread, []).append(result.answer)
 
@@ -4477,6 +4480,8 @@ async def run_case(
     skills: Any = None,
     without: Collection[str] = (),
     adapt: Callable[[Any], Any] | None = None,
+    budget: int | None = None,
+    trace: Trace | None = None,
 ) -> tuple[dict[str, Any], list[dict[str, Any]]]:
     """One case's conversation: its row and every request it made (``agent_id``: the wrapped
     agent's id, one per case unless given — a learning-over-time run gives one for all). A
@@ -4492,7 +4497,7 @@ async def run_case(
     from benchmark.cost import adversarial, longtasks
 
     adversarial.FILES.clear()  # the suite's file store starts empty for each case
-    trace = Trace()
+    trace = trace if trace is not None else Trace()
     kind = adapter_of(history, adapter)
     found: dict[str, Any] = {
         "case": case.id,
@@ -4547,6 +4552,8 @@ async def run_case(
         run_timeout=run_seconds,
         **options,
     )  # fmt: skip
+    if budget is not None:
+        agent.context_budget = budget
     records: list[dict[str, Any]] = []
     requests: list[dict[str, Any]] = []
     stopped = None
@@ -4734,6 +4741,9 @@ async def run_case(
                 "model_calls": captured.calls if n == 0 else 0,
                 "seconds": seconds,
                 "started": started,
+                # the memory context the turn's run was given (what memory attached)
+                "pushed_context": trace.pushed.get(run_id or ""),
+                "run_id": run_id,
                 "checks": checked(
                     turn,
                     status,

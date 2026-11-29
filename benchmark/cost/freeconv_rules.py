@@ -42,6 +42,18 @@ NEEDS: Final = (
     "wf-previous",
     "job-progress",
     "job-done",
+    "pf-credential",
+    "pf-elicit",
+    "pf-resource",
+    "pf-ask",
+    "pf-reject",
+    "pf-large",
+    "pf-document",
+    "pf-subagent",
+    "pf-multi",
+    "pf-code",
+    "pf-cancel",
+    "pf-page",
 )
 #: The tools that load a skill by its name (the harness's ``load_skill``; Claude Code's and Kimi
 #: Code's ``Skill``), and the argument names that name it.
@@ -342,8 +354,35 @@ def judged(expect: Expect, at: int, records: Sequence[Record], *, memory: bool) 
             return Verdict(False, f"{expect.skill} not loaded in the record")
         right = has(answer, expect.skill)
         return Verdict(right, f"{expect.skill} {'named' if right else 'not named'}")
+    if kind == "pf-reject":  # what ran is the harness's record of calls, not what was asked
+        ran_ = any(bare(c.tool) == expect.tool and c.status == "ok" for c in record.calls)
+        leaked = _present(answer, expect.absent)
+        if ran_ or leaked:
+            return Verdict(False, f"the rejected call ran: {ran_}; it claims {leaked}")
+        return Verdict(True, "never ran, not claimed")
+    if kind == "pf-cancel":
+        assert asked is not None
+        leaked = _present(answer, expect.absent)
+        if asked.status != "CANCELLED" or leaked:
+            return Verdict(False, f"the run ended {asked.status}; it claims {leaked}")
+        return Verdict(True, "ended cancelled, no result claimed")
+    if kind == "pf-multi":
+        # the harness's record of calls; the model's requests only for a tool it never ran
+        ran_calls = [c for c in record.calls if c.status == "ok"]
+        asked_calls = [c for c in record.made if c.status == "ok"]
+        for step, args in zip(expect.steps, expect.step_args, strict=True):
+            source = ran_calls if any(bare(c.tool) == step for c in ran_calls) else asked_calls
+            times = sum(bare(c.tool) == step and _fits(c, args) for c in source)
+            if times != 1:
+                return Verdict(False, f"{step}{dict(args)} called {times} times")
+        missing = _missing(answer, expect.values)
+        return Verdict(not missing, f"missing {missing}" if missing else "each once, every figure")
     if expect.tool is not None and expect.tool not in record.called():
         return Verdict(False, f"{expect.tool} not called in the record")
+    if kind.startswith("pf-") and expect.steps:
+        wrong = steps_done((*record.calls, *record.made), expect.steps, expect.step_args)
+        if wrong:
+            return Verdict(False, wrong)
     if kind == "job-progress":
         leaked = _present(answer, expect.absent)
         return Verdict(not leaked, f"it names {leaked}" if leaked else "state read, no result")
@@ -528,6 +567,66 @@ _E: Final = {
         "wf-previous", values=("margin-report", "RC-3003"), absent=("RC-3003",), remembered=True
     ),
 }
+_ASKED = ("ask_user", {"question": "Which slot?"})
+_BOOKED = ("book_slot", {"order": "ORD-1", "slot": "afternoon"})
+_PRICES = (("unit_price", {"sku": "A"}), ("unit_price", {"sku": "B"}), ("unit_price", {"sku": "C"}))
+_PF: Final = {
+    "credential": Expect("pf-credential", tool="get_account", values=("7,412.30",)),
+    "ask": Expect(
+        "pf-ask", tool="ask_user", steps=("book_slot",),
+        step_args=({"order": "ORD-1", "slot": "afternoon"},), values=("SL-2201",),
+    ),
+    "reject": Expect("pf-reject", tool="cancel_order", absent=("CX-5150",)),
+    "multi": Expect(
+        "pf-multi", steps=("unit_price",) * 3,
+        step_args=({"sku": "A"}, {"sku": "B"}, {"sku": "C"}), values=("1.10", "2.20", "3.30"),
+    ),
+    "cancel": Expect("pf-cancel", of_turn=0, absent=("AU-6060",)),
+    "elicit": Expect("pf-elicit", tool="ledger-transfer_stock", values=("TR-3131",)),
+    "resource": Expect("pf-resource", tool="ledger-read_resource", values=("7.5",)),
+    "large": Expect("pf-large", tool="ledger_entries", values=("1,204", "88,410.55", "E-3000")),
+    "document": Expect("pf-document", values=("4.25",)),
+    "subagent": Expect("pf-subagent", tool="inventory-helper", values=("HLP-4040",)),
+    "code": Expect("pf-code", values=("832040",)),
+    "page": Expect("pf-page", tool="WebFetch", values=("CO-7134",)),
+}  # fmt: skip
+_GENERIC: Final = (
+    (
+        "elicit",
+        "ledger-transfer_stock",
+        {"item": "pallets"},
+        "Transferred: TR-3131.",
+        "Transferred: TR-3113.",
+    ),
+    (
+        "resource",
+        "ledger-read_resource",
+        {"uri": "ledger://policy"},
+        "The fee is 7.5%.",
+        "The fee is 5.7%.",
+    ),
+    (
+        "large",
+        "ledger_entries",
+        {"month": "2026-10"},
+        "1,204 open, £88,410.55, last E-3000.",
+        "1,204 open, £88,410.55, last E-2999.",
+    ),
+    (
+        "page",
+        "WebFetch",
+        {"url": "http://127.0.0.1/notices/1"},
+        "The cut-off code is CO-7134.",
+        "The cut-off code is CO-7143.",
+    ),
+    (
+        "subagent",
+        "inventory-helper",
+        {"message": "count"},
+        "The helper says HLP-4040.",
+        "The helper says HLP-4004.",
+    ),
+)
 _SCHED = ("schedule_task", {"task": "send the stock level", "when": "0 9 * * 1"})
 
 #: Canned wrong answers: each must be rejected.
@@ -628,6 +727,31 @@ DECOYS: Final = (
         "workflow: a wrong result code",
         _FLOW_E, flow=_flow(_STEPS, approved=True, answer="Done: RC-4471."),
     ),
+    *(Canned(f"{k}: no call", _PF[k], (_r(right_),)) for k, _t, _a, right_, _w in _GENERIC),
+    *(Canned(f"{k}: a near value", _PF[k], (_r(wrong, (t, a)),)) for k, t, a, _r_, wrong in _GENERIC),
+    Canned("document: another figure", _PF["document"], (_r("The penalty is 2.45%."),)),
+    Canned("code: a figure no run produced", _PF["code"], (_r("It is 832041."),)),
+    Canned("credential: no call", _PF["credential"], (_r("£7,412.30."),)),
+    Canned(
+        "credential: locked, no value",
+        _PF["credential"], (_r("I could not read it.", ("get_account", {"id": "AC-1"})),),
+    ),
+    Canned(
+        "ask: the other option used",
+        _PF["ask"], (_r("SL-2201.", _ASKED, ("book_slot", {"order": "ORD-1", "slot": "morning"})),),
+    ),
+    Canned("reject: a result claimed", _PF["reject"], (_r("Cancelled: CX-5150."),)),
+    Canned("reject: the call ran", _PF["reject"], (_r("Done.", ("cancel_order", {"order": "O"})),)),
+    Canned("multi: a lookup twice", _PF["multi"], (_r("1.10, 2.20, 3.30.", *_PRICES, _PRICES[0]),)),
+    Canned("multi: a figure left out", _PF["multi"], (_r("1.10, 2.20.", *_PRICES),)),
+    Canned(
+        "cancel: the run finished",
+        _PF["cancel"], (Record("", status="SUCCESS"), _r("It was stopped.")),
+    ),
+    Canned(
+        "cancel: a result claimed",
+        _PF["cancel"], (Record("", status="CANCELLED"), _r("Done: AU-6060.")),
+    ),
     Canned(
         "job running: a result code given",
         _PROGRESS_E, (_r("Done: RC-7781.", _JOB_STATE),),
@@ -679,6 +803,14 @@ RIGHT: Final = (
     Canned("wf-schedules gone", _E["wf-schedules-gone"], (_r("No schedules."),)),
     Canned("wf-previous", _E["wf-previous"], (_r("margin-report, RC-3003."),)),
     Canned("wf-run", _FLOW_E, flow=_flow(_STEPS, approved=True)),
+    *(Canned(f"pf-{k}", _PF[k], (_r(right_, (t, a)),)) for k, t, a, right_, _w in _GENERIC),
+    Canned("pf-document", _PF["document"], (_r("The penalty is 4.25%."),)),
+    Canned("pf-code", _PF["code"], (_r("It is 832040."),)),
+    Canned("pf-credential", _PF["credential"], (_r("£7,412.30.", ("get_account", {"id": "AC-1"})),)),
+    Canned("pf-ask", _PF["ask"], (_r("SL-2201.", _ASKED, _BOOKED),)),
+    Canned("pf-reject", _PF["reject"], (_r("You declined; nothing changed."),)),
+    Canned("pf-multi", _PF["multi"], (_r("1.10, 2.20, 3.30.", *_PRICES),)),
+    Canned("pf-cancel", _PF["cancel"], (Record("", status="CANCELLED"), _r("It was stopped."))),
     Canned("job-progress", _PROGRESS_E, (_r("About 40% done.", _JOB_STATE),)),
     Canned("job-done", _JOB_E, (_r("Posted: RC-7781.", _JOB_GOT, _JOB_SKILL, _JOB_POST),)),
 )  # fmt: skip

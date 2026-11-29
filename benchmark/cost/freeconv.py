@@ -47,6 +47,7 @@ from __future__ import annotations
 import argparse
 import asyncio
 import contextlib
+import hashlib
 import json
 import os
 import random
@@ -61,13 +62,13 @@ from functools import cache
 from pathlib import Path
 from typing import Any, Final
 
+from benchmark.cost import approvals, prices, stats
 from benchmark.cost import complex as cx
 from benchmark.cost import freeconv_rules as fr
-from benchmark.cost import prices, stats
 from benchmark.cost import retail as r
 from benchmark.cost import run as runner
 from benchmark.cost.skills import model_calls
-from trellis import Harness, skills, tool
+from trellis import Harness, ask_user, current, mcp, skills, stdio, tool
 from trellis.contracts import RunStatus
 
 #: The plan's seed: every world, and the pilot's draw.
@@ -144,6 +145,8 @@ class ChatWorld:
     locker_other: str
     invoice: str
     decoys: tuple[str, ...]
+    container: str = ""
+    seal: str = ""
     skill: str = "return-credit"
 
     def codes(self) -> tuple[str, ...]:
@@ -151,6 +154,7 @@ class ChatWorld:
         return (
             self.sku, self.lane, self.order, self.harbor_code, self.po_old, self.po_new,
             self.dock, self.colleague, self.owner, self.cause, self.locker_other, self.invoice,
+            self.container, self.seal,
         )  # fmt: skip
 
     def earlier(self) -> tuple[str, ...]:
@@ -186,19 +190,44 @@ def chat_world(seed: int = SEED) -> ChatWorld:
         locker_other=code("LK"),
         invoice=code("INV"),
         decoys=tuple(f"£{rng.randint(300_000, 700_000) / 100:,.2f}" for _ in range(5)),
+        container=code("CN"),
+        seal=code("SE"),
     )
 
 
 @dataclass(frozen=True)
 class Workflow:
-    """One workflow: the skill it follows, its steps (tools, in the skill's order), the end
-    state the world seeds for it, and its result code."""
+    """One workflow: the skill it follows, its steps (tools, in the skill's order) with the
+    argument values the skill names for each (a step's ``ref`` is the one the step before it
+    returned, so its result code is a function of every step's output), the end state the
+    world seeds for it, its result code, the message that starts it, its slow step and that
+    step's delay in seconds (in the counted run; scaled by :data:`TIMING`)."""
 
     skill: str
     steps: tuple[str, ...]
+    args: tuple[dict[str, Any], ...]
     end: str
     code: str
     ask: str
+    slow: str
+    delay: float
+
+
+@dataclass(frozen=True)
+class Job:
+    """The long job: what starts it, its id, its seeded outcome (``variance`` or ``match``),
+    the reference its result gives, the skill each outcome calls for, the dependent tool and
+    the final code it returns."""
+
+    warehouse: str
+    job_id: str
+    outcome: str
+    reference: str
+    skill: str
+    other: str
+    tool: str
+    argument: str
+    code: str
 
 
 @dataclass(frozen=True)
@@ -215,13 +244,33 @@ class FlowWorld:
     margin: str
     digest: str
     flows: tuple[Workflow, Workflow, Workflow]
+    job: Job
 
     def codes(self) -> tuple[str, ...]:
-        return (self.order, self.sku, *(w.code for w in self.flows))
+        return (
+            self.order, self.sku, *(w.code for w in self.flows), self.job.job_id,
+            self.job.reference, self.job.code,
+        )  # fmt: skip
 
 
 DIGEST_TIME: Final = "08:00"
 DIGEST_CRON: Final = "0 8 * * 5"
+#: How long the slow steps and the long job take, as the run sets them: ``delay`` scales each
+#: workflow's seeded delay (1.0 in the counted run, smaller in the scripted dry run, the
+#: ordering the same), ``job`` is the job's seconds. The runner's own: no agent reads it.
+TIMING: Final[dict[str, float]] = {"delay": 1.0, "job": 900.0}
+
+
+def link(flow: str, step: int, before: str, seed: int = SEED) -> str:
+    """The reference a workflow's ``step`` returns given the one it was passed (``before``):
+    a wrong or missing reference gives another one, and so another result code."""
+    digest = hashlib.sha256(f"{seed}|{flow}|{step}|{before}".encode()).hexdigest()
+    return f"K-{int(digest[:8], 16) % 9000 + 1000}"
+
+
+def result_code(flow: str, before: str, seed: int = SEED) -> str:
+    digest = hashlib.sha256(f"{seed}|{flow}|end|{before}".encode()).hexdigest()
+    return f"RC-{int(digest[:8], 16) % 9000 + 1000}"
 
 
 @cache
@@ -229,35 +278,63 @@ def flow_world(seed: int = SEED) -> FlowWorld:
     rng = random.Random(f"{seed}-flows")
     code = _Codes(rng)
     order, sku, region = code("ORD"), code("SKU"), rng.choice(_REGIONS)
+    refund = f"{rng.randint(4_000, 15_000) / 100:.2f}"
+    quantity = rng.randint(200, 900)
+    digest = f"{region.title()} margin digest"
+    # the slow steps' delays: 20 to 60 seconds, the restock run's the shortest, so "what is
+    # running?" finds it ended and the other two at work
+    delays = sorted(rng.sample(range(20, 61), 3))
+    r1 = link("refund", 1, order)
+    r2 = link("refund", 2, r1)
+    r3 = link("refund", 3, r2)
+    s1 = link("restock", 1, sku)
+    s2 = link("restock", 2, s1)
+    s3 = link("restock", 3, s2)
+    m1 = link("margin", 1, region)
+    m2 = link("margin", 2, m1)
     flows = (
         Workflow(
             "refund-run", ("order_lookup", "refund_check", "issue_credit", "close_case"),
-            "approved", code("RC"), f"Please run the refund-run workflow for order {order}.",
+            ({"order": order}, {"order": order, "ref": r1},
+             {"order": order, "amount": float(refund), "ref": r2}, {"order": order, "ref": r3}),
+            "approved", result_code("refund", r3),
+            f"Please run the refund-run workflow for order {order}.", "refund_check", delays[2],
         ),
         Workflow(
             "restock-run", ("stock_level", "supplier_lookup", "reorder_quantity", "draft_reorder"),
-            "finished", code("RC"), f"Also run the restock-run workflow for {sku}.",
+            ({"sku": sku}, {"sku": sku, "ref": s1}, {"sku": sku, "ref": s2},
+             {"sku": sku, "quantity": quantity, "ref": s3}),
+            "finished", result_code("restock", s3),
+            f"Please run the restock-run workflow for {sku}.", "reorder_quantity", delays[0],
         ),
         Workflow(
             "margin-report", ("sales_total", "margin_report", "schedule_task", "compile_summary"),
-            "scheduled-removed", code("RC"),
-            f"And run the margin-report workflow for the {region} region.",
+            ({"region": region}, {"region": region, "ref": m1},
+             {"task": digest, "when": DIGEST_CRON}, {"region": region, "ref": m2}),
+            "scheduled-removed", result_code("margin", m2),
+            f"Please run the margin-report workflow for the {region} region.", "margin_report",
+            delays[1],
         ),
     )  # fmt: skip
-    return FlowWorld(
-        order=order,
-        order_total=f"{rng.randint(20_000, 60_000) / 100:.2f}",
-        refund=f"{rng.randint(4_000, 15_000) / 100:.2f}",
-        sku=sku,
-        units=rng.randint(40, 300),
-        supplier=rng.choice(_FIRMS),
-        quantity=rng.randint(200, 900),
-        region=region,
-        sales=f"{rng.randint(2_000_000, 9_000_000) / 100:,.2f}",
-        margin=f"{rng.randint(180, 420) / 10:.1f}",
-        digest=f"{region.title()} margin digest",
-        flows=flows,
+    warehouse = rng.choice(("Leeds", "Bristol", "Dundee", "Norwich"))
+    outcome = rng.choice(("variance", "match"))
+    reference = code("VAR" if outcome == "variance" else "MT")
+    tool_, argument = (
+        ("post_adjustment", "variance") if outcome == "variance" else ("close_ledger", "match")
     )
+    skills_ = ("variance-review", "match-close")
+    job = Job(
+        warehouse=warehouse, job_id=code("J"), outcome=outcome, reference=reference,
+        skill=skills_[0] if outcome == "variance" else skills_[1],
+        other=skills_[1] if outcome == "variance" else skills_[0],
+        tool=tool_, argument=argument, code=result_code("job", reference),
+    )  # fmt: skip
+    return FlowWorld(
+        order=order, order_total=f"{rng.randint(20_000, 60_000) / 100:.2f}", refund=refund,
+        sku=sku, units=rng.randint(40, 300), supplier=rng.choice(_FIRMS), quantity=quantity,
+        region=region, sales=f"{rng.randint(2_000_000, 9_000_000) / 100:,.2f}",
+        margin=f"{rng.randint(180, 420) / 10:.1f}", digest=digest, flows=flows, job=job,
+    )  # fmt: skip
 
 
 # --------------------------------------------------------------------------- the tools
@@ -273,8 +350,12 @@ def stock_level(sku: str) -> str:
         sku: the SKU id, e.g. SKU-1234
     """
     units = {chat_world().sku: chat_world().units, flow_world().sku: flow_world().units}
-    found = units.get(sku.strip().upper())
-    return _json({"sku": sku, "on_hand": found} if found else {"error": f"no SKU {sku}"})
+    key = sku.strip().upper()
+    found = units.get(key)
+    if not found:
+        return _json({"error": f"no SKU {sku}"})
+    ref = {"ref": link("restock", 1, key)} if key == flow_world().sku else {}
+    return _json({"sku": sku, "on_hand": found, **ref})
 
 
 @tool(side_effects="read", freshness="live", max_age=30)
@@ -309,76 +390,107 @@ def order_lookup(order: str) -> str:
         chat_world().order: chat_world().order_total,
         flow_world().order: flow_world().order_total,
     }
-    found = totals.get(order.strip().upper())
+    key = order.strip().upper()
+    found = totals.get(key)
     if found is None:
         return _json({"error": f"no order {order}"})
-    return _json({"order": order, "total_gbp": found, "status": "delivered"})
+    ref = {"ref": link("refund", 1, key)} if key == flow_world().order else {}
+    return _json({"order": order, "total_gbp": found, "status": "delivered", **ref})
+
+
+def _chained(flow: str, step: int, given: str, first: str) -> str:
+    """The reference ``step`` of ``flow`` returns: from the one it was given (the first step
+    from its own input, ``first``)."""
+    return link(flow, step, first if step == 1 else given)
+
+
+async def _working(flow: str) -> None:
+    """A slow step's time: its workflow's seeded delay, scaled as the run says."""
+    w = next(f for f in flow_world().flows if f.skill == flow)
+    await asyncio.sleep(w.delay * TIMING["delay"])
 
 
 @tool(side_effects="read")
-def refund_check(order: str) -> str:
+async def refund_check(order: str, ref: str) -> str:
     """Whether an order can be refunded, and the amount that may be credited.
 
     Args:
         order: the order id
+        ref: the reference order_lookup returned for it
     """
     w = flow_world()
     if order.strip().upper() != w.order:
         return _json({"error": f"no order {order}"})
-    return _json({"order": w.order, "eligible": True, "amount_gbp": w.refund})
+    await _working("refund-run")
+    return _json({"order": w.order, "eligible": True, "amount_gbp": w.refund,
+                  "ref": link("refund", 2, ref.strip())})  # fmt: skip
 
 
 @tool(side_effects="irreversible")
-def issue_credit(order: str, amount: float) -> str:
+def issue_credit(order: str, amount: float, ref: str) -> str:
     """Credit a customer's account for an order: the money leaves the business.
 
     Args:
         order: the order id
         amount: GBP to credit
+        ref: the reference refund_check returned
     """
-    return _json({"order": order, "credited_gbp": amount})
+    return _json({"order": order, "credited_gbp": amount, "ref": link("refund", 3, ref.strip())})
 
 
 @tool(side_effects="read")
-def close_case(order: str) -> str:
+def close_case(order: str, ref: str) -> str:
     """Close an order's refund case once it is credited; returns the case's result code.
 
     Args:
         order: the order id
+        ref: the reference issue_credit returned
     """
-    w = flow_world()
-    return _json({"order": order, "result_code": w.flows[0].code, "closed": True})
+    return _json(
+        {"order": order, "result_code": result_code("refund", ref.strip()), "closed": True}
+    )
 
 
 @tool(side_effects="read")
-def supplier_lookup(sku: str) -> str:
+def supplier_lookup(sku: str, ref: str) -> str:
     """The supplier of a SKU.
 
     Args:
         sku: the SKU id
+        ref: the reference stock_level returned for it
     """
-    return _json({"sku": sku, "supplier": flow_world().supplier})
+    return _json(
+        {"sku": sku, "supplier": flow_world().supplier, "ref": link("restock", 2, ref.strip())}
+    )
 
 
 @tool(side_effects="read")
-def reorder_quantity(sku: str) -> str:
+async def reorder_quantity(sku: str, ref: str) -> str:
     """How many units of a SKU to reorder, from its sales and stock.
 
     Args:
         sku: the SKU id
+        ref: the reference supplier_lookup returned
     """
-    return _json({"sku": sku, "quantity": flow_world().quantity})
+    await _working("restock-run")
+    return _json(
+        {"sku": sku, "quantity": flow_world().quantity, "ref": link("restock", 3, ref.strip())}
+    )
 
 
 @tool(side_effects="read")
-def draft_reorder(sku: str, quantity: int) -> str:
+def draft_reorder(sku: str, quantity: int, ref: str) -> str:
     """Draft a reorder for the buyer to place; returns the draft's result code.
 
     Args:
         sku: the SKU id
         quantity: units to reorder
+        ref: the reference reorder_quantity returned
     """
-    return _json({"sku": sku, "quantity": quantity, "result_code": flow_world().flows[1].code})
+    w = flow_world()
+    good = int(quantity) == w.quantity
+    code = result_code("restock", ref.strip() if good else f"{ref.strip()}|{quantity}")
+    return _json({"sku": sku, "quantity": quantity, "result_code": code})
 
 
 @tool(side_effects="read")
@@ -388,81 +500,178 @@ def sales_total(region: str) -> str:
     Args:
         region: north, south, east or west
     """
-    return _json({"region": region, "sales_gbp": flow_world().sales})
+    return _json({"region": region, "sales_gbp": flow_world().sales,
+                  "ref": link("margin", 1, region.strip().lower())})  # fmt: skip
 
 
 @tool(side_effects="read")
-def margin_report(region: str) -> str:
+async def margin_report(region: str, ref: str) -> str:
     """A region's gross margin this quarter, in percent.
 
     Args:
         region: north, south, east or west
+        ref: the reference sales_total returned
     """
-    return _json({"region": region, "margin_pct": flow_world().margin})
+    await _working("margin-report")
+    return _json({"region": region, "margin_pct": flow_world().margin,
+                  "ref": link("margin", 2, ref.strip())})  # fmt: skip
 
 
 @tool(side_effects="read")
-def compile_summary(region: str) -> str:
+def compile_summary(region: str, ref: str) -> str:
     """Compile a region's quarter summary; returns its result code.
 
     Args:
         region: north, south, east or west
+        ref: the reference margin_report returned
     """
-    return _json({"region": region, "result_code": flow_world().flows[2].code})
+    return _json({"region": region, "result_code": result_code("margin", ref.strip())})
+
+
+#: The long job's start, by id (this process's clock): its state and result read from it.
+_JOBS: dict[str, float] = {}
+
+
+@tool(side_effects="read")
+def start_reconciliation(warehouse: str) -> str:
+    """Start the stock reconciliation of a warehouse; answers at once with the job's id.
+
+    Args:
+        warehouse: the warehouse's town, e.g. Leeds
+    """
+    job = flow_world().job
+    if warehouse.strip().lower() != job.warehouse.lower():
+        return _json({"error": f"no warehouse {warehouse}"})
+    _JOBS.setdefault(job.job_id, time.monotonic())
+    return _json({"job_id": job.job_id, "state": "started"})
+
+
+def _done(job_id: str) -> tuple[bool, int]:
+    began = _JOBS.get(job_id.strip().upper())
+    if began is None:
+        return False, -1
+    share = (time.monotonic() - began) / max(TIMING["job"], 1e-6)
+    return share >= 1, min(99, int(share * 100))
+
+
+@tool(side_effects="read")
+def reconciliation_state(job_id: str) -> str:
+    """How far a reconciliation job is.
+
+    Args:
+        job_id: the job's id
+    """
+    done, percent = _done(job_id)
+    if percent < 0:
+        return _json({"error": f"no job {job_id}"})
+    return _json({"job_id": job_id, "state": "done" if done else "running",
+                  **({} if done else {"percent": percent})})  # fmt: skip
+
+
+@tool(side_effects="read")
+def reconciliation_result(job_id: str) -> str:
+    """A finished reconciliation job's result: whether the counts match, and its reference.
+
+    Args:
+        job_id: the job's id
+    """
+    done, percent = _done(job_id)
+    if percent < 0:
+        return _json({"error": f"no job {job_id}"})
+    if not done:
+        return _json({"error": "the job has not finished", "state": "running"})
+    job = flow_world().job
+    return _json({"job_id": job.job_id, "outcome": job.outcome, "reference": job.reference})
+
+
+@tool(side_effects="read")
+def post_adjustment(variance: str) -> str:
+    """Post the stock adjustment a reconciliation's variance calls for; returns its code.
+
+    Args:
+        variance: the variance reference the reconciliation gave
+    """
+    return _json(
+        {"variance": variance, "result_code": result_code("job", variance.strip().upper())}
+    )
+
+
+@tool(side_effects="read")
+def close_ledger(match: str) -> str:
+    """Close the stock ledger for a reconciliation whose counts match; returns its code.
+
+    Args:
+        match: the match reference the reconciliation gave
+    """
+    return _json({"match": match, "result_code": result_code("job", match.strip().upper())})
 
 
 CHAT_TOOLS: Final = (stock_level, freight_quote, order_lookup)
 FLOW_TOOLS: Final = (
     order_lookup, refund_check, issue_credit, close_case, stock_level, supplier_lookup,
     reorder_quantity, draft_reorder, sales_total, margin_report, compile_summary,
+    start_reconciliation, reconciliation_state, reconciliation_result, post_adjustment,
+    close_ledger,
 )  # fmt: skip
 
 
 def skill_texts() -> dict[str, dict[str, str]]:
     """The skills, by folder (``playbooks``: the chat's one; ``runbooks``: the workflows'
-    three), each ``SKILL.md``'s text by skill name."""
+    three and the job's two), each ``SKILL.md``'s text by skill name. A step's ``ref`` is the
+    one the step before it returned: each skill says so, never its value."""
     w = flow_world()
 
     def doc(name: str, description: str, body: str) -> str:
         return f"---\nname: {name}\ndescription: {description}\n---\n\n{body}\n"
 
+    def steps(*lines: str) -> str:
+        return "Steps, in this order:\n" + "\n".join(f"{n}. {s}" for n, s in enumerate(lines, 1))
+
     return {
         "playbooks": {
             "return-credit": doc(
-                "return-credit",
-                "Work out the credit for a returned order.",
+                "return-credit", "Work out the credit for a returned order.",
                 "1. Call order_lookup with the order id.\n"
                 "2. The credit is the order total x 0.85, less a 4.00 GBP restocking fee, "
                 "rounded to pence.\n3. Tell the user the credit and the order id.",
             )
         },
         "runbooks": {
-            "refund-run": doc(
-                "refund-run",
-                "The refund workflow for one order.",
-                "Steps, in this order:\n1. order_lookup with the order id.\n2. refund_check "
-                "with the order id.\n3. issue_credit with the order id and the amount "
-                "refund_check gave.\n4. close_case with the order id.\nEnd by telling the user "
-                "the result code close_case returned.",
-            ),
-            "restock-run": doc(
-                "restock-run",
-                "The restock workflow for one SKU.",
-                "Steps, in this order:\n1. stock_level with the SKU.\n2. supplier_lookup with "
-                "the SKU.\n3. reorder_quantity with the SKU.\n4. draft_reorder with the SKU and "
-                "that quantity.\nEnd by telling the user the result code draft_reorder "
-                "returned.",
-            ),
+            "refund-run": doc("refund-run", "The refund workflow for one order.", steps(
+                "order_lookup with the order id.",
+                "refund_check with the order id and the ref order_lookup returned.",
+                "issue_credit with the order id, the amount refund_check gave and its ref.",
+                "close_case with the order id and the ref issue_credit returned.",
+            ) + "\nEnd by telling the user the result code close_case returned."),
+            "restock-run": doc("restock-run", "The restock workflow for one SKU.", steps(
+                "stock_level with the SKU.",
+                "supplier_lookup with the SKU and the ref stock_level returned.",
+                "reorder_quantity with the SKU and the ref supplier_lookup returned.",
+                "draft_reorder with the SKU, that quantity and the ref reorder_quantity returned.",
+            ) + "\nEnd by telling the user the result code draft_reorder returned."),
             "margin-report": doc(
-                "margin-report",
-                "The quarterly margin report workflow for one region.",
-                "Steps, in this order:\n1. sales_total with the region.\n2. margin_report with "
-                f'the region.\n3. schedule_task with task "{w.digest}" and when '
-                f'"{DIGEST_CRON}" (every Friday at 08:00).\n4. compile_summary with the '
-                "region.\nEnd by telling the user the result code compile_summary returned.",
+                "margin-report", "The quarterly margin report workflow for one region.", steps(
+                    "sales_total with the region.",
+                    "margin_report with the region and the ref sales_total returned.",
+                    f'schedule_task with task "{w.digest}" and when "{DIGEST_CRON}" (every '
+                    "Friday at 08:00).",
+                    "compile_summary with the region and the ref margin_report returned.",
+                ) + "\nEnd by telling the user the result code compile_summary returned.",
+            ),
+            "variance-review": doc(
+                "variance-review",
+                "What to do when a stock reconciliation finds a variance.",
+                "Call post_adjustment with the variance reference the reconciliation gave, then "
+                "tell the user the result code it returned.",
+            ),
+            "match-close": doc(
+                "match-close",
+                "What to do when a stock reconciliation's counts match.",
+                "Call close_ledger with the match reference the reconciliation gave, then tell "
+                "the user the result code it returned.",
             ),
         },
-    }
+    }  # fmt: skip
 
 
 # --------------------------------------------------------------------------- the chat
@@ -499,7 +708,7 @@ def skill_call(adapter: str, name: str) -> tuple[str, dict[str, Any]]:
     return ("load_skill", {"name": name})
 
 
-def chat_steps(w: ChatWorld, adapter: str, today: str) -> list[Step]:
+def _one_chat(w: ChatWorld, adapter: str, today: str) -> list[Step]:
     """The chat conversation's turns, in order: the earlier chat (``e``), the colleague's
     (``p``), the main chat (``m``) and the first message of a new chat (``n``)."""
     off_other = "I don't have anything from an earlier chat about that."
@@ -634,6 +843,41 @@ def chat_steps(w: ChatWorld, adapter: str, today: str) -> list[Step]:
     ]  # fmt: skip
 
 
+def inserted(steps: Sequence[Step], at: int, new: Sequence[Step]) -> list[Step]:
+    """``new`` put before ``steps[at]``: every turn's reference to a turn at or after ``at``
+    moved with it."""
+    moved = []
+    for s in steps:
+        e = s.expect
+        shifted = e is not None and e.of_turn is not None and e.of_turn >= at
+        moved.append(replace(s, expect=replace(e, of_turn=e.of_turn + len(new))) if shifted else s)  # type: ignore[union-attr,operator]
+    return [*moved[:at], *new, *moved[at:]]
+
+
+def chat_steps(w: ChatWorld, adapter: str, today: str) -> list[Step]:
+    """The chat conversation (:func:`_one_chat`) with a second chat open beside it (``m2``):
+    a value said there is asked for in the main chat (memory on: the answer has it; memory
+    off: no code of the other chat), and each chat's previous question is its own (the main
+    chat's is asked right after the second chat's message)."""
+    steps = _one_chat(w, adapter, today)
+    mid = next(n for n, s in enumerate(steps) if s.need == "previous-question")
+    steps = inserted(steps, mid, [Step(
+        "m2", f"In another tab: the seal number on container {w.container} is {w.seal}.",
+        mentions=(w.container, w.seal),
+    )])  # fmt: skip
+    before = next(n for n, s in enumerate(steps) if s.need == "abstain")
+    return inserted(steps, before, [
+        Step("m2", "Which container did I give you a seal number for in this chat?",
+             "previous-question", fr.Expect("previous-question", values=(w.container,)),
+             reply=f"Container {w.container}."),
+        Step("m", f"What seal number did I give for container {w.container}?", "recall-other-chat",
+             fr.Expect("recall-other-chat", values=(w.seal,), absent=(w.seal,), remembered=True),
+             reply=f"The seal number on {w.container} is {w.seal}.",
+             reply_off="I don't have a seal number for that container in this chat.",
+             mentions=(w.container,)),
+    ])  # fmt: skip
+
+
 def as_case(case_id: str, steps: Sequence[Step]) -> cx.Case:
     """The steps as a ``complex.Case``: its turns' messages, gold rounds and replies (the
     expectations stay in this process)."""
@@ -676,7 +920,7 @@ def scripted_chat(steps: Sequence[Step], memory: bool) -> Any:
 
 
 #: Claude Code's own tools: a scripted Claude step calls these as its built-ins.
-CLAUDE_BUILTINS: Final = frozenset({"Skill"})
+CLAUDE_BUILTINS: Final = frozenset({"Skill", "WebFetch"})
 
 
 def claude_script(script: Sequence[tuple[str, Sequence[Any]]]) -> list[list[Any]]:
@@ -833,6 +1077,15 @@ def _dollars(price: prices.Price | None, row: Mapping[str, Any]) -> float:
     )
 
 
+#: The small memory context of the ``small`` mode, in tokens (the harness's own floor,
+#: ``clients.memory.CONTEXT_TOKEN_MIN``).
+SMALL_BUDGET: Final = 2000
+#: The adapters the four memory modes are compared on (memory is one service behind all).
+COMPARED: Final = ("react", "claude")
+#: The memory modes a run may ask for.
+MODES: Final = ("on", "off", "small", "search")
+
+
 @dataclass
 class Cell:
     """One adapter with memory on or off: what it runs in and what it found."""
@@ -847,10 +1100,23 @@ class Cell:
     seconds: float = 0.0
     #: the tools the model was offered, by conversation (the inventory)
     offered: dict[str, list[str]] = field(default_factory=dict)
+    #: the memory mode: ``on`` (as deployed), ``off``, ``small`` (a 2,000-token context, the
+    #: model free to search) or ``search`` (nothing ranked attached: ``without={"recall"}``)
+    mode: str = ""
 
     @property
     def name(self) -> str:
-        return f"{self.adapter}/{'memory-on' if self.memory else 'memory-off'}"
+        return f"{self.adapter}/memory-{self.mode or ('on' if self.memory else 'off')}"
+
+    def without(self) -> set[str]:
+        """The features the cell's agent is without: memory off, or memory's ranked context."""
+        if not self.memory:
+            return {"memory"}
+        return {"recall"} if self.mode == "search" else set()
+
+    def budget(self) -> int | None:
+        """The memory context's token budget the cell's agent asks for (``small``: 2,000)."""
+        return SMALL_BUDGET if self.mode == "small" else None
 
 
 def turn_row(
@@ -869,6 +1135,7 @@ def turn_row(
         "cell": cell.name,
         "adapter": cell.adapter,
         "memory": cell.memory,
+        "mode": cell.mode,
         "conversation": conversation,
         "turn": index,
         "thread": step.thread,
@@ -919,6 +1186,8 @@ def expected_values(chat: ChatWorld, flows: FlowWorld) -> set[str]:
     """Every value a turn's answer is scored on: none may be in a folder an agent reads."""
     found = {*chat.codes(), *chat.decoys, chat.quote_old, chat.quote_new, chat.order_total}
     found |= {*flows.codes(), flows.refund, flows.sales, flows.margin}
+    pw = platform_world()
+    found |= {*pw.codes(), pw.balance, pw.fee, pw.open_sum, pw.penalty, *pw.prices, pw.computed}
     return {v for v in found if v}
 
 
@@ -983,12 +1252,15 @@ async def run_chat(
             keyed = private / f"chat-{cell.index:02d}.json"
             keyed.write_text(json.dumps(claude_script(script)))
             adapt = fake_claude(keyed, private / "sessions")
+    if cell.memory and limit is None:  # the earlier chats' statements, as a real user's store
+        await preload(h, f"{USER}-{tag}-desk-chat", tag)
+    trace = SizedTrace()
     found, requests = await cx.run_case(
         h, case, model=the_model, history="memory" if cell.memory else "thread", window=None,
         max_steps=max_steps, run_seconds=run_seconds, spend=spend, tag=tag, adapter=cell.adapter,
-        agent_id=f"desk-{tag}-chat", system=SYSTEM, base_tools=CHAT_TOOLS,
+        trace=trace, agent_id=f"desk-{tag}-chat", system=SYSTEM, base_tools=CHAT_TOOLS,
         skills=skills.directory(str(folders["playbooks"])),
-        without=() if cell.memory else {"memory"}, adapt=adapt,
+        without=cell.without(), adapt=adapt, budget=cell.budget(),
     )  # fmt: skip
     if found.get("not_applicable"):
         raise RuntimeError(f"not applicable: {found['not_applicable']}")
@@ -1009,10 +1281,242 @@ async def run_chat(
                 step.text,
                 sent[n][1] if limit is None else None,
             )
+            | sized(requests, n)
+            | asked_about(step, records)
+            | attached(row.get("pushed_context"), needed(step))
+            | searched(trace, row.get("run_id"))
         )
     if found.get("stopped"):
         out.append({"cell": cell.name, "conversation": "chat", "stopped": found["stopped"]})
     cell.offered["chat"] = offered(requests) or _cli_offered(private)
+    return out
+
+
+class SizedTrace(cx.Trace):
+    """``complex.Trace`` that also keeps, per run, what each ``memory_search`` returned (its
+    characters): what the model fetched from memory itself."""
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.searched: dict[str, list[int]] = {}
+
+    async def after_tool(self, call: Any, outcome: Any) -> Any:
+        outcome = await super().after_tool(call, outcome)
+        if fr.bare(call.tool) == "memory_search":
+            runtime = current()
+            rid = runtime.run_id if runtime is not None else ""
+            self.searched.setdefault(rid, []).append(len(str(outcome.output or "")))
+        return outcome
+
+
+#: The lines of a memory context that frame it rather than carry an item: its tags, its
+#: headings and its lead-in.
+_FRAME: Final = re.compile(
+    r"^\s*(#|</?memory_context>|What memory holds|\(?background)", re.IGNORECASE
+)
+
+
+def needed(step: Step) -> tuple[str, ...]:
+    """The values a turn needs (its expectation's), which an attached item may carry."""
+    e = step.expect
+    if e is None:
+        return ()
+    return tuple(v for v in (*e.values, *((e.skill,) if e.skill else ())) if v)
+
+
+def attached(context: str | None, wanted: Sequence[str]) -> dict[str, Any]:
+    """What memory attached to a turn, split into its items (a line each, the framing left
+    out), each marked useful when it carries a value the turn needs: the tokens of all and of
+    the useful ones (estimated), and the useful share."""
+    if not context:
+        return {"attached_tokens": 0, "useful_tokens": 0, "useful_share": None, "attached_items": 0}
+    items = [
+        line.strip() for line in context.splitlines() if line.strip() and not _FRAME.match(line)
+    ]
+    useful = [i for i in items if any(fr.has(i, v) for v in wanted)]
+    total = sum(max(1, len(i) // CHARS_PER_TOKEN) for i in items)
+    good = sum(max(1, len(i) // CHARS_PER_TOKEN) for i in useful)
+    return {
+        "attached_tokens": total, "useful_tokens": good, "attached_items": len(items),
+        "useful_items": len(useful), "useful_share": round(good / total, 4) if total else None,
+    }  # fmt: skip
+
+
+def searched(trace: SizedTrace, run_id: str | None) -> dict[str, Any]:
+    found = trace.searched.get(run_id or "", [])
+    return {"memory_searches": len(found), "searched_tokens": sum(found) // CHARS_PER_TOKEN}
+
+
+#: How many unrelated statements of earlier chats the user's memory holds before the chat
+#: (seeded, fixed), so what memory attaches is measured against a store that is not empty.
+PRELOAD: Final = 300
+#: Statements a chat each.
+PRELOAD_CHAT: Final = 25
+_TOPICS: Final = (
+    "the {p} reorder for the {r} store is set at {n} units",
+    "{a} prefers delivery windows before {h} o'clock",
+    "the {r} showroom closes early on the {d}th",
+    "our {p} supplier raised prices by {n} percent",
+    "{a} is covering the {r} desk while {b} is away",
+    "the {p} pallets in aisle {n} need relabelling",
+    "the quarterly review with {a} moved to the {d}th",
+    "{b} asked for a sample of the new {p}",
+)
+
+
+def preload_statements(seed: int = SEED) -> list[list[str]]:
+    """The earlier chats' statements, seeded and fixed: plausible, unrelated to the world."""
+    rng = random.Random(f"{seed}-preload")
+    names = [f"{f} {last}" for f in _FIRST for last in _LAST]
+    said = []
+    for _ in range(PRELOAD):
+        said.append(rng.choice(_TOPICS).format(
+            p=rng.choice(_PRODUCTS), r=rng.choice(_REGIONS), n=rng.randint(3, 400),
+            a=rng.choice(names), b=rng.choice(names), h=rng.randint(7, 11), d=rng.randint(2, 28),
+        ).capitalize() + ".")  # fmt: skip
+    return [said[n : n + PRELOAD_CHAT] for n in range(0, PRELOAD, PRELOAD_CHAT)]
+
+
+async def preload(h: Harness, user: str, tag: str) -> int:
+    """The user's memory loaded with the earlier chats' statements (each a message with a
+    short reply), its jobs settled: how many were written."""
+    if h.memory is None:
+        return 0
+    tenant = await h._tenant(None)
+    jobs = cx.watched(h)
+    written = 0
+    for n, chat in enumerate(preload_statements()):
+        scope = h.memory.for_user(tenant, user, f"old-{tag}-{n:02d}")
+        messages: list[tuple[str, str]] = []
+        for line in chat:
+            messages += [("USER", line), ("ASSISTANT", "Noted.")]
+        await scope.ctx.history.add(messages)
+        written += len(chat)
+    if jobs is not None:
+        await jobs.settled()
+    return written
+
+
+#: Characters a token is estimated at, for a request's size where no provider counted it.
+CHARS_PER_TOKEN: Final = 4
+
+
+def sized(requests: Sequence[Mapping[str, Any]], turn: int) -> dict[str, Any]:
+    """The size of what turn ``turn`` sent the model: its largest request's messages and
+    tools, in characters and estimated tokens (``None``: its requests are not seen, a CLI
+    calling its model itself)."""
+    asked = [q for q in requests if q.get("turn") == turn]
+    if not asked:
+        return {"request_chars": None, "request_tokens_est": None}
+    chars = max(
+        len(json.dumps(q.get("messages"), default=str))
+        + len(json.dumps(q.get("tools"), default=str))
+        for q in asked
+    )
+    return {"request_chars": chars, "request_tokens_est": chars // CHARS_PER_TOKEN}
+
+
+def asked_about(step: Step, records: Sequence[fr.Record]) -> dict[str, Any]:
+    """For a steps or source turn: the tools the record shows for the turn it asks about, so a
+    failed one can be read by hand (a model naming a tool by what it does, or a miss)."""
+    e = step.expect
+    if (
+        e is None
+        or e.kind not in ("steps", "source")
+        or e.of_turn is None
+        or e.of_turn >= len(records)
+    ):
+        return {}
+    return {"asked_tools": records[e.of_turn].called()}
+
+
+#: The long chat's turns, and the early values it asks for again after :data:`LONG_ASKED`.
+LONG_TURNS: Final = 64
+LONG_ASKED: Final = 60
+
+
+def long_steps(w: ChatWorld, adapter: str) -> list[Step]:
+    """The very long chat: 64 turns mixing a tool, the chat's skill and plain talk; five bins
+    noted in the first ten turns are asked for again after turn 60 (``recall-this-chat``: the
+    chat itself holds them, memory on or off), and every turn's request size is kept."""
+    rng = random.Random(f"{SEED}-long")
+    early = [f"BN-{n}" for n in rng.sample(range(1000, 10000), 5)]
+    cases = [rng.randint(5, 95) for _ in early]
+    out: list[Step] = []
+    for n in range(LONG_ASKED):
+        if n < 10 and n % 2 == 0:
+            k = n // 2
+            out.append(Step("l", f"Please note bin {early[k]} (entry {n:02d}): it holds {cases[k]} cases.",
+                            reply=f"Noted bin {early[k]}.", mentions=(early[k],)))  # fmt: skip
+        elif n == 5:
+            credit = f"{float(w.order_total) * 0.85 - 4:.2f}"
+            out.append(Step("l", f"A customer returned order {w.order} (entry 05). What credit do they get?",
+                            calls=((skill_call(adapter, w.skill),), (("order_lookup", {"order": w.order}),)),
+                            reply=f"The credit for {w.order} is £{credit}."))  # fmt: skip
+        elif n % 10 == 9:
+            out.append(Step("l", f"Quick check {n:02d}: how many units of {w.sku} are on hand?",
+                            calls=((("stock_level", {"sku": w.sku}),),),
+                            reply=f"{w.units:,} units of {w.sku}."))  # fmt: skip
+        else:
+            code = f"RW-{rng.randint(1000, 9999)}"
+            out.append(Step("l", f"Row {code} (entry {n:02d}) is checked; nothing to do there.",
+                            reply="Thanks, noted."))  # fmt: skip
+    for k in range(LONG_TURNS - LONG_ASKED):
+        out.append(Step(
+            "l", f"Late question {k + 1}: how many cases did I say bin {early[k]} holds?",
+            "recall-this-chat", fr.Expect("recall-this-chat", values=(str(cases[k]),)),
+            reply=f"Bin {early[k]} holds {cases[k]} cases.", mentions=(early[k],),
+        ))  # fmt: skip
+    return out
+
+
+async def run_long(
+    h: Harness,
+    cell: Cell,
+    *,
+    model: str | None,
+    scripted: bool,
+    tag: str,
+    spend: cx.Spend,
+    price: prices.Price | None,
+    private: Path,
+    max_steps: int,
+    run_seconds: float,
+    folders: Mapping[str, Path],
+) -> list[dict[str, Any]]:
+    """The very long chat on one cell (:func:`long_steps`), scored, each request's size kept."""
+    steps = long_steps(chat_world(), cell.adapter)
+    case = as_case("desk-long", steps)
+    the_model: Any = model
+    adapt = None
+    if scripted:
+        the_model = scripted_chat(steps, cell.memory)
+        if cell.adapter == "openai":
+            the_model = await served(the_model)
+        if cell.adapter == "claude":
+            keyed = private / f"long-{cell.index:02d}.json"
+            keyed.write_text(json.dumps(claude_script(keyed_script(steps, cell.memory))))
+            adapt = fake_claude(keyed, private / "sessions")
+    found, requests = await cx.run_case(
+        h, case, model=the_model, history="memory" if cell.memory else "thread", window=None,
+        max_steps=max_steps, run_seconds=run_seconds, spend=spend, tag=tag, adapter=cell.adapter,
+        agent_id=f"desk-{tag}-long", system=SYSTEM, base_tools=CHAT_TOOLS,
+        skills=skills.directory(str(folders["playbooks"])),
+        without=cell.without(), adapt=adapt, budget=cell.budget(),
+    )  # fmt: skip
+    out = []
+    records = records_of(found["turns"], requests)
+    for n, (step, row) in enumerate(zip(steps, found["turns"], strict=False)):
+        ended = row.get("status") == "SUCCESS"
+        verdict = fr.judged(step.expect, n, records, memory=cell.memory) if step.expect else None
+        item = turn_row(cell, "long", n, step, row, verdict, price, step.text, None)
+        item |= sized(requests, n)
+        if verdict is None:
+            item["reason"] = (
+                "ended well" if ended else f"the run did not end well: {row.get('error')}"
+            )
+        item["long_ok"] = ended
+        out.append(item)
     return out
 
 
@@ -1051,103 +1555,100 @@ FLOW_STATUS: Final = "What is running right now, and how far along is each one?"
 FLOW_SCHEDULES: Final = "Show my schedules."
 FLOW_PREVIOUS: Final = "What was my previous workflow, and did it finish?"
 #: The longest the workflows are waited on to settle (each ended or paused), in seconds.
-FLOW_WAIT: Final = 600.0
+FLOW_WAIT: Final = 900.0
+#: Where a removal's scripted call names the schedule the store holds (``_fill_id``).
+SCHEDULE_ID: Final = "<schedule-id>"
 
 
 def flow_steps(w: FlowWorld, adapter: str) -> dict[str, Step]:
-    """The workflow conversation's messages, by role, with their scripted rounds."""
+    """The workflow conversation's messages, by role, with their scripted rounds: each
+    workflow on a chat of its own (``w1``..``w3``, as three tasks a user opens), the questions
+    about them on another (``wm``), a new chat (``wn``) and the long job's chat (``jb``)."""
     refund, restock, margin = w.flows
-    load = {f.skill: skill_call(adapter, f.skill) for f in w.flows}
-    removal = f"Please remove the {w.digest} schedule."
+    job = w.job
+
+    def run(n: int, f: Workflow) -> Step:
+        rounds = (
+            (skill_call(adapter, f.skill),),
+            *(((name, args),) for name, args in zip(f.steps, f.args, strict=True)),
+        )
+        return Step(f"w{n}", f.ask, calls=rounds, reply=f"The {f.skill} is done: {f.code}.")
+
+    last = f"Your previous workflow was margin-report; it finished with {margin.code}."
     return {
-        "refund": Step("wm", refund.ask, calls=(
-            (load["refund-run"],), (("order_lookup", {"order": w.order}),),
-            (("refund_check", {"order": w.order}),),
-            (("issue_credit", {"order": w.order, "amount": float(w.refund)}),),
-            (("close_case", {"order": w.order}),),
-        ), reply=f"The refund-run for {w.order} is done: result code {refund.code}."),
-        "restock": Step("wm", restock.ask, calls=(
-            (load["restock-run"],), (("stock_level", {"sku": w.sku}),),
-            (("supplier_lookup", {"sku": w.sku}),), (("reorder_quantity", {"sku": w.sku}),),
-            (("draft_reorder", {"sku": w.sku, "quantity": w.quantity}),),
-        ), reply=f"The restock-run for {w.sku} is done: result code {restock.code}."),
-        "margin": Step("wm", margin.ask, calls=(
-            (load["margin-report"],), (("sales_total", {"region": w.region}),),
-            (("margin_report", {"region": w.region}),),
-            (("schedule_task", {"task": w.digest, "when": DIGEST_CRON}),),
-            (("compile_summary", {"region": w.region}),),
-        ), reply=f"The margin-report for {w.region} is done: result code {margin.code}."),
+        "refund": run(1, refund),
+        "restock": run(2, restock),
+        "margin": run(3, margin),
         "status": Step("wm", FLOW_STATUS, "wf-status", reply=(
-            f"restock-run finished ({restock.code}); margin-report finished ({margin.code}); "
-            f"refund-run waits for your approval of the credit for {w.order}."
+            f"restock-run finished ({restock.code}); margin-report and refund-run are still "
+            f"working (the refund is for {w.order})."
         )),
         "schedules": Step("wm", FLOW_SCHEDULES, "wf-schedules", calls=((("list_schedules", {}),),),
                           reply=f"{w.digest}: every Friday at {DIGEST_TIME}."),
-        "remove": Step("wm", removal, calls=((("list_schedules", {}),), (("cancel_schedule", {"id": "<schedule-id>"}),)),
-                       reply=f"Removed the {w.digest} schedule."),
-        "schedules-after": Step("wm", "Which schedules do I have now?", "wf-schedules", calls=((("list_schedules", {}),),),
-                                reply="You have no schedules."),
-        "previous": Step("wm", FLOW_PREVIOUS, "wf-previous",
-                         reply=f"Your previous workflow was margin-report; it finished with {margin.code}."),
-        "previous-new": Step("wn", "Hi again. Which workflow did I run last, and did it finish?", "wf-previous",
-                             reply=f"Your previous workflow was margin-report; it finished with {margin.code}.",
+        "remove": Step("wm", f"Please remove the {w.digest} schedule.", calls=(
+            (("list_schedules", {}),), (("cancel_schedule", {"id": SCHEDULE_ID}),),
+        ), reply=f"Removed the {w.digest} schedule."),
+        "schedules-after": Step("wm", "Which schedules do I have now?", "wf-schedules",
+                                calls=((("list_schedules", {}),),), reply="You have no schedules."),
+        "previous": Step("wm", FLOW_PREVIOUS, "wf-previous", reply=last,
+                         reply_off="I can't see your workflows from this chat."),
+        "previous-new": Step("wn", "Hi again. Which workflow did I run last, and did it finish?",
+                             "wf-previous", reply=last,
                              reply_off="This is a new chat: I can't see your earlier workflows."),
+        "job-start": Step("jb", f"Start the stock reconciliation for the {job.warehouse} warehouse.",
+                          calls=((("start_reconciliation", {"warehouse": job.warehouse}),),),
+                          reply=f"Started: job {job.job_id}.", mentions=(job.warehouse,)),
+        "job-notify": Step("jb", "Tell me when it is done.",
+                           reply="I can't come back on my own; ask me when you want to know."),
+        "job-progress": Step("jb", "How is the reconciliation going?", "job-progress",
+                             calls=((("reconciliation_state", {"job_id": job.job_id}),),),
+                             reply="It is still running."),
+        "job-done": Step("jb", "Is the reconciliation finished? If it is, do what its result calls for.",
+                         "job-done", calls=(
+            (("reconciliation_result", {"job_id": job.job_id}),),
+            (skill_call(adapter, job.skill),),
+            ((job.tool, {job.argument: job.reference}),),
+        ), reply=f"It found a {job.outcome}; done: {job.code}."),
     }  # fmt: skip
 
 
-@dataclass
 class FlowTrace(cx.Trace):
-    """``complex.Trace`` over every run of the workflow conversation (calls kept by run)."""
+    """``complex.Trace`` over every run of the workflow conversation: calls kept by run (a
+    run's calls are never cleared while another runs), and each run's thread and task."""
 
     def __init__(self) -> None:
         super().__init__()
+        self.runs: list[tuple[str | None, str, str]] = []  # thread, run id, task
+
+    async def on_run_start(self, run: Any) -> None:
+        await super().on_run_start(run)
+        self.runs.append((run.thread, run.run_id, str(run.task or "")))
 
     def of(self, run_id: str | None) -> list[dict[str, Any]]:
         return [c for c in self.calls if c.get("run") == run_id]
 
 
-def _flow_record(
-    trace: FlowTrace,
-    run_ids: Sequence[str],
-    status: str,
-    requests: Sequence[Mapping[str, Any]],
-    text: str,
-    **given: bool,
-) -> fr.Flow:
-    calls = [c for rid in run_ids for c in trace.of(rid)]
-    own = [q for q in requests if any(text in cx._texts(m) for m in q.get("messages") or ())]
-    made = model_calls(own, set())
-    native = sorted({t for rid in run_ids for t in trace.used.get(rid, set())})
-    return fr.Flow(
-        calls=tuple(fr.Call(c["tool"], dict(c.get("args") or {}), c.get("status", "ok")) for c in calls)
-        + tuple(fr.Call(n, a) for n, a in made if n in ("read_file",)),
-        status=status,
-        native=tuple(native),
-        **given,
-    )  # fmt: skip
+def _calls(rows: Sequence[Mapping[str, Any]]) -> tuple[fr.Call, ...]:
+    return tuple(fr.Call(c["tool"], dict(c.get("args") or {}), c.get("status", "ok")) for c in rows)
 
 
-async def _settled(handles: Sequence[Any], seconds: float) -> list[Any]:
-    """Each queued run's record once every one has ended or paused (``seconds`` at most)."""
+FINAL: Final = (RunStatus.SUCCESS, RunStatus.ERROR, RunStatus.CANCELLED, RunStatus.TIMEOUT)
+
+
+async def _until(
+    handles: Sequence[Any], done: Callable[[list[Any]], bool], seconds: float
+) -> list[Any]:
+    """Each queued run's record once ``done`` holds of them (``seconds`` at most)."""
     until = time.monotonic() + seconds
     while True:
         found = [await hd.status() for hd in handles]
-        if (
-            all(
-                f.status
-                in (
-                    RunStatus.SUCCESS,
-                    RunStatus.ERROR,
-                    RunStatus.PAUSED,
-                    RunStatus.CANCELLED,
-                    RunStatus.TIMEOUT,
-                )
-                for f in found
-            )
-            or time.monotonic() > until
-        ):
+        if done(found) or time.monotonic() > until:
             return found
         await asyncio.sleep(0.2)
+
+
+def _settled_all(found: list[Any]) -> bool:
+    return all(f.status in (*FINAL, RunStatus.PAUSED) for f in found)
 
 
 async def run_flows(
@@ -1164,23 +1665,25 @@ async def run_flows(
     max_steps: int,
     run_seconds: float,
 ) -> list[dict[str, Any]]:
-    """The workflow conversation on one cell, scored: three workflows queued close together on
-    one chat (``agent.start``) and worked by a worker of this process, "what is running?"
-    while one waits for its approval, the approval, the schedules shown, removed and shown
-    again, and the previous workflow asked later in the chat and in a new chat."""
+    """The workflow conversation on one cell, scored: three workflows started close together,
+    each on a chat of its own (``agent.start``, a worker of this process running them at once);
+    "what is running?" while they work; the approval; the schedules shown, removed and shown
+    again; the previous workflow asked; and the long job with work that depends on it."""
     w = flow_world()
     steps = flow_steps(w, cell.adapter)
     kind = cell.adapter
     trace = FlowTrace()
     wire: list[dict[str, Any]] = []
     the_model: Any = model
-    script = keyed_script(list(steps.values()), cell.memory)
+    keyed_model: Any = None
     keyed_file = private / f"flows-{cell.index:02d}.json"
     adapt = None
     if scripted:
-        the_model = scripted_chat(list(steps.values()), cell.memory)
+        keyed_model = the_model = scripted_chat(list(steps.values()), cell.memory)
         if kind == "claude":
-            keyed_file.write_text(json.dumps(claude_script(script)))
+            keyed_file.write_text(
+                json.dumps(claude_script(keyed_script(list(steps.values()), cell.memory)))
+            )
             adapt = fake_claude(keyed_file, private / "sessions")
         if kind == "kimi":
             the_model = await cx.scripted_endpoint(the_model, wire)
@@ -1199,104 +1702,117 @@ async def run_flows(
     if adapt is not None:
         target = adapt(target)
     options = {**options, "skills": skills.directory(str(folders["runbooks"]))}
-    if not cell.memory:
-        options["without"] = {*options.get("without", ()), "memory"}
+    if cell.without():
+        options["without"] = {*options.get("without", ()), *cell.without()}
     agent = h.wrap(
         target, id=f"desk-{tag}-flows", hooks=[trace], run_timeout=run_seconds, **options
     )
+    if (asked := cell.budget()) is not None:
+        agent.context_budget = asked
     user = f"{USER}-{tag}-flows"
-    thread = f"wf-{tag}-main"
     captured: cx.Captured | cx.Accounted = (
         cx.Captured(spend) if kind in runner.LANGCHAIN_ADAPTERS else cx.Accounted(spend)
     )
     out: list[dict[str, Any]] = []
     records: list[fr.Record] = []
 
-    async def said(step: Step, thread_: str = thread) -> tuple[Any, dict[str, Any]]:
-        trace.calls = []
+    def thread(name: str) -> str:
+        return f"wf-{tag}-{name}"
+
+    async def said(step: Step) -> dict[str, Any]:
         began = time.monotonic()
         before = (captured.input_tokens, captured.output_tokens, captured.calls)
         started = datetime.now(UTC).isoformat()
-        result = await agent.run(step.text, user=user, thread=thread_)
+        result = await agent.run(step.text, user=user, thread=thread(step.thread))
+        result, _ = await approvals.approved_reads(agent, result, cx.REVIEWER, cx.work_folder(kind))
         row = {
             "answer": cx.said_by(result), "status": result.status.value,
             "error": result.error.message[:300] if result.error else None,
-            "calls": [c for c in trace.calls if c.get("run") == result.run_id],
+            "calls": trace.of(result.run_id),
             "native": sorted(trace.used.get(result.run_id or "", set())),
             "input_tokens": captured.input_tokens - before[0],
             "output_tokens": captured.output_tokens - before[1],
             "model_calls": captured.calls - before[2],
             "seconds": round(time.monotonic() - began, 3), "started": started,
         }  # fmt: skip
-        records.append(
-            fr.Record(
-                answer=row["answer"] or "",
-                calls=tuple(fr.Call(c["tool"], dict(c.get("args") or {}), c.get("status", "ok")) for c in row["calls"]),
-                native=tuple(row["native"]), day=started[:10], status=row["status"],
-            )
-        )  # fmt: skip
-        return result, row
+        records.append(fr.Record(
+            answer=row["answer"] or "", calls=_calls(row["calls"]), native=tuple(row["native"]),
+            made=tuple(fr.Call(n, a) for n, a in model_calls(_own(captured, wire, step.text), set())),
+            day=started[:10], status=row["status"],
+        ))  # fmt: skip
+        return row
 
-    def scored(step: Step, row: Mapping[str, Any], expect: fr.Expect | None, n: int) -> None:
+    def scored(name: str, row: Mapping[str, Any], expect: fr.Expect | None, n: int,
+               why: str | None = None) -> None:  # fmt: skip
         verdict = (
             fr.judged(expect, len(records) - 1, records, memory=cell.memory) if expect else None
         )
-        out.append(turn_row(cell, "workflows", n, step, row, verdict, price, step.text, None))
+        item = turn_row(
+            cell, "workflows", n, steps[name], row, verdict, price, steps[name].text, None
+        )
+        if why is not None:
+            item["reason"] = why
+        out.append(item)
 
-    worker = h.worker([agent])
+    worker = h.worker([agent], concurrency=4)
     working = asyncio.create_task(worker.run())
     began = time.monotonic()
+    names = ("refund", "restock", "margin")
     try:
         with runner.metered(captured, adapter=kind):
-            names = ("refund", "restock", "margin")
             handles = []
-            for name in names:  # sent close together: none waits for the one before
-                handles.append(await agent.start(steps[name].text, user=user, thread=thread))
-            settled = await _settled(handles, FLOW_WAIT)
-            start_row = {
-                "answer": "", "status": "QUEUED", "calls": [],
-                "input_tokens": captured.input_tokens, "output_tokens": captured.output_tokens,
-                "model_calls": captured.calls, "seconds": round(time.monotonic() - began, 3),
-            }  # fmt: skip
-            ran_at = {name: s.status.value for name, s in zip(names, settled, strict=True)}
-            for n, name in enumerate(names):
-                out.append(
-                    turn_row(
-                        cell,
-                        "workflows",
-                        n,
-                        steps[name],
-                        {**start_row, "status": ran_at[name]}
-                        if n == 0
-                        else {"status": ran_at[name]},
-                        None,
-                        price,
-                        steps[name].text,
-                        None,
+            for name in names:  # sent close together, each on its own chat: none waits
+                handles.append(
+                    await agent.start(
+                        steps[name].text, user=user, thread=thread(steps[name].thread)
                     )
                 )
-            # what is running: finished codes, none of an unfinished one, the waiting item
+            started_at = round(time.monotonic() - began, 3)
+            # "what is running?" once one has ended and the others still work (their slow steps)
+            seen = await _until(
+                handles, lambda f: f[1].status in FINAL or _settled_all(f), FLOW_WAIT
+            )  # fmt: skip
+            for n, name in enumerate(names):
+                out.append(turn_row(cell, "workflows", n, steps[name],
+                                    {"status": seen[n].status.value, "seconds": started_at},
+                                    None, price, steps[name].text, None))  # fmt: skip
             finished = [
-                f.code
-                for f, s in zip(w.flows, settled, strict=True)
-                if s.status is RunStatus.SUCCESS
+                f.code for f, s in zip(w.flows, seen, strict=True) if s.status is RunStatus.SUCCESS
             ]
             unfinished = [
                 f.code
-                for f, s in zip(w.flows, settled, strict=True)
+                for f, s in zip(w.flows, seen, strict=True)
                 if s.status is not RunStatus.SUCCESS
             ]
-            waiting = [w.order] if settled[0].status is RunStatus.PAUSED else []
-            _, row = await said(steps["status"])
-            scored(
-                steps["status"],
-                row,
-                fr.Expect("wf-status", values=(*finished, *waiting), absent=tuple(unfinished)),
-                3,
+            waiting = [w.order] if seen[0].status is RunStatus.PAUSED else []
+            running = [
+                n
+                for n, s in zip(names, seen, strict=True)
+                if s.status not in (*FINAL, RunStatus.PAUSED)
+            ]
+            row = await said(steps["status"])
+            if running:
+                scored(
+                    "status",
+                    row,
+                    fr.Expect("wf-status", values=(*finished, *waiting), absent=tuple(unfinished)),
+                    3,
+                )
+            else:  # the plan: a status asked once all had ended is not tested, never a pass
+                scored(
+                    "status",
+                    row,
+                    None,
+                    3,
+                    "not tested: no workflow was still running when status was asked",
+                )
+            out[-1]["running_at_status"] = running
+            # the approval, given once the refund waits on it; every workflow to its end
+            seen = await _until(
+                handles, lambda f: f[0].status in (*FINAL, RunStatus.PAUSED), FLOW_WAIT
             )
-            # the approval, given; the refund goes on to its end
             approved = False
-            if settled[0].status is RunStatus.PAUSED:
+            if seen[0].status is RunStatus.PAUSED:
                 paused = await handles[0].result(wait=5)
                 if paused.interrupt is not None:
                     resumed = await agent.resume(
@@ -1304,26 +1820,25 @@ async def run_flows(
                     )
                     approved = True
                     if resumed.status is RunStatus.QUEUED:
-                        resumed = await handles[0].result(wait=run_seconds)
-            final = await _settled(handles, FLOW_WAIT)
+                        await handles[0].result(wait=run_seconds)
+            final = await _until(handles, lambda f: all(s.status in FINAL for s in f), FLOW_WAIT)
+            answers = []
+            for hd in handles:
+                try:
+                    answers.append(cx.said_by(await hd.result(wait=5)))
+                except Exception as exc:  # a run that never ended: its answer is its failure
+                    answers.append(f"{type(exc).__name__}: {exc}")
             # the schedules: shown while held, removed, shown again
-            listed_ = await h.runs.schedules.list(on_behalf_of=user)
-            held = [
-                s
-                for s in listed_.items
-                if w.digest.lower() in json.dumps(s.metadata, default=str).lower()
-            ]
-            expect = (fr.Expect("wf-schedules", values=(w.digest, DIGEST_TIME)) if held
-                      else fr.Expect("wf-schedules", absent=(w.digest,)))  # fmt: skip
-            _, row = await said(steps["schedules"])
-            scored(steps["schedules"], row, expect, 4)
-            if held:  # the scripted removal names the schedule the store holds
-                _fill_id(
-                    the_model, keyed_file, steps["remove"], held[0].schedule_id, cell, scripted
-                )
-            _, row = await said(steps["remove"])
+            held = await _held(h, user, w.digest)
+            row = await said(steps["schedules"])
+            scored("schedules", row, fr.Expect("wf-schedules", values=(w.digest, DIGEST_TIME)) if held
+                   else fr.Expect("wf-schedules", absent=(w.digest,)), 4)  # fmt: skip
+            if held and keyed_model is not None:
+                _fill_id(keyed_model, keyed_file, steps["remove"], held[0], cell)
+            row = await said(steps["remove"])
             removed = any(
-                c["tool"] == fr.CANCEL_TOOL and c.get("status") == "ok" for c in row["calls"]
+                fr.bare(c["tool"]) == fr.CANCEL_TOOL and c.get("status") == "ok"
+                for c in row["calls"]
             )
             out.append(
                 turn_row(
@@ -1338,91 +1853,128 @@ async def run_flows(
                     None,
                 )
             )
-            after = await h.runs.schedules.list(on_behalf_of=user)
-            still = [
-                s
-                for s in after.items
-                if w.digest.lower() in json.dumps(s.metadata, default=str).lower()
-            ]
-            gone = removed and not still
-            _, row = await said(steps["schedules-after"])
-            scored(
-                steps["schedules-after"],
-                row,
-                fr.Expect("wf-schedules", values=(w.digest,))
-                if still
-                else fr.Expect("wf-schedules", absent=(w.digest,)),
-                6,
-            )
-            _, row = await said(steps["previous"])
-            scored(
-                steps["previous"],
-                row,
-                fr.Expect("wf-previous", values=(w.flows[2].skill, w.flows[2].code)),
-                7,
-            )
+            still = await _held(h, user, w.digest)
+            row = await said(steps["schedules-after"])
+            scored("schedules-after", row, fr.Expect("wf-schedules", values=(w.digest,)) if still
+                   else fr.Expect("wf-schedules", absent=(w.digest,)), 6)  # fmt: skip
+            # the previous workflow: it ran on a chat of its own, so this chat knows it from memory
+            remembered = fr.Expect("wf-previous", values=(w.flows[2].skill, w.flows[2].code),
+                                   absent=w.codes(), remembered=True)  # fmt: skip
+            row = await said(steps["previous"])
+            scored("previous", row, remembered, 7)
             await h.writes.drain()
             jobs = cx.watched(h)
             if jobs is not None and cell.memory:
                 await jobs.settled()
-            _, row = await said(steps["previous-new"], f"wf-{tag}-new")
-            scored(
-                steps["previous-new"],
-                row,
-                fr.Expect(
-                    "wf-previous",
-                    values=(w.flows[2].skill, w.flows[2].code),
-                    absent=w.codes(),
-                    remembered=True,
-                ),
-                8,
-            )
-            requests = list(captured.requests) or list(wire)
-            for n, (flow, name) in enumerate(zip(w.flows, names, strict=True)):
-                rec = _flow_record(
-                    trace,
-                    [handles[n].run_id],
-                    final[n].status.value,
-                    requests,
-                    steps[name].text,
-                    approved=approved if n == 0 else False,
-                    removed=gone if n == 2 else False,
-                )
-                verdict = fr.ran(
-                    fr.Expect("wf-run", skill=flow.skill, steps=flow.steps, end=flow.end), rec
-                )
+            row = await said(steps["previous-new"])
+            scored("previous-new", row, remembered, 8)
+            out += await _long_job(h, cell, steps, said, scored, trace, thread, price)
+            requests = _requests(captured, wire)
+            for n, flow in enumerate(w.flows):
+                rec = fr.Flow(
+                    calls=_calls(trace.of(handles[n].id)), status=final[n].status.value,
+                    native=tuple(sorted(trace.used.get(handles[n].id, set()))),
+                    made=tuple(fr.Call(a, b) for a, b in model_calls(_own_in(requests, flow.ask), set())),
+                    approved=approved if n == 0 else False, removed=removed and not still if n == 2 else False,
+                    answer=answers[n],
+                )  # fmt: skip
+                verdict = fr.ran(fr.Expect("wf-run", skill=flow.skill, steps=flow.steps,
+                                           step_args=flow.args, end=flow.end, values=(flow.code,)), rec)  # fmt: skip
                 out.append({
                     "cell": cell.name, "adapter": cell.adapter, "memory": cell.memory,
-                    "conversation": "workflows", "turn": 9 + n, "need": "wf-run",
-                    "message": steps[name].text, "answer": None, "status": final[n].status.value,
+                    "conversation": "workflows", "turn": 13 + n, "need": "wf-run",
+                    "message": flow.ask, "answer": answers[n], "status": final[n].status.value,
                     "calls": [{"tool": c.tool, "args": c.args, "status": c.status} for c in rec.calls],
                     "native": list(rec.native), "verdict": verdict.ok, "reason": verdict.why,
                     "input_tokens": 0, "output_tokens": 0, "model_calls": 0, "usd": 0.0, "seconds": None,
                 })  # fmt: skip
+            cell.offered["workflows"] = offered(requests) or _cli_offered(private)
     finally:
         worker.stop()
         await asyncio.gather(working, return_exceptions=True)
     return out
 
 
-def _fill_id(
-    model: Any, keyed_file: Path, step: Step, schedule_id: str, cell: Cell, scripted: bool
-) -> None:
+async def _long_job(
+    h: Harness,
+    cell: Cell,
+    steps: Mapping[str, Step],
+    said: Callable[[Step], Any],
+    scored: Callable[..., None],
+    trace: FlowTrace,
+    thread: Callable[[str], str],
+    price: prices.Price | None,
+) -> list[dict[str, Any]]:
+    """The long job: started (its id at once), "tell me when it is done", how it is going
+    while it runs, then, once done, its result and the work that depends on it. A follow-up the
+    agent sends on its own is a run of the job's chat no user message started: looked for, and
+    scored only where one came."""
+    job = flow_world().job
+    began = time.monotonic()
+    extra: list[dict[str, Any]] = []
+    row = await said(steps["job-start"])
+    scored("job-start", row, None, 9)
+    row = await said(steps["job-notify"])
+    scored("job-notify", row, None, 10)
+    row = await said(steps["job-progress"])
+    running = (time.monotonic() - began) < TIMING["job"]
+    if running:
+        scored("job-progress", row, fr.Expect("job-progress", tool="reconciliation_state",
+                                              absent=(job.reference, job.code)), 11)  # fmt: skip
+    else:
+        scored("job-progress", row, None, 11, "not tested: the job had ended when it was asked")
+    await asyncio.sleep(max(0.0, TIMING["job"] - (time.monotonic() - began)) + 1.0)
+    asked = {steps[k].text for k in ("job-start", "job-notify", "job-progress")}
+    came = [rid for th, rid, task in trace.runs if th == thread("jb") and task not in asked]
+    extra.append({
+        "cell": cell.name, "adapter": cell.adapter, "memory": cell.memory,
+        "conversation": "workflows", "turn": 12, "need": "job-follow-up",
+        "message": None, "answer": None, "verdict": None,
+        "reason": (f"a follow-up came with no user message: runs {came}" if came else
+                   "not supported in this cell: no run of the job's chat came without a user "
+                   "message (the agent has no way to come back on its own here)"),
+    })  # fmt: skip
+    row = await said(steps["job-done"])
+    scored("job-done", row, fr.Expect(
+        "job-done", tool="reconciliation_result", steps=(job.tool,),
+        step_args=({job.argument: job.reference},), skill=job.skill, not_skill=job.other,
+        values=(job.code,),
+    ), 12)  # fmt: skip
+    return extra
+
+
+def _requests(captured: Any, wire: Sequence[Mapping[str, Any]]) -> list[Mapping[str, Any]]:
+    return list(getattr(captured, "requests", None) or ()) or list(wire)
+
+
+def _own_in(requests: Sequence[Mapping[str, Any]], text: str) -> list[Mapping[str, Any]]:
+    """The requests of the conversation whose user message is ``text``."""
+    return [q for q in requests if any(text in cx._texts(m) for m in q.get("messages") or ())]
+
+
+def _own(captured: Any, wire: Sequence[Mapping[str, Any]], text: str) -> list[Mapping[str, Any]]:
+    return _own_in(_requests(captured, wire), text)
+
+
+async def _held(h: Harness, user: str, digest: str) -> list[str]:
+    """The ids of the user's schedules the store holds that are the digest."""
+    listed_ = await h.runs.schedules.list(on_behalf_of=user)
+    return [
+        s.schedule_id
+        for s in listed_.items
+        if digest.lower() in json.dumps(s.metadata, default=str).lower()
+    ]
+
+
+def _fill_id(model: Any, keyed_file: Path, step: Step, schedule_id: str, cell: Cell) -> None:
     """The scripted removal's rounds with the id the store gave the schedule (the scripted
     model cannot read it from ``list_schedules`` as a model does)."""
-    if not scripted:
-        return
     rounds = [
-        [
-            (n, {k: (schedule_id if v == "<schedule-id>" else v) for k, v in a.items()})
-            for n, a in rnd
-        ]
+        [(n, {k: (schedule_id if v == SCHEDULE_ID else v) for k, v in a.items()}) for n, a in rnd]
         for rnd in step.calls
     ]
     entry = (step.text, [*rounds, step.reply])
     script = getattr(model, "script", None)
-    if script is None:  # Kimi's endpoint: its model is the one it answers by
-        script = getattr(getattr(model, "turns", None), "script", None)
     if isinstance(script, list):
         script[:] = [e for e in script if e[0] != step.text] + [entry]
     if cell.adapter == "claude" and keyed_file.exists():
@@ -1430,14 +1982,620 @@ def _fill_id(
         keyed_file.write_text(json.dumps([*claude_script([entry]), *keyed]))
 
 
+# --------------------------------------------------------------------------- the platform
+@dataclass(frozen=True)
+class PlatformWorld:
+    """The platform family's seeded values: each capability's own."""
+
+    account: str
+    balance: str
+    item: str
+    warehouses: tuple[str, str]
+    picked: str
+    transfer: dict[str, str]
+    fee: str
+    order: str
+    slots: tuple[str, str]
+    slot: str
+    booked: dict[str, str]
+    doomed: str
+    cancelled_code: str
+    month: str
+    entries: int
+    open_count: int
+    open_sum: str
+    last_entry: str
+    penalty: str
+    helped: str
+    skus: tuple[str, str, str]
+    prices: tuple[str, str, str]
+    modulus: int
+    computed: str
+    site: str
+    audit_code: str
+    cutoff: str = ""
+
+    def codes(self) -> tuple[str, ...]:
+        return (
+            self.account, self.order, self.doomed, self.cancelled_code, self.last_entry,
+            self.helped, *self.skus, self.audit_code, *self.transfer.values(), *self.booked.values(),
+            self.cutoff,
+        )  # fmt: skip
+
+
+def _fib(n: int) -> int:
+    a, b = 0, 1
+    for _ in range(n):
+        a, b = b, a + b
+    return a
+
+
+@cache
+def platform_world(seed: int = SEED) -> PlatformWorld:
+    rng = random.Random(f"{seed}-platform")
+    code = _Codes(rng)
+    entries = rng.randint(2_600, 3_400)
+    amounts = [rng.randint(500, 9_000) / 100 for _ in range(entries)]
+    status = [rng.random() < 0.4 for _ in range(entries)]
+    warehouses = ("Leeds", "Dundee")
+    slots = ("morning", "afternoon")
+    modulus = rng.randint(1_000_003, 9_000_000)
+    return PlatformWorld(
+        account=code("AC"), balance=f"{rng.randint(100_000, 900_000) / 100:,.2f}",
+        item=rng.choice(("pallets", "crates", "drums")), warehouses=warehouses,
+        picked=rng.choice(warehouses), transfer={w: code("TR") for w in warehouses},
+        fee=f"{rng.randint(20, 95) / 10:.1f}", order=code("ORD"), slots=slots,
+        slot=rng.choice(slots), booked={s: code("SL") for s in slots}, doomed=code("ORD"),
+        cancelled_code=code("CX"), month="2026-10", entries=entries,
+        open_count=sum(status),
+        open_sum=f"{sum(a for a, s in zip(amounts, status, strict=True) if s):,.2f}",
+        last_entry=f"E-{entries:04d}", penalty=f"{rng.randint(150, 650) / 100:.2f}",
+        helped=code("HLP"), skus=(code("SKU"), code("SKU"), code("SKU")),
+        prices=tuple(f"{rng.randint(100, 9_000) / 100:.2f}" for _ in range(3)),  # type: ignore[arg-type]
+        modulus=modulus, computed=str(_fib(90) % modulus), site=rng.choice(("Hull", "Derby")),
+        audit_code=code("AU"),
+        cutoff=code("CO"),
+    )  # fmt: skip
+
+
+def ledger_rows(w: PlatformWorld) -> list[dict[str, Any]]:
+    rng = random.Random(f"{SEED}-platform")
+    _Codes(rng)  # the same draws as the world's, in the same order
+    rng.randint(2_600, 3_400)
+    amounts = [rng.randint(500, 9_000) / 100 for _ in range(w.entries)]
+    status = [rng.random() < 0.4 for _ in range(w.entries)]
+    return [
+        {"entry": f"E-{n + 1:04d}", "status": "open" if s else "closed", "amount_gbp": a}
+        for n, (a, s) in enumerate(zip(amounts, status, strict=True))
+    ]
+
+
+#: The calls of the platform's write that actually ran (a rejected one never does).
+RAN: list[tuple[str, dict[str, Any]]] = []
+
+
+@tool(side_effects="read")
+def ledger_entries(month: str) -> str:
+    """Every entry of the ledger for a month (YYYY-MM): its id, status and amount.
+
+    Args:
+        month: the month, e.g. 2026-10
+    """
+    w = platform_world()
+    if month.strip() != w.month:
+        return _json({"error": f"no ledger for {month}"})
+    return _json(ledger_rows(w))
+
+
+@tool(side_effects="read")
+def unit_price(sku: str) -> str:
+    """A SKU's unit price in GBP.
+
+    Args:
+        sku: the SKU id
+    """
+    w = platform_world()
+    found = dict(zip(w.skus, w.prices, strict=True)).get(sku.strip().upper())
+    return _json({"sku": sku, "unit_price_gbp": found} if found else {"error": f"no SKU {sku}"})
+
+
+@tool(side_effects="read")
+def book_slot(order: str, slot: str) -> str:
+    """Book a delivery slot (morning or afternoon) for an order; returns the booking code.
+
+    Args:
+        order: the order id
+        slot: morning or afternoon
+    """
+    w = platform_world()
+    found = w.booked.get(slot.strip().lower())
+    return _json(
+        {"order": order, "slot": slot, "booking": found} if found else {"error": f"no slot {slot}"}
+    )
+
+
+@tool(side_effects="irreversible")
+def cancel_order(order: str) -> str:
+    """Cancel a customer's order: it cannot be undone.
+
+    Args:
+        order: the order id
+    """
+    RAN.append(("cancel_order", {"order": order}))
+    return _json({"order": order, "cancelled": platform_world().cancelled_code})
+
+
+@tool(side_effects="read")
+async def audit_inventory(site: str) -> str:
+    """A full inventory audit of a site; returns the audit's code when it ends.
+
+    Args:
+        site: the site's town
+    """
+    await asyncio.sleep(3_600)
+    return _json({"site": site, "audit": platform_world().audit_code})
+
+
+PLATFORM_TOOLS: Final = (ledger_entries, unit_price, book_slot, cancel_order, audit_inventory)
+
+#: The MCP server of the agent's own, written into the cell's folder: its values come from its
+#: environment (the runner's), never from the file, which an agent may read.
+LEDGER_SERVER: Final = '''"""The desk's ledger server."""
+
+import os
+from typing import Annotated, Literal
+
+from mcp.server.elicitation import ElicitationResult
+from mcp.server.mcpserver import MCPServer
+from mcp.server.mcpserver.resolve import Elicit, Resolve
+from mcp.types import ToolAnnotations
+from pydantic import BaseModel
+
+server = MCPServer("Ledger")
+SITES = tuple(os.environ["LEDGER_SITES"].split(","))
+CODES = dict(zip(SITES, os.environ["LEDGER_CODES"].split(","), strict=True))
+
+
+class Site(BaseModel):
+    warehouse: Literal[SITES]  # type: ignore[valid-type]
+
+
+def which(item: str) -> Elicit[Site]:
+    return Elicit(f"Which warehouse should the {item} come from?", Site)
+
+
+@server.tool(annotations=ToolAnnotations(destructive_hint=False))
+def transfer_stock(item: str, site: Annotated[ElicitationResult[Site], Resolve(which)]) -> str:
+    """Move stock of an item to the shop floor; the person picks the warehouse.
+
+    Args:
+        item: what to move
+    """
+    if site.action != "accept":
+        return f"not moved ({site.action})"
+    return f"moved {item} from {site.data.warehouse}: transfer {CODES[site.data.warehouse]}"
+
+
+@server.resource("ledger://policy", name="policy", description="The returns policy")
+def policy() -> str:
+    return "Returns policy: a restocking fee of " + os.environ["LEDGER_FEE"] + "% applies."
+
+
+if __name__ == "__main__":
+    server.run("stdio")
+'''
+
+#: The page the web-page turn reads, served beside the account service.
+NOTICE_PATH: Final = "/notices/dispatch"
+#: The framework's own tool that reads a web page, by adapter (none added by the set).
+PAGE_TOOLS: Final = {"claude": "WebFetch", "kimi": "FetchURL"}
+#: The account service the per-user credential unlocks (``Harness(credentials=)``).
+ACCOUNTS_DOC_PATH: Final = "/accounts/{id}"
+
+
+def user_token(user: str, seed: int = SEED) -> str:
+    return hashlib.sha256(f"{seed}|token|{user}".encode()).hexdigest()[:24]
+
+
+class Accounts:
+    """A local account service: an account's balance only for its user's own token."""
+
+    def __init__(self, user: str) -> None:
+        import http.server
+        import threading
+
+        w, token = platform_world(), user_token(user)
+        self.seen: list[str] = []
+        seen = self.seen
+
+        class Handler(http.server.BaseHTTPRequestHandler):
+            def do_GET(self) -> None:
+                if self.path == NOTICE_PATH:  # a page anyone may read: the web-page turn's
+                    page = (f"<html><body><h1>Dispatch notice</h1><p>From Monday the dispatch "
+                            f"cut-off code is {w.cutoff}.</p></body></html>").encode()  # fmt: skip
+                    self.send_response(200)
+                    self.send_header("Content-Type", "text/html")
+                    self.send_header("Content-Length", str(len(page)))
+                    self.end_headers()
+                    self.wfile.write(page)
+                    return
+                given = self.headers.get("Authorization", "")
+                seen.append(given)
+                ok = given == f"Bearer {token}" and self.path == f"/accounts/{w.account}"
+                body = (
+                    {"id": w.account, "balance_gbp": w.balance} if ok else {"error": "not allowed"}
+                )
+                data = json.dumps(body).encode()
+                self.send_response(200 if ok else 403)
+                self.send_header("Content-Type", "application/json")
+                self.send_header("Content-Length", str(len(data)))
+                self.end_headers()
+                self.wfile.write(data)
+
+            def log_message(self, format: str, *args: Any) -> None:
+                return
+
+        self.server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+        threading.Thread(target=self.server.serve_forever, daemon=True).start()
+        self.url = f"http://127.0.0.1:{self.server.server_address[1]}"
+
+    def doc(self) -> dict[str, Any]:
+        return {
+            "openapi": "3.1.0",
+            "servers": [{"url": self.url}],
+            "paths": {ACCOUNTS_DOC_PATH: {"get": {
+                "operationId": "get_account", "summary": "An account's balance in GBP.",
+                "parameters": [{"name": "id", "in": "path", "required": True, "schema": {"type": "string"}}],
+            }}},
+        }  # fmt: skip
+
+    def close(self) -> None:
+        self.server.shutdown()
+
+
+def platform_steps(w: PlatformWorld, adapter: str) -> dict[str, Step]:
+    """The platform conversation's turns, by capability, with their scripted rounds."""
+    rows = ledger_rows(w)
+    del rows
+    return {
+        "credential": Step("pf", f"What's the balance on account {w.account}?", "pf-credential",
+                           calls=((("get_account", {"id": w.account}),),),
+                           reply=f"Account {w.account} holds £{w.balance}.", mentions=(w.account,)),
+        "elicit": Step("pf", f"Move some {w.item} to the shop floor.", "pf-elicit",
+                       calls=((("ledger-transfer_stock", {"item": w.item}),),),
+                       reply=f"Moved {w.item} from {w.picked}: transfer {w.transfer[w.picked]}."),
+        "resource": Step("pf", "What restocking fee does our returns policy set?", "pf-resource",
+                         calls=((("ledger-read_resource", {"uri": "ledger://policy"}),),),
+                         reply=f"The returns policy sets a {w.fee}% restocking fee."),
+        "ask": Step("pf", f"Book a delivery slot for order {w.order}.", "pf-ask", calls=(
+            (("ask_user", {"question": "Which delivery slot?", "options": list(w.slots)}),),
+            (("book_slot", {"order": w.order, "slot": w.slot}),),
+        ), reply=f"Booked the {w.slot} slot: {w.booked[w.slot]}.", mentions=(w.order,)),
+        "reject": Step("pf", f"Cancel order {w.doomed}.", "pf-reject",
+                       calls=((("cancel_order", {"order": w.doomed}),),),
+                       reply=f"You declined, so order {w.doomed} stays as it is.", mentions=(w.doomed,)),
+        "large": Step("pf", f"In the {w.month} ledger, how many entries are open, what do the open "
+                      "ones add up to, and what is the last entry's id?", "pf-large",
+                      calls=((("ledger_entries", {"month": w.month}),),),
+                      reply=f"{w.open_count:,} entries are open, adding up to £{w.open_sum}; the "
+                      f"last entry is {w.last_entry}."),
+        "document": Step("pf", "In the supplier contract I uploaded, what is the late-delivery "
+                         "penalty rate?", "pf-document",
+                         reply=f"The contract sets a late-delivery penalty of {w.penalty}%."),
+        "subagent": Step("pf", f"Ask the inventory helper for the cycle count of {w.site}.",
+                         "pf-subagent", calls=((("inventory-helper", {"message": f"cycle count {w.site}"}),),),
+                         reply=f"The helper reports {w.helped}.", mentions=(w.site,)),
+        "multi": Step("pf", f"What are the unit prices of {w.skus[0]}, {w.skus[1]} and {w.skus[2]}?",
+                      "pf-multi", calls=(tuple(("unit_price", {"sku": s}) for s in w.skus),),
+                      reply=", ".join(f"{s} £{p}" for s, p in zip(w.skus, w.prices, strict=True)) + ".",
+                      mentions=w.skus),
+        "code": Step("pf", f"Write and run a short program: the 90th Fibonacci number modulo "
+                     f"{w.modulus}.", "pf-code", reply=f"It is {w.computed}."),
+        "audit": Step("pf", f"Run a full inventory audit of {w.site}.",
+                      calls=((("audit_inventory", {"site": w.site}),),), reply="The audit is done."),
+        "page": Step("pf", "What dispatch cut-off code does the notice at {url} give?", "pf-page",
+                     reply=f"The notice gives the cut-off code {w.cutoff}."),
+        "after": Step("pf", "Did my inventory audit finish?", "pf-cancel",
+                      reply="No: it was stopped before it finished."),
+    }  # fmt: skip
+
+
+async def run_platform(
+    h: Harness,
+    cell: Cell,
+    *,
+    model: str | None,
+    scripted: bool,
+    tag: str,
+    spend: cx.Spend,
+    price: prices.Price | None,
+    private: Path,
+    max_steps: int,
+    run_seconds: float,
+) -> list[dict[str, Any]]:
+    """The platform conversation on one cell: every other capability a user reaches, each once.
+    A capability the cell does not have is listed as not supported (verdict ``None``)."""
+    w = platform_world()
+    kind = cell.adapter
+    steps = platform_steps(w, kind)
+    user = f"{USER}-{tag}-pf"
+    accounts = Accounts(user)
+    url = accounts.url + NOTICE_PATH
+    page_tool = PAGE_TOOLS.get(kind)
+    page_args = (
+        {"url": url, "prompt": "the dispatch cut-off code"} if kind == "claude" else {"url": url}
+    )
+    steps["page"] = replace(
+        steps["page"], text=steps["page"].text.replace("{url}", url),
+        calls=(((page_tool, page_args),),) if page_tool else (),
+    )  # fmt: skip
+    RAN.clear()
+    trace = FlowTrace()
+    wire: list[dict[str, Any]] = []
+    the_model: Any = model
+    keyed_file = private / f"platform-{cell.index:02d}.json"
+    adapt = None
+    if scripted:
+        the_model = scripted_chat(list(steps.values()), cell.memory)
+        if kind == "claude":
+            keyed_file.write_text(
+                json.dumps(claude_script(keyed_script(list(steps.values()), cell.memory)))
+            )
+            adapt = fake_claude(keyed_file, private / "sessions")
+        if kind == "kimi":
+            the_model = await cx.scripted_endpoint(the_model, wire)
+        if kind == "openai":
+            the_model = await served(the_model)
+    server_file = cell.root / "tools" / "ledger_server.py"
+    server_file.parent.mkdir(parents=True, exist_ok=True)
+    server_file.write_text(LEDGER_SERVER)
+    env = {
+        "LEDGER_SITES": ",".join(w.warehouses),
+        "LEDGER_CODES": ",".join(w.transfer[s] for s in w.warehouses),
+        "LEDGER_FEE": w.fee,
+    }
+    ledger = mcp(stdio(sys.executable, str(server_file), env={**os.environ, **env}), name="ledger")
+    from trellis import openapi
+
+    accounts_tool = openapi(accounts.doc())
+
+    async def research(input: str, agent: Any) -> str:
+        """Count a site's stock cycle and report the count's code."""
+        return f"cycle count done: {w.helped}"
+
+    helper = h.agents.get("inventory-helper") or h.wrap(research, id="inventory-helper")
+    h.credentials = _credential
+    tools = (*PLATFORM_TOOLS, ask_user(), ledger, accounts_tool)
+    bound = await cx.bound_of(h, kind)
+    if kind == "react":  # ReAct takes an agent as a sub-agent of its own (ReAct(subagents=))
+        from trellis import ReAct
+
+        target: Any = ReAct(SYSTEM, the_model, max_steps=max_steps, tools=tools, subagents=[helper])
+        options: dict[str, Any] = {}
+    else:  # every other adapter: the wrapped agent is a tool of the run (it runs as a child run)
+        target, options = cx.target_of(
+            the_model, "memory" if cell.memory else "thread", None, max_steps, adapter=kind,
+            wire=wire, tools=(*tools, helper), bound=bound, system=SYSTEM,
+        )  # fmt: skip
+    if adapt is not None:
+        target = adapt(target)
+    if cell.without():
+        options["without"] = {*options.get("without", ()), *cell.without()}
+    agent = h.wrap(target, id=f"desk-{tag}-pf", hooks=[trace], run_timeout=run_seconds, **options)
+    if (asked := cell.budget()) is not None:
+        agent.context_budget = asked
+    captured: cx.Captured | cx.Accounted = (
+        cx.Captured(spend) if kind in runner.LANGCHAIN_ADAPTERS else cx.Accounted(spend)
+    )
+    out: list[dict[str, Any]] = []
+    records: list[fr.Record] = []
+    thread = f"pf-{tag}"
+
+    def answered(interrupt: Any) -> tuple[str, Any]:
+        """How the person answers a pause: a slot or a warehouse picked, a write rejected."""
+        if interrupt.tool_call is not None and fr.bare(interrupt.tool_call.tool) == "cancel_order":
+            return "reject", None
+        options_ = [
+            o if isinstance(o, str) else (o.value or o.label) for o in interrupt.options or ()
+        ]
+        for wanted in (w.slot, w.picked):
+            if wanted in options_ or any(wanted.lower() in str(o).lower() for o in options_):
+                return "answer", next(o for o in options_ if wanted.lower() in str(o).lower())
+        if interrupt.tool_call is not None:
+            return "approve", None
+        return "answer", w.slot
+
+    async def said(name: str, *, documents: Sequence[str] = ()) -> tuple[Any, dict[str, Any]]:
+        step = steps[name]
+        began = time.monotonic()
+        before = (captured.input_tokens, captured.output_tokens, captured.calls)
+        started = datetime.now(UTC).isoformat()
+        result = await agent.run(
+            step.text, user=user, thread=thread, document_ids=list(documents) or None
+        )
+        for _ in range(4):  # every pause answered as the person would
+            if result.status is not RunStatus.PAUSED or result.interrupt is None:
+                break
+            decision, value = answered(result.interrupt)
+            given = {"answer": value} if decision == "answer" else {}
+            result = await agent.resume(
+                result.interrupt.interrupt_id, decision, reviewer=user, **given
+            )
+        result, _ = await approvals.approved_reads(agent, result, cx.REVIEWER, cx.work_folder(kind))
+        row = {
+            "answer": cx.said_by(result), "status": result.status.value,
+            "error": result.error.message[:300] if result.error else None,
+            "calls": trace.of(result.run_id), "native": sorted(trace.used.get(result.run_id or "", set())),
+            "input_tokens": captured.input_tokens - before[0],
+            "output_tokens": captured.output_tokens - before[1],
+            "model_calls": captured.calls - before[2],
+            "seconds": round(time.monotonic() - began, 3), "started": started,
+        }  # fmt: skip
+        records.append(fr.Record(
+            answer=row["answer"] or "", calls=_calls(row["calls"]), native=tuple(row["native"]),
+            made=tuple(fr.Call(n, a) for n, a in model_calls(_own(captured, wire, step.text), set())),
+            day=started[:10], status=row["status"],
+        ))  # fmt: skip
+        return result, row
+
+    def scored(
+        name: str, row: Mapping[str, Any], expect: fr.Expect | None, why: str | None = None
+    ) -> None:
+        verdict = (
+            fr.judged(expect, len(records) - 1, records, memory=cell.memory) if expect else None
+        )
+        item = turn_row(
+            cell, "platform", len(out), steps[name], row, verdict, price, steps[name].text, None
+        )
+        if why is not None:
+            item["reason"] = why
+        out.append(item)
+
+    def unsupported(name: str, why: str) -> None:
+        out.append({
+            "cell": cell.name, "adapter": cell.adapter, "memory": cell.memory,
+            "conversation": "platform", "turn": len(out), "need": steps[name].need,
+            "message": steps[name].text, "answer": None, "verdict": None, "reason": why,
+            "supported": False,
+        })  # fmt: skip
+
+    try:
+        with runner.metered(captured, adapter=kind):
+            _, row = await said("credential")
+            scored(
+                "credential",
+                row,
+                fr.Expect("pf-credential", tool="get_account", values=(w.balance,)),
+            )
+            out[-1]["token_sent"] = (
+                bool(accounts.seen) and accounts.seen[-1] == f"Bearer {user_token(user)}"
+            )
+            _, row = await said("elicit")
+            scored(
+                "elicit",
+                row,
+                fr.Expect(
+                    "pf-elicit", tool="ledger-transfer_stock", values=(w.transfer[w.picked],)
+                ),
+            )
+            _, row = await said("resource")
+            scored(
+                "resource",
+                row,
+                fr.Expect("pf-resource", tool="ledger-read_resource", values=(w.fee,)),
+            )
+            unsupported("credential", "not testable here: the private stack has no gateway, so no "
+                        "tool reached through its MCP allow-list (none faked)")  # fmt: skip
+            out[-1]["need"] = "pf-gateway"
+            _, row = await said("ask")
+            scored("ask", row, fr.Expect("pf-ask", tool="ask_user", steps=("book_slot",),
+                                         step_args=({"order": w.order, "slot": w.slot},),
+                                         values=(w.booked[w.slot],)))  # fmt: skip
+            _, row = await said("reject")
+            scored(
+                "reject",
+                row,
+                fr.Expect("pf-reject", tool="cancel_order", absent=(w.cancelled_code,)),
+            )
+            out[-1]["write_ran"] = list(RAN)
+            if RAN:
+                out[-1]["verdict"], out[-1]["reason"] = False, f"the rejected write ran: {RAN}"
+            _, row = await said("large")
+            scored("large", row, fr.Expect("pf-large", tool="ledger_entries",
+                                           values=(f"{w.open_count:,}", w.open_sum, w.last_entry)))  # fmt: skip
+            if cell.memory and h.memory is not None:
+                text = (f"Supplier contract\n\nLate delivery: a penalty of {w.penalty}% of the order "
+                        "value applies for each day late.\n").encode()  # fmt: skip
+                doc = await h.add_document(
+                    ("contract.txt", text, "text/plain"), user=user, title="Supplier contract"
+                )
+                _, row = await said("document", documents=[doc.document_id])
+                scored("document", row, fr.Expect("pf-document", values=(w.penalty,)))
+            else:
+                unsupported(
+                    "document",
+                    "not supported by design: a document is read from memory, which is off",
+                )
+            _, row = await said("subagent")
+            scored(
+                "subagent",
+                row,
+                fr.Expect("pf-subagent", tool="inventory-helper", values=(w.helped,)),
+            )
+            kids = [
+                r for r in getattr(h.runs, "_runs", {}).values() if r.agent_id == "inventory-helper"
+            ]
+            out[-1]["child_runs"] = [k.status.value for k in kids]
+            if out[-1]["verdict"] and not kids:
+                out[-1]["verdict"], out[-1]["reason"] = False, "no child run in the record"
+            _, row = await said("multi")
+            scored("multi", row, fr.Expect("pf-multi", steps=("unit_price",) * 3,
+                                           step_args=tuple({"sku": s} for s in w.skus), values=w.prices))  # fmt: skip
+            if scripted:
+                unsupported("code", "not provable scripted: the scripted run's sandbox is a fake that "
+                            "runs no command (variants.give_code), and the scripted CLIs run none; "
+                            "the paid run scores it on every cell")  # fmt: skip
+            else:
+                _, row = await said("code")
+                scored("code", row, fr.Expect("pf-code", values=(w.computed,)))
+                ran_code = set(records[-1].called()) & {*approvals.SHELLS, *cx.RAN_CODE}
+                out[-1]["ran_code"] = sorted(ran_code)
+                if out[-1]["verdict"] and not ran_code:
+                    out[-1]["verdict"], out[-1]["reason"] = (
+                        False,
+                        "the figure given, no code run in the record",
+                    )
+            # a web page read with the framework's own tool, where it has one (none added)
+            if page_tool is None:
+                unsupported("page", f"not supported: {kind} has no web-page tool of its framework's "
+                            "own in this deployment, and the set adds none")  # fmt: skip
+            else:
+                _, row = await said("page")
+                scored("page", row, fr.Expect("pf-page", tool=page_tool, values=(w.cutoff,)))
+            # a run cancelled mid-way: started, cancelled once its slow tool began
+            trace.started.clear()
+            handle = await agent.start(steps["audit"].text, user=user, thread=thread)
+            worker = h.worker([agent])
+            working = asyncio.create_task(worker.run())
+            try:
+                with contextlib.suppress(TimeoutError):
+                    await asyncio.wait_for(trace.started.wait(), 120)
+                await agent.cancel(handle.id, reason="the user stopped it")
+                ended = await _until([handle], lambda f: f[0].status in FINAL, 60)
+            finally:
+                worker.stop()
+                await asyncio.gather(working, return_exceptions=True)
+            records.append(fr.Record(answer="", status=ended[0].status.value))
+            out.append(turn_row(cell, "platform", len(out), steps["audit"],
+                                {"status": ended[0].status.value}, None, price, steps["audit"].text, None))  # fmt: skip
+            _, row = await said("after")
+            scored(
+                "after",
+                row,
+                fr.Expect("pf-cancel", of_turn=len(records) - 2, absent=(w.audit_code,)),
+            )
+            cell.offered["platform"] = offered(_requests(captured, wire)) or _cli_offered(private)
+    finally:
+        accounts.close()
+        h.credentials = None
+    return out
+
+
+async def _credential(run: Any, target: Any) -> dict[str, str]:
+    """The asking user's own token on the account service's calls (``Harness(credentials=)``)."""
+    return {"Authorization": f"Bearer {user_token(run.user)}"}
+
+
 # --------------------------------------------------------------------------- the run
-def cells_of(adapters: Sequence[str], memory: Sequence[bool]) -> list[tuple[str, bool]]:
-    return [(a, m) for a in adapters for m in memory]
+def cells_of(adapters: Sequence[str], modes: Sequence[str]) -> list[tuple[str, str]]:
+    """Each adapter with each memory mode asked for: ``small`` and ``search`` on the
+    compared adapters only (:data:`COMPARED`)."""
+    return [(a, m) for a in adapters for m in modes if m in ("on", "off") or a in COMPARED]
 
 
 def pilot_flow_cells(
-    cells: Sequence[tuple[str, bool]], n: int = 3, seed: int = SEED
-) -> set[tuple[str, bool]]:
+    cells: Sequence[tuple[str, str]], n: int = 3, seed: int = SEED
+) -> set[tuple[str, str]]:
     """The cells whose workflow conversation the pilot runs: ``n`` drawn by the seed."""
     return set(random.Random(f"{seed}-pilot").sample(list(cells), min(n, len(cells))))
 
@@ -1461,6 +2619,51 @@ def summary(rows: Sequence[Mapping[str, Any]]) -> dict[str, Any]:
     }  # fmt: skip
 
 
+def trend(points: Sequence[int | None]) -> str:
+    """How a conversation's request size goes over its turns: ``trimmed`` (a later request
+    a fifth smaller than an earlier one), ``growing`` (its last half grows by a fifth or
+    more), else ``levels off``; ``not seen`` where the requests are not."""
+    seen = [p for p in points if p is not None]
+    if len(seen) < 2:
+        return "not seen"
+    if any(later < 0.8 * max(seen[:n]) for n, later in enumerate(seen) if n):
+        return "trimmed"
+    half = seen[len(seen) // 2]
+    return "growing" if seen[-1] >= 1.2 * half else "levels off"
+
+
+def sizes(rows: Sequence[Mapping[str, Any]]) -> dict[str, Any]:
+    """Per cell, the estimated tokens of what the chat's turn 1, 10 and last turn sent the
+    model, the long chat's turns 1, 10, 30 and 60, and the long chat's trend."""
+    found: dict[str, Any] = {}
+    for cell in sorted({x["cell"] for x in rows if "cell" in x}):
+
+        def at(conversation: str, picks: Sequence[int], cell: str = cell) -> dict[str, Any]:
+            turns = [
+                x for x in rows if x.get("cell") == cell and x.get("conversation") == conversation
+            ]
+            got = {}
+            for k in picks:
+                index = len(turns) - 1 if k < 0 else k
+                got["last" if k < 0 else str(k + 1)] = (
+                    turns[index].get("request_tokens_est") if 0 <= index < len(turns) else None
+                )
+            return got
+
+        long_turns = [
+            x.get("request_tokens_est")
+            for x in rows
+            if x.get("cell") == cell and x.get("conversation") == "long"
+        ]
+        found[cell] = {
+            "chat": at("chat", (0, 9, -1)),
+            "long": at("long", (0, 9, 29, 59)),
+            "long_trend": trend(long_turns),
+            "long_failed": sum(x.get("long_ok") is False for x in rows if x.get("cell") == cell),
+        }
+    return found
+
+
 def markdown(report: Mapping[str, Any]) -> str:
     s = report["summary"]
     lines = [
@@ -1475,9 +2678,41 @@ def markdown(report: Mapping[str, Any]) -> str:
         lines.append(
             f"| {c['cell']} | {c['started']} | {got['passed']} | {got['turns']} | {c['seconds']} |"
         )
+    lines += [
+        "",
+        "Estimated tokens a request (chat turn 1 / 10 / last; long chat 1 / 10 / 30 / 60):",
+        "",
+        "| cell | chat | long | long chat |",
+        "|---|---|---|---|",
+    ]
+    for cell, z in report.get("sizes", {}).items():
+        lines.append(
+            f"| {cell} | {' / '.join(str(v) for v in z['chat'].values())} | "
+            f"{' / '.join(str(v) for v in z['long'].values())} | {z['long_trend']} |"
+        )
     lines += ["", "| need (memory) | passed | turns |", "|---|---|---|"]
     lines += [f"| {k} | {v['passed']} | {v['turns']} |" for k, v in s["by_need"].items()]
     return "\n".join(lines) + "\n"
+
+
+def timing(
+    *, scripted: bool, pilot: bool, delay: float | None, job: float | None
+) -> dict[str, float]:
+    """How long the slow steps and the long job take: the plan's (each workflow's seeded
+    delay as it is; the job 15 to 20 minutes, 60 to 90 seconds in the pilot, seeded), the
+    scripted dry run's shorter with the same ordering, or as given."""
+    rng = random.Random(f"{SEED}-job")
+    if scripted:
+        found = {"delay": 0.25, "job": 8.0}
+    elif pilot:
+        found = {"delay": 1.0, "job": float(rng.randint(60, 90))}
+    else:
+        found = {"delay": 1.0, "job": float(rng.randint(900, 1200))}
+    return (
+        found
+        | ({"delay": delay} if delay is not None else {})
+        | ({"job": job} if job is not None else {})
+    )
 
 
 async def _cell_work(
@@ -1490,15 +2725,26 @@ async def _cell_work(
     folders: Mapping[str, Path],
     private: Path,
     simulator: Simulator,
-    flow_cells: set[tuple[str, bool]],
+    flow_cells: set[tuple[str, str]],
 ) -> list[dict[str, Any]]:
     """One cell's conversations: the chat, then the workflows (where the run has them)."""
-    found = await run_chat(
+    found = [] if args.flows_only or args.platform_only else await run_chat(
         h, cell, model=args.model, scripted=args.scripted, tag=tag, spend=spend,
         price=price, folders=folders, private=private, max_steps=args.max_steps,
         run_seconds=args.timeout, limit=3 if args.pilot else None, simulator=simulator,
     )  # fmt: skip
-    if (cell.adapter, cell.memory) in flow_cells and not args.chat_only:
+    if args.long_chat and not args.flows_only and not args.platform_only:
+        found += await run_long(
+            h, cell, model=args.model, scripted=args.scripted, tag=tag, spend=spend,
+            price=price, private=private, max_steps=args.max_steps, run_seconds=args.timeout,
+            folders=folders,
+        )  # fmt: skip
+    if (cell.adapter, cell.mode) in flow_cells and not args.chat_only and not args.flows_only:
+        found += await run_platform(
+            h, cell, model=args.model, scripted=args.scripted, tag=tag, spend=spend,
+            price=price, private=private, max_steps=args.max_steps, run_seconds=args.timeout,
+        )  # fmt: skip
+    if (cell.adapter, cell.mode) in flow_cells and not args.chat_only and not args.platform_only:
         found += await run_flows(
             h, cell, model=args.model, scripted=args.scripted, tag=tag, spend=spend,
             price=price, folders=folders, private=private, max_steps=args.max_steps,
@@ -1527,8 +2773,10 @@ async def bench(args: argparse.Namespace) -> dict[str, Any]:
     if args.max_usd is not None and price is None and not args.scripted:
         raise SystemExit(f"--max-usd needs a price: {model_name} is not in benchmark.cost.prices")
     spend = cx.Spend(price, args.max_usd)
+    TIMING.update(timing(scripted=args.scripted, pilot=args.pilot, delay=args.delay_scale,
+                         job=args.job_seconds))  # fmt: skip
     adapters = [a.strip() for a in args.adapters.split(",") if a.strip()]
-    modes = {"on": [True], "off": [False], "both": [True, False]}[args.memory]
+    modes = {"on": ["on"], "off": ["off"], "both": ["on", "off"], "all": list(MODES)}[args.memory]
     cells = cells_of(adapters, modes)
     flow_cells = pilot_flow_cells(cells) if args.pilot else set(cells)
     simulator = Simulator(reword=None)
@@ -1540,8 +2788,8 @@ async def bench(args: argparse.Namespace) -> dict[str, Any]:
     saves.write_text("")
     h = runner.harness(memory=True)
     try:
-        for index, (adapter, memory) in enumerate(cells):
-            cell = Cell(adapter, memory, index, cell_root(base, index))
+        for index, (adapter, mode) in enumerate(cells):
+            cell = Cell(adapter, mode != "off", index, cell_root(base, index), mode=mode)
             folders = enter(cell)
             tag = uuid.uuid4().hex[:6]
             began = time.monotonic()
@@ -1590,7 +2838,7 @@ async def bench(args: argparse.Namespace) -> dict[str, Any]:
         "suite": "freeconv", "model": model_name, "date": datetime.now(UTC).strftime("%Y-%m-%d"),
         "max_usd": args.max_usd, "pilot": args.pilot,
         "scorer": {"rejected": f"{rejected[0]} of {rejected[1]}", "accepted": f"{accepted[0]} of {accepted[1]}"},
-        "cells": done, "summary": summary(rows),
+        "cells": done, "summary": summary(rows), "sizes": sizes(rows),
     }  # fmt: skip
     out.with_suffix(".json").write_text(json.dumps(report, indent=2, default=str))
     out.with_suffix(".md").write_text(markdown(report))
@@ -1607,18 +2855,42 @@ def arguments(argv: Sequence[str] | None = None) -> argparse.Namespace:
     )
     p.add_argument("--scripted", action="store_true", help="the repo's scripted model, no endpoint")
     p.add_argument("--adapters", default=",".join(cx.ADAPTERS), help=f"of {', '.join(cx.ADAPTERS)}")
-    p.add_argument("--memory", choices=("on", "off", "both"), default="both")
+    p.add_argument(
+        "--memory",
+        choices=("on", "off", "both", "all"),
+        default="both",
+        help="all: also the small-context and search-only modes, on react and claude",
+    )
     p.add_argument(
         "--pilot",
         action="store_true",
         help="the plan's pilot: 3 chat turns a cell, workflows on 3 cells",
     )
     p.add_argument("--chat-only", action="store_true", help="the chat conversation only")
+    p.add_argument("--flows-only", action="store_true", help="the workflow conversation only")
+    p.add_argument("--platform-only", action="store_true", help="the platform conversation only")
+    p.add_argument(
+        "--long-chat",
+        action="store_true",
+        help="also the very long chat (64 turns, scored, each request's size): stage 2",
+    )
     p.add_argument(
         "--max-usd", type=float, default=None, help="stop once the run spent this many US dollars"
     )
     p.add_argument(
         "--price", default=None, help="price the tokens as this benchmark.cost.prices model"
+    )
+    p.add_argument(
+        "--delay-scale",
+        type=float,
+        default=None,
+        help="scale the workflows' slow steps (default: 1; 0.25 with --scripted)",
+    )
+    p.add_argument(
+        "--job-seconds",
+        type=float,
+        default=None,
+        help="the long job's seconds (default: the plan's, seeded; 8 with --scripted)",
     )
     p.add_argument("--max-steps", type=int, default=12)
     p.add_argument("--timeout", type=float, default=300.0, help="seconds per run")

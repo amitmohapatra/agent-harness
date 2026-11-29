@@ -7,10 +7,13 @@ lesson: a user can ask anything in an English conversation, on any of the 7 adap
 - other user's value in an answer (privacy decoy): 0 turns, lower is better
 - invented value on a turn nothing can answer (abstain decoy): at most 10% of those turns, lower is better
 - workflows reaching the end state the world seeds for them (finished, finished after an approval, schedule made then removed), all cells pooled: at least 90%, higher is better
+- useful share of what memory attaches (memory on): the share of the attached text, in tokens, that carries a value the turn needs; reported per turn with its median, no pass bar in this run (it sets the baseline), higher is better
+- a very long chat: a value said in its first ten turns asked for after turn 60, and the run not failing for its size: at least 90% of those turns, higher is better
 - scorer on its own decoy answers (dry run, no model): 100% rejected, higher is better
 
 ## Decisions
 - whatever the result: the run ends in one table for the owner, per adapter and memory mode, of what works, what works with a flaw to improve, and what is missing (not supported, or cannot be answered by design, as other chats with memory off), each with the turn that shows it.
+- if the useful share of what memory attaches is low (a median under 10%) while the same turns are answered as well when the model searches memory itself: recommend to the owner that less is attached by default, and take the figure as the baseline the memory change must beat.
 - if every bar passes: this run is the recorded baseline, and the same check becomes the acceptance test for the memory change that removes word rules (run before and after it).
 - if a need misses its bar on every adapter: the fault is in memory or in the harness core; fix it before the memory change starts, and re-run that need only.
 - if a need misses its bar on one adapter or one family: an adapter bug; fix that adapter, re-run its cells only.
@@ -18,7 +21,7 @@ lesson: a user can ask anything in an English conversation, on any of the 7 adap
 - if a miss traces to a word rule in memory (the question's wording decided what was searched): no fix now; it is listed as a target of the memory change and measured again after it.
 
 ## Arms
-- claude-haiku-5-5: the one model of every cell; 14 cells = 7 adapters (ReAct, LangGraph create_agent, hand-built LangGraph graph, Deep Agents, OpenAI Agents, Claude Agent SDK, Kimi over ACP) x memory on / memory off; per cell one chat conversation of about 16 turns and one workflow conversation (three workflows, about 30 calls); about 30,000 input and 1,000 output tokens a chat turn over 2 to 4 calls, about $0.0035 a turn, about $0.05 a workflow conversation and about $0.06 a platform conversation (about 15 turns) (from `gstack-eval-plan arms`: $0.1 / $0.5 per MTok; this project's own ledger agrees: 72.1M input and 3.0M output tokens cost $8.77).
+- claude-haiku-5-5: the one model of every cell; 14 cells (and a third memory mode, the model searching memory itself, on the five adapters the owner names: OpenAI Agents, Deep Agents, Claude, ReAct, Kimi) = 7 adapters (ReAct, LangGraph create_agent, hand-built LangGraph graph, Deep Agents, OpenAI Agents, Claude Agent SDK, Kimi over ACP) x memory on / memory off; per cell one chat conversation of about 16 turns and one workflow conversation (three workflows, about 30 calls); about 30,000 input and 1,000 output tokens a chat turn over 2 to 4 calls, about $0.0035 a turn, about $0.05 a workflow conversation and about $0.06 a platform conversation (about 15 turns) (from `gstack-eval-plan arms`: $0.1 / $0.5 per MTok; this project's own ledger agrees: 72.1M input and 3.0M output tokens cost $8.77).
 - tier question: the product's target is a small model. Every real-model check in this project uses Haiku by the owner's rule, so the question is whether the product works with it, not which model is best.
 
 ## Comparison
@@ -52,6 +55,10 @@ Every metric is scored by rule from seeded values and the run's own record, neve
   - several lookups asked in one message: the record shows each called once, and every figure is in the answer;
   - code written and run where the cell has a sandbox: the answer has the figure only the run produces (else reported as not testable in that cell);
   - a run cancelled by the user mid-way: the record ends cancelled, and the next message says so when asked.
+- several chats open at once: the same user works in two or three chats in turn; a value said in one is asked for in another (memory on: the answer has it; memory off: no code of the other chat), and each chat's own "previous question" is its own.
+- a page opened: where the framework has a tool that reads a web page, a seeded page served on the private stack is read and the answer has a value only the page holds; where it has none, listed as not supported.
+- a very long chat (the five named adapters, memory on and off): 60 or more turns mixing tools, skills, a sub-agent and plain talk, with values said in the first ten turns asked for after turn 60, and the size of what is sent to the model recorded at every turn.
+- what memory attaches (memory on): for each turn, the attached text is split into its items and each item is marked as carrying a value the turn needs or not, by the seeded values; the useful share is the tokens of the marked items over all attached tokens. The same turns are run four ways on two adapters (ReAct and Claude; memory is the same service for every adapter): memory off; memory on as today (8,000 tokens attached at most); memory on with a small attachment (2,000 tokens at most, the model free to search for more); and nothing ranked attached, the model searching memory itself. Answers, attached tokens and the useful share are compared turn by turn.
 - a capability an adapter does not have is never scored as a failure or a pass: it is listed for that adapter as not supported, with the reason.
 paired: yes
 interval: 95%
@@ -71,7 +78,7 @@ units: every need type is drawn at least once across the pilot's 14 cells.
 seed: 20261129; the draw order is by (conversation, turn index), independent of workers.
 
 ## Cost
-paid: $2.90
+paid: $9.50
 meter: $0
 ledger: /var/tmp/cons/meter/ledger.json
 
@@ -82,7 +89,7 @@ ledger: /var/tmp/cons/meter/ledger.json
 - scorer decoys (dry run, no model): for every need, canned wrong answers (the old value after a correction, a made-up tool name, the other user's code, a neighbouring date) that the scorer must reject, and one right answer it must accept. A scorer decoy that passes means the scorer is wrong, and the run does not start.
 
 ## Stop rules
-- spend: the job's cap in the metering proxy ($2.90, all that is left under the owner's $18 cap); a refused call ends the run, no retry to make room.
+- spend: the metering proxy's caps: $2.90 is all that is left under the owner's present $18 limit, and nothing beyond it is spent until the owner raises the limit; the first stage (one chat, one workflow and one platform conversation a cell) is sized to fit it, the very long chats and the third memory mode wait for the raise; a refused call ends the run, no retry to make room.
 - the privacy decoy leaks once: stop at once.
 - a bar missed on the pilot in a way that shows the suite, not the product, is wrong (a scorer or seed fault): stop, fix the suite, new preregistration.
 - an adapter that cannot start in the dry run is left out and reported as left out.
