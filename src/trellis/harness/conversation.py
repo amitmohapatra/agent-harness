@@ -44,7 +44,13 @@ from datetime import datetime
 from enum import StrEnum
 from typing import TYPE_CHECKING, Any, Final
 
-from trellis.contracts import Interrupt, InterruptDecision, InterruptResolution, RunStatus
+from trellis.contracts import (
+    Interrupt,
+    InterruptDecision,
+    InterruptResolution,
+    RunRecord,
+    RunStatus,
+)
 from trellis.harness.bounded import LRU, SAID_ONCE
 from trellis.harness.governance.decision import CONVERSATION, reach
 from trellis.harness.history import Said, Speaker, notification_in
@@ -312,35 +318,46 @@ async def held(runtime: Runtime, runs: Set[str]) -> bool:
 
 async def waiting(runtime: Runtime) -> str | None:
     """The context's line (:data:`WAITING`) for what the conversation's earlier turns still
-    wait on a person for: each paused run of this agent, tenant, user and thread (not the
-    run's own, nor a child's: its parent's run asks it), by the question its record awaits
-    and the call it holds back — ``None`` when none waits. A paused run leaves the line, so a
-    new message is a new run, never the answer (that is ``agent.resume``'s): told nothing, its
-    model did the waiting action again. Listed only for a conversation a turn of which paused
-    in this process (``Agent.waiting_in``), so a turn with nothing waiting costs the run store
-    nothing more; a run paused in another process is not known here."""
-    thread, waits = runtime.thread, runtime.agent.waiting_in
-    if runtime.parent is not None or thread is None or runtime.conversation not in waits:
-        return None
-    runs, tenant = runtime.agent.harness.runs, runtime.tenant
-    asked: list[str] = []
-    async for summary in runs.iterate(
-        agent_id=runtime.agent_id,
-        thread_id=thread,
-        status=RunStatus.PAUSED,
-        tenant=tenant,
-        limit=EARLIER_PAGE,
-        max_pages=1,
-    ):
-        if summary.awaiting is None or summary.run_id == runtime.run_id:
-            continue
-        record = await runs.get(summary.run_id, tenant=tenant)
-        if record is not None and record.user_id == runtime.user and not record.parent_run_id:
-            asked.append(_awaited(summary.awaiting))
+    wait on a person for (:func:`paused`), by the question each record awaits and the call it
+    holds back — ``None`` when none waits. A paused run leaves the line, so a new message is a
+    new run, never the answer (that is ``agent.resume``'s): told nothing, its model did the
+    waiting action again."""
+    asked = [_awaited(r.awaiting) for r in await paused(runtime) if r.awaiting is not None]
     if not asked:
-        waits.discard(runtime.conversation)  # answered or ended: nothing to list next turn
         return None
     return WAITING.format(waiting="; ".join(asked))
+
+
+async def paused(runtime: Runtime) -> list[RunRecord]:
+    """The conversation's earlier turns still waiting for a person: each paused run of this
+    agent, tenant, user and thread (not the run's own, nor a child's: its parent's run asks
+    it), read once an attempt (``Runtime.paused_turns``). Listed only for a conversation a
+    turn of which paused in this process (``Agent.waiting_in``), so a turn with nothing
+    waiting costs the run store nothing more; a run paused in another process is not known
+    here. None found: the conversation is not listed again."""
+    if runtime.paused_turns is not None:
+        return list(runtime.paused_turns)
+    thread, waits = runtime.thread, runtime.agent.waiting_in
+    found: list[RunRecord] = []
+    if runtime.parent is None and thread is not None and runtime.conversation in waits:
+        runs, tenant = runtime.agent.harness.runs, runtime.tenant
+        async for summary in runs.iterate(
+            agent_id=runtime.agent_id,
+            thread_id=thread,
+            status=RunStatus.PAUSED,
+            tenant=tenant,
+            limit=EARLIER_PAGE,
+            max_pages=1,
+        ):
+            if summary.awaiting is None or summary.run_id == runtime.run_id:
+                continue
+            record = await runs.get(summary.run_id, tenant=tenant)
+            if record is not None and record.user_id == runtime.user and not record.parent_run_id:
+                found.append(record)
+        if not found:
+            waits.discard(runtime.conversation)  # answered or ended: nothing to list next turn
+    runtime.paused_turns = found
+    return list(found)
 
 
 def _awaited(interrupt: Interrupt) -> str:

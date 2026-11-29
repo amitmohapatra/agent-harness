@@ -184,6 +184,9 @@ class Runtime:
     #: the session the run's framework works in is the conversation's, kept for its next turn
     #: (``pipeline.keeps_sessions``): its first turn's as much as a continued one's
     session_kept: bool = False
+    #: the conversation's earlier turns still waiting for a person, as listed once an attempt
+    #: (``conversation.paused``; ``None``: not listed yet)
+    paused_turns: list[Any] | None = field(default=None, repr=False)
     #: the session the run's ending wrote for its conversation (``pipeline._history_kept``:
     #: rebased over one that moved on meanwhile), kept here for the next turn as written
     session_written: Any = field(default=None, repr=False)

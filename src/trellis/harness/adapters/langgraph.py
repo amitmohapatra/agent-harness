@@ -1077,6 +1077,12 @@ async def _turned(target: Any, native_input: Any, runtime: Any, thread: str) -> 
     state = await target.aget_state({"configurable": {"thread_id": thread}})
     values = state.values if isinstance(state.values, Mapping) else {}
     given = _answered(target, native_input, values)
+    # what the turn carries beyond the session (an earlier turn's, waiting for a person)
+    carried = getattr(runtime, "carried", None) or {}
+    taken = target.get_input_jsonschema().get("properties") or {}
+    extra = {k: v for k, v in carried.items() if v != values.get(k) and k in taken}
+    if extra and isinstance(given, dict):
+        given = {**given, **extra}
     held = values.get("messages") or []
     asked = given.get("messages") if isinstance(given, Mapping) else None
     if isinstance(asked, list) and any(getattr(m, "id", None) == CONTEXT_MESSAGE_ID for m in held):

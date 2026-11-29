@@ -751,12 +751,27 @@ async def _earlier_results(agent: Agent, runtime: Runtime, *, crashed: bool) -> 
         runtime.kept_from.setdefault(path, tool)
     if runtime.session_kept:  # the session holds the graph's state: none carried beside it
         reader = getattr(agent.adapter, "carried_in", None)
-        if runtime.continued and reader is not None:
-            runtime.carried = await reader(agent.target, runtime.replay.journal)
+        if reader is not None:
+            await _carried_in_session(agent, runtime, reader)
         return
     runtime.carried = agent.results.state(runtime.conversation)
     if carries(agent.target):
         runtime.carried = merged_state(runtime.carried, await _carried(agent, runtime))
+
+
+async def _carried_in_session(agent: Agent, runtime: Runtime, reader: Any) -> None:
+    """What a turn of a kept session starts carrying (``Runtime.carried``): the session's own
+    channels (``Adapter.carried_in``) — and, over them, those of each earlier turn of the
+    conversation still waiting for a person (``conversation.paused``), as it paused: a task it
+    started runs whatever the person decides, so the next turn lists it. Its messages come
+    when it ends (:func:`_rebased`)."""
+    if runtime.continued:
+        runtime.carried = await reader(agent.target, runtime.replay.journal)
+    for record in await conversation.paused(runtime):
+        if record.checkpoint:
+            artifacts = agent.harness.runs.artifacts
+            held = await Journal.read(record.checkpoint, artifacts, tenant=runtime.tenant)
+            runtime.carried = merged_state(runtime.carried, await reader(agent.target, held))
 
 
 async def _kept_state(agent: Agent, runtime: Runtime) -> None:
