@@ -19,6 +19,22 @@ is held whatever it looks like, as "1,985", "1985", "1.99 thousand" or "£2,024.
 states is still named. A date's, a clock time's, an id's and a version's digits back no figure
 of the answer, as before.
 
+### Fixed: Claude is no longer told a call beside a paused one waits for a person
+
+Claude sent three tool calls in one reply; the first needed a person's approval and paused
+the run, correctly answered "Waiting for a person's approval.". The two other calls of that
+reply were refused by the harness's `PreToolUse` hook with the same words, though nobody was
+asked about them and they needed no approval; the resumed session makes only the paused call
+again, so the model, still believing they waited for an approval, never made them and told
+the user to approve a step nobody was asked about. A call refused because the run is paused on
+another call — a sibling in the same reply, or one Claude makes answering the pause before the
+CLI ends its turn — is now told truthfully that it was not run because the run paused on
+another call, and to make it again when the run goes on
+(`tools.convert.claude.NOT_RUN`, one wording beside `WAITING`). The turn still stops there, the
+call still takes no step of the run and its cost is charged as before; a call that really
+waits on a person still reads "Waiting for a person's approval.". Claude only: on Kimi (ACP)
+a call reads those words only when it asks a person itself.
+
 ### Fixed: a read of a kept result is a step of the run; a graph built by hand gets the readers
 
 - **`read_file` and `query_result` calls are recorded** as the run's tool calls on every
