@@ -11,10 +11,10 @@ For a team with no agent framework: `ReAct(system_prompt, model)` returns a Deep
   general-purpose helper — is held, and offered by itself once the run shows a long task: its
   conversation has outgrown half the model's window.
 * **`ReAct` on Deep Agents, on purpose** — ask for a Deep Agents capability: `backend=` (file
-  tools), a sub-agent of its own (`subagents=`), `skills=`, `memory_files=`, `permissions=` —
+  tools), a sub-agent of its own (`subagents=`), `memory_files=`, `permissions=` —
   is Deep Agents from its first step, every feature native (its tools and planning from the
   first call, large results saved as files, summarization near the window's end, sub-agents,
-  skills, memory files, permissions, prompt caching).
+  memory files, permissions, prompt caching).
 
 The lean base was measured as good or better on every class of task ([the base](#the-base)). `h.wrap` runs it as it runs
 any LangGraph graph ([langgraph.md](langgraph.md)): nothing of the loop is the harness's. Install
@@ -60,7 +60,7 @@ result = await agent.run("Do I need a coat in Oslo?", user="ada")  # result.answ
 ```
 
 ```text
-ReAct(system_prompt, model, *, tools=(), subagents=(), skills=None, memory_files=None,
+ReAct(system_prompt, model, *, tools=(), subagents=(), memory_files=None,
       permissions=None, backend=None, response_format=None, state_schema=None,
       context_schema=None, cache=None, max_steps=12, max_repeats=3, call_timeout=None,
       context_window=None, effort=None, middleware=())
@@ -72,7 +72,7 @@ The names are Deep Agents' where both have one. In four tiers:
 |---|---|---|
 | **must** | `system_prompt`, `model` | every agent |
 | **usual** | `tools`, `response_format` | most agents |
-| **optional** | `subagents`, `skills`, `memory_files`, `backend`, `permissions`, `max_steps`, `call_timeout`, `effort` | when the agent needs them |
+| **optional** | `subagents`, `memory_files`, `backend`, `permissions`, `max_steps`, `call_timeout`, `effort` | when the agent needs them |
 | **advanced** | `middleware`, `state_schema`, `context_schema`, `cache`, `context_window`, `max_repeats` | rarely: the defaults are measured |
 
 * `system_prompt` — the instructions: a string, or `stored("triage", team="EU")`, the
@@ -103,10 +103,11 @@ The names are Deep Agents' where both have one. In four tiers:
   each a tool of its own; in a chat each also takes tasks in the background, with no server to
   host ([a task in the background](#a-task-in-the-background)). Deep Agents' `AsyncSubAgent`
   (`graph_id`, `url`) runs a task on a server of yours instead.
-* `skills`, `memory_files`, `permissions` — Deep Agents' skill sources, its `memory`
-  (`AGENTS.md`-style files loaded into the instructions; named so it is not taken for the memory
-  service) and its file permission rules, as they are; skills and memory files are read through
-  the `backend`.
+* `memory_files`, `permissions` — Deep Agents' `memory` (`AGENTS.md`-style files loaded into
+  the instructions; named so it is not taken for the memory service) and its file permission
+  rules, as they are; memory files are read through the `backend`. Skills are the harness's
+  (`Harness(skills=)`, `h.wrap(skills=)`): a run gets `list_skills` and `load_skill`, its
+  helpers too ([skills.md](../skills.md#what-each-framework-does-with-them)).
 * `backend` — where the file tools work: by default the graph's state (a `JournalBackend`: the
   run's journal keeps it across a pause, a crash and a move to another worker, a file at most
   100,000 characters and a run's files at most 1,000,000); or a Deep Agents backend of yours —
@@ -196,7 +197,7 @@ target = ReAct(
     "You research and write reports.",
     "provider/model",
     tools=[quote],
-    backend=JournalBackend(),  # or a disk, a store, sandbox(); or subagents=, skills=, ...
+    backend=JournalBackend(),  # or a disk, a store, sandbox(); or subagents=, memory_files=, ...
 )
 agent = h.wrap(target, id="reports")
 ```
@@ -260,7 +261,7 @@ result as a file and the model went looking. Deep Agents' capabilities stay a pa
 | `query_result` | once a result is held anywhere: kept by the run (a large one, a table read whole, one cut to fit the window), saved in the graph's state, or cleared from the window with rows in it; the result's message names its path and table |
 | file tools (`ls`, `read_file`, `write_file`, `edit_file`, `delete`, `glob`, `grep`), a large result saved as a file, summarization | `backend=` — `JournalBackend()` for the graph's state kept by the run's journal, a disk, a store, or `sandbox()` (with `execute`) |
 | `task` with your sub-agents | `subagents=` with a `SubAgent` or `CompiledSubAgent` dict |
-| skills, memory files, permissions | `skills=`, `memory_files=`, `permissions=` |
+| memory files, permissions | `memory_files=`, `permissions=` |
 
 Each capability's guidance travels in its tool's description, offered that turn — never in the
 instructions — so
@@ -279,7 +280,7 @@ asked for a chart, a model had saved an SVG there and told the user to open it.
 | `SubAgentMiddleware` | the `task` tool: your `SubAgent`/`CompiledSubAgent` sub-agents, and its general-purpose helper |
 | summarization (`create_summarization_middleware`) | past 85% of the window (its own thresholds when the window is not known), the older turns summarized by one model call, the turns it replaced saved where `read_file` reads them (`/conversation_history/...`), oversized tool arguments in older turns truncated first, a context overflow summarized and retried. `ReAct` places it after the harness's middleware that narrow the tools, so it counts what the model is sent; with a capability and a window known to be under 32,000 tokens it is left out and `FitWindow` leaves the older turns out instead |
 | `PatchToolCallsMiddleware` | a tool call left with no answer (a crash, a cancel) gets one, so the conversation stays valid |
-| `SkillsMiddleware`, `MemoryMiddleware` | `skills=`, `memory_files=` |
+| `MemoryMiddleware` | `memory_files=` |
 | prompt caching | Anthropic's (and Bedrock's, Fireworks') cache breakpoints, when the model is theirs; `ReAct` puts `PromptCache` in the Anthropic one's place ([below](#the-middleware)) |
 | `HumanInTheLoopMiddleware` | only for a `permissions` rule in `interrupt` mode (the harness asks it once, as an approval) |
 | `response_format`, parallel tool calls | LangChain's and LangGraph's |
@@ -323,9 +324,8 @@ A declarative sub-agent is given `StallGuard`, `ModelCallLimitMiddleware`, `Mode
 `ReAct`'s. One that names no `tools` has the run's tools, as Deep Agents gives such a sub-agent
 the main agent's (`HarnessTools` and `GovernTools` are given to it: `ReAct`'s tools are offered
 per model call, not built into the graph); one that names its own `tools` has exactly those.
-Deep Agents' general-purpose helper is given the same way — with the agent's `skills`, as
-Deep Agents gives the one it builds itself — unless you name a sub-agent `general-purpose`
-yourself.
+Deep Agents' general-purpose helper is given the same way — the run's skill tools among the
+run's tools — unless you name a sub-agent `general-purpose` yourself.
 
 **Yours, opt-in** — `ReAct(..., middleware=[...])`, added to the harness's (one named as the
 harness's is refused, `middleware()` itself among them). Each works the same in any
@@ -459,7 +459,7 @@ default, and the harness has no fallback to it; a team adds it through `middlewa
 | Several calls in one step | the read-only calls run at once; the others one at a time, in the model's order; a call that pauses lets the others finish (journaled) before the run pauses, and the pauses of one step come one by one; a call the step repeats (same tool, same arguments) runs once, each repeat told to read the first one's result ([reliability.md](../reliability.md#calls-made-at-once)) |
 | Sub-agents | each call a child run, Deep Agents' through `task` and the wrapped and A2A agents as tools ([above](#sub-agents-and-child-runs)) |
 | Figures of an answer | an answer that states a figure nothing the model was sent holds, and that is not plain arithmetic on figures it does hold (a difference, a share, a total: checked by doing the sum), is sent back once a run: the model is told which figures and computes them with a tool (`query_result`, the shell) or answers without them. Only where a tool that computes is offered; `without=["grounding"]` turns it off. A `figures` warning says when it happened. On the hard set it took ReAct on Deep Agents from 94.2% to 95.7% (three runs each), for about a tenth more spent |
-| Learned skills | the ones the agent learned, with its memory context ([skills.md](../skills.md#learned-skills)); Deep Agents' `skills=` beside them |
+| Learned skills | the ones the agent learned, with its memory context ([skills.md](../skills.md#learned-skills)); the skills given to the harness beside them |
 | Store | a `StoreBackend` (and `runtime.store`) is the memory service's, wrapped |
 | Records, grounding, judges, tracing, trajectory | as for every target |
 
@@ -707,7 +707,7 @@ agent = h.wrap(ReAct("You help.", "provider/model", subagents=[optimizer]), id="
 | | Where |
 |---|---|
 | Sandbox | by default, with no `backend=`: Deep Agents' `execute` in the run's working folder on this machine, its files still the graph's state (`CodeBackend`, [sandbox.md](../sandbox.md#a-shell-by-default); `without=["code"]` turns it off); `ReAct(backend=sandbox())`: its file tools and `execute` all in the run's sandbox ([sandbox.md](../sandbox.md)) |
-| Skills | `ReAct(skills=src)`: a skill source (`trellis.skills`), pinned per run, read by Deep Agents' own skills middleware through a `/skills/` route of the backend — with `backend=sandbox()` too; or Deep Agents' own source paths ([skills.md](../skills.md)) |
+| Skills | from `Harness(skills=)` / `h.wrap(skills=)`: `list_skills` and `load_skill` offered per model call, the listing with the run's context (at most 8,000 characters, the request's first), its helpers too ([skills.md](../skills.md#what-each-framework-does-with-them)) |
 | Hooks | `h.wrap(hooks=[...])`: the run and tool hooks ([hooks.md](../hooks.md)); a model call is LangChain middleware: `ReAct(middleware=[...])` |
 | Limits | `budget=Budget(...)` (`h.wrap` or `run`) is the one cross-engine cap: tokens, dollars and harness tool calls over the whole run, sub-agents included ([api.md](../api.md#budget)); the loop's own turn limit is `max_steps`, and LangGraph's `recursion_limit` goes in `framework_options` |
 
@@ -1091,7 +1091,7 @@ row is the library's own class or tool and, for `ReAct`, the code and its test.
 | Handoffs | no | no | `handoffs=` | `langgraph-swarm` | yes: `create_handoff_tool` | `middleware._hands_off`, `adapters.langgraph.ACTIVE_AGENT`; `test_react_handoffs.py` |
 | Planning (a todo list) | `TodoWrite` | `TodoList` | no | `TodoListMiddleware` | yes: on a long task | `automatic.Planning`; `test_react_long_tasks.py` |
 | Plan mode | `permission_mode="plan"`, on request, held by the harness's hook ([claude-agent-sdk.md](claude-agent-sdk.md)) | `mode=plan`, on request | no | no | yes: `PlanMode()`, on request | `plan_mode.py`; `test_react_plan_mode.py` |
-| Skills | yes | yes | sandbox | Deep Agents `SkillsMiddleware` | yes: `skills=`, the helper too | `skills.py`; `test_skills.py` |
+| Skills | yes | yes | sandbox | the harness's `list_skills`/`load_skill` | yes: `Harness(skills=)`, the helper too | `skills.py`; `test_skills.py` |
 | Memory files (`AGENTS.md`) | `CLAUDE.md` | `AGENTS.md` | no | Deep Agents `MemoryMiddleware` | yes: `memory_files=` | `react.ReAct`; `test_react_deep_agents.py` |
 | Long-term memory | auto memory | no | sandbox memory | store | yes: the memory service | [memory.md](../memory.md); `test_memory_pipeline.py` |
 | Summarization near the window's end | yes | yes | Responses compaction | `SummarizationMiddleware` | yes: Deep Agents', with a capability; `FitWindow` alone | `react._middleware`; `test_react_context.py`, `test_fit_window.py` |

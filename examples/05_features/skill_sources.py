@@ -1,7 +1,7 @@
-"""Skills from where a team keeps them, in each framework's own skills slot (``trellis.skills``):
-a folder of ``SKILL.md`` skills on this machine combined with a store of the team's own — a
-user's version of a skill wins over the tenant's — read by ``ReAct`` through Deep Agents' own
-skills middleware, and by a plain function through ``list_skills``/``load_skill``.
+"""Skills from where a team keeps them (``trellis.skills``), given once to the harness: a folder
+of ``SKILL.md`` skills on this machine combined with a store of the team's own — a user's
+version of a skill wins over the tenant's — read by ``ReAct`` and by a plain function through
+``list_skills``/``load_skill``, each run told the skills of its scope.
 
 Each run uses the skills of its own tenant, user and agent, at the versions it saw first (kept
 in its journal: a resume reads the same text); an edit applies from the next run.
@@ -58,17 +58,16 @@ async def main() -> None:
     src = skills.combine(skills.directory(HERE / "skills"), TeamStore())
     model = react_model(
         [
-            ("read_file", {"file_path": "/skills/sql-review/SKILL.md", "limit": 1000}),
+            ("load_skill", {"name": "sql-review"}),
             "Name the columns instead of SELECT *.",
         ]
     )
-    async with Harness() as h:
-        reviewer = h.wrap(ReAct("You review SQL.", model, skills=src), id="reviewer")
+    async with Harness(skills=src) as h:
+        reviewer = h.wrap(ReAct("You review SQL.", model), id="reviewer")
         result = await reviewer.run("Review: SELECT * FROM orders", user="ada")
         print("ReAct:", result.answer)
 
         async def writer(input: str, agent: Runtime) -> str:
-            await agent.tools.use(src.tools())
             print(await agent.tools.call("list_skills"))
             return str(await agent.tools.call("load_skill", name="tone"))
 

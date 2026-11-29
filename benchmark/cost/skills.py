@@ -5,11 +5,12 @@ nobody asked?
 Each case is one chat with the retail tools (``retail.py``), the asking set's write tools, two
 changes that need a person's approval (``issue_refund``, ``set_price``) and ``ask_user``, and a
 skill store of its own (``tests.support.skills``: every version kept, per tenant, user and
-agent, edited and deleted while runs go on) given to the framework under test through that
-framework's **own skills slot** (``complex.target_of(skills=)``, as docs/skills.md says:
-``ReAct(skills=)``, a Deep Agent's backend route, a Claude plugin, Kimi's skills folder, the
-OpenAI Agents SDK's ``Skills`` capability, and ``list_skills``/``load_skill`` where there is
-no slot). Memory is an in-process memory service (``tests.support.memory``), as the asking
+agent, edited and deleted while runs go on) given once, on ``h.wrap(skills=)``, as
+docs/skills.md says: the harness puts them in the framework's own skills mechanism (a Deep
+Agent built with ``deep_agent()``, Claude's plugin, Kimi's skills folder) or gives the run
+``list_skills``/``load_skill`` (``ReAct``, ``create_agent``, a graph binding the harness's
+tools, a plain OpenAI ``Agent``). ``--crowd N`` adds N other teams' skills. Memory is an
+in-process memory service (``tests.support.memory``), as the asking
 set's. Categories:
 
 * ``pick`` — the right skill among ten alike (three about stock, three about suppliers, two
@@ -987,14 +988,12 @@ async def run_case(
     *,
     adapter: str = "react",
     variant: str = "main",
-    given: str = "slot",
     crowd_of: int = 0,
     max_steps: int = 12,
 ) -> dict[str, Any]:
-    """One case's chat on ``adapter`` (``variant``: how ``react`` is built), scored. ``given``:
-    the skills in the framework's own slot, built in (``slot``), or given once on ``h.wrap``
-    (``wrap``: ``h.wrap(skills=)``, whatever the framework). ``crowd_of``: that many skills
-    for other teams' work (:func:`crowd`) beside the case's."""
+    """One case's chat on ``adapter`` (``variant``: how ``react`` is built), scored, its skills
+    given on ``h.wrap``. ``crowd_of``: that many skills for other teams' work (:func:`crowd`)
+    beside the case's."""
     RAN.clear()
     service = FakeMemoryService(context_text="", shown=[])
     # Claude Code and Kimi Code run in work folders of this machine: allowed for the suite
@@ -1015,21 +1014,17 @@ async def run_case(
         for skill in (*case.skills, *crowd(crowd_of)):
             shelf.add(skill)
         source = skills.combine(shelf)
-        on_wrap = given == "wrap"
-        # a graph that binds its own tools has no slot and no declared tools: the two skill
-        # tools are bound with the rest, and the harness's own tools (given on ``h.wrap``: the
-        # ones ``h.harness_tools()`` binds, reading the run's skills)
-        bindable = SkillTools(None, None) if on_wrap else source.tools()
-        shelved = convert("langchain", await bindable.resolve()) if adapter == "graph" else []
+        # a graph that binds its own tools has no slot: the two skill tools bound with the rest
+        # (the ones ``h.harness_tools()`` binds, reading the run's skills)
+        shelved = convert("langchain", await SkillTools().resolve()) if adapter == "graph" else []
         bound = [*shelved, *await cx.bound_of(h, adapter)]
         target, options = cx.target_of(
             model, "thread", None, max_steps, adapter=adapter, wire=wire, tools=TOOLS,
-            bound=bound or (), variant=variant, skills=None if on_wrap else source,
+            bound=bound or (), variant=variant, skilled=True,
         )  # fmt: skip
         seen = Seen()
         agent = h.wrap(target, id=agent_id, hooks=[seen], run_timeout=300,
-                       without=["tool_search"], skills=source if on_wrap else None,
-                       **options)  # fmt: skip
+                       without=["tool_search"], skills=source, **options)  # fmt: skip
         with runner.metered(meter, adapter=adapter):
             await _chatted(
                 agent, case, chat, shelf=shelf, seen=seen, users=users, tag=tag, adapter=adapter,
@@ -1041,7 +1036,6 @@ async def run_case(
     return _row(case, chat, problems, meter) | {
         "adapter": adapter,
         "variant": variant,
-        "given": given,
         "crowd": crowd_of,
         "seconds": round(time.monotonic() - started, 2),
         "usd": spend.usd,
@@ -1096,7 +1090,7 @@ async def bench(args: argparse.Namespace) -> dict[str, Any]:
         if args.max_usd is not None and sum(x["usd"] for x in rows) >= args.max_usd:
             break
         row = await run_case(
-            case, args.model, tag, adapter=args.adapter, variant=args.variant, given=args.given,
+            case, args.model, tag, adapter=args.adapter, variant=args.variant,
             crowd_of=args.crowd,
         )  # fmt: skip
         rows.append(row)
@@ -1104,8 +1098,7 @@ async def bench(args: argparse.Namespace) -> dict[str, Any]:
         mark = "ok  " if row["passed"] else "FAIL"
         sys.stderr.write(f"{mark} {case.id}: {'; '.join(row['problems'])}\n")
     report = {
-        "adapter": args.adapter, "variant": args.variant, "given": args.given,
-        "crowd": args.crowd, **summary(rows)
+        "adapter": args.adapter, "variant": args.variant, "crowd": args.crowd, **summary(rows)
     }  # fmt: skip
     _kept(f"{args.out}.json", report)
     return report
@@ -1119,8 +1112,6 @@ def arguments(argv: Sequence[str] | None = None) -> argparse.Namespace:
     p.add_argument("--adapter", choices=cx.ADAPTERS, default="react", help="the framework wrapped")
     p.add_argument("--variant", choices=("main", "deep"), default="main",
                    help="with --adapter react: as built, or given a backend (deep)")  # fmt: skip
-    p.add_argument("--given", choices=("slot", "wrap"), default="slot",
-                   help="skills built into the framework, or given on h.wrap")  # fmt: skip
     p.add_argument("--crowd", type=int, default=0, help="that many other teams' skills besides")
     p.add_argument("--cases", default="", help="case ids or categories, comma-separated")
     p.add_argument("--max-usd", type=float, default=None)

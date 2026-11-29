@@ -24,6 +24,7 @@ from typing import Any, Final
 import httpx
 
 from tests.support.openapi import MEMORY_OPENAPI, OpenAPI
+from trellis.harness import chats
 from trellis.harness.agent import answering_note, asking_notes, background_note
 from trellis.memory import MemoryClient
 
@@ -84,6 +85,16 @@ ROUTES: Final = [
     ("GET", r"/v1/threads/(?P<thread_id>[^/]+)/messages", "thread_messages"),
     ("GET", r"/v1/messages/(?P<message_id>[^/]+)", "message"),
 ]
+
+
+#: The harness's own read of the user's previous conversation, as it reaches the service.
+HARNESS_READ: Final = {
+    "query": chats.LAST_SAID,
+    "kinds": ["message"],
+    "order": "newest",
+    "said_by": "user",
+    "k": chats.PREVIOUS_READ,
+}
 
 
 def pushed(context: str) -> str:
@@ -213,6 +224,23 @@ class FakeMemoryService:
 
     def named(self, name: str) -> list[Call]:
         return [call for call in self.calls if call.name == name]
+
+    def agent_tool_calls(self) -> list[Call]:
+        """The memory tool calls the agents made: every ``call_agent_tool`` but the harness's own
+        read of what the user's previous conversation ended with (``chats.previous``, on a
+        conversation's first message), known by its arguments. That read must be exactly the
+        harness's, at most once a conversation: any other call is an agent's, and counts."""
+        agents: list[Call] = []
+        own: list[Call] = []
+        for call in self.named("call_agent_tool"):
+            harness = call.body["args"].get("query") == chats.LAST_SAID
+            (own if harness else agents).append(call)
+        assert all(
+            c.path["name"] == "memory_search" and c.body["args"] == HARNESS_READ for c in own
+        ), own
+        conversations = [c.scope["thread_id"] for c in own]
+        assert len(conversations) == len(set(conversations)), own
+        return agents
 
     # ------------------------------------------------------------------ the API
     async def _served(self, request: httpx.Request) -> httpx.Response:

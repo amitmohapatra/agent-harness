@@ -20,7 +20,6 @@ import pytest
 
 from tests.scenarios.brains import ADAPTERS, SYSTEM, BrainChat, command, parse, token, wrapped
 from tests.scenarios.kit import TOOLS, chat_app
-from tests.support.arm import arm
 from tests.support.sandbox import FakeSandboxes
 from trellis import Harness, ReAct, current, sandbox, skills, tool
 from trellis.contracts import RunStatus
@@ -168,8 +167,8 @@ async def test_a_skill_read_by_runs_at_once(h: Harness, uid: str, tmp_path: Path
         f"---\nname: refunds\ndescription: How we refund.\n---\nAlways refund within 47 days ({uid}).\n"
     )
     src = skills.directory(str(tmp_path / "skills"))
-    react = arm(h.wrap(ReAct(SYSTEM, BrainChat(), skills=src), id=f"s9k-react-{uid}"), TOOLS)
-    read = command("read_file", file_path="/skills/refunds/SKILL.md")
+    react = h.wrap(ReAct(SYSTEM, BrainChat(), tools=TOOLS), id=f"s9k-react-{uid}", skills=src)
+    read = command("load_skill", name="refunds")
     results = await asyncio.gather(
         *(
             react.run(
