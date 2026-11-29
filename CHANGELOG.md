@@ -60,6 +60,18 @@ of the answer, as before.
 - **A turn says at most 12 of its steps** in "This conversation" (`chats.MAX_STEPS`, about 600
   tokens a turn), then how many more ("and 18 more").
 
+### Fixed: a one-time schedule that fired offers no run a year later
+
+- **A one-time schedule (`once`, `in_minutes`) is switched off as its run starts**
+  (`schedules.stale`). Its cron names no year, so once it fired the run store (`LocalRuns` and
+  agent-runs alike) kept it on with its next fire the same minute next year: `list_schedules`
+  offered that as a coming run while its run worked or waited on a person, and a run that
+  never ended it (a wait nobody answered, a cancel) left it to fire again a year on. A run
+  that succeeds still deletes it, and one that fails still leaves it paused, said.
+- **A test that a harness tool declared a write asks the same on six targets** (`ReAct`,
+  `ReAct` on Deep Agents, a Deep Agents graph, OpenAI Agents, Claude, Kimi): each write once
+  for the conversation, the irreversible one each call.
+
 ### Added: every run is told where its message stands among the user's chats
 
 "What was my previous question?" as a new conversation's first message, "what was my

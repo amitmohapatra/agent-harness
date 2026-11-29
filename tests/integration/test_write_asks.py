@@ -22,10 +22,11 @@ from tests.support.adapters import BUILDERS
 from tests.support.arm import arm
 from tests.support.memory import FakeMemoryService
 from tests.support.models import Script, ScriptedChat
-from tests.support.planned import Call
+from tests.support.planned import Call, PlannedChat
 from trellis import Ask, Harness, Hooks, ReAct, Runtime, Settings, tool
 from trellis.contracts import ConfigurationError, InterruptReason, RunStatus, ToolCall, ToolSpec
 from trellis.harness import conversation
+from trellis.harness.automatic import JournalBackend
 from trellis.harness.governance.decision import ALWAYS, CONVERSATION, DENY, ONCE
 from trellis.harness.runs import LocalRuns
 from trellis.harness.runtime import UNANSWERED
@@ -749,3 +750,71 @@ async def test_a_fired_run_waits_a_day_for_its_user_then_ends_saying_why() -> No
         ended = await runs.get(run.run_id)
         assert ended is not None and ended.status is RunStatus.TIMEOUT
         assert ended.error is not None and "nobody answered" in ended.error.message
+
+
+# --------------------------------------------------------------------------- one count everywhere
+
+
+@tool(side_effects="write")
+def start_count(bin: str) -> str:
+    """Start counting a bin."""
+    done.append(f"start {bin}")
+    return f"counting {bin}"
+
+
+@tool(side_effects="write")
+def bin_count(bin: str, units: int) -> str:
+    """Record a bin's count."""
+    done.append(f"count {bin} {units}")
+    return f"{bin}: {units}"
+
+
+@tool(side_effects="irreversible")
+def post_count(bin: str) -> str:
+    """Post a bin's count to the ledger."""
+    done.append(f"post {bin}")
+    return f"posted {bin}"
+
+
+#: A stock count's steps: three writes (one twice), then the irreversible post.
+COUNTING: Final[list[Call]] = [
+    ("start_count", {"bin": "A1"}),
+    ("bin_count", {"bin": "A1", "units": 4}),
+    ("bin_count", {"bin": "A1", "units": 5}),
+    ("start_count", {"bin": "A2"}),
+    ("post_count", {"bin": "A1"}),
+]
+#: The six targets the stock-count workflow ran on.
+COUNTED: Final = ("react", "react_da", "deepagents", "openai_agents", "claude_agent_sdk", "kimi")
+
+
+async def _counting(harness: Harness, framework: str, tmp_path: Path) -> tuple[Any, list[Any]]:
+    tools = [start_count, bin_count, post_count]
+    if framework == "react_da":  # ReAct on Deep Agents: a backend given
+        model = PlannedChat(COUNTING)
+        return ReAct(system_prompt="You work.", model=model, backend=JournalBackend()), tools
+    return await BUILDERS[framework](harness, tools, tmp_path, COUNTING)
+
+
+@pytest.mark.host_execution
+@pytest.mark.parametrize("framework", COUNTED)
+async def test_a_harness_tool_declared_a_write_asks_once_a_conversation_on_every_target(
+    harness: Harness, framework: str, tmp_path: Path
+) -> None:
+    """The same harness tools on the six targets a stock count ran on: each write asks at its
+    first call (the person allows it for this conversation: its second call asks no more), the
+    irreversible post asks: three questions on every target ("one rule, every adapter")."""
+    target, tools = await _counting(harness, framework, tmp_path)
+    agent = arm(harness.wrap(target, id=f"counter-{framework}"), tools)
+    result = await agent.run("count bins A1 and A2", user="ada", thread=THREAD)
+    asked: list[str] = []
+    while result.status is RunStatus.PAUSED and result.interrupt is not None:
+        question = result.interrupt.question
+        asked.append(question.split("?")[0])
+        answer = ONCE if "irreversible" in question else CONVERSATION
+        result = await agent.resume(
+            result.interrupt.interrupt_id, "answer", answer=answer.value, reviewer="ada"
+        )
+    assert result.status is RunStatus.SUCCESS, result
+    assert asked == ["Approve start_count", "Approve bin_count", "Approve post_count"], asked
+    assert done == ["start A1", "count A1 4", "count A1 5", "start A2", "post A1"], done
