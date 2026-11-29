@@ -48,19 +48,6 @@ of the answer, as before.
   message is said once, by its harness id, whichever of the two holds it when the write lands
   between them. A turn queued on another worker is not among them (as for a rendered window).
 
-### Fixed: a Kimi prompt refused before its turn begins is sent again on the session reopened
-
-- **Kimi Code's `session.stale` no longer ends a chat's turn.** In a plain 53-turn chat over
-  ACP one turn ended `ERROR` with "Session was updated by another client. Close and reopen the
-  session, then retry.": Kimi's ACP server refuses a prompt at its launch when the session's
-  files were changed on disk by another process since this one loaded them, and neither its
-  server nor the harness reloaded (its own CLI does: `reloadOnStale`). Such a refusal — an
-  `invalid_request` whose data's `code` is `session.stale`, before any update of the turn: nothing
-  reached the model, nothing ran — now closes the session in the same process
-  (`session/close`), resumes it from disk and sends the prompt once more
-  (`acp_live.ACPSession.reopened`, an `acp_session` warning). Refused again, the turn ends with
-  Kimi's error as before; the same error after an update of the turn is never retried.
-
 ### Fixed: a read of a kept result is a step of the run; a graph built by hand gets the readers
 
 - **`read_file` and `query_result` calls are recorded** as the run's tool calls on every
@@ -195,6 +182,19 @@ expression in code, a plain word after a colon, a certificate, a publishable key
 166,477 lines of code, docs and fixtures: 204 change, each a value after a secret's name;
 100 KB of text with no secret takes 5 ms (2.4 ms before). Only traces are masked, as before:
 a tool's arguments and result, the run's events and its answer are not touched.
+
+### Fixed: a Kimi prompt refused before its turn begins is sent again on the session reopened
+
+- **Kimi Code's `session.stale` no longer ends a chat's turn.** In a plain 53-turn chat over
+  ACP one turn ended `ERROR` with "Session was updated by another client. Close and reopen the
+  session, then retry.": Kimi's ACP server refuses a prompt at its launch when the session's
+  files were changed on disk by another process since this one loaded them, and neither its
+  server nor the harness reloaded (its own CLI does: `reloadOnStale`). Such a refusal — an
+  `invalid_request` whose data's `code` is `session.stale`, before any update of the turn: nothing
+  reached the model, nothing ran — now closes the session in the same process
+  (`session/close`), resumes it from disk and sends the prompt once more
+  (`acp_live.ACPSession.reopened`, an `acp_session` warning). Refused again, the turn ends with
+  Kimi's error as before; the same error after an update of the turn is never retried.
 
 ### Fixed: what memory holds of a question is said once
 
