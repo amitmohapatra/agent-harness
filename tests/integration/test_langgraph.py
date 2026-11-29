@@ -17,7 +17,6 @@ from tests.support.chat_model import ScriptedChatModel, StreamingChatModel
 from tests.support.memory import MEMORY_TOOLS, FakeMemoryService, pushed
 from trellis import Harness, current, middleware, tool
 from trellis.contracts import ConfigurationError, Option, RunEventType, RunStatus
-from trellis.harness import chats
 from trellis.harness.harness import LOCAL_TENANT
 from trellis.harness.history import ASKED_WITH
 from trellis.harness.identity import conversation_key
@@ -249,7 +248,8 @@ async def test_memory_tools_are_built_in_with_h_tools(
     graph = create_agent(model, tools=tools)
     result = await memory_harness.wrap(graph, id="m").run("x", user="u1")
     assert result.answer == "found"
-    assert memory_service.named("call_agent_tool")[0].path["name"] == "memory_search"
+    [call] = memory_service.named("call_agent_tool")  # no thread: the agent's search only
+    assert call.path["name"] == "memory_search" and call.body["args"] == {"query": "x"}
     await memory_harness.writes.drain()
     # the graph's harness tools are recorded like any agent's
     assert [c.body["tool"] for c in memory_service.named("record_tool")] == ["stock"]
@@ -292,8 +292,7 @@ async def test_a_graph_built_by_hand_pulls_from_memory_with_memory_tools(
     result = await agent.run("where is a?", user="u1", thread="t1")
     assert result.answer == "aisle 4"
     # the model's own search (the harness reads the user's newest messages by time first)
-    calls = memory_service.named("call_agent_tool")
-    [pulled] = [c for c in calls if c.body["args"]["query"] != chats.LAST_SAID]
+    [pulled] = memory_service.agent_tool_calls()
     assert pulled.path["name"] == "memory_search"
     assert pulled.scope["user_id"] == "u1" and pulled.scope["agent_run_id"] == result.run_id
     await memory_harness.writes.drain()
