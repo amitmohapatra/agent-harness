@@ -104,3 +104,49 @@ def test_a_number_too_large_for_a_float_is_no_figure_and_breaks_nothing() -> Non
     assert numbers(f"rows: {huge} and 12") == [12.0, 12.0]
     assert unbacked(f"It is {huge}, and 12 units.", "12 units") == []
     assert unbacked(f"It is {huge}, and £13.47.", "£12.50") == ["13.47"]  # still checked
+
+
+STOCK = '{"sku": "SKU-6810", "on_hand": 1985}'
+
+
+@pytest.mark.parametrize(
+    ("answer", "given"),
+    [
+        ("SKU-6810 has 1,985 units on hand.", STOCK),  # the six cells' turn: sent back for it
+        ("SKU-6810 has 1,985 units on hand.", "SKU-6810: on hand 1985 units"),
+        ("About 2k units: 1.99 thousand.", STOCK),  # in thousands, as any figure
+        ("SKU-6810 has 1985 units on hand.", STOCK),  # written as given
+        ("Revenue was £2,024.50.", "revenue: 2024.5"),  # a decimal part
+    ],
+)
+def test_a_year_like_quantity_the_model_was_given_backs_it_in_any_form(
+    answer: str, given: str
+) -> None:
+    """A stock of 1985 a tool returned backs the answer's "1,985": a number the model was given
+    is held whatever it looks like. Only an answer's figures are read past its years (the
+    year a date says is no figure of it); the six cells of ReAct, ReAct on Deep Agents and
+    Deep Agents each spent two more model calls and a shell command on "1,985"."""
+    assert unbacked(answer, given) == []
+
+
+def test_a_year_like_figure_nothing_given_states_is_still_named() -> None:
+    assert unbacked("SKU-6810 has 1,985 units on hand.", '{"on_hand": 1958}') == ["1985"]
+    assert unbacked("SKU-6810 has 2,031 units on hand.", "") == ["2031"]
+
+
+def test_a_year_an_answer_names_is_no_figure_with_or_without_one_given() -> None:
+    assert unbacked("Sales were best in 2024.", "") == []
+    assert unbacked("Sales were best in 2024, as of 2026-10-30.", STOCK) == []
+
+
+def test_a_date_a_clock_time_an_id_and_a_version_given_back_no_figure_of_the_answer() -> None:
+    """Their digits are no quantity of what the model was given, so they back none of the
+    answer's: a clock time's 09:30 would hold "3,000" as a share, an id's digits a quantity of
+    the same digits. No held figure is lost by it: what of them an answer restates in another
+    form is a day, a month, an hour or a minute (100 or less, not checked) or a year."""
+    stamp = "counted 2026-10-30T09:30:00Z, took 1:45"
+    assert numbers(stamp) == []
+    assert unbacked("Counted on 30 October 2026 at half past 9, in 1 hour 45 minutes.", stamp) == []
+    assert unbacked("They took 3,000 orders.", stamp) == ["3000"]
+    assert unbacked("SKU-6810 is on v2.6.2.", "SKU-6810 runs v2.6.2") == []
+    assert unbacked("There are 6,810 units.", "SKU-6810 runs v2.6.2") == ["6810"]
