@@ -238,6 +238,18 @@ class OpenAIAgentsAdapter(Keeps):
         boxed = _sandbox_of(options.get("run_config")) is not None
         return "own" if boxed or any(map(_codes, reachable(target))) else "none"
 
+    def give_skills(self, target: Any, given: Any) -> Any | None:
+        """A ``SandboxAgent``'s slot, the SDK's ``Skills`` capability (``skills.openai()``,
+        added to a copy of the agent); a plain ``Agent`` has none."""
+        capabilities = getattr(target, "capabilities", None)
+        if capabilities is None:
+            return None
+        from agents.sandbox.capabilities.skills import Skills
+
+        if any(isinstance(c, Skills) for c in capabilities):
+            return target
+        return target.clone(capabilities=[*capabilities, given.openai()])
+
     def steers(self, target: Any) -> bool:
         """Every agent: a steered message joins the input of its next model call
         (``RunConfig.call_model_input_filter``, :func:`_steering`)."""

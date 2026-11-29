@@ -518,17 +518,24 @@ class UsageLog:
 
     def entries(self) -> list[tuple[str, dict[str, Any]]]:
         """The lines written since the last read, each with the agent whose log it is in (a
-        line still being written is left for the next)."""
-        found: list[tuple[str, dict[str, Any]]] = []
-        for path in self._files():
-            at = self.read_to.get(path, 0)
-            with path.open("rb") as file:
-                file.seek(at)
-                data = file.read()
-            end = data.rfind(b"\n") + 1
-            self.read_to[path] = at + end
-            found.extend((path.parent.name, _json_line(line)) for line in data[:end].splitlines())
-        return found
+        line still being written is left for the next). Kimi writes a sub-agent's lines in its
+        own log before its end in the main agent's, and may write both between the reads of
+        two files: the main agent's log is read first and its lines given last, so an end is
+        never read before a line its sub-agent wrote ahead of it."""
+        files = self._files()
+        main = [path for path in files if path.parent.name == "main"]
+        others = [path for path in files if path not in main]
+        lines = {path: self._unread(path) for path in [*main, *others]}
+        return [line for path in [*others, *main] for line in lines[path]]
+
+    def _unread(self, path: Path) -> list[tuple[str, dict[str, Any]]]:
+        at = self.read_to.get(path, 0)
+        with path.open("rb") as file:
+            file.seek(at)
+            data = file.read()
+        end = data.rfind(b"\n") + 1
+        self.read_to[path] = at + end
+        return [(path.parent.name, _json_line(line)) for line in data[:end].splitlines()]
 
     def records(self) -> list[dict[str, Any]]:
         """The usage records written since the last read (and the main agent's turn's end)."""
@@ -900,6 +907,14 @@ class ACPAdapter(Keeps):
         turn under way (``session/prompt`` takes a turn's messages as it starts), so a
         steered message waits its turn."""
         return False
+
+    def give_skills(self, target: Any, given: Any) -> Any | None:
+        """An agent whose profile names its home (Kimi's ``KIMI_CODE_HOME``): the run's pinned
+        skills in its own skills folder (:meth:`RunHome.skills`); another ACP agent has no
+        slot the harness knows."""
+        if target.profile is None or target.profile.home is None:
+            return None
+        return target if target.skills is not None else dataclasses.replace(target, skills=given)
 
     def asks(self, target: Any) -> bool:
         """An agent whose profile names its question tool (Kimi's ``AskUserQuestion``)."""
