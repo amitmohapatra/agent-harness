@@ -1705,10 +1705,13 @@ async def run_chat(
     if found.get("stopped"):
         out.append({"cell": cell.name, "conversation": "chat", "stopped": found["stopped"]})
     cell.offered["chat"] = offered(requests) or _cli_offered(private)
-    keep_requests(cell, "chat", requests, private)
+    # each conversation's own files: the schedules' short chat never overwrites the chat's
+    conversation = "chat" if needs is None else "schedules"
+    keep_requests(cell, conversation, requests, private)
     if not requests:  # a CLI calling its model itself: what the record holds of each turn
-        keep_turns(cell, "chat", out, private)
-    keep_request(cell, steps, requests, private)
+        keep_turns(cell, conversation, out, private)
+    if needs is None:  # the chat's first tool turn's request (the schedules' chat has none)
+        keep_request(cell, steps, requests, private)
     return out
 
 
