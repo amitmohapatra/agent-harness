@@ -1419,3 +1419,11 @@ figures reported as the jobs'.
   new fault (OpenAI Agents' own session: compaction never runs and the harness's context is
   saved into it). Open, small: F-34's neighbour (a call refused for repeats can still be put to
   a person at OpenAI Agents' gate).
+- **F-36 and F-48, fixed on the owner's decisions (30 Nov, the PR after the batch):** F-36, a
+  large result a chat's turn kept is a run artifact of the run store, the journal holding its
+  reference: the next turn reads it after a restart, checked for the same tenant, user and
+  chat, and it lives as long as the run's artifacts do. F-48, the context goes in an OpenAI
+  Agents session of the developer's own as each call's instructions, never into the session;
+  the compaction session then compacts (its stored user message now matches what the model was
+  sent). Left open: a paused turn ending after a newer one; OpenAI's server-kept
+  conversations; a resumed run storing the user's message twice in the developer's session.
