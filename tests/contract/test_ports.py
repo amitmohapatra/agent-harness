@@ -3,6 +3,7 @@ client (or the in-process one), and the public API is exactly the documented one
 
 from __future__ import annotations
 
+import inspect
 import subprocess
 import sys
 
@@ -30,6 +31,15 @@ async def test_the_runs_client_and_the_local_store_are_run_stores() -> None:
     assert all(isinstance(store, RunStore) for store in stores) and len(workers) == 2
     assert not isinstance(object(), RunStore)
     await client.aclose()
+
+
+def test_the_run_stores_list_runs_by_the_sdks_filters_in_its_order() -> None:
+    """``iterate`` takes the SDK's filters, ``user`` and ``top_level`` among them, in its order:
+    the port, the in-process store and the client are called alike."""
+    sdk = list(inspect.signature(RunsClient.iterate).parameters)
+    assert {"user", "top_level"} <= set(sdk)
+    for store in (RunStore, LocalRuns):
+        assert list(inspect.signature(store.iterate).parameters) == sdk, store
 
 
 async def test_the_harness_runs_on_agent_runs_when_it_is_configured() -> None:

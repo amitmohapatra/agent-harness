@@ -10,7 +10,7 @@ from __future__ import annotations
 
 import asyncio
 import json
-from collections.abc import AsyncIterator
+from collections.abc import AsyncIterator, Sequence
 from datetime import UTC, datetime, timedelta
 from types import SimpleNamespace
 from typing import Any
@@ -40,8 +40,9 @@ from trellis.contracts import (
     RunStatus,
     ToolStatus,
 )
-from trellis.harness import own_runs
+from trellis.harness import admission, background, own_runs
 from trellis.harness.automatic import JournalBackend
+from trellis.harness.conversation import BACKGROUND
 from trellis.harness.own_runs import LIST_RUNS, NO_RUNS, RUNS_TOOLS, runs_tools
 from trellis.harness.runs import LocalRuns
 from trellis.harness.tools.convert import text_of
@@ -66,6 +67,7 @@ SHOWN = {
     "last_active",
     "why",
     "schedule",
+    "background_task",
 }
 
 
@@ -535,12 +537,13 @@ async def test_a_run_a_chat_schedule_fired_is_not_offered_it() -> None:
     assert LIST_RUNS in chat.toolboxes[0] and LIST_RUNS not in chat.toolboxes[-1]
 
 
-async def test_a_call_reads_at_most_its_bound_of_runs_and_says_so(
+async def test_another_users_runs_are_not_read_and_the_users_older_run_is_listed(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """Each run listed is read to check whose it is: a call reads at most LOOKED x LOOK_PAGES,
-    whoever's they are, lists no more than that, and says when an older run of the user's may
-    not be listed."""
+    """The listing asks the store for the user's own runs: another user's runs of the agent,
+    however many and however new, are never read, so the user's run older than all of them is
+    listed. The call still reads at most LOOKED x LOOK_PAGES of the user's own, and says when an
+    older one of theirs may not be listed."""
     monkeypatch.setattr(own_runs, "LOOKED", 2)
     monkeypatch.setattr(own_runs, "LOOK_PAGES", 2)
     lister = Lister()
@@ -548,10 +551,10 @@ async def test_a_call_reads_at_most_its_bound_of_runs_and_says_so(
         here = await tenant(h)
         scope = {"tenant": here, "agent_id": AGENT}
         oldest = await started(h.runs, user=USER, asked="my oldest", thread="chat-old", **scope)
-        seeded = {oldest.run_id}
+        bobs: set[str] = set()
         for n in range(5):
             bob = await started(h.runs, user="bob", asked=f"bob {n}", thread=f"chat-b{n}", **scope)
-            seeded.add(bob.run_id)
+            bobs.add(bob.run_id)
         store = h.runs
         reads: list[str] = []
         get = store.get
@@ -561,24 +564,40 @@ async def test_a_call_reads_at_most_its_bound_of_runs_and_says_so(
             return await get(run_id, **kw)
 
         monkeypatch.setattr(store, "get", counted)
-        hidden = await listed(h, lister)
-        among = [r for r in reads if r in seeded]
-        await started(h.runs, user=USER, asked="my newest", thread="chat-new2", **scope)
+        first = json.loads(await listed(h, lister))
+        assert not bobs & set(reads), reads
+        seeded = {oldest.run_id} | bobs
+        for n in range(3):
+            mine = await started(h.runs, user=USER, asked=f"mine {n}", thread=f"chat-m{n}", **scope)
+            await h.runs.finish(mine.run_id, RunStatus.SUCCESS, tenant=here)
+            seeded.add(mine.run_id)
         reads.clear()
         shown = json.loads(await listed(h, lister))
+    assert [r["asked"] for r in first["runs"]] == ["my oldest"] and "more" not in first, first
     looked = own_runs.LOOKED_SAID.format(count=4)
-    assert hidden == f"{NO_RUNS} {looked}", hidden
-    assert len(among) == len(set(among)) <= 4 and oldest.run_id not in among, among
-    asked = [r["asked"] for r in shown["runs"]]  # and the first call's own run, ended
-    assert asked == ["my newest", "What is running right now?"] and shown["more"] == looked
+    among = [r for r in reads if r in seeded]  # (the harness reads the asking run itself)
+    assert len(among) == len(set(among)) == 4 and not bobs & set(among), among
+    # the open one, then the newest ended until the reads are spent (the first call's own run,
+    # older, left out), and the bound said
+    asked = [r["asked"] for r in shown["runs"]]
+    assert asked == ["mine 2", "mine 1", "mine 0", "my oldest"] and shown["more"] == looked
+
+
+#: The agents a stand-in agent starts in the background, by how many it has.
+HELPERS = [f"{AGENT}.helper-{n}" for n in range(2)]
 
 
 class Counted:
-    """A stand-in run store that counts what a call asks of it: each listing page it starts
-    reading, and each run read. Its runs, oldest first: ``ended`` ended ones (the user's, or
-    another user's), ``others_open`` of another user's queued and as many running, ``open_`` of
-    the user's at work, ``failed`` of the user's failed, and ``moved``: listed as running, ended
-    by the time it is read."""
+    """A stand-in run store that counts what a call asks of it: each listing it starts, each
+    page it starts reading, and each run read. It filters by agent and status, and by user and
+    top level as agent-runs does — or, not ``honours``, ignores those two, as a store that does
+    not know them would. Its runs, oldest first: ``ended`` ended ones (the user's, or another
+    user's: ``whose``), ``others_open`` of another user's queued and as many running, ``open_``
+    of the user's at work, ``failed`` of the user's failed, ``moved``: listed as running, ended
+    by the time it is read; then the user's ``elsewhere`` runs of another agent,
+    ``foreground`` calls of the agent's helpers (child runs of its turns), ``tasks`` the agent
+    started in the background (done, on its first helper) and ``strangers``, background tasks
+    of the same helper another agent started."""
 
     def __init__(
         self,
@@ -589,43 +608,78 @@ class Counted:
         open_: int = 0,
         failed: int = 0,
         moved: int = 0,
+        elsewhere: int = 0,
+        foreground: int = 0,
+        tasks: int = 0,
+        strangers: int = 0,
+        honours: bool = True,
     ) -> None:
         start = datetime(2026, 11, 1, tzinfo=UTC)
-        kinds = (
-            [(RunStatus.SUCCESS, whose, RunStatus.SUCCESS)] * ended
-            + [(RunStatus.QUEUED, "bob", RunStatus.QUEUED)] * others_open
-            + [(RunStatus.RUNNING, "bob", RunStatus.RUNNING)] * others_open
-            + [(RunStatus.ERROR, USER, RunStatus.ERROR)] * failed
-            + [(RunStatus.RUNNING, USER, RunStatus.RUNNING)] * open_
-            + [(RunStatus.SUCCESS, USER, RunStatus.RUNNING)] * moved
+        mine: dict[str, Any] = {"agent_id": AGENT, "user_id": USER}
+        helper: dict[str, Any] = {"user_id": USER, "parent_run_id": "turn"}
+        task: dict[str, Any] = {"name": "helper-0", "thread": "chat-0", "depth": 0}
+        kinds: Sequence[tuple[RunStatus, RunStatus, dict[str, Any]]] = (
+            [(RunStatus.SUCCESS, RunStatus.SUCCESS, {**mine, "user_id": whose})] * ended
+            + [(RunStatus.QUEUED, RunStatus.QUEUED, {**mine, "user_id": "bob"})] * others_open
+            + [(RunStatus.RUNNING, RunStatus.RUNNING, {**mine, "user_id": "bob"})] * others_open
+            + [(RunStatus.ERROR, RunStatus.ERROR, mine)] * failed
+            + [(RunStatus.RUNNING, RunStatus.RUNNING, mine)] * open_
+            + [(RunStatus.SUCCESS, RunStatus.RUNNING, mine)] * moved
+            + [(RunStatus.SUCCESS, RunStatus.SUCCESS, {**mine, "agent_id": "other"})] * elsewhere
+            + [
+                (RunStatus.SUCCESS, RunStatus.SUCCESS, {**helper, "agent_id": HELPERS[n % 2]})
+                for n in range(foreground)
+            ]
+            + [
+                (
+                    RunStatus.SUCCESS,
+                    RunStatus.SUCCESS,
+                    {**helper, "agent_id": HELPERS[0], "metadata": {BACKGROUND: who}},
+                )
+                for who in [{**task, "agent": AGENT}] * tasks
+                + [{**task, "agent": "other"}] * strangers
+            ]
         )
         #: each run's record and the status its own listing names it by
         self.runs: list[tuple[RunRecord, RunStatus]] = []
-        for n, (status, user, listed) in enumerate(kinds):
+        for n, (status, listed, fields) in enumerate(kinds):
             at = start + timedelta(seconds=n)
             record = RunRecord(
                 run_id=f"run-{n}",
                 tenant_id="t",
-                agent_id=AGENT,
-                user_id=user,
                 thread_id=f"chat-{n}",
                 input=f"task {n}",
                 status=status,
                 worked_seconds=float(n % 200),
                 created_at=at,
                 updated_at=at,
+                **fields,
             )
             self.runs.append((record, listed))
+        self.honours = honours
+        self.listings = 0
         self.pages = 0
         self.reads = 0
 
     async def iterate(
-        self, *, status: RunStatus | None, limit: int, max_pages: int, **_: Any
+        self,
+        *,
+        status: RunStatus | None,
+        agent_id: str,
+        limit: int,
+        max_pages: int,
+        user: str | None = None,
+        top_level: bool = False,
+        **_: Any,
     ) -> AsyncIterator[RunSummary]:
+        self.listings += 1
         found = [
             (r, r.status if status is None else listed)
             for r, listed in reversed(self.runs)
             if status in (None, listed)
+            and r.agent_id == agent_id
+            and (not self.honours or user in (None, r.user_id))
+            and not (self.honours and top_level and r.parent_run_id is not None)
         ][: limit * max_pages]
         if not found:
             self.pages += 1  # an empty page, asked for
@@ -633,7 +687,7 @@ class Counted:
             if n % limit == 0:
                 self.pages += 1
             yield RunSummary(
-                run_id=record.run_id, agent_id=AGENT, status=said, updated_at=record.updated_at
+                run_id=record.run_id, agent_id=agent_id, status=said, updated_at=record.updated_at
             )
 
     async def get(self, run_id: str, **_: Any) -> RunRecord:
@@ -641,27 +695,69 @@ class Counted:
         return next(r for r, _ in self.runs if r.run_id == run_id)
 
 
+async def counted_call(
+    monkeypatch: pytest.MonkeyPatch, counted: Counted, status: str | None, *, helpers: int = 0
+) -> Any:
+    """What ``list_runs`` says, asked in a stand-in run of an agent with ``helpers`` agents it
+    starts in the background, on the store ``counted``."""
+    runtime = SimpleNamespace(
+        agent=SimpleNamespace(
+            harness=SimpleNamespace(runs=counted),
+            id=AGENT,
+            running={},
+            background_agents=HELPERS[:helpers],
+        ),
+        tenant="t",
+        user=USER,
+        run_id="asking",
+        frontend=None,
+        scheduled=None,
+    )
+    monkeypatch.setattr(own_runs, "current", lambda: runtime)
+    return await own_runs._list_runs({"status": status} if status else {})
+
+
 #: (the store, the status asked) -> (pages, runs read, runs said, the bound said)
 READS = [
     pytest.param({"ended": 5_000}, None, (4, 11, 10, False), id="none-open-5000-mine"),
     pytest.param({"ended": 5_000, "open_": 3}, None, (4, 11, 10, False), id="3-open-5000-mine"),
+    # another user's runs are not listed, so none is read ...
     pytest.param(
-        {"ended": 5_000, "whose": "bob"}, None, (7, 200, 0, True), id="none-open-5000-others"
+        {"ended": 5_000, "whose": "bob"}, None, (4, 0, 0, False), id="none-open-5000-others"
     ),
     pytest.param(
         {"ended": 5_000, "whose": "bob", "open_": 3},
         None,
-        (7, 200, 3, True),
+        (4, 3, 3, False),
         id="3-open-5000-others",
+    ),
+    # ... and from a store that lists them anyway, each is read and never said, at most 200
+    pytest.param(
+        {"ended": 5_000, "whose": "bob", "honours": False},
+        None,
+        (7, 200, 0, True),
+        id="none-open-5000-others-unfiltered",
+    ),
+    pytest.param(
+        {"ended": 5_000, "whose": "bob", "open_": 3, "honours": False},
+        None,
+        (7, 200, 3, True),
+        id="3-open-5000-others-unfiltered",
     ),
     pytest.param({"ended": 5_000, "failed": 2}, "failed", (2, 2, 2, False), id="2-failed"),
     pytest.param({"ended": 0, "moved": 1}, None, (4, 1, 1, False), id="ended-while-listed"),
     # the bound is the call's: two open statuses full of another user's runs read 200 in all,
     # and once they are spent no other listing starts
     pytest.param(
-        {"ended": 300, "whose": "bob", "others_open": 300},
+        {"ended": 300, "whose": "bob", "others_open": 300, "honours": False},
         None,
         (4, 200, 0, True),
+        id="two-open-statuses-of-others-unfiltered",
+    ),
+    pytest.param(
+        {"ended": 300, "whose": "bob", "others_open": 300},
+        None,
+        (4, 0, 0, False),
         id="two-open-statuses-of-others",
     ),
     # the open runs fill the page: no ended listing is started, and "more" is said
@@ -678,18 +774,10 @@ async def test_reads_stay_bounded_open_runs_complete_then_the_newest_ended(
 ) -> None:
     """With no status: each open status listed whole, then one newest-first listing fills the
     page with ended runs, each read once (an open one is not read twice); with a status, only
-    it. At most 200 runs read a call; a call that reached that says so."""
+    it. Only the user's runs are listed; each run read is checked to be theirs all the same. At
+    most 200 runs read a call; a call that reached that says so."""
     counted = Counted(**store)
-    runtime = SimpleNamespace(
-        agent=SimpleNamespace(harness=SimpleNamespace(runs=counted), id=AGENT, running={}),
-        tenant="t",
-        user=USER,
-        run_id="asking",
-        frontend=None,
-        scheduled=None,
-    )
-    monkeypatch.setattr(own_runs, "current", lambda: runtime)
-    said = await own_runs._list_runs({"status": status} if status else {})
+    said = await counted_call(monkeypatch, counted, status)
     shown = [] if isinstance(said, str) else said["runs"]
     bounded = own_runs.LOOKED_SAID.format(count=200) in json.dumps(said)
     assert (counted.pages, counted.reads, len(shown), bounded) == expected, said
@@ -699,3 +787,103 @@ async def test_reads_stay_bounded_open_runs_complete_then_the_newest_ended(
     if store.get("open_", 0) > own_runs.PAGE:
         assert isinstance(said, dict), said
         assert said["more"] == own_runs.MORE_OPEN.format(page=own_runs.PAGE), said
+
+
+#: (the store, the agents the agent starts in the background) -> (listings, pages, runs read,
+#: runs said, background tasks said)
+CALLS = [
+    pytest.param({"ended": 5}, 0, (4, 4, 5, 5, 0), id="no-helpers"),
+    pytest.param(
+        {"ended": 5, "foreground": 30, "tasks": 1}, 2, (12, 12, 36, 6, 1), id="2-helpers-30-calls"
+    ),
+    pytest.param({"ended": 5, "elsewhere": 300}, 2, (12, 12, 5, 5, 0), id="300-of-another-agent"),
+    # a store that ignores the user filters: each read is checked, so another agent's task of
+    # the same helper is never said
+    pytest.param(
+        {"ended": 0, "tasks": 1, "strangers": 2, "honours": False},
+        1,
+        (8, 8, 3, 1, 1),
+        id="another-agents-tasks-unfiltered",
+    ),
+]
+
+
+@pytest.mark.parametrize(("store", "helpers", "expected"), CALLS)
+async def test_background_tasks_are_listed_per_helper_and_cost_nothing_without_one(
+    monkeypatch: pytest.MonkeyPatch,
+    store: dict[str, Any],
+    helpers: int,
+    expected: tuple[int, int, int, int, int],
+) -> None:
+    """The agent's background tasks, in any of the user's chats, are listed per agent it starts
+    in the background (its runs of the user's): an agent with none lists nothing more; the
+    user's runs of another agent are never listed or read; a helper's calls in the foreground
+    are read and not said. A task is said as any run is, its name and that it is a background
+    task with it, and nothing said in it."""
+    counted = Counted(**store)
+    said = await counted_call(monkeypatch, counted, None, helpers=helpers)
+    shown = [] if isinstance(said, str) else said["runs"]
+    tasks = [r for r in shown if "background_task" in r]
+    found = (counted.listings, counted.pages, counted.reads, len(shown), len(tasks))
+    assert found == expected, said
+    assert all(set(r) <= SHOWN for r in shown), shown
+    for task in tasks:
+        assert (task["background_task"], task["chat"]) == ("helper-0", "chat-0"), task
+        assert "asked" not in task, task  # what the agent asked of it: its arguments
+
+
+async def test_a_background_task_started_in_another_chat_is_listed_with_nothing_said_in_it(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A ``ReAct`` started a sub-agent's task in the background in one chat; asked in another,
+    ``list_runs`` lists it beside the turn that started it: how it stands, its chat, its name and
+    that it is a background task — never what the agent asked of it nor what it found."""
+    from langchain_core.messages import BaseMessage, ToolMessage
+
+    from tests.integration.test_react_async_subagent import Model
+    from tests.integration.test_react_background import chatted, until
+
+    monkeypatch.setattr(admission, "ADMISSION", admission.Admission())
+    monkeypatch.setattr(background, "idle", _busy)  # the outcome waits for chat-1's next turn
+    brief, found = "BRIEF-ON-LIGHTHOUSES", "FOUND-SEVEN-LIGHTHOUSES"
+    opened = asyncio.Event()
+
+    async def researcher(input: str, agent: Runtime) -> str:
+        """Research a topic in depth."""
+        await opened.wait()
+        return found
+
+    def answers(messages: list[BaseMessage]) -> str:
+        return str(next(m for m in reversed(messages) if isinstance(m, ToolMessage)).content)
+
+    start = ("start_async_task", {"description": brief, "subagent_type": "research"})
+    model = Model(turns=[start, "Started.", (LIST_RUNS, {}), answers, (LIST_RUNS, {}), answers])
+    async with Harness(config=Settings()) as h:
+        research = h.wrap(researcher, id="research")
+        agent = h.wrap(ReAct("You help.", model, subagents=[research]), id=AGENT)
+        first = await chatted(agent, "Look into lighthouses", thread="chat-1")
+        running = json.loads(str((await chatted(agent, "Busy?", thread=NEW_CHAT)).answer))
+        opened.set()
+        [task] = [s async for s in h.runs.iterate(agent_id="research")]
+        await until(lambda: _ended(h, task.run_id))
+        done = json.loads(str((await chatted(agent, "Done?", thread="chat-3")).answer))
+    for said in (running, done):
+        text = json.dumps(said)
+        assert brief not in text and found not in text, said
+        assert all(set(r) <= SHOWN for r in said["runs"]), said
+    [busy] = [r for r in running["runs"] if "background_task" in r]
+    assert busy["id"] == task.run_id and busy["chat"] == "chat-1", busy
+    assert (busy["background_task"], busy["status"]) == ("research", "running"), busy
+    assert "asked" not in busy and "ended" not in busy, busy
+    assert first.run_id in {r["id"] for r in running["runs"]}, running
+    [ended] = [r for r in done["runs"] if "background_task" in r]
+    assert (ended["id"], ended["status"]) == (task.run_id, "done") and "worked" in ended, ended
+
+
+async def _busy(*args: Any, **kwargs: Any) -> bool:
+    return False
+
+
+async def _ended(h: Harness, run_id: str) -> bool:
+    record = await h.runs.get(run_id)
+    return record is not None and record.final

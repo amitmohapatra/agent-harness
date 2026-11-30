@@ -30,6 +30,12 @@ AGENT_GROUP: Final = "agent_group"
 CONVERSATION_PREFIX: Final = "conv_"
 
 
+def run_user(record: RunRecord) -> str | None:
+    """Whom ``record``'s run acts for: its ``user_id``, or, with none (a schedule's run), whom
+    it runs on behalf of — agent-runs' ``user`` filter (its ``RUN_USER``: ``COALESCE``)."""
+    return record.user_id if record.user_id is not None else record.on_behalf_of
+
+
 def conversation_key(tenant: str, user: str, thread: str) -> str:
     """The key the conversation ``thread`` of ``user`` in ``tenant`` keeps its state under —
     the framework's thread (a LangGraph ``thread_id``), the memory service's thread, the
@@ -75,7 +81,7 @@ class Identity(BaseModel):
         group = record.metadata.get(AGENT_GROUP)
         return cls(
             tenant=record.tenant_id,
-            user=record.user_id or record.on_behalf_of or "system",
+            user=run_user(record) or "system",
             agent_id=record.agent_id,
             run_id=record.run_id,
             thread=record.thread_id or record.run_id,

@@ -276,6 +276,25 @@ async def test_listing_filters_and_stops_after_its_pages() -> None:
     assert len([s async for s in runs.iterate(limit=2, max_pages=2)]) == 4
 
 
+async def test_listing_keeps_one_users_runs_and_only_top_level_ones_as_agent_runs_does() -> None:
+    """``user``: a run whose ``user_id`` is that user, or with none (a schedule's run) whose
+    ``on_behalf_of`` is (agent-runs' ``RUN_USER``); ``top_level``: no run another run started."""
+    runs = LocalRuns()
+    made = {
+        "own": {"user_id": "ada"},
+        "scheduled": {"user_id": None, "on_behalf_of": "ada"},
+        "for_bob": {"user_id": "bob", "on_behalf_of": "ada"},
+        "child": {"user_id": "ada", "parent_run_id": "own"},
+        "bobs": {"user_id": "bob"},
+    }
+    for run_id, fields in made.items():
+        await runs.start(start(run_id).model_copy(update=fields))
+    assert {s.run_id async for s in runs.iterate(user="ada")} == {"child", "scheduled", "own"}
+    tops = {s.run_id async for s in runs.iterate(user="ada", top_level=True)}
+    assert tops == {"scheduled", "own"}
+    assert len([s async for s in runs.iterate(top_level=True)]) == 4
+
+
 async def test_listing_is_newest_started_first_as_the_runs_service_lists() -> None:
     """By ``created_at``, then ``run_id``, both descending (agent-runs' ``_listing``): a run
     changed later is not listed earlier for it."""
