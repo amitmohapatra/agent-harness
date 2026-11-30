@@ -1,7 +1,9 @@
 """A run's event stream: numbered ``RunEvent``s, delivered to whoever is listening.
 
 Nothing is built when nobody listens (``run()`` without a stream costs a length check per
-event). Delivery is synchronous and non-blocking: a listener is a callable that enqueues.
+event); only a warning's code and message are kept all the same (:attr:`RunEvents.warned`:
+what ``list_runs`` says a run at work warned of). Delivery is synchronous and non-blocking: a
+listener is a callable that enqueues.
 
 Two kinds of listeners: the people watching (``listen``: a stream, a surface) and the run's
 log (``record``: agent-runs' event log, ``runlog.py``), which must have an attempt's last events
@@ -78,6 +80,7 @@ class RunEvents:
         "sequence",
         "trace_run",
         "unsent",
+        "warned",
     )
 
     def __init__(self, context: AgentExecutionContext, attempt: int = 1) -> None:
@@ -92,6 +95,9 @@ class RunEvents:
         #: the run's events not in its log yet (``runlog.RunLog.unsent``, set where agent-runs
         #: keeps the log): a progress save sends them with its checkpoint, in one transaction
         self.unsent: Callable[[], list[RunEvent]] | None = None
+        #: what the attempt warned of so far, the latest message of each kind (its code), kept
+        #: whether or not anyone listens: what ``list_runs`` says of a run at work here
+        self.warned: dict[str, str] = {}
 
     def listen(self, listener: Listener) -> None:
         """Someone watching: every event from now on."""
@@ -182,6 +188,7 @@ class RunEvents:
         self.custom(f"helper_{phase}", **data)
 
     def warning(self, code: str, message: str) -> None:
+        self.warned[code] = message
         self.custom(WARNING, code=code, message=message)
 
     def finished(

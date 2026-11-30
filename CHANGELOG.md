@@ -5,6 +5,20 @@ tested with are in [docs/versioning.md](docs/versioning.md).
 
 ## 0.7.0 — any provider: one route strategy, an auth strategy, a model's profile (unreleased)
 
+### Fixed: `list_runs` says what a run's sub-agent is doing, and what a run at work warned of
+
+A run at work whose sub-agent did the work said only its own steps: one call to the sub-agent
+while the sub-agent made a dozen, stalled or reached its step limit, and none of it was said.
+A background task at work in this process said no steps at all (its attempt is its
+sub-agent's, and only the asking agent's attempts were looked at). A run at work here now
+says, beside its `steps` and `last_step`, what its attempt warned of so far (`warnings`: the
+latest message of each kind, kept by the attempt's event emitter whether or not anyone
+listens: `RunEvents.warned`), and the sub-agents' runs at work inside its calls
+(`sub_agents`), each by its `agent` with its own steps, last step, warnings and sub-agents;
+a background task's steps are found too. Never what any of them was asked or found, and no
+store read more: all of it is this process's. A sub-agent that has ended is said as before,
+as the run's call of it.
+
 ### Fixed: OpenAI Agents asks nobody about a call that will be refused
 
 A call OpenAI Agents holds at its own approval gate (a write, a tool that has not said what it
