@@ -59,6 +59,7 @@ from trellis.harness.notifications import (
     Notification,
     notify,
 )
+from trellis.harness.own_runs import runs_tools
 from trellis.harness.prompts import Prompts, Rendered, Stored
 from trellis.harness.removed import removed
 from trellis.harness.runlog import event_log
@@ -709,11 +710,11 @@ class Harness:
         you build yourself: bind them to its model and put them in its ``ToolNode`` when it is
         built (``HarnessTools`` gives a ``create_agent`` graph the same per model call). They
         are the MCP tools the virtual key allows (each as a tool of its own: no Code Mode),
-        the memory tools (:meth:`memory_tools`), the schedule tools (:meth:`schedule_tools`),
-        ``ask_user`` (``tools/ask.py``), the readers of a result too large to read
-        (``read_file``, ``query_result``: ``tools.results.READERS``), the shell the harness
-        gives an agent by itself
-        (``sandbox_exec``, in a working folder of the run's own: ``sandbox.given_code``; none
+        the memory tools (:meth:`memory_tools`), the schedule tools (:meth:`schedule_tools`) and
+        ``list_runs`` (the user's runs in any chat: ``own_runs.py``), ``ask_user``
+        (``tools/ask.py``), the readers of a result too large to read (``read_file``,
+        ``query_result``: ``tools.results.READERS``), the shell the harness gives an agent by
+        itself (``sandbox_exec``, in a working folder of the run's own: ``sandbox.given_code``; none
         where the deployment says ``deny``), and with the harness given skills
         (``Harness(skills=)``) ``list_skills`` and ``load_skill``, which read the calling
         run's skills. Each call is the harness's own tool, run as the
@@ -737,12 +738,13 @@ class Harness:
     async def handed_out(self, tenant: str | None = None) -> dict[str, list[Tool]]:
         """The tools this harness gives every agent that a graph built by hand has only when
         it binds them (:meth:`harness_tools`), by what they are: the gateway's MCP tools (none
-        without a gateway), the memory tools (none with memory off) and the schedule tools."""
+        without a gateway), the memory tools (none with memory off) and the schedule tools
+        with ``list_runs``."""
         box = self._toolbox([], tenant=await self._tenant(tenant))
         return {
             "gateway MCP": await box.tools(code_mode=False),
             "memory": await self._pulled(tenant),
-            "schedule": schedule_tools(),
+            "schedule": [*schedule_tools(), *runs_tools()],
         }
 
     async def _pull_tools(self, run_memory: RunMemory) -> list[Tool]:

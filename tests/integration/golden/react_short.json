@@ -41,6 +41,32 @@
       },
       {
         "function": {
+          "description": "The user's runs in any of their chats and how each stands (running, waiting and on what, done, failed and why); not what was said in them.",
+          "name": "list_runs",
+          "parameters": {
+            "properties": {
+              "limit": {
+                "type": "integer"
+              },
+              "status": {
+                "enum": [
+                  "running",
+                  "waiting",
+                  "done",
+                  "failed",
+                  "cancelled"
+                ],
+                "type": "string"
+              }
+            },
+            "required": [],
+            "type": "object"
+          }
+        },
+        "type": "function"
+      },
+      {
+        "function": {
           "description": "The user's scheduled tasks: read them when the user refers to one ('the stock one', 'my reports'). A reference that fits one is that one; one that fits several: pass all their ids to update_schedule or cancel_schedule, and the user picks. Each user's scheduled tasks are their own: no other user sees or changes them.",
           "name": "list_schedules",
           "parameters": {
@@ -365,6 +391,32 @@
             "required": [
               "id"
             ],
+            "type": "object"
+          }
+        },
+        "type": "function"
+      },
+      {
+        "function": {
+          "description": "The user's runs in any of their chats and how each stands (running, waiting and on what, done, failed and why); not what was said in them.",
+          "name": "list_runs",
+          "parameters": {
+            "properties": {
+              "limit": {
+                "type": "integer"
+              },
+              "status": {
+                "enum": [
+                  "running",
+                  "waiting",
+                  "done",
+                  "failed",
+                  "cancelled"
+                ],
+                "type": "string"
+              }
+            },
+            "required": [],
             "type": "object"
           }
         },
