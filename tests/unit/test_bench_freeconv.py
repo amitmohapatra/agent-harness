@@ -214,6 +214,7 @@ def test_each_cells_verdicts_are_the_same_run_alone_and_side_by_side(tmp_path: P
 def test_each_cell_gets_its_own_job_on_the_proxy_and_its_share_of_the_cap() -> None:
     assert fc.job_url("http://127.0.0.1:18999/x/v1", "fc-03") == "http://127.0.0.1:18999/fc-03/v1"
     assert fc.job_of("http://127.0.0.1:18999/fc-pre/v1") == "fc-pre"
+    assert fc.job_of("https://api.anthropic.com/v1") == ""  # a provider's own URL: no job
     import argparse
 
     args = argparse.Namespace(**dict.fromkeys(fc.PASSED), **dict.fromkeys(fc.SWITCHES, False),
@@ -341,8 +342,10 @@ def test_a_claude_cells_cli_reaches_its_model_only_through_its_proxy_job(tmp_pat
     fc.routed(environ, route)
     assert "CLAUDE_CODE_OAUTH_TOKEN" not in environ and "ANTHROPIC_AUTH_TOKEN" not in environ
     assert environ["ANTHROPIC_BASE_URL"].endswith("/fc-10") and environ["HOME"] == "/root"
-    with pytest.raises(RuntimeError, match="did not run"):
-        fc.claude_route("", "claude-haiku-5-5", tmp_path / "cfg")
+    # no proxy: an empty base, or a provider's own (``/v1`` is no job): the cell does not run
+    for base in ("", "https://api.anthropic.com/v1"):
+        with pytest.raises(RuntimeError, match="did not run"):
+            fc.claude_route(base, "claude-haiku-5-5", tmp_path / "cfg")
 
 
 def test_a_claude_cells_model_is_the_one_given_never_a_hidden_default() -> None:
