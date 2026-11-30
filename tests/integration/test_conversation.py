@@ -143,12 +143,12 @@ async def test_with_memory_off_react_replays_an_earlier_turns_tool_results(
     assert second.status is RunStatus.SUCCESS, second.error
     sent = json.dumps(model.requests[-1]["messages"])
     assert "Who supplies NV-1?" in sent and "Acme supplies it." in sent
-    if window is None:
-        assert "21 days" not in sent
-        return
-    assert "21 days" in sent  # the tool result behind the answer
-    assert json.dumps(snapshots.STALE.format(tool="supplier"))[1:-1] in sent  # live data
     roles = [m["role"] for m in model.requests[-1]["messages"]]
+    if window is None:  # its question and answer replayed; the result once, in the list's step
+        assert sent.count("21 days") == 1 and "tool" not in roles, sent
+        return
+    assert sent.count("21 days") == 1  # the tool result behind the answer, not said twice
+    assert json.dumps(snapshots.STALE.format(tool="supplier"))[1:-1] in sent  # live data
     assert roles[1:] == ["user", "assistant", "tool", "assistant", "user"], roles
     # and the question says so, after it, as a thread the framework keeps is told it: without
     # it a model took an on-hand count of the turn before as an input of the next turn's
@@ -196,8 +196,10 @@ async def test_with_memory_off_the_replayed_turns_fit_what_the_window_leaves(
     sent = json.dumps(model.requests[-1]["messages"])
     for n, category in enumerate(categories):  # every earlier question and answer
         assert f"How many {category} SKUs?" in sent and f"{120 + n} {category} SKUs." in sent
-    assert ",shirts," not in sent and ",knitwear," not in sent  # older results: not replayed
-    assert ",footwear," in sent  # the newest turn whole: its result fits
+    # older results: not replayed (the list under the question says their start, cut short)
+    replayed = json.dumps(model.requests[-1]["messages"][:-1])
+    assert ",shirts," not in replayed and ",knitwear," not in replayed
+    assert ",footwear," in replayed  # the newest turn whole: its result fits
     assert sum(FITTED.values()) == fitted  # nothing left out or cut to fit the window
 
 

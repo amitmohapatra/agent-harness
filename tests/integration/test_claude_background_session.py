@@ -1073,6 +1073,32 @@ async def test_a_live_session_with_nothing_to_tell_adds_nothing_to_its_prompts(
     assert (one["context"], two["context"]) == told
 
 
+@tool(side_effects="read")
+def freight_quote(lane: str) -> dict[str, Any]:
+    """A freight quote for a lane."""
+    return {"price": 331.45, "quoted_at": "2026-11-30T00:16:40Z", "valid_s": 30}
+
+
+async def test_a_continued_session_is_told_its_earlier_steps_without_their_results(
+    harness: Harness, tmp_path: Path
+) -> None:
+    """The session the conversation's next turn continues holds the earlier turn's calls and
+    their results (``Agent.keeps_turns``): the list says the step, and not its result again."""
+    scripts = [
+        [{"tool": "freight_quote", "args": {"lane": "LN-1"}}, {"text": "one"}],
+        [{"text": "two: {context}"}],
+    ]
+    target = options(tmp_path, scripts, system_prompt="You help.")
+    agent = arm(harness.wrap(target, id="quoted", without={"schedules"}), [freight_quote])
+    await agent.run("quote lane LN-1", user="u1", thread="t1")
+    second = await agent.run("when was it quoted?", user="u1", thread="t1")
+    assert second.status is RunStatus.SUCCESS, second.error
+    one, two = served(tmp_path)
+    assert two["pid"] == one["pid"]  # the same session, continued
+    assert second.answer.endswith('"quote lane LN-1": freight_quote(lane="LN-1") ok')
+    assert ", returned" not in second.answer and "00:16:40" not in second.answer
+
+
 async def test_each_turn_of_a_live_session_is_told_the_day_and_hour_it_is(
     harness: Harness, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:

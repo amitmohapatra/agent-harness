@@ -57,6 +57,8 @@ NOTE: Final = (
     "The values {tools} returned in earlier turns were current when fetched and may have "
     "changed since: for a current value, call the tool again."
 )
+#: A result marked as from an earlier turn (:data:`STALE`), its tool the group.
+_MARKED: Final = re.compile(re.escape(STALE).replace(re.escape("{tool}"), "(.+?)"))
 #: The time format of a fetch time: to the second, UTC.
 TIME: Final = "%Y-%m-%dT%H:%M:%SZ"
 
@@ -139,6 +141,28 @@ def out_of_date(
     return marked, list(stale)
 
 
+def marked(history: Sequence[Said]) -> list[str]:
+    """The tools whose results ``history`` replays marked as from an earlier turn
+    (:data:`STALE`, :func:`out_of_date`), in the order met."""
+    found = (_MARKED.match(m.content) for m in history if m.role is Speaker.TOOL)
+    return list(dict.fromkeys(m.group(1) for m in found if m is not None))
+
+
+def aged(
+    results: Iterable[tuple[str, datetime]], max_age: Callable[[str], float | None]
+) -> list[str]:
+    """The tools of ``results`` (each a tool and when its result was fetched) whose result is
+    past the tool's ``max_age`` (``None``: its values do not age), in the order met."""
+    at = now()
+    return list(
+        dict.fromkeys(
+            tool
+            for tool, when in results
+            if (limit := max_age(tool)) is not None and (at - when).total_seconds() > limit
+        )
+    )
+
+
 def _first(said: float | None, recorded: object) -> float | None:
     if said is not None:
         return said
@@ -185,7 +209,9 @@ __all__ = [
     "NOTE",
     "STALE",
     "TIME",
+    "aged",
     "declared_max_age",
+    "marked",
     "note",
     "now",
     "out_of_date",
