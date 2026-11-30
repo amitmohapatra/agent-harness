@@ -396,6 +396,45 @@ async def test_claude_taken_over_starts_a_cli_of_its_own_whose_tools_answer(
     assert started[-1]["resume"] is not None  # the second resumed the session
 
 
+@pytest.mark.host_execution
+async def test_a_framework_tool_used_before_a_crash_is_one_the_run_used_after_it(
+    workers: tuple[Harness, Harness], tmp_path: Path
+) -> None:
+    """Claude Code reads a file with its own ``Read``, then the worker dies inside a harness
+    tool; the worker that takes the run over resumes the session, which holds the read. The
+    tools the run used (``Runtime.used``: in any attempt) are both, there too: a framework's
+    own tool used in an earlier attempt was missing from them, and only the harness's were
+    kept (F-11)."""
+    from claude_agent_sdk import ClaudeAgentOptions
+
+    from tests.support.adapters import CLI
+    from trellis import Hooks
+
+    class Used(Hooks):
+        """The tools each attempt that ended said the run used."""
+
+        def __init__(self) -> None:
+            self.used: list[tuple[int, set[str]]] = []
+
+        async def on_run_end(self, run: Runtime, result: Any) -> None:
+            self.used.append((run.attempt, set(run.used)))
+
+    record, ended = tmp_path / "cli.json", Used()
+    builtins = tmp_path / "builtins.jsonl"
+
+    def claude(h: Harness) -> Any:
+        read = {"builtin": "Read", "args": {"file_path": "notes.txt"}}
+        script = [read, {"tool": "boom", "args": {}}, {"tool": "boom", "args": {}}, {"text": "ok"}]
+        env = {"FAKE_CLAUDE_SCRIPT": json.dumps(script), "FAKE_CLAUDE_RECORD": str(record)}
+        env |= {"FAKE_CLAUDE_SESSIONS": str(tmp_path), "FAKE_CLAUDE_BUILTINS": str(builtins)}
+        return ClaudeAgentOptions(cli_path=CLI, env=env)
+
+    _, result = await crash_then_finish(workers, claude, "go", tools=[boom], hooks=[ended])
+    assert result.status is RunStatus.SUCCESS and result.answer == "ok", result.error
+    assert [json.loads(line)["tool"] for line in builtins.read_text().splitlines()] == ["Read"]
+    assert ended.used == [(2, {"Read", "boom"})], ended.used
+
+
 # --------------------------------------------------------------------------- a graph's checkpoint
 @lc_tool
 def add(item: str) -> str:

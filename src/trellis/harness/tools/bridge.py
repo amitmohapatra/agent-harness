@@ -437,7 +437,8 @@ async def observed(
     Claude Code's built-ins (after its ``PreToolUse`` decision, ``permitted``): on the run's
     stream, counted, traced with its duration (``started``: ``time.time()`` when it began) and
     recorded in the memory service, as a harness call is. Nothing is run here. A call that
-    ended well is journaled, so that made again it is not run twice (:func:`permitted`): whole
+    ended well is journaled, as a harness call is — a tool the run used in every attempt after
+    (``Journal.used``) — so that made again it is not run twice (:func:`permitted`): whole
     while a subagent works in the foreground (``Helpers.begun_again``: started again after a
     pause, it makes its calls again and reads their results), else as the stream previews it
     (``events.preview``: bounded) — the transcript has the rest."""
@@ -465,7 +466,7 @@ async def observed(
         kept = (
             outcome if replays else outcome.model_copy(update={"output": preview(outcome.output)})
         )
-        runtime.replay.record_call(key, journal_record(kept), scope=key)
+        runtime.replay.record_call(key, journal_record(kept), tool=spec.name, scope=key)
         if spec.side_effects == "read":
             runtime.replay.read(key)
     _events(runtime, ref, call, outcome)

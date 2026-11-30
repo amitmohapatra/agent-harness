@@ -5,6 +5,15 @@ tested with are in [docs/versioning.md](docs/versioning.md).
 
 ## 0.7.0 — any provider: one route strategy, an auth strategy, a model's profile (unreleased)
 
+### Fixed: a framework's own tool used before a crash or a pause is one the run used after it
+
+The tools a run used (`Runtime.used`: they stay offered when the hints narrow the run's tools,
+and a hook reads them) are kept across its attempts in its journal, but only the harness's
+were: a framework's own tool its framework ran (Claude Code's `Read` or `Skill`, an OpenAI
+agent's hosted search) was journaled without its name, so the attempt after a crash or a
+pause started without it, though the session it resumed holds the call. It is now kept with
+its name, as a harness tool is.
+
 ### Fixed: a Claude or Kimi background task's follow-up on another server goes on in the task's session
 
 A `ReAct` chat whose background task's sub-agent is Claude Code sent the task new instructions
