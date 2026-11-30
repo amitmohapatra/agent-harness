@@ -617,6 +617,8 @@ class Counted:
         start = datetime(2026, 11, 1, tzinfo=UTC)
         mine: dict[str, Any] = {"agent_id": AGENT, "user_id": USER}
         helper: dict[str, Any] = {"user_id": USER, "parent_run_id": "turn"}
+        #: a task's run of the first helper, on a thread of its own (``background.start``)
+        on_task: dict[str, Any] = {**helper, "agent_id": HELPERS[0], "thread_id": "task_1"}
         task: dict[str, Any] = {"name": "helper-0", "thread": "chat-0", "depth": 0}
         kinds: Sequence[tuple[RunStatus, RunStatus, dict[str, Any]]] = (
             [(RunStatus.SUCCESS, RunStatus.SUCCESS, {**mine, "user_id": whose})] * ended
@@ -634,7 +636,7 @@ class Counted:
                 (
                     RunStatus.SUCCESS,
                     RunStatus.SUCCESS,
-                    {**helper, "agent_id": HELPERS[0], "metadata": {BACKGROUND: who}},
+                    {**on_task, "metadata": {BACKGROUND: who}},
                 )
                 for who in [{**task, "agent": AGENT}] * tasks
                 + [{**task, "agent": "other"}] * strangers
@@ -647,13 +649,12 @@ class Counted:
             record = RunRecord(
                 run_id=f"run-{n}",
                 tenant_id="t",
-                thread_id=f"chat-{n}",
                 input=f"task {n}",
                 status=status,
                 worked_seconds=float(n % 200),
                 created_at=at,
                 updated_at=at,
-                **fields,
+                **{"thread_id": f"chat-{n}", **fields},
             )
             self.runs.append((record, listed))
         self.honours = honours
@@ -687,7 +688,11 @@ class Counted:
             if n % limit == 0:
                 self.pages += 1
             yield RunSummary(
-                run_id=record.run_id, agent_id=agent_id, status=said, updated_at=record.updated_at
+                run_id=record.run_id,
+                agent_id=agent_id,
+                status=said,
+                thread_id=record.thread_id,
+                updated_at=record.updated_at,
             )
 
     async def get(self, run_id: str, **_: Any) -> RunRecord:
@@ -793,8 +798,13 @@ async def test_reads_stay_bounded_open_runs_complete_then_the_newest_ended(
 #: runs said, background tasks said)
 CALLS = [
     pytest.param({"ended": 5}, 0, (4, 4, 5, 5, 0), id="no-helpers"),
+    # a helper's calls in the foreground run on the chat's thread, a task on its own: listed,
+    # never read, however many
     pytest.param(
-        {"ended": 5, "foreground": 30, "tasks": 1}, 2, (12, 12, 36, 6, 1), id="2-helpers-30-calls"
+        {"ended": 5, "foreground": 30, "tasks": 1}, 2, (12, 12, 6, 6, 1), id="2-helpers-30-calls"
+    ),
+    pytest.param(
+        {"ended": 5, "foreground": 300, "tasks": 1}, 2, (12, 17, 6, 6, 1), id="2-helpers-300-calls"
     ),
     pytest.param({"ended": 5, "elsewhere": 300}, 2, (12, 12, 5, 5, 0), id="300-of-another-agent"),
     # a store that ignores the user filters: each read is checked, so another agent's task of
@@ -818,14 +828,16 @@ async def test_background_tasks_are_listed_per_helper_and_cost_nothing_without_o
     """The agent's background tasks, in any of the user's chats, are listed per agent it starts
     in the background (its runs of the user's): an agent with none lists nothing more; the
     user's runs of another agent are never listed or read; a helper's calls in the foreground
-    are read and not said. A task is said as any run is, its name and that it is a background
-    task with it, and nothing said in it."""
+    (on the chat's thread: a task runs on its own) are never read, so however many there are
+    the reads go to the tasks and the bound is not reached. A task is said as any run is, its
+    name and that it is a background task with it, and nothing said in it."""
     counted = Counted(**store)
     said = await counted_call(monkeypatch, counted, None, helpers=helpers)
     shown = [] if isinstance(said, str) else said["runs"]
     tasks = [r for r in shown if "background_task" in r]
     found = (counted.listings, counted.pages, counted.reads, len(shown), len(tasks))
     assert found == expected, said
+    assert own_runs.LOOKED_SAID.format(count=200) not in json.dumps(said), said
     assert all(set(r) <= SHOWN for r in shown), shown
     for task in tasks:
         assert (task["background_task"], task["chat"]) == ("helper-0", "chat-0"), task
