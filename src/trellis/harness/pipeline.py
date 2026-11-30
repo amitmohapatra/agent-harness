@@ -29,7 +29,7 @@ import json
 import logging
 import time
 import uuid
-from collections.abc import Awaitable, Callable, Sequence
+from collections.abc import AsyncIterator, Awaitable, Callable, Sequence
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from typing import TYPE_CHECKING, Any, Final, cast
@@ -128,6 +128,7 @@ from trellis.runs import RELEASED, ConflictError, Job, LeaseLostError
 if TYPE_CHECKING:
     from trellis.harness.agent import Agent
     from trellis.harness.tools.base import Tool
+    from trellis.runs import RunSummary
 
 log = logging.getLogger("trellis.run")
 
@@ -573,15 +574,7 @@ async def _last_turns_session(
     Whether it does."""
     runs, tenant = agent.harness.runs, identity.tenant
     try:
-        async for summary in runs.iterate(
-            thread_id=identity.thread,
-            agent_id=identity.agent_id,
-            user=identity.user,  # the user's own: a thread's name is theirs
-            tenant=tenant,
-            max_pages=1,
-        ):
-            if summary.run_id == identity.run_id or summary.status is RunStatus.QUEUED:
-                continue
+        async for summary in _turns_listed(agent, identity):
             turn = await runs.get(summary.run_id, tenant=tenant)
             if (
                 turn is None
@@ -603,6 +596,23 @@ async def _last_turns_session(
     return False
 
 
+async def _turns_listed(agent: Agent, identity: Identity) -> AsyncIterator[RunSummary]:
+    """The conversation's runs on the run store's first page, newest started first: the user's
+    own of the thread and agent (``user=``: a thread's name is its user's own, so other users'
+    turns on a thread named alike neither fill the page nor cost a read; each caller still
+    checks every record it reads is the user's, as a store that ignores the filter lists
+    theirs), but this run and any queued one (not started yet)."""
+    async for summary in agent.harness.runs.iterate(
+        thread_id=identity.thread,
+        agent_id=identity.agent_id,
+        user=identity.user,
+        tenant=identity.tenant,
+        max_pages=1,
+    ):
+        if summary.run_id != identity.run_id and summary.status is not RunStatus.QUEUED:
+            yield summary
+
+
 async def _served_elsewhere(agent: Agent, identity: Identity, mine: str, asked: datetime) -> bool:
     """Whether a turn of the conversation was started after ``mine`` — the latest this
     process served — and before this one (asked at ``asked``), and not here: by another
@@ -617,17 +627,9 @@ async def _served_elsewhere(agent: Agent, identity: Identity, mine: str, asked: 
     served = await runs.get(mine, tenant=tenant)
     if served is None:
         return False
-    async for summary in runs.iterate(
-        thread_id=identity.thread,
-        agent_id=identity.agent_id,
-        user=identity.user,  # the user's own: others' turns on a thread named alike never end it
-        tenant=tenant,
-        max_pages=1,
-    ):
+    async for summary in _turns_listed(agent, identity):
         if summary.run_id == mine:
             break
-        if summary.run_id == identity.run_id or summary.status is RunStatus.QUEUED:
-            continue
         turn = await runs.get(summary.run_id, tenant=tenant)
         if (
             turn is not None
