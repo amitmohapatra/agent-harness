@@ -1612,6 +1612,40 @@ async def test_a_background_subagents_harness_tool_asks_a_person_and_runs_once(
     assert called == {"result": "refunded o9", "ok": True} and refunds == ["o9"]
 
 
+async def test_one_background_subagent_waiting_for_a_person_holds_up_no_other(
+    harness: Harness, tmp_path: Path
+) -> None:
+    """Claude Code runs its background subagents side by side: while one subagent's call
+    waits for a person (its run paused, the call held in Claude Code), another's calls are
+    decided and run for its own run, and its task ends; the question is asked in the next
+    turn and the approved call runs once."""
+    refunds.clear()
+    other = {"background": {"id": "t2", "agent": "writer", "prompt": "write it up"}}
+    scripts = [[BACKGROUND, other, {"text": "started both"}], [{"text": "ok"}]]
+    agent = arm(harness.wrap(options(tmp_path, scripts), id="side-by-side"), [refund])
+    first = await agent.run("research and write", user="u1", thread="t1")
+    found = [r async for r in harness.runs.iterate(parent_run_id=first.run_id, tenant="default")]
+    records = [await harness.runs.get(r.run_id, tenant="default") for r in found]
+    by_task = {r.input: r.run_id for r in records if r is not None}
+    research, writing = by_task["research the market"], by_task["write it up"]
+    tasks = tmp_path / "tasks"
+    (tasks / "t1.call").write_text(json.dumps({"tool": "refund", "args": {"order": "o9"}}))
+    await when(harness, research, RunStatus.PAUSED)
+
+    assert await calls(tmp_path, READS, task="t2") == {"result": "Read ran", "ok": True}
+    (tasks / "t2.done").write_text("written up")
+    assert (await when(harness, writing, RunStatus.SUCCESS)).output == "written up"
+    assert refunds == [] and not (tasks / "t1.called").exists()  # t1's call still waits
+
+    turn = await agent.run("how is it going?", user="u1", thread="t1")
+    assert turn.status is RunStatus.PAUSED and turn.interrupt is not None
+    done = await agent.resume(turn.interrupt.interrupt_id, "approve", reviewer="u1")
+    assert done.answer == "ok"
+    await until((tasks / "t1.called").exists)
+    called = json.loads((tasks / "t1.called").read_text())
+    assert called == {"result": "refunded o9", "ok": True} and refunds == ["o9"]
+
+
 async def test_a_background_subagents_harness_tool_call_a_hook_rewrote_is_its_runs(
     harness: Harness, tmp_path: Path
 ) -> None:
