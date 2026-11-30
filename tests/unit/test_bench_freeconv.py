@@ -5,6 +5,7 @@ simulator hook and the scripted Claude CLI's keyed turns."""
 from __future__ import annotations
 
 import argparse
+import asyncio
 import json
 import re
 from pathlib import Path
@@ -426,6 +427,32 @@ def test_a_status_turn_with_no_workflow_open_through_it_is_not_tested() -> None:
     assert fc.status_untested(["margin-report"], picked) == fc.NOT_OPEN_THROUGH
     assert fc.status_untested([], (2,)) == fc.NOT_RUNNING
     assert fc.status_untested(["margin-report"], (2,)) is None
+
+
+async def test_a_reworded_message_is_the_replys_text_not_its_thinking(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """A model whose reply holds a thinking block before its text (Haiku on Anthropic's
+    OpenAI-compatible endpoint, 30 November): the message sent is the text alone. Sent as the
+    reply's whole content, 26 of a paid run's 64 chat messages carried the thinking block and
+    its signature, and three turns were refused as reasoning extraction."""
+    from langchain_core.messages import AIMessage
+
+    from trellis.harness import gateways
+
+    class Thinking:
+        def invoke(self, prompt: str) -> AIMessage:
+            said = prompt.rsplit("Message: ", 1)[-1]
+            thought = {"type": "thinking", "thinking": "Rewording it.", "signature": "c2ln"}
+            return AIMessage(content=[thought, {"type": "text", "text": said}])
+
+    monkeypatch.setattr(gateways, "routed_chat_model", lambda model: Thinking())
+    args = argparse.Namespace(model="anthropic:claude-haiku-5-5", jobs=None)
+    written = Path(await fc.reworded_once(args, tmp_path))
+    said = json.loads(await asyncio.to_thread(written.read_text))
+    assert said, said
+    for text, _ in said.values():
+        assert "signature" not in text and "Rewording it." not in text, text
 
 
 def test_the_plan_and_findings_name_no_path_of_the_machine_the_check_ran_on() -> None:

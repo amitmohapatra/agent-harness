@@ -1367,7 +1367,9 @@ async def reworded_once(args: argparse.Namespace, private: Path) -> str:
     chat = routed_chat_model(args.model)
 
     def reword(prompt: str) -> str:
-        return str(chat.invoke(prompt).content)
+        # the reply's text alone: a reply of blocks (a thinking block, then the text) is not
+        # a message, and sent whole as one it carries the thinking block's signature
+        return chat.invoke(prompt).text
 
     simulator = Simulator(reword=reword)
     steps = chat_steps(chat_world(), "react", datetime.now(UTC).date().isoformat())
