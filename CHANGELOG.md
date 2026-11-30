@@ -314,6 +314,15 @@ where a listing page does. The same turns are replayed, each read once; the read
 replay's budget are at most about as many as those within it, and no listing page is read
 that the turns before it would not have listed.
 
+### Fixed: the warning for a graph wrapped without the middleware says it stops at its budget
+
+A `create_agent` or Deep Agents graph wrapped without `trellis.middleware()` was said to have
+no "budget stop". It has one: its model calls are accounted and, at the budget, its tool calls
+are refused and the run ends `PARTIAL`. What it lacks is the answer a `ReAct` asks its model
+for once the budget is spent, and the warning now says so. `h.wrap`'s docstring no longer says
+every run has the gateway's MCP tools and the memory tools: a graph that binds its tools as it
+is built has only those it binds (`h.harness_tools()` hands them out).
+
 ### Fixed: a read of a kept result is a step of the run; a graph built by hand gets the readers
 
 - **`read_file` and `query_result` calls are recorded** as the run's tool calls on every

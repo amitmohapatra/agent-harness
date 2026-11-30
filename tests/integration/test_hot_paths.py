@@ -77,6 +77,23 @@ async def test_a_graph_without_model_hooks_spends_its_budget(harness: Harness) -
     assert len(model.requests) <= 3
 
 
+async def test_the_warning_says_what_a_graph_without_the_middleware_does_at_its_budget(
+    harness: Harness, caplog: pytest.LogCaptureFixture
+) -> None:
+    """F-49: the warning a graph wrapped without the harness's middleware gets says what it
+    lacks: not a stop at its budget — it stops there, its tool calls refused and the run
+    ``PARTIAL`` — but the answer a ``ReAct`` asks its model for once its budget is spent."""
+    caplog.set_level(logging.WARNING, "trellis.harness")
+    model = ScriptedChat([("stock", {"sku": "a"}), ("stock", {"sku": "b"}), "7"])
+    tools = await native_tools(harness, stock, framework="langgraph")
+    graph = create_agent(model, tools=tools, system_prompt="s", name="budget-said")
+    agent = harness.wrap(graph, id="said", budget=Budget(max_tokens=20))
+    [said] = [r.getMessage() for r in caplog.records if "budget-said" in r.getMessage()]
+    assert (await agent.run("a?", user="u")).status is RunStatus.PARTIAL
+    assert "budget stop" not in said, said
+    assert "no answer asked for once its budget is spent" in said, said
+
+
 @tool(side_effects="read")
 def spent() -> int:
     """The tokens this run has spent so far."""
