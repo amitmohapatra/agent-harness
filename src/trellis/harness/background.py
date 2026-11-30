@@ -81,7 +81,7 @@ from trellis.harness.asking import asked_by
 from trellis.harness.bounded import LRU, MAXSIZE
 from trellis.harness.conversation import BACKGROUND, INTERRUPTED, Mode
 from trellis.harness.frontend import FRONTEND
-from trellis.harness.identity import conversation_key, queued_with
+from trellis.harness.identity import conversation_key, queued_with, run_user
 from trellis.harness.journal import Journal
 from trellis.harness.own_runs import OPEN
 
@@ -189,6 +189,9 @@ NO_ROOM: Final = (
 #: (:func:`idle`), and the newest runs of a task's conversation to find the follow-up that
 #: replaced its run (:func:`successor`).
 IDLE_RUNS: Final = 5
+#: The most pages of a chat's paused turns listed to find where a task's question was asked
+#: (:func:`asked_elsewhere`): the user's own, far more than a chat has waiting at once.
+ASKED_PAGES: Final = 4
 #: The most runs a task's record names as replaced by follow-ups (``replaced_run_ids``).
 REPLACED: Final = 10
 
@@ -853,22 +856,26 @@ async def idle(
     """Whether ``user``'s chat ``thread`` with ``agent`` has no turn at work in the run store
     and none waiting for a person — where a turn of its own may begin — but the one ``ending``
     now (one holding the chat's turn in this process, its end written already, is
-    :func:`delivered`'s to wait for). Only the chat's open runs are listed (``own_runs.OPEN``,
-    a listing each), so a turn that waits, however many turns ended after it, is found."""
+    :func:`delivered`'s to wait for). Only the user's open runs of the chat are listed
+    (``own_runs.OPEN``, a listing each; ``user``: a thread's name is its user's own), so a turn
+    that waits is found however many turns ended after it and whatever other users' chats of
+    its name hold; a turn a schedule of the chat fired is the user's too (``identity.run_user``).
+    """
     runs = agent.harness.runs
     for status in OPEN:
         async for summary in runs.iterate(
             agent_id=agent.id,
             thread_id=thread,
             status=status,
-            tenant=tenant,
+            user=user,
             limit=IDLE_RUNS,
+            tenant=tenant,
             max_pages=1,
         ):
             if summary.run_id == ending:
                 continue
             found = await runs.get(summary.run_id, tenant=tenant)
-            if found is not None and found.user_id == user and not found.final:
+            if found is not None and run_user(found) == user and not found.final:
                 return False
     return True
 
@@ -1045,9 +1052,10 @@ async def asked_elsewhere(runtime: Runtime, record: RunRecord) -> bool:
     """Whether a run of ``runtime``'s chat other than its own (of its agent and thread) is
     paused on the question ``record``'s task run waits on (asked there already); none read
     when it waits on none. Only the chat whose task it is asks a task's question
-    (:func:`owned`), so a run paused on it is its user's. Every paused run of the chat is
-    listed (each summary names its question: no read of a run), so the one that asked it is
-    found however many turns of the chat paused after it."""
+    (:func:`owned`), so a run paused on it is its user's: the user's paused runs of the chat
+    are listed (each summary names its question: no read of a run), at most
+    :data:`ASKED_PAGES` pages, so the one that asked it is found however many turns of the
+    chat paused after it, and other users' chats of its name are never listed."""
     question = record.awaiting
     if question is None:
         return False
@@ -1055,7 +1063,9 @@ async def asked_elsewhere(runtime: Runtime, record: RunRecord) -> bool:
         agent_id=runtime.agent_id,
         thread_id=runtime.thread,
         status=RunStatus.PAUSED,
+        user=runtime.user,
         tenant=runtime.tenant,
+        max_pages=ASKED_PAGES,
     ):
         named = asked_by(summary.awaiting) if summary.awaiting is not None else None
         if named and named.get("interrupt_id") == question.interrupt_id:

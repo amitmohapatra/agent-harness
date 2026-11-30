@@ -467,6 +467,91 @@ async def test_a_chat_is_idle_whatever_another_users_thread_of_its_name_does() -
     assert await background.idle(agent, "t", "u", "chat-1", ending="run_u")
 
 
+async def test_a_waiting_chat_is_not_idle_whatever_other_users_chats_of_its_name_wait_on() -> None:
+    """A thread's name is its user's own (``identity.conversation_key``): newer turns of other
+    users' chats of the same name, each waiting for a person, do not hide this user's waiting
+    turn — the chat is not idle."""
+    runs = LocalRuns()
+    agent = runtime(runs).agent
+    mine = RunStart(
+        run_id="run_u", tenant_id="t", agent_id="chat", thread_id="chat-1", user_id="u", input="x"
+    )
+    await runs.start(mine)
+    await runs.pause(Interrupt(tenant_id="t", run_id="run_u", question="Ok?"))
+    for n in range(background.IDLE_RUNS):
+        await runs.start(mine.model_copy(update={"run_id": f"run_b{n}", "user_id": f"b{n}"}))
+        await runs.pause(Interrupt(tenant_id="t", run_id=f"run_b{n}", question="Ok?"))
+    assert not await background.idle(agent, "t", "u", "chat-1")
+
+
+async def test_a_chat_is_not_idle_while_a_turn_its_schedule_fired_works() -> None:
+    """A chat schedule's turn has no ``user_id``: it acts for whom it runs on behalf of
+    (``identity.run_user``), so the chat is not idle while it works."""
+    runs = LocalRuns()
+    agent = runtime(runs).agent
+    fired = RunStart(
+        run_id="run_s", tenant_id="t", agent_id="chat", thread_id="chat-1", on_behalf_of="u",
+        input="x",
+    )  # fmt: skip
+    await runs.start(fired)
+    assert not await background.idle(agent, "t", "u", "chat-1")
+
+
+async def test_a_chat_is_idle_when_its_turn_listed_open_has_ended_or_gone_once_read(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A turn the store lists open but that ended (another replica finished it meanwhile), or
+    is gone, by the time it is read holds nothing up: the chat is idle."""
+    runs = LocalRuns()
+    agent = runtime(runs).agent
+    await runs.start(
+        RunStart(
+            run_id="run_u", tenant_id="t", agent_id="chat", thread_id="chat-1", user_id="u",
+            input="x",
+        )
+    )  # fmt: skip
+    read = runs.get
+
+    async def ended(run_id: str, **given: Any) -> RunRecord | None:
+        record = await read(run_id, **given)
+        assert record is not None
+        return record.model_copy(update={"status": RunStatus.SUCCESS})
+
+    async def gone(run_id: str, **given: Any) -> RunRecord | None:
+        return None
+
+    for meanwhile in (ended, gone):
+        monkeypatch.setattr(runs, "get", meanwhile)
+        assert await background.idle(agent, "t", "u", "chat-1"), meanwhile.__name__
+
+
+async def test_where_a_question_was_asked_is_looked_for_among_the_users_own_turns(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Other users' chats of the same name, with hundreds of turns waiting for a person, are
+    not listed: only the user's own paused turns of the chat are read for the question."""
+    runs = LocalRuns()
+    task = await stored(runs)
+    await runs.pause(Interrupt(interrupt_id="q1", tenant_id="t", run_id="run_1", question="Hm?"))
+    for n in range(300):
+        await stored(runs, run_id=f"turn_{n}", agent_id="chat", thread_id="chat-1",
+                     user_id=f"b{n}", metadata={})  # fmt: skip
+        await runs.pause(Interrupt(tenant_id="t", run_id=f"turn_{n}", question="Ok?"))
+    listed: list[str] = []
+    iterate = runs.iterate
+
+    async def counted(**given: Any) -> Any:
+        async for summary in iterate(**given):
+            listed.append(summary.run_id)
+            yield summary
+
+    monkeypatch.setattr(runs, "iterate", counted)
+    waiting = await runs.get(task.run_id, tenant="t")
+    assert waiting is not None
+    assert not await background.asked_elsewhere(runtime(runs), waiting)
+    assert listed == [], len(listed)
+
+
 async def test_a_question_asked_in_the_chat_is_found_however_many_turns_waited_since() -> None:
     """The chat's turn that asked the task's question waits on it, and six later turns of the
     chat wait for a person on calls of their own: the question is asked there already."""
