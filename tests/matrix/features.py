@@ -44,6 +44,7 @@ from tests.matrix.world import (
 from tests.support.adapters import BUILDERS
 from tests.support.arm import arm, native_tools
 from tests.support.memory import MEMORY_TOOLS
+from tests.support.own_runs import ANSWERED, APPROVAL, DONE, WAITING, WORKING, three
 from tests.support.planned import Call, PlannedChat, PlannedChatModel, Reworded
 from tests.support.sandbox import PausingSandboxes
 from trellis import (
@@ -907,6 +908,21 @@ async def chat_schedules(w: World) -> None:
     assert made.on_behalf_of == USER and made.cadence == "0 8 * * 1", made
     assert made.metadata[TASK]["condition"] == "under 5"
     assert "check stock of A-1" in o.text, o.answer
+
+
+async def own_runs(w: World) -> None:
+    """In a new chat, the user's runs in three other chats — one at work, one waiting on an
+    approval, one done — are each listed with how it stands, in every adapter (``list_runs``,
+    ``own_runs.py``), memory on or off; the done one's answer, what was said, is memory's."""
+    agent_id = f"{w.feature.id.lower()}.{w.adapter}.{w._agents + 1}"  # the agent go() wraps
+    tenant = await w.harness(0)._tenant()
+    await three(w.store, tenant=tenant, agent_id=agent_id, user=USER)
+    o = (await w.go([Desk().lookup()], [("list_runs", {})])).succeeded()
+    for asked, chat in (WORKING, WAITING, DONE):
+        assert asked in o.text and chat in o.text, o.answer
+    assert APPROVAL in o.text, o.answer
+    assert all(f'"status": "{s}"' in o.text for s in ("running", "waiting", "done")), o.answer
+    assert ANSWERED not in o.text and '"open": "1 running, 1 waiting"' in o.text, o.answer
 
 
 async def forget_said(w: World) -> None:
@@ -1837,6 +1853,14 @@ FEATURES: Final[list[Feature]] = [
         "built in while the run store schedules (a graph with its tools bound: h.schedule_tools()); off: without=['schedules']",
         chat_schedules,
         way2=NA("Way 2 has no run store: your code calls runs.schedules itself"),
+    ),
+    Feature(
+        "F96",
+        "the user's runs across their chats: list_runs, how each stands, never what was said",
+        "F95",
+        "built in with the schedule tools (a graph with its tools bound: h.harness_tools()); off: without=['schedules']",
+        own_runs,
+        way2=NA("Way 2 has no run store: your code lists runs.iterate itself"),
     ),
     Feature(
         "F43",

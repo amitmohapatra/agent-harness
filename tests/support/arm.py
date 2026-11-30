@@ -28,6 +28,7 @@ from trellis.harness.features import features
 from trellis.harness.governance import Governance, decision
 from trellis.harness.governance.catalog import Rule
 from trellis.harness.journal import call_key
+from trellis.harness.own_runs import runs_tools
 from trellis.harness.schedules import schedule_tools
 from trellis.harness.tools.sources import as_source
 
@@ -80,7 +81,7 @@ async def native_tools(
         scope = h.memory.scoped(tenant)
         tools.extend(t for t in await h._pull_tools(scope) if t.feature not in off)
     if "schedules" not in off:
-        tools.extend(schedule_tools())
+        tools.extend([*schedule_tools(), *runs_tools()])
     return convert(FORMATS[framework], tools)  # type: ignore[arg-type]
 
 

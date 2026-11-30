@@ -27,6 +27,7 @@ from tests.support.kimi import needs_kimi
 from trellis import Harness, Settings
 from trellis.harness.adapters.langgraph import graph_tools
 from trellis.harness.middleware import KEPT_BY_RUN
+from trellis.harness.own_runs import RUNS_TOOLS
 from trellis.harness.runs import LocalRuns
 from trellis.harness.schedules import SCHEDULE_TOOLS
 from trellis.harness.writes import Writes
@@ -243,8 +244,9 @@ async def test_a_scripted_run_scores_and_keeps_every_request(tmp_path: Path, off
     # then the line naming the tools whose earlier results are out of date
     asked_now = said[-1].rpartition("</memory_context>")[2].strip()
     assert asked_now.startswith("And what's their lead time?\n\nThe values sales_summary")
-    # and the built-in ones: the schedule tools, and the code tool every run has by default
-    assert len(last["tools"]) == len(r.TOOLS) + len(SCHEDULE_TOOLS) + 1
+    # and the built-in ones: the schedule tools with list_runs, and the code tool every run has
+    # by default
+    assert len(last["tools"]) == len(r.TOOLS) + len(SCHEDULE_TOOLS) + len(RUNS_TOOLS) + 1
     assert {"execute", "sandbox_exec"} & set(last["tools"])
     # cross-chat: the other thread's request holds nothing of the first
     other = next(q for q in asked if q["case"] == "explain-07" and q["turn"] == 1)

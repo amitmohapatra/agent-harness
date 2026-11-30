@@ -116,6 +116,7 @@ from trellis.harness.hooks import Chain, Hooks
 from trellis.harness.identity import AGENT_GROUP, Identity, conversation_key, queued_with
 from trellis.harness.journal import Journal, content_key
 from trellis.harness.line import INTERRUPTS, Line
+from trellis.harness.own_runs import runs_tools
 from trellis.harness.result import Result
 from trellis.harness.runlog import event_log
 from trellis.harness.runtime import (
@@ -1316,10 +1317,10 @@ class Agent:
     async def tools_for(self, runtime: Runtime) -> list[Tool]:
         """The toolbox (kept fresh per tenant: ``tools/toolbox.py``), the memory pull
         tools — none, with a warning, when the memory service cannot list them —, the
-        schedule tools (``schedules.py``) and, in a run a person is known to read
-        (``Runtime.attended``) whose framework has no question tool of its own
-        (``Adapter.asks``), ``ask_user`` (``tools/ask.py``; a target whose tools are fixed
-        gets none of the three), less the tools of what the run is without (``without=``: its
+        schedule tools (``schedules.py``) with ``list_runs`` (``own_runs.py``) and, in a run a
+        person is known to read (``Runtime.attended``) whose framework has no question tool of
+        its own (``Adapter.asks``), ``ask_user`` (``tools/ask.py``; a target whose tools are
+        fixed gets none of these), less the tools of what the run is without (``without=``: its
         MCP tools...); and the tools the run's front end declared (``frontend.py``), but one
         named as one of those, which is said in a warning."""
         box = self._toolbox(runtime.tenant)
@@ -1336,7 +1337,8 @@ class Agent:
         # the agent's own tool of the same name wins; a fired run does its task, no more
         if not self.adapter.fixed_tools and runtime.scheduled is None:
             named = {t.name for t in tools}
-            tools.extend(t for t in schedule_tools(runtime) if t.name not in named)
+            built_in = [*schedule_tools(runtime), *runs_tools()]
+            tools.extend(t for t in built_in if t.name not in named)
             if runtime.attended and ASK_USER not in named and not self.adapter.asks(self.target):
                 tools.append(ask.for_run(runtime))
         tools = [t for t in tools if t.feature is None or runtime.uses(t.feature)]

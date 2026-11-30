@@ -1,0 +1,323 @@
+"""``list_runs``: the user's runs of this agent in any of their chats, in any state, and how each
+stands — "what is running right now?", "did my report finish?", "did anything fail?" asked from
+another chat, memory on or off. A built-in tool, offered where the schedule tools are and off
+with them (``without=["schedules"]``; none in a run a chat schedule fired): the same adapters,
+conditions, governance (a read: run, never asked) and journal (``schedules.schedule_tools``).
+
+* **A run's facts, not what was said.** That a run ran, in which chat, when it started and
+  ended, how it ended, why it failed, how long it worked and what it waits on are the run
+  store's, and are given. What was said in a chat — an answer's text, any output, a call's
+  arguments or results, anything of the conversation beyond the first words that name the run
+  — is memory's, and is never given here.
+* **What it says** of each, newest first: its ``id``, ``chat`` (thread), when it ``started``
+  (in the user's zone, as ``chats`` says a time), the first words of what the user ``asked``
+  it, and its ``status`` in plain words (:data:`SAID`): queued, running, waiting (and on what:
+  the approval of which tool, or the question), done, done but cut short at a limit, failed
+  (and why: the error's message), ran out of time, cancelled. An ended run also says when it
+  ``ended`` and how long it ``worked`` (its record's ``updated_at`` and ``worked_seconds``); a
+  run at work in this process its ``steps`` so far and ``last_step``. ``status`` narrows it
+  (:data:`STATUSES`); a small page (``limit``, :data:`PAGE` by default, at most :data:`MOST`)
+  says when there are more.
+* **Whose**: the run store's listing filters by tenant, agent and status, not by user
+  (``RunStore.iterate``: ``RunSummary`` names none), so each run listed is read once and kept
+  only when it is a top-level run of the asking run's tenant, agent and user (its ``user_id``,
+  or, fired by a schedule, whom it runs on behalf of) — the rule a chat's thread stream
+  (``agui.threads``), a conversation's turns (``conversation``) and a background task
+  (``background.of_chat``) apply. Another user's, agent's or tenant's run and a child run (its
+  parent's work) are never said, nor the asking run itself.
+* **Bounded and cheap**: with no ``status``, each open status is listed whole (one listing
+  each), then one newest-first listing fills the page with ended runs; with a ``status``, only
+  its own statuses are listed. Each run listed is read at most once, :data:`LOOKED` times
+  :data:`LOOK_PAGES` (200) in all, whoever's they are; a call that reached that bound says only
+  the agent's newest were looked at (:data:`LOOKED_SAID`), so a run of the user's is never said
+  not to exist.
+"""
+
+from __future__ import annotations
+
+from dataclasses import dataclass, field
+from typing import Any, Final
+
+from trellis.contracts import InterruptDecision, RunRecord, RunStatus, ToolSpec
+from trellis.harness import snapshots
+from trellis.harness.conversation import text_of
+from trellis.harness.history import notification_in
+from trellis.harness.runs import ERROR_SAID
+from trellis.harness.runtime import Runtime, current
+from trellis.harness.tools.base import Tool
+
+LIST_RUNS: Final = "list_runs"
+#: The tools' names.
+RUNS_TOOLS: Final = (LIST_RUNS,)
+#: How a run stands, in plain words, by its status.
+SAID: Final[dict[RunStatus, str]] = {
+    RunStatus.QUEUED: "queued",
+    RunStatus.RUNNING: "running",
+    RunStatus.PAUSED: "waiting",
+    RunStatus.SUCCESS: "done",
+    RunStatus.PARTIAL: "done, cut short at a limit",
+    RunStatus.ERROR: "failed",
+    RunStatus.TIMEOUT: "ran out of time",
+    RunStatus.CANCELLED: "cancelled",
+}
+#: What ``status`` may be, and the statuses each covers.
+STATUSES: Final[dict[str, tuple[RunStatus, ...]]] = {
+    "running": (RunStatus.QUEUED, RunStatus.RUNNING),
+    "waiting": (RunStatus.PAUSED,),
+    "done": (RunStatus.SUCCESS, RunStatus.PARTIAL),
+    "failed": (RunStatus.ERROR, RunStatus.TIMEOUT),
+    "cancelled": (RunStatus.CANCELLED,),
+}
+#: The statuses of a run not ended: listed whole when no status is asked.
+OPEN: Final = (RunStatus.QUEUED, RunStatus.RUNNING, RunStatus.PAUSED)
+#: The runs said by default, and at most.
+PAGE: Final = 10
+MOST: Final = 20
+#: The listing's page, and the most pages read; the runs a call reads at most is their product.
+LOOKED: Final = 50
+LOOK_PAGES: Final = 4
+#: The most characters of what the user asked said.
+WORDS: Final = 160
+#: What it says with none of the user's runs.
+NO_RUNS: Final = "You have no runs here."
+NONE_SO: Final = "You have no {status} runs."
+#: The count of open runs with none open.
+NONE_OPEN: Final = "nothing running or waiting"
+#: The run metadata keys a schedule's firing sets (``ScheduleSpec.run_start``).
+SCHEDULE_ID: Final = "schedule_id"
+SCHEDULE_NAME: Final = "schedule_name"
+MORE: Final = "There are more: pass a status, or a larger limit (at most {most})."
+#: What a call says that reached its bound.
+LOOKED_SAID: Final = (
+    "Only the agent's {count} newest runs were looked at: an older one of yours may be left out."
+)
+
+SPEC: Final = ToolSpec(
+    name=LIST_RUNS,
+    description="The user's runs in any of their chats and how each stands (running, waiting "
+    "and on what, done, failed and why); not what was said in them.",
+    input_schema={
+        "type": "object",
+        "properties": {
+            "status": {"type": "string", "enum": list(STATUSES)},
+            "limit": {"type": "integer"},
+        },
+        "required": [],
+    },
+    source="local",
+    side_effects="read",
+)
+
+
+def runs_tools() -> list[Tool]:
+    """The tool, of the schedule tools' feature: offered and turned off with them."""
+    return [Tool(SPEC, _list_runs, feature="schedules", confined=True)]
+
+
+async def _list_runs(args: dict[str, Any]) -> Any:
+    runtime = current()
+    assert runtime is not None  # the bridge runs a tool inside a run
+    status = args.get("status") or None
+    if status is not None and status not in STATUSES:
+        return f"status is one of {', '.join(STATUSES)}, not {status!r}."
+    most = min(max(int(args.get("limit") or PAGE), 1), MOST)
+    reader = _Reader(runtime)
+    if status is None:
+        await reader.everything(most)
+    else:
+        for each in STATUSES[status]:
+            await reader.listed(each, keep=most + 1)
+    if not reader.found:
+        none = NONE_SO.format(status=status) if status else NO_RUNS
+        return f"{none} {_looked()}" if reader.bounded else none
+    page = sorted(reader.found[:most], key=lambda r: r.created_at, reverse=True)
+    said: dict[str, Any] = {}
+    if reader.open_whole:  # every open run was read: their count is exact
+        said["open"] = _open_count(reader.found)
+    said["runs"] = [_shown(runtime, r) for r in page]
+    if len(reader.found) > most:
+        said["more"] = MORE.format(most=MOST)
+    elif reader.bounded:
+        said["more"] = _looked()
+    return said
+
+
+def _looked() -> str:
+    return LOOKED_SAID.format(count=LOOKED * LOOK_PAGES)
+
+
+def _open_count(found: list[RunRecord]) -> str:
+    """How many of the user's runs are open, by how each stands: "2 running, 1 waiting"."""
+    counts = [(sum(r.status is s for r in found), SAID[s]) for s in OPEN]
+    said = [f"{n} {word}" for n, word in counts if n]
+    return ", ".join(said) or NONE_OPEN
+
+
+@dataclass
+class _Reader:
+    """The asking user's runs as a call reads them from the store: each run listed read once,
+    at most :data:`LOOKED` times :data:`LOOK_PAGES` in all (``bounded`` once that is reached)."""
+
+    runtime: Runtime
+    found: list[RunRecord] = field(default_factory=list)
+    seen: set[str] = field(default_factory=set)
+    left: int = LOOKED * LOOK_PAGES
+    bounded: bool = False
+    #: whether every open run was read (with no status asked, before the bound)
+    open_whole: bool = False
+
+    async def everything(self, most: int) -> None:
+        """Every open run, then the newest ended ones, until the page is full and one more."""
+        for status in OPEN:
+            await self.listed(status, keep=None)
+        self.open_whole = not self.bounded
+        room = most + 1 - len(self.found)
+        if room > 0:  # the open runs fill the page already: no ended one could be said
+            await self.listed(None, keep=room, ended=True)
+
+    async def listed(
+        self, status: RunStatus | None, *, keep: int | None, ended: bool = False
+    ) -> None:
+        """The user's runs one listing names (of ``status``; ``None``: any, newest first), at
+        most ``keep`` of them (``None``: all); ``ended``: only ended ones. None is started once
+        the call's reads are spent (``bounded`` says so already)."""
+        if self.left == 0:
+            return
+        runtime, runs = self.runtime, self.runtime.agent.harness.runs
+        kept = listed = 0
+        async for summary in runs.iterate(
+            agent_id=runtime.agent.id,
+            status=status,
+            tenant=runtime.tenant,
+            limit=LOOKED,
+            max_pages=LOOK_PAGES,
+        ):
+            listed += 1
+            if keep is not None and kept >= keep:
+                return
+            if self._skipped(summary.run_id, summary.status, ended=ended):
+                continue
+            self.left -= 1
+            self.seen.add(summary.run_id)
+            record = await runs.get(summary.run_id, tenant=runtime.tenant)
+            if record is not None and _whose(runtime, record):
+                self.found.append(record)
+                kept += 1
+            if self.left == 0:
+                break
+        # the reads spent, or a listing cut at its pages: older runs were not looked at
+        self.bounded |= self.left == 0 or listed >= LOOKED * LOOK_PAGES
+
+    def _skipped(self, run_id: str, status: RunStatus, *, ended: bool) -> bool:
+        """Whether a run listed is not read: the asking run, one read already, or an open one
+        where only ended ones are wanted."""
+        return run_id == self.runtime.run_id or run_id in self.seen or (ended and not status.final)
+
+
+def _whose(runtime: Runtime, record: RunRecord) -> bool:
+    """Whether ``record`` is the asking user's own top-level run of this agent and tenant."""
+    return (
+        record.tenant_id == runtime.tenant
+        and record.agent_id == runtime.agent.id
+        and record.parent_run_id is None
+        and (record.user_id or record.on_behalf_of) == runtime.user
+    )
+
+
+def _shown(runtime: Runtime, record: RunRecord) -> dict[str, Any]:
+    """One run as the tool says it: what it is, how it stands, how far along or how it ended."""
+    return {
+        "id": record.run_id,
+        "started": snapshots.said_at(record.created_at, snapshots.zone(runtime)),
+        "chat": record.thread_id,
+        "status": SAID[record.status],
+        "asked": _words(_question(record.input)),
+        **_waiting(record),
+        **_active(runtime, record),
+        **_ended(runtime, record),
+        **_cancelled(record),
+        **_scheduled(record),
+        **({"attempt": record.attempt} if record.attempt > 1 else {}),
+        **_progress(runtime, record),
+    }
+
+
+def _active(runtime: Runtime, record: RunRecord) -> dict[str, str]:
+    """A queued or running run: when its record last changed ("is it stuck?")."""
+    if record.status not in STATUSES["running"]:
+        return {}
+    return {"last_active": snapshots.said_at(record.updated_at, snapshots.zone(runtime))}
+
+
+def _cancelled(record: RunRecord) -> dict[str, str]:
+    """Why a run was cancelled, where its record holds it: a person cancelling at its question
+    (``last_resolution``). A reason the record does not hold is not said."""
+    answered = record.last_resolution
+    if (
+        record.status is not RunStatus.CANCELLED
+        or answered is None
+        or answered.decision is not InterruptDecision.CANCEL
+    ):
+        return {}
+    who = f"{answered.reviewer} cancelled it" if answered.reviewer else "cancelled"
+    why = f"{who} when asked"
+    return {"why": f"{why}: {answered.comment}" if answered.comment else why}
+
+
+def _scheduled(record: RunRecord) -> dict[str, str]:
+    """The schedule that fired a run, as its firing named it in the run's metadata."""
+    schedule = record.metadata.get(SCHEDULE_ID)
+    if not isinstance(schedule, str):
+        return {}
+    return {"schedule": f"{record.metadata.get(SCHEDULE_NAME) or schedule} ({schedule})"}
+
+
+def _waiting(record: RunRecord) -> dict[str, str]:
+    """What a paused run waits on: the approval of a call, by its tool, or an answer."""
+    awaiting = record.awaiting
+    if awaiting is None:
+        return {}
+    call = awaiting.tool_call
+    if call is None:
+        return {"waiting_for": f"your answer: {awaiting.question}"}
+    return {"waiting_for": f"your approval of {call.tool}: {awaiting.question}"}
+
+
+def _ended(runtime: Runtime, record: RunRecord) -> dict[str, str]:
+    """An ended run's own facts: when it ended, how long it worked, and why it failed."""
+    if not record.final:
+        return {}
+    said = {
+        "ended": snapshots.said_at(record.updated_at, snapshots.zone(runtime)),
+        "worked": _worked(record.worked_seconds),
+    }
+    if record.status in STATUSES["failed"] and record.error is not None:
+        said["error"] = record.error.message[:ERROR_SAID]
+    return said
+
+
+def _worked(seconds: float) -> str:
+    """How long a run worked, in words: seconds, else minutes and seconds."""
+    whole = round(seconds)
+    if whole < 60:
+        return f"{whole} s"
+    return f"{whole // 60} min {whole % 60} s"
+
+
+def _progress(runtime: Runtime, record: RunRecord) -> dict[str, Any]:
+    """A run at work in this process: its steps so far, and its last step's tool."""
+    at_work = runtime.agent.running.get(record.run_id)
+    if at_work is None:
+        return {}
+    calls = at_work.replay.journal.trajectory
+    return {"steps": len(calls), **({"last_step": calls[-1][0].tool} if calls else {})}
+
+
+def _question(input: Any) -> str:
+    """What the user asked the run (a notification's own text)."""
+    told = notification_in(input)
+    return told.content if told is not None else text_of(input)
+
+
+def _words(text: str) -> str:
+    return text if len(text) <= WORDS else f"{text[: WORDS - 1]}…"
