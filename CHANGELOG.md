@@ -5,6 +5,17 @@ tested with are in [docs/versioning.md](docs/versioning.md).
 
 ## 0.7.0 — any provider: one route strategy, an auth strategy, a model's profile (unreleased)
 
+### Fixed: a Kimi background sub-agent's harness tool that asks a person pauses its run
+
+A sub-agent Kimi Code runs in the background that called a harness tool needing a person's
+approval (an irreversible one, a catalog rule's) read "Waiting for a person's approval." while
+its run stayed at work with the question nobody asked: its next request waited for an attempt
+that never came, and the run ended TIMEOUT at its time limit (the free-conversation set's
+refund workflow on Kimi). Such a call now ends the run's attempt paused, as a Claude
+subagent's does: the question is asked in the conversation's next turn, and once approved the
+call the sub-agent makes again runs once. The call is still answered at once, since Kimi gives
+an MCP call a minute by default.
+
 ### Fixed: an OpenAI Agents chat's later turn resumed after an approval no longer ends ERROR on a Chat Completions route
 
 A chat's turn on OpenAI Agents whose earlier turns are replayed as its input (memory off), on a
