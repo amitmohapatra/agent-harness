@@ -31,7 +31,10 @@ It now lists only the chat's open runs (`own_runs.OPEN`: queued, running, paused
 many ended turns came after them; the outcome is given at the conversation's next turn. And a
 task's question asked in a chat whose five or more later turns each waited for a person was
 asked again (`background.asked_elsewhere` read the five newest paused runs): every paused run
-of the chat is now listed.
+of the chat is now listed. Both list only the user's own runs of the chat (`user=`): a
+thread's name is its user's own, so other users' chats of the same name, however many of their
+turns wait, neither hide this user's waiting turn nor are listed; and a turn a schedule of the
+chat fired counts as the user's (`identity.run_user`).
 
 ### Fixed: the overhead benchmark measures in seven processes, so one that timed its machine off does not fail it
 
