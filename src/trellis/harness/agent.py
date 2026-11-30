@@ -522,6 +522,9 @@ class Agent:
         #: (``ReAct(tools=, subagents=)``); besides them every run has the MCP tools the
         #: virtual key allows and the memory tools (``tools_for``)
         self.sources: list[Source] = [as_source(t) for t in declared_tools(target)]
+        #: the ids of the agents whose runs it starts as background tasks
+        #: (``background.startable``: a ``ReAct``'s own sub-agents), which ``list_runs`` lists
+        self.background_agents = background.startable(target, self.id)
         #: the skills given once for it (``h.wrap(skills=)``, else ``Harness(skills=)``), in
         #: its framework's own slot or as the skill tools (``skills.give``)
         self.skills: skills.SkillSet | None = None

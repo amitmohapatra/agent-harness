@@ -83,6 +83,7 @@ from trellis.contracts import (
     ScheduleSpec,
 )
 from trellis.contracts.ids import now
+from trellis.harness.identity import run_user
 from trellis.runs import (
     Claimed,
     ConflictError,
@@ -260,12 +261,15 @@ class RunStore(Protocol):
         thread_id: str | None = ...,
         concurrency_key: str | None = ...,
         parent_run_id: str | None = ...,
+        user: str | None = ...,
+        top_level: bool = ...,
         limit: int = ...,
         tenant: str | None = ...,
         max_pages: int | None = ...,
     ) -> AsyncIterator[RunSummary]:
         """The runs that match, newest started first (``created_at``, then ``run_id``, both
-        descending), as summaries."""
+        descending), as summaries: ``user``, the runs that act for that user
+        (``identity.run_user``); ``top_level``, none another run started."""
         ...
 
     async def resolutions(
@@ -588,13 +592,16 @@ class LocalRuns:
         thread_id: str | None = None,
         concurrency_key: str | None = None,
         parent_run_id: str | None = None,
+        user: str | None = None,
+        top_level: bool = False,
         limit: int = PAGE_LIMIT,
         tenant: str | None = None,
         max_pages: int | None = None,
     ) -> AsyncIterator[RunSummary]:
         """The runs that match, newest started first (``created_at``, then ``run_id``, both
         descending, as agent-runs lists them), as summaries: at most ``max_pages`` pages of
-        ``limit`` when given."""
+        ``limit`` when given; ``user``, the runs that act for that user
+        (``identity.run_user``); ``top_level``, none another run started."""
         among = (
             self._runs.values()
             if parent_run_id is None
@@ -610,6 +617,8 @@ class LocalRuns:
             and concurrency_key in (None, r.concurrency_key)
             and parent_run_id in (None, r.parent_run_id)
             and assignee in (None, _assignee(r))
+            and user in (None, run_user(r))
+            and not (top_level and r.parent_run_id is not None)
         ]
         matching.sort(key=lambda r: (r.created_at, r.run_id), reverse=True)
         for record in matching[: None if max_pages is None else limit * max_pages]:

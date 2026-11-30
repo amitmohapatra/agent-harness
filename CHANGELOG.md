@@ -5,6 +5,22 @@ tested with are in [docs/versioning.md](docs/versioning.md).
 
 ## 0.7.0 — any provider: one route strategy, an auth strategy, a model's profile (unreleased)
 
+### Changed: `list_runs` asks the run store for the user's own runs, and lists their background tasks
+
+`list_runs` listed every run of the agent and read each to keep the user's, at most 200 a call,
+so where many users share one agent a user's run older than the agent's 200 newest was never
+found, and every call spent its reads on other users' runs. It now asks the run store for the
+user's runs only (`RunStore.iterate(user=, top_level=)`, the filters agent-runs' SDK takes,
+`GET /v1/runs?user=`; the in-process store filters alike), so another user's runs are never
+listed or read. Each run read is still checked to be the user's and their tenant's: a store
+that ignored the filter would not show another user's run. The background tasks the agent
+started in any of the user's chats are listed too, one listing per sub-agent it starts in the
+background (none for an agent without one): said as any run is, with the task's name and the
+chat it was started in, and never what it was asked or found. The bound note now reads "Only
+your 200 newest runs were looked at". `identity.run_user` is the one rule of whom a run acts
+for (its `user_id`, else whom a schedule's run acts for), used by the store's filter, this
+check and a run's identity.
+
 ### Fixed: a background task's outcome waits while an earlier turn of its chat waits for a person
 
 A chat where a turn waited for a person (an approval, an answer) and five or more later turns
