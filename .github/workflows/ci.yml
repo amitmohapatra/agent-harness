@@ -72,7 +72,8 @@ jobs:
           MERMAID_MODULES="$RUNNER_TEMP/mermaid/node_modules" make docs-mermaid
       - name: Overhead benchmark
         # fails when the harness's own overhead (CPU time, scaled by a reference workload timed
-        # in the same job) reaches 1.75 times benchmark-results.json's: a slower runner is not one
+        # in the same process; the median of seven processes) reaches 1.75 times
+        # benchmark-results.json's: a slower runner is not one
         run: make bench
       - uses: actions/upload-artifact@v4
         if: always()

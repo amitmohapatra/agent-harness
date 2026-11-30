@@ -5,6 +5,22 @@ tested with are in [docs/versioning.md](docs/versioning.md).
 
 ## 0.7.0 — any provider: one route strategy, an auth strategy, a model's profile (unreleased)
 
+### Fixed: the overhead benchmark measures in seven processes, so one that timed its machine off does not fail it
+
+With the rounds of the entry below, `make bench` still failed about one time in ten with
+nothing changed: 2 of 20 processes measured on 30 November timed the reference workload a
+fifth faster (0.164 and 0.168 ms against about 0.21) while the harness's calls ran up to half
+slower, and scaled by that reference a case reached 1.92 times the baseline. A process's code
+and data land at addresses of its own, so this lasts the whole process and no rounds inside it
+even it out. The gate now measures in seven processes, one after another (pytest running
+`test_harness_overhead`, each told by `TRELLIS_OVERHEAD_PROCESS` to measure once), scales
+each process's figures by its own reference and fails on the median of the seven: up to three
+processes off are left out, and the harness doing twice its work in the others still fails
+(asserted). Resampled from those 20 processes, a gate failed with nothing changed 9.8% of the
+time on one process, 0.24% on five and 0.03% on seven. `build/benchmark-results.json` holds
+each process's measure and their medians, in the baseline's shape; `make bench` takes about
+80 s, not 12, beside the test jobs' minutes.
+
 ### Fixed: the overhead benchmark no longer fails on a moment of a shared runner slowed
 
 `make bench` failed main's CI twice on 30 November with nothing changed (runs 999 and 1008):
