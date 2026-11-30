@@ -3252,11 +3252,12 @@ class FitWindow(AgentMiddleware):
        its sandbox's code reads it;
     4. ``turns`` — the older turns left out, the latest kept whole: first their tool calls and
        results, the oldest turn's first, each such turn then its question and answer (what
-       memory's window gives of an older turn), and whole only when those do not fit either
-       (``turns=False`` leaves the turns to a summarization after it: ``ReAct``'s summarizes
-       them); only then the tools narrowed past :data:`FIT_KEEP`, as far as the latest turn
-       leaves no room, those :data:`FIT_KEEP` staying by their signature: the tools the
-       question needs are never dropped for older turns, nor for the latest turn's own bulk;
+       memory's window gives of an older turn), and whole, the oldest first, only when those do
+       not fit either (``turns=False`` leaves the turns to a summarization after it:
+       ``ReAct``'s summarizes them); only then the tools narrowed past :data:`FIT_KEEP`, as far
+       as the latest turn leaves no room, those :data:`FIT_KEEP` staying by their signature: the
+       tools the question needs are never dropped for older turns, nor for the latest turn's own
+       bulk; the newest older turns that fit beside them are then sent again;
     5. ``steps`` — the latest turn's older steps (a call and its results), the oldest first,
        never the latest :data:`KEEP_STEPS`: said in one note after the question, a line each
        (the call and the start of its result) — a turn of many small steps is over a small
@@ -3419,13 +3420,15 @@ class FitWindow(AgentMiddleware):
         do not fit either — then the tools past :data:`FIT_KEEP` narrowed only as far as what is
         left does not fit, and those :data:`FIT_KEEP` kept by their signature: a latest turn
         that fills the window by itself is not made to fit by taking away the tools it goes on
-        with. Only a request the model's server itself refused (``refit``) gives them up too."""
+        with. Only a request the model's server itself refused (``refit``) gives them up too.
+        The newest older turns that fit beside them then come back (:func:`_newest_back`)."""
+        older = None
         if self.turns:
             request = todos_shown(_answers(request, budget))
             if _size(request) <= budget:
                 return request
-            request = todos_shown(_latest(request))
-        return _narrowed(
+            older, request = request, todos_shown(_latest(request))
+        fitted = _narrowed(
             request,
             budget,
             runtime,
@@ -3435,6 +3438,7 @@ class FitWindow(AgentMiddleware):
             shown=before[1],
             given=given,
         )
+        return fitted if older is None else _newest_back(fitted, older, budget)
 
     def _fitted(
         self, request: ModelRequest[Any], budget: int, *, refit: bool = False
@@ -3783,6 +3787,32 @@ def _answers(request: ModelRequest[Any], budget: int) -> ModelRequest[Any]:
     if not gone:
         return request
     return request.override(messages=[m for n, m in enumerate(messages) if n not in gone])
+
+
+def _newest_back(
+    fitted: ModelRequest[Any], older: ModelRequest[Any], budget: int
+) -> ModelRequest[Any]:
+    """``fitted`` (``older``'s latest turn, its tools fitted beside it) with ``older``'s older
+    turns put back after what opens it (:func:`_lead`), whole, the newest first, while they fit
+    the room left. They stayed out all together: a long chat whose older questions and answers
+    were just over the window was sent its current turn alone."""
+    asked = _asked(older)
+    if asked is None:
+        return fitted
+    messages = list(older.messages)
+    lead = _lead(messages)
+    room = budget - _size(fitted)
+    cut = asked
+    for start in reversed([n for n in range(lead, asked) if typed(messages[n])]):
+        size = count_tokens_approximately(messages[start:cut])
+        if size > room:
+            break  # this turn and the older ones stay out
+        room -= size
+        cut = start
+    if cut == asked:
+        return fitted
+    kept = list(fitted.messages)
+    return fitted.override(messages=[*kept[:lead], *messages[cut:asked], *kept[lead:]])
 
 
 #: The latest turn's steps (a call and its results) :func:`_steps_said` always keeps whole.
