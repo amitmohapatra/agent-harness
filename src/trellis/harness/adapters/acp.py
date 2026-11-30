@@ -99,6 +99,7 @@ from trellis.contracts import (
     stable_id,
 )
 from trellis.harness import admission, budget, children, compat
+from trellis.harness import skills as harness_skills
 from trellis.harness.adapters.base import (
     Extracted,
     HistoryIn,
@@ -1072,8 +1073,9 @@ class ACPAdapter(Keeps):
             team, owner = {**os.environ, **target.env}, (runtime.tenant, runtime.user)
             homed = profile.homed(team, target.cwd or os.getcwd(), owner)
             target = dataclasses.replace(target, env={**target.env, profile.home: homed})
-        own = target.sandbox is not None or skills_of(target, runtime) is not None
-        home = RunHome(target, runtime) if own else None
+        # a home of the run's own (a sandboxed run's, one given skills); a conversation's turn
+        # given skills, not sandboxed, the home of the skills it pinned (``RunHome.of``)
+        home = await RunHome.of(target, runtime)
         boxed = Sandboxed(target, runtime, home) if home is not None and target.sandbox else None
         env = home.env() if home is not None else {**os.environ, **target.env}
         if profile is not None and profile.routed is not None:
@@ -1100,8 +1102,11 @@ class ACPAdapter(Keeps):
         journal = runtime.replay.journal
         held = journal.session is not None and await shared.held_elsewhere(runtime, self.live)
         # a conversation's process is kept past its turn while work in its background goes
-        # on; not a run's whose home is its own (removed with it), nor one that forks
-        keeps = shared.converses(runtime) and not own and not held and _follows(profile)
+        # on; not a run's whose home is its own (removed with it), nor one that forks — a
+        # home of a set of skills is held by the process that reads it (``Started.holds``)
+        keeps = (
+            shared.converses(runtime) and not RunHome.alone(home) and not held and _follows(profile)
+        )
         await self._gone(runtime, native_input)
         async with contextlib.AsyncExitStack() as stack:
             if home is not None:
@@ -1111,7 +1116,8 @@ class ACPAdapter(Keeps):
                 unasked = ", ".join(profile.allows(env, cwd))
                 if unasked:  # fails closed: nothing the agent would run unasked is run
                     raise ACPRunError(UNASKED.format(agent=profile.label, rules=unasked))
-            started = Started(target, env, cwd, capabilities, attempt.shell, fork=held)
+            holds = RunHome.holds(home)
+            started = Started(target, env, cwd, capabilities, attempt.shell, held, holds)
             key = runtime.conversation if keeps else None
             session, attempt.resumed = await self._session(key, started, run)
             try:
@@ -1198,6 +1204,7 @@ class ACPAdapter(Keeps):
             model=model,
         )
         session.profile, session.shell = profile, started.shell
+        session.hold(started.holds)  # its process reads them: kept while it lives
         tools = run.native_tools
 
         def spawned(client: Any) -> Any:
@@ -1315,8 +1322,9 @@ def _buffer_limit() -> int:
 class Started:
     """What an attempt starts the agent's process with: the target (with the run's framework
     options), its environment, its working directory, the client's capabilities, its shell
-    (``governance.shell``), and whether the session it continues is forked (another worker's
-    process holds it: ``live.held_elsewhere``)."""
+    (``governance.shell``), whether the session it continues is forked (another worker's
+    process holds it: ``live.held_elsewhere``), and the folders its process reads that it holds
+    while it lives (a home of a set of skills: ``RunHome.of``)."""
 
     target: ACPAgent
     env: dict[str, str]
@@ -1324,6 +1332,7 @@ class Started:
     capabilities: Any
     shell: Shell
     fork: bool = False
+    holds: list[Path] = dataclasses.field(default_factory=list)
 
 
 def _follows(profile: Profile | None) -> bool:
@@ -2072,6 +2081,11 @@ READS_NOT_ISOLATED: Final = (
 )
 
 
+def skills_home(usual: Path, files: Mapping[str, str]) -> Path:
+    """The home, in this process, of a set of skills' files and the usual home it links."""
+    return harness_skills.set_folder(f"{SANDBOXED_ROOT}-skills-", str(usual), files)
+
+
 class RunHome:
     """A home of the run's own for the agent (a sandboxed run's, or one given skills): the
     folder the agent keeps its state in (its profile's ``home``: Kimi's ``KIMI_CODE_HOME``,
@@ -2100,17 +2114,64 @@ class RunHome:
     #: the folder of its home the agent keeps its sessions in, linked too (made if missing)
     SESSIONS: Final = "sessions"
 
-    def __init__(self, target: ACPAgent, runtime: Runtime) -> None:
+    def __init__(
+        self, target: ACPAgent, runtime: Runtime, of_skills: Mapping[str, str] | None = None
+    ) -> None:
         self.target = target
         self.runtime = runtime
-        self.root = Path(tempfile.gettempdir()) / SANDBOXED_ROOT / stable_id(runtime.run_id)
+        #: the skills' files of a home of a set of skills (:meth:`of_skills`), else ``None``
+        self._files = of_skills
+        self.shared = of_skills is not None
+        self.root = (
+            skills_home(self._usual(), of_skills)
+            if of_skills is not None
+            else Path(tempfile.gettempdir()) / SANDBOXED_ROOT / stable_id(runtime.run_id)
+        )
         self.home = self.root / "home"
         self.agent_home = self.home / ".agent"
         self.work = str(self.root / "work")
-        self.agent_home.mkdir(parents=True, exist_ok=True)
-        Path(self.work).mkdir(parents=True, exist_ok=True)
+        if of_skills is None:
+            self._made()
         #: the agent's usual home, linked (a run that is not sandboxed: :meth:`env`)
         self.usual: Path | None = None
+        #: a home of a set of skills is held by the attempt (:meth:`skills`, :meth:`closed`)
+        self._held = False
+
+    @classmethod
+    async def of(cls, target: ACPAgent, runtime: Runtime) -> RunHome | None:
+        """The run's home: none for a run that is not sandboxed and given no skills; for a
+        conversation's turn given skills, not sandboxed, the home of the skills the run pinned
+        and the usual home it links — the same home for the turns, of this conversation or
+        another, that pin the same skills, so the process an earlier turn started with it
+        serves the next (its environment is the same) and goes on reading it after its turn
+        (``ACPSession.hold``); made once, while anything holds it, and skills that changed are
+        a home, so an environment, that changed. Any other: a home of the run's own."""
+        given = skills_of(target, runtime)
+        if target.sandbox is None and given is not None and shared.converses(runtime):
+            return cls(target, runtime, await harness_skills.plugin_files(given))
+        return cls(target, runtime) if target.sandbox is not None or given is not None else None
+
+    @staticmethod
+    def alone(home: RunHome | None) -> bool:
+        """Whether ``home`` is a run's own, removed with it: its process is not kept."""
+        return home is not None and not home.shared
+
+    @staticmethod
+    def holds(home: RunHome | None) -> list[Path]:
+        """What a process started in ``home`` holds while it lives: a home of a set of
+        skills."""
+        return [home.root] if home is not None and home.shared else []
+
+    def _usual(self) -> Path:
+        """The agent's usual home: the folder its profile names, else Kimi's."""
+        profile = self.target.profile
+        variable = profile.home if profile is not None else None
+        named = {**os.environ, **self.target.env}.get(variable) if variable else None
+        return Path(named or KIMI_HOME).expanduser()
+
+    def _made(self) -> None:
+        self.agent_home.mkdir(parents=True, exist_ok=True)
+        Path(self.work).mkdir(parents=True, exist_ok=True)
 
     def env(self) -> dict[str, str]:
         profile = self.target.profile
@@ -2123,8 +2184,10 @@ class RunHome:
             asked_config(self.agent_home, "", list(KIMI_ASKED))
         else:
             env = {**os.environ, **self.target.env}
-            if variable is not None:
-                self._linked(Path(env.get(variable) or KIMI_HOME).expanduser())
+            if variable is not None and self.shared:
+                self.usual = self._usual()  # linked as it is made (:meth:`skills`)
+            elif variable is not None:
+                self._linked(self._usual())
         if variable is not None:  # the run's, whatever the environment says
             env[variable] = str(self.agent_home)
         return env
@@ -2141,14 +2204,30 @@ class RunHome:
         """The run's pinned skills, in the agent's skills folder (``<home>/skills``), and the
         agent's own skills of its usual home linked beside them (a name the run has is the
         run's)."""
+        if self._files is not None:  # a home of a set of skills: made once, then held
+            await harness_skills.hold(self.root, self._of_skills)
+            self._held = True
+            return
         given = skills_of(self.target, self.runtime)
         if given is None:
             return
-        from trellis.harness import skills
-
         folder = self.agent_home / "skills"
         shutil.rmtree(folder, ignore_errors=True)  # an earlier attempt's
-        await skills.write_plugin(given, self.agent_home)
+        await harness_skills.write_plugin(given, self.agent_home)
+        self._own_skills()
+
+    def _of_skills(self, root: Path) -> None:
+        """The home of a set of skills made, as a run's own is: the usual home linked, the
+        skills written, the agent's own skills linked beside them."""
+        assert self._files is not None and self.usual is not None
+        shutil.rmtree(root, ignore_errors=True)  # a process of this id's that a crash left
+        self._made()
+        self._linked(self.usual)
+        harness_skills.write_files(self.agent_home, self._files)
+        self._own_skills()
+
+    def _own_skills(self) -> None:
+        folder = self.agent_home / "skills"
         own = self.usual / "skills" if self.usual is not None else None
         if own is None or not own.is_dir():
             return
@@ -2164,7 +2243,11 @@ class RunHome:
         A sandboxed run's sessions were in that home (nothing of it is linked), so its session
         is forgotten with it: the conversation's next turn takes its earlier turns from the
         harness, not from a session that is gone."""
-        if self.runtime.pending is None:
+        if self.shared:  # a home of a set of skills: removed once nothing holds it
+            if self._held:
+                self._held = False
+                harness_skills.removed([self.root])
+        elif self.runtime.pending is None:
             shutil.rmtree(self.root, ignore_errors=True)
             if self.target.sandbox is not None:
                 self.runtime.replay.journal.session = None

@@ -198,7 +198,7 @@ asked again at the same cost. The harness:
 
 Needs `trellis-memory` 0.6.18 or later (the dependency's floor is raised).
 
-### Fixed: with skills, a Claude chat's background work outlives its turn
+### Fixed: with skills, a Claude or Kimi chat's background work outlives its turn
 
 - **A chat turn of an agent given skills is served by the conversation's kept process**
   (F-50). With `Harness(skills=...)`, every Claude Code query was given a plugin of its
@@ -215,13 +215,21 @@ Needs `trellis-memory` 0.6.18 or later (the dependency's floor is raised).
   the skills were edited reads the versions it pinned in a new process, which ends the old one
   as any changed option does (its background work said in that run, `claude_session`). A run
   with no `thread` still gets a folder of its own, removed after it.
+- **Kimi Code, the same.** A run given skills worked in a home of the run's own
+  (`adapters.acp.RunHome`, its `KIMI_CODE_HOME`), removed with the attempt, so its process was
+  never kept: a background sub-agent still at work 0.5 s after the turn was cut off (`ERROR`). A
+  conversation's turn that is not sandboxed now works in the home of the skills it pinned
+  (`RunHome.of`), held by the process that reads it, which is kept as any conversation's is;
+  edited skills are a new home, so a new process. A sandboxed run, and one with no `thread`,
+  keep a home of their own.
 - A query that comes for a set of skills whose folder a query that left is still writing waits
   for that writing: one thread at a time writes or removes a folder.
 - Shown with the scripted Claude CLI: a chat turn with skills that starts a background
   subagent ran in a process of its own before (no live session kept); now the conversation's
   process takes it, the turn ends while the subagent works, and the next turn in that process
-  has its notification — as without skills. Skills edited between turns, two chats sharing one
-  plugin, the agent closing, and a turn on another worker each have a test.
+  has its notification — as without skills; the same for Kimi with the scripted ACP agent.
+  Skills edited between turns, two chats sharing one plugin (or home), the agent closing, and
+  (Claude) a turn on another worker each have a test.
 
 ### Changed: skills are given to the harness, one way, and reach every adapter
 
