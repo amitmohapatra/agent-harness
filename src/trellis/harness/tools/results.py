@@ -5,7 +5,9 @@ model reads one convention everywhere — without importing Deep Agents (an opti
 
 A result over :data:`MAX_CHARS` (Deep Agents' 20,000 tokens, at 4 characters each) is kept
 whole in the run's journal (``Journal.results``: it stays readable for the rest of the run,
-across a pause and on another worker), and the model reads Deep Agents' stub in its place: the
+across a pause and on another worker; for its conversation's later turns on any server, an
+artifact of its run, named by the checkpoint the run keeps past its end:
+``Journal.result_refs``), and the model reads Deep Agents' stub in its place: the
 path the result was saved at (``/large_tool_results/<id>``, the id naming its content) and its
 first and last lines, numbered. ``read_file`` (Deep Agents' contract: ``file_path``,
 ``offset`` the line to start from, 0-indexed, ``limit`` the most lines, 100 by default) pages
@@ -30,7 +32,7 @@ from trellis.contracts import ToolCall, ToolOutcome, ToolStatus
 from trellis.harness import snapshots
 from trellis.harness.bounded import LRU
 from trellis.harness.history import Said
-from trellis.harness.journal import call_key, content_key
+from trellis.harness.journal import ResultRef, call_key, content_key
 from trellis.harness.runtime import current
 from trellis.harness.task_tools import UNFINISHED, outdated
 from trellis.harness.tools import bridge, query
@@ -290,14 +292,16 @@ def coding_tool() -> str | None:
 
 
 def kept() -> bool:
-    """Whether the current run keeps a result to read, was told of files kept for its user
-    (``tools.stored``), or of past results an earlier conversation's steps name
-    (``Runtime.past_results``): ``read_file`` and ``query_result`` are offered then."""
+    """Whether the current run keeps a result to read (its own, or one its conversation's
+    earlier turns kept: held here, or by reference, ``Journal.result_refs``), was told of files
+    kept for its user (``tools.stored``), or of past results an earlier conversation's steps
+    name (``Runtime.past_results``): ``read_file`` and ``query_result`` are offered then."""
     runtime = current()
     if runtime is None:
         return False
     return (
         bool(query.saved(runtime))
+        or bool(runtime.replay.journal.result_refs)
         or getattr(runtime, "files_note", None) is not None
         or bool(getattr(runtime, "past_results", ()))
     )
@@ -312,9 +316,10 @@ class Conversations:
     (``conversation.earlier``: the earlier turns with memory off, which tools' results are out
     of date with memory on, ``Agent.earlier_stale``). The least
     recently used conversation is forgotten past :data:`KEPT_CHARS` in all. A turn on another
-    worker, or after a restart, finds none: a path read then says so (``query.GONE``), its
-    history is each turn's question and answer from the run store, and its graph starts with
-    the state the file store keeps of its last turn (``pipeline``: kept there too)."""
+    worker, or after a restart, finds none here: it reads the large results by the reference
+    the conversation's newest turn handed on (``Journal.result_refs``, ``tools.query.load``),
+    its history is each turn's question and answer from the run store, and its graph starts
+    with the state the file store keeps of its last turn (``pipeline``: kept there too)."""
 
     def __init__(self, most: int = KEPT_CHARS) -> None:
         self.most = most
@@ -323,6 +328,10 @@ class Conversations:
         #: each run's tool calls as said, by run (``chats.steps_of``): from its journal where
         #: it ran here, else as its event log was read here once
         self.steps: LRU[str, Steps] = LRU()
+        #: the large results each checkpoint a turn kept past its end hands on, by reference,
+        #: by that checkpoint (``pipeline._piece``: it names its content, so it is one journal
+        #: wherever it is read): of a turn that ended here, else as it was read here once
+        self.handed: LRU[str, dict[str, ResultRef]] = LRU()
 
     def of(self, conversation: str) -> tuple[dict[str, str], dict[str, str]]:
         """The results ``conversation``'s earlier turns saved, by path, and the tool each came
@@ -555,12 +564,14 @@ def _numbered(lines: list[str], first: int) -> str:
 #: its rows: ``tools.query``) — as each adapter offers them: name, description, JSON schema, and
 #: what answers a call (its arguments, as the model wrote them).
 async def aread(args: dict[str, Any]) -> str:
-    """:func:`read`, as a reader answers (``READERS``: each awaited) — and a file kept for the
-    user (``tools.stored``: ``/files/...``) read from the file store."""
+    """:func:`read`, as a reader answers (``READERS``: each awaited) — an earlier turn's result
+    known by reference read first (``query.load``) — and a file kept for the user
+    (``tools.stored``: ``/files/...``) read from the file store."""
     from trellis.harness.tools import stored  # noqa: PLC0415 - it reads its pages here
 
     path = "/" + str(args.get("file_path", "")).lstrip("/")
     if not stored.is_stored(path) or arguments_problem(READ_FILE_SCHEMA, args) is not None:
+        await query.load(current(), path)  # an earlier turn's, known by reference: read now
         return read(args)
     return await stored.read(path, int(args.get("offset", 0)), int(args.get("limit", READ_LINES)))
 

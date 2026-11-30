@@ -48,6 +48,7 @@ from trellis.contracts import Interrupt, InterruptDecision, InterruptResolution,
 from trellis.harness.bounded import LRU, SAID_ONCE
 from trellis.harness.governance.decision import CONVERSATION, reach
 from trellis.harness.history import Said, Speaker, notification_in
+from trellis.harness.identity import Identity
 from trellis.harness.line import Here
 
 if TYPE_CHECKING:
@@ -112,6 +113,18 @@ def a_turn(record: RunRecord) -> bool:
     instructions) — never a sub-agent's call, a child run that sees nothing of its parent's
     conversation and is no turn of one."""
     return record.parent_run_id is None or BACKGROUND in record.metadata
+
+
+def of_this(record: RunRecord, runtime: Runtime) -> bool:
+    """Whether ``record``'s run is a turn (:func:`a_turn`) of ``runtime``'s conversation: of its
+    agent, and of its tenant, user and chat — the same conversation key
+    (``Identity.conversation``). What a turn reads of an earlier one by reference (the large
+    results it kept: ``tools.query.load``) is read only from such a run."""
+    return (
+        a_turn(record)
+        and record.agent_id == runtime.agent_id
+        and Identity.of(record).conversation == runtime.conversation
+    )
 
 
 class Mode(StrEnum):
@@ -438,8 +451,7 @@ def _awaited(interrupt: Interrupt) -> str:
 @dataclass(frozen=True, slots=True)
 class Turn:
     """An ended turn of a conversation as :func:`earlier` keeps it (``Agent.earlier_turns``):
-    what it reads of the run's record, and no more (its checkpoint, its error, its metadata
-    are not kept)."""
+    what it reads of the run's record, and no more (its error and its metadata are not kept)."""
 
     run_id: str
     created_at: datetime
@@ -451,6 +463,9 @@ class Turn:
     input: Any
     output: Any
     steered_into: str | None
+    #: the checkpoint it kept past its end (``pipeline._history_kept``): what it hands on to the
+    #: conversation's later turns (:func:`handed_on`); ``None``: it kept none
+    checkpoint: dict[str, Any] | None = None
 
 
 async def _asked(
@@ -528,8 +543,43 @@ async def _turn(agent: Agent, run_id: str, tenant: str) -> Turn | None:
             input=record.input,
             output=record.output,
             steered_into=record.metadata.get(STEERED_INTO),
+            checkpoint=record.checkpoint,
         )
     return turn
+
+
+#: The newest ended turns of a conversation :func:`handed_on` reads for what they hand on: every
+#: turn the harness ends hands on what it was handed (``pipeline._history_kept``), so only a run
+#: the run store ended itself (out of time, its server gone) keeps none after one that kept some.
+#: Up to two such in a row are passed over, and the reads are this many however long the chat is.
+HANDED_TURNS: Final = 3
+
+
+async def handed_on(runtime: Runtime) -> dict[str, Any] | None:
+    """The checkpoint the conversation's newest turn that kept one past its end kept
+    (``Turn.checkpoint``: what each turn hands on to the later ones, ``pipeline._history_kept``),
+    among its :data:`HANDED_TURNS` newest ended turns — of this agent, tenant and user, none a
+    run another run started (a sub-agent's call, on its caller's thread) — or ``None``. Each is
+    read once in this process (``Agent.earlier_turns``, the replay's too), together. For a turn
+    of a conversation: the caller's to say."""
+    agent, tenant = runtime.agent, runtime.tenant
+    ended: list[str] = []
+    async for summary in agent.harness.runs.iterate(
+        agent_id=runtime.agent_id,
+        thread_id=runtime.thread,
+        user=runtime.user,  # the user's own: a thread's name is theirs
+        top_level=True,
+        tenant=tenant,
+        max_pages=1,
+    ):
+        if summary.status.final and summary.run_id != runtime.run_id:
+            ended.append(summary.run_id)
+            if len(ended) == HANDED_TURNS:
+                break
+    for turn in await asyncio.gather(*(_turn(agent, run_id, tenant) for run_id in ended)):
+        if turn is not None and turn.user == runtime.user and not turn.child and turn.checkpoint:
+            return turn.checkpoint
+    return None
 
 
 def _text(turn: Turn) -> list[Said]:

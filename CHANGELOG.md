@@ -5,6 +5,20 @@ tested with are in [docs/versioning.md](docs/versioning.md).
 
 ## 0.7.0 — any provider: one route strategy, an auth strategy, a model's profile (unreleased)
 
+### Fixed: a large result a chat's turn kept is read by its next turn after a restart
+
+A large tool result a turn keeps (the model reads a preview naming its path) was kept for the
+chat's later turns only in the process that ran the turn: after a restart, or on another
+server, `query_result` and `read_file` on its path answered that it was not kept (on OpenAI
+Agents neither tool was even offered). As a chat's turn ends it now stores each result it kept
+as an artifact of its run, where a pause's large payload is stored (the run store's blob store,
+on GCS or disk), and keeps past its end a checkpoint that holds only the references, with the
+ones it was handed. The next turn reads the newest such list as it starts, and a result's text
+only when a reader reads it, from a run of the same tenant, user and chat only. A result lasts
+as long as the run store keeps its run's artifacts (`LocalRuns`: its kept finished runs;
+agent-runs: a run's artifacts for their retention), the newest of them as far as one query
+loads.
+
 ### Fixed: an AG-UI thread stream replays the user's turns behind other users' turns of a thread named the same
 
 A thread stream replays the thread's latest runs of the user on connect: it listed one page of

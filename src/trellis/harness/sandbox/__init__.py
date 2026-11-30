@@ -416,6 +416,7 @@ class SandboxSource:
         paging it into its context. Each once per attempt (a later attempt's sandbox may be one
         made again from a snapshot)."""
         written = self._written.setdefault(runtime, set())
+        await query.load(runtime)  # those its conversation's earlier turns kept, by reference
         kept = query.saved(runtime)
         for path in [p for p in kept if p not in written]:
             await box.write(path, kept[path].encode())

@@ -31,7 +31,7 @@ class Run:
     def __init__(self, used: set[str], offered: set[str] | None) -> None:
         self.used, self.offered = used, offered
         self.events = SimpleNamespace(warning=lambda *said: None)
-        self.replay = SimpleNamespace(journal=SimpleNamespace(results={}))
+        self.replay = SimpleNamespace(journal=SimpleNamespace(results={}, result_refs={}))
         self.earlier_results: dict[str, str] = {}
         self.toolbox: dict[str, object] = {}  # the run's own tools: none runs code
         self.native: dict[str, object] = {}

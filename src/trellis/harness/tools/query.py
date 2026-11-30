@@ -69,13 +69,17 @@ from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
 from contextvars import ContextVar
 from decimal import Decimal
 from functools import cached_property
-from typing import Any, Final
+from typing import TYPE_CHECKING, Any, Final
 
 from trellis.contracts import ToolError
+from trellis.harness.conversation import of_this
 from trellis.harness.files import file_name
 from trellis.harness.runtime import current
 from trellis.harness.tools import export
 from trellis.harness.tools.base import arguments_problem, not_run
+
+if TYPE_CHECKING:
+    from trellis.harness.journal import ResultRef
 
 #: The tool, and what it is told and given.
 QUERY_RESULT: Final = "query_result"
@@ -374,9 +378,9 @@ def not_rows(path: str, what: str) -> str:
 #: keeps reads as: a result saved in a turn this process no longer keeps.
 KEPT_PREFIX: Final = "/large_tool_results/"
 GONE: Final = (
-    "Error: File '{path}' not found: it is not a result this conversation keeps here (results "
-    "are kept for a conversation's later turns in the process that saved them, while there is "
-    "room). Call the tool that returned it again."
+    "Error: File '{path}' not found: it is not a result this conversation keeps here (a result "
+    "is kept for a conversation's later turns while the run that saved it is kept). Call the "
+    "tool that returned it again."
 )
 
 
@@ -410,9 +414,10 @@ def graph_results(files: Mapping[str, str], tools: Mapping[str, str]) -> Iterato
 
 def saved(runtime: Any) -> Mapping[str, str]:
     """Every result ``runtime``'s run can read, by path: those it saved (its journal), then
-    those its conversation's earlier turns saved in this process (``Runtime.earlier_results``:
-    ``tools.results.Conversations``) — a follow-up reads or queries the path its history
-    names — then those its Deep Agents graph saved in its state (:func:`graph_results`)."""
+    those its conversation's earlier turns saved (``Runtime.earlier_results``: held in this
+    process, ``tools.results.Conversations``, or read by reference, :func:`load`) — a follow-up
+    reads or queries the path its history names — then those its Deep Agents graph saved in
+    its state (:func:`graph_results`)."""
     own: dict[str, str] = runtime.replay.journal.results
     earlier: Mapping[str, str] = getattr(runtime, "earlier_results", None) or {}
     more = [dict(m) for m in (earlier, _GRAPH.get()[0]) if m]
@@ -423,16 +428,18 @@ def tables(runtime: Any) -> dict[str, str]:
     """Every result the run keeps, by its path, and the table it is in a query: the name of the
     tool that returned it (``results.keep``'s ``tool``, in this attempt), else ``result_<n>``
     — each name once, never :data:`TABLE` (the queried file's own) — given in the order the
-    results became the run's: its conversation's earlier turns', then its own, then those its
-    Deep Agents graph saved, which join only while a query runs (:func:`graph_results`). So a
-    name a kept table's note gave (``results.tabled``) stays that table's: a graph's file named
+    results became the run's: its conversation's earlier turns' (those it knows by reference
+    first, read or not: :func:`load` changes no name), then its own, then those its Deep
+    Agents graph saved, which join only while a query runs (:func:`graph_results`). So a name
+    a kept table's note gave (``results.tabled``) stays that table's: a graph's file named
     first took it, and a query read another turn's rows under it."""
     graph, tools = _GRAPH.get()
     tools = {**tools, **(getattr(runtime, "kept_from", None) or {})}
     earlier = getattr(runtime, "earlier_results", None) or {}
+    journal = runtime.replay.journal
     used = {TABLE}
     found: dict[str, str] = {}
-    order = dict.fromkeys([*earlier, *runtime.replay.journal.results, *graph])
+    order = dict.fromkeys([*journal.result_refs, *earlier, *journal.results, *graph])
     for n, path in enumerate(order, start=1):
         base = column_names([tools.get(path) or f"{TABLE}_{n}"])[0]
         name, more = base, 1
@@ -442,6 +449,41 @@ def tables(runtime: Any) -> dict[str, str]:
         used.add(name)
         found[path] = name
     return found
+
+
+async def load(runtime: Any, path: str | None = None) -> None:
+    """The results ``runtime``'s run knows by reference only — those its conversation's earlier
+    turns handed on (``Journal.result_refs``) that it does not hold (:func:`saved`) — read from
+    the run store into ``Runtime.earlier_results``, where every reader finds them: the one at
+    ``path`` (``read_file``'s), or (``None``) every one (a query, whose tables they all are;
+    the run's sandbox, which holds them all as files). Read when a reader reads them, never as
+    a turn starts: the session design's rule that files sit outside the conversation. Each is
+    read from its artifact only while the run that kept it is a turn of this conversation
+    (``conversation.of_this``: the same tenant, user and chat), as the run store keeps that
+    run and its artifacts: one whose run is gone or another's, or whose artifact the store let
+    go of, is dropped — no later turn is handed it — and reads as not kept (:data:`GONE`)."""
+    if runtime is None:
+        return
+    refs = runtime.replay.journal.result_refs
+    held = saved(runtime)
+    wanted = [p for p in (refs if path is None else [path]) if p in refs and p not in held]
+    texts = await asyncio.gather(*(_read_back(runtime, refs[p]) for p in wanted))
+    for kept, text in zip(wanted, texts, strict=True):
+        if text is None:
+            del refs[kept]
+        else:
+            runtime.earlier_results[kept] = text
+
+
+async def _read_back(runtime: Any, ref: ResultRef) -> str | None:
+    """The text ``ref`` names, read from the run store for ``runtime``'s tenant — ``None``
+    when its run is gone or no turn of ``runtime``'s conversation, or its artifact is gone."""
+    runs, tenant = runtime.agent.harness.runs, runtime.tenant
+    record = await runs.get(ref.run_id, tenant=tenant)
+    if record is None or not of_this(record, runtime):
+        return None
+    data = await runs.artifacts.download(ref.artifact.artifact_id, tenant=tenant)
+    return None if data is None else data.decode()
 
 
 def saving(runtime: Any) -> bool:
@@ -530,6 +572,7 @@ async def query(args: dict[str, Any], text: str | None = None) -> str:
     problem = _problem(runtime, args)
     if problem is not None:
         return problem
+    await load(runtime)  # every result it knows by reference: each is one of its tables
     getattr(runtime, "used", set()).add(QUERY_RESULT)  # a tool the run used, as its others
     sql = str(args["sql"]).strip().rstrip(";")
     refs = [str(r) for r in args.get("results") or ()]
