@@ -132,6 +132,19 @@ async def test_another_users_thread_named_alike_hears_nothing_of_it(chat: Chat) 
             await events(theirs, 1)
 
 
+async def test_a_page_of_another_users_turns_on_a_thread_named_alike_hides_not_this_users(
+    chat: Chat,
+) -> None:
+    """A thread's name is its user's own: however many newer turns another user's thread of
+    the same name holds (a page of the replay's), this user's turn is replayed on connect —
+    the replay lists this user's runs alone (``user=``). Listed by the name only, their page
+    was all it read, and this user's stream started empty."""
+    await chat.agent.run("watch stock", user="u1", thread=THREAD)
+    for _ in range(threads_module.REPLAY_RUNS):
+        await chat.agent.run("watch stock", user="u2", thread=THREAD)
+    assert texts(await events(chat.stream(user="u1"), 4)) == ["scheduled"]
+
+
 async def test_one_poller_and_one_listing_per_tick_serve_every_open_thread(
     chat: Chat, monkeypatch: pytest.MonkeyPatch
 ) -> None:
