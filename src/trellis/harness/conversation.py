@@ -89,6 +89,10 @@ STEERED_INTO: Final = "steered_into"
 #: that chat's front end, :data:`~trellis.harness.frontend.FRONTEND`, when it had one). Such a
 #: run is a turn of the task's own conversation (:func:`a_turn`).
 BACKGROUND: Final = "trellis_background"
+#: The prefix of a background task's own thread (``background.start``): a task's runs, its
+#: follow-ups too, are on it, while a sub-agent's call in the foreground is on its caller's
+#: thread (``Agent._start``) — what tells the two apart in a run store's listing.
+TASK_THREAD: Final = "task_"
 #: The reason a run cancelled by a message sent with ``mode="interrupt"`` ends with.
 INTERRUPTED: Final = "interrupted by a newer message of the conversation"
 #: The context's line for what an earlier turn of the conversation still waits on a person for

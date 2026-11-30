@@ -16,10 +16,14 @@ listed or read. Each run read is still checked to be the user's and their tenant
 that ignored the filter would not show another user's run. The background tasks the agent
 started in any of the user's chats are listed too, one listing per sub-agent it starts in the
 background (none for an agent without one): said as any run is, with the task's name and the
-chat it was started in, and never what it was asked or found. The bound note now reads "Only
-your 200 newest runs were looked at". `identity.run_user` is the one rule of whom a run acts
-for (its `user_id`, else whom a schedule's run acts for), used by the store's filter, this
-check and a run's identity.
+chat it was started in, and never what it was asked or found. A sub-agent's calls in the
+foreground are listed beside its tasks and never read: they run on their caller's thread, a
+task on its own (`conversation.TASK_THREAD`), so however many a user made, the reads go to the
+tasks. The bound note now reads "Only your 200 newest runs were looked at".
+`identity.run_user` is the one rule of whom a run acts for (its `user_id`, else whom a
+schedule's run acts for), used by the store's filter, this check and a run's identity. A run
+store of your own (`Harness(runs=...)`) takes the two new `iterate` filters, `user` and
+`top_level`, as agent-runs' client and the in-process store do (`RunStore`).
 
 ### Fixed: a background task's outcome waits while an earlier turn of its chat waits for a person
 

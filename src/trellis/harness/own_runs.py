@@ -25,8 +25,9 @@ conditions, governance (a read: run, never asked) and journal (``schedules.sched
   behalf of — ``identity.run_user``): the agent's runs no other run started (``top_level``), so
   each is read only to be said; and, per agent it starts in the background
   (``Agent.background_agents``; with none, no listing), that agent's runs — the background tasks
-  it started in any of the user's chats, beside that agent's calls in the foreground, which a
-  listing does not tell apart from them and are read and left out. Each run read is checked all
+  it started in any of the user's chats, beside that agent's calls in the foreground, which run
+  on their caller's thread, not a task's own (``conversation.TASK_THREAD``), and are not read,
+  however many the user made. Each run read is checked all
   the same to be the user's, of their tenant, and the agent's top-level run or a task it
   started (its ``background.BACKGROUND``'s ``agent``): a store that ignored the filter would
   still never show another user's run. Another user's, agent's or tenant's run, a child run
@@ -58,7 +59,7 @@ from typing import Any, Final
 
 from trellis.contracts import InterruptDecision, RunRecord, RunStatus, ToolSpec
 from trellis.harness import snapshots
-from trellis.harness.conversation import BACKGROUND, text_of
+from trellis.harness.conversation import BACKGROUND, TASK_THREAD, text_of
 from trellis.harness.history import notification_in
 from trellis.harness.identity import run_user
 from trellis.harness.runs import ERROR_SAID
@@ -256,7 +257,9 @@ class _Reader:
             listed += 1
             if keep is not None and kept >= keep:
                 return
-            if self._skipped(summary.run_id, summary.status, ended=ended):
+            tasks = not top_level  # a sub-agent's listing (``_listings``): its tasks only
+            thread = summary.thread_id
+            if self._skipped(summary.run_id, summary.status, thread, ended=ended, tasks=tasks):
                 continue
             self.left -= 1
             self.seen.add(summary.run_id)
@@ -269,17 +272,26 @@ class _Reader:
         # the reads spent, or a listing cut at its pages: older runs were not looked at
         self.bounded |= self.left == 0 or listed >= LOOKED * LOOK_PAGES
 
-    def _skipped(self, run_id: str, status: RunStatus, *, ended: bool) -> bool:
-        """Whether a run listed is not read: the asking run, one read already, or an open one
-        where only ended ones are wanted."""
-        return run_id == self.runtime.run_id or run_id in self.seen or (ended and not status.final)
+    def _skipped(
+        self, run_id: str, status: RunStatus, thread: str | None, *, ended: bool, tasks: bool
+    ) -> bool:
+        """Whether a run listed is not read: the asking run, one read already, an open one
+        where only ended ones are wanted, or, where only background tasks are (``tasks``), one
+        not on a task's own thread (:data:`~trellis.harness.conversation.TASK_THREAD`): a call
+        of the sub-agent in the foreground, however many the user made."""
+        return (
+            run_id == self.runtime.run_id
+            or run_id in self.seen
+            or (ended and not status.final)
+            or (tasks and not (thread or "").startswith(TASK_THREAD))
+        )
 
 
 def _listings(runtime: Runtime) -> list[tuple[str, bool]]:
     """What a call lists of the user's runs, by agent and whether only top-level runs: the
     agent's own no other run started, then each agent it starts in the background, whose runs
-    hold the tasks it started (a call of it in the foreground among them, left out by
-    :func:`_whose`)."""
+    hold the tasks it started (its calls in the foreground among them, not read:
+    :meth:`_Reader._skipped`)."""
     agent = runtime.agent
     return [(agent.id, True), *((helper, False) for helper in agent.background_agents)]
 

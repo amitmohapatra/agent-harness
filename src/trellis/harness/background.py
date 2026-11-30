@@ -79,7 +79,7 @@ from trellis.harness.adapters.base import BACKGROUND_ATTRIBUTE
 from trellis.harness.adapters.langgraph import ASKED
 from trellis.harness.asking import asked_by
 from trellis.harness.bounded import LRU, MAXSIZE
-from trellis.harness.conversation import BACKGROUND, INTERRUPTED, Mode
+from trellis.harness.conversation import BACKGROUND, INTERRUPTED, TASK_THREAD, Mode
 from trellis.harness.frontend import FRONTEND
 from trellis.harness.identity import conversation_key, queued_with, run_user
 from trellis.harness.journal import Journal
@@ -532,7 +532,7 @@ async def start(
     (:func:`_counted`)."""
     place = runtime.idempotency_key or new_id("call_")
     # the task's conversation (its id) and its first turn: follow-ups are turns of it too
-    thread = stable_id(place, BACKGROUND, name, prefix="task_")
+    thread = stable_id(place, BACKGROUND, name, prefix=TASK_THREAD)
     run_id = stable_id(place, BACKGROUND, name, prefix="run_")
     origin = {"name": name, "agent": runtime.agent_id, "thread": runtime.identity.thread}
     origin |= {"depth": await depth_of(runtime)}
