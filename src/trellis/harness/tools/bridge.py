@@ -1205,8 +1205,11 @@ def _events(runtime: Runtime, ref: str, call: ToolCall, outcome: ToolOutcome) ->
 def _cut(runtime: Runtime, ref: str, tool: str, status: str) -> None:
     """A call cut short — it asked a person (``paused``: it runs again on resume), the run was
     ``cancelled``, or ran out of time (``timeout``) — still ends on the stream; it has no
-    output of its own: its result says why."""
+    output of its own: its result says why — and is not completed (``Runtime.cut``)."""
+    made = runtime.open_calls.get(ref)
     _ended(runtime, ref, tool, status=status, output=CUT[status].format(tool=tool))
+    if made is not None:  # (a call made again ended earlier: it was not started again)
+        runtime.cut.append(made)
 
 
 def unended(runtime: Runtime, *, timed_out: bool) -> None:
@@ -1214,13 +1217,13 @@ def unended(runtime: Runtime, *, timed_out: bool) -> None:
     (:func:`_cut`): a framework that runs its tools in tasks of its own (an MCP server's
     handler, Claude's) may stop them only later, and their end is not the stream's then."""
     status = ToolStatus.TIMEOUT.value if timed_out else CANCELLED
-    for ref, tool in list(runtime.open_calls.items()):
+    for ref, (tool, _) in list(runtime.open_calls.items()):
         _cut(runtime, ref, tool, PAUSED if runtime.pending is not None else status)
 
 
 def _started(runtime: Runtime, ref: str, tool: str, args: dict[str, Any]) -> None:
     """A call's start on the stream: ``TOOL_CALL_START``, then its ``TOOL_CALL_ARGS``."""
-    runtime.open_calls[ref] = tool
+    runtime.open_calls[ref] = (tool, args)
     runtime.events.tool(RunEventType.TOOL_CALL_START, ref, tool=tool)
     runtime.events.tool(RunEventType.TOOL_CALL_ARGS, ref, args=args)
 

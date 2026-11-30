@@ -269,7 +269,11 @@ class Runtime:
     code_mode_scripts: list[tuple[datetime, int | None]] = field(default_factory=list)
     #: the tool calls started on this attempt's stream and not ended there yet, by reference
     #: (``tools.bridge``: each ends once, the attempt's end closing any still under way)
-    open_calls: dict[str, str] = field(default_factory=dict)
+    open_calls: dict[str, tuple[str, dict[str, Any]]] = field(default_factory=dict)
+    #: the tool calls the attempt's end cut short (``tools.bridge``: cancelled, out of time,
+    #: paused), as tool and arguments: said as not completed to the conversation's later turns
+    #: (``chats.ran``)
+    cut: list[tuple[str, dict[str, Any]]] = field(default_factory=list)
     #: how many model calls in a row have failed in this attempt (``accounting``: a reply
     #: ends the row): past one, something of the framework's tried a failed call again, so a
     #: failure that still ends the attempt is not run again on top (``pipeline._settled``)
@@ -389,9 +393,9 @@ class Runtime:
     #: what the person allowed for this conversation in its runs (``conversation.allowed``),
     #: once read in this attempt
     allowed: frozenset[str] | None = field(default=None, repr=False)
-    #: the conversation's earlier turns the run store lists (``conversation.ended_turns``), once
-    #: read in this attempt
-    turns: list[Any] | None = field(default=None, repr=False)
+    #: the conversation's earlier turns a replay holds (``conversation.ended``: an ``Ended``),
+    #: once read in this attempt
+    turns: Any = field(default=None, repr=False)
     #: what its user allowed always (the memory service's tool permissions:
     #: ``tools.bridge._always``), once read in this attempt
     always: Permissions | None = field(default=None, repr=False)

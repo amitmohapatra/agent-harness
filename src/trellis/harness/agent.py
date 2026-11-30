@@ -71,8 +71,11 @@ from trellis.harness.adapters.base import (
     merged,
     metadata_of,
     model_name,
+    summarized_at,
 )
 from trellis.harness.adapters.langgraph import (
+    HARNESS_TOOLS,
+    bound_tools,
     checkpointing,
     hitl_response,
     is_hitl,
@@ -1475,8 +1478,9 @@ class Agent:
 
     async def recalled(self, runtime: Runtime) -> None:
         """With memory off (or unreachable where it replays the conversation), the
-        conversation's earlier turns from the run store (``conversation.earlier``: each one's
-        question and answer; whole — its tool calls and their results too, as kept here — for a
+        conversation's earlier turns from the run store (``conversation.earlier``: as many as
+        the model's window leaves room for, never a count of turns; each one's question and
+        answer; whole — its tool calls and their results too, as kept here — for a
         target that takes messages and fits each request to a known window: ``ReAct``'s
         ``FitWindow`` and clearing, a result past its tool's age marked out of date as memory's
         window marks it, and the context saying so in one line: ``snapshots.note``) — only
@@ -1491,9 +1495,8 @@ class Agent:
             return
         whole = self.adapter.history_in == "messages" and self.model_window is not None
         try:
-            earlier = await conversation.earlier(
-                runtime, whole=whole, budget=self.conversation_budget(runtime) if whole else None
-            )
+            spare = await self.unused_context(runtime) if whole else 0
+            earlier = await conversation.earlier(runtime, whole=whole, spare=spare)
         except Exception as exc:
             runtime.events.warning("earlier_turns", f"the conversation's earlier turns: {exc}")
             return
@@ -1508,6 +1511,25 @@ class Agent:
             runtime.context = snapshots.note(stale)
         else:
             runtime.context = conversation.rendered(earlier)
+
+    async def unused_context(self, runtime: Runtime) -> int:
+        """The tokens of the pushed context's budget the run's context leaves unused, where the
+        run store's turns are replayed (:meth:`recalled`: memory off, or unreachable): the front
+        end's context and state (``frontend.rendered``) take their part; memory's part holds,
+        with memory off, the earlier turns said under ``## This conversation``
+        (``chats.facts``, within ``chats.facts_budget``), and nothing with memory unreachable
+        (no memory context, and the facts say no earlier turn with memory on).
+        :meth:`conversation_budget` keeps all of it out, as the turns are chosen before the
+        facts are said (and the facts say those turns): what is not taken is room the
+        replay's newest turns whole may take too. A run store that cannot be read raises, as
+        the replay's own read would (:meth:`recalled` warns, once)."""
+        said = ""
+        if runtime.run_memory is None:  # (with memory on, the facts would read memory)
+            found = await chats.facts(runtime)
+            said = chats.said(found, snapshots.zone(runtime)) if found is not None else ""
+        share = int(self.context_budget * frontend.SHARE)
+        _, app = frontend.rendered(runtime.frontend, runtime.state, share)
+        return max(0, self.context_budget - app - chats.tokens(said))
 
     async def remembered(
         self, runtime: Runtime, *, budget: int | None = None
@@ -1564,7 +1586,7 @@ class Agent:
         if window is Window.MESSAGES:
             said = from_window(pushed.conversation.messages if pushed.conversation else [])
             runtime.history, stale = snapshots.out_of_date(
-                await self.caught_up(runtime, said, replayed),
+                await self.caught_up(runtime, said),
                 lambda name: snapshots.declared_max_age(runtime, name),
             )
         # candidates the model is offered — the hints, and the tools the context names (the
@@ -1625,12 +1647,10 @@ class Agent:
         )
         return pushed
 
-    async def caught_up(
-        self, runtime: Runtime, window: list[Said], budget: int | None
-    ) -> list[Said]:
+    async def caught_up(self, runtime: Runtime, window: list[Said]) -> list[Said]:
         """Memory's ``window`` with the conversation's latest turns it does not hold yet, from
         the run store (``conversation.earlier``: each one's question and answer, within the
-        conversation's ``budget``): a turn whose transcript was still on its way when its run
+        conversation's budget): a turn whose transcript was still on its way when its run
         returned (past :data:`TURN_WRITE_SECONDS`, queued), on whichever process ran it.
         Matched by message id — the window gives each chat message's back
         (``history.from_window``) — so a turn memory holds is never said twice: only the turns
@@ -1643,7 +1663,7 @@ class Agent:
         if window and not known:
             return window
         try:
-            return [*window, *await conversation.earlier(runtime, budget=budget, held=known)]
+            return [*window, *await conversation.earlier(runtime, held=known)]
         except Exception as exc:
             runtime.events.warning("earlier_turns", f"the conversation's earlier turns: {exc}")
             return window
@@ -1683,12 +1703,17 @@ class Agent:
         return conversation.latest([s for turn in turns for s in turn]) if turns else ""
 
     def conversation_budget(self, runtime: Runtime) -> int | None:
-        """The tokens the conversation memory replays may take: what the run's next request
-        leaves of the model's window once its instructions, offered tools and question are
-        in (LangChain's ``count_tokens_approximately``), with the memory context's budget and a
-        reply's room kept (:func:`conversation_budget`); ``None`` when the window is not
-        known (the service's default). Only a framework that replays messages asks it, so
-        LangChain is there to count with."""
+        """The tokens the replayed conversation may take — memory's window, or the run store's
+        turns the harness replays itself (``conversation.replay_budget``): what the run's next
+        request leaves of the model's window once its instructions, offered tools (a
+        graph's own among them where the harness holds none back) and question are in (LangChain's
+        ``count_tokens_approximately``), with the pushed context's budget (memory's and the
+        front end's; with memory off, the earlier turns' facts in memory's part:
+        ``chats.facts_budget``) and a reply's room kept (:func:`conversation_budget`); ``None``
+        when the window is not known (memory's: the service's default; the run
+        store's: ``conversation.EARLIER_TOKENS``)."""
+        if not self.model_window:
+            return None
         from langchain_core.messages import HumanMessage, SystemMessage  # noqa: PLC0415 - extra
         from langchain_core.messages.utils import count_tokens_approximately  # noqa: PLC0415
 
@@ -1704,12 +1729,20 @@ class Agent:
             }
             for s in specs
         ]
+        harnessed = HARNESS_TOOLS in (getattr(self.target, "channels", None) or {})
+        if summarized_at(self.target) is not None or not harnessed:
+            # a graph's own tools the harness holds none of — a graph without its middleware
+            # (``HarnessTools``: nothing holds them back), or ``ReAct`` that summarizes its own
+            # older turns (holds none) — are offered on every request: Deep Agents' file,
+            # planning and helper tools, in no toolbox of the run. Left out, a long chat's
+            # replay set Deep Agents' summarization off on every turn
+            named = {s.name for s in specs}
+            tools += [t for t in bound_tools(self.target) if getattr(t, "name", None) not in named]
         said = [SystemMessage(self.instructions or ""), HumanMessage(runtime.task)]
         holds = count_tokens_approximately(said, tools=tools)
-        # with memory off, the front end's context is the only one pushed (:meth:`push`)
+        # the pushed context's: memory's and the front end's (:meth:`push`) — with memory off,
+        # the conversation's earlier turns said in memory's part (``chats.facts_budget``)
         context = self.context_budget
-        if runtime.run_memory is None:
-            context = int(context * frontend.SHARE)
         return conversation_budget(self.model_window, holds=holds, context=context)
 
     def unreached(self, runtime: Runtime) -> None:
@@ -1827,7 +1860,7 @@ class Agent:
         ``conversation.earlier``): their earlier turns with memory off, and with memory on
         which tools' earlier results are out of date (:meth:`earlier_noted`)."""
         memory = runtime.run_memory
-        chats.ran(runtime)  # its tool calls, for its conversation's later turns to be told
+        await chats.ran(runtime)  # its tool calls, for its conversation's later turns to be told
         if not messages:
             return
         if runtime.parent is None and runtime.conversation != runtime.run_id:

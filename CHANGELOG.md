@@ -142,6 +142,34 @@ every adapter, memory on or off (`trellis.harness.chats`):
   time. With memory on, memory's context carries the conversation and its run record, as
   before.
 
+### Fixed: with memory off, a long chat keeps every turn its window holds, not the last 10
+
+- **The run store's earlier turns are bounded by size, never by a count.** With memory off, a
+  chat on `ReAct`, on `ReAct` with a Deep Agents capability and on an OpenAI agent without a
+  `session` forgot its own turns after 10 (`conversation.EARLIER_RUNS`, removed): 14 to 20
+  turns after a freight quote the model said it had sent none, on a 6,600-token request. Now
+  the replay is as many turns as the conversation's budget holds (`Agent.conversation_budget`;
+  `conversation.EARLIER_TOKENS`, 16,000 tokens, where the window is not known): the newest
+  always, no gap, the oldest off first ([ADR 0005](docs/adr/0005-conversations-across-runs.md#amendment-2026-11-29-the-replay-is-bounded-by-size-not-turns)).
+- **The run store is listed past its first page:** 50 runs at a time per ending, until the
+  budget is spent or the conversation's start (at most 20 pages, `EARLIER_PAGES`); each run is
+  read once per agent. A turn of a 100-turn chat lists 4 pages and reads 1 run (the previous
+  turn's); in a new process, 5 pages and the chat's 100 runs once.
+- **A graph that summarizes its own turns is not set off by the replay:** `ReAct` with a Deep
+  Agents capability, and a Deep Agents graph of your own, summarize from 85% of the window.
+  The budget now counts a graph's own tools wherever the harness holds none of them back (a
+  graph without its middleware, or `ReAct` that summarizes: Deep Agents' file, planning and
+  helper tools, in no toolbox of the run) and, with memory off, keeps out the whole pushed
+  context's budget, in whose memory part `## This conversation` says the newest earlier turns
+  that fit (`chats.facts_budget`); what the front end's context and the facts leave of it
+  unused goes to the newest turns whole (`Agent.unused_context`). Left uncounted, either made
+  a long chat spend a summary call on every turn (scripted, 32,000-token window: from the
+  68th turn of 250-token turns on `ReAct`, the 79th on a graph of your own, from the 110th of
+  100-token turns); now one model call a turn, on plain `ReAct` and the OpenAI Agents adapter
+  too. `held` and `## This conversation` read the turns the replay holds
+  (`conversation.ended`). Three tests that stated the old rule now state the new one: a
+  burst's turns see the newest 10 (here and live), and a long chat's facts list 10.
+
 ### Added: `trellis doctor` says when the memory service is recall-only
 
 With no model the memory service keeps each message as said and reads nothing from it (no
@@ -197,6 +225,32 @@ asked again at the same cost. The harness:
   `memory_unavailable` warning, instead of waiting as long again per retry.
 
 Needs `trellis-memory` 0.6.18 or later (the dependency's floor is raised).
+
+### Fixed: with memory off, a later turn is told every step, the approvals and how a turn ended
+
+With memory off, an agent that keeps no session of its own (ReAct, ReAct on Deep Agents, a Deep
+Agents or `create_agent` graph without its own checkpointer, OpenAI Agents without a session)
+is sent the conversation's earlier turns under `## This conversation`. Three questions it could
+not answer, found on a real model:
+
+- **Steps past the 12th were a count.** After a 24-step workflow, "which tools did you call
+  and how many steps?" was answered "12 steps and 13 more that I can't see". Every step is
+  said now, within the list's own budget (`chats.facts_budget`): past it the oldest turns'
+  steps are shortened first, each saying how many it left out. `chats.MAX_STEPS` and
+  `MORE_STEPS` are gone.
+- **Approvals were never said.** "At which step did you need my approval?" was answered
+  "none". A step a person approved, or rejected, now says so, from the run store's answered
+  approvals; no person is named. Where a step carries such a decision, the list says once
+  that it is the system's record of what the person was asked and answered, which the tool's
+  result never shows (`chats.DECISIONS`): a real model otherwise trusted its transcript, where
+  an approved call shows no approval. A chat with no decided step is told the list as before.
+- **An unfinished turn was its question alone.** After a cancelled audit, "did my audit
+  finish?" started the audit again. A turn that was cancelled, failed or ran out of time is
+  now listed with its steps and how it ended, the step it cut short said as not completed (a
+  failed or timed-out turn's question is still not replayed).
+
+No framework's tools, loop, session or summarization change: this is text in the context the
+harness already sends.
 
 ### Changed: skills are given to the harness, one way, and reach every adapter
 

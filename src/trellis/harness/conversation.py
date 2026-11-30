@@ -57,17 +57,29 @@ if TYPE_CHECKING:
 
 log = logging.getLogger("trellis.harness")
 
-#: The most earlier runs of a conversation :func:`earlier` reads from the run store.
-EARLIER_RUNS: Final = 10
-#: How many of the store's newest runs of a thread and an ending :func:`earlier` lists (one
-#: listing an ending: other users' threads named alike are among them).
+#: The tokens the earlier turns :func:`earlier` replays may take where the model's window is
+#: not known (``Agent.conversation_budget`` says none): a size, never a count of turns — half of
+#: the smallest window the harness offers its long-task tools in (``automatic.MIN_WINDOW``,
+#: 32,000), so the request still holds its instructions, tools and reply on any model it runs.
+#: A chat of short turns (200 tokens each) replays its newest 80.
+EARLIER_TOKENS: Final = 16_000
+#: How many of the store's newest runs of a thread and an ending one listing page holds
+#: (:func:`earlier`, :func:`waiting`): other users' threads named alike are among them.
 EARLIER_PAGE: Final = 50
+#: The most pages of an ending :func:`earlier` lists before it stops (1,000 runs of the thread):
+#: a bound on what one turn reads where turns cost almost nothing or many users share a thread
+#: name, past which the older turns are not replayed whatever the budget.
+EARLIER_PAGES: Final = 20
 #: A run's answered interrupts read at once, for what the person allowed (:func:`allowed`).
 RESOLUTIONS_PAGE: Final = 50
 #: The endings whose question and answer are a turn of the conversation; a cancelled run's
 #: question is one too (an ``interrupt`` continues from it), with no answer.
 ANSWERED: Final = frozenset({RunStatus.SUCCESS, RunStatus.PARTIAL})
 ASKED: Final = ANSWERED | {RunStatus.CANCELLED}
+#: The endings of the turns the conversation's earlier turns are read for (:func:`ended`): those
+#: :data:`ASKED`, and a turn that failed or ran out of time — the list of earlier turns says its
+#: steps and how it ended (``chats``); a replay holds it not (no answer, nor a question replayed).
+ENDED: Final = ASKED | {RunStatus.ERROR, RunStatus.TIMEOUT}
 #: The ``RunStart.metadata`` key a run sent with ``mode="steer"`` keeps the run it was given
 #: to under (its answer is that run's: :func:`earlier` keeps it once).
 STEERED_INTO: Final = "steered_into"
@@ -223,22 +235,24 @@ async def earlier(
     runtime: Runtime,
     *,
     whole: bool = False,
-    budget: int | None = None,
     held: Set[str] = frozenset(),
+    spare: int = 0,
 ) -> list[Said]:
     """The conversation's earlier turns, oldest first, as the run store keeps them: each
     turn's question and answer (a cancelled turn's question alone), of this agent, tenant,
-    user and thread — the run's own and other users' left out — at most
-    :data:`EARLIER_RUNS` turns. ``whole``: a turn this process kept the transcript of
+    user and thread — the run's own and other users' left out — within the tokens the model's
+    window leaves them (:func:`replay_budget`), spent as the memory service spends its
+    window's (:func:`_fitted`): the newest always, no gap, the oldest off first — never a
+    count of turns. ``whole``: a turn this process kept the transcript of
     (``Agent.results``) is that transcript — its tool calls and their results too, the
-    figures behind its answer — for a follow-up ("why was that?", "redo it with X").
-    ``budget``: the tokens they may take (``Agent.conversation_budget``), spent as the memory
-    service spends its window's (:func:`_fitted`). ``held``: the message ids the caller has
-    of the conversation already (memory's window: ``Agent.caught_up``) — only the turns after
-    the newest one among them are read (one run each) and given, none when the newest is, or
-    when none of the listed turns is among them (nothing says where they would go). A run
-    with no conversation of its own, or a child run, has none."""
-    found = await ended_turns(runtime)
+    figures behind its answer — for a follow-up ("why was that?", "redo it with X"); ``spare``:
+    the tokens of the budget's context part the run's context leaves unused
+    (``Agent.unused_context``), which those transcripts may take too — never the turns chosen.
+    ``held``: the message ids the caller has of the conversation already (memory's window:
+    ``Agent.caught_up``) — only the turns after the newest one among them are given, none
+    when the newest is, or when none of the listed turns is among them (nothing says where
+    they would go). A run with no conversation of its own, or a child run, has none."""
+    found = [turn for turn in (await ended(runtime)).turns if turn.status in ASKED]
     if not found:
         return []
     conversation = runtime.conversation
@@ -281,32 +295,77 @@ async def earlier(
                 Said(Speaker.ASSISTANT, text_of(answer), id=answer_id(conversation, record.run_id))
             )
         previous = record if answer not in (None, "") else None
-    return [s for turn in (turns if budget is None else _fitted(turns, budget)) for s in turn]
+    return [s for turn in _fitted(turns, replay_budget(runtime), spare) for s in turn]
 
 
-async def ended_turns(runtime: Runtime) -> list[Turn]:
-    """The conversation's earlier turns that ended asked (:data:`ASKED`), oldest first, at most
-    :data:`EARLIER_RUNS`: of this agent, tenant, user and thread, the run's own and a child's
-    left out; read once an attempt (``Runtime.turns``). A run with no conversation of its own,
-    or a child run, has none."""
+def replay_budget(runtime: Runtime) -> int:
+    """The tokens the conversation's earlier turns may take where the harness replays them:
+    what the run's next request leaves of the model's window (``Agent.conversation_budget``),
+    else :data:`EARLIER_TOKENS`."""
+    found = runtime.agent.conversation_budget(runtime)
+    return EARLIER_TOKENS if found is None else found
+
+
+@dataclass(frozen=True, slots=True)
+class Ended:
+    """The conversation's earlier turns a replay holds (:func:`ended`), and whether it has
+    older ones past them."""
+
+    turns: tuple[Turn, ...] = ()
+    #: older turns are past the budget (or past :data:`EARLIER_PAGES`): not among ``turns``
+    older: bool = False
+
+
+async def ended(runtime: Runtime) -> Ended:
+    """The conversation's earlier turns that ended (:data:`ENDED`: asked, failed or out of
+    time), oldest first, that a replay holds: those whose question and answer fit
+    :func:`replay_budget`, from the newest back (:func:`_fitted`'s first pass) — of this agent,
+    tenant, user and thread, the run's own and a child's left out; read once an attempt
+    (``Runtime.turns``). A run with no conversation of its own, or a child run, has none."""
     thread = runtime.thread
     if runtime.parent is not None or thread is None or thread == runtime.run_id:
-        return []
+        return Ended()
     if runtime.turns is None:
-        found = await _asked(runtime, thread)
-        runtime.turns = sorted(found, key=lambda r: r.created_at)[-EARLIER_RUNS:]
-    return list(runtime.turns)
+        budget = replay_budget(runtime)
+        asked, older = await _listed(runtime, thread, ASKED, budget)
+        # the replay's budget is the asked turns' alone: a turn that failed or ran out of
+        # time is never replayed, and is said when it is not older than the replay's oldest
+        fits = len(_fitted([_text(turn) for turn in asked], budget)) if asked else 0
+        replayed = asked[len(asked) - fits :]
+        since = replayed[0].created_at if replayed else None
+        unanswered, cut = await _listed(runtime, thread, ENDED - ASKED, budget, since)
+        turns = sorted([*replayed, *unanswered], key=lambda turn: turn.created_at)
+        runtime.turns = Ended(tuple(turns), older or cut or fits < len(asked))
+    return runtime.turns
+
+
+async def _listed(
+    runtime: Runtime,
+    thread: str,
+    endings: Set[RunStatus],
+    budget: int,
+    since: datetime | None = None,
+) -> tuple[list[Turn], bool]:
+    """The conversation's turns that ended one of ``endings`` (:func:`_asked`), oldest first,
+    and whether older ones may be past them."""
+    found: list[Turn] = []
+    older = False
+    for status in sorted(endings):
+        listed, more = await _asked(runtime, thread, status, budget, since)
+        found += listed
+        older |= more
+    found.sort(key=lambda turn: turn.created_at)
+    return found, older
 
 
 async def held(runtime: Runtime, runs: Set[str]) -> bool:
-    """Whether ``runs`` hold every turn of the conversation the run store lists (the newest
-    :data:`EARLIER_RUNS` that ended asked, the run's own left out), and there is one: a turn
-    answered elsewhere in between (another replica, a worker since restarted) is not among
-    them."""
-    thread = runtime.thread
-    if not runs or runtime.parent is not None or thread is None or thread == runtime.run_id:
+    """Whether ``runs`` hold every turn of the conversation a replay holds (:func:`ended`: the
+    newest that ended asked within the conversation's budget, the run's own left out), and
+    there is one: a turn answered elsewhere in between (another replica, a worker since
+    restarted) is not among them."""
+    if not runs:
         return False
-    found = await _asked(runtime, thread)
+    found = [turn for turn in (await ended(runtime)).turns if turn.status in ASKED]
     return bool(found) and all(turn.run_id in runs for turn in found)
 
 
@@ -370,44 +429,62 @@ class Turn:
     steered_into: str | None
 
 
-async def _asked(runtime: Runtime, thread: str) -> list[Turn]:
-    """The conversation's turns that ended asked (:data:`ASKED`), the newest
-    :data:`EARLIER_RUNS` of each ending: one listing an ending, of the store's newest
-    :data:`EARLIER_PAGE` — the messages sent after this one, waiting their turn, are never
-    listed — and each ended run read once (``Agent.earlier_turns``)."""
+async def _asked(
+    runtime: Runtime, thread: str, status: RunStatus, budget: int, since: datetime | None
+) -> tuple[list[Turn], bool]:
+    """The conversation's turns that ended ``status``, newest first, listed a page of
+    :data:`EARLIER_PAGE` at a time until their questions and answers are past ``budget`` —
+    the older ones would not fit a replay — or one is older than ``since`` (the oldest turn
+    the replay holds: a failed turn older than it is not said), or the conversation's start,
+    at most :data:`EARLIER_PAGES` pages; and whether older ones may be past them. Only the endings
+    that are turns are listed: the messages sent after this one, waiting their turn, never
+    are. Each ended run is read once (``Agent.earlier_turns``)."""
     agent, tenant = runtime.agent, runtime.tenant
     found: list[Turn] = []
-    for status in sorted(ASKED):
-        mine = 0
-        async for summary in agent.harness.runs.iterate(
-            agent_id=runtime.agent_id,
-            thread_id=thread,
-            status=status,
-            tenant=tenant,
-            limit=EARLIER_PAGE,
-            max_pages=1,
-        ):
-            turn = agent.earlier_turns.get(summary.run_id)
-            if turn is None:
-                record = await agent.harness.runs.get(summary.run_id, tenant=tenant)
-                if record is None:
-                    continue
-                turn = agent.earlier_turns[record.run_id] = Turn(
-                    run_id=record.run_id,
-                    created_at=record.created_at,
-                    status=record.status,
-                    user=record.user_id,
-                    child=bool(record.parent_run_id),
-                    input=record.input,
-                    output=record.output,
-                    steered_into=record.metadata.get(STEERED_INTO),
-                )
-            if turn.user == runtime.user and not turn.child and turn.run_id != runtime.run_id:
-                found.append(turn)
-                mine += 1
-                if mine == EARLIER_RUNS:
-                    break
-    return found
+    spent = listed = 0
+    async for summary in agent.harness.runs.iterate(
+        agent_id=runtime.agent_id,
+        thread_id=thread,
+        status=status,
+        tenant=tenant,
+        limit=EARLIER_PAGE,
+        max_pages=EARLIER_PAGES,
+    ):
+        listed += 1
+        turn = agent.earlier_turns.get(summary.run_id)
+        if turn is None:
+            record = await agent.harness.runs.get(summary.run_id, tenant=tenant)
+            if record is None:
+                continue
+            turn = agent.earlier_turns[record.run_id] = Turn(
+                run_id=record.run_id,
+                created_at=record.created_at,
+                status=record.status,
+                user=record.user_id,
+                child=bool(record.parent_run_id),
+                input=record.input,
+                output=record.output,
+                steered_into=record.metadata.get(STEERED_INTO),
+            )
+        if turn.user == runtime.user and not turn.child and turn.run_id != runtime.run_id:
+            if since is not None and turn.created_at < since:
+                return found, True
+            found.append(turn)
+            spent += _tokens(_text(turn))
+            if spent > budget:
+                return found, True
+    return found, listed >= EARLIER_PAGE * EARLIER_PAGES
+
+
+def _text(turn: Turn) -> list[Said]:
+    """What a replay says of an ended turn at the least: its question and its answer (a run
+    steered into another, its question alone: that run's answer is its own)."""
+    told = notification_in(turn.input)
+    said = [told or Said(Speaker.USER, text_of(turn.input))]
+    answer = turn.output if turn.status in ANSWERED and not turn.steered_into else None
+    if answer not in (None, ""):
+        said.append(Said(Speaker.ASSISTANT, text_of(answer)))
+    return said
 
 
 def _lacking(held: Set[str], conversation: str, run_id: str) -> bool:
@@ -415,12 +492,13 @@ def _lacking(held: Set[str], conversation: str, run_id: str) -> bool:
     return held.isdisjoint((question_id(conversation, run_id), answer_id(conversation, run_id)))
 
 
-def _fitted(turns: Sequence[Sequence[Said]], budget: int) -> list[Sequence[Said]]:
+def _fitted(turns: Sequence[Sequence[Said]], budget: int, spare: int = 0) -> list[Sequence[Said]]:
     """``turns`` (oldest first) within ``budget`` tokens (LangChain's estimate, as the budget
     and ``FitWindow`` count), spent as the memory service spends its window's (its
     ``replay_window``): each turn's text — its questions and what the assistant said, without
     the calls and their results — from the newest back while it fits (the newest always, a
-    window has no gaps), then each of those whole, from the newest back, while it fits."""
+    window has no gaps), then each of those whole, from the newest back, while it fits — in
+    ``budget`` and the ``spare`` tokens the request's context left unused."""
     texts = [[dataclasses.replace(s, tool_calls=()) for s in turn if _spoken(s)] for turn in turns]
     shown: list[Sequence[Said]] = []
     used = 0
@@ -433,7 +511,7 @@ def _fitted(turns: Sequence[Sequence[Said]], budget: int) -> list[Sequence[Said]
     for n, text in enumerate(shown):  # newest first
         turn = turns[len(turns) - 1 - n]
         more = _tokens(turn) - _tokens(text)
-        if used + more > budget:
+        if used + more > budget + spare:
             break
         shown[n] = turn
         used += more
@@ -658,21 +736,25 @@ def _said_unsteered(agent_id: str, framework: str) -> None:
 __all__ = [
     "ANSWERED",
     "ASKED",
-    "EARLIER_RUNS",
+    "EARLIER_PAGE",
+    "EARLIER_TOKENS",
+    "ENDED",
     "INTERRUPTED",
     "STEERED_INTO",
     "WAITING",
+    "Ended",
     "Live",
     "Mode",
     "Steer",
     "Turns",
     "answer_id",
     "earlier",
-    "ended_turns",
+    "ended",
     "identified",
     "message_id",
     "question_id",
     "rendered",
+    "replay_budget",
     "result_id",
     "steering",
     "steering_elsewhere",

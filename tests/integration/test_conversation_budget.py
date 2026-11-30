@@ -68,6 +68,49 @@ def test_the_budget_is_what_the_window_leaves_within_the_services_bounds() -> No
     assert conversation_budget(10**8, holds=0, context=0) == CONVERSATION_TOKENS[1]
 
 
+def test_where_a_react_graph_summarizes_is_read_from_its_metadata() -> None:
+    from trellis.harness.adapters.base import summarized_at
+    from trellis.harness.automatic import JournalBackend
+
+    with_backend = ReAct(SYSTEM, ScriptedChat([]), context_window=32_000, backend=JournalBackend())
+    assert summarized_at(with_backend) == 0.85  # Deep Agents' default trigger
+    assert summarized_at(ReAct(SYSTEM, ScriptedChat([]), context_window=32_000)) is None
+    small = ReAct(SYSTEM, ScriptedChat([]), context_window=8_000, backend=JournalBackend())
+    assert summarized_at(small) is None  # too small for it: FitWindow owns the window
+    # no window known (a model that says none): Deep Agents counts tokens, of no share
+    assert summarized_at(ReAct(SYSTEM, ScriptedChat([]), backend=JournalBackend())) is None
+    assert summarized_at(object()) is None  # not a graph ReAct built
+
+
+@pytest.mark.asyncio
+async def test_the_budget_counts_the_graphs_own_tools(harness: Harness) -> None:
+    """Deep Agents' file, planning and helper tools are offered on every request, in no
+    toolbox of the run: what the request holds counts them."""
+    from types import SimpleNamespace
+
+    from trellis.harness.automatic import JournalBackend
+
+    plain = harness.wrap(ReAct(SYSTEM, ScriptedChat([]), context_window=200_000), id="plain")
+    graph = ReAct(SYSTEM, ScriptedChat([]), context_window=200_000, backend=JournalBackend())
+    files = harness.wrap(graph, id="files")
+    runtime = SimpleNamespace(toolbox={}, native={}, task="Hi.", run_memory=None)
+    room = plain.conversation_budget(runtime)  # type: ignore[arg-type]
+    budget = files.conversation_budget(runtime)  # type: ignore[arg-type]
+    assert room is not None and budget is not None
+    assert room - budget > 3_000  # Deep Agents' file, planning and helper tools
+    # a Deep Agents graph of the developer's own: no harness middleware holds them back either
+    from deepagents import create_deep_agent
+    from langchain.agents import create_agent
+
+    model = ScriptedChat([])
+    model.profile = {"max_input_tokens": 200_000}
+    bare = harness.wrap(create_agent(model, tools=[]), id="bare")
+    own = harness.wrap(create_deep_agent(model=model, tools=[]), id="own")
+    room = bare.conversation_budget(runtime)  # type: ignore[arg-type]
+    budget = own.conversation_budget(runtime)  # type: ignore[arg-type]
+    assert room is not None and budget is not None and room - budget > 3_000
+
+
 def _turns() -> list:
     earlier = [
         HumanMessage("What did ACME close at?"),

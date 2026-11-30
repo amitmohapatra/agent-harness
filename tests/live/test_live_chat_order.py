@@ -39,7 +39,6 @@ import pytest
 from tests.support.invariants import Invariants, invariants  # noqa: F401 - an autouse fixture
 from tests.support.store_contract import CHECKS
 from trellis.contracts import RunStatus
-from trellis.harness.conversation import EARLIER_RUNS
 from trellis.harness.runs import RunStore
 from trellis.runs import RunsClient
 
@@ -246,7 +245,7 @@ def of(stack: Stack, questions: list[str]) -> list[dict[str, Any]]:
 
 def one_at_a_time_in_order(stack: Stack, questions: list[str]) -> None:
     """Each question's turn started after the one before ended, in the order sent, each seeing
-    the earlier turns (its questions and answers, the newest ten)."""
+    the earlier turns (its questions and answers: all of them, which the budget holds)."""
     turns = [t for t in of(stack, questions) if t["event"] in ("start", "end")]
     assert [(t["event"], t["question"]) for t in turns] == [
         (e, q) for q in questions for e in ("start", "end")
@@ -256,7 +255,7 @@ def one_at_a_time_in_order(stack: Stack, questions: list[str]) -> None:
         if turn["history"] is None:  # the session its framework continued holds them
             continue
         asked = [said for said in turn["history"] if said in questions]
-        assert asked == questions[max(0, n - EARLIER_RUNS) : n], turn
+        assert asked == questions[:n], turn  # every earlier turn: the budget holds them
 
 
 async def burst(

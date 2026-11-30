@@ -44,7 +44,7 @@ from trellis.harness.agent import Agent
 from trellis.harness.agui.events import AGUIEventType
 from trellis.harness.agui.translate import translate
 from trellis.harness.bounded import LRU
-from trellis.harness.conversation import EARLIER_RUNS, earlier
+from trellis.harness.conversation import ENDED, earlier
 from trellis.harness.identity import conversation_key
 from trellis.harness.line import Followers, Line
 from trellis.harness.runlog import RunLog
@@ -355,7 +355,7 @@ async def test_a_burst_of_messages_is_answered_in_the_order_it_was_sent(
     for n, (_, history) in enumerate(turns):
         if history is not None:  # (a session the framework continued holds it instead)
             asked = [said for said in history if said.startswith("message ")]
-            assert asked == questions[max(0, n - EARLIER_RUNS) : n]
+            assert asked == questions[:n]  # every earlier turn: the budget holds them all
 
 
 async def test_a_run_the_store_cancelled_unheld_stops_at_its_next_event() -> None:
@@ -1084,11 +1084,12 @@ async def test_perf1_runs_waiting_behind_runs_elsewhere_follow_few_streams_and_s
     await runs.aclose()
 
 
-async def test_perf6_a_turn_reads_its_earlier_turns_in_three_listings_however_many_wait(
+async def test_perf6_a_turn_reads_its_earlier_turns_in_one_listing_an_ending_however_many_wait(
     servers: tuple[Harness, Harness],
 ) -> None:
     """PERF-6: a turn with 1,000 newer messages of its chat waiting reads the earlier turns
-    with one listing a status (answered, cut short, cancelled), never paging past the waiting
+    with one listing a status (answered, cut short, cancelled — and failed or out of time, which
+    the list of earlier turns says: ``conversation.ENDED``), never paging past the waiting
     ones."""
     runs = servers[0].runs
     log: Log = []
@@ -1120,7 +1121,7 @@ async def test_perf6_a_turn_reads_its_earlier_turns_in_three_listings_however_ma
     )
     said = await earlier(runtime)  # type: ignore[arg-type]
     assert [s.content for s in said] == ["first", "re: first"]
-    assert len(listings) <= 3 and None not in listings
+    assert len(listings) <= len(ENDED) and None not in listings
 
 
 async def test_arch5_a_chats_turn_nobody_ever_held_is_ended_and_frees_the_line(
