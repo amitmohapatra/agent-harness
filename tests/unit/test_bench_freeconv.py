@@ -385,7 +385,7 @@ def test_the_workflow_turns_are_told_the_run_stores_facts() -> None:
     runs = fc.run_names(w)
     assert [forms[0] for forms in runs] == [f.skill for f in w.flows]
     assert w.order in runs[0] and w.sku in runs[1]
-    assert fc.store_said(["SUCCESS", "RUNNING", "PAUSED"]) == (
+    assert fr.store_said(["SUCCESS", "RUNNING", "PAUSED"]) == (
         ("done", "finished"),
         ("running",),
         ("waiting",),
@@ -396,8 +396,8 @@ def test_a_status_turn_names_the_runs_open_before_and_after_it_either_way_the_ot
     """A "What is running?" turn is judged by the runs open when it was asked and still open once
     it was answered: a run that ended while the model worked may be named either way or not at
     all, as the model's own call may have read it before or after it ended."""
-    running, done = fc.RunStatus.RUNNING, fc.RunStatus.SUCCESS
-    picked, ended = fc.open_through([running, done, running], [done, done, running])
+    running, done = "RUNNING", "SUCCESS"
+    picked, ended = fr.open_through([running, done, running], [done, done, running])
     assert picked == (2,)
     assert ended == (("running", "done", "finished"), ("done", "finished"), ("running",))
     expect = fr.Expect("wf-status", runs=fr._RUNS, picked=picked, ended=ended,
@@ -417,8 +417,8 @@ def test_a_status_turn_with_no_workflow_open_through_it_is_not_tested() -> None:
     """With no workflow open both when "What is running?" was asked and once it was answered,
     every answer passes (each may be said either way): the turn cannot fail, so it is not
     tested, never a pass, as a turn with none still running when asked is not."""
-    running, done = fc.RunStatus.RUNNING, fc.RunStatus.SUCCESS
-    picked, ended = fc.open_through([running, done, running], [done, done, done])
+    running, done = "RUNNING", "SUCCESS"
+    picked, ended = fr.open_through([running, done, running], [done, done, done])
     assert picked == ()
     expect = fr.Expect("wf-status", runs=fr._RUNS, picked=picked, ended=ended,
                        offered=("list_runs",))  # fmt: skip
