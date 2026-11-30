@@ -309,6 +309,23 @@ harness already sends.
   `ReAct` on Deep Agents, a Deep Agents graph, OpenAI Agents, Claude, Kimi): each write once
   for the conversation, the irreversible one each call.
 
+### Fixed: "tell me when it is done" is checked again until it is, never ended in silence
+
+- **A one-time schedule with a condition (`in_minutes`, `once`) is checked again while its
+  condition does not hold** (`schedules.ended`). Its one run answered `NO_REPORT` when the
+  thing was not done yet ("tell me when the reconciliation is done", checked a little before
+  it finished), was not delivered, and the schedule was deleted: the user was never told. Now
+  such a run moves it to its next check, the least time between runs on (the settings' or
+  agent-runs' floor, never faster), counted from the tick that fired it; the run that finds it
+  holding is delivered once and ends it, as before. Its end (`end_at`, else the days a
+  schedule runs untouched) stops the checks: the run whose next check would fall there is told
+  it is the last and says what it found instead of `NO_REPORT` (`LAST_CHECK`), delivered, and
+  the schedule ends. `schedule_task` says so when it makes one ("If it does not hold then, it
+  is checked again every 1 hour until it holds (then reported once, and it ends), at most for
+  90 days; the last check says what it found."), so the model no longer promises "a one-time
+  check"; `list_schedules` shows it active with its next check. A one-time schedule without a
+  condition, and a repeating one with a condition, are unchanged.
+
 ### Changed: memory is read entry by entry, a question about the wrong person is declined, and an agent searching on demand is told the same
 
 - **Answering from memory reads first:** the model goes through every entry that bears on
