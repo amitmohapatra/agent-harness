@@ -269,6 +269,32 @@ async def test_an_idle_chat_gets_the_result_by_a_turn_of_its_own_on_its_thread_s
     assert later.answer == "Nothing else." and len(told(model.seen[3])) == 1  # in its history
 
 
+async def test_a_chat_with_a_turn_waiting_for_a_person_is_not_idle_however_many_turns_ended_since(
+    harness: Harness, gate: Gate
+) -> None:
+    """An earlier turn of the chat waits for a person (its call of ``publish``), and six later
+    turns ended since: the task's outcome starts no turn of the chat's own — the chat is not
+    idle — and the conversation's next turn gives its model the outcome."""
+    later = [f"Answer {n}." for n in range(6)]
+    model = Model(turns=[("publish", {"topic": "tides"}), *later, START, "Started.", "Back."])
+    research = harness.wrap(gate.researcher, id="research")
+    agent = harness.wrap(
+        ReAct("You help.", model, tools=[publish], subagents=[research]), id="chat"
+    )
+    waiting = await chatted(agent, "publish the tides report")
+    assert waiting.status is RunStatus.PAUSED, waiting.error
+    for n in range(6):
+        assert (await chatted(agent, f"question {n}")).answer == f"Answer {n}."
+    first = await chatted(agent, "research lighthouses")
+    task = await task_run(harness, first.run_id)
+    gate.opened.set()
+    await until(lambda: _final(harness, task.run_id))
+    await until(lambda: not harness.background.at_work(task.run_id))  # its outcome handed on
+    assert await _own_turns(harness) == 0
+    assert (await chatted(agent, "anything new?")).answer == "Back."
+    assert [u["status"] for u in told(model.seen[-1])] == ["success"]
+
+
 def ends_in_the_tail(agent: Agent, gate: Gate, monkeypatch: pytest.MonkeyPatch) -> None:
     """The task the chat's first turn started ends after that turn's last look at it
     (``background.left`` finds it working) and before the turn has let go of the chat: the turn
