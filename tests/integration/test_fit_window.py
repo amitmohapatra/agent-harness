@@ -12,6 +12,7 @@ import pytest
 from langchain.agents import create_agent
 from langchain.agents.middleware import ModelRequest, ModelResponse, SummarizationMiddleware
 from langchain_core.messages import AIMessage, HumanMessage, SystemMessage, ToolMessage
+from langchain_core.messages.utils import count_tokens_approximately
 from langchain_core.tools import StructuredTool
 
 from tests.support.arm import arm
@@ -500,11 +501,38 @@ async def test_tools_dropped_to_fit_come_back_once_the_older_turns_are_left_out(
     messages = [*older, HumanMessage("How many footwear SKUs are priced above £100?")]
     tools = [lc(name) for name in ("sku_catalog", "sales_summary", "stock_level", "store_list")]
     out = await sent(FitWindow(3000), request(messages, tools))
-    assert [m.text for m in out.messages] == [messages[-1].text]  # the older turns left out
+    # the older turns left out, the oldest first: the newest that fit beside the tools stay
+    # (questions and answers 8 to 19), and the turn before them (7) would not have fit too
+    assert out.messages == [*older[16:], messages[-1]]
+    assert _size(out) + count_tokens_approximately(older[14:16]) > int(3000 * 0.95)
     assert [t["function"]["name"] if isinstance(t, dict) else t.name for t in out.tools] == [
         "sku_catalog", "sales_summary", "stock_level", "store_list",
     ]  # fmt: skip
     assert _size(out) <= int(3000 * 0.95)
+
+
+async def test_every_older_turn_comes_back_once_the_tools_past_the_kept_ones_are_narrowed() -> None:
+    """An older turn that does not fit beside the kept tools' descriptions, with a latest turn
+    that fills most of the window: the turn is left out while the tools are fitted beside the
+    latest turn — the one past what fits offered by its signature — and the room that frees
+    takes it back, whole. Every older turn comes back: none is left out that fits."""
+    window = 640
+    budget = int(window * FIT_SHARE)
+    many = [lc(f"tool_{n}") for n in range(20)]
+    older = [HumanMessage("hi"), AIMessage(content="ok")]
+    question = HumanMessage("tool_3 please " + "x " * 100)
+    given = request([*older, question], many)
+    # beside the kept tools, compacted (the fitting's first two steps), the older turn is over
+    kept = ours._narrowed(given, budget, None, least=ours.FIT_KEEP, given=many)
+    compacted = kept.override(tools=[ours._compact(t) for t in kept.tools])
+    assert len(compacted.tools) == ours.FIT_KEEP and _size(compacted) > budget
+    before = FITTED["turns"]
+    out = await sent(FitWindow(window), given)
+    assert FITTED["turns"] == before + 1
+    assert out.messages == [*older, question]  # every older turn back
+    said = [(ours._named(t), ours._whole(t)) for t in out.tools]
+    assert said == [*((f"tool_{n}", True) for n in range(7)), ("tool_7", False)]
+    assert _size(out) <= budget
 
 
 async def test_older_turns_are_left_out_before_the_tools_the_question_needs() -> None:
@@ -636,7 +664,7 @@ async def test_older_turns_lose_their_calls_and_results_before_their_questions_a
 ):
     """Older turns are left out in layers, as memory's window gives them: first their tool
     calls and results, the oldest turn's first and only as far as it must, each such turn then
-    its question and answer; whole only when those do not fit either. They went all at once:
+    its question and answer; whole, the oldest first, only when those do not fit either. They went all at once:
     a long chat on a 6,000-token window lost the first turn's answer ("£985,471.57") with every
     other, where the questions and answers of all 13 turns were a few hundred tokens (the
     scripted ``deepagents`` run of ``advconv-05``, turn 13)."""
@@ -661,9 +689,13 @@ async def test_older_turns_lose_their_calls_and_results_before_their_questions_a
     results = [m.tool_call_id for m in out.messages if isinstance(m, ToolMessage)]
     calls = [c["id"] for m in out.messages for c in _calls(m)]
     assert results == calls == ["c3", "c4", "c5"]  # the oldest turns' first, as far as it must
-    # the questions and answers do not fit either: the older turns whole, as before
+    # the questions and answers do not fit either: the older turns whole, the oldest first
     tiny = int((_size(request([question], [])) + 20) / 0.95)
-    assert (await sent(FitWindow(tiny), request([*older, question], []))).messages == [question]
+    out = await sent(FitWindow(tiny), request([*older, question], []))
+    assert out.messages == [older[-4], older[-1], question]  # the newest that fits stays
+    assert (await sent(FitWindow(tiny - 10), request([*older, question], []))).messages == [
+        question
+    ]  # none fits
     # a summarization after it has the older turns: none of their messages is taken out
     kept = await sent(FitWindow(window, turns=False), given)
     assert len(kept.messages) == len(given.messages)
@@ -713,7 +745,7 @@ async def test_a_graphs_own_summarization_has_the_older_turns_and_fitting_only_g
 ) -> None:
     """LangChain's ``SummarizationMiddleware`` beside ``middleware()``: the summarization
     runs once, as on its own, and fitting guards the window after it. Where what it kept is
-    still more than the window, fitting leaves the turns it kept out — never the summary,
+    still more than the window, fitting leaves the turns it kept out, the oldest first — never the summary,
     which is what is left of the turns before them (it was left out too: the model was sent
     the question alone). Without it, fitting leaves the older turns out itself, as ever."""
     model, summarizer = ScriptedChatModel(turns=["answered"]), ScriptedChatModel(turns=["SUMMARY"])
@@ -726,9 +758,10 @@ async def test_a_graphs_own_summarization_has_the_older_turns_and_fitting_only_g
     sent = " ".join(m.text for m in model.seen[-1])
     if summarized:
         assert summarizer.turns == [] and "SUMMARY" in sent  # it ran, once
-        # the summary stays, once, ahead of the question: only the turns after it are left out
+        # the summary stays, once, ahead of the question: only the turns after it are left out,
+        # the oldest first, the newest that fits staying
         kept = [m.text for m in model.seen[-1]][1:]
-        assert kept[0].endswith("SUMMARY") and kept[1:] == ["and now?"]
+        assert kept[0].endswith("SUMMARY") and kept[1:] == [m.text for m in long_talk()[4:]]
     else:
         fitted = [str(e.data) for e in events if e.data.get("code") == "context_fit"]
         assert "did second" not in sent and any("turns" in said for said in fitted)
