@@ -9,7 +9,9 @@ was sent at the next turn:
   were left out (F-28);
 * a step a person approved, or rejected, says so (F-29);
 * a turn that was cancelled, failed or ran out of time says its steps and how it ended, the
-  step it cut short as not completed (F-37)."""
+  step it cut short as not completed (F-37);
+* a step is the call made, with the arguments given, and how it ended — never what it returned,
+  and the list's first line says so (``chats.TURNS``)."""
 
 from __future__ import annotations
 
@@ -55,6 +57,12 @@ def note(n: int, text: str) -> str:
 def post_count(n: int) -> str:
     """Post the count n to the ledger (n: a number such as 24)."""
     return f"posted {n}"
+
+
+@tool(side_effects="read")
+def close_count(ref: str) -> str:
+    """Close the count filed under a reference (ref: such as K-5767)."""
+    return "count closed: result code RC-7048"
 
 
 @tool(side_effects="read")
@@ -108,16 +116,21 @@ def _strings(value: Any) -> Iterator[str]:
         yield from _strings(value.content)
 
 
-def _listed(kind: str, model: Any) -> str:
-    """The earlier turns' list (``chats.HEADING`` to the next heading) in the last request the
-    model was sent."""
+def _sent(kind: str, model: Any) -> list[str]:
+    """Every text in the last request the model was sent."""
     if kind == "openai_agents":
         sent: Any = [model.system[-1], model.inputs[-1]]
     elif kind == "deepagents":
         sent = model.seen[-1]
     else:
         sent = model.requests[-1]["messages"]
-    found = next(t for t in _strings(sent) if chats.HEADING in t)
+    return list(_strings(sent))
+
+
+def _listed(kind: str, model: Any) -> str:
+    """The earlier turns' list (``chats.HEADING`` to the next heading) in the last request the
+    model was sent."""
+    found = next(t for t in _sent(kind, model) if chats.HEADING in t)
     listed = found[found.index(chats.HEADING) :]
     end = listed.find("\n## ", 1)
     return listed if end < 0 else listed[:end]
@@ -177,6 +190,32 @@ async def test_the_next_request_says_which_step_a_person_approved_and_which_they
     assert f"post_count(n=24) ok ({chats.APPROVED})" in listed, listed
     assert f"post_count(n=25) rejected ({chats.REJECTED})" in listed, listed
     assert "ada" not in listed  # no person's name
+
+
+@pytest.mark.parametrize("kind", KINDS)
+async def test_the_list_says_its_steps_are_the_calls_made_not_what_they_returned(
+    harness: Harness, kind: str
+) -> None:
+    """A real model on OpenAI Agents answered rightly that ``close_count`` returned RC-7048,
+    then, asked which tools it had called, took that answer back: its steps said
+    ``close_count(ref="K-5767") ok`` and no RC-7048, and it read the call's argument as what the
+    step returned. Here, as there, the later turn holds no tool result of the earlier one (no
+    session, no window known: its question and answer are replayed), only the list — which
+    says, in the line that introduces it, that a call's result is not repeated in it."""
+    first = [("close_count", {"ref": "K-5767"})]
+    replies = ["close_count returned RC-7048.", "One step: close_count."]
+    model = _model(kind, turns=[first, *replies])
+    agent = await _agent(harness, kind, model, [close_count])
+    await _ran(agent, "Please run the cycle-count workflow.")
+    await _ran(agent, "Which tools did you call, and how many steps were there?")
+    listed = _listed(kind, model)
+    assert 'close_count(ref="K-5767") ok' in listed, listed  # the call, its arguments given
+    # what it returned is in no part of the request: not in the list, not replayed
+    assert not [t for t in _sent(kind, model) if "count closed: result code" in t]
+    # and the line that introduces the list says what a step holds and what it does not
+    first_line = listed.splitlines()[1]
+    said = "each a call with the arguments you gave it and how it ended"
+    assert first_line.endswith(f"{said}; what a call returned is not repeated here."), listed
 
 
 #: Each decision a person makes of a call, and the step the list then says. OpenAI Agents'
