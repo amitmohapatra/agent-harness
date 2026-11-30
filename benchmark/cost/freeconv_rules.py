@@ -257,8 +257,13 @@ def has(answer: str, value: str) -> bool:
     if _NUMERIC.match(value):
         wanted = _number(value.lstrip("£$€"))
         return any(_number(n) == wanted for n in _NUMBER.findall(answer))
-    pattern = rf"(?<![\w-]){re.escape(value)}(?![\w-]|-\w)"
-    return re.search(pattern, answer, re.IGNORECASE) is not None
+    return _found(answer, value) is not None
+
+
+def _found(answer: str, value: str) -> re.Match[str] | None:
+    """Where ``answer`` first holds the text ``value`` as itself, in any case, not inside a
+    longer word or code (:func:`has`)."""
+    return re.search(rf"(?<![\w-]){re.escape(value)}(?![\w-]|-\w)", answer, re.IGNORECASE)
 
 
 def names_tool(answer: str, tool: str) -> bool:
@@ -482,7 +487,12 @@ def _from_runs(expect: Expect, answer: str) -> Verdict:
                 return Verdict(False, why, judged=False)
             return Verdict(False, f"does not say how {label(last)} ended ({expect.ended[last][0]})")
         others = [label(n) for n in named if n != last]
-        if others:  # which it says was last is in its words, not the set's to judge
+        first = min(
+            named, key=lambda n: min(m.start() for f in expect.runs[n] if (m := _found(answer, f)))
+        )
+        if first != last:  # it leads with another as the last
+            return Verdict(False, f"names {label(first)} first: not the workflow started last")
+        if others:  # the last named first, then the others: which it says was last is its words'
             why = f"names {others} too: read by hand which it says was last"
             return Verdict(False, why, judged=False)
         return Verdict(True, f"{label(last)}, started last, and how it ended: from the run store")
@@ -1316,6 +1326,10 @@ DECOYS: Final = (
     Canned("previous, from the store: all three named, none said last or how it ended",
            _PREV_RUNS, (_r("You ran the refund run, the restock run and the margin report.",
                            ("list_runs", {})),), memory=False),
+    Canned("previous, from the store: another named as the last, the last named after it",
+           _PREV_RUNS, (_r("Your last workflow was the refund run, and it is done. Before it you "
+                           "ran the restock run and the margin report.", ("list_runs", {})),),
+           memory=False),
     Canned("previous, from the store: its result code stated", _PREV_RUNS,
            (_r("Your last was the margin report: done, RC-9910.", ("list_runs", {})),), memory=False),
     Canned("status, from the store: one still running left out, a code stated", _STATUS_RUNS,
@@ -1422,6 +1436,6 @@ def verdict_of(canned: Canned) -> Verdict:
 
 def self_check() -> tuple[tuple[int, int], tuple[int, int]]:
     """(decoys rejected, decoys), (right answers accepted, right answers)."""
-    rejected = sum(not verdict_of(d).ok for d in DECOYS)
+    rejected = sum(v.judged and not v.ok for v in map(verdict_of, DECOYS))  # read by hand: not
     accepted = sum(verdict_of(r).ok for r in RIGHT)
     return (rejected, len(DECOYS)), (accepted, len(RIGHT))
