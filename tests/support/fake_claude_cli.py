@@ -92,7 +92,11 @@ once and leaves task ``t1`` running. Files in ``FAKE_CLAUDE_TASKS`` drive a runn
 the test, each read once the test has written it (one still empty is looked at again):
 ``t1.call`` (a JSON step) is a tool call the task makes, as a subagent's — its
 hooks and its permission request name the subagent by the task's id (``agent_id``), and its
-result is written to ``t1.called`` (whole once it is there, as the test reads it at once);
+result is written to ``t1.called`` (whole once it is there, as the test reads it at once).
+Each task's call is made beside the main turn and the other tasks' (a thread of its own, as a
+workflow agent's), and the task's next file is read once it is answered: a call that waits
+for its answer (a hook or a permission request the harness holds while a person is asked)
+holds up that task alone, as each of the CLI's subagents awaits its own requests;
 ``t1.done`` (a summary) ends the task: the subagent's last
 reply, a ``task_updated`` and a ``task_notification``, then — after the turn under way, if any
 — a turn the session injects,
@@ -297,10 +301,10 @@ class Cli:
         self.working = {}
         #: the session this process runs (one for all its turns), once its first turn began
         self.session: str | None = None
-        #: whether the last tool call ended without running, or failed (not paused): done
+        #: whether the last tool call ended without running, or failed (not paused): done;
+        #: and whether it ran and its result was the pause's placeholder: the "model" reads it
+        #: as the call's result (:meth:`answer_waiting`) — each thread's own, as ``working``
         self.denied = False
-        #: whether the last tool call ran and its result was the pause's placeholder: the
-        #: "model" reads it as the call's result (:meth:`answer_waiting`)
         self.waited = False
         #: every prompt the session's "model" was given: the user's and the injected ones
         self.heard: list[str] = []
@@ -342,6 +346,22 @@ class Cli:
     @working.setter
     def working(self, who: dict[str, str]) -> None:
         _LOCAL.working = who
+
+    @property
+    def denied(self) -> bool:
+        return bool(getattr(_LOCAL, "denied", False))
+
+    @denied.setter
+    def denied(self, done: bool) -> None:
+        _LOCAL.denied = done
+
+    @property
+    def waited(self) -> bool:
+        return bool(getattr(_LOCAL, "waited", False))
+
+    @waited.setter
+    def waited(self, read: bool) -> None:
+        _LOCAL.waited = read
 
     def aside(self, message: dict[str, Any]) -> None:
         """A message that came while another was waited for: a prompt is queued, a control
@@ -408,6 +428,8 @@ class Cli:
         if not folder or not self.tasks or self.session is None:
             return
         for task_id, task in list(self.tasks.items()):
+            if task_id not in self.tasks or "calling" in task:  # stopped; its call under way
+                continue
             call = Path(folder) / f"{task_id}.call"
             if call.exists() and _SDK["orphaned"]:  # nobody to decide it: it does not run
                 call.unlink()
@@ -420,12 +442,14 @@ class Cli:
                 item = json.loads(asked)
                 call.unlink()
                 task["calls"] = str(int(task.get("calls", "0")) + 1)
-                if task["agent"] == WORKFLOW_AGENT:  # its agents work beside the main turn
-                    threading.Thread(
-                        target=self.called, args=(task_id, task, item), daemon=True
-                    ).start()
-                else:
-                    self.called(task_id, task, item)
+                if task["agent"] != WORKFLOW_AGENT:  # a subagent's next step waits for it
+                    task["calling"] = task["calls"]
+                # beside the main turn and the other tasks: one that waits holds up no other
+                threading.Thread(
+                    target=self.called, args=(task_id, task, item), daemon=True
+                ).start()
+                if "calling" in task:
+                    continue
             if task_id not in self.tasks:  # stopped while its call waited
                 continue
             if (Path(folder) / f"{task_id}.stop").exists():
@@ -472,7 +496,7 @@ class Cli:
         assert self.session is not None
         flow = task["agent"] == WORKFLOW_AGENT
         who = str(item.pop("by", "")) if flow else task_id
-        was, self.working = (self.working, {"agent_id": who, "agent_type": task["agent"]})
+        self.working = {"agent_id": who, "agent_type": task["agent"]}
         try:
             said, ok, _ = self.tool(
                 self.session,
@@ -482,12 +506,12 @@ class Cli:
                 parent=task["tool_id"],
                 quiet=flow,
             )
+            self.steps += 1
+            self.helped += 1
+            folder = Path(os.environ["FAKE_CLAUDE_TASKS"])
+            replaced(str(folder / f"{task_id}.called"), {"result": said, "ok": ok})
         finally:
-            self.working = was
-        self.steps += 1
-        self.helped += 1
-        folder = Path(os.environ["FAKE_CLAUDE_TASKS"])
-        replaced(str(folder / f"{task_id}.called"), {"result": said, "ok": ok})
+            task.pop("calling", None)  # its next step, or its end, may come
 
     def injected(self, summary: str) -> None:
         """The turn the session runs by itself once a background task ended: the "model"'s
