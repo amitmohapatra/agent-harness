@@ -52,6 +52,7 @@ from tests.support.chat_model import ScriptedChatModel
 from tests.support.models import BASE_URL, Script, ScriptedChat
 from tests.support.openai_model import ScriptedModel
 from trellis import Harness, ReAct, Runtime, middleware
+from trellis.harness import chats
 from trellis.harness.agent import Agent
 from trellis.harness.automatic import JournalBackend
 from trellis.harness.middleware import STEPS_LEFT_COUNT, RunCheckpointer
@@ -86,6 +87,9 @@ REDO: Final = re.compile(
 ANSWER: Final = re.compile(r"ANS (\S+) SEEN (\S*) MEM (\S*) LAST (.*)", re.DOTALL)
 #: the long-term memories of a memory context (user-level recall), apart from the conversation
 MEMORIES: Final = re.compile(r"## Memories\n(.*?)(?=\n## |</memory_context>|$)", re.DOTALL)
+#: the user's last message in their previous conversation, which a chat's first message is told
+#: with memory on (``chats.PREVIOUS``): recall across the user's chats, as :data:`MEMORIES` is
+PREVIOUS: Final = re.compile(re.escape(chats.PREVIOUS.split(" ({at})", 1)[0]) + r"[^\n]*")
 SYSTEM: Final = "You help the user."
 #: what the scripted Claude CLI answers (its placeholders filled in by the CLI)
 CLAUDE_ANSWER: Final = "ANS {heard} CTX {context} LAST {last}"
@@ -166,9 +170,7 @@ def decide(messages: Sequence[tuple[str, str]]) -> Turned:
             return Turned(call=(redo[1].removeprefix("mcp__trellis__"), json.loads(redo[2])))
         except ValueError:
             pass
-    everything = " ".join(t for _, t in messages)
-    recalled = " ".join(MEMORIES.findall(everything))
-    conversation = MEMORIES.sub("", everything)
+    recalled, conversation = _recalled([t for _, t in messages])
     last = results[-1] if results else ""
     # what it answers now: with every call made, or — calls still to make — when it is offered
     # no tool (a step limit's or a budget's last call: ``tool_choice="none"``), as a model then
@@ -225,6 +227,15 @@ def text(content: Any) -> str:
     return found if isinstance(found, str) else str(content)
 
 
+def _recalled(texts: Sequence[str]) -> tuple[str, str]:
+    """``texts`` (a request's messages) as what memory recalls across the user's chats
+    (:data:`MEMORIES`; :data:`PREVIOUS`, a line of its message) and the rest: the
+    conversation's own."""
+    previous = [line for text in texts for line in PREVIOUS.findall(text)]
+    joined = " ".join(PREVIOUS.sub("", text) for text in texts)
+    return " ".join([*MEMORIES.findall(joined), *previous]), MEMORIES.sub("", joined)
+
+
 def _seen(text: str, mine: str | None) -> str:
     return ",".join(sorted({t.upper() for t in TOKEN.findall(text)} - {(mine or "").upper()}))
 
@@ -253,8 +264,9 @@ def parse(answer: str | None) -> Parsed:
     tokens = TOKEN.findall(heard)
     context, _, last = rest.partition(" LAST ")
     mine = tokens[-1] if tokens else "none"
-    recalled = set(TOKEN.findall(" ".join(MEMORIES.findall(context)))) - {mine}
-    seen = (set(tokens) | set(TOKEN.findall(MEMORIES.sub("", context)))) - {mine}
+    recalls, own = _recalled([context])
+    recalled = set(TOKEN.findall(recalls)) - {mine}
+    seen = (set(tokens) | set(TOKEN.findall(own))) - {mine}
     return Parsed(mine, seen, last.strip(), recalled)
 
 
