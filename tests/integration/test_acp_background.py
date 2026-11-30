@@ -909,3 +909,127 @@ async def test_with_no_log_of_the_agent_a_background_sub_agent_is_cut_off_with_i
     [child] = await children(harness, first.run_id)
     assert child.status is RunStatus.ERROR and child.error is not None
     assert child.error.message == CUT_OFF
+
+
+# --------------------------------------------------------------------------- skills given
+def sql_skills() -> Any:
+    """A skill store with one skill (``Harness(skills=...)``'s), and the skills of it."""
+    from tests.support.skills import SkillStore
+
+    store = SkillStore()
+    store.put("sql-review", "Check every JOIN.", description="Reviews SQL.")
+    return store
+
+
+def homes(tmp_path: Path) -> list[str]:
+    """The home each process started was given (its ``KIMI_CODE_HOME``), in order."""
+    return [s["env"]["KIMI_CODE_HOME"] for s in recorded(tmp_path).get("started", [])]
+
+
+def on_disk(folder: str) -> bool:
+    return Path(folder).exists()
+
+
+@pytest.mark.parametrize("given", [True, False], ids=["with-skills", "without-skills"])
+async def test_a_background_sub_agent_works_on_after_its_turn_with_skills_too(
+    harness: Harness, tmp_path: Path, given: bool
+) -> None:
+    """F-50. An agent given skills: the turn that launched a background sub-agent ends at once,
+    its process kept while the sub-agent works, which ends with what it said; the next turn is
+    served by that process — as for an agent given none. The home of the skills stays while
+    the process reads it and is removed once it ended."""
+    from trellis.skills import combine
+
+    script = [
+        *([{"skills": True}] if given else []),  # what its skills folder holds
+        {"agent": LOOK, "background": {"after": 1.0, "result": "found tea"}},
+        {"text": "started it"},
+        END,
+        {"text": "anything else?"},
+    ]
+    skills = combine(sql_skills()) if given else None
+    agent = harness.wrap(fake(tmp_path, script), id="bg-skills", skills=skills)
+    first = await say(agent, "look for tea in the background")
+    assert first.status is RunStatus.SUCCESS and first.answer == "started it", first.error
+    [child] = await children(harness, first.run_id)
+    session = kept(agent)
+    assert session is not None, "the turn's process was not kept"
+    [home] = homes(tmp_path)
+    if given:
+        [read] = recorded(tmp_path)["skills"]
+        assert "Check every JOIN." in read["files"]["sql-review/SKILL.md"]
+    assert on_disk(home)  # its process reads it
+    done = await ended(harness, child.run_id)
+    assert done.status is RunStatus.SUCCESS and done.output == "found tea", done.error
+    second = await say(agent, "what else?")
+    assert second.answer == "anything else?" and started(tmp_path) == 1
+    # that turn ended with nothing at work: its process ended, and the skills' home with it
+    assert kept(agent) is None and session.closed
+    assert on_disk(home) is not given
+
+
+async def test_skills_edited_between_two_turns_start_a_new_process_and_end_the_old_ones_work(
+    harness: Harness, tmp_path: Path
+) -> None:
+    """The skills changed while a sub-agent worked in the background: the next turn reads the
+    versions it pinned, in a new process (a home of its own skills); the old process ends, and
+    the sub-agent's run with it, saying why; its home is removed."""
+    from trellis.skills import combine
+
+    store = sql_skills()
+    script = [
+        {"agent": LOOK, "background": {"after": 30.0, "result": "never"}},
+        {"text": "started it"},
+        END,
+        {"skills": True},
+        {"text": "ok"},
+    ]
+    agent = harness.wrap(fake(tmp_path, script), id="bg-edited", skills=combine(store))
+    first = await say(agent, "look for tea in the background")
+    [child] = await children(harness, first.run_id)
+    assert kept(agent) is not None
+    store.put("sql-review", "Check every index.", description="Reviews SQL.")
+    second = await say(agent, "and now?")
+    assert second.status is RunStatus.SUCCESS, second.error
+    old, new = homes(tmp_path)
+    assert old != new
+    [read] = recorded(tmp_path)["skills"]
+    assert "Check every index." in read["files"]["sql-review/SKILL.md"]
+    replaced = await ended(harness, child.run_id)
+    assert replaced.status is RunStatus.ERROR and replaced.error is not None
+    assert "settings are not the ones it was started with" in replaced.error.message
+    assert not on_disk(old)
+
+
+async def test_two_chats_with_the_same_skills_share_their_home_while_either_process_lives(
+    harness: Harness, tmp_path: Path
+) -> None:
+    from trellis.skills import combine
+
+    script = [{"agent": LOOK, "background": {"after": 30.0, "result": "never"}}, {"text": "go"}]
+    agent = harness.wrap(fake(tmp_path, script), id="bg-two", skills=combine(sql_skills()))
+    await agent.run("look", user=USER, thread="one")
+    await agent.run("look", user=USER, thread="two")
+    one, two = homes(tmp_path)
+    assert one == two and started(tmp_path) == 2
+    adapter = agent.adapter
+    assert isinstance(adapter, ACPAdapter)
+    await adapter.live.close(conversation_key("default", USER, "one"), "a test closed it")
+    assert on_disk(one)  # the other chat's process still reads it
+    await adapter.live.close(conversation_key("default", USER, "two"), "a test closed it")
+    assert not on_disk(one)
+
+
+async def test_closing_the_harness_removes_the_skills_home_of_a_kept_process(
+    tmp_path: Path,
+) -> None:
+    from trellis.skills import combine
+
+    h = Harness(config=KIMI_HERE, skills=combine(sql_skills()))
+    script = [{"agent": LOOK, "background": {"after": 30.0, "result": "never"}}, {"text": "go"}]
+    agent = h.wrap(fake(tmp_path, script), id="bg-closed")
+    await say(agent, "look")
+    [home] = homes(tmp_path)
+    assert kept(agent) is not None and on_disk(home)
+    await h.aclose()
+    assert not on_disk(home)
