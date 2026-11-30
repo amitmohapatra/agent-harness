@@ -5,6 +5,21 @@ tested with are in [docs/versioning.md](docs/versioning.md).
 
 ## 0.7.0 — any provider: one route strategy, an auth strategy, a model's profile (unreleased)
 
+### Fixed: "how many files do I have" is answered with the true number, the newest listed
+
+A run of a chat with 250 kept files was told "- and 80 more", not 230, and `read_file("/files")`
+of a user with more than 100 files listed 100 lines and said nothing of the rest, so a model
+asked how many files there are answered 100. And the 100 were not the newest: the listing was
+cut in the store's path order (`tools/stored.py` `kept`: `sorted(...)[-LISTED:]`), a chat's
+key and a run's id (random) first, so a chat whose key sorted last, or a run's oldest file,
+was listed in place of the newest. The store's one listing is now newest first, by when the
+store says each file was written (`FileStore.files`), the count is taken from it, and the
+records of the files shown alone are read: the note names the 20 newest, then how many more
+and how many the chat keeps (`- and 8 more (in this chat: 25 kept, 3 deleted)`); the listing,
+the 100 newest and, when there are more, how many are kept and deleted (`25 kept, 3 deleted;
+the newest 100 listed.`). A deleted file whose record is left is still listed, as gone, but is
+not counted as kept. A run that starts in a chat of 5,000 files reads 20 records, not 100.
+
 ### Fixed: closing the harness while memory writes wait no longer raises `KeyError`
 
 - **A write worker told to stop takes no other write** (F-32). With the memory service

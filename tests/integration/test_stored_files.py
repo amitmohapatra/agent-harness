@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import io
 import itertools
+import os
 import re
 import zipfile
 from collections.abc import Iterator
@@ -25,7 +26,7 @@ from trellis import Harness, ReAct, tool
 from trellis.contracts import RunStatus
 from trellis.harness import runtime as runtime_module
 from trellis.harness import snapshots
-from trellis.harness.files import FileStore
+from trellis.harness.files import FileStore, written
 from trellis.harness.journal import Journal, content_key
 from trellis.harness.tools import query, results, stored
 
@@ -446,7 +447,7 @@ async def test_the_note_names_the_newest_and_counts_the_rest(
     assert said.splitlines()[1:] == [
         "- /files/r0/f2.csv (3 bytes; saved 2026-10-03 00:00 UTC by an unknown tool)",
         "- /files/r0/f1.csv (3 bytes; saved 2026-10-02 00:00 UTC by an unknown tool)",
-        '- and 1 more: read_file(file_path="/files")',
+        '- and 1 more (in this chat: 3 kept): read_file(file_path="/files")',
     ], said
     assert stored.looks(run)  # type: ignore[arg-type]
     run.parent = object()
@@ -475,8 +476,186 @@ async def test_the_note_names_the_20_newest_with_no_count_when_there_are_20(run:
     assert twenty is not None and len(twenty.splitlines()[1:]) == 20  # all named, no count
     said = await stored.note(run)  # type: ignore[arg-type]
     assert said is not None
-    assert said.splitlines()[-1] == '- and 1 more: read_file(file_path="/files")'
+    assert said.splitlines()[-1] == (
+        '- and 1 more (in this chat: 21 kept): read_file(file_path="/files")'
+    )
     assert len(said.splitlines()[1:]) == 21  # the 20 newest, then the count
+
+
+async def saved(files: FileStore, folder: str, name: str, at: datetime) -> None:
+    """A file kept at ``at``: its record says so, and so does the store (the time it lists the
+    file and its record as written)."""
+    await files.put(folder, name, b"a\n1", source="sandbox_exec")
+    await files.keep_record(folder, name, {"saved_at": at.isoformat()})
+    for kept in (Path(files.root, folder, name), Path(files.root, folder, f".{name}.json")):
+        os.utime(kept, (at.timestamp(), at.timestamp()))
+
+
+async def test_a_chat_of_250_files_is_told_it_has_250(run: Run) -> None:
+    """Asked how many files are in this chat, the note's count is every file of the chat, not
+    of the first :data:`stored.LISTED` read."""
+    files = run.agent.harness.files
+    for n in range(250):
+        await files.put("t/u/c_1/r0", f"f{n:03d}.csv", b"a\n1", source="sandbox_exec")
+    said = await stored.note(run)  # type: ignore[arg-type]
+    assert said is not None
+    assert said.splitlines()[-1] == (
+        '- and 230 more (in this chat: 250 kept): read_file(file_path="/files")'
+    ), said[-300:]
+    assert len(said.splitlines()[1:]) == 21
+
+
+async def test_a_cut_listing_says_how_many_there_are_and_that_it_is_cut(run: Run) -> None:
+    """``read_file("/files")`` of 105 files: 100 lines, and it says there are 105 — another
+    user's and another tenant's not among them."""
+    files = run.agent.harness.files
+    for n in range(105):
+        await files.put(f"t/u/c_{n % 3}/r{n}", f"f{n:03d}.csv", b"a\n1", source="sandbox_exec")
+    await files.put("t/v/c_1/r0", "theirs.csv", b"a\n1", source="sandbox_exec")
+    await files.put("t2/u/c_1/r0", "other-tenant.csv", b"a\n1", source="sandbox_exec")
+    said = await stored.read("/files")
+    lines = said.splitlines()
+    head = "The user's files, newest first: 105 kept; the newest 100 listed."
+    assert lines[0] == head, lines[0]
+    assert len(lines[1:]) == 100 and "theirs" not in said and "other-tenant" not in said
+
+
+async def test_the_newest_are_listed_whatever_their_chat_or_run_is_named(
+    run: Run, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """What is listed and counted is the newest by when it was kept: a run's id (random) or a
+    chat's (a digest) does not say which, so the oldest file of a run or a chat whose name
+    sorts last is not taken for one of the newest."""
+    monkeypatch.setattr(stored, "LISTED", 3)
+    monkeypatch.setattr(stored, "NOTED", 3)
+    files = run.agent.harness.files
+    await saved(files, "t/u/zz/r9", "elsewhere-old.csv", FIRST)
+    await saved(files, "t/u/c_1/rz", "old.csv", FIRST + timedelta(hours=1))
+    for n in range(1, 4):
+        await saved(files, "t/u/c_1/ra", f"new{n}.csv", SECOND + timedelta(hours=n))
+    said = await stored.note(run)  # type: ignore[arg-type]
+    assert said is not None
+    assert [line.split(" (")[0] for line in said.splitlines()[1:4]] == [
+        "- /files/ra/new3.csv",
+        "- /files/ra/new2.csv",
+        "- /files/ra/new1.csv",
+    ], said
+    assert said.splitlines()[4:] == [
+        '- and 1 more (in this chat: 4 kept): read_file(file_path="/files")'
+    ], said
+    listing = (await stored.read("/files")).splitlines()
+    assert listing[0] == "The user's files, newest first: 5 kept; the newest 3 listed.", listing
+    assert [line.split(" (")[0] for line in listing[1:]] == [
+        "- /files/ra/new3.csv",
+        "- /files/ra/new2.csv",
+        "- /files/ra/new1.csv",
+    ], listing
+
+
+async def test_a_deleted_file_is_listed_but_not_counted_as_kept(
+    run: Run, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A chat of 25 kept files and 3 deleted (their records left): "how many files do I have"
+    is answered from the note's last line and the cut listing's head alone — 25 kept, 3
+    deleted — each deleted one still listed as gone."""
+    monkeypatch.setattr(stored, "LISTED", 10)
+    files = run.agent.harness.files
+    for n in range(28):
+        await saved(files, f"t/u/c_1/r{n:02d}", "f.csv", FIRST + timedelta(minutes=n))
+    for n in (3, 20, 27):  # the newest and two others
+        await files.remove(f"t/u/c_1/r{n:02d}", "f.csv")
+    said = await stored.note(run)  # type: ignore[arg-type]
+    assert said is not None
+    lines = said.splitlines()
+    assert lines[-1] == (
+        '- and 8 more (in this chat: 25 kept, 3 deleted): read_file(file_path="/files")'
+    ), said
+    assert lines[1] == (
+        "- /files/r27/f.csv: deleted, no longer kept (saved 2026-10-01 09:27 UTC by an unknown "
+        "tool)"
+    ), said
+    listing = (await stored.read("/files")).splitlines()
+    assert listing[0] == (
+        "The user's files, newest first: 25 kept, 3 deleted; the newest 10 listed."
+    ), listing[0]
+    assert sum("deleted, no longer kept" in line for line in listing) == 2  # r27, r20
+
+
+@pytest.mark.parametrize(
+    ("info", "seconds"),
+    [
+        ({"mtime": 1_790_000_000.5, "created": 1.0}, 1_790_000_000.5),  # local disk
+        ({"LastModified": datetime(2026, 10, 1, 9, 0, tzinfo=UTC)}, FIRST.timestamp()),  # S3
+        ({"last_modified": datetime(2026, 10, 1, 9, 0, tzinfo=UTC)}, FIRST.timestamp()),  # Azure
+        ({"updated": "2026-10-01T09:00:00.000Z"}, FIRST.timestamp()),  # GCS
+        ({"updated": "not a time", "created": 7}, 7.0),  # text that is no time: the next key
+        ({"size": 3}, 0.0),  # no time at all
+    ],
+)
+def test_when_a_file_was_written_is_read_from_each_stores_listing(
+    info: dict[str, Any], seconds: float
+) -> None:
+    assert written(info) == seconds
+
+
+async def test_a_name_kept_again_is_one_file_and_a_deleted_one_is_counted_as_deleted(
+    run: Run,
+) -> None:
+    """The same name kept twice in one run is one file, as new as its last keeping; in two
+    runs, two files; a deleted file whose record is left is counted, its line saying it is
+    gone."""
+    files = run.agent.harness.files
+    await saved(files, "t/u/c_1/r0", "a.csv", FIRST)
+    await saved(files, "t/u/c_1/r1", "a.csv", FIRST + timedelta(hours=1))
+    await saved(files, "t/u/c_1/r0", "gone.csv", FIRST + timedelta(hours=2))
+    await saved(files, "t/u/c_1/r0", "a.csv", SECOND)  # again, in the same run
+    await files.remove("t/u/c_1/r0", "gone.csv")  # its record is left
+    said = await stored.note(run)  # type: ignore[arg-type]
+    assert said is not None
+    assert [line.split(" (")[0] for line in said.splitlines()[1:]] == [
+        "- /files/r0/a.csv",
+        "- /files/r0/gone.csv: deleted, no longer kept",
+        "- /files/r1/a.csv",
+    ], said
+
+
+async def test_a_file_kept_by_a_run_that_then_failed_is_told_of_later(
+    harness: Harness, root: Path, clock: list[datetime]
+) -> None:
+    today.clear()
+    today.update(DAY1)
+    kept = f"/large_tool_results/{content_key('result', csv_of(DAY1))}"
+    save = {"file_path": kept, "sql": LOW, "save_as": "csv", "file_name": "low"}
+    model = ScriptedChat([("inventory", {}), ("query_result", save)])  # then no reply: it fails
+    agent = arm(harness.wrap(ReAct(system_prompt="s", model=model), id=next(IDS)), [inventory])
+    failed = await agent.run("save the low stock", user="u", thread="t")
+    assert failed.status is not RunStatus.SUCCESS
+    model = await later_run(harness, ["seen"])
+    assert f"- /files/{failed.run_id}/low.csv (" in told(model), told(model)[-800:]
+
+
+async def test_a_run_in_a_chat_of_many_files_reads_the_records_of_those_it_names_alone(
+    run: Run, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The note counts from the store's one listing and reads the records of the
+    :data:`stored.NOTED` files it names, not of every file; the listing, of the
+    :data:`stored.LISTED` it shows."""
+    files = run.agent.harness.files
+    for n in range(250):
+        await files.put("t/u/c_1/r0", f"f{n:03d}.csv", b"a\n1", source="sandbox_exec")
+    reads: list[str] = []
+    record = files.record
+
+    async def counted(folder: str, name: str) -> dict[str, Any] | None:
+        reads.append(name)
+        return await record(folder, name)
+
+    monkeypatch.setattr(files, "record", counted)
+    assert await stored.note(run) is not None  # type: ignore[arg-type]
+    assert len(reads) == stored.NOTED, len(reads)
+    reads.clear()
+    await stored.read("/files")
+    assert len(reads) == stored.LISTED, len(reads)
 
 
 async def test_how_a_file_was_made_says_what_is_known(run: Run) -> None:
