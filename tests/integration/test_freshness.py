@@ -789,3 +789,53 @@ async def test_a_replayed_failed_call_is_named_in_no_second_line(
     ]
     said = "\n".join(str(m.content) for m in model.seen[2])
     assert said.count(NOTED) == 1 and str(snapshots.note(["get_stock"])) in said
+
+
+@pytest.mark.parametrize("memory", ["off", "down"])
+@pytest.mark.parametrize("deep", [False, True])
+async def test_the_run_stores_replay_is_noted_once(
+    deep: bool, memory: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The run store's turns are replayed (``Agent.recalled``): with memory off, or with
+    memory's context failing after it answered the first turn. The stock is marked, the failed
+    price lookup left as it was, and the request says once which tool's values may have
+    changed. Marked by the request pass too, the failed result was named in a second note
+    beside the replay's: two notes side by side, with different tools, on ReAct memory on and
+    off (F-26)."""
+    from deepagents.backends import StateBackend
+
+    from tests.support.chat_model import ScriptedChatModel
+
+    @tool(side_effects="read")
+    def get_price(sku: str) -> float:
+        """The price of a SKU now."""
+        raise RuntimeError("the price list is down")
+
+    model = ScriptedChatModel(
+        turns=[
+            [("get_stock", {"sku": "SKU-00123"}), ("get_price", {"sku": "SKU-00123"})],
+            "40 in stock; no price",
+            "get_stock and get_price",
+        ]
+    )
+    service = FakeMemoryService()
+    given: dict[str, Any] = {"memory": service.client()} if memory == "down" else {}
+    async with Harness(config=Settings(), **given) as h:
+        backend: dict[str, Any] = {"backend": StateBackend()} if deep else {}
+        react = ReAct("s", model, context_window=128_000, **backend)
+        agent = arm(h.wrap(react, id="replay-noted"), [stock_tool(), get_price])
+        monkeypatch.setattr(snapshots, "now", at(FETCHED))
+        first = await agent.run("stock and price of SKU-00123?", user="u1", thread=THREAD)
+        service.fail = {"context"}
+        monkeypatch.setattr(snapshots, "now", at(FETCHED + timedelta(minutes=1)))
+        later = await agent.run("Which tools did you call?", user="u1", thread=THREAD)
+    assert first.status is later.status is RunStatus.SUCCESS, (first.error, later.error)
+    # memory answered the first turn alone (a refused call is not recorded), or was not asked
+    assert len(service.named("context")) == (memory == "down")
+    stock, price = tool_results(model.seen[1])
+    assert tool_results(model.seen[2]) == [
+        f"{snapshots.STALE.format(tool='get_stock')}\n{stock}",
+        price,  # no value: nothing to call again
+    ]
+    said = "\n".join(str(m.content) for m in model.seen[2])
+    assert said.count(NOTED) == 1 and str(snapshots.note(["get_stock"])) in said, said
