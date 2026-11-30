@@ -2232,10 +2232,12 @@ async def told_memory(h: Harness, cell: Cell, agent_id: str, model: str | None) 
 
 
 def job_of(base: str) -> str:
-    """The metering proxy's job a base URL names (its first path part)."""
+    """The metering proxy's job a base URL names: its first path part, in the proxy's
+    ``/<job>/v1`` (:func:`job_url`); none in any other (a provider's own ``/v1``)."""
     from urllib.parse import urlsplit
 
-    return urlsplit(base).path.strip("/").split("/")[0]
+    parts = urlsplit(base).path.strip("/").split("/")
+    return parts[0] if len(parts) == 2 and parts[1] == "v1" else ""
 
 
 async def preloaded(h: Harness, args: argparse.Namespace, tag: str, out: Path) -> dict[str, Any]:
