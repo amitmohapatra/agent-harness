@@ -1386,3 +1386,36 @@ then restock (SKU-5463), then margin report (north); the refund run paused for a
   agent-runs checkout is left at the old main until my whole-suite run of the harness ends.
   Next: the harness side (its store protocol and in-process store take `user`; `list_runs`
   lists by it; background tasks kept by `metadata[BACKGROUND]["agent"]`).
+
+## 30 Nov, afternoon: the batch after #318 (one PR)
+
+Each with a test that failed first; sub-agents' work read diff by diff before it went in, their
+figures reported as the jobs'.
+
+- **Closed:** F-61's first half (a run at work says its sub-agents' steps and warnings), F-11,
+  F-34, F-47, F-49, F-53, the `todos_shown` / `ThisTurnsResults` counts on ReAct on Deep
+  Agents, and a background task's follow-up on another server (Claude and Kimi). F-26, F-33 and
+  F-35 were closed already: F-26's own case gets its test; F-33's 24-step workflow asks the same
+  five approvals on all six adapters (scripted); F-35's two stores list in the same order.
+- **F-69 (new, fixed): other users' chats of the same name hid a user's own runs.** Six listings
+  by a chat's name read every user's runs and kept the user's: the replay of earlier turns (a
+  thousand newer turns of others filled its bound), the waiting line and the AG-UI replay (a
+  page of others' hid the user's), the two Claude session lookups (a page of others' hid the
+  last turn, or a turn served elsewhere), and the approvals' lookup (unbounded: every one of
+  theirs read whenever a call asked). Each asks the store for the user's runs now (`user=`).
+- **F-70 (new, fixed): a Claude chat turn the API refused said "success".** The CLI says such a
+  refusal in its error result's text, its `subtype` "success"; the chat's live session read
+  only `errors` and `subtype`. Found by round 2's Claude cell, which itself was the run's
+  setup: no metering proxy here, and the test set took `/v1` of Anthropic's own URL for a proxy
+  job (it refuses to run such a cell now).
+- **Main's red, fixed:** the scripted Claude CLI read a task's end the test had created and not
+  yet written (3 in 3,000 under load); two more of its kind (a task's call result, a session's
+  cost), and a stand-in test that kept its auto memory in the machine's `~/.claude` (800 MB a
+  run here).
+- **Real model (Haiku, memory off, about $0.34 today):** PR 298, 301 and 306 confirmed; PR 306
+  directly on the Claude Code CLI (the call beside the paused one told it was not run, each
+  call run once after the approval).
+- **Open, the owner's:** F-36 (a kept result after a restart: where kept results live), F-48's
+  new fault (OpenAI Agents' own session: compaction never runs and the harness's context is
+  saved into it). Open, small: F-34's neighbour (a call refused for repeats can still be put to
+  a person at OpenAI Agents' gate).
