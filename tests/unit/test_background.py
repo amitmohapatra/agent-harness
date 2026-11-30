@@ -467,6 +467,38 @@ async def test_a_chat_is_idle_whatever_another_users_thread_of_its_name_does() -
     assert await background.idle(agent, "t", "u", "chat-1", ending="run_u")
 
 
+async def test_a_question_asked_in_the_chat_is_found_however_many_turns_waited_since() -> None:
+    """The chat's turn that asked the task's question waits on it, and six later turns of the
+    chat wait for a person on calls of their own: the question is asked there already."""
+    runs = LocalRuns()
+    asked = Interrupt(interrupt_id="q1", tenant_id="t", run_id="run_1", question="Which?")
+    task = await stored(runs)
+    await runs.pause(asked)
+    for n in range(7):
+        await stored(runs, run_id=f"turn_{n}", agent_id="chat", thread_id="chat-1", metadata={})
+        named = {"subagent": {"interrupt_id": "q1"}} if n == 0 else None
+        await runs.pause(
+            Interrupt(tenant_id="t", run_id=f"turn_{n}", question="Ok?", payload=named)
+        )
+    waiting = await runs.get(task.run_id, tenant="t")
+    assert waiting is not None
+    assert await background.asked_elsewhere(runtime(runs), waiting)
+
+
+async def test_the_follow_up_is_found_however_many_followed_it() -> None:
+    """A task's run cancelled by a follow-up, and six follow-ups after it: its run of now is
+    the newest of them."""
+    runs = LocalRuns()
+    first = await stored(runs)
+    await runs.cancel(first.run_id, tenant="t")
+    for n in range(7):
+        await stored(runs, run_id=f"run_{n + 2}")
+    cancelled = await runs.get(first.run_id, tenant="t")
+    assert cancelled is not None
+    found = await background.successor(runs, cancelled)
+    assert found is not None and found.run_id == "run_8"
+
+
 async def test_a_task_that_still_works_tells_nothing(monkeypatch: pytest.MonkeyPatch) -> None:
     """A task's run that works has no outcome — a turn's last look found it pending, and it
     runs now: nothing is told to its chat, idle or not."""
