@@ -33,7 +33,7 @@ def test_processes_recording_at_once_leave_a_record_any_reader_can_read(tmp_path
     record, times, writers = tmp_path / "cli.json", 150, 6
     env = {**os.environ, "FAKE_CLAUDE_RECORD": str(record), "FAKE_CLAUDE_SESSIONS": str(tmp_path)}
     env["PYTHONPATH"] = os.pathsep.join([str(ROOT), env.get("PYTHONPATH", "")])
-    env.pop("CLAUDE_CONFIG_DIR", None)
+    env["CLAUDE_CONFIG_DIR"] = str(tmp_path / "config")  # nothing of this machine's own
     command = [sys.executable, "-c", WRITER, str(times)]
     started = [
         subprocess.Popen(command, env=env, cwd=ROOT, stderr=subprocess.PIPE, text=True)
@@ -52,6 +52,9 @@ def test_processes_recording_at_once_leave_a_record_any_reader_can_read(tmp_path
     lines = (tmp_path / "cli.json.turns").read_text().splitlines()
     assert len(lines) == times * writers
     assert all(json.loads(line)["session"] == "s" for line in lines)
+    # what each turn's auto memory kept is the test's, not this machine's ``~/.claude``: there
+    # it grew with every run, and each turn's record holds it whole
+    assert (tmp_path / "config" / "projects" / "fake-project" / "memory" / "MEMORY.md").exists()
 
 
 @pytest.mark.parametrize("ending", ["done", "failed"])
@@ -77,3 +80,4 @@ def test_a_tasks_end_the_test_is_still_writing_is_read_once_it_is_written(
     said = [m["summary"] for m in sent if m.get("subtype") == "task_notification"]
     assert said == ["the market is growing"]
     assert fake.owed == ["the market is growing"] and not fake.tasks and not ends.exists()
+
