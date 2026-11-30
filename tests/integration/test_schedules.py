@@ -1277,6 +1277,103 @@ async def test_a_one_time_schedule_cancelled_after_it_fired_leaves_its_run_to_wo
         assert record.output == "reminder"
 
 
+async def due_run(h: Harness, agent: Any, sid: str) -> RunRecord:
+    """The clock moved to the schedule's next fire: its run, done."""
+    schedule = local(h)._schedules[sid]
+    assert schedule.enabled and schedule.next_fire_at is not None, schedule
+    local(h)._fire_due(schedule.next_fire_at)
+    run_id = local(h)._schedules[sid].last_run_id
+    assert run_id is not None and run_id != schedule.last_run_id
+    assert await h.worker([agent]).run_once() is True
+    record = await h.runs.get(run_id)
+    assert record is not None
+    return record
+
+
+async def test_tell_me_when_it_is_done_is_checked_again_until_it_holds_then_told_once() -> None:
+    """ "Tell me when the reconciliation is done": a one-time check with a condition whose run
+    finds it not done (NO_REPORT) is not spent: it is checked again at the least time between
+    runs the limits allow, listed as active with that next check, and the run that finds it
+    done is delivered once and ends the schedule. The tool says so, never "a one-time check"."""
+    chat = Chat()
+    async with Harness(config=Settings(schedule_min_interval=1800)) as h:
+        agent = h.wrap(chat, id="desk")
+        args = {
+            "task": "Check reconciliation job J-3993",
+            "condition": "job J-3993 has finished",
+            "report": "once",
+            "in_minutes": 15,
+        }
+        made = await said(agent, chat, "ada", ("schedule_task", args))
+        assert "checked again every 30 minutes until it holds" in made, made
+        sid = only(h).schedule_id
+        first = only(h).next_fire_at
+        chat.fired.append(NO_REPORT)
+        quiet = await due_run(h, agent, sid)
+        assert quiet.status is RunStatus.SUCCESS and quiet.output == NO_REPORT
+        assert sid in local(h)._schedules, "spent in silence"
+        schedule = local(h)._schedules[sid]
+        assert schedule.enabled is True and schedule.next_fire_at is not None
+        assert schedule.next_fire_at == first + timedelta(minutes=30)  # the least time on
+        listed = await said(agent, chat, "ada", ("list_schedules", {}))
+        assert '"status": "active"' in listed and '"runs": null' not in listed, listed
+        chat.fired.append(NO_REPORT)  # still running: again, at the same pace
+        assert (await due_run(h, agent, sid)).output == NO_REPORT and sid in local(h)._schedules
+        chat.fired.append("J-3993 finished: counts match, variance 0 (ref REC-77).")
+        told = await due_run(h, agent, sid)
+        assert told.output.startswith("J-3993 finished"), told
+        assert not local(h)._schedules  # told once, then it ends
+        local(h)._fire_due(datetime.now(UTC) + timedelta(days=366))
+        assert await h.worker([agent]).run_once() is False
+
+
+@pytest.mark.parametrize("end", ["end_at", "expiry"])
+async def test_a_check_again_that_reaches_its_end_says_what_it_found_and_stops(end: str) -> None:
+    """Its end (``end_at``, else the days a schedule runs untouched) stops the checks: the run
+    whose next check would fall at or after it is told it is the last, so it says what it found
+    instead of NO_REPORT, is delivered, and the schedule ends; it is not paused to be kept."""
+    chat = Chat()
+    async with Harness(config=Settings(schedule_min_interval=1800)) as h:
+        agent = h.wrap(chat, id="desk")
+        args: dict[str, Any] = {"task": "Check job J-1", "condition": "J-1 done", "in_minutes": 1}
+        if end == "end_at":
+            args["end_at"] = f"{datetime.now(UTC) + timedelta(minutes=20):%Y-%m-%dT%H:%M}"
+        made = await said(agent, chat, "ada", ("schedule_task", args))
+        assert "checked again" in made, made
+        sid = only(h).schedule_id
+        if end == "expiry":
+            old = (datetime.now(UTC) - STALE + timedelta(minutes=10)).isoformat()
+            await local(h).schedules.update(sid, ScheduleUpdate(metadata={TOUCHED: old}))
+        chat.fired.append("J-1 is still running (40%); I will not check it again.")
+        last = await due_run(h, agent, sid)
+        assert "last check" in chat.inputs[-1] and "still need" not in chat.inputs[-1]
+        assert last.output.startswith("J-1 is still running"), last
+        assert not local(h)._schedules
+
+
+async def test_a_repeating_condition_and_a_one_time_task_without_one_are_as_before() -> None:
+    """A repeating schedule with a condition keeps its own times when it is not met; a one-time
+    task without a condition runs once and ends; neither is said to be checked again."""
+    chat = Chat()
+    async with Harness(config=Settings(schedule_min_interval=1800)) as h:
+        agent = h.wrap(chat, id="desk")
+        made = await said(
+            agent, chat, "ada",
+            ("schedule_task", {"task": "stock", "when": "0 8 * * *", "condition": "under 5"}),
+        )  # fmt: skip
+        assert "checked again" not in made
+        sid = only(h).schedule_id
+        chat.fired.append(NO_REPORT)
+        await due_run(h, agent, sid)
+        assert local(h)._schedules[sid].cadence == "0 8 * * *"
+        made = await said(agent, chat, "ada", ("schedule_task", {"task": "hi", "in_minutes": 5}))
+        assert "checked again" not in made
+        [once] = [s for s in local(h)._schedules.values() if s.schedule_id != sid]
+        chat.fired.append(NO_REPORT)
+        await due_run(h, agent, once.schedule_id)
+        assert once.schedule_id not in local(h)._schedules
+
+
 async def test_agent_runs_own_floor_is_the_least_when_it_is_the_longer_one(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
