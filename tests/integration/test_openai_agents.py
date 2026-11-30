@@ -313,6 +313,83 @@ async def test_a_rejected_governance_approval_tells_the_model_and_does_not_run(
     assert len(model.inputs) == 2
 
 
+@pytest.mark.parametrize("decision", ["approve", "reject"])
+async def test_a_chats_later_turn_continues_the_sdks_run_state_after_its_approval(
+    harness: Harness, decision: str
+) -> None:
+    """A chat's later turn — its earlier turns replayed as its input, memory off — pauses at the
+    SDK's own gate, and its resume continues the SDK's ``RunState``: that state's saved input
+    says the earlier answers in the Responses shape (``output_text`` parts and a ``status``, no
+    ``type``: openai-agents' ``RunState._serialize_input``), which the SDK's own Chat Completions
+    conversion refuses ("Unhandled item type or structure"), and the run ended ERROR. The run
+    goes on, whichever the person decides."""
+    import httpx2
+    from agents.models.openai_chatcompletions import OpenAIChatCompletionsModel
+    from openai import AsyncOpenAI
+
+    from tests.support.models import BASE_URL, Script
+
+    script = Script(["noted", ("ship", {"order": "o1"}), "done"])
+
+    def handle(request: httpx2.Request) -> httpx2.Response:  # the SDK's Chat Completions call
+        return httpx2.Response(200, json=script.reply(json.loads(request.content)))
+
+    client = AsyncOpenAI(
+        base_url=BASE_URL,
+        api_key="scripted",
+        http_client=httpx2.AsyncClient(transport=httpx2.MockTransport(handle)),
+    )
+    model = OpenAIChatCompletionsModel(model="scripted", openai_client=client)
+    agent = arm(harness.wrap(Agent(name="shipper", model=model), id="shipper"), [ship])
+    first = await agent.run("order o1 is ready", user="u1", thread="t1")
+    assert first.status is RunStatus.SUCCESS, first.error
+    paused = await agent.run("ship o1", user="u1", thread="t1")
+    assert paused.status is RunStatus.PAUSED and paused.interrupt is not None, paused.error
+    finished = await agent.resume(paused.interrupt.interrupt_id, decision, reviewer="u1")
+    assert finished.status is RunStatus.SUCCESS and finished.answer == "done", finished.error
+    assert done == (["o1"] if decision == "approve" else [])
+
+
+def test_a_saved_run_state_keeps_every_input_item_but_an_answer_it_reshaped() -> None:
+    """What the restore of a saved run state changes: an assistant message the SDK's saving gave
+    ``output_text`` parts and a ``status`` with no ``type`` is the harness's text again; the
+    SDK's own output message (its ``type`` and ``id``), a refusal, a user's message, a tool's
+    call and an input that is text stay as they are."""
+    from trellis.harness.adapters.openai_agents import _restorable
+
+    reshaped = {
+        "role": "assistant",
+        "status": "completed",
+        "content": [
+            {"type": "output_text", "text": "noted "},
+            {"type": "output_text", "text": "o1"},
+        ],
+    }
+    own = {
+        "type": "message",
+        "id": "msg_1",
+        "role": "assistant",
+        "status": "completed",
+        "content": [{"type": "output_text", "text": "kept"}],
+    }
+    refused = {
+        "role": "assistant",
+        "status": "completed",
+        "content": [{"type": "refusal", "refusal": "no"}],
+    }
+    others = [{"role": "user", "content": "ship o1"}, {"type": "function_call", "call_id": "c1"}]
+    state = {"original_input": [reshaped, own, refused, *others], "max_turns": 10}
+    restored = _restorable(state)
+    assert restored["original_input"] == [
+        {"role": "assistant", "content": "noted o1"},
+        own,
+        refused,
+        *others,
+    ]
+    assert restored["max_turns"] == 10 and state["original_input"][0] is reshaped  # a copy
+    assert _restorable({"original_input": "ship o1"}) == {"original_input": "ship o1"}
+
+
 async def test_an_irreversible_tools_approval_covers_one_call_only(
     harness: Harness,
 ) -> None:

@@ -505,7 +505,7 @@ class OpenAIAgentsAdapter(Keeps):
             return native_input
         from agents import RunState
 
-        state = await RunState.from_json(agent, native_input.state)
+        state = await RunState.from_json(agent, _restorable(native_input.state))
         for item in state.get_interruptions():
             if item.call_id != native_input.call_id:
                 continue  # still waiting: the run pauses on it next
@@ -1370,6 +1370,36 @@ def _told_with(said: Any, context: str) -> list[Any]:
     parts = said if isinstance(said, list) else [{"type": "input_text", "text": str(said)}]
     marked = [{"type": "input_text", "text": ASKED_WITH.format(context=told)}] if told else []
     return [*marked, *parts]
+
+
+def _restorable(state: Mapping[str, Any]) -> dict[str, Any]:
+    """A paused run's saved SDK state (``RunState.to_json``) as ``RunState.from_json`` takes it
+    back on any model route: the earlier answers its input holds as the harness gave them
+    (:func:`_written`). openai-agents saves an assistant message of a run's input in the
+    Responses shape — ``output_text`` parts and a ``status``, no ``type``
+    (``RunState._serialize_input``) — which its own Chat Completions conversion refuses
+    ("Unhandled item type or structure"): a chat's later turn on a Chat Completions route (a
+    gateway, an OpenAI-compatible endpoint), paused at the SDK's gate, ended ERROR on its
+    resume."""
+    given = state.get("original_input")
+    if not isinstance(given, list):
+        return dict(state)
+    return {**state, "original_input": [_written(item) for item in given]}
+
+
+def _written(item: Any) -> Any:
+    """An assistant message of a saved run's input as the harness wrote it (``bridges.session.
+    input_items``: its role and its text), where the SDK's saving gave it ``output_text`` parts
+    and a ``status`` and no ``type``; any other item as it is — an output message of the SDK's
+    own (its ``type`` and ``id`` said) among them."""
+    if not isinstance(item, Mapping) or item.get("role") != "assistant" or "type" in item:
+        return item
+    parts = item.get("content")
+    if not isinstance(parts, list) or not all(
+        isinstance(p, Mapping) and p.get("type") == "output_text" for p in parts
+    ):
+        return item
+    return {"role": "assistant", "content": "".join(str(p.get("text", "")) for p in parts)}
 
 
 def _yours(runtime: Runtime) -> bool:

@@ -5,6 +5,17 @@ tested with are in [docs/versioning.md](docs/versioning.md).
 
 ## 0.7.0 — any provider: one route strategy, an auth strategy, a model's profile (unreleased)
 
+### Fixed: an OpenAI Agents chat's later turn resumed after an approval no longer ends ERROR on a Chat Completions route
+
+A chat's turn on OpenAI Agents whose earlier turns are replayed as its input (memory off), on a
+Chat Completions model (a gateway, any OpenAI-compatible endpoint), that paused at the SDK's
+own approval gate ended ERROR when the person approved or rejected it: "Unhandled item type or
+structure". openai-agents saves a run's input in its run state with each assistant message in
+the Responses shape (`output_text` parts and a `status`, no `type`), which its own Chat
+Completions conversion refuses. The harness gives the saved state back its earlier answers as
+it wrote them (their role and text) before it continues the run; the SDK's own output messages
+are left as they are.
+
 ### Fixed: an OpenAI Agents session of your own holds only the conversation, and its compaction runs
 
 With an OpenAI Agents session of the developer's own (`framework_options={"session": ...}`),
