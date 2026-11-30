@@ -302,6 +302,18 @@ call (`tools.convert.NOT_RUN`, now shared by both servers): it did not run becau
 paused on another call, and to make it again when the run goes on. Made again after the
 resume, it runs once.
 
+### Fixed: a server that has read none of a chat's earlier turns reads them together
+
+With memory off, a turn replays its chat's earlier turns from the run store: it lists them and
+reads each run once in the process (`Agent.earlier_turns`). A server that had read none of
+them — after a restart, or another replica — read them one after another, so the turn's start
+waited for one run read per earlier turn that fits the replay (100 in sequence at a chat's
+100th turn of short turns). The runs of a listing are now read a batch at a time, each batch's
+together (`conversation._batches`): one run, then twice as many each time, a batch ending
+where a listing page does. The same turns are replayed, each read once; the reads past the
+replay's budget are at most about as many as those within it, and no listing page is read
+that the turns before it would not have listed.
+
 ### Fixed: a read of a kept result is a step of the run; a graph built by hand gets the readers
 
 - **`read_file` and `query_result` calls are recorded** as the run's tool calls on every

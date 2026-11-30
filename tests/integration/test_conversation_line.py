@@ -44,7 +44,7 @@ from trellis.harness.agent import Agent
 from trellis.harness.agui.events import AGUIEventType
 from trellis.harness.agui.translate import translate
 from trellis.harness.bounded import LRU
-from trellis.harness.conversation import ENDED, earlier
+from trellis.harness.conversation import EARLIER_PAGE, ENDED, _batches, earlier
 from trellis.harness.identity import conversation_key
 from trellis.harness.line import Followers, Line
 from trellis.harness.runlog import RunLog
@@ -551,6 +551,61 @@ async def test_an_earlier_turn_listed_but_gone_when_read_is_not_in_the_history()
     assert second.status is RunStatus.SUCCESS
     assert log[-2] == ("start", "two", ["one", "re: one"])  # the turn that is there, alone
     await runs.aclose()
+
+
+class Slow(Counted):
+    """:class:`Counted`, each read of a run taking a moment: how many were under way at once,
+    at most (``most``)."""
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.reading = self.most = 0
+
+    async def get(self, run_id: str, *, tenant: str | None = None) -> Any:
+        self.reading += 1
+        self.most = max(self.most, self.reading)
+        try:
+            await asyncio.sleep(0.01)
+            return await super().get(run_id, tenant=tenant)
+        finally:
+            self.reading -= 1
+
+
+async def test_a_server_that_read_none_of_a_chats_turns_reads_them_together() -> None:
+    """F-53: a turn on a server that has read none of its chat's earlier turns (after a
+    restart, on another replica) reads each to replay it — together, a batch at a time, not
+    one after another: a cold server waited for one read per earlier turn in sequence. Every
+    turn that fits is still replayed, in order, and each is read once."""
+    runs = Slow()
+    log: Log = []
+    async with Harness(config=Settings(), runs=runs) as warm:
+        agent = chat(warm, log, {})
+        turns = [await agent.run(f"q{n}", user="ada", thread=THREAD) for n in range(12)]
+    runs.got.clear()
+    runs.most = 0
+    async with Harness(config=Settings(), runs=runs) as cold:
+        await chat(cold, log, {}).run("next", user="ada", thread=THREAD)
+    said = [s for n in range(12) for s in (f"q{n}", f"re: q{n}")]
+    assert log[-2] == ("start", "next", said)
+    read = [run_id for run_id in runs.got if run_id in {t.run_id for t in turns}]
+    assert sorted(read) == sorted(t.run_id for t in turns)  # each once
+    assert runs.most > 1, runs.most
+    await runs.aclose()
+
+
+async def test_the_reads_batches_double_and_never_take_a_listing_page_early() -> None:
+    """The earlier turns are read a batch at a time: one, then twice as many each time, a
+    batch ending where a listing page does (:data:`EARLIER_PAGE`), so the reads past the
+    replay's budget are about as many as those within it at most, and no page is listed that
+    the turns before it would not have listed."""
+
+    async def listing() -> AsyncIterator[Any]:
+        for n in range(2 * EARLIER_PAGE + 20):
+            yield n
+
+    batches = [batch async for batch in _batches(listing())]
+    assert [len(b) for b in batches] == [1, 2, 4, 8, 16, 19, 50, 20]
+    assert [n for b in batches for n in b] == list(range(2 * EARLIER_PAGE + 20))
 
 
 async def test_arch15_a_line_run_without_a_place_is_a_clear_error_never_an_order() -> None:
