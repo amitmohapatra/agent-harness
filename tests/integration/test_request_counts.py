@@ -12,6 +12,7 @@ from unittest.mock import Mock
 
 import pytest
 
+from tests.support.unfiltered_runs import UnfilteredRuns
 from trellis import Harness, Runtime, Settings
 from trellis.contracts import RunStatus, ToolOutcome, ToolSpec
 from trellis.harness import pipeline
@@ -50,15 +51,17 @@ async def test_a_500_turn_conversation_is_checked_for_a_turn_served_elsewhere_in
         assert await pipeline._served_elsewhere(agent, now, mine, datetime.now(UTC))
 
 
-async def test_a_page_of_another_users_turns_on_a_thread_named_alike_is_not_served_elsewhere() -> (
-    None
-):
+@pytest.mark.parametrize("kind", [LocalRuns, UnfilteredRuns], ids=["filtered", "unfiltered"])
+async def test_a_page_of_another_users_turns_on_a_thread_named_alike_is_not_served_elsewhere(
+    kind: type[LocalRuns],
+) -> None:
     """A whole page of another user's turns on a thread named alike, since this one's last, is
     no turn of this conversation: none was served elsewhere. The listing is this user's turns
-    alone (``user=``), so theirs are neither listed nor read."""
+    alone (``user=``), so theirs are neither listed nor read; on a store from before that
+    filter, which lists them, each is read and passed over."""
     from trellis.harness.runs import PAGE_LIMIT
 
-    store = LocalRuns()
+    store = kind()
     async with Harness(config=Settings(), runs=store) as h:
         agent = h.wrap(echo, id="long")
         mine = (await agent.run("mine", user="ada", thread="t1")).run_id

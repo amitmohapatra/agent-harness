@@ -14,6 +14,7 @@ import pytest
 from fastapi import FastAPI, Request
 from starlette.types import Message
 
+from tests.support.unfiltered_runs import UnfilteredRuns
 from trellis import Harness, Runtime, Settings
 from trellis.harness.agui import threads as threads_module
 from trellis.harness.agui.sse import decode
@@ -44,8 +45,8 @@ def user_of(request: Request) -> str:
 
 
 class Chat:
-    def __init__(self) -> None:
-        self.harness = Harness(config=Settings())
+    def __init__(self, runs: Any = None) -> None:
+        self.harness = Harness(config=Settings(), runs=runs)
         self.desk = Desk()
         self.app = FastAPI()
         self.agent = self.harness.wrap(self.desk, id="desk")
@@ -143,6 +144,26 @@ async def test_a_page_of_another_users_turns_on_a_thread_named_alike_hides_not_t
     for _ in range(threads_module.REPLAY_RUNS):
         await chat.agent.run("watch stock", user="u2", thread=THREAD)
     assert texts(await events(chat.stream(user="u1"), 4)) == ["scheduled"]
+
+
+async def test_on_a_store_that_lists_every_users_runs_another_users_turn_is_not_replayed(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A run store from before agent-runs' user filter lists every user's runs of the thread's
+    name: the replay still keeps only this user's, each record read checked to be theirs."""
+    monkeypatch.setattr(threads_module, "POLL_SECONDS", 0.01)
+    chat = Chat(runs=UnfilteredRuns())
+    try:
+        theirs = await chat.agent.run("watch stock", user="u2", thread=THREAD)
+        mine = await chat.agent.run("watch stock", user="u1", thread=THREAD)
+        stream = chat.stream(user="u1")
+        replayed = await events(stream, 4)
+        assert {e.get("runId") for _, e in replayed} == {mine.run_id} != {theirs.run_id}
+        with pytest.raises(TimeoutError):  # and nothing of the other user's after it
+            async with asyncio.timeout(0.2):
+                await events(stream, 1)
+    finally:
+        await chat.harness.aclose()
 
 
 async def test_one_poller_and_one_listing_per_tick_serve_every_open_thread(
