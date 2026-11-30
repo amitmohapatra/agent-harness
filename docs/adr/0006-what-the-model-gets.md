@@ -130,3 +130,9 @@ from the evidence (backlog; [SELF_EXPLANATION.md](../research/archive/SELF_EXPLA
   `ReAct` ([DESIGN_RULES.md](../research/DESIGN_RULES.md)).
 - The rows marked new, in flight or backlog are tracked in the
   [improvement backlog](../research/archive/IMPROVEMENT_BACKLOG.md).
+- Amended 30 November 2026, on the owner's decision (F-48): with an OpenAI Agents session of the
+  developer's own, the memory context goes in each model call's instructions, not with the
+  question, so that session keeps only the conversation, as the SDK keeps it without the
+  harness (and its compaction runs). The prompt cache then keeps the tools, the instructions and
+  the day across turns, not the earlier turns. Where the harness keeps the conversation, the
+  row above holds.
