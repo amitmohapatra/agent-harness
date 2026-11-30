@@ -116,6 +116,10 @@ Kimi keeps its sessions on its machine (`KIMI_CODE_HOME`, `~/.kimi-code` by defa
 resumed where Kimi does not hold the session gets an `acp_session` warning and runs the prompt
 again in a new session, against the journal: the harness calls already made are not made again;
 Kimi's own tools run again.
+A prompt Kimi refuses before its turn begins because another process changed the session's
+files since this process loaded them (its `session.stale`: nothing reached the model) is sent
+once more on the session closed and resumed from disk, with an `acp_session` warning; refused
+again, or refused after the turn began, it is the turn's error.
 
 ## Who decides what
 

@@ -299,6 +299,10 @@ class ACPSession(Keeper[Background]):
         self.session_id: str | None = None
         #: the session holds what came before (one resumed, loaded or forked: :meth:`opened`)
         self.continued = False
+        #: what the session was opened with (its folder, its MCP servers) and what the agent
+        #: can do with a session (ACP's ``session_capabilities``): what reopens it
+        self._opening: tuple[str, list[Any]] = ("", [])
+        self._can: dict[str, Any] = {}
         #: what the harness knows of the agent (``adapters.acp.Profile``)
         self.profile: Any = None
         #: the agent's shell, as the turn that started the process had it (its background
@@ -417,7 +421,8 @@ class ACPSession(Keeper[Background]):
         journal = runtime.replay.journal
         kept = journal.session
         caps = init.agent_capabilities.model_dump() if init.agent_capabilities else {}
-        can = caps.get("session_capabilities") or {}
+        can = self._can = caps.get("session_capabilities") or {}
+        self._opening = (cwd, servers)
         if kept is not None:
             try:
                 if fork and can.get("fork") is not None:
@@ -425,14 +430,8 @@ class ACPSession(Keeper[Background]):
                         self.conn.fork_session(session_id=kept, cwd=cwd, mcp_servers=servers)
                     )
                     kept = forked.session_id
-                elif can.get("resume") is not None:
-                    await self.answered(
-                        self.conn.resume_session(session_id=kept, cwd=cwd, mcp_servers=servers)
-                    )
-                else:  # its history replayed first: no turn is served to take it
-                    await self.answered(
-                        self.conn.load_session(session_id=kept, cwd=cwd, mcp_servers=servers)
-                    )
+                else:
+                    await self._resumed(kept)
                 self.session_id = journal.session = kept
                 self.continued = True
                 return kept
@@ -444,6 +443,32 @@ class ACPSession(Keeper[Background]):
         created = await self.answered(self.conn.new_session(cwd=cwd, mcp_servers=servers))
         self.session_id = journal.session = created.session_id
         return created.session_id
+
+    async def _resumed(self, kept: str) -> None:
+        """The session ``kept`` opened in this process from what the agent keeps of it:
+        resumed, else loaded (its history replayed first: no turn is served to take it)."""
+        cwd, servers = self._opening
+        if self._can.get("resume") is not None:
+            opening = self.conn.resume_session(session_id=kept, cwd=cwd, mcp_servers=servers)
+        else:
+            opening = self.conn.load_session(session_id=kept, cwd=cwd, mcp_servers=servers)
+        await self.answered(opening)
+
+    @property
+    def reopens(self) -> bool:
+        """Whether the session can be reopened in this process (:meth:`reopened`): the agent
+        closes a session and resumes one (Kimi's ACP server does)."""
+        return self._can.get("close") is not None and self._can.get("resume") is not None
+
+    async def reopened(self) -> None:
+        """The session closed in this process and resumed, read again from what the agent
+        keeps of it on disk — what Kimi Code's ACP server asks of a client whose prompt it
+        refused because another process changed the session's files since this one loaded
+        them (its ``session.stale``; Kimi's own CLI does the same, ``reloadOnStale``). A
+        resume alone would not do: Kimi passes a session it holds through as it is."""
+        assert self.session_id is not None  # a turn's session: opened
+        await self.answered(self.conn.close_session(session_id=self.session_id))
+        await self._resumed(self.session_id)
 
     async def asking(self, mode: str | None, log: Any) -> None:
         """The session put in a mode that asks before a call, before its first prompt:

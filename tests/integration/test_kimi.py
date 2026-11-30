@@ -16,7 +16,7 @@ import shutil
 import threading
 from collections.abc import AsyncIterator
 from pathlib import Path
-from typing import Any, ClassVar
+from typing import Any, ClassVar, Final
 
 import pytest
 
@@ -1717,3 +1717,85 @@ async def test_a_loop_on_kimis_own_tool_is_asked_once_for_an_answer(
     assert [w["code"] for w in warned] == ["stalled"], warned
     assert TURN_STALLED in endpoint.said()
     assert len(endpoint.requests) < LOOPS  # told so, the model answered
+
+
+#: What a second Kimi Code process says in the session it shares with the harness's.
+ELSEWHERE: Final = "A word from another Kimi Code process."
+
+
+class _Quiet:
+    """An ACP client that reads nothing of what the agent says and allows nothing."""
+
+    async def session_update(self, *args: Any, **kwargs: Any) -> None:
+        return None
+
+    async def request_permission(self, *args: Any, **kwargs: Any) -> Any:
+        from trellis.harness.bridges.acp_live import dismissed
+
+        return dismissed()
+
+
+def _from_elsewhere(body: dict[str, Any]) -> bool:
+    """Whether a model request is the other process's turn: its last user message is its."""
+    users = [m for m in body["messages"] if m.get("role") == "user"]
+    return bool(users) and ELSEWHERE in text_of(users[-1].get("content"))
+
+
+async def _a_turn_elsewhere(started: Any, session_id: str) -> None:
+    """A turn in the session ``session_id`` taken by a second ``kimi acp`` process of the same
+    user (its home, its environment, its folder), which resumes the session, prompts it and
+    ends: what another client of the same session writes to its files."""
+    from acp import PROTOCOL_VERSION, RequestError, spawn_agent_process, text_block
+
+    command = started.target.command
+    # the client of a turn that answers in words: no file, terminal or form is asked of it
+    quiet: Any = _Quiet()
+    async with spawn_agent_process(quiet, *command, env=started.env, cwd=started.cwd) as pair:
+        conn, _ = pair
+        await conn.initialize(protocol_version=PROTOCOL_VERSION)
+        # the harness's process holds the session until it has been idle a moment (Kimi's
+        # SESSION_LOCK_RELEASE_DELAY_MS, 3 s): refused meanwhile ("in use by another Kimi Code
+        # CLI instance"), the other process asks again, as its user would
+        for _ in range(40):
+            try:
+                await conn.resume_session(session_id=session_id, cwd=started.cwd, mcp_servers=[])
+                break
+            except RequestError:
+                await asyncio.sleep(0.25)
+        await conn.prompt(session_id=session_id, prompt=[text_block(ELSEWHERE)])
+
+
+async def test_a_session_another_kimi_process_changed_is_reopened_and_the_prompt_sent_again(
+    harness: Harness, endpoint: PlannedEndpoint, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The conversation's next turn starts Kimi again and resumes its session; another Kimi
+    process of the same user then takes a turn in that session (as the process of an earlier
+    turn that is still closing can write to it) before the harness's prompt goes. The real
+    binary, nothing of its files touched by the test. Kimi refuses
+    that prompt at its launch (``session.stale``: the files changed since this process loaded
+    them): the harness closes and resumes the session in its process and sends the prompt once
+    more — the turn succeeds, said once (``acp_session``), the model asked once for it."""
+    endpoint.turns = lambda body: "elsewhere" if _from_elsewhere(body) else "It was o-17."
+    agent = harness.wrap(kimi_target(endpoint, tmp_path), id="kimi-shared")
+    first = await agent.run("My order is o-17.", user="ada", thread="chat")
+    assert first.status is RunStatus.SUCCESS, first.error
+    opened = ACPAdapter._started
+
+    async def opened_then_changed_elsewhere(
+        self: ACPAdapter, key: Any, form: Any, started: Any, run: Any
+    ) -> Any:
+        session = await opened(self, key, form, started, run)
+        assert session.session_id is not None  # opened: resumed
+        await _a_turn_elsewhere(started, session.session_id)
+        return session
+
+    monkeypatch.setattr(ACPAdapter, "_started", opened_then_changed_elsewhere)
+    before = len(endpoint.requests)
+    events = [e async for e in agent.stream("Which order was it?", user="ada", thread="chat")]
+    done = events[-1]
+    assert done.outcome is RunOutcome.SUCCESS, done
+    assert done.data["result"] == "It was o-17."
+    asked = [b for b in endpoint.requests[before:] if not _from_elsewhere(b)]
+    assert len(asked) == 1 and "Which order was it?" in json.dumps(asked[0])
+    said = [e.data["message"] for e in events if e.data.get("code") == "acp_session"]
+    assert len(said) == 1 and "reopened" in said[0], said

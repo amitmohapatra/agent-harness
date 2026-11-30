@@ -44,6 +44,8 @@ runs again with the prompt's arguments — what Kimi's model does, told so:
   "profile": "explore"}}`` the profile a sub-agent was started with, in its log (Kimi's
   ``profile.bind`` line);
 * ``{"stall": seconds}`` sends nothing for that long; ``{"crash": "why"}`` the process ends;
+  ``{"stale": true}`` fails the prompt as Kimi refuses one whose session another process
+  changed on disk (an ``invalid_request`` whose data's ``code`` is ``session.stale``);
   ``{"stop": "refusal"}`` ends the turn so; ``{"step_limit": n}`` ends it at Kimi's step limit (no
   answer, the reason only in its log's ``turn.ended``), ``{"turn_fails": {...error}}`` as a turn
   Kimi could not finish (its provider failed: the same, with that error); ``{"prompt_usage": {...}}`` puts ACP's own usage on
@@ -62,6 +64,11 @@ session's MCP servers and how it began, the prompts, the permission answers).
 ``FAKE_ACP_VERSION`` is the version it reports (``2.6.2``); ``FAKE_ACP_RESUME=0`` offers no
 ``session/resume`` (only ``session/load``, which replays the session's text) and no
 ``session/fork`` (which copies a session into a new one, as Kimi's does).
+``FAKE_ACP_STALE`` names a file holding a count: while it is above zero, a prompt is refused
+before its turn begins (nothing logged, nothing asked of the model) as Kimi refuses one whose
+session's files another process changed since this one loaded them (its ``session.stale``),
+and the count goes down by one. ``session/close`` closes a session in the process (recorded,
+``closes``): a prompt to it is refused until it is resumed or loaded again.
 ``FAKE_ACP_CONFIG`` (JSON) is what its ``config.toml`` starts every session in, as Kimi's does
 (``default_permission_mode``: ``auto`` or ``yolo``, in which it asks about no call;
 ``default_plan_mode``): in its log (``permission.set_mode``, ``plan_mode.enter``) while ACP
@@ -144,6 +151,9 @@ CUT_SHORT = "The run ended before this tool finished."
 #: (``adapters.acp.ANSWERED``): what they said is the question's result.
 ANSWERED_IN_WORDS = "The user answered your question"
 REMAKE_CUT = "its result says the run ended before it finished"
+#: What Kimi's ACP server answers a prompt whose session another process changed on disk
+#: (``mapPromptLaunchError``: ``invalidRequest({code: "session.stale"}, ...)``).
+STALE_SAID = "Session was updated by another client. Close and reopen the session, then retry."
 EDITED = re.compile(r"Call (?P<tool>\S+) again now with exactly these arguments: (?P<args>\{.*\})$")
 
 #: This process, in its calls' ids.
@@ -219,6 +229,21 @@ def mode_of(session_id: str) -> tuple[bool, str]:
     return planning, permission
 
 
+def stale() -> RequestError:
+    """Kimi's refusal of a prompt whose session another process changed on disk."""
+    return RequestError(-32600, STALE_SAID, {"code": "session.stale"})
+
+
+def refused_as_stale() -> bool:
+    """Whether the count ``FAKE_ACP_STALE`` names is above zero: taken down by one if so."""
+    named = os.environ.get("FAKE_ACP_STALE")
+    path = Path(named) if named else None
+    left = int(path.read_text() or 0) if path is not None and path.exists() else 0
+    if path is not None and left > 0:
+        path.write_text(str(left - 1))
+    return left > 0
+
+
 def logged_end(session_id: str, reason: str, error: dict[str, Any] | None = None) -> None:
     """The turn's end, as Kimi logs every turn's after its usage (its durable ``TurnEnded``:
     ``reason`` completed, cancelled or failed, a failed one with its ``error``: at its step
@@ -246,6 +271,8 @@ class FakeAgent:
         self.busy = False
         #: its main agent's turns so far
         self.turns = 0
+        #: the sessions closed in this process (``session/close``), until opened again
+        self.closed: set[str] = set()
 
     def on_connect(self, conn: Any) -> None:
         self.conn = conn
@@ -275,7 +302,7 @@ class FakeAgent:
         )
         caps: dict[str, Any] = {"loadSession": True}
         if os.environ.get("FAKE_ACP_RESUME", "1") == "1":
-            caps["sessionCapabilities"] = {"resume": {}, "fork": {}}
+            caps["sessionCapabilities"] = {"resume": {}, "fork": {}, "close": {}}
         return InitializeResponse(
             protocol_version=PROTOCOL_VERSION,
             agent_capabilities=AgentCapabilities.model_validate(caps),
@@ -312,6 +339,7 @@ class FakeAgent:
         if not (session_dir(session_id) / "state.json").exists():
             raise RequestError.resource_not_found(session_id)
         self.servers[session_id] = list(mcp_servers or [])
+        self.closed.discard(session_id)
         await self.connected(session_id)
         record("sessions", {"how": "resume", "id": session_id})
         return ResumeSessionResponse(modes=modes())
@@ -334,6 +362,7 @@ class FakeAgent:
         if not (session_dir(session_id) / "state.json").exists():
             raise RequestError.resource_not_found(session_id)
         self.servers[session_id] = list(mcp_servers or [])
+        self.closed.discard(session_id)
         await self.connected(session_id)
         for said in state(session_id)["said"]:  # the history, replayed
             await self.conn.session_update(
@@ -342,6 +371,10 @@ class FakeAgent:
             )
         record("sessions", {"how": "load", "id": session_id})
         return LoadSessionResponse(modes=modes())
+
+    async def close_session(self, session_id: str, **kw: Any) -> None:
+        record("closes", session_id)
+        self.closed.add(session_id)
 
     async def set_session_mode(self, mode_id: str, session_id: str, **kw: Any) -> Any:
         record("modes", mode_id)
@@ -371,6 +404,11 @@ class FakeAgent:
         self.cancelled.setdefault(session_id, asyncio.Event()).set()
 
     async def prompt(self, prompt: list[Any], session_id: str, **kw: Any) -> Any:
+        if session_id in self.closed:
+            raise RequestError.invalid_params({"sessionId": session_id})
+        if refused_as_stale():  # refused at its launch: no turn begins
+            record("refused", "\n".join(getattr(b, "text", "") for b in prompt))
+            raise stale()
         if self.busy:  # queued behind its own turn: no turn of the prompt's own, as Kimi does
             record("queued", "\n".join(getattr(b, "text", "") for b in prompt))
             return PromptResponse(stop_reason="end_turn")
@@ -518,6 +556,8 @@ class FakeAgent:
             return None
         if "error" in step:
             raise RequestError.internal_error({"why": step["error"]})
+        if "stale" in step:
+            raise stale()
         if "orphan" in step:  # an update of a call it never said it started
             await self.progress(session_id, "0:unknown", status="completed", raw_input={"x": 1})
             return None
