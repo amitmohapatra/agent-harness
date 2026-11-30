@@ -980,9 +980,9 @@ class Cli:
 
     def kept(self) -> None:
         """What the session cost so far, kept with it (also as the process ends: a query
-        that paused has no result)."""
+        that paused has no result): whole once it is there, as the next process reads it."""
         if self.session is not None:
-            spent_file(self.session).write_text(str(self.total()))
+            replaced(str(spent_file(self.session)), self.total())
 
     def recorded(
         self, session: str, prompt: Any, context: str, earlier: list[str], *, first: bool
