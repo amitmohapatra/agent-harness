@@ -5,6 +5,18 @@ tested with are in [docs/versioning.md](docs/versioning.md).
 
 ## 0.7.0 — any provider: one route strategy, an auth strategy, a model's profile (unreleased)
 
+### Fixed: a background task's outcome waits while an earlier turn of its chat waits for a person
+
+A chat where a turn waited for a person (an approval, an answer) and five or more later turns
+had started since was taken as idle when a background task of it ended: its outcome started a
+turn of the chat's own beside the turn still waiting. `background.idle` read the chat's five
+newest started runs, ended ones too, so a turn that waited or worked behind them was not seen.
+It now lists only the chat's open runs (`own_runs.OPEN`: queued, running, paused), however
+many ended turns came after them; the outcome is given at the conversation's next turn. And a
+task's question asked in a chat whose five or more later turns each waited for a person was
+asked again (`background.asked_elsewhere` read the five newest paused runs): every paused run
+of the chat is now listed.
+
 ### Fixed: the overhead benchmark measures in seven processes, so one that timed its machine off does not fail it
 
 With the rounds of the entry below, `make bench` still failed about one time in ten with
