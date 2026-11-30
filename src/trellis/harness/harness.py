@@ -277,7 +277,10 @@ class Harness:
         ``async (input, agent) -> answer`` — and say who it is and how it is run. What the agent
         *is* (its model, instructions and tools) is its builder's: ``ReAct(tools=,
         subagents=)``, or the framework's own (its tools are governed as the harness's); every
-        run also has the MCP tools the virtual key allows and the memory tools.
+        run also has the MCP tools the virtual key allows and the memory tools, but a graph that
+        binds its tools as it is built (a hand-built graph, a ``create_agent`` or Deep Agents
+        graph without ``trellis.middleware()``) has only the tools it binds
+        (``h.harness_tools()`` hands them out).
 
         ``id`` names it (its runs, memory, catalog, traces); ``version`` is the version of its
         code (else ``service.version`` in ``OTEL_RESOURCE_ATTRIBUTES``), recorded with each run

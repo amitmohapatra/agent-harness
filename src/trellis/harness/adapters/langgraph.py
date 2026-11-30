@@ -719,14 +719,15 @@ def memory_store(target: Any, runtime: Runtime) -> Any | None:
 @functools.lru_cache(maxsize=SAID_ONCE)  # said once per graph name, of the most recent
 def _without_middleware(name: str) -> None:
     """Said when a ``create_agent`` or Deep Agents graph is wrapped without the harness's
-    middleware (``trellis.middleware()``): it still runs governed and narrowed, but without
+    middleware (``trellis.middleware()``): it still runs governed and narrowed, and stops at
+    its budget (its model calls are accounted, its tool calls refused past it), but without
     what the middleware gives."""
     log.warning(
         "the graph %s is wrapped without the harness's middleware: its tools are governed and "
         "narrowed, and its results kept for read_file and query_result as ReAct's are, but it "
-        "has no memory or gateway MCP tools, no step limit or stall "
-        "guard, no "
-        "model spans, call_timeout or budget stop, and no checkpoint in the run — build it with "
+        "has no memory or gateway MCP tools, no step limit or stall guard, no model spans or "
+        "call_timeout, no answer asked for once its budget is spent (its tool calls are "
+        "refused then and the run ends PARTIAL), and no checkpoint in the run — build it with "
         "middleware=trellis.middleware() (its checkpoint is then kept in the run)",
         name,
     )
