@@ -575,7 +575,7 @@ async def _last_turns_session(
     """The session the conversation's last turn before this one (asked at ``asked``) ended
     in, as the run store keeps it past that turn's end (:func:`_history_kept`), put in
     ``journal`` for this turn to resume — on a worker that kept no session of the
-    conversation (a restart, another worker's turn). A turn is a run ``conversation.a_turn``
+    conversation (a restart, another worker's turn). A turn is a run :func:`_a_sessions_turn`
     says is one: a background task's too, a turn of the task's conversation. Only the last
     turn's: an older one never saw the turns after it, so a last turn that kept none (one that
     paused, failed for good, or ran on an older server) leaves this one to start a new session,
@@ -588,7 +588,7 @@ async def _last_turns_session(
             turn = await runs.get(summary.run_id, tenant=tenant)
             if (
                 turn is None
-                or not a_turn(turn)
+                or not _a_sessions_turn(turn)
                 or turn.user_id != identity.user
                 or turn.created_at >= asked
             ):
@@ -627,7 +627,7 @@ async def _served_elsewhere(agent: Agent, identity: Identity, mine: str, asked: 
     """Whether a turn of the conversation was started after ``mine`` — the latest this
     process served — and before this one (asked at ``asked``), and not here: by another
     worker, whose framework session this process's never saw (the run store's turns of the
-    thread — ``conversation.a_turn``: a background task's runs too — of this user and agent; a
+    thread — :func:`_a_sessions_turn`: a background task's runs too — of this user and agent; a
     queued one has not started yet, and one asked after this turn comes after it in the
     conversation's line: a burst's later messages, waiting their turn here). The listing is
     newest started first: it is read up to ``mine`` — the turns after are older — so a
@@ -643,12 +643,22 @@ async def _served_elsewhere(agent: Agent, identity: Identity, mine: str, asked: 
         turn = await runs.get(summary.run_id, tenant=tenant)
         if (
             turn is not None
-            and a_turn(turn)
+            and _a_sessions_turn(turn)
             and turn.user_id == identity.user
             and served.created_at < turn.created_at < asked
         ):
             return True
     return False
+
+
+def _a_sessions_turn(turn: RunRecord) -> bool:
+    """Whether ``turn`` is a turn of the conversation (``conversation.a_turn``) its framework's
+    session went on in — not a turn of the chat's own (``background.notify``), which on a target
+    that keeps a session (Claude Code's, an ACP agent's) says what the agent said of a
+    background run's end in the session the turns before it left (``live.replied``): it goes on
+    in no session of its own, and the conversation's next turn, on any worker, continues the
+    one it would have continued without it."""
+    return a_turn(turn) and background.NOTIFIED not in turn.metadata
 
 
 #: What a run is told when the session its conversation kept was refused for good.

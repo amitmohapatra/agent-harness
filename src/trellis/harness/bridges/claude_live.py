@@ -12,7 +12,9 @@ life — is ``bridges.live``'s.
 * **Whose turn.** A harness turn ends at the result of its own prompt — one whose ``origin``
   is none or ``human`` — not when the process goes idle. A turn the session injects by itself
   (a finished task's notification: ``origin.kind == "task-notification"``) is never a user's
-  answer: its messages and its result are not given to the turn being served.
+  answer: its messages and its result are not given to the turn being served. What it says
+  is its task's run's to tell: once that run ended, a turn of the chat's own answers with it
+  (``live.Kept.replied``) — the task's end reaches the person while the chat is idle.
 * **Whose run.** The process is started once, with one set of hooks, one ``can_use_tool`` and
   one ``trellis`` MCP server, while each turn has its own (bound to its run). The process is
   given relays: each hands the CLI's request to the turn being served, in a copy of that
@@ -819,12 +821,15 @@ class LiveSession(Keeper[Background]):
         charged (``SessionCost.grew_by``: all of a total that was reset) is shared by the
         tokens each used since — the turn its own usage, each background
         run what its subagent's replies used. The share of a turn no run is served for is
-        the run's whose task's end the session ran it for, with that turn's tokens; with
+        the run's whose task's end the session ran it for, with that turn's tokens — and
+        what that turn said is that run's to tell the chat (``live.Kept.replied``); with
         none, it stays for the conversation's next turn, its tokens too, as the whole does
         with no background run to charge."""
         open_ = [b for b in self.background.values() if not b.over]
         runs = [b for b in open_ if b.unbilled]
         after = None if own else next((b for b in open_ if b.ended is not None), None)
+        if after is not None:  # what that turn said of the task's end: its run's to tell
+            after.replied = result if result.result else None
         for found in open_:
             if found.ended is not None:  # what its task cost is known now
                 found._settled.set()

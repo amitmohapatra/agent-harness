@@ -31,10 +31,12 @@ runs again with the prompt's arguments — what Kimi's model does, told so:
   ``"call_after"`` seconds later), ``"calls"`` (a harness tool's call it asks nothing for),
   then it ends (``"result"``, or ``"fails": "why"``) in the main
   agent's log (``task.started``, ``subagent.completed``, ``task.terminated``) — and then Kimi
-  runs a turn of its own for the task's end (``turn.prompt`` whose origin is the task, then
-  ``turn.ended``; ``"own_turn"`` seconds long; ``"notified": {...builtin step}`` a call it asks
-  permission for). A prompt that comes while that turn runs is answered ``end_turn`` at once
-  and recorded (``queued``), as Kimi queues it behind its turn;
+  runs a turn of its own for the task's end, as Kimi 2.6.2 logs it: ``turn.prompt`` whose
+  origin names the task (its ``taskId`` and ``status``), what that turn says (``"says"``: a
+  text part, ``context.append_loop_event``), then ``turn.ended`` of that turn; ``"own_turn"``
+  seconds long; ``"notified": {...builtin step}`` a call it asks permission for. A prompt that
+  comes while that turn runs is answered ``end_turn`` at once and recorded (``queued``), as
+  Kimi queues it behind its turn;
 * ``{"question": "...", "options": [...]}`` its question to the user (``AskUserQuestion``:
   two options or more, as Kimi's takes), and ``{"questions": [{"question", "header",
   "options": [{"label", "description"}], "multi_select"}, ...]}`` several in one call: asked in
@@ -250,11 +252,18 @@ def refused_as_stale() -> bool:
     return left > 0
 
 
-def logged_end(session_id: str, reason: str, error: dict[str, Any] | None = None) -> None:
+def logged_end(
+    session_id: str, reason: str, error: dict[str, Any] | None = None, turn: Any = 0
+) -> None:
     """The turn's end, as Kimi logs every turn's after its usage (its durable ``TurnEnded``:
     ``reason`` completed, cancelled or failed, a failed one with its ``error``: at its step
     limit ``loop.max_steps_exceeded``, a provider's ``provider.api_error``)."""
-    line: dict[str, Any] = {"type": "turn.ended", "agentId": "main", "turnId": 0, "reason": reason}
+    line: dict[str, Any] = {
+        "type": "turn.ended",
+        "agentId": "main",
+        "turnId": turn,
+        "reason": reason,
+    }
     if error is not None:
         line["error"] = error
     logged(session_id, "main", line)
@@ -802,16 +811,23 @@ class FakeAgent:
         ended = {**info, "status": status, "stopReason": task.get("fails")}
         logged(session_id, "main", {"type": "task.terminated", "agentId": "main", "info": ended})
         self.busy = True  # Kimi's own turn for the task's end: the client sees none of it
-        logged(session_id, "main", {"type": "turn.prompt", "origin": {"kind": "task"}})
+        own, origin = f"own-{info['taskId']}", {"kind": "task", "taskId": info["taskId"]}
+        prompt_id = f"task:{info['taskId']}:{status}"
+        line = {"type": "turn.prompt", "origin": {**origin, "status": status}, "turnId": own}
+        logged(session_id, "main", {**line, "promptId": prompt_id})
         try:
             if "notified" in task:
                 call_id = f"call_own_{info['taskId']}"
                 chosen = await self.unseen(session_id, "main", call_id, task["notified"])
                 record("own", {"task": info["taskId"], "answer": chosen})
             await asyncio.sleep(task.get("own_turn", 0))
+            if "says" in task:
+                part = {"type": "text", "text": task["says"]}
+                event = {"type": "content.part", "turnId": own, "part": part}
+                logged(session_id, "main", {"type": "context.append_loop_event", "event": event})
         finally:
             self.busy = False
-            logged_end(session_id, "completed")
+            logged_end(session_id, "completed", turn=own)
 
     async def parallel(self, session_id: str, names: list[str]) -> str:
         """Its own read calls made together: each starts and runs, then each ends."""

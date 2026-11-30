@@ -270,6 +270,16 @@ that ends with nothing at work ends it, as ever.
   was stopped in Kimi (`TaskStop`), and `ERROR`, saying so, when the process ends first (it
   closed, it died). It is held in the run store meanwhile, as Claude's is (`holding`; a killed
   server leaves it to agent-runs, `holder_lost`), and its attempts go through the pipeline.
+* **Its end reaches the person, the chat idle or not.** Kimi runs a turn of its own for the
+  task's end (its log's `turn.prompt` whose `origin` names the task); the child run ends once
+  that turn did (30 seconds at most), and what Kimi said there — read from its log, as ACP
+  shows none of it — reaches the person in a turn of the chat's own, as a ReAct task's outcome
+  comes ([subagents.md](../subagents.md#in-the-background)): a run of the chat no user message
+  started (its metadata `trellis_notified` names the sub-agent's run), delivered by the chat's
+  thread stream, whose answer is that text. No prompt more is sent to Kimi. Kimi's
+  notification names the sub-agent and the file its result is in, not the result: what the
+  person reads is what Kimi's model made of it. A notification Kimi steered into the user's
+  turn still answers that turn (above), and no turn of the chat's own repeats it.
 * **Its calls are its run's.** Kimi asks about a sub-agent's call whenever it comes — turn or no
   turn: approvals are its session's — and the harness decides it in the sub-agent's run, as a
   call of Kimi's own is decided: your hooks, governance by risk and the catalog, a person when

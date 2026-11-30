@@ -25,7 +25,9 @@ session (``bridges.claude_live``) is ``bridges.live``'s: its relays, its backgro
   (``interaction.request``: ACP's names no agent) and what each sub-agent spends. A task's
   notification Kimi steered into the user's turn (``prompt.steered``) ends that turn with no
   answer: what Kimi's own turn for it says is that turn's answer
-  (:meth:`ACPSession.carried_on`).
+  (:meth:`ACPSession.carried_on`); what its own turn for a task that ended with the chat idle
+  says reaches the person in a turn of the chat's own, once the task's run ended
+  (:meth:`Background.told`, ``live.Kept.replied``).
 * **One prompt at a time.** A prompt sent while Kimi runs a turn of its own is queued behind
   it: Kimi answers ``end_turn`` at once and runs it later, unseen. So a prompt waits until the
   log shows Kimi idle (``Keeper.settled``); a prompt Kimi queued anyway fails the turn saying
@@ -222,7 +224,9 @@ class Background(Kept):
     ``run_in_background``), and the child run that is its record (``live.Kept``), kept open
     from its call until Kimi's log says its task ended. ACP shows nothing of its work: each
     attempt waits for the task's end — ``SUCCESS`` with what the sub-agent said last, ``ERROR``
-    for a task that failed, ``CANCELLED`` for one stopped in Kimi Code."""
+    for a task that failed, ``CANCELLED`` for one stopped in Kimi Code — and ends once Kimi's
+    own turn for that end did (``live.SETTLE_SECONDS`` at most): what it said there is the
+    run's to tell the chat (:meth:`told`)."""
 
     stopped_why: ClassVar[str] = STOPPED
     ended_why: ClassVar[str] = ENDED
@@ -259,13 +263,15 @@ class Background(Kept):
         reached = budget.reached(turn.runtime)
         if reached is not None and turn.runtime.budget_spent is None:
             budget.stopped(turn.runtime, reached)
+            self._settled.set()  # it ends now: no turn of Kimi's own is waited for
             self.finished(TASK_KILLED, "")
 
-    def finished(self, status: str, summary: str) -> None:
-        """Kimi's log says the task ended: what it spent was read with it (its own log's lines
-        come before its end in the main agent's)."""
+    def told(self, said: str) -> None:
+        """Kimi's own turn for the task's end ended, saying ``said`` (nothing: it was the
+        user's turn's answer): what the task spent was read before it (its own log's lines
+        come before its end in the main agent's), and the run ends with it."""
+        self.replied = said or None
         self._settled.set()
-        super().finished(status, summary)
 
     def waits(self, answer: Any) -> bool:
         return answer is WAITS
@@ -331,9 +337,11 @@ class ACPSession(Keeper[Background]):
         #: that ended while it ran): Kimi ends that turn after its step and answers them in a
         #: turn of its own (:meth:`carried_on`)
         self._steered: set[str] = set()
-        #: that turn of Kimi's own while it is under way: its id, and what it said after its
-        #: last call (its text parts, as the log has them)
+        #: a turn of Kimi's own while it is under way: its id, the task whose end it is for
+        #: and whether its notification was steered into the user's turn (:meth:`carried_on`),
+        #: and what it said after its last call (its text parts, as the log has them)
         self._carrying: str | None = None
+        self._for: tuple[str, bool] = ("", False)
         self._carried: list[str] = []
         #: what that turn answered, once it ended, until the turn it carries on takes it
         self._answered: str | None = None
@@ -343,8 +351,10 @@ class ACPSession(Keeper[Background]):
         self._asked: LRU[str, tuple[str, dict[str, Any] | None]] = LRU()
         #: what each sub-agent said last (Kimi's ``subagent.completed``), by its id
         self._said: dict[str, str] = {}
-        #: how each task that ended ended, by id (its call's launch may be read after)
+        #: how each task that ended ended, by id (its call's launch may be read after), and
+        #: what Kimi's own turn for its end said (nothing: the user's turn's answer)
         self._ended: dict[str, tuple[str, str]] = {}
+        self._told: dict[str, str] = {}
         #: the sub-agents the log says were launched in the background, by the raw id of the
         #: ``Agent`` call each is the task of: its task's id and its own, until the turn
         #: takes them (:meth:`launches`)
@@ -585,6 +595,9 @@ class ACPSession(Keeper[Background]):
             self.usage.skip.add(agent_id)  # its usage is its run's
         if task_id in self._ended:  # it ended before its launch was read
             await self._task_end(task_id, *self._ended[task_id])
+        found = self.background.get(task_id)
+        if found is not None and task_id in self._told:  # and Kimi's own turn for it too
+            found.told(self._told[task_id])
 
     async def _task_end(self, task_id: str, status: str, summary: str) -> None:
         """The log says the task ``task_id`` ended: its run (kept, or the turn's helper) ends
@@ -654,18 +667,21 @@ class ACPSession(Keeper[Background]):
         """A turn of the main agent began or ended: one of Kimi's own (its ``turn.prompt``
         comes from a task's notification, not from the ``user``) is under way until it ends;
         once one ended the session takes a prompt (a task that ended meanwhile was told in it:
-        a turn takes what came while it ran). A notification steered into the user's turn
-        (``prompt.steered``) is answered in a turn of Kimi's own: what it says is read
-        (:meth:`_carried_on`)."""
-        if kind == "turn.prompt" and (entry.get("origin") or {}).get("kind") == "user":
+        a turn takes what came while it ran). What it says is read (:meth:`_carried_on`): for
+        a notification steered into the user's turn (``prompt.steered``), that turn's answer;
+        else what it said of its task's end, which that task's run tells the chat
+        (:meth:`Background.told`)."""
+        origin = entry.get("origin") or {}
+        if kind == "turn.prompt" and origin.get("kind") == "user":
             self._prompt = str(entry.get("promptId"))
             self._steered.clear()
         elif kind == "turn.prompt":
             self.injected, self.due = True, False
             self.own_turns += 1
             self._settled.clear()
-            if str(entry.get("promptId")) in self._steered:
-                self._carrying, self._carried = str(entry.get("turnId")), []
+            steered = str(entry.get("promptId")) in self._steered
+            self._carrying, self._carried = str(entry.get("turnId")), []
+            self._for = (str(origin.get("taskId")), steered)
         elif kind == "prompt.steered" and str(entry.get("activePromptId")) == self._prompt:
             self._steered.update(str(p) for p in entry.get("promptIds") or ())
         elif kind == "context.append_loop_event":
@@ -674,12 +690,24 @@ class ACPSession(Keeper[Background]):
             self.injected = self.due = False
             self._settled.set()
             if self._carrying is not None and str(entry.get("turnId")) == self._carrying:
-                self._answered, self._carrying = "".join(self._carried), None
+                self._own_turn_ended()
+
+    def _own_turn_ended(self) -> None:
+        """A turn of Kimi's own ended: what it said answers the user's turn its notification
+        was steered into (:meth:`carried_on`), or is told by its task's run
+        (:meth:`Background.told`, kept by task for a run whose launch is read after)."""
+        said, self._carrying = "".join(self._carried), None
+        task, steered = self._for
+        if steered:  # the user's turn's answer: no turn of the chat's own repeats it
+            self._answered, said = said, ""
+        self._told[task] = said
+        found = self.background.get(task)
+        if found is not None:
+            found.told(said)
 
     def _carried_on(self, event: Mapping[str, Any]) -> None:
-        """A step of a turn of the main agent's, as its log has it: of the turn of Kimi's own
-        that answers a notification steered into the user's turn, its text after its last
-        call is kept (what Kimi's ``-p`` prints of it)."""
+        """A step of a turn of the main agent's, as its log has it: of a turn of Kimi's own,
+        its text after its last call is kept (what Kimi's ``-p`` prints of it)."""
         if self._carrying is None or str(event.get("turnId")) != self._carrying:
             return
         part = event.get("part") or {}

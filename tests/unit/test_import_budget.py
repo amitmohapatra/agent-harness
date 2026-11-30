@@ -22,7 +22,7 @@ PREFIX = "trellis.harness"
 #: The pairs of packages that import each other at module level.
 MAX_MUTUAL_PAIRS = 8
 #: The imports of another package made inside a function.
-MAX_IMPORTS_IN_FUNCTIONS = 139
+MAX_IMPORTS_IN_FUNCTIONS = 140
 
 
 def _package(path: Path) -> str:

@@ -5,6 +5,21 @@ tested with are in [docs/versioning.md](docs/versioning.md).
 
 ## 0.7.0 — any provider: one route strategy, an auth strategy, a model's profile (unreleased)
 
+### Fixed: a Claude or Kimi background subagent's end reaches the person while the chat is idle
+
+A subagent Claude Code or Kimi Code ran in the background that ended while nobody was asking
+was told to the agent's own session — each CLI runs a turn of its own for a task's end — but
+what the agent said there reached nobody until the user's next turn (the free-conversation
+set's "its outcome never reached the person", on both). Now, once the subagent's run ends, a
+turn of the chat's own tells it, as a ReAct task's outcome comes: a run of the chat no user
+message started, delivered by the chat's thread stream, whose answer is what the agent said
+in its own turn. Nothing more is asked of its model, whose turn was its own (on Claude,
+charged to the subagent's run as before). Kimi's own turn, which ACP does not show, is read
+from Kimi's log, and a Kimi subagent's run now ends once that turn did (30 seconds at most); a
+notification Kimi steered into the user's turn still answers that turn, and is not repeated.
+Such a turn goes on in no session of the agent's own: the conversation's next turn, on any
+worker, continues the session it would have continued without it.
+
 ### Fixed: a Kimi background sub-agent's harness tool that asks a person pauses its run
 
 A sub-agent Kimi Code runs in the background that called a harness tool needing a person's

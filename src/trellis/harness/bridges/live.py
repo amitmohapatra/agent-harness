@@ -22,6 +22,11 @@ next turn is served by it.
   on ends the run (:func:`gone`). A turn on a worker whose session another worker's process
   still holds (a background run it handed on there: :func:`held_elsewhere`) does not resume it
   in a second process.
+* **Its end, told.** The agent tells itself of a task's end in a turn of its own (a
+  finished task's notification), which no person's message started and no turn reads: once
+  the run ended, what the agent said there (:attr:`Kept.replied`) reaches the person in a turn
+  of the chat's own, as a ReAct task's outcome does (``background.delivered``), whose answer
+  it is (:func:`replied`) — nothing more is asked of the agent's model.
 * **No run.** A call made while no run is under way — between two turns, by no background
   run — has nothing to decide or record it: it is refused (:data:`UNATTENDED`), never run
   unchecked, and the conversation's next run says how many were.
@@ -208,6 +213,18 @@ async def ended_untold(
     return untold
 
 
+def replied(sessions: LiveSessions, runtime: Runtime) -> Any:
+    """What a turn of the chat's own (``background.notify``) answers when the background run it
+    tells of ended in a session here and the agent said what came of it in a turn of its own
+    (``Kept.replied``): that, taken once — the turn is the agent's own turn, and nothing more
+    is asked of its model. ``None`` for any other run."""
+    told = runtime.notification
+    if told is None:
+        return None
+    data = (told.notified or {}).get("data") or {}
+    return sessions.replies.pop(str(data.get("run_id")), None)
+
+
 def converses(runtime: Runtime) -> bool:
     """Whether the run is a turn of a conversation (a thread of its own, not a sub-agent's
     run): what a later turn follows."""
@@ -311,6 +328,10 @@ class Kept:
         self.stopped: str | None = None
         #: the question the run is paused on, until the conversation's next turn asked it
         self.question: Interrupt | None = None
+        #: what the agent said of the task's end in a turn of its own, which nobody heard
+        #: (the framework's: Claude's result of that turn, Kimi's text), told once the run
+        #: ended (:meth:`_told`)
+        self.replied: Any = None
         #: what the task spent while no attempt was under way (:meth:`spent`)
         self._owed: list[tuple[Any, ...]] = []
         self._backlog: list[Any] = []
@@ -351,6 +372,21 @@ class Kept:
             self._woken()
             self.session._over(self)
             await self._finished()
+            await self._told()
+
+    async def _told(self) -> None:
+        """The run ended with its task, and the agent said what came of it in a turn of its
+        own that nobody heard (:attr:`replied`): the chat is told by a turn of the chat's own,
+        as a ReAct task's outcome is (``background.delivered``: when the chat is idle, or once
+        its turn under way let go), whose answer is what the agent said (:func:`replied`)."""
+        from trellis.harness import background
+
+        if self.replied is None:
+            return
+        record = await self.agent.harness.runs.get(self.run_id, tenant=self.tenant)
+        assert record is not None  # its run, which just ended (one still at work tells nothing)
+        self.session.sessions.replies[self.run_id] = self.replied
+        await background.delivered(self.agent, record)
 
     async def _finished(self) -> None:
         """The run's end on the task tree of the run that started it, while that run is
@@ -761,6 +797,9 @@ class LiveSessions:
         self.starting: Counter[Hashable] = Counter()
         #: the background subagents' runs under way in them, by run (:class:`Kept`)
         self.attended: dict[str, Kept] = {}
+        #: what an agent said of a background run's end in a turn of its own, by run, until
+        #: the turn of the chat's own that tells it takes it (:func:`replied`)
+        self.replies: LRU[str, Any] = LRU()
         #: what each conversation's next run is told of work that ended with its session
         self._lost: LRU[str, str] = LRU()
 
@@ -925,4 +964,5 @@ __all__ = [
     "converses",
     "gone",
     "held_elsewhere",
+    "replied",
 ]
