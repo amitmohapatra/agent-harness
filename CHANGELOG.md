@@ -5,6 +5,15 @@ tested with are in [docs/versioning.md](docs/versioning.md).
 
 ## 0.7.0 — any provider: one route strategy, an auth strategy, a model's profile (unreleased)
 
+### Fixed: OpenAI Agents asks nobody about a call that will be refused
+
+A call OpenAI Agents holds at its own approval gate (a write, a tool that has not said what it
+does) was put to a person before the checks that refuse it whatever is decided: arguments that
+do not fit the tool's schema, the run's budget spent. The person approved, and the call was
+then refused, the model told to fix its arguments or the run ended at its budget. The gate
+now leaves such a call to be made and refused, as every other adapter does
+(`bridge.asks_first`): nobody is asked.
+
 ### Fixed: a framework's own tool used before a crash or a pause is one the run used after it
 
 The tools a run used (`Runtime.used`: they stay offered when the hints narrow the run's tools,

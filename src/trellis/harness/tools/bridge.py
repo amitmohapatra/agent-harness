@@ -388,16 +388,20 @@ async def asks_first(
     Agents' ``needs_approval``): whether governance asks a person about this call, as it would
     when the call runs — and if so, asked now (the run's pause, governance's question), so the
     framework keeps its run where it paused and its resume runs the call, instead of a new
-    attempt that asks the model again. Not for a call governance lets run, one allowed for the
-    conversation (or its schedule), or one already approved or answered: the call decides those
-    as ever. A ``confined`` tool (a sandbox's shell) asks only where its rule or its risk past
-    a write does, as when it runs (``Decision.unasked``). The run's ``before_tool`` hooks
-    decide first, as at the call (their decision journaled, and read there): one that denies,
-    rewrites or asks leaves the call to decide as ever. ``call_id``: the framework's id of the
-    call — an answer is the call's it answered (``Replay.calling``), so the same call made
-    again after a rejection asks again."""
+    attempt that asks the model again. Not for a call the bridge refuses before anything
+    decides it (:func:`_refused`: the run's budget spent, arguments that do not fit the tool's
+    schema), a call governance lets run, one allowed for the conversation (or its schedule), or
+    one already approved or answered: the call decides those as ever. A ``confined`` tool (a
+    sandbox's shell) asks only where its rule or its risk past a write does, as when it runs
+    (``Decision.unasked``). The run's ``before_tool`` hooks decide first, as at the call (their
+    decision journaled, and read there): one that denies, rewrites or asks leaves the call to
+    decide as ever. ``call_id``: the framework's id of the call — an answer is the call's it
+    answered (``Replay.calling``), so the same call made again after a rejection asks again."""
     runtime = current()
     assert runtime is not None  # a framework asks inside the run it works for
+    problem = arguments_problem(spec.input_schema or {}, args)
+    if budget.reached(runtime) is not None or problem is not None:
+        return False  # made, it is refused: nobody is asked about a call that will not run
     key = call_key(spec.name, args)
     with runtime.replay.calling(key, ident=call_id):
         decision = await _checked(runtime, spec, args)
