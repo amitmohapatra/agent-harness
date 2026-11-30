@@ -28,6 +28,7 @@ from typing import Any, Final
 
 import pytest
 from langchain_core.messages import BaseMessage, HumanMessage
+from pydantic import Field
 
 from tests.integration.test_react_async_subagent import Model
 from tests.integration.test_react_background import (
@@ -55,7 +56,7 @@ from tests.integration.test_react_background import (
 from tests.support.arm import arm
 from trellis import Harness, ReAct, Runtime, tool
 from trellis.contracts import RunStatus
-from trellis.harness import background
+from trellis.harness import background, chats
 from trellis.harness.agent import Agent
 from trellis.harness.conversation import Mode
 
@@ -448,34 +449,206 @@ async def test_a_a_turn_that_read_the_replaced_run_after_the_update_does_not_win
     }
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason="Fault A4: a follow-up (update_async_task) does not see what the task did so far, "
-    "as background.py and the tool's description say: it is a child run, and a child run is "
-    "given no earlier turns (conversation.ended_turns)",
-)
-async def test_a_a_follow_up_sees_what_the_task_did_so_far(harness: Harness) -> None:
+# --------------------------------------------------------------------------- A4: a follow-up's turns
+class Held(Model):
+    """A scripted model whose first call answers once the test lets it (``opened``): a task
+    whose first turn is still at work when the turn that started it ends. A turn that is an
+    exception is raised (the model call fails), and taken."""
+
+    opened: asyncio.Event = Field(default_factory=asyncio.Event)
+    calls: int = 0
+
+    async def _agenerate(self, messages: list[BaseMessage], *args: Any, **kwargs: Any) -> Any:
+        self.calls += 1
+        if self.calls == 1:
+            await self.opened.wait()
+        if self.turns and isinstance(self.turns[0], Exception):
+            raise self.turns.pop(0)
+        return await super()._agenerate(messages, *args, **kwargs)
+
+
+#: What the chat's user said and its model answered: none of it the task's.
+ASKED_THE_CHAT: Final = "please research lighthouses for me"
+STARTED: Final = "Started it for you:"
+
+
+def started_it(messages: list[BaseMessage]) -> str:
+    """The start's answer, naming the task (as a model gives it: the chat's next turn reads
+    it there)."""
+    return f"{STARTED} {str(messages[-1].content).rsplit(' ', 1)[-1]}"
+
+
+def researching(
+    harness: Harness, inner: Model, *turns: Any, monkeypatch: pytest.MonkeyPatch
+) -> tuple[Agent, Model]:
+    """A chat whose sub-agent ``research`` is a ``ReAct`` on ``inner``; its model starts the
+    task, then takes ``turns``. No turn of the chat's own starts (the next turn tells a task's
+    outcome before its model call), so each model call is the script's next turn."""
+    monkeypatch.setattr(background, "idle", _busy)
+    research = harness.wrap(ReAct("You research.", inner), id="research")
+    model = Model(turns=[START, started_it, *turns, *["Noted."] * 4])
+    return harness.wrap(ReAct("You help.", model, subagents=[research]), id="chat"), model
+
+
+async def started_task(harness: Harness, agent: Agent) -> Any:
+    """The chat's first turn, ended while its task's first turn works: the task's run."""
+    first = await chatted(agent, ASKED_THE_CHAT)
+    assert first.status is RunStatus.SUCCESS and str(first.answer).startswith(STARTED), first
+    return await task_run(harness, first.run_id)
+
+
+async def sent(harness: Harness, agent: Agent, inner: Model, text: str, calls: int) -> str:
+    """A turn of the chat (``text``) whose model sends the task new instructions: what the
+    follow-up's model (``inner``'s ``calls``-th call) was shown, once it ended."""
+    said = await chatted(agent, text)
+    assert said.status is RunStatus.SUCCESS, said.error
+    await until(lambda: len(inner.seen) == calls)
+    return "\n".join(str(m.content) for m in inner.seen[-1])
+
+
+async def test_a_a_follow_up_sees_what_the_task_did_so_far(
+    harness: Harness, monkeypatch: pytest.MonkeyPatch
+) -> None:
     """The task's sub-agent (a ``ReAct``) researched lighthouses; the model sends it new
     instructions; the follow-up's model is given the task's earlier turn."""
-    inner = Model(turns=["LIGHTHOUSES: 3 found", "SHORTER: 3"])
+    inner = Held(turns=["LIGHTHOUSES: 3 found", "SHORTER: 3"])
+    update = with_task("update_async_task", message=SHORTER)
+    agent, _ = researching(harness, inner, update, "Sent it on.", monkeypatch=monkeypatch)
+    task = await started_task(harness, agent)
+    inner.opened.set()
+    await until(lambda: _final(harness, task.run_id))
+    follow_up = await sent(harness, agent, inner, "make it shorter", 2)
+    assert "LIGHTHOUSES: 3 found" in follow_up, follow_up
+
+
+async def test_a_a_follow_up_sees_the_tasks_turns_and_none_of_the_chats(
+    harness: Harness, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The follow-up's earlier turns are the task's conversation's alone: its first turn's
+    question and answer — not what the chat's user said or the chat's model answered."""
+    inner = Held(turns=["LIGHTHOUSES: 3 found", "SHORTER: 3"])
+    update = with_task("update_async_task", message=SHORTER)
+    agent, _ = researching(harness, inner, update, "Sent it on.", monkeypatch=monkeypatch)
+    task = await started_task(harness, agent)
+    inner.opened.set()
+    await until(lambda: _final(harness, task.run_id))
+    follow_up = await sent(harness, agent, inner, "make it shorter", 2)
+    [replayed] = [m for m in inner.seen[-1] if m.content == "LIGHTHOUSES: 3 found"]
+    asked = inner.seen[-1][inner.seen[-1].index(replayed) - 1]
+    assert isinstance(asked, HumanMessage) and asked.text == "lighthouses", asked
+    for chat_said in (ASKED_THE_CHAT, STARTED, "make it shorter", "Sent it on."):
+        assert chat_said not in follow_up, (chat_said, follow_up)
+
+
+async def test_a_a_second_follow_up_sees_both_earlier_turns_in_order(
+    harness: Harness, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    inner = Held(turns=["LIGHTHOUSES: 3 found", "SHORTER: 3", "SHORTEST: 1"])
+    agent, _ = researching(
+        harness,
+        inner,
+        with_task("update_async_task", message=SHORTER),
+        "Sent it on.",
+        with_task("update_async_task", message="shortest, please"),
+        "Sent it again.",
+        monkeypatch=monkeypatch,
+    )
+    task = await started_task(harness, agent)
+    inner.opened.set()
+    await until(lambda: _final(harness, task.run_id))
+    await sent(harness, agent, inner, "make it shorter", 2)
+    await until(lambda: _all_final(harness, task))
+    follow_up = await sent(harness, agent, inner, "shorter still", 3)
+    said = ["lighthouses", "LIGHTHOUSES: 3 found", SHORTER, "SHORTER: 3", "shortest, please"]
+    at = [follow_up.find(s) for s in said]
+    assert -1 not in at and at == sorted(at), (at, follow_up)
+
+
+async def _all_final(harness: Harness, task: Any) -> bool:
+    return all(r.status.final for r in await task_runs(harness, task))
+
+
+async def test_a_a_follow_up_is_told_its_tasks_first_turn_failed(
+    harness: Harness, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The task's first turn failed: the follow-up is told it — its question, and how it
+    ended — as a chat's later turn is told an earlier one that failed (``chats.ENDINGS``)."""
+    inner = Held(turns=[RuntimeError("the source is down"), "LIGHTHOUSES: 2 found"])
+    update = with_task("update_async_task", message="try again")
+    agent, _ = researching(harness, inner, update, "Sent it on.", monkeypatch=monkeypatch)
+    task = await started_task(harness, agent)
+    inner.opened.set()
+    await until(lambda: _final(harness, task.run_id))
+    ended = await harness.runs.get(task.run_id)
+    assert ended is not None and ended.status is RunStatus.ERROR, ended
+    follow_up = await sent(harness, agent, inner, "try it again", 1)
+    assert '"lighthouses"' in follow_up and chats.ENDINGS[RunStatus.ERROR] in follow_up, follow_up
+
+
+async def test_a_a_follow_up_is_told_its_tasks_first_turn_was_cancelled(
+    harness: Harness, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The model cancelled the task while its first turn worked, then sent it new
+    instructions: the follow-up is told the cancelled turn's question, and that it was
+    cancelled before it answered."""
+    inner = Held(turns=["never said", "LIGHTHOUSES: 2 found"])
+    agent, _ = researching(
+        harness,
+        inner,
+        with_task("cancel_async_task"),
+        "Cancelled it.",
+        with_task("update_async_task", message="go on after all"),
+        "Sent it on.",
+        monkeypatch=monkeypatch,
+    )
+    task = await started_task(harness, agent)
+    await until(lambda: inner.calls == 1)
+    stopped = await chatted(agent, "stop it")
+    assert stopped.status is RunStatus.SUCCESS, stopped.error
+    await until(lambda: _final(harness, task.run_id))
+    follow_up = await sent(harness, agent, inner, "go on after all", 1)
+    assert '"lighthouses"' in follow_up, follow_up
+    assert chats.ENDINGS[RunStatus.CANCELLED] in follow_up, follow_up
+
+
+async def test_a_a_follow_up_with_memory_on_sees_what_the_task_did_so_far(
+    memory_harness: Harness, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    inner = Held(turns=["LIGHTHOUSES: 3 found", "SHORTER: 3"])
+    update = with_task("update_async_task", message=SHORTER)
+    agent, _ = researching(memory_harness, inner, update, "Sent it on.", monkeypatch=monkeypatch)
+    task = await started_task(memory_harness, agent)
+    inner.opened.set()
+    await until(lambda: _final(memory_harness, task.run_id))
+    follow_up = await sent(memory_harness, agent, inner, "make it shorter", 2)
+    assert "LIGHTHOUSES: 3 found" in follow_up, follow_up
+    assert ASKED_THE_CHAT not in follow_up and STARTED not in follow_up, follow_up
+
+
+async def test_a_sub_agent_called_as_a_tool_still_sees_nothing_of_its_parent(
+    harness: Harness,
+) -> None:
+    """A sub-agent called in the foreground is no turn of a conversation: called again at
+    the chat's next turn, it sees its message only — neither the chat's turns nor its own
+    earlier call (a child run of the chat's turn, in the chat's thread)."""
+    inner = Model(turns=["LIGHTHOUSES: 3 found", "TIDES: 2 found"])
     research = harness.wrap(ReAct("You research.", inner), id="research")
     model = Model(
         turns=[
-            START,
-            reports_the_task,
-            with_task("update_async_task", message=SHORTER),
-            "Sent it on.",
-            *["Noted."] * 4,
+            ("research", {"message": "lighthouses"}),
+            STARTED,
+            ("research", {"message": "tides"}),
+            "Done.",
         ]
     )
-    agent = harness.wrap(ReAct("You help.", model, subagents=[research]), id="chat")
-    first = await chatted(agent, "research lighthouses")
-    task = await task_run(harness, first.run_id)
-    await until(lambda: _final(harness, task.run_id))
-    await chatted(agent, "make it shorter")
-    await until(lambda: len(inner.seen) == 2)
-    follow_up = "\n".join(str(m.content) for m in inner.seen[1])
-    assert "LIGHTHOUSES: 3 found" in follow_up, follow_up
+    agent = arm(harness.wrap(ReAct("You help.", model), id="chat"), [research])
+    for text in (ASKED_THE_CHAT, "and tides"):
+        said = await chatted(agent, text)
+        assert said.status is RunStatus.SUCCESS, said.error
+    second = "\n".join(str(m.content) for m in inner.seen[1])
+    assert "tides" in second
+    for earlier in ("LIGHTHOUSES", ASKED_THE_CHAT, STARTED, "lighthouses"):
+        assert earlier not in second, (earlier, second)
 
 
 # --------------------------------------------------------------------------- C: how it was answered
