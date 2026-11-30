@@ -1,5 +1,6 @@
 """The scripted stand-in for Claude Code (``tests/support/fake_claude_cli.py``) itself: what a
-test reads of it holds when several of its processes write at once (a matrix cell's runs)."""
+test reads of it holds when several of its processes write at once (a matrix cell's runs), and
+what it reads of a test holds while the test is still writing it."""
 
 from __future__ import annotations
 
@@ -8,6 +9,11 @@ import os
 import subprocess
 import sys
 from pathlib import Path
+from typing import Any
+
+import pytest
+
+from tests.support import fake_claude_cli
 
 ROOT = Path(__file__).resolve().parents[2]
 #: What each writer process does: record its turn this many times.
@@ -46,3 +52,28 @@ def test_processes_recording_at_once_leave_a_record_any_reader_can_read(tmp_path
     lines = (tmp_path / "cli.json.turns").read_text().splitlines()
     assert len(lines) == times * writers
     assert all(json.loads(line)["session"] == "s" for line in lines)
+
+
+@pytest.mark.parametrize("ending", ["done", "failed"])
+def test_a_tasks_end_the_test_is_still_writing_is_read_once_it_is_written(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, ending: str
+) -> None:
+    """A test ends a running task by writing ``t1.done`` (or ``t1.failed``), and
+    ``Path.write_text`` creates the file before it writes its text: a stand-in that looks in
+    between finds the file empty. It ends the task when the text is there — with it, once —
+    never with a summary of nothing (seen on CI: the turn the session ran for the task then
+    held an empty notification, which a resumed session never heard)."""
+    monkeypatch.setenv("FAKE_CLAUDE_TASKS", str(tmp_path))
+    sent: list[dict[str, Any]] = []
+    monkeypatch.setattr(fake_claude_cli, "send", sent.append)
+    fake = fake_claude_cli.Cli()
+    fake.session = "s"
+    fake.tasks = {"t1": {"tool_id": "toolu_bg_t1", "agent": "researcher"}}
+    ends = tmp_path / f"t1.{ending}"
+    with ends.open("w") as writing:  # created: the test's write is under way
+        fake.triggers()
+        writing.write("the market is growing")
+    fake.triggers()
+    said = [m["summary"] for m in sent if m.get("subtype") == "task_notification"]
+    assert said == ["the market is growing"]
+    assert fake.owed == ["the market is growing"] and not fake.tasks and not ends.exists()

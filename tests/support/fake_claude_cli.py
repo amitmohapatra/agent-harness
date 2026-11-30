@@ -89,7 +89,8 @@ as the bundled CLI (2.1.283) does them against a scripted model.
 ``{"background": {"id": "t1", "agent": "researcher", "prompt": "..."}}`` is an ``Agent`` call
 with ``run_in_background`` (``"shell": "<command>"`` instead: a ``Bash`` one) that returns at
 once and leaves task ``t1`` running. Files in ``FAKE_CLAUDE_TASKS`` drive a running task from
-the test: ``t1.call`` (a JSON step) is a tool call the task makes, as a subagent's — its
+the test, each read once the test has written it (one still empty is looked at again):
+``t1.call`` (a JSON step) is a tool call the task makes, as a subagent's — its
 hooks and its permission request name the subagent by the task's id (``agent_id``), and its
 result is written to ``t1.called``; ``t1.done`` (a summary) ends the task: the subagent's last
 reply, a ``task_updated`` and a ``task_notification``, then — after the turn under way, if any
@@ -235,6 +236,13 @@ def replaced(path: str, data: Any) -> None:
     with open(part, "w") as handle:
         json.dump(data, handle)
     os.replace(part, path)
+
+
+def written(path: Path) -> str | None:
+    """What the test wrote to ``path``, a file there that drives a running task
+    (``FAKE_CLAUDE_TASKS``) — ``None`` while the test is still writing it: ``Path.write_text``
+    creates the file before it writes, and a look in between finds it empty."""
+    return path.read_text() or None
 
 
 def matches(matcher: dict[str, Any], name: str) -> bool:
@@ -405,8 +413,8 @@ class Cli:
                 unanswered = {"result": "no answer from the SDK: the call did not run", "ok": False}
                 (Path(folder) / f"{task_id}.called").write_text(json.dumps(unanswered))
             elif call.exists():
-                asked = call.read_text()
-                if not asked:  # the test is still writing it (created, not yet written)
+                asked = written(call)
+                if asked is None:  # the test is still writing it
                     continue
                 item = json.loads(asked)
                 call.unlink()
@@ -426,8 +434,8 @@ class Cli:
                 continue
             done, failed = Path(folder) / f"{task_id}.done", Path(folder) / f"{task_id}.failed"
             ended = done if done.exists() else failed if failed.exists() else None
-            if ended is not None:
-                summary = ended.read_text()
+            summary = None if ended is None else written(ended)
+            if ended is not None and summary is not None:
                 ended.unlink()
                 del self.tasks[task_id]
                 self.steps += 1  # what the task's own model steps spent
