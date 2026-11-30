@@ -1043,6 +1043,28 @@ def test_own_status_is_answered_from_the_clis_own_task_list() -> None:
     assert not fc.own_status_verdict(bad, "kimi", {"TaskList"}).ok
 
 
+def test_a_background_subagents_workflow_is_judged_with_the_tools_its_framework_ran() -> None:
+    """A background subagent's workflow is judged as a foreground one is (``fr.ran``), the
+    tools its framework ran itself among its record: Claude Code's ``Skill`` runs outside the
+    tool hooks, so the skill it loaded is in the tools its run used, not in its calls."""
+    from types import SimpleNamespace
+
+    refund = fc.flow_world().flows[0]
+    calls = tuple(fc.fr.Call(n, a) for n, a in zip(refund.steps, refund.args, strict=True))
+    got = SimpleNamespace(status=fc.RunStatus.SUCCESS, output=f"Done: {refund.code}.")
+    expect = fc.fr.Expect(
+        "wf-run", skill=refund.skill, steps=refund.steps, step_args=refund.args,
+        end="approved", values=(refund.code,),
+    )  # fmt: skip
+    approved = [{"decision": "approve"}]
+    assert fc.fr.ran(expect, fc.own_task_flow(refund, got, calls, {"Skill"}, approved)).ok
+    unloaded = fc.own_task_flow(refund, got, calls, set(), approved)
+    assert fc.fr.ran(expect, unloaded).why == "refund-run not loaded"
+    unasked = fc.own_task_flow(refund, got, calls, {"Skill"}, [])
+    assert fc.fr.ran(expect, unasked).why == "finished with no approval given"
+    assert fc.own_task_flow(refund, None, (), set(), []).status == "NONE"
+
+
 def test_a_background_outcome_counts_as_told_once_a_chat_turn_after_its_end_names_it() -> None:
     told = fc.told_of(
         "RC-7",

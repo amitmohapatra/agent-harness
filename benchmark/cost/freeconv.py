@@ -4172,6 +4172,27 @@ def own_status_verdict(values: fr.Verdict, adapter: str, used: Collection[str]) 
     return fr.Verdict(True, f"{values.why}, from its own task list ({', '.join(own)})")
 
 
+def own_task_flow(
+    f: Workflow,
+    got: Any,
+    calls: tuple[fr.Call, ...],
+    used: Collection[str],
+    approvals: Sequence[Any],
+) -> fr.Flow:
+    """A background subagent's workflow as its run's record holds it, judged as a foreground
+    one is (``fr.ran``): its calls, the tools its framework ran itself (``used``, the run's:
+    Claude Code's ``Skill`` runs outside the tool hooks, as the foreground stage reads it), how
+    its run ended (``got``: ``None``, not found), whether a pause was answered for its
+    approval, and its answer."""
+    return fr.Flow(
+        calls=calls,
+        status=got.status.value if got is not None else "NONE",
+        native=tuple(sorted(used)),
+        approved=bool(approvals) or f.end != "approved",
+        answer=got.output if got is not None and isinstance(got.output, str) else "",
+    )
+
+
 def told_of(code: str, ended: str | None, turns: Sequence[tuple[str, str, str]]) -> str | None:
     """The first chat run (``(run_id, started, answer)``) started after a task ``ended`` that
     names its ``code``: the person was told; ``None``: not told (or the task did not end)."""
@@ -4462,11 +4483,10 @@ async def run_own_background(
             approvals = [
                 p for p in pauses if child is not None and p.get("for_run") == child.run_id
             ]
+            used = trace.used.get(child.run_id, set()) if child is not None else set()
             ran = fr.ran(fr.Expect("wf-run", skill=f.skill, steps=f.steps, step_args=f.args,
                                    end="approved" if f.end == "approved" else "finished", values=(f.code,)),
-                         fr.Flow(calls=calls, status=got.status.value if got else "NONE",
-                                 approved=bool(approvals) or f.end != "approved",
-                                 answer=got.output if got is not None and isinstance(got.output, str) else ""))  # fmt: skip
+                         own_task_flow(f, got, calls, used, approvals))  # fmt: skip
             why = ran.why
             if child is None:
                 ran = fr.Verdict(False, "not started as a background subagent")
