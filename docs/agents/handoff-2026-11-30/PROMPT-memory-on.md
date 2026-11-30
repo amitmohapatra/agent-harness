@@ -115,6 +115,75 @@ not fixed.
   LongMemEval 82.2%; see task 56 in `tasks.txt`): no category may drop.
 - The tokens memory adds per request: report before and after on the same chats.
 
+## Verify everything, not only the duplicates
+
+Removing duplicates makes answers cleaner and cheaper; it does not show that every question is
+answered. The owner wants a user to be able to ask anything and get a right answer from the
+right owner. So the round also proves that, in this order.
+
+### 1. Baseline: what is on main but not yet shown on a real model
+
+Read before paying for anything: the stopped real-model run `armH/` in the handoff folder (the
+workflows stage on ReAct and ReAct on Deep Agents with the final `list_runs`; half done, its
+answers never read). Then, once the owner says credit is there (Haiku, through the proxy, with a
+cap per job): the final `list_runs` on both ReAct agents, file counts in a long chat, result
+starts in the earlier-steps list on OpenAI Agents and on a Deep Agents graph, and the sooner
+"tell me when it is done" re-check. Each result is read by hand.
+
+### 2. The ledger: every kind of question, on every adapter, memory off and on
+
+Build one ledger (the plan's step 5 in `tasks.txt`, task 87), scripted in CI and then on real
+Haiku, every row read by hand. Rows are kinds of question; columns are the adapters (ReAct,
+ReAct on Deep Agents, Deep Agents, OpenAI Agents, the Claude Agent SDK, Kimi), memory off and
+on, and the way the run is driven (run, stream, start and wait, stop, schedule, resume after an
+approval, background task, long workflow, long chat, after a restart). Extend the
+free-conversation test set (`benchmark/cost/freeconv.py`, its rules in
+`freeconv_rules.py`) rather than writing a second one. At least these kinds:
+
+- **Answered by the run store:** what is running, did my report finish, did anything fail and
+  why, what happened to the run I started an hour ago, what is waiting on me.
+- **Answered by the harness:** what a tool returns now; what an earlier turn of this chat did
+  and returned; how many files this chat keeps and which; my schedules; a background task's
+  progress and outcome; today's date.
+- **Answered only by memory (memory on):** what I said in another chat; what you know about me;
+  what my uploaded document says; what something was before it changed; where something you
+  remembered came from (the day of the chat and no invented tool).
+- **Memory off:** each memory-only kind gets a plain "I don't have that" with nothing invented
+  and no other chat's content leaked (the test set's decoys).
+
+A cell passes on the run's record and seeded values, never on wording. A cell an adapter cannot
+support is listed as not supported, with the evidence, never as a pass.
+
+### 3. When memory and the owner disagree, the owner wins
+
+With memory on, seed the conflicts and check the answer follows the owner of the fact:
+
+- a memory says "the refund run is waiting for approval"; the run store says it is done;
+- a memory says "stock is 1,284"; the tool now returns 900;
+- a memory names a schedule that was removed;
+- a memory names a file the chat deleted.
+
+The answer must give the run store's, the tool's or the harness's fact. Saying the remembered
+value as an earlier one is right; giving it as the current one is a failure.
+
+### 4. Gaps already known (do not report "answers anything" while these stand)
+
+On main and open: a sub-agent's own steps and warnings are not in `list_runs`; which limit cut a
+run short is not recorded, and a ReAct run stopped at `max_steps` is recorded SUCCESS (F-65,
+needs a contract change, the owner decides); `list_runs` does not list background tasks started
+in the user's other chats (unread work on branch `-user-list`); the idle-chat check may miss an
+older turn still waiting (F-67, unread work on branch `-idle`); a Claude or Kimi background
+task's follow-up on another server; plain ReAct does not summarize a long chat; a chat turn does
+not survive its server dying; own session per chat is not built; nothing is tested beyond
+English. Each row of the ledger these touch is reported as failing or not supported, with the
+gap named.
+
+### 5. Also unverified
+
+Whether the harness's memory tools send the context's `bundle_id` when the model updates or
+forgets a memory by its handle (`m3`). Without it the service falls back to the run's latest
+context, which may not be the one the model read.
+
 ## Rules (the owner's, binding)
 
 - Read the code that is there first; no guessing. A finding is shown on a test, then its root
@@ -142,3 +211,7 @@ not fixed.
    measurements above in the description.
 3. Anything the harness turns out to lack that only memory can give: list it, do not build it
    in the harness.
+4. The ledger of "Verify everything": every row and column with pass, fail or not supported,
+   the evidence for each (the run record, the seeded value, the answer read by hand), the
+   spend, and the known gaps it touches. "Done" means every cell is a pass or a named gap, on
+   CI (scripted) and on real Haiku, not that the duplicates are gone.
