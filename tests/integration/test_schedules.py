@@ -1202,6 +1202,81 @@ async def test_wait_then_continue_fires_once_in_the_chat_and_ends_itself() -> No
         assert record.thread_id == THREAD and not local(h)._schedules
 
 
+@tool(side_effects="write")
+def refund(amount: int) -> str:
+    """Refund an amount."""
+    return f"refunded {amount}"
+
+
+class OneOff:
+    """In chat: "refund it in a minute" (``in_minutes``), or lists the user's schedules; its
+    fired run refunds, a write nobody allowed it, so it waits on the user."""
+
+    async def __call__(self, input: str, agent: Runtime) -> Any:
+        if input.startswith("Scheduled task:"):
+            return text_of(await agent.tools.call("refund", amount=3))
+        if input == "list":
+            return text_of(await agent.tools.call("list_schedules"))
+        args = {"task": "refund order 7", "in_minutes": 1}
+        return text_of(await agent.tools.call("schedule_task", **args))
+
+
+@pytest.mark.parametrize("answered", [True, False])
+async def test_a_one_time_schedule_that_fired_offers_no_next_run_and_never_fires_again(
+    answered: bool,
+) -> None:
+    """ "Refund it in a minute": once its one run has fired, the schedule offers no coming
+    run — never the same minute next year, which is all its cron (it has no year) says after
+    that minute — and no later tick starts a second run, whether the user answers its wait
+    (the run ends it) or nobody does (the store ends the wait)."""
+    async with Harness(config=Settings()) as h:
+        agent = arm(h.wrap(OneOff(), id="desk"), [refund])
+        made = await agent.run("refund order 7 in a minute", user="ada", thread=THREAD)
+        assert made.status is RunStatus.SUCCESS and "Scheduled" in str(made.answer), made
+        sid = only(h).schedule_id  # its unapproved write waits for the user, as they can pick
+        schedule = await local(h).schedules.update(
+            sid, ScheduleUpdate(metadata={UNAPPROVED: "wait"})
+        )
+        assert schedule.next_fire_at is not None
+        fired = await local(h).schedules.fire(schedule.schedule_id, at=schedule.next_fire_at)
+        assert await h.worker([agent]).run_once() is True
+        waits = await h.runs.get(fired.run_id)
+        assert waits is not None and waits.status is RunStatus.PAUSED and waits.awaiting, waits
+        listed = await agent.run("list", user="ada", thread=THREAD)
+        assert '"runs": null' in str(listed.answer), listed.answer  # no coming run
+        assert str(schedule.next_fire_at.year + 1) not in str(listed.answer), listed.answer
+        if answered:
+            await agent.resume(waits.awaiting.interrupt_id, "approve", reviewer="ada")
+            assert await h.worker([agent]).run_once() is True
+            done = await h.runs.get(fired.run_id)
+            assert done is not None and done.status is RunStatus.SUCCESS, done
+            assert not local(h)._schedules  # ended by its run
+        else:
+            deadline = waits.awaiting.deadline
+            assert deadline is not None, waits.awaiting  # a wait nobody answers ends
+            local(h)._expire_interrupts(deadline + timedelta(minutes=1))
+        local(h)._fire_due(schedule.next_fire_at + timedelta(days=366))  # a year on
+        assert await h.worker([agent]).run_once() is False  # no second run
+
+
+async def test_a_one_time_schedule_cancelled_after_it_fired_leaves_its_run_to_work() -> None:
+    """The user cancels "remind me in a minute" just as it fires: its run, queued already,
+    does its task, and finds nothing left to end."""
+    chat = Chat()
+    async with Harness(config=Settings()) as h:
+        agent = h.wrap(chat, id="desk")
+        await said(agent, chat, "ada", ("schedule_task", {"task": "remind me", "in_minutes": 1}))
+        sid = only(h).schedule_id
+        fired = await h.runs.schedules.fire(sid)
+        await said(agent, chat, "ada", ("cancel_schedule", {"id": sid}))
+        assert not local(h)._schedules
+        chat.fired.append("reminder")
+        assert await h.worker([agent]).run_once() is True
+        record = await h.runs.get(fired.run_id)
+        assert record is not None and record.status is RunStatus.SUCCESS, record
+        assert record.output == "reminder"
+
+
 async def test_agent_runs_own_floor_is_the_least_when_it_is_the_longer_one(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:

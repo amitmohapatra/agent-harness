@@ -227,6 +227,18 @@ Needs `trellis-memory` 0.6.18 or later (the dependency's floor is raised).
   the skills on the harness; a Deep Agent whose skills middleware reads only skills of its own
   is refused at `h.wrap(skills=)` (warned of, given the harness's), naming how to read both.
 
+### Fixed: a one-time schedule that fired offers no run a year later
+
+- **A one-time schedule (`once`, `in_minutes`) is switched off as its run starts**
+  (`schedules.stale`). Its cron names no year, so once it fired the run store (`LocalRuns` and
+  agent-runs alike) kept it on with its next fire the same minute next year: `list_schedules`
+  offered that as a coming run while its run worked or waited on a person, and a run that
+  never ended it (a wait nobody answered, a cancel) left it to fire again a year on. A run
+  that succeeds still deletes it, and one that fails still leaves it paused, said.
+- **A test that a harness tool declared a write asks the same on six targets** (`ReAct`,
+  `ReAct` on Deep Agents, a Deep Agents graph, OpenAI Agents, Claude, Kimi): each write once
+  for the conversation, the irreversible one each call.
+
 ### Changed: memory is read entry by entry, a question about the wrong person is declined, and an agent searching on demand is told the same
 
 - **Answering from memory reads first:** the model goes through every entry that bears on

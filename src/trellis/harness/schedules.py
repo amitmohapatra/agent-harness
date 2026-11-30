@@ -14,7 +14,9 @@ built-in tools every adapter gets while the run store can schedule (off: ``witho
   hold. Such a run is not delivered: its output is ``NO_REPORT``, it is not written to the
   conversation, and the thread stream leaves it out. A condition that still holds is reported
   once: the next runs are quiet until it stops holding (:data:`REPORTED`, in the schedule's
-  metadata). ``once=True`` deletes the schedule after its run.
+  metadata). ``once=True`` deletes the schedule after its run, switched off while that run
+  works or waits (its cron names no year: the store's next fire of it is the same minute next
+  year).
 * The user's zone: the one the model names, else the one their app sends
   (``forwardedProps.timezone``, ``frontend.py``), else UTC. Every run reads the time now in
   it in ``schedule_task``'s description (:func:`now_said`), so "tomorrow at 9" has a date;
@@ -42,6 +44,7 @@ built-in tools every adapter gets while the run store can schedule (off: ``witho
 
 from __future__ import annotations
 
+import contextlib
 import dataclasses
 import json
 import logging
@@ -444,12 +447,18 @@ async def stale(runtime: Runtime) -> str | None:
     (``TRELLIS_SCHEDULE_EXPIRE_DAYS``) is paused until they keep it, and this run asks them, in
     its model's words and their language (handoff 2.6), after doing its task
     (:func:`expiring`): the user keeps it in chat (``update_schedule``, which renews it) or
-    cancels it. What a run that does nothing else answers (:func:`_unanswered`), else
-    ``None``."""
+    cancels it. A one-time schedule's run switches it off: nothing fires it again. What a run
+    that does nothing else answers (:func:`_unanswered`), else ``None``."""
     fired = runtime.scheduled
     if fired is None:
         return None
-    if (said := await _unanswered(runtime, fired)) is not None or fired.touched is None:
+    said = await _unanswered(runtime, fired)
+    if said is None and fired.once:  # its one run: after it, its cron (no year) says next year
+        with contextlib.suppress(NotFoundError):  # cancelled meanwhile
+            await runtime.agent.harness.runs.schedules.update(
+                fired.schedule_id, ScheduleUpdate(enabled=False), tenant=runtime.tenant
+            )
+    if said is not None or fired.touched is None:
         return said
     days = int((await limits(runtime)).expire_days or 0)
     if datetime.now(UTC) - fired.touched < timedelta(days=days):
