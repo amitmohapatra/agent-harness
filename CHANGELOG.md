@@ -361,6 +361,34 @@ service's status line ("Evidence status (long-term memory): INCOMPLETE"), and th
 added its own note saying the same in words, with what to do. The note stays; the service's
 line is left out of the prompt when the note says it.
 
+### Fixed: an earlier turn's values are said as what the harness knows, and a skill is not one that changes
+
+A 24-step count ran in one turn (`load_skill`, then the count's tools); the next turn asked only
+which tools it had called and how many steps there were. `ReAct` and `ReAct` on Deep Agents
+answered that right, then said, unasked, that their earlier answer reported out-of-date values
+as current (real Haiku, memory off, 4 answers of 4 over two runs): the line sent with the
+question said those values "are out of date ... never answer with an earlier one". In the same
+run a turn asked to say when a job started the turn before was done: the model started it again,
+told by the mark to call the tool again. The harness knows neither: it knows the values are from
+an earlier turn, were current when fetched, and come from a tool whose values can change. The
+line now says that, and how a current value is got ("The values bin_count returned in earlier
+turns were current when fetched and may have changed since: for a current value, call the tool
+again.", `snapshots.NOTE`); the mark on such a result in a thread the framework keeps says what
+is known and asks for no call (`snapshots.EARLIER`), and the tool stays offered. In those runs the mark was memory's replay stamp, which the run
+store's replay uses too (`snapshots.STALE`: "[out of date: call bin_count again for the current
+value]"); it now says the same as the others ("[bin_count's result from an earlier turn: current
+when fetched; it may have changed since]"), and `EARLIER` is the same words. `list_skills` and `load_skill` (a run
+reads the skills it pinned), `ask_user` (what the user answered) and `read_file` and
+`query_result` reading a kept result declared nothing, so they were live: they now declare
+`freshness="static"`, and their earlier results are sent as they were and named in no line. A
+run whose earlier turns the harness replays (memory's window, the run store's) was marked a
+second time in the request: a failed call's replayed result, which the replay rightly left, was
+marked and named in a second line; the replay alone marks and names them now. A turn after no
+live result is sent what it was before. Measured on real Haiku, the four freshness cases
+(`ReAct`, 9 scored turns a run, every wrong turn read): the line without "call the tool again"
+answered "which has more right now" from the earlier counts in 1 of 4 runs (4 of 6 with no
+per-result mark); with it, in 0 of 8, as the words before did (0 of 6).
+
 ### Fixed: a scheduled run's task and a harness notification are not the person's words to memory
 
 A scheduled run's task, said again each time it fires with nobody present, and a notification

@@ -66,7 +66,7 @@ from tests.support.journals import journal_of
 from tests.support.openapi import runs_contract
 from trellis import Harness, ReAct, Runtime, Settings, middleware, tool
 from trellis.contracts import ConfigurationError, RunEventType, RunOutcome, RunRecord, RunStatus
-from trellis.harness import background, conversation, pipeline
+from trellis.harness import background, conversation, pipeline, snapshots
 from trellis.harness.adapters.langgraph import LangGraphAdapter, bound_tools, notified
 from trellis.harness.agent import Agent
 from trellis.harness.agui import threads as threads_module
@@ -649,7 +649,7 @@ async def test_a_with_memory_the_start_in_the_history_is_not_marked_out_of_date(
     await say(agent, "are you sure?")
     kept = tool_results(model.seen[4])
     assert kept[0] == started and len(server.runs) == 1
-    assert kept[1].startswith("[out of date: call check_async_task again for the current value]")
+    assert kept[1].startswith(snapshots.STALE.format(tool="check_async_task"))
     # and the context's note on out-of-date values names the check alone
     assert "The values check_async_task returned in earlier turns" in str(model.seen[4])
 
