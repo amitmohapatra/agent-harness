@@ -5,6 +5,15 @@ tested with are in [docs/versioning.md](docs/versioning.md).
 
 ## 0.7.0 — any provider: one route strategy, an auth strategy, a model's profile (unreleased)
 
+### Fixed: a Claude chat's session is found behind other users' turns of a chat named the same
+
+A Claude chat's turn on a server that kept no session of it resumes the session its last turn
+ended in, and a server whose kept session another server's turn went past leaves it. Both
+looked at one page of every user's runs of the chat's name: a page of other users' newer turns
+hid the user's last turn (a new session, though the store kept the old one), or the user's own
+turn served elsewhere (the stale session answered). Both list the user's runs alone now
+(`user=`).
+
 ### Fixed: other users' chats of the same name no longer hide a user's earlier turns or waiting question
 
 A chat's name is its user's own, but the conversation's earlier turns, what waits on a person

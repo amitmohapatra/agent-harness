@@ -574,7 +574,11 @@ async def _last_turns_session(
     runs, tenant = agent.harness.runs, identity.tenant
     try:
         async for summary in runs.iterate(
-            thread_id=identity.thread, agent_id=identity.agent_id, tenant=tenant, max_pages=1
+            thread_id=identity.thread,
+            agent_id=identity.agent_id,
+            user=identity.user,  # the user's own: a thread's name is theirs
+            tenant=tenant,
+            max_pages=1,
         ):
             if summary.run_id == identity.run_id or summary.status is RunStatus.QUEUED:
                 continue
@@ -614,7 +618,11 @@ async def _served_elsewhere(agent: Agent, identity: Identity, mine: str, asked: 
     if served is None:
         return False
     async for summary in runs.iterate(
-        thread_id=identity.thread, agent_id=identity.agent_id, tenant=tenant, max_pages=1
+        thread_id=identity.thread,
+        agent_id=identity.agent_id,
+        user=identity.user,  # the user's own: others' turns on a thread named alike never end it
+        tenant=tenant,
+        max_pages=1,
     ):
         if summary.run_id == mine:
             break
