@@ -50,6 +50,17 @@ not counted as kept. A run that starts in a chat of 5,000 files reads 20 records
   sub-agent called as a tool still sees its message only. The tool's description, which told
   the model the follow-up sees its message alone, now says it sees what the task did so far.
 
+### Fixed: a long plain ReAct chat keeps the newest older turns that fit
+
+A plain `ReAct` (no backend: `FitWindow` leaves the older turns out) in a long chat on one
+graph thread was sent its current turn alone once the older turns' questions and answers
+together were over the window: on a 32,000-token window, from about turn 246 on, every request
+held one turn of a few hundred tokens, and a value said a few turns earlier was gone. With
+their tool calls and results left out and still not fitting, the older turns were all left out
+at once and stayed out (`FitWindow._turns`). They are still left out while the tools are
+fitted beside the latest turn, as before, and then the newest of them that fit the room left
+come back whole (`_newest_back`): the oldest are the ones left out.
+
 ### Fixed: closing the harness while memory writes wait no longer raises `KeyError`
 
 - **A write worker told to stop takes no other write** (F-32). With the memory service
