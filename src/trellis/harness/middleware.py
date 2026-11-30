@@ -3298,7 +3298,9 @@ class FitWindow(AgentMiddleware):
         request: ModelRequest[Any],
         handler: Callable[[ModelRequest[Any]], Awaitable[ModelResponse[Any]]],
     ) -> ModelResponse[Any]:
-        request = todos_shown(request)
+        shown, summarized = self._sent(request)
+        told = todos_shown(shown)  # no write_todos call in what the model is sent
+        request = request if told is shown else _in_place(told, summarized)
         budget = self._budget(request)
         if budget is None:
             return await self._learning(request, handler)
@@ -3348,21 +3350,23 @@ class FitWindow(AgentMiddleware):
         log.info("the model's server said its window is %s tokens: fitted to it", limit)
         return await handler(self._within(request, budget, refit=True)[0])
 
+    def _sent(self, request: ModelRequest[Any]) -> tuple[ModelRequest[Any], list[AnyMessage]]:
+        """What the model is sent of ``request``, and the messages it is not: with a
+        summarization after it (``turns=False``), its summary in the place of the messages it
+        summarized (:func:`_summarized`), which the state still keeps."""
+        return (request, []) if self.turns else _summarized(request)
+
     def _within(
         self, request: ModelRequest[Any], budget: int, *, refit: bool = False
     ) -> tuple[ModelRequest[Any], int]:
         """The request fitted to ``budget`` (counted tokens), and its count — of what the model
-        is sent: with a summarization after it (``turns=False``), its summary in the place of
-        the messages it summarized (:func:`_summarized`), which the state still keeps."""
-        shown, summarized = (request, []) if self.turns else _summarized(request)
+        is sent (:meth:`_sent`)."""
+        shown, summarized = self._sent(request)
         size = _size(shown)
         if size <= budget:
             return request, size
         fitted = self._fitted(shown, budget, refit=refit)
-        size = _size(fitted)
-        if summarized:  # every message where it was: the summarization cuts at its index
-            fitted = fitted.override(messages=[*summarized, *fitted.messages[1:]])
-        return fitted, size
+        return _in_place(fitted, summarized), _size(fitted)
 
     def _budget(self, request: ModelRequest[Any], said_now: int | None = None) -> int | None:
         """What the request may hold: the window's share (:data:`FIT_SHARE`), and no more than
@@ -3549,6 +3553,13 @@ def _summarized(request: ModelRequest[Any]) -> tuple[ModelRequest[Any], list[Any
     if not sent or not _summary(sent[0]):  # no summary, or one Deep Agents does not apply
         return request, []
     return request.override(messages=sent), messages[: len(messages) - len(sent) + 1]
+
+
+def _in_place(sent: ModelRequest[Any], summarized: list[AnyMessage]) -> ModelRequest[Any]:
+    """``sent`` (:func:`_summarized`'s, made smaller or told more) with the messages its
+    summary stands for back in its place: every message where it was, for the summarization
+    after it to cut at its index; ``sent`` itself when there are none."""
+    return sent.override(messages=[*summarized, *sent.messages[1:]]) if summarized else sent
 
 
 def _size(request: ModelRequest[Any]) -> int:

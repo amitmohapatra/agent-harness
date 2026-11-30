@@ -21,6 +21,20 @@ another server's follow-up went past leaves it, and resumes the session as the r
 it (Claude) or starts a new one, given the task's turns (Kimi, whose sessions stay on their own
 machine).
 
+### Fixed: on ReAct with a backend, a todo list whose call was summarized is said again
+
+On `ReAct(..., backend=...)` (Deep Agents' summarization on), once the turn that wrote the todo
+list (`write_todos`) was summarized, the model was sent neither the call nor the list. When no
+`write_todos` call is in a request, `FitWindow` says the list the graph's state keeps at the
+start of the latest question (`middleware.todos_shown`), but it looked for the call in the
+state's messages, and Deep Agents keeps the turns it summarized there and sends its summary in
+their place. It now looks in what the model is sent, as `FitWindow` counts it (the summary in
+the place of the messages it summarized: `middleware._summarized`, the entry "a long chat on
+ReAct with a backend keeps its tools' descriptions whole" below), and says the list there;
+every message stays where it was, for the summarization to cut at its index. Plain `ReAct` and
+a graph of your own with `middleware()` (its summarization runs before `FitWindow`) are
+unchanged.
+
 ### Changed: `list_runs` asks the run store for the user's own runs, and lists their background tasks
 
 `list_runs` listed every run of the agent and read each to keep the user's, at most 200 a call,
