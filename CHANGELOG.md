@@ -5,6 +5,22 @@ tested with are in [docs/versioning.md](docs/versioning.md).
 
 ## 0.7.0 — any provider: one route strategy, an auth strategy, a model's profile (unreleased)
 
+### Fixed: a Claude or Kimi background task's follow-up on another server goes on in the task's session
+
+A `ReAct` chat whose background task's sub-agent is Claude Code sent the task new instructions
+(`update_async_task`) from a turn on another server than the one that ran the task's turn: the
+follow-up did not resume the task's session (the run store keeps it past the turn's end) and
+started a new one. And a follow-up back on the first server, after one on the other, was
+answered by the session the first server kept, which never saw the other follow-up — on Kimi
+Code too. Both session lookups (`pipeline._last_turns_session`, `pipeline._served_elsewhere`)
+left out every child run, and every run of a task is a child run of a chat turn. They now take
+a conversation's turns by the one rule the earlier turns' replay takes
+(`conversation.a_turn`): a run of no parent, or a background task's. A Claude task's follow-up
+on any server resumes the session the task's last turn ended in; a server whose kept session
+another server's follow-up went past leaves it, and resumes the session as the run store keeps
+it (Claude) or starts a new one, given the task's turns (Kimi, whose sessions stay on their own
+machine).
+
 ### Changed: `list_runs` asks the run store for the user's own runs, and lists their background tasks
 
 `list_runs` listed every run of the agent and read each to keep the user's, at most 200 a call,

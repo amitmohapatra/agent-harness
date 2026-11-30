@@ -28,6 +28,7 @@ def _turn(run_id: str, **changes: Any) -> SimpleNamespace:
         "run_id": run_id,
         "status": RunStatus.SUCCESS,
         "parent_run_id": None,
+        "metadata": {},
         "user_id": "ada",
         "created_at": ASKED - timedelta(minutes=1),
         "checkpoint": {"kept": Journal(session="s1", transcripts={"s1": TRANSCRIPT})},
