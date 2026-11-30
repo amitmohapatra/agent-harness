@@ -186,6 +186,60 @@ async def test_a_new_message_to_a_thread_whose_run_waits_on_approval_is_told_so(
     assert WAITS not in json.dumps(model.requests[count])
 
 
+async def test_other_users_waiting_turns_in_a_chat_of_the_same_name_hide_none_of_this_users(
+    harness: Harness,
+) -> None:
+    """A chat's name is its user's own: a page of other users' newer turns waiting in chats of
+    the same name (a shared "default") does not hide this user's waiting turn from the line —
+    it lists this user's paused runs alone (``RunStore.iterate(user=)``). Listed by agent and
+    name only, their page was all the line looked at."""
+    contexts: list[str] = []
+
+    async def work(input: str, agent: Runtime) -> str:
+        if input == "pay":
+            return str(await agent.tools.call("pay", amount=5))
+        contexts.append(str(agent.context))
+        return "ok"
+
+    agent = arm(harness.wrap(work, id="shared-name"), [pay])
+    first = await agent.run("pay", user="ada", thread=THREAD)
+    assert first.status is RunStatus.PAUSED, first
+    for n in range(conversation.EARLIER_PAGE):
+        other = await agent.run("pay", user=f"user-{n}", thread=THREAD)
+        assert other.status is RunStatus.PAUSED, other
+    await agent.run("is it done?", user="ada", thread=THREAD)
+    assert contexts[-1].count(WAITS) == 1, contexts[-1]
+
+
+async def test_a_conversations_approvals_are_looked_up_in_this_users_runs_alone() -> None:
+    """What a person allowed for the conversation is looked up in its runs — this user's of
+    the chat's name alone: other users' chats of the same name are never read for it (each
+    was, a read a run, every time a call asked)."""
+
+    class Counted(LocalRuns):
+        def __init__(self) -> None:
+            super().__init__()
+            self.got: list[str] = []
+
+        async def get(self, run_id: str, *, tenant: str | None = None) -> Any:
+            self.got.append(run_id)
+            return await super().get(run_id, tenant=tenant)
+
+    async def work(input: str, agent: Runtime) -> str:
+        return str(await agent.tools.call("pay", amount=5))
+
+    runs = Counted()
+    async with Harness(config=Settings(), runs=runs) as h:
+        agent = arm(h.wrap(work, id="allowed"), [pay])
+        others = {
+            (await agent.run("pay", user=f"user-{n}", thread=THREAD)).run_id for n in range(5)
+        }
+        runs.got.clear()
+        mine = await agent.run("pay", user="ada", thread=THREAD)
+    assert mine.status is RunStatus.PAUSED, mine
+    assert not others & set(runs.got), sorted(others & set(runs.got))
+
+
 async def test_the_waiting_line_is_said_once_and_a_store_that_cannot_say_says_nothing(
     harness: Harness, monkeypatch: pytest.MonkeyPatch
 ) -> None:

@@ -44,7 +44,7 @@ from trellis.harness.agent import Agent
 from trellis.harness.agui.events import AGUIEventType
 from trellis.harness.agui.translate import translate
 from trellis.harness.bounded import LRU
-from trellis.harness.conversation import EARLIER_PAGE, ENDED, _batches, earlier
+from trellis.harness.conversation import EARLIER_PAGE, EARLIER_PAGES, ENDED, _batches, earlier
 from trellis.harness.identity import conversation_key
 from trellis.harness.line import Followers, Line
 from trellis.harness.runlog import RunLog
@@ -416,8 +416,8 @@ class Counted(LocalRuns):
     """The in-process store, counting the reads a line makes: ``get`` by run, ``resolutions``
     by run."""
 
-    def __init__(self) -> None:
-        super().__init__()
+    def __init__(self, **given: Any) -> None:
+        super().__init__(**given)
         self.got: list[str] = []
         self.answers_read: list[str] = []
 
@@ -590,6 +590,28 @@ async def test_a_server_that_read_none_of_a_chats_turns_reads_them_together() ->
     read = [run_id for run_id in runs.got if run_id in {t.run_id for t in turns}]
     assert sorted(read) == sorted(t.run_id for t in turns)  # each once
     assert runs.most > 1, runs.most
+    await runs.aclose()
+
+
+async def test_other_users_chats_of_the_same_name_hide_none_of_this_users_turns() -> None:
+    """A chat's name is its user's own: other users' chats of the same name (a shared
+    "default"), however many turns they hold, are neither read nor in the way of this user's
+    earlier turns — the replay lists this user's runs alone (``RunStore.iterate(user=)``).
+    Listed by agent and name only, a thousand newer turns of others filled the listing's
+    bound: this user's turn was not replayed, and each of theirs was read for nothing."""
+    runs = Counted(keep_finished=2 * EARLIER_PAGE * EARLIER_PAGES)  # every run kept here
+    log: Log = []
+    async with Harness(config=Settings(), runs=runs) as h:
+        agent = chat(h, log, {})
+        await agent.run("q0", user="ada", thread=THREAD)
+        others = set()
+        for n in range(EARLIER_PAGE * EARLIER_PAGES):
+            other = await runs.start(turn_of(f"user-{n}"))
+            others.add((await runs.finish(other.run_id, RunStatus.SUCCESS)).run_id)
+        runs.got.clear()
+        await agent.run("next", user="ada", thread=THREAD)
+    assert log[-2] == ("start", "next", ["q0", "re: q0"])
+    assert not others & set(runs.got), len(others & set(runs.got))
     await runs.aclose()
 
 
