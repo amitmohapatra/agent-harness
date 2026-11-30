@@ -5,6 +5,29 @@ tested with are in [docs/versioning.md](docs/versioning.md).
 
 ## 0.7.0 — any provider: one route strategy, an auth strategy, a model's profile (unreleased)
 
+### Fixed: the overhead benchmark no longer fails on a moment of a shared runner slowed
+
+`make bench` failed main's CI twice on 30 November with nothing changed (runs 999 and 1008):
+a p95 of 0.62 ms scaled to 0.996 against 0.568, and a run measured again at 1.002 against
+0.571. Each case was timed in one stretch of 500 calls, so a job beside it slowing the CPU for
+a moment (more than 25 of the calls) made that case's p95; the reference workload, timed
+before and after the cases, did not see the same moments. `measure` now times the cases and
+the reference in five rounds, taking turns within each, and each percentile is the median of
+its rounds: a slowed stretch lands in one round and is left out, while a case slowed every
+time still fails. Each case is timed 1,000 times, not 500 (`make bench` takes about 12 s, not
+6). The new test slows 8% of a call's calls in a row to 4.0 ms: not a regression in rounds,
+one when the same calls are timed in one stretch (asserted in the test), and the test fails
+for a one-stretch, a pooled and a mean-of-rounds `measure`; a call slowed every time is one.
+
+The check that a run doing twice its work is caught asserted that the p50 was the first
+percentile past the bound. Two runs back to back cost about 1.9 times one (the second runs
+warm), near the 1.75 bound, and the check failed with the p95 past it and the doubling caught:
+on main's measure the doubled p50 stayed under the bound in 2 of 15 runs on a quiet machine.
+It now asserts what the gate asserts, a percentile past the bound. The whole file passed 30 of
+30 runs (15 quiet, 15 with four noisy processes beside it on a 4-core machine); main's
+benchmark failed 8 of 32 such noisy runs. The baseline, the 1.75 bound and the 0.5 ms floor
+are unchanged.
+
 ### Fixed: a long chat on ReAct with a backend keeps its tools' descriptions whole
 
 On `ReAct(..., backend=...)` (Deep Agents' summarization on), a long chat on one graph thread
