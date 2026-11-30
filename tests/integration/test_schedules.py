@@ -1292,9 +1292,10 @@ async def due_run(h: Harness, agent: Any, sid: str) -> RunRecord:
 
 async def test_tell_me_when_it_is_done_is_checked_again_until_it_holds_then_told_once() -> None:
     """ "Tell me when the reconciliation is done": a one-time check with a condition whose run
-    finds it not done (NO_REPORT) is not spent: it is checked again at the least time between
-    runs the limits allow, listed as active with that next check, and the run that finds it
-    done is delivered once and ends the schedule. The tool says so, never "a one-time check"."""
+    finds it not done (NO_REPORT) is not spent: it is checked again as long on as it has waited
+    since it was set (never past the least time between runs the limits allow), listed as
+    active with that next check, and the run that finds it done is delivered once and ends the
+    schedule. The tool says so, never "a one-time check"."""
     chat = Chat()
     async with Harness(config=Settings(schedule_min_interval=1800)) as h:
         agent = h.wrap(chat, id="desk")
@@ -1305,26 +1306,85 @@ async def test_tell_me_when_it_is_done_is_checked_again_until_it_holds_then_told
             "in_minutes": 15,
         }
         made = await said(agent, chat, "ada", ("schedule_task", args))
-        assert "checked again every 30 minutes until it holds" in made, made
+        assert "checked again, soon at first and then every 30 minutes, until it holds" in made
         sid = only(h).schedule_id
         first = only(h).next_fire_at
+        waited = first - datetime.fromisoformat(only(h).metadata[TOUCHED])
         chat.fired.append(NO_REPORT)
         quiet = await due_run(h, agent, sid)
         assert quiet.status is RunStatus.SUCCESS and quiet.output == NO_REPORT
         assert sid in local(h)._schedules, "spent in silence"
         schedule = local(h)._schedules[sid]
         assert schedule.enabled is True and schedule.next_fire_at is not None
-        assert schedule.next_fire_at == first + timedelta(minutes=30)  # the least time on
+        # as long again as it waited (about 15 minutes, up to the next whole minute)
+        assert first + waited <= schedule.next_fire_at < first + waited + timedelta(minutes=1)
+        second = schedule.next_fire_at
         listed = await said(agent, chat, "ada", ("list_schedules", {}))
         assert '"status": "active"' in listed and '"runs": null' not in listed, listed
-        chat.fired.append(NO_REPORT)  # still running: again, at the same pace
+        chat.fired.append(NO_REPORT)  # still running: it has waited over 30 minutes, the pace
         assert (await due_run(h, agent, sid)).output == NO_REPORT and sid in local(h)._schedules
+        assert local(h)._schedules[sid].next_fire_at == second + timedelta(minutes=30)
         chat.fired.append("J-3993 finished: counts match, variance 0 (ref REC-77).")
         told = await due_run(h, agent, sid)
         assert told.output.startswith("J-3993 finished"), told
         assert not local(h)._schedules  # told once, then it ends
         local(h)._fire_due(datetime.now(UTC) + timedelta(days=366))
         assert await h.worker([agent]).run_once() is False
+
+
+@pytest.mark.parametrize(
+    ("pace", "set_before", "waits"),
+    [
+        (3600, 3, 3),  # set 3 minutes before its check: checked again 3 minutes on, not an hour
+        (3600, 0, 1),  # never under a minute
+        (1800, 180, 30),  # waited past the pace: the pace
+        (1800, 30, 30),  # exactly the pace
+    ],
+)
+async def test_a_check_again_waits_as_long_again_as_it_has_waited(
+    pace: int, set_before: int, waits: int
+) -> None:
+    """A check that does not hold is checked again as long on as it has waited since it was
+    set or last changed by the user: never under a minute, never past the least time between
+    runs (the pace). So a job that ends three minutes on is not told an hour later."""
+    chat = Chat()
+    async with Harness(config=Settings(schedule_min_interval=pace)) as h:
+        agent = h.wrap(chat, id="desk")
+        args = {"task": "Check job J-1", "condition": "J-1 done", "in_minutes": 1}
+        await said(agent, chat, "ada", ("schedule_task", args))
+        sid, first = only(h).schedule_id, only(h).next_fire_at
+        touched = (first - timedelta(minutes=set_before)).isoformat()
+        await local(h).schedules.update(sid, ScheduleUpdate(metadata={TOUCHED: touched}))
+        chat.fired.append(NO_REPORT)
+        assert (await due_run(h, agent, sid)).output == NO_REPORT
+        assert local(h)._schedules[sid].next_fire_at == first + timedelta(minutes=waits)
+
+
+@pytest.mark.parametrize(("ends_after", "last"), [(11, True), (12, False)])
+async def test_the_last_check_is_the_one_whose_growing_wait_reaches_its_end(
+    ends_after: int, last: bool
+) -> None:
+    """Set 10 minutes before its check, its next check is 10 minutes on (a minute more for the
+    minute it is rounded up to): an end 11 minutes on makes this check the last; an end 12
+    minutes on leaves one more check before it, 10 minutes on."""
+    chat = Chat()
+    async with Harness(config=Settings(schedule_min_interval=1800)) as h:
+        agent = h.wrap(chat, id="desk")
+        args = {"task": "Check job J-1", "condition": "J-1 done", "in_minutes": 1}
+        await said(agent, chat, "ada", ("schedule_task", args))
+        sid, first = only(h).schedule_id, only(h).next_fire_at
+        touched = (first - timedelta(minutes=10)).isoformat()
+        ends = first + timedelta(minutes=ends_after)
+        await local(h).schedules.update(
+            sid, ScheduleUpdate(metadata={TOUCHED: touched}, end_at=ends)
+        )
+        chat.fired.append("J-1 is still running (40%)." if last else NO_REPORT)
+        await due_run(h, agent, sid)
+        assert ("last check" in chat.inputs[-1]) is last, chat.inputs[-1]
+        if last:
+            assert not local(h)._schedules
+        else:
+            assert local(h)._schedules[sid].next_fire_at == first + timedelta(minutes=10)
 
 
 @pytest.mark.parametrize("end", ["end_at", "expiry"])
@@ -1336,8 +1396,8 @@ async def test_a_check_again_that_reaches_its_end_says_what_it_found_and_stops(e
     async with Harness(config=Settings(schedule_min_interval=1800)) as h:
         agent = h.wrap(chat, id="desk")
         args: dict[str, Any] = {"task": "Check job J-1", "condition": "J-1 done", "in_minutes": 1}
-        if end == "end_at":
-            args["end_at"] = f"{datetime.now(UTC) + timedelta(minutes=20):%Y-%m-%dT%H:%M}"
+        if end == "end_at":  # within its first wait: as long again as since it was set
+            args["end_at"] = f"{datetime.now(UTC) + timedelta(minutes=3):%Y-%m-%dT%H:%M}"
         made = await said(agent, chat, "ada", ("schedule_task", args))
         assert "checked again" in made, made
         sid = only(h).schedule_id
@@ -1384,7 +1444,7 @@ async def test_a_check_again_with_no_touch_recorded_ends_at_its_end_at_alone(end
         if ends:
             args["end_at"] = f"{datetime.now(UTC) + timedelta(minutes=20):%Y-%m-%dT%H:%M}"
         await said(agent, chat, "ada", ("schedule_task", args))
-        sid = only(h).schedule_id
+        sid, first = only(h).schedule_id, only(h).next_fire_at
         await local(h).schedules.update(sid, ScheduleUpdate(metadata={TOUCHED: None}))
         chat.fired.append("J-1 is still running (40%)." if ends else NO_REPORT)
         run = await due_run(h, agent, sid)
@@ -1393,6 +1453,8 @@ async def test_a_check_again_with_no_touch_recorded_ends_at_its_end_at_alone(end
             assert run.output.startswith("J-1 is still running") and not local(h)._schedules
         else:
             assert run.output == NO_REPORT and local(h)._schedules[sid].enabled is True
+            # no start to count from: the pace, as before
+            assert local(h)._schedules[sid].next_fire_at == first + timedelta(minutes=30)
 
 
 async def test_a_repeating_condition_and_a_one_time_task_without_one_are_as_before() -> None:
@@ -1410,6 +1472,11 @@ async def test_a_repeating_condition_and_a_one_time_task_without_one_are_as_befo
         chat.fired.append(NO_REPORT)
         await due_run(h, agent, sid)
         assert local(h)._schedules[sid].cadence == "0 8 * * *"
+        for often in ("* * * * *", "*/20 * * * *"):  # its own cadence: the pace, as before
+            refused = await said(
+                agent, chat, "ada", ("schedule_task", {"task": "t", "when": often})
+            )
+            assert "more often than every 30 minutes" in refused, refused
         made = await said(agent, chat, "ada", ("schedule_task", {"task": "hi", "in_minutes": 5}))
         assert "checked again" not in made
         [once] = [s for s in local(h)._schedules.values() if s.schedule_id != sid]
