@@ -1440,3 +1440,17 @@ then restock (SKU-5463), then margin report (north); the refund run paused for a
   run left is in the handoff folder under armH/. Not restarted (credit).
 - The local integration run on the tree now on main ended: 2,849 passed, no failure (59 files
   that mention skills, Claude, ACP or Kimi; 29 min 35 s).
+
+## 30 Nov 07:20 UTC: the tree on main is green in CI
+
+- agent-harness#317's own CI run (46361795801, head e015637, the same tree as main 3bebd91):
+  checks, examples, 12 test shards, coverage, gates and BOTH matrix jobs green on 3.12 and 3.13
+  (matrix ended 07:09 and 07:17 UTC). This tree holds the seven fixes of #316 too.
+- Not read: main's own push run on 3bebd91 (46361809681) and #316's separate matrix run; both
+  test the same code.
+- Also since the handoff file was written: agent-runs#40 closed on the owner's word; memory PRs
+  113 and 114 are not open (114 merged, 113 closed unmerged, 15 Nov); the handoff file on main
+  still has those lines out of date, corrected on this branch only. The real-model run (armH)
+  was stopped at its time limit, half done, answers unread (its files are under armH/).
+- The session's container was reclaimed about 07:00 UTC: local worktrees and the scratchpad are
+  gone. Everything named in the handoff was pushed before that.
