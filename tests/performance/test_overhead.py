@@ -10,7 +10,10 @@ call is timed in this process's CPU time (``time.process_time``), not the wall c
 harness's in-process overhead is CPU work, and the wall clock of a runner shared with other
 jobs adds their time slices (a p95 of 4 ms for a run of 0.4). A job beside it still slows the
 CPU for a moment (caches, the core's clock), so the cases and the reference take turns in
-rounds and each percentile is the median of its rounds (:func:`measure`). The numbers are the
+rounds and each percentile is the median of its rounds (:func:`measure`). A process's code and
+data land at addresses of its own, which can time the reference fast against the harness's
+calls for the whole process, so the gate measures in :data:`PROCESSES` processes, one after
+another, and each figure is the median of theirs (:func:`regressions`). The numbers are the
 harness's own overhead (nothing configured: in-process runs, memory off), not a service's.
 Whether an *agent* got worse is Langfuse's question (experiments over datasets with its
 evaluators), not this benchmark's.
@@ -20,9 +23,12 @@ from __future__ import annotations
 
 import asyncio
 import json
+import os
 import statistics
+import subprocess
+import sys
 import time
-from collections.abc import Awaitable, Callable
+from collections.abc import Awaitable, Callable, Mapping, Sequence
 from pathlib import Path
 from typing import Any
 
@@ -36,6 +42,14 @@ ITERATIONS = 1000
 ROUNDS = 5
 #: Untimed calls before each call's turn in a round
 WARMUP = 10
+#: The processes the gate measures in, each figure the median of theirs: a process's code and
+#: data land at addresses of its own, and 2 of 20 processes on 30 November, nothing changed,
+#: timed the reference a fifth faster against the harness's calls and failed the gate alone.
+#: Resampled from those 20, a gate on one process failed 9.8% of the time, on 5 0.24%, on 7
+#: 0.03% (about 80 s, beside the test jobs' minutes)
+PROCESSES = 7
+#: Set in a process :func:`test_harness_overhead` started: the file it writes its measure to
+ONE_PROCESS = "TRELLIS_OVERHEAD_PROCESS"
 ROOT = Path(__file__).resolve().parents[2]
 OUT = ROOT / "build" / "benchmark-results.json"
 BASELINE = ROOT / "benchmark-results.json"
@@ -69,22 +83,36 @@ async def reference() -> None:
         await asyncio.sleep(0)
 
 
-def regressions(
-    results: dict[str, dict[str, float]],
-    machine: float,
-    baseline: dict[str, Any],
-) -> list[str]:
+def regressions(processes: Sequence[Mapping[str, Any]], baseline: Mapping[str, Any]) -> list[str]:
     """Each baseline case's p50 and p95 past :data:`MAX_REGRESSION` times the baseline's (and
-    past :data:`FLOOR_MS`), once scaled to the baseline's machine: ``machine`` is the
-    :func:`reference` median here, the baseline's own is ``baseline["reference"]``."""
-    scale = baseline["reference"]["p50"] / machine
+    past :data:`FLOOR_MS`): the median of the ``processes``' figures, each scaled to the
+    baseline's machine by its own process's :func:`reference` median (the baseline's own is
+    ``baseline["reference"]``). Each process is :func:`overhead`'s measure."""
+    scales = [baseline["reference"]["p50"] / each["reference"]["p50"] for each in processes]
+    said = ", ".join(f"{scale:.2f}" for scale in scales)
     found = []
     for case, was in baseline["results"].items():
         for p in ("p50", "p95"):
-            now = round(results[case][p] * scale, 4)
+            figures = [e["results"][case][p] * k for e, k in zip(processes, scales, strict=True)]
+            now = round(statistics.median(figures), 4)
             if now > max(was[p] * MAX_REGRESSION, FLOOR_MS):
-                found.append(f"{case} {p}: {now} ms vs {was[p]} ms (scaled by {scale:.2f})")
+                found.append(f"{case} {p}: {now} ms vs {was[p]} ms (scaled by {said})")
     return found
+
+
+def median_of(processes: Sequence[Mapping[str, Any]]) -> dict[str, Any]:
+    """The ``processes``' measures as one, each figure the median of theirs: what
+    ``benchmark-results.json`` is (``build/benchmark-results.json``, copied)."""
+    cases = processes[0]["results"]
+    return {
+        "reference": {"p50": round(statistics.median(e["reference"]["p50"] for e in processes), 4)},
+        "results": {
+            case: {
+                k: round(statistics.median(e["results"][case][k] for e in processes), 4) for k in ps
+            }
+            for case, ps in cases.items()
+        },
+    }
 
 
 def percentiles(samples: list[float]) -> dict[str, float]:
@@ -125,8 +153,8 @@ async def measure(
     }
 
 
-@pytest.mark.performance
-async def test_harness_overhead() -> None:
+async def overhead() -> dict[str, Any]:
+    """This process's measure: its :func:`reference` median and each case's percentiles."""
     async with Harness(config=Settings()) as h:
         plain = h.wrap(answer, id="plain")
         tooled = arm(h.wrap(with_tool, id="tooled"), [lookup])
@@ -152,11 +180,40 @@ async def test_harness_overhead() -> None:
                 "child_run": lambda: nested.run("a", user="u"),
             }
         )
-    machine = results.pop("reference")["p50"]
+    return {"reference": {"p50": results.pop("reference")["p50"]}, "results": results}
+
+
+def one_process(n: int) -> dict[str, Any]:
+    """The measure of a process of its own: this test, run by pytest (with the fixtures every
+    test has) and told to measure once (:data:`ONE_PROCESS`)."""
+    written = OUT.parent / f"benchmark-process-{n}.json"
+    written.unlink(missing_ok=True)  # what an earlier run left is not this one's
+    test = f"{__file__}::test_harness_overhead"
+    done = subprocess.run(
+        [sys.executable, "-m", "pytest", test, "-m", "performance", "-q", "-p", "no:cacheprovider"],
+        cwd=ROOT,
+        env={**os.environ, ONE_PROCESS: str(written)},
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert done.returncode == 0, done.stdout + done.stderr
+    return json.loads(written.read_text())
+
+
+@pytest.mark.performance
+def test_harness_overhead() -> None:
+    """Measured in :data:`PROCESSES` processes, one after another, each figure the median of
+    theirs (:func:`regressions`); a process this test started measures once and writes it
+    where :data:`ONE_PROCESS` says."""
     OUT.parent.mkdir(exist_ok=True)
-    report = {"iterations": ITERATIONS, "reference": {"p50": machine}, "results": results}
+    if written := os.environ.get(ONE_PROCESS):
+        Path(written).write_text(json.dumps(asyncio.run(overhead())))
+        return
+    processes = [one_process(n) for n in range(PROCESSES)]
+    report = {"iterations": ITERATIONS, **median_of(processes), "processes": processes}
     OUT.write_text(json.dumps(report, indent=2) + "\n")
-    found = regressions(results, machine, json.loads(BASELINE.read_text()))
+    found = regressions(processes, json.loads(BASELINE.read_text()))
     assert not found, found
 
 
@@ -166,22 +223,49 @@ BASELINE_FOR_CHECK: dict[str, Any] = {
 }
 
 
+def measured(results: dict[str, dict[str, float]], machine: float) -> dict[str, Any]:
+    """One process's measure, as :func:`overhead` gives it: its :func:`reference` median and
+    each case's percentiles."""
+    return {"reference": {"p50": machine}, "results": results}
+
+
 def test_a_slower_machine_is_not_a_regression_and_a_doubled_overhead_is() -> None:
     same = {"run": {"p50": 0.3, "p95": 0.5}, "run_with_tool": {"p50": 0.4, "p95": 0.6}}
     slower = {case: {p: v * 2.5 for p, v in ps.items()} for case, ps in same.items()}
-    assert regressions(same, 0.2, BASELINE_FOR_CHECK) == []
-    assert regressions(slower, 0.5, BASELINE_FOR_CHECK) == []  # the machine, 2.5 times slower
+    assert regressions([measured(same, 0.2)], BASELINE_FOR_CHECK) == []
+    # the machine, 2.5 times slower
+    assert regressions([measured(slower, 0.5)], BASELINE_FOR_CHECK) == []
     doubled = {**same, "run_with_tool": {"p50": 0.85, "p95": 0.6}}
-    assert regressions(doubled, 0.2, BASELINE_FOR_CHECK) == [
+    assert regressions([measured(doubled, 0.2)], BASELINE_FOR_CHECK) == [
         "run_with_tool p50: 0.85 ms vs 0.4 ms (scaled by 1.00)"
     ]
     on_slower = {**slower, "run_with_tool": {"p50": 0.85 * 2.5, "p95": 1.5}}
-    assert regressions(on_slower, 0.5, BASELINE_FOR_CHECK) == [
+    assert regressions([measured(on_slower, 0.5)], BASELINE_FOR_CHECK) == [
         "run_with_tool p50: 0.85 ms vs 0.4 ms (scaled by 0.40)"
     ]
     small = {"reference": {"p50": 0.2}, "results": {"run": {"p50": 0.1, "p95": 0.2}}}
     tiny = {"run": {"p50": 0.3, "p95": 0.45}}  # three times, under the floor: noise
-    assert regressions(tiny, 0.2, small) == []
+    assert regressions([measured(tiny, 0.2)], small) == []
+
+
+def test_a_process_measured_off_is_not_a_regression_and_every_one_doubled_is() -> None:
+    """A process can time the reference fast against the harness's calls, its code and data at
+    addresses of its own: 2 of 20 processes on 30 November, nothing changed, timed the
+    reference a fifth faster and the runs up to a half slower, and each alone failed the gate.
+    The median of the processes leaves out fewer than half such; the harness doing twice its
+    work in the others still fails it."""
+    same = {"run": {"p50": 0.3, "p95": 0.5}, "run_with_tool": {"p50": 0.4, "p95": 0.6}}
+    off = measured({case: {p: v * 1.5 for p, v in ps.items()} for case, ps in same.items()}, 0.16)
+    assert len(regressions([off], BASELINE_FOR_CHECK)) == 4  # alone, as each failed main
+    assert regressions([off, off, *[measured(same, 0.2)] * 3], BASELINE_FOR_CHECK) == []
+    doubled = measured({case: {p: v * 2 for p, v in ps.items()} for case, ps in same.items()}, 0.2)
+    scales = "scaled by 1.25, 1.25, 1.00, 1.00, 1.00"
+    assert regressions([off, off, doubled, doubled, doubled], BASELINE_FOR_CHECK) == [
+        f"run p50: 0.6 ms vs 0.3 ms ({scales})",
+        f"run p95: 1.0 ms vs 0.5 ms ({scales})",
+        f"run_with_tool p50: 0.8 ms vs 0.4 ms ({scales})",
+        f"run_with_tool p95: 1.2 ms vs 0.6 ms ({scales})",
+    ]
 
 
 @pytest.mark.performance
@@ -208,8 +292,8 @@ async def test_the_check_catches_the_harness_doing_twice_its_work_on_this_machin
         )
     machine = found["reference"]["p50"]
     here = {"reference": {"p50": machine}, "results": {"run_with_tool": found["once"]}}
-    assert regressions({"run_with_tool": found["again"]}, machine, here) == []
-    assert regressions({"run_with_tool": found["doubled"]}, machine, here)
+    assert regressions([measured({"run_with_tool": found["again"]}, machine)], here) == []
+    assert regressions([measured({"run_with_tool": found["doubled"]}, machine)], here)
 
 
 def spin(ms: float) -> None:
@@ -247,7 +331,10 @@ async def test_a_stretch_of_a_slowed_runner_is_not_a_regression_and_every_call_s
     def flagged(found: dict[str, dict[str, float]], case: str) -> list[str]:
         """The percentiles of ``case`` past the bound, against ``steady`` measured with it."""
         here = {"reference": {"p50": 1.0}, "results": {"steady": found["steady"]}}
-        return [line.split(":")[0] for line in regressions({"steady": found[case]}, 1.0, here)]
+        return [
+            line.split(":")[0]
+            for line in regressions([measured({"steady": found[case]}, 1.0)], here)
+        ]
 
     found = await measure(
         {"steady": steady, "stretch": slowed_for_a_stretch(), "every": slowed_every_time}
