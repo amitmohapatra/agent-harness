@@ -116,3 +116,31 @@ def test_a_tasks_call_result_is_whole_once_it_is_there(
         "result": "no answer from the SDK: the call did not run",
         "ok": False,
     }
+
+
+def test_a_sessions_cost_is_whole_once_it_is_there(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The stand-in's next process reads what a session cost (``<session>.spent``) as it
+    resumes it: kept whole from the moment it is there, never a file created and not yet
+    written, which a reader under load read as ``""``, no number."""
+    import builtins
+    import io
+
+    monkeypatch.setattr(fake_claude_cli, "SESSIONS", tmp_path)
+    fake = fake_claude_cli.Cli()
+    fake.session, fake.steps = "s", 3
+    spent, looks, real = tmp_path / "s.spent", [], io.open
+
+    def watched(file: Any, mode: str = "r", *args: Any, **kwargs: Any) -> Any:
+        handle = real(file, mode, *args, **kwargs)
+        if "w" in mode and spent.exists():  # a reader looking the moment it is there
+            looks.append(spent.read_text())
+        return handle
+
+    with monkeypatch.context() as opened:
+        opened.setattr(builtins, "open", watched)
+        opened.setattr(io, "open", watched)
+        fake.kept()
+    assert "" not in looks, looks
+    assert fake_claude_cli.spent_before("s") == fake.total()
