@@ -1,0 +1,752 @@
+# Verification of "a chat is the chain of its runs" (section 15), against the code
+
+Read only. Nothing was run: no test, no model call, no measurement. Every statement below is
+read from code at these commits: agent-runs `origin/main` 28a10e7 (includes #41), agent-harness
+`origin/main` 7032af5, the parked harness branch `origin/claude/cool-maxwell-w5avo8-own-session`
+62af5b3, the chatfacts branch `origin/claude/cool-maxwell-w5avo8-chatfacts` 2b4b5ea,
+agent-contracts e8aa377, installed libraries in `/home/user/agent-harness/.venv` (langgraph,
+deepagents, langchain, openai-agents 0.24.0, claude_agent_sdk 0.2.182), Kimi Code 2.6.2
+(`/opt/node22/lib/node_modules/@moonshot-ai/kimi-code/dist/main.mjs`).
+
+Path prefixes: R = agent-runs `src/agent_runs`, SDK = agent-runs `sdk/python/src/trellis/runs`,
+H = agent-harness `src/trellis/harness` (origin/main), OS = the same on the parked branch,
+V = `/home/user/agent-harness/.venv/lib/python3.13/site-packages`, K = the Kimi bundle.
+
+## The finding that changes the design most
+
+The harness already has, in its journal, the exact format the design describes, and the
+parked branch already stores a session as a run's kept checkpoint. Two facts together:
+
+- A run's checkpoint is a list of objects, oldest first, each a delta of a JSON tree over the
+  one before, with a whole copy (`{"$r": ...}`) after 16 of them (H/journal.py:93 `MAX_SEGMENTS
+  = 16`, 104-119 `delta`, 477-499 `save`, 430-451 `read` applies them in order). A segment says
+  by itself whether it is a whole copy or a change: no media type is needed.
+- The service links every object a run's kept checkpoint lists to that run, and its sweep
+  deletes only objects no run links (R/store/runs.py:1593-1639 `_keep_checkpoint`;
+  R/blob/payloads.py:141-174 `sweep`: `~linked.exists()`). Objects are content addressed, so
+  two runs may list the same object.
+
+So the cheaper and safer form of the chain is: **each turn's kept checkpoint lists every
+segment from the last whole copy up to its own delta** (the previous turn's list plus one
+segment, or one whole copy). Then a turn start reads ONE ended run, not a walk of up to 16, and
+deleting old runs never cuts a live chat, because the newest run links every object its state
+needs. This is what `Journal.save` already produces when a journal starts with the previous
+turn's segments loaded (`_segments`, `_saved`), which `Journal.read` sets (journal.py:449-450).
+The parked branch loses this only because `session_of` builds a fresh `Journal`
+(OS/session_store.py:132-143), so its every write is a whole copy.
+
+The points below verify the design as written and say where this form answers them better.
+
+---
+
+## 1. Keeping a run's state past its end needs no schema change
+
+**Verdict: HOLDS** (service, Python SDK, and harness store). One gap: the cancel call can keep
+a checkpoint but cannot carry one.
+
+Evidence:
+- Service model: `RunFinish.keep_checkpoint` and `RunFinish.checkpoint` (R/domain/runs.py:91-101:
+  "Keep the run's checkpoint past its end (its caller rewinds ended runs)"); `RunCancel.
+  keep_checkpoint` with no checkpoint field (R/domain/runs.py:119-122). These models are the
+  service's own, not agent-contracts'.
+- Service store: `finish` stores the given checkpoint before locking the row and keeps it
+  (R/store/runs.py:740-760: `kept = await self._checkpoint(...) if ending.keep_checkpoint`;
+  `_move(row, ending.status, now, keep_checkpoint=ending.keep_checkpoint)`); `_move` clears
+  `checkpoint_ref`/`checkpoint_segments` on an ending only without it (274-297: "if to.final and
+  not keep_checkpoint"). `cancel` passes `keep_checkpoint` through (717).
+- Python SDK: `finish(..., keep_checkpoint=False, checkpoint=None)` sends both
+  (SDK/client.py:250-275); `cancel(..., keep_checkpoint=False)` (226-249).
+- Harness store protocol and `LocalRuns`: `finish` takes both (H/runs.py:239-251, 556-572: `kept
+  = {"checkpoint": checkpoint} if keep_checkpoint and checkpoint is not None`). It is used today:
+  Claude's session is kept this way (H/pipeline.py:1778-1805 `_history_kept` returns
+  `{"keep_checkpoint": True, "checkpoint": checkpoint}`).
+
+What the row holds afterwards: with a checkpoint `{"trellis_segments": [ref, ...]}` (the
+journal's form), `checkpoint_segments` is that list of references (path, size, SHA-256, media
+type) and `checkpoint_ref` is null; with any other dict, the service stores it as one object and
+`checkpoint_ref` names it (R/store/runs.py:1575-1591 `_checkpoint`, 1634-1639). Each listed object
+gets a `run_payloads` link of kind checkpoint (1616-1633); one never uploaded is refused with 422.
+`_ended` deletes checkpoint links only for a run that kept none (1359-1375).
+
+Sweep and purge: the sweep leaves a linked object alone (payloads.py:141-153). Purge deletes the
+run row (R/store/runs.py:1189-1207); `run_payloads` cascades with it (R/store/tables.py:450
+`ForeignKey("agent_runs.run_id", ondelete="CASCADE")`), so the objects become unlinked and the
+next sweep deletes them if registered more than 24 hours earlier (payloads.py:39 `ORPHAN_AGE`),
+unless another run links the same object.
+
+What must change: nothing in the service for SUCCESS, PARTIAL, ERROR, TIMEOUT. For a cancel the
+harness makes through the store (point 9) the piece cannot ride on `cancel`; the harness can
+heartbeat the hold with the piece as its checkpoint first (the heartbeat of a held run accepts a
+checkpoint: R/store/runs.py:928-960) and then cancel with `keep_checkpoint=True`. No API change.
+
+Risk: `LocalRuns` forgets a finished run after one hour or past 1,000 finished runs
+(H/runs.py:105-109 `KEEP_FINISHED`, `KEEP_FINISHED_SECONDS = 3600.0`; `_forget` at 754). A local
+chat idle for an hour loses its whole chain. The parked branch has the same property.
+
+Unverifiable by reading: none for the service. Test: finish a chat turn with `keep_checkpoint`
+and segments, purge an older run of the same chat, run the sweep with the clock 25 hours on, and
+read the newest run's state back (agent-runs, PostgreSQL).
+
+## 2. Reading the chain needs no API addition
+
+**Verdict: PARTLY.** The listing returns a summary only; every candidate needs a `get`. No
+addition is needed if each run lists its whole chain (one `get`); the walk as designed costs up
+to 16 `get`s.
+
+Evidence:
+- The summary has `run_id, agent_id, status, awaiting, assignee, deadline, thread_id,
+  updated_at, placed_at` and nothing of the checkpoint (SDK/models.py:31-49; R/domain/runs.py:210-240:
+  "Input, output, error and the checkpoint are only on the full record").
+- `get` returns the record; with segments, the checkpoint is the list of references
+  (R/store/runs.py:180-181), but the same `get` reads the run's input and output objects from the
+  blob store on the server (187-207 `_records`, `_REFS` 165-170), and reads a single-object
+  checkpoint inline.
+- The service lists newest by creation only and filters one status at a time
+  (R/store/runs.py:1416-1466, keyset `created_at, run_id`).
+
+Reads at a turn start today (memory off, read, not measured):
+- `ended_turns` -> `_asked`: one listing per ending in `ASKED` (CANCELLED, PARTIAL, SUCCESS),
+  each one page of up to 50 (H/conversation.py:61-70, 373-410), and one `get` for every listed run
+  this process has not cached (`agent.earlier_turns`), until 10 of this user's per ending. Cold
+  process: 3 listings and up to 30 `get`s (more when other users name a thread alike). Warm: 3
+  listings and a `get` per new run.
+- Claude only, when this process kept no session: `_last_turns_session`, one listing, a `get`
+  per run back to the last turn, one framed object read (H/pipeline.py:560-596); when it kept
+  one, `_served_elsewhere`: one `get`, one listing, a `get` per run touched since (599-636).
+- `waiting`: one listing and a `get` per paused run, only for a chat with a turn paused in this
+  process (H/conversation.py:313-345). `allowed`: only when a call asks; a listing, a `get` per
+  run and its resolutions (176-193).
+
+Under the design's walk (up to 16 runs): one listing, up to 16 `get`s (each reading two objects
+on the server), one framed read of up to 16 objects (`Journal.read` reads them in one request
+unless past 256 objects or 64 MiB stored: SDK/payloads.py:52-53). Under the cumulative form: one
+listing, normally one or two `get`s (the first page may hold runs without a piece, children,
+other users), one framed read.
+
+Telling a snapshot from a delta: not needed in the journal format (a whole copy is a segment
+whose node is `{"$r": ...}`, journal.py:489-490). The media type is not checked by the service
+(it stores what the SDK's `PayloadRef` carries), so using it would work but is not needed.
+
+Smallest addition, if wanted: add the checkpoint's segment list to the listing summary. That is
+`RunSummary` in agent-runs (R/domain/runs.py:210 and SDK/models.py:31), whose columns are derived
+from its fields (R/store/runs.py:108-110 `_SUMMARY_COLUMNS`), plus `LocalRuns.iterate` in the
+harness (H/runs.py:612-622). **Not a contract change**: `RunSummary` is not in agent-contracts
+(grep of `/home/user/agent-contracts/src` finds none); the harness imports it from the agent-runs
+SDK (H/runs.py:86-95). It would make a turn start one listing plus one framed read.
+
+Risk: a `get` per candidate also reads input and output objects; with the walk this is 16 runs'
+worth of blob reads per turn start. The user filter needs `user_id`, which the summary lacks; a
+listing with `concurrency_key=thread:<conversation>` (which encodes tenant, user and thread:
+H/identity.py:33-48) avoids that `get`, except where a caller set its own concurrency key
+(H/agent.py `concurrency_key = concurrency_key or ...`).
+
+Unverifiable by reading: the counts are readings. Test: a counting fake run store (or the
+service's request log) around one turn start of a 40-turn chat, cold process, asserting the
+number of listings, `get`s and object reads.
+
+## 3. Order and identity
+
+**Verdict: PARTLY.** "Each piece names the run it is based on" is needed to detect a fork but
+does not find the newest piece; finding it needs an order, and the service's listing order can
+hide a late-ending turn.
+
+Evidence:
+- Identity: `thread_id` is the caller's thread name; the conversation key is a digest of tenant,
+  user and thread (H/identity.py:33-43); the run store's `concurrency_key` is
+  `thread:<conversation>` (46-48), shared by every agent on the thread. Chains are told apart by
+  `agent_id` (listed) and `user_id` (read with `get`): H/pipeline.py:573-588,
+  OS/session_store.py:77-87.
+- Order: the service lists by creation, newest first (R/store/runs.py:1430-1433); `LocalRuns` by
+  last update (H/runs.py:610 `matching.sort(key=lambda r: r.updated_at, reverse=True)`); the parked
+  branch's `test_runs_listing.py` is a strict xfail for this (agent-reports.md, 19:05 report).
+  An ended run's `updated_at` is its ending time and no later write changes it (the only writes of
+  `updated_at` are in moves, the placing at resume and an escalation of a paused run:
+  R/store/runs.py:285, 511, 715, 918, 952, 1181).
+
+A rule that makes order independent of both stores: the head of a chat is the ended run with a
+piece whose ending is latest (both stores give `updated_at` in the summary); a turn records the
+head it started from (the parked branch's `session_base`); just before its own ending it reads
+the head again, and if the head moved, applies its own additions on top (the parked branch's
+`_rebased`: OS/adapters/langgraph.py:319-345). Endings of one chat are serialised by the line
+(one running turn per concurrency key), so the latest ending always includes the earlier ones.
+
+Cases:
+- A paused turn that ends after a later turn: its ending rebases onto the later turn's piece and
+  becomes the head. But the service lists by creation: if more than one page (50 runs of this
+  agent on this thread) was created while it waited, the head is not on the first page and the
+  next turn continues from the older piece; the paused turn's additions are lost from the
+  session. Fix: either a listing order or filter by last update in agent-runs (`updated_after`;
+  served by `ix_runs_thread` plus a filter, per the schema audit's plans), or page further.
+- A turn steered into a busy chat: it ends `SUCCESS` with no attempt and no piece
+  (H/pipeline.py:396-405); "skip runs with no piece" is right for it. The parked branch's
+  `RunCheckpoints.read` instead stops at the newest ended run and gives no session when that run
+  kept none (OS/session_store.py:85-86), which is the steer failure in its notes (notes-2.md).
+- A child run: writes no piece (`_history_kept` returns nothing when `parent` is set:
+  H/pipeline.py:1795-1796); filtered by `parent_run_id` after `get`, or by `top_level=True`.
+- Two agents on one thread: separate chains by `agent_id`; one line for both.
+- A run with no concurrency key (paused before the line existed): two can end at once
+  (agent-reports.md 19:27 report, `test_conversation_line.py:230`); the latest ending wins and the
+  other's additions are lost, unless its ending rebases too.
+
+What must change: the reader picks the head by ending time over the listed page, not the first
+listed run; the writer re-reads the head before its finish and rebases. Size: about 20 lines in
+the session store plus the existing rebase.
+
+Unverifiable by reading: a test: turn A pauses, 51 turns run and end, A is approved and ends,
+turn C's first request holds A's exchange (fails today on the service order).
+
+## 4. LangGraph family (ReAct, ReAct on Deep Agents, Deep Agents, `create_agent`)
+
+**Verdict: HOLDS for starting a turn from rebuilt state (the parked branch does it); PARTLY for
+"a delta per turn": a real delta exists only where `messages` is a delta channel, and even there
+the channel's own periodic snapshot puts the whole history into some turns' delta.**
+
+How `RunCheckpointer` works today: a graph that checkpoints into its run runs on the run's own
+thread (`thread_id = run_id`, H/adapters/langgraph.py:800-805), and the checkpointer keeps the
+thread in `Journal.graph` (H/middleware.py:4040-4071, `_slot` 4120-4132): per namespace the
+latest checkpoint as one base64 msgpack value, its pending writes, each delta channel's last
+stored value and the writes since (`deltas`), and every earlier checkpoint (`history`)
+(4193-4241 `put`, 4243-4265 `_deltas`). The journal is saved with a worker's progress and a
+pause; the run store clears it at the ending (H/adapters/langgraph.py:175 `sessions = False`).
+
+Smallest way (already on the parked branch): seed the new turn's `Journal.graph` with the
+previous state collapsed to its latest checkpoint (OS/journal.py:287-304 `collapsed`), keep the
+thread run-scoped, and give the turn's input on top of it (`_turned`, OS/adapters/langgraph.py:
+1070-1097, which also answers calls left without a result). The turn's piece is
+`session_of(journal)` = the collapsed graph (OS/session_store.py:139-140). The only new code for
+the chain is in storage: load the previous piece with its segments, set them on the new session
+journal, and let `Journal.checkpoint` write one delta segment (about 10 lines in
+`RunCheckpoints.written`/`read`).
+
+Channels (read): `messages` (Deep Agents: `DeltaChannel(..., snapshot_frequency=50)`,
+V/deepagents/graph.py:77-80; plain `create_agent`: `add_messages`, a whole list in each checkpoint,
+V/langchain/agents/middleware/types.py:354), `files` (`DeltaChannel`, snapshot every 50,
+V/deepagents/middleware/filesystem.py:1384), `todos` (plain, left out of the input:
+V/langchain/agents/middleware/todo.py:42), `async_tasks` (merged by a reducer:
+V/deepagents/middleware/async_subagents.py:262), `_summarization_event` and
+`_summarization_session_id` (summarization.py:145, 236), `active_agent` (H/adapters/langgraph.py:166),
+the model call counters (`thread_model_call_count`, V/langchain/agents/middleware/
+model_call_limit.py:33), and the harness's own.
+
+Summarization:
+- Deep Agents' summarization does not remove messages. It writes `_summarization_event` (cutoff
+  index and id, the summary message, the history file's path) into state and sends the model the
+  summary plus the messages after the cutoff (V/deepagents/middleware/summarization.py:1734-1765).
+  The evicted messages are appended as markdown to `/conversation_history/{session_id}.md` on
+  the backend (44-47, 1371-1430). On the harness's default backend (`JournalBackend`, a
+  `StateBackend`: H/automatic.py:181) that file is in the `files` channel, so in state, and the
+  state then holds the evicted history twice (the messages and the file). On a sandbox backend
+  the file is in the sandbox, outside the session.
+- LangChain's own `SummarizationMiddleware` (used by `create_agent`) replaces the list:
+  `RemoveMessage(id=REMOVE_ALL_MESSAGES)` then the summary and the kept messages
+  (V/langchain/agents/middleware/summarization.py:513, 554).
+- In ReAct, Deep Agents' summarization is placed only in one configuration; otherwise
+  `FitWindow` leaves older turns out of the request without a summary (H/react.py:256, 410-427).
+
+What this means for the delta (read, not measured): the piece stores each checkpoint as one
+base64 value, and the JSON delta of a changed string is the whole string. So:
+- a plain `create_agent` (or any `MessagesState`) graph: `messages` is inside that value; every
+  turn's delta is the whole conversation;
+- ReAct and Deep Agents: the delta is the new message writes (a list grows at its end: `$a`)
+  plus the replaced checkpoint value (the non-message channels) — until the delta channel stores
+  itself whole again (`snapshot_frequency=50`: after 50 updates; the store then writes a new
+  `seed`, middleware.py:4257-4259), which puts the whole history into that turn's delta. A turn of
+  24 tool steps makes about 48 message updates, so this may happen about every turn for tool-heavy
+  chats. Not measured: section 14's decision 5 measurement has not been run.
+- "A snapshot when the agent summarised" is then unnecessary as a rule (a summarization changes
+  one subtree; the journal delta replaces only it) and does not make the state smaller with Deep
+  Agents.
+
+**Measured since (the sizes job, `scratchpad/chain-measure/results.md`, scripted model, 120
+turns of 6 messages, window 32,000; state encoded message by message as JSON, not as
+RunCheckpointer blobs):**
+- ReAct with the Deep Agents capability: summarization at turns 52 and 101 removed no message;
+  all 720 messages stay in state. It wrote `_summarization_event` (cutoff index 261, then 555) and
+  the history file `/conversation_history/session_<id>.md` in `files` (70,153 bytes raw, then
+  149,196). The whole state compressed: 32,617 bytes after the first summarization, 59,400 before
+  the second, 73,052 at turn 120 (618 KB raw). A turn's delta: median 1,201 bytes compressed; the
+  two summarization turns 16,776 and 33,577 bytes, because the journal delta rewrites the whole
+  file string (`$r`).
+- Plain ReAct: no summarization; `FitWindow` trims only the request (464 of 720 messages sent at
+  the end); state grows about 0.55 KB compressed a turn (66,885 bytes at turn 120); every delta
+  1,180 to 1,226 bytes.
+- The same state as RunCheckpointer blobs is about 1.5 times larger as a whole (111,330 against
+  73,052 bytes at turn 120). **The measured 1.2 KB deltas are for the message-by-message JSON
+  form**; deltas of the blob form the parked branch stores (`collapsed`) were not measured, and by
+  reading (above) they are larger whenever a value inside a blob changes. So change (b) below is
+  what makes the measured deltas real.
+
+**Is the cutoff an index into the full list? Both, and the id wins.** The event keeps
+`cutoff_index` ("The index in the messages list where summarization occurred") and
+`cutoff_message_id` ("Id of the message at `cutoff_index`; stays correct when earlier messages are
+removed") (V/deepagents/middleware/summarization.py:158-185). Every reader resolves the cutoff by
+the id first and falls back to the index only when the id is missing or not found
+(`_resolve_cutoff_index`, 574-592); the effective list shifts `created_at_index` by the same
+amount (990-996: `kept_from += cutoff_idx - stored_cutoff`); the next summarization computes its
+state cutoff from the resolved index (`_compute_state_cutoff`, 1012-1035). The messages reducer
+honours `RemoveMessage` tombstones and `REMOVE_ALL_MESSAGES`, and expects ids assigned by
+LangGraph (V/deepagents/_messages_reducer.py:31-42). So trimming the messages before the cutoff
+from state keeps what the model is sent, **provided `cutoff_message_id` is set and that message is
+kept**; with no id it falls back to the stored index and trimming breaks it.
+
+**LangChain's own `SummarizationMiddleware` by comparison** removes the old messages from state:
+it returns `RemoveMessage(id=REMOVE_ALL_MESSAGES)`, the summary as a `HumanMessage`, then the kept
+messages (V/langchain/agents/middleware/summarization.py:479-517, 836-842), writes no file, and
+keeps no event. A `create_agent` graph using it has a state bounded by its trigger; its
+summarization turn's delta replaces `messages` with that short list.
+
+What the parked branch broke (from its own reports, not re-run): async tasks of a turn that
+paused, was cancelled at its approval, or was steered into a busy chat were missing from the next
+turn's task list (two fixed in 62af5b3, two still failing); five unclassified failures
+(Deep Agents todo list with no thread, two restart cases of a graph without a checkpointer, an
+identical call after a pause, `ask_user` in a tool node); after a restart a large tool result's
+file was not found (`test_session_results.py`, strict xfail): `session_of` keeps the graph but not
+`Journal.results`, where the large results' whole text lives (OS/session_store.py:139-140); many
+tests that pin the old replay; the complexity budget (mean 4.1327 against 4.125); OpenAI Agents
+not built.
+
+What must change: (a) the piece must carry the large results its messages point to
+(`Journal.results`), or they are lost on another server; (b) to get turn-sized deltas for every
+graph, the collapsed piece should store `messages` as a list of separately serialised messages
+instead of inside the checkpoint value (a change in `collapsed` and in seeding the checkpointer;
+estimate 60 to 100 lines); the measurement above used that form; (c) seed on every attempt that
+has no session, not only attempt 1 (section 13.1 finding 3); (d) a string that grows at its end
+(the history file) should get its own delta node (an append to a string), or be kept as its own
+content-addressed object, so a summarization turn does not rewrite the whole file (the measured 17
+and 34 KB deltas); (e) a bound on size: see "Bounding a session's size" below.
+
+Unverifiable by reading: deltas in the blob form, and a plain `create_agent` graph's sizes (not in
+the measurement). Test: the same 120-turn script stored through the real session store, bytes
+uploaded per turn; and "a summary made in turn 5 is in turn 6's request on another server" for Deep
+Agents.
+
+## 5. OpenAI Agents
+
+**Verdict: HOLDS** (by reading): a chain of per-turn deltas can back the SDK's `Session` with no
+workaround. Not built anywhere yet (the parked branch's OpenAI cases are strict xfails).
+
+Evidence:
+- Protocol: `session_id`, `session_settings`, `get_items(limit)`, `add_items(items)`,
+  `pop_item()`, `clear_session()` (V/agents/memory/session.py:52-93). An item is a Responses API
+  input item (`TResponseInputItem`, a JSON object).
+- The SDK pops items only to roll back what it just added before a retry
+  (V/agents/run_internal/session_persistence.py:1620-1640, 1895-1920).
+- Compaction: `OpenAIResponsesCompactionSession` wraps another session, works only with OpenAI
+  Responses models, and replaces history by `clear_session` then `add_items` when the store has no
+  atomic replace (V/agents/memory/openai_responses_compaction_session.py:92-111, 559-600). A
+  compaction-aware session may also implement `run_compaction` itself (session.py:170-175).
+- Today with memory off the harness gives the SDK no session (`_thread_store` returns
+  `MEMORY_THREAD` and a `MemorySession` is attached only with memory on:
+  H/adapters/openai_agents.py:1175-1180, 1704-1712); `MemorySession` reads the memory service's
+  thread and refuses `pop_item` and `clear_session` (H/bridges/session.py:52-87).
+
+How it fits: a session whose items live in the journal (a list field), seeded from the chain's
+head; `add_items` appends, `pop_item` and `clear_session` change the list. The journal delta gives
+`$a` (appended items) when the list kept its start and `$r` (whole list) after a pop of earlier
+items or a compaction: the snapshot rule falls out of the format.
+
+Risk: a resumed attempt (after a pause, from the SDK's `RunState`) must not add the turn's input
+items to the session twice; not read in enough detail to say. A rejected call is in the items (the
+SDK writes the rejection text as the call's output, V/agents/run_internal/items.py:870-884); an
+approval is not (point 11).
+
+Unverifiable by reading: a test with a scripted model: turn 1 has 24 calls, server restarted,
+turn 2's request holds all 24 calls and results once; a pause and approval inside turn 2 adds each
+item once.
+
+## 6. Claude
+
+**Verdict: HOLDS.** The SDK has a session store hook; the harness already uses it and already
+keeps the session across servers, as a whole copy per turn; a per-turn delta is exactly what the
+hook hands over.
+
+Evidence:
+- Hook: `SessionStore` with required `append(key, entries)` and `load(key)`, optional
+  `list_sessions`, `delete`, `list_subkeys` (V/claude_agent_sdk/types.py:1977-2094). `append` gets
+  transcript lines in order, each with a `uuid` to dedupe on; `load` returns the whole list.
+  Options `session_store` and `session_store_flush` ("batched" per turn, or "eager" per frame)
+  (types.py:2777-2792). With `resume` and a store, the SDK always loads from the store into a
+  temporary `CLAUDE_CONFIG_DIR` before spawning the CLI (V/claude_agent_sdk/_internal/
+  session_resume.py:1-11, 130-160). "The SDK never deletes from your store" (types.py:1977-1990).
+- Harness: `JournalSessions` is that store, in `Journal.transcripts`, deduped by `uuid`
+  (H/bridges/claude.py:306-345), flushed eagerly (H/adapters/claude.py:381, 1571-1576). At a turn's
+  end `_history_kept` keeps `_session_only(journal)` (the session id, its transcripts and its
+  sub-agents', the background runs) as the run's checkpoint (H/pipeline.py:1778-1837). That journal
+  is new, so `save` writes it whole (`delta(None, ...)` is `$r`): a full copy every turn. The next
+  turn takes it from this process (`Agent.sessions`) or reads it from the last ended turn on any
+  worker (`_last_turns_session`, H/pipeline.py:527-596).
+
+Delta: the transcript list only grows (append, deduped), so loading the previous turn's segments
+into the session journal makes each turn's piece one `$a` segment of the lines the CLI wrote in
+that turn. Written back before a resume on another server: yes, through `load` and the SDK's
+materialisation, as today.
+
+Compaction: the harness reports `compact_boundary` as a "compaction" warning
+(H/adapters/claude.py:405-418). The store is append-only, so the stored transcript does not shrink
+at a compaction; what the CLI reads back after a boundary is the CLI's own logic, not in the
+Python SDK. "A snapshot when the agent summarised" does not make Claude's state smaller.
+
+Risk: two turns of one chat that diverge (a paused turn ending after a later one) produce two
+transcripts from one base; merging them is not a library operation, so one turn's lines are lost
+from the session. Today the last ending wins the same way.
+
+Unverifiable by reading: a second machine. Test: two harness processes with different
+`CLAUDE_CONFIG_DIR` on one run store; turn 1 on the first, turn 2 on the second; turn 2's CLI
+receives turn 1's transcript, and each turn's kept checkpoint adds one segment.
+
+## 7. Kimi
+
+**Verdict: read, and now partly shown on the real binary (see "Measured since" below).** By
+reading, restoring the files before `session/resume` on a fresh process is not blocked by the
+stale check. The sizes job showed a restore works from `state.json` plus the main log under the
+same working-directory path, without the index files.
+
+Evidence:
+- Where it lives: per user on each machine, a home under `$XDG_DATA_HOME/trellis/kimi/u_<id>`
+  overlaying the team's `KIMI_CODE_HOME` (H/adapters/acp.py:645-668); sessions under
+  `<home>/sessions/.../<session id>/agents/<agent>/wire.jsonl` (acp.py:460); "The agent keeps its
+  sessions on its machine ... a resume elsewhere says so and runs the prompt again in a new
+  session" (acp.py:48-52). The harness keeps nothing of it in the run store (`_resumable` requires
+  transcripts in the journal: H/pipeline.py:1808-1818).
+- What a turn appends: lines to each agent's `wire.jsonl` (its usage records and `TurnEnded`,
+  acp.py:333-336), by Kimi's append log.
+- Resume: ACP `resumeSession` looks the session up in the session index
+  (`ISessionIndex.get(sessionId)` then `sessionDirOf(homeDir, workspacePersistenceScope(...,
+  summary.workspaceId), sessionId)`: K:301639-301680, 130933-130941); the index is
+  `session_index.jsonl` (K:147919) projected and reconciled by `FileSessionIndex` (K:148388-), with
+  workspaces keyed by the working directory (`encodeWorkDirKey(entry.workDir)`, K:246103-246120).
+- Stale check: a turn's start throws `SESSION_STALE` when an agent's wire log was changed on disk
+  behind the process (K:181043-181049), measured as disk length against the length the process
+  last knew (K:250798-250808: `const known = state?.knownLength; if (known === void 0) return
+  false;`). A fresh process has no known length, so a restore before it starts is not "stale".
+  Over ACP the error is "Session was updated by another client. Close and reopen the session"
+  (K:335913-335916). So a process kept alive across turns on server A (H/adapters/acp.py:14-16)
+  whose files server B changed will refuse its next prompt.
+
+**Measured since (sizes job, real `kimi acp` 2.6.2, planned endpoint; same working-directory
+path, fresh empty home):**
+- Restored and resumed with the earlier turn sent: `state.json` plus `agents/main/wire.jsonl` of
+  the session folder (also the whole folder; the index files were not needed), even with the
+  original folder deleted (so `state.json`'s absolute `homedir` pointing at nothing does not
+  matter).
+- `wire.jsonl` alone: refused, `-32602 Unknown sessionId`; the harness warns and starts a new
+  session.
+- `state.json` alone: **accepted silently with an empty history**. A silent loss of context.
+- The harness never asks another worker to resume at all: the Kimi session id for the next turn
+  is kept only in the process (`Agent.sessions`, agent.py:554-560); another worker opens a new
+  session and gives the earlier turns only as the harness's own text.
+- Sizes: turn 1 wrote 133,779 bytes (most of it tool lists and a tools snapshot); turn 2 added
+  55,953 (52,608 of it another tools snapshot); plain turns 3 to 5 added 3,485 to 3,771 bytes.
+  Turns with tool calls were not measured. Whether the session index matters with a different
+  working-directory path was not tested (the index files were not needed with the same path).
+
+So the reading's concern about the index does not hold with the same path; the working-directory
+path still keys the folder (`wd_<cwd hash>`), and `state.json` holds absolute paths.
+
+What must change for Kimi across servers: the piece must carry the Kimi session id (today only in
+the process) and both files: `state.json` (rewritten whole each turn; about 1.4 KB) and
+`agents/main/wire.jsonl` (the turn's appended lines as a delta), plus any sub-agent's
+`agents/<id>/wire.jsonl`. At a turn's start on a machine without them, write both into the user's
+Kimi home at the same relative path, under the same working-directory path, **both or neither**
+(writing `state.json` without the log resumes with nothing and says nothing), and check the log is
+there before `session/resume`. Never reuse a kept live process after another server served the
+chat (the existing `_served_elsewhere` check, H/pipeline.py:599-636). The repeated ~52 KB tools
+snapshot makes some turns' deltas large; whether a log may be shortened is not known.
+
+Still to show: a different working-directory path on the second machine, a sub-agent's log, and a
+turn with tool calls. The test as first specified: (1) machine A home and working directory;
+run turn 1 (a fact and a tool call); end. (2) Copy only what the design would store (the session
+folder and the index entry, or only the session folder, as two variants) into an empty home B
+with a different absolute working directory, and a third variant with the same directory path.
+(3) Start a fresh `kimi acp` on B, `session/resume` with turn 1's id, prompt "what did I tell
+you?". Pass: no `session.stale`, no "session not found", the answer uses turn 1's fact, and B's
+`wire.jsonl` grew by turn 2's lines only. (4) Then prompt the still-running process on A and
+expect `session.stale`. Record which variant works.
+
+## 8. Retention
+
+**Verdict: HOLDS with the cumulative form and no service change; DOES NOT HOLD for the walk as
+designed.**
+
+Evidence: purge deletes runs ended before the window, per run, by `updated_at`, when the
+deployment sets a retention (off by default) (R/store/runs.py:1189-1207; R/ticker.py:259-267;
+R/config/settings.py:179-183); links cascade (tables.py:450); unlinked objects go at the next
+sweep after 24 hours (payloads.py:39, 141-174). The retention is not exposed to clients (no API
+route names it).
+
+- Walk of one delta per run: purging the run that holds the newest snapshot deletes that object
+  while the later runs' deltas remain: the chain is cut. A harness-side fix needs the retention,
+  which it cannot read; a service-side fix (never purge a run a newer run of its chat builds on) is
+  a code change in `purge_ended`.
+- Cumulative list per run (the journal's own format): the newest piece-bearing run links every
+  object of its state. The rule: **a chat's state lives as long as its newest ended turn with a
+  piece**, the same as the one-row table's rule in section 4.6. No service change.
+
+Storage at rest under the measured sizes (computed from the sizes job's table, not measured as
+such): with a whole copy every 16 turns, an older whole copy is not deleted when a newer one is
+written; it stays linked by the runs that list it until they are purged (retention is off by
+default, so forever). For the 120-turn ReAct chat that is seven whole copies (turns 16 to 112,
+roughly 10 to 65 KB each, about 250 KB together) plus 120 deltas of about 1.2 KB (about 145 KB),
+against roughly 4 to 5 MB for a whole copy every turn. Letting an old copy go before its run is
+purged would need a service call to drop another run's kept checkpoint; not worth it at these
+sizes.
+
+Risk: an object a writer lists from the previous run could be swept between the read and the
+finish (only if that run was purged and the object registered over a day earlier); the finish
+then fails with 422 "names objects that were never uploaded" (R/store/runs.py:1632-1633), and the
+harness must fall back to one whole copy. A chat idle past the retention starts empty (as with
+#40).
+
+Unverifiable by reading: the PostgreSQL test in point 1.
+
+## 9. A cancelled, timed-out or failed turn
+
+**Verdict: PARTLY.** The harness reports SUCCESS, PARTIAL, ERROR and its own TIMEOUT through
+`_ended`, which already sends `_history_kept` (H/pipeline.py:1754-1777; `_failed` 1676-1697), so
+those can write a piece. Several endings are made without the harness writing anything.
+
+Endings the harness itself writes, with room for a piece: SUCCESS and PARTIAL (1714, 1745), ERROR
+and TIMEOUT from its own budget (1292, `_failed`), CANCELLED when the store only asked a worker's
+run to stop (`_settle_cancelled` -> `finish`, 2024-2040).
+
+Endings with no piece today, and what the next turn knows:
+- `agent.cancel` (also `mode="interrupt"`) of a turn held in this process: the harness calls
+  `runs.cancel`, the store ends a held run at once, and the harness returns without finishing
+  (H/pipeline.py:2034-2040; R/store/runs.py:713-718). Harness-made, so fixable: heartbeat the piece,
+  then cancel with `keep_checkpoint=True` (point 1).
+- A paused turn answered CANCEL: the store ends it in `resume` (R/store/runs.py:659-660) and clears
+  its pause checkpoint; no attempt runs.
+- A cancel through the service of a turn held by another server: ended at once (717); that server
+  notices at its next heartbeat and its writes are refused (`stopping.unless_ended`, pipeline.py:
+  2042-2046).
+- The service's endings: past the run's deadline TIMEOUT (1045-1058), past its working time
+  TIMEOUT (1065-1083), a fifth lapsed lease ERROR (1092-1109), a lapsed hold ERROR `holder_lost`
+  (1120-1134), a paused run past its interrupt deadline with no escalation TIMEOUT (1163, 1183).
+  Each clears the checkpoint (`_move` without keep).
+- A steered turn (no attempt, its answer is the other run's): no piece by design.
+
+What the next turn knows of these today: on main, the list of earlier turns covers SUCCESS,
+PARTIAL and CANCELLED (a cancelled turn's question alone) and leaves out ERROR and TIMEOUT
+(H/conversation.py:69-70); the chatfacts branch adds failed and timed-out turns with how they
+ended and the steps the log recorded (chats.py on that branch: "A step with no result recorded: the
+turn ended while it was under way"). Under the chain, such a turn is skipped and only the list says
+it happened.
+
+What must change: the chain reader includes ERROR and TIMEOUT runs (today's `ended_turns` reads
+only `ASKED`); the cancel above writes its piece; the rest is point 10.
+
+## 10. A server dying mid-turn
+
+**Verdict (confirm): HOLDS that a chat turn saves no progress.** `Runtime._saved` returns at once
+without a worker (H/runtime.py:742-744: `if self.worker_id is None or self.lease_seconds is None:
+return`); a chat turn has none (H/pipeline.py:440-441); the hold's heartbeat sends no checkpoint
+(H/holding.py:170-172); the lapse ends the run `holder_lost` and clears its checkpoint
+(R/store/runs.py:1120-1134).
+
+Smallest change that lets the next turn fold in what the dead turn did:
+1. Harness: a top-level chat turn saves its journal with its hold's heartbeat (drop the early
+   return for it and send the checkpoint on the hold's heartbeat; the service already takes a
+   checkpoint on a held run's heartbeat, R/store/runs.py:943-952). The turn's journal starts as the
+   chain head's segments by reference, so the first save uploads only the change.
+2. agent-runs: the endings the service makes (lapsed hold, lapses, working time, deadline,
+   cancel of a held run, CANCEL answer, interrupt deadline) keep the checkpoint of a run with a
+   concurrency key. That is a few `_move(..., keep_checkpoint=...)` arguments plus a test each.
+3. Harness: the chain reader treats such a run's kept checkpoint as a piece (its `session_of`),
+   and the existing answering of calls left without a result (`_answered`, OS/adapters/
+   langgraph.py:1100-1125; the interrupted-call sentence for journal replays, section 13.1)
+   closes the cut-off call once.
+
+Relation to section 13: section 13 recommends A (leased chat turns, takeover) plus C (the next
+turn folds a run the service ended). Under the chain design C becomes simpler: no session row, no
+version check, no `finish(session=, folded=[...])` and no release of folded checkpoints in the
+ending's transaction (13.4 step 2): a dead turn's kept checkpoint is simply the newest piece, and
+the next turn's own piece supersedes it, so "folded once" holds without bookkeeping. 13.4 step 1
+stays as it is (progress saved, service keeps the checkpoint). Steps 3 to 6 (takeover) are not
+changed by the chain design, except that "one writer per conversation" needs only the line and the
+lease, not a version. The "seed on any attempt" fix (13.1 finding 3) is still needed.
+
+Risk: the dead run's kept checkpoint is its whole journal (the turn's graph history, its call
+records), larger than a session piece; it stays until its run is purged. A run whose head moved
+while it ran (a paused turn) needs the same rebase as point 3.
+
+Unverifiable by reading: a killed-process test (H/tests support `killed_server.py`): kill the
+serving process after two tool calls of turn 2; the run ends `holder_lost`; turn 3 on another
+process holds turn 2's two calls with results and the cut-off call once.
+
+## 11. Approvals
+
+**Verdict: confirmed that an approval is not in the agent's own messages** on the LangGraph and
+OpenAI paths; the list is enough only for the turns it covers.
+
+Evidence:
+- LangChain's human-in-the-loop middleware: approve returns the call unchanged and no message;
+  edit replaces the arguments in place; reject (or respond) adds a tool message
+  ("User rejected the tool call ...") (V/langchain/agents/middleware/human_in_the_loop.py:270-285,
+  643-655).
+- OpenAI SDK: an approval item can never become an input item ("ToolApprovalItem cannot be
+  converted to an input item", V/agents/items.py:678-683); a rejection becomes the call's output
+  text (V/agents/run_internal/items.py:870-884).
+- The harness's own governance asks outside the tool; the result is just the tool's output
+  (agent-reports.md 18:29, section 2).
+- The chatfacts list says "a person approved it" per step and one sentence that this is the
+  system's record (chats.py on that branch: `APPROVED`, `DECISIONS`), bounded by a token budget
+  (16,000 where the window is unknown) and 20 pages (conversation.py on that branch, 59-72).
+
+Under the chain, every earlier turn's whole messages reach the model, but the list covers only the
+turns within its budget; for older turns the model sees a call and its result with no approval
+mark. If the list is dropped for agents that keep a session (the parked branch did this for
+sessions that date their turns: agent-reports.md 20:01 "no turn list for an adapter whose session
+dates its turns"), approvals disappear entirely. The parked branch instead carried the approval in
+the tool message's `response_metadata` and added a line to each request's copy (`middleware.
+_approved`, `_approvals_said`).
+
+What must change: keep the list for session agents (at least its decisions), or carry the
+approval with the message in the session (the parked branch's way, which travels with the chain at
+no extra read). The second is complete; the first costs a resolutions read per earlier turn at
+each turn start.
+
+Unverifiable by reading: a test: approval in turn 2, then 30 long turns, then "was the payment
+approved?"; the request at turn 33 marks the call approved.
+
+## 12. Kimi across servers, Claude across servers
+
+- **Claude: works today for the conversation**, by keeping a whole session copy per turn (point
+  6). The chain design does not add cross-server ability; it removes the copy per turn. Condition:
+  the CLI's working files (its edits on disk) are not part of the session and do not move; and it
+  is proven on one machine only (section 13's table: test_restarts.py:369-395, same machine).
+- **Kimi: not fixed today, and fixable through the chain under a measured condition.** Measured:
+  `state.json` plus `agents/main/wire.jsonl`, restored at the same relative path in a fresh home
+  under the same working-directory path, resume with the earlier turn sent. Today no other worker
+  even asks to resume, because the session id lives only in the process. The chain fixes it if the
+  piece carries the session id and both files, restored both or neither (one without the other is
+  refused, or worse, resumes empty without a word). A different working-directory path on the
+  second machine is untested.
+
+## Snapshots under the measured numbers (my view)
+
+- **How often.** Keep the journal's rule (a whole copy after 16 segments) and add a byte rule: a
+  whole copy as soon as the segments since the last one add up to more than half of that copy.
+  On the measured ReAct chat (deltas about 1.2 KB, a whole copy 10 to 73 KB) the count of 16
+  decides; the byte rule only fires after a summarization turn's large delta (17 and 34 KB, which
+  change (d) of point 4 would shrink). No rule tied to "the agent summarised" is needed.
+- **Is an older whole copy dropped?** Not from storage: it stays while any run listing it exists
+  (point 8, about 250 KB of copies plus 145 KB of deltas for 120 turns). It is dropped from the
+  read path at once: the newest run's list starts at the newest whole copy.
+- **What a cold server reads at a turn's start**: one listing (one page), normally one or two
+  `get`s (each also reads that run's input and output objects on the service), and one framed
+  object read of at most 16 objects: the newest whole copy plus up to 15 deltas. On the measured
+  chat at turn 120 that is at most about 73 KB plus 15 × 1.2 KB, about 91 KB compressed (618 KB
+  raw to decode and apply). Without a size bound this grows with the chat: about 0.6 KB
+  compressed a turn on both ReAct shapes.
+
+## Bounding a session's size without patching a library
+
+- **Deep Agents summarization (ReAct with the capability, Deep Agents graphs).** When the harness
+  writes a whole copy, write the state as the model is sent it: the messages from the resolved
+  cutoff on, `_summarization_event` unchanged. The library resolves the cutoff by
+  `cutoff_message_id` and shifts `created_at_index` to match (point 4), so the model's request is
+  the same. Apply it through LangGraph's own update with `RemoveMessage` for the older ids (the
+  reducer supports tombstones), or build the seed that way. Only when `cutoff_message_id` is set
+  and found; otherwise keep everything. The history file: the summary message tells the model the
+  full history is at that path, so it must stay readable; keep it as its own content-addressed
+  object (written once per summarization and shared by every later copy) rather than inside each
+  copy. Bound: roughly the summary plus what came after the cutoff, which the library keeps under
+  its trigger (0.85 of the window, keeping 0.10, per the sizes job's reading of summarization.py
+  312-320), plus a file that grows by one section per summarization, stored once.
+- **LangChain's `SummarizationMiddleware` (`create_agent`)**: already bounded; nothing to do.
+- **Plain ReAct (`FitWindow`)**: no summary exists, so no library-made bound. The only bound
+  without a library change is to keep the messages `FitWindow` sent in the last request (the model
+  never sees the older ones again), which loses them for good; or turn on Deep Agents'
+  summarization for plain ReAct, which reverses a measured choice (H/react.py:392 per the parked
+  branch's report) and is the owner's decision.
+- **OpenAI Agents**: the SDK's compaction session bounds it for OpenAI Responses models only; for
+  other models nothing in the SDK bounds the session.
+- **Claude**: the store is append-only; a bound would keep the transcript from the last
+  `compact_boundary` on, which needs a test that the CLI resumes from such a file.
+- **Kimi**: the log grows (with repeated ~52 KB tools snapshots); whether it may be shortened is
+  unknown. No bound proposed without a test.
+
+---
+
+## What the design must change because of this
+
+1. Store the chain as the journal already does: each turn's kept checkpoint lists every segment
+   from the last whole copy up to its own delta (16 at most). A turn start reads one run; retention
+   needs no service change; no media type or piece kind is needed.
+2. Pick the head as the ended run with a piece whose ending is latest (not the first listed run,
+   and not the newest by creation); a turn records the head it began from and, just before its
+   ending, re-reads the head and rebases onto it if it moved. Name the edge where a long-paused
+   turn's run is off the first listing page, and either add an `updated_after` filter to the
+   agent-runs listing (not a contract change) or page further.
+3. Read ERROR and TIMEOUT turns as chain members, not only SUCCESS, PARTIAL and CANCELLED; skip
+   runs with no piece (steered, older server, too large) instead of stopping at them.
+4. Put the large tool results the session's messages point to (`Journal.results`) into the piece.
+5. Drop "a snapshot when the agent summarised" and correct "a snapshot after summarization is
+   the summary plus the recent messages": measured, Deep Agents removes no message, and its
+   history file in `files` grows at each summarization; plain ReAct never summarises state. A whole
+   copy grows with the chat (73 KB compressed at 120 turns). Keep the 16-segment rule plus a byte
+   rule. Store `messages` message by message in the piece (the measured 1.2 KB deltas are for that
+   form, not the blob form), and give a growing string its own append delta or its own object.
+5a. Bound a session by writing whole copies as the model is sent them (messages from Deep Agents'
+   resolved cutoff on, the event unchanged, the history file kept once as its own object); plain
+   ReAct has no library summary to bound by, which is the owner's decision.
+6. The harness's own store-side cancel writes its piece by heartbeating it before `cancel(...,
+   keep_checkpoint=True)`.
+7. `LocalRuns` must not forget a chat's newest piece-bearing run after an hour, or local chats
+   lose their state.
+8. Keep a person's approvals with the message in the session (or keep the list's decisions for
+   session agents); do not drop the list without it.
+9. State plainly: Claude across servers already works and only gets cheaper. Kimi across servers
+   works when the piece carries Kimi's session id and both `state.json` and `agents/main/wire.jsonl`,
+   restored both or neither under the same working-directory path (measured); today the id never
+   leaves the process, so no other worker asks to resume.
+10. Section 13's fold becomes "the dead run's kept checkpoint is the newest piece": drop the
+    session row, the version check and the `folded` release from 13.4 step 2.
+
+## Build order
+
+Each step ships alone; the failing test named first proves it.
+
+1. **Chain storage for Claude (smallest, all paths exist).** Load the last turn's kept
+   checkpoint with its segments into the session journal so the ending writes one delta segment.
+   Failing test: after three turns of a Claude chat, the third run's kept checkpoint lists the
+   first turn's whole copy plus two deltas, and the second and third uploads together are smaller
+   than the first (today each turn uploads a whole copy).
+2. **Head by latest ending, skip runs with no piece, include ERROR and TIMEOUT.** Failing test: a
+   steered message into a busy Claude chat, then a third turn that still continues the session
+   (the parked branch's steer failure; also reproduces on main per its notes).
+3. **LocalRuns keeps a chat's newest piece.** Failing test: a local chat whose finished runs pass
+   `keep_finished_seconds` still continues its session.
+4. **LangGraph family on the chain (the parked branch's seeding, rebased onto main, with
+   `Journal.results` in the piece and seeding on every attempt).** Failing test: Deep Agents'
+   summary made at turn 5 is in turn 6's request on another process; and the restarted case of
+   `test_session_results.py` reads the large result's file.
+5. **Messages stored one by one in the piece, and an append delta for the history file.** The
+   sizes job measured 1.2 KB deltas in that form. Failing test: the 120-turn ReAct script through
+   the real session store uploads under 2 KB compressed on an ordinary turn, and under 5 KB on a
+   summarization turn (today 17 and 34 KB even in the message form).
+5b. **Bounded whole copies for Deep Agents** (messages from the resolved cutoff, history file as
+   its own object). Failing test: at turn 120 the whole copy is under a stated size while the
+   model's request equals the request from the unbounded state.
+6. **Rebase a late-ending paused turn, and the listing order edge.** Failing test: turn A pauses,
+   turn B ends, A is approved and ends, turn C holds both exchanges and both turns' tasks; then the
+   same with 51 turns in between (needs the `updated_after` filter or paging).
+7. **OpenAI Agents `Session` on the chain.** Failing test: the parked branch's six OpenAI cases
+   (value from turn 1 at turn 25; 24 calls carried; same process and restarted).
+8. **Approvals with the message.** Failing test: an approval at turn 2 is marked in the request at
+   turn 33 for ReAct and OpenAI Agents.
+9. **The harness's own cancel writes its piece.** Failing test: `agent.cancel` of a held turn
+   during a tool call; the next turn's request holds the cut-off call once with the
+   "did not complete" result.
+10. **Progress for chat turns and the service keeping checkpoints of runs it ends (section 13
+    step 1 plus the fold).** Failing test: kill the serving process after two tool calls; the next
+    turn on another process holds both calls and the cut-off call once.
+11. **Kimi session id and files in the piece** (`state.json` whole, `wire.jsonl` lines as a
+    delta, restored both or neither). Failing test: two harness processes on one run store, each
+    with its own Kimi home and the same working-directory path; turn 2 on the second resumes turn
+    1's session (no new session, no `acp_session` warning) and answers from turn 1's fact. A second
+    case writes only `state.json` and must refuse to resume rather than resume empty.
+
+Not verified by this reading, and why: no test or model run was allowed; the read counts, delta
+sizes, Claude on a second machine, Kimi's restore, the OpenAI resume path's item duplication and
+the CLI's reading of transcripts after a compaction boundary each need the test named above.

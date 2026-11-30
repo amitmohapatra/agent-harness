@@ -1,0 +1,23 @@
+#!/usr/bin/env bash
+# One arm on real Haiku, memory off, ReAct on Deep Agents and ReAct, with the driver (the test
+# set) and the harness source both given. ARM=<label> DRIVER=<tree with benchmark/> SRC=<harness source> STAGES="flows"
+set -uo pipefail
+S=/tmp/claude-0/-home-user/dce2e0ac-5a20-555f-aac7-8b600b986a51/scratchpad/freeconv
+[ -d "$SRC/src/trellis/harness" ] || { echo "no source at $SRC"; exit 7; }
+[ -f "$DRIVER/benchmark/cost/freeconv.py" ] || { echo "no driver at $DRIVER"; exit 8; }
+ledger() { curl -s -m 5 http://127.0.0.1:18999/_ledger | python3 -c "import json,sys; d=json.load(sys.stdin); print('ledger total', round(sum(v['usd'] for v in d['spent'].values()),4))"; }
+run() {
+  name=$1; shift
+  echo "=== $name $(date -u +%H:%M:%S) load $(cut -d' ' -f1 /proc/loadavg) driver $(git -C "$DRIVER" rev-parse --short HEAD) src $(git -C "$SRC" rev-parse --short HEAD)"
+  DRIVER=$DRIVER SRC_ROOT=$SRC JOB=fc-sim "$S/run-with-driver.sh" "$@" --adapters react-deep,react --memory off --jobs fc --parallel 2 --out "$S/out/$name" > "$S/$name.log" 2>&1
+  echo "exit $? $(date -u +%H:%M:%S)"; ledger
+}
+ledger
+for stage in ${STAGES:-flows}; do
+  case $stage in
+    longflow) run "$ARM-longflow" --long-flow-only --max-usd 0.40 ;;
+    chat)     run "$ARM-chat" --chat-only --max-usd 0.50 ;;
+    flows)    run "$ARM-flows" --flows-only --max-usd 0.50 ;;
+  esac
+done
+echo "done $(date -u +%H:%M:%S)"

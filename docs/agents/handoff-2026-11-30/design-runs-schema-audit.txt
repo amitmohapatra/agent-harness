@@ -1,0 +1,684 @@
+# Trellis runs service: database and storage design audit
+
+Subject: `amitmohapatra/agent-runs` at the head of PR #40, commit `d141997` (branch
+`claude/cool-maxwell-w5avo8-conversation-session`), read in a detached worktree. Alembic head
+`b2c3d4e5f6a8_conversation_sessions`. No change was made to the repository.
+
+Labels used throughout:
+- **[code]**: read from the code, with `file:line` (paths relative to the repo root;
+  `tables.py` = `src/agent_runs/store/tables.py`, `runs.py` = `src/agent_runs/store/runs.py`,
+  `sessions.py` = `src/agent_runs/store/sessions.py`, `payloads.py` = `src/agent_runs/blob/payloads.py`,
+  `sdk payloads.py` = `sdk/python/src/trellis/runs/payloads.py`).
+- **[measured]**: measured by me on a private PostgreSQL 16 (port 56300) with synthetic,
+  production-shaped data (section 4 says how it was built and how big it was).
+- **[doc]**: PostgreSQL 16's own documentation. www.postgresql.org could not be reached from
+  this session (DNS refused by the session's network policy; not worked around), so the
+  quotations are from the PostgreSQL 16 reference pages installed with the server
+  (`/usr/share/postgresql/16/man/man7/*.7.gz`, the same text as the SQL Commands chapter of
+  the manual). Where the reference pages say nothing (HOT conditions, TOAST update
+  behaviour), the claim is backed by a measurement instead and labelled so.
+
+Sections in order: 1 tables and columns, 2 blob store, 3 queries, 4 measured plans, 5 write cost, 6 growth and partitioning, 7 tenancy and safety, 8 the session table, 9 findings.
+
+## 1. Every table and column
+
+The rule held to: the bytes of a run's content live in the blob store by reference; the
+database holds identity, state, small bounded metadata and references.
+
+Bounds that apply to many columns [code]:
+- **Request body**: 4 MiB for every JSON route (`BodyLimitMiddleware`,
+  `src/agent_runs/api/middleware.py:98-110`, default `src/agent_runs/config/settings.py:69`).
+  This is the only bound on any inline JSONB column below that is not otherwise named.
+- **Run payload**: 1 MiB of compact JSON for `input`, `output`, `checkpoint`
+  (`bounded_payload`, `src/agent_runs/domain/runs.py:61`, called at `api/routers/runs.py:115,192,224,250,379`;
+  default `settings.py:73`). These go to the blob store, so this bounds blob objects, not rows.
+- **Uploaded payload object**: 50 MiB stored, 64 MiB decoded (`api/routers/artifacts.py:326`,
+  `config/constants.py:94,98`).
+- **Session segments**: at most 1,024 references (`MAX_SESSION_SEGMENTS`, `sdk payloads.py:59,133`), decoded total
+  at most 64 MiB (`sessions.py:209`).
+- **A PayloadRef** (the JSON every `*_ref` column holds) is `{ref, size, sha256, media_type}`
+  (`sdk payloads.py:67-76`) where `ref = "tenant-shard=NNN/tenant=<tenant_id>/blobs/sha256=<64 hex>.json.zst"`
+  (`sdk payloads.py:240-251`). The SHA-256 is therefore written twice and the tenant id once in
+  every reference; with a 12-character tenant id one reference is ~250 bytes of JSONB
+  ([measured], section 4), up to ~370 bytes with a 128-character tenant id.
+
+### 1.1 `agent_runs` (one row per run) — `tables.py:40-218`
+
+| column | type | holds / written by | largest size, where bounded | inline or ref |
+|---|---|---|---|---|
+| run_id | varchar(64) PK | id; `start` `runs.py:509` | 64 (type) | identity |
+| tenant_id, agent_id | varchar(128) | `start` | 128 (type) | identity |
+| status | varchar(32) | every transition (`_move`, `runs.py:282-305`) | 32 | state |
+| parent_run_id | varchar(64) | `start` | 64 | identity |
+| thread_id, user_id, workspace_id, on_behalf_of | varchar(128) | `start` | 128 each | identity |
+| **error** | JSONB | `finish` `runs.py:808`; sweeps `runs.py:1111,1136,1161,1195,1215,1235` (`_timed_out`, ~250 B) | **unbounded by the service**: `AgentError.message` is cut to 2,000 chars only when built by `AgentError.of`, and `details` is a free dict (agent-contracts `errors.py:63,98`); a worker's `finish` body can carry ~4 MiB of it | **inline** |
+| **awaiting** | JSONB | `pause` `runs.py:614` (the Interrupt minus its `payload`); escalation `runs.py:1229` | **~4 MiB** (body limit only): `question`, `expects` (a JSON Schema), `options`, `ui_schema`, `props`, `tool_call` (its arguments) have no length limit in agent-contracts `runs.py:286-370` | **inline** (its `payload` is a ref: `awaiting_ref`) |
+| input_ref, output_ref, awaiting_ref, last_resolution_ref, checkpoint_ref | JSONB (PayloadRef) | `start` 518, `finish` 806, `pause` 614, `resume` 663, `_keep_checkpoint` 1696-1701 | ~250-370 B each | ref |
+| **checkpoint_segments** | JSONB array of PayloadRef | `_keep_checkpoint` `runs.py:1699`, rewritten whole on every heartbeat/pause/release that carries a checkpoint | number of refs is bounded only by the 1 MiB `bounded_payload` of the checkpoint body → **~3,800 refs, ~1 MiB** | refs, but an **unbounded-ish array inline**, cleared at the end (`runs.py:304-305`) |
+| events_ref | JSONB `{chunks:[{through, ref}]}` | `compact_events` `runs.py:1743` | one entry (~280 B) per 500 events; the number of events a run may append is unbounded (500 per call, `constants.py:78`), so this grows ~0.56 B per event | refs, array inline |
+| assignee | varchar(256) | `pause`, escalation | 256 | state (denormalised) |
+| awaiting_deadline, deadline, queued_at, available_at, lease_expires_at, held_until, running_since, cancel_requested_at, created_at, updated_at | timestamptz | transitions | 8 B | state |
+| attempt, lease_lapses, error_retries, priority, session_version | int | transitions | 4 B | state |
+| timeout_seconds, worked_seconds | float8 | start / `_move` | 8 B | state |
+| agent_version | varchar(128) | start | 128 | metadata |
+| concurrency_key | varchar(200) | start | 200 | identity (the conversation key) |
+| idempotency_key | varchar(255) | start | 255 | identity |
+| **run_metadata** | JSONB | `start` `runs.py:526` (`RunStart.metadata`, a free dict, agent-contracts `runs.py:205`) | **~4 MiB** (body limit only); returned on every read of the run | **inline** |
+| lease_owner, holder, settled_by | varchar(200) | claim/heartbeat/finish | 200 | state |
+| cancel_reason | varchar(1000) | cancel | 1000 | state |
+| cancelled_by | varchar(256) | cancel | 256 | state |
+
+17 indexes besides the primary key (`tables.py:119-218`); listed with their queries in section 3.
+
+### 1.2 `run_events` (an event of a run's log) — `tables.py:378-398`
+
+| column | type | holds | largest | inline/ref |
+|---|---|---|---|---|
+| run_id (PK, FK `agent_runs` ON DELETE CASCADE), position (PK) | varchar(64), bigint | `_logged` `runs.py:1367-1375` | — | identity |
+| tenant_id | varchar(128) | same | 128 | identity |
+| attempt, sequence | int | unique `(run_id, attempt, sequence)` | — | identity |
+| **event** | JSONB | the whole `RunEvent` (`runs.py:1374`); `RunEvent.data` is a free dict (agent-contracts `runs.py:847`) | **~4 MiB per event** (body limit; up to 500 events per append, `constants.py:78`) | **inline**, but **transient**: rows are moved to blob objects of 500 events and deleted once the run ends (`compact_events`, `runs.py:1721-1751`) |
+| recorded_at | timestamptz | | | |
+
+So `run_events` holds only the logs of runs still running and of ended runs the ticker has not
+compacted yet. That is the right shape (a hot append log that drains to the blob store), and
+it changes the partitioning answer for this table (section 6).
+
+### 1.3 `run_resolutions` (every answer to an interrupt) — `tables.py:351-375`
+
+resolution_id varchar(64) PK (stable id of run+interrupt, `runs.py:331-333`); run_id FK
+`agent_runs` (no cascade; deleted explicitly by `purge_ended`, `runs.py:1258`); tenant_id;
+interrupt_id varchar(64); decision varchar(16); reviewer varchar(256); `interrupt_ref`,
+`resolution_ref` (PayloadRefs: the question and the answer are in the blob store,
+`runs.py:660-673`); attempt int; resolved_at, recorded_at. **All bounded; payloads by reference.**
+Correct per the rule.
+
+### 1.4 `conversation_sessions` (PR #40) — `tables.py:477-504`, migration `b2c3d4e5f6a8`
+
+| column | type | holds | largest | inline/ref |
+|---|---|---|---|---|
+| tenant_id, agent_id, key (composite PK) | varchar(128,128,200) | identity; key = the runs' `concurrency_key` | — | identity |
+| version | int | CAS version, +1 per write (`sessions.py:128`) | 4 B | state |
+| **segments** | JSONB array of PayloadRef | the complete list, replaced on every write (`sessions.py:100-133`) | **1,024 refs** (`sdk payloads.py:59`) ≈ **260-380 KB** | refs (array inline) |
+| written_by_run | varchar(64) | | | |
+| updated_at | timestamptz | | | |
+
+### 1.5 `payload_blobs` (the registry of payload objects) — `tables.py:441-457`
+
+key varchar(512) PK (the full object key, ~123 chars with a 12-char tenant id); tenant_id;
+size bigint; decoded_size bigint (PR #40); touched_at timestamptz (index
+`ix_payload_blobs_touched`). Written by `_register` (`payloads.py:140-160`, an upsert on its own
+pool before every blob write), by `SessionStore._check/_touch` (`sessions.py:168-202`), deleted by
+`sweep` (`payloads.py:228-276`). Bounded; metadata only.
+
+### 1.6 `run_payloads` (which run refers to which object) — `tables.py:460-474`
+
+run_id (FK CASCADE), key varchar(512), kind varchar(16), all three the PK; index on `key`. Bounded.
+Each row repeats the ~123-char key, and the key is in two B-trees (PK and `ix_run_payloads_key`)
+— see finding F7.
+
+### 1.7 `run_artifacts` — `tables.py:412-438`
+
+artifact_id PK, run_id FK (no cascade; `purge_ended` waits for the artifacts, `runs.py:1246-1250`),
+tenant_id, blob_key varchar(512) (`artifacts/<artifact_id>`, `api/routers/artifacts.py:168`),
+mime, size bigint, checksum varchar(80), created_at, expires_at. Bytes in the blob store (50 MiB
+cap, `constants.py:94`). Correct per the rule.
+
+### 1.8 `agent_schedules` — `tables.py:221-270`
+
+schedule_id PK; tenant_id; agent_id; name varchar(200); cadence varchar(128); timezone;
+**input JSONB** (`ScheduleSpec.input`, copied into each fired run's `RunStart`); input_sha256;
+on_behalf_of; workspace_id; created_by; enabled; timeout_seconds; agent_version; priority;
+concurrency_key; next_fire_at; last_fired_at; last_run_id; consecutive_failures; **last_error
+JSONB** (an `AgentError`, `store/schedules.py:368,409`); retry_after; end_at; **schedule_metadata
+JSONB**; created_at; updated_at.
+- `input` is **inline** and bounded only by the 4 MiB body: `api/routers/schedules.py` never calls
+  `bounded_payload` (grep: no occurrence), whereas a run's `input` is capped at 1 MiB and stored
+  by reference. At most 50 schedules per tenant by default (`constants.py:167`), so the total is
+  bounded (50 x 4 MiB = 200 MiB per tenant at the limit), but it is the one run payload kept inline.
+  Each fire writes it to the blob store again as the run's input (deduplicated by content address,
+  so the same input is one object per tenant).
+
+### 1.9 `schedule_fire_counts` — `tables.py:273-283`
+
+(tenant_id, day) PK, fires int. One live row per tenant (earlier days deleted on each fire,
+`store/schedules.py:389-394`). Bounded.
+
+### 1.10 `webhooks` — `tables.py:286-302`
+
+webhook_id PK, tenant_id, url varchar(2048), events varchar(32)[] (a handful of event names),
+secret, previous_secret, previous_secret_expires_at, created_by, created_at. ≤20 per tenant
+(`constants.py:176`). Bounded. (Secrets stored in plain text: a security note, outside this audit's scope.)
+
+### 1.11 `webhook_deliveries` (the outbox) — `tables.py:305-348`
+
+delivery_id PK; webhook_id FK CASCADE; **payload JSONB** (the event envelope with the run's
+summary, `store/webhooks.py:86-108`); payload_ref (the interrupt's payload, by reference,
+`store/webhooks.py:248-264`); attempts; next_attempt_at; last_error text; dead_at; created_at.
+- `payload` is **inline** and holds `data.run.awaiting`, i.e. the Interrupt minus its payload —
+  the same unbounded `question/expects/options/ui_schema/props/tool_call` as `agent_runs.awaiting`,
+  **copied once per subscription** (≤20) for every pause and escalation event. At the limit a
+  4 MiB interrupt becomes 20 x 4 MiB = 80 MiB of outbox JSONB for one pause (finding F2).
+- Rows are deleted when accepted (`store/webhooks.py:328-334`); dead ones stay 7 days
+  (`constants.py:189`). So the table is small unless receivers are down.
+- `last_error` text: unbounded in type, holds an HTTP status or an exception string.
+
+### 1.12 `rate_limit_buckets` — `tables.py:401-409`
+
+bucket varchar(256) PK, tat timestamptz. One row per tenant (or per platform key). Never
+deleted (a missing row is a full budget, so deleting idle rows would be safe). Bounded by the
+number of tenants.
+
+### 1.13 Inline large/unbounded data, summary
+
+| column | path that writes it | in practice | at the limit |
+|---|---|---|---|
+| `agent_runs.awaiting` | `RunStore.pause` `runs.py:601,614` | ~0.5-2 KB (a question and a tool call) | ~4 MiB (body limit) |
+| `webhook_deliveries.payload` | `WebhookStore.announce` `store/webhooks.py:255-270` | ~1-2 KB x subscriptions | ~4 MiB x 20 subscriptions |
+| `agent_runs.error` | `finish` `runs.py:808` | ~0.3 KB | ~4 MiB |
+| `agent_runs.run_metadata` | `start` `runs.py:526` | tens of bytes | ~4 MiB |
+| `run_events.event` | `_logged` `runs.py:1374` | 0.3-2 KB (token deltas, tool calls); transient | ~4 MiB per event |
+| `agent_schedules.input` | `ScheduleStore.upsert/update` | small | ~4 MiB x 50 per tenant |
+| `agent_schedules.last_error`, `schedule_metadata` | fire bookkeeping / spec | small | ~4 MiB |
+| `agent_runs.checkpoint_segments` | `_keep_checkpoint` `runs.py:1699` | a few refs | ~3,800 refs ≈ 1 MiB, rewritten on every save |
+| `conversation_sessions.segments` | `SessionStore.write` `sessions.py:100-133` | 1 ref (one snapshot is the expected shape, `sdk payloads.py:86-89`) | 1,024 refs ≈ 260-380 KB, rewritten on every turn |
+| `agent_runs.events_ref` | `compact_events` `runs.py:1743` | 1 chunk | grows with the log (1 entry / 500 events) |
+
+What is already right: the run's input, output, last answer, checkpoint (whole or segmented),
+the interrupt's payload, every resolution's question and answer, compacted event logs and
+artifacts are all in the blob store by reference; nothing that a client sends as "content"
+(the 1 MiB-capped payloads) is kept inline in `agent_runs`. The remaining inline JSONB is
+"control-plane" data whose *typical* size is small, but **none of it has its own bound**: the
+4 MiB request body is the only limit, and the interrupt is duplicated into the outbox per
+subscription.
+
+## 2. The blob store
+
+### 2.1 What goes there [code]
+- **Payload objects** (zstd-compressed JSON, media type `application/vnd.trellis.payload+json+zstd`,
+  `sdk payloads.py:35`): a run's input, output, the interrupt's payload, every question and
+  answer of a resolution, a whole checkpoint or its segments, compacted event logs (500 events per
+  object, `constants.py:81`, `runs.py:1734-1735`), a conversation session's segments. Written by
+  `PayloadStore.put/put_encoded` (`payloads.py:124-138`) or uploaded by a worker
+  (`POST /v1/runs/{run_id}/payloads`, `api/routers/artifacts.py:271-333`).
+- **Artifacts** (any bytes up to 50 MiB) at `artifacts/<artifact_id>` (`api/routers/artifacts.py:168`).
+
+### 2.2 GCS or disk [code]
+`open_blob_store` (`src/agent_runs/blob/__init__.py:20-23`): `GCSBlobStore(bucket)` exactly when
+`RUNS__BLOB__BUCKET` is set, else `FilesystemBlobStore(root)` (default `.blob`,
+`config/settings.py:148`). The settings refuse to start without a bucket outside the `dev`/`test`
+environments (`_filesystem_blobs_are_local`, `config/settings.py:321-331`). GCS writes are
+create-only (`if_generation_match=0`) with a server-checked CRC32C (`blob/gcs.py:350-362`); the
+filesystem writes to a temp file, fsyncs, `link()`s create-only and fsyncs the directory
+(`sdk/python/src/trellis/runs/blob.py:133-216`). Reads verify size and SHA-256 against the
+reference (`read_whole`, `payloads.py:167-174`): a missing or corrupt object is `PayloadLost`,
+never wrong data. **Right.**
+
+### 2.3 Naming and dedup [code]
+- Payloads are **content-addressed per tenant**: `tenant-shard=<sha256(tenant)%64>/tenant=<id>/blobs/sha256=<hex>.json.zst`
+  (`sdk payloads.py:236-257`). The same bytes of one tenant are one object; a second write is
+  `BlobExists`, ignored (`payloads.py:134-135`). Dedup is not across tenants, which is the right
+  call (cross-tenant dedup leaks the existence of content). The shard prefix spreads keys,
+  which suits GCS's prefix-based autoscaling.
+- `owned_by` (`sdk payloads.py:260-262`) checks a worker-supplied reference is this tenant's key for
+  its SHA-256: a tenant cannot name another tenant's object. **Right.**
+- Artifacts are **not** content-addressed (`artifacts/<new id>`); dedup is per run, after the
+  upload, by `UNIQUE (run_id, checksum)` (`tables.py:431`), deleting the duplicate blob
+  (`api/routers/artifacts.py:192-195`).
+
+### 2.4 Finding orphans, and what protects an object about to be referenced [code]
+- The registry `payload_blobs` is written (upsert, `touched_at = now()`) **and committed on its own
+  pool before the bytes are written** (`payloads.py:131,140-160`); the row that refers to the
+  object commits afterwards. References are recorded in `run_payloads` (run links, kinds input /
+  output / awaiting / answer / checkpoint / events), `webhook_deliveries.payload_ref`, and
+  `conversation_sessions.segments`.
+- The sweep (`payloads.py:228-276`, ticker step `ticker.py:281-285`, 100 per 5 s tick) selects
+  registry rows with `touched_at < now - 24h` that no `run_payloads` row, no delivery and no
+  session refers to, `FOR UPDATE SKIP LOCKED`, deletes each object, then the rows, in one
+  transaction. It never lists the bucket (cheap and provider-neutral). **Right in shape.**
+- Protection: a re-registration of the same content (every `put`) refreshes `touched_at` under
+  the row lock, and the sweep's `FOR UPDATE` re-checks `touched_at` on a row changed since its
+  snapshot (the documented locking-clause behaviour: "rows that satisfied the query conditions as
+  of the query snapshot will be locked, although they will not be returned if they were updated
+  after the snapshot and no longer satisfy the query conditions" [doc] SELECT, The Locking
+  Clause). PR #40's session write updates `touched_at` of every listed object in the finish's
+  own transaction (`sessions.py:177-202`) for exactly that reason. **The session path is right.**
+- **The checkpoint path is not protected the same way** (finding F9): `_keep_checkpoint`
+  links newly named segments with `INSERT INTO run_payloads ... SELECT ... FROM payload_blobs WHERE key IN (...)`
+  (`runs.py:1681-1693`). That read takes no lock and changes nothing on the registry row, so a
+  sweep that already selected and locked the row (an object more than 24 h old and unreferenced
+  at that instant: e.g. a segment of an earlier, ended run of the same conversation, named again
+  without being re-uploaded) deletes the bytes while the link commits. The run then refers to a
+  deleted object (`PayloadLost` at resume). Narrow window (the sweep's blob deletes, ~seconds),
+  but it is the exact race PR #40 closed for sessions. Fix: link through
+  `UPDATE payload_blobs SET touched_at = now() WHERE key = ANY(:added) AND tenant_id = :t RETURNING key`
+  (blocks behind a sweep holding the row and then finds it gone → 422; or wins and the sweep's
+  re-check skips it), then insert the links from the returned keys.
+- **Artifacts have no registry** (finding F8): the upload writes the blob, then the row
+  (`api/routers/artifacts.py:168-186`); a failure *in-process* deletes the blob
+  (`except BaseException`, 187-189), but a crash/kill/OOM between the two leaves an object no
+  row names and nothing ever finds it (the ticker deletes artifacts only from rows,
+  `ticker.py:240-257`). Fix: register an `artifacts/<id>` key in `payload_blobs` (or a twin table)
+  before the upload, as payloads do, and let the same sweep collect it; or a GCS lifecycle rule
+  on `artifacts/` older than `retention + max run life` as a backstop.
+
+### 2.5 Retention [code]
+- Artifacts: deleted 7 days (`RUNS__BLOB__RETENTION_DAYS`) after their run ends
+  (`runs.py:1421-1429`, `ticker.py:240-257`).
+- Checkpoints: links dropped when the run ends (`runs.py:1430-1438`), objects swept 24 h later.
+- Everything else a run refers to (input, output, answers, event logs) lives **as long as the run
+  row**, and runs are deleted only when `RUNS__LIMITS__RETENTION_DAYS` is set; **unset by default
+  ("kept forever", `config/settings.py:177-179`)** (finding F5). Without it the database
+  (`agent_runs`, `run_resolutions`, `run_payloads`, `payload_blobs`) and the bucket grow without
+  bound.
+- Sessions: deleted with the agent's last run in the conversation (`sessions.py:224-259`, called
+  from `purge_ended`, `runs.py:1260-1267`) — so also never, by default.
+- Dead webhook deliveries: 7 days (`constants.py:189`, `store/webhooks.py:402-417`).
+- Deleted GCS objects may still be billed under the bucket's soft-delete policy; that is
+  bucket configuration, not in this repo (not checked).
+
+### 2.6 When the store is down [code]
+- A write raises `Unavailable` (503, retryable) after its registry row committed: the row is an
+  orphan the sweep collects a day later (`payloads.py:131-137`). A start/finish/heartbeat that
+  needs a write fails as a whole and the client retries. **Right.**
+- A read raises `Unavailable` (`payloads.py:173-174`). Because **every read of a run record reads
+  its payloads** (`_records`, `runs.py:195-215`: input, output, last answer, checkpoint, the
+  interrupt payload), `GET /v1/runs/{id}`, every transition's answer, and **the inbox listing**
+  (`RunStore.list` reads the interrupt payload of each paused row on the page, up to 500 objects,
+  16 at a time, `runs.py:1512-1517`) fail while the database is healthy (finding F10, design
+  note: availability of the control plane is coupled to the blob store).
+- The ticker: the sweep skips objects whose delete fails with a network error
+  (`payloads.py:268-271`); compaction and webhook claims that cannot read fail their step only
+  (`ticker.py:168-180`), a lost interrupt payload marks the delivery `lost` rather than failing the
+  batch (`store/webhooks.py:294-302`). **Right.**
+- Connections: the registry has its own small pool (one in ten of a process's connections,
+  `config/constants.py:58-63`, `store/database.py:462-468`) so a request holding a row lock never
+  waits for a second connection of its own pool. The sweep holds its registry connection and
+  the candidate rows' locks while it deletes up to 100 objects one by one over the network
+  (`payloads.py:251-275`); a concurrent `_register` of one of those keys waits behind it (a few
+  seconds at GCS latencies, under the 15 s statement timeout). Acceptable; noted.
+
+## 3. Every query, by hot path, and the index that serves it
+
+The statements were compiled from the repository's own query builders where they are functions
+(`_next_queued`, `_listing`, `_after_the_line`, `_place`, `_holds_before`) and otherwise built
+exactly as the code writes them (script `scratchpad/audit/compile_sql.py`, 62 statements). The
+plan column is [measured] (section 4); "fits" means the index's leading columns match the
+equality predicates, the next column the range/ORDER BY, and the partial predicate is implied.
+
+| path | statement (file:line) | WHERE / ORDER BY / LIMIT | index used [measured] | fits? |
+|---|---|---|---|---|
+| start | key line `_after_the_line` `runs.py:396-412` | tenant, key, status IN (RUNNING,QUEUED) → max(updated_at) | `ix_runs_concurrency` (partial) | yes |
+| start | insert run + input link (CTE) `runs.py:506-551` | PK / ON CONFLICT | PK, `uq_runs_tenant_idempotency` | yes |
+| claim (tenant) | `_next_queued` `runs.py:859-898` | status=QUEUED, tenant, agent IN, available_at; ORDER BY priority DESC, queued_at LIMIT 1 FOR UPDATE SKIP LOCKED | `ix_runs_queue` (tenant, agent, priority DESC, queued_at) WHERE QUEUED; reads the first row and stops | yes |
+| claim (all tenants) | same, `tenant_id` None | + fair-share join on `ix_runs_leased` | `ix_runs_queue` bitmap + **sort of every queued run of those agents** | by design (documented `runs.py:862-866`); grows with the global queue |
+| claim | key room `_key_has_room` `runs.py:911-928`, tenant room 900-909 | RUNNING runs of key / tenant | `ix_runs_concurrency`, `ix_runs_leased` (index-only) | yes |
+| claim | place of a run `_place` `runs.py:370-379` | max(recorded_at) of its answers | `ix_run_resolutions_run` (tenant, run_id, recorded_at), index-only backward | yes |
+| heartbeat / every write | `_locked` `runs.py:1577-1589` | tenant AND run_id FOR UPDATE | PK | yes |
+| heartbeat | event dedup + next position `runs.py:1349-1358` | run_id, (attempt, sequence) IN; max(position) | `uq_run_events_sequence`; PK backward, 1 row | yes |
+| save checkpoint | link new segments `runs.py:1681-1693`; unlink gone 1670-1677 | registry key IN; run_payloads (run_id, kind, key) | `payload_blobs_pkey`; `ix_run_payloads_key` / PK | yes |
+| finish / pause / cancel | unlink awaiting `runs.py:1595-1600`; expire artifacts `store/artifacts.py:366-373`; unlink checkpoint `runs.py:1434-1438`; places 1612-1618; outbox: subscriptions `store/webhooks.py:239-242`, refs 251, insert 272 | by run_id / tenant | PK, `uq_run_artifacts_content`, `ix_webhooks_tenant` | yes |
+| resume | answered-by `runs.py:699-704`; resolution insert; `_placed_again` 947-977 | resolution PK; key line | PK, `ix_runs_concurrency` | yes |
+| list: newest | `_listing` `runs.py:1531-1565` | tenant [+ keyset (created_at, run_id) <]; ORDER BY created_at DESC, run_id DESC LIMIT 51 | `ix_runs_tenant_created` backward + incremental sort on run_id | yes |
+| list: thread | + thread_id | `ix_runs_thread` | yes |
+| list: status | + status | `ix_runs_inbox` (tenant, status, …) bitmap + sort of the tenant's rows in that status, or `ix_runs_tenant_created` + filter | **partly**: `assignee` sits between status and created_at, so a status-only listing sorts all matching rows (cheap for RUNNING/QUEUED/PAUSED, which are few; for SUCCESS the planner filters `ix_runs_tenant_created` instead) |
+| list: inbox | status=PAUSED + assignee | `ix_runs_inbox` in order | yes |
+| list: agent | + agent_id | `ix_runs_tenant_created` + filter (557 rows read for 51) | **no** index: O(tenant) for a rare agent |
+| list: key line | + concurrency_key + status RUNNING/QUEUED | `ix_runs_concurrency` | yes |
+| list: key, any status | + concurrency_key | **reads every run of the tenant** (bitmap on `uq_runs_tenant_idempotency` used as a tenant filter, 1,870 rows filtered) | **no** |
+| list: children | parent_run_id | `ix_runs_parent` | yes |
+| list: user | — | `ix_runs_user` exists, **no statement filters user_id** (`GET /v1/runs` has no `user_id` parameter, `api/routers/runs.py:559-590`, though `CHANGELOG.md:360-365` documents one) | **index never used** (idx_scan = 0 after every statement, [measured]) |
+| resolutions list | `runs.py:1452-1458` | tenant, run_id ORDER BY recorded_at, id | `ix_run_resolutions_run` | yes |
+| event stream read | `_found` + `events` `runs.py:1385-1391` (every 0.5 s per open stream, `api/routers/runs.py:503-525`) | run_id, position > n ORDER BY position LIMIT 500 | PK | yes |
+| sweep: deadline | `runs.py:1102-1107` | status IN unended, deadline < now ORDER BY deadline LIMIT 100 SKIP LOCKED | `ix_runs_deadline` (partial) | yes |
+| sweep: overworked | `runs.py:1126-1132` | RUNNING, expression > limit ORDER BY running_since | `ix_runs_working` + filter (reads every running run: 183 for 0) | acceptable (bounded by the running set) |
+| sweep: lapsed leases | `runs.py:1149-1154` | RUNNING, lease_expires_at < now | `ix_runs_lease` (status, lease_expires_at) WHERE lease_expires_at IS NOT NULL | yes (the `status` column is redundant: the lease is cleared on leaving RUNNING, `runs.py:297-298`) |
+| sweep: abandoned holds | `runs.py:1177-1182` | RUNNING, held_until < now | `ix_runs_held` | yes |
+| sweep: escalation | `runs.py:1204-1209` | PAUSED, awaiting_deadline < now | `ix_runs_escalation` | yes |
+| retention | select `runs.py:1246-1255` | ended, updated_at < before, no artifact ORDER BY updated_at LIMIT 100 SKIP LOCKED | `ix_runs_ended` + anti-join on `uq_run_artifacts_content` | yes |
+| retention | `DELETE run_resolutions WHERE run_id IN (…)` `runs.py:1258` | run_id only | **Seq Scan** (no index leads with run_id) | **no** (F3) |
+| retention | `DELETE agent_runs WHERE run_id IN (…)` `runs.py:1259` | PK; FK checks / cascades | PK; FK check on `run_resolutions` per deleted run **seq-scans** | **no** (F3) |
+| retention | `drop_unused` sessions `sessions.py:232-256` | session PK IN; NOT EXISTS running/queued; NOT EXISTS other | PK, `ix_runs_concurrency`, `ix_runs_key` | yes |
+| compaction | `ended_uncompacted` `runs.py:1711-1719`; read log 1727-1733; lock 1736-1740; delete 1750 | ended, events_ref NULL ORDER BY updated_at LIMIT 100; run_id | `ix_runs_events_uncompacted`; `uq_run_events_sequence` / PK | yes |
+| payload sweep | `payloads.py:242-265` | touched_at < now-24h AND NOT EXISTS link / delivery / session ORDER BY touched_at LIMIT 100 FOR UPDATE SKIP LOCKED | `ix_payload_blobs_touched` → anti-joins `ix_run_payloads_key`, `ix_webhook_deliveries_payload_ref`, GIN `ix_conversation_sessions_segments` | indexes fit, but **the scan walks every old referenced row first** (F4) |
+| payload register | `payloads.py:146-159` | upsert by key | PK | yes |
+| artifacts expiry | `store/artifacts.py:375-385` | expires_at < now | `ix_run_artifacts_expiry` | yes |
+| webhooks due | `store/webhooks.py:281-292` | dead_at NULL, next_attempt_at <= now ORDER BY next_attempt_at LIMIT 100 | `ix_webhook_deliveries_due` (usable; at 585 rows the planner seq-scans) | yes |
+| webhooks dead | `store/webhooks.py:402-417` | dead_at < before | `ix_webhook_deliveries_dead` | yes |
+| deliveries list | `store/webhooks.py:359-373` | tenant via webhooks; ORDER BY created_at DESC | `ix_webhooks_tenant` → `ix_webhook_deliveries_webhook` + sort of the tenant's deliveries | acceptable (outbox is transient) |
+| schedules due | `claim_due` `store/schedules.py:318-328` | **`enabled IS true`**, next_fire_at <= now, retry_after ORDER BY next_fire_at LIMIT 1 | **Seq Scan**: `ix_schedules_due` is `WHERE enabled`, which `enabled IS true` does not imply (with `enable_seqscan=off` it still seq-scans; written as `enabled` it uses the index) | **no — wrong now** (F1) |
+| schedules | take_fire `store/schedules.py:381-394`; list 244-257 | PK upsert; tenant | PK; `uq_schedules_identity` (leading tenant) | yes |
+| sessions | get / lock / update `sessions.py:75-133`; touch `sessions.py:168-202` | full PK; registry key IN + tenant | PK; `payload_blobs_pkey` | yes |
+| rate limit | `api/ratelimit.py:66-90` (every request) | PK upsert | PK | yes |
+
+## 4. Measured plans
+
+### 4.1 Set-up [measured]
+- Private PostgreSQL 16 on 127.0.0.1:56300, `shared_buffers=64MB`, `fsync=off`,
+  `full_page_writes=off`, `wal_level=minimal` (WAL figures below are therefore lower than a
+  production primary with replicas and full-page writes). Schema from `alembic upgrade head`
+  (`b2c3d4e5f6a8`) run with the repo's code.
+- Data (`scratchpad/audit/load_runs.sql`, deterministic seed): **20,000 runs** over 1,500
+  tenants, skewed log-uniformly (largest tenant 1,870 runs = 9.4 %, next 1,116, 800); statuses
+  83 % SUCCESS, 7.5 % ERROR, 2 % CANCELLED, 1.5 % TIMEOUT, 1 % PARTIAL, 0.5 % REJECTED, 2 % PAUSED,
+  1.5 % QUEUED, 1 % RUNNING; 60 % of runs are turns of conversations (skewed: a tenant's first
+  conversation gets ~9 % of its turns; the hot one, `thr-1`, has 100+ turns in the large tenant);
+  8 % child runs; every run an input ref, ended successes an output ref, ended runs a compacted
+  event-log ref except 1 % recently ended (uncompacted); 9,158 event rows (running + uncompacted
+  runs, 5-44 each); 967 resolutions; 7,763 sessions (1.9 segments avg); 535 webhooks, 585
+  deliveries (a quarter dead); 1,657 schedules; 1,500 rate-limit rows.
+- Disk budget: the first full load with the whole payload registry took the data folder to
+  **187 MB** (over the 150 MB limit), so the registry was reloaded at a 1-in-4 sample of runs
+  (23,029 objects incl. 3,000 orphans 2 days old, 16,684 links). Final folder ~125 MB (of it
+  35 MB is an empty cluster and ~22 MB WAL); the coordinator's 100 MB target was not reached
+  without losing the registry sample — said plainly.
+- Scale caveat: 20,000 runs is small. Plans that read only what they return (index + LIMIT) stay
+  flat with growth; plans that read O(tenant) or O(table) are flagged with what they read, and
+  their growth is extrapolated linearly (labelled as such).
+
+### 4.2 Bytes [measured on the first, full load]
+| object | rows | bytes per row (heap row) | table + indexes |
+|---|---|---|---|
+| agent_runs | 20,000 | **1,192 B** avg row; of it input_ref 301, output_ref 301, events_ref 372 → **~82 % of an ended successful run's row is PayloadRefs** | 34.3 MB (**1.7 KB per run**) |
+| run_payloads | 61,231 (3.1 per run) | 186 B (key 123 chars) | 40.2 MB (656 B per link; PK 15.7 MB + key index 12.5 MB) |
+| payload_blobs | 78,480 (3.9 per run incl. session objects and orphans) | 192 B | 32.4 MB (413 B per object; PK 16.2 MB) |
+| run_events | 9,158 | 656 B | 7.5 MB (820 B per event, two B-trees of equal size: PK and the unique (run_id, attempt, sequence)) |
+| conversation_sessions | 7,763 | 683 B (1.9 segments) | 6.8 MB (GIN 2.5 MB) |
+| webhook_deliveries | 585 | 1,144 B | 0.9 MB |
+So the **payload registry (run_payloads + payload_blobs) is ~3.6 KB per run, about twice the
+run row itself**, because the 123-character object key is stored in two heaps and three
+B-trees (finding F7).
+
+### 4.3 Plans [measured; times are warm-cache, one execution; "read/returned" are rows]
+Full output: `scratchpad/audit/explain.out` (deleted with the scratchpad only if the session is cleared).
+
+| statement | plan shape | read → returned | time | degrades with growth? |
+|---|---|---|---|---|
+| start: key line | Bitmap on ix_runs_concurrency → aggregate | 0 → 1 | 0.11 ms | no |
+| claim, large tenant | Index Scan ix_runs_queue → LockRows, LIMIT 1; per-row subplans on ix_runs_concurrency and ix_run_resolutions_run | 1 → 1 | 0.19 ms | no |
+| claim, small tenant | same | 0 → 0 | 0.07 ms | no |
+| claim, all tenants, 1 agent | Bitmap ix_runs_queue (85 rows) + fair-share join + **sort** | 85 → 1 | 1.1 ms | **yes: linear in the queued runs of those agents** (by design) |
+| claim, all tenants, 3 agents | same | 261 → 1 | 3.4 ms | yes, as above |
+| tenant/key room | index-only ix_runs_leased; ix_runs_concurrency | ≤10 | 0.02-0.03 ms | no |
+| run.locked / found | PK | 1 | 0.02-0.07 ms | no |
+| events dedup / max position | index-only uq_run_events_sequence; PK backward | 30 → 3; 1 | 0.03-0.04 ms | no |
+| checkpoint link / unlink | PK of payload_blobs; ix_run_payloads_key | 1 | 0.3 / 0.02 ms | no |
+| list newest (page 1 and a deep keyset page) | Index Scan Backward ix_runs_tenant_created + incremental sort | 52 → 51 | 0.24-0.28 ms | no |
+| list thread (hot 100+-turn conversation / rare) | ix_runs_thread backward | 52 → 51 / 0 | 0.29 / 0.04 ms | no |
+| list status RUNNING / PAUSED / REJECTED | Bitmap ix_runs_inbox + sort | 10 / 33 / 17, all returned | 0.1-0.2 ms | slowly: sorts every row of that status in the tenant (fine for live statuses; a rare ended status grows with the tenant's history) |
+| list status SUCCESS | ix_runs_tenant_created + filter | 120 → 51 | 0.28 ms | no |
+| inbox (PAUSED + assignee) | ix_runs_inbox backward, in order | 17 | 0.10 ms | no |
+| list agent (rare agent) | ix_runs_tenant_created + filter | **609 → 51** (557 removed) | 1.0 ms | **yes, O(tenant) for a rare agent** |
+| list key, any status | Bitmap on uq_runs_tenant_idempotency (as a tenant filter) | **1,870 → 0** | 2.5 ms | **yes, O(tenant): every run of the tenant** |
+| list children | ix_runs_parent | 1 | 0.06 ms | no |
+| events page | Bitmap on PK | 20 | 0.05 ms | no |
+| sweep deadline / lapsed / holds / escalation | partial index → LockRows, LIMIT 100 | = returned (20 / 100 / 28 / 20) | 0.08-0.21 ms | no |
+| sweep overworked | Bitmap ix_runs_working + filter | 183 → 0 | 0.37 ms | with the running set only |
+| retention select | ix_runs_ended + anti-join, LIMIT 100 | 100 → 100 | 0.24 ms | no |
+| **retention: delete resolutions** | **Seq Scan run_resolutions** | **967 → 5** | 0.26-0.38 ms | **yes, O(table) per batch** |
+| **retention: delete 100 runs** | PK; FK triggers: run_resolutions **2.6 ms/100 calls (a seq scan each)**, run_events 6.4 ms, run_payloads 5.3 ms, run_artifacts 1.2 ms | 100 | 16.2 ms | **yes: the run_resolutions check is O(table) per deleted run, so a batch is O(100 × resolutions)**: linear extrapolation from 2.6 ms at 967 rows → ~1.3 s per batch at 500k resolutions, ~2.7 s at 1M (estimate) |
+| drop_unused sessions | PK + two anti-joins (ix_runs_concurrency, ix_runs_key) | 1 | 0.08 ms | no |
+| compaction: candidates / read / lock / delete | ix_runs_events_uncompacted; uq_run_events_sequence; PK | 100; 11; 1; 11 | 0.03-0.17 ms | no |
+| **payload sweep candidates** | ix_payload_blobs_touched in order → anti-join ix_run_payloads_key → anti-join on the delivery expression index → **GIN probe per surviving row** | **20,022 registry rows and 3,364 GIN probes → 100 orphans; 99,249 buffer hits** | **99 ms** | **yes, O(referenced registry rows older than the oldest orphan) every tick** (F4); linear extrapolation: ~1 M such rows ≈ 5 s, ~3 M ≈ the 15 s statement timeout (estimate) |
+| payload register | PK upsert | 1 | 0.08 ms | no |
+| artifacts expiry | (empty table) | — | — | partial index exists |
+| webhooks claim due | Seq Scan (585 rows) + hash join; index usable when forced | 585 → 100 | 0.56 ms | no while the outbox stays small |
+| webhooks drop dead | ix_webhook_deliveries_dead | 9 | 0.10 ms | no |
+| deliveries list | ix_webhooks_tenant → ix_webhook_deliveries_webhook + sort | 92 → 51 | 0.16 ms | with the tenant's undelivered backlog |
+| **schedules claim due** | **Seq Scan agent_schedules + sort** (the partial index cannot serve `IS true`) | **1,657 → 1** (1,623 removed) | 0.26 ms | **yes, O(schedules) per fire, up to 100 fires per tick** (F1) |
+| schedules list / take_fire | uq_schedules_identity; PK upsert | 50; 1 | 0.13 / 0.09 ms | no |
+| session get / lock / update / touch | PK | 1 | 0.01-0.05 ms | no |
+| rate limit take | PK upsert + PK read | 1 | 0.07 ms | no |
+
+## 5. Write cost and bloat
+
+### 5.1 Indexes each frequent update maintains, and whether it can be HOT
+A heap-only (HOT) update is possible only when no column referenced by any index (key, partial
+predicate or expression) changes and the page has room; otherwise every index whose predicate
+the new row version satisfies gets a new entry. (The reference pages say only that a lower
+fillfactor "makes heap-only tuple updates more likely" [doc] CREATE TABLE, fillfactor; the
+column rule is checked by measurement below.)
+
+| update | code | indexed column changed | HOT possible | measured [measured, 30 rounds each in separate transactions, fillfactor 100] |
+|---|---|---|---|---|
+| worker heartbeat (lease) | `_lease` `runs.py:1081` + flush | `lease_expires_at` (ix_runs_lease) | **never** | 4,650 updates, **0 HOT**; **11 indexes grew** (pkey, idempotency, parent, tenant_created, inbox, lease, working, leased, user, thread, concurrency) |
+| heartbeat with checkpoint | + `updated_at`, `checkpoint_segments` | + `updated_at` | never | — |
+| caller-process hold | `_hold` `runs.py:1026` | `held_until` (ix_runs_held) | never | — |
+| control: a non-indexed column of the same rows | — | none | yes | 4,650 updates, **3,038 HOT (65 %)** even at fillfactor 100 |
+| any status change | `_move` `runs.py:282-305` | status, updated_at, … | never | (inherent, fine: a transition is rare per run) |
+| registry touch / re-register | `payloads.py:146-159`, `sessions.py:168-202` | `touched_at` (ix_payload_blobs_touched) | never | 55,680 updates, 0 HOT; each writes a ~140 B entry into the key PK too |
+| rate-limit bucket | `api/ratelimit.py:71-79` (every request) | none (PK only) | yes, if the page has room | 45,000 updates, 9,714 HOT (22 %) in a whole-table update test (every row of a page updated together, the worst case); per-request traffic touches one row at a time and should do better (not measured) |
+| schedule bookkeeping | `store/schedules.py:331-409` | `next_fire_at` (ix_schedules_due) | never when re-armed | 49,710 updates, 0 HOT; control on unindexed columns 5,837 HOT |
+| session write (PR #40) | `sessions.py:123-133` | `segments` (GIN) | never | see 8.3 |
+| delivery attempt | `store/webhooks.py:305-306` | `next_attempt_at` | never | small table |
+
+### 5.2 At 1,000 running runs heartbeating every 20 s [arithmetic on the measurement]
+- 50 non-HOT updates/s on `agent_runs` → ~550 new index entries/s (11 per update, measured)
+  and 50 dead heap versions/s = **180,000 dead row versions per hour**, each a ~1.2 KB row.
+- Autovacuum's default trigger is 50 + 20 % of the table's rows (PostgreSQL default
+  `autovacuum_vacuum_scale_factor = 0.2`; stated from knowledge, the reference pages available
+  here do not cover it). With 10 M runs kept, that is 2 M dead versions ≈ **11 hours of
+  heartbeats alone** before the table is vacuumed, and the dead versions concentrate on the few
+  pages that hold running rows, which bloat; every one of the 18 indexes takes the churn.
+- What the measurement does **not** support: fillfactor on `agent_runs` would not make the
+  heartbeat HOT (the changed column is indexed). It would help only updates of unindexed
+  columns, which are rare on this table.
+- Proposed (in order of cost):
+  1. `ALTER TABLE agent_runs SET (autovacuum_vacuum_scale_factor = 0.0, autovacuum_vacuum_threshold = 50000);`
+     (vacuum by an absolute count of dead rows, independent of the table's history). No lock
+     beyond a brief one; no rewrite.
+  2. Move the per-heartbeat state into a narrow table:
+     `CREATE TABLE run_leases (run_id varchar(64) PRIMARY KEY REFERENCES agent_runs ON DELETE CASCADE, lease_owner varchar(200), lease_expires_at timestamptz, holder varchar(200), held_until timestamptz);`
+     with `ix_run_leases_expiry (lease_expires_at)` and `(held_until)`. A heartbeat then updates
+     a ~100-byte row with 2-3 indexes instead of a 1.2 KB row with 11; `ix_runs_lease`,
+     `ix_runs_held`, `ix_runs_leased` move or go. Migration risk: medium (every lease read and
+     the fencing check change; dual-write for one release).
+  3. `rate_limit_buckets`: `ALTER TABLE rate_limit_buckets SET (fillfactor = 50);` — a few
+     hundred KB, gives every bucket room for HOT updates.
+
+## 6. Growth, retention and partitioning
+
+### 6.1 What each run and each conversation turn adds [measured bytes, section 4.2]
+| table | per run | per conversation turn (a run with a key that writes the session) | deleted by |
+|---|---|---|---|
+| agent_runs | 1 row, ~1.7 KB incl. indexes | same | `purge_ended` `runs.py:1240-1268` (only with `RUNS__LIMITS__RETENTION_DAYS`; off by default) |
+| run_payloads | ~3.1 rows, ~2.0 KB incl. indexes | + answers | cascade with the run; checkpoint links at run end `runs.py:1434-1438` |
+| payload_blobs | ~3 objects, ~1.3-1.6 KB | + 1-2 session objects | payload sweep `payloads.py:228-276` once unreferenced for 24 h |
+| run_events | 5-500+ rows × ~820 B, **transient** | same | compaction `runs.py:1721-1751` after the run ends |
+| run_resolutions | 1 row per answer, ~1 KB | — | `purge_ended` `runs.py:1258` |
+| conversation_sessions | — | rewrites one ~0.7-80 KB row (new version + GIN entries; the old version is dead) | `drop_unused` with the agent's last run in the conversation |
+| webhook_deliveries | 1 per event × subscriptions, ~1.1 KB+, transient | same | on acceptance; dead after 7 days |
+| blob store | input + output + event chunks + answers (sizes are the client's) | + session objects | as payload_blobs |
+
+### 6.2 Tables that grow without bound
+With the defaults, `agent_runs`, `run_resolutions`, `run_payloads`, `payload_blobs`,
+`conversation_sessions` and the bucket grow forever (retention off, `config/settings.py:177-179`).
+With retention on, the ticker's batches set hard ceilings, each 100 rows per 5 s tick
+(`constants.py:143-145`), one ticker's worth however many replicas compete (they skip each
+other's rows): **purge ≤ 20 runs/s, compaction ≤ 20 runs/s (less: one blob write per 500
+events, in series, `ticker.py:269-279`), payload sweep ≤ 20 objects/s ≈ 5 purged runs/s at ~3.9
+objects per run.** A workload above ~5 ended runs/s sustained (~430,000 runs/day) accumulates
+garbage objects faster than the sweep removes them, even before F4 slows each sweep down.
+
+Cost of the deletes: each purge batch is a `DELETE ... WHERE run_id IN (100 ids)` on
+`agent_runs` with FK checks and cascades (16 ms per 100 at this scale, [measured]; the
+`run_resolutions` part grows with that table, F3), leaving dead tuples in all 18 indexes for
+vacuum. Dropping a partition instead would free the space at once without vacuum work; that
+needs a partition key that retention can drop by (below).
+
+### 6.3 Partitioning, per table
+Constraint that decides most of it: "When establishing a unique constraint for a multi-level
+partition hierarchy, all the columns in the partition key of the target partitioned table ...
+must be included in the constraint definition" [doc] CREATE TABLE. So a partitioned
+`agent_runs` needs its key in the primary key, and every FK that references `agent_runs(run_id)`
+would have to carry it too. (The manual's partitioning chapter — its rule of thumb that
+partitioning pays when a table outgrows memory, and its advice to drop/detach partitions rather
+than bulk-DELETE — could not be fetched here; stated from knowledge, unverified in this session.)
+
+| table | verdict | reason | when the answer changes |
+|---|---|---|---|
+| agent_runs | **not now** | every hot statement locates a run by `(tenant_id, run_id)` with no time column, so no partition pruning; four FKs reference `run_id`; retention is by end time (`updated_at`), not creation, and a paused run may outlive any creation window, so a whole partition is rarely droppable | when purge must exceed ~20 runs/s or the table passes a few hundred million rows / outgrows RAM. Then: time-ordered run ids (UUIDv7) so the id carries the creation time, `PARTITION BY RANGE (created_at)` monthly with PK `(run_id, created_at)`, child tables keyed the same way, retention = detach/drop of months whose runs are all ended and past retention (stragglers moved first). pg_partman for creation/retention. Migration risk: high (table rewrite, FK and API id changes). Before that, raise `SWEEP_BATCH` for purge and fix F3. |
+| run_events | **no** | transient: holds only live and not-yet-compacted logs (9,158 rows here for 20,000 runs); compaction already does what dropping partitions would | only if compaction falls permanently behind; fix compaction throughput instead |
+| webhook_deliveries | **no** | transient outbox | never at this design |
+| payload_blobs | **no** | addressed by key; `touched_at` changes, so a time key would move rows between partitions; no time-range query besides the sweep | not before ~10^8 rows; then hash partitions only for vacuum parallelism; fix F4/F7 first |
+| run_payloads, run_resolutions | **no** | follow `agent_runs` by cascade/explicit delete | with agent_runs |
+| conversation_sessions | **no** | one row per conversation per agent | never |
+
+## 7. Tenancy and safety [code]
+
+### 7.1 Tenant column and filters
+Every table but `webhook_deliveries` and `run_payloads` has a `tenant_id` (deliveries reach it
+through `webhooks`, run links through `agent_runs`). Every API statement is scoped:
+- runs: `_found`/`_locked` filter `tenant_id AND run_id` (`runs.py:1571-1589`) before anything
+  else; later statements by bare `run_id` (`events` 1386-1391, `_compacted_events` 1406-1408,
+  `_places` 1617, `announce` 251, firing `_active` `firing.py:107`) only follow that check or use a
+  run id the service itself holds. A `run_id` held by another tenant is a `Conflict` that does not
+  say so (`runs.py:573-577`).
+- listings filter `tenant_id` first (`runs.py:1549`, `store/schedules.py:245-247`,
+  `store/webhooks.py:178,363`); sessions by the full PK (`sessions.py:58-64`); artifacts by
+  `tenant_id AND artifact_id` (`store/artifacts.py:356-364`).
+- payloads: a worker-named reference must be the tenant's key (`owned_by`, `runs.py:1651`,
+  `sessions.py:180`); the session's registry updates also filter `tenant_id`
+  (`sessions.py:173,189`).
+- Ticker sweeps are cross-tenant by design (no tenant predicate), each bounded by `LIMIT 100`.
+**No unscoped API statement found.**
+
+### 7.2 Foreign keys and what a delete cascades
+| child → parent | on delete | note |
+|---|---|---|
+| run_events.run_id → agent_runs | CASCADE | PK leads with run_id: the cascade is an index probe |
+| run_payloads.run_id → agent_runs | CASCADE | PK leads with run_id |
+| run_resolutions.run_id → agent_runs | NO ACTION (explicit `DELETE ... WHERE run_id IN`, `runs.py:1258`) | **no index leads with run_id** (`ix_run_resolutions_run` is `(tenant_id, run_id, recorded_at)`): both the explicit delete and the FK check on every deleted run cannot use an index — finding F3, measured in section 4 |
+| run_artifacts.run_id → agent_runs | NO ACTION (purge waits for artifacts, `runs.py:1246-1250`) | `uq_run_artifacts_content (run_id, checksum)` serves it |
+| webhook_deliveries.webhook_id → webhooks | CASCADE | `ix_webhook_deliveries_webhook` serves it |
+No FK (deliberately or harmlessly): `parent_run_id`, `agent_schedules.last_run_id`,
+`conversation_sessions.written_by_run`, `run_payloads.key → payload_blobs` (a link is inserted
+from the registry row in the same statement, `runs.py:1681-1693`, or after `put` registered it).
+
+### 7.3 Uniqueness the code relies on
+All enforced by a constraint: `(tenant_id, idempotency_key)` (`tables.py:120`, the start's
+`ON CONFLICT DO NOTHING`), the schedule identity (`tables.py:259-266`), the delivery id
+(derived, PK), the resolution id (one answer per interrupt, PK), `(run_id, attempt, sequence)`
+for events (`tables.py:397`) and `(run_id, position)` (PK), `(run_id, checksum)` for artifacts,
+the session's `(tenant_id, agent_id, key)` (PK), the registry key (PK). "At most N running runs
+per concurrency key / per tenant" cannot be a constraint and is enforced by transaction advisory
+locks (`runs.py:930-945`). **Right.**
+
+### 7.4 Locks taken in more than one order
+- Claim: run row (`FOR UPDATE SKIP LOCKED`) → `pg_try_advisory_xact_lock` on tenant and key
+  (`runs.py:898-935`): non-blocking, so no cycle. Start: blocking key lock, then the insert
+  (`runs.py:937-945`). Resume: run row → blocking key lock (`runs.py:649,953`). No pair of paths
+  holds a key lock and then waits for a run row. **No cycle found.**
+- **Session write (PR #40)**: `SessionStore.write` locks the listed objects' registry rows
+  (`_check`, an `UPDATE ... WHERE key IN (...)`, `sessions.py:187-192`) **before** the session row
+  (`SELECT ... FOR UPDATE`, `sessions.py:101-103`), and the dropped objects' rows **after** it
+  (`_touch`, `sessions.py:134`). Two finishes of one session at once (possible with
+  `concurrency_per_key > 1`, or a caller-process run finishing beside a worker's) can deadlock:
+  B's `_check` holds object K (still listed by B), A holds the session row and its `_touch` waits
+  for K (A drops K), B waits for the session row. PostgreSQL aborts one; that finish fails as a
+  whole (the run's ending with it) and must be retried (finding F11). Fix: lock the session row
+  first, then touch `listed ∪ dropped` in one `UPDATE ... WHERE key = ANY(sorted keys)`.
+- Cross-pool waits that PostgreSQL cannot see as a deadlock: a request's transaction that holds
+  a registry row lock (only the session write does) and then calls `put` (which registers on the
+  *other* pool) would wait on itself until the 15 s statement timeout. No current path does this
+  (`finish` stores its output before it locks anything, `runs.py:766`), but nothing enforces it.
+
+## 8. The session table added by #40
+
+### 8.1 Key and version check [code]
+PK `(tenant_id, agent_id, key)` with `key` = the runs' `concurrency_key` (`tables.py:488-490`).
+A write is a compare-and-set under the row lock: base 0 and no row → `INSERT ... ON CONFLICT DO
+NOTHING` at version 1 (a concurrent first write loses cleanly as STALE); base n → `UPDATE`
+only if the locked row is at n, `version = version + 1` (`sessions.py:101-145`). The run keeps
+the version its finish wrote (`agent_runs.session_version`, `runs.py:815-816`), so a repeated
+finish answers "written" correctly (`sessions.py:155-166`). Written only inside the finish
+transaction, so the ending and the session commit together. **Correct.** One lock-order flaw
+(F11, section 7.4).
+
+### 8.2 The GIN index on `segments` [measured]
+- Used by exactly one statement: the payload sweep's `NOT EXISTS (... segments @> jsonb_build_array(jsonb_build_object('ref', key)))`
+  (`payloads.py:246-250`). The plan probes it once per candidate that survived the other two
+  anti-joins: **3,364 bitmap probes, ~4 µs each** in the measured sweep. It is used, and it is
+  not what makes the sweep slow (F4 is the walk before it).
+- Size: 2.5 MB for 7,763 sessions × 1.9 segments (the largest index on the table: 5x the PK).
+- Write cost: every session write is a non-HOT update that inserts GIN entries for every path
+  and value of the whole new list (ref, size, sha256, media_type of every segment), into the
+  pending list first (`fastupdate` defaults ON [doc] CREATE INDEX, GIN parameters). Measured at
+  the 1,024-segment limit: 20 rewrites each shifting the list by one → **~122 KB of WAL per
+  write** (with `full_page_writes=off`; more on a production primary), table + TOAST +1.8 MB, the
+  list itself 81 KB compressed.
+- Alternative that matches the rest of the design: a `session_payloads (tenant_id, agent_id, key, ref)`
+  link table (B-tree on `ref`), as `run_payloads` does for runs; the sweep's third anti-join
+  becomes a B-tree probe, writes touch only added/removed refs. Optional: with the expected
+  shape (one snapshot per turn, 1-2 refs) the GIN is cheap. Keep it unless sessions routinely
+  list hundreds of segments.
+
+### 8.3 Retention rule [code]
+A session is deleted in the purge transaction that removes the agent's last run with that key
+(`runs.py:1260-1267`, `sessions.py:224-259`), probing `ix_runs_concurrency` (running/queued)
+and `ix_runs_key` (the rest) — measured 0.08 ms, both index probes. Its objects get
+`touched_at = now()` and are swept a day later. With retention off (default) sessions are kept
+forever, as runs are (F5).
+
+### 8.4 New columns and indexes elsewhere
+- `payload_blobs.decoded_size` (bigint, nullable): lets the 64 MiB session bound be a sum over
+  rows (`sessions.py:203-214`); null rows are read from the object's header once. Fine.
+- `agent_runs.session_version` (int): fine.
+- `ix_runs_key (tenant_id, agent_id, concurrency_key) WHERE concurrency_key IS NOT NULL AND status NOT IN ('RUNNING','QUEUED')`:
+  covers **every ended or paused run with a key — 60 % of all runs here, 680 KB at 20,000 runs**
+  — and is maintained on every insert/transition into those statuses, to serve one probe per
+  purged conversation. Acceptable but heavy for its use; an alternative is a per-session run
+  counter, or probing with `LIMIT 1` on an existing index. Not a defect.
+
+## 9. Findings, most severe first
+
+### Wrong now
+| # | what | evidence | proposed fix | migration risk |
+|---|---|---|---|---|
+| F2 | **Unbounded inline JSONB against the stated rule.** `agent_runs.awaiting` (the Interrupt minus its payload: `question`, `expects`, `options`, `ui_schema`, `props`, `tool_call` arguments), `error`, `run_metadata`, `agent_schedules.input/last_error/schedule_metadata` and `run_events.event` are bounded only by the 4 MiB request body; the interrupt is **copied into `webhook_deliveries.payload` once per subscription** (≤20). | section 1 table 1.13; `api/routers/runs.py` bounds only input/output/checkpoint (115-379); schedules router never bounds input; `store/webhooks.py:255-270` | Bound each at the API (e.g. interrupt 64 KB, error 16 KB, metadata 16 KB; schedule input via `bounded_payload` and stored by reference like a run's input). In the outbox, keep the whole `awaiting` by reference (one object per event, shared by all subscriptions) instead of inline per row. | low (validation + code); existing rows untouched |
+| F1 | **Schedules' due claim seq-scans.** `enabled IS true` does not imply the partial index's `WHERE enabled`; the index is unusable even with seq scans disabled. | measured: Seq Scan, 1,657 read → 1; forced plan still seq; `enabled` alone uses `ix_schedules_due` (`store/schedules.py:321`) | write `ScheduleRow.enabled` (or `== true`) instead of `.is_(True)`. Up to 100 claims per tick × O(schedules) today. | none (code only) |
+| F9 | Checkpoint links do not protect the objects they name from a sweep in progress (the session path does). | `runs.py:1681-1693` vs `sessions.py:177-202`; section 2.4 | link via `UPDATE payload_blobs SET touched_at = now() WHERE key = ANY(:keys) AND tenant_id = :t RETURNING key`, then insert links for the returned keys | low |
+| F11 | Session write takes registry locks before and after the session row: two finishes of one session can deadlock (one finish fails). | `sessions.py:97-134`; section 7.4 | lock the session row first; touch listed ∪ dropped keys in one sorted UPDATE | low |
+| F12 | `ix_runs_user` is never used: `GET /v1/runs` has no `user_id` filter although the changelog documents one. Dead index maintained on every non-HOT update (it grew in the heartbeat test). | measured idx_scan = 0; `api/routers/runs.py:559-590`; `CHANGELOG.md:360-365` | restore the filter (if a regression) or `DROP INDEX CONCURRENTLY ix_runs_user` | low |
+| F8 | Artifact blobs written before their row have no registry: a crash between the two leaks the object forever. | `api/routers/artifacts.py:168-189`; ticker deletes only from rows | register `artifacts/<id>` before the upload and sweep it like payloads; or a bucket lifecycle backstop | low |
+
+### Will hurt at scale
+| # | what | evidence | proposed fix | migration risk |
+|---|---|---|---|---|
+| F4 | **The payload sweep walks every old, still-referenced registry row on every tick.** Referenced objects keep their original `touched_at`, so ordering by `touched_at` puts all of them before the orphans. Plus a hard ceiling of 100 objects / 5 s ≈ 5 purged runs/s. | measured: 20,022 rows walked + 3,364 GIN probes, 99,249 buffers, **99 ms** to return 100 orphans from a 23,029-row registry; linear estimate ~5 s at 1 M rows, the 15 s statement timeout at ~3 M rows (≈ 770 k runs at 3.9 objects/run) — after which no orphan is ever deleted | Keep a candidate queue: `payload_unreferenced (key PRIMARY KEY, since timestamptz)` written where a reference is dropped (run purge — a trigger on `run_payloads` delete or the purge itself —, checkpoint unlink, session rewrite/drop, delivery delete) and at registration; the sweep reads that small table and re-checks the three NOT EXISTS. Or, cheaper: bump `touched_at` to `'infinity'` when an object is linked and back to now() when its last link goes. Raise the batch (and delete objects concurrently) once the scan is cheap. | medium (new table/trigger, backfill of currently unreferenced keys) |
+| F3 | **No index leads with `run_resolutions.run_id`**: purge's delete seq-scans the table, and the FK check from every deleted run seq-scans it again. | measured: Seq Scan 967 → 5; FK trigger 2.6 ms per 100 deleted runs at 967 rows; linear estimate ~1.3 s per 100 at 500 k resolutions | `CREATE INDEX CONCURRENTLY ix_run_resolutions_run_id ON run_resolutions (run_id);` (or put `run_id` first in `ix_run_resolutions_run` — every statement that uses it also filters run_id) | low (concurrent build) |
+| F5 | **Nothing is ever deleted by default**, and with retention on the ticker's fixed batches cap purge and compaction at ~20 runs/s and garbage collection at ~5 runs/s. | `config/settings.py:177-179`; `constants.py:143-145`; section 6.2 | ship a default retention (e.g. 90 days) or make the deployment state one; size batches by time budget rather than a fixed 100; let replicas share the work (they already skip each other's rows) | low |
+| F6 | **The heartbeat can never be HOT** (`lease_expires_at` is indexed) and maintains 11 indexes per beat on a 1.2 KB row. | measured 0 / 4,650 HOT vs 65 % for an unindexed column; 11 indexes grew | per-table autovacuum thresholds now; split leases into a narrow `run_leases` table (section 5.2) | low / medium |
+| F7 | **The registry costs twice the runs it serves**: the 123-char object key is stored in 2 heaps and 3 B-trees; ~82 % of an ended run's row is PayloadRef JSON, with the SHA-256 written twice. | measured: registry ~3.6 KB/run vs agent_runs 1.7 KB/run; payload_blobs PK 16 MB, run_payloads PK 16 MB + key index 13 MB for 20 k runs | identify an object by `(tenant_id, sha256 bytea)` (32 bytes) or a bigint surrogate, derive the key string in code; drop `sha256`/`media_type` duplication from refs | high (data rewrite); plan for the next major schema change |
+| F13 | Listing by `concurrency_key` without a status, or by `agent_id`, reads the tenant's whole history. | measured: 1,870 → 0 rows (key), 609 → 51 (rare agent) | `(tenant_id, concurrency_key, created_at)` / `(tenant_id, agent_id, created_at)` indexes if those listings are product paths; else require `status` with the key | low (concurrent build) |
+| F14 | `checkpoint_segments` and `segments` are rewritten whole on every save/turn. | measured at ~1,000 refs: ~89 KB WAL per heartbeat with a checkpoint, ~122 KB per session write | cap the reference count (e.g. 256) or keep segments as append-only child rows | medium |
+| F10 | Control-plane reads depend on the blob store: every run record and the inbox listing read payloads (up to 500 objects per page). | `runs.py:195-215, 1512-1517` | let listings return the interrupt without its payload (a ref/URL), and degrade a record's payload fields instead of failing it | low |
+| F15 | A claim across tenants sorts every queued run of the worker's agents. | measured 3.4 ms for 261 queued; documented `runs.py:862-866` | fine until the global queue is in the tens of thousands; then claim per tenant in fair-share order | — |
+
+### Fine, checked
+- Tenant scoping on every API statement; no unscoped read or write found (7.1).
+- Uniqueness the code relies on is enforced by constraints; advisory locks for the
+  per-key/per-tenant running caps; no lock-order cycle on the run paths (7.3, 7.4).
+- Every claim, transition, heartbeat, event read, session and rate-limit statement is a primary-key
+  or exact-fit index probe reading what it returns (0.01-0.3 ms) (4.3).
+- Every run sweep (deadline, overworked, lapsed leases, holds, escalation, retention select,
+  compaction) reads its partial index in order with LIMIT 100 and SKIP LOCKED: rows read = rows
+  returned. SKIP LOCKED is used as documented, on queue-like tables: "Skipping locked rows provides
+  an inconsistent view of the data, so this is not suitable for general purpose work, but can be
+  used to avoid lock contention with multiple consumers accessing a queue-like table" [doc] SELECT.
+- Run content (input, output, answers, checkpoints, interrupt payloads, compacted event logs,
+  artifacts) is in the blob store by reference; content-addressed per tenant, create-only,
+  verified on read, registry-before-bytes; GCS in every non-dev environment (2.2-2.4).
+- `run_events` drains to the blob store: no partitioning needed (6.3).
+- The session table's key, CAS and retention are sound; its GIN index is used (8).
+
+## What could not be checked
+- PostgreSQL's web documentation (www.postgresql.org) was refused by the session's network
+  policy; quotations are from the installed PostgreSQL 16 reference pages, and statements about
+  the partitioning chapter, autovacuum defaults and TOAST internals are marked as from knowledge.
+- Scale: measured at 20,000 runs (registry at a 1-in-4 sample) because of the disk budget; all
+  growth beyond that is linear extrapolation, labelled.
+- WAL figures were taken with `full_page_writes=off` and `wal_level=minimal`: production WAL is higher.
+- GCS behaviour (latency, soft-delete billing, lifecycle rules) and the real workload's payload
+  sizes and segment counts: not observable from the repository.
+- The per-request rate-limit HOT ratio (only a whole-table update was measured).

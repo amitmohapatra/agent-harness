@@ -1,0 +1,290 @@
+Recommendation in one paragraph: make a chat turn a leased run from its first instant (option A, in the form "the server that receives the turn holds the first lease, taken in the transaction that starts the run"), and add option C's recovery as the one rule for every run the service has to end itself. Option B is not a separate design: done safely it needs a fence, a new attempt number and a claim, which is A. Build it in six steps; the first two (save progress, then "the next turn folds in what a dead turn did") are small, close decision 2 of section 11 as well, and ship before any takeover.
+
+Note on process: both repositories' CLAUDE.md ask for a gstack check and skill routing. Your instruction said no skills and nothing under ~/.claude, so I did neither. I ran nothing; everything below is from reading.
+
+---
+
+## 13. A chat turn that survives its server
+
+Paths used below. H = /home/user/agent-harness/src/trellis/harness, HT = /home/user/agent-harness/tests, R = /home/user/agent-runs/src/agent_runs, SDK = /home/user/agent-runs/sdk/python/src/trellis/runs, V = /var/tmp/cons/deadline-agent-harness/.venv/lib/python3.13/site-packages. Line numbers are agent-harness 05d3389 and agent-runs d1f246d.
+
+Two terms. A **direct run** is a run started RUNNING with a lease held by the server that started it. To **fold** a run is for a later turn to apply, at its start, the saved progress of an earlier turn that ended without writing the session.
+
+### 13.1 Facts
+
+**How a worker's run saves and resumes**
+
+| Step | What happens | Where |
+|---|---|---|
+| Claim | Next queued run, leased to the worker, 60 s by default, renewed every third of it | R/store/runs.py:769-806, 1023-1037; R/config/constants.py:112; SDK/worker.py:477-509 |
+| Start of attempt | Journal read from the run's checkpoint; the runtime carries the worker id and lease length | H/agent.py:1208-1232; H/pipeline.py:440-441 |
+| What is saved | The journal: call records by content and order, answers, start marks, the framework's session and transcripts, the graph's checkpoints, the sandbox reference, spending, large results, the open pause | H/journal.py:287-417 |
+| Save format | One segment per save holding the change since the last; a whole copy every 16 saves | H/journal.py:93, 104-119, 479-500 |
+| Before a call that does more than read | The call is marked started and the journal saved; if no save lands within half the lease the call is not run | H/tools/bridge.py:566-571, 635-648; H/runtime.py:916-937 |
+| After such a call | Saved at once | H/tools/bridge.py:779-801 |
+| After reads and model steps | At most every 20 s | H/runtime.py:99, 746 |
+| After each model reply | The spending alone, one small segment | H/runtime.py:797-811, 850-900 |
+| One save | A heartbeat carrying the checkpoint and the events not yet in the log, one transaction | H/runtime.py:770-795; R/store/runs.py:943-954 |
+| Worker dies | Ticker requeues the run as its next attempt after a 2.5 to 5 s wait (doubling, at most 1 min); the fifth lapse ends it ERROR | R/store/runs.py:1092-1118; constants.py:116, 124-125; R/retry.py |
+| Old worker still alive | Every write of its is refused; it starts no model call and no tool, and writes no ending | R/store/runs.py:300-305; H/runtime.py:649-651, 841-848; H/pipeline.py:1259-1265 |
+
+What replay guarantees for a tool that already ran: a recorded call returns its recorded outcome and is not shown on the stream again (H/tools/bridge.py:486-488). A call that was started and has no record is not run again; the model reads "was interrupted by a crash; it may or may not have taken effect: check before calling it again" (bridge.py:496-499, 1101-1116; H/tools/base.py:524-530). A tool declared idempotent or resumable runs again, with the same idempotency key, run id plus call key plus occurrence (bridge.py:479).
+
+What is not replayable:
+
+1. The call in flight at the death. Its effect is unknown by construction.
+2. Calls a CLI agent runs itself (Claude Code's and Kimi's built-ins). They are decided before and journaled only after they ended (bridge.py:243-253, 415-429); there is no start mark (the only `replay.start` is bridge.py:568). A resumed session is told to make a call with no result again (H/bridges/resumed.py:18-23). A built-in write in flight may run twice.
+3. Model calls, for a target that is run again from its input (OpenAI Agents, a function, a graph with `checkpointer=False`): every model step of the turn is paid again, and a model that words a call differently makes a new call, because a call is matched by tool and arguments (H/journal.py:221-232, 818-834). The proof for OpenAI Agents uses a scripted model that repeats its calls exactly (HT/integration/test_restarts.py:341-365).
+4. Reads and text since the last save. Reads run again; text is generated again.
+5. A read a framework ran itself, once a write followed it (H/journal.py:934-942).
+
+**What an in-process turn lacks**
+
+- It saves nothing: `Runtime._saved` returns at H/runtime.py:743-744 because `worker_id` is None (H/pipeline.py:440-441).
+- It is held, not leased. A hold fences no write (R/store/runs.py:963-971); its writes carry no worker id (H/pipeline.py:1766-1771).
+- When heartbeats fail the hold only logs; the attempt keeps working (H/holding.py:175-178). A worker stops after one lease without renewal (SDK/worker.py:492-503).
+- Its lapse ends the run ERROR `holder_lost`, 40 to 65 s after the death (60 s hold, 5 s tick), and the ending clears the checkpoint (R/store/runs.py:1120-1145, 296-297).
+- A graph that checkpoints into its run saves each step before the next only for a worker's run (H/adapters/langgraph.py:690-701).
+- Already true and useful: the service takes a checkpoint and events on the heartbeat of a run kept in its caller's process (R/store/runs.py:943-957), and a paused chat turn already moves between servers with the same journal (H/pipeline.py:1635-1667; H/agent.py:1167-1206; test_holding.py:74). A crash takeover is a pause nobody announced.
+
+**Following a run's events, and picking a stream up again**
+
+- With `RUNS_URL` every attempt, chat turns included, appends its events to the run's log as they happen, in background batches (H/runlog.py:94-148; H/pipeline.py:1371-1401). An event is stored once per attempt and sequence (R/store/runs.py:1286-1302).
+- Any replica serves the log: `GET /v1/runs/{id}/events/stream` with `Last-Event-ID`; it polls every 0.5 s, stays open while the run is not ended, and ends itself after 5 min for the client to reconnect (R/api/routers/runs.py:434-503; constants.py:84-89). The SDK reconnects from the last position (SDK/client.py:423-430).
+- AG-UI has the reconnect route: `GET {path}/runs/{run_id}/events`. A run this process did not serve is read from the log, and an event's id is attempt and sequence, the same on every replica, so a later attempt's events are numbered after the earlier one's (H/agui/__init__.py:443-471, 553-577; H/agui/hub.py:30-37). The thread stream does the same per thread (H/agui/threads.py:1-12).
+- So a stream can be picked up on another server today, for the events that reached the log. What fails today: nothing is appended after the death; the events queued in the dead process are gone; when the ticker ends the run the log gets no ending event, so a client reading through `logged` sees the stream close with no `RUN_FINISHED` or `RUN_ERROR` (H/agui/__init__.py:459-471). `agent.stream()` is an in-process generator and dies with its caller (H/agent.py:1234-1250). Without `RUNS_URL` there is no log.
+- One trap for takeover: the answer's text streams under one message id per run, stable across attempts (H/pipeline.py:1525; H/conversation.py:110-113). A second attempt would open the same message again after an unfinished one.
+
+**State that lives only in the process**
+
+| State | Why it cannot be handed over | Where |
+|---|---|---|
+| The input as an object | The record keeps its JSON form, or `str()` of it; the attempt runs on the object | H/agent.py:2167, 672; H/pipeline.py:2058-2067 |
+| Framework options that are not JSON | "kept in this process only" | H/agent.py:2078-2084, 1159-1161 |
+| A plain function's own variables | The function is called again from its input | H/adapters/function.py:1-7, 75-79 |
+| A graph's `InMemorySaver` | Holds a pause in the pausing process only | H/adapters/langgraph.py:808-820 |
+| Claude CLI process, its live session, its background subagents and shell | One process per conversation; the transcript is mirrored into the journal after every frame, the process is not | H/adapters/claude.py:43-54, 381, 1576; H/bridges/claude.py:306-332 |
+| Kimi (ACP) process and its session files | "The agent keeps its sessions on its machine"; elsewhere the prompt runs again in a new session | H/adapters/acp.py:11-16, 48-52 |
+| The default shell's working folder | A folder on this machine | H/sandbox/__init__.py:40-46 |
+| An isolated sandbox | Portable: named after the run and adopted by the next attempt | H/sandbox/__init__.py:19-28 |
+| MCP connections and stdio servers | One connection per server and event loop, reopened when broken | H/tools/mcp.py:11-13 |
+| Sub-agent runs, helpers, background tasks | Held runs of this process; their journals are inside the parent's | H/holding.py:6-13; H/subagents.py:275-296 |
+| Stream buffers, the line's in-process part, kept sessions and results, the memory write queue | In memory | H/agui/hub.py:95-120; H/pipeline.py:540-557; H/writes.py docstring |
+
+**How each adapter resumes after a restart today**
+
+Every test below starts the run with `agent.start`, a queued run (test_restarts.py:158-165). None starts with `run`, `stream` or `serve_chat`. For a chat turn the only proof is the opposite: it ends `holder_lost` (HT/integration/test_killed_server.py:79-105).
+
+| Target | How | Proven by (HT/integration) |
+|---|---|---|
+| `ReAct`, Deep Agents, `create_agent` with `middleware()` | From the graph's checkpoint in the journal; the model is not asked again for saved steps | test_restarts.py:446-461, 175-197 |
+| A graph's own tool nodes | Finished write replayed; a write cut by the crash not run blind | test_restarts.py:231-301 |
+| A graph with its own durable checkpointer | From the run's latest checkpoint there | test_restarts.py:704-720 |
+| A graph with no checkpointer | From its input, writes replayed | test_restarts.py:687-701 |
+| OpenAI Agents | From its input, against the journal | test_restarts.py:341-365 |
+| Claude | A new CLI resumes the session from the journal's transcripts | test_restarts.py:369-395 (same machine) |
+| Kimi (ACP) | Resumes the session, told the task goes on | test_acp_restart.py:63-104 (same machine) |
+| Function | From its input, calls replayed; a real killed process | test_restarts.py:200-213, 747-766 |
+| Two workers, one lapsed lease | One takes it; the slow one writes nothing | test_restarts.py:541-593 |
+
+**Three things found on the way that the design depends on**
+
+1. The claim does not keep a conversation's order across a lapse. A lapsed run gets a new `queued_at` and a wait (R/store/runs.py:328-334), and the claim counts only RUNNING runs of the key as holding it (808-847, 860-877). A later turn of the same conversation can be claimed first.
+2. A sub-agent's child run is held separately from its parent. When the server dies the ticker ends the child `holder_lost` in the same minute, and the parent's next attempt takes a child whose record is final as its result (H/subagents.py:247-253). The restart tests lapse only the parent's lease (test_restarts.py:167-168).
+3. On the session branch a turn's journal is seeded with a copy of the session (pipeline `_seeded`), and a session is only seeded on attempt 1 (H/pipeline.py:542 on main, same guard on the branch). A second attempt with an empty journal would run without the conversation.
+
+### 13.2 The options
+
+**Cost common to every option that saves progress.** Let S be the stored size of the session, W the calls of a turn that do more than read, T its seconds. One save is one object upload and one heartbeat.
+
+- Saves per turn as the code stands: 2 per such call, one per Claude tool step (H/adapters/claude.py:1864), at most one per 20 s otherwise, one when a sandbox is made, and at most one small spending save per model reply. A turn of 3 replies, 2 reads and 1 write in 15 s makes at most 5 saves, 10 requests. Today it makes 1 heartbeat. A turn with one reply and no tool makes 1 save for its spending alone.
+- Bytes for `ReAct` and Deep Agents: their `messages` channel stores writes, not the list (V/deepagents/graph.py:78-80, snapshot every 50 updates), and the run's checkpointer keeps the channel as its last whole value plus the writes since (H/middleware.py:4230-4252). A save sends what the step added.
+- Bytes for a plain `create_agent` graph: `messages` is a whole list in every checkpoint (V/langchain/agents/middleware/types.py:354), and the journal keeps every checkpoint of the turn (H/middleware.py:4211-4221). After n steps the journal holds n+1 copies of the conversation; a save after a step sends about 2S. A whole-journal segment past 64 MiB decoded is refused (R/config/constants.py:98).
+- For every graph, as the branch stands: the first save of a turn uploads the session again (S), and every 16th save uploads the whole journal.
+- Nothing here is measured. zstd keeps 4 to 9 % of a journal's JSON by the repository's own figure (SDK/payloads.py:33-35); a graph checkpoint is base64 of msgpack and will compress worse.
+
+**What cannot be made to survive, in any option, and how it is said**
+
+| Lost | Said how |
+|---|---|
+| Answer text since the last appended event | The next attempt starts with a marker and a snapshot of the turn so far; the client drops the unfinished message. Wording may differ |
+| The outcome of the call in flight | The model reads the existing sentence; the stream shows the call's result as unknown |
+| A CLI built-in in flight | May be made again by the agent; a warning event names the call |
+| CLI background work, in-process background tasks | Their runs end `holder_lost`; the conversation's next model call is told (existing path, H/pipeline.py:740-750) |
+| A run with an object input or object options | Not taken over. It ends `holder_lost` with the message "the server running this turn stopped; what it had done is kept", and the next turn folds it |
+| Files in a local working folder | Calls answer that the sandbox is lost (H/sandbox/__init__.py:26-28) |
+
+**Option A. Chat turns are leased runs.**
+
+End to end:
+1. The server starts the run with a lease in the start's own transaction: RUNNING, leased to it, and durable from birth. Not "queued, then claimed by its own server": that is two transactions, and between them any claim loop can take the run away from the server holding the client's connection. ADR 0005 of the harness already set that shape aside.
+2. The run waits for its conversation's turn in its server's line as today (H/line.py), keeping its lease.
+3. It runs and saves as a worker's run does.
+4. It ends with a fenced finish that carries the session.
+5. A server that stops for a deploy releases its runs: queued again at once, no lapse counted (R/store/runs.py:983-1021; SDK/worker.py:371-391).
+6. A server that dies: the lease lapses, the ticker requeues the run in its place, any server that serves the agent claims it and runs `agent.execute`.
+7. The client reconnects to any server with `Last-Event-ID`.
+
+Reused: the lease, the fence, the requeue, release, `Agent.execute`, the journal, `saved_start`, the line, the AG-UI reconnect route, the worker loop. Changes: 13.4. Streaming: in process on the first server as today; after a takeover through the log. Session: written only at the ending; see below. One server and no workers: the server runs the claim loop itself. After a restart it claims its own orphaned turns once their leases lapse; after a deploy, within seconds.
+
+**Option B. Stay in process, save, and take over a held run.**
+
+To take a held run over safely the service needs four things:
+1. A fence on the old holder's writes. Today there is none.
+2. A new attempt number. Without it the new server's events are dropped as already logged (R/store/runs.py:1286-1302).
+3. A rule for who takes it. The service already lets any process take a lapsed hold by heartbeating it (R/store/runs.py:972-975), but nothing tells a server which runs are orphaned, and the ticker ends the run within 5 s of the lapse.
+4. The run's place in the conversation's line.
+
+Each of the four is what a lease, a requeue and a claim already do. Built safely, B is A with a second name for the lease and a second code path for cancel, time limit and retry. Built as "take the hold", two servers can write one run. Not recommended as its own mechanism. Its first half, saving, is step 1.
+
+**Option C. No takeover; the saved progress goes into the session.**
+
+The dead server cannot write the session, and the ticker cannot build it: the state is the framework's. So the next turn does it. The service keeps the checkpoint of a run it ends itself. The next turn, at its start, reads the session at version V, finds the conversation's ended runs that hold unfolded progress, applies each in order with the cut-off call answered "did not complete" (the code T6 needs anyway), and its own ending writes V+1 and releases those checkpoints in the same transaction.
+
+Cost: the same saves as A. Streaming: dies with the server; a reconnecting client gets the logged events and, a minute later, the ending. The user asks again and the model knows what was done. One server: works after its restart. C is the second option of decision 2 in section 11 ("recover that turn at the next turn's start"). Alone it does not meet "start from there": a person has to re-ask, and the answer in flight is lost.
+
+**Option D, found. Execution separate from the request.** Every chat turn is queued and run by a worker; the HTTP response follows the log from the first token. LangGraph's server API has this shape (13.3). It is the strongest: a web server's death never touches a run. It costs a database round trip before every token is seen (the follower polls at 0.5 s today), and `mode="steer"` and the live CLI sessions assume the turn runs in the process that holds the conversation. It is reachable from A later without another contract change. Not now.
+
+**Option E, found and rejected. Rebuild from the event log.** The log already holds a chat turn's tool calls at no extra write. Rejected: results there are cut at 2,000 characters (H/events.py:66, 200-208), the log is best-effort (H/runlog.py:13-18), and it would be a second representation of the conversation.
+
+**How A and C compose with the session row.** The session row is the conversation as of the last ended turn. The run's checkpoint is the turn's own log of work in progress. The session is written only in the ending's transaction, never at a progress save, for three reasons: a half turn in the session leaves calls without results for the next reader; the row's version would move several times a turn; and a paused turn frees the line while it holds unfinished work. One writer per conversation holds by three rules together: the line gives one working turn per key, the lease gives one writer per run, and the version check gives one applied write per version. A second attempt keeps the base version it read, in its journal. A slow first server's finish is refused with its lease, and its session write is in that same transaction, so it does not apply.
+
+### 13.3 How established systems do this
+
+| System | What it does | Verified here |
+|---|---|---|
+| LangGraph (1.2.22) | Three durability modes; "sync" persists before the next step starts | V/langgraph/types.py:99-105; V/langgraph/pregel/main.py:3574-3575 |
+| LangGraph | A finished task's writes are saved as it ends, and a resume at the latest checkpoint hands them back instead of running the task again | V/langgraph/pregel/_loop.py:522-523, 988-990 |
+| LangGraph | A run entered again with the same run id resumes from the checkpoint: "re-entry into an ongoing run (e.g. stream reconnect)" | V/langgraph/pregel/_loop.py:941-962 |
+| langgraph-checkpoint (4.3.2) | `put_writes` stores intermediate writes linked to a checkpoint; the in-memory saver is "for debugging or testing" | V/langgraph/checkpoint/base/__init__.py:324-339; V/langgraph/checkpoint/memory/__init__.py:41-43 |
+| LangGraph server API, client side (langgraph_sdk 0.4.14) | A run can outlive its connection (`on_disconnect`), a stream can be marked resumable and "replayed in its entirety even after disconnection", and a stream is joined with a last event id | V/langgraph_sdk/_async/runs.py:247-248, 258-259, 1129-1153; V/langgraph_sdk/schema.py:78-92 |
+| OpenAI Agents SDK (0.24.0) | `RunState` is "the durable pause/resume boundary for human-in-the-loop flows"; session items are saved per turn inside the run loop; nothing in the SDK takes a crashed run over | V/agents/run_state.py:842-852; V/agents/run.py:2066-2095 |
+| Claude Agent SDK (0.2.182) | The CLI writes its transcript to local disk; a `SessionStore` receives a second copy, per turn by default or after every frame | V/claude_agent_sdk/types.py:1962-1982 |
+| Temporal | History on the server; a workflow stays on the worker that has it cached and moves to any worker after a short timeout; a completed activity is never run again; an activity in flight is retried, so it must be idempotent | Not verified: from memory |
+| LangGraph's server, worker side; its Postgres saver | A crashed run is picked up by another worker from the last checkpoint; changed channels stored per version | Not verified: neither package is installed |
+| Resumable streams (SSE `Last-Event-ID`, Vercel's resumable-stream) | The producer writes to a shared log; the response is a reader of it | Not verified: from memory |
+
+Two points to take. Every one of these systems separates the durable record of the run from the connection that shows it. And where they differ from us is the call in flight: Temporal retries it and asks for idempotent activities; LangGraph runs the node again; Trellis refuses to run it blind unless the tool says it is idempotent. Ours is the stricter choice and should stay.
+
+### 13.4 Recommendation and build order
+
+Recommend A with direct runs, plus C's fold for every run the service ends. Reasons:
+
+- One kind of run. Cancel, time limit, deploy and crash follow one set of rules that is already written and tested for workers.
+- A live server always ends its own turn. A cancel of a leased run is a request the holder answers (R/store/runs.py:714-715), and the holder's own clock ends it at its time limit (SDK/worker.py:423-440). Both named cases of decision 2 go away for a live server. What remains (holder dead and nobody claims, five lapses, a deadline) is covered by the fold.
+- A deploy stops losing chat turns (release), which will happen far more often than a crash.
+
+Each step ships and is tested alone.
+
+| Step | Change | Tested by |
+|---|---|---|
+| 1. Progress is in the database | H/runtime.py: a top-level in-process turn saves with its hold's heartbeat (drop the return at 743-744 for it; the service already accepts it). agent-runs: an ending the service makes keeps the checkpoint of a run with a conversation key and marks it unfolded. The journal starts as the session object by reference, so the first save uploads only the change (a session object is already a whole-journal segment, H/journal.py:488-500). Measure with T11 before turning it on for plain `create_agent` graphs | Kill a real server process mid-turn (HT/support/killed_server.py): the run ends `holder_lost` and its kept checkpoint reads back as the journal up to the last save |
+| 2. Nothing done is forgotten (C) | H/pipeline.py: fold at a turn's start; `finish(session=, folded=[...])` releases the folded checkpoints in the ending's transaction; seed a journal that holds no session on any attempt (line 542) | The next turn's model input holds the dead turn's steps and the cut-off call once; folded once even if the folding turn dies |
+| 3. The service can hand a turn over | agent-runs only, nothing changes for an old harness. `start` and `resume` take a lease (`worker_id`, `lease_seconds`, `takeover`). A queued run waits for every run of its key placed before it, RUNNING or QUEUED, and `_holds_before` loses "or leased". A direct run nobody claims within the takeover window ends `holder_lost`; with `takeover` false it ends at the lapse as today. `claim` takes kinds (queued, direct). `end_abandoned` leaves a child alone while its parent has not ended. A run the service ends gets its `RUN_FINISHED` in its log. LocalRuns and the tests' FileRuns follow | Service tests on PostgreSQL, 13.6 |
+| 4. Servers take turns over | H/agent.py `_opened` and `_continue` start with the lease; takeover off when the input or options are objects. H/pipeline.py: a direct turn runs with the lease as its job; it still takes the conversation's line (292-293), a closed stream still ends it (1076-1078), no automatic retry (1351-1355). One `trellis.runs.Worker` per process keeps the leases of the turns it started and claims direct runs of its agents. `durability="sync"` for direct runs (H/adapters/langgraph.py:699). Turned on per adapter as its tests pass: LangGraph family, Claude, function, OpenAI Agents after T9, ACP last | Per adapter, 13.6 |
+| 5. The user sees it continue | AG-UI: an attempt after the first begins with a snapshot of the turn so far; `logged` ends with the run's ending; the service wakes followers on append instead of polling at 0.5 s; an event append answers whether a cancel was asked | Stream tests, 13.6 |
+| 6. One path | Takeover on by default; `holding.py` only for child runs; background tasks become direct runs; ADRs in both repositories | The killed-server tests reversed: the turn finishes |
+
+agent-contracts: nothing. The lease rides beside the start as `queue` does (SDK/client.py:104-110).
+
+Time from a death to work resuming: lease remainder, plus up to 5 s for the tick, plus 2.5 to 5 s wait, plus the claim poll. With a 60 s lease that is 43 to 80 s. With a 20 s lease and the takeover poll capped at 2 s it is 16 to 32 s. After a deploy it is the claim poll.
+
+### 13.5 Failure table for the recommended design
+
+| Failure | What happens | Lost | The user sees |
+|---|---|---|---|
+| Server dies before the first save | Lease lapses; another server claims; the journal is empty, so the turn runs again from its recorded input on session V. No write can have run: a write needs a saved start first | Text and reads so far | The stream stalls, the client reconnects, a marker, the answer starts again |
+| Server dies between a tool's side effect and its save | The start mark is saved, the result is not. The next attempt does not run the call; the model reads that it was interrupted and may have taken effect. An idempotent tool runs again with the same key | The call's result; the effect stands | A tool result marked unknown, and an answer that says so |
+| Server dies mid-stream, no tool in flight | The next attempt redoes the step in flight: for a checkpointed graph that one model call; for a target run from its input every model step, tools replayed | Unsaved text; tokens paid twice | Partial text replaced; wording may differ |
+| Server dies after the last save, before the ending | Resumed from the last save; the last model step is asked again; then one transaction ends the run and writes V+1. An object uploaded before the death is an orphan, deleted a day later | Nothing | The answer, possibly reworded |
+| Server dies after the ending's transaction | The run is ended and the session is V+1 | Nothing | The answer read from the run |
+| Two servers claim one lapsed run | One wins: `SKIP LOCKED` (R/store/runs.py:847) | Nothing | Nothing |
+| The first server was slow, not dead | Its next save, event, heartbeat or finish is refused; it stops and writes nothing; its session write is refused with its finish. A write it had started completes once and is not repeated | Up to one heartbeat interval of duplicate model calls | One answer. A client still attached to the slow server is cut off and reconnects |
+| Nobody claims within the takeover window, or the fifth lapse | The service ends the run ERROR and keeps its checkpoint; the next turn folds it | The answer in flight | `RUN_ERROR` saying what was kept; the user asks again |
+| Database down longer than the lease | No heartbeat renews. No call that does more than read starts without a saved start (it waits half the lease, then is refused). Each server stops its attempt after one lease without renewal. When the database is back the ticker requeues and servers resume from the last save; each run counts one lapse | Work since each run's last save; the length of the outage | Streams stall, then a marker and the rest. Shorter than the lease: nothing |
+| Blob store down longer than the lease | Heartbeats still renew, so no takeover. Saves fail; writes are refused with "its start could not be saved"; reads and model steps go on, with one warning event. The ending waits for the session object to become durable. If the run's time limit comes first the service ends it and the next turn folds the last save from before the outage | Steps after the last good save, only if the outage outlasts the time limit | The answer text, then a run that does not end until the store is back |
+| A server dies during a blob outage | The claim succeeds, the journal cannot be read, the attempt fails as retryable and is queued again up to 3 times over about 70 s (constants.py:129-131) | As the row above once retries are spent | A stall, then an error |
+
+### 13.6 Tests that must exist
+
+On what the model is sent after a takeover, for `ReAct`, Deep Agents, `create_agent`, OpenAI Agents, Claude, Kimi and a function, with two harnesses on one store and the turn started by `agent.run`, `agent.stream` and the AG-UI route:
+
+- A crash at tool N. The next request holds a value from turn 1 (session V), this turn's question once, every finished call once with its result, the call in flight once with the interrupted sentence, and an approved step marked approved.
+- A crash before the first save. The request equals a fresh turn's, conversation included.
+- A crash during the final answer. A checkpointed graph is asked once more and calls no tool.
+- The turn after a taken-over turn sees it as one turn; the session moved by exactly one version, written by that run.
+- Step 2 alone: after a turn the service ended, the next request holds its steps and the cut-off call once.
+
+On no tool running twice (a ledger, as test_restarts.py does):
+
+- A write finished and saved; a write started and not saved; an idempotent tool run again with an equal key.
+- A graph's own tool node, and an SDK function tool.
+- A slow first server: its write once, nothing written after its lease is gone.
+- A sub-agent's child continued, not restarted and not ended by the sweep.
+- A Claude built-in in flight: the documented limit, asserted with its warning.
+
+On the stream:
+
+- Service: attempts 1 and 2 in one log read once each in order across RUNNING, QUEUED, RUNNING; `end` only at a final status; a run the service ended has a `RUN_FINISHED`.
+- AG-UI: a client reads k events from server 1, server 1 goes, it reconnects to server 2 with `Last-Event-ID`. Ids strictly increase, nothing repeats or is skipped, one snapshot, the answer's message complete once, one `RUN_FINISHED`.
+- A cancel sent to another replica stops the turn within one event append.
+
+On the service (PostgreSQL):
+
+- A direct start is fenced from birth; a lapse requeues in place.
+- A later turn is not claimable while an earlier one waits out its backoff.
+- An unclaimed direct run ends with its checkpoint kept; `takeover` false ends at the lapse.
+- A release requeues with no lapse counted.
+- An old holder's finish is refused and its session unwritten.
+- `folded` releases checkpoints in the finish's transaction.
+- A claim of kind direct never takes a queued job.
+
+On cost:
+
+- A turn with no tool uploads nothing, if decision 6 is taken.
+- A save after a step of a Deep Agents graph on a 1 MiB session uploads kilobytes.
+- A 50-step turn's journal stays under a stated bound.
+
+What cannot be tested without a real second process:
+
+- `SIGKILL` of the serving process with nothing closed, and a second process finishing the turn. Only this proves no in-process state is relied on.
+- A CLI subprocess orphaned by the kill, and a new CLI resuming from the journal under another config directory.
+- A real TCP reset under an SSE client.
+- `SIGTERM` during a deploy.
+- The ticker's real timing on agent-runs and PostgreSQL.
+- A bucket outage.
+- A real model run again from its input. Only a live test shows whether it repeats its calls.
+
+### 13.7 Decisions that are the owner's
+
+1. **Order.** Finish the session change, then this as its own change in the six steps, steps 1 and 2 first. Recommended.
+2. **Default.** Is a chat turn continued by another server by default, or only where an agent asks? Recommended: on by default per adapter once its tests pass; off for a run whose input or options are objects.
+3. **Lease length for chat.** 60 s resumes in 43 to 80 s with today's heartbeat load (3 a minute per running turn). 20 s resumes in 16 to 32 s with 9 a minute. Recommended: 20 s.
+4. **Takeover window.** How long an orphaned turn waits for a server before it ends failed. Recommended: 2 minutes.
+5. **Retry.** Should a chat turn that fails with an error that may pass be run again by the service, as a queued run is (3 times, 10, 20, 40 s)? Recommended: no, keep today's behaviour until step 5 is in.
+6. **Spending of a turn with no tool.** Save each reply's spending (one more request a turn) or accept losing one reply's count in a crash? Recommended: accept the loss.
+7. **Who claims orphaned chat turns.** Chat servers only, or dedicated workers too? Recommended: both may; chat servers never claim queued jobs.
+8. **Regenerated text.** After a takeover the partial answer is replaced and may read differently. Recommended: accept, and say so with the snapshot.
+9. **The call in flight.** Never run again without the tool's own word that it is idempotent. Recommended: keep.
+10. **Coding agents.** Claude and Kimi edit files on the dead server's disk. Recommended: takeover for Claude only where the workspace is shared or a sandbox; off for Kimi; both fall back to the fold.
+11. **Client contract.** Clients must reconnect with `Last-Event-ID` and honour the snapshot. Recommended: yes, documented, and our own UI does it first.
+
+### 13.8 Not checked
+
+- Nothing was run. Every behaviour above is read from code, docstrings and test bodies.
+- Read only by name or header: HT/integration/test_progress.py, test_conversation_line.py, H/agui/threads.py, H/bridges/claude_live.py, H/bridges/acp_live.py, the sandbox providers, `serve_a2a`. The agent-contracts repository was not read.
+- The three findings in 13.1 (line order across a lapse, the child run ended beside its parent, the attempt-1 guard) are readings. No test shows them.
+- The own-session harness branch: I read its pipeline, journal, session_store and middleware diffs, not its langgraph adapter diff.
+- That a call which does more than read is saved "at once" afterwards rests on the comment at H/tools/bridge.py:800 and `Decision.runs`; I did not read the table that maps risk to action.
+- Bytes: nothing measured. The split between Deep Agents (writes) and plain `create_agent` (whole list) is from the two state classes and the run checkpointer's code, not from a run.
+- Reusing `trellis.runs.Worker` for direct runs needs a public entry point it does not have today; its `_execute` is private.
+- AG-UI: I verified that the harness's vocabulary has `MESSAGES_SNAPSHOT` (H/agui/events.py:25), not what a client does with it, and not whether `translate` emits one today.
+- Temporal, LangGraph's server and Postgres saver, Vercel's resumable-stream and the SSE specification are from memory; no source for them is on this machine.
+
+### Critical Files for Implementation
+
+- /home/user/agent-runs/src/agent_runs/store/runs.py
+- /home/user/agent-harness/src/trellis/harness/pipeline.py
+- /home/user/agent-harness/src/trellis/harness/runtime.py
+- /home/user/agent-runs/sdk/python/src/trellis/runs/worker.py
+- /home/user/agent-harness/src/trellis/harness/agui/__init__.py

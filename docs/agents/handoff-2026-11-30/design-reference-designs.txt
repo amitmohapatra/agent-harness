@@ -1,0 +1,275 @@
+# Reference designs: our session and crash-survival designs against established systems
+
+Checked 29 Nov 2026 against `conversation-session.md` sections 4, 13 and 14. Read only; nothing was changed in any repository.
+
+## How the sources were read
+
+- **Refused by the network allowlist, so not opened:** martin.kleppmann.com, research.google (the Chubby paper), docs.aws.amazon.com, www.postgresql.org, riverqueue.com, hexdocs.pm, html.spec.whatwg.org, docs.temporal.io, stripe.com and docs.stripe.com, microservices.io, learn.microsoft.com, platform.openai.com, docs.dbos.dev, docs.restate.dev, docs.celeryq.dev, quartz-scheduler.org, docs.spring.io and langchain-ai.github.io. I did not try to get around these refusals.
+- **Read instead:** the projects' own documentation sources and code, from shallow git clones of the projects' public GitHub repositories (github.com was reachable through git), and docs.langchain.com, which was reachable. Each URL below gives the repository, the commit and the line. These are the same texts the refused sites publish, as source files.
+- **AWS:** the `awsdocs/*` repositories were emptied when they were archived in June 2023. I read the last commit before the archive (`HEAD~1`). Those copies are AWS's own text, but they may be older than the live pages. They are marked VERIFIED (2023 copy).
+- **Installed packages:** read under `V = /var/tmp/cons/deadline-agent-harness/.venv/lib/python3.13/site-packages`. The versions are langgraph 1.2.22, langgraph-checkpoint 4.3.2, langgraph_sdk 0.4.14, openai-agents 0.24.0 and claude-agent-sdk 0.2.182.
+- **Verdicts:**
+  - VERIFIED: I opened the page or file and the quote is copied from it.
+  - NOT VERIFIED: I could not open the source. Any statement in such a row is labelled "from memory".
+
+Repository commits used (GitHub URLs below take the form `https://github.com/<repo>/blob/<commit>/<path>#L<n>`):
+temporalio/documentation d41b25cb4aac · postgres/postgres c1dd701fb5f8 · whatwg/html 30f7046075a1 · riverqueue/river 1f19003d1b65 · oban-bg/oban 5203d0c7b16e · que-rb/que 57cfa4a4d4ad · graphile/worker b6d167b00ead · rails/solid_queue b9c646a8486e · celery/celery ce68a202adb1 · quartz-scheduler/quartz 741ccc3cff96 · quartz-scheduler/quartz-scheduler.org-site 9790207e50a2 · spring-projects/spring-batch 86b656768ab0 · kagkarlsson/db-scheduler f0fea7513018 · jobrunr/jobrunr 62977646c1c6 · MicrosoftDocs/azure-docs ab2d431e7f46 · dbos-inc/dbos-docs 016d34aea8b0 · restatedev/documentation de0378c9d7e6 (last commit 2025-11-06; the live site was refused) · langchain-ai/langgraph 3e3dbd42c532 · vercel/resumable-stream 770cdeb4b6e4 · debezium/debezium f7d50ae29417 · debezium/debezium.github.io 5e67e83a63c0 · git/git acba8bf97531 · distribution/distribution 83264b36678b · hazelcast/hazelcast 630d14076412 · openai/openai-agents-python cecd9eb2152c · openai/openai-openapi 4f17927eb7dc · stripe/stripe-node 5f08c1503c6f · awsdocs/amazon-sqs-developer-guide 39de636 · awsdocs/amazon-dynamodb-developer-guide 8229480 · awsdocs/aws-step-functions-developer-guide 3d6752c.
+
+---
+
+## 1. Leases, heartbeats, fencing
+
+| System | What it does (quote) | Source | Verdict |
+|---|---|---|---|
+| Kleppmann, "How to do distributed locking" | (from memory) A lease cannot protect against a pause in the holder (GC, network delay). The resource must reject writes that carry an older, monotonically increasing fencing token. | martin.kleppmann.com/2016/02/08/how-to-do-distributed-locking.html (refused) | NOT VERIFIED |
+| Chubby paper, sequencers | (from memory) A lock holder gets a sequencer (lock name, mode, generation number), passes it to servers, and the servers check it before acting. | research.google (refused) | NOT VERIFIED |
+| Hazelcast `FencedLock` (Java, cites both items above) | "a Hazelcast client acquires a FencedLock, then hits a long GC pause. Since it will not be able to commit session heartbeats while paused, its CP session will be eventually closed ... If the first client wakes up again, it may not immediately notice that it has lost ownership ... Lock holders are ordered by a monotonic fencing token, which increments each time the lock is assigned to a new owner. This fencing token can be passed to external services or resources ... once Client-1 comes back alive, its write request will be rejected by the external service". It also says: "even if the first client actually crashes, requests sent by 2 clients can be re-ordered in the network and hit the external resource in reverse order." | hazelcast/hazelcast `hazelcast/src/main/java/com/hazelcast/cp/lock/FencedLock.java#L61-L110` | VERIFIED |
+| Graphile Worker Pro, the lease's limit | "Due to CAP theorem we cannot know it's definitely safe to release jobs ... a worker [may] check out a job ... and then lose connection to the database. The worker can continue to process its work ... If our 'cleanup process' runs before this happens then we might end up accidentally releasing and re-attempting the job when the worker is still in progress." | graphile/worker `website/docs/pro/recovery.md#L18-L36` | VERIFIED |
+| Quartz cluster, clocks | "Never run clustering on separate machines, unless their clocks are synchronized ... (the clocks must be within a second of each other)." | quartz-scheduler.org-site `documentation/quartz-2.5.x/configuration/ConfigJDBCJobStoreClustering.md#L45` | VERIFIED |
+
+What a lease guarantees, from these sources: at most one holder that **the lock service** recognises at a time, and recovery of the work after expiry. What it cannot guarantee: that the old holder has stopped. Only a check at the resource does that (Hazelcast; Kleppmann from memory). Detection also depends on clocks (Quartz).
+
+## 2. Queues: visibility timeout, at-least-once, dead workers
+
+| System | What it does (quote) | Source | Verdict |
+|---|---|---|---|
+| Amazon SQS visibility timeout | "Amazon SQS sets a *visibility timeout*, a period of time during which Amazon SQS prevents other consumers from receiving and processing the message. The default visibility timeout for a message is 30 seconds ... The maximum is 12 hours." It is extended with `ChangeMessageVisibility`: "the new timeout period applies only to the particular receipt of the message." | aws sqs guide (2023 copy) `doc_source/sqs-visibility-timeout.md#L7,L58-L63` | VERIFIED (2023 copy) |
+| SQS at-least-once | "you might get that message copy again ... Design your applications to be *idempotent*" | `doc_source/standard-queues.md#L24` | VERIFIED (2023 copy) |
+| SQS dead-letter queue | "The `maxReceiveCount` is the number of times a consumer tries receiving a message from a queue without deleting it before being moved to the dead-letter queue." Also: "Do use dead-letter queues ... to reduce the possibility of exposing your system to *poison-pill messages*". | `doc_source/sqs-dead-letter-queues.md#L22,L69` | VERIFIED (2023 copy) |
+| PostgreSQL `SKIP LOCKED` | "With SKIP LOCKED, any selected rows that cannot be immediately locked are skipped. Skipping locked rows provides an inconsistent view of the data, so this is not suitable for general purpose work, but can be used to avoid lock contention with multiple consumers accessing a queue-like table." | postgres/postgres `doc/src/sgml/ref/select.sgml#L1603-L1612` | VERIFIED |
+| River | `JobRescuerRescueAfterDefault = time.Hour`, with the comment "RescueAfter is the amount of time for a job to be active before it is considered stuck and should be rescued". A rescued job is retried `if job.Attempt < max(job.MaxAttempts, 0)`, otherwise discarded. `MaxAttemptsDefault = 25`. The default backoff is "`ATTEMPT^4`". Failed jobs are retried "up until they've reached the job's max attempts, at which pointed they're set as discarded." | riverqueue/river `internal/maintenance/job_rescuer.go#L30,L62-L64,L371-L375`; `internal/rivercommon/river_common.go#L16`; `retry_policy.go#L13-L14,L33` | VERIFIED |
+| Oban Lifeline | "rescues orphaned jobs, i.e. jobs that are stuck in the `executing` state because the node was shut down ... Rescuing is purely based on time ... If an executing job has exhausted all attempts, the Lifeline plugin will mark it `discarded`". Also: "This plugin may transition jobs that are genuinely `executing` and cause duplicate execution." The default is `rescue_after: :timer.minutes(60)`. | oban-bg/oban `lib/oban/lifeline.ex#L3-L15,L74-L75` | VERIFIED |
+| Que | "If a Ruby process dies, the jobs it's working won't be lost, or left in a locked or ambiguous state - they immediately become available" (advisory locks held by the connection). "the occasional repetition of a job can be impossible to avoid". | que-rb/que `README.md#L7-L11,L20` | VERIFIED |
+| Graphile Worker | "each job will execute at least once." Without Pro, a crashed worker's jobs "remain locked for up to 4 hours". Pro "tracks running workers via a 'heartbeat' ... release[s] its jobs back to the pool ... (honouring exponential backoff to help avoid crashes from poorly written task executors causing worker progress to stall)". Release time is "anywhere from `sweepThreshold` to `heartbeatInterval + sweepThreshold + sweepInterval`". | graphile/worker `website/docs/index.md#L22-L27`; `website/docs/pro/recovery.md#L5-L16,L52-L55` | VERIFIED |
+| Solid Queue | "Processes send heartbeats, and the supervisor checks and prunes processes with expired heartbeats. Jobs that were claimed by processes with an expired heartbeat will be marked as failed with a `SolidQueue::Processes::ProcessPrunedError`." Defaults: heartbeat 60 s, dead after 5 min. "Solid Queue deliberately doesn't retry these automatically: the job itself might be what's killing the process ... retrying it blindly would just kill the next worker too." Also: "a single stuck job can remain claimed if the worker process itself is still alive." | rails/solid_queue `README.md#L408,L412,L449-L450,L689` | VERIFIED |
+| Celery `acks_late` | "Late ack means the task messages will be acknowledged **after** the task has been executed". "Even if task_acks_late is enabled, the worker will acknowledge tasks when the worker process executing them abruptly exits". `task_reject_on_worker_lost` re-queues instead: "Enabling this can cause message loops". `task_retry_on_worker_lost` (5.7) applies `max_retries`. The FAQ: "use retry for Python errors, and if your task is idempotent combine that with acks_late". | celery/celery `docs/userguide/configuration.rst#L651-L665,L721-L740,L751-L763`; `docs/faq.rst#L843-L876` | VERIFIED |
+| Celery Redis visibility timeout | "If a task isn't acknowledged within the visibility timeout the task will be redelivered to another worker and executed." The default is "1 hour". | `docs/getting-started/backends-and-brokers/redis.rst#L89,L315-L316` | VERIFIED |
+
+## 3. Java schedulers
+
+| System | What it does (quote) | Source | Verdict |
+|---|---|---|---|
+| Quartz `requestsRecovery` | "Instructs the Scheduler whether or not the Job should be re-executed if a 'recovery' or 'fail-over' situation is encountered." | quartz `quartz/src/main/java/org/quartz/JobDetail.java#L106-L118` | VERIFIED |
+| Quartz cluster fail-over | "When a node fails, the other nodes detect the condition and identify the jobs in the database that were in progress within the failed node. Any jobs marked for recovery ... will be re-executed by the remaining nodes. Jobs not marked for recovery will simply be freed up for execution at the next time a related trigger fires." | quartz-site `.../quartz-2.5.x/configuration/ConfigJDBCJobStoreClustering.md#L31-L34` | VERIFIED |
+| Quartz check-in detection | `clusterCheckinInterval = 7500L`. An instance is failed after `getCheckinTimestamp() + Math.max(getCheckinInterval(), (now - lastCheckin)) + 7500L`. Recovery fires `else if (ftRec.isJobRequestsRecovery())` with a new trigger set to `MISFIRE_INSTRUCTION_IGNORE_MISFIRE_POLICY`. `misfireThreshold = 60000L; // one minute`. | quartz `.../impl/jdbcjobstore/JobStoreSupport.java#L118,L132,L3393-L3398,L3474-L3488` | VERIFIED |
+| Quartz misfire instructions | `MISFIRE_INSTRUCTION_FIRE_NOW = 1`, `..._RESCHEDULE_NOW_WITH_EXISTING_REPEAT_COUNT = 2`, ... `..._RESCHEDULE_NEXT_WITH_EXISTING_COUNT = 5` | quartz `quartz/src/main/java/org/quartz/SimpleTrigger.java#L49-L129` | VERIFIED |
+| Spring Batch `ExecutionContext` | "the framework periodically persists the `ExecutionContext` at commit points. Doing so lets the `ItemReader` store its state in case a fatal error occurs during the run or even if the power goes out." | spring-batch `spring-batch-docs/modules/ROOT/pages/domain.adoc#L409-L418` | VERIFIED |
+| Spring Batch optimistic lock | "each time a record is 'touched' (updated), the value in the version column is incremented by one. When the repository goes back to save the value, if the version number has changed, it throws an `OptimisticLockingFailureException`". | `.../pages/schema-appendix.adoc#L63-L72` | VERIFIED |
+| Spring Batch abrupt stop | "If ... the JVM is shutdown abruptly ... the job execution will stay in a `STARTED` state which is not restartable ... `jobOperator.recover(jobExecution); jobOperator.restart(jobExecution);`". Also: "A job execution whose status is `ABANDONED` cannot be restarted". The start limit: "the default value for the start-limit is `Integer.MAX_VALUE`." | `.../pages/job/advanced-meta-data.adoc#L179-L199`; `.../step/chunk-oriented-processing/restart.adoc#L56-L58` | VERIFIED |
+| db-scheduler | "During execution, the scheduler regularly updates a heartbeat-time for the task-execution ... it will be considered a _dead execution_". The heartbeat defaults to `5m` and the missed-heartbeat limit to `6`. "`.onDeadExecution(DeadExecutionHandler)` ... By default dead executions are rescheduled to `now()`." "optimistic locking or select-for-update ... to guarantee that one and only one scheduler-instance gets to pick and run a task-execution." | kagkarlsson/db-scheduler `README.md#L313-L317,L373,L522,L574-L583` | VERIFIED |
+| JobRunr | Orphaned jobs are those not updated within `pollInterval × serverTimeoutPollIntervalMultiplicand` (15 s × 4). They are moved to FAILED with "Job was too long in PROCESSING state without being updated." | jobrunr `core/.../tasks/zookeeper/ProcessOrphanedJobsTask.java#L23-L41`; `core/.../BackgroundJobServerConfiguration.java#L28-L29` | VERIFIED |
+
+## 4. Durable execution
+
+| System | What it does (quote) | Source | Verdict |
+|---|---|---|---|
+| Temporal replay | "A Replay is the method by which a Workflow Execution resumes making progress. During a Replay the Commands that are generated are checked against an existing Event History." | temporalio/documentation `docs/encyclopedia/workflow/workflow-execution/workflow-execution.mdx#L69` | VERIFIED |
+| Temporal history bound | "limited to 51,200 Events or 50 MB and will warn you after 10,240 Events or 10 MB". Continue-As-New starts "a fresh Event History". | `.../workflow-execution/limits.mdx#L5`; `.../continue-as-new.mdx#L4` | VERIFIED |
+| Temporal workflow task timeout | "This Timeout is primarily available to recognize whether a Worker has gone down so that the Workflow Execution can be recovered on a different Worker." "The default value is 10 seconds." | `docs/encyclopedia/detecting-workflow-failures.mdx#L81-L87,L104` | VERIFIED |
+| Temporal sticky execution | "directs Workflow Tasks to the same Worker that previously processed tasks ... If the Worker fails to start a Workflow Task in the Sticky Queue shortly after it's scheduled (within five seconds by default), the Temporal Service disables stickiness". | `docs/encyclopedia/workers/sticky-execution.mdx#L15-L29` | VERIFIED |
+| Temporal start-to-close | "The main use case for the Start-To-Close timeout is to detect when a Worker crashes after it has started executing an Activity Task." | `docs/encyclopedia/detecting-activity-failures.mdx#L110` | VERIFIED |
+| Temporal activity heartbeat | "A Heartbeat can include an application layer payload that can be used to _save_ Activity Execution progress. If an Activity Task Execution times out due to a missed Heartbeat, the next Activity Task can access and continue with that payload." "Activity Cancellations are delivered to Activities from the Temporal Service when they Heartbeat." The throttle is "`heartbeatTimeout * 0.8`". | `detecting-activity-failures.mdx#L208-L223` | VERIFIED |
+| Temporal retry policy | "exponential backoff with a 2.0 backoff coefficient, starting with a 1-second initial interval and capping at a maximum interval of 100 seconds. By default, the maximum attempt of retries are set to zero which is evaluated as unlimited". | `docs/encyclopedia/retry-policies.mdx#L136-L139` | VERIFIED |
+| Temporal idempotency | "Temporal recommends that Activities be idempotent." "completed Activities will not re-execute as part of a Workflow Replay. However, Activities won't record to the Event History until they return or produce an error. If an Activity fails to report to the server at all, it will be retried." | `docs/encyclopedia/activities/activity-definition.mdx#L178,L188` | VERIFIED |
+| Azure Durable Functions / Durable Task | "the Durable Task Framework uses an append-only store to record the full series of actions ... An append-only store has many benefits compared to *dumping* the full runtime state." "the orchestrator wakes up and re-executes the entire function from the start to rebuild the local state ... If it finds that the activity already executed and yielded a result, it replays that function's result". "orchestrator function code must be *deterministic*". | MicrosoftDocs/azure-docs `articles/durable-task/common/durable-task-orchestrations.md#L72,L78,L81` | VERIFIED |
+| AWS Step Functions | "`HeartbeatSeconds` ... If more time than the specified seconds elapses between heartbeats from the task, this state fails with a `States.Timeout` error". Activities use "`SendTaskSuccess`, `SendTaskFailure`, and `SendTaskHeartbeat`". Standard workflows: "Exactly-once workflow execution"; asynchronous Express workflows: "At-least-once". | aws step functions guide (2023 copy) `doc_source/amazon-states-language-task-state.md#L12,L43-L44`; `doc_source/concepts-standard-vs-express.md#L24` | VERIFIED (2023 copy) |
+| DBOS | "Every workflow input and step output is durably stored in the system database." "As the workflow re-executes, it checks before each step if that step's output is checkpointed ... Eventually, the recovered workflow reaches a step with **no checkpoint** ... executes that step normally". "Steps should be **idempotent** ... If a workflow fails while executing a step, it retries the step during recovery. However, once a step completes and is checkpointed, it is never re-executed." "Each workflow is tagged with the ID of the executor running it. To **recover** an executor's workflows, DBOS re-enqueues all of that executor's `PENDING` workflows." | dbos-inc/dbos-docs `docs/architecture.md#L66-L90`; `docs/production/workflow-recovery.md#L8-L10` | VERIFIED |
+| DBOS dead letter | "`max_recovery_attempts` ... This acts as a dead letter queue so that a buggy workflow that crashes its application (for example, by running it out of memory) does not do so infinitely. If a workflow exceeds this limit, its status is set to `MAX_RECOVERY_ATTEMPTS_EXCEEDED` ... may be resumed, which will ... reset the count". The default is 100. | `docs/python/reference/decorators.md#L14,L33-L37` | VERIFIED |
+| Restate | "keeping track of the progress of execution in a central, persisted log that can be replayed in case of failures." "whenever it encounters an action on the Restate context, it will skip execution and will inject the response it finds in the journal." "By default, the `ctx.run` function is retried infinitely on failure". | restatedev/documentation `docs/concepts/durable_execution.mdx#L14-L26`; `docs/develop/python/journaling-results.mdx#L30-L32` | VERIFIED (repo copy, last commit 2025-11) |
+| LangGraph durability modes | "`'sync'`: Changes are persisted synchronously before the next step starts. `'async'`: ... while the next step executes. `'exit'`: ... only when the graph exits." | `V/langgraph/types.py#L99-L105`; `V/langgraph/pregel/main.py#L3574-L3575` | VERIFIED |
+| LangGraph finished tasks kept | "Finished tasks rerun only on time travel ... A resume addressed at the thread's latest checkpoint hands their writes back". Re-entry: "Same run_id: re-entry into an ongoing run (e.g. stream reconnect)". | `V/langgraph/pregel/_loop.py#L522-L523,L941-L962,L985-L990` | VERIFIED |
+| LangGraph node retry and crash | "A retry re-runs the entire node function from the start. That gives **at-least-once** semantics ... Graph writes from a failed attempt are discarded ... The same re-execution model applies after an interrupt or a crash resume." | docs.langchain.com/oss/python/langgraph/fault-tolerance (`.md` lines 150-161) | VERIFIED |
+| LangGraph Agent Server | "A queue worker picks up the run, acquires a lease on it ... The queue enforces that at most 1 run can be executed for a given thread at one time." "if a worker is interrupted, the run can resume from the last checkpoint rather than from the beginning." Redis "stores only ephemeral data". | docs.langchain.com/langsmith/agent-server (`.md` lines 73, 84, 160) | VERIFIED |
+| LangGraph Agent Server internals (lease length, sweep, retry count of a crashed run) | Not documented on the pages I opened. | — | NOT VERIFIED |
+
+## 5. A call in flight at a crash, and idempotency keys
+
+| System | Call in flight at a crash | Requirement on the code | Source | Verdict |
+|---|---|---|---|---|
+| Temporal | Retried ("If an Activity fails to report to the server at all, it will be retried") | Idempotent activities | as in 4 | VERIFIED |
+| DBOS | Retried during recovery | "Steps should be idempotent" | as in 4 | VERIFIED |
+| Restate | Retried, with `ctx.run` "retried infinitely" by default | TS docs: "use these UUIDs to generate stable idempotency keys" | `docs/develop/ts/journaling-results.mdx#L79` | VERIFIED |
+| Azure Durable | Activities are at-least-once: "an external change can succeed, but recording the activity's completion can fail, causing the operation to execute again." | "Use stable, operation-specific idempotency keys for external changes, with atomic service-side deduplication. Retries of the same operation must reuse its key; a deliberately new reservation attempt needs a distinct identity." | `durable-task-orchestrations.md#L96,L107` | VERIFIED |
+| LangGraph | The node runs again | "The key must already be durable **before** the side effect runs ... Derive the key from state that is already durable". "Treat a missing acknowledgement as unknown". | fault-tolerance `.md` lines 165-210 | VERIFIED |
+| Quartz | Run again only if `requestsRecovery` is set; otherwise not run again | Opt-in per job | as in 3 | VERIFIED |
+| Solid Queue | Never run again automatically (marked failed) | Opt in yourself "If you know your jobs are idempotent" | `README.md#L689-L693` | VERIFIED |
+| Celery (default early ack) | Lost (acked before it ran); with `acks_late` plus `reject_on_worker_lost` it is redelivered | Idempotent if `acks_late` | as in 2 | VERIFIED |
+| Step Functions Standard | "Exactly-once workflow execution" (of the state machine; the task's worker is not covered) | — | as in 4 | VERIFIED (2023 copy) |
+| Stripe idempotency keys | (from memory) The `Idempotency-Key` header. The first result, success or error, is saved and replayed; a reuse with different parameters is an error; keys may be removed after 24 hours. The only primary text reached is stripe-node: "Idempotency keys are added where appropriate to prevent duplication" on automatic retries. | stripe.com/docs/api/idempotent_requests (refused); stripe/stripe-node `README.md#L318` | NOT VERIFIED (docs); VERIFIED (stripe-node line only) |
+
+## 6. Transactional outbox
+
+| System | What it does (quote) | Source | Verdict |
+|---|---|---|---|
+| Debezium blog (Morling, 2019) | "we cannot have one shared transaction that would span the service's database as well as Apache Kafka ... have an 'outbox' table in the service's database ... as part of the same transaction, also a record representing the event to be sent is inserted into that outbox table." "`id`: unique id of each message; can be used by consumers to detect any duplicate events, e.g. when restarting to read messages after a failure." | debezium/debezium.github.io `_posts/2019-02-19-reliable-microservices-data-exchange-with-the-outbox-pattern.adoc#L68-L116,L191` | VERIFIED |
+| Debezium docs | "An outbox pattern implementation avoids inconsistencies between a service's internal state ... and state in events consumed by services". Event id: "You can use this ID, for example, to remove duplicate messages." | debezium/debezium `documentation/modules/ROOT/pages/transformations/outbox-event-router.adoc#L19,L142-L143` | VERIFIED |
+| microservices.io (Richardson) | (from memory) The same pattern; the relay is at-least-once, so consumers must be idempotent. | microservices.io (refused) | NOT VERIFIED |
+
+## 7. Resumable event streams
+
+| System | What it does (quote) | Source | Verdict |
+|---|---|---|---|
+| WHATWG HTML, server-sent events | "The `Last-Event-ID` HTTP request header reports an EventSource object's last event ID string to the server when the user agent is to reestablish the connection." "Wait a delay equal to the reconnection time ... user agents might introduce an exponential backoff delay". "a client can be told to stop reconnecting using the HTTP 204 No Content response code." "authors can include a comment line (one starting with a ':' character) every 15 seconds or so." | whatwg/html `source#L135720-L135722,L136018-L136024,L136084-L136088,L136405-L136407` | VERIFIED |
+| LangGraph / LangSmith thread streams | "Thread streams support resumability via the `Last-Event-ID` header ... Pass `"-"` to replay from the beginning." `join_stream` for a run: "output is not buffered". SDK `stream_resumable`: "the stream can be resumed and replayed in its entirety even after disconnection"; `on_disconnect`: "'continue': Continue the operation even if disconnected." | docs.langchain.com/langsmith/streaming (`.md` lines 926-927, 1021); `V/langgraph_sdk/_async/runs.py#L247-L259`; `V/langgraph_sdk/schema.py#L78-L83` | VERIFIED |
+| Vercel `resumable-stream` | "The producer will always complete the stream, even if the reader of the original stream goes away ... When a second resumable stream is invoked ... it publishes a messages to alert the producer ... The producer ... starts publishing the buffered messages". The buffer is in the producer; the README says nothing about the producer dying. | vercel/resumable-stream `README.md#L139-L147` | VERIFIED |
+
+## 8. Optimistic concurrency on a version
+
+| System | What it does (quote) | Source | Verdict |
+|---|---|---|---|
+| PostgreSQL, Read Committed | A concurrent updater "will wait for the first updating transaction to commit or roll back ... If the first updater commits ... it will attempt to apply its operation to the updated version of the row. The search condition of the command (the WHERE clause) is re-evaluated". So `UPDATE ... WHERE version = $V` is a safe compare-and-set in Read Committed: the loser matches 0 rows. | postgres `doc/src/sgml/mvcc.sgml#L340-L355` | VERIFIED |
+| PostgreSQL, Repeatable Read | The second updater is rolled back: "could not serialize access due to concurrent update". | `mvcc.sgml#L544-L553` | VERIFIED |
+| DynamoDB conditional writes | "A conditional write succeeds only if the item attributes meet one or more expected conditions." "Conditional writes can be *idempotent* if the conditional check is on the same attribute that is being updated." | aws dynamodb guide (2023 copy) `doc_source/WorkingWithItems.md#L294-L298,L371-L375` | VERIFIED (2023 copy) |
+| DynamoDB optimistic locking | "You can update the item, but only if the version number on the server side has not changed ... Optimistic locking prevents you from accidentally overwriting changes that were made by others." | `doc_source/DynamoDBMapper.OptimisticLocking.md#L5` | VERIFIED (2023 copy) |
+| Spring Batch | Version column plus `OptimisticLockingFailureException` | as in 3 | VERIFIED |
+
+## 9. Large payloads, content addressing, garbage collection, TOAST, JSONB
+
+| System | What it does (quote) | Source | Verdict |
+|---|---|---|---|
+| Claim check, DBOS form | "we recommend keeping large objects such as files out of workflow and step inputs and outputs. Instead, use external storage ... such as Amazon S3 and checkpoint only a small reference to each one." | dbos-docs `docs/architecture.md#L58-L62` | VERIFIED |
+| Claim check (Microsoft pattern page) | (from memory) Store the payload in external storage and send a token. | learn.microsoft.com (refused; repository clone refused) | NOT VERIFIED |
+| Git gc grace period | "When 'git gc' is run, it will call 'prune --expire 2.weeks.ago' ... Override the grace period". | git/git `Documentation/config/gc.adoc#L96-L100` | VERIFIED |
+| Git, concurrent writer | "there is a risk of it deleting an object that the other process is using but hasn't created a reference to ... Any object with modification time newer than the --prune date is kept ... Most operations that add an object to the database update the modification time of the object if it is already present ... these features fall short of a complete solution". | `Documentation/git-gc.adoc#L157-L173` | VERIFIED |
+| Container registry (distribution) GC | Mark and sweep. "You should ensure that the registry is in read-only mode or not running at all. If you were to upload an image while garbage collection is running, there is the risk that the image's layers are mistakenly deleted". | distribution/distribution `docs/content/about/garbage-collection.md#L75-L85` | VERIFIED |
+| PostgreSQL TOAST | Values up to "1 GB (2^30 - 1 bytes)". TOAST is triggered when a row is wider than "TOAST_TUPLE_THRESHOLD bytes (normally 2 kB)". | postgres `doc/src/sgml/storage.sgml#L356-L357,L448-L453` | VERIFIED |
+| PostgreSQL JSON row lock | "any update acquires a row-level lock on the whole row. Consider limiting JSON documents to a manageable size". | `doc/src/sgml/json.sgml#L254-L263` | VERIFIED |
+| GIN `jsonb_path_ops` | "does not support the key-exists operators, but it does support `@>`, `@?` and `@@`". "usually much smaller than a `jsonb_ops` index". | `json.sgml#L428-L430,L528-L534` | VERIFIED |
+
+## 10. How agent frameworks store a conversation
+
+| System | What it does (quote) | Source | Verdict |
+|---|---|---|---|
+| LangGraph Postgres saver, schema | `checkpoints (thread_id, checkpoint_ns, checkpoint_id, parent_checkpoint_id, type, checkpoint JSONB, metadata JSONB, PK(thread_id, checkpoint_ns, checkpoint_id))`; `checkpoint_blobs (... channel, version, type, blob BYTEA, PK(thread_id, checkpoint_ns, channel, version))`; `checkpoint_writes (... checkpoint_id, task_id, idx, channel, type, blob BYTEA, PK(... task_id, idx))`. Blobs `ON CONFLICT (thread_id, checkpoint_ns, channel, version) DO NOTHING`: a channel is stored again only when its version changes. | langchain-ai/langgraph `libs/checkpoint-postgres/langgraph/checkpoint/postgres/base.py#L50-L78,L137` | VERIFIED |
+| LangGraph Postgres saver, growth | `prune(..., strategy="keep_latest")` "keeps the latest checkpoint of each namespace ... with its pending writes and the blobs it references, and deletes the rest ... Each thread is pruned in its own transaction, on one snapshot of it, so a run appending to the thread meanwhile is safe". It "refuses threads that use a `DeltaChannel`". | `libs/checkpoint-postgres/langgraph/checkpoint/postgres/__init__.py#L409-L434` | VERIFIED |
+| langgraph-checkpoint | `put_writes`: "Store intermediate writes linked to a checkpoint." `InMemorySaver`: "Only use `InMemorySaver` for debugging or testing purposes." | `V/langgraph/checkpoint/base/__init__.py#L324-L339`; `V/langgraph/checkpoint/memory/__init__.py#L41-L43` | VERIFIED |
+| OpenAI Agents SDK sessions | "**Before each run**: The runner automatically retrieves the conversation history ... **After each run**: All new items generated during the run ... are automatically stored in the session." The SQLite schema has one row per item (`id INTEGER PRIMARY KEY AUTOINCREMENT, session_id, message_data TEXT`). | openai-agents-python `docs/sessions/index.md#L56-L57`; `V/agents/memory/sqlite_session.py#L233-L248` | VERIFIED |
+| OpenAI Agents compaction session | `DEFAULT_COMPACTION_THRESHOLD = 10`: "compact when >= 10 candidate items exist." | `V/agents/memory/openai_responses_compaction_session.py#L37,L69-L70` | VERIFIED |
+| OpenAI Agents `RunState` | "the durable pause/resume boundary for human-in-the-loop flows ... A failed Session append after resumed tool work ... remains pending across serialization ... Runner reconciles the exact pending batch before the next model call without rerunning the tool." | `V/agents/run_state.py#L842-L852` | VERIFIED |
+| OpenAI Conversations API | Items are created, listed and deleted per conversation. `ConversationParam`: "Items from this conversation are prepended to `input_items` for this response request. Input items and output items from this response are automatically added to this conversation after this response completes." The SDK adapter: "accepts up to 20 items per request". | openai/openai-openapi `openapi.json` (paths `/conversations*`, schema `ConversationParam`); `V/agents/memory/openai_conversations_session.py#L151` | VERIFIED |
+| Claude Agent SDK `SessionStore` | "The subprocess still writes to local disk under `CLAUDE_CONFIG_DIR`; the adapter receives a secondary copy." Flush mode "batched" (default) means "flush once per turn ... or when the pending buffer exceeds 500 entries / 1 MiB"; "eager" means after every frame. "Retention is the adapter's responsibility". | `V/claude_agent_sdk/types.py#L1962-L1990` | VERIFIED |
+
+**Count:** 74 VERIFIED rows (7 of them from AWS's 2023 copies, 1 from Restate's 2025 repository copy) and 6 NOT VERIFIED rows: Kleppmann, Chubby, LangGraph server internals, microservices.io, the Microsoft claim-check page, and Stripe's documentation (only its stripe-node line is verified). Section 13.3's three "not verified: from memory" rows are now resolved:
+
+- **Temporal:** verified. The memory was correct: a workflow stays sticky to the worker that ran it and moves to another worker after a 5 s timeout, a completed activity is never run again, and an activity in flight is retried.
+- **LangGraph server and Postgres saver:** verified, except the server's internal sweep details.
+- **SSE and Vercel:** verified. One correction: Vercel's buffer is in the producer process, not in a shared log.
+
+---
+
+## Our design against these
+
+**1. Lease from the start (a direct run is RUNNING and leased in the start's own transaction).**
+- Matches the LangGraph Agent Server (a worker "acquires a lease", one run per thread) and db-scheduler (one picker per execution).
+- Differs from LangGraph in that LangGraph creates a pending run and a worker leases it in a second step. We lease in the start's transaction because the server that started the run holds the client's stream.
+- Not a risk. It removes the window in which another claimer takes the run.
+
+**2. Saves of progress and their cadence (before a write, after a write, at most every 20 s otherwise; carried on the heartbeat).**
+- Matches Temporal's heartbeat payload ("can be used to _save_ Activity Execution progress ... the next Activity Task can access and continue with that payload").
+- Matches Spring Batch, which persists the `ExecutionContext` "at commit points".
+- Matches DBOS's "one database write per step".
+- Differs from Temporal, which throttles heartbeats to 0.8 × the heartbeat timeout, never per call. Our save before a write is stricter and is what makes the at-most-once rule possible.
+- Low risk. The cost is measured by T11.
+
+**3. Fencing by worker id and attempt; the old holder's writes are refused.**
+- Matches the fencing-token idea (Hazelcast; Kleppmann and Chubby from memory). The runs service is the resource, and it checks the token on every save, event, heartbeat and finish.
+- Matches SQS, where `ChangeMessageVisibility` "applies only to the particular receipt".
+- Differs in that the fence stops at the runs service. A tool's external write by a paused old holder is not fenced. Hazelcast's text says the token "can be passed to external services" and warns that requests "can be re-ordered in the network".
+- Risk: **low to moderate**. Only a write already started survives, and the rule "no saved start within half a lease, no call" bounds it. A pause between the check and the effect remains.
+
+**4. Requeue after a lapse with backoff (2.5 to 5 s, doubling, at most 1 min); the fifth lapse ends the run ERROR.**
+- Matches Graphile Worker Pro ("honouring exponential backoff to help avoid crashes from poorly written task executors").
+- Matches River (rescue, then retry until max attempts, then *discarded*), DBOS `max_recovery_attempts` ("acts as a dead letter queue"), SQS `maxReceiveCount` and Celery `task_retry_on_worker_lost`.
+- Differs in two ways:
+  - **Poison runs.** Solid Queue refuses to retry a job whose process died, because "the job itself might be what's killing the process". Our chat servers run many turns each, so one turn that runs its server out of memory would kill up to 5 servers' worth of other turns before it ends.
+  - **No resume of the dead-letter state.** DBOS lets an operator resume a `MAX_RECOVERY_ATTEMPTS_EXCEEDED` workflow and resets the count. Ours ends ERROR and the next turn folds it, which covers the user but leaves no operator action.
+- Risk: the poison case is **moderate** for chat turns and should be handled (change 1). The missing resume is low.
+
+**5. The call in flight is never run again unless the tool says it is idempotent.**
+- Differs from Temporal, DBOS, Restate, Azure Durable and LangGraph. All of them retry the step in flight (at-least-once) and require idempotent code.
+- Matches Quartz (re-executed only with `requestsRecovery`), Solid Queue (never automatically) and Celery's default early ack.
+- Our "may or may not have taken effect" sentence is LangGraph's own advice: "Treat a missing acknowledgement as unknown".
+- Not a risk. It is the conservative choice among established ones, and section 13.3's claim that "ours is the stricter choice" is confirmed. The cost is that the model, or the person, sometimes has to check.
+
+**6. The idempotency key: run id + call key + occurrence.**
+- Matches Azure's rule word for word in spirit ("stable, operation-specific ... Retries of the same operation must reuse its key; a deliberately new ... attempt needs a distinct identity"): the occurrence is the "distinct identity".
+- Matches LangGraph's "derive the key from state that is already durable": the key is in the saved start mark before the call.
+- Differs from Stripe (from memory) in two ways. Stripe keeps a key's first result, compares parameters and expires keys after 24 h. That is the receiving service's side; ours only produces keys.
+- Risk: **low**, with one note. The call key is matched by tool and arguments (13.1). A replay whose model words a call differently gets a new key. That is correct for a new call, but a tool author must not assume one key per user intent.
+
+**7. One session object replaced under a version check in the ending's transaction.**
+- The version check matches PostgreSQL practice: `UPDATE ... WHERE version = V` re-evaluates the WHERE clause under Read Committed, so the loser updates 0 rows. It also matches DynamoDB conditional writes and Spring Batch's version column. That is the standard lost-update guard.
+- Writing the session in the transaction that ends the run matches the outbox idea: the state change and its record are committed together.
+- Differs on **shape**:
+  - Temporal, Durable Task, LangGraph (blobs per changed channel version plus per-task writes), OpenAI Agents sessions (one row per item), the Conversations API (items) and the Claude SessionStore (appended entries) all **append**.
+  - Azure states the reason: "An append-only store has many benefits compared to *dumping* the full runtime state."
+  - Temporal caps history at 50 MB or 51,200 events and offers Continue-As-New. LangGraph offers `prune(keep_latest)`.
+- Risk: **moderate**, and already open as decision 3. The upload grows with the session, not with the turn, and nothing yet bounds it. The first-row case (no row yet) needs an explicit `INSERT ... ON CONFLICT DO NOTHING` plus a check of the row count. That is DynamoDB's `attribute_not_exists` analogue, and it is easy to miss.
+
+**8. Fold of a dead turn by the next turn.**
+- Closest analogues:
+  - OpenAI Agents `RunState`: a pending batch is "reconcile[d] ... before the next model call without rerunning the tool".
+  - LangGraph: pending writes are handed back at the latest checkpoint.
+  - Quartz: a surviving node schedules a recovery trigger for the dead node's job.
+- Differs in that Quartz and DBOS recover the job itself. We recover its effects into the next unit of work, which no system I read does. Spring Batch is weaker still: a crashed execution stays `STARTED` until an operator calls `recover`.
+- Risk: **low to moderate**. It is not an established mechanism, so correctness rests on our tests: folded exactly once, folded even if the folding turn dies, and checkpoints released in the same transaction. Those tests are already listed in 13.6.
+
+**9. Content-addressed blobs swept after a day, with a touch on reference.**
+- Matches Git exactly: there is a grace period (2 weeks), and an object being added again has its mtime updated "so that #1 applies".
+- Better than the container registry, which requires read-only mode during GC.
+- Git itself says the scheme "fall[s] short of a complete solution".
+- Risk: **low**, provided two things hold:
+  - The sweep re-checks "no row refers to it" and "not touched within the grace period" inside one transaction that removes the registration, before deleting bytes.
+  - The ending re-touches, or re-registers, the object in its own transaction. Section 6's "the day counts from the drop" is the right fix.
+
+**10. Event log with attempt and sequence ids, `Last-Event-ID`, followers that poll.**
+- Matches the WHATWG model and LangGraph thread streams (`Last-Event-ID`, `"-"` to replay).
+- Stronger than Vercel's `resumable-stream`, which keeps the buffer in the producer process, so the stream is lost if the producer dies.
+- Differs from the spec's affordances in three ways:
+  - We do not use `204 No Content` to stop the client reconnecting to an ended run.
+  - We send no ":" comment keep-alive, which the spec suggests "every 15 seconds or so". A long tool call can leave the stream silent long enough for a proxy to drop it.
+  - The `retry:` field is not set.
+- Risk: **low**. These are polish items, but the keep-alive matters behind load balancers.
+
+**11. Outbox for webhooks.**
+- Matches Debezium/Morling: the outbox row is written in the same transaction as the change.
+- Debezium stresses that the event `id` "can be used by consumers to detect any duplicate events". A relay is at-least-once.
+- Risk: **low**, if each webhook carries a stable event id (and ideally an `Idempotency-Key`-style header). If it does not, receivers cannot deduplicate redeliveries.
+
+**What established systems have that we do not:**
+- A per-process liveness record (Quartz check-in, Solid Queue, Graphile Pro, JobRunr). We heartbeat per run, which costs 9 heartbeats a minute per running turn at a 20 s lease.
+- A time-based rescue backstop independent of heartbeats (River and Oban, 1 h).
+- An operator "resume / redrive" of the dead-letter state (DBOS, SQS redrive, Solid Queue `failed_execution.retry`).
+- Explicit poison handling (Solid Queue).
+- A clock rule (Quartz: clocks within a second).
+- A history bound with a reset (Temporal Continue-As-New, LangGraph prune).
+- Misfire policies, which would only matter for a turn taken over after the user has left. Our takeover window plays the part of Quartz's `misfireThreshold`.
+
+---
+
+## Changes I would make
+
+1. **Poison-run guard for chat turns.**
+   - Count lapses that end with the holder's process gone separately from releases (already uncounted).
+   - Lower the limit for direct chat turns: after 2 crash lapses, end the run ERROR "suspected to crash its server" and fold it, instead of trying up to 5 servers.
+   - Sources: Solid Queue `README.md#L689`; DBOS `decorators.md#L33-L37`; Celery `configuration.rst#L736-L740` ("can cause message loops").
+2. **Operator redrive of a run ended by lapses.** Add a resume that resets the lapse count, with an audit note, for runs the service ended. Sources: DBOS `decorators.md#L36`; SQS DLQ redrive `sqs-dead-letter-queues.md#L3`; Solid Queue `README.md#L652-L658`.
+3. **Use database time for lease expiry and lapse decisions,** and state it in the design. If the design already does, record where. Source: Quartz `ConfigJDBCJobStoreClustering.md#L45`.
+4. **First write of a session row.** Specify `INSERT ... ON CONFLICT DO NOTHING` with a row-count check for version 0, and `UPDATE ... WHERE version = V` with a row-count check after that. Test both under Read Committed. Sources: PostgreSQL `mvcc.sgml#L340-L355`; DynamoDB `WorkingWithItems.md#L294-L298`.
+5. **Decide the session bound now, as a Continue-As-New analogue.**
+   - Set a hard size at which the session is compacted by the framework's own compaction, or rolled to a fresh object seeded from a summary, with a warning.
+   - Until pieces exist, budget the whole-object upload per turn.
+   - Sources: Temporal `limits.mdx#L5` and `continue-as-new.mdx#L4`; LangGraph `prune` (`postgres/__init__.py#L409-L434`); OpenAI compaction session (`#L37`); Azure `durable-task-orchestrations.md#L72`.
+6. **The sweep's transaction.** Write down that the sweep deletes the registration (re-checking "unreferenced" and "untouched for a day") in one transaction before deleting bytes, and that the ending's transaction touches the object it references. Source: `git-gc.adoc#L157-L173`.
+7. **Stream polish.**
+   - Send a ":" keep-alive comment about every 15 s.
+   - Answer `204` to a reconnect for an ended run whose events were all delivered.
+   - Send `retry:` with a value suited to takeover time.
+   - Source: WHATWG `source#L135720-L135722,L136405-L136407`.
+8. **Webhooks carry a stable event id from the outbox row** (for example a header), documented as the receiver's deduplication key. Source: Debezium blog `#L191`; Debezium docs `outbox-event-router.adoc#L142-L143`.
+9. **Optional: give the fence to tools.** Expose the run's attempt as a fencing value beside the idempotency key, for tools whose backend supports conditional writes. This closes the paused-old-holder gap where the backend can check it. Source: Hazelcast `FencedLock.java#L74-L88`.
+10. **Correct section 13.3's last row.** Vercel's `resumable-stream` buffers in the producer process, not in a shared log. LangGraph Agent Server's `Last-Event-ID` on thread streams is the shared-log reference. Sources: `resumable-stream/README.md#L139-L147`; docs.langchain.com/langsmith/streaming.
+
+Considered and not proposed:
+- **Per-process heartbeat instead of per-run** (Quartz, Solid Queue, Graphile Pro, JobRunr). It would cut heartbeat load at scale. But our per-run fence and progress saves ride on the heartbeat, so revisit only if T11 or load tests show heartbeat writes matter.
+- **Idempotency-key expiry.** It belongs to the receiving service (Stripe, from memory), not to us.

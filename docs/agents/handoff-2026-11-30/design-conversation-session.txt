@@ -1,0 +1,941 @@
+# One durable session per conversation
+
+Status: version 2, 29 Nov 2026, after an independent review and a check of its main points in
+the code. Being built: the runs service's part (branch `claude/cool-maxwell-w5avo8-conversation-session`
+in agent-runs) and the harness's part (branch `claude/cool-maxwell-w5avo8-own-session` in
+agent-harness). Nothing is merged.
+
+## 1. The problem, measured
+
+With memory off, ReAct, ReAct on Deep Agents, Deep Agents and OpenAI Agents do not keep their
+own conversation. The harness saves each run's state while it runs, throws it away when the
+turn ends, and rebuilds a shorter copy of the chat for the next turn (10 turns, 12 steps a
+turn, no approvals, nothing of a cancelled turn). Seen on the real model:
+
+- an approved step is not told to the model at the next turn (24-step workflow);
+- steps past the 12th of an earlier turn are missing;
+- after a cancelled turn the model starts the cancelled work again and runs to the time limit.
+
+Claude and Kimi keep their session, but as a full copy for every turn.
+
+## 2. What is required (owner)
+
+- With memory off the framework's own session is the conversation: its history, its
+  summarization, its compaction, as the framework does them. No limits of ours.
+- The chat is recorded in ONE row. Its bytes are in GCS and the GCS path is in the row. Where
+  there is no GCS, disk.
+- The database is the persistent layer.
+- Nothing is lost on start, stop, pause, resume. A server can go down.
+
+## 3. What the runs service already does (read in its code)
+
+- **Claim check.** A run's input, output and checkpoint are immutable objects in the blob
+  store (a bucket in production, disk locally). The database row holds a reference.
+- **Content addressed.** An object's key is the SHA-256 of its bytes under the tenant.
+- **Durable before referred to.** The key is registered, then the bytes are written, and only
+  then does a row refer to the object. An object nothing refers to is deleted a day later.
+- **Checked on read.** Bytes are verified by size and SHA-256. A missing or corrupt object is
+  an error, never wrong data.
+
+What it lacks is anything at the level of a conversation.
+
+## 4. The design
+
+**A conversation's session is one object, recorded in one database row, replaced in the same
+transaction that ends the turn.**
+
+### 4.1 Data
+
+One new table in the runs service, one row per conversation and agent:
+
+| Column | Meaning |
+|---|---|
+| tenant, agent, conversation key | The row's identity. The key is the one the service already uses to run a conversation's turns one at a time. The agent is part of it because two agents on one thread hold different framework state. |
+| version | A counter, one more on every write. |
+| object reference | The reference (path, size, checksum) of the session's one object: the framework's whole state for this conversation, compressed. |
+| written by run | The run whose ending wrote this version. |
+| updated at | When. |
+
+The object is a payload object like the ones the service stores today. No second store.
+
+Why one object and not pieces: ReAct's state is a single opaque value, so a "piece" would be the
+whole thing again. Pieces can come later, per framework, where a state is a list of items.
+
+### 4.2 A turn, from start to end
+
+```
+ user message
+     |
+     v
+ run takes its turn in the conversation's line (one turn at a time per conversation)
+     |
+     | read the session row: version V and the object's reference     (database)
+     | fetch the object unless this server has it                     (GCS, or disk)
+     | no row yet, or one that cannot be used: start from the run records, with a warning
+     | hand the state to the framework
+     v
+ framework runs the turn: model calls, tool calls, its own summarization
+     |
+     |  pause for approval: the run is PAUSED with its own progress, as today.
+     |  The conversation's line is free: later turns may run and end.
+     |  On the answer the run takes its place in the line again.
+     v
+ the turn ends: success, failure, time limit or cancel
+     | a call that was cut off is answered "did not complete"
+     | if the session moved on while this turn was paused: this turn's additions are
+     |   applied on top of the stored session (both turns kept)
+     | 1. upload the new object                         (bytes durable first)
+     | 2. ONE transaction: the run's ending, and the row: reference, V -> V+1,
+     |    only if the row is still at the version this turn read
+     v
+ the answer is the run's
+```
+
+### 4.3 Start, stop, pause, resume
+
+| Event | What holds the state | What happens next |
+|---|---|---|
+| Turn starts | Session row at version V | Any server reads V and continues the conversation |
+| Turn ends, any ending the server running it records | One transaction: the run's ending and session V+1 | The next turn starts from V+1 and can tell what the turn did and whether it finished |
+| Run pauses for approval | The run's own progress, in the runs service, as today | The next turn is told a request still waits for the person (as today). When the person answers, any server continues the run |
+| A paused turn ends after a later turn has ended | The stored session plus this turn's additions | Both turns are in the conversation, the later one first |
+| A run is ended by someone else before its server reports (a cancel through the service of a turn running in another server, the service's own time limit) | Session still V | NOT covered yet: that turn's steps are not in the session. See 4.4 and section 11 |
+
+### 4.4 What goes wrong, and what is lost
+
+Two kinds of run exist today, and they differ (agent-harness `holding.py`, `runtime.py`):
+
+- **A queued run** is taken by a worker with a lease and saves its progress. If the worker
+  dies, another worker continues it from the last save.
+- **A chat turn** (`run`, `stream`, `serve_chat`, and a run continued after an answer) runs in
+  the server that received it and saves no progress. If that server dies, the runs service
+  ends the turn as failed about a minute later. Nothing continues it.
+
+| Failure | Effect | Lost |
+|---|---|---|
+| A worker dies mid-run (queued run) | The lease lapses; another worker continues from the last progress save | Nothing |
+| A server dies mid-turn (chat turn) | The turn ends failed. The session is still V | That turn: its steps and anything its tools did are not in the session. This is how main works today; this design does not change it (section 11) |
+| A server dies after uploading the object, before the transaction | Run not ended, session still V; the object is deleted a day later | For a queued run nothing; for a chat turn, as the row above |
+| A server dies after the transaction, before replying | The run is ended and the session is V+1; the client reads the answer from the run | Nothing |
+| Database unreachable | The turn cannot start or end until it is back. No half state: one transaction | Nothing if the outage is shorter than the run's lease or hold; past that the run is ended as in the rows above |
+| Blob store unreachable | The object cannot be made durable, so the transaction is not attempted; retried | As the row above |
+| Two endings for one conversation at once | Cannot happen while a conversation runs one turn at a time (the default). If a deployment allows more, the second writer is refused and its turn is not in the session; the run still ends, with an error-level warning | That turn's steps, only in a deployment that allows two turns at once |
+| The object is missing or corrupt | Detected by its checksum. The conversation starts again from the run records (questions and answers), with a warning | The steps inside earlier turns |
+| The session cannot be read after an upgrade, or was written by another framework | The same: start from the run records, with a warning; never a failed run | The steps inside earlier turns |
+| Session too large | Not decided: being measured (section 11) | |
+| Local disk in a deployment with several servers | Not supported: the bytes are on one machine. Disk is for one server, or one shared volume. The service refuses disk outside local, dev and test unless a bucket is set | |
+
+### 4.5 Scale
+
+- One row per conversation and agent; one extra row write in a transaction that already
+  exists; one row read at a turn's start.
+- Stored at rest: one object per conversation. The replaced object is deleted a day later.
+- Written per turn: the whole object, so the upload grows with the session, not with the
+  turn. Numbers are being measured for ReAct and Deep Agents (turns 1 to 300). LangGraph's own
+  database checkpointer writes a changed message list in full too.
+- Servers hold no state that matters.
+
+### 4.6 Retention, deletion, tenancy
+
+- The row goes when the conversation's last run is purged by the retention setting (off by
+  default).
+- No endpoint deletes one conversation in this change.
+- Every key is under the tenant, as run payloads are.
+
+### 4.7 What changes, by repository
+
+| Repository | Change |
+|---|---|
+| agent-contracts | Nothing. |
+| agent-runs | The table and its migration; the ending's transaction writes it; one read call; the cleanup of unreferenced objects reads the row; the row goes with the conversation's last run; the SDK's finish takes an optional session and answers what it did with it. |
+| agent-harness | One seam: read the conversation's session when a turn takes its turn, write it at the turn's ending. Used by the LangGraph family and OpenAI Agents. The local store does the same on disk. Claude and Kimi move to it afterwards, which ends their copy per turn. |
+
+Merge order: the runs service, then the harness. A new harness against an older service
+finishes the run without the session and warns; an older harness never sends one.
+
+### 4.8 Tests that must exist before it merges
+
+On what the model is SENT, for each of the four agents, memory off, same process and restarted:
+
+- a value from turn 1 is in the input at turn 25; all 24 steps of a workflow are in the next
+  turn's input; an approved step is marked;
+- after a turn cancelled while a tool ran, a failed turn and a timed-out turn, the next
+  turn's input holds the cut-off call and a result saying it did not complete, once;
+- a turn paused for approval, a later turn, then the approval: the turn after holds both
+  exchanges and both turns' background tasks.
+
+On storage:
+
+- two endings for one conversation: exactly one is applied; a repeat of an ending answers as
+  the first did;
+- two agents on one thread keep two sessions;
+- pause on one server, approve, finish on another;
+- a corrupt object, an unreadable one and one written by another framework: the conversation
+  starts from the run records, the run does not fail;
+- the cleanup never deletes an object a row refers to, also when it runs in the middle of an
+  ending; it does delete a replaced one a day later;
+- retention deletes the row with the conversation's last run;
+- a local session outlives the run that wrote it being forgotten;
+- a new harness against an older service, and the reverse.
+
+## 5. How established systems do this
+
+Read from primary sources on 29 Nov 2026.
+
+| System | Where the state lives | What is written | How a crash or another server recovers |
+|---|---|---|---|
+| Temporal | An append-only event history per workflow, on the server | Each event | Replay of the history on any worker |
+| LangGraph Postgres checkpointer | Checkpoints, channel values, pending writes | One checkpoint a step; a changed channel stored again in full | Latest checkpoint by thread from any server |
+| OpenAI Agents SDK sessions | One row per item | Items appended | Any process reloads the items |
+| Claude Code | One transcript file per session | Appended continuously | Resume rebuilds from the transcript |
+| Object storage with a database (Supabase Storage, Git LFS) | Bytes in the object store, the record in the database | Bytes first, then the row | Unreferenced bytes are collected later |
+
+All four agent systems write DURING the turn, per step. This design writes the conversation
+once, at the turn's ending, and leaves progress inside a turn to the run. That is why a server
+death in the middle of a chat turn is the open point (section 11).
+
+Not verified: Fowler's and Microsoft's event-sourcing pages; OpenAI's retention guides.
+
+## 6. What the independent review changed
+
+The reviewer read the code and ran nothing; I checked each point below in the code before
+accepting it.
+
+| Review finding | Change |
+|---|---|
+| A paused turn's ending was refused, so an approved turn vanished from the conversation | Its additions are applied on top of the stored session (4.2, 4.3) |
+| Turns that end other than by success were not in the session | Every ending the server records writes it (4.3) |
+| "A server death loses nothing" is false for chat turns | Table 4.4 corrected; decision in section 11 |
+| The chain of pieces gave no saving for ReAct and caused the cleanup and size problems | One object per write (4.1) |
+| The cleanup counted the day from upload, so a replaced object could go at once | The day counts from when the object stops being referred to; the ending's write is made safe against the cleanup running at the same moment |
+| The conversation key has no agent in it | The row is per agent (4.1) |
+| No rule for a session that cannot be used, or for conversations alive on the day this ships | Start from the run records, with a warning (4.2, 4.4) |
+| A repeated ending could not say whether the session was written | The outcome is kept on the run |
+| Local runs are forgotten after an hour and their files deleted | A local session's object belongs to the session |
+| Disk: the file is flushed but its folder is not | Being fixed in its own commit |
+| The row "per link kind" could not work and contradicted "no contracts change" | Removed |
+
+## 7. Not in scope
+
+- A chat turn surviving its server's death (section 11, decision 1).
+- Deleting one conversation by an endpoint.
+- Storing the session in pieces (per framework, later, where the state is a list of items).
+- Claude and Kimi moving to the single session (after the three others).
+- One mechanism for the task list with memory on and off (the later memory round).
+- The memory service: unchanged in this round.
+
+## 8. What already exists and is reused
+
+- The runs service's payload objects, checksums, registration before write, and cleanup.
+- The conversation's line (one turn at a time per conversation) in the runs service and the harness.
+- The run's own progress saves and pause and resume, unchanged.
+- The run-record replay (`conversation.earlier`): now the start for a conversation with no
+  usable session, no longer the every-turn path for these agents.
+- LangGraph's own way of applying writes to a thread (`update_state`, the channels' reducers)
+  for the paused-turn case.
+
+## 9. Failure modes that would be silent
+
+| Path | Failure | Covered by |
+|---|---|---|
+| Ending's write | Refused because the row moved | Error-level warning on the run; a test per reason |
+| Ending's write against an older service | The session field refused | Finish again without it, warn once; a test |
+| Read at a turn's start | Object missing, corrupt or unreadable | Warning, start from run records; tests |
+| Cleanup | Deletes an object a reader is still fetching | The day counted from the drop; a test that interleaves both |
+| Chat turn, server dies | That turn is not in the session | NOT covered: critical gap, section 11 |
+| Run ended by someone else | That turn is not in the session | NOT covered: section 11 |
+
+Critical gaps: 1 (a chat turn whose server dies).
+
+## 10. Implementation tasks
+
+- [ ] **T1 (P1)** agent-runs: the session row per agent, the ending's transaction, the read route, the outcome kept on the run. Verify: the service's session tests against PostgreSQL.
+- [ ] **T2 (P1)** agent-runs: cleanup safety (day counted from the drop; the ending's write against a cleanup at the same moment). Verify: the interleaving test.
+- [ ] **T3 (P1)** agent-runs: retention removes the row with the conversation's last run, with an index that serves it. Verify: its test and the query's plan.
+- [ ] **T4 (P2)** agent-runs: disk store flushes the folder after linking a file. Verify: its test.
+- [ ] **T5 (P1)** agent-harness: step 1, the framework's own session is the conversation for the LangGraph family (in progress); every existing test it affects listed. Verify: `tests/integration/test_own_session.py` and the clean run.
+- [ ] **T6 (P1)** agent-harness: every ending writes the session, cut-off calls answered. Verify: the cancelled, failed and timed-out acceptance tests.
+- [ ] **T7 (P1)** agent-harness: a paused turn that ends after a later turn keeps both. Verify: its acceptance tests and `test_g_a_turn_approved_after_another_turn_ended_loses_neither_turns_task` unchanged.
+- [ ] **T8 (P1)** agent-harness: `RunsSession` on the runs SDK, one object per write, a format tag, start from the run records when there is no usable session; the local store's session owns its object. Verify: a test per outcome of the write and per unusable case.
+- [ ] **T9 (P1)** agent-harness: OpenAI Agents on the same seam (step 2).
+- [ ] **T10 (P2)** agent-harness: the frameworks' own compaction owns the window (step 3).
+- [ ] **T11 (P1)** measure the object's size per turn and a worker's progress save, main against branch; decide the size bound from the numbers.
+
+## 11. Unresolved decisions
+
+1. **A chat turn whose server dies.** Today, and after this change, that turn's work is not in
+   the conversation and nothing continues it. Recommended: finish this change first, then make
+   chat turns save their progress and be continued by another server, as its own change. Put
+   to the owner on 29 Nov; no answer yet.
+2. **A run ended by someone else before its server reports** (a cancel through the service that
+   reaches a turn running in another server; the service's own time limit). Two ways: accept
+   the server's late report for the session only, or recover that turn at the next turn's
+   start. Not chosen; it has the same root as decision 1.
+3. **The size bound of a session and what happens at it.** Waiting for the measurements.
+
+## 12. Completion summary
+
+- Step 0, scope: accepted as approved by the owner (one row per conversation in the runs
+  service, bytes in GCS or disk), reduced inside it from a chain of pieces to one object.
+- Architecture review: 6 issues (paused turn refused; endings other than success; chain of
+  pieces; key without the agent; no rule for an unusable session; ended-elsewhere runs).
+- Code quality review: 2 issues (a stale "link kind" and contracts text in the plan; a second
+  mechanism for the task list, deferred).
+- Test review: 4 gaps (cancelled, failed and timed-out endings; paused turn after a later turn;
+  cleanup running during an ending; a local session outliving its writer).
+- Performance review: 3 issues (whole copy every 16 saves; the session inside a worker's
+  progress saves; a cold read of a large session on the event loop).
+- Not in scope: written. What already exists: written.
+- Failure modes: 1 critical gap flagged.
+- Unresolved decisions: 3.
+- Outside voice: a native reviewer agent (codex is not installed here), completed, 22 findings,
+  2 critical.
+- Parallelization: 2 lanes (agent-runs, agent-harness) in parallel; the harness's `RunsSession`
+  waits on the runs SDK surface, which is committed.
+
+## 13. A chat turn that survives its server
+
+> Section 13 is the design job's report of 29 Nov, filed as written. It ran nothing: every
+> behaviour in it is read from code, docstrings and test bodies (its own section 13.8 lists
+> what was not checked). The architect's decisions on it are in section 14.
+
+
+Paths used below. H = /home/user/agent-harness/src/trellis/harness, HT = /home/user/agent-harness/tests, R = /home/user/agent-runs/src/agent_runs, SDK = /home/user/agent-runs/sdk/python/src/trellis/runs, V = /var/tmp/cons/deadline-agent-harness/.venv/lib/python3.13/site-packages. Line numbers are agent-harness 05d3389 and agent-runs d1f246d.
+
+Two terms. A **direct run** is a run started RUNNING with a lease held by the server that started it. To **fold** a run is for a later turn to apply, at its start, the saved progress of an earlier turn that ended without writing the session.
+
+### 13.1 Facts
+
+**How a worker's run saves and resumes**
+
+| Step | What happens | Where |
+|---|---|---|
+| Claim | Next queued run, leased to the worker, 60 s by default, renewed every third of it | R/store/runs.py:769-806, 1023-1037; R/config/constants.py:112; SDK/worker.py:477-509 |
+| Start of attempt | Journal read from the run's checkpoint; the runtime carries the worker id and lease length | H/agent.py:1208-1232; H/pipeline.py:440-441 |
+| What is saved | The journal: call records by content and order, answers, start marks, the framework's session and transcripts, the graph's checkpoints, the sandbox reference, spending, large results, the open pause | H/journal.py:287-417 |
+| Save format | One segment per save holding the change since the last; a whole copy every 16 saves | H/journal.py:93, 104-119, 479-500 |
+| Before a call that does more than read | The call is marked started and the journal saved; if no save lands within half the lease the call is not run | H/tools/bridge.py:566-571, 635-648; H/runtime.py:916-937 |
+| After such a call | Saved at once | H/tools/bridge.py:779-801 |
+| After reads and model steps | At most every 20 s | H/runtime.py:99, 746 |
+| After each model reply | The spending alone, one small segment | H/runtime.py:797-811, 850-900 |
+| One save | A heartbeat carrying the checkpoint and the events not yet in the log, one transaction | H/runtime.py:770-795; R/store/runs.py:943-954 |
+| Worker dies | Ticker requeues the run as its next attempt after a 2.5 to 5 s wait (doubling, at most 1 min); the fifth lapse ends it ERROR | R/store/runs.py:1092-1118; constants.py:116, 124-125; R/retry.py |
+| Old worker still alive | Every write of its is refused; it starts no model call and no tool, and writes no ending | R/store/runs.py:300-305; H/runtime.py:649-651, 841-848; H/pipeline.py:1259-1265 |
+
+What replay guarantees for a tool that already ran: a recorded call returns its recorded outcome and is not shown on the stream again (H/tools/bridge.py:486-488). A call that was started and has no record is not run again; the model reads "was interrupted by a crash; it may or may not have taken effect: check before calling it again" (bridge.py:496-499, 1101-1116; H/tools/base.py:524-530). A tool declared idempotent or resumable runs again, with the same idempotency key, run id plus call key plus occurrence (bridge.py:479).
+
+What is not replayable:
+
+1. The call in flight at the death. Its effect is unknown by construction.
+2. Calls a CLI agent runs itself (Claude Code's and Kimi's built-ins). They are decided before and journaled only after they ended (bridge.py:243-253, 415-429); there is no start mark (the only `replay.start` is bridge.py:568). A resumed session is told to make a call with no result again (H/bridges/resumed.py:18-23). A built-in write in flight may run twice.
+3. Model calls, for a target that is run again from its input (OpenAI Agents, a function, a graph with `checkpointer=False`): every model step of the turn is paid again, and a model that words a call differently makes a new call, because a call is matched by tool and arguments (H/journal.py:221-232, 818-834). The proof for OpenAI Agents uses a scripted model that repeats its calls exactly (HT/integration/test_restarts.py:341-365).
+4. Reads and text since the last save. Reads run again; text is generated again.
+5. A read a framework ran itself, once a write followed it (H/journal.py:934-942).
+
+**What an in-process turn lacks**
+
+- It saves nothing: `Runtime._saved` returns at H/runtime.py:743-744 because `worker_id` is None (H/pipeline.py:440-441).
+- It is held, not leased. A hold fences no write (R/store/runs.py:963-971); its writes carry no worker id (H/pipeline.py:1766-1771).
+- When heartbeats fail the hold only logs; the attempt keeps working (H/holding.py:175-178). A worker stops after one lease without renewal (SDK/worker.py:492-503).
+- Its lapse ends the run ERROR `holder_lost`, 40 to 65 s after the death (60 s hold, 5 s tick), and the ending clears the checkpoint (R/store/runs.py:1120-1145, 296-297).
+- A graph that checkpoints into its run saves each step before the next only for a worker's run (H/adapters/langgraph.py:690-701).
+- Already true and useful: the service takes a checkpoint and events on the heartbeat of a run kept in its caller's process (R/store/runs.py:943-957), and a paused chat turn already moves between servers with the same journal (H/pipeline.py:1635-1667; H/agent.py:1167-1206; test_holding.py:74). A crash takeover is a pause nobody announced.
+
+**Following a run's events, and picking a stream up again**
+
+- With `RUNS_URL` every attempt, chat turns included, appends its events to the run's log as they happen, in background batches (H/runlog.py:94-148; H/pipeline.py:1371-1401). An event is stored once per attempt and sequence (R/store/runs.py:1286-1302).
+- Any replica serves the log: `GET /v1/runs/{id}/events/stream` with `Last-Event-ID`; it polls every 0.5 s, stays open while the run is not ended, and ends itself after 5 min for the client to reconnect (R/api/routers/runs.py:434-503; constants.py:84-89). The SDK reconnects from the last position (SDK/client.py:423-430).
+- AG-UI has the reconnect route: `GET {path}/runs/{run_id}/events`. A run this process did not serve is read from the log, and an event's id is attempt and sequence, the same on every replica, so a later attempt's events are numbered after the earlier one's (H/agui/__init__.py:443-471, 553-577; H/agui/hub.py:30-37). The thread stream does the same per thread (H/agui/threads.py:1-12).
+- So a stream can be picked up on another server today, for the events that reached the log. What fails today: nothing is appended after the death; the events queued in the dead process are gone; when the ticker ends the run the log gets no ending event, so a client reading through `logged` sees the stream close with no `RUN_FINISHED` or `RUN_ERROR` (H/agui/__init__.py:459-471). `agent.stream()` is an in-process generator and dies with its caller (H/agent.py:1234-1250). Without `RUNS_URL` there is no log.
+- One trap for takeover: the answer's text streams under one message id per run, stable across attempts (H/pipeline.py:1525; H/conversation.py:110-113). A second attempt would open the same message again after an unfinished one.
+
+**State that lives only in the process**
+
+| State | Why it cannot be handed over | Where |
+|---|---|---|
+| The input as an object | The record keeps its JSON form, or `str()` of it; the attempt runs on the object | H/agent.py:2167, 672; H/pipeline.py:2058-2067 |
+| Framework options that are not JSON | "kept in this process only" | H/agent.py:2078-2084, 1159-1161 |
+| A plain function's own variables | The function is called again from its input | H/adapters/function.py:1-7, 75-79 |
+| A graph's `InMemorySaver` | Holds a pause in the pausing process only | H/adapters/langgraph.py:808-820 |
+| Claude CLI process, its live session, its background subagents and shell | One process per conversation; the transcript is mirrored into the journal after every frame, the process is not | H/adapters/claude.py:43-54, 381, 1576; H/bridges/claude.py:306-332 |
+| Kimi (ACP) process and its session files | "The agent keeps its sessions on its machine"; elsewhere the prompt runs again in a new session | H/adapters/acp.py:11-16, 48-52 |
+| The default shell's working folder | A folder on this machine | H/sandbox/__init__.py:40-46 |
+| An isolated sandbox | Portable: named after the run and adopted by the next attempt | H/sandbox/__init__.py:19-28 |
+| MCP connections and stdio servers | One connection per server and event loop, reopened when broken | H/tools/mcp.py:11-13 |
+| Sub-agent runs, helpers, background tasks | Held runs of this process; their journals are inside the parent's | H/holding.py:6-13; H/subagents.py:275-296 |
+| Stream buffers, the line's in-process part, kept sessions and results, the memory write queue | In memory | H/agui/hub.py:95-120; H/pipeline.py:540-557; H/writes.py docstring |
+
+**How each adapter resumes after a restart today**
+
+Every test below starts the run with `agent.start`, a queued run (test_restarts.py:158-165). None starts with `run`, `stream` or `serve_chat`. For a chat turn the only proof is the opposite: it ends `holder_lost` (HT/integration/test_killed_server.py:79-105).
+
+| Target | How | Proven by (HT/integration) |
+|---|---|---|
+| `ReAct`, Deep Agents, `create_agent` with `middleware()` | From the graph's checkpoint in the journal; the model is not asked again for saved steps | test_restarts.py:446-461, 175-197 |
+| A graph's own tool nodes | Finished write replayed; a write cut by the crash not run blind | test_restarts.py:231-301 |
+| A graph with its own durable checkpointer | From the run's latest checkpoint there | test_restarts.py:704-720 |
+| A graph with no checkpointer | From its input, writes replayed | test_restarts.py:687-701 |
+| OpenAI Agents | From its input, against the journal | test_restarts.py:341-365 |
+| Claude | A new CLI resumes the session from the journal's transcripts | test_restarts.py:369-395 (same machine) |
+| Kimi (ACP) | Resumes the session, told the task goes on | test_acp_restart.py:63-104 (same machine) |
+| Function | From its input, calls replayed; a real killed process | test_restarts.py:200-213, 747-766 |
+| Two workers, one lapsed lease | One takes it; the slow one writes nothing | test_restarts.py:541-593 |
+
+**Three things found on the way that the design depends on**
+
+1. The claim does not keep a conversation's order across a lapse. A lapsed run gets a new `queued_at` and a wait (R/store/runs.py:328-334), and the claim counts only RUNNING runs of the key as holding it (808-847, 860-877). A later turn of the same conversation can be claimed first.
+2. A sub-agent's child run is held separately from its parent. When the server dies the ticker ends the child `holder_lost` in the same minute, and the parent's next attempt takes a child whose record is final as its result (H/subagents.py:247-253). The restart tests lapse only the parent's lease (test_restarts.py:167-168).
+3. On the session branch a turn's journal is seeded with a copy of the session (pipeline `_seeded`), and a session is only seeded on attempt 1 (H/pipeline.py:542 on main, same guard on the branch). A second attempt with an empty journal would run without the conversation.
+
+### 13.2 The options
+
+**Cost common to every option that saves progress.** Let S be the stored size of the session, W the calls of a turn that do more than read, T its seconds. One save is one object upload and one heartbeat.
+
+- Saves per turn as the code stands: 2 per such call, one per Claude tool step (H/adapters/claude.py:1864), at most one per 20 s otherwise, one when a sandbox is made, and at most one small spending save per model reply. A turn of 3 replies, 2 reads and 1 write in 15 s makes at most 5 saves, 10 requests. Today it makes 1 heartbeat. A turn with one reply and no tool makes 1 save for its spending alone.
+- Bytes for `ReAct` and Deep Agents: their `messages` channel stores writes, not the list (V/deepagents/graph.py:78-80, snapshot every 50 updates), and the run's checkpointer keeps the channel as its last whole value plus the writes since (H/middleware.py:4230-4252). A save sends what the step added.
+- Bytes for a plain `create_agent` graph: `messages` is a whole list in every checkpoint (V/langchain/agents/middleware/types.py:354), and the journal keeps every checkpoint of the turn (H/middleware.py:4211-4221). After n steps the journal holds n+1 copies of the conversation; a save after a step sends about 2S. A whole-journal segment past 64 MiB decoded is refused (R/config/constants.py:98).
+- For every graph, as the branch stands: the first save of a turn uploads the session again (S), and every 16th save uploads the whole journal.
+- Nothing here is measured. zstd keeps 4 to 9 % of a journal's JSON by the repository's own figure (SDK/payloads.py:33-35); a graph checkpoint is base64 of msgpack and will compress worse.
+
+**What cannot be made to survive, in any option, and how it is said**
+
+| Lost | Said how |
+|---|---|
+| Answer text since the last appended event | The next attempt starts with a marker and a snapshot of the turn so far; the client drops the unfinished message. Wording may differ |
+| The outcome of the call in flight | The model reads the existing sentence; the stream shows the call's result as unknown |
+| A CLI built-in in flight | May be made again by the agent; a warning event names the call |
+| CLI background work, in-process background tasks | Their runs end `holder_lost`; the conversation's next model call is told (existing path, H/pipeline.py:740-750) |
+| A run with an object input or object options | Not taken over. It ends `holder_lost` with the message "the server running this turn stopped; what it had done is kept", and the next turn folds it |
+| Files in a local working folder | Calls answer that the sandbox is lost (H/sandbox/__init__.py:26-28) |
+
+**Option A. Chat turns are leased runs.**
+
+End to end:
+1. The server starts the run with a lease in the start's own transaction: RUNNING, leased to it, and durable from birth. Not "queued, then claimed by its own server": that is two transactions, and between them any claim loop can take the run away from the server holding the client's connection. ADR 0005 of the harness already set that shape aside.
+2. The run waits for its conversation's turn in its server's line as today (H/line.py), keeping its lease.
+3. It runs and saves as a worker's run does.
+4. It ends with a fenced finish that carries the session.
+5. A server that stops for a deploy releases its runs: queued again at once, no lapse counted (R/store/runs.py:983-1021; SDK/worker.py:371-391).
+6. A server that dies: the lease lapses, the ticker requeues the run in its place, any server that serves the agent claims it and runs `agent.execute`.
+7. The client reconnects to any server with `Last-Event-ID`.
+
+Reused: the lease, the fence, the requeue, release, `Agent.execute`, the journal, `saved_start`, the line, the AG-UI reconnect route, the worker loop. Changes: 13.4. Streaming: in process on the first server as today; after a takeover through the log. Session: written only at the ending; see below. One server and no workers: the server runs the claim loop itself. After a restart it claims its own orphaned turns once their leases lapse; after a deploy, within seconds.
+
+**Option B. Stay in process, save, and take over a held run.**
+
+To take a held run over safely the service needs four things:
+1. A fence on the old holder's writes. Today there is none.
+2. A new attempt number. Without it the new server's events are dropped as already logged (R/store/runs.py:1286-1302).
+3. A rule for who takes it. The service already lets any process take a lapsed hold by heartbeating it (R/store/runs.py:972-975), but nothing tells a server which runs are orphaned, and the ticker ends the run within 5 s of the lapse.
+4. The run's place in the conversation's line.
+
+Each of the four is what a lease, a requeue and a claim already do. Built safely, B is A with a second name for the lease and a second code path for cancel, time limit and retry. Built as "take the hold", two servers can write one run. Not recommended as its own mechanism. Its first half, saving, is step 1.
+
+**Option C. No takeover; the saved progress goes into the session.**
+
+The dead server cannot write the session, and the ticker cannot build it: the state is the framework's. So the next turn does it. The service keeps the checkpoint of a run it ends itself. The next turn, at its start, reads the session at version V, finds the conversation's ended runs that hold unfolded progress, applies each in order with the cut-off call answered "did not complete" (the code T6 needs anyway), and its own ending writes V+1 and releases those checkpoints in the same transaction.
+
+Cost: the same saves as A. Streaming: dies with the server; a reconnecting client gets the logged events and, a minute later, the ending. The user asks again and the model knows what was done. One server: works after its restart. C is the second option of decision 2 in section 11 ("recover that turn at the next turn's start"). Alone it does not meet "start from there": a person has to re-ask, and the answer in flight is lost.
+
+**Option D, found. Execution separate from the request.** Every chat turn is queued and run by a worker; the HTTP response follows the log from the first token. LangGraph's server API has this shape (13.3). It is the strongest: a web server's death never touches a run. It costs a database round trip before every token is seen (the follower polls at 0.5 s today), and `mode="steer"` and the live CLI sessions assume the turn runs in the process that holds the conversation. It is reachable from A later without another contract change. Not now.
+
+**Option E, found and rejected. Rebuild from the event log.** The log already holds a chat turn's tool calls at no extra write. Rejected: results there are cut at 2,000 characters (H/events.py:66, 200-208), the log is best-effort (H/runlog.py:13-18), and it would be a second representation of the conversation.
+
+**How A and C compose with the session row.** The session row is the conversation as of the last ended turn. The run's checkpoint is the turn's own log of work in progress. The session is written only in the ending's transaction, never at a progress save, for three reasons: a half turn in the session leaves calls without results for the next reader; the row's version would move several times a turn; and a paused turn frees the line while it holds unfinished work. One writer per conversation holds by three rules together: the line gives one working turn per key, the lease gives one writer per run, and the version check gives one applied write per version. A second attempt keeps the base version it read, in its journal. A slow first server's finish is refused with its lease, and its session write is in that same transaction, so it does not apply.
+
+### 13.3 How established systems do this
+
+| System | What it does | Verified here |
+|---|---|---|
+| LangGraph (1.2.22) | Three durability modes; "sync" persists before the next step starts | V/langgraph/types.py:99-105; V/langgraph/pregel/main.py:3574-3575 |
+| LangGraph | A finished task's writes are saved as it ends, and a resume at the latest checkpoint hands them back instead of running the task again | V/langgraph/pregel/_loop.py:522-523, 988-990 |
+| LangGraph | A run entered again with the same run id resumes from the checkpoint: "re-entry into an ongoing run (e.g. stream reconnect)" | V/langgraph/pregel/_loop.py:941-962 |
+| langgraph-checkpoint (4.3.2) | `put_writes` stores intermediate writes linked to a checkpoint; the in-memory saver is "for debugging or testing" | V/langgraph/checkpoint/base/__init__.py:324-339; V/langgraph/checkpoint/memory/__init__.py:41-43 |
+| LangGraph server API, client side (langgraph_sdk 0.4.14) | A run can outlive its connection (`on_disconnect`), a stream can be marked resumable and "replayed in its entirety even after disconnection", and a stream is joined with a last event id | V/langgraph_sdk/_async/runs.py:247-248, 258-259, 1129-1153; V/langgraph_sdk/schema.py:78-92 |
+| OpenAI Agents SDK (0.24.0) | `RunState` is "the durable pause/resume boundary for human-in-the-loop flows"; session items are saved per turn inside the run loop; nothing in the SDK takes a crashed run over | V/agents/run_state.py:842-852; V/agents/run.py:2066-2095 |
+| Claude Agent SDK (0.2.182) | The CLI writes its transcript to local disk; a `SessionStore` receives a second copy, per turn by default or after every frame | V/claude_agent_sdk/types.py:1962-1982 |
+| Temporal | History on the server; a workflow stays on the worker that has it cached and moves to any worker after a short timeout; a completed activity is never run again; an activity in flight is retried, so it must be idempotent | Not verified: from memory |
+| LangGraph's server, worker side; its Postgres saver | A crashed run is picked up by another worker from the last checkpoint; changed channels stored per version | Not verified: neither package is installed |
+| Resumable streams (SSE `Last-Event-ID`, Vercel's resumable-stream) | The producer writes to a shared log; the response is a reader of it | Not verified: from memory |
+
+Two points to take. Every one of these systems separates the durable record of the run from the connection that shows it. And where they differ from us is the call in flight: Temporal retries it and asks for idempotent activities; LangGraph runs the node again; Trellis refuses to run it blind unless the tool says it is idempotent. Ours is the stricter choice and should stay.
+
+### 13.4 Recommendation and build order
+
+Recommend A with direct runs, plus C's fold for every run the service ends. Reasons:
+
+- One kind of run. Cancel, time limit, deploy and crash follow one set of rules that is already written and tested for workers.
+- A live server always ends its own turn. A cancel of a leased run is a request the holder answers (R/store/runs.py:714-715), and the holder's own clock ends it at its time limit (SDK/worker.py:423-440). Both named cases of decision 2 go away for a live server. What remains (holder dead and nobody claims, five lapses, a deadline) is covered by the fold.
+- A deploy stops losing chat turns (release), which will happen far more often than a crash.
+
+Each step ships and is tested alone.
+
+| Step | Change | Tested by |
+|---|---|---|
+| 1. Progress is in the database | H/runtime.py: a top-level in-process turn saves with its hold's heartbeat (drop the return at 743-744 for it; the service already accepts it). agent-runs: an ending the service makes keeps the checkpoint of a run with a conversation key and marks it unfolded. The journal starts as the session object by reference, so the first save uploads only the change (a session object is already a whole-journal segment, H/journal.py:488-500). Measure with T11 before turning it on for plain `create_agent` graphs | Kill a real server process mid-turn (HT/support/killed_server.py): the run ends `holder_lost` and its kept checkpoint reads back as the journal up to the last save |
+| 2. Nothing done is forgotten (C) | H/pipeline.py: fold at a turn's start; `finish(session=, folded=[...])` releases the folded checkpoints in the ending's transaction; seed a journal that holds no session on any attempt (line 542) | The next turn's model input holds the dead turn's steps and the cut-off call once; folded once even if the folding turn dies |
+| 3. The service can hand a turn over | agent-runs only, nothing changes for an old harness. `start` and `resume` take a lease (`worker_id`, `lease_seconds`, `takeover`). A queued run waits for every run of its key placed before it, RUNNING or QUEUED, and `_holds_before` loses "or leased". A direct run nobody claims within the takeover window ends `holder_lost`; with `takeover` false it ends at the lapse as today. `claim` takes kinds (queued, direct). `end_abandoned` leaves a child alone while its parent has not ended. A run the service ends gets its `RUN_FINISHED` in its log. LocalRuns and the tests' FileRuns follow | Service tests on PostgreSQL, 13.6 |
+| 4. Servers take turns over | H/agent.py `_opened` and `_continue` start with the lease; takeover off when the input or options are objects. H/pipeline.py: a direct turn runs with the lease as its job; it still takes the conversation's line (292-293), a closed stream still ends it (1076-1078), no automatic retry (1351-1355). One `trellis.runs.Worker` per process keeps the leases of the turns it started and claims direct runs of its agents. `durability="sync"` for direct runs (H/adapters/langgraph.py:699). Turned on per adapter as its tests pass: LangGraph family, Claude, function, OpenAI Agents after T9, ACP last | Per adapter, 13.6 |
+| 5. The user sees it continue | AG-UI: an attempt after the first begins with a snapshot of the turn so far; `logged` ends with the run's ending; the service wakes followers on append instead of polling at 0.5 s; an event append answers whether a cancel was asked | Stream tests, 13.6 |
+| 6. One path | Takeover on by default; `holding.py` only for child runs; background tasks become direct runs; ADRs in both repositories | The killed-server tests reversed: the turn finishes |
+
+agent-contracts: nothing. The lease rides beside the start as `queue` does (SDK/client.py:104-110).
+
+Time from a death to work resuming: lease remainder, plus up to 5 s for the tick, plus 2.5 to 5 s wait, plus the claim poll. With a 60 s lease that is 43 to 80 s. With a 20 s lease and the takeover poll capped at 2 s it is 16 to 32 s. After a deploy it is the claim poll.
+
+### 13.5 Failure table for the recommended design
+
+| Failure | What happens | Lost | The user sees |
+|---|---|---|---|
+| Server dies before the first save | Lease lapses; another server claims; the journal is empty, so the turn runs again from its recorded input on session V. No write can have run: a write needs a saved start first | Text and reads so far | The stream stalls, the client reconnects, a marker, the answer starts again |
+| Server dies between a tool's side effect and its save | The start mark is saved, the result is not. The next attempt does not run the call; the model reads that it was interrupted and may have taken effect. An idempotent tool runs again with the same key | The call's result; the effect stands | A tool result marked unknown, and an answer that says so |
+| Server dies mid-stream, no tool in flight | The next attempt redoes the step in flight: for a checkpointed graph that one model call; for a target run from its input every model step, tools replayed | Unsaved text; tokens paid twice | Partial text replaced; wording may differ |
+| Server dies after the last save, before the ending | Resumed from the last save; the last model step is asked again; then one transaction ends the run and writes V+1. An object uploaded before the death is an orphan, deleted a day later | Nothing | The answer, possibly reworded |
+| Server dies after the ending's transaction | The run is ended and the session is V+1 | Nothing | The answer read from the run |
+| Two servers claim one lapsed run | One wins: `SKIP LOCKED` (R/store/runs.py:847) | Nothing | Nothing |
+| The first server was slow, not dead | Its next save, event, heartbeat or finish is refused; it stops and writes nothing; its session write is refused with its finish. A write it had started completes once and is not repeated | Up to one heartbeat interval of duplicate model calls | One answer. A client still attached to the slow server is cut off and reconnects |
+| Nobody claims within the takeover window, or the fifth lapse | The service ends the run ERROR and keeps its checkpoint; the next turn folds it | The answer in flight | `RUN_ERROR` saying what was kept; the user asks again |
+| Database down longer than the lease | No heartbeat renews. No call that does more than read starts without a saved start (it waits half the lease, then is refused). Each server stops its attempt after one lease without renewal. When the database is back the ticker requeues and servers resume from the last save; each run counts one lapse | Work since each run's last save; the length of the outage | Streams stall, then a marker and the rest. Shorter than the lease: nothing |
+| Blob store down longer than the lease | Heartbeats still renew, so no takeover. Saves fail; writes are refused with "its start could not be saved"; reads and model steps go on, with one warning event. The ending waits for the session object to become durable. If the run's time limit comes first the service ends it and the next turn folds the last save from before the outage | Steps after the last good save, only if the outage outlasts the time limit | The answer text, then a run that does not end until the store is back |
+| A server dies during a blob outage | The claim succeeds, the journal cannot be read, the attempt fails as retryable and is queued again up to 3 times over about 70 s (constants.py:129-131) | As the row above once retries are spent | A stall, then an error |
+
+### 13.6 Tests that must exist
+
+On what the model is sent after a takeover, for `ReAct`, Deep Agents, `create_agent`, OpenAI Agents, Claude, Kimi and a function, with two harnesses on one store and the turn started by `agent.run`, `agent.stream` and the AG-UI route:
+
+- A crash at tool N. The next request holds a value from turn 1 (session V), this turn's question once, every finished call once with its result, the call in flight once with the interrupted sentence, and an approved step marked approved.
+- A crash before the first save. The request equals a fresh turn's, conversation included.
+- A crash during the final answer. A checkpointed graph is asked once more and calls no tool.
+- The turn after a taken-over turn sees it as one turn; the session moved by exactly one version, written by that run.
+- Step 2 alone: after a turn the service ended, the next request holds its steps and the cut-off call once.
+
+On no tool running twice (a ledger, as test_restarts.py does):
+
+- A write finished and saved; a write started and not saved; an idempotent tool run again with an equal key.
+- A graph's own tool node, and an SDK function tool.
+- A slow first server: its write once, nothing written after its lease is gone.
+- A sub-agent's child continued, not restarted and not ended by the sweep.
+- A Claude built-in in flight: the documented limit, asserted with its warning.
+
+On the stream:
+
+- Service: attempts 1 and 2 in one log read once each in order across RUNNING, QUEUED, RUNNING; `end` only at a final status; a run the service ended has a `RUN_FINISHED`.
+- AG-UI: a client reads k events from server 1, server 1 goes, it reconnects to server 2 with `Last-Event-ID`. Ids strictly increase, nothing repeats or is skipped, one snapshot, the answer's message complete once, one `RUN_FINISHED`.
+- A cancel sent to another replica stops the turn within one event append.
+
+On the service (PostgreSQL):
+
+- A direct start is fenced from birth; a lapse requeues in place.
+- A later turn is not claimable while an earlier one waits out its backoff.
+- An unclaimed direct run ends with its checkpoint kept; `takeover` false ends at the lapse.
+- A release requeues with no lapse counted.
+- An old holder's finish is refused and its session unwritten.
+- `folded` releases checkpoints in the finish's transaction.
+- A claim of kind direct never takes a queued job.
+
+On cost:
+
+- A turn with no tool uploads nothing, if decision 6 is taken.
+- A save after a step of a Deep Agents graph on a 1 MiB session uploads kilobytes.
+- A 50-step turn's journal stays under a stated bound.
+
+What cannot be tested without a real second process:
+
+- `SIGKILL` of the serving process with nothing closed, and a second process finishing the turn. Only this proves no in-process state is relied on.
+- A CLI subprocess orphaned by the kill, and a new CLI resuming from the journal under another config directory.
+- A real TCP reset under an SSE client.
+- `SIGTERM` during a deploy.
+- The ticker's real timing on agent-runs and PostgreSQL.
+- A bucket outage.
+- A real model run again from its input. Only a live test shows whether it repeats its calls.
+
+### 13.7 Decisions that are the owner's
+
+1. **Order.** Finish the session change, then this as its own change in the six steps, steps 1 and 2 first. Recommended.
+2. **Default.** Is a chat turn continued by another server by default, or only where an agent asks? Recommended: on by default per adapter once its tests pass; off for a run whose input or options are objects.
+3. **Lease length for chat.** 60 s resumes in 43 to 80 s with today's heartbeat load (3 a minute per running turn). 20 s resumes in 16 to 32 s with 9 a minute. Recommended: 20 s.
+4. **Takeover window.** How long an orphaned turn waits for a server before it ends failed. Recommended: 2 minutes.
+5. **Retry.** Should a chat turn that fails with an error that may pass be run again by the service, as a queued run is (3 times, 10, 20, 40 s)? Recommended: no, keep today's behaviour until step 5 is in.
+6. **Spending of a turn with no tool.** Save each reply's spending (one more request a turn) or accept losing one reply's count in a crash? Recommended: accept the loss.
+7. **Who claims orphaned chat turns.** Chat servers only, or dedicated workers too? Recommended: both may; chat servers never claim queued jobs.
+8. **Regenerated text.** After a takeover the partial answer is replaced and may read differently. Recommended: accept, and say so with the snapshot.
+9. **The call in flight.** Never run again without the tool's own word that it is idempotent. Recommended: keep.
+10. **Coding agents.** Claude and Kimi edit files on the dead server's disk. Recommended: takeover for Claude only where the workspace is shared or a sandbox; off for Kimi; both fall back to the fold.
+11. **Client contract.** Clients must reconnect with `Last-Event-ID` and honour the snapshot. Recommended: yes, documented, and our own UI does it first.
+
+### 13.8 Not checked
+
+- Nothing was run. Every behaviour above is read from code, docstrings and test bodies.
+- Read only by name or header: HT/integration/test_progress.py, test_conversation_line.py, H/agui/threads.py, H/bridges/claude_live.py, H/bridges/acp_live.py, the sandbox providers, `serve_a2a`. The agent-contracts repository was not read.
+- The three findings in 13.1 (line order across a lapse, the child run ended beside its parent, the attempt-1 guard) are readings. No test shows them.
+- The own-session harness branch: I read its pipeline, journal, session_store and middleware diffs, not its langgraph adapter diff.
+- That a call which does more than read is saved "at once" afterwards rests on the comment at H/tools/bridge.py:800 and `Decision.runs`; I did not read the table that maps risk to action.
+- Bytes: nothing measured. The split between Deep Agents (writes) and plain `create_agent` (whole list) is from the two state classes and the run checkpointer's code, not from a run.
+- Reusing `trellis.runs.Worker` for direct runs needs a public entry point it does not have today; its `_execute` is private.
+- AG-UI: I verified that the harness's vocabulary has `MESSAGES_SNAPSHOT` (H/agui/events.py:25), not what a client does with it, and not whether `translate` emits one today.
+- Temporal, LangGraph's server and Postgres saver, Vercel's resumable-stream and the SSE specification are from memory; no source for them is on this machine.
+
+### 13.9 Files this change centres on
+
+- /home/user/agent-runs/src/agent_runs/store/runs.py
+- /home/user/agent-harness/src/trellis/harness/pipeline.py
+- /home/user/agent-harness/src/trellis/harness/runtime.py
+- /home/user/agent-runs/sdk/python/src/trellis/runs/worker.py
+- /home/user/agent-harness/src/trellis/harness/agui/__init__.py
+
+## 14. Decisions on section 13 (architect, 29 Nov)
+
+Taken, within the owner's go-ahead ("crash survival designed and built as its own change after
+the session change"):
+
+1. The shape is A plus C: a chat turn is a leased run from the transaction that starts it, and
+   every run the service has to end itself is folded into the session by the conversation's next
+   turn. B is not built as its own mechanism. D (every turn run by a worker, the response a
+   reader of the log) is left reachable and not built now.
+2. Order: the session change first, then this as its own change in the six steps of 13.4, each
+   shipped and tested alone. Steps 1 and 2 (progress saved; the next turn folds a dead turn) come
+   first and close decision 2 of section 11: a run ended elsewhere is recovered at the next
+   turn's start, never by a late write.
+3. The call in flight is never run again without the tool's own word that it is idempotent
+   (13.7 item 9). This is today's rule and stays.
+4. Nothing in section 13 is taken as fact until a test shows it. Three readings in 13.1 touch
+   work in progress and get a failing test first: (a) on the session branch a second attempt with
+   an empty journal starts without the conversation (sent to the session job as item 2b);
+   (b) a conversation's order is not kept across a lapsed lease; (c) a sub-agent's child run is
+   ended beside its parent when their server dies, and the parent's next attempt takes that
+   ending as the child's result.
+5. Cost is measured before step 1 is turned on for any adapter: saves and bytes per turn for
+   ReAct, Deep Agents and a plain `create_agent` graph (13.2 says a plain graph's journal holds
+   one copy of the conversation per step: if a run shows that, it is fixed before step 1 ships
+   for that graph).
+
+For the owner (each has the design's recommendation; none blocks steps 1 and 2):
+
+| # | Decision | Recommendation |
+|---|---|---|
+| O1 | A chat turn is continued by another server by default | Yes, per adapter as its tests pass; not for a run whose input or options are objects |
+| O2 | How fast: lease length for chat turns | 20 s (work resumes 16 to 32 s after a death; 9 heartbeats a minute per running turn against 3) |
+| O3 | How long an orphaned turn waits for a server before it ends failed | 2 minutes |
+| O4 | Claude and Kimi edit files on the dead server's disk | Takeover for Claude only on a shared workspace or a sandbox; off for Kimi; both still fold |
+| O5 | Clients must reconnect with `Last-Event-ID` and accept a snapshot after a takeover; the partial answer may be reworded | Yes, documented; our own UI first |
+| O6 | The runs service's API grows (a start with a lease, claim kinds, `folded` on finish); agent-contracts unchanged | Approve as an addition; an old harness keeps working |
+| O7 | A reply's spending lost in a crash of a turn with no tool, against one more request a turn | Accept the loss |
+
+## 15. Direction proposed to the owner on 29 Nov: a chat is the chain of its runs (no new table)
+
+Status: proposed in chat at 22:15 UTC; the owner has not yet said yes. It would replace the
+one-row-per-chat table of section 4 (agent-runs#40) as the plan; #40 then becomes an optional
+index over the same stored pieces.
+
+Checked in code: a run's row holds `checkpoint_ref` / `checkpoint_segments` (paths to its
+saved state in the blob store); `_move` clears them at an ending "unless its caller keeps it"
+and `finish` / `cancel` already take `keep_checkpoint` (agent-runs `store/runs.py:274-297,
+717, 741-760`). Objects are zstd JSON, content-addressed per tenant.
+
+The design:
+1. At a turn's end the harness keeps ONE object with what this turn added to the agent's own
+   session (a delta), its path in that run's `checkpoint_segments`. A snapshot (the whole
+   state) on the first turn, when the agent summarised, and every 16 turns.
+2. At a turn's start: list the chat's ended runs newest first (existing index on the
+   conversation key) back to the newest snapshot, fetch those objects, apply the deltas, and
+   hand the state to the agent through its own interface (LangGraph checkpointer for ReAct,
+   ReAct on Deep Agents and Deep Agents; OpenAI's Session; Claude's session store; Kimi's
+   session folder).
+3. Each piece names the run it is based on, so order does not depend on timestamps (F-35).
+4. A turn that wrote no piece (steered into another, ended by the service, server died) is
+   skipped by the chain; the list of earlier turns (#308) still says what happened to it.
+5. Memory on (later): the session holds this chat; memory supplies what is beyond it (the
+   user, other chats, learned rules); memory's own copy of this chat's turns is not sent. May
+   need one optional field on the memory context request: a contract change, owner's approval.
+
+Fixes: a summary carries to the next turn; earlier steps and results on any server and after
+a restart; a cancelled turn's piece; no whole chat stored per turn (Claude and Kimi too).
+Does not fix: a server dying mid-turn (section 13); approvals (not in the agent's own
+messages: the list says them); Kimi across servers.
+
+Not verified: whether the list call returns a piece's path and kind without an API addition;
+a snapshot's size when Deep Agents keeps its summarised history as a file in state; that
+Claude's session store and OpenAI's Session can be fed this way; the retention rule (a fresh
+snapshot often enough that deleting old runs never cuts a live chat). First test: a summary
+made in turn 5 is still there in turn 6 on another server.
+
+### 15.1 Measured 29 Nov (scratchpad/chain-measure/results.md), correcting section 15
+
+- ReAct with a Deep Agents capability, 120 turns, 32,000-token window, scripted model: a
+  turn's delta is about 1.2 KB compressed, flat. Deep Agents' summarization (fired at turns
+  52 and 101) removes NO message from state: it records `_summarization_event` (cutoff index,
+  summary) and rewrites `/conversation_history/session_<id>.md` in the `files` channel whole
+  (70 KB raw, then 149 KB). All 720 messages stay in state. A snapshot therefore GROWS with
+  the chat: 73 KB compressed (618 KB raw) at 120 turns, about 0.6 KB compressed a turn. A
+  summarization turn's delta is the history file (17 KB, then 34 KB compressed). Section 15's
+  "a snapshot after summarization is the summary plus the recent messages" is WRONG.
+- Plain ReAct never summarizes state: `FitWindow` trims the request only (464 of 720 messages
+  sent at turn 120). State grows linearly (67 KB compressed at 120 turns). So plain ReAct
+  with a session still leaves the oldest turns out of the request, unsummarized.
+- Kimi 2.6.2 (real binary, planned model): the session is restored in a fresh home from
+  `state.json` + `agents/main/wire.jsonl` under the same working-directory path. The log alone
+  is refused (-32602 "Unknown sessionId"); `state.json` alone resumes silently with an EMPTY
+  history. Today the harness never asks another worker to resume: the next turn's session id
+  lives only in the process (`Agent.sessions`). A plain turn appends 3.5-3.8 KB to the log,
+  plus about 52 KB when Kimi writes a tools snapshot.
+
+## 16. The design after verification (29 Nov, 22:45 UTC): the chat's session is a journal kept by its newest turn's run
+
+Evidence: `chain-verification.md` (12 points read against agent-runs 28a10e7, agent-harness
+7032af5, the parked branch 62af5b3, the installed libraries) and section 15.1 (measured).
+Section 15 stands with these changes.
+
+1. **Format: the harness journal's own.** A list of segments, each a change, a whole copy
+   after 16 (`journal.py:93, 104-119, 477-499`; measured earlier: 16 segments read in 27 ms).
+   No new format.
+2. **Each turn's kept checkpoint lists every segment from the last whole copy up to its own
+   change** (16 paths at most; the objects are shared by content address, not copied). So a
+   turn start reads ONE run; deleting old runs never cuts a live chat (the sweep deletes only
+   objects no run lists); nothing extra is needed to tell a whole copy from a change.
+3. **Newest piece = the ended run with a piece whose ending is latest.** A turn records the
+   piece it began from; just before its ending it reads the newest again and applies its own
+   additions on top if it moved (a paused turn that ends late). Listing gap: the service
+   lists by creation, so a turn paused more than a page (50 runs) back is missed: add an
+   `updated_after` filter to the agent-runs listing (not in the shared contracts) or page on.
+4. **Reader:** include ERROR and TIMEOUT turns; skip runs with no piece instead of stopping.
+5. **In the piece:** the agent's own session in its own format, the large tool results its
+   messages point to (`Journal.results`, else F-36 stays), and for Kimi the session id.
+6. **Endings.** The harness writes a piece with SUCCESS, PARTIAL, ERROR and its own TIMEOUT.
+   Its own cancel of a held turn saves the piece with the hold's heartbeat, then cancels with
+   `keep_checkpoint`. Endings the service makes (deadline, lapsed hold, a cancel through the
+   service) carry no piece until chat turns save progress while they run (step 10 below).
+7. **LocalRuns** must not forget a chat's newest piece-bearing run after an hour.
+8. **Approvals** are in no agent's own messages (LangChain adds nothing on approve; the
+   OpenAI SDK's approval items never become input). The list of earlier turns keeps saying
+   them, and must keep a decided step even of a turn it otherwise leaves out for space.
+9. **Per adapter:** LangGraph family: seed the run's first checkpoint from the rebuilt state
+   (the parked branch's seeding). OpenAI Agents: its `Session` (get/add/pop/clear). Claude:
+   its SDK's `SessionStore` (`append`/`load`), which is given exactly each turn's new lines;
+   Claude already works across servers, this only stops the whole copy per turn. Kimi: its
+   session folder (`state.json` + `agents/main/wire.jsonl`) captured and restored with the
+   session id; never resumed from `state.json` alone (silently empty).
+10. **Server death** (replaces section 13.4 step 2): chat turns save progress with the hold's
+    heartbeat, the service keeps the checkpoint of a keyed run it ends, and the next turn
+    takes the dead run's checkpoint as the newest piece. No session row, no version check.
+
+Not solved by this design, each its own decision:
+- A session grows without bound: Deep Agents removes no message when it summarises, plain
+  ReAct never summarises. A bound needs either LangChain's summarization (it replaces the
+  message list) on plain ReAct, or starting a new session from the framework's own summary
+  and the messages after its cutoff. Measure first.
+- Plain ReAct leaves the oldest turns out of the request unsummarised (`FitWindow`).
+- Unmeasured: a plain `create_agent` graph's change per turn (read: the whole conversation);
+  read counts; Claude on a second machine; what the Claude CLI reads back after compaction;
+  duplicate items on the OpenAI resume path.
+
+Build order (each ships alone, its failing test first): 1 Claude on the chain (third turn's
+uploads smaller than the first); 2 newest piece by latest ending, skip runs with no piece,
+ERROR and TIMEOUT read; 3 LocalRuns keeps the newest piece; 4 LangGraph family on the chain
+(a summary made at turn 5 is in turn 6's request on another process; a large result read
+after a restart); 5 measure each graph's change per turn; 6 a late-ending paused turn applied
+on top, and the listing gap; 7 OpenAI Agents' Session; 8 approvals kept for older turns;
+9 the harness's own cancel writes its piece; 10 progress saved for chat turns and kept by the
+service; 11 Kimi's folder captured and restored.
+
+### 16.1 Bounding a session, and storing messages one by one (read in the libraries, 22:50 UTC)
+
+- **Deep Agents' cutoff is looked up by message id first** (`cutoff_message_id`; the stored
+  index only when the id is missing: deepagents/middleware/summarization.py:158-185, 574-592),
+  and its messages reducer accepts `RemoveMessage`. So the messages before the cutoff can be
+  removed from state through LangGraph's own update without changing what the model is sent,
+  when the id is set and that message is kept. Bound for Deep Agents: a whole copy is written
+  as the model is sent it (messages from the cutoff on, `_summarization_event` unchanged); the
+  history file is its own stored object, written once per summarization and shared.
+- **LangChain's `SummarizationMiddleware` removes the old messages** and puts the summary in
+  their place (langchain/agents/middleware/summarization.py:479-517): a graph using it has a
+  bounded state already.
+- **Plain ReAct** has no library summary today (`FitWindow` trims the request). Architect's
+  decision, gated on measurement: plain ReAct summarises with LangChain's own summarization
+  once its window fills, `FitWindow` staying where no window is known or it is under
+  `automatic.MIN_WINDOW` (the measured small-window case in react.py). Test first: a chat
+  that outgrows its window still answers from its first turns; then the small-window set must
+  not get worse.
+- **Messages must be stored one by one in a piece.** The 1.2 KB change per turn was measured
+  with state encoded message by message; the parked branch stores a checkpoint as one encoded
+  value, whose change per turn is larger. Required, not optional.
+- **Whole copies:** after 16 changes (the journal's rule), or once the changes since the last
+  copy exceed half its size. An older copy drops out of what a turn reads at once; it stays
+  in storage while a run that lists it exists.
+- A cold server at a turn's start: one listing, one or two run reads, one batched read of at
+  most 16 objects (about 91 KB compressed at turn 120 without the bound).
+- Claude: keeping the transcript from the last `compact_boundary` on needs a test that the
+  CLI resumes from such a file. Kimi: no bound until a test shows its log may be shortened.
+
+### 16.2 Packs, never whole copies (30 Nov, replaces "a whole copy after 16" in 16 and 16.1)
+
+**Fault found in 16/16.1.** A whole copy every 16 turns stays in storage while a run lists
+it, and run rows are kept. A whole copy is the size of the whole session, so one chat's
+storage grows with the square of its length. Computed from the measured 0.6 KB of state per
+turn: about 75 MB compressed at 2,000 turns against about 1.2 MB of changes (computed, not
+measured; round 2 of `chain-measure/results.md` measures it on real encodings).
+
+**Rule.** Nothing ever holds more than what the turns it covers added.
+- A turn writes ONE object: its change, a journal `delta` (`journal.py:104-119`).
+- Every 16th turn also writes one **pack**: one journal segment whose `delta` spans the last
+  16 turns (the same `delta()` from the state 16 turns back: no new node kind, no new
+  format). Every 256th turn writes a pack spanning 16 packs; every 4,096th one more level.
+- A turn's run lists, in order, at most 15 objects of each level: 45 under 4,096 turns, 60
+  under 65,536. The list is the base-16 digits of the turn's number.
+- **Reset.** When the agent's own session is replaced by its own compaction (LangChain's
+  summarization, Deep Agents trimmed at its cutoff, OpenAI's compaction session, Claude from
+  its compact boundary once shown), the change is `{"$r": the session as it now is}` and the
+  list and the count begin again from it. A reset is the size of what the model is sent.
+- Storage for a chat: at most (1 + levels) times the chat's own bytes, so proportional to
+  its length. Old runs keep listing their own objects (rewind reads them); the sweep deletes
+  an object when no run lists it, as today.
+
+**Round trips.** Warm server (it ran the previous turn): one listing to confirm the newest
+piece is the one it holds, no object read. Cold server: one listing, then one batched read
+of at most 45 objects. End of a turn: one upload after the answer has streamed, two at every
+16th turn. Measured so far only on local disk (27 ms for 16 pieces); not on GCS.
+
+**What bounds a cold read, per adapter** (each row is proven by a run, see the table kept in
+`chain-measure/results.md` round 2 and `chain-proofs/results.md`; a row not yet run is said
+so there):
+
+| Agent | What a turn adds | What bounds the session |
+|---|---|---|
+| ReAct on Deep Agents | its new messages (about 1.2 KB compressed, measured) | Deep Agents' own summarization, state trimmed at its cutoff (reset) |
+| A Deep Agents graph | same | same |
+| ReAct | its new messages | none in the library today; cap on the stored state (round 2 item 5), LangChain's summarization later |
+| A developer's `create_agent` graph | its new messages (round 2 item 3) | its own `SummarizationMiddleware` if it has one, else none |
+| OpenAI Agents | the items `Session.add_items` was given | the SDK's compaction session if the developer uses it |
+| Claude | the lines the SDK's `SessionStore.append` was given | the CLI's own compaction; shortening the stored file to its boundary needs a test |
+| Kimi | bytes appended to `wire.jsonl`, and `state.json` | none until a test shows its log may be shortened |
+
+Where nothing bounds the session the cold read grows with the chat (packs keep it to 45
+objects, not to a fixed size). That is the agent's own behaviour: the same bytes are what
+its own runtime reads on a resume.
+
+### 16.3 Memory on (design only, parked by the owner)
+
+One rule: **memory on or off, the chat is the agent's own session.** Memory never replays
+the chat's recent turns into the prompt when the session holds them.
+
+- Read 30 Nov in agent-memory-service 9d1c9d7 (`api/routers/v1/retrieval.py:191-196`): the
+  context request already has `window: false` ("when the framework keeps its own history";
+  the thread's summary comes either way). The harness sends it for every adapter once the
+  session is its own.
+- What memory adds on top, each turn: the person's profile, rules and preferences; what was
+  learned in other chats; learned skills and tool hints; and of THIS chat only what the
+  session no longer holds in full (the turns before the session's compaction boundary).
+- Gap: retrieval can still rank a turn of this chat that the session still holds, so the
+  model would get it twice. The request has no field to leave those out (fields read: scope,
+  query, token_budget, document_ids, tools, window, recall, window_format,
+  conversation_token_budget, format, debug). One optional field is needed, for example the
+  chat's first turn the session still holds in full: memory leaves this chat's turns from
+  there on out of recall. It is an addition to the memory API: the owner's approval first.
+- Compaction: when the agent's session compacts, the boundary the harness sends moves
+  forward; the turns behind it become memory's to recall. Nothing else changes in memory.
+- Writes are unchanged: every turn is still written to memory as today.
+- Not verified: how well memory recalls a detail from behind the boundary on each adapter
+  (needs the memory-on run, parked).
+
+### 16.4 Round 2 measured (30 Nov 00:25 UTC): packs alone are not enough; files leave the chain
+
+Round 2 (`chain-measure/results.md`, the job's figures, scripted model, ReAct on Deep Agents
+run to 2,000 turns, packs built from the real change objects and checked against
+`journal.delta`):
+
+| Turn | Whole copy every 16: stored | cold start reads | Packs: stored | cold start reads |
+|---|---|---|---|---|
+| 120 | 0.46 MB | 8 files, 77 KB | 0.31 MB | 15 files, 125 KB |
+| 500 | 6.3 MB | 4 files, 317 KB | 2.8 MB | 20 files, 952 KB |
+| 1,000 | 26.6 MB | 8 files, 830 KB | 9.3 MB | 25 files, 2.4 MB |
+| 2,000 | 117 MB | 16 files, 1.7 MB (0.11 s) | 38 MB | 20 files, 10.6 MB (0.41 s) |
+
+Whole copies grow with the square of the chat, as computed in 16.2. Packs store 3 times less
+but a cold start reads 6 times more. Cause, in both: Deep Agents keeps its history file
+(`/conversation_history/...`) INSIDE the state and rewrites the whole, growing file at every
+summarization (about every 49 turns; one rewrite reaches 652 KB). A whole copy holds the
+file; a pack holds every rewrite.
+
+**Corrected rule (replaces "a change is the state's delta" in 16.2; being measured, round 3):**
+- The chain holds the CONVERSATION only: messages one by one and the small state values.
+- A file in the state is never inside a change or a pack. The change holds its path and a
+  reference; the content is its own stored object. A file that grew at its end is stored as
+  an appended chunk; any other rewrite is a new object.
+- A file's content is read when something reads the file, never at a turn's start.
+- At the agent's own compaction the stored copy is rebased (the reset of 16.2), which for Deep
+  Agents means messages from its cutoff on, its summarization event and the file references.
+
+**Other round 2 results:**
+- Deep Agents trimmed at its cutoff (`RemoveMessage` after each summarization): the model was
+  sent the same MESSAGES for 41 turns; the requests differ from turn 62 in the tool list only,
+  because the harness's own `FitWindow` counts the messages still in state (those Deep Agents
+  no longer sends) and shortens tool descriptions it has room for (F-57, read at
+  react.py:255-257; evidence being collected). Trimming removes that miscount.
+- A developer's `create_agent` graph: stored message by message a turn's change is the turn's
+  messages (about 1.2 KB), and with LangChain's `SummarizationMiddleware` the state is bounded
+  and a summarization turn's change is the whole short list (a reset). Stored as one encoded
+  value the change is the whole state every turn: message by message is required (16.1).
+- Kimi: the WHOLE session folder must travel, sub-agent logs included
+  (`agents/agent-N/wire.jsonl`); on another working-directory path it resumes if the folder
+  keeps its old `wd_` location or `cwd` is rewritten in `state.json`. Not tested: whether its
+  tools then run in the old directory.
+- Plain ReAct, a cap of twice the window on the stored state: REJECTED. Over 120 turns it
+  never bites; extended to 400 turns it would have dropped old questions and answers that
+  `FitWindow` still sent (turns 163-245). Plain ReAct has no bound until it summarises; its
+  session grows with the chat (about 1.2 KB a turn compressed).
+- To check (F-58, unverified): in that scripted 400-turn plain chat the request held only the
+  current turn from turn 246 on. It may come from the scripted endpoint's usage figure; being
+  re-run with honest usage.
+
+## GSTACK REVIEW REPORT
+
+| Review | Trigger | Why | Runs | Status | Findings |
+|--------|---------|-----|------|--------|----------|
+| CEO Review | `/plan-ceo-review` | Scope & strategy | 0 | not run | |
+| Outside Review | native reviewer agent, launched by `/plan-eng-review` | Independent 2nd opinion | 1 | completed | 22 findings, 2 critical; 19 accepted into the plan, 3 open as decisions |
+| Eng Review | `/plan-eng-review` | Architecture & tests (required) | 1 | ISSUES OPEN | 15 issues, 1 critical gap |
+| Design Review | `/plan-design-review` | UI/UX gaps | 0 | not run | |
+| DX Review | `/plan-devex-review` | Developer experience gaps | 0 | not run | |
+
+- **OUTSIDE COVERAGE:** native reviewer agent (no external provider installed), plan challenge, completed; 22 findings, each checked in the code before it was accepted.
+- **VERDICT:** Eng Review has open issues mapped to tasks T1 to T11; eng review required again once decisions 1 to 3 are answered.
+
+**UNRESOLVED DECISIONS:**
+- A chat turn whose server dies: finish the session change first and fix this as its own change (recommended), or both together, or leave as today.
+- A run ended by someone else before its server reports: late report for the session only, or recovery at the next turn's start.
+- The size bound of a session and what happens at it: waiting for the measurements.
+
+### 16.5 Round 3 measured: the corrected rule holds (30 Nov, 01:40 UTC; the job's figures)
+
+ReAct on Deep Agents (the worst case of round 2), one thread, 2,000 turns, scripted model,
+3,074 s, no errors. W = a whole copy per turn; P = packs with files inside the changes (round
+2's rule); R = the corrected rule of 16.4 (the chain holds the conversation only; a file is its
+own object, an appended chunk when it only grew; reset at the agent's own compaction).
+
+| Turn | Stored, W | Stored, P | Stored, R | Cold start reads, W | P | R |
+|---|---|---|---|---|---|---|
+| 120 | 456 KB | 307 KB | 252 KB | 8 files / 77 KB | 15 / 125 KB | 5 / 20 KB |
+| 500 | 6.3 MB | 2.8 MB | 1.1 MB | 4 / 317 KB | 20 / 952 KB | 8 / 15 KB |
+| 1,000 | 26.6 MB | 9.3 MB | 2.2 MB | 8 / 829 KB | 25 / 2.35 MB | 3 / 17 KB |
+| 2,000 | 117.4 MB | 38.2 MB | 4.4 MB (3.8 conversation + 0.7 files) | 16 / 1.75 MB | 20 / 10.6 MB | 8 / 31 KB |
+
+- Cold start time at turn 2,000 (median, local disk): W 58 ms, P 232 ms, R 1.3 ms.
+- R stores 26 times less than whole copies and reads 56 times less at a cold start, and what a
+  cold start reads does not grow with the chat (20 KB at turn 120, 31 KB at turn 2,000).
+- A turn's change to the conversation: 1,203 B median, 1,241 B at most.
+- Deep Agents summarized every 49 turns: 41 resets, each about 6.3 KB.
+- The history file was the only file rewritten, and every one of its 39 rewrites only appended:
+  one whole object and 39 chunks of about 16.8 KB.
+- The backend was called only on summarization turns, never before a turn's first model call:
+  a turn's start reads no file.
+
+What this settles: "the memory grows" does not come back with rule R on the adapter where it
+was worst. With round 2's results for a developer's own graph (about 1.2 KB a turn), Claude
+(about 8 KB a turn appended, shown on the real CLI), OpenAI Agents (items appended, scripted)
+and Kimi (its session folder, restored on the real binary), every adapter has a measured,
+bounded store and a cold start that does not grow with the chat.
+
+Not measured: cloud storage latency (local disk only); a real model's turn sizes on ReAct on
+Deep Agents at this length (scripted turns are small); a file that is rewritten in its middle
+(none occurred: such a file would be stored whole again each time, to be bounded by a test
+when one exists); crash between a turn's change and its file chunk (belongs to the build).
+Open and separate: F-57 (fixed on a branch) and F-58 (the long plain ReAct chat, being tested).

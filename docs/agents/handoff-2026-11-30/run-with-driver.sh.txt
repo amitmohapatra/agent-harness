@@ -1,0 +1,17 @@
+#!/usr/bin/env bash
+# A priced run of the free-conversation set through the metering proxy (a dummy key: the proxy
+# adds the real one). LLM_BASE_URL's job is set per call: JOB=<label>.
+set -uo pipefail
+. /var/tmp/cons/freeconv-stack/keys.env
+cd "${DRIVER:?}" || exit 9
+mkdir -p /var/tmp/cons/desk-tmp
+exec env -u ANTHROPIC_BASE_URL -u ANTHROPIC_API_KEY -u OPENAI_BASE_URL -u OPENAI_API_KEY -u RUNS_URL \
+  -u OTEL_EXPORTER_OTLP_ENDPOINT -u LLM_GATEWAY \
+  NO_PROXY='127.0.0.1,localhost' no_proxy='127.0.0.1,localhost' \
+  TMPDIR=/var/tmp/cons/desk-tmp HF_HUB_OFFLINE=1 \
+  LLM_BASE_URL="http://127.0.0.1:18999/${JOB}/v1" LLM_API_KEY=dummy \
+  MEMORY_URL=http://127.0.0.1:18610 TRELLIS_API_KEY="$SCEN_KEY" \
+  TRELLIS_MEMORY_OPENAPI=/var/tmp/cons/freeconv-agent-memory-service/docs/openapi.json \
+  KIMI_DISABLE_TELEMETRY=1 KIMI_CODE_NO_AUTO_UPDATE=1 \
+  PYTHONPATH=${SRC_ROOT:?}/src:${DRIVER} /var/tmp/cons/deadline-agent-harness/.venv/bin/python -m benchmark.cost.freeconv --model claude-haiku-5-5 --root /var/tmp/cons/desk-paid \
+  --private /var/tmp/cons/freeconv-paid "$@"

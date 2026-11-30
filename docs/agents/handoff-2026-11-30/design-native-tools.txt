@@ -1,0 +1,147 @@
+# The harness's own tools, and what a user can ask of the harness's own records
+
+Source: `amitmohapatra/agent-harness` at `origin/main` 7032af5 (worktree
+`/var/tmp/cons/runstool-agent-harness`). Paths are under `src/trellis/harness/` unless they start
+with `tests/` or `docs/`. "Matrix" means `tests/matrix/test_matrix.py::test_cell` over the scenario
+named, its rows in `tests/matrix/features.py` and `docs/matrix.md`.
+
+Adapter columns:
+- **ReAct**: `ReAct(...)` (a lean `create_agent`/Deep Agents graph with the harness's `HarnessTools`
+  middleware; tools per model call). Matrix column `react`.
+- **ReAct+DA**: `ReAct` given a Deep Agents capability (`backend=`, its own sub-agents,
+  `memory_files=`, `permissions=`: `react.py:541`). Same `HarnessTools` middleware, so the same tool
+  set; no matrix column (its own tests: `tests/integration/test_react_deep_agents.py`).
+- **mw()**: your own `create_agent` with `trellis.middleware()` (per call). Matrix `middleware`.
+- **graph**: a Deep Agents `create_deep_agent`, a `create_agent` without `middleware()`, or a
+  hand-built LangGraph graph: `adapters/langgraph.py:192` sets `fixed_tools`, so the harness adds
+  nothing itself; the developer binds `h.harness_tools()` (or `h.schedule_tools()`,
+  `h.memory_tools()`). Matrix `langgraph`, `deepagents` (the test builders bind the tools:
+  `tests/support/arm.py:71`).
+- **OAI**: OpenAI Agents SDK `Agent` (tools added to a per-run copy). Matrix `openai_agents`.
+- **Claude**: Claude Agent SDK (harness tools as one in-process MCP server, `mcp__trellis__*`).
+  Matrix `claude_agent_sdk` (scripted fake CLI).
+- **Kimi**: Kimi Code over ACP (harness tools over MCP). Matrix `kimi` (real binary, planned model).
+
+"auto" = offered with nothing declared; "cond: X" = offered when X; "never"; "bind" = only when
+the developer binds `h.harness_tools()`.
+
+## 1. Every tool the harness itself provides
+
+Where the offer is made: `Agent.tools_for` (`agent.py:1313`) for every adapter whose tools are not
+fixed: the toolbox, then (memory on) the memory service's pull tools, then — not in a run a chat
+schedule fired (`runtime.scheduled is None`, `agent.py:1334`) — the schedule tools, and `ask_user`
+in an attended run whose framework has no question tool; then everything whose `feature` the run
+is `without=` is dropped (`agent.py:1338`). Graphs built with their tools bound get the same set
+from `Harness.harness_tools()` (`harness.py:708`, `handed_out` `harness.py:738`), narrowed per call
+by `middleware._offers` (`middleware.py:1985`) and refused at the bridge when off
+(`tools/bridge.py:777`: a part the run is without, or a schedule tool in a fired run).
+
+| tool | reads / does | R/W | module | ReAct / ReAct+DA | mw() | graph | OAI | Claude | Kimi | memory on vs off | tests |
+|---|---|---|---|---|---|---|---|---|---|---|---|
+| `schedule_task` | makes a schedule for the run's user and agent, in this thread | W (confined: announced, asked only through its own confirmation) | `schedules.py:529` | auto | auto | bind | auto | auto | auto | same both ways; off with `without=["schedules"]`; never in a run a chat schedule fired | matrix F95 `chat_schedules` on all 8; `tests/integration/test_schedules.py` |
+| `list_schedules` | the user's own chat schedules of this agent: next runs, status, last run, why paused, last run's error or what it waits on (`_list_schedules` `schedules.py:1091`, `_last_run` `:1102`) | R | `schedules.py:596` | auto | auto | bind | auto | auto | auto | same | matrix F95; `test_schedules.py::test_list_schedules_says_*`, `::test_each_user_lists_and_changes_only_their_own` |
+| `update_schedule` | changes / pauses / resumes one of the user's schedules | W | `schedules.py:605` | auto | auto | bind | auto | auto | auto | same | `test_schedules.py` (matrix F95 cells exercise only make + list) |
+| `cancel_schedule` | cancels one, or `all` after a confirmation | W | `schedules.py:621` | auto | auto | bind | auto | auto | auto | same | `test_schedules.py::test_cancel_all_is_confirmed_*` |
+| `ask_user` | asks the person a structured question; the answer is its result (pauses the run) | R | `tools/ask.py:355` | cond: attended run (a chat front end started it, no schedule fired it: `runtime.py:494`) | same | bind (`ask.offered()`) | cond: attended | never by itself (Claude's own `AskUserQuestion` is asked as the run's question) | never by itself (Kimi's `AskUserQuestion`) | same; off `without=["ask"]` | matrix F36a `ask_user_offered`, F36u `ask_user_tool` |
+| `read_file` | pages a result too large to read kept in this run's journal; `/files…` lists/reads the files kept for the user, any of their chats (`tools/stored.py:1`) | R | `tools/results.py:64`, `tools/stored.py` | cond: a result is held, or the user has kept files (`stored.note`, `pipeline.py:1027`) | same | ReAct-like via `HarnessTools`; a Deep Agents graph has its own `read_file` | cond: same | cond: same | cond: same | same | matrix F26 / F26r `large_result_read`; `tests/integration/test_stored_files.py`, `test_files.py` |
+| `query_result` | read-only SQL over a held table result or a kept file | R | `tools/query.py:81` | cond: a held result with rows | same | no (F26q NA) | cond | cond | cond | same | matrix F26q; `tests/integration/test_stored_compare.py` |
+| `sandbox_exec` (or Deep Agents' `execute` on the harness's `CodeBackend`) | a shell in the run's own working folder | W | `sandbox/__init__.py:292`, `code_for` `:608` | auto (`execute`, ReAct's backend) | auto (`sandbox_exec`) | bind (`given_code`) | auto | never (Claude's own `Bash`) | never (Kimi's own) | same; off `without=["code"]` or `TRELLIS_HOST_EXECUTION=deny` | matrix F73 `sandboxed` (explicit `sandbox()`); `tests/integration/test_sandbox*.py` — the by-itself offer: read, no test per adapter |
+| `sandbox_read`, `sandbox_write` | files of an explicit `sandbox()` | R / W | `sandbox/__init__.py:271,276` | only when the developer adds `sandbox()` (developer's choice) | same | same | same | same | same | same | matrix F73 |
+| `list_skills`, `load_skill` | the run's skills (`Harness(skills=)`) | R | `skills.py:906,921` | cond: skills given | cond | bind (`SkillTools`) | cond (plain `Agent`; `SandboxAgent` gets the SDK's `Skills`) | the CLI's own skills (plugin), no harness tool | Kimi's own | same | `tests/integration/test_skills.py`, `test_skills_given_once.py`; no matrix row |
+| `start_async_task`, `check_async_task`, `update_async_task`, `cancel_async_task`, `list_async_tasks` | background sub-agent tasks of THIS chat (`background.py:962` "List the background tasks of this chat"; ownership `of_chat` `background.py:620`) | W / R / W / W / R | `task_tools.py:14`, `background.py`, `bridges/background_tasks.py` | cond: ReAct given wrapped agents as sub-agents, attended run (`bridges/background_tasks.py:1`) | cond (Deep Agents' own async sub-agents) | Deep Agents' `AsyncSubAgent`: its own tools, governed | never (the SDK has none) | Claude's own background tasks (`Task`, `Workflow`), observed as child runs, no harness tool | Kimi's own | same | `tests/integration/test_react_background.py`, `test_background_by_adapter.py`, `test_background_isolation.py`, `test_claude_background_session.py`, `test_acp_background.py` |
+| memory tools (`memory_search`, `memory_forget`, `tool_search`, … the service's list) | the memory service in the run's scope | R / W | `harness.py:752` (`_pull_tools`) | cond: memory on | cond | bind (`h.memory_tools()`) | cond | cond | cond | **memory off: none** | matrix F42 `pull`, F42d `forget_said` |
+| Code Mode meta-tools (`list_tool_files`, `read_tool_file`, `get_tool_docs`, `execute_tool_code`) | the gateway's MCP tools as scripts | R / W | `clients/bifrost.py:56-114` | cond: Bifrost gateway with Code Mode | cond | bind | cond | cond | cond | same | matrix F19 |
+
+Not the harness's own (left out above): the developer's tools, `a2a()` tools, wrapped agents as
+tools, front-end tools (`frontend.py`), MCP servers' tools and resources (`tools/mcp.py`,
+`tools/resources.py`), and frameworks' built-ins the harness governs (Deep Agents' `write_todos`,
+`task`, `ls`/`read_file`/`write_file`/`edit_file`, `execute`, `compact_conversation`; Claude's
+and Kimi's `Bash`, `Read`, `Task`, `AskUserQuestion` …).
+
+Context the harness pushes (no tool): memory off, a later message of a chat is told that chat's
+earlier turns with when each was asked and its tool calls (`chats.py` `TURNS`); the first message
+of a chat is told the user's other chats cannot be read (`chats.py:53` `UNREADABLE`); a chat with
+a turn paused in this process is told what waits (`conversation.waiting` `conversation.py:313`:
+this thread only, and only when the pause happened in this process).
+
+## 2. Questions about the harness's own records, memory off
+
+| question | answered by | evidence |
+|---|---|---|
+| this chat's earlier turns and their steps ("what did I ask before", "what steps did you take") | context, no tool: `chats.TURNS` (from `Agent.results` in this process, else agent-runs' event log) | `chats.py:1-25`, `facts` `:129`; `tests/integration/test_conversation_facts.py` |
+| a kept large result of this run | `read_file` / `query_result` | `tools/results.py:1-20`; matrix F26, F26r, F26q |
+| an earlier turn's large result in the same chat | `read_file` on its stub path where the conversation still holds it | `tests/integration/test_results_across_turns.py` |
+| the user's schedules, their last runs, why one failed or what it waits on | `list_schedules` | `schedules.py:1091-1115`; `test_schedules.py::test_list_schedules_says_the_last_run_and_its_failures` |
+| a background task's state and outcome, THIS chat | `list_async_tasks`, `check_async_task` (ReAct with sub-agents, Deep Agents) | `background.py:962`, `of_chat` `:620` (tenant, user, agent AND thread must match) |
+| a background task started in ANOTHER chat | **not answerable**: the task tools see only the chat's own (`of_chat` requires `thread == runtime.thread`) | `background.py:620-630` |
+| a run running or waiting for approval in ANOTHER chat ("what is running right now, how far along is each") | **not answerable**: no tool lists runs; `conversation.waiting` is this thread only; `Harness.inbox()` is a developer API, never a model tool | `conversation.py:313-337`, `harness.py:330`; the owner's real-model answer "only visible by their job ID" |
+| the user's earlier chats ("what did I ask yesterday", "did my refund this morning go through") | **not answerable**: the run is told the other chats cannot be read and says so | `chats.py:53` `UNREADABLE`, `_previous_read` `chats.py:189` (memory off → `False, None`) |
+| a file a past run wrote, any chat | `read_file("/files")` lists them, `read_file` reads one, `query_result` queries it (not on a function target) | `tools/stored.py:1-15`, `stored.looks` `:156`; `tests/integration/test_stored_files.py` |
+| spend (tokens, cost) of a run | **not answerable** by the model: on the run's end and spans only (developer side) | matrix X17 |
+| steps of a run in another chat, or of one still running | **not answerable** (steps exist only for this chat's ended turns, in context) | `chats.steps_of` `chats.py:262` is called only for this conversation's turns |
+
+## 3. The gaps, most useful first
+
+1. **"What is running / waiting / done across my chats?" — no tool lists the user's runs.**
+   Smallest tool: `list_runs(status=None, limit=10)`, read-only, offered exactly where the schedule
+   tools are: the user's top-level runs of this agent across their threads, newest first: started,
+   chat, status (running / queued / waiting + what it waits on / done / failed / cancelled), the
+   first words of the question and of the answer, steps so far when known.
+   Reach: same tenant, same agent, same user, top-level runs only (a child run is its parent's).
+   The runs API's listing (`GET /v1/runs`, SDK `iterate`, `runs.py:579`) filters by tenant,
+   status, agent, thread, assignee, parent, concurrency key — not by user, and `RunSummary` carries
+   no user — so each candidate run is read (`get`) and kept only when `Identity.of(record).user ==
+   runtime.user` and it has no parent: the same rule the code already applies for a thread stream
+   (`agui/threads.py:106`), the conversation's turns (`conversation.py:327`), a background task
+   (`background.of_chat`) and the idle check (`background.idle`). Bounded: at most a few pages of
+   the agent's newest runs are looked at.
+   Must never return: another user's or tenant's runs, another agent's runs, child runs; the
+   arguments or results of the calls a run made (only the question it was asked, the answer the
+   same agent gave the same user, the waiting question and the tool it holds back).
+2. **Background tasks of other chats.** `list_async_tasks` is per chat by design (`of_chat`). With
+   gap 1 closed, a turn that is still running or waiting is listed; a task that outlives its turn
+   is a child run of another agent id (the sub-agent), so it is not in gap 1's reach. Smallest
+   fix: none now; widening `list_async_tasks` to the user's tasks across chats would be a second
+   change to `of_chat`'s rule and is left to a decision.
+3. **"What did I ask yesterday?" with memory off.** Gap 1's tool answers it partly (first words of
+   each of the user's recent questions, their chats and times), within its page; the full text of
+   another chat stays unreadable by design (`UNREADABLE`).
+4. **Steps of a run in another chat / spend of a run.** One tool is enough for "how far along":
+   gap 1's `steps` (tool calls so far, for a run at work in this process) and its status; a
+   second "read one run's steps" tool would need agent-runs' event log read to its end, which for
+   a running run follows it live (`RunsClient.stream_events`), so it is not added. Spend stays
+   developer-side.
+
+## 4. What the memory tools add with memory on
+
+| question | memory off | memory on |
+|---|---|---|
+| this chat's earlier turns | context (`chats.TURNS`) | memory's context carries the conversation and the steps behind its answers |
+| the user's previous chat's last message | not readable (`UNREADABLE`) | told as the first message's context (`chats.previous`, `memory_search` by time) |
+| "what did I ask yesterday / last week" | not answerable (gap 3, partly gap 1's tool) | `memory_search` over messages by time, the user's own |
+| "did my refund go through" (a past tool call's outcome) | not answerable unless the run is in gap 1's page | `memory_search` over recorded tool calls and outcomes (F43 records) |
+| what is running / waiting in another chat now | not answerable (gap 1) | not answerable either: memory records ended work, not live run state |
+| schedules, files, held results | `list_schedules`, `read_file`, `query_result` | the same tools |
+
+## 5. Built (gap 1)
+
+`list_runs(status=None, limit=10)` in `src/trellis/harness/own_runs.py`, a read
+(`side_effects="read"`, `confined=True`), of the schedule tools' feature (`feature="schedules"`):
+it is offered with them by `Agent.tools_for` (`agent.py`) and `Harness.handed_out` /
+`harness_tools()` (`harness.py`), turned off with them (`without=["schedules"]`), never offered
+in a run a chat schedule fired (`tools_for`'s `runtime.scheduled is None`; the bridge's `_off`
+refuses a bound one), never narrowed away (`runtime._built_in`). No new `without=` name: a
+separate one would have been a second switch for the same built-in set. The access rule is
+`own_runs._whose`; a call reads at most 200 runs (`LOOKED` x `LOOK_PAGES`) and says when it
+reached that bound. Tests: `tests/integration/test_list_runs.py`, matrix row F96 (`own_runs` in
+`tests/matrix/features.py`) on all 8 Way 1 adapters × 7 modes.
+
+### The line between run facts and what was said (final)
+
+A run's own facts are the run store's, whatever its state: that it ran, in which chat, when it
+started and ended, how it ended, why it failed, how long it worked, what it waits on.
+`list_runs` gives them for the user's runs in any state, so "did my report finish?" and "did
+anything fail?" are answered from another chat with memory off. What was said in a chat (an
+answer's text, any output, call arguments or results, the conversation beyond the first words
+that name a run) is memory's and is never given; "what did I ask yesterday" in full and what an
+answer said stay memory's (gap 3).
