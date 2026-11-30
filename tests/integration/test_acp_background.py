@@ -1033,3 +1033,49 @@ async def test_closing_the_harness_removes_the_skills_home_of_a_kept_process(
     assert kept(agent) is not None and on_disk(home)
     await h.aclose()
     assert not on_disk(home)
+
+
+async def test_a_chat_cancelled_while_its_skills_home_is_made_leaves_it_to_a_chat_waiting_for_it(
+    harness: Harness, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Two chats pin the same skills: the first is cancelled while their home is made, the
+    second comes for it before that making ends. The home is made once and is the second's:
+    its turn is served there and its process reads it; it is removed once that process ended,
+    and nothing holds it any more."""
+    import threading
+
+    from trellis.harness import skills as harness_skills
+    from trellis.harness.adapters.acp import RunHome
+    from trellis.skills import combine
+
+    let_go, makings = threading.Event(), []
+    make = RunHome._of_skills  # pyright: ignore[reportPrivateUsage]
+
+    def slow(home: RunHome, root: Path) -> None:
+        makings.append(root)
+        let_go.wait(10)
+        make(home, root)
+
+    monkeypatch.setattr(RunHome, "_of_skills", slow)
+    script = [{"agent": LOOK, "background": {"after": 30.0, "result": "never"}}, {"text": "go"}]
+    agent = harness.wrap(fake(tmp_path, script), id="bg-making", skills=combine(sql_skills()))
+    first = asyncio.create_task(agent.run("look", user=USER, thread="one"))
+    await until(lambda: makings)
+    [root] = makings
+    [run] = [s async for s in harness.runs.iterate(agent_id="bg-making")]
+    await agent.cancel(run.run_id, reason="the user left")
+    assert (await first).status is RunStatus.CANCELLED
+    held = harness_skills._HELD  # pyright: ignore[reportPrivateUsage]
+    left = held[root].count  # what the first left of its holding, the making still under way
+    second = asyncio.create_task(agent.run("look", user=USER, thread="two"))
+    await until(lambda: held[root].count == left + 1)  # the second waits for that making
+    let_go.set()
+    done = await second
+    assert done.status is RunStatus.SUCCESS and done.answer == "go", done.error
+    assert makings == [root] and started(tmp_path) == 1  # made once; the first started nothing
+    [home] = homes(tmp_path)
+    assert Path(home).is_relative_to(root) and on_disk(home)  # its process reads it
+    adapter = agent.adapter
+    assert isinstance(adapter, ACPAdapter)
+    await adapter.live.close(conversation_key("default", USER, "two"), "a test closed it")
+    assert not root.exists() and root not in held
