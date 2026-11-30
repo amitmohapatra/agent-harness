@@ -1324,6 +1324,21 @@ async def test_a_read_no_write_followed_is_answered_from_the_journal(
     assert ran == ["Read", "Read", "Edit"]
 
 
+async def test_a_call_the_api_refused_ends_the_run_with_the_clis_reason(
+    harness: Harness, tmp_path: Path
+) -> None:
+    """The CLI ends a turn the API refused (a model it is not served, a bad key) with an
+    error result whose reason is its text, its ``subtype`` "success" and no ``errors``: the
+    run's error says that reason, not "success"."""
+    said = "There's an issue with the selected model (m). It may not exist or you may not have access to it."
+    agent = harness.wrap(options(tmp_path, [{"api_error": said}]), id="refused")
+    alone = await agent.run("x", user="u1")  # a process of its own
+    chat = await agent.run("x", user="u1", thread="t1")  # the chat's live session
+    for result in (alone, chat):
+        assert result.status is RunStatus.ERROR and result.error is not None
+        assert said in result.error.message
+
+
 async def test_a_permission_prompt_tool_of_the_teams_own_is_refused(
     harness: Harness, tmp_path: Path
 ) -> None:

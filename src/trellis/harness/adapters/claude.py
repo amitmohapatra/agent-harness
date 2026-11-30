@@ -457,6 +457,13 @@ class ClaudeRunError(RuntimeError):
     """The CLI reported the run as failed."""
 
 
+def _failure(message: Any) -> str:
+    """Why the CLI's error result (a ``ResultMessage``) says its turn failed: its
+    ``errors``; else its text, where the CLI says the API refused the call (a model not
+    served, a bad key), its ``subtype`` then "success"; else its ``subtype``."""
+    return "; ".join(message.errors or []) or message.result or message.subtype
+
+
 class ClaudeAdapter(Keeps):
     name: ClassVar[str] = "claude_agent_sdk"
     tool_format: ToolFormat = "claude"
@@ -563,7 +570,7 @@ class ClaudeAdapter(Keeps):
                 if message.subtype == MAX_TURNS:  # what it said before the limit: PARTIAL
                     answer = said
                 elif message.is_error:
-                    raise ClaudeRunError("; ".join(message.errors or []) or message.subtype)
+                    raise ClaudeRunError(_failure(message))
                 else:
                     answer = (
                         message.structured_output
@@ -762,7 +769,7 @@ class ClaudeAdapter(Keeps):
                     and message.is_error
                 ):
                     # the CLI could not continue the session: the query again, from its prompt
-                    why = "; ".join(message.errors or []) or message.subtype
+                    why = _failure(message)
                     runtime.events.warning(
                         "claude_session", f"session {resumed} was not resumed ({why}): run again"
                     )
