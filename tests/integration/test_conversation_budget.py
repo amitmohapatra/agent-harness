@@ -7,6 +7,7 @@ room are in — and the turn under way never clears the replayed turn's results
 from __future__ import annotations
 
 import re
+from typing import Any
 
 import pytest
 from langchain_core.messages import AIMessage, HumanMessage, ToolMessage
@@ -18,7 +19,7 @@ from tests.support.models import ScriptedChat
 from trellis import Harness, ReAct, tool
 from trellis.harness.agent import CONVERSATION_TOKENS, REPLY_TOKENS, conversation_budget
 from trellis.harness.clients.memory import context_budget
-from trellis.harness.middleware import ThisTurnsResults
+from trellis.harness.middleware import ThisTurnsResults, _cleared
 from trellis.harness.react import CLEARED
 
 SYSTEM = "You answer stock price questions."
@@ -159,3 +160,57 @@ def test_a_request_under_the_trigger_is_left_as_it_is() -> None:
         messages, count_tokens=count_tokens_approximately
     )
     assert messages == _turns()
+
+
+@pytest.mark.asyncio
+async def test_with_a_summarization_after_it_a_turn_is_cleared_by_what_the_model_is_sent() -> None:
+    """On ``ReAct`` with a backend, Deep Agents' summarization after the clearing keeps the turns
+    it summarized in the graph's state and sends its summary in their place: the turn's older
+    results are cleared past half the window of what the model is sent, not of the state's
+    turns, every summarized message still where it was (the summarization cuts at its index)."""
+    from deepagents.middleware.summarization import SUMMARIZATION_EVENT_KEY
+    from langchain.agents.middleware import (
+        AgentMiddleware,
+        ContextEditingMiddleware,
+        ModelRequest,
+        ModelResponse,
+    )
+    from langchain_core.messages import add_notification_metadata
+
+    from trellis.harness import react
+
+    stack = react._middleware(
+        max_steps=12,
+        max_repeats=3,
+        call_timeout=None,
+        context_window=6_000,
+        system_prompt=None,
+        summarization=AgentMiddleware(),  # Deep Agents' in ReAct: after the clearing
+    )
+    [clearing] = [m for m in stack if isinstance(m, ContextEditingMiddleware)]
+    older = [HumanMessage("an old question"), AIMessage("y" * 40_000)] * 2
+    summary = add_notification_metadata(HumanMessage("SUMMARY"), source="summarization")
+    summarized: Any = {"cutoff_index": len(older), "summary_message": summary, "file_path": None}
+
+    async def cleared(size: int, event: Any = summarized) -> list[str]:
+        now: list[Any] = [HumanMessage("And the tape?")]
+        for n in range(5):
+            call = {"id": f"b{n}", "name": "tape", "args": {}}
+            now += [AIMessage("", tool_calls=[call]), ToolMessage("z" * size, tool_call_id=f"b{n}")]
+        messages = [*older, *now]
+        state: Any = {"messages": messages, SUMMARIZATION_EVENT_KEY: event}
+        seen: list[ModelRequest[Any]] = []
+
+        async def handler(r: ModelRequest[Any]) -> ModelResponse[Any]:
+            seen.append(r)
+            return ModelResponse(result=[AIMessage("ok")])
+
+        given = ModelRequest(model=ScriptedChat([]), messages=messages, state=state)
+        await clearing.awrap_model_call(given, handler)
+        [out] = seen
+        assert out.messages[: len(older)] == older
+        return [m.tool_call_id for m in out.messages if _cleared(m)]
+
+    assert await cleared(400) == []  # the summary and this turn: under half the window
+    assert await cleared(4_000) == ["b0"]  # over it: the oldest, a tenth of the window freed
+    assert await cleared(400, event=None) == ["b0", "b1"]  # no summary yet: the state is sent

@@ -66,6 +66,7 @@ from collections.abc import (
     Callable,
     Collection,
     Hashable,
+    Iterable,
     Iterator,
     Mapping,
     Sequence,
@@ -80,11 +81,12 @@ from langchain.agents.middleware import (
     AgentMiddleware,
     AgentState,
     ClearToolUsesEdit,
+    ContextEditingMiddleware,
     ModelCallLimitMiddleware,
     ModelRequest,
     ModelResponse,
 )
-from langchain.agents.middleware.context_editing import TokenCounter
+from langchain.agents.middleware.context_editing import ContextEdit, TokenCounter
 from langchain.agents.middleware.types import (
     ModelCallResult,
     PrivateStateAttr,
@@ -3120,6 +3122,39 @@ class ThisTurnsResults(ClearToolUsesEdit):
                 said = self.placeholder.replace("{path}", path) + rows
                 turn[n] = message.model_copy(update={"content": said})
         messages[start:] = turn
+
+
+class SentEditing(ContextEditingMiddleware):
+    """LangChain's ``ContextEditingMiddleware`` (``ReAct``'s edit: :class:`ThisTurnsResults`),
+    its edits made to what the model is sent. With a summarization after it (``summarized``:
+    Deep Agents', ``ReAct``'s on a backend), that is its summary in the place of the messages it
+    summarized (:func:`_summarized`, as :class:`FitWindow` counts them), which the graph's
+    state keeps: counted, a long chat's summarized turns were past the edit's trigger, and
+    every later turn's older results were cleared however small the request. Those messages
+    are then put back where they were (:func:`_in_place`). Named as LangChain's: ``ReAct``
+    refuses one given of that name, which would replace it."""
+
+    def __init__(self, *, edits: Iterable[ContextEdit], summarized: bool) -> None:
+        super().__init__(edits=edits)
+        self.summarized = summarized
+
+    @property
+    def name(self) -> str:
+        return "ContextEditingMiddleware"
+
+    async def awrap_model_call(
+        self,
+        request: ModelRequest[Any],
+        handler: Callable[[ModelRequest[Any]], Awaitable[ModelResponse[Any]]],
+    ) -> ModelResponse[Any] | AIMessage:
+        shown, replaced = _summarized(request) if self.summarized else (request, [])
+        if not replaced:
+            return await super().awrap_model_call(request, handler)
+
+        async def sent(edited: ModelRequest[Any]) -> ModelResponse[Any]:
+            return await handler(_in_place(edited, replaced))
+
+        return await super().awrap_model_call(shown, sent)
 
 
 @functools.lru_cache(maxsize=256)
