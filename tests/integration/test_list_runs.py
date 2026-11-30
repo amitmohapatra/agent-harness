@@ -68,6 +68,7 @@ SHOWN = {
     "why",
     "schedule",
     "background_task",
+    "this_chat",
 }
 
 
@@ -99,6 +100,22 @@ async def listed(h: Harness, target: Any, *, agent_id: str = AGENT, **run: Any) 
 
 async def tenant(h: Harness) -> str:
     return await h._tenant()
+
+
+async def test_a_run_of_the_chat_it_is_asked_in_is_marked_this_chat() -> None:
+    """A run's ``chat`` is an id the model cannot place: a run of the chat ``list_runs`` is
+    asked in is marked (``this_chat``), so "my previous workflow" is not taken for this chat's
+    own earlier turn (F-68: Haiku named one, 30 November). A run of another chat is not."""
+    async with Harness(config=Settings()) as h:
+        here = await tenant(h)
+        scope = {"tenant": here, "agent_id": AGENT, "user": USER}
+        earlier = await started(h.runs, asked="earlier, in this chat", thread=NEW_CHAT, **scope)
+        await h.runs.finish(earlier.run_id, RunStatus.SUCCESS, tenant=here)
+        other = await started(h.runs, asked="the stock report", thread="chat-report", **scope)
+        shown = json.loads(await listed(h, Lister()))
+    by_id = {r["id"]: r for r in shown["runs"]}
+    assert by_id[earlier.run_id].get("this_chat") is True, by_id
+    assert "this_chat" not in by_id[other.run_id], by_id
 
 
 async def test_a_new_chat_lists_the_users_runs_in_other_chats_with_their_facts_not_answers() -> (
@@ -715,6 +732,7 @@ async def counted_call(
         tenant="t",
         user=USER,
         run_id="asking",
+        thread="chat-asking",
         frontend=None,
         scheduled=None,
     )
