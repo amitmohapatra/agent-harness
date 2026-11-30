@@ -92,7 +92,7 @@ DEFAULT_TENANT: Final = "default"
 SKILLS_ROOT: Final = "/skills/"
 SKILL_MD: Final = "SKILL.md"
 #: The Claude plugin the skills are a local plugin of (``trellis:<skill>``), and what the
-#: folder a run's plugin is written in is named with, before the run's own part.
+#: folder a plugin is written in is named with, before the run's own part (or its set's).
 PLUGIN: Final = "trellis"
 RUN_FOLDER: Final = "trellis-skills-"
 #: The event, and the span attribute ``trellis.skills``, a run's pinned versions are said with;
@@ -834,9 +834,15 @@ class ClaudeSkills(dict[str, str]):
 
 async def write_plugin(skills: SkillSet, root: Path) -> None:
     """``skills`` of the run, as its slot lists them (:meth:`SkillSet.in_slot`), as a Claude
-    plugin at ``root``:
-    ``.claude-plugin/plugin.json`` and ``skills/<name>/SKILL.md`` with its files. A skill that
-    cannot be read is left out (said as a warning)."""
+    plugin at ``root`` (:func:`plugin_files`)."""
+    files = await plugin_files(skills)
+    await asyncio.to_thread(_written, root, files)
+
+
+async def plugin_files(skills: SkillSet) -> dict[str, str]:
+    """``skills`` of the run, as its slot lists them (:meth:`SkillSet.in_slot`), as the files
+    of a Claude plugin, by path: ``.claude-plugin/plugin.json`` and ``skills/<name>/SKILL.md``
+    with its files. A skill that cannot be read is left out (said as a warning)."""
     pinned = await skills.in_slot()
     manifest = {"name": PLUGIN, "description": "Skills served by Trellis", "version": "1.0.0"}
     written = {".claude-plugin/plugin.json": json.dumps(manifest)}
@@ -848,7 +854,7 @@ async def write_plugin(skills: SkillSet, root: Path) -> None:
         except ToolError:
             continue
         written |= {f"skills/{name}/{path}": text for path, text in files.items()}
-    await asyncio.to_thread(_written, root, written)
+    return written
 
 
 def _written(root: Path, files: Mapping[str, str]) -> None:
@@ -858,9 +864,18 @@ def _written(root: Path, files: Mapping[str, str]) -> None:
         target.write_text(text, "utf-8")
 
 
+async def for_query(plugins: Sequence[Any], *, conversation: bool) -> tuple[list[Any], list[Path]]:
+    """``plugins`` with each :class:`ClaudeSkills` written for a query: a conversation's
+    turn's in the folder of its set of skills (:func:`for_conversation`), any other run's in a
+    folder of the run's own (:func:`for_run`); and the folders the query lets go of when it
+    ends (:func:`removed`)."""
+    return await (for_conversation(plugins) if conversation else for_run(plugins))
+
+
 async def for_run(plugins: Sequence[Any]) -> tuple[list[Any], list[Path]]:
     """``plugins`` with each :class:`ClaudeSkills` written for the run in a folder of the
-    run's own (:func:`_run_folder`), and the folders to remove when the query ends."""
+    run's own (:func:`_run_folder`), and the folders to remove when the query ends
+    (:func:`removed`)."""
     made: list[Path] = []
     given: list[Any] = []
     for n, plugin in enumerate(plugins):
@@ -887,8 +902,89 @@ def _run_folder(n: int) -> Path:
     return root
 
 
-def removed(folders: Sequence[Path]) -> None:
+@dataclass(slots=True)
+class _Held:
+    """A plugin folder of a set of skills (:func:`for_conversation`): how many hold it — a
+    query under way, a live process started with it (:func:`held`) — and its writing."""
+
+    count: int
+    writing: asyncio.Future[None]
+
+
+#: The plugin folders written for conversations' turns in this process, by path: each removed
+#: when the last that holds it lets go (:func:`removed`).
+_HELD: dict[Path, _Held] = {}
+
+
+async def for_conversation(plugins: Sequence[Any]) -> tuple[list[Any], list[Path]]:
+    """``plugins`` with each :class:`ClaudeSkills` in the folder of its set of skills
+    (:func:`_set_folder`): a conversation's turns that pin the same skills are given the same
+    plugin, so the live process an earlier turn started with it serves them (its options are
+    the same) and goes on reading it after the turn (:func:`held`). Written once, while
+    anything holds it; and the folders this query holds, to let go of when it ends
+    (:func:`removed`)."""
+    holding: list[Path] = []
+    given: list[Any] = []
+    try:
+        for plugin in plugins:
+            if not isinstance(plugin, ClaudeSkills):
+                given.append(plugin)
+                continue
+            files = await plugin_files(plugin.skills)
+            root = _set_folder(files)
+            found = _HELD.get(root)
+            if found is None:
+                writing = asyncio.ensure_future(asyncio.to_thread(_fresh, root, files))
+                found = _HELD[root] = _Held(0, writing)
+            found.count += 1
+            holding.append(root)
+            await asyncio.shield(found.writing)  # another query's writing it: once it is written
+            given.append({"type": "local", "path": str(root)})
+    except BaseException:
+        removed(holding)
+        raise
+    return given, holding
+
+
+def _set_folder(files: Mapping[str, str]) -> Path:
+    """The folder of a plugin of these files in this process: named by what it holds (the
+    same skills, the same path) and by the process, which alone writes and removes it."""
+    content = json.dumps(dict(sorted(files.items())))
+    return Path(tempfile.gettempdir()) / f"{RUN_FOLDER}{stable_id(os.getpid(), content)}"
+
+
+def _fresh(root: Path, files: Mapping[str, str]) -> None:
+    """``files`` written at ``root``, made empty and its owner's alone."""
+    shutil.rmtree(root, ignore_errors=True)  # a process of this id's that a crash left
+    root.mkdir(mode=0o700)
+    _written(root, files)
+
+
+def held(folders: Sequence[Path]) -> None:
+    """``folders`` (:func:`for_conversation`'s, held by the query that wrote them) are held
+    by a live process started with them too: kept until it lets go of them (:func:`removed`)."""
     for folder in folders:
+        _HELD[folder].count += 1
+
+
+def removed(folders: Sequence[Path]) -> None:
+    """``folders`` let go of: a run's own removed; a set's once nothing holds it any more."""
+    for folder in folders:
+        found = _HELD.get(folder)
+        if found is not None:
+            found.count -= 1
+            if found.count > 0:
+                continue
+            del _HELD[folder]
+            if not found.writing.done():  # a query left while it was written: once it is
+                found.writing.add_done_callback(functools.partial(_unheld, folder))
+                continue
+        shutil.rmtree(folder, ignore_errors=True)
+
+
+def _unheld(folder: Path, _: object) -> None:
+    """``folder``, let go of while it was written, removed once it is — unless held again."""
+    if folder not in _HELD:
         shutil.rmtree(folder, ignore_errors=True)
 
 

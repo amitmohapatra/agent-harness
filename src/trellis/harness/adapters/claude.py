@@ -426,6 +426,9 @@ OWNED: Final[dict[str, str]] = {
 #: Why a conversation's live session is closed before a query that runs in a process of its
 #: own (two processes do not hold one session).
 OWN_PROCESS: Final = "this query runs in a process of its own"
+#: Why a conversation's live session is closed before a turn whose pinned skills are not the
+#: ones it was started with (an edit since): the turn reads its own in a new process.
+SKILLS_CHANGED: Final = "this turn's skills are not the ones it was started with"
 #: What a call the harness's ``PreToolUse`` hook could not decide is refused with: the CLI
 #: would let a call whose hook failed through to its own permission check.
 UNDECIDED: Final = "The harness could not decide this call, so it did not run ({why})."
@@ -792,21 +795,24 @@ class ClaudeAdapter(Keeps):
         runtime = run.runtime
         given = runtime.framework_options
         target = dataclasses.replace(target, **given) if given else target
-        # a skill source's plugin written for this run (its pinned skills), removed after it
-        plugins, written = await skills.for_run(target.plugins)
+        # a conversation's turn is served by its live session (``bridges.claude_live``); a
+        # run with no conversation of its own, a sub-agent's, and options whose parts are a
+        # process's alone (an in-process MCP server of the team's, whose tools run in the
+        # context of the process's first turn; a budget of the options' own, which the CLI
+        # counts for a process) run in a process of their own, as ever
+        key = runtime.conversation if shared.converses(runtime) else None
+        # a skill source's plugin of the run's pinned skills: a conversation's turn's in the
+        # folder of that set of skills, which the live session started with it keeps while it
+        # lives (the turns that pin the same skills are served by it; skills that changed are
+        # options that changed); any other run's written for the run; each removed once
+        # nothing holds it
+        plugins, written = await skills.for_query(target.plugins, conversation=key is not None)
         target = dataclasses.replace(target, plugins=plugins) if written else target
         steps = Steps(runtime, self)
-        # a conversation's turn is served by its live session (``bridges.claude_live``); a
-        # run with no conversation of its own, a
-        # sub-agent's, and options whose parts are a process's alone (a plugin written for
-        # the run; an in-process MCP server of the team's, whose tools run in the context of
-        # the process's first turn; a budget of the options' own, which the CLI counts for a
-        # process) run in a process of their own, as ever
-        key = runtime.conversation if shared.converses(runtime) else None
         # a session another worker's live session still holds (a background subagent of the
         # run at work there) is forked: the turn goes on here, in a process of its own
         held = session is not None and await shared.held_elsewhere(runtime, self.live, carried=True)
-        kept = key is not None and not written and not _own_process(target) and not held
+        kept = key is not None and not _own_process(target) and not held
         context = _dated(native_input.context, run, kept=kept)
         options = _options(_limited(target, turns, kept), context, run, session, steps, kept=kept)
         options = dataclasses.replace(options, fork_session=options.fork_session or held)
@@ -822,7 +828,9 @@ class ClaudeAdapter(Keeps):
         try:
             if kept:
                 assert key is not None
-                live = await self._live(key, options, run, session, spending, unsent=first)
+                live = await self._live(
+                    key, options, run, session, spending, unsent=first, plugins=written
+                )
             elif key is not None:
                 await self.live.close(key, OWN_PROCESS)
                 shared.said(self.live, runtime, CODE)
@@ -905,20 +913,26 @@ class ClaudeAdapter(Keeps):
         spending: Spending,
         *,
         unsent: bool,
+        plugins: Sequence[Path] = (),
     ) -> LiveSession | None:
         """The conversation's live session for this query: the one kept, when it was started
         with these options, holds the session the query continues and owes no earlier turn's
-        result; else a new one, started as a query's own process is (``resume=``). ``None``:
-        there is no room for one (``live.KEPT``). ``unsent``: the turn's own prompt is still
-        to send — what the session's background runs wait to ask a person is asked first, in
-        this run (``live.Keeper.asks``)."""
+        result; else a new one, started as a query's own process is (``resume=``), holding the
+        skills ``plugins`` it reads (``skills.held``) while it lives. ``None``: there is no
+        room for one (``live.KEPT``). ``unsent``: the turn's own prompt is still to send — what
+        the session's background runs wait to ask a person is asked first, in this run
+        (``live.Keeper.asks``)."""
         runtime = run.runtime
         shape = _shape(options)
         found = cast("LiveSession | None", self.live.get(key))
         if found is not None:
             why = None
             if found.shape != shape:
-                why = "this turn's options are not the ones it was started with"
+                why = (
+                    SKILLS_CHANGED
+                    if _plugins_of(found.shape) != _plugins_of(shape)
+                    else "this turn's options are not the ones it was started with"
+                )
             elif found.session_id != session:
                 why = "this turn does not continue the session it holds"
             elif _went_on_elsewhere(found, runtime.replay.journal.transcripts, session):
@@ -938,6 +952,7 @@ class ClaudeAdapter(Keeps):
                 runtime.replay.journal.transcripts,
                 owner=(runtime.tenant, runtime.user),
                 among=shared.among(runtime, self),
+                plugins=plugins,
             )
             if found is not None:
                 # a process that resumes a session reports the session's cost: what its
@@ -997,6 +1012,12 @@ def _own_process(options: Any) -> bool:
         name != SERVER and isinstance(config, Mapping) and config.get("type") == "sdk"
         for name, config in configured_servers(options.mcp_servers).items()
     )
+
+
+def _plugins_of(shape: tuple[Any, ...]) -> Any:
+    """The plugins a process of this shape (:func:`_shape`) was started with: the skills'
+    folder is named by the skills it holds."""
+    return shape[0].plugins
 
 
 def _turn(run: Invocation, options: Any) -> Turn:
