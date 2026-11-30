@@ -1420,3 +1420,17 @@ then restock (SKU-5463), then margin report (north); the refund run paused for a
 - PR description updated to the final runs-list tool. Check-in armed for 05:34 UTC.
 - Next PR's branch built on that head (-train3): the four skills-fix commits and the test set
   (5a2d5ff) picked clean; its tests running locally.
+
+## 30 Nov 05:50-06:00 UTC: both merged on the owner's word before CI finished; handoff written
+
+- Owner: credit at 2%; "push and add what's left in handoff", then "merge all of the remaining and
+  in handoff just say which ci and what test to check".
+- Two build jobs stopped (runs list by user; F-67 idle-chat check); their unfinished work pushed
+  as WIP, unread: -user-list 44602ee, -idle e0a5128.
+- agent-harness#316 MERGED (rebase), main f2ae321: checks, examples, 12 shards, coverage, gates
+  green on head 6408e6c; its two matrix jobs still running (run 46357892407): TO CHECK.
+- agent-harness#317 MERGED (rebase), main 3bebd91: skills fix (F-50), the test set, the handoff
+  file. No CI round of its own: TO CHECK every job of main's CI run on 3bebd91. Local on that
+  tree: lint, whole-repo pyright, docs check, shard check clean; 606 passed, 1 skipped (test set,
+  budget, docs tests); the 59-file integration run had not ended.
+- Not read: the real-model run armH (still running at the merge).
