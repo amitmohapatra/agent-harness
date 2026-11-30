@@ -92,7 +92,7 @@ async def thread(runtime: Runtime) -> list[Said]:
     them, oldest first — the chat and the results of the tool calls made in it, the run's own
     left out —, then the turns this process said that are still on their way there
     (``Agent.still_unwritten``: a quick follow-up starts before the turn before it is written),
-    as :class:`MemorySession` replays them and ``Agent.earlier_noted`` reads which tools'
+    as :class:`MemorySession` replays them and ``Agent.earlier_stale`` reads which tools'
     results are out of date: read once for the attempt (``Runtime.thread_read``). A thread the
     service does not have yet (``404``: nothing was said in it) has none; one it cannot read
     (``DependencyUnavailableError``) is the caller's to say."""

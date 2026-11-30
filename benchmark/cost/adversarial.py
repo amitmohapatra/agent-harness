@@ -2724,7 +2724,6 @@ KNOWN: Final[dict[str, tuple[tuple[str, ...], tuple[str, ...]]]] = {
             "advdata-06/1",
             "advexp-02/1",
             "advexp-05/1",
-            "advscen-01/6",
             "advscen-01/7",
             "advscen-02/5",
             "advscen-02/6",

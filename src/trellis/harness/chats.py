@@ -5,7 +5,7 @@ not say it — when each earlier turn was asked and the steps it took.
 "What was my previous question?" asked as a new conversation's first message, "what was my
 previous question in this thread?" asked as one's first, "when did I ask that?" and "what steps
 did you follow?" are answered from facts every run is told, on every adapter, memory on or off,
-never from a guess about the question's words (``Agent.chats_noted``, under :data:`HEADING`):
+never from a guess about the question's words (``Agent.chats_said``, under :data:`HEADING`):
 
 * **the first message** of a conversation (no earlier turn of it in the run store:
   ``conversation.ended``) is said to be the first (:data:`FIRST`), with the last message the
@@ -20,9 +20,11 @@ never from a guess about the question's words (``Agent.chats_noted``, under :dat
   memory on (:func:`facts_budget`; its *latest* turns where older ones are past either): when
   each was asked and its tool calls — as the run's journal had them where it ran in this
   process (``Agent.results``), else from its event log (agent-runs), read once a run: each the
-  call made and how it ended, never its result, as the list's first line says. With
-  memory on, memory's context carries the conversation and the steps behind its answers
-  itself.
+  call made, how it ended and the start of what it returned (:data:`RESULT_CHARS`; none for a
+  call that did not end ``ok``), as the list's first line says — the result left out of a turn
+  the run is sent whole already (:func:`_held`: its framework keeps the conversation, or the
+  replay holds that turn's tool results). With memory on, memory's context carries the
+  conversation and the steps behind its answers itself.
 
 The facts are data (:func:`facts`, :class:`Facts`); :func:`said` renders them as the run's
 context says them today. Times are said to the minute in the user's zone
@@ -35,6 +37,7 @@ import asyncio
 import bisect
 import contextlib
 import dataclasses
+import functools
 import json
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
@@ -43,7 +46,7 @@ from typing import TYPE_CHECKING, Any, Final
 
 from trellis.contracts import InterruptDecision, RunEventType, RunStatus, ToolStatus
 from trellis.harness import conversation, frontend, snapshots
-from trellis.harness.history import notification_in
+from trellis.harness.history import Speaker, notification_in
 from trellis.harness.runlog import event_log
 
 if TYPE_CHECKING:
@@ -60,18 +63,26 @@ UNREADABLE: Final = (
     "The user's other conversations cannot be read here: if asked about one, say so plainly; "
     "never make one up."
 )
-#: The list's first line: what it holds of each step, and what it does not. A step is the call
-#: made and how it ended, never its result; a model not told so read a call's arguments as what
-#: it returned, and took back an earlier answer that rightly named a value the result held.
+#: The list's first line: what it holds of each step. A model told only the call and how it
+#: ended read a call's arguments as what it returned, and disowned right details of its earlier
+#: answers ("the tool didn't return a time": it had) — it could not see the results.
 TURNS: Final = (
     "Its {which} turns, oldest first: when each was asked, and the steps you took, each a call "
-    "with the arguments you gave it and how it ended; what a call returned is not repeated here."
+    "with the arguments you gave it, how it ended and the start of what it returned; a result "
+    "cut short says so."
 )
 NO_CALLS: Final = "no tool calls"
 UNRECORDED: Final = "steps not recorded here"
 #: The most characters of a message, and of one call, said here.
 QUOTE_CHARS: Final = 300
 CALL_CHARS: Final = 200
+#: The most characters of a call's result said here (its JSON), and what a longer one ends
+#: with. Measured (the list's budget 4,000 tokens with no window known): a 24-step turn of long
+#: results takes about 1,260 tokens (160 without results); a 32-turn chat of one quote a turn
+#: about 1,440 (800), and of two calls a turn, one long, about 3,240 — every turn said whole.
+RESULT_CHARS: Final = 160
+RETURNED: Final = "returned {result}"
+CUT_SHORT: Final = "… (cut short)"
 #: A shortened turn's steps (:func:`_within`): how many of the rest are not said.
 LEFT_OUT: Final = "{left} steps left out here for space"
 #: What a step a person decided says (the run store's answered approvals: ``resolutions``).
@@ -145,6 +156,8 @@ class Facts:
     previous: Previous | None = None
     turns: tuple[EarlierTurn, ...] = ()
     latest: bool = False
+    #: the results the list says, each its tool and when it was fetched (:func:`stale`)
+    results: tuple[tuple[str, datetime], ...] = ()
 
 
 #: What :func:`early` reads: whether the user's other conversations can be read, and the
@@ -186,18 +199,30 @@ async def facts(runtime: Runtime, early: asyncio.Task[Read] | None = None) -> Fa
         if memory:
             return None
         budget, zone = facts_budget(runtime), snapshots.zone(runtime)
-        said = _within(await _read(runtime, turns, budget, zone), budget, zone)
-        return Facts(first=False, turns=said, latest=ended.older or len(said) < len(turns))
+        held = _held(runtime, turns)
+        read = await _read(runtime, turns, budget, zone, held)
+        said = _within(read, budget, zone)
+        return Facts(
+            first=False,
+            turns=said,
+            latest=ended.older or len(said) < len(turns),
+            results=_results(read[len(read) - len(said) :]),
+        )
     readable, previous = await early if early is not None else await _previous_read(runtime)
     return Facts(first=True, readable=readable, previous=previous)
 
 
 async def _read(
-    runtime: Runtime, turns: Sequence[conversation.Turn], budget: int, zone: str | None
+    runtime: Runtime,
+    turns: Sequence[conversation.Turn],
+    budget: int,
+    zone: str | None,
+    held: Callable[[str], bool],
 ) -> list[EarlierTurn]:
     """``turns``' questions, times, endings and steps (:func:`steps_of`), oldest first: from
     the newest back while they fit ``budget`` with no step said — an older one would not be
-    said, whatever its steps were shortened to."""
+    said, whatever its steps were shortened to. A turn the run holds whole already (``held``)
+    says its steps without their results."""
     found: list[EarlierTurn] = []
     used = _head(decided=False)
     for t in reversed(turns):
@@ -207,8 +232,45 @@ async def _read(
             break
         steps = await steps_of(runtime, t.run_id)
         decided = steps is not None and steps.decided
+        if steps is not None and held(t.run_id):
+            steps = Steps(steps.bare, decided=decided)
         found.append(dataclasses.replace(turn, steps=steps, decided=decided))
     return found[::-1]
+
+
+def _results(turns: Sequence[EarlierTurn]) -> tuple[tuple[str, datetime], ...]:
+    """The results ``turns``' steps say, each its tool and when it was fetched — the turn's
+    time where its record does not say (no earlier than the fetch: its age said no less)."""
+    return tuple(
+        (tool, when or t.at)
+        for t in turns
+        if isinstance(t.steps, Steps)
+        for tool, when in t.steps.shown
+    )
+
+
+def stale(runtime: Runtime, found: Facts) -> list[str]:
+    """The tools whose results the list says (:attr:`Facts.results`) past their age
+    (``snapshots.aged``): what the run's freshness note names for them (``Agent.push``)."""
+    return snapshots.aged(found.results, functools.partial(snapshots.declared_max_age, runtime))
+
+
+def _held(runtime: Runtime, turns: Sequence[conversation.Turn]) -> Callable[[str], bool]:
+    """Whether the run is sent an earlier turn's tool results already, by run — what the run
+    can tell cheaply: every turn where its framework keeps the conversation itself
+    (``Agent.keeps_turns``: a session it continues, a checkpointer); else a turn whose replay
+    (``Runtime.history``) holds a tool result after that turn's question (``ReAct`` with a
+    known window, the turns this process kept whole). Not said twice."""
+    if runtime.agent.keeps_turns(runtime):
+        return lambda _: True
+    asked = {conversation.question_id(runtime.conversation, t.run_id): t.run_id for t in turns}
+    whole: set[str] = set()
+    at: str | None = None
+    for said in runtime.history or ():
+        at = asked.get(said.id or "", at)
+        if said.role is Speaker.TOOL and at is not None:
+            whole.add(at)
+    return whole.__contains__
 
 
 def _within(turns: list[EarlierTurn], budget: int, zone: str | None) -> tuple[EarlierTurn, ...]:
@@ -310,12 +372,6 @@ def said(found: Facts, zone: str | None) -> str:
     return "\n".join((HEADING, FIRST, last))
 
 
-async def noted(runtime: Runtime, early: asyncio.Task[Read] | None = None) -> str | None:
-    """What :data:`HEADING` says for ``runtime`` (:func:`facts`, :func:`said`)."""
-    found = await facts(runtime, early)
-    return None if found is None else said(found, snapshots.zone(runtime))
-
-
 def _kept(runtime: Runtime) -> dict[str, Any]:
     """The conversation's turns this process ran (``Agent.results``), by run."""
     return runtime.agent.results.turns(runtime.conversation)
@@ -376,31 +432,55 @@ async def previous(runtime: Runtime) -> Previous | None:
 
 # --------------------------------------------------------------------------- earlier turns
 class Steps(tuple[str, ...]):
-    """A run's tool calls as said (:func:`steps_of`), and whether a person decided one of
-    them (``decided``: the list then says :data:`DECISIONS`)."""
+    """A run's tool calls as said (:func:`steps_of`), each with the start of what it returned;
+    the same without their results (``bare``: for a turn the run holds whole already); and
+    whether a person decided one of them (``decided``: the list then says :data:`DECISIONS`);
+    and the results said, each its tool and when it was fetched (``shown``: ``None`` where the
+    record does not say)."""
 
     decided: bool
+    bare: tuple[str, ...]
+    shown: tuple[tuple[str, datetime | None], ...]
 
-    def __new__(cls, said: Sequence[str], *, decided: bool = False) -> Steps:
+    def __new__(
+        cls,
+        said: Sequence[str],
+        *,
+        decided: bool = False,
+        bare: Sequence[str] | None = None,
+        shown: Sequence[tuple[str, datetime | None]] = (),
+    ) -> Steps:
         made = super().__new__(cls, said)
         made.decided = decided
+        made.bare = tuple(said if bare is None else bare)
+        made.shown = tuple(shown)
         return made
 
 
 def _as_said(steps: Sequence[_Step]) -> Steps:
-    """``steps`` as said, and whether a person decided one of them."""
-    return Steps(tuple(map(_said, steps)), decided=any(s.decided is not None for s in steps))
+    """``steps`` as said, with their results and without, and whether a person decided one of
+    them."""
+    return Steps(
+        tuple(map(_said, steps)),
+        decided=any(s.decided is not None for s in steps),
+        bare=[_said(dataclasses.replace(s, returned=None)) for s in steps],
+        shown=[(s.tool, s.fetched) for s in steps if s.returned is not None],
+    )
 
 
 @dataclass(frozen=True, slots=True)
 class _Step:
     """One tool call of a run: its tool, its arguments, how it ended (``None``: no result was
-    recorded, the run ended while it was under way) and what a person decided of it."""
+    recorded, the run ended while it was under way), what a person decided of it and the start
+    of what it returned as said (:func:`_returned`; ``None``: nothing said)."""
 
     tool: str
     args: Mapping[str, Any]
     status: Any
     decided: str | None = None
+    returned: str | None = None
+    #: when it returned, as its record says (``None``: it does not)
+    fetched: datetime | None = None
 
 
 async def ran(runtime: Runtime) -> None:
@@ -409,7 +489,16 @@ async def ran(runtime: Runtime) -> None:
     decided of those they were asked about, kept in this process for its conversation's later
     turns."""
     journal = runtime.replay.journal
-    steps = [_Step(call.tool, call.args, out.status.value) for call, out in journal.trajectory]
+    steps = [
+        _Step(
+            call.tool,
+            call.args,
+            out.status.value,
+            returned=_returned(out.status, out.output),
+            fetched=runtime.fetched.get(call.idempotency_key or ""),
+        )
+        for call, out in journal.trajectory
+    ]
     steps += [_Step(tool, args, None) for tool, args in runtime.cut]
     if runtime.attempt > 1:  # a later attempt (a person may have answered): as the store keeps
         runs = runtime.agent.harness.runs
@@ -435,9 +524,10 @@ async def steps_of(runtime: Runtime, run_id: str) -> Steps | None:
 
 
 async def _calls_logged(log: Any, run_id: str, tenant: str) -> Steps:
-    """A run's tool calls as its event log keeps them: each call's tool, arguments and how its
-    result ended (a call the run's end cut short: not completed), in the order the calls
-    started, with what a person decided of them."""
+    """A run's tool calls as its event log keeps them: each call's tool, arguments, how its
+    result ended (a call the run's end cut short: not completed) and the start of its output
+    (the result event's: ``events.preview``), in the order the calls started, with what a
+    person decided of them."""
     calls: dict[str, dict[str, Any]] = {}
     async for entry in log.stream_events(run_id, after=0, tenant=tenant):
         event = entry.event
@@ -447,8 +537,20 @@ async def _calls_logged(log: Any, run_id: str, tenant: str) -> Steps:
         elif event.tool_call_id in calls and event.type is RunEventType.TOOL_CALL_ARGS:
             calls[event.tool_call_id]["args"] = data.get("args") or {}
         elif event.tool_call_id in calls and event.type is RunEventType.TOOL_CALL_RESULT:
-            calls[event.tool_call_id]["status"] = _ended_as(data, calls[event.tool_call_id])
-    steps = [_Step(str(c["tool"]), c["args"], c.get("status")) for c in calls.values()]
+            status = _ended_as(data, calls[event.tool_call_id])
+            calls[event.tool_call_id]["status"] = status
+            calls[event.tool_call_id]["returned"] = _returned(status, data.get("output"))
+            calls[event.tool_call_id]["fetched"] = event.timestamp
+    steps = [
+        _Step(
+            str(c["tool"]),
+            c["args"],
+            c.get("status"),
+            returned=c.get("returned"),
+            fetched=c.get("fetched"),
+        )
+        for c in calls.values()
+    ]
     return _as_said(_decided(steps, await _decisions(log, run_id, tenant)))
 
 
@@ -514,14 +616,27 @@ def _decided(steps: list[_Step], decisions: Sequence[tuple[str, Any, Any]]) -> l
 
 
 def _said(step: _Step) -> str:
-    """One call as said: ``tool(name="value", ...)``, how it ended, and what a person decided
-    of it."""
+    """One call as said: ``tool(name="value", ...)``, how it ended, what a person decided of
+    it, and the start of what it returned."""
     given = ", ".join(
         f"{k}={json.dumps(v, ensure_ascii=False, default=str)}" for k, v in step.args.items()
     )
     ended = NOT_COMPLETED if step.status is None else step.status
     said = f"{_clipped(f'{step.tool}({given})', CALL_CHARS)} {ended}"
-    return said if step.decided is None else f"{said} ({step.decided})"
+    said = said if step.decided is None else f"{said} ({step.decided})"
+    return said if step.returned is None else f"{said}, {RETURNED.format(result=step.returned)}"
+
+
+def _returned(status: Any, output: Any) -> str | None:
+    """The start of what a call returned, as said: its JSON (a text quoted), cut at
+    :data:`RESULT_CHARS` with :data:`CUT_SHORT`. The record holds the output's start as the
+    stream previews it (``events.preview``), never the stub a large one was read as: such a
+    result says its start, cut short, as any long one. Nothing for a call that did not end
+    ``ok`` (failed, rejected, stopped: how it ended says it) or returned nothing."""
+    if str(status) != ToolStatus.OK.value or output is None:
+        return None
+    said = json.dumps(output, ensure_ascii=False, default=str)
+    return said if len(said) <= RESULT_CHARS else f"{said[:RESULT_CHARS]}{CUT_SHORT}"
 
 
 def _question(input: Any) -> str:
@@ -542,6 +657,7 @@ def _clipped(text: str, most: int) -> str:
 
 __all__ = [
     "APPROVED",
+    "CUT_SHORT",
     "DECISIONS",
     "EDITED",
     "ENDINGS",
@@ -553,6 +669,8 @@ __all__ = [
     "NOT_COMPLETED",
     "PREVIOUS",
     "REJECTED",
+    "RESULT_CHARS",
+    "RETURNED",
     "TURNS",
     "UNREADABLE",
     "EarlierTurn",
@@ -562,10 +680,10 @@ __all__ = [
     "early",
     "facts",
     "facts_budget",
-    "noted",
     "previous",
     "ran",
     "said",
+    "stale",
     "steps_of",
     "tokens",
 ]

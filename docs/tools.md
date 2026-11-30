@@ -420,7 +420,11 @@ even when the tool hints narrow the rest: the model
 fetches the value again instead of answering from the old one, and the fresh result, with the
 older one dated beside it, is what the answer uses (`trellis.harness.snapshots`). Only a call
 that returned a value is marked: one that failed, or was stopped before it came back, has no
-value to be out of date, in memory's replay and in a thread the framework keeps alike. A repeated
+value to be out of date, in memory's replay and in a thread the framework keeps alike. With
+memory off, the note goes with every earlier live result that reaches the model past its age,
+wherever it is shown: the replayed messages, the framework's own replay, or the start of a
+result the steps list under `## This conversation` says (when it was fetched: its record, else
+the turn's time) — once a request, naming each tool once (`Agent.freshness_noted`). A repeated
 call is answered from an earlier one only within its own model step and run, never across
 turns; `memory_search` items carry `observed_on`. The
 memory service never turns a tool's result into a long-term fact (it forms memories from what

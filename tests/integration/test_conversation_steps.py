@@ -10,8 +10,12 @@ was sent at the next turn:
 * a step a person approved, or rejected, says so (F-29);
 * a turn that was cancelled, failed or ran out of time says its steps and how it ended, the
   step it cut short as not completed (F-37);
-* a step is the call made, with the arguments given, and how it ended — never what it returned,
-  and the list's first line says so (``chats.TURNS``)."""
+* a step is the call made, with the arguments given, how it ended and the start of what it
+  returned (``chats.RESULT_CHARS``, a longer one cut short and saying so), as the list's first
+  line says (``chats.TURNS``) — a failed call's ending alone, and nothing of a result the later
+  turn holds already (ReAct replaying whole turns in this process, Claude's own session:
+  ``test_claude_background_session``); on OpenAI Agents, a Deep Agents graph and ReAct served
+  by another process the result is in the request once, in the list."""
 
 from __future__ import annotations
 
@@ -23,18 +27,26 @@ from typing import Any, Final
 import pytest
 from agents import Agent as OpenAIAgent
 from deepagents import create_deep_agent
+from langchain.agents import create_agent
+from langgraph.checkpoint.memory import InMemorySaver
 
 from tests.support.arm import arm, native_tools
 from tests.support.chat_model import ScriptedChatModel
 from tests.support.models import ScriptedChat
 from tests.support.openai_model import ScriptedModel
 from tests.support.planned import PlannedChat, PlannedChatModel, PlannedModel
-from trellis import Harness, ReAct, tool
+from tests.support.runlog import LoggedRuns
+from trellis import Harness, ReAct, Settings, middleware, tool
 from trellis.contracts import RunStatus
-from trellis.harness import chats, conversation, frontend
+from trellis.harness import chats, conversation, frontend, snapshots
+from trellis.harness.adapters.base import TOOLS_ATTRIBUTE
 from trellis.harness.automatic import JournalBackend
 
 KINDS: Final = ["react", "react_deepagents", "deepagents", "openai_agents"]
+#: the kinds a LangChain chat model of the tests drives (``ScriptedChatModel``): a Deep Agents
+#: graph, a ``create_agent`` graph, and one with the harness's middleware and a checkpointer
+#: (the framework keeps the conversation itself)
+GRAPHS: Final = ("deepagents", "create_agent", "kept")
 THREAD: Final = "steps"
 #: the step of an audit that never returns (the run is cancelled, or runs out of time, in it)
 STUCK: Final = 3
@@ -65,6 +77,30 @@ def close_count(ref: str) -> str:
     return "count closed: result code RC-7048"
 
 
+#: What ``freight_quote`` returns: the time a real model, told only the call, said the tool
+#: had not returned (it had).
+QUOTE: Final = {"price": 331.45, "quoted_at": "2026-11-30T00:16:40Z", "valid_s": 30}
+QUOTED_AT: Final = "2026-11-30T00:16:40Z"
+
+
+@tool(side_effects="read")
+def freight_quote(lane: str) -> dict[str, Any]:
+    """A freight quote for a lane (lane: such as LN-1)."""
+    return QUOTE
+
+
+@tool(side_effects="read")
+def rows(n: int) -> str:
+    """The rows of report n (n: a number such as 1)."""
+    return "\n".join(f"row {k} of report {n}: SKU-{k} 140 units in Hartford" for k in range(40))
+
+
+@tool(side_effects="read")
+def failing(n: int) -> str:
+    """Check item n (n: a number such as 1)."""
+    raise RuntimeError(f"secret-failure-{n}")
+
+
 @tool(side_effects="read")
 async def audit(part: int) -> str:
     """Audit part n of the books (part: a number such as 1)."""
@@ -79,7 +115,7 @@ def _model(kind: str, *, turns: list[Any] | None = None, plan: list[Any] | None 
     ``plan``'s calls (``tests.support.planned``: one that a resume asks again follows it)."""
     if kind == "openai_agents":
         return ScriptedModel(list(turns or [])) if plan is None else PlannedModel(plan)
-    if kind == "deepagents":
+    if kind in GRAPHS:
         return (
             ScriptedChatModel(turns=list(turns or []))
             if plan is None
@@ -95,11 +131,22 @@ async def _agent(h: Harness, kind: str, model: Any, tools: list[Any]) -> Any:
     elif kind == "deepagents":
         built = await native_tools(h, *tools, framework="deepagents")
         target = create_deep_agent(model=model, tools=built, system_prompt="You work.")
+    elif kind == "create_agent":
+        built = await native_tools(h, *tools, framework="langgraph")
+        target = create_agent(model, tools=built, system_prompt="You work.")
+    elif kind == "kept":  # its own checkpointer: the framework keeps the conversation
+        target = create_agent(
+            model, tools=[], middleware=middleware(), checkpointer=InMemorySaver()
+        )
+        setattr(target, TOOLS_ATTRIBUTE, list(tools))
     elif kind == "react_deepagents":
         target = ReAct(system_prompt="You work.", model=model, backend=JournalBackend())
+    elif kind == "react_window":  # a known window: the turns this process kept replayed whole
+        target = ReAct(system_prompt="You work.", model=model, context_window=128_000)
     else:
         target = ReAct(system_prompt="You work.", model=model)
-    return arm(h.wrap(target, id=f"steps-{kind}", without={"memory"}), tools)
+    name = "react" if kind == "react_elsewhere" else kind
+    return arm(h.wrap(target, id=f"steps-{name}", without={"memory"}), tools)
 
 
 def _strings(value: Any) -> Iterator[str]:
@@ -120,7 +167,7 @@ def _sent(kind: str, model: Any) -> list[str]:
     """Every text in the last request the model was sent."""
     if kind == "openai_agents":
         sent: Any = [model.system[-1], model.inputs[-1]]
-    elif kind == "deepagents":
+    elif kind in GRAPHS:
         sent = model.seen[-1]
     else:
         sent = model.requests[-1]["messages"]
@@ -193,15 +240,15 @@ async def test_the_next_request_says_which_step_a_person_approved_and_which_they
 
 
 @pytest.mark.parametrize("kind", KINDS)
-async def test_the_list_says_its_steps_are_the_calls_made_not_what_they_returned(
+async def test_the_list_says_each_step_is_the_call_made_and_the_start_of_what_it_returned(
     harness: Harness, kind: str
 ) -> None:
     """A real model on OpenAI Agents answered rightly that ``close_count`` returned RC-7048,
     then, asked which tools it had called, took that answer back: its steps said
     ``close_count(ref="K-5767") ok`` and no RC-7048, and it read the call's argument as what the
     step returned. Here, as there, the later turn holds no tool result of the earlier one (no
-    session, no window known: its question and answer are replayed), only the list — which
-    says, in the line that introduces it, that a call's result is not repeated in it."""
+    session, no window known: its question and answer are replayed) but the list — whose step
+    now says what the call returned, as the line that introduces it says."""
     first = [("close_count", {"ref": "K-5767"})]
     replies = ["close_count returned RC-7048.", "One step: close_count."]
     model = _model(kind, turns=[first, *replies])
@@ -209,13 +256,197 @@ async def test_the_list_says_its_steps_are_the_calls_made_not_what_they_returned
     await _ran(agent, "Please run the cycle-count workflow.")
     await _ran(agent, "Which tools did you call, and how many steps were there?")
     listed = _listed(kind, model)
-    assert 'close_count(ref="K-5767") ok' in listed, listed  # the call, its arguments given
-    # what it returned is in no part of the request: not in the list, not replayed
-    assert not [t for t in _sent(kind, model) if "count closed: result code" in t]
-    # and the line that introduces the list says what a step holds and what it does not
-    first_line = listed.splitlines()[1]
-    said = "each a call with the arguments you gave it and how it ended"
-    assert first_line.endswith(f"{said}; what a call returned is not repeated here."), listed
+    said = 'close_count(ref="K-5767") ok, returned "count closed: result code RC-7048"'
+    assert said in listed, listed  # the call, its arguments given, and what it returned
+    # what it returned is in the request once: in the list, not replayed
+    assert sum(t.count("count closed: result code") for t in _sent(kind, model)) == 1
+    # and the line that introduces the list says what a step holds
+    assert listed.splitlines()[1] == chats.TURNS.format(which="earlier"), listed
+    assert listed.splitlines()[1].endswith(
+        "each a call with the arguments you gave it, how it ended and the start of what it "
+        "returned; a result cut short says so."
+    ), listed
+
+
+async def _quoted(h: Harness, kind: str, model: Any) -> Any:
+    """The agent, after a first turn whose one call is ``freight_quote(lane="LN-1")``, answered
+    with the time said otherwise than the result says it."""
+    agent = await _agent(h, kind, model, [freight_quote])
+    await _ran(agent, "Quote freight for lane LN-1.")
+    return agent
+
+
+@pytest.mark.parametrize("kind", [*KINDS, "react_elsewhere"])
+async def test_a_later_turn_is_sent_what_an_earlier_call_returned_once_in_the_list(
+    harness: Harness, kind: str
+) -> None:
+    """On a real model (OpenAI Agents, whose later turn holds only its earlier questions and
+    answers and the list) the model disowned its right earlier answer: "I gave the freight
+    quote time as 00:16:40 UTC, but the tool didn't return a time" — it did, and nothing it was
+    sent showed it. On OpenAI Agents, a Deep Agents graph, ReAct with no window known and ReAct
+    served by another process (another harness on the same run store, which keeps runs'
+    events: the steps read from the event log) the later request holds the result once: in the
+    list's step."""
+    replies = ["Quoted 331.45 at 00:16:40 UTC, valid 30 s.", "At 00:16:40 UTC."]
+    first = [("freight_quote", {"lane": "LN-1"})]
+    if kind == "react_elsewhere":
+        store = LoggedRuns()
+        async with Harness(config=Settings(), runs=store) as one:
+            await _quoted(one, kind, _model(kind, turns=[first, replies[0]]))
+        async with Harness(config=Settings(), runs=store) as two:
+            model = _model(kind, turns=[replies[1]])
+            agent = await _agent(two, kind, model, [freight_quote])
+            await _ran(agent, "When was the quote made?")
+    else:
+        model = _model(kind, turns=[first, *replies])
+        agent = await _quoted(harness, kind, model)
+        await _ran(agent, "When was the quote made?")
+    listed = _listed(kind, model)
+    said = (
+        'freight_quote(lane="LN-1") ok, returned {"price": 331.45, "quoted_at": '
+        '"2026-11-30T00:16:40Z", "valid_s": 30}'
+    )
+    assert said in listed, listed
+    sent = _sent(kind, model)
+    assert sum(t.count(QUOTED_AT) for t in sent) == 1, sent  # once: in the list
+    assert sum(t.count("quoted_at") for t in sent) == 1, sent
+
+
+@tool(side_effects="read", freshness="static")
+def lane_name(lane: str) -> str:
+    """A lane's name (reference data: it does not change)."""
+    return "Hartford to Leeds"
+
+
+def _requests(kind: str, model: Any) -> list[str]:
+    """Each request the model was sent, as one text."""
+    if kind == "openai_agents":
+        made: list[Any] = [[s, i] for s, i in zip(model.system, model.inputs, strict=False)]
+    elif kind in GRAPHS:
+        made = list(model.seen)
+    else:
+        made = [r["messages"] for r in model.requests]
+    return ["\n".join(_strings(r)) for r in made]
+
+
+#: How the freshness note starts (``snapshots.NOTE``), whatever tools it names.
+NOTE_START: Final = snapshots.NOTE.split("{", 1)[0]
+
+
+@pytest.mark.parametrize(
+    ("kind", "shows"),
+    [
+        # the later request holds the result in the list alone
+        ("deepagents", "list"),
+        ("create_agent", "list"),
+        ("react", "list"),
+        ("react_elsewhere", "list"),
+        ("openai_agents", "list"),
+        # the later request replays it whole (marked), or the framework keeps it
+        ("react_window", "replay"),
+        ("kept", "kept"),
+    ],
+)
+async def test_an_earlier_live_result_shown_to_a_later_turn_comes_with_the_note_once(
+    harness: Harness, kind: str, shows: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Whenever a later turn is shown an earlier turn's result of a live tool — in the steps
+    list, in the replayed messages, or in the thread its framework keeps — the same request
+    says those values were current when fetched and how a current one is got
+    (``snapshots.NOTE``, #312), once: never twice (F-26), never without it."""
+    fetched = datetime.now(UTC)  # the clock an event log stamps a result with (another process)
+    replies = ["Quoted 331.45 at 00:16:40 UTC, valid 30 s.", "At 00:16:40 UTC."]
+    first = [("freight_quote", {"lane": "LN-1"})]
+    monkeypatch.setattr(snapshots, "now", lambda: fetched)
+    if kind == "react_elsewhere":
+        store = LoggedRuns()
+        async with Harness(config=Settings(), runs=store) as one:
+            await _quoted(one, kind, _model(kind, turns=[first, replies[0]]))
+        monkeypatch.setattr(snapshots, "now", lambda: fetched + timedelta(hours=1))
+        async with Harness(config=Settings(), runs=store) as two:
+            model = _model(kind, turns=[replies[1]])
+            agent = await _agent(two, kind, model, [freight_quote])
+            await _ran(agent, "When was the quote made?")
+    else:
+        model = _model(kind, turns=[first, *replies])
+        agent = await _quoted(harness, kind, model)
+        monkeypatch.setattr(snapshots, "now", lambda: fetched + timedelta(hours=1))
+        await _ran(agent, "When was the quote made?")
+    listed = _listed(kind, model)
+    shown = QUOTED_AT in listed
+    assert shown is (shows == "list"), listed  # the list says the result where nothing else does
+    sent = "\n".join(_sent(kind, model))
+    assert sent.count(QUOTED_AT) == 1, sent  # the value, once: in the list, the replay or thread
+    assert snapshots.NOTE.format(tools="freight_quote") in sent, sent
+    assert all(r.count(NOTE_START) <= 1 for r in _requests(kind, model)), _requests(kind, model)
+    if shows != "list":  # the replayed (or kept) result is marked as one, as before
+        assert snapshots.STALE.format(tool="freight_quote") in sent, sent
+
+
+@pytest.mark.parametrize("kind", ["deepagents", "create_agent", "react", "openai_agents"])
+async def test_an_earlier_result_of_a_tool_that_does_not_age_comes_with_no_note(
+    harness: Harness, kind: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A turn whose earlier calls were all of tools whose values do not change (declared
+    ``static``, as the harness's readers, ``load_skill`` and ``ask_user`` are): the list says
+    what they returned, and no note is due."""
+    fetched = datetime(2026, 11, 30, 0, 16, 40, tzinfo=UTC)
+    model = _model(kind, turns=[[("lane_name", {"lane": "LN-1"})], "Hartford to Leeds.", "Yes."])
+    monkeypatch.setattr(snapshots, "now", lambda: fetched)
+    agent = await _agent(harness, kind, model, [lane_name])
+    await _ran(agent, "Name lane LN-1.")
+    monkeypatch.setattr(snapshots, "now", lambda: fetched + timedelta(hours=1))
+    await _ran(agent, "Is that its full name?")
+    assert "Hartford to Leeds" in _listed(kind, model)
+    assert not [r for r in _requests(kind, model) if NOTE_START in r]
+
+
+async def test_a_turn_replayed_whole_in_this_process_says_its_steps_without_their_results(
+    harness: Harness,
+) -> None:
+    """ReAct with a known window replays the turns this process kept whole — the calls and
+    their results among its messages: the list says the steps, and not their results again."""
+    first = [("freight_quote", {"lane": "LN-1"})]
+    replies = ["Quoted 331.45 at 00:16:40 UTC, valid 30 s.", "At 00:16:40 UTC."]
+    model = _model("react_window", turns=[first, *replies])
+    agent = await _agent(harness, "react_window", model, [freight_quote])
+    await _ran(agent, "Quote freight for lane LN-1.")
+    await _ran(agent, "When was the quote made?")
+    listed = _listed("react_window", model)
+    assert 'freight_quote(lane="LN-1") ok' in listed, listed
+    assert "returned" not in listed.split("\n", 2)[2] and QUOTED_AT not in listed, listed
+    sent = _sent("react_window", model)
+    assert sum(t.count(QUOTED_AT) for t in sent) == 1, sent  # once: in the replayed result
+
+
+@pytest.mark.parametrize("kind", KINDS)
+async def test_a_long_result_is_said_to_the_cap_and_says_it_was_cut_short(
+    harness: Harness, kind: str
+) -> None:
+    """A result longer than ``chats.RESULT_CHARS`` is said to there, with a plain mark that it
+    goes on (``chats.CUT_SHORT``)."""
+    model = _model(kind, turns=[[("rows", {"n": 1})], "40 rows.", "Yes."])
+    agent = await _agent(harness, kind, model, [rows])
+    await _ran(agent, "Read report 1.")
+    await _ran(agent, "Did you read it all?")
+    listed = _listed(kind, model)
+    start = 'rows(n=1) ok, returned "'
+    assert start in listed, listed
+    said = listed[listed.index(start) + len(start) - 1 :]
+    assert said.index(chats.CUT_SHORT) == chats.RESULT_CHARS, said
+    assert said.startswith('"row 0 of report 1: SKU-0 140 units in Hartford\\nrow 1'), said
+
+
+@pytest.mark.parametrize("kind", KINDS)
+async def test_a_failed_call_says_how_it_ended_and_no_result(harness: Harness, kind: str) -> None:
+    """A call that failed says how it ended, as ever, and nothing of a result."""
+    model = _model(kind, turns=[[("failing", {"n": 1})], "It failed.", "It failed."])
+    agent = await _agent(harness, kind, model, [failing])
+    await _ran(agent, "Check item 1.")
+    await _ran(agent, "Did the check pass?")
+    listed = _listed(kind, model)
+    assert "failing(n=1) error" in listed, listed
+    assert "returned" not in listed.split("\n", 2)[2] and "secret-failure" not in listed, listed
 
 
 #: Each decision a person makes of a call, and the step the list then says. OpenAI Agents'
@@ -322,6 +553,61 @@ async def test_a_long_chat_keeps_the_newest_steps_whole_and_shortens_the_oldest_
     for t, line in enumerate(lines):
         if shown[t] < 24:  # each shortened turn says how many it left out
             assert chats.LEFT_OUT.format(left=24 - shown[t]) in line, line
+
+
+@pytest.mark.parametrize("kind", KINDS)
+async def test_turns_of_24_steps_with_long_results_stay_within_the_budget(
+    harness: Harness, kind: str
+) -> None:
+    """Every step says the start of its result, and the list stays within its budget as ever:
+    the oldest turns' steps fall out whole (each shortened turn says how many), the newest
+    turn's 24 steps all said, each with its result cut at the cap."""
+    turns: list[Any] = []
+    long = 5
+    for t in range(long):
+        turns += [[("rows", {"n": 100 * t + k}) for k in range(24)], f"Read {t}."]
+    model = _model(kind, turns=[*turns, "All read."])
+    agent = await _agent(harness, kind, model, [rows])
+    for t in range(long):
+        await _ran(agent, f"Read batch {t}.")
+    await _ran(agent, "What did you read?")
+    listed = _listed(kind, model)
+    whole = agent.context_budget  # the list's budget (``chats.facts_budget``)
+    budget = whole - int(whole * frontend.SHARE)
+    assert chats.tokens(listed) <= budget, (chats.tokens(listed), budget)
+    lines = [line for line in listed.splitlines() if line[:1].isdigit()]
+    assert [f'"Read batch {t}."' in line for t, line in enumerate(lines)] == [True] * long
+    shown = [line.count("rows(n=") for line in lines]
+    assert shown[-1] == 24 and shown[0] < 24 and shown == sorted(shown), shown
+    for t, line in enumerate(lines):
+        # each step said is whole: its call, how it ended, its result to the cap
+        assert line.count(", returned ") == line.count(chats.CUT_SHORT) == shown[t], line
+        if shown[t] < 24:
+            assert chats.LEFT_OUT.format(left=24 - shown[t]) in line, line
+
+
+@pytest.mark.parametrize("kind", ["react", "openai_agents"])
+async def test_a_32_turn_chat_says_its_newest_turns_steps_and_results_within_the_budget(
+    harness: Harness, kind: str
+) -> None:
+    """A 32-turn chat of a quote each: the list within its budget, every turn its quote's
+    result, the newest turns' steps whole."""
+    long = 32
+    turns: list[Any] = []
+    for t in range(long):
+        turns += [[("freight_quote", {"lane": f"LN-{t}"})], f"Quoted lane {t}."]
+    model = _model(kind, turns=[*turns, "32 quotes."])
+    agent = await _agent(harness, kind, model, [freight_quote])
+    for t in range(long):
+        await _ran(agent, f"Quote freight for lane LN-{t}.")
+    await _ran(agent, "How many quotes did I get?")
+    listed = _listed(kind, model)
+    whole = agent.context_budget
+    budget = whole - int(whole * frontend.SHARE)
+    assert chats.tokens(listed) <= budget, (chats.tokens(listed), budget)
+    lines = [line for line in listed.splitlines() if line[:1].isdigit()]
+    assert lines and all(QUOTED_AT in line for line in lines), listed
+    assert f'freight_quote(lane="LN-{long - 1}") ok, returned' in lines[-1], listed
 
 
 @pytest.mark.parametrize("ending", [RunStatus.ERROR, RunStatus.TIMEOUT])
