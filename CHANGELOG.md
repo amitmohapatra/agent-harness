@@ -5,6 +5,17 @@ tested with are in [docs/versioning.md](docs/versioning.md).
 
 ## 0.7.0 — any provider: one route strategy, an auth strategy, a model's profile (unreleased)
 
+### Fixed: other users' chats of the same name no longer hide a user's earlier turns or waiting question
+
+A chat's name is its user's own, but the conversation's earlier turns, what waits on a person
+in it, and what a person allowed for it were looked up in every user's runs of that name, read
+one by one and kept only if the user's. Where many users share a name ("default"), a thousand
+newer turns of others filled the replay's listing and the user's own earlier turn was not
+replayed; a page of other users' waiting turns hid the user's waiting question; and every
+other user's run of the name was read each time a call asked about an approval. Each now asks
+the run store for the user's runs alone (`RunStore.iterate(user=)`), each record still checked
+to be theirs.
+
 ### Fixed: `list_runs` says what a run's sub-agent is doing, and what a run at work warned of
 
 A run at work whose sub-agent did the work said only its own steps: one call to the sub-agent

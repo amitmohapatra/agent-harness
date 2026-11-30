@@ -211,7 +211,8 @@ async def _allowed(runtime: Runtime) -> frozenset[str]:
         return frozenset()
     runs, tenant = runtime.agent.harness.runs, runtime.tenant
     found: set[str] = set()
-    async for summary in runs.iterate(thread_id=thread, tenant=tenant):
+    # the user's own runs (``user=``): other users' chats of the same name are never read
+    async for summary in runs.iterate(thread_id=thread, user=runtime.user, tenant=tenant):
         record = await runs.get(summary.run_id, tenant=tenant)
         if record is None or record.user_id != runtime.user or record.last_resolution is None:
             continue
@@ -405,10 +406,11 @@ async def waiting(runtime: Runtime) -> str | None:
         return None
     runs, tenant = runtime.agent.harness.runs, runtime.tenant
     asked: list[str] = []
-    async for summary in runs.iterate(
+    async for summary in runs.iterate(  # the user's own (``user=``): others' never fill the page
         agent_id=runtime.agent_id,
         thread_id=thread,
         status=RunStatus.PAUSED,
+        user=runtime.user,
         tenant=tenant,
         limit=EARLIER_PAGE,
         max_pages=1,
@@ -466,10 +468,13 @@ async def _asked(
     agent, tenant = runtime.agent, runtime.tenant
     found: list[Turn] = []
     spent = listed = 0
+    # the user's own runs (a thread's name is its user's: other users' chats of the same name
+    # neither cost a read nor fill the listing's bound); each still checked to be theirs
     listing = agent.harness.runs.iterate(
         agent_id=runtime.agent_id,
         thread_id=thread,
         status=status,
+        user=runtime.user,
         tenant=tenant,
         limit=EARLIER_PAGE,
         max_pages=EARLIER_PAGES,
