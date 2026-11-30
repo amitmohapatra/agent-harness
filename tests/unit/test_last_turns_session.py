@@ -37,15 +37,16 @@ def _turn(run_id: str, **changes: Any) -> SimpleNamespace:
 
 
 class _Runs:
-    """A run store's listing (newest first) and reads; ``down``: every listing fails."""
+    """A run store's listing (newest first; ``user``: that user's runs alone; one page of
+    ``page`` runs) and reads; ``down``: every listing fails."""
 
-    def __init__(self, *turns: SimpleNamespace, down: bool = False) -> None:
-        self.turns, self.down, self.artifacts = turns, down, None
+    def __init__(self, *turns: SimpleNamespace, down: bool = False, page: int = 50) -> None:
+        self.turns, self.down, self.page, self.artifacts = turns, down, page, None
 
-    async def iterate(self, **_: Any) -> Any:
+    async def iterate(self, *, user: str | None = None, **_: Any) -> Any:
         if self.down:
             raise RuntimeError("the run store is down")
-        for turn in self.turns:
+        for turn in [t for t in self.turns if user in (None, t.user_id)][: self.page]:
             yield SimpleNamespace(run_id=turn.run_id, status=turn.status)
 
     async def get(self, run_id: str, *, tenant: str) -> Any:
@@ -98,6 +99,15 @@ async def test_the_last_turn_before_this_one_is_the_one_resumed() -> None:
 async def test_a_last_turn_that_kept_no_session_resumes_none_older(last: Any) -> None:
     older = _turn("older")  # a session that never saw the last turn
     assert await _resumed(_Runs(last, older)) is None
+
+
+async def test_a_page_of_other_users_turns_hides_not_this_users_last_one() -> None:
+    """A chat's name is its user's own: a page of other users' newer turns of a chat named the
+    same does not hide this user's last turn — the listing is this user's runs alone
+    (``user=``). Listed by the name only, their page was all it read: a new session."""
+    others = [_turn(f"bob-{n}", user_id="bob") for n in range(3)]
+    journal = await _resumed(_Runs(*others, _turn("last"), page=3))
+    assert journal is not None and journal.session == "s1"
 
 
 async def test_a_conversation_with_no_earlier_turn_resumes_none() -> None:
