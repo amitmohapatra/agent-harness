@@ -1,0 +1,88 @@
+The briefs of the two build jobs stopped on 30 Nov to save credit. Their unfinished work is on
+the branches named in HANDOFF-2026-11-30.md (-user-list, -idle): not read, checks not run.
+
+
+===== Runs list by user =====
+
+You are a build job in the Trellis stack (Python). Work ONLY in the git worktree `/var/tmp/cons/userf-agent-harness` (repo agent-harness, branch `claude/cool-maxwell-w5avo8-user-list`, at commit 6408e6c). Do not push, do not open PRs, do not touch any other folder except reading. No priced model calls of any kind (no real LLM, no network API).
+
+## Goal
+The built-in tool `list_runs` (file `src/trellis/harness/own_runs.py`, tests `tests/integration/test_list_runs.py`) lists the asking user's own runs. Today it lists ALL runs of the agent (`runs.iterate(agent_id=..., status=...)`), reads each record (`runs.get`) and keeps the user's own (`_whose`), at most 200 reads a call. In a deployment where many users use one agent, the asking user's runs can lie outside the 200 newest of the agent, so the answer is wrong, and every call wastes reads. The run store can now filter by user: the agent-runs SDK (`/home/user/agent-runs/sdk/python/src/trellis/runs/client.py`, already on its main) has `RunsClient.list/iterate(user=..., top_level=...)`; `user` means "the run's `user_id`, or its `on_behalf_of` when it has no `user_id`" (schedules' runs carry `on_behalf_of`).
+
+Two changes, decided (do not redesign):
+
+1. **The harness's store port and in-process store take the same filters.** In `src/trellis/harness/runs.py`: the `RunStore` protocol's `iterate` and the in-process `LocalRuns.iterate` get `user: str | None = None` and `top_level: bool = False`, with the SDK's exact meaning and parameter order (read the SDK and the service: `/home/user/agent-runs`, look for `RUN_USER` in its tables module and `top_level` in its listing). The port check `tests/contract/test_ports.py` must still pass (the SDK client must stay a `RunStore`).
+2. **`list_runs` asks for the user's own runs.** Its listing of this agent's runs becomes `agent_id=<this agent>, user=<runtime.user>, top_level=True`, so a record is read (`runs.get`) only for a run it will show (the page of 10) and not to find out whose it is. Keep a check on each record read that it is the asking tenant's and user's (a privacy guard: one user must never be shown another's run even if a store ignores the filter); do not keep two copies of the same rule.
+3. **Background tasks started in the user's other chats are listed too.** A background task's run record has `agent_id` = the SUB-agent's id, `user_id` = the user, its own thread (`task_...`), `parent_run_id` = the turn that started it, and `metadata[BACKGROUND] = {name, agent: <the starting agent's id>, thread: <the chat>, depth}` (see `src/trellis/harness/background.py`, `owned`, `of_chat`, line ~593-641). So the listing in 2 never reaches them. Add them: runs of this user whose `metadata[BACKGROUND]["agent"]` is the asking agent's id. Constraint: an agent with no sub-agents it can start in the background makes NO extra listing; the call's read bound (`LOOKED * LOOK_PAGES` = 200) still holds in total. Choose between listing per startable sub-agent id with `user=` and one listing by `user=` alone, by counting store calls on a stand-in store for: an agent with no sub-agents; one with 2 sub-agents and 30 foreground sub-agent calls by the user; a user with 300 runs of another agent in the same tenant. Say which you chose and the counts. A background task is shown like any run (how it stands, when it started and ended, how long it worked, what it waits on) plus its task name and that it is a background task; it shows NOTHING that was said in it (no answer text, no arguments, no results) - the tool's rule, already tested, must hold for tasks too.
+
+## Rules (the owner's, all binding)
+- Test first: write each test, see it FAIL for the right reason, then fix. Say in your report which tests failed first and with what message.
+- First read the code that is there; no guessing. Do not fix on assumption: find on a test, then root cause, then fix.
+- No duplicates, no dead code, minimal configuration (no new settings), SOLID. No wording rules (no keyword matching of user text). Never weaken, skip or delete a test; if an existing test must change because behaviour deliberately changed, say exactly which and why.
+- Nothing about memory: `list_runs` gives run facts only, never what was said.
+- No contract change (`/home/user/agent-contracts` is read-only). No change to agent-runs.
+- No model ids in code or commits. Never patch libraries.
+- Never print a whole environment, process arguments or git config. No `env`, `printenv`, `set`, `ps aux`.
+- Do not stop, restart or touch any database or service on this machine. Use only the test suite's own in-process stores.
+
+## How to run things (no virtual env in the worktree; use the shared one)
+- Python: `/home/user/agent-harness/.venv/bin/python`, always with `PYTHONPATH=src` and cwd the worktree. Use `git -C /var/tmp/cons/userf-agent-harness ...` and absolute paths; avoid `cd` inside compound commands (it triggers permission prompts that stall you). Prefer the Read/Edit/Grep tools over shell for files.
+- Tests: `PYTHONPATH=src /home/user/agent-harness/.venv/bin/python -m pytest <files> -q -p no:cacheprovider --basetemp=/var/tmp/cons/userf-bt`
+- Before you report, ALL of these must pass in the worktree (CI runs them; two earlier pushes failed for skipping them):
+  - `/home/user/agent-harness/.venv/bin/ruff check .` and `/home/user/agent-harness/.venv/bin/ruff format --check .`
+  - whole-repo type check: `/home/user/agent-harness/.venv/bin/pyright --pythonpath /home/user/agent-harness/.venv/bin/python` (0 errors; it checks tests too; first run `make typings PY=/home/user/agent-harness/.venv/bin/python` if `typings/` is missing)
+  - `PYTHONPATH=src /home/user/agent-harness/.venv/bin/python scripts/check_docs.py`
+  - `PYTHONPATH=src make test-shards-check PY=/home/user/agent-harness/.venv/bin/python TEST_SHARDS=6`
+  - tests: `tests/integration/test_list_runs.py tests/integration/test_schedule_offered.py tests/unit/test_runs.py tests/contract tests/integration/test_react_golden.py tests/integration/test_graph_harness_tools.py tests/unit/test_import_budget.py tests/unit/test_complexity_budget.py tests/unit/test_docs.py`, every test file that mentions `iterate(` of a run store or `list_runs` (grep for them), and the background-task tests (`grep -l "start_async_task\|BACKGROUND" tests -r`).
+  - coverage of the files you changed at 100% line and branch: `PYTHONPATH=src /home/user/agent-harness/.venv/bin/python -m pytest <the tests above> --cov=trellis.harness --cov-branch --cov-report=term-missing -q -p no:cacheprovider --basetemp=/var/tmp/cons/userf-bt2 | grep -E "own_runs|harness/runs.py|background"` (CI's gate is 100% over the whole suite; a line only your new code has and no test reaches fails it).
+- The matrix docs (`docs/` feature tables, `CHANGELOG.md`) : add one CHANGELOG entry under the unreleased section in the style of its neighbours; update any doc that describes `list_runs` or the run-store port (grep docs for `list_runs` and `iterate`).
+
+## Deliverable
+ONE commit on the branch (amend into one if you make several), message in the style of `git -C /var/tmp/cons/userf-agent-harness log -3`, ending with exactly these two trailer lines:
+
+Co-Authored-By: Claude Fable 5.2 <noreply@anthropic.com>
+Claude-Session: https://claude.ai/code/session_0179mxkMdQUHPYAUajVyojhM
+
+Then report, in under 400 words: the commit hash; what changed in each file; which tests failed first and how; the store-call counts for the three stand-in cases before and after; every check above with its result line as printed; anything you could not verify, said plainly as not verified; anything in the existing code you found wrong but did not change. If any action is denied by a permission check, do not work around it: stop and report it.
+
+
+===== Idle-chat check finding F-67 =====
+
+You are a build job in the Trellis stack (Python). Work ONLY in the git worktree `/var/tmp/cons/idle-agent-harness` (repo agent-harness, branch `claude/cool-maxwell-w5avo8-idle`, at commit 6408e6c). Do not push, do not open PRs, do not write outside that worktree and `/var/tmp/cons/idle-bt*`. No priced model calls of any kind (no real LLM, no network API).
+
+## The finding (F-67), so far only a reading of the code, NOT shown by a test
+`src/trellis/harness/background.py`, `async def idle(...)` (about line 847): to tell whether a user's chat has no turn at work and none waiting for a person, it lists the chat's runs with `runs.iterate(agent_id=..., thread_id=..., tenant=..., limit=IDLE_RUNS, max_pages=1)` where `IDLE_RUNS = 5` and NO status filter, and looks only at those 5 newest started runs. Reading: a turn of the chat that paused (waits for a person) or is still running, with 5 or more later turns started in the same chat, is not among the 5, so the chat is taken as idle and a background task's outcome starts a turn of its own there (`notify`, used at about line 805). The same constant bounds two other listings (`successor`, about line 726-740, and a PAUSED listing at about line 1030): check each the same way.
+
+Run stores list newest STARTED first (`created_at`, then `run_id`, descending): both the in-process store (`src/trellis/harness/runs.py`, `LocalRuns.iterate`) and the agent-runs service.
+
+## What to do, in this order
+1. **Show it on a test first.** Read the code and the existing background-task tests (`grep -rl "start_async_task\|background" tests`). Write a test at the level of behaviour a user would see (a chat where an earlier turn still waits for a person or is still at work, six later turns ended, then a background task of that chat ends: what happens in the chat?), on the in-process store, scripted model, as the neighbouring tests do. See it FAIL and say with what. If the reading is wrong (the case cannot occur, or the behaviour is right for another reason), STOP and report that with the evidence: no fix.
+2. **Root cause, then the fix at the owner of the fact.** Likely shape (verify, do not assume): list by the open statuses (`status=` QUEUED, RUNNING, PAUSED: see how `src/trellis/harness/own_runs.py` names them, `OPEN`) so only open runs are listed, however many ended turns came later; one place decides "which runs of a chat are open". No new setting. No duplicate of a rule that exists elsewhere: if another function already answers "is a turn of this chat open", use it.
+3. Check `successor` and the PAUSED listing for the same fault with a test each; fix only what a test shows.
+
+## Rules (the owner's, all binding)
+- Test first: each test seen FAILING for the right reason before the fix. Never weaken, skip or delete a test.
+- No duplicates, no dead code, minimal configuration, SOLID. No wording rules. No contract change (`/home/user/agent-contracts` read-only), no change to agent-runs, nothing about memory.
+- No model ids in code or commits. Never patch libraries.
+- Never print a whole environment, process arguments or git config (no `env`, `printenv`, `set`, `ps aux`).
+- Do not stop, restart or touch any database or service on this machine.
+
+## How to run things (no virtual env in the worktree; use the shared one)
+- Python: `/home/user/agent-harness/.venv/bin/python`, with `PYTHONPATH=src`, cwd the worktree. Use `git -C /var/tmp/cons/idle-agent-harness ...` and absolute paths; avoid `cd` inside compound commands (it triggers permission prompts that stall you). Prefer the Read/Edit/Grep tools over shell for files.
+- Tests: `PYTHONPATH=src /home/user/agent-harness/.venv/bin/python -m pytest <files> -q -p no:cacheprovider --basetemp=/var/tmp/cons/idle-bt`
+- Before you report, ALL of these must pass in the worktree (CI runs them):
+  - `/home/user/agent-harness/.venv/bin/ruff check .` and `/home/user/agent-harness/.venv/bin/ruff format --check .`
+  - whole-repo type check: `/home/user/agent-harness/.venv/bin/pyright --pythonpath /home/user/agent-harness/.venv/bin/python` (0 errors; it checks tests too; run `make typings PY=/home/user/agent-harness/.venv/bin/python` first if `typings/` is missing)
+  - `PYTHONPATH=src /home/user/agent-harness/.venv/bin/python scripts/check_docs.py`
+  - `PYTHONPATH=src make test-shards-check PY=/home/user/agent-harness/.venv/bin/python TEST_SHARDS=6`
+  - every test file that mentions background tasks or `idle` (grep), plus `tests/unit/test_import_budget.py tests/unit/test_complexity_budget.py tests/unit/test_docs.py`
+  - coverage of `src/trellis/harness/background.py` at 100% line and branch over those tests plus the whole of `tests/integration` files that import background (`--cov=trellis.harness --cov-branch --cov-report=term-missing`, grep the line for `background`); CI's gate is 100% over the whole suite, so a new line no test reaches fails it.
+- One CHANGELOG entry under the unreleased section in the style of its neighbours, if behaviour changed.
+
+## Deliverable
+ONE commit on the branch, message in the style of `git -C /var/tmp/cons/idle-agent-harness log -3`, ending with exactly these two trailer lines:
+
+Co-Authored-By: Claude Fable 5.2 <noreply@anthropic.com>
+Claude-Session: https://claude.ai/code/session_0179mxkMdQUHPYAUajVyojhM
+
+Then report, in under 350 words: the commit hash (or "no fix: the reading is wrong" with evidence); what a user saw before and sees now; which tests failed first and with what message; what changed in each file; every check above with its result line as printed; anything not verified, said plainly; anything else found wrong but not changed. If any action is denied by a permission check, do not work around it: stop and report it.
