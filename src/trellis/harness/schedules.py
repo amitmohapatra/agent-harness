@@ -16,7 +16,11 @@ built-in tools every adapter gets while the run store can schedule (off: ``witho
   once: the next runs are quiet until it stops holding (:data:`REPORTED`, in the schedule's
   metadata). ``once=True`` deletes the schedule after its run, switched off while that run
   works or waits (its cron names no year: the store's next fire of it is the same minute next
-  year).
+  year). A one-time run with a condition ("tell me when it is done") that answers
+  ``NO_REPORT`` does not spend it: it is checked again, the least time between runs on
+  (:func:`limits`), until the condition holds (reported, then it ends) or its end
+  (``end_at``, else the days untouched before asking): the run whose next check would fall
+  there is told it is the last (:data:`LAST_CHECK`) and says what it found.
 * The user's zone: the one the model names, else the one their app sends
   (``forwardedProps.timezone``, ``frontend.py``), else UTC. Every run reads the time now in
   it in ``schedule_task``'s description (:func:`now_said`), so "tomorrow at 9" has a date;
@@ -127,6 +131,12 @@ EXPIRING: Final = (
     "schedule: saying so keeps it (it resumes), or they can cancel it. Ask even if there is "
     "nothing to report."
 )
+#: What the last run of a one-time check with a condition is told (its next check would fall
+#: at or after its end): never silence, its model's words.
+LAST_CHECK: Final = (
+    "This is the last check of this schedule. If the condition does not hold, do not reply "
+    f"{NO_REPORT}: say what you found and that it will not be checked again."
+)
 #: The tools' names.
 SCHEDULE_TOOLS: Final = ("schedule_task", "list_schedules", "update_schedule", "cancel_schedule")
 #: Occurrences measured to find a cron's shortest interval (as agent-runs measures its floor).
@@ -236,6 +246,20 @@ class Fired:
     unapproved: str = UNATTENDED[1]
     #: its run before this one, when that one waited on a person (:data:`WAITS`)
     waits: str | None = None
+    #: whether this run is the last check of a one-time condition (:func:`_last_check`)
+    last: bool = False
+    #: the tick that fired this run (the fire's ``fire_time``): a next check comes after it
+    fired_at: datetime | None = None
+
+    @property
+    def rechecks(self) -> bool:
+        """Whether it is a one-time check with a condition: checked again until it holds."""
+        return self.once and self.condition is not None
+
+    def not_yet(self, *, ran: bool) -> bool:
+        """Whether this run of a one-time check found its condition not holding, and it is
+        checked again: it ran, answered NO_REPORT, and was not its last check."""
+        return self.rechecks and ran and self.met is False and not self.last
 
     @classmethod
     def of(cls, metadata: dict[str, Any]) -> Fired | None:
@@ -256,7 +280,14 @@ class Fired:
             report=str(metadata.get(REPORT) or REPORTS[0]),
             unapproved=str(metadata.get(UNAPPROVED) or UNATTENDED[1]),
             waits=metadata.get(WAITS) if isinstance(metadata.get(WAITS), str) else None,
+            fired_at=_instant(metadata.get("fire_time")),
         )
+
+
+def _instant(given: Any) -> datetime | None:
+    """An ISO 8601 instant in metadata (the firing's own ``fire_time``), else ``None``."""
+    at = datetime.fromisoformat(given) if isinstance(given, str) else None
+    return at if at is None or at.utcoffset() is not None else at.replace(tzinfo=UTC)
 
 
 # --------------------------------------------------------------------------- the user's time
@@ -302,7 +333,8 @@ def _quiet(fired: Fired, answer: Any) -> bool:
 
 
 async def ended(agent: Agent, runtime: Runtime, result: Result) -> None:
-    """After a fired run ended: a ``once`` schedule is deleted; a condition's state is kept
+    """After a fired run ended: a ``once`` schedule is deleted (one with a condition not met
+    yet moves to its next check, :func:`_next_check`); a condition's state is kept
     when it changed; a success clears the failures in a row. A failure is logged: the run's
     own result stands."""
     fired = runtime.scheduled
@@ -316,7 +348,9 @@ async def ended(agent: Agent, runtime: Runtime, result: Result) -> None:
     kept, change = ({WAITS: runtime.run_id}, {}) if waits else _after(fired, ran=ran)
     told = fired.report == REPORTS[2] and fired.condition is not None and bool(fired.met)
     try:
-        if (fired.once and ran) or told:  # done: a failed one-time run stays, paused
+        if fired.not_yet(ran=ran):  # "tell me when": checked again (its run switched it off)
+            await _check_again(runtime, fired, kept, change)
+        elif (fired.once and ran) or told:  # done: a failed one-time run stays, paused
             await store.delete(fired.schedule_id, tenant=runtime.tenant)
         elif kept or change:
             await store.update(
@@ -447,8 +481,10 @@ async def stale(runtime: Runtime) -> str | None:
     (``TRELLIS_SCHEDULE_EXPIRE_DAYS``) is paused until they keep it, and this run asks them, in
     its model's words and their language (handoff 2.6), after doing its task
     (:func:`expiring`): the user keeps it in chat (``update_schedule``, which renews it) or
-    cancels it. A one-time schedule's run switches it off: nothing fires it again. What a run
-    that does nothing else answers (:func:`_unanswered`), else ``None``."""
+    cancels it. A one-time schedule's run switches it off: nothing fires it again (one with a
+    condition is switched on again by its end when not met: its last check is told so instead
+    of asking to be kept, :func:`_last_check`). What a run that does nothing else answers
+    (:func:`_unanswered`), else ``None``."""
     fired = runtime.scheduled
     if fired is None:
         return None
@@ -458,8 +494,13 @@ async def stale(runtime: Runtime) -> str | None:
             await runtime.agent.harness.runs.schedules.update(
                 fired.schedule_id, ScheduleUpdate(enabled=False), tenant=runtime.tenant
             )
-    if said is not None or fired.touched is None:
+    if said is not None:
         return said
+    if fired.rechecks:
+        fired.last = await _last_check(runtime, fired)
+        return None
+    if fired.touched is None:
+        return None
     days = int((await limits(runtime)).expire_days or 0)
     if datetime.now(UTC) - fired.touched < timedelta(days=days):
         return None
@@ -472,12 +513,63 @@ async def stale(runtime: Runtime) -> str | None:
 
 
 def expiring(runtime: Runtime, input: Any) -> Any:
-    """A fired run's input, with the question :func:`stale` leaves to its model: after the
-    task, ask whether the user still needs the schedule, in their language."""
+    """A fired run's input, with what :func:`stale` leaves to its model: after the task, ask
+    whether the user still needs the schedule, in their language; or, its last check, say
+    what it found even when the condition does not hold."""
     fired = runtime.scheduled
-    if fired is None or not fired.expiring or not isinstance(input, str):
+    if fired is None or not isinstance(input, str):
         return input
-    return f"{input}\n\n{EXPIRING}"
+    if fired.last:
+        return f"{input}\n\n{LAST_CHECK}"
+    return f"{input}\n\n{EXPIRING}" if fired.expiring else input
+
+
+async def _next_check(
+    runtime: Runtime, zone: str, start: datetime | None = None
+) -> tuple[str, str, str]:
+    """A one-time check's next one: the least time between runs on (:func:`limits`, never
+    under a minute), as ``in_minutes`` makes it (:func:`_in_minutes`)."""
+    pace = max(float((await limits(runtime)).min_interval or 0), MINUTE)
+    timed = _in_minutes(pace / MINUTE, zone, start)
+    assert not isinstance(timed, str)  # a pace is less than a year
+    return timed
+
+
+async def _check_again(
+    runtime: Runtime, fired: Fired, kept: dict[str, Any], change: dict[str, Any]
+) -> None:
+    """A one-time check whose condition does not hold yet, moved to its next check and on
+    again, with what its run's end changes besides (:func:`_after`)."""
+    cadence, _, zone = await _next_check(runtime, fired.zone or "UTC", _from(fired))
+    change = {**change, "cadence": cadence, "timezone": zone, "enabled": True}
+    await runtime.agent.harness.runs.schedules.update(
+        fired.schedule_id, ScheduleUpdate(metadata=kept, **change), tenant=runtime.tenant
+    )
+
+
+def _from(fired: Fired) -> datetime:
+    """When a one-time check's next one is counted from: now, or its own tick when that is
+    later (never the tick it fired for again)."""
+    now = datetime.now(UTC)
+    return max(now, fired.fired_at) if fired.fired_at is not None else now
+
+
+async def _last_check(runtime: Runtime, fired: Fired) -> bool:
+    """Whether a one-time check's next one would fall at or after its end: its ``end_at``,
+    else the days it may run untouched (``TRELLIS_SCHEDULE_EXPIRE_DAYS``)."""
+    schedule = await runtime.agent.harness.runs.schedules.get(
+        fired.schedule_id, tenant=runtime.tenant
+    )
+    if schedule is None:
+        return False
+    held = await limits(runtime)
+    # its next check, a minute on for the whole minute it is rounded up to
+    pace = max(float(held.min_interval or 0), MINUTE) + MINUTE
+    nxt = _from(fired) + timedelta(seconds=pace)
+    ends = [getattr(schedule, "end_at", None)]
+    if fired.touched is not None:
+        ends.append(fired.touched + timedelta(days=int(held.expire_days or 0)))
+    return any(end is not None and nxt >= end for end in ends)
 
 
 def _now() -> str:
@@ -722,7 +814,7 @@ async def _schedule_task(args: dict[str, Any]) -> Any:
         made = await agent.harness.runs.schedules.create(spec)
     except (ValueError, ValidationError, ConflictError) as exc:
         return _refusal(exc, "That schedule was refused")
-    return f"Scheduled {made.schedule_id}: {_described(made)}{counted}"
+    return f"Scheduled {made.schedule_id}: {_described(made)}{counted}{_again_said(made, held)}"
 
 
 async def _settled(
@@ -763,6 +855,25 @@ async def _settled(
     kept = {k: metadata[k] for k in (ALLOWED, UNAPPROVED) if k in metadata}
     update["metadata"] = {**update["metadata"], **kept}
     return when, await _changed(runtime, open_["twin"], update)
+
+
+def _again_said(made: Schedule, held: ScheduleLimits) -> str:
+    """What a one-time check with a condition does when its condition does not hold yet: it
+    is checked again, until it holds or its end; ``""`` for any other schedule."""
+    about = made.metadata[TASK]
+    if not (about.get("once") and about.get("condition")):
+        return ""
+    pace = max(float(held.min_interval or 0), MINUTE)
+    ends = getattr(made, "end_at", None)
+    until = (
+        f"until it ends, {_ends_said(ends, made.timezone)}"
+        if ends is not None
+        else f"for {int(held.expire_days or 0)} days"
+    )
+    return (
+        f" If it does not hold then, it is checked again every {_every(pace)} until it holds "
+        f"(then reported once, and it ends), at most {until}; the last check says what it found."
+    )
 
 
 def _in_minutes(
