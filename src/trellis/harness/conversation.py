@@ -52,9 +52,10 @@ from trellis.harness.line import Here
 
 if TYPE_CHECKING:
     from trellis.contracts import RunRecord
+    from trellis.harness.agent import Agent
     from trellis.harness.line import Cache, Line
     from trellis.harness.runtime import Runtime
-    from trellis.runs import ResolutionEntry
+    from trellis.runs import ResolutionEntry, RunSummary
 
 log = logging.getLogger("trellis.harness")
 
@@ -459,42 +460,71 @@ async def _asked(
     the replay holds: a failed turn older than it is not said), or the conversation's start,
     at most :data:`EARLIER_PAGES` pages; and whether older ones may be past them. Only the endings
     that are turns are listed: the messages sent after this one, waiting their turn, never
-    are. Each ended run is read once (``Agent.earlier_turns``)."""
+    are. Each ended run is read once (``Agent.earlier_turns``), those of a batch of the listing
+    together (:func:`_batches`): a server that has read none of them (after a restart, another
+    replica) waits for a few rounds of reads, not for one read per earlier turn in sequence."""
     agent, tenant = runtime.agent, runtime.tenant
     found: list[Turn] = []
     spent = listed = 0
-    async for summary in agent.harness.runs.iterate(
+    listing = agent.harness.runs.iterate(
         agent_id=runtime.agent_id,
         thread_id=thread,
         status=status,
         tenant=tenant,
         limit=EARLIER_PAGE,
         max_pages=EARLIER_PAGES,
-    ):
-        listed += 1
-        turn = agent.earlier_turns.get(summary.run_id)
-        if turn is None:
-            record = await agent.harness.runs.get(summary.run_id, tenant=tenant)
-            if record is None:
+    )
+    async for batch in _batches(listing):
+        listed += len(batch)
+        for turn in await asyncio.gather(*(_turn(agent, s.run_id, tenant) for s in batch)):
+            if turn is None:
                 continue
-            turn = agent.earlier_turns[record.run_id] = Turn(
-                run_id=record.run_id,
-                created_at=record.created_at,
-                status=record.status,
-                user=record.user_id,
-                child=not a_turn(record),
-                input=record.input,
-                output=record.output,
-                steered_into=record.metadata.get(STEERED_INTO),
-            )
-        if turn.user == runtime.user and not turn.child and turn.run_id != runtime.run_id:
-            if since is not None and turn.created_at < since:
-                return found, True
-            found.append(turn)
-            spent += _tokens(_text(turn))
-            if spent > budget:
-                return found, True
+            if turn.user == runtime.user and not turn.child and turn.run_id != runtime.run_id:
+                if since is not None and turn.created_at < since:
+                    return found, True
+                found.append(turn)
+                spent += _tokens(_text(turn))
+                if spent > budget:
+                    return found, True
     return found, listed >= EARLIER_PAGE * EARLIER_PAGES
+
+
+async def _batches(listing: AsyncIterator[RunSummary]) -> AsyncIterator[list[RunSummary]]:
+    """``listing`` in batches: one run, then each batch twice the one before — so the reads
+    of the runs past the replay's budget are at most about as many as those within it — none
+    past the end of a listing page (:data:`EARLIER_PAGE`), so taking a batch lists no page the
+    turns before it would not."""
+    batch: list[RunSummary] = []
+    size = taken = 1
+    async for summary in listing:
+        batch.append(summary)
+        if len(batch) == size or taken % EARLIER_PAGE == 0:
+            yield batch
+            batch, size = [], min(size * 2, EARLIER_PAGE)
+        taken += 1
+    if batch:
+        yield batch
+
+
+async def _turn(agent: Agent, run_id: str, tenant: str) -> Turn | None:
+    """Run ``run_id`` as an earlier turn, read once (``Agent.earlier_turns``); ``None``: the
+    store holds it no more."""
+    turn = agent.earlier_turns.get(run_id)
+    if turn is None:
+        record = await agent.harness.runs.get(run_id, tenant=tenant)
+        if record is None:
+            return None
+        turn = agent.earlier_turns[record.run_id] = Turn(
+            run_id=record.run_id,
+            created_at=record.created_at,
+            status=record.status,
+            user=record.user_id,
+            child=not a_turn(record),
+            input=record.input,
+            output=record.output,
+            steered_into=record.metadata.get(STEERED_INTO),
+        )
+    return turn
 
 
 def _text(turn: Turn) -> list[Said]:
