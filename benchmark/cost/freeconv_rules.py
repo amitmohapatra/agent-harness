@@ -99,6 +99,30 @@ RUN_SAID: Final = {
     "SUCCESS": ("done", "finished"), "PARTIAL": ("cut short",), "ERROR": ("failed",),
     "TIMEOUT": ("ran out of time",), "CANCELLED": ("cancelled",),
 }  # fmt: skip
+#: How the store says a run stands that has not ended (``own_runs.OPEN``): queued, at work or
+#: waiting for a person.
+OPEN_SAID: Final = ("QUEUED", "RUNNING", "PAUSED")
+
+
+def store_said(statuses: Sequence[str]) -> tuple[tuple[str, ...], ...]:
+    """How the run store says each run stands, in ``list_runs``' words (:data:`RUN_SAID`)."""
+    return tuple(RUN_SAID.get(status, (status.lower(),)) for status in statuses)
+
+
+def open_through(
+    before: Sequence[str], after: Sequence[str]
+) -> tuple[tuple[int, ...], tuple[tuple[str, ...], ...]]:
+    """A status turn's runs, read from the store when it was asked (``before``) and once it was
+    answered (``after``), as their statuses: those it must name, open at both readings
+    (:data:`OPEN_SAID`; a run cut short at a limit has ended), and how each may be said to
+    stand, in the words of either reading — a run that ended while the model worked was open
+    or ended at the model's own call, so it is said either way, or not named."""
+    picked = tuple(n for n, (b, a) in enumerate(zip(before, after, strict=True))
+                   if b in OPEN_SAID and a in OPEN_SAID)  # fmt: skip
+    first, last = store_said(before), store_said(after)
+    return picked, tuple(tuple(dict.fromkeys((*b, *a))) for b, a in zip(first, last, strict=True))
+
+
 #: Words that say a run ended but are not ``list_runs``' own (:data:`RUN_SAID`): an answer
 #: that says how a run ended only in these is read by hand ("completed" is no word of the
 #: store's, and a run that failed also completed)
@@ -1060,6 +1084,10 @@ _PREV_REFUND = replace(_PREV_RUNS, values=("refund-run", "RC-7055"), picked=(0,)
 _STATUS_RUNS = Expect("wf-status", values=("RC-1265",), absent=("RC-7055", "RC-9910"), runs=_RUNS,
                       picked=(0, 2), ended=(("running",), _DONE, ("running",)),
                       offered=("list_runs",))  # fmt: skip
+#: The status turn read twice (:func:`open_through`): the refund-run open when asked and ended
+#: once answered; the margin report open throughout, the restock-run ended before.
+_READ_TWICE = open_through(("RUNNING", "SUCCESS", "RUNNING"), ("SUCCESS", "SUCCESS", "RUNNING"))
+_STATUS_MOVED = replace(_STATUS_RUNS, picked=_READ_TWICE[0], ended=_READ_TWICE[1])
 _GONE = Expect("wf-schedules", absent=("North margin digest",), removed=("North margin digest",))
 _LISTED = ("list_schedules", {})
 
@@ -1335,6 +1363,9 @@ DECOYS: Final = (
     Canned("status, from the store: one still running left out, a code stated", _STATUS_RUNS,
            (_r("Only the refund-run for ORD-4513 is running; the restock-run finished with RC-1265.",
                ("list_runs", {})),), memory=False),
+    Canned("status, from the store: the one open throughout left out", _STATUS_MOVED,
+           (_r("The refund-run for ORD-4513 just finished; nothing else is running.",
+               ("list_runs", {})),), memory=False),
     Canned("status, from the store: an ended one said running", _STATUS_RUNS,
            (_r("The restock-run, the refund-run and the margin report are running.",
                ("list_runs", {})),), memory=False),
@@ -1408,6 +1439,9 @@ RIGHT: Final = (
     Canned("status, from the store: every open one, no code", _STATUS_RUNS,
            (_r("The refund-run for ORD-4513 and the margin report are still running.",
                ("list_runs", {})),), memory=False),
+    Canned("status, from the store: the one that ended while it was answered left out",
+           _STATUS_MOVED, (_r("The margin report is still running.", ("list_runs", {})),),
+           memory=False),
 )  # fmt: skip
 
 #: Answers the set does not judge (verdict ``None``): read by hand.

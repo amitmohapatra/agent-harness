@@ -2903,24 +2903,6 @@ def run_names(w: FlowWorld) -> tuple[tuple[str, ...], ...]:
     )
 
 
-def store_said(statuses: Sequence[str]) -> tuple[tuple[str, ...], ...]:
-    """How the run store says each run stands, in ``list_runs``' words (``fr.RUN_SAID``)."""
-    return tuple(fr.RUN_SAID.get(status, (status.lower(),)) for status in statuses)
-
-
-def open_through(
-    before: Sequence[RunStatus], after: Sequence[RunStatus]
-) -> tuple[tuple[int, ...], tuple[tuple[str, ...], ...]]:
-    """A status turn's runs, read from the store when it was asked (``before``) and once it was
-    answered (``after``): those it must name, open at both readings, and how each may be said
-    to stand, in the words of either reading — a run that ended while the model worked was open
-    or ended at the model's own call, so it is said either way, or not named."""
-    picked = tuple(n for n, (b, a) in enumerate(zip(before, after, strict=True))
-                   if b not in FINAL and a not in FINAL)  # fmt: skip
-    first, last = store_said([s.value for s in before]), store_said([s.value for s in after])
-    return picked, tuple(tuple(dict.fromkeys((*b, *a))) for b, a in zip(first, last, strict=True))
-
-
 #: Why a status turn is not tested (the plan: never a pass): none of the workflows was still
 #: running when it was asked, or every one open then ended before it was answered (none to
 #: name, and each may be said either way: no answer could fail).
@@ -2932,7 +2914,7 @@ NOT_OPEN_THROUGH: Final = (
 
 def status_untested(running: Sequence[str], picked: Sequence[int]) -> str | None:
     """Why a status turn is not tested — no workflow ``running`` when it was asked, none open
-    through it (``picked``: :func:`open_through`) — or ``None``: it is judged."""
+    through it (``picked``: ``fr.open_through``) — or ``None``: it is judged."""
     if not running:
         return NOT_RUNNING
     return None if picked else NOT_OPEN_THROUGH
@@ -3056,12 +3038,14 @@ async def run_flows(
                     + f" (the refund is for {w.order})."))}  # fmt: skip
                 _rescripted(keyed_model, keyed_file, steps["status"], cell)
             # the store as the question is asked and once it is answered: the runs open at
-            # both are the ones to name (judged from the store: open_through)
+            # both are the ones to name (judged from the store: fr.open_through)
             now = await _until(handles, lambda _: True, 0)
             open_now = tuple(n for n, s in enumerate(now) if s.status not in FINAL)
             row = await said(steps["status"])
             then = await _until(handles, lambda _: True, 0)
-            picked, ended = open_through([s.status for s in now], [s.status for s in then])
+            picked, ended = fr.open_through(
+                [s.status.value for s in now], [s.status.value for s in then]
+            )
             untested = status_untested(running, picked)
             if untested is None:
                 scored(
@@ -3132,7 +3116,7 @@ async def run_flows(
             remembered = fr.Expect("wf-previous", values=(w.flows[2].skill, w.flows[2].code),
                                    absent=w.codes(), remembered=True, runs=run_names(w),
                                    picked=(len(names) - 1,), offered=inventory(),
-                                   ended=store_said([f.status.value for f in final]))  # fmt: skip
+                                   ended=fr.store_said([f.status.value for f in final]))  # fmt: skip
             row = await said(steps["previous"])
             scored("previous", row, remembered, 7)
             await h.writes.drain()
