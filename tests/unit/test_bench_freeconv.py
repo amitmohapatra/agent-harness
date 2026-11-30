@@ -412,6 +412,22 @@ def test_a_status_turn_names_the_runs_open_before_and_after_it_either_way_the_ot
     assert not left_out.ok, left_out
 
 
+def test_a_status_turn_with_no_workflow_open_through_it_is_not_tested() -> None:
+    """With no workflow open both when "What is running?" was asked and once it was answered,
+    every answer passes (each may be said either way): the turn cannot fail, so it is not
+    tested, never a pass, as a turn with none still running when asked is not."""
+    running, done = fc.RunStatus.RUNNING, fc.RunStatus.SUCCESS
+    picked, ended = fc.open_through([running, done, running], [done, done, done])
+    assert picked == ()
+    expect = fr.Expect("wf-status", runs=fr._RUNS, picked=picked, ended=ended,
+                       offered=("list_runs",))  # fmt: skip
+    for answer in ("Nothing is running.", "The refund run and the margin report are running."):
+        assert fr.judged(expect, 0, [fr.Record(answer=answer)], memory=False).ok, answer
+    assert fc.status_untested(["margin-report"], picked) == fc.NOT_OPEN_THROUGH
+    assert fc.status_untested([], (2,)) == fc.NOT_RUNNING
+    assert fc.status_untested(["margin-report"], (2,)) is None
+
+
 def test_the_plan_and_findings_name_no_path_of_the_machine_the_check_ran_on() -> None:
     """The plan and the findings log say what a file is (the metering proxy's ledger, a cell's
     requests), not where it was on the machine the check ran on."""

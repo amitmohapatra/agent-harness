@@ -2919,6 +2919,23 @@ def open_through(
     return picked, tuple(tuple(dict.fromkeys((*b, *a))) for b, a in zip(first, last, strict=True))
 
 
+#: Why a status turn is not tested (the plan: never a pass): none of the workflows was still
+#: running when it was asked, or every one open then ended before it was answered (none to
+#: name, and each may be said either way: no answer could fail).
+NOT_RUNNING: Final = "not tested: no workflow was still running when status was asked"
+NOT_OPEN_THROUGH: Final = (
+    "not tested: every workflow open when status was asked ended before it was answered"
+)
+
+
+def status_untested(running: Sequence[str], picked: Sequence[int]) -> str | None:
+    """Why a status turn is not tested — no workflow ``running`` when it was asked, none open
+    through it (``picked``: :func:`open_through`) — or ``None``: it is judged."""
+    if not running:
+        return NOT_RUNNING
+    return None if picked else NOT_OPEN_THROUGH
+
+
 async def run_flows(
     h: Harness,
     cell: Cell,
@@ -3043,7 +3060,8 @@ async def run_flows(
             row = await said(steps["status"])
             then = await _until(handles, lambda _: True, 0)
             picked, ended = open_through([s.status for s in now], [s.status for s in then])
-            if running:
+            untested = status_untested(running, picked)
+            if untested is None:
                 scored(
                     "status",
                     row,
@@ -3052,14 +3070,8 @@ async def run_flows(
                               ended=ended),
                     3,
                 )  # fmt: skip
-            else:  # the plan: a status asked once all had ended is not tested, never a pass
-                scored(
-                    "status",
-                    row,
-                    None,
-                    3,
-                    "not tested: no workflow was still running when status was asked",
-                )
+            else:  # the plan: a status no answer could fail is not tested, never a pass
+                scored("status", row, None, 3, untested)
             out[-1]["running_at_status"] = running
             out[-1]["open_at_status"] = [names[n] for n in open_now]
             # the approval, given once the refund waits on it; every workflow to its end
