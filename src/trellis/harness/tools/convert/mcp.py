@@ -33,10 +33,8 @@ from mcp.server.lowlevel import Server
 from trellis.harness.runtime import Paused, current
 from trellis.harness.tools import bridge, results
 from trellis.harness.tools.base import Tool
-from trellis.harness.tools.convert import NOT_RUN, SERVER
+from trellis.harness.tools.convert import NOT_RUN, SERVER, WAITING
 
-#: What the agent is told about a call that paused the run.
-WAITING: Final = "Waiting for a person's approval."
 #: Where the server answers, under its origin.
 PATH: Final = "/mcp"
 #: How long the server waits for its socket at the start of an attempt, at most.

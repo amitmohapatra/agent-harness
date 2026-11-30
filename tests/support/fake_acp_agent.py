@@ -147,7 +147,7 @@ MODES = {
     "auto": (False, "auto"),
     "yolo": (False, "yolo"),
 }
-#: What a harness call that paused the run returns (``tools.convert.mcp.WAITING``).
+#: What a harness call that paused the run returns (``tools.convert.WAITING``).
 WAITING = "Waiting for a person's approval."
 #: What a harness call the run's end cut short returns (``tools.convert.mcp.STOPPED``), and
 #: the words of a resumed prompt that tell the model to make such a call again

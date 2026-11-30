@@ -45,8 +45,8 @@ from trellis.harness.governance.catalog import Rule
 from trellis.harness.journal import content_key
 from trellis.harness.sandbox import DELIVERS_HERE
 from trellis.harness.tools.base import Tool
-from trellis.harness.tools.convert import NOT_RUN
-from trellis.harness.tools.convert.claude import WAITING, _schema
+from trellis.harness.tools.convert import NOT_RUN, WAITING
+from trellis.harness.tools.convert.claude import _schema
 
 #: These tests are about what a write does once it runs, not whether it asks.
 #: Claude Code runs its shell in a folder of this machine: the tests' deployment allows it

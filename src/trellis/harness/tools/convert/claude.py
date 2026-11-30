@@ -41,14 +41,11 @@ from trellis.harness.runtime import Paused, current
 from trellis.harness.tools import bridge, results
 from trellis.harness.tools.base import Tool
 from trellis.harness.tools.convert import MCP_PREFIX as PREFIX
-from trellis.harness.tools.convert import SERVER
+from trellis.harness.tools.convert import SERVER, WAITING
 
 #: The server config's key (the CLI's ``--mcp-config``, which the SDK passes on with all but the
 #: server's instance) that loads its tools from the first step instead of deferring them.
 ALWAYS_LOAD: Final = "alwaysLoad"
-#: What the CLI is told about a call that paused the run (a harness tool's, or a built-in's
-#: the permission check asked a person about).
-WAITING: Final = "Waiting for a person's approval."
 #: What the CLI is told about a call the process's own end stopped (the attempt ends with it).
 STOPPED: Final = "The worker running this call stopped before it finished; it did not complete."
 

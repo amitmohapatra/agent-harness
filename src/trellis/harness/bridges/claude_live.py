@@ -276,7 +276,7 @@ class Background(Kept):
         """Whether a relayed request was answered that its run pauses on it — the adapter's
         hook (its ``stopReason``), its permission check (its message), a harness tool (its
         result)."""
-        from trellis.harness.tools.convert.claude import WAITING
+        from trellis.harness.tools.convert import WAITING
 
         if not isinstance(answer, dict):
             return getattr(answer, "message", None) == WAITING
