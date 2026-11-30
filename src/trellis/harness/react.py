@@ -212,15 +212,13 @@ def _middleware(
         context_window=context_window,
         system_prompt=system_prompt,
     )
-    from langchain.agents.middleware import ContextEditingMiddleware
-
     from trellis.harness import automatic
     from trellis.harness import middleware as ours
 
     window = context_window
     clearing = (
         [
-            ContextEditingMiddleware(
+            ours.SentEditing(
                 edits=[
                     ours.ThisTurnsResults(
                         trigger=int(CLEAR_AT * window),
@@ -229,7 +227,9 @@ def _middleware(
                         exclude_tools=(ours.READ_FILE,),
                         placeholder=CLEARED,
                     )
-                ]
+                ],
+                # what it counts: with a summarization after it, its summary in its place
+                summarized=summarization is not None,
             )
         ]
         if window is not None

@@ -21,6 +21,20 @@ another server's follow-up went past leaves it, and resumes the session as the r
 it (Claude) or starts a new one, given the task's turns (Kimi, whose sessions stay on their own
 machine).
 
+### Fixed: on ReAct with a backend, a turn's results are cleared only past half of what the model is sent
+
+On `ReAct(..., backend=...)` with a known window (Deep Agents' summarization on), every turn
+after the first summary had its older tool results cleared (all but the last 3, until a tenth
+of the window was freed), however small the request: `ThisTurnsResults`, LangChain's
+`ContextEditingMiddleware`'s edit in `ReAct`, clears past half the window, and it counted the
+graph's state, the turns Deep Agents summarized too (it keeps them there and sends its summary
+in their place; it summarizes at 85% of the window, keeping a tenth). The clearing now
+counts and edits what the model is sent, the summary in the place of the messages it
+summarized (`middleware._summarized`, as `FitWindow` counts it), every message then put back
+where it was (`middleware.SentEditing`, LangChain's middleware with that one change, still
+named `ContextEditingMiddleware`). Plain `ReAct` and a graph of your own with `middleware()`
+(its summarization runs before the clearing) are unchanged.
+
 ### Fixed: on ReAct with a backend, a todo list whose call was summarized is said again
 
 On `ReAct(..., backend=...)` (Deep Agents' summarization on), once the turn that wrote the todo
