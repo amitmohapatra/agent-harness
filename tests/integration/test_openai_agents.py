@@ -262,11 +262,6 @@ async def test_a_rejected_call_made_again_later_in_the_run_is_asked_again(
     assert done == ["o1"] and len(model.inputs) == len(plan) + 1
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason="known gap: the SDK's gate asks governance (bridge.asks_first) before the bridge's "
-    "refusals (_refused: arguments that do not fit, the budget, a feature the run is without)",
-)
 async def test_a_held_call_the_bridge_refuses_asks_nobody(harness: Harness) -> None:
     """A call whose arguments do not fit its tool is refused before anything decides it — the
     model reads what to fix — as on every other adapter: nobody is asked about it."""
@@ -275,6 +270,22 @@ async def test_a_held_call_the_bridge_refuses_asks_nobody(harness: Harness) -> N
     result = await agent.run("ship", user="u1")
     assert result.status is RunStatus.SUCCESS and result.interrupt is None
     assert done == [] and "order" in outputs(model)[0]
+
+
+async def test_a_held_call_past_the_runs_budget_asks_nobody() -> None:
+    """The reply that made a write spent the run's budget: the call is refused for it, and
+    the run ends at its budget, as on every other adapter — nobody is asked to approve a call
+    that will not run."""
+    model = ScriptedModel(
+        [("ship", {"order": "o1"}), "done"], usage=Usage(input_tokens=50, output_tokens=10)
+    )
+    async with Harness(config=Settings()) as h:
+        agent = arm(
+            h.wrap(Agent(name="s", model=model), id="s", budget=Budget(max_tokens=10)), [ship]
+        )
+        result = await agent.run("ship o1", user="u1")
+    assert result.interrupt is None and done == [], result
+    assert result.error is not None and result.error.code == budget.BUDGET_EXCEEDED
 
 
 async def test_a_governance_approval_streams_the_continued_run(harness: Harness) -> None:
