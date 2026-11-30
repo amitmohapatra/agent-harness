@@ -5,6 +5,19 @@ tested with are in [docs/versioning.md](docs/versioning.md).
 
 ## 0.7.0 — any provider: one route strategy, an auth strategy, a model's profile (unreleased)
 
+### Fixed: "tell me when it is done" is checked again soon, not an hour later
+
+- **A one-time check that does not hold yet waits as long again as it has waited** (F-59).
+  Each check again waited the least time between runs (`MIN_INTERVAL`, an hour by default),
+  so a job that ended three minutes after its first check was told up to an hour later. Now
+  the next check waits as long as the check had waited, at its tick, since the user set or
+  last changed it (`TOUCHED`; a change starts it over), never under a minute nor over that
+  least time: set at 0 and first checked at +2 min, it is checked at +4, +8, +16, +32, +64,
+  then every hour (`schedules._wait`, the one rule its next check and its last check read;
+  without a recorded touch, the least time, as before). `schedule_task` says so ("If it does
+  not hold then, it is checked again, soon at first and then every 1 hour, until it holds
+  ..."). A repeating schedule's own times and the shortest repeat it may ask are unchanged.
+
 ### Fixed: closing the harness while memory writes wait no longer raises `KeyError`
 
 - **A write worker told to stop takes no other write** (F-32). With the memory service

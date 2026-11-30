@@ -609,13 +609,15 @@ with its tools bound takes them when it is built, with the harness's other tools
   it stops holding (`trellis_reported` in the schedule's metadata).
 - **Tell me when it holds.** A one-time schedule with a condition (`in_minutes` or `once`,
   "tell me when the job is done") is not spent by a run that finds it not holding: it is
-  checked again, the least time between runs on (`MIN_INTERVAL`, or agent-runs' longer floor),
-  counted from the tick that fired it, until it holds (reported once, then it ends) or its end:
+  checked again as long on as it had waited since the user set or last changed it, never under
+  a minute nor over the least time between runs (`MIN_INTERVAL`, or agent-runs' longer floor),
+  counted from the tick that fired it (set at 0 and first checked at +2 min: +4, +8, +16, ...,
+  then every hour), until it holds (reported once, then it ends) or its end:
   `end_at`, else `EXPIRE_DAYS` from when the user last changed it. The run whose next check
   would fall at or after that end is told it is the last: it says what it found, delivered,
   and the schedule ends (never paused to be kept). `list_schedules` shows it active with its
   next check; `schedule_task` says so when it makes one ("If it does not hold then, it is
-  checked again every 1 hour until it holds ...").
+  checked again, soon at first and then every 1 hour, until it holds ...").
 - **Limits.** `TRELLIS_SCHEDULE_*` ([configuration.md](configuration.md)), the handoff's
   defaults: at most one run an hour (`MIN_INTERVAL`, 3600 s), 5 schedules a user per agent
   (`MAX_PER_USER`), each fired run 10 minutes (`RUN_TIMEOUT`) and 30 tool calls
