@@ -845,3 +845,42 @@ async def test_a_query_for_a_set_of_skills_that_comes_while_a_left_ones_writing_
     assert given == {"type": "local", "path": str(root)}
     module.removed([root])
     assert not root.exists()
+
+
+async def test_a_set_of_skills_let_go_of_while_written_and_not_held_again_is_removed_once_written(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A conversation's query leaves while the folder of its skills is written, and nothing
+    else comes for those skills: once the writing ends the folder is removed and nothing holds
+    it — the next query for the same skills writes it afresh."""
+    import threading
+
+    store = SkillStore()
+    store.put("tone", "Be brief.")
+    plugin = module.ClaudeSkills(combine(store))
+    let_go, writings = threading.Event(), []
+    fresh = module._fresh  # pyright: ignore[reportPrivateUsage]
+
+    def slow(root: Path, *, files: Any) -> None:
+        writings.append(root)
+        let_go.wait(5)
+        fresh(root, files=files)
+
+    monkeypatch.setattr(module, "_fresh", slow)
+    leaving = asyncio.create_task(module.for_conversation([plugin]))
+    while not writings:  # noqa: ASYNC110 - a thread of the test's
+        await asyncio.sleep(0.01)
+    leaving.cancel()  # the query leaves while its folder is written
+    with pytest.raises(asyncio.CancelledError):
+        await leaving
+    [root] = writings
+    let_go.set()
+    held = module._HELD  # pyright: ignore[reportPrivateUsage]
+    async with asyncio.timeout(5):
+        while root.exists() or root in held:  # noqa: ASYNC110 - a thread of the test's
+            await asyncio.sleep(0.01)
+    [given], [again] = await module.for_conversation([plugin])
+    assert again == root and writings == [root, root]  # written afresh: nothing held it
+    assert given == {"type": "local", "path": str(root)}
+    module.removed([root])
+    assert not root.exists()

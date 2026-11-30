@@ -3035,3 +3035,29 @@ async def test_a_chats_turn_on_another_worker_with_skills_is_served_as_one_witho
     finally:
         await one.aclose()
         await two.aclose()
+
+
+@pytest.mark.parametrize("given", [True, False], ids=["beside-skills", "alone"])
+async def test_a_chats_own_local_plugin_reaches_its_process_unchanged_and_is_never_removed(
+    harness: Harness, tmp_path: Path, given: bool
+) -> None:
+    """A developer's own local plugin in the options of a chat's agent, alone or beside the
+    skills the agent was given: the conversation's process is started with it as given (its
+    folder, its files), beside the plugin of the skills; the harness never removes it, not
+    when the process ends either."""
+    own = tmp_path / "own-plugin"
+    (own / "skills" / "deploy").mkdir(parents=True)
+    (own / "skills" / "deploy" / "SKILL.md").write_text("Deploy on Fridays.")
+    target = options(tmp_path, [[{"text": "ok"}]], plugins=[{"type": "local", "path": str(own)}])
+    skills = combine(sql_skills()) if given else None
+    agent = harness.wrap(target, id="own-plugin", skills=skills)
+    done = await agent.run("hi", user="u1", thread="t1")
+    assert done.status is RunStatus.SUCCESS and done.answer == "ok", done.error
+    assert live_of(agent) is not None  # the conversation's process took the turn
+    [one] = served(tmp_path)
+    assert one["plugins"][str(own)] == {"skills/deploy/SKILL.md": "Deploy on Fridays."}
+    assert len(one["plugins"]) == (2 if given else 1)
+    adapter = agent.adapter
+    assert isinstance(adapter, ClaudeAdapter)
+    await adapter.live.close(conversation_key("default", "u1", "t1"), "a test closed it")
+    assert on_disk(str(own))
