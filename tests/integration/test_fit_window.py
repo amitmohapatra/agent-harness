@@ -593,6 +593,34 @@ async def test_a_refusal_after_a_summarization_cuts_the_latest_turns_results() -
     assert "characters cut to fit the window" in again[6].text
 
 
+async def test_with_a_summarization_after_it_the_turns_its_summary_replaced_are_not_counted() -> (
+    None
+):
+    """Deep Agents' summarization keeps the turns it summarized in the graph's state and sends
+    its summary in their place: ``FitWindow`` before it counts what the model is sent. Under the
+    window by that count the request goes as it is, every description whole, however long the
+    state's turns; over it, it is fitted by that count, every message still where it was (the
+    summarization cuts at the index its summary names)."""
+    from deepagents.middleware.summarization import SUMMARIZATION_EVENT_KEY
+    from langchain_core.messages import add_notification_metadata
+
+    older = [HumanMessage("an old question"), AIMessage("y" * 40_000)] * 2
+    latest = [HumanMessage("the run's question")]
+    messages = [*older, *latest]
+    summary = add_notification_metadata(HumanMessage("SUMMARY"), source="summarization")
+    event = {"cutoff_index": len(older), "summary_message": summary, "file_path": None}
+    given = request(messages, [lc("a"), lc("b")])
+    state: Any = {"messages": messages, SUMMARIZATION_EVENT_KEY: event}  # the graph's, as kept
+    given = given.override(state=state)
+    shown = _size(given.override(messages=[summary, *latest]))
+    window = int((shown + 100) / FIT_SHARE)
+    assert _size(given) > window  # the state's turns alone are over it
+    assert await sent(FitWindow(window, turns=False), given) is given
+    fitted = await sent(FitWindow(int((shown - 20) / FIT_SHARE), turns=False), given)
+    assert fitted.messages == messages  # the summarization's to cut, at its index
+    assert all(len(ours._described(t)) <= ours.FIT_DESCRIPTION for t in fitted.tools)
+
+
 def test_the_readers_of_a_kept_result_stay_offered_when_the_tools_are_narrowed() -> None:
     """A result the run keeps is previewed with the call that reads it (``query_result``,
     ``read_file``): narrowing the tools never drops those — a small window left the model a

@@ -3350,12 +3350,18 @@ class FitWindow(AgentMiddleware):
     def _within(
         self, request: ModelRequest[Any], budget: int, *, refit: bool = False
     ) -> tuple[ModelRequest[Any], int]:
-        """The request fitted to ``budget`` (counted tokens), and its count."""
-        size = _size(request)
+        """The request fitted to ``budget`` (counted tokens), and its count — of what the model
+        is sent: with a summarization after it (``turns=False``), its summary in the place of
+        the messages it summarized (:func:`_summarized`), which the state still keeps."""
+        shown, summarized = (request, []) if self.turns else _summarized(request)
+        size = _size(shown)
         if size <= budget:
             return request, size
-        fitted = self._fitted(request, budget, refit=refit)
-        return fitted, _size(fitted)
+        fitted = self._fitted(shown, budget, refit=refit)
+        size = _size(fitted)
+        if summarized:  # every message where it was: the summarization cuts at its index
+            fitted = fitted.override(messages=[*summarized, *fitted.messages[1:]])
+        return fitted, size
 
     def _budget(self, request: ModelRequest[Any], said_now: int | None = None) -> int | None:
         """What the request may hold: the window's share (:data:`FIT_SHARE`), and no more than
@@ -3520,6 +3526,25 @@ def _refused_limit(exc: BaseException) -> int | None:
             return int(next(n for n in said.groups() if n))
         seen = seen.__cause__
     return None
+
+
+def _summarized(request: ModelRequest[Any]) -> tuple[ModelRequest[Any], list[AnyMessage]]:
+    """The request as Deep Agents' summarization after :class:`FitWindow` sends it — its
+    earlier summary (the graph's ``_summarization_event``) in the place of the messages it
+    summarized, as it applies it — and those messages (none: no summary yet). The state keeps
+    them all: counted, a long chat's summarized turns were over the window, and the tools'
+    descriptions were cut in requests far below it."""
+    from deepagents.middleware.summarization import (  # noqa: PLC0415 - an extra
+        SUMMARIZATION_EVENT_KEY,
+        SummarizationMiddleware,
+    )
+
+    event = request.state.get(SUMMARIZATION_EVENT_KEY)
+    messages = list(request.messages)
+    sent = SummarizationMiddleware._apply_event_to_messages(messages, event)
+    if not sent or not _summary(sent[0]):  # no summary, or one Deep Agents does not apply
+        return request, []
+    return request.override(messages=sent), messages[: len(messages) - len(sent) + 1]
 
 
 def _size(request: ModelRequest[Any]) -> int:
