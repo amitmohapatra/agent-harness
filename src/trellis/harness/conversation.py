@@ -51,6 +51,7 @@ from trellis.harness.history import Said, Speaker, notification_in
 from trellis.harness.line import Here
 
 if TYPE_CHECKING:
+    from trellis.contracts import RunRecord
     from trellis.harness.line import Cache, Line
     from trellis.harness.runtime import Runtime
     from trellis.runs import ResolutionEntry
@@ -83,6 +84,11 @@ ENDED: Final = ASKED | {RunStatus.ERROR, RunStatus.TIMEOUT}
 #: The ``RunStart.metadata`` key a run sent with ``mode="steer"`` keeps the run it was given
 #: to under (its answer is that run's: :func:`earlier` keeps it once).
 STEERED_INTO: Final = "steered_into"
+#: The metadata key of a background task's run (``background``): ``{"name", "agent",
+#: "thread"}`` — the sub-agent's name, and the agent and the chat thread that started it (and
+#: that chat's front end, :data:`~trellis.harness.frontend.FRONTEND`, when it had one). Such a
+#: run is a turn of the task's own conversation (:func:`a_turn`).
+BACKGROUND: Final = "trellis_background"
 #: The reason a run cancelled by a message sent with ``mode="interrupt"`` ends with.
 INTERRUPTED: Final = "interrupted by a newer message of the conversation"
 #: The context's line for what an earlier turn of the conversation still waits on a person for
@@ -92,6 +98,15 @@ WAITING: Final = (
     "yet: {waiting}. The user's new message is not their answer to it (they answer it where "
     "it was asked): do not do it again, and do not say it was done."
 )
+
+
+def a_turn(record: RunRecord) -> bool:
+    """Whether ``record``'s run is a turn of its conversation, given the earlier ones and given
+    to the later ones: a run of no parent, or a background task's (:data:`BACKGROUND`: a turn
+    of the task's own conversation, whichever turn of the chat started it or sent it new
+    instructions) — never a sub-agent's call, a child run that sees nothing of its parent's
+    conversation and is no turn of one."""
+    return record.parent_run_id is None or BACKGROUND in record.metadata
 
 
 class Mode(StrEnum):
@@ -251,7 +266,7 @@ async def earlier(
     ``held``: the message ids the caller has of the conversation already (memory's window:
     ``Agent.caught_up``) — only the turns after the newest one among them are given, none
     when the newest is, or when none of the listed turns is among them (nothing says where
-    they would go). A run with no conversation of its own, or a child run, has none."""
+    they would go). A run with no conversation of its own, or a sub-agent's call, has none."""
     found = [turn for turn in (await ended(runtime)).turns if turn.status in ASKED]
     if not found:
         return []
@@ -320,8 +335,10 @@ async def ended(runtime: Runtime) -> Ended:
     """The conversation's earlier turns that ended (:data:`ENDED`: asked, failed or out of
     time), oldest first, that a replay holds: those whose question and answer fit
     :func:`replay_budget`, from the newest back (:func:`_fitted`'s first pass) — of this agent,
-    tenant, user and thread, the run's own and a child's left out; read once an attempt
-    (``Runtime.turns``). A run with no conversation of its own, or a child run, has none."""
+    tenant, user and thread, the run's own and a sub-agent's call's left out (:func:`a_turn`:
+    a background task's runs are turns of its conversation); read once an attempt
+    (``Runtime.turns``). A run with no conversation of its own, or a sub-agent's call (a run
+    in its parent's call: ``Runtime.parent``), has none."""
     thread = runtime.thread
     if runtime.parent is not None or thread is None or thread == runtime.run_id:
         return Ended()
@@ -421,7 +438,7 @@ class Turn:
     created_at: datetime
     status: RunStatus
     #: whose turn it is (another user's thread named alike is not this conversation's), and
-    #: whether it is a child run (a sub-agent's: no turn)
+    #: whether it is a sub-agent's call (:func:`a_turn`: no turn)
     user: str | None
     child: bool
     input: Any
@@ -461,7 +478,7 @@ async def _asked(
                 created_at=record.created_at,
                 status=record.status,
                 user=record.user_id,
-                child=bool(record.parent_run_id),
+                child=not a_turn(record),
                 input=record.input,
                 output=record.output,
                 steered_into=record.metadata.get(STEERED_INTO),

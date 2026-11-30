@@ -580,8 +580,8 @@ chat.serve_chat(app)  # a chat a person reads: the five tools are offered
   call, in turn, so with several of them an outcome may be told a model call or two later. `update_async_task`
   follows Deep Agents' `update_strategy` (a `SubAgent` dict may carry it): `interrupt`, the
   default, cancels the task's run at work and starts a new run of the task with the message
-  (`conversation.Mode.INTERRUPT`); `enqueue` waits for it (`Mode.QUEUE`). The new run does
-  **not** see what the task did so far (below): the message must say everything it needs. The follow-up is the
+  (`conversation.Mode.INTERRUPT`); `enqueue` waits for it (`Mode.QUEUE`). The new run sees
+  what the task did so far (below). The follow-up is the
   task's run from then on: a record of the run it replaced, read before it was known (a check
   in the same model step, a turn that overlapped the update), never stands over it, and the
   replaced run is not told as cancelled. A task that waits for a person is not sent new
@@ -592,8 +592,12 @@ chat.serve_chat(app)  # a chat a person reads: the five tools are offered
   the question, the answer, and that nothing needs passing on), and refuses
   `update_async_task` for that task in that turn — it has no newer instruction from the user —
   saying to check it instead; the next turn's update goes through. The follow-up is a child run
-  of the turn that sent it, and a child run is given no earlier turns: it sees the new
-  instructions only, not what the task did so far, whatever memory says.
+  of the turn that sent it and a turn of the task's conversation: it is given that
+  conversation's earlier turns (the task's runs before it, none of the chat's), as a chat's
+  turn is — messages for a `ReAct`, the context's text for a framework that takes none, nothing
+  from the harness where the framework keeps the conversation itself; with memory off, a turn
+  that failed or was cancelled is said with how it ended. A sub-agent called as a tool is no
+  turn of a conversation: it sees its message only.
 * **Approvals** — as for a task on a server (below): a check and the list
   are reads; a start, an update and a cancel are writes, announced on the stream and not
   asked about (each call the sub-agent makes is governed in its own run). To have a person

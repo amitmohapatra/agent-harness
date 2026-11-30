@@ -5,6 +5,21 @@ tested with are in [docs/versioning.md](docs/versioning.md).
 
 ## 0.7.0 — any provider: one route strategy, an auth strategy, a model's profile (unreleased)
 
+### Fixed: new instructions to a background task see what the task did so far
+
+- **A follow-up is a turn of the task's conversation** (A4). With memory off, a `ReAct` whose
+  model sent a background task new instructions (`update_async_task`) started a run of the
+  task's sub-agent that was told "this is the first message of this conversation": it redid or
+  contradicted the task's work, though the docs said a follow-up sees what the task did. Every
+  run of a task is a child run of the chat turn that started it or sent it instructions, and
+  the conversation's earlier turns left out every child run (`conversation._asked`), a rule
+  meant for a sub-agent called as a tool. A run is now a turn of its conversation when it has
+  no parent or is a background task's (`conversation.a_turn`): a follow-up is given the task's
+  earlier turns — never the chat's — by the replay every chat turn gets (the same budget;
+  messages, or the context's text; a failed or cancelled turn said with how it ended). A
+  sub-agent called as a tool still sees its message only. The tool's description, which told
+  the model the follow-up sees its message alone, now says it sees what the task did so far.
+
 ### Fixed: closing the harness while memory writes wait no longer raises `KeyError`
 
 - **A write worker told to stop takes no other write** (F-32). With the memory service
