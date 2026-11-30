@@ -291,9 +291,10 @@ reads the skills it pinned), `ask_user` (what the user answered) and `read_file`
 run whose earlier turns the harness replays (memory's window, the run store's) was marked a
 second time in the request: a failed call's replayed result, which the replay rightly left, was
 marked and named in a second line; the replay alone marks and names them now. A turn after no
-live result is sent what it was before. Measured on real Haiku, the four freshness cases: the
-line without "call the tool again" answered "which has more right now" from the earlier counts
-in 1 of 3 runs (3 of 6 with no per-result mark), with it in 0 of 3.
+live result is sent what it was before. Measured on real Haiku, the four freshness cases
+(`ReAct`, 9 scored turns a run, every wrong turn read): the line without "call the tool again"
+answered "which has more right now" from the earlier counts in 1 of 4 runs (4 of 6 with no
+per-result mark); with it, in 0 of 8, as the words before did (0 of 6).
 
 ### Fixed: a scheduled run's task and a harness notification are not the person's words to memory
 
