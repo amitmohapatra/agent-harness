@@ -51,7 +51,7 @@ import shutil
 import tempfile
 import weakref
 from collections import Counter
-from collections.abc import Iterator, Mapping, Sequence
+from collections.abc import Callable, Iterator, Mapping, Sequence
 from contextlib import contextmanager
 from dataclasses import dataclass
 from datetime import UTC, datetime
@@ -836,7 +836,7 @@ async def write_plugin(skills: SkillSet, root: Path) -> None:
     """``skills`` of the run, as its slot lists them (:meth:`SkillSet.in_slot`), as a Claude
     plugin at ``root`` (:func:`plugin_files`)."""
     files = await plugin_files(skills)
-    await asyncio.to_thread(_written, root, files)
+    await asyncio.to_thread(write_files, root, files)
 
 
 async def plugin_files(skills: SkillSet) -> dict[str, str]:
@@ -857,7 +857,8 @@ async def plugin_files(skills: SkillSet) -> dict[str, str]:
     return written
 
 
-def _written(root: Path, files: Mapping[str, str]) -> None:
+def write_files(root: Path, files: Mapping[str, str]) -> None:
+    """``files``, by path, written under ``root``."""
     for path, text in files.items():
         target = root / path
         target.parent.mkdir(parents=True, exist_ok=True)
@@ -918,7 +919,7 @@ _HELD: dict[Path, _Held] = {}
 
 async def for_conversation(plugins: Sequence[Any]) -> tuple[list[Any], list[Path]]:
     """``plugins`` with each :class:`ClaudeSkills` in the folder of its set of skills
-    (:func:`_set_folder`): a conversation's turns that pin the same skills are given the same
+    (:func:`set_folder`): a conversation's turns that pin the same skills are given the same
     plugin, so the live process an earlier turn started with it serves them (its options are
     the same) and goes on reading it after the turn (:func:`held`). Written once, while
     anything holds it; and the folders this query holds, to let go of when it ends
@@ -931,14 +932,9 @@ async def for_conversation(plugins: Sequence[Any]) -> tuple[list[Any], list[Path
                 given.append(plugin)
                 continue
             files = await plugin_files(plugin.skills)
-            root = _set_folder(files)
-            found = _HELD.get(root)
-            if found is None:
-                writing = asyncio.ensure_future(asyncio.to_thread(_fresh, root, files))
-                found = _HELD[root] = _Held(0, writing)
-            found.count += 1
+            root = set_folder(RUN_FOLDER, files)
+            await hold(root, functools.partial(_fresh, files=files))
             holding.append(root)
-            await asyncio.shield(found.writing)  # another query's writing it: once it is written
             given.append({"type": "local", "path": str(root)})
     except BaseException:
         removed(holding)
@@ -946,18 +942,34 @@ async def for_conversation(plugins: Sequence[Any]) -> tuple[list[Any], list[Path
     return given, holding
 
 
-def _set_folder(files: Mapping[str, str]) -> Path:
-    """The folder of a plugin of these files in this process: named by what it holds (the
-    same skills, the same path) and by the process, which alone writes and removes it."""
-    content = json.dumps(dict(sorted(files.items())))
-    return Path(tempfile.gettempdir()) / f"{RUN_FOLDER}{stable_id(os.getpid(), content)}"
+def set_folder(prefix: str, *parts: object) -> Path:
+    """The folder, in this process, of a set of skills (``parts``: what it holds and what else
+    it is made of): named by them (the same skills, the same path) and by the process, which
+    alone makes and removes it."""
+    content = json.dumps(parts, sort_keys=True, default=str)
+    return Path(tempfile.gettempdir()) / f"{prefix}{stable_id(os.getpid(), content)}"
 
 
-def _fresh(root: Path, files: Mapping[str, str]) -> None:
+async def hold(root: Path, make: Callable[[Path], None]) -> None:
+    """``root`` held by the caller, made by ``make`` (in a thread) when nothing held it: once
+    it is made, whoever makes it; removed when the last that holds it lets go (:func:`removed`,
+    the caller's to call — here too when its making fails or is left)."""
+    found = _HELD.get(root)
+    if found is None:
+        found = _HELD[root] = _Held(0, asyncio.ensure_future(asyncio.to_thread(make, root)))
+    found.count += 1
+    try:
+        await asyncio.shield(found.writing)
+    except BaseException:
+        removed([root])
+        raise
+
+
+def _fresh(root: Path, *, files: Mapping[str, str]) -> None:
     """``files`` written at ``root``, made empty and its owner's alone."""
     shutil.rmtree(root, ignore_errors=True)  # a process of this id's that a crash left
     root.mkdir(mode=0o700)
-    _written(root, files)
+    write_files(root, files)
 
 
 def held(folders: Sequence[Path]) -> None:
@@ -968,23 +980,26 @@ def held(folders: Sequence[Path]) -> None:
 
 
 def removed(folders: Sequence[Path]) -> None:
-    """``folders`` let go of: a run's own removed; a set's once nothing holds it any more."""
+    """``folders`` let go of: a run's own removed; a set's once nothing holds it any more —
+    one let go of while it is written stays the set's until its writing ended (one thread at
+    a time writes or removes it: a query that comes meanwhile waits for that writing)."""
     for folder in folders:
         found = _HELD.get(folder)
         if found is not None:
             found.count -= 1
             if found.count > 0:
                 continue
-            del _HELD[folder]
-            if not found.writing.done():  # a query left while it was written: once it is
-                found.writing.add_done_callback(functools.partial(_unheld, folder))
+            if not found.writing.done():  # decided once it is written
+                found.writing.add_done_callback(functools.partial(_unheld, folder, found))
                 continue
+            del _HELD[folder]
         shutil.rmtree(folder, ignore_errors=True)
 
 
-def _unheld(folder: Path, _: object) -> None:
-    """``folder``, let go of while it was written, removed once it is — unless held again."""
-    if folder not in _HELD:
+def _unheld(folder: Path, held: _Held, _: object) -> None:
+    """``folder``, let go of while it was written, removed now it is — unless held again."""
+    if _HELD.get(folder) is held and held.count == 0:
+        del _HELD[folder]
         shutil.rmtree(folder, ignore_errors=True)
 
 
