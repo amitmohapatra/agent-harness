@@ -27,6 +27,7 @@ import mimetypes
 import os
 import re
 from collections.abc import AsyncIterator
+from datetime import datetime
 from pathlib import Path
 from typing import Any, Final
 
@@ -95,6 +96,22 @@ def digest_of(path: Path) -> str | None:
         return hashlib.file_digest(opened, "sha256").hexdigest()
 
 
+def written(info: dict[str, Any]) -> float:
+    """When a store's listing says a file was last written, in seconds since the epoch: local
+    disk's ``mtime``, S3's ``LastModified``, Azure's ``last_modified``, GCS's ``updated``, else
+    ``created`` (memory); ``0`` when it says none."""
+    for key in ("mtime", "LastModified", "last_modified", "updated", "created"):
+        value = info.get(key)
+        if isinstance(value, datetime):
+            return value.timestamp()
+        if isinstance(value, int | float):
+            return float(value)
+        if isinstance(value, str):  # GCS's: ISO text
+            with contextlib.suppress(ValueError):
+                return datetime.fromisoformat(value).timestamp()
+    return 0.0
+
+
 def scope(tenant: str, user: str, conversation: str, run_id: str) -> str:
     """The folder a run's files are kept in, below the store's root."""
     return "/".join(part(p) for p in (tenant, user, conversation, run_id))
@@ -158,21 +175,24 @@ class FileStore:
 
     async def files(self, folder: str) -> list[tuple[str, str, int | None]]:
         """Every file kept below ``folder`` (a scope's beginning: a user's, a conversation's),
-        one listing: its folder (below the store's root), its name and its size — and each
-        file deleted whose record is left (:meth:`record`), its size ``None``."""
+        one listing, newest first (when the store says each was written: :func:`written`): its
+        folder (below the store's root), its name and its size — and each file deleted whose
+        record is left (:meth:`record`), its size ``None``, as new as its record."""
         base = f"{self.root}/{folder}"
 
         def find() -> list[tuple[str, str, int | None]]:
             found = self.fs.find(base, detail=True) if self.fs.exists(base) else {}
-            sizes: dict[tuple[str, str], int | None] = {}
+            sizes: dict[tuple[str, str], tuple[int | None, float]] = {}
             for path, info in found.items():
                 where, _, name = str(path).rstrip("/").rpartition("/")
                 where = where[len(self.root) + 1 :]
                 if name.startswith(".") and name.endswith(".json"):
-                    sizes.setdefault((where, name[1:-5]), None)  # its file, unless listed
+                    # its file, unless listed
+                    sizes.setdefault((where, name[1:-5]), (None, written(info)))
                 else:
-                    sizes[where, name] = int(info.get("size") or 0)
-            return [(where, name, size) for (where, name), size in sizes.items()]
+                    sizes[where, name] = (int(info.get("size") or 0), written(info))
+            newest = sorted(sizes.items(), key=lambda f: (f[1][1], f[0]), reverse=True)
+            return [(where, name, size) for (where, name), (size, _) in newest]
 
         return await asyncio.to_thread(find)
 
