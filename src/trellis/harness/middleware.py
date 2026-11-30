@@ -1095,6 +1095,7 @@ async def _kept_read(runtime: Runtime, request: ToolCallRequest) -> ToolMessage 
     named = _stub_names(request.state, path)
     if named is not None:  # the call's result is a stub: the file it names is the result
         path = args["file_path"] = named
+    await query.load(runtime, path)  # an earlier turn's known by reference: read now, if so
     # a result the run can read (its own, its conversation's earlier turns'), or a file kept
     # for its user (``tools.stored``): the harness's
     kept = path in query.saved(runtime) or stored.is_stored(path)

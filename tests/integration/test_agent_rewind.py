@@ -48,6 +48,12 @@ def close(order_id: str) -> str:
     return f"closed {order_id}"
 
 
+@tool(side_effects="read")
+def ledger() -> str:
+    """Every order's state, too long to read whole (a result the harness keeps)."""
+    return "order,state\n" + "\n".join(f"o{n},paid" for n in range(20_000))
+
+
 @pytest.fixture(autouse=True)
 def nothing_done() -> None:
     done.clear()
@@ -120,6 +126,24 @@ async def test_an_ended_run_says_the_run_store_keeps_none_of_its_checkpoints(
     agent, _ = refunds(harness, [LOOKUPS[0], "paid"])
     ended = await agent.run("is o1 paid?", user="u")
     assert ended.status is RunStatus.SUCCESS
+    with pytest.raises(ConfigurationError, match=r"has ended \(success\).*rewindable"):
+        await history(agent, ended.run_id)
+    with pytest.raises(ConfigurationError, match=r"has ended \(success\)"):
+        await agent.rewind(ended.run_id, "any", reviewer="u")
+
+
+async def test_an_ended_turn_that_handed_on_a_large_result_keeps_none_of_its_checkpoints(
+    harness: Harness,
+) -> None:
+    """What a conversation's turn keeps past its end of an agent not wrapped rewindable — the
+    large results it hands on to the next turn, by reference — is no history of its graph:
+    reading it or rewinding to it is refused as for any ended run."""
+    model = ScriptedChat([("ledger", {}), "all paid"])
+    agent = arm(harness.wrap(ReAct("You handle refunds.", model), id="refunds"), [ledger])
+    ended = await agent.run("is every order paid?", user="u", thread="t")
+    assert ended.status is RunStatus.SUCCESS
+    record = await harness.runs.get(ended.run_id)
+    assert record is not None and record.checkpoint  # the results it hands on
     with pytest.raises(ConfigurationError, match=r"has ended \(success\).*rewindable"):
         await history(agent, ended.run_id)
     with pytest.raises(ConfigurationError, match=r"has ended \(success\)"):

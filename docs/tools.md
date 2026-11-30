@@ -233,8 +233,8 @@ configure:
 | Target | Who cuts | Where the whole result is kept |
 |---|---|---|
 | `ReAct` given a backend, Deep Agents | Deep Agents' `FilesystemMiddleware` (on by default: [react.md](frameworks/react.md#the-middleware)) | the graph's backend (its state, a disk, the run's sandbox) |
-| `ReAct` (no backend), a `create_agent` graph with `middleware()` | the harness (`HarnessTools`, as Deep Agents does: `tools/results.py`), its `read_file` offered once a result is kept | the run's journal: it stays readable for the rest of the run, across a pause and on another worker |
-| OpenAI Agents, Claude, Kimi (MCP) | the harness, the same way (Deep Agents is not needed) | the run's journal |
+| `ReAct` (no backend), a `create_agent` graph with `middleware()` | the harness (`HarnessTools`, as Deep Agents does: `tools/results.py`), its `read_file` offered once a result is kept | the run's journal: it stays readable for the rest of the run, across a pause and on another worker; for the conversation's later turns, a run artifact (below) |
+| OpenAI Agents, Claude, Kimi (MCP) | the harness, the same way (Deep Agents is not needed) | the run's journal, then a run artifact |
 | a `create_agent` graph of your own (no `middleware()`) | add `FilesystemMiddleware(tools=["read_file"])` (or build it with `create_deep_agent`) | the graph's state |
 | a function target, Way 2 | nobody: your code gets the whole result and decides what its model reads | — |
 
@@ -259,10 +259,19 @@ line the cut starts on), so no row is silently out of reach.
 
 A kept result stays readable in the conversation's later turns (a run with `thread=`): its
 history names the path, and a follow-up's `read_file` or `query_result` on it finds it, as Deep
-Agents keeps its files in the thread's state. They are kept per conversation (tenant, user,
-thread) in the process that saved them, up to 64 million characters for the agent, the least
-recently used conversation forgotten first. A turn on another worker or after a restart finds
-none, and a path no longer kept reads `Error: File '…' not found: it is not a result this
+Agents keeps its files in the thread's state — on any server, after a restart too. As a turn
+ends, each result it kept is stored as an artifact of its run in the run store (where a pause's
+large payload goes: agent-runs' blob store, on GCS or disk), and the turn keeps past its end a
+checkpoint that holds only the references (`Journal.result_refs`), with those it was handed:
+the next turn reads the newest such list as it starts, and a result's text only when
+`read_file` or `query_result` reads it (the session design's rule that files sit outside the
+conversation). A result is read only from a run of the same tenant, user and thread, and lasts
+as long as the run store keeps that run's artifacts (`LocalRuns`: its kept finished runs;
+agent-runs: a run's artifacts for their retention, 7 days by default); a chat hands on its
+newest results as far as 64 million characters, what one query loads. The process that saved
+them also keeps them per conversation, up to 64 million characters for the agent, the least
+recently used conversation forgotten first, so a later turn there reads them without the run
+store. A path no longer kept reads `Error: File '…' not found: it is not a result this
 conversation keeps here … Call the tool that returned it again.`
 
 ### Counting, summing, ranking over a large result

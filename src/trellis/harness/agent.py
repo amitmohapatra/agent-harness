@@ -956,20 +956,22 @@ class Agent:
         """A run of this agent whose checkpoints are read or rewound from, and the journal the
         run store keeps of it: the agent one whose runs keep their graph's checkpoints, the
         run its own in the caller's tenant (what every read of a run checks), and not ended —
-        the run store clears a run's checkpoint with its ending."""
+        the run store clears a run's checkpoint with its ending, and what a conversation's turn
+        keeps past it of any other agent holds no graph (``pipeline._history_kept``)."""
         if not run_scoped(self.target):
             raise ConfigurationError(NO_HISTORY)
         record = await self.harness.runs.get(run_id, tenant=await self.harness._tenant(tenant))
         if record is None or record.agent_id != self.id:
             raise ConfigurationError(f"no run {run_id} of agent {self.id}")
-        if record.final and record.checkpoint is None:
+        artifacts = self.harness.runs.artifacts
+        journal = await Journal.read(record.checkpoint, artifacts, tenant=record.tenant_id)
+        if record.final and journal.graph is None:
             raise ConfigurationError(
                 f"run {run_id} has ended ({record.status.value.lower()}) with no checkpoints "
                 "kept: the run store keeps an ended run's checkpoints for an agent wrapped "
                 "rewindable (h.wrap(rewindable=True)) only"
             )
-        artifacts = self.harness.runs.artifacts
-        return record, await Journal.read(record.checkpoint, artifacts, tenant=record.tenant_id)
+        return record, journal
 
     async def schedule(
         self,

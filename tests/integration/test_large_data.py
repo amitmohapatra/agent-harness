@@ -732,7 +732,7 @@ def test_a_stub_of_deep_agents_says_its_table_once() -> None:
     call = {"name": "big_summary", "args": {}, "id": "c1"}
     said = [AIMessage(content="", tool_calls=[call]), ToolMessage(content=stub, tool_call_id="c1")]
     files = {path: {"content": totals("revenue").splitlines()}}
-    journal = SimpleNamespace(results={})
+    journal = SimpleNamespace(results={}, result_refs={})
     runtime: Any = SimpleNamespace(run_id="once", replay=SimpleNamespace(journal=journal))
     request: Any = Request({"files": files, "messages": said}, said)
     once = middleware._stubs_tabled(runtime, request)

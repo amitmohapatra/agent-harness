@@ -28,7 +28,8 @@ sub-agent's run working inside one of the run's tool calls keeps its journal in 
 soon as it exists (``sandbox``), so every later attempt works in that one
 (``trellis.harness.sandbox``); a graph that checkpoints into the run
 (``middleware.RunCheckpointer``) keeps its checkpoints here (``graph``), and a large tool
-result the model read a preview of is kept whole here (``results``), for ``read_file``.
+result the model read a preview of is kept whole here (``results``), for ``read_file`` — and,
+for its conversation's later turns, by reference only (``result_refs``: its text a run artifact).
 
 Every call that ran is also on the run's trajectory (``trajectory``), in order: the calls and
 outcomes its tool records are made of, kept across its attempts for the evaluators
@@ -73,6 +74,7 @@ from typing import TYPE_CHECKING, Any, Final
 from pydantic import BaseModel, ConfigDict, Field, PrivateAttr
 
 from trellis.contracts import (
+    ArtifactRef,
     HarnessError,
     Interrupt,
     InterruptDecision,
@@ -284,6 +286,24 @@ def governance_held(pending: Pending) -> bool:
     )
 
 
+class ResultRef(BaseModel):
+    """Where a large tool result a conversation's turn kept is once that turn has ended
+    (:attr:`Journal.result_refs`): an artifact of the run that kept it, in the run store's
+    artifact store (``RunArtifacts.upload``, where a pause's large payload is kept too: on GCS
+    or disk in agent-runs), kept as the run store keeps that run's artifacts — and the tool it
+    came from, its table's name in a query. Never its text: a journal holds the conversation,
+    and a result is an object of its own, read when something reads it (the session design's
+    rule that files sit outside the conversation)."""
+
+    model_config = ConfigDict(frozen=True, extra="allow")
+
+    #: the run that kept it, whose artifact it is: a later turn reads it only while that run
+    #: is a turn of its own conversation (``tools.query.load``)
+    run_id: str
+    artifact: ArtifactRef
+    tool: str | None = None
+
+
 class Journal(BaseModel):
     """Answers and tool outputs recorded so far, plus the pause currently open.
 
@@ -403,8 +423,16 @@ class Journal(BaseModel):
     #: cached tokens, cost, model calls, tool calls — a resume goes on from it
     spent: dict[str, float] = Field(default_factory=dict)
     #: the large tool results the model read a preview of, whole, by the path it reads them at
-    #: (``tools.results``: OpenAI Agents and Claude, which have no cut of their own)
+    #: (``tools.results``: OpenAI Agents and Claude, which have no cut of their own): the run's
+    #: own, while it runs — past its end they are handed on by reference (:attr:`result_refs`)
     results: dict[str, str] = Field(default_factory=dict)
+    #: the large tool results its conversation keeps for its later turns, by path, each by
+    #: reference (:class:`ResultRef`): those its earlier turns handed on (read as an attempt
+    #: starts: ``pipeline._earlier_results``) and, once the run ends, its own too
+    #: (``pipeline._history_kept``) — what a turn keeps past its end, so the conversation's
+    #: next turn reads them on any server. A text is read when a reader reads it
+    #: (``tools.query.load``), never as a turn starts
+    result_refs: dict[str, ResultRef] = Field(default_factory=dict)
     #: the files the run kept for its user (``Runtime.save_file``): name, size, media type and
     #: what made each — their bytes are in the file store
     files: list[dict[str, Any]] = Field(default_factory=list)

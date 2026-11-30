@@ -110,7 +110,14 @@ from trellis.harness.files import part
 from trellis.harness.frontend import Frontend
 from trellis.harness.history import SCHEDULE, Called, Said, Speaker, notification_in
 from trellis.harness.identity import Identity
-from trellis.harness.journal import Journal, Pending, Replay, call_key, governance_held
+from trellis.harness.journal import (
+    Journal,
+    Pending,
+    Replay,
+    ResultRef,
+    call_key,
+    governance_held,
+)
 from trellis.harness.line import Line
 from trellis.harness.result import Result
 from trellis.harness.runlog import RunLog, event_log
@@ -118,7 +125,7 @@ from trellis.harness.runs import ERROR_SAID
 from trellis.harness.runtime import STALLED, Runtime, _call, _current, interrupt_id
 from trellis.harness.schedules import Fired
 from trellis.harness.telemetry import RunTrace, agent_span, concluded, decided, metrics, output
-from trellis.harness.tools import bridge, stored
+from trellis.harness.tools import bridge, results, stored
 from trellis.harness.tools.base import SOURCES
 from trellis.harness.tools.convert import text_of
 from trellis.harness.tools.results import merged as merged_state
@@ -126,6 +133,9 @@ from trellis.memory.models import PromptContext
 from trellis.runs import RELEASED, ConflictError, Job, LeaseLostError
 
 if TYPE_CHECKING:
+    from collections.abc import Mapping
+
+    from trellis.contracts import ArtifactRef
     from trellis.harness.agent import Agent
     from trellis.harness.tools.base import Tool
     from trellis.runs import RunSummary
@@ -715,10 +725,12 @@ async def _earlier_results(agent: Agent, runtime: Runtime, *, crashed: bool) -> 
     (``crashed``: the run claimed again, not resumed by an answer), the tool records the
     attempt before it queued and did not see land go again (``Agent.resent_records``: its
     process died first; a run resumed after a pause had its process deliver them). A
-    conversation's turn reads the large results its earlier turns saved in this process
-    (``Agent.results``) as its own (``tools.query.saved``): its history names their paths, and
-    a follow-up's ``read_file`` or ``query_result`` on one finds it — as Deep Agents keeps its
-    files in the thread's state — and starts with the graph state its last turn ended with
+    conversation's turn reads the large results its earlier turns saved as its own
+    (``tools.query.saved``): its history names their paths, and a follow-up's ``read_file`` or
+    ``query_result`` on one finds it — as Deep Agents keeps its files in the thread's state —
+    those this process holds (``Agent.results``), and on any server those the conversation's
+    newest turn handed on by reference (:func:`_handed_on`), each read when a reader reads it
+    (``tools.query.load``). It starts with the graph state its last turn ended with
     (``Runtime.carried``: the channels a graph with no thread of its own carries,
     ``adapters.langgraph.CARRIED``): what this process kept of it, and over it what the file
     store keeps (:func:`_carried`), which has the turns other servers ran. A run with no
@@ -728,11 +740,112 @@ async def _earlier_results(agent: Agent, runtime: Runtime, *, crashed: bool) -> 
     if runtime.parent is not None or runtime.conversation == runtime.run_id:
         return
     runtime.earlier_results, tools = agent.results.of(runtime.conversation)
-    for path, tool in tools.items():
+    journal = runtime.replay.journal
+    journal.result_refs = {**await _handed_on(agent, runtime), **journal.result_refs}
+    told = {path: ref.tool for path, ref in journal.result_refs.items() if ref.tool is not None}
+    for path, tool in {**told, **tools}.items():
         runtime.kept_from.setdefault(path, tool)
     runtime.carried = agent.results.state(runtime.conversation)
     if carries(agent.target):
         runtime.carried = merged_state(runtime.carried, await _carried(agent, runtime))
+
+
+async def _handed_on(agent: Agent, runtime: Runtime) -> dict[str, ResultRef]:
+    """The large results a conversation's earlier turns kept, by reference
+    (``Journal.result_refs``), as its newest turn that kept a checkpoint past its end hands them
+    on (``conversation.handed_on``): each turn hands on what it was handed and its own
+    (:func:`_handed`), so one run is read. Its journal is read once in this process for a
+    checkpoint (``Conversations.handed``; the one a turn here kept is known as it ends). The
+    texts are not read here (``tools.query.load``: when a reader reads one). A read that fails
+    is a warning: the turn starts knowing none, as one before the run store kept them."""
+    try:
+        checkpoint = await conversation.handed_on(runtime)
+        if checkpoint is None:
+            return {}
+        piece = _piece(checkpoint)
+        refs = agent.results.handed.get(piece)
+        if refs is None:
+            runs = agent.harness.runs
+            kept = await Journal.read(checkpoint, runs.artifacts, tenant=runtime.tenant)
+            refs = agent.results.handed[piece] = kept.result_refs
+        return dict(refs)
+    except Exception as exc:
+        log.warning(
+            "run %s: the results the conversation's earlier turns kept were not read: %s: %s",
+            runtime.run_id,
+            type(exc).__name__,
+            exc,
+        )
+        return {}
+
+
+def _piece(checkpoint: Mapping[str, Any]) -> str:
+    """A kept checkpoint as one key: its segments, which name their content (a checkpoint is
+    one journal wherever it is read)."""
+    return json.dumps(checkpoint, sort_keys=True)
+
+
+#: What a large result a turn kept is stored as, a run artifact (:func:`_handed`): its text.
+RESULT_MEDIA_TYPE: Final = "text/plain; charset=utf-8"
+
+
+async def _handed(
+    agent: Agent,
+    identity: Identity,
+    worker_id: str | None,
+    journal: Journal,
+    tools: Mapping[str, str],
+) -> dict[str, ResultRef]:
+    """The large results a conversation's turn hands on to its later turns as it ends, by
+    reference (``Journal.result_refs``): those its earlier turns handed on to it, then its own
+    (``Journal.results``; ``tools``: the tool each came from), each stored as an artifact of
+    its run — where a pause's large payload is stored (``Runtime.interrupt``), the run store's
+    blob store, on GCS or disk — kept as the run store keeps the run's artifacts: the newest as
+    far as :data:`results.KEPT_CHARS` of them (what one query loads: each is one of its
+    tables). A result the store does not take (past its bound on an artifact, the store out of
+    reach) is said in the log and not handed on: a later turn on this server still reads it
+    (``Agent.results``), one on another does not."""
+    own = list(journal.results.items())
+    stored = await asyncio.gather(
+        *(_stored(agent, identity, worker_id, path, text) for path, text in own)
+    )
+    refs = dict(journal.result_refs)
+    for (path, _), artifact in zip(own, stored, strict=True):
+        if artifact is not None:
+            refs.pop(path, None)  # the newest: last
+            refs[path] = ResultRef(run_id=identity.run_id, artifact=artifact, tool=tools.get(path))
+    newest: list[tuple[str, ResultRef]] = []
+    size = 0
+    for path, ref in reversed(refs.items()):
+        size += ref.artifact.size_bytes or 0
+        if size > results.KEPT_CHARS:
+            break
+        newest.append((path, ref))
+    return dict(reversed(newest))
+
+
+async def _stored(
+    agent: Agent, identity: Identity, worker_id: str | None, path: str, text: str
+) -> ArtifactRef | None:
+    """``text``, the large result kept at ``path``, stored as an artifact of the run; ``None``
+    when the store does not take it (said in the log)."""
+    try:
+        return await agent.harness.runs.artifacts.upload(
+            identity.run_id,
+            text.encode(),
+            mime_type=RESULT_MEDIA_TYPE,
+            worker_id=worker_id,
+            tenant=identity.tenant,
+        )
+    except Exception as exc:
+        log.warning(
+            "run %s: the result %s is not kept past the run: %s: %s",
+            identity.run_id,
+            path,
+            type(exc).__name__,
+            exc,
+        )
+        return None
 
 
 async def _kept_state(agent: Agent, runtime: Runtime) -> None:
@@ -1771,6 +1884,7 @@ async def _ended(agent: Agent, runtime: Runtime, status: RunStatus, **fields: An
         runtime.replay.journal,
         runtime.parent,
         refused=runtime.session_refused,
+        tools=runtime.kept_from,
     )
     await _recorded(
         agent,
@@ -1795,6 +1909,7 @@ async def _history_kept(
     journal: Journal | None,
     parent: Runtime | None,
     *,
+    tools: Mapping[str, str],
     refused: bool = False,
 ) -> dict[str, Any]:
     """What an ending sends to keep the run's checkpoint past its end: for an agent whose
@@ -1803,18 +1918,28 @@ async def _history_kept(
     kept as the SDK's session store), that session and its transcripts alone, which the
     conversation's next turn on a worker that kept none resumes (:func:`_last_turns_session`)
     — not one its provider refused for good (``refused``: ``Runtime.session_refused``). A
-    sub-agent's run has no history of its own; nothing for any other."""
+    conversation's turn hands on the large results the conversation keeps (:func:`_handed`;
+    ``tools``: the tool each of its own came from), by reference, in that journal — or, for
+    any other agent, in a journal of them alone — which its next turn reads on any server
+    (:func:`_handed_on`). A sub-agent's run has no history of its own; nothing for any
+    other."""
     if parent is not None or journal is None:
         return {}
+    if identity.conversation != identity.run_id:
+        journal.result_refs = await _handed(agent, identity, worker_id, journal, tools)
     if agent.rewindable:
         kept = journal
     elif not refused and _resumable(agent, identity, journal):
         kept = _session_only(journal)
+        kept.result_refs = journal.result_refs
+    elif journal.result_refs:
+        kept = Journal(result_refs=journal.result_refs)
     else:
         return {}
     checkpoint = await kept.checkpoint(
         agent.harness.runs.artifacts, identity.run_id, worker_id=worker_id, tenant=identity.tenant
     )
+    agent.results.handed[_piece(checkpoint)] = kept.result_refs
     return {"keep_checkpoint": True, "checkpoint": checkpoint}
 
 
@@ -2035,7 +2160,8 @@ async def _settle_cancelled(
     journal, parent = (None, None) if runtime is None else (runtime.replay.journal, runtime.parent)
 
     async def finish() -> None:
-        kept = await _history_kept(agent, identity, worker_id, journal, parent)
+        tools = {} if runtime is None else runtime.kept_from
+        kept = await _history_kept(agent, identity, worker_id, journal, parent, tools=tools)
         await runs.finish(
             identity.run_id,
             RunStatus.CANCELLED,
