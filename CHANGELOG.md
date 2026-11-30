@@ -120,6 +120,22 @@ a call reads those words only when it asks a person itself.
   asks a person before the bridge's own refusals (arguments that do not fit, the budget, a
   feature the run is without), so such a call is asked about and then refused.
 
+### Fixed: a later turn's steps say they are the calls made, not what the calls returned
+
+With memory off, a real model on OpenAI Agents answered rightly that `close_count` returned
+result code RC-7048, then, asked which tools it had called, took that answer back: its steps
+under `## This conversation` said `close_count(ref="K-5767") ok` and no RC-7048, so it read
+the call's argument as what the step returned. A step is the call made, its arguments and how
+it ended, never its result, and nothing said so. The list's first line (`chats.TURNS`) now
+says it: "...and the steps you took, each a call with the arguments you gave it and how it
+ended; what a call returned is not repeated here." (about 26 tokens more, once a turn, within
+the list's budget). Shown with scripted models, memory off, on every adapter: the later turn
+holds no earlier tool result, only the list, on OpenAI Agents without a `session`, Deep Agents
+and `create_agent` graphs without a checkpointer, and `ReAct` with no window known or on
+another process sharing the run store; `ReAct` with a known window in the process that ran the
+turn replays its results whole, and the Claude Agent SDK continues its session, so those hold
+them beside the list (`test_conversation_steps.py`).
+
 ### Added: every run is told where its message stands among the user's chats
 
 "What was my previous question?" as a new conversation's first message, "what was my
