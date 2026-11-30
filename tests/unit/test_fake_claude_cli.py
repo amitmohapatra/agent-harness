@@ -81,3 +81,38 @@ def test_a_tasks_end_the_test_is_still_writing_is_read_once_it_is_written(
     assert said == ["the market is growing"]
     assert fake.owed == ["the market is growing"] and not fake.tasks and not ends.exists()
 
+
+def test_a_tasks_call_result_is_whole_once_it_is_there(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A test waits for ``t1.called`` to exist and reads it at once: the stand-in's result of
+    a task's call is there whole from the moment it is (written beside, then put in place),
+    never a file created and not yet written, which a test read as ``""`` and could not parse.
+    Here the stand-in has nobody to decide the call (the SDK gone): what it says of that."""
+    import builtins
+    import io
+
+    monkeypatch.setenv("FAKE_CLAUDE_TASKS", str(tmp_path))
+    monkeypatch.setattr(fake_claude_cli, "send", lambda message: None)
+    monkeypatch.setitem(fake_claude_cli._SDK, "orphaned", True)
+    fake = fake_claude_cli.Cli()
+    fake.session = "s"
+    fake.tasks = {"t1": {"tool_id": "toolu_bg_t1", "agent": "researcher"}}
+    (tmp_path / "t1.call").write_text(json.dumps({"tool": "lookup", "args": {}}))
+    called, looks, real = tmp_path / "t1.called", [], io.open
+
+    def watched(file: Any, mode: str = "r", *args: Any, **kwargs: Any) -> Any:
+        handle = real(file, mode, *args, **kwargs)
+        if "w" in mode and called.exists():  # a test looking the moment it is there
+            looks.append(called.read_text())
+        return handle
+
+    monkeypatch.setattr(builtins, "open", watched)
+    monkeypatch.setattr(io, "open", watched)
+    fake.triggers()
+    monkeypatch.undo()
+    assert "" not in looks, looks
+    assert json.loads(called.read_text()) == {
+        "result": "no answer from the SDK: the call did not run",
+        "ok": False,
+    }

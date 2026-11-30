@@ -92,7 +92,8 @@ once and leaves task ``t1`` running. Files in ``FAKE_CLAUDE_TASKS`` drive a runn
 the test, each read once the test has written it (one still empty is looked at again):
 ``t1.call`` (a JSON step) is a tool call the task makes, as a subagent's — its
 hooks and its permission request name the subagent by the task's id (``agent_id``), and its
-result is written to ``t1.called``; ``t1.done`` (a summary) ends the task: the subagent's last
+result is written to ``t1.called`` (whole once it is there, as the test reads it at once);
+``t1.done`` (a summary) ends the task: the subagent's last
 reply, a ``task_updated`` and a ``task_notification``, then — after the turn under way, if any
 — a turn the session injects,
 scripted by ``FAKE_CLAUDE_INJECTED`` (``{summary}``: the task's). ``t1.failed`` (why) ends it
@@ -411,7 +412,7 @@ class Cli:
             if call.exists() and _SDK["orphaned"]:  # nobody to decide it: it does not run
                 call.unlink()
                 unanswered = {"result": "no answer from the SDK: the call did not run", "ok": False}
-                (Path(folder) / f"{task_id}.called").write_text(json.dumps(unanswered))
+                replaced(str(Path(folder) / f"{task_id}.called"), unanswered)
             elif call.exists():
                 asked = written(call)
                 if asked is None:  # the test is still writing it
@@ -486,7 +487,7 @@ class Cli:
         self.steps += 1
         self.helped += 1
         folder = Path(os.environ["FAKE_CLAUDE_TASKS"])
-        (folder / f"{task_id}.called").write_text(json.dumps({"result": said, "ok": ok}))
+        replaced(str(folder / f"{task_id}.called"), {"result": said, "ok": ok})
 
     def injected(self, summary: str) -> None:
         """The turn the session runs by itself once a background task ended: the "model"'s
