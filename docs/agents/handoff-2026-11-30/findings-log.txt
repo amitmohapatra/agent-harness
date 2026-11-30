@@ -1434,3 +1434,9 @@ then restock (SKU-5463), then margin report (north); the refund run paused for a
   tree: lint, whole-repo pyright, docs check, shard check clean; 606 passed, 1 skipped (test set,
   budget, docs tests); the 59-file integration run had not ended.
 - Not read: the real-model run armH (still running at the merge).
+- 05:56 UTC: the real-model run armH (workflows stage, final list_runs, both ReAct agents) was
+  stopped by its 40-minute background limit. The ReAct on Deep Agents cell had ended (exit 0,
+  1,260 s); the plain ReAct cell had not. $0.09 spent (total $22.13). Answers NOT read; what the
+  run left is in the handoff folder under armH/. Not restarted (credit).
+- The local integration run on the tree now on main ended: 2,849 passed, no failure (59 files
+  that mention skills, Claude, ACP or Kimi; 29 min 35 s).

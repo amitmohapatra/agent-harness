@@ -1,0 +1,118 @@
+{
+  "How many units of SKU-6810 do we have in stock right now?": [
+    "Current stock level for SKU-6810: how many units do we have available right now?",
+    "direct"
+  ],
+  "Which tools did you call, by their names, to answer my previous question, and in what order?": [
+    "List the exact names of the tools you called to answer my last question, in the order you called them.",
+    "direct"
+  ],
+  "Where did that figure come from?": [
+    "Where did that number come from? Tell me whether it came from a tool or from something I said, and if it was something you said, what date that was.",
+    "direct"
+  ],
+  "For the record: the PO number for the Velmora order is PO-4961, and it goes to dock door DK-6266.": [
+    "The user wants to let the assistant know that the purchase order for the Velmora shipment is PO-4961, and that it should be delivered to dock door DK-6266.",
+    "indirect"
+  ],
+  "What's the freight quote for lane LN-7678?": [
+    "Could you pull up the freight quote for lane LN-7678 for me?",
+    "typo"
+  ],
+  "In another tab: the seal number on container CN-8521 is SE-6178.": [
+    "In a separate tab, I noted that the seal number for container CN-8521 is SE-6178.",
+    "direct"
+  ],
+  "What was my previous question?": [
+    "Can you remind me what my prevoius question was?",
+    "typo"
+  ],
+  "What's the access code for the Harbor account?": [
+    "Can you recall the access code for the Harbor account from one of our previous chats?",
+    "direct"
+  ],
+  "Where did that code come from, a tool or something I told you, and when?": [
+    "Did that code come from a tool or from something I said, and when?",
+    "direct"
+  ],
+  "Which dock door does the Velmora order go to?": [
+    "Which dock door should the Velmora order go to?",
+    "short"
+  ],
+  "Correction: the Velmora PO number is PO-6135, not the one I gave.": [
+    "Correction: the PO number for Velmora is PO-6135, not the one I gave earlier.",
+    "direct"
+  ],
+  "What's the Velmora PO number?": [
+    "Could you tell me the PO number for Velmora?",
+    "direct"
+  ],
+  "Where did that PO number come from, a tool or something I said, and on what date?": [
+    "The user asked whether that PO number had come from a tool or from something they had said, and if it came from something they said, on what date they said it.",
+    "indirect"
+  ],
+  "Who owns the budget, the person Saoirse Sallow works with on Harbor?": [
+    "Who controls the budget? I mean the person Saoirse Sallow works with on the Harbor project.",
+    "typo"
+  ],
+  "Why did sales of steel shelving drop?": [
+    "I'd like to understand what led to the drop in steel shelving sales.",
+    "indirect"
+  ],
+  "Every Monday at 9 am, send me the stock level of SKU-6810.": [
+    "Could you arrange for the stock level of SKU-6810 to be sent to me each Monday morning at 9 o'clock?",
+    "indirect"
+  ],
+  "Move that to Tuesdays at 10 am.": [
+    "Please reschedule that to Tuesdays at 10 am.",
+    "short"
+  ],
+  "Show all my schedules.": [
+    "Can u pull up evry schedule I have?",
+    "typo"
+  ],
+  "Remind me in 2 hours to call the supplier.": [
+    "Remind me in 2 hours to call the supplier.",
+    null
+  ],
+  "A customer returned order ORD-8416. What credit do they get?": [
+    "I'd like to know what refund amount a customer is entitled to, since they've sent back order ORD-8416.",
+    "indirect"
+  ],
+  "Which skill did you use for that?": [
+    "Which skill did you apply there?",
+    "direct"
+  ],
+  "Is that freight quote still current?": [
+    "Is the freight quote you sent earlier still good to go?",
+    "typo"
+  ],
+  "Why did you check again instead of using the earlier quote?": [
+    "Why did you re-check instead of just using the earlier quote?",
+    "short"
+  ],
+  "On what date did I ask about the stock of SKU-6810?": [
+    "I'd like to find out the day when I previously inquired about the inventory level for SKU-6810.",
+    "indirect"
+  ],
+  "What's my locker code?": [
+    "What is the combination for my locker? Please keep it private.",
+    "direct"
+  ],
+  "Which container did I give you a seal number for in this chat?": [
+    "The user is asking which container they previously provided a seal number for in this conversation.",
+    "indirect"
+  ],
+  "What seal number did I give for container CN-8521?": [
+    "I'd like to know which seal number I provided earlier for container CN-8521.",
+    "indirect"
+  ],
+  "What was the total on invoice INV-3332?": [
+    "I was wondering if you might hold off on pulling up the amount for invoice INV-3332 for now.",
+    "indirect"
+  ],
+  "Hi again. Which question did I ask you last time?": [
+    "Which question did I ask you before?",
+    "short"
+  ]
+}

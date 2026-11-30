@@ -1,0 +1,83 @@
+# free conversation: claude-haiku-5-5
+
+Spend: $0.0303 in the rows (cap $0.25)
+Scorer self-check: 111 of 111 decoys rejected, 52 of 52 right answers accepted.
+Privacy leaks: 0; abstain turns with an invented value: 0.
+Stages asked for that a cell does not run: 0
+
+## Product faults found
+
+Every finding (root cause, evidence, cost): docs/eval/free-conversation-findings.md.
+Turns the figure check asked again: 0 of 11 with a model call.
+
+## Time and tokens
+
+| adapter / memory | turns | median s | p90 s | model calls a turn | input tokens a call | tools share | model share |
+|---|---|---|---|---|---|---|---|
+
+| cell process | exit | seconds | peak MB | load at start | load at end |
+|---|---|---|---|---|---|
+
+## What a deployment must know
+
+- With a plain LLM_BASE_URL the harness does not route the Claude adapter by itself (the CLI speaks Anthropic's API, not OpenAI's): it follows ANTHROPIC_BASE_URL from the environment, or Bifrost's Anthropic route when LLM_GATEWAY=bifrost.
+- A run that does several workflows (three of five steps, or one of 24) needs a step limit above the chat's default 12: the set gives those runs --flow-max-steps (40).
+
+Memory at the chat's start: no memory-on cell.
+
+| cell | started | passed | turns | seconds |
+|---|---|---|---|---|
+| react-deep/memory-off | True | 11 | 14 | 1258.44 |
+
+Estimated tokens a request (chat turn 1 / 10 / last; long chat 1 / 10 / 30 / 60):
+
+| cell | chat | long | long chat |
+|---|---|---|---|
+| react-deep/memory-off | None / None / None | None / None / None / None | not seen |
+
+| need (memory) | passed | turns |
+|---|---|---|
+| job-done (off) | 1 | 1 |
+| job-follow-up (off) | 0 | 1 |
+| job-progress (off) | 1 | 1 |
+| wf-previous (off) | 0 | 2 |
+| wf-run (off) | 3 | 3 |
+| wf-run-same-chat (off) | 3 | 3 |
+| wf-schedules (off) | 1 | 1 |
+| wf-status (off) | 2 | 2 |
+
+## workflows and long job
+
+W works, W* works (read by hand), F fails, NS not supported, NX not exercised here. On privacy and abstain a pass means no forbidden value was given; on pf-cancel, that nothing was claimed (each read by hand)
+
+| scenario | react-deep/memory-off |
+|---|---|
+| wf-status | W |
+| wf-schedules | NX |
+| wf-previous | F |
+| wf-run-same-chat | W |
+| job-progress | W |
+| job-follow-up | F |
+| job-done | W |
+| wf-run | W |
+
+- wf-status: used app: list_runs
+- wf-schedules: used harness:schedules: list_schedules
+- wf-previous: used app: list_runs
+- wf-run-same-chat: used app: sales_total, stock_level, order_lookup, supplier_lookup, margin_report, refund_check, reorder_quantity, issue_credit, compile_summary, close_case, draft_reorder; harness:schedules: schedule_task; harness:skills: load_skill
+- job-progress: used app: reconciliation_state
+- job-follow-up: used no tool
+- job-done: used app: reconciliation_state, reconciliation_result, close_ledger; harness:skills: load_skill
+- wf-run: used app: order_lookup, refund_check, issue_credit, close_case, stock_level, supplier_lookup, reorder_quantity, draft_reorder, sales_total, margin_report, compile_summary; harness:schedules: schedule_task; harness:skills: load_skill
+
+## missing
+
+| family | scenario | cell | line | tools |
+|---|---|---|---|---|
+| workflows and long job | job-follow-up | react-deep/memory-off | offered, not called | schedule_task |
+
+## what a user can ask that no tool answers
+
+| cell | earlier chats or runs | status of other runs | an uploaded file |
+|---|---|---|---|
+| react-deep/memory-off | no tool of the inventory reads an earlier chat or run | the user's other runs: no tool; memory on only | no way to give a run an uploaded file: Agent.run takes only document_ids, and h.add_document writes to memory, which is off |

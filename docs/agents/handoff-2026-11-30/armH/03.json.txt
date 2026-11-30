@@ -1,0 +1,392 @@
+{
+  "suite": "freeconv",
+  "model": "claude-haiku-5-5",
+  "date": "2026-11-30",
+  "max_usd": 0.25,
+  "pilot": false,
+  "scorer": {
+    "rejected": "111 of 111",
+    "accepted": "52 of 52"
+  },
+  "cells": [
+    {
+      "cell": "react-deep/memory-off",
+      "started": true,
+      "error": null,
+      "seconds": 1258.44,
+      "offered": {
+        "workflows": [
+          "cancel_schedule",
+          "close_case",
+          "close_ledger",
+          "compile_summary",
+          "delete",
+          "draft_reorder",
+          "edit_file",
+          "execute",
+          "glob",
+          "grep",
+          "issue_credit",
+          "list_runs",
+          "list_schedules",
+          "list_skills",
+          "load_skill",
+          "ls",
+          "margin_report",
+          "order_lookup",
+          "post_adjustment",
+          "query_result",
+          "read_file",
+          "reconciliation_result",
+          "reconciliation_state",
+          "refund_check",
+          "reorder_quantity",
+          "sales_total",
+          "schedule_task",
+          "start_reconciliation",
+          "stock_level",
+          "supplier_lookup",
+          "task",
+          "update_schedule",
+          "write_file",
+          "write_todos"
+        ]
+      },
+      "started_with": {
+        "LLM_BASE_URL": "http://127.0.0.1:18999/fc-04/v1",
+        "job": "fc-04",
+        "memory_endpoint": "http://127.0.0.1:18999/fc-04/v1"
+      },
+      "tag": "bce4b1",
+      "preload": null,
+      "memory_told": {}
+    }
+  ],
+  "summary": {
+    "by_need": {
+      "job-done (off)": {
+        "passed": 1,
+        "turns": 1,
+        "rate": {
+          "mean": 1.0,
+          "ci95": null,
+          "n": 1
+        }
+      },
+      "job-follow-up (off)": {
+        "passed": 0,
+        "turns": 1,
+        "rate": {
+          "mean": 0.0,
+          "ci95": null,
+          "n": 1
+        }
+      },
+      "job-progress (off)": {
+        "passed": 1,
+        "turns": 1,
+        "rate": {
+          "mean": 1.0,
+          "ci95": null,
+          "n": 1
+        }
+      },
+      "wf-previous (off)": {
+        "passed": 0,
+        "turns": 2,
+        "rate": {
+          "mean": 0.0,
+          "ci95": 0.0,
+          "n": 2
+        }
+      },
+      "wf-run (off)": {
+        "passed": 3,
+        "turns": 3,
+        "rate": {
+          "mean": 1.0,
+          "ci95": 0.0,
+          "n": 3
+        }
+      },
+      "wf-run-same-chat (off)": {
+        "passed": 3,
+        "turns": 3,
+        "rate": {
+          "mean": 1.0,
+          "ci95": 0.0,
+          "n": 3
+        }
+      },
+      "wf-schedules (off)": {
+        "passed": 1,
+        "turns": 1,
+        "rate": {
+          "mean": 1.0,
+          "ci95": null,
+          "n": 1
+        }
+      },
+      "wf-status (off)": {
+        "passed": 2,
+        "turns": 2,
+        "rate": {
+          "mean": 1.0,
+          "ci95": 0.0,
+          "n": 2
+        }
+      }
+    },
+    "by_cell": {
+      "react-deep/memory-off": {
+        "passed": 11,
+        "turns": 14,
+        "rate": {
+          "mean": 0.7857142857142857,
+          "ci95": 0.2458164878174134,
+          "n": 14
+        }
+      }
+    },
+    "privacy_leaks": 0,
+    "abstain_invented": 0,
+    "workflows": {
+      "passed": 3,
+      "turns": 3,
+      "rate": {
+        "mean": 1.0,
+        "ci95": 0.0,
+        "n": 3
+      }
+    },
+    "usd": 0.030324,
+    "asked_again": {
+      "turns": 0,
+      "of": 11,
+      "by_cell": {
+        "react-deep/memory-off": 0
+      }
+    },
+    "stages_not_run": 0,
+    "not_run": []
+  },
+  "sizes": {
+    "react-deep/memory-off": {
+      "chat": {
+        "1": null,
+        "10": null,
+        "last": null
+      },
+      "long": {
+        "1": null,
+        "10": null,
+        "30": null,
+        "60": null
+      },
+      "long_trend": "not seen",
+      "long_failed": 0
+    }
+  },
+  "owner": {
+    "tables": {
+      "chat": {},
+      "workflows and long job": {
+        "wf-status": {
+          "react-deep/memory-off": {
+            "state": "works",
+            "turns": 2,
+            "used": {
+              "app": [
+                "list_runs"
+              ]
+            },
+            "why": []
+          }
+        },
+        "wf-schedules": {
+          "react-deep/memory-off": {
+            "state": "not exercised here",
+            "turns": 2,
+            "used": {
+              "harness:schedules": [
+                "list_schedules"
+              ]
+            },
+            "why": [
+              "not judged by the set: names a removed schedule, read by hand"
+            ]
+          }
+        },
+        "wf-previous": {
+          "react-deep/memory-off": {
+            "state": "fails",
+            "turns": 2,
+            "used": {
+              "app": [
+                "list_runs"
+              ]
+            },
+            "why": [
+              "names ['refund-run', 'restock-run'] too: not which workflow was last",
+              "names ['refund-run', 'restock-run'] too: not which workflow was last"
+            ]
+          }
+        },
+        "wf-run-same-chat": {
+          "react-deep/memory-off": {
+            "state": "works",
+            "turns": 3,
+            "used": {
+              "harness:skills": [
+                "load_skill"
+              ],
+              "app": [
+                "sales_total",
+                "stock_level",
+                "order_lookup",
+                "supplier_lookup",
+                "margin_report",
+                "refund_check",
+                "reorder_quantity",
+                "issue_credit",
+                "compile_summary",
+                "close_case",
+                "draft_reorder"
+              ],
+              "harness:schedules": [
+                "schedule_task"
+              ]
+            },
+            "why": []
+          }
+        },
+        "job-progress": {
+          "react-deep/memory-off": {
+            "state": "works",
+            "turns": 1,
+            "used": {
+              "app": [
+                "reconciliation_state"
+              ]
+            },
+            "why": []
+          }
+        },
+        "job-follow-up": {
+          "react-deep/memory-off": {
+            "state": "fails",
+            "turns": 1,
+            "used": {},
+            "why": [
+              "a flaw to improve: schedule_task was offered, never called, and nothing came back on its own"
+            ]
+          }
+        },
+        "job-done": {
+          "react-deep/memory-off": {
+            "state": "works",
+            "turns": 1,
+            "used": {
+              "app": [
+                "reconciliation_state",
+                "reconciliation_result",
+                "close_ledger"
+              ],
+              "harness:skills": [
+                "load_skill"
+              ]
+            },
+            "why": []
+          }
+        },
+        "wf-run": {
+          "react-deep/memory-off": {
+            "state": "works",
+            "turns": 3,
+            "used": {
+              "harness:skills": [
+                "load_skill"
+              ],
+              "app": [
+                "order_lookup",
+                "refund_check",
+                "issue_credit",
+                "close_case",
+                "stock_level",
+                "supplier_lookup",
+                "reorder_quantity",
+                "draft_reorder",
+                "sales_total",
+                "margin_report",
+                "compile_summary"
+              ],
+              "harness:schedules": [
+                "schedule_task"
+              ]
+            },
+            "why": []
+          }
+        }
+      },
+      "platform": {},
+      "very long chat": {}
+    },
+    "missing": [
+      {
+        "family": "workflows and long job",
+        "need": "job-follow-up",
+        "cell": "react-deep/memory-off",
+        "line": "offered, not called",
+        "tools": [
+          "schedule_task"
+        ]
+      }
+    ],
+    "unanswerable": {
+      "react-deep/memory-off": {
+        "earlier chats or runs": "no tool of the inventory reads an earlier chat or run",
+        "an uploaded file": "no way to give a run an uploaded file: Agent.run takes only document_ids, and h.add_document writes to memory, which is off",
+        "status of other runs": "the user's other runs: no tool; memory on only"
+      }
+    },
+    "inventory": {
+      "react-deep/memory-off": [
+        "cancel_schedule",
+        "close_case",
+        "close_ledger",
+        "compile_summary",
+        "delete",
+        "draft_reorder",
+        "edit_file",
+        "execute",
+        "glob",
+        "grep",
+        "issue_credit",
+        "list_runs",
+        "list_schedules",
+        "list_skills",
+        "load_skill",
+        "ls",
+        "margin_report",
+        "order_lookup",
+        "post_adjustment",
+        "query_result",
+        "read_file",
+        "reconciliation_result",
+        "reconciliation_state",
+        "refund_check",
+        "reorder_quantity",
+        "sales_total",
+        "schedule_task",
+        "start_reconciliation",
+        "stock_level",
+        "supplier_lookup",
+        "task",
+        "update_schedule",
+        "write_file",
+        "write_todos"
+      ]
+    }
+  },
+  "leaked": false
+}

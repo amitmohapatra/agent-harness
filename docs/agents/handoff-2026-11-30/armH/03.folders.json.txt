@@ -1,0 +1,16 @@
+{
+  "react-deep/memory-off": {
+    "root": "/var/tmp/cons/desk-paid/03/orders-desk",
+    "files": [
+      "orders-desk/playbooks/return-credit/SKILL.md",
+      "orders-desk/procedures/cycle-count/SKILL.md",
+      "orders-desk/runbooks/margin-report/SKILL.md",
+      "orders-desk/runbooks/match-close/SKILL.md",
+      "orders-desk/runbooks/refund-run/SKILL.md",
+      "orders-desk/runbooks/restock-run/SKILL.md",
+      "orders-desk/runbooks/variance-review/SKILL.md",
+      "orders-desk/tools/ledger_server.py"
+    ],
+    "found": []
+  }
+}
