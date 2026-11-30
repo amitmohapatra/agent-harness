@@ -5,6 +5,19 @@ tested with are in [docs/versioning.md](docs/versioning.md).
 
 ## 0.7.0 — any provider: one route strategy, an auth strategy, a model's profile (unreleased)
 
+### Fixed: an OpenAI Agents session of your own holds only the conversation, and its compaction runs
+
+With an OpenAI Agents session of the developer's own (`framework_options={"session": ...}`),
+the turn's context (memory's, and the harness's notes: "This is the first message of this
+conversation...") was part of the input the SDK keeps in that session as the turn. Every later
+turn replayed each earlier turn's context, and an `OpenAIResponsesCompactionSession` never
+compacted: what it held of the turn did not match what the model was sent (the context folded
+into the question), so it left its history as it was. The context is now said after the
+agent's instructions on each model call (the SDK's own per-call instructions) and never written
+into that session, which holds what the SDK alone keeps in it, and compacts as it does without
+the harness. A run whose session is memory's thread (no session of yours) is unchanged: the
+context is sent with the question.
+
 ### Fixed: a large result a chat's turn kept is read by its next turn after a restart
 
 A large tool result a turn keeps (the model reads a preview naming its path) was kept for the

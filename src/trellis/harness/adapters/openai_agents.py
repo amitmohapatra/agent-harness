@@ -1,8 +1,11 @@
 """OpenAI Agents SDK ``Agent``\\ s.
 
-* input: a message list, the memory context first as a ``system`` message; where memory keeps
-  the conversation (no ``session`` given), its recent messages follow as the SDK's own input
-  items — messages, ``function_call`` and ``function_call_output`` — as a session replays them;
+* input: a message list, the memory context first as a ``system`` message — the run's to place:
+  sent in the user's turn (:func:`_asked_with`), or, with a ``session`` of the developer's own,
+  left out of the input that session keeps and said in each model call's instructions
+  (:func:`_turn`); where memory keeps the conversation (no ``session`` given), its recent
+  messages follow as the SDK's own input items — messages, ``function_call`` and
+  ``function_call_output`` — as a session replays them;
 * transcript: the run's new items — its answers, its tool calls and their results — in order;
 * run: ``Runner.run``/``Runner.run_streamed`` on a clone of the agent carrying the harness
   tools next to its own (the caller's agent is never changed) — and every agent it can hand off
@@ -278,7 +281,7 @@ class OpenAIAgentsAdapter(Keeps):
         from agents import Runner
         from agents.exceptions import MaxTurnsExceeded
 
-        gated, hooks, options = await self._prepared(target, native_input, run)
+        gated, hooks, options, native_input = await self._prepared(target, native_input, run)
         shell = self._own_shell(target, run)
         async with helping(run.runtime, self.name) as helpers:
             agent = self._agent(target, run, helpers, gated, shell=shell[1] if shell else None)
@@ -310,7 +313,7 @@ class OpenAIAgentsAdapter(Keeps):
         from agents import Runner
         from agents.exceptions import MaxTurnsExceeded
 
-        gated, hooks, options = await self._prepared(target, native_input, run)
+        gated, hooks, options, native_input = await self._prepared(target, native_input, run)
         shell = self._own_shell(target, run)
         async with helping(run.runtime, self.name) as helpers:
             agent = self._agent(target, run, helpers, gated, shell=shell[1] if shell else None)
@@ -442,12 +445,15 @@ class OpenAIAgentsAdapter(Keeps):
     # ------------------------------------------------------------------ internals
     async def _prepared(
         self, target: Any, native_input: Any, run: Invocation
-    ) -> tuple[Mapping[str, ToolSpec], Any, dict[str, Any]]:
+    ) -> tuple[Mapping[str, ToolSpec], Any, dict[str, Any], Any]:
         """What an attempt runs with, streamed or not, made before its helpers open (options
         the SDK does not take fail the attempt before any helper work): the tools the catalog
-        gates, the harness's ``RunHooks`` around the run's own, and ``Runner.run``'s options."""
-        options = _options(run.runtime, target, native_input)
-        return await _gated(run), _hooks(options.pop("hooks", None)), options
+        gates, the harness's ``RunHooks`` around the run's own, ``Runner.run``'s options, and
+        the input it is given (:func:`_turn`)."""
+        runtime = run.runtime
+        options = _options(runtime, target, native_input)
+        hooks = _hooks(options.pop("hooks", None))
+        return await _gated(run), hooks, options, _turn(runtime, native_input)
 
     def _own_shell(self, target: Any, run: Invocation) -> tuple[str, str] | None:
         """The model the run starts with (:func:`_shell_key`) and the name of the harness's
@@ -1164,9 +1170,12 @@ def _options(runtime: Runtime, target: Any, native_input: Any) -> dict[str, Any]
     made the SDK's ``RunConfig`` as ``Runner.run`` makes it (:func:`_coerced`), a ``session``
     the agent was wrapped with made the conversation's own (:func:`per_conversation`) — with
     the memory service's thread as the session (``bridges.session``) when the run keeps no
-    thread of its own and memory is on, the model names routed through Bifrost when it serves
-    the harness (:func:`_routed`), and the model of a run resumed from its input told which
-    call the person answered about (:class:`_Again`)."""
+    thread of its own and memory is on, the pushed memory context said in the user's turn
+    (:func:`_asked_with`) — or, with a session of the developer's own (:func:`_yours`), after
+    the instructions and the day (:func:`_instructed`; its input is given without it,
+    :func:`_turn`) —, the model names routed through Bifrost when it serves the harness
+    (:func:`_routed`), and the model of a run resumed from its input told which call the person
+    answered about (:class:`_Again`)."""
     options = dict(runtime.framework_options)
     given = options.get("run_config")
     if given is not None:
@@ -1178,9 +1187,11 @@ def _options(runtime: Runtime, target: Any, native_input: Any) -> dict[str, Any]
     kept = _thread_store(options, keeps_thread(gateway, target, options))
     if runtime.run_memory is not None and kept is MEMORY_THREAD:
         options["session"] = MemorySession(runtime)
-    told = _told_unknown_tools(options, given)
-    question = _question(native_input, runtime.pushed_context)
-    asked = _dated(runtime, _asked_with(runtime, told, question))
+    told = _dated(runtime, _told_unknown_tools(options, given))
+    if _yours(runtime):
+        asked = _instructed(told, runtime.pushed_context)
+    else:
+        asked = _asked_with(runtime, told, _question(native_input, runtime.pushed_context))
     again = native_input.told if isinstance(native_input, _Again) else None
     return _routed(runtime, target, _steering(runtime, asked, again))
 
@@ -1361,19 +1372,54 @@ def _told_with(said: Any, context: str) -> list[Any]:
     return [*marked, *parts]
 
 
+def _yours(runtime: Runtime) -> bool:
+    """Whether the run's session is the developer's own (``framework_options={"session":
+    ...}``, per run or on ``h.wrap``), not the memory service's thread the harness gives it
+    (``bridges.session.MemorySession``, which keeps nothing the SDK adds): their session keeps
+    the input the SDK is given as each turn, and replays it on the turns after."""
+    return runtime.framework_options.get("session") is not None
+
+
+def _turn(runtime: Runtime, native_input: Any) -> Any:
+    """The input ``Runner.run`` is given: ``native_input`` — with a session of the developer's
+    own (:func:`_yours`), without the pushed memory context ``prepare_input`` put first (a run
+    resumed from its input, :class:`_Again`, the same; one continued from the SDK's run state
+    has its first attempt's input): that session keeps only the conversation, as without the
+    harness — no turn replays an earlier turn's context, and a session that matches what it
+    keeps to what the model was sent (the SDK's ``OpenAIResponsesCompactionSession``) finds
+    it — and each model call is told the context in its instructions instead
+    (:func:`_options`)."""
+    context = runtime.pushed_context
+    if not context or not _yours(runtime):
+        return native_input
+    if isinstance(native_input, _Again):
+        return dataclasses.replace(native_input, input=_turn(runtime, native_input.input))
+    if isinstance(native_input, _Continue):
+        return native_input
+    return [item for item in native_input if item != {"role": "system", "content": context}]
+
+
 def _dated(runtime: Runtime, options: dict[str, Any]) -> dict[str, Any]:
     """The options with the day it is said after each agent's instructions
     (``snapshots.today``: the run's start, the same line for every model call of the run, the
     instructions before it the same from day to day, as a prompt cache keeps them)."""
+    return _instructed(options, snapshots.today(runtime))
+
+
+def _instructed(options: dict[str, Any], said: str | None) -> dict[str, Any]:
+    """The options with ``said`` after each agent's instructions on every model call (the
+    SDK's own per-call instructions, ``ModelInputData.instructions``), the input as it is;
+    the options as they are when there is nothing to say."""
     from agents.run_config import ModelInputData
 
-    day = snapshots.today(runtime)
+    if not said:
+        return options
 
-    def dated(given: Any) -> Any:
-        told = "\n\n".join(part for part in (given.instructions, day) if part)
+    def instructed(given: Any) -> Any:
+        told = "\n\n".join(part for part in (given.instructions, said) if part)
         return ModelInputData(input=given.input, instructions=told)
 
-    return _filtered(options, dated)
+    return _filtered(options, instructed)
 
 
 def _steering(runtime: Runtime, options: dict[str, Any], again: str | None) -> dict[str, Any]:

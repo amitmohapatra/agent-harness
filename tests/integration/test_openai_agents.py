@@ -7,7 +7,7 @@ from pathlib import Path
 from typing import Any
 
 import pytest
-from agents import Agent, SQLiteSession, Usage, function_tool
+from agents import Agent, Runner, SQLiteSession, Usage, function_tool
 
 from tests.support.arm import Watching, arm, declaring, native_tools, with_governance
 from tests.support.catalog import FakeCatalog
@@ -16,7 +16,7 @@ from tests.support.openai_model import ScriptedModel
 from tests.support.planned import Call, PlannedModel
 from trellis import Ask, Budget, Deny, Harness, Hooks, Rewrite, Settings, current, tool
 from trellis.contracts import InterruptReason, RunEventType, RunOutcome, RunStatus, ToolCall
-from trellis.harness import budget, snapshots
+from trellis.harness import budget, chats, snapshots
 from trellis.harness.bridges.resumed import RESUMED_ASKED
 from trellis.harness.events import WARNING
 from trellis.harness.governance import ApprovalRuleError, Governance
@@ -523,6 +523,48 @@ async def test_a_run_resumed_from_its_input_is_told_the_call_the_person_answered
     told = RESUMED_ASKED.format(tool="confirm", args='{"order": "o1"}')
     assert {"role": "user", "content": told} in model.inputs[-1]
     assert told not in json.dumps(await session.get_items())
+
+
+async def test_a_run_of_yours_resumed_from_its_input_keeps_the_context_out_of_your_session(
+    harness: Harness, tmp_path: Path
+) -> None:
+    """Run again from its input after a person's answer, a run with a session of the
+    developer's own gives that session its input as the first attempt did, without the turn's
+    context: the resumed model call is told it in its instructions."""
+    model, session = Reconsiders(), SQLiteSession("s1", tmp_path / "s.db")
+    agent = arm(harness.wrap(Agent(name="c", model=model), id="told-again"), [confirm])
+    options = {"session": session}
+    paused = await agent.run("check o1", user="u1", thread="t1", framework_options=options)
+    assert paused.interrupt is not None
+    done = await agent.resume(paused.interrupt.interrupt_id, "answer", answer="yes", reviewer="u1")
+    assert done.status is RunStatus.SUCCESS and done.answer == "customer said yes"
+    assert chats.HEADING in (model.system[-1] or "")
+    assert chats.HEADING not in json.dumps(model.inputs[-1])
+    assert chats.HEADING not in json.dumps(await session.get_items())
+
+
+async def test_a_run_of_yours_continued_after_an_approval_keeps_the_context_out_of_your_session(
+    harness: Harness, tmp_path: Path
+) -> None:
+    """Continued from the SDK's run state after an approval, a run with a session of the
+    developer's own is told the turn's context in its instructions, and the session holds the
+    conversation alone."""
+
+    @function_tool(needs_approval=True)
+    def send(order: str) -> str:
+        return "sent"
+
+    model = ScriptedModel([("send", {"order": "o9"}), "sent it"])
+    own = SQLiteSession("own", tmp_path / "s.db")
+    agent = harness.wrap(Agent(name="s", model=model, tools=[send]), id="sender")
+    options = {"session": own}
+    paused = await agent.run("send o9", user="u1", thread="t1", framework_options=options)
+    assert paused.interrupt is not None
+    finished = await agent.resume(paused.interrupt.interrupt_id, "approve", reviewer="u1")
+    assert finished.status is RunStatus.SUCCESS and finished.answer == "sent it"
+    assert len(model.system) == 2 and all(chats.HEADING in (s or "") for s in model.system)
+    assert not any(chats.HEADING in json.dumps(items) for items in model.inputs)
+    assert chats.HEADING not in json.dumps(await own.get_items())
 
 
 async def test_the_sdks_own_approval_pauses_and_resumes_its_run_state(harness: Harness) -> None:
@@ -1099,6 +1141,180 @@ async def test_a_durable_session_keeps_the_thread(
     await agent.run("hi", user="u1", framework_options={"session": own})
     assert memory_service.named("context")[-1].body.get("window") is False
     own.close()
+
+
+# --------------------------------------------------------------------------- the turn's context
+#: Each turn's memory context, by its question (a turn of its own: ``FakeMemoryService``).
+TOLD = {
+    "when does o1 arrive?": "Facts: o1 ships by air.",
+    "and o2?": "Facts: o2 ships by sea.",
+    "thanks": "Facts: the user is polite.",
+}
+
+
+@function_tool
+def arrival(order: str) -> str:
+    """When an order arrives."""
+    return "tomorrow"
+
+
+def sent(model: ScriptedModel) -> list[str]:
+    """What each call of ``model`` was sent, its instructions and its input, as one text."""
+    return [json.dumps([s, items]) for s, items in zip(model.system, model.inputs, strict=True)]
+
+
+async def test_with_a_session_of_yours_each_model_call_is_told_the_context_as_instructions(
+    memory_harness: Harness, memory_service: FakeMemoryService, tmp_path: Path
+) -> None:
+    """A session of the developer's own keeps what the SDK is given as the turn: the turn's
+    context is said after the agent's instructions on each of its model calls (the SDK's own
+    per-call instructions), never in the input."""
+    model = ScriptedModel([("arrival", {"order": "o1"}), "tomorrow", "by sea", "glad to help"])
+    target = Agent(name="s", instructions="You track orders.", model=model, tools=[arrival])
+    agent = declaring(memory_harness, arrival="read").wrap(target, id="yours")
+    own = SQLiteSession("own", tmp_path / "s.db")
+    for question, context in TOLD.items():
+        memory_service.context_text = context
+        await agent.run(question, user="u1", framework_options={"session": own})
+    # the first turn's two calls (the tool's, then the answer), one call each after
+    told = [pushed(c) for c in (TOLD["when does o1 arrive?"], *TOLD.values())]
+    assert len(model.system) == len(told) == 4
+    for system, items, context in zip(model.system, model.inputs, told, strict=True):
+        assert system is not None and system.startswith("You track orders.\n\n")
+        assert system.endswith(f"\n\n{context}")
+        assert context not in json.dumps(items)
+    own.close()
+
+
+async def test_a_session_of_yours_holds_the_conversation_as_without_the_harness(
+    memory_harness: Harness, memory_service: FakeMemoryService, tmp_path: Path
+) -> None:
+    """After several turns a developer's session holds what the SDK alone keeps in it, item
+    for item: the user's words, the calls and the replies — no word of the harness's."""
+    replies: list[Any] = [("arrival", {"order": "o1"}), "tomorrow", "by sea", "glad to help"]
+    own = SQLiteSession("own", tmp_path / "own.db")
+    alone = SQLiteSession("alone", tmp_path / "alone.db")
+    wrapped = declaring(memory_harness, arrival="read").wrap(
+        Agent(name="s", model=ScriptedModel(replies), tools=[arrival]), id="kept"
+    )
+    plain = Agent(name="s", model=ScriptedModel(replies), tools=[arrival])
+    for question, context in TOLD.items():
+        memory_service.context_text = context
+        await wrapped.run(question, user="u1", framework_options={"session": own})
+        await Runner.run(plain, question, session=alone)
+    assert await own.get_items() == await alone.get_items()
+    own.close()
+    alone.close()
+
+
+async def test_with_a_session_of_yours_no_turn_is_told_an_earlier_turns_context(
+    harness: Harness, tmp_path: Path
+) -> None:
+    """Each turn's context is said in that turn's request only: the later turns are not told
+    again that the first was the conversation's first message (``chats.FIRST``), and each
+    request says where its turn stands once (``chats.HEADING``)."""
+    model = ScriptedModel(["one", "two", "three"])
+    agent = harness.wrap(Agent(name="s", model=model), id="once")
+    own = SQLiteSession("own", tmp_path / "s.db")
+    for question in ("first", "second", "third"):
+        await agent.run(question, user="u1", thread="t1", framework_options={"session": own})
+    asked = sent(model)
+    assert chats.FIRST in asked[0] and not any(chats.FIRST in a for a in asked[1:])
+    assert [a.count(chats.HEADING) for a in asked] == [1, 1, 1]
+    own.close()
+
+
+async def test_with_memorys_thread_as_the_session_the_context_is_said_with_the_question(
+    memory_harness: Harness, memory_service: FakeMemoryService
+) -> None:
+    """The session the harness gives a run (memory's thread, ``MemorySession``) holds the
+    conversation as the harness records it: each turn's context is said in its question
+    (``ASKED_WITH``), not in the instructions, and the next turn reads the earlier question
+    without it, nor that it was the conversation's first message (``chats.FIRST``)."""
+    model = ScriptedModel(["tomorrow", "by sea"])
+    agent = memory_harness.wrap(Agent(name="s", instructions="Be brief.", model=model), id="m")
+    questions = list(TOLD)[:2]
+    for question in questions:
+        memory_service.context_text = TOLD[question]
+        await agent.run(question, user="u1", thread="t1")
+    for system, items, question in zip(model.system, model.inputs, questions, strict=True):
+        context = pushed(TOLD[question])
+        told, said = (p["text"] for p in items[-1]["content"])
+        assert items[-1]["role"] == "user" and said == question
+        assert told.startswith(
+            ASKED_WITH.format(context=context).removesuffix("\n</memory_context>")
+        )
+        assert system is not None and context not in system
+    asked = sent(model)
+    assert {"role": "user", "content": questions[0]} in model.inputs[1]
+    assert chats.FIRST in asked[0] and chats.FIRST not in asked[1]
+    assert pushed(TOLD[questions[0]]) not in asked[1]
+
+
+class Responding(ScriptedModel):
+    """A scripted model whose replies have ids, as OpenAI's responses do: the SDK's compaction
+    session compacts after a reply with one."""
+
+    async def get_response(self, *args: Any, **kwargs: Any) -> Any:
+        reply = await super().get_response(*args, **kwargs)
+        reply.response_id = f"resp_{len(self.inputs)}"
+        return reply
+
+
+#: What a stand-in ``POST /v1/responses/compact`` answers: the conversation as one summary.
+COMPACTED: dict[str, Any] = {
+    "id": "cmp_1",
+    "object": "response.compaction",
+    "created_at": 0,
+    "output": [
+        {"type": "message", "role": "user", "content": [{"type": "input_text", "text": "gist"}]}
+    ],
+    "usage": {
+        "input_tokens": 1,
+        "output_tokens": 1,
+        "total_tokens": 2,
+        "input_tokens_details": {"cached_tokens": 0},
+        "output_tokens_details": {"reasoning_tokens": 0},
+    },
+}
+
+
+async def test_a_compaction_session_of_yours_compacts_as_without_the_harness(
+    harness: Harness, tmp_path: Path
+) -> None:
+    """The SDK's ``OpenAIResponsesCompactionSession`` compacts after a turn only what it holds
+    of the model's last exchange (what the model was sent, then its reply): under the harness
+    the turn it holds is what the model was sent, so it compacts as it does on its own."""
+    import httpx2
+    import openai
+    from agents.memory import OpenAIResponsesCompactionSession
+
+    asked: list[str] = []
+
+    def compact(request: httpx2.Request) -> httpx2.Response:
+        asked.append(request.url.path)
+        return httpx2.Response(200, json=COMPACTED)
+
+    def compacting(name: str) -> Any:
+        client = openai.AsyncOpenAI(
+            base_url="https://compact.test/v1",
+            api_key="not-a-key",
+            http_client=httpx2.AsyncClient(transport=httpx2.MockTransport(compact)),
+            max_retries=0,
+        )
+        kept = SQLiteSession(name, tmp_path / f"{name}.db")
+        return OpenAIResponsesCompactionSession(
+            name, kept, client=client, should_trigger_compaction=lambda _: True
+        )
+
+    own, alone = compacting("own"), compacting("alone")
+    agent = harness.wrap(Agent(name="s", model=Responding(["one"])), id="compacted")
+    await agent.run("first", user="u1", thread="t1", framework_options={"session": own})
+    await Runner.run(Agent(name="s", model=Responding(["one"])), "first", session=alone)
+    assert asked == ["/v1/responses/compact"] * 2
+    assert await own.get_items() == await alone.get_items() == COMPACTED["output"]
+    own.underlying_session.close()
+    alone.underlying_session.close()
 
 
 async def test_a_rule_that_cannot_be_evaluated_asks_and_is_recorded_on_the_run() -> None:
