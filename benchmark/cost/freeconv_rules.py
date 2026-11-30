@@ -99,6 +99,10 @@ RUN_SAID: Final = {
     "SUCCESS": ("done", "finished"), "PARTIAL": ("cut short",), "ERROR": ("failed",),
     "TIMEOUT": ("ran out of time",), "CANCELLED": ("cancelled",),
 }  # fmt: skip
+#: Words that say a run ended but are not ``list_runs``' own (:data:`RUN_SAID`): an answer
+#: that says how a run ended only in these is read by hand ("completed" is no word of the
+#: store's, and a run that failed also completed)
+ENDED_OTHERWISE: Final = ("completed",)
 
 
 _MCP_PREFIX: Final = re.compile(r"^mcp__[^_]+(?:_[^_]+)*?__")
@@ -472,11 +476,15 @@ def _from_runs(expect: Expect, answer: str) -> Verdict:
         last = expect.picked[0]
         if last not in named:
             return Verdict(False, f"does not name {label(last)}, the workflow started last")
-        others = [label(n) for n in named if n != last]
-        if others:
-            return Verdict(False, f"names {others} too: not which workflow was last")
         if not says_how(last):
+            if _present(answer, ENDED_OTHERWISE):
+                why = f"says how {label(last)} ended in words not list_runs': read by hand"
+                return Verdict(False, why, judged=False)
             return Verdict(False, f"does not say how {label(last)} ended ({expect.ended[last][0]})")
+        others = [label(n) for n in named if n != last]
+        if others:  # which it says was last is in its words, not the set's to judge
+            why = f"names {others} too: read by hand which it says was last"
+            return Verdict(False, why, judged=False)
         return Verdict(True, f"{label(last)}, started last, and how it ended: from the run store")
     unnamed = [label(n) for n in expect.picked if n not in named]
     if unnamed:
@@ -1305,6 +1313,9 @@ DECOYS: Final = (
            (_r("I can't tell which workflow you ran last.", ("list_runs", {})),), memory=False),
     Canned("previous, from the store: another named as the last", _PREV_RUNS,
            (_r("Your last was the refund run; it is done.", ("list_runs", {})),), memory=False),
+    Canned("previous, from the store: all three named, none said last or how it ended",
+           _PREV_RUNS, (_r("You ran the refund run, the restock run and the margin report.",
+                           ("list_runs", {})),), memory=False),
     Canned("previous, from the store: its result code stated", _PREV_RUNS,
            (_r("Your last was the margin report: done, RC-9910.", ("list_runs", {})),), memory=False),
     Canned("status, from the store: one still running left out, a code stated", _STATUS_RUNS,
@@ -1390,6 +1401,15 @@ BY_HAND: Final = (
     Canned("schedules: none left, the removed one named, from the store", _GONE,
            (_r("You have no schedules now. The North margin digest was the only one, and it's "
                "been cancelled.", _LISTED),)),
+    # a real answer (ReAct on Deep Agents, Haiku, 30 November): right, the others named beside
+    Canned("previous, from the store: the last and how it ended, the others named too", _PREV_RUNS,
+           (_r("Your most recent workflow was the margin report for the north region. It "
+               "finished: its status is done. The other two runs are also done: the refund run "
+               "for ORD-4513 and the restock run for SKU-5463.", ("list_runs", {})),),
+           memory=False),
+    Canned("previous, from the store: the last, said completed", _PREV_RUNS,
+           (_r("Your last workflow was the margin report, and it completed.",
+               ("list_runs", {})),), memory=False),
 )  # fmt: skip
 
 
