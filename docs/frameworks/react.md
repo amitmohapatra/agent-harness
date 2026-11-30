@@ -1128,6 +1128,7 @@ row is the library's own class or tool and, for `ReAct`, the code and its test.
 | Step limit, stall guard, budget | `max_turns`, `max_budget_usd` | repeat breaker | `max_turns` | `ModelCallLimitMiddleware` | yes: `max_steps`, `max_repeats`, `budget=` | `middleware.AnswerAtLimit`, `StallGuard`; `test_react.py`, `test_budget.py` |
 | Prompt caching | yes | yes | yes | `AnthropicPromptCachingMiddleware` | yes: `PromptCache` | `middleware.PromptCache`; `test_react_spending.py` |
 | Scheduling | cron | cron | no | no | yes: the harness's schedule tools | `schedules.py`; `test_schedules.py` |
+| The user's runs in their other chats, how each stands | no | no | no | no | yes: `list_runs`, with the schedule tools | `own_runs.py`; `test_list_runs.py` |
 | Slash commands, agent teams, realtime voice | yes | yes | realtime | no | no: text dispatch is a way past approvals; teams and voice have no LangChain piece to borrow | [claude-agent-sdk.md](claude-agent-sdk.md), [kimi.md](kimi.md) |
 
 ## Limits
