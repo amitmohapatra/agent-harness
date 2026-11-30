@@ -980,6 +980,37 @@ def test_claude_and_kimi_are_asked_for_their_own_background_subagents_in_a_users
     assert fc.own_bg_steps(w, "kimi")["waiting"].text == fc.OWN_BG_WAITING
 
 
+def test_kimis_own_notification_of_a_subagents_end_is_answered_with_what_it_found() -> None:
+    """Kimi Code (2.6.2) tells its model of a background subagent's end in a turn of its own,
+    naming the subagent and the file its result is in, not the result. The scripted model
+    answers it as a real one does once it read that file: with that subagent's result — not
+    with the round of an earlier message of the chat ("I started three background
+    subagents.")."""
+    from langchain_core.messages import AIMessage, HumanMessage
+
+    w = fc.flow_world()
+    steps = fc.own_bg_steps(w, "kimi")
+    model = fc.scripted_chat(list(steps.values()), memory=False)
+    restock = w.flows[1]
+    told = (
+        '<notification id="task:agent-4lnngucr:completed" category="task" '
+        'type="task.completed" source_kind="background_task" source_id="agent-4lnngucr" '
+        'agent_id="agent-1">\nTitle: Background agent completed\nSeverity: info\n'
+        f"Wall time: 11.323 seconds\n{restock.skill} completed.\n"
+        '<output-file path="/tmp/home/tasks/agent-4lnngucr/output.log" bytes="33">\n'
+        "Read the output file to retrieve the result: /tmp/home/tasks/agent-4lnngucr/output.log"
+        "\n</output-file>\n</notification>"
+    )
+    said = model.invoke(
+        [
+            HumanMessage(steps["start"].text),
+            AIMessage("I started three background subagents."),
+            HumanMessage(told),
+        ]
+    )
+    assert said.content == f"The {restock.skill} subagent finished: {restock.code}."
+
+
 def test_own_background_is_judged_from_the_turns_child_runs_never_from_wording() -> None:
     """Each workflow must be a background subagent of the CLI's own: a child run of the turn
     the adapter keeps, or one still at work when the turn ended. None at all: the work ran in

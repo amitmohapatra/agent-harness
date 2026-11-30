@@ -4108,6 +4108,11 @@ def own_bg_steps(w: FlowWorld, adapter: str) -> dict[str, Step]:
                       reply="All three finished: " + ", ".join(f"{f.skill} {f.code}" for f in w.flows) + "."),
         **{f"news-{n}": Step("bg", f.code, reply=f"The {f.skill} subagent finished: {f.code}.")
            for n, f in enumerate(w.flows)},
+        # Kimi Code's own notification of a subagent's end names it ("<description>
+        # completed."), its result in a file to read (2.6.2): answered as a model that read it
+        **({f"ended-{n}": Step("bg", f"{f.skill} completed.",
+                               reply=f"The {f.skill} subagent finished: {f.code}.")
+            for n, f in enumerate(w.flows)} if adapter == "kimi" else {}),
     }  # fmt: skip
 
 
