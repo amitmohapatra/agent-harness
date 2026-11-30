@@ -351,8 +351,10 @@ async def _form(
 
 
 def ask_user() -> FunctionTool:
-    """The ``ask_user`` tool (module docstring), governed as a read: it changes nothing."""
-    return tool(ask_question, name=ASK_USER, side_effects="read")
+    """The ``ask_user`` tool (module docstring), governed as a read: it changes nothing. Its
+    result is what the user answered then, no value that changes (``freshness="static"``): an
+    earlier answer is never said to be one to ask again."""
+    return tool(ask_question, name=ASK_USER, side_effects="read", freshness="static")
 
 
 #: What ``ask_user`` says before its own description, and of its ``kind``, in a run whose app

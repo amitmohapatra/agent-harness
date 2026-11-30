@@ -235,6 +235,7 @@ class Run:
         self.native = dict.fromkeys(native)
         self.bound: dict[str, Any] = {}  # the tools its requests bind (Runtime.bound)
         self.frontend: Frontend | None = None
+        self.history: list[Any] | None = None  # no earlier turns replayed (Runtime.history)
 
 
 @pytest.fixture(params=[(), ("sandbox_exec",), ("Bash",)], ids=["no-code", "sandbox", "bash"])

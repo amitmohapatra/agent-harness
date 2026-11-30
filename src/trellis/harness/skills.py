@@ -76,7 +76,7 @@ from trellis.harness.repository import (
 )
 from trellis.harness.runtime import Runtime, current, named_in
 from trellis.harness.sandbox import SandboxSource
-from trellis.harness.tools.base import Tool
+from trellis.harness.tools.base import FRESHNESS, STATIC, Tool
 
 if TYPE_CHECKING:
     from bifrost_sdk.admin import Admin
@@ -893,6 +893,13 @@ def removed(folders: Sequence[Path]) -> None:
 
 
 # --------------------------------------------------------------------------- tools
+#: What :data:`LIST_SKILLS` and :data:`LOAD_SKILL` declare of their results: reference data
+#: (``tools.base.STATIC``) — a run reads the versions it pinned, an edit applies from the next
+#: run, which is told its listing again — so an earlier turn's skill is never called a value
+#: that changes, with the advice to read it again.
+REFERENCE: Final[dict[str, Any]] = {FRESHNESS: STATIC}
+
+
 class SkillTools:
     """:data:`LIST_SKILLS` and :data:`LOAD_SKILL` as a tool source: ``skills``' (a run whose
     framework's slot lists only some, :func:`told`), else the calling run's (its agent's): the
@@ -917,6 +924,7 @@ class SkillTools:
                 },
             },
             side_effects="read",
+            **REFERENCE,
         )
         loading = ToolSpec(
             name=LOAD_SKILL,
@@ -933,6 +941,7 @@ class SkillTools:
                 "required": ["name"],
             },
             side_effects="read",
+            **REFERENCE,
         )
         return [
             Tool(listing, self._list),
