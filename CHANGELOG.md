@@ -26,6 +26,13 @@ schedule's run acts for), used by the store's filter, this check and a run's ide
 store of your own (`Harness(runs=...)`) takes the two new `iterate` filters, `user` and
 `top_level`, as agent-runs' client and the in-process store do (`RunStore`).
 
+### Fixed: a Claude chat turn the API refused says why, not "success"
+
+A chat's turn on Claude whose model call the API refused (a model the key is not served, a bad
+key) ended ERROR with the error "success". The CLI says such a refusal in its error result's
+text, with its `subtype` "success" and no `errors`, and the chat's live session read only those
+two. The run's error is now the CLI's reason, as a run in a process of its own already said it.
+
 ### Fixed: a background task's outcome waits while an earlier turn of its chat waits for a person
 
 A chat where a turn waited for a person (an approval, an answer) and five or more later turns

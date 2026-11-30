@@ -1056,6 +1056,13 @@ class Cli:
             if "cut" in item:
                 send(self.ended(session, turns=turns + 1, stop_reason="max_tokens"))
                 return
+            if "api_error" in item:  # the API refused the call (a model not served, a bad key):
+                # the real CLI's result is an error whose reason is its text, with the
+                # ``subtype`` "success" and no ``errors``; the CLI exits 1 once its input ends
+                refused = self.ended(session, last=item["api_error"], turns=turns + 1)
+                send({**refused, "is_error": True})
+                self.status = 1
+                return
             said, read, completed, interrupted, inner = self.step(
                 session, step, item, read, context
             )
