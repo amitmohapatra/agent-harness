@@ -1212,8 +1212,9 @@ def scripted_chat(steps: Sequence[Step], memory: bool) -> Any:
     )
 
 
-#: Claude Code's own tools: a scripted Claude step calls these as its built-ins.
-CLAUDE_BUILTINS: Final = frozenset({"Skill", "WebFetch"})
+#: Claude Code's own tools: a scripted Claude step calls these as its built-ins (its skills, a
+#: page, the notifications of its background tasks: the background stage's status).
+CLAUDE_BUILTINS: Final = frozenset({"Skill", "WebFetch", "ReadNotifications"})
 
 
 def claude_script(script: Sequence[tuple[str, Sequence[Any]]]) -> list[list[Any]]:
