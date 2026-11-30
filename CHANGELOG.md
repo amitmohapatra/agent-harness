@@ -5,6 +5,21 @@ tested with are in [docs/versioning.md](docs/versioning.md).
 
 ## 0.7.0 — any provider: one route strategy, an auth strategy, a model's profile (unreleased)
 
+### Fixed: a long chat on ReAct with a backend keeps its tools' descriptions whole
+
+On `ReAct(..., backend=...)` (Deep Agents' summarization on), a long chat on one graph thread
+had its tools' descriptions cut to their first sentence (Deep Agents' `grep`, `edit_file`,
+`write_todos` among them) in requests a third of the window, from the first turns after the
+conversation the graph keeps passed the window. Deep Agents' summarization keeps the turns it
+summarized in the graph's state and sends the model its summary in their place, and
+`FitWindow`, which stands before it, counted the state's messages, the summarized ones too.
+`FitWindow` now counts what the model is sent: with a Deep Agents summarization after it, that
+summary in the place of the messages it summarized, as Deep Agents applies it
+(`middleware._summarized`). A request it does fit keeps every message where it was, for the
+summarization to cut at its index. Plain `ReAct`, a smaller window (`FitWindow` owns the turns
+there) and a graph of your own with `middleware()` (its summarization runs before `FitWindow`)
+are unchanged.
+
 ### Fixed: closing the harness while memory writes wait no longer raises `KeyError`
 
 - **A write worker told to stop takes no other write** (F-32). With the memory service
