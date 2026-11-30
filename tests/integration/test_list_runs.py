@@ -69,6 +69,8 @@ SHOWN = {
     "schedule",
     "background_task",
     "this_chat",
+    "warnings",
+    "sub_agents",
 }
 
 
@@ -508,6 +510,61 @@ async def test_a_run_at_work_here_says_its_steps_so_far() -> None:
     assert waiting["steps"] == 0 and "last_step" not in waiting, waiting
 
 
+async def test_a_run_whose_sub_agent_is_at_work_says_the_sub_agents_steps_and_warnings() -> None:
+    """A run at work here whose sub-agent works inside its call says, beside its own steps, the
+    sub-agent's run at work inside it: its agent, its steps so far, its last step and what it
+    warned of (a stall: the same call a third time in a row) — never what it was asked nor what
+    it found (F-61: such a run said only its own one step)."""
+
+    @tool(side_effects="read")
+    def stock(sku: str) -> int:
+        """Units of a SKU.
+
+        Args:
+            sku: The SKU.
+        """
+        return 7
+
+    brief, found = "BRIEF-ON-STOCK", "FOUND-SEVEN-UNITS"
+    async with Harness(config=Settings()) as h:
+        busy, release = asyncio.Event(), asyncio.Event()
+
+        async def researcher(input: str, runtime: Runtime) -> str:
+            for _ in range(3):  # the third is the same call a third time in a row: a stall
+                await runtime.tools.call("stock", sku="A-1")
+            busy.set()
+            await release.wait()
+            return found
+
+        research = arm(h.wrap(researcher, id="research"), [stock])
+
+        async def target(input: str, runtime: Runtime) -> str:
+            if input.startswith("Rebuild"):
+                await runtime.tools.call("stock", sku="B-2")
+                return text_of(await runtime.tools.call("research", message=brief))
+            return text_of(await runtime.tools.call(LIST_RUNS))
+
+        agent = arm(h.wrap(target, id=AGENT), [stock, research])
+        working = asyncio.create_task(agent.run(WORKING[0], user=USER, thread=WORKING[1]))
+        await busy.wait()
+        result = await agent.run("How far along is it?", user=USER, thread=NEW_CHAT)
+        release.set()
+        assert (await working).status is RunStatus.SUCCESS
+    text = str(result.answer)
+    [shown] = json.loads(text)["runs"]
+    assert brief not in text and found not in text, text
+    assert set(shown) <= SHOWN and "warnings" not in shown, shown
+    assert (shown["steps"], shown["last_step"]) == (1, "stock"), shown
+    assert shown["sub_agents"] == [
+        {
+            "agent": "research",
+            "steps": 2,
+            "last_step": "stock",
+            "warnings": ["stopped stock: the same call 3 times in a row (a stall)"],
+        }
+    ], shown
+
+
 async def test_the_call_is_a_governed_read_journaled_as_a_step_with_no_approval() -> None:
     lister = Lister()
     async with Harness(config=Settings()) as h:
@@ -724,9 +781,8 @@ async def counted_call(
     starts in the background, on the store ``counted``."""
     runtime = SimpleNamespace(
         agent=SimpleNamespace(
-            harness=SimpleNamespace(runs=counted),
+            harness=SimpleNamespace(runs=counted, agents={}),  # no run at work here
             id=AGENT,
-            running={},
             background_agents=HELPERS[:helpers],
         ),
         tenant="t",
@@ -905,6 +961,7 @@ async def test_a_background_task_started_in_another_chat_is_listed_with_nothing_
     assert busy["id"] == task.run_id and busy["chat"] == "chat-1", busy
     assert (busy["background_task"], busy["status"]) == ("research", "running"), busy
     assert "asked" not in busy and "ended" not in busy, busy
+    assert busy["steps"] == 0, busy  # at work here, its sub-agent's attempt: no step yet
     assert first.run_id in {r["id"] for r in running["runs"]}, running
     [ended] = [r for r in done["runs"] if "background_task" in r]
     assert (ended["id"], ended["status"]) == (task.run_id, "done") and "worked" in ended, ended

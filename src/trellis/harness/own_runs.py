@@ -16,11 +16,15 @@ conditions, governance (a read: run, never asked) and journal (``schedules.sched
   queued, running, waiting (and on what: the approval of which tool, or the question), done,
   done but cut short at a limit, failed (and why: the error's message), ran out of time,
   cancelled. An ended run also says when it ``ended`` and how long it ``worked`` (its record's
-  ``updated_at`` and ``worked_seconds``); a run at work in this process its ``steps`` so far
-  and ``last_step``. Not its record's ``attempt``: a resume after an approval counts one as a
-  restart does, so it is no fact of the run's own. ``status`` narrows it (:data:`STATUSES`); a
-  page of :data:`PAGE`, its size not the model's to choose, says what it leaves out
-  (:data:`MORE`, :data:`MORE_OPEN`).
+  ``updated_at`` and ``worked_seconds``); a run at work in this process (a background task's
+  attempt is its sub-agent's) its ``steps`` so far and ``last_step``, what its attempt warned
+  of so far (``warnings``: the latest message of each kind, ``RunEvents.warned``), and the
+  sub-agents' runs at work inside its calls (``sub_agents``), each by its ``agent`` and said
+  so in turn (its steps, last step, warnings, its own sub-agents): what the run's own steps
+  leave out while its sub-agent does the work. Not its record's ``attempt``: a resume after
+  an approval counts one as a restart does, so it is no fact of the run's own. ``status``
+  narrows it (:data:`STATUSES`); a page of :data:`PAGE`, its size not the model's to choose,
+  says what it leaves out (:data:`MORE`, :data:`MORE_OPEN`).
 * **Whose**: the run store lists only the asking user's runs of the asking run's tenant
   (``RunStore.iterate(user=)``: its ``user_id``, or, fired by a schedule, whom it runs on
   behalf of — ``identity.run_user``): the agent's runs no other run started (``top_level``), so
@@ -49,7 +53,8 @@ conditions, governance (a read: run, never asked) and journal (``schedules.sched
   once per agent it starts in the background.
   Each run listed is read at most once, :data:`LOOKED` times :data:`LOOK_PAGES` (200) in all
   the call's listings; a call that reached that bound says only the user's newest were looked
-  at (:data:`LOOKED_SAID`), so a run of the user's is never said not to exist.
+  at (:data:`LOOKED_SAID`), so a run of the user's is never said not to exist. What a run at
+  work here says of its steps, warnings and sub-agents is this process's, read from no store.
 """
 
 from __future__ import annotations
@@ -159,7 +164,8 @@ async def _list_runs(args: dict[str, Any]) -> Any:
     if reader.open_whole:  # every open run was read: their count is exact
         said["open"] = _open_count(reader.found)
     said["order"] = ORDER
-    said["runs"] = [_shown(runtime, r) for r in page]
+    at_work = _at_work(runtime)
+    said["runs"] = [_shown(runtime, r, at_work) for r in page]
     if more is not None:
         said["more"] = more
     return said
@@ -317,9 +323,10 @@ def _task(runtime: Runtime, record: RunRecord) -> Mapping[str, Any] | None:
     return origin if started else None
 
 
-def _shown(runtime: Runtime, record: RunRecord) -> dict[str, Any]:
-    """One run as the tool says it: what it is, how it stands, how far along or how it ended;
-    a background task, its name and the chat it was started in, not what it was asked."""
+def _shown(runtime: Runtime, record: RunRecord, at_work: Mapping[str, Runtime]) -> dict[str, Any]:
+    """One run as the tool says it: what it is, how it stands, how far along (``at_work``: the
+    attempts under way in this process, :func:`_at_work`) or how it ended; a background task,
+    its name and the chat it was started in, not what it was asked."""
     task = _task(runtime, record)
     chat = record.thread_id if task is None else task.get("thread")
     return {
@@ -338,7 +345,7 @@ def _shown(runtime: Runtime, record: RunRecord) -> dict[str, Any]:
         **_ended(runtime, record),
         **_cancelled(record),
         **_scheduled(record),
-        **_progress(runtime, record),
+        **_progress(at_work, record.run_id),
     }
 
 
@@ -404,13 +411,34 @@ def _worked(seconds: float) -> str:
     return f"{whole // 60} min {whole % 60} s"
 
 
-def _progress(runtime: Runtime, record: RunRecord) -> dict[str, Any]:
-    """A run at work in this process: its steps so far, and its last step's tool."""
-    at_work = runtime.agent.running.get(record.run_id)
-    if at_work is None:
+def _at_work(runtime: Runtime) -> dict[str, Runtime]:
+    """Every run's attempt under way in this process, by run id, of any of the harness's agents:
+    a background task's is its sub-agent's, a sub-agent's run inside a call its own agent's."""
+    agents = runtime.agent.harness.agents.values()
+    return {each.run_id: each for agent in agents for each in agent.running.values()}
+
+
+def _progress(at_work: Mapping[str, Runtime], run_id: str) -> dict[str, Any]:
+    """A run at work in this process (its attempt in ``at_work``): its steps so far, its last
+    step's tool, what its attempt warned of (the latest of each kind: ``RunEvents.warned``, cut
+    as an error is), and each sub-agent's run at work inside its calls (whose ``parent`` it is),
+    by its agent, said as it is. Not what any of them was asked or found."""
+    found = at_work.get(run_id)
+    if found is None:
         return {}
-    calls = at_work.replay.journal.trajectory
-    return {"steps": len(calls), **({"last_step": calls[-1][0].tool} if calls else {})}
+    calls = found.replay.journal.trajectory
+    warned = [message[:ERROR_SAID] for message in found.events.warned.values()]
+    inside = [
+        {"agent": each.agent_id, **_progress(at_work, each.run_id)}
+        for each in at_work.values()
+        if each.parent is found
+    ]
+    return {
+        "steps": len(calls),
+        **({"last_step": calls[-1][0].tool} if calls else {}),
+        **({"warnings": warned} if warned else {}),
+        **({"sub_agents": inside} if inside else {}),
+    }
 
 
 def _question(input: Any) -> str:
