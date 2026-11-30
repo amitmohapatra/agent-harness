@@ -228,6 +228,20 @@ journal, its event log, else the turn's time) — once a request, each tool name
 whose values do not age (`static`: the harness's readers, `load_skill`, `ask_user`) is named
 by none. A thread its framework keeps is told by the middleware as before; its list is bare.
 
+### Added: the free-conversation set
+
+`python -m benchmark.cost.freeconv` asks, on six adapters (ReAct, ReAct on the Deep Agents
+backend, Deep Agents, OpenAI Agents, the Claude Agent SDK, Kimi over ACP) with memory on and
+off, and on OpenAI Agents with the SDK's own session as a further cell (memory off), a
+seeded English chat of every need (a tool's figure, this chat, another chat, a correction,
+joined facts, a cause, a schedule, steps, source, the previous question, the skill used, a stale
+quote, when, a second open chat), three workflows with an approval, a schedule and a long job,
+and a platform conversation (an MCP server of the agent's own, a credential, a question, a
+rejected write, a large result, a document, a sub-agent, a cancel), scored by rule from the
+run's record and exact seeded values, with what memory attached and how much of it was useful
+([docs/evaluation.md](docs/evaluation.md#free-conversation-set),
+[the plan](docs/eval/free-conversation.md)); `--scripted` proves every cell at zero cost.
+
 ### Added: every run is told where its message stands among the user's chats
 
 "What was my previous question?" as a new conversation's first message, "what was my

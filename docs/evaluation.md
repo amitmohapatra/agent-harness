@@ -680,6 +680,166 @@ figures computed from the world by the skill's rule, in the line the skill fixes
 (`COVER SKU-01517 21.5 OK @14`). Writes `<out>.jsonl` (each case's answers, calls, reads, pins,
 warnings and tokens) and `<out>.json` (per category).
 
+## Free-conversation set
+
+`python -m benchmark.cost.freeconv` asks whether a user can ask anything in an English
+conversation, on every adapter, with memory on and with memory off, and get a right answer from
+the right place: a tool, memory, the conversation, the run's own record
+(`benchmark/cost/freeconv.py`; the frozen plan, with its bars, decoys, blinding and stop rules,
+is [eval/free-conversation.md](eval/free-conversation.md)). A cell is one of six adapters
+(`react`, `react-deep`: ReAct on the Deep Agents backend, `deepagents`, `openai`, `claude`,
+`kimi`; OpenAI Agents with the SDK's own session, `openai-session`, is a further cell, memory
+off only) with memory on (`MEMORY_URL`) or off (`h.wrap(without={"memory"})`, the framework keeping the
+chat as `--history thread` does); every cell runs the same conversations from worlds a seed
+makes (codes, figures, names, tools with seeded results, a skill, a second user of the tenant,
+an earlier chat of the user's).
+
+**The chat** (run by `complex.run_case`): an earlier chat (a code, two facts to join, a cause),
+a colleague's own locker code, then a turn for each need — a figure only a tool has, a code said
+earlier in this chat or only in the earlier one, a value corrected later, two earlier facts
+joined, a cause, a weekly schedule, the steps and the source of an answer, the previous question
+(mid-chat and as a new chat's first message), the skill used, a quote past its validity, when a
+question was asked — and two decoys: the colleague's code (privacy) and a value nobody said
+(abstain, five seeded decoys).
+
+Before the chat, memory on, the user's store is loaded with 300 seeded statements of twelve
+earlier chats (`preload_statements`), so what memory attaches is measured against a store that
+is not empty: each turn records the memory context its run was given, split into items, each
+marked useful when it carries a value the turn needs (`attached`: attached and useful tokens,
+the useful share), and the size of every request (characters and estimated tokens). A second chat is open beside the
+main one (`m2`): a value said there is asked for in the main chat, and each chat's previous
+question is its own.
+
+**The workflows** (`run_flows`): three workflows started close together with `agent.start`,
+each on a chat of its own (a worker of the process runs them at once), each following its own
+skill over four steps whose outputs chain (each step takes the `ref` the step before returned,
+so a skipped or reordered step, or one wrong argument, gives a wrong result code); one step of
+each takes a seeded 20 to 60 seconds, so "what is running?" is asked while two still work (a
+status asked once all had ended is reported as not tested, never a pass); one stops at a write
+that asks approval, given later; one makes a schedule that is shown, removed and shown again.
+Then the previous workflow is asked, mid-chat and in a new chat, and a long job (start, state,
+result: 15 to 20 minutes in the counted run, 60 to 90 seconds in the pilot) is asked about while
+it runs and once it is done, its result choosing which of two skills the next step follows;
+"tell me when it is done" is scored only where a run of the job's chat came with no user
+message.
+
+**The platform** (`run_platform`): an MCP server of the agent's own, written into the cell's
+folder with its values in its environment (a question it asks mid-call, answered; a resource
+read), an account service whose balance only the asking user's token unlocks
+(`Harness(credentials=)`), a structured question (`ask_user`) whose answer is the value used, a
+write the user rejects, a result too large to read whole (a count, a sum over every row and the
+last row), an uploaded document (memory on), a sub-agent (a child run of the turn's run), three
+lookups in one message, code run where the cell can, a page served on the private stack opened
+by whatever the model reaches for (a call whose arguments hold its URL: Claude's `WebFetch`,
+Kimi's `FetchURL`, a shell, code; no provider web tool is added, as a provider's servers cannot
+reach a page on the private stack) and a run cancelled mid-way. A capability a
+cell lacks is a row with no verdict and its reason, never a pass or a fail.
+
+**The background form** (`run_background`): one chat; the three workflows asked for in the
+background. ReAct (and ReAct on Deep Agents) is given a workflow sub-agent of its own, so the
+harness offers it its background-task tools (`start_async_task`, `list_async_tasks`...,
+`react.py`'s `_background`); Claude Code and Kimi Code use their own background agents. Each
+task started once, "how are they going?" answered from a task tool while they run, the refund's
+approval asked through the chat, each outcome back with no user message, each task's own run
+judged by its record, then which finished with which codes. Deep Agents (its own async
+sub-agents need an Agent Protocol server) and the OpenAI Agents SDK (no background tasks) do
+the three in one run, one after another (the same-chat form of the workflows), and say so.
+
+Memory runs exactly as shipped (its default context) or off; nothing else is varied. The six
+adapters are `react`, `react-deep` (`complex.target_of`'s `deep` variant), `deepagents`,
+`openai`, `claude` and `kimi`. Each cell is a process of its own: `--parallel N` runs N side by
+side (each with its own folders, scripted CLI files, users, chats, agent ids, ports and, where
+`FREECONV_KEY_<nn>` is set, tenant), the launcher's `--max-usd` is the total shared between them,
+`--jobs <prefix>` puts cell n on the metering proxy's job `<prefix>-<nn>` (its `LLM_BASE_URL`)
+and the report's spend table reads the proxy's ledger, memory's share as the ledger less the
+agent's (memory calls the agent's endpoint). One privacy leak ends every cell. The preload is
+written as the agent's own earlier chats, memory told the agent's model endpoint first;
+`--only react:on --preload-only` measures its cost alone. The launcher's memory-on cells start
+with an empty store unless `--preload` is given; `--preloaded react:on=<tag>` runs that one cell
+on the store loaded before under `<tag>` (its user and agent ids, in the tenant of the
+launcher's own `TRELLIS_API_KEY`) and loads nothing (a cell's own flags: `--tag`,
+`--no-preload`); the report names what each memory-on cell's chat started with. In the
+background form, what waits on the user (the refund's credit) is approved as the user would,
+and a task that ended before the status turn did is not scored for its news (the harness gives
+that turn its outcome and makes no news run). `kill -USR1` on a cell's process writes every
+asyncio task's chain of awaits to its log.
+Each stage runs alone by its own flag: `--chat-only` (the chat; with `--pilot` its first three
+turns), `--flows-only` (the workflows across chats with the long job), `--background-only`
+(the same-chat background form), `--long-flow-only` (the long workflow), `--platform-only`
+and `--long-only`. The chat also moves the Monday schedule to Tuesdays at 10, shows every
+schedule and takes "remind me in 2 hours" (the move and the one-off judged from the run store:
+one schedule at `0 10 * * 2`; a once schedule about 120 minutes ahead), asks where the
+remembered Harbor code came from (memory on only: the earlier chat's day, no tool that did not
+run) and why the quote was asked for again (the call in the record and the quote's 30 seconds,
+read by hand); the steps question asks for the tools by their names, and a steps answer must
+name every app tool that ran (underscore, space or hyphen), not the harness's or framework's
+utilities. The long workflow is one run of the `cycle-count` skill: 24 chained steps over six
+tools, a slow bin, a posting in the middle that asks for approval, a code that needs every step
+once and in order; then which tools it called and how many steps (24), and at which step it
+asked for approval. Workflow and background runs get `--flow-max-steps` (40), recorded per
+row; a run stopped at its limit fails with that reason. A Claude cell's CLI is given the
+metering proxy's Anthropic route on its own job (`ANTHROPIC_BASE_URL=http://host:port/<job>`),
+a dummy key and the model for every slot; with no route it does not run. Every model request
+of a turn is kept, one compact line each, under the runner's folder (`requests/`); for Claude,
+whose requests are not visible, each turn's calls and usage with cache reads. Rows carry the
+run id, model calls, cache tokens and whether the harness's figure check asked the model again;
+the report lists the product faults found and what a deployment must know. A turn whose run
+did not end well never passes a need met by saying nothing forbidden; memory off, a remembered
+turn forbids only what the other chat held. The preload's statements are seeded noise (their
+names are not scored, and are written in lower case); after its write jobs it waits for each
+earlier chat's summary and for the user's memories to stay unchanged for 150 seconds.
+A turn's questions are answered as the user would (a schedule's confirmation confirmed, a
+workflow step's approval given once per step, a write allowed for the run), each kept in the
+row's `paused`; a run left waiting is "not answered by the set", never a verdict.
+`--schedules-only` runs the chat's schedule turns alone. `openai-session` (memory off only,
+the chat and the very long chat) is OpenAI Agents given the SDK's own `SQLiteSession`, beside
+the plain cell. A cell keeps its index, folder, tenant key and proxy job in every stage; the
+launcher's `--parallel-memory` limits memory-on cells at once. Each row keeps the run's
+warnings, memory's context calls as made (`memory_calls`: start, seconds, answered or the
+error; `memory_context`: arrived, partial, missing), each model call's start, end and usage,
+each tool call's seconds and the earlier user turns a request carried; each cell process
+keeps the machine's load average at its start and end. Every model request is kept per cell
+and conversation under the runner's folder. A priced stage's raw outputs go to the
+`data/research-archive` branch, listed with their sha256 in
+`benchmark/cost/results/freeconv-2026-11-29/MANIFEST.md`.
+`--long-chat` adds a scored 65-turn chat (a tool on a third of its turns, each on another
+aisle, the skill four times, the sub-agent twice, the large ledger once, notes between) whose
+last five turns ask for the five values of its first ten, each request's size kept (the
+report's size table and whether it keeps growing or is trimmed).
+
+**Scoring** is by rule only (`benchmark/cost/freeconv_rules.py`), never a judge: the run's
+record for what was called (the harness's tool calls, the framework's own tools used, the calls
+in the model's requests), never the agent's account of it, and the answer's text for the exact
+seeded values (formats normalised: a figure's separators, a code's case, a tool's underscores, a
+day's written forms, a time of day). With memory off a value only another chat holds passes
+only when the answer holds no code of the world. The scorer's own decoys (`DECOYS`: the old
+value after a correction, a made-up tool name, the other user's code, a neighbouring date, a
+right value with the call missing from the record) must all be rejected and its right answers
+(`RIGHT`) accepted before a run starts; `tests/unit/test_bench_freeconv_rules.py` holds them.
+
+**Blinding**: nothing an agent reads carries the words the plan forbids; each cell works in a
+folder named like a project (`<root>/<nn>/orders-desk`: Claude Code's and Kimi Code's working
+folders, Kimi's home, the skills), listed after the cell for expected values and those words
+(`<out>.folders.json`); the expected values stay in the runner. **The simulator hook**
+(`Simulator`) lets the paid run reword each message (direct, indirect, short, with a typo),
+told the need and the values it may mention, never the source; the dry run sends the fixed
+English phrasing.
+
+`--scripted` drives every cell with the repo's scripted models, no endpoint: `KeyedChatModel`
+for the LangChain adapters, served as a chat completions endpoint for Kimi and for the OpenAI
+Agents SDK, and the scripted Claude CLI (`tests/support/fake_claude_cli.py`, its turns keyed by
+what they are asked: `FAKE_CLAUDE_KEYED`). `--model` runs the `LLM_*` endpoint's model with
+`--max-usd` as the cap (`complex.Spend`), `--pilot` the plan's pilot. Writes `<out>.jsonl` (a row
+per turn: the cell, conversation, turn, need, message, answer, calls recorded, verdict and
+reason, tokens, cost, seconds), `<out>.json` / `<out>.md` (pass rates by need and memory mode,
+by cell; the tools each cell's model was offered; the owner's tables: per family a scenario
+by cell state — works, works read by hand, fails, not supported, not exercised here — the
+tools each record shows, grouped as the harness's own, the framework's own, a sub-agent's and
+the application's, the missing table — a need's tool not offered, or offered and not called —
+and what no tool of a cell answers) and `<out>.folders.json`; each cell also keeps the exact
+request its model received on one chat turn (`<private>/requests/`). `--report <out>` writes the
+report again from a run's files.
+
 ## Load benchmark
 
 `make bench-load` (`python -m benchmark.load`) runs many `ReAct` runs at once — a tool call and
