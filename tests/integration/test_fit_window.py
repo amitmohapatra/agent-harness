@@ -649,6 +649,36 @@ async def test_with_a_summarization_after_it_the_turns_its_summary_replaced_are_
     assert all(len(ours._described(t)) <= ours.FIT_DESCRIPTION for t in fitted.tools)
 
 
+async def test_with_a_summarization_after_it_a_todo_list_its_summary_replaced_is_said() -> None:
+    """The ``write_todos`` call that wrote the todo list, in the turns Deep Agents' summary
+    replaced, is in the graph's state, not in what the model is sent: the list the state keeps
+    is said at the start of the latest question, as when the call is left out to fit the
+    window, every message still where it was. A call the summary kept is read there."""
+    from deepagents.middleware.summarization import SUMMARIZATION_EVENT_KEY
+    from langchain_core.messages import add_notification_metadata
+
+    todos = [{"content": "check sunday tides", "status": "pending"}]
+    call = {"id": "w1", "name": "write_todos", "args": {"todos": todos}}
+    older = [
+        HumanMessage("plan it"),
+        AIMessage(content="", tool_calls=[call]),
+        ToolMessage("Updated todo list", tool_call_id="w1"),
+        AIMessage("planned"),
+    ]
+    messages = [*older, HumanMessage("what is pending?")]
+    summary = add_notification_metadata(HumanMessage("SUMMARY"), source="summarization")
+    event = {"cutoff_index": len(older), "summary_message": summary, "file_path": None}
+    state: Any = {"messages": messages, "todos": todos, SUMMARIZATION_EVENT_KEY: event}
+    given = request(messages, [lc("a")]).override(state=state)
+    out = await sent(FitWindow(100_000, turns=False), given)
+    said = ours.TODOS_SHOWN.format(todos="- [pending] check sunday tides")
+    assert out.messages[-1].text.startswith(said)
+    assert out.messages[:-1] == older  # the summarization's to cut, at its index
+    kept: Any = {**state, SUMMARIZATION_EVENT_KEY: {**event, "cutoff_index": 1}}
+    read = given.override(state=kept)  # the summary keeps the call
+    assert await sent(FitWindow(100_000, turns=False), read) is read
+
+
 def test_the_readers_of_a_kept_result_stay_offered_when_the_tools_are_narrowed() -> None:
     """A result the run keeps is previewed with the call that reads it (``query_result``,
     ``read_file``): narrowing the tools never drops those — a small window left the model a
