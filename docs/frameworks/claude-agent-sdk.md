@@ -541,7 +541,15 @@ turn the session runs by itself (a finished task's notification) is never a user
   the limit, a `step_limit` warning says so) and no query more is made; having said nothing,
   the session is asked once, as it was started, to answer without tools. The session and its
   background work go on — the conversation's next turn has its tools.
-* Not kept: a run with no `thread`, a sub-agent's run, and options with a `ClaudeSkills` plugin, an in-process MCP server of your own
+* Skills given to the agent (`Harness(skills=...)`) are kept too: a conversation's turn is
+  given a plugin of the skills it pinned in a folder named by those skills, which the process
+  started with it keeps while it lives (two chats with the same skills share it; it is removed
+  when the last process that reads it closes, or with `Harness.aclose`). A turn whose skills
+  are the same is served by the conversation's process, its background work going on after
+  the turn; a turn after the skills were edited reads its own versions in a new process, which
+  ends the old one as other changed options do (its background work said in that run,
+  `claude_session`).
+* Not kept: a run with no `thread`, a sub-agent's run, and options with an in-process MCP server of your own
   (`create_sdk_mcp_server`: its tools would run in the context of the process's first turn)
   or a budget of their own (`max_budget_usd`: Claude Code counts it for a process — in one
   that serves several turns the turn that passes it ends `error_max_budget_usd` and so does

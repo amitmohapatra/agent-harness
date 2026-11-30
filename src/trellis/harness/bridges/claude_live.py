@@ -76,9 +76,10 @@ import dataclasses
 import logging
 from collections import Counter
 from collections.abc import AsyncGenerator, Awaitable, Callable, Hashable, Mapping, Sequence
+from pathlib import Path
 from typing import TYPE_CHECKING, Any, ClassVar, Final
 
-from trellis.harness import background, budget
+from trellis.harness import background, budget, skills
 from trellis.harness.asking import RunCancelled
 from trellis.harness.bridges import live
 from trellis.harness.bridges.claude import (
@@ -394,8 +395,16 @@ class LiveSession(Keeper[Background]):
         #: next is its own, what it spent its run's — never the conversation's next turn's
         self.left: Turn | None = None
         self._reader: asyncio.Task[None] | None = None
+        #: the skills plugins its process reads (``skills.for_conversation``): let go of when
+        #: it ends
+        self._plugins: list[Path] = []
 
     # ------------------------------------------------------------------ its start
+    def hold(self, plugins: Sequence[Path]) -> None:
+        """``plugins``, the folders its process is started with, kept while it lives."""
+        skills.held(plugins)
+        self._plugins = list(plugins)
+
     async def start(self, options: Any, transcripts: Mapping[str, list[dict[str, Any]]]) -> None:
         """The process, started with ``options`` — its hooks, permission check and harness
         tools relayed to the turn being served — in a context of no run, so nothing of the
@@ -863,6 +872,8 @@ class LiveSession(Keeper[Background]):
         if self.client is not None:
             with contextlib.suppress(Exception):
                 await self.client.disconnect()
+        plugins, self._plugins = self._plugins, []
+        skills.removed(plugins)  # nothing reads them here any more
 
 
 async def opened(
@@ -874,14 +885,17 @@ async def opened(
     *,
     owner: Hashable,
     among: Sequence[LiveSessions],
+    plugins: Sequence[Path] = (),
 ) -> LiveSession | None:
     """A session started for ``key``, ``owner``'s conversation, and kept by ``sessions`` in a
-    place taken before its process starts (``LiveSessions.place``, counted over ``among``).
-    ``None``: there is no place — the turn runs without one, as it always did."""
+    place taken before its process starts (``LiveSessions.place``, counted over ``among``);
+    the skills ``plugins`` its process reads held while it lives (``skills.held``). ``None``:
+    there is no place — the turn runs without one, as it always did."""
     async with sessions.place(among, owner=owner) as room:
         if not room:
             return None
         session = LiveSession(key, shape, sessions, owner=owner)
+        session.hold(plugins)
         await session.start(options, transcripts)
         sessions.keep(session)
         return session
