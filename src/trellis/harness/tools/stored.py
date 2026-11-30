@@ -33,8 +33,8 @@ from trellis.harness.tools import query, results
 
 #: Where the model reads the files kept for its user.
 PREFIX: Final = "/files"
-#: The most files a run is told of as it starts, and listed at once (``read_file("/files")``);
-#: and the most a listing reads the records of.
+#: The most files a run is told of as it starts, and listed at once (``read_file("/files")``):
+#: the newest, the records of those alone read, each saying how many are kept and deleted.
 NOTED: Final = 20
 LISTED: Final = 100
 #: The largest file read back (a query loads at most as much: ``query.LOAD_CHARS``).
@@ -135,22 +135,33 @@ def where(runtime: Runtime, path: str) -> tuple[str, str] | None:
     return f"{_user(runtime)}/{parts[0]}/{parts[1]}", name
 
 
-async def kept(runtime: Runtime, *, everywhere: bool, store: FileStore | None = None) -> list[Kept]:
-    """The files kept for the run's user — in its conversation, or ``everywhere`` — newest
-    first, at most :data:`LISTED`, each with its record (read at once)."""
+async def kept(
+    runtime: Runtime, *, everywhere: bool, most: int, store: FileStore | None = None
+) -> tuple[list[Kept], int, int]:
+    """The files kept for the run's user — in its conversation, or ``everywhere`` — the
+    ``most`` newest (as the store lists them: ``FileStore.files``), newest first, each with its
+    record (read at once: those alone); and how many the listing holds and how many of them
+    are deleted (:func:`tally`), from the one listing."""
     store = store or runtime.agent.harness.files
     here = part(runtime.conversation)
     base = _user(runtime) if everywhere else f"{_user(runtime)}/{here}"
-    found = sorted(await store.files(base))[-LISTED:]
-    records = await asyncio.gather(*(store.record(where, name) for where, name, _ in found))
+    found = await store.files(base)
+    shown = found[:most]
+    records = await asyncio.gather(*(store.record(where, name) for where, name, _ in shown))
     listed = []
-    for (folder, name, size), record in zip(found, records, strict=True):
+    for (folder, name, size), record in zip(shown, records, strict=True):
         conversation, _, run = folder.split("/", 2)[2].partition("/")
         chat = "" if conversation == here else f"{conversation}/"
         path = f"{PREFIX}/{chat}{run}/{name}"
         listed.append(Kept(path, folder, name, size, record or {}))
     listed.sort(key=lambda k: str(k.record.get("saved_at") or ""), reverse=True)
-    return listed
+    return listed, len(found), sum(size is None for _, _, size in found)
+
+
+def tally(listed: int, gone: int) -> str:
+    """How many files are kept of ``listed``, ``gone`` of them deleted: ``25 kept, 3
+    deleted`` (a deleted file is listed, as gone, but is no file the user has)."""
+    return f"{listed - gone} kept" + (f", {gone} deleted" if gone else "")
 
 
 def looks(runtime: Runtime) -> bool:
@@ -167,16 +178,16 @@ async def note(runtime: Runtime) -> str | None:
     cannot say (a warning). Asked only of a run that :func:`looks`."""
     store = runtime.agent.harness.files
     try:
-        here = (
-            []
+        here, total, gone = (
+            ([], 0, 0)
             if runtime.conversation == runtime.run_id
-            else await kept(runtime, everywhere=False, store=store)
+            else await kept(runtime, everywhere=False, most=NOTED, store=store)
         )
         if here:
-            more = len(here) - NOTED
-            lines = [k.line() for k in here[:NOTED]]
-            if more > 0:
-                lines.append(f'- and {more} more: read_file(file_path="/files")')
+            lines = [k.line() for k in here]
+            if total > len(here):
+                counted = f"{total - len(here)} more (in this chat: {tally(total, gone)})"
+                lines.append(f'- and {counted}: read_file(file_path="/files")')
             # the instant the run started, as its day line says (``snapshots.today``): one now
             now = runtime.started_at or snapshots.now()
             return "\n".join([NOTE.format(now=when(now.isoformat())), *lines])
@@ -204,10 +215,13 @@ async def read(path: str, offset: int = 0, limit: int = results.READ_LINES) -> s
     if runtime is None:
         return f"Error: File '{path}' not found"
     if path.rstrip("/") == PREFIX:
-        listed = await kept(runtime, everywhere=True)
+        listed, total, gone = await kept(runtime, everywhere=True, most=LISTED)
         if not listed:
             return "No files are kept for the user."
-        return "\n".join(["The user's files, newest first:", *(k.line() for k in listed)])
+        head = "The user's files, newest first:"
+        if total > len(listed):
+            head += f" {tally(total, gone)}; the newest {len(listed)} listed."
+        return "\n".join([head, *(k.line() for k in listed)])
     found = await _text(path)
     if isinstance(found, str):
         return found

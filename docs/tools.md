@@ -362,14 +362,19 @@ keeps no journal, so the record is the file's own.
 
 - **Told as a run starts.** A run of a chat that has files is told of them after its memory
   context: one line each (`/files/<run>/<name>`, size, saved when by what, from which results
-  fetched when), the 20 newest. A run of a user whose files are only in other chats is told
+  fetched when), the 20 newest, then how many more and how many the chat keeps (`- and 8 more
+  (in this chat: 25 kept, 3 deleted)`: a deleted file whose record is left is listed, as
+  gone, not counted as kept). A run of a user whose files are only in other chats is told
   where to list them. A user with no files is told nothing, and `read_file` and
   `query_result` are offered from the first model call only when there is something to read.
-  Listing a chat's files costs one store listing per run, run beside the memory context.
+  Listing a chat's files costs one store listing per run, run beside the memory context, and
+  the records of the files named alone: newest is when the store says each was written, so
+  a chat of thousands of files is counted from the listing, not read.
 - **`read_file`** reads `/files/<run>/<name>` (another chat's: `/files/<chat>/<run>/<name>`).
   CSV is read as it is and Excel as CSV rows (the `xlsx` extra), paged as any kept result.
   The first page starts with how the file was made, from its record. `/files` lists the files
-  of every chat, newest first.
+  of every chat, newest first: the 100 newest, saying how many are kept and deleted when
+  there are more.
 - **`query_result`** takes a kept file's path: the file is loaded from the store as the table
   `result` (Excel through openpyxl; CSV and JSON as any result), beside this run's results by
   their tools' names, with no copy kept in the run. One query compares an earlier file with
