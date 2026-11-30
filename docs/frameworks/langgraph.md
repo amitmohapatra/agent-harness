@@ -85,8 +85,8 @@ thread="t-7")}})`.
 
 Every other target is offered, run by run, the tools the harness gives an agent by itself: the
 MCP tools the virtual key allows, the memory tools, the schedule tools (`schedule_task`,
-`list_schedules`, `update_schedule`, `cancel_schedule`: [runs.md](../runs.md#schedules-users-set-in-chat))
-and `ask_user` ([interrupts.md](../interrupts.md#asking)). A graph whose model binds its tools
+`list_schedules`, `update_schedule`, `cancel_schedule`: [runs.md](../runs.md#schedules-users-set-in-chat)),
+`list_runs` ([runs.md](../runs.md#the-users-runs-across-their-chats)) and `ask_user` ([interrupts.md](../interrupts.md#asking)). A graph whose model binds its tools
 when it is built (a hand-built `StateGraph`, a `create_agent` graph without `middleware()`)
 takes them then, with `await h.harness_tools()`: LangChain tools for its `ToolNode` and
 `model.bind_tools`.
