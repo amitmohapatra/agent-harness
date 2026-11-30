@@ -218,11 +218,21 @@ DESCRIBED: Final = ("options", "multiple", "expects", "ui_schema", "component", 
 
 #: The decisions that say yes or no, not what was picked.
 DECIDED: Final = (InterruptDecision.APPROVE, InterruptDecision.REJECT)
+#: The key of a parent's interrupt payload naming the child that asked:
+#: ``{"agent_id", "run_id", "interrupt_id"}``.
+SUBAGENT: Final = "subagent"
 
 
 def asked_by_model(interrupt: Interrupt) -> bool:
     """Whether a model asked ``interrupt`` (its payload names who: :data:`SOURCE`)."""
     return isinstance(interrupt.payload, Mapping) and SOURCE in interrupt.payload
+
+
+def asked_by(interrupt: Interrupt) -> dict[str, Any] | None:
+    """The child a parent's interrupt carries the question of, when it does
+    (:data:`SUBAGENT`)."""
+    named = (interrupt.payload or {}).get(SUBAGENT)
+    return named if isinstance(named, dict) else None
 
 
 def picked(interrupt: Interrupt, value: Any) -> Any:
@@ -282,4 +292,14 @@ def _jsonable(option: Option | str) -> Any:
     return option if isinstance(option, str) else option.model_dump(mode="json", exclude_none=True)
 
 
-__all__ = ["DECIDED", "SOURCE", "Question", "RunCancelled", "answer_of", "asked_by_model", "picked"]
+__all__ = [
+    "DECIDED",
+    "SOURCE",
+    "SUBAGENT",
+    "Question",
+    "RunCancelled",
+    "answer_of",
+    "asked_by",
+    "asked_by_model",
+    "picked",
+]

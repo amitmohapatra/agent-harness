@@ -75,12 +75,12 @@ from tests.support.planned import Call, PlannedChat, PlannedChatModel, PlannedMo
 from trellis import Ask, Harness, Hooks, ReAct, Result, Runtime, Settings, current, tool
 from trellis.contracts import Interrupt, RunEvent, RunEventType, RunStatus, ToolCall
 from trellis.harness.adapters.acp import KIMI, ACPAgent
+from trellis.harness.asking import asked_by
 from trellis.harness.automatic import JournalBackend
 from trellis.harness.bridges.helpers import asked_inside
 from trellis.harness.governance import Governance
 from trellis.harness.governance.catalog import Rule
 from trellis.harness.governance.decision import ALWAYS
-from trellis.harness.subagents import asked_by
 
 #: Claude Code and Kimi Code run their shells in folders of this machine: this deployment of
 #: the tests allows it (TRELLIS_HOST_EXECUTION=allow).
