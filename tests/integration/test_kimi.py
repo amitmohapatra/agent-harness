@@ -1217,6 +1217,40 @@ async def test_a_sub_agent_kimi_runs_in_the_background_finishes_after_its_turn(
     assert len(sessions) == 1  # one conversation in Kimi: the next turn was sent into it
 
 
+async def test_a_background_sub_agent_that_ends_while_the_chat_is_idle_is_told_by_its_own_turn(
+    harness: Harness, tmp_path: Path
+) -> None:
+    """The background sub-agent ends while nobody is asking: Kimi runs a turn of its own for
+    its end, which ACP shows nobody, and what Kimi says there (read from its log) reaches the
+    person in a turn of the chat's own — a run of the chat no user message started, as a
+    ReAct task's outcome comes (``background.notify``) — whose answer is that reply. The
+    sub-agent's run ends once that turn did; no prompt more is sent to Kimi. Before, the reply
+    reached nobody until the next user turn."""
+    from trellis.harness.background import NOTE, NOTIFIED
+
+    stall = lambda body: 1.5 * _member(body)  # noqa: E731 - the sub-agent takes a while
+    async with PlannedEndpoint(turns=_backgrounded(_finds_tea), stall=stall).serving() as endpoint:
+        agent = harness.wrap(kimi_target(endpoint, tmp_path), id="kimi-told")
+        first = await agent.run("look for tea in the background", user="u1", thread="t1")
+        [summary] = [s async for s in harness.runs.iterate(parent_run_id=first.run_id)]
+
+        async def told() -> Any:
+            found = [s async for s in harness.runs.iterate(thread_id="t1")]
+            records = [await harness.runs.get(s.run_id) for s in found]
+            own = [r for r in records if r is not None and NOTIFIED in r.metadata]
+            return own[0] if own and own[0].final else None
+
+        chats = await _until(told)
+        asked = list(endpoint.requests)  # what Kimi's model was asked until then
+        child = await _ended(harness, summary.run_id)
+        second = await agent.run("what did it find?", user="u1", thread="t1")
+    assert child is not None and child.status is RunStatus.SUCCESS
+    assert chats.status is RunStatus.SUCCESS and chats.output == "noted", chats.error
+    assert chats.metadata[NOTIFIED]["run_id"] == summary.run_id
+    assert not any(NOTE in json.dumps(b["messages"]) for b in asked)  # no prompt for it
+    assert second.status is RunStatus.SUCCESS and second.answer == "heard: it ended", second.error
+
+
 async def _ended(harness: Harness, run_id: str) -> Any:
     """The run's record once it ended (``None`` before)."""
     record = await harness.runs.get(run_id)

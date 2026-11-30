@@ -46,7 +46,9 @@
   turns; a turn ends at the result of its own prompt, and a turn the session injects (a
   finished task's notification) is never its answer. A subagent the CLI runs in the
   background keeps its child run open until its task ends, its calls decided and recorded
-  for that run (``claude_live.Background``). A run with no conversation, a sub-agent's
+  for that run (``claude_live.Background``); what Claude says of that end in the session's
+  own turn reaches the person in a turn of the chat's own, with no query (:func:`_replied`). A
+  run with no conversation, a sub-agent's
   run, and a turn with no live session (another server, a restart, one closed) run as below:
   one process for the query, resuming the conversation's session — on a server that kept
   none, the one the conversation's last turn left in the run store
@@ -651,11 +653,14 @@ class ClaudeAdapter(Keeps):
             found = cast("Background | None", self.live.attended.get(run.runtime.run_id))
             if found is not None:  # the calls its subagent makes are this run's own
                 helpers.attribute(found.task_id, None)
-            source = (
-                self._messages(target, native_input, run)
-                if found is None
-                else self._attended(target, run, found)
-            )
+            # nor has a turn of the chat's own that tells what Claude said of a task's end
+            told = shared.replied(self.live, run.runtime)
+            if told is not None:
+                source = _replied(told)
+            elif found is None:
+                source = self._messages(target, native_input, run)
+            else:
+                source = self._attended(target, run, found)
             async with contextlib.aclosing(source) as messages:
                 async for message in messages:
                     await _subagents(helpers, message)
@@ -973,6 +978,17 @@ class ClaudeAdapter(Keeps):
         if found is not None and unsent:
             await found.asks(runtime)
         return found
+
+
+async def _replied(result: Any) -> AsyncGenerator[Any, None]:
+    """A turn of the chat's own for a background subagent's end (``background.notify``), when
+    Claude said what came of it in the session's own turn for that end (``live.replied``):
+    that turn's text and result, as the chat's own turn's — no query: Claude Code ran that
+    turn itself, and its cost is the subagent's run's (``LiveSession.charged``)."""
+    from claude_agent_sdk import AssistantMessage, TextBlock
+
+    yield AssistantMessage([TextBlock(result.result)], model="")
+    yield dataclasses.replace(result, origin=None)
 
 
 async def _settled(messages: AsyncIterator[Any], steps: Steps, spending: Spending) -> None:

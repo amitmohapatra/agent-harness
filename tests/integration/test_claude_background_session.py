@@ -55,6 +55,7 @@ from trellis.harness.adapters.claude import (
 )
 from trellis.harness.agent import Agent
 from trellis.harness.asking import SUBAGENT
+from trellis.harness.background import NOTIFIED as CHATS_OWN
 from trellis.harness.bridges import claude_live
 from trellis.harness.bridges import live as shared
 from trellis.harness.bridges.claude_live import SHARED, SHARED_SAID, LiveSession
@@ -243,7 +244,8 @@ async def test_a_background_task_goes_on_while_the_next_turns_are_answered_by_it
     await until(lambda: own_turns(tmp_path))
     await until(lambda: not live.working)
     # what came with no turn to take it — the task's notification, the session's own turn
-    # for it and that turn's result — is nobody's answer
+    # for it and that turn's result — is no user turn's answer (a turn of the chat's own
+    # tells it: below)
     assert own_turns(tmp_path) == ["Noted: the market is growing"]
 
     third = await agent.run("what did it find?", user="u1", thread="t1")
@@ -251,6 +253,50 @@ async def test_a_background_task_goes_on_while_the_next_turns_are_answered_by_it
     assert third.status is RunStatus.SUCCESS
     assert third.answer == f"you asked: {' | '.join(asked)}"  # its own answer; it knows the task
     assert [turn["pid"] for turn in served(tmp_path)] == [one["pid"]] * 3
+
+
+async def chats_own_turns(harness: Harness, thread: str = "t1") -> list[RunRecord]:
+    """The runs of the chat ``thread`` no user message started (``background.notify``),
+    oldest first, once the first has ended."""
+
+    async def listed() -> list[RunRecord]:
+        found = [s async for s in harness.runs.iterate(thread_id=thread, tenant="default")]
+        records = [await harness.runs.get(s.run_id, tenant="default") for s in found]
+        own = [r for r in records if r is not None and CHATS_OWN in r.metadata]
+        return sorted(own, key=lambda r: r.created_at)
+
+    async with asyncio.timeout(5):
+        while not (own := await listed()) or not own[0].final:  # noqa: ASYNC110 - a task's
+            await asyncio.sleep(0.02)
+    return own
+
+
+async def test_a_background_subagent_that_ends_while_the_chat_is_idle_is_told_by_its_own_turn(
+    harness: Harness, tmp_path: Path
+) -> None:
+    """A subagent at work in the background ends while nobody is asking: Claude Code runs a
+    turn of the session's own for it, and what Claude says there reaches the person in a turn
+    of the chat's own — a run of the chat no user message started, as a ReAct task's outcome
+    comes (``background.notify``), delivered by the chat's thread stream — whose answer is
+    that reply. No prompt more is sent: Claude Code ran that turn itself, and its cost is the
+    subagent's run's. The conversation's next turn goes on in the same process. Before, the
+    reply reached nobody until the next user turn."""
+    scripts = [[BACKGROUND, {"text": "started it"}], [{"text": "you asked: {heard}"}]]
+    agent = harness.wrap(options(tmp_path, scripts), id="told")
+    first = await agent.run("research the market", user="u1", thread="t1")
+    child = await child_of(harness, first.run_id)
+    (tmp_path / "tasks" / "t1.done").write_text("the market is growing")
+    assert (await when(harness, child.run_id, RunStatus.SUCCESS)).output == "the market is growing"
+    [told] = await chats_own_turns(harness)
+    assert told.status is RunStatus.SUCCESS, told.error
+    assert told.output == "Noted: the market is growing"
+    assert told.metadata[CHATS_OWN]["run_id"] == child.run_id and told.user_id == "u1"
+    assert own_turns(tmp_path) == ["Noted: the market is growing"]
+    [one] = served(tmp_path)  # no prompt was sent for the chat's own turn
+    second = await agent.run("and?", user="u1", thread="t1")
+    assert second.answer == f"you asked: research the market | {NOTIFIED} | and?"
+    _, two = served(tmp_path)
+    assert two["pid"] == one["pid"] and two["resume"] is None
 
 
 async def test_the_teams_hooks_run_between_a_kept_sessions_turns_as_claude_code_runs_them(
@@ -871,6 +917,8 @@ async def test_a_background_subagents_run_is_held_in_the_run_store_while_its_ses
     (tmp_path / "tasks" / "t1.done").write_text("the market is growing")
     await when(harness, child.run_id, RunStatus.SUCCESS)
     await until(lambda: not harness.holds.holds(child.run_id))
+    # the turn of the chat's own that tells the person of its end is held while it runs, too
+    await until(lambda: not any(harness.holds.holds(run) for run, _, _ in beats))
     held = len(beats)
     await asyncio.sleep(0.5)  # past a heartbeat's rhythm: no more
     assert len(beats) == held
@@ -1167,14 +1215,28 @@ async def test_a_session_another_worker_served_a_later_turn_of_is_not_served_sta
     ],
 )
 async def test_a_background_task_that_ends_on_one_worker_is_told_to_the_next_turn_on_another(
-    tmp_path: Path, ends: str, status: RunStatus, said: str
+    tmp_path: Path, ends: str, status: RunStatus, said: str, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """Worker 1's turn starts a subagent in the background, which works on in its process; the
     conversation's next turns land on worker 2. While the task works, worker 2's turn forks the
     session (two processes do not hold one: ``live.held_elsewhere``) and is told nothing of it;
-    once it ended on worker 1, worker 2's next turn is told its outcome — the session it
-    continues never saw Claude Code's own notification — and the turn after is not told it
-    again (``Journal.in_background``, carried with the session from turn to turn)."""
+    once it ended on worker 1 — told there by a turn of the chat's own, which goes on in no
+    session of its own — worker 2's next turn continues its own and is told the outcome — the
+    session it continues never saw Claude Code's own notification — and the turn after is not
+    told it again (``Journal.in_background``, carried with the session from turn to turn).
+    Here worker 2's turn begins while worker 1's turn of the chat's own is still under way."""
+    from trellis.harness.adapters import claude
+
+    release, telling = asyncio.Event(), asyncio.Event()
+    replied = claude._replied
+
+    async def held(result: Any) -> Any:  # the chat's own turn, under way until released
+        telling.set()
+        await release.wait()
+        async for message in replied(result):
+            yield message
+
+    monkeypatch.setattr(claude, "_replied", held)
     store = LocalRuns()
     one, two = Harness(config=HOST_ALLOWED, runs=store), Harness(config=HOST_ALLOWED, runs=store)
     answer = [{"text": "you asked: {heard}"}]
@@ -1190,8 +1252,11 @@ async def test_a_background_task_that_ends_on_one_worker_is_told_to_the_next_tur
 
         (tmp_path / "tasks" / f"t1.{ends}").write_text("the market is growing")
         await when(one, child.run_id, status)
+        await asyncio.wait_for(telling.wait(), 5)
         later = await second.run("what did it find?", user="u1", thread="t1")
+        release.set()
         assert later.status is RunStatus.SUCCESS, later.error
+        assert served(tmp_path)[-1]["resume"] == served(tmp_path)[1]["session"]  # its own
         assert later.answer.count("the market is growing") == 1, later.answer
         assert "<agent-name>researcher</agent-name>" in later.answer and said in later.answer
         assert "check_async_task" not in later.answer
@@ -2118,13 +2183,13 @@ async def test_another_users_thread_of_the_same_name_sees_nothing_of_a_backgroun
     assert asked.status is RunStatus.PAUSED  # hers to answer
 
 
-async def test_today_the_thread_stream_lists_a_threads_turns_and_not_its_background_runs(
+async def test_the_thread_stream_lists_a_threads_turns_and_its_own_turn_for_a_subagents_end(
     harness: Harness, tmp_path: Path
 ) -> None:
     """What ``GET {path}/threads/{thread}/events`` replays and follows is the runs whose
-    record names the thread: a conversation's turns. A subagent's child run is a helper's
-    record, whose thread is its own (its run id): it is not on the stream, so its result
-    reaches an open chat only through Claude's next answer. Delivery is not built here."""
+    record names the thread: a conversation's turns, and the chat's own turn that tells a
+    background subagent's end. The subagent's child run is a helper's record, whose thread is
+    its own (its run id): it is not on the stream; what Claude said of its end is."""
     from trellis.harness.agui.threads import Threads
 
     scripts = [[BACKGROUND, {"text": "started it"}], [{"text": "ok"}]]
@@ -2133,9 +2198,11 @@ async def test_today_the_thread_stream_lists_a_threads_turns_and_not_its_backgro
     child = await child_of(harness, first.run_id)
     (tmp_path / "tasks" / "t1.done").write_text("the market is growing")
     await when(harness, child.run_id, RunStatus.SUCCESS)
+    own = await chats_own_turns(harness)
     second = await agent.run("and?", user="u1", thread="t1")
     listed = await Threads(agent)._replayed("default", "u1", "t1")
-    assert [r.run_id for r in listed] == [first.run_id, second.run_id]
+    assert [r.run_id for r in listed] == [first.run_id, own[0].run_id, second.run_id]
+    assert listed[1].output == "Noted: the market is growing"
     assert child.thread_id == child.run_id and child.agent_id == agent.id
 
 

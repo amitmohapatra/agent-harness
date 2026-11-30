@@ -661,8 +661,8 @@ ff33548, tests only). Nothing here was run on a real model.
 | A Deep Agents graph you build yourself | the harness's tasks: no. Deep Agents' own remote sub-agents: yes, with a server | remote only | no | remote only, shared checkpointer |
 | A LangGraph / create_agent graph you build | only with Deep Agents' own middleware added by hand and a server | same | no | same |
 | OpenAI Agents | no. The SDK has no background run | no | no | no |
-| Claude | its own background agents: start and stop; no check, list or update tool found | partly: the reply to its own turn reaches nobody; the next user turn has it | yes (tests) | no: ends with the process, the next run is told |
-| Kimi | its own: start, stop; output and list tools exist, no test | partly, as Claude | yes (tests); a harness tool's approval too since 30 Nov (it paused nothing before: the run ended TIMEOUT) | no, as Claude |
+| Claude | its own background agents: start and stop; no check, list or update tool found | yes since 30 Nov: the reply to its own turn is a turn of the chat's own (no model call more); before, it reached nobody until the next user turn | yes (tests) | no: ends with the process, the next run is told |
+| Kimi | its own: start, stop; output and list tools exist, no test | yes since 30 Nov, as Claude (its own turn read from its log) | yes (tests); a harness tool's approval too since 30 Nov (it paused nothing before: the run ended TIMEOUT) | no, as Claude |
 
 Corrections to F-38: a ReAct is always a Deep Agents graph inside; `backend=` alone gives no task
 tools (sub-agents are needed); a hand-built graph does have a background path today, Deep Agents'

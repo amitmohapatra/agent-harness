@@ -415,6 +415,16 @@ started it ends at its own answer, the next ones are answered while it runs, and
 session holds its notification when it ends. A turn ends at the result of its own prompt: a
 turn the session runs by itself (a finished task's notification) is never a user's answer.
 
+* **A subagent's end reaches the person, the chat idle or not.** Claude Code runs a turn of
+  the session's own once a background subagent's task ended, and what Claude says there
+  reaches the person: once the subagent's run ended, a turn of the chat's own tells it, as a
+  ReAct task's outcome comes ([subagents.md](../subagents.md#in-the-background)) — a run of the
+  chat no user message started (its metadata `trellis_notified` names the subagent's run),
+  delivered by the chat's thread stream — whose answer is that turn's text. Nothing more is
+  asked of the model: Claude Code ran that turn itself, and its cost is the subagent's run's
+  (below). A turn of the user's under way when the task ends is answered first; the chat's
+  own turn follows it.
+
 * **A background subagent keeps its child run.** The child run its `Agent` call started
   ([below](#sub-agents-and-child-runs)) stays `RUNNING` from there until the SDK says its
   task ended (the CLI says which subagents it runs in the background: `task_started` with
@@ -480,8 +490,8 @@ turn the session runs by itself (a finished task's notification) is never a user
   cost — is on the next turn.
 * Not done: a background subagent's own subagents have no run of their own kept open; a
   child run's end is on the stream of the turn that started it only while that turn is still
-  being answered (`helper_finished`), not delivered to an open chat after it (Claude's next
-  answer has it). A subagent's child run has the deadline of the run that started it, so
+  being answered (`helper_finished`), and reaches an open chat after it as the chat's own
+  turn above. A subagent's child run has the deadline of the run that started it, so
   agent-runs ends one still unended by then, and is held while it works (in the foreground
   too: a pause of the run lets go of it, as it waits with the run).
 * A turn that is left — its run paused, or cancelled — is stopped with the SDK's `interrupt`

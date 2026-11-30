@@ -41,7 +41,8 @@ acp`` — ACP over stdio, through the official Python SDK (``agent-client-protoc
 * helpers: each sub-agent the agent starts or goes on with (Kimi's ``Agent``, its ``resume``)
   and each member of a swarm (``AgentSwarm``, its ``resume_agent_ids``) is a child run of the
   run (``bridges.helpers``), from the call to its result — one run in the background, to its
-  task's end (``acp_live.Background``);
+  task's end (``acp_live.Background``), what Kimi then says of that end in a turn of its own
+  told in a turn of the chat's own (:func:`_replied`);
   how many members a swarm runs at once is the harness's adaptive limit of child runs
   (``admission.py``), as ``KIMI_CODE_AGENT_SWARM_MAX_CONCURRENCY`` (the agent's own ``env``
   wins);
@@ -1046,14 +1047,18 @@ class ACPAdapter(Keeps):
     ) -> AsyncGenerator[Any, None]:
         """The attempt's items — the agent's session updates and each prompt's answer — with
         the attempt's helpers open while it runs. A background sub-agent's run has no prompt of
-        its own: its attempt is its task's end (``acp_live.Background``)."""
+        its own: its attempt is its task's end (``acp_live.Background``); nor has a turn of the
+        chat's own that tells what Kimi said of a task's end in a turn of its own
+        (``live.replied``): that is its answer."""
         async with helping(run.runtime, self.name):
             found = cast("Background | None", self.live.attended.get(run.runtime.run_id))
-            source = (
-                self._attempt(target, native_input, run)
-                if found is None
-                else self._attended(run, found)
-            )
+            told = shared.replied(self.live, run.runtime)
+            if told is not None:
+                source = _replied(told)
+            elif found is None:
+                source = self._attempt(target, native_input, run)
+            else:
+                source = self._attended(run, found)
             async with contextlib.aclosing(source) as items:
                 async for item in items:
                     yield item
@@ -1441,6 +1446,16 @@ class _Call:
     given: bool = False
     #: the client's terminal it runs in (a sandboxed run's ``Bash``): its output is the call's
     terminal: str | None = None
+
+
+async def _replied(said: str) -> AsyncGenerator[Any, None]:
+    """A turn of the chat's own for a background sub-agent's end (``background.notify``), when
+    Kimi said what came of it in a turn of its own (``live.replied``): that, as the text update
+    ACP would have sent — no prompt: Kimi ran that turn itself."""
+    from acp import text_block
+    from acp.schema import AgentMessageChunk
+
+    yield AgentMessageChunk(session_update="agent_message_chunk", content=text_block(said))
 
 
 class Attempt:
