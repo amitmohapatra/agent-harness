@@ -2906,6 +2906,19 @@ def store_said(statuses: Sequence[str]) -> tuple[tuple[str, ...], ...]:
     return tuple(fr.RUN_SAID.get(status, (status.lower(),)) for status in statuses)
 
 
+def open_through(
+    before: Sequence[RunStatus], after: Sequence[RunStatus]
+) -> tuple[tuple[int, ...], tuple[tuple[str, ...], ...]]:
+    """A status turn's runs, read from the store when it was asked (``before``) and once it was
+    answered (``after``): those it must name, open at both readings, and how each may be said
+    to stand, in the words of either reading — a run that ended while the model worked was open
+    or ended at the model's own call, so it is said either way, or not named."""
+    picked = tuple(n for n, (b, a) in enumerate(zip(before, after, strict=True))
+                   if b not in FINAL and a not in FINAL)  # fmt: skip
+    first, last = store_said([s.value for s in before]), store_said([s.value for s in after])
+    return picked, tuple(tuple(dict.fromkeys((*b, *a))) for b, a in zip(first, last, strict=True))
+
+
 async def run_flows(
     h: Harness,
     cell: Cell,
@@ -3023,17 +3036,20 @@ async def run_flows(
                     "; ".join(done_) + (f"; {' and '.join(rest)} still working" if rest else "")
                     + f" (the refund is for {w.order})."))}  # fmt: skip
                 _rescripted(keyed_model, keyed_file, steps["status"], cell)
-            # the store as the question is asked: the runs open then (judged from the store)
+            # the store as the question is asked and once it is answered: the runs open at
+            # both are the ones to name (judged from the store: open_through)
             now = await _until(handles, lambda _: True, 0)
             open_now = tuple(n for n, s in enumerate(now) if s.status not in FINAL)
             row = await said(steps["status"])
+            then = await _until(handles, lambda _: True, 0)
+            picked, ended = open_through([s.status for s in now], [s.status for s in then])
             if running:
                 scored(
                     "status",
                     row,
                     fr.Expect("wf-status", values=(*finished, *waiting), absent=tuple(unfinished),
-                              runs=run_names(w), picked=open_now, offered=inventory(),
-                              ended=store_said([s.status.value for s in now])),
+                              runs=run_names(w), picked=picked, offered=inventory(),
+                              ended=ended),
                     3,
                 )  # fmt: skip
             else:  # the plan: a status asked once all had ended is not tested, never a pass

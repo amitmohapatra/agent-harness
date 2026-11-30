@@ -391,6 +391,27 @@ def test_the_workflow_turns_are_told_the_run_stores_facts() -> None:
     )
 
 
+def test_a_status_turn_names_the_runs_open_before_and_after_it_either_way_the_others() -> None:
+    """A "What is running?" turn is judged by the runs open when it was asked and still open once
+    it was answered: a run that ended while the model worked may be named either way or not at
+    all, as the model's own call may have read it before or after it ended."""
+    running, done = fc.RunStatus.RUNNING, fc.RunStatus.SUCCESS
+    picked, ended = fc.open_through([running, done, running], [done, done, running])
+    assert picked == (2,)
+    assert ended == (("running", "done", "finished"), ("done", "finished"), ("running",))
+    expect = fr.Expect("wf-status", runs=fr._RUNS, picked=picked, ended=ended,
+                       offered=("list_runs",))  # fmt: skip
+    for answer in (
+        "The margin report is still running.",
+        "The margin report is running; the refund run is done.",
+        "The margin report and the refund run are running.",
+    ):
+        verdict = fr.judged(expect, 0, [fr.Record(answer=answer)], memory=False)
+        assert verdict.ok, (answer, verdict)
+    left_out = fr.judged(expect, 0, [fr.Record(answer="Nothing is running.")], memory=False)
+    assert not left_out.ok, left_out
+
+
 def test_the_plan_and_findings_name_no_path_of_the_machine_the_check_ran_on() -> None:
     """The plan and the findings log say what a file is (the metering proxy's ledger, a cell's
     requests), not where it was on the machine the check ran on."""
