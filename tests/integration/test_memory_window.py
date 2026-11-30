@@ -473,6 +473,39 @@ async def test_a_turn_stored_but_answered_past_the_deadline_is_stored_once(
     assert [m["content"] for m in service.threads[KEPT]] == ["hi", "ok"]
 
 
+async def test_a_turn_said_while_the_last_ones_write_waits_writes_each_turn_once(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A turn said while the last turn's write still waits holds both on their way, in the
+    order said: the last turn's own write records it, and this turn's then passes it over —
+    in memory already — and records its own. Each turn is written once. One writer, and the
+    first write held until the second turn has run, so the order is the same every time."""
+    from trellis.harness.clients.memory import RunMemory
+
+    monkeypatch.setattr(writes_module, "WRITERS", 1)
+    service = FakeMemoryService()
+    held = asyncio.Event()
+    plain = RunMemory.record_messages
+    written: list[str] = []
+
+    async def recorded(self: RunMemory, messages: Any, run_id: str, *args: Any) -> None:
+        if not written:
+            await held.wait()  # the first turn's write waits until the second turn has run
+        written.append(run_id)
+        await plain(self, messages, run_id, *args)
+
+    monkeypatch.setattr(RunMemory, "record_messages", recorded)
+    async with Harness(config=Settings(), memory=service.client()) as h:
+        agent = h.wrap(create_agent(ScriptedChat(["one", "two"]), tools=[]), id="queued")
+        first = await agent.run("first", user="u1", thread=THREAD)
+        second = await agent.run("second", user="u1", thread=THREAD)
+        held.set()
+        await h.writes.drain()
+    assert first.status is second.status is RunStatus.SUCCESS
+    assert written == [first.run_id, second.run_id]  # each once, in the order said
+    assert [m["content"] for m in service.threads[KEPT]] == ["first", "one", "second", "two"]
+
+
 async def test_a_slow_write_does_not_hold_the_run(monkeypatch: pytest.MonkeyPatch) -> None:
     from trellis.harness import agent as agent_module
     from trellis.harness.clients.memory import RunMemory
