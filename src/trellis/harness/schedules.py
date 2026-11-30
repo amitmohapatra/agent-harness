@@ -17,7 +17,8 @@ built-in tools every adapter gets while the run store can schedule (off: ``witho
   metadata). ``once=True`` deletes the schedule after its run, switched off while that run
   works or waits (its cron names no year: the store's next fire of it is the same minute next
   year). A one-time run with a condition ("tell me when it is done") that answers
-  ``NO_REPORT`` does not spend it: it is checked again, the least time between runs on
+  ``NO_REPORT`` does not spend it: it is checked again as long on as it had waited since the
+  user set or changed it, never under a minute nor over the least time between runs
   (:func:`limits`), until the condition holds (reported, then it ends) or its end
   (``end_at``, else the days untouched before asking): the run whose next check would fall
   there is told it is the last (:data:`LAST_CHECK`) and says what it found.
@@ -524,14 +525,12 @@ def expiring(runtime: Runtime, input: Any) -> Any:
     return f"{input}\n\n{EXPIRING}" if fired.expiring else input
 
 
-async def _next_check(
-    runtime: Runtime, zone: str, start: datetime | None = None
-) -> tuple[str, str, str]:
-    """A one-time check's next one: the least time between runs on (:func:`limits`, never
-    under a minute), as ``in_minutes`` makes it (:func:`_in_minutes`)."""
-    pace = max(float((await limits(runtime)).min_interval or 0), MINUTE)
-    timed = _in_minutes(pace / MINUTE, zone, start)
-    assert not isinstance(timed, str)  # a pace is less than a year
+async def _next_check(runtime: Runtime, fired: Fired) -> tuple[str, str, str]:
+    """A one-time check's next one: :func:`_wait` on from :func:`_from`, as ``in_minutes``
+    makes it (:func:`_in_minutes`)."""
+    start = _from(fired)
+    timed = _in_minutes(_wait(await limits(runtime), fired) / MINUTE, fired.zone or "UTC", start)
+    assert not isinstance(timed, str)  # a wait is less than a year
     return timed
 
 
@@ -540,18 +539,37 @@ async def _check_again(
 ) -> None:
     """A one-time check whose condition does not hold yet, moved to its next check and on
     again, with what its run's end changes besides (:func:`_after`)."""
-    cadence, _, zone = await _next_check(runtime, fired.zone or "UTC", _from(fired))
+    cadence, _, zone = await _next_check(runtime, fired)
     change = {**change, "cadence": cadence, "timezone": zone, "enabled": True}
     await runtime.agent.harness.runs.schedules.update(
         fired.schedule_id, ScheduleUpdate(metadata=kept, **change), tenant=runtime.tenant
     )
 
 
+def _tick(fired: Fired) -> datetime:
+    """The tick that fired a run (its ``fire_time``), else now."""
+    return fired.fired_at or datetime.now(UTC)
+
+
 def _from(fired: Fired) -> datetime:
     """When a one-time check's next one is counted from: now, or its own tick when that is
     later (never the tick it fired for again)."""
-    now = datetime.now(UTC)
-    return max(now, fired.fired_at) if fired.fired_at is not None else now
+    return max(datetime.now(UTC), _tick(fired))
+
+
+def _pace(held: ScheduleLimits) -> float:
+    """The least time between a schedule's runs (:func:`limits`), never under a minute."""
+    return max(float(held.min_interval or 0), MINUTE)
+
+
+def _wait(held: ScheduleLimits, fired: Fired) -> float:
+    """How long a one-time check waits for its next one, in seconds: as long again as it had
+    waited at its tick since the user set or last changed it (:data:`TOUCHED`), never under a
+    minute nor over the pace (:func:`_pace`); the pace when no touch is recorded."""
+    pace = _pace(held)
+    if fired.touched is None:
+        return pace
+    return min(max((_tick(fired) - fired.touched).total_seconds(), MINUTE), pace)
 
 
 async def _last_check(runtime: Runtime, fired: Fired) -> bool:
@@ -564,8 +582,7 @@ async def _last_check(runtime: Runtime, fired: Fired) -> bool:
         return False
     held = await limits(runtime)
     # its next check, a minute on for the whole minute it is rounded up to
-    pace = max(float(held.min_interval or 0), MINUTE) + MINUTE
-    nxt = _from(fired) + timedelta(seconds=pace)
+    nxt = _from(fired) + timedelta(seconds=_wait(held, fired) + MINUTE)
     ends = [getattr(schedule, "end_at", None)]
     if fired.touched is not None:
         ends.append(fired.touched + timedelta(days=int(held.expire_days or 0)))
@@ -863,7 +880,6 @@ def _again_said(made: Schedule, held: ScheduleLimits) -> str:
     about = made.metadata[TASK]
     if not (about.get("once") and about.get("condition")):
         return ""
-    pace = max(float(held.min_interval or 0), MINUTE)
     ends = getattr(made, "end_at", None)
     until = (
         f"until it ends, {_ends_said(ends, made.timezone)}"
@@ -871,8 +887,9 @@ def _again_said(made: Schedule, held: ScheduleLimits) -> str:
         else f"for {int(held.expire_days or 0)} days"
     )
     return (
-        f" If it does not hold then, it is checked again every {_every(pace)} until it holds "
-        f"(then reported once, and it ends), at most {until}; the last check says what it found."
+        f" If it does not hold then, it is checked again, soon at first and then every "
+        f"{_every(_pace(held))}, until it holds (then reported once, and it ends), at most "
+        f"{until}; the last check says what it found."
     )
 
 
