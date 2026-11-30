@@ -45,9 +45,6 @@
           "name": "list_runs",
           "parameters": {
             "properties": {
-              "limit": {
-                "type": "integer"
-              },
               "status": {
                 "enum": [
                   "running",
@@ -402,9 +399,6 @@
           "name": "list_runs",
           "parameters": {
             "properties": {
-              "limit": {
-                "type": "integer"
-              },
               "status": {
                 "enum": [
                   "running",

@@ -554,25 +554,29 @@ memory service that takes the field.
 
 ### Added: `list_runs`, the user's runs in any of their chats and how each stands
 
-"What is running right now?", asked in a new chat while three workflows ran in three others,
-got "I can't see a full list of other background work" on every adapter with memory off: each
-chat saw only itself, and no harness tool read the run store. `list_runs(status=None,
-limit=10)` (`own_runs.py`) lists the user's top-level runs of the agent in any of their chats,
-any state, newest first: the chat, when it started, the first words of what they asked it, and
-how it stands in plain words — queued, running, waiting (on the approval of which tool, or the
-question), done, done but cut short at a limit, failed and why, ran out of time, cancelled —;
-a queued or running run when it was last active; an ended run when it ended and how long it
-worked; a cancelled run why, where its record holds it; a run a schedule fired its schedule; a
-run past its first attempt the count; a run at work in this process its steps so far; and the
-open runs counted exactly by state ("2 running, 1 waiting"). A run's facts are the run store's and are given; what was said in a chat (an answer's
-text, any output, call arguments or results) is memory's and is never given. It is offered
-where the schedule tools are, on every adapter (a graph with its tools bound:
-`h.harness_tools()`), off with them (`without=["schedules"]`), never in a run a chat schedule
-fired, and governed and journaled as a read. Reads stay bounded: open statuses listed whole,
-then one newest-first listing of ended runs (or only the status asked), at most 200 runs read a
-call; each is kept only when it is the asking user's own, of the same tenant and agent, and not
-a child run: another user's runs are never listed. Matrix row F96;
-`tests/integration/test_list_runs.py`.
+"What is running right now?", asked in a new chat while three workflows ran in three others, got
+"I can't see a full list of other background work" on every adapter with memory off: each chat
+saw only itself, and no harness tool read the run store. `list_runs(status=None)`
+(`own_runs.py`) lists the user's newest started 10 top-level runs of the agent in any of their
+chats, any state, newest started first, and says that order (`order`; older runs left out are
+said as `more`, and a status narrows the list; the page size is not the model's to choose): the
+chat, when it started, the first words of what they asked it, and how it stands in plain words —
+queued, running, waiting (on the approval of which tool, or the question), done, done but cut
+short at a limit, failed and why, ran out of time, cancelled —; a queued or running run when it
+was last active; an ended run when it ended and how long it worked; a cancelled run why, where
+its record holds it; a run a schedule fired its schedule (not a run's attempt count: a resume
+after an approval counts one as a restart does); a run at work in this process its steps so far;
+and the open runs counted exactly by state ("2 running, 1 waiting"). A run's facts are the run
+store's and are given; what was said in a chat (an answer's text, any output, call arguments or
+results) is memory's and is never given. It is offered where the schedule tools are, on every
+adapter (a graph with its tools bound: `h.harness_tools()`), off with them
+(`without=["schedules"]`), never in a run a chat schedule fired, and governed and journaled as a
+read. The in-process run store now lists newest started first (`created_at`, then `run_id`,
+descending), as agent-runs does; it listed by last change, so a run started last but ended early
+fell off the page. Reads stay bounded: open statuses listed whole, then the newest started ended
+runs (or only the status asked), at most 200 runs read a call; each is kept only when it is the
+asking user's own, of the same tenant and agent, and not a child run: another user's runs are
+never listed. Matrix row F96; `tests/integration/test_list_runs.py`.
 
 ### Fixed: a run whose `load_skill` wraps the harness's is told its skills, and a loaded skill's tools are offered
 

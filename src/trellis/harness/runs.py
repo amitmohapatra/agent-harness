@@ -263,7 +263,10 @@ class RunStore(Protocol):
         limit: int = ...,
         tenant: str | None = ...,
         max_pages: int | None = ...,
-    ) -> AsyncIterator[RunSummary]: ...
+    ) -> AsyncIterator[RunSummary]:
+        """The runs that match, newest started first (``created_at``, then ``run_id``, both
+        descending), as summaries."""
+        ...
 
     async def resolutions(
         self,
@@ -589,7 +592,8 @@ class LocalRuns:
         tenant: str | None = None,
         max_pages: int | None = None,
     ) -> AsyncIterator[RunSummary]:
-        """The runs that match, newest first, as summaries: at most ``max_pages`` pages of
+        """The runs that match, newest started first (``created_at``, then ``run_id``, both
+        descending, as agent-runs lists them), as summaries: at most ``max_pages`` pages of
         ``limit`` when given."""
         among = (
             self._runs.values()
@@ -607,7 +611,7 @@ class LocalRuns:
             and parent_run_id in (None, r.parent_run_id)
             and assignee in (None, _assignee(r))
         ]
-        matching.sort(key=lambda r: r.updated_at, reverse=True)
+        matching.sort(key=lambda r: (r.created_at, r.run_id), reverse=True)
         for record in matching[: None if max_pages is None else limit * max_pages]:
             yield RunSummary(
                 run_id=record.run_id,

@@ -9,15 +9,17 @@ conditions, governance (a read: run, never asked) and journal (``schedules.sched
   store's, and are given. What was said in a chat — an answer's text, any output, a call's
   arguments or results, anything of the conversation beyond the first words that name the run
   — is memory's, and is never given here.
-* **What it says** of each, newest first: its ``id``, ``chat`` (thread), when it ``started``
-  (in the user's zone, as ``chats`` says a time), the first words of what the user ``asked``
-  it, and its ``status`` in plain words (:data:`SAID`): queued, running, waiting (and on what:
-  the approval of which tool, or the question), done, done but cut short at a limit, failed
-  (and why: the error's message), ran out of time, cancelled. An ended run also says when it
-  ``ended`` and how long it ``worked`` (its record's ``updated_at`` and ``worked_seconds``); a
-  run at work in this process its ``steps`` so far and ``last_step``. ``status`` narrows it
-  (:data:`STATUSES`); a small page (``limit``, :data:`PAGE` by default, at most :data:`MOST`)
-  says when there are more.
+* **What it says** of each, newest started first (and says so: :data:`ORDER`): its ``id``,
+  ``chat`` (thread), when it ``started`` (in the user's zone, as ``chats`` says a time), the
+  first words of what the user ``asked`` it, and its ``status`` in plain words (:data:`SAID`):
+  queued, running, waiting (and on what: the approval of which tool, or the question), done,
+  done but cut short at a limit, failed (and why: the error's message), ran out of time,
+  cancelled. An ended run also says when it ``ended`` and how long it ``worked`` (its record's
+  ``updated_at`` and ``worked_seconds``); a run at work in this process its ``steps`` so far
+  and ``last_step``. Not its record's ``attempt``: a resume after an approval counts one as a
+  restart does, so it is no fact of the run's own. ``status`` narrows it (:data:`STATUSES`); a
+  page of :data:`PAGE`, its size not the model's to choose, says when older runs are left out
+  (:data:`MORE`).
 * **Whose**: the run store's listing filters by tenant, agent and status, not by user
   (``RunStore.iterate``: ``RunSummary`` names none), so each run listed is read once and kept
   only when it is a top-level run of the asking run's tenant, agent and user (its ``user_id``,
@@ -25,12 +27,14 @@ conditions, governance (a read: run, never asked) and journal (``schedules.sched
   (``agui.threads``), a conversation's turns (``conversation``) and a background task
   (``background.of_chat``) apply. Another user's, agent's or tenant's run and a child run (its
   parent's work) are never said, nor the asking run itself.
+* **The newest started**: a run store lists newest started first (``RunStore.iterate``), so
+  each listing not read whole gives its newest started :data:`PAGE` and one more; the page is
+  the newest started of all the listings gave, and a run left out is older.
 * **Bounded and cheap**: with no ``status``, each open status is listed whole (one listing
-  each), then one newest-first listing fills the page with ended runs; with a ``status``, only
-  its own statuses are listed. Each run listed is read at most once, :data:`LOOKED` times
-  :data:`LOOK_PAGES` (200) in all, whoever's they are; a call that reached that bound says only
-  the agent's newest were looked at (:data:`LOOKED_SAID`), so a run of the user's is never said
-  not to exist.
+  each), then one listing of ended runs; with a ``status``, only its own statuses are listed.
+  Each run listed is read at most once, :data:`LOOKED` times :data:`LOOK_PAGES` (200) in all,
+  whoever's they are; a call that reached that bound says only the agent's newest were looked
+  at (:data:`LOOKED_SAID`), so a run of the user's is never said not to exist.
 """
 
 from __future__ import annotations
@@ -70,9 +74,8 @@ STATUSES: Final[dict[str, tuple[RunStatus, ...]]] = {
 }
 #: The statuses of a run not ended: listed whole when no status is asked.
 OPEN: Final = (RunStatus.QUEUED, RunStatus.RUNNING, RunStatus.PAUSED)
-#: The runs said by default, and at most.
+#: The runs said.
 PAGE: Final = 10
-MOST: Final = 20
 #: The listing's page, and the most pages read; the runs a call reads at most is their product.
 LOOKED: Final = 50
 LOOK_PAGES: Final = 4
@@ -86,7 +89,9 @@ NONE_OPEN: Final = "nothing running or waiting"
 #: The run metadata keys a schedule's firing sets (``ScheduleSpec.run_start``).
 SCHEDULE_ID: Final = "schedule_id"
 SCHEDULE_NAME: Final = "schedule_name"
-MORE: Final = "There are more: pass a status, or a larger limit (at most {most})."
+#: The order the runs are said in.
+ORDER: Final = "by when each started, newest first"
+MORE: Final = "There are more: older runs are not listed; a status narrows the list."
 #: What a call says that reached its bound.
 LOOKED_SAID: Final = (
     "Only the agent's {count} newest runs were looked at: an older one of yours may be left out."
@@ -100,7 +105,6 @@ SPEC: Final = ToolSpec(
         "type": "object",
         "properties": {
             "status": {"type": "string", "enum": list(STATUSES)},
-            "limit": {"type": "integer"},
         },
         "required": [],
     },
@@ -120,23 +124,24 @@ async def _list_runs(args: dict[str, Any]) -> Any:
     status = args.get("status") or None
     if status is not None and status not in STATUSES:
         return f"status is one of {', '.join(STATUSES)}, not {status!r}."
-    most = min(max(int(args.get("limit") or PAGE), 1), MOST)
     reader = _Reader(runtime)
     if status is None:
-        await reader.everything(most)
+        await reader.everything()
     else:
         for each in STATUSES[status]:
-            await reader.listed(each, keep=most + 1)
+            await reader.listed(each, keep=PAGE + 1)
     if not reader.found:
         none = NONE_SO.format(status=status) if status else NO_RUNS
         return f"{none} {_looked()}" if reader.bounded else none
-    page = sorted(reader.found[:most], key=lambda r: r.created_at, reverse=True)
+    newest = sorted(reader.found, key=lambda r: (r.created_at, r.run_id), reverse=True)
+    page = newest[:PAGE]
     said: dict[str, Any] = {}
     if reader.open_whole:  # every open run was read: their count is exact
         said["open"] = _open_count(reader.found)
+    said["order"] = ORDER
     said["runs"] = [_shown(runtime, r) for r in page]
-    if len(reader.found) > most:
-        said["more"] = MORE.format(most=MOST)
+    if len(reader.found) > PAGE:
+        said["more"] = MORE
     elif reader.bounded:
         said["more"] = _looked()
     return said
@@ -166,21 +171,20 @@ class _Reader:
     #: whether every open run was read (with no status asked, before the bound)
     open_whole: bool = False
 
-    async def everything(self, most: int) -> None:
-        """Every open run, then the newest ended ones, until the page is full and one more."""
+    async def everything(self) -> None:
+        """Every open run, then the newest started ended ones: a page and one more (an open
+        run may have started before them all)."""
         for status in OPEN:
             await self.listed(status, keep=None)
         self.open_whole = not self.bounded
-        room = most + 1 - len(self.found)
-        if room > 0:  # the open runs fill the page already: no ended one could be said
-            await self.listed(None, keep=room, ended=True)
+        await self.listed(None, keep=PAGE + 1, ended=True)
 
     async def listed(
         self, status: RunStatus | None, *, keep: int | None, ended: bool = False
     ) -> None:
-        """The user's runs one listing names (of ``status``; ``None``: any, newest first), at
-        most ``keep`` of them (``None``: all); ``ended``: only ended ones. None is started once
-        the call's reads are spent (``bounded`` says so already)."""
+        """The user's runs one listing names (of ``status``; ``None``: any), newest started
+        first, at most ``keep`` of them (``None``: all); ``ended``: only ended ones. None is
+        started once the call's reads are spent (``bounded`` says so already)."""
         if self.left == 0:
             return
         runtime, runs = self.runtime, self.runtime.agent.harness.runs
@@ -237,7 +241,6 @@ def _shown(runtime: Runtime, record: RunRecord) -> dict[str, Any]:
         **_ended(runtime, record),
         **_cancelled(record),
         **_scheduled(record),
-        **({"attempt": record.attempt} if record.attempt > 1 else {}),
         **_progress(runtime, record),
     }
 

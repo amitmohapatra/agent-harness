@@ -276,6 +276,18 @@ async def test_listing_filters_and_stops_after_its_pages() -> None:
     assert len([s async for s in runs.iterate(limit=2, max_pages=2)]) == 4
 
 
+async def test_listing_is_newest_started_first_as_the_runs_service_lists() -> None:
+    """By ``created_at``, then ``run_id``, both descending (agent-runs' ``_listing``): a run
+    changed later is not listed earlier for it."""
+    runs = LocalRuns()
+    for run_id in ("run_a", "run_b", "run_c", "run_d"):
+        await runs.start(start(run_id))
+    await runs.finish("run_a", RunStatus.SUCCESS)  # started first, changed last
+    at = runs._runs["run_c"].created_at
+    runs._runs["run_d"] = runs._runs["run_d"].model_copy(update={"created_at": at})
+    assert [s.run_id async for s in runs.iterate()] == ["run_d", "run_c", "run_b", "run_a"]
+
+
 async def test_a_parents_children_are_listed_from_its_own_index_and_leave_it_when_forgotten() -> (
     None
 ):

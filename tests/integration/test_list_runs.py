@@ -66,7 +66,6 @@ SHOWN = {
     "last_active",
     "why",
     "schedule",
-    "attempt",
 }
 
 
@@ -154,7 +153,7 @@ async def test_with_none_open_the_count_says_so() -> None:
     assert said["open"] == own_runs.NONE_OPEN == "nothing running or waiting", said
 
 
-async def test_a_run_says_its_schedule_its_attempt_and_why_it_was_cancelled_when_recorded() -> None:
+async def test_a_run_says_its_schedule_and_why_it_was_cancelled_when_recorded() -> None:
     async with Harness(config=Settings()) as h:
         here = await tenant(h)
         made = await three(h.runs, tenant=here, agent_id=AGENT, user=USER)
@@ -215,11 +214,15 @@ async def test_a_run_says_its_schedule_its_attempt_and_why_it_was_cancelled_when
             tenant=here,
         )
         await h.runs.cancel(approved.run_id, tenant=here)  # later, not at its question
+        resumed = await h.runs.get(waiting.run_id, tenant=here)
         said = json.loads(await listed(h, Lister()))
     by_id = {r["id"]: r for r in said["runs"]}
     assert by_id[fired.run_id]["schedule"] == "weekly stock check (sch_1)", by_id
-    assert by_id[waiting.run_id]["attempt"] == 2, by_id
-    assert "attempt" not in by_id[fired.run_id] and "schedule" not in by_id[waiting.run_id]
+    assert "schedule" not in by_id[waiting.run_id], by_id
+    # its record counts the resume after the approval as an attempt, as it would a restart:
+    # not told apart, so not said ("its first attempt failed" was answered of it)
+    assert resumed is not None and resumed.attempt == 2, resumed
+    assert all("attempt" not in r for r in said["runs"]), said
     assert by_id[asks.run_id]["why"] == "ada cancelled it when asked: not today", by_id
     # a reason the record does not hold (the store's own, beside it) is not said
     for other in (plain, approved):
@@ -309,7 +312,7 @@ async def test_with_none_it_says_so_and_never_lists_the_asking_run() -> None:
         assert await listed(h, lister) == "You have no cancelled runs."
 
 
-async def test_a_status_narrows_the_list_and_a_page_says_there_are_more() -> None:
+async def test_a_status_narrows_the_list() -> None:
     async with Harness(config=Settings()) as h:
         here = await tenant(h)
         scope = {"tenant": here, "agent_id": AGENT, "user": USER}
@@ -323,8 +326,6 @@ async def test_a_status_narrows_the_list_and_a_page_says_there_are_more() -> Non
         for name in ("running", "waiting", "done", "failed", "cancelled"):
             lister.args = {"status": name}
             said[name] = json.loads(await listed(h, lister))
-        lister.args = {"limit": 2}
-        page = json.loads(await listed(h, lister))
         lister.args = {"status": "stuck"}
         refused = await listed(h, lister)
     chats = {name: [r["chat"] for r in got["runs"]] for name, got in said.items()}
@@ -333,8 +334,51 @@ async def test_a_status_narrows_the_list_and_a_page_says_there_are_more() -> Non
     # done: this call's earlier asking runs too, ended well
     assert DONE[1] in chats["done"] and set(chats["done"]) <= {DONE[1], NEW_CHAT}, chats
     assert chats["failed"] == ["chat-x"] and chats["cancelled"] == ["chat-y"], chats
-    assert len(page["runs"]) == 2 and page["more"] == own_runs.MORE.format(most=own_runs.MOST)
     assert refused == "status is one of running, waiting, done, failed, cancelled, not 'stuck'."
+
+
+async def test_the_page_is_the_newest_started_said_so_even_when_older_runs_ended_later() -> None:
+    """Asked "which workflow did I run last?": the margin report started last but ended before ten
+    runs started earlier. The page is the newest started, says that order, and the runs it
+    leaves out are older — with no status and with one. The model cannot shorten the page."""
+    async with Harness(config=Settings()) as h:
+        here = await tenant(h)
+        scope = {"tenant": here, "agent_id": AGENT, "user": USER}
+        earlier = [
+            await started(h.runs, asked=f"Workflow {n}", thread=f"chat-{n}", **scope)
+            for n in range(own_runs.PAGE)
+        ]
+        margin = await started(h.runs, asked="Margin report", thread="chat-margin", **scope)
+        await h.runs.finish(margin.run_id, RunStatus.PARTIAL, tenant=here)
+        for run in earlier:
+            await h.runs.finish(run.run_id, RunStatus.SUCCESS, tenant=here)
+        lister = Lister()
+        everything = json.loads(await listed(h, lister))
+        lister.args = {"status": "done"}
+        done = json.loads(await listed(h, lister))
+    newest = ["Margin report", *(f"Workflow {n}" for n in reversed(range(own_runs.PAGE)))]
+    assert [r["asked"] for r in everything["runs"]] == newest[: own_runs.PAGE], everything
+    # the first call's own run, ended well, started after them all
+    assert [r["asked"] for r in done["runs"]] == [
+        "What is running right now?",
+        *newest[: own_runs.PAGE - 1],
+    ], done
+    for said in (everything, done):
+        assert (said["order"], said["more"]) == (own_runs.ORDER, own_runs.MORE), said
+    assert set(own_runs.SPEC.input_schema["properties"]) == {"status"}
+
+
+async def test_a_run_that_ended_is_said_when_it_started_after_a_page_of_open_ones() -> None:
+    async with Harness(config=Settings()) as h:
+        here = await tenant(h)
+        scope = {"tenant": here, "agent_id": AGENT, "user": USER}
+        for n in range(own_runs.PAGE + 1):
+            await started(h.runs, asked=f"Stuck {n}", thread=f"chat-{n}", **scope)
+        report = await started(h.runs, asked="Margin report", thread="chat-margin", **scope)
+        await h.runs.finish(report.run_id, RunStatus.SUCCESS, tenant=here)
+        said = json.loads(await listed(h, Lister()))
+    assert said["runs"][0]["asked"] == "Margin report", said
+    assert said["open"] == f"{own_runs.PAGE + 1} running", said
 
 
 async def test_a_queued_run_says_it_is_queued() -> None:
@@ -562,7 +606,9 @@ class Counted:
 #: (the store, the status asked) -> (pages, runs read, runs said, the bound said)
 READS = [
     pytest.param({"ended": 5_000}, None, (4, 11, 10, False), id="none-open-5000-mine"),
-    pytest.param({"ended": 5_000, "open_": 3}, None, (4, 11, 10, False), id="3-open-5000-mine"),
+    # the open runs read whole, then a page and one more of ended ones: an open run may have
+    # started before every ended one
+    pytest.param({"ended": 5_000, "open_": 3}, None, (4, 14, 10, False), id="3-open-5000-mine"),
     pytest.param(
         {"ended": 5_000, "whose": "bob"}, None, (7, 200, 0, True), id="none-open-5000-others"
     ),
@@ -582,8 +628,9 @@ READS = [
         (4, 200, 0, True),
         id="two-open-statuses-of-others",
     ),
-    # the open runs fill the page: no ended listing is started, and "more" is said
-    pytest.param({"ended": 5_000, "open_": 15}, None, (3, 15, 10, False), id="open-fill-page"),
+    # the open runs fill the page: the ended listing is read still (one that ended may have
+    # started after them), and "more" is said
+    pytest.param({"ended": 5_000, "open_": 15}, None, (4, 26, 10, False), id="open-fill-page"),
 ]
 
 
@@ -616,4 +663,4 @@ async def test_reads_stay_bounded_open_runs_complete_then_the_newest_ended(
         assert {r["status"] for r in shown} == {"failed"}, shown
     if store.get("open_", 0) > own_runs.PAGE:
         assert isinstance(said, dict), said
-        assert said["more"] == own_runs.MORE.format(most=own_runs.MOST), said
+        assert said["more"] == own_runs.MORE, said
