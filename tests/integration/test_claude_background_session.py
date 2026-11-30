@@ -35,6 +35,7 @@ from claude_agent_sdk._internal.message_parser import parse_message
 from tests.support.arm import arm, with_governance
 from tests.support.catalog import FakeCatalog
 from tests.support.memory import FakeMemoryService
+from tests.support.skills import SkillStore
 from trellis import Budget, Deny, Harness, Hooks, Settings, current, tool
 from trellis.contracts import (
     ConfigurationError,
@@ -48,6 +49,7 @@ from trellis.harness import budget, chats, holding
 from trellis.harness.adapters.claude import (
     BUILTIN_SIDE_EFFECTS,
     OUTLIVES_THE_QUERY,
+    SKILLS_CHANGED,
     UNHELD_AGENTS,
     ClaudeAdapter,
 )
@@ -64,6 +66,7 @@ from trellis.harness.governance import Governance
 from trellis.harness.governance.catalog import Rule
 from trellis.harness.identity import conversation_key
 from trellis.harness.runs import LocalRuns
+from trellis.skills import combine
 
 #: Claude Code and Kimi Code run their shells in a folder of this machine: the tests' deployment
 #: allows it (TRELLIS_HOST_EXECUTION=allow, the harness fixtures).
@@ -2880,3 +2883,155 @@ async def test_a_workflow_that_does_not_finish_ends_its_run_as_it_was_ended(
     os.kill(one["pid"], signal.SIGKILL)
     died = await when(harness, child.run_id, RunStatus.ERROR)
     assert died.error is not None and "session was closed" in died.error.message
+
+
+# --------------------------------------------------------------------------- skills given
+def sql_skills() -> SkillStore:
+    """A skill store with one skill: what ``Harness(skills=...)`` gives the agent."""
+    store = SkillStore()
+    store.put("sql-review", "Check every JOIN.", description="Reviews SQL.")
+    return store
+
+
+def on_disk(folder: str) -> bool:
+    return Path(folder).exists()
+
+
+def plugin_of(turn: dict[str, Any]) -> tuple[str, dict[str, str]]:
+    """The skills plugin the CLI that took ``turn`` was started with: its folder and files."""
+    [(folder, files)] = turn["plugins"].items()
+    return folder, files
+
+
+@pytest.mark.parametrize("given", [True, False], ids=["with-skills", "without-skills"])
+async def test_a_background_task_outlives_its_turn_in_the_conversations_process_with_skills_too(
+    harness: Harness, tmp_path: Path, given: bool
+) -> None:
+    """F-50. A turn of a chat whose agent was given skills starts a subagent in the background:
+    the conversation's own process takes the turn (its plugin of the skills with it), the turn
+    ends at once and the task goes on in that process; the next turn, in the same process, has
+    its notification — as for an agent given none."""
+    scripts = [[BACKGROUND, {"text": "started it"}], [{"text": "you asked: {heard}"}]]
+    skills = combine(sql_skills()) if given else None
+    agent = harness.wrap(options(tmp_path, scripts), id="chat", skills=skills)
+    first = asyncio.create_task(agent.run("research the market", user="u1", thread="t1"))
+    try:
+        await until(lambda: served(tmp_path))
+        [one] = served(tmp_path)
+        assert bool(one["plugins"]) is given
+        live = live_of(agent)
+        # the conversation's process took the turn, kept for its next ones
+        assert live is not None, "the turn ran in a process of its own"
+        done = await first
+    finally:
+        if not first.done():  # its process of its own runs until the task ended
+            (tmp_path / "tasks" / "t1.done").write_text("the market is growing")
+            await first
+    assert done.status is RunStatus.SUCCESS and done.answer == "started it"
+    assert live.working == {"t1": "research the market"} and alive(one["pid"])
+    if given:
+        folder, files = plugin_of(one)
+        assert "Check every JOIN." in files["skills/sql-review/SKILL.md"]
+        assert on_disk(folder)  # its process still reads it
+    (tmp_path / "tasks" / "t1.done").write_text("the market is growing")
+    await until(lambda: own_turns(tmp_path))
+    await until(lambda: not live.working)
+    second = await agent.run("what did it find?", user="u1", thread="t1")
+    assert second.answer == f"you asked: research the market | {NOTIFIED} | what did it find?"
+    _, two = served(tmp_path)
+    assert two["pid"] == one["pid"] and two["plugins"] == one["plugins"]
+
+
+async def test_skills_edited_between_two_turns_are_read_by_the_next_in_a_process_of_their_own(
+    harness: Harness, tmp_path: Path
+) -> None:
+    """The skills changed between two turns of a chat: the next turn reads the versions it
+    pinned, in a new process with a plugin of its own; the old process ends, and the work in
+    the background there with it, said as work that ends with its session is; its plugin is
+    removed once it ended."""
+    store = sql_skills()
+    scripts = [[BACKGROUND, {"text": "started it"}], [{"text": "ok"}]]
+    agent = harness.wrap(options(tmp_path, scripts), id="edited", skills=combine(store))
+    first = await agent.run("research the market", user="u1", thread="t1")
+    child = await child_of(harness, first.run_id)
+    [one] = served(tmp_path)
+    old, _ = plugin_of(one)
+    store.put("sql-review", "Check every index.", description="Reviews SQL.")
+    events = [e async for e in agent.stream("and now?", user="u1", thread="t1")]
+    assert events[-1].data["result"] == "ok"
+    _, two = served(tmp_path)
+    new, files = plugin_of(two)
+    assert two["pid"] != one["pid"] and two["resume"] == one["session"]
+    assert new != old and "Check every index." in files["skills/sql-review/SKILL.md"]
+    [said] = warned(events)
+    assert "t1 (research the market)" in said and "was stopped" in said
+    replaced = await when(harness, child.run_id, RunStatus.ERROR)
+    assert replaced.error is not None and SKILLS_CHANGED in replaced.error.message
+    await until(lambda: not alive(one["pid"]))
+    assert not on_disk(old) and on_disk(new)
+    assert open_sessions(agent) == 1  # the new process is the conversation's session now
+
+
+async def test_two_chats_with_the_same_skills_have_a_process_each_and_share_their_plugin(
+    harness: Harness, tmp_path: Path
+) -> None:
+    """Two chats of one agent pin the same skills: each has its own process, both started with
+    the one plugin of those skills, which stays while either process reads it."""
+    agent = harness.wrap(
+        options(tmp_path, [[{"text": "ok"}]]), id="two", skills=combine(sql_skills())
+    )
+    await agent.run("one", user="u1", thread="t1")
+    await agent.run("two", user="u1", thread="t2")
+    one, two = served(tmp_path)
+    assert one["pid"] != two["pid"] and open_sessions(agent) == 2
+    folder, _ = plugin_of(one)
+    assert plugin_of(two)[0] == folder
+    adapter = agent.adapter
+    assert isinstance(adapter, ClaudeAdapter)
+    await adapter.live.close(conversation_key("default", "u1", "t1"), "a test closed it")
+    assert on_disk(folder)  # the other chat's process still reads it
+    await adapter.live.close(conversation_key("default", "u1", "t2"), "a test closed it")
+    assert not on_disk(folder)
+
+
+async def test_closing_the_agent_removes_the_skills_plugin_its_chats_processes_read(
+    tmp_path: Path,
+) -> None:
+    h = Harness(config=HOST_ALLOWED, skills=combine(sql_skills()))
+    agent = h.wrap(options(tmp_path, [[{"text": "ok"}]]), id="closed")
+    await agent.run("one", user="u1", thread="t1")
+    [one] = served(tmp_path)
+    folder, _ = plugin_of(one)
+    assert on_disk(folder)  # its process, kept, reads it
+    await h.aclose()
+    assert not on_disk(folder)
+    await until(lambda: not alive(one["pid"]))
+
+
+@pytest.mark.parametrize("given", [True, False], ids=["with-skills", "without-skills"])
+async def test_a_chats_turn_on_another_worker_with_skills_is_served_as_one_without(
+    tmp_path: Path, given: bool
+) -> None:
+    """The chat's next turn goes to another worker, which has no process of it: it is served
+    there as a turn of an agent given no skills is."""
+    runs = LocalRuns()
+    skills = combine(sql_skills()) if given else None
+    one = Harness(config=HOST_ALLOWED, runs=runs, skills=skills)
+    two = Harness(config=HOST_ALLOWED, runs=runs, skills=skills)
+    scripts = [[{"text": "hi"}], [{"text": "you asked: {heard}"}]]
+    try:
+        first, second = (
+            one.wrap(options(tmp_path, scripts), id="chat"),
+            two.wrap(options(tmp_path, scripts), id="chat"),
+        )
+        await first.run("hi", user="u1", thread="t1")
+        done = await second.run("again", user="u1", thread="t1")
+        assert done.status is RunStatus.SUCCESS, done.error
+        assert done.answer == "you asked: hi | again"
+        a, b = served(tmp_path)
+        assert b["pid"] != a["pid"] and b["resume"] == a["session"]
+        assert live_of(second) is not None and live_of(first) is not None
+        assert bool(b["plugins"]) is given and b["plugins"] == a["plugins"]
+    finally:
+        await one.aclose()
+        await two.aclose()
