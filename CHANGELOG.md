@@ -120,21 +120,44 @@ a call reads those words only when it asks a person itself.
   asks a person before the bridge's own refusals (arguments that do not fit, the budget, a
   feature the run is without), so such a call is asked about and then refused.
 
-### Fixed: a later turn's steps say they are the calls made, not what the calls returned
+### Fixed: a later turn's steps say what each call returned
 
-With memory off, a real model on OpenAI Agents answered rightly that `close_count` returned
-result code RC-7048, then, asked which tools it had called, took that answer back: its steps
-under `## This conversation` said `close_count(ref="K-5767") ok` and no RC-7048, so it read
-the call's argument as what the step returned. A step is the call made, its arguments and how
-it ended, never its result, and nothing said so. The list's first line (`chats.TURNS`) now
-says it: "...and the steps you took, each a call with the arguments you gave it and how it
-ended; what a call returned is not repeated here." (about 26 tokens more, once a turn, within
-the list's budget). Shown with scripted models, memory off, on every adapter: the later turn
-holds no earlier tool result, only the list, on OpenAI Agents without a `session`, Deep Agents
-and `create_agent` graphs without a checkpointer, and `ReAct` with no window known or on
-another process sharing the run store; `ReAct` with a known window in the process that ran the
-turn replays its results whole, and the Claude Agent SDK continues its session, so those hold
-them beside the list (`test_conversation_steps.py`).
+With memory off, a later turn is told the chat's earlier turns under `## This conversation`,
+each step as `tool(arg="value") ok` and no result. A real model on OpenAI Agents read
+`close_count`'s argument as what the step returned and took back its right answer (result code
+RC-7048); told that the results were not repeated, it still disowned right details of its own
+earlier answers, three times in a 32-turn chat ("I gave the freight quote time as 00:16:40
+UTC, but the tool didn't return a time": it had), as nothing it was sent showed the results.
+Each step now says the start of what the call returned, as the run's record holds it (its
+journal where it ran in this process, else its event log's `TOOL_CALL_RESULT` output):
+`freight_quote(lane="LN-1") ok, returned {"price": 331.45, "quoted_at": "2026-11-30T00:16:40Z",
+"valid_s": 30}`. A result is its JSON up to `chats.RESULT_CHARS` (160 characters), a longer
+one cut there and ending `… (cut short)`; a failed, rejected or stopped call says how it ended
+and no result. The list's first line (`chats.TURNS`) says so: "...each a call with the
+arguments you gave it, how it ended and the start of what it returned; a result cut short says
+so." The list keeps its budget and its fitting by size: measured, a 24-step turn takes about
+160 tokens without results and 1,260 with long ones cut at the cap; a 32-turn chat of one
+quote a turn, 800 and 1,440, every turn said whole within the 4,000. Where the later turn holds
+the results already, they are not sent twice: every turn where the framework keeps the
+conversation itself (the Claude Agent SDK's continued session, a checkpointer), and a turn
+whose replay holds its tool results (`ReAct` with a known window in the process that ran it)
+say their steps as before. Shown with scripted models, memory off: the later request holds the
+quote's time once, in the list, on OpenAI Agents, Deep Agents and `ReAct` with no window known
+or on another process sharing the run store (`test_conversation_steps.py`,
+`test_claude_background_session.py`).
+
+A live tool's result said in the list comes with the freshness note, as a replayed one does:
+"The values freight_quote returned in earlier turns were current when fetched and may have
+changed since: for a current value, call the tool again." The note had two owners, the
+context's (skipped on an adapter whose requests the middleware marks) and the middleware's
+(only for earlier results it finds in a request), and a Deep Agents or `create_agent` graph
+without a checkpointer, `ReAct` with no window known and `ReAct` on another process were shown
+the values in the list with no note. It now has one: `Agent.freshness_noted` says it when an
+earlier live result past its age reaches the model from any source — marked in the replay, in
+the framework's own replay (OpenAI Agents), or in the list (when the result was fetched: its
+journal, its event log, else the turn's time) — once a request, each tool named once; a tool
+whose values do not age (`static`: the harness's readers, `load_skill`, `ask_user`) is named
+by none. A thread its framework keeps is told by the middleware as before; its list is bare.
 
 ### Added: every run is told where its message stands among the user's chats
 

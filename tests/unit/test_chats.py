@@ -290,14 +290,17 @@ class _NoResolutions(LocalRuns):
 
 
 async def test_a_resumed_runs_steps_are_kept_without_decisions_the_store_cannot_say() -> None:
-    call = SimpleNamespace(tool="pay", args={"amount": 5})
+    call = SimpleNamespace(tool="pay", args={"amount": 5}, idempotency_key=None)
     runtime = _runtime(
         harness=SimpleNamespace(runs=_NoResolutions()),
+        fetched={},
         run_id="r",
         attempt=2,
         cut=[("audit", {"part": 3})],
         replay=SimpleNamespace(
-            journal=SimpleNamespace(trajectory=[(call, SimpleNamespace(status=ToolStatus.OK))])
+            journal=SimpleNamespace(
+                trajectory=[(call, SimpleNamespace(status=ToolStatus.OK, output=None))]
+            )
         ),
     )
     await chats.ran(runtime)

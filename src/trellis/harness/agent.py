@@ -1399,9 +1399,15 @@ class Agent:
             await self.recalled(runtime)
         else:
             pushed = await self.remembered(runtime, budget=self.context_budget - used)
-        await self.earlier_noted(runtime)
+        # the tools whose earlier results reach the model past their age: in the replayed
+        # messages (marked), in what the framework's own replay holds, in the steps list
+        # (the note said where it was before the list: ahead of what still waits, and the list)
+        stale = [*snapshots.marked(runtime.history or ()), *await self.earlier_stale(runtime)]
+        said, listed = await self.chats_said(runtime, early)
+        self.freshness_noted(runtime, [*stale, *listed])
         await self.waiting_noted(runtime)
-        await self.chats_noted(runtime, early)
+        if said is not None:
+            runtime.context = "\n\n".join(p for p in (runtime.pushed_context, said) if p)
         if app:
             runtime.context = "\n\n".join(p for p in (runtime.pushed_context, app) if p)
         if ASKING not in (runtime.pushed_context or "") and self.offers_a_question(runtime):
@@ -1409,25 +1415,34 @@ class Agent:
             runtime.context = "\n\n".join(p for p in (runtime.pushed_context, ASKING) if p)
         return pushed
 
-    async def earlier_noted(self, runtime: Runtime) -> None:
+    async def earlier_stale(self, runtime: Runtime) -> list[str]:
         """Where the harness sees none of the model's requests to mark an earlier turn's result
         in (OpenAI Agents, Claude's and Kimi's own sessions, a graph built by hand: not
-        ``Adapter.marks_earlier``), the run's context names the tools whose results the
-        conversation's earlier turns hold past their age (``snapshots.note``) — what memory's
-        replay and ``middleware._stale_noted`` say; once, and nothing when none is out of date
+        ``Adapter.marks_earlier``), the tools whose results the conversation's earlier turns
+        hold past their age, for the run's note (:meth:`freshness_noted`) — what memory's
+        replay and ``middleware._stale_noted`` say; none when memory's context said it already
         (``freshness-03``: those adapters answered from the earlier stock; OpenAI with memory on
         too, its session's replay marked and no note: :meth:`_earlier_turns`)."""
         if getattr(self.adapter, "marks_earlier", False) or _NOTE_START in str(
             runtime.pushed_context
         ):
-            return
+            return []
         try:
             earlier = await self._earlier_turns(runtime)
         except Exception:  # a store that cannot say: nothing is marked, as before
-            return
+            return []
         age = functools.partial(snapshots.declared_max_age, runtime)
-        note = snapshots.note(snapshots.out_of_date(earlier, age)[1])
-        if note is not None:
+        return snapshots.out_of_date(earlier, age)[1]
+
+    def freshness_noted(self, runtime: Runtime, stale: Sequence[str]) -> None:
+        """The one owner of whether the run's context says that earlier values may have
+        changed (``snapshots.note``): when an earlier turn's live result past its age reaches
+        the model from any source (``stale``: the replay's marked results, the framework's own
+        replay, the steps list), naming each tool once — and never a second time where memory's
+        context says it already. A thread its framework keeps is told in its request by the
+        middleware (``middleware._stale_noted``), which finds none of these there."""
+        note = snapshots.note(dict.fromkeys(stale))
+        if note is not None and _NOTE_START not in str(runtime.pushed_context):
             runtime.context = "\n\n".join(p for p in (runtime.pushed_context, note) if p)
 
     async def waiting_noted(self, runtime: Runtime) -> None:
@@ -1443,20 +1458,22 @@ class Agent:
         if line is not None:
             runtime.context = "\n\n".join(p for p in (runtime.pushed_context, line) if p)
 
-    async def chats_noted(self, runtime: Runtime, early: Any = None) -> None:
-        """The run's context says where its message stands among its user's chats
-        (``chats.noted``: its conversation's first message, what the previous one ended with —
+    async def chats_said(self, runtime: Runtime, early: Any = None) -> tuple[str | None, list[str]]:
+        """What the run's context says of where its message stands among its user's chats
+        (``chats.facts``: its conversation's first message, what the previous one ended with —
         ``early``: as read beside the context call —; with memory off, the earlier turns' times
-        and steps), on every adapter; nothing when the stores cannot say."""
+        and steps), on every adapter, and the tools whose results its steps say past their age
+        (``chats.stale``), for the run's note; nothing when the stores cannot say."""
         try:
-            said = await chats.noted(runtime, early)
+            found = await chats.facts(runtime, early)
         except Exception:  # a store that cannot say: nothing is said
-            return
-        if said is not None:
-            runtime.context = "\n\n".join(p for p in (runtime.pushed_context, said) if p)
+            return None, []
+        if found is None:
+            return None, []
+        return chats.said(found, snapshots.zone(runtime)), chats.stale(runtime, found)
 
     async def _earlier_turns(self, runtime: Runtime) -> list[Said]:
-        """The earlier turns :meth:`earlier_noted` reads: memory's thread where an OpenAI
+        """The earlier turns :meth:`earlier_stale` reads: memory's thread where an OpenAI
         run's session replays it (``bridges.session.thread``: the one read of the attempt,
         shared); none where memory's window was replayed as the run's messages, marked and
         noted already (:meth:`remembered`); else the run store's, with the transcripts this
@@ -1483,15 +1500,14 @@ class Agent:
         answer; whole — its tool calls and their results too, as kept here — for a
         target that takes messages and fits each request to a known window: ``ReAct``'s
         ``FitWindow`` and clearing, a result past its tool's age marked out of date as memory's
-        window marks it, and the context saying so in one line: ``snapshots.note``) — only
+        window marks it, and the context saying so in one line: :meth:`freshness_noted`) — only
         where nothing else keeps them (ADR 0005): not where the
         framework keeps its own thread (a checkpointer, a session of the run's, a conversation
         on OpenAI's servers) or continues the session it kept for the conversation's last turn
         (``Runtime.continued``). A target that takes messages (``Adapter.history_in ==
         "messages"``) gets them as its own (a function as ``agent.history``); the others in the
         context's text."""
-        store = self.adapter.thread_store(self.target, runtime.framework_options)
-        if runtime.continued or (store is not None and store is not history.MEMORY_THREAD):
+        if self.keeps_turns(runtime):
             return
         whole = self.adapter.history_in == "messages" and self.model_window is not None
         try:
@@ -1503,14 +1519,21 @@ class Agent:
         if not earlier:
             return
         if self.adapter.history_in == "messages":
-            runtime.history, stale = snapshots.out_of_date(
+            # each result past its age marked; the note naming those tools is said once, by
+            # :meth:`freshness_noted` (``snapshots.marked``)
+            runtime.history, _ = snapshots.out_of_date(
                 earlier, lambda name: snapshots.declared_max_age(runtime, name)
             )
-            # as memory's replay says it (:meth:`remembered`): the run's context names the
-            # tools whose earlier values are out of date — sent with the question
-            runtime.context = snapshots.note(stale)
         else:
             runtime.context = conversation.rendered(earlier)
+
+    def keeps_turns(self, runtime: Runtime) -> bool:
+        """Whether the run's framework keeps the conversation's earlier turns itself, whole:
+        its own thread (a checkpointer, a session of the run's, a conversation on OpenAI's
+        servers) or the session it kept for the conversation's last turn
+        (``Runtime.continued``) — where the harness replays none (:meth:`recalled`)."""
+        store = self.adapter.thread_store(self.target, runtime.framework_options)
+        return runtime.continued or (store is not None and store is not history.MEMORY_THREAD)
 
     async def unused_context(self, runtime: Runtime) -> int:
         """The tokens of the pushed context's budget the run's context leaves unused, where the
@@ -1858,7 +1881,7 @@ class Agent:
         queued like every other (:mod:`trellis.harness.writes`: retried, spooled). It is kept in
         this process for the conversation's later turns too (``Agent.results``,
         ``conversation.earlier``): their earlier turns with memory off, and with memory on
-        which tools' earlier results are out of date (:meth:`earlier_noted`)."""
+        which tools' earlier results are out of date (:meth:`earlier_stale`)."""
         memory = runtime.run_memory
         await chats.ran(runtime)  # its tool calls, for its conversation's later turns to be told
         if not messages:
