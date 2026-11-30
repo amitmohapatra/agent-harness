@@ -5,6 +5,12 @@ tested with are in [docs/versioning.md](docs/versioning.md).
 
 ## 0.7.0 — any provider: one route strategy, an auth strategy, a model's profile (unreleased)
 
+### Fixed: an AG-UI thread stream replays the user's turns behind other users' turns of a thread named the same
+
+A thread stream replays the thread's latest runs of the user on connect: it listed one page of
+every user's runs of the thread's name, so a page of another user's newer turns left the user's
+stream empty. It lists the user's runs alone now (`user=`).
+
 ### Fixed: a Claude chat's session is found behind other users' turns of a chat named the same
 
 A Claude chat's turn on a server that kept no session of it resumes the session its last turn

@@ -103,8 +103,13 @@ class Threads:
         """The thread's latest runs of ``user``, oldest first."""
         runs = self.agent.harness.runs
         found: list[RunRecord] = []
-        async for summary in runs.iterate(
-            agent_id=self.agent.id, thread_id=thread, tenant=tenant, limit=REPLAY_RUNS, max_pages=1
+        async for summary in runs.iterate(  # the user's own: others' never fill the page
+            agent_id=self.agent.id,
+            thread_id=thread,
+            user=user,
+            tenant=tenant,
+            limit=REPLAY_RUNS,
+            max_pages=1,
         ):
             self._seen[summary.run_id] = None
             record = await runs.get(summary.run_id, tenant=tenant)
