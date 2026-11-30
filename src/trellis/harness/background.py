@@ -41,11 +41,13 @@ a server (``AsyncSubAgent``) or here.
 * **Follow-ups** (``update_async_task``) are a new run of the task's conversation, in the mode
   Deep Agents' ``update_strategy`` names: ``interrupt`` cancels the run at work and starts
   the follow-up (``conversation.Mode.INTERRUPT``), ``enqueue`` waits for it (``Mode.QUEUE``).
-  The follow-up is a child run of the turn, given no earlier turns: it sees its message only,
-  not what the task did so far. It is the task's run from then on (``replaced_run_ids``: a
-  record of a run it replaced never stands over it, :func:`successor`). A task that waits for
-  a person takes none (:data:`WAITS`): the person's question is never thrown away; nor does
-  one the turn handed a person's answer to (:data:`HANDED`): the answer is acted on.
+  The follow-up is a child run of the turn and a turn of the task's conversation
+  (``conversation.a_turn``): it is given that conversation's earlier turns — what the task did
+  so far, none of the chat's — as a chat's turn is. It is the task's run from then on
+  (``replaced_run_ids``: a record of a run it replaced never stands over it,
+  :func:`successor`). A task that waits for a person takes none (:data:`WAITS`): the person's
+  question is never thrown away; nor does one the turn handed a person's answer to
+  (:data:`HANDED`): the answer is acted on.
 """
 
 from __future__ import annotations
@@ -76,7 +78,7 @@ from trellis.harness import admission, children, stopping, task_tools
 from trellis.harness.adapters.langgraph import ASKED
 from trellis.harness.asking import asked_by
 from trellis.harness.bounded import LRU, MAXSIZE
-from trellis.harness.conversation import INTERRUPTED, Mode
+from trellis.harness.conversation import BACKGROUND, INTERRUPTED, Mode
 from trellis.harness.frontend import FRONTEND
 from trellis.harness.identity import conversation_key, queued_with
 from trellis.harness.journal import Journal
@@ -87,10 +89,6 @@ if TYPE_CHECKING:
 
 log = logging.getLogger("trellis.harness")
 
-#: The metadata key of a background task's run: ``{"name", "agent", "thread"}`` — the
-#: sub-agent's name, and the agent and the chat thread that started it (and that chat's front
-#: end, :data:`~trellis.harness.frontend.FRONTEND`, when it had one).
-BACKGROUND: Final = "trellis_background"
 #: The metadata key of a notification run (:func:`notify`): the ``TaskEvent`` it delivers, and
 #: the server whose start made it (``by``: its holds' name), the one that runs it.
 NOTIFIED: Final = "trellis_notified"
@@ -586,11 +584,12 @@ async def follow_up(
 ) -> dict[str, Any]:
     """``message`` sent to ``task``, whose run of now is ``latest`` (the conversation's:
     :func:`owned`): a new run of its conversation under the task's id — a child run of the
-    turn, given no earlier turns (``conversation.ended_turns``): it sees ``message`` only,
-    not what the task did so far. ``mode`` is what Deep Agents' ``update_strategy`` says of the
-    run at work: ``Mode.INTERRUPT`` stops it first (here, as the conversation's line does;
-    elsewhere, by its cancel), ``Mode.QUEUE`` waits for it. The task's record, updated.
-    Admitted as a start is, but for the count (it is no new task): :class:`Refused` otherwise."""
+    turn, and a turn of the task's conversation (``conversation.a_turn``): given its earlier
+    turns, what the task did so far, as a chat's turn is. ``mode`` is what Deep Agents'
+    ``update_strategy`` says of the run at work: ``Mode.INTERRUPT`` stops it first (here, as
+    the conversation's line does; elsewhere, by its cancel), ``Mode.QUEUE`` waits for it. The
+    task's record, updated. Admitted as a start is, but for the count (it is no new task):
+    :class:`Refused` otherwise."""
     origin = {**latest.metadata[BACKGROUND], "depth": await depth_of(runtime)}
     place = runtime.idempotency_key or new_id("call_")
     run_id = stable_id(place, BACKGROUND, task["task_id"], prefix="run_")
@@ -1115,8 +1114,8 @@ CHECK: Final = (
 )
 UPDATE: Final = (
     "Send a background task new instructions: its current run is stopped and a new one starts "
-    "on the same task with your message alone: it does not see what the task did so far, so "
-    "say everything it needs. The task_id stays the same. A task that waits for the user "
+    "on the same task with your message, and sees what the task did so far. The task_id stays "
+    "the same. A task that waits for the user "
     "(status `waiting`) takes none until they answer."
 )
 #: What ``update_async_task`` adds for sub-agents whose follow-ups queue (Deep Agents' words).
