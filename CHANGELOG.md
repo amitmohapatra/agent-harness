@@ -198,6 +198,29 @@ asked again at the same cost. The harness:
 
 Needs `trellis-memory` 0.6.18 or later (the dependency's floor is raised).
 
+### Fixed: with skills, a Claude chat's background work outlives its turn
+
+- **A chat turn of an agent given skills is served by the conversation's kept process**
+  (F-50). With `Harness(skills=...)`, every Claude Code query was given a plugin of its
+  pinned skills written in a folder of the run's own and removed when the query ended, so a
+  conversation's turn never used the conversation's kept CLI process (`bridges.claude_live`):
+  it closed it and ran in a process of its own, which lives only as long as the turn's query.
+  A subagent or shell command Claude started in the background lives only in its process: the
+  turn did not end while it worked, and with it ended at the turn's time limit. Now a
+  conversation's turn is given the plugin in a folder named by the skills it pinned
+  (`skills.for_conversation`), the same folder for the same skills, held by the live process
+  started with it and removed when the last process that reads it closes (or with
+  `Harness.aclose`); a turn whose skills are the same is served by that process, so the turn
+  ends at once and the background work goes on, as for an agent given no skills. A turn after
+  the skills were edited reads the versions it pinned in a new process, which ends the old one
+  as any changed option does (its background work said in that run, `claude_session`). A run
+  with no `thread` still gets a folder of its own, removed after it.
+- Shown with the scripted Claude CLI: a chat turn with skills that starts a background
+  subagent ran in a process of its own before (no live session kept); now the conversation's
+  process takes it, the turn ends while the subagent works, and the next turn in that process
+  has its notification — as without skills. Skills edited between turns, two chats sharing one
+  plugin, the agent closing, and a turn on another worker each have a test.
+
 ### Changed: skills are given to the harness, one way, and reach every adapter
 
 - **One way:** `Harness(skills=src)` for every agent, the same parameter on
