@@ -10,7 +10,8 @@ conditions, governance (a read: run, never asked) and journal (``schedules.sched
   arguments or results, anything of the conversation beyond the first words that name the run
   — is memory's, and is never given here.
 * **What it says** of each, newest started first (and says so: :data:`ORDER`): its ``id``,
-  ``chat`` (thread), when it ``started`` (in the user's zone, as ``chats`` says a time), the
+  ``chat`` (thread; a run of the chat it is asked in also says ``this_chat``: the model cannot
+  place a thread's id), when it ``started`` (in the user's zone, as ``chats`` says a time), the
   first words of what the user ``asked`` it, and its ``status`` in plain words (:data:`SAID`):
   queued, running, waiting (and on what: the approval of which tool, or the question), done,
   done but cut short at a limit, failed (and why: the error's message), ran out of time,
@@ -320,10 +321,12 @@ def _shown(runtime: Runtime, record: RunRecord) -> dict[str, Any]:
     """One run as the tool says it: what it is, how it stands, how far along or how it ended;
     a background task, its name and the chat it was started in, not what it was asked."""
     task = _task(runtime, record)
+    chat = record.thread_id if task is None else task.get("thread")
     return {
         "id": record.run_id,
         "started": snapshots.said_at(record.created_at, snapshots.zone(runtime)),
-        "chat": record.thread_id if task is None else task.get("thread"),
+        "chat": chat,
+        **({"this_chat": True} if chat == runtime.thread else {}),
         "status": SAID[record.status],
         **(
             {"asked": _words(_question(record.input))}
