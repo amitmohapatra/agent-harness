@@ -24,12 +24,18 @@ from __future__ import annotations
 
 import asyncio
 import json
+from collections.abc import AsyncIterator, Callable
+from pathlib import Path
 from typing import Any, Final
 
 import pytest
 from langchain_core.messages import BaseMessage, HumanMessage
 from pydantic import Field
 
+from tests.integration.test_acp import fake as kimi_stand_in
+from tests.integration.test_acp import recorded
+from tests.integration.test_claude_background_session import HOST_ALLOWED, served
+from tests.integration.test_claude_background_session import options as claude_stand_in
 from tests.integration.test_react_async_subagent import Model
 from tests.integration.test_react_background import (
     PUBLISH,
@@ -59,6 +65,7 @@ from trellis.contracts import RunStatus
 from trellis.harness import background, chats
 from trellis.harness.agent import Agent
 from trellis.harness.conversation import Mode
+from trellis.harness.runs import LocalRuns
 
 #: What the model sent the task in the run (its own words, the refund's tool renamed).
 APPROVED: Final = (
@@ -623,6 +630,128 @@ async def test_a_a_follow_up_with_memory_on_sees_what_the_task_did_so_far(
     follow_up = await sent(memory_harness, agent, inner, "make it shorter", 2)
     assert "LIGHTHOUSES: 3 found" in follow_up, follow_up
     assert ASKED_THE_CHAT not in follow_up and STARTED not in follow_up, follow_up
+
+
+@pytest.fixture
+async def servers() -> AsyncIterator[tuple[Harness, Harness]]:
+    """Two servers: two harnesses sharing the run store, each allowed the commands Claude Code
+    and Kimi Code run on this machine."""
+    store = LocalRuns()
+    pair = (Harness(config=HOST_ALLOWED, runs=store), Harness(config=HOST_ALLOWED, runs=store))
+    yield pair
+    for h in pair:
+        await h.aclose()
+
+
+def on_both(
+    servers: tuple[Harness, Harness],
+    target: Callable[[int], Any],
+    *turns: Any,
+    monkeypatch: pytest.MonkeyPatch,
+) -> tuple[Agent, Agent]:
+    """The chat on each server, its sub-agent ``research`` the server's ``target`` (by its
+    number: Claude Code's or Kimi Code's stand-in); its model, one for both, starts the task,
+    then takes ``turns``. No turn of the chat's own (:func:`researching`)."""
+    monkeypatch.setattr(background, "idle", _busy)
+    model = Model(turns=[START, started_it, *turns, *["Noted."] * 4])
+    here, there = (
+        h.wrap(ReAct("You help.", model, subagents=[h.wrap(target(n), id="research")]), id="chat")
+        for n, h in enumerate(servers)
+    )
+    return here, there
+
+
+async def followed_up(chat: Agent, harness: Harness, task: Any, text: str, runs: int) -> None:
+    """A turn of the chat (``text``) whose model sends the task new instructions, on
+    ``chat``'s server: once the follow-up ended there (the task's ``runs``-th run)."""
+    said = await chatted(chat, text)
+    assert said.status is RunStatus.SUCCESS, said.error
+
+    async def ended() -> bool:
+        found = await task_runs(harness, task)
+        return len(found) == runs and all(r.status.final for r in found)
+
+    await until(ended)
+
+
+#: Each turn of the task's Claude Code session: every prompt the session holds.
+HEARD: Final = [[{"text": "heard: {heard}"}]]
+
+
+async def test_a_a_claude_tasks_follow_up_on_another_server_resumes_the_tasks_session(
+    servers: tuple[Harness, Harness], tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The task's sub-agent is Claude Code. Its first turn ran on one server; the follow-up
+    runs on the other, which kept no session of the task: it resumes the session the task's
+    turn ended in, as the run store keeps it — that turn is the last of the task's
+    conversation, though a child run of the chat's turn (``conversation.a_turn``)."""
+    here, there = on_both(
+        servers,
+        lambda _: claude_stand_in(tmp_path, HEARD),
+        with_task("update_async_task", message=SHORTER),
+        "Sent it on.",
+        monkeypatch=monkeypatch,
+    )
+    task = await started_task(servers[0], here)
+    await until(lambda: _final(servers[0], task.run_id))
+    await followed_up(there, servers[1], task, "make it shorter", 2)
+    first, follow_up = served(tmp_path)
+    assert follow_up["pid"] != first["pid"]  # the other server's process
+    assert follow_up["resume"] == first["session"], follow_up["resume"]
+    assert follow_up["earlier"] == ["lighthouses"], follow_up["earlier"]
+
+
+async def test_a_a_claude_tasks_follow_up_back_on_the_first_server_is_not_served_stale(
+    servers: tuple[Harness, Harness], tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The task's first turn on one server, its first follow-up on the other; the second
+    follow-up, back on the first, is not served the session that server kept, which never saw
+    the first follow-up: it resumes the session as the run store keeps it, both turns in it."""
+    here, there = on_both(
+        servers,
+        lambda _: claude_stand_in(tmp_path, HEARD),
+        with_task("update_async_task", message=SHORTER),
+        "Sent it on.",
+        with_task("update_async_task", message="shortest, please"),
+        "Sent it again.",
+        monkeypatch=monkeypatch,
+    )
+    task = await started_task(servers[0], here)
+    await until(lambda: _final(servers[0], task.run_id))
+    await followed_up(there, servers[1], task, "make it shorter", 2)
+    await followed_up(here, servers[0], task, "shorter still", 3)
+    first, _, again = served(tmp_path)
+    assert again["pid"] != first["pid"]  # not the process that kept the session as it was
+    assert again["earlier"] == ["lighthouses", SHORTER], again["earlier"]
+
+
+async def test_a_a_kimi_tasks_follow_up_back_on_the_first_server_is_not_served_stale(
+    servers: tuple[Harness, Harness], tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The same with Kimi Code, which keeps its sessions on its own machine (each server has
+    one): the first follow-up, on the other server, starts a session there; the second, back
+    on the first, does not resume the session that server kept, which never saw the first
+    follow-up — it starts a new one, given the task's turns."""
+    homes = (tmp_path / "one", tmp_path / "two")
+    for home in homes:
+        home.mkdir()
+    here, there = on_both(
+        servers,
+        lambda n: kimi_stand_in(homes[n], [{"text": "found"}]),
+        with_task("update_async_task", message=SHORTER),
+        "Sent it on.",
+        with_task("update_async_task", message="shortest, please"),
+        "Sent it again.",
+        monkeypatch=monkeypatch,
+    )
+    task = await started_task(servers[0], here)
+    await until(lambda: _final(servers[0], task.run_id))
+    await followed_up(there, servers[1], task, "make it shorter", 2)
+    await followed_up(here, servers[0], task, "shorter still", 3)
+    kept = recorded(homes[0])
+    first, again = kept["sessions"]
+    assert first["how"] == "new" and again["how"] == "new", again
+    assert SHORTER in kept["prompts"][-1], kept["prompts"][-1]
 
 
 async def test_a_sub_agent_called_as_a_tool_still_sees_nothing_of_its_parent(

@@ -43,11 +43,12 @@ a server (``AsyncSubAgent``) or here.
   the follow-up (``conversation.Mode.INTERRUPT``), ``enqueue`` waits for it (``Mode.QUEUE``).
   The follow-up is a child run of the turn and a turn of the task's conversation
   (``conversation.a_turn``): it is given that conversation's earlier turns — what the task did
-  so far, none of the chat's — as a chat's turn is. It is the task's run from then on
-  (``replaced_run_ids``: a record of a run it replaced never stands over it,
-  :func:`successor`). A task that waits for a person takes none (:data:`WAITS`): the person's
-  question is never thrown away; nor does one the turn handed a person's answer to
-  (:data:`HANDED`): the answer is acted on.
+  so far, none of the chat's — and continues the session the task's last turn ended in, as a
+  chat's turn does (``pipeline._continued_session``: Claude Code's on any server, Kimi Code's
+  where it ran). It is the task's run from then on (``replaced_run_ids``: a record of a run it
+  replaced never stands over it, :func:`successor`). A task that waits for a person takes none
+  (:data:`WAITS`): the person's question is never thrown away; nor does one the turn handed a
+  person's answer to (:data:`HANDED`): the answer is acted on.
 """
 
 from __future__ import annotations

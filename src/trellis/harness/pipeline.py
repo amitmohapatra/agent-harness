@@ -97,6 +97,7 @@ from trellis.harness.conversation import (
     INTERRUPTED,
     Live,
     Mode,
+    a_turn,
     answer_id,
     identified,
     question_id,
@@ -563,11 +564,13 @@ async def _last_turns_session(
     """The session the conversation's last turn before this one (asked at ``asked``) ended
     in, as the run store keeps it past that turn's end (:func:`_history_kept`), put in
     ``journal`` for this turn to resume — on a worker that kept no session of the
-    conversation (a restart, another worker's turn). Only the last turn's: an older one never
-    saw the turns after it, so a last turn that kept none (one that paused, failed for good, or
-    ran on an older server) leaves this one to start a new session, given the conversation's
-    turns (``Agent.window``). The listing is newest first: its first page is read, and the
-    turns on it until the last one. A read that fails is a warning. Whether it does."""
+    conversation (a restart, another worker's turn). A turn is a run ``conversation.a_turn``
+    says is one: a background task's too, a turn of the task's conversation. Only the last
+    turn's: an older one never saw the turns after it, so a last turn that kept none (one that
+    paused, failed for good, or ran on an older server) leaves this one to start a new session,
+    given the conversation's turns (``Agent.window``). The listing is newest first: its first
+    page is read, and the turns on it until the last one. A read that fails is a warning.
+    Whether it does."""
     runs, tenant = agent.harness.runs, identity.tenant
     try:
         async for summary in runs.iterate(
@@ -578,7 +581,7 @@ async def _last_turns_session(
             turn = await runs.get(summary.run_id, tenant=tenant)
             if (
                 turn is None
-                or turn.parent_run_id is not None
+                or not a_turn(turn)
                 or turn.user_id != identity.user
                 or turn.created_at >= asked
             ):
@@ -600,11 +603,12 @@ async def _served_elsewhere(agent: Agent, identity: Identity, mine: str, asked: 
     """Whether a turn of the conversation was started after ``mine`` — the latest this
     process served — and before this one (asked at ``asked``), and not here: by another
     worker, whose framework session this process's never saw (the run store's turns of the
-    thread, of this user and agent; a queued one has not started yet, and one asked after
-    this turn comes after it in the conversation's line: a burst's later messages, waiting
-    their turn here). The listing is newest started first: it is read up to ``mine`` — the
-    turns after are older — so a conversation of any length costs its own read and one page,
-    and one read more for each run started since."""
+    thread — ``conversation.a_turn``: a background task's runs too — of this user and agent; a
+    queued one has not started yet, and one asked after this turn comes after it in the
+    conversation's line: a burst's later messages, waiting their turn here). The listing is
+    newest started first: it is read up to ``mine`` — the turns after are older — so a
+    conversation of any length costs its own read and one page, and one read more for each run
+    started since."""
     runs, tenant = agent.harness.runs, identity.tenant
     served = await runs.get(mine, tenant=tenant)
     if served is None:
@@ -619,7 +623,7 @@ async def _served_elsewhere(agent: Agent, identity: Identity, mine: str, asked: 
         turn = await runs.get(summary.run_id, tenant=tenant)
         if (
             turn is not None
-            and turn.parent_run_id is None
+            and a_turn(turn)
             and turn.user_id == identity.user
             and served.created_at < turn.created_at < asked
         ):

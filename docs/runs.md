@@ -421,7 +421,11 @@ them from there (`pipeline._last_turns_session`). Only the last turn's: one that
 paused, its provider refused the session for good, or an older server ran it) leaves the turn to
 start a new session, with the earlier turns as above (memory off) or memory's window (memory
 on), as does a session the CLI then cannot continue. An ACP agent's session lives on its own
-machine: a turn another process runs starts a new one.
+machine: a turn another process runs starts a new one. A background task's runs are turns of
+the task's own conversation (`conversation.a_turn`), though child runs of the chat's turns: a
+follow-up another process runs resumes the Claude session the task's last turn ended in, and a
+process that kept the task's session from before a follow-up ran elsewhere does not continue
+it.
 
 ## Child runs at once, and the task tree
 
