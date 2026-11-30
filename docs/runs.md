@@ -389,7 +389,11 @@ Every run of a conversation, on every adapter, memory on or off, is told under
   while they fit the context's part memory has with memory on (its latest, where older ones
   are past either): its question,
   when it was asked, and its tool calls with how each ended — from the run's journal where it
-  ran in this process, else from its event log in agent-runs. Every step is said, within the
+  ran in this process, else from its event log in agent-runs. A step is the call made, with
+  the arguments given, never what it returned, and the list's first line says so: a later
+  turn that holds no earlier tool result (an OpenAI agent without a `session`, a graph without
+  a checkpointer, `ReAct` with no window known or on another process) would otherwise read a
+  call's arguments as its result. Every step is said, within the
   list's budget and never cut by a count: past the budget the oldest turns' steps are
   shortened first, each saying how many it left out. A step a person approved or rejected
   says so (the run store's answered approvals, no person named); a turn that was cancelled,

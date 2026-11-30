@@ -19,7 +19,8 @@ never from a guess about the question's words (``Agent.chats_noted``, under :dat
   budget), the newest back as long as they fit the context's part memory's context has with
   memory on (:func:`facts_budget`; its *latest* turns where older ones are past either): when
   each was asked and its tool calls — as the run's journal had them where it ran in this
-  process (``Agent.results``), else from its event log (agent-runs), read once a run. With
+  process (``Agent.results``), else from its event log (agent-runs), read once a run: each the
+  call made and how it ended, never its result, as the list's first line says. With
   memory on, memory's context carries the conversation and the steps behind its answers
   itself.
 
@@ -59,7 +60,13 @@ UNREADABLE: Final = (
     "The user's other conversations cannot be read here: if asked about one, say so plainly; "
     "never make one up."
 )
-TURNS: Final = "Its {which} turns, oldest first: when each was asked, and the steps you took."
+#: The list's first line: what it holds of each step, and what it does not. A step is the call
+#: made and how it ended, never its result; a model not told so read a call's arguments as what
+#: it returned, and took back an earlier answer that rightly named a value the result held.
+TURNS: Final = (
+    "Its {which} turns, oldest first: when each was asked, and the steps you took, each a call "
+    "with the arguments you gave it and how it ended; what a call returned is not repeated here."
+)
 NO_CALLS: Final = "no tool calls"
 UNRECORDED: Final = "steps not recorded here"
 #: The most characters of a message, and of one call, said here.
