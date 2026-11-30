@@ -808,3 +808,40 @@ def test_the_skills_arguments_of_a_framework_are_refused_by_name_saying_what_ins
         kimi(skills=src)  # type: ignore[call-arg]
     with pytest.raises(TypeError, match=r"deep_agent\(skills=\) was removed: .*the harness"):
         deep_agent(skills=src)  # type: ignore[call-arg]
+
+
+async def test_a_query_for_a_set_of_skills_that_comes_while_a_left_ones_writing_runs_waits_for_it(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A conversation's query leaves while the folder of its skills is written; another for
+    the same skills comes before that writing ends: it waits for it — no second writing of the
+    folder under the first — and is served the folder, which stays while it holds it."""
+    import threading
+
+    store = SkillStore()
+    store.put("tone", "Be brief.")
+    plugin = module.ClaudeSkills(combine(store))
+    let_go, writings = threading.Event(), []
+    fresh = module._fresh  # pyright: ignore[reportPrivateUsage]
+
+    def slow(root: Path, *, files: Any) -> None:
+        writings.append(root)
+        let_go.wait(5)
+        fresh(root, files=files)
+
+    monkeypatch.setattr(module, "_fresh", slow)
+    leaving = asyncio.create_task(module.for_conversation([plugin]))
+    while not writings:  # noqa: ASYNC110 - a thread of the test's
+        await asyncio.sleep(0.01)
+    leaving.cancel()  # the first query leaves while its folder is written
+    with pytest.raises(asyncio.CancelledError):
+        await leaving
+    coming = asyncio.create_task(module.for_conversation([plugin]))
+    await asyncio.sleep(0.05)
+    let_go.set()
+    [given], [root] = await coming
+    assert writings == [root]  # written once
+    assert "Be brief." in (root / "skills" / "tone" / "SKILL.md").read_text()
+    assert given == {"type": "local", "path": str(root)}
+    module.removed([root])
+    assert not root.exists()
