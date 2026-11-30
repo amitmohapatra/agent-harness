@@ -15,7 +15,8 @@ else is a setting. Ten names, each one part (:data:`NAMES`):
 * ``code_mode`` — Code Mode alone;
 * ``grounding`` — the check of an answer against the context it was given;
 * ``judges`` — the online judges;
-* ``schedules`` — the tools a user schedules tasks with in chat (``schedules.py``);
+* ``schedules`` — the tools a user schedules tasks with in chat (``schedules.py``) and
+  ``list_runs``, their runs in any chat (``own_runs.py``);
 * ``ask`` — ``ask_user``, the model's question to the person, as a chat front end's run is
   offered it by itself (``tools/ask.py``; a tool the agent declares stays);
 * ``code`` — the shell the harness gives an agent by itself, in a working folder of the run's

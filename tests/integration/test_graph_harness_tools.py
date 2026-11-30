@@ -1,6 +1,6 @@
 """``h.harness_tools()``: the tools the harness gives an agent by itself — the memory tools,
-the schedule tools and ``ask_user`` — as LangChain tools for a graph built by hand, bound to
-its model and put in its ``ToolNode`` when it is built. Each call is the run's that makes it:
+the schedule tools with ``list_runs`` and ``ask_user`` — as LangChain tools for a graph built
+by hand, bound to its model and put in its ``ToolNode`` when it is built. Each call is the run's that makes it:
 ``ask_user`` pauses the run and its answer is the call's result, ``schedule_task`` makes the
 run's user a schedule, a part the run is without answers that it is off, a run a schedule fired
 makes no schedule, and outside a run a call is refused."""
@@ -23,6 +23,7 @@ from trellis import Harness, Settings
 from trellis.contracts import RunStatus, ToolError
 from trellis.harness import pipeline
 from trellis.harness.frontend import Frontend
+from trellis.harness.own_runs import RUNS_TOOLS
 from trellis.harness.runs import LocalRuns
 from trellis.harness.schedules import SCHEDULE_TOOLS
 from trellis.harness.tools.ask import APPS, ASK_USER
@@ -57,7 +58,7 @@ async def test_they_are_the_memory_tools_the_schedule_tools_and_ask_user(
     harness: Harness, memory_harness: Harness
 ) -> None:
     # and the readers of a result too large to read
-    named = [*SCHEDULE_TOOLS, ASK_USER, "read_file", "query_result"]
+    named = [*SCHEDULE_TOOLS, *RUNS_TOOLS, ASK_USER, "read_file", "query_result"]
     assert [t.name for t in await harness.harness_tools()] == named
     assert [t.name for t in await memory_harness.harness_tools()] == [*MEMORY_TOOLS, *named]
 
@@ -141,6 +142,7 @@ async def test_the_gateways_mcp_tools_come_first_and_are_off_without_mcp() -> No
         assert [t.name for t in tools] == [
             "crm-get",
             *SCHEDULE_TOOLS,
+            *RUNS_TOOLS,
             ASK_USER,
             "read_file",
             "query_result",

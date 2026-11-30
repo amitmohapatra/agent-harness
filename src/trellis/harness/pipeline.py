@@ -602,10 +602,9 @@ async def _served_elsewhere(agent: Agent, identity: Identity, mine: str, asked: 
     worker, whose framework session this process's never saw (the run store's turns of the
     thread, of this user and agent; a queued one has not started yet, and one asked after
     this turn comes after it in the conversation's line: a burst's later messages, waiting
-    their turn here). The listing is newest first: it is read up to ``mine``, or the first
-    run last touched before ``mine`` began — the turns after are older — so a conversation of
-    any length costs its own read and one page, and one read more for each run touched
-    since."""
+    their turn here). The listing is newest started first: it is read up to ``mine`` — the
+    turns after are older — so a conversation of any length costs its own read and one page,
+    and one read more for each run started since."""
     runs, tenant = agent.harness.runs, identity.tenant
     served = await runs.get(mine, tenant=tenant)
     if served is None:
@@ -613,7 +612,7 @@ async def _served_elsewhere(agent: Agent, identity: Identity, mine: str, asked: 
     async for summary in runs.iterate(
         thread_id=identity.thread, agent_id=identity.agent_id, tenant=tenant, max_pages=1
     ):
-        if summary.run_id == mine or summary.updated_at < served.created_at:
+        if summary.run_id == mine:
             break
         if summary.run_id == identity.run_id or summary.status is RunStatus.QUEUED:
             continue

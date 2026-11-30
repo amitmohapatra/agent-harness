@@ -691,6 +691,32 @@ async def hook(request: Request) -> Response:
     return Response(status_code=204)
 ```
 
+### The user's runs across their chats
+
+"What is running right now?", "did my report finish?", "did anything fail?" asked in a new chat:
+every agent has `list_runs` (`trellis/harness/own_runs.py`) beside the schedule tools, offered
+where they are and off with them (`without=["schedules"]`; none in a run a chat schedule
+fired), memory on or off. A read: governed, journaled and recorded as any, never asked.
+
+The line it keeps: a run's own facts are the run store's, whatever its state — that it ran, in
+which chat, when it started and ended, how it ended, why it failed, how long it worked, what it
+waits on — and it gives them. What was said in a chat — an answer's text, any output, a call's
+arguments or results, anything of the conversation beyond the first words that name the run —
+is memory's to recall ([memory.md](memory.md)), and it never gives it.
+
+| Tool | What it does |
+|---|---|
+| `list_runs(status=None)` | the user's top-level runs of this agent in any of their chats, any state, a page of 10 shown newest started first (the reply says so: `order`): with no status every open run (queued, running, waiting; the newest started 10 when there are more) and the room left filled with the newest started ended runs, so the run started last is there unless more than 10 are open; with a status, its newest started 10. Of each: `id`, its `chat` (thread), when it `started` (in their zone), the first words of what the user `asked` it, and its `status` in plain words — `queued`, `running`, `waiting` (and what it is `waiting_for`: the approval of which tool, or the question), `done`, `done, cut short at a limit`, `failed` (and its `error`, short), `ran out of time`, `cancelled`; a queued or running run when it was `last_active` (its record's last change: "is it stuck?"); an ended run when it `ended` and how long it `worked`; a cancelled run `why`, where its record holds it (a person cancelling at its question; a reason kept only beside the record, such as a newer message of its chat, is not said); a run a schedule fired its `schedule` (name and id, from the firing's metadata); a run at work in this process its `steps` so far and its `last_step`'s tool. The reply also counts the open runs exactly, by how each stands (`open`: "2 running, 1 waiting"; open runs are always read whole when no status is asked); `more` says what is left out: older ended runs (or older runs of the status asked: "Older ended runs are not listed; a status narrows the list"), or, when the open runs fill the page, that only runs not yet ended are listed (the newest started 10) and a status lists ended ones. Not a run's attempt count: a resume after an approval counts one as a restart does, so it is no fact of the run's own. `status` narrows it: `running` (queued or running), `waiting`, `done` (done or cut short), `failed` (failed or out of time), `cancelled`. The page is always 10, not the model's to choose. With none: "You have no runs here." The asking run is left out |
+
+Whose: the run store lists by tenant, agent and status, not by user, so each run listed is read
+once and kept only when it is a top-level run of the asking run's tenant, agent and user (its
+`user_id`, or whom a fired run acts for) — never another user's, agent's or tenant's, nor a
+child run. A run store lists newest started first (both the in-process store and agent-runs).
+Reads stay bounded: with no status, each open status is listed whole, then one listing reads
+the newest started ended runs the page has room for and one more (none when the open runs fill
+it); with a status, only that status is listed, its newest started 10 and one more.
+A call reads at most 200 runs, whoever's they are, and says when it reached that bound.
+
 ### Telling users: channels
 
 One interface tells a user what happened while they were away, whatever carries it

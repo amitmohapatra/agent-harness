@@ -21,6 +21,7 @@ from tests.support.openai_model import ScriptedModel
 from trellis import Harness, ReAct, tool
 from trellis.contracts import RunStatus
 from trellis.harness.automatic import JournalBackend
+from trellis.harness.own_runs import LIST_RUNS, RUNS_TOOLS
 from trellis.harness.schedules import LATER, SCHEDULE_TOOLS
 
 THREAD = "jb"
@@ -49,6 +50,8 @@ def reconciliation_state(job_id: str) -> str:
 
 
 TOOLS = [start_reconciliation, reconciliation_state]
+#: The ``schedules`` feature's tools: the schedule tools and ``list_runs``, off with them.
+FEATURE_TOOLS = (*SCHEDULE_TOOLS, *RUNS_TOOLS)
 
 
 def test_the_sentence_is_the_harness_own_words_about_its_tool() -> None:
@@ -108,13 +111,16 @@ async def test_react_offers_schedule_task_saying_it_answers_a_deferred_ask(
 async def test_a_turn_without_the_schedule_tools_is_sent_nothing_of_it(
     harness: Harness, deep: bool
 ) -> None:
-    """Without the schedule tools the request is the same but for those four tools: the
-    sentence lives in ``schedule_task``'s description alone."""
+    """Without the schedule tools the request is the same but for the feature's five tools (the
+    four schedule tools and ``list_runs``): the sentence lives in ``schedule_task``'s
+    description alone."""
     offered = (await _chat(harness, deep=deep, without=set()))[0]
     bare = (await _chat(harness, deep=deep, without={"schedules"}))[0]
     assert LATER not in json.dumps(bare)
-    assert not set(SCHEDULE_TOOLS) & _described(bare).keys()
-    kept = [t for t in offered["tools"] if t["function"]["name"] not in SCHEDULE_TOOLS]
+    assert len(FEATURE_TOOLS) == 5 and set(FEATURE_TOOLS) <= _described(offered).keys()
+    assert not set(FEATURE_TOOLS) & _described(bare).keys()
+    assert LIST_RUNS not in _described(bare)
+    kept = [t for t in offered["tools"] if t["function"]["name"] not in FEATURE_TOOLS]
     assert kept == bare["tools"]
     assert _texts(offered) == _texts(bare)
 
