@@ -156,3 +156,30 @@ def test_the_note_is_parted_from_the_context_it_is_said_in() -> None:
     assert rest == "## Tools\n- stock_level\n\n## Asking the user\nMost turns ask nothing."
     assert snapshots.parted(f"## Tools\n- a\n\n{note}") == ("## Tools\n- a", note)
     assert snapshots.parted("## Tools\n- a") == ("## Tools\n- a", None)
+
+
+def test_the_tools_a_replay_marked_are_read_back_from_their_marks() -> None:
+    mark = snapshots.STALE.format(tool="get_stock")
+    history = [
+        Said(Speaker.TOOL, f"{mark}\n40", tool_call_id="a"),
+        Said(Speaker.TOOL, "40", tool_call_id="b"),  # within its age: not marked
+        Said(Speaker.USER, f"{mark} quoted"),  # a person's words are no mark
+        Said(Speaker.TOOL, f"{mark}\n41", tool_call_id="c"),
+    ]
+    assert snapshots.marked(history) == ["get_stock"]
+
+
+def test_a_result_said_is_aged_past_its_tools_max_age_and_never_for_a_static_tool(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    at = datetime(2026, 11, 30, 9, 0, tzinfo=UTC)
+    monkeypatch.setattr(snapshots, "now", lambda: at)
+    ages = {"quote": 0.0, "price": 600.0, "lane_name": None}
+    results = [
+        ("quote", at - timedelta(seconds=1)),
+        ("price", at - timedelta(minutes=5)),  # within its age
+        ("lane_name", at - timedelta(days=9)),  # its values do not age
+        ("quote", at - timedelta(hours=1)),
+    ]
+    assert snapshots.aged(results, ages.get) == ["quote"]
+    assert snapshots.aged([("price", at - timedelta(hours=1))], ages.get) == ["price"]

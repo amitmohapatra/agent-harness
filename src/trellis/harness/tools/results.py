@@ -310,7 +310,7 @@ class Conversations:
     turn ended with where the graph's thread is its run (``adapters.langgraph.CARRIED``), and
     each turn's transcript — its question, tool calls, their results and its answer
     (``conversation.earlier``: the earlier turns with memory off, which tools' results are out
-    of date with memory on, ``Agent.earlier_noted``). The least
+    of date with memory on, ``Agent.earlier_stale``). The least
     recently used conversation is forgotten past :data:`KEPT_CHARS` in all. A turn on another
     worker, or after a restart, finds none: a path read then says so (``query.GONE``), its
     history is each turn's question and answer from the run store, and its graph starts with
