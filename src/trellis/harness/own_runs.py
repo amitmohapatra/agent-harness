@@ -20,13 +20,20 @@ conditions, governance (a read: run, never asked) and journal (``schedules.sched
   restart does, so it is no fact of the run's own. ``status`` narrows it (:data:`STATUSES`); a
   page of :data:`PAGE`, its size not the model's to choose, says what it leaves out
   (:data:`MORE`, :data:`MORE_OPEN`).
-* **Whose**: the run store's listing filters by tenant, agent and status, not by user
-  (``RunStore.iterate``: ``RunSummary`` names none), so each run listed is read once and kept
-  only when it is a top-level run of the asking run's tenant, agent and user (its ``user_id``,
-  or, fired by a schedule, whom it runs on behalf of) — the rule a chat's thread stream
-  (``agui.threads``), a conversation's turns (``conversation``) and a background task
-  (``background.of_chat``) apply. Another user's, agent's or tenant's run and a child run (its
-  parent's work) are never said, nor the asking run itself.
+* **Whose**: the run store lists the asking user's own runs (``RunStore.iterate(user=)``: its
+  ``user_id``, or, fired by a schedule, whom it runs on behalf of: ``runs.run_user``) of the
+  asking run's tenant — the agent's runs no other run started (``top_level``), and, per agent it
+  starts in the background (``Agent.background_agents``; none, no listing), that agent's runs,
+  among them the background tasks it started in any of the user's chats — so a run is read only
+  to be said, never to find out whose it is. Each run read is checked all the same to be the
+  user's and their tenant's, and a run of the agent no other run started or a background task it
+  started (``background.BACKGROUND``'s ``agent``): a store that ignored the filter would still
+  never show another user's run. Another user's, agent's or tenant's run, a child run (its
+  parent's work, a call of a sub-agent in the foreground among them) and the asking run itself
+  are never said.
+* **A background task** is said as any run is, with its ``background_task`` (the sub-agent's
+  name: that it is one) and the ``chat`` it was started in; not what it was ``asked``: the
+  agent wrote that, the call's arguments.
 * **Which runs**: with no ``status``, every open run (queued, running, waiting: "what is
   running?"), the newest started :data:`PAGE` of them when there are more, and the room left
   filled with the newest started ended runs ("did it finish?"); the run started last is among
@@ -36,22 +43,24 @@ conditions, governance (a read: run, never asked) and journal (``schedules.sched
   more.
 * **Bounded and cheap**: with no ``status``, each open status is listed whole (one listing
   each), then one listing of ended runs, none when the open ones fill the page; with a
-  ``status``, only its own statuses are listed.
-  Each run listed is read at most once, :data:`LOOKED` times :data:`LOOK_PAGES` (200) in all,
-  whoever's they are; a call that reached that bound says only the agent's newest were looked
+  ``status``, only its own statuses are listed — each of these once for the agent's own runs and
+  once per agent it starts in the background.
+  Each run listed is read at most once, :data:`LOOKED` times :data:`LOOK_PAGES` (200) in all
+  the call's listings; a call that reached that bound says only the user's newest were looked
   at (:data:`LOOKED_SAID`), so a run of the user's is never said not to exist.
 """
 
 from __future__ import annotations
 
+from collections.abc import Mapping
 from dataclasses import dataclass, field
 from typing import Any, Final
 
 from trellis.contracts import InterruptDecision, RunRecord, RunStatus, ToolSpec
 from trellis.harness import snapshots
-from trellis.harness.conversation import text_of
+from trellis.harness.conversation import BACKGROUND, text_of
 from trellis.harness.history import notification_in
-from trellis.harness.runs import ERROR_SAID
+from trellis.harness.runs import ERROR_SAID, run_user
 from trellis.harness.runtime import Runtime, current
 from trellis.harness.tools.base import Tool
 
@@ -104,9 +113,7 @@ MORE_OPEN: Final = (
     "Only runs not yet ended are listed, the newest started {page}; a status lists ended ones."
 )
 #: What a call says that reached its bound.
-LOOKED_SAID: Final = (
-    "Only the agent's {count} newest runs were looked at: an older one of yours may be left out."
-)
+LOOKED_SAID: Final = "Only your {count} newest runs were looked at: an older one may be left out."
 
 SPEC: Final = ToolSpec(
     name=LIST_RUNS,
@@ -214,18 +221,35 @@ class _Reader:
     async def listed(
         self, status: RunStatus | None, *, keep: int | None, ended: bool = False
     ) -> None:
-        """The user's runs one listing names (of ``status``; ``None``: any), newest started
-        first, at most ``keep`` of them (``None``: all); ``ended``: only ended ones. None is
-        started once the call's reads are spent (``bounded`` says so already)."""
-        if self.left == 0:
-            return
+        """The user's runs of ``status`` (``None``: any) each of the call's listings names
+        (:func:`_listings`), newest started first, at most ``keep`` of each (``None``: all);
+        ``ended``: only ended ones. None is started once the call's reads are spent
+        (``bounded`` says so already)."""
+        for agent_id, top_level in _listings(self.runtime):
+            if self.left == 0:
+                return
+            await self._listed(status, agent_id, top_level, keep=keep, ended=ended)
+
+    async def _listed(
+        self,
+        status: RunStatus | None,
+        agent_id: str,
+        top_level: bool,
+        *,
+        keep: int | None,
+        ended: bool,
+    ) -> None:
+        """One listing's runs of the user's, of ``agent_id`` (``top_level``: only those no
+        other run started), as :meth:`listed` takes them."""
         runtime, runs = self.runtime, self.runtime.agent.harness.runs
         kept = listed = 0
         async for summary in runs.iterate(
-            agent_id=runtime.agent.id,
             status=status,
-            tenant=runtime.tenant,
+            agent_id=agent_id,
+            user=runtime.user,
+            top_level=top_level,
             limit=LOOKED,
+            tenant=runtime.tenant,
             max_pages=LOOK_PAGES,
         ):
             listed += 1
@@ -250,24 +274,49 @@ class _Reader:
         return run_id == self.runtime.run_id or run_id in self.seen or (ended and not status.final)
 
 
+def _listings(runtime: Runtime) -> list[tuple[str, bool]]:
+    """What a call lists of the user's runs, by agent and whether only top-level runs: the
+    agent's own no other run started, then each agent it starts in the background, whose runs
+    hold the tasks it started (a call of it in the foreground among them, left out by
+    :func:`_whose`)."""
+    agent = runtime.agent
+    return [(agent.id, True), *((helper, False) for helper in agent.background_agents)]
+
+
 def _whose(runtime: Runtime, record: RunRecord) -> bool:
-    """Whether ``record`` is the asking user's own top-level run of this agent and tenant."""
+    """Whether ``record`` is the asking user's, of their tenant (``runs.run_user``: whom the
+    listing asked the store for, checked again), and a run of this agent no other run started,
+    or a background task it started (:func:`_task`)."""
+    own = record.agent_id == runtime.agent.id and record.parent_run_id is None
     return (
         record.tenant_id == runtime.tenant
-        and record.agent_id == runtime.agent.id
-        and record.parent_run_id is None
-        and (record.user_id or record.on_behalf_of) == runtime.user
+        and run_user(record) == runtime.user
+        and (own or _task(runtime, record) is not None)
     )
 
 
+def _task(runtime: Runtime, record: RunRecord) -> Mapping[str, Any] | None:
+    """Where the background task ``record`` came from (its :data:`BACKGROUND`: the sub-agent's
+    name, the chat), when this agent started it; ``None`` for any other run."""
+    origin = record.metadata.get(BACKGROUND)
+    started = isinstance(origin, Mapping) and origin.get("agent") == runtime.agent.id
+    return origin if started else None
+
+
 def _shown(runtime: Runtime, record: RunRecord) -> dict[str, Any]:
-    """One run as the tool says it: what it is, how it stands, how far along or how it ended."""
+    """One run as the tool says it: what it is, how it stands, how far along or how it ended;
+    a background task, its name and the chat it was started in, not what it was asked."""
+    task = _task(runtime, record)
     return {
         "id": record.run_id,
         "started": snapshots.said_at(record.created_at, snapshots.zone(runtime)),
-        "chat": record.thread_id,
+        "chat": record.thread_id if task is None else task.get("thread"),
         "status": SAID[record.status],
-        "asked": _words(_question(record.input)),
+        **(
+            {"asked": _words(_question(record.input))}
+            if task is None
+            else {"background_task": task.get("name")}
+        ),
         **_waiting(record),
         **_active(runtime, record),
         **_ended(runtime, record),

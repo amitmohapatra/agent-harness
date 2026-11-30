@@ -75,6 +75,7 @@ from trellis.contracts import (
     stable_id,
 )
 from trellis.harness import admission, children, stopping, task_tools
+from trellis.harness.adapters.base import BACKGROUND_ATTRIBUTE
 from trellis.harness.adapters.langgraph import ASKED
 from trellis.harness.asking import asked_by
 from trellis.harness.bounded import LRU, MAXSIZE
@@ -976,7 +977,7 @@ def agent_for(parent: Agent, name: str, target: Any) -> Agent:
     limit, what it is without and framework options."""
     from trellis.harness.agent import Agent  # noqa: PLC0415 - it imports this module
 
-    ident = safe_id(f"{parent.id}.{name}")
+    ident = _agent_id(parent.id, name)
     harness = parent.harness
     found = harness.agents.get(ident)
     if found is None:
@@ -992,6 +993,20 @@ def agent_for(parent: Agent, name: str, target: Any) -> Agent:
         found.sources = parent.sources
         harness.agents[ident] = found
     return found
+
+
+def _agent_id(parent_id: str, name: str) -> str:
+    """The id of the agent the sub-agent ``name`` of the agent ``parent_id``'s framework runs
+    itself works as in the background (:func:`agent_for`)."""
+    return safe_id(f"{parent_id}.{name}")
+
+
+def startable(target: Any, parent_id: str) -> list[str]:
+    """The ids of the agents whose runs the agent ``parent_id``, of ``target``, starts as
+    background tasks: a ``ReAct``'s own sub-agents (``adapters.base.BACKGROUND_ATTRIBUTE``);
+    none for any other target."""
+    offered = getattr(target, BACKGROUND_ATTRIBUTE, None)
+    return offered.agent_ids(parent_id) if isinstance(offered, Offered) else []
 
 
 # --------------------------------------------------------------------------- its questions
@@ -1158,6 +1173,8 @@ class Offered:
         strategies: Mapping[str, Mode] | None = None,
     ) -> None:
         self.subagents: dict[str, Any] = dict(subagents)
+        #: the wrapped agents' ids, by name (a Deep Agents sub-agent is given none: ``found``)
+        self._wrapped = {name: a.id for name, a in subagents.items() if a is not None}
         self.strategies = {name: (strategies or {}).get(name, Mode.INTERRUPT) for name in subagents}
         available = "\n".join(f"- {name}: {what}" for name, what in described.items())
         queued = ", ".join(f"`{n}`" for n, m in self.strategies.items() if m is Mode.QUEUE)
@@ -1190,6 +1207,11 @@ class Offered:
 
         found = self.subagents[name]
         return found if isinstance(found, Agent) else agent_for(runtime.agent, name, found)
+
+    def agent_ids(self, parent_id: str) -> list[str]:
+        """The ids of the agents the sub-agents' tasks run as, started by the agent
+        ``parent_id``: a wrapped agent's own, else :func:`agent_for`'s."""
+        return [self._wrapped.get(name) or _agent_id(parent_id, name) for name in self.subagents]
 
     async def call(
         self, name: str, runtime: Runtime | None, tasks: Mapping[str, Any], args: Mapping[str, Any]

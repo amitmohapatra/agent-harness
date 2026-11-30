@@ -453,6 +453,9 @@ TOOLS_ATTRIBUTE: Final = "trellis_tools"
 #: Where a ``ReAct`` graph keeps the specs of the provider's own tools it binds to its model
 #: (``provider_tools``: run by the provider, so in no tool node), of the run's tool set.
 PROVIDER_TOOLS: Final = "trellis_provider_tools"
+#: Where a ``ReAct`` graph keeps the work of its background task tools
+#: (``background.Offered``: the sub-agents it starts in the background), when it has them.
+BACKGROUND_ATTRIBUTE: Final = "trellis_background"
 
 
 def declared_tools(target: Any) -> list[Any]:

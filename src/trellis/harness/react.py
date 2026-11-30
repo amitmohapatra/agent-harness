@@ -62,6 +62,7 @@ from pydantic import BaseModel
 
 from trellis.contracts import ConfigurationError
 from trellis.harness.adapters.base import (
+    BACKGROUND_ATTRIBUTE,
     MODEL_METADATA,
     PROMPT_METADATA,
     PROVIDER_TOOLS,
@@ -466,6 +467,8 @@ def ReAct(
     )
     if provided is not None:  # of the run's tool set, beside what its tool nodes run
         setattr(described, PROVIDER_TOOLS, list(provided.specs.values()))
+    if tasks is not None:  # the agents it starts in the background (``list_runs`` lists them)
+        setattr(described, BACKGROUND_ATTRIBUTE, tasks.offered)
     return described
 
 
