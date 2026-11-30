@@ -26,11 +26,12 @@ from trellis import Harness, ReAct, Runtime, tool
 from trellis.contracts import ConfigurationError, RunRecord, RunStatus
 from trellis.harness import telemetry
 from trellis.harness.adapters.acp import ACPAgent
+from trellis.harness.asking import SUBAGENT
 from trellis.harness.clients.memory import DOCUMENTS
 from trellis.harness.features import WITHOUT
 from trellis.harness.identity import AGENT_GROUP
 from trellis.harness.runs import LocalRuns
-from trellis.harness.subagents import SUBAGENT, SubAgent
+from trellis.harness.subagents import SubAgent
 from trellis.runs import Job
 
 #: These tests are about what a write does once it runs, not whether it asks.

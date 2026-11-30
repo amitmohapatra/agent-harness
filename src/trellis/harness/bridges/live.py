@@ -58,7 +58,7 @@ from typing import TYPE_CHECKING, Any, ClassVar, Final, cast
 
 from trellis.contracts import Interrupt, InterruptResolution, RunStatus
 from trellis.harness import stopping
-from trellis.harness.asking import RunCancelled
+from trellis.harness.asking import RunCancelled, asked_by
 from trellis.harness.bounded import LRU
 from trellis.harness.bridges.helpers import ended
 
@@ -158,8 +158,6 @@ def background_answer(
     """The answer a turn brings to a background subagent's question it was paused on
     (:meth:`Keeper.asks`): that run, its interrupt and the person's resolution — the turn's own
     prompt is still to send. ``None``: the turn paused on a question of its own."""
-    from trellis.harness.subagents import asked_by
-
     named = asked_by(pending.interrupt) or {}
     if not named.get("background"):
         return None

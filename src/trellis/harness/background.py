@@ -74,6 +74,7 @@ from trellis.contracts import (
 )
 from trellis.harness import admission, children, stopping, task_tools
 from trellis.harness.adapters.langgraph import ASKED
+from trellis.harness.asking import asked_by
 from trellis.harness.bounded import LRU, MAXSIZE
 from trellis.harness.conversation import INTERRUPTED, Mode
 from trellis.harness.frontend import FRONTEND
@@ -1022,8 +1023,6 @@ async def asked_elsewhere(runtime: Runtime, record: RunRecord) -> bool:
     paused on the question ``record``'s task run waits on (asked there already); none read
     when it waits on none. Only the chat whose task it is asks a task's question
     (:func:`owned`), so a run paused on it is its user's."""
-    from trellis.harness.subagents import asked_by  # noqa: PLC0415 - it imports this
-
     question = record.awaiting
     if question is None:
         return False
@@ -1046,8 +1045,6 @@ async def abandoned(parent: Agent, asked: Interrupt | None, reason: str | None) 
     cancel: the task's run is cancelled with the turn, as a sub-agent's is when its question,
     asked through its parent, is — its attempt here stopped, and its own children ended with
     it (``children.end_child``)."""
-    from trellis.harness.subagents import asked_by  # noqa: PLC0415 - it imports this
-
     named = asked_by(asked) if asked is not None else None
     if asked is None or not named or not named.get("background"):
         return

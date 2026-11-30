@@ -23,7 +23,7 @@ to delegate at once. Calling the tool runs a *child run* of the sub-agent, insid
   ``resumable``), repeating none of its side effects;
 * a child that finished answers with its output (a re-run reads it from the child's record);
   one that failed is an error the parent's model reads; one that pauses pauses the parent with
-  its question — the interrupt's payload names the child (:data:`SUBAGENT`) — and the parent's
+  its question — the interrupt's payload names the child (``asking.SUBAGENT``) — and the parent's
   ``resume`` hands the answer to the child and continues both;
 * cancelling the parent cancels its children (``children.end_children``).
 
@@ -55,6 +55,7 @@ from trellis.contracts import (
 )
 from trellis.harness import admission, pipeline
 from trellis.harness.admission import Branch
+from trellis.harness.asking import SUBAGENT
 from trellis.harness.journal import Journal, content_key
 from trellis.harness.result import Result
 from trellis.harness.runtime import Runtime, current
@@ -66,9 +67,6 @@ if TYPE_CHECKING:
     from trellis.harness.agent import Agent
     from trellis.harness.budget import Budget
 
-#: The key of a parent's interrupt payload naming the child that asked:
-#: ``{"agent_id", "run_id", "interrupt_id"}``.
-SUBAGENT: Final = "subagent"
 #: What a nested run's id is derived from, besides where its parent is (``child_run``).
 CHILD: Final = "child"
 #: What a sub-agent's tool takes: the task, in words.
@@ -307,12 +305,6 @@ def _left(parent: Runtime, record: RunRecord) -> float | None:
     limits = [parent.remaining(), None if own is None else own - record.worked_seconds]
     found = [t for t in limits if t is not None]
     return max(0.0, min(found)) if found else None
-
-
-def asked_by(interrupt: Interrupt) -> dict[str, Any] | None:
-    """The child a parent's interrupt carries the question of, when it does."""
-    named = (interrupt.payload or {}).get(SUBAGENT)
-    return named if isinstance(named, dict) else None
 
 
 async def _side_effects(agent: Agent) -> SideEffects:

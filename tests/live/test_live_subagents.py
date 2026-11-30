@@ -16,7 +16,7 @@ from tests.support.arm import arm
 from tests.support.models import ScriptedChat
 from trellis import Harness, ReAct, Runtime, tool
 from trellis.contracts import RunStatus
-from trellis.harness.subagents import SUBAGENT
+from trellis.harness.asking import SUBAGENT
 
 #: about what a write does once it runs, not whether it asks: ``writes_unasked``
 pytestmark = [pytest.mark.live, needs_runs, needs_memory, pytest.mark.usefixtures("writes_unasked")]

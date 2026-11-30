@@ -30,7 +30,7 @@ from trellis.contracts import (
 from trellis.harness import host, sandbox, stopping, telemetry
 from trellis.harness.adapters import convert
 from trellis.harness.agent import Agent
-from trellis.harness.asking import answer_of
+from trellis.harness.asking import answer_of, asked_by
 from trellis.harness.background import Tasks
 from trellis.harness.bounded import LRU, LRUSet
 from trellis.harness.budget import Budget
@@ -67,7 +67,6 @@ from trellis.harness.runtime import Runtime, current, reason_of
 from trellis.harness.schedules import LimitsHook, schedule_tools
 from trellis.harness.settings import Settings, default_files_url, deployment_spool
 from trellis.harness.skills import SkillSet, SkillSource, SkillTools, given_set
-from trellis.harness.subagents import asked_by
 from trellis.harness.tools import ask
 from trellis.harness.tools.base import Source, Tool
 from trellis.harness.tools.mcp import MCPSource

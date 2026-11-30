@@ -52,6 +52,7 @@ from trellis.harness.adapters.claude import (
     ClaudeAdapter,
 )
 from trellis.harness.agent import Agent
+from trellis.harness.asking import SUBAGENT
 from trellis.harness.bridges import claude_live
 from trellis.harness.bridges import live as shared
 from trellis.harness.bridges.claude_live import SHARED, SHARED_SAID, LiveSession
@@ -63,7 +64,6 @@ from trellis.harness.governance import Governance
 from trellis.harness.governance.catalog import Rule
 from trellis.harness.identity import conversation_key
 from trellis.harness.runs import LocalRuns
-from trellis.harness.subagents import SUBAGENT
 
 #: Claude Code and Kimi Code run their shells in a folder of this machine: the tests' deployment
 #: allows it (TRELLIS_HOST_EXECUTION=allow, the harness fixtures).

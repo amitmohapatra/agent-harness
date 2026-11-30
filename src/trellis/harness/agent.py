@@ -81,7 +81,7 @@ from trellis.harness.adapters.langgraph import (
     is_hitl,
     run_scoped,
 )
-from trellis.harness.asking import DECIDED, asked_by_model, picked
+from trellis.harness.asking import DECIDED, asked_by, asked_by_model, picked
 from trellis.harness.bounded import LRU, LRUSet
 from trellis.harness.bridges import helpers, session
 from trellis.harness.budget import BUDGET, Budget
@@ -127,7 +127,7 @@ from trellis.harness.runtime import (
     run_of,
 )
 from trellis.harness.schedules import schedule_tools
-from trellis.harness.subagents import asked_by, child_run
+from trellis.harness.subagents import child_run
 from trellis.harness.telemetry import metrics, output, retrieval_span, trace_hex
 from trellis.harness.tools import ask, query
 from trellis.harness.tools.ask import ASK_USER
