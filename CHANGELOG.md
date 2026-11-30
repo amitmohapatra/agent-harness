@@ -377,6 +377,8 @@ harness already sends.
   the skills were edited reads the versions it pinned in a new process, which ends the old one
   as any changed option does (its background work said in that run, `claude_session`). A run
   with no `thread` still gets a folder of its own, removed after it.
+- A query that comes for a set of skills whose folder a query that left is still writing waits
+  for that writing: one thread at a time writes or removes a folder.
 - Shown with the scripted Claude CLI: a chat turn with skills that starts a background
   subagent ran in a process of its own before (no live session kept); now the conversation's
   process takes it, the turn ends while the subagent works, and the next turn in that process
