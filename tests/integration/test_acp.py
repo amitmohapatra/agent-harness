@@ -49,6 +49,7 @@ from trellis.harness.budget import Budget
 from trellis.harness.history import ASKED_WITH
 from trellis.harness.sandbox import DELIVERS_HERE, sandbox
 from trellis.harness.tools import bridge
+from trellis.harness.tools.convert import NOT_RUN
 
 #: Claude Code and Kimi Code run their shells in a folder of this machine: the tests' deployment
 #: allows it (TRELLIS_HOST_EXECUTION=allow, the harness fixtures).
@@ -265,6 +266,59 @@ async def test_an_approval_stops_the_turn_and_a_resume_continues_the_session(
     record = recorded(tmp_path)
     assert [s["how"] for s in record["sessions"]] == ["new", "resume"]
     assert record["prompts"][-1] == RESUMED_CALL.format(tool="mcp__trellis__refund")
+
+
+def told(tmp_path: Path, tool_: str) -> list[str]:
+    """What the scripted agent read from each call of harness tool ``tool_`` it made together
+    with others (a ``calls`` step), in order."""
+    return [r["read"] for r in recorded(tmp_path).get("read", []) if r["tool"] == tool_]
+
+
+async def test_a_call_beside_the_one_the_run_pauses_at_is_told_it_was_not_run(
+    harness: Harness, tmp_path: Path
+) -> None:
+    """Kimi makes a message's harness calls one after the other: the first pauses the run
+    for a person, and the others reach the harness's server after it, before the turn's
+    cancel lands. They do not run
+    (nobody is asked about them, and the run records no call of them): each is told
+    truthfully that it did not run because the run paused on another call, to be made again
+    when the run goes on — not that a person's approval of it is awaited (the words Claude's
+    calls beside a paused one read too). Before, the read ran during the pause and the other
+    refund read "Waiting for a person's approval."."""
+    refunds.clear()
+    calls = [
+        {"tool": "refund", "args": {"order": "o7"}},
+        {"tool": "lookup", "args": {"topic": "o7"}},
+        {"tool": "refund", "args": {"order": "o8"}},
+    ]
+    agent = arm(harness.wrap(fake(tmp_path, [{"calls": calls}]), id="refunds"), [refund, lookup])
+    events = [e async for e in agent.stream("refund o7 and o8", user="u1")]
+    (asked,) = [e for e in events if e.type is RunEventType.INTERRUPT]
+    assert asked.data["tool_call"]["args"] == {"order": "o7"}
+    assert told(tmp_path, "lookup") == [NOT_RUN]
+    assert told(tmp_path, "refund") == ["Waiting for a person's approval.", NOT_RUN]
+    started = [e.data.get("tool") for e in events if e.type is RunEventType.TOOL_CALL_START]
+    assert "lookup" not in started and refunds == []
+
+
+async def test_a_call_beside_the_paused_one_made_again_after_the_approval_runs_once(
+    harness: Harness, tmp_path: Path
+) -> None:
+    """Resumed after the approval, Kimi makes the message's calls again: the approved call and
+    the one beside it each run exactly once, and the turn's answer has both results."""
+    refunds.clear()
+    calls = [
+        {"tool": "refund", "args": {"order": "o9"}},
+        {"tool": "lookup", "args": {"topic": "o9"}},
+    ]
+    script = [{"calls": calls}, {"text": "done: {last}"}]
+    agent = arm(harness.wrap(fake(tmp_path, script), id="refunds"), [refund, lookup])
+    paused = await agent.run("refund o9", user="u1")
+    assert paused.status is RunStatus.PAUSED and paused.interrupt is not None
+    done = await agent.resume(paused.interrupt.interrupt_id, "approve", reviewer="u1")
+    assert done.status is RunStatus.SUCCESS and done.interrupt is None, done.error
+    assert done.answer == "done: refunded o9 | facts about o9"
+    assert refunds == ["o9"] and told(tmp_path, "lookup") == [NOT_RUN, "facts about o9"]
 
 
 class Died(BaseException):

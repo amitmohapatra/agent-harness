@@ -8,11 +8,14 @@ call is handed to the run being served — its own server's (:attr:`Tools.called
 context, so each call runs as the run's (``trellis.current()``) — for a process that outlives
 the attempt that started it (a conversation's kept ACP agent: ``bridges.acp_live``). Every call
 goes to the bridge, as every framework's does; a call that pauses the run tells the agent it
-waits (:data:`WAITING`). A result longer than ``tools.results.MAX_CHARS`` is kept in the run
-and the model reads a preview naming where; the server's ``read_file`` pages it (listed from
-the start: an agent lists a server's tools once, when its session starts). A call still under
-way when the attempt ends (the run cancelled, out of time, or paused at another call) is
-cancelled there, as an in-process tool is: it never runs on past the run's end.
+waits (:data:`WAITING`), and one that comes once the run paused at another (Kimi makes a
+message's calls one after the other, and the turn's cancel may land late) is not run and says
+so (``convert.NOT_RUN``). A result longer
+than ``tools.results.MAX_CHARS`` is kept in the run and the model reads a preview naming
+where; the server's ``read_file`` pages it (listed from the start: an agent lists a server's
+tools once, when its session starts). A call still under way when the attempt ends (the run
+cancelled, out of time, or paused at another call) is cancelled there, as an in-process tool
+is: it never runs on past the run's end.
 """
 
 from __future__ import annotations
@@ -27,10 +30,10 @@ from typing import Any, Final
 import mcp_types as types
 from mcp.server.lowlevel import Server
 
-from trellis.harness.runtime import Paused
+from trellis.harness.runtime import Paused, current
 from trellis.harness.tools import bridge, results
 from trellis.harness.tools.base import Tool
-from trellis.harness.tools.convert import SERVER
+from trellis.harness.tools.convert import NOT_RUN, SERVER
 
 #: What the agent is told about a call that paused the run.
 WAITING: Final = "Waiting for a person's approval."
@@ -99,6 +102,12 @@ def convert(tools: Sequence[Tool]) -> Tools:
         return types.ListToolsResult(tools=listed)
 
     async def called(name: str, args: dict[str, Any]) -> types.CallToolResult:
+        runtime = current()
+        if runtime is not None and runtime.pending is not None:  # paused at another call
+            return _result(NOT_RUN, error=True)
+        return await made(name, args)
+
+    async def made(name: str, args: dict[str, Any]) -> types.CallToolResult:
         reader = next((r for r in readers if r[0] == name), None)
         if reader is not None:
             return _result(await reader[3](args), error=False)

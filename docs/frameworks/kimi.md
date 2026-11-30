@@ -105,6 +105,14 @@ session (`session/resume`, else `session/load`) and tells Kimi to call the tool 
 journal answers it, or runs the approved call once. After a deny, Kimi is told the call will not
 run, with the reviewer's reason.
 
+**A call the run did not get to.** Kimi makes the harness calls of one message one after the
+other. Usually the turn's cancel reaches Kimi first and it aborts the next call itself; when
+the cancel lands late (a loaded machine), a harness call that reaches the harness's MCP server
+once another call of the run paused it is not run and asks nobody, and Kimi reads: "Not run:
+the run paused on another call, which waits for a person's approval. Make this call again when
+the run goes on." It is no step of the run; made again after the resume, it runs then, once, as
+any call.
+
 ACP's answer to a permission request carries no reason and no arguments, so:
 
 * **a rejection** (governance, a hook's `Deny`) ends the turn and Kimi is told why in a prompt of

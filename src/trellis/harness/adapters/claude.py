@@ -1755,7 +1755,8 @@ def _governance(steps: Steps, shell: Shell) -> Any:
     catalog or the run store out of reach — is refused, saying why; were the refusal to fail
     too, Claude Code blocks the call (the matcher's ``on_failure``)."""
 
-    from trellis.harness.tools.convert.claude import NOT_RUN, WAITING, bare
+    from trellis.harness.tools.convert import NOT_RUN
+    from trellis.harness.tools.convert.claude import WAITING, bare
 
     async def pre_tool_use(given: Any, tool_use_id: str | None, hook: Any) -> SyncHookJSONOutput:
         if steps.settling:  # the run paused at another call: this one takes no step

@@ -302,6 +302,60 @@ async def test_a_pause_kimi_stops_before_it_reads_the_answer_resumes_the_same_ca
     assert (tmp_path / "made.txt").read_text() == "resumed"
 
 
+refunds: list[str] = []
+
+
+@tool(side_effects="irreversible")
+def refund(order: str) -> str:
+    """Refund an order."""
+    refunds.append(order)
+    return f"refunded {order}"
+
+
+async def test_a_call_kimi_makes_after_another_paused_the_run_runs_only_after_the_resume(
+    harness: Harness, endpoint: PlannedEndpoint, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Kimi makes a message's harness calls one after the other. When the turn's cancel reaches
+    it late (a loaded machine: here held until Kimi has the second call's result), a call made
+    after another paused the run reaches the harness's server during the pause: it does not
+    run there, and Kimi reads that it did not run because the run paused on another call.
+    Approved, the paused call and that one each run once. Before, the read ran during the
+    pause."""
+    from trellis.harness.adapters import acp
+    from trellis.harness.tools.convert import NOT_RUN
+
+    cancel = acp.Attempt.cancel
+
+    async def late(self: Any) -> None:
+        """The cancel goes out once Kimi's log has both calls' results."""
+        async with asyncio.timeout(30):
+            while (  # noqa: ASYNC110 - a file Kimi writes
+                sum(
+                    '"tool.result"' in line
+                    for log in kimi_home_of("u1").glob("sessions/*/*/agents/main/wire.jsonl")
+                    for line in log.read_text().splitlines()
+                )
+                < 2
+            ):
+                await asyncio.sleep(0.01)
+        await cancel(self)
+
+    monkeypatch.setattr(acp.Attempt, "cancel", late)
+    refunds.clear()
+    lookups.clear()
+    endpoint.plan = [[("refund", {"order": "o1"}), ("lookup", {"topic": "o1"})]]
+    agent = arm(harness.wrap(kimi_target(endpoint, tmp_path), id="kimi-beside"), [refund, lookup])
+    paused = await agent.run("refund o1 and look it up", user="u1")
+    assert paused.status is RunStatus.PAUSED and paused.interrupt is not None
+    assert refunds == [] and lookups == []
+    told = [m for m in endpoint.requests[-1]["messages"] if m.get("role") == "tool"]
+    assert NOT_RUN in result_text(told[-1].get("content")), told
+    monkeypatch.setattr(acp.Attempt, "cancel", cancel)
+    done = await agent.resume(paused.interrupt.interrupt_id, "approve", reviewer="u1")
+    assert done.status is RunStatus.SUCCESS, done.error
+    assert refunds == ["o1"] and lookups == ["o1"]
+
+
 @pytest.mark.parametrize("streamed", [False, True], ids=["whole", "streamed"])
 async def test_a_command_that_only_reads_runs_without_asking_a_person(
     harness: Harness, tmp_path: Path, streamed: bool

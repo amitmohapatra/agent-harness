@@ -45,6 +45,7 @@ from trellis.contracts import stable_id
 from trellis.harness.adapters.acp import KIMI_BUILTINS, KIMI_OUTLIVES_THE_TURN, ACPAgent, kimi
 from trellis.harness.bridges.resumed import RESUMED
 from trellis.harness.tools.bridge import STALLED, TURN_STALLED
+from trellis.harness.tools.convert import NOT_RUN as PAUSED_AT_ANOTHER
 from trellis.harness.tools.convert.mcp import STOPPED
 
 #: The ``kimi`` program, when it is installed.
@@ -60,7 +61,8 @@ _WALL_TIME = re.compile(r"^Wall time: [0-9.]+ seconds\n")
 _EXTRAS = re.compile(r"\n?<mcp-result-extras>.*</mcp-result-extras>\s*$", re.DOTALL)
 #: What Kimi puts before a failed tool's result.
 _FAILED = re.compile(r"^<system>ERROR: [^<]*</system>\n?")
-#: A tool result of a call that did not run: the run paused on it, or stopped the turn.
+#: A tool result of a call that did not run: the run paused on it, or on another call made
+#: before it (``tools.convert.NOT_RUN``: told to make it again), or stopped the turn.
 #: (Kimi's own words for a call it aborted when the turn was stopped before the call's result
 #: reached it: its ``abortedToolOutput``; and its ``Bash``'s for a command whose turn was
 #: stopped while it waited for approval — a pause sends its answer, then ``session/cancel``,
@@ -68,6 +70,7 @@ _FAILED = re.compile(r"^<system>ERROR: [^<]*</system>\n?")
 NOT_RUN: Final = (
     "approval request was cancelled",
     "Waiting for a person's approval.",
+    PAUSED_AT_ANOTHER,
     "The user manually interrupted",
     "Aborted before command started",
 )
