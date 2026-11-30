@@ -15,6 +15,14 @@ from typing import Any, Final
 SERVER: Final = "trellis"
 #: How an agent names a tool of that server: this before the tool's own name.
 MCP_PREFIX: Final = f"mcp__{SERVER}__"
+#: What an agent served that server (Claude Code, an ACP agent) is told about a call refused
+#: because the run paused on another one (a call made beside the paused call, or in the
+#: paused process's remaining reply): it did not run, nobody is asked about it, and the model
+#: makes it again once the run goes on.
+NOT_RUN: Final = (
+    "Not run: the run paused on another call, which waits for a person's approval. "
+    "Make this call again when the run goes on."
+)
 
 
 def text_of(output: Any) -> str:

@@ -49,13 +49,6 @@ ALWAYS_LOAD: Final = "alwaysLoad"
 #: What the CLI is told about a call that paused the run (a harness tool's, or a built-in's
 #: the permission check asked a person about).
 WAITING: Final = "Waiting for a person's approval."
-#: What the CLI is told about a call refused because the run paused on another one (a sibling
-#: of the batch the paused call is in, or a call of the paused process's remaining reply): it
-#: did not run, nobody is asked about it, and the model makes it again once the run goes on.
-NOT_RUN: Final = (
-    "Not run: the run paused on another call, which waits for a person's approval. "
-    "Make this call again when the run goes on."
-)
 #: What the CLI is told about a call the process's own end stopped (the attempt ends with it).
 STOPPED: Final = "The worker running this call stopped before it finished; it did not complete."
 

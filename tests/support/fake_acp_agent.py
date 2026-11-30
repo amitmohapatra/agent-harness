@@ -10,6 +10,10 @@ runs again with the prompt's arguments — what Kimi's model does, told so:
 * ``{"text": "..."}`` answers (``{last}``: the last result it read);
 * ``{"tool": "<harness tool>", "args": {...}}`` calls a tool of the ``trellis`` MCP server the
   session was given (asking permission first, as Kimi does in its default mode);
+  ``{"calls": [{"tool": ..., "args": ...}, ...]}`` several in one message: each started and
+  let through, then each made in turn, as Kimi makes them (a later one reaching the server
+  after an earlier one paused the run, before the turn's cancel lands), then each one's end —
+  what each read recorded (``read``);
 * ``{"builtin": "Bash", "args": {...}, "ask": true}`` one of its own tools (``ask``: asking
   permission first; ``"fails": "why"`` it fails; ``"output"`` what it returns); with the
   client's terminal capability, ``Bash`` runs in the client's terminal, and ``Write`` writes
@@ -143,6 +147,8 @@ MODES = {
     "auto": (False, "auto"),
     "yolo": (False, "yolo"),
 }
+#: What a harness call that paused the run returns (``tools.convert.mcp.WAITING``).
+WAITING = "Waiting for a person's approval."
 #: What a harness call the run's end cut short returns (``tools.convert.mcp.STOPPED``), and
 #: the words of a resumed prompt that tell the model to make such a call again
 #: (``bridges.resumed.RESUMED``): told so, the step runs again, as a paused one does.
@@ -579,6 +585,8 @@ class FakeAgent:
             return await self.question(session_id, step)
         if "review" in step:
             return await self.review(session_id, step["review"])
+        if "calls" in step:
+            return await self.together(session_id, step["calls"])
         if "tool" in step:
             args = override if override is not None else step["args"]
             return await self.mcp_call(session_id, step["tool"], args)
@@ -858,11 +866,36 @@ class FakeAgent:
         text, failed = await self.called(session_id, tool, args, listed=True)
         status = "failed" if failed else "completed"
         await self.progress(session_id, call_id, status=status, raw_output=text)
-        if text == "Waiting for a person's approval.":
+        if text == WAITING:
             raise Stopped("paused")
         if text == CUT_SHORT:  # the run ended while it ran: the turn ends with it
             raise Stopped(text)
         return text
+
+    async def together(self, session_id: str, calls: list[dict[str, Any]]) -> str:
+        """Harness tool calls of one message: each started and let through, then each made
+        in turn, as Kimi makes them — a later one reaching the server after an earlier one
+        paused the run, before the turn's cancel lands — then each one's end. What each read
+        is recorded (``read``); a call that paused the run stops the turn (the step runs again
+        in the next prompt); else what they read, joined."""
+        made: list[tuple[str, dict[str, Any]]] = []
+        for call in calls:
+            name, call_id = f"mcp__trellis__{call['tool']}", self.call_id()
+            await self.started(session_id, call_id, name, call["args"])
+            await self.decided(session_id, call_id, name, call["args"])
+            await self.progress(session_id, call_id, status="in_progress", raw_input=call["args"])
+            made.append((call_id, call))
+        read: list[tuple[str, str, bool]] = []
+        for call_id, call in made:
+            text, failed = await self.called(session_id, call["tool"], call["args"], listed=True)
+            record("read", {"tool": call["tool"], "read": text})
+            read.append((call_id, text, failed))
+        for call_id, text, failed in read:
+            status = "failed" if failed else "completed"
+            await self.progress(session_id, call_id, status=status, raw_output=text)
+        if any(text == WAITING for _, text, _ in read):
+            raise Stopped("paused")
+        return " | ".join(text for _, text, _ in read)
 
     async def connected(self, session_id: str) -> None:
         """The harness's MCP server reached as the session opens and its tools listed, as Kimi

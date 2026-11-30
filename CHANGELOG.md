@@ -286,10 +286,21 @@ the user to approve a step nobody was asked about. A call refused because the ru
 another call — a sibling in the same reply, or one Claude makes answering the pause before the
 CLI ends its turn — is now told truthfully that it was not run because the run paused on
 another call, and to make it again when the run goes on
-(`tools.convert.claude.NOT_RUN`, one wording beside `WAITING`). The turn still stops there, the
+(`tools.convert.NOT_RUN`, one wording beside `WAITING`). The turn still stops there, the
 call still takes no step of the run and its cost is charged as before; a call that really
-waits on a person still reads "Waiting for a person's approval.". Claude only: on Kimi (ACP)
-a call reads those words only when it asks a person itself.
+waits on a person still reads "Waiting for a person's approval.". Kimi (ACP): next entry.
+
+### Fixed: on Kimi, a call beside a paused one no longer runs during the pause
+
+Kimi makes a message's harness calls one after the other. When the turn's cancel reached Kimi
+late (a loaded machine), a call made after another call of the message paused the run reached
+the harness's MCP server during the pause, and ran: a read ran as a step of the paused run
+(shown with Kimi Code itself and a planned model), and a call that needed an approval of its
+own read "Waiting for a person's approval." though nobody was asked about it. It is now not run,
+asks nobody and takes no step of the run, and Kimi reads the words Claude reads for such a
+call (`tools.convert.NOT_RUN`, now shared by both servers): it did not run because the run
+paused on another call, and to make it again when the run goes on. Made again after the
+resume, it runs once.
 
 ### Fixed: a read of a kept result is a step of the run; a graph built by hand gets the readers
 
