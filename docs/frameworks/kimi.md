@@ -154,7 +154,10 @@ The run's user decides only the actions taken in their name; the rest is the dep
   isolate reads, run the harness itself in a container.
 * **Skills:** from `Harness(skills=)` / `h.wrap(skills=)` — the run's pinned skills ([skills.md](../skills.md)) are
   written into Kimi's own skills folder (`$KIMI_CODE_HOME/skills/<name>/SKILL.md` and its files)
-  in a home of the run's own, before each attempt; Kimi lists them to its model and loads one
+  in a home of its own, before each attempt — a conversation's turn in the home of the skills it
+  pinned (and your Kimi home it links), shared by the turns that pin the same skills and kept while
+  a process that reads it lives, so that process is kept as any conversation's is (skills edited
+  since start a new one); a run with no `thread` in a home of the run's own; Kimi lists them to its model and loads one
   with its `Skill` tool. Your Kimi configuration and login (`config.toml`, `credentials`), your
   instructions for every session (`AGENTS.md`) and your plugins are linked into that home, and
   so are its sessions, which stay in your Kimi home: the conversation's next turn resumes the
@@ -297,8 +300,8 @@ that ends with nothing at work ends it, as ever.
   (`Harness.aclose`). A paused turn's session stays: its run's resume continues it.
 * **On another worker.** A turn whose session another worker's process still holds (a background
   run it handed on, not ended) forks it (`session/fork`) and goes on there in a process of its own.
-* **Not kept:** a run with no `thread`, a sub-agent's run, a sandboxed run (its sandbox is the
-  run's) and one given skills (a home of the run's own, removed with it): their process ends with
+* **Not kept:** a run with no `thread`, a sub-agent's run and a sandboxed run (its sandbox is the
+  run's): their process ends with
   the attempt, as before — a background sub-agent that ended by then ends its run with its result,
   one still at work was cut off (`ERROR`). Kimi's `keepAliveOnExit` (`[task]` in its config) is no
   way around it: it only leaves tasks unstopped as `kimi` exits, and a sub-agent's loop runs inside

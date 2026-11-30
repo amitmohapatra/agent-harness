@@ -43,10 +43,19 @@ from __future__ import annotations
 import asyncio
 import contextlib
 import json
-from collections.abc import AsyncGenerator, Awaitable, Callable, Coroutine, Hashable, Mapping
+from collections.abc import (
+    AsyncGenerator,
+    Awaitable,
+    Callable,
+    Coroutine,
+    Hashable,
+    Mapping,
+    Sequence,
+)
+from pathlib import Path
 from typing import TYPE_CHECKING, Any, ClassVar, Final
 
-from trellis.harness import budget
+from trellis.harness import budget, skills
 from trellis.harness.asking import RunCancelled
 from trellis.harness.bounded import LRU
 from trellis.harness.bridges import live
@@ -344,8 +353,17 @@ class ACPSession(Keeper[Background]):
         self._calling: dict[str, list[Background]] = {}
         self._stack = contextlib.AsyncExitStack()
         self._tasks: list[asyncio.Task[Any]] = []
+        #: the folders its process reads (a home of its turns' set of skills:
+        #: ``adapters.acp.RunHome``), let go of when it ends
+        self._held: list[Path] = []
 
     # ------------------------------------------------------------------ its start
+    def hold(self, folders: Sequence[Path]) -> None:
+        """``folders``, which its process reads, kept while it lives (``skills.held``)."""
+        new = [folder for folder in folders if folder not in self._held]
+        skills.held(new)
+        self._held += new
+
     async def start(self, spawned: Any, served: Any) -> None:
         """The process (``spawned``: a context of the connection and the process, the agent's
         requests relayed to this session), and the harness's MCP server (``served``: its
@@ -838,7 +856,11 @@ class ACPSession(Keeper[Background]):
         SDK's own shutdown: a process already gone is no error)."""
         for task in self._tasks:  # the log's reader (the stderr's ends with the process)
             task.cancel()
-        await self._stack.aclose()
+        try:
+            await self._stack.aclose()
+        finally:
+            held, self._held = self._held, []
+            skills.removed(held)  # nothing reads them here any more
 
     async def released(self) -> None:
         """The conversation let go of the session for good: its next turn is not sent to
