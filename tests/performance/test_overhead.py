@@ -8,10 +8,12 @@ timed in the same process (its median on the baseline's machine over its median 
 fails is the harness getting slower than the machine it runs on, not a slower machine. Each
 call is timed in this process's CPU time (``time.process_time``), not the wall clock: the
 harness's in-process overhead is CPU work, and the wall clock of a runner shared with other
-jobs adds their time slices (a p95 of 4 ms for a run of 0.4). The numbers are the harness's
-own overhead (nothing configured: in-process runs, memory off), not
-a service's. Whether an *agent* got worse is Langfuse's question (experiments over datasets
-with its evaluators), not this benchmark's.
+jobs adds their time slices (a p95 of 4 ms for a run of 0.4). A job beside it still slows the
+CPU for a moment (caches, the core's clock), so the cases and the reference take turns in
+rounds and each percentile is the median of its rounds (:func:`measure`). The numbers are the
+harness's own overhead (nothing configured: in-process runs, memory off), not a service's.
+Whether an *agent* got worse is Langfuse's question (experiments over datasets with its
+evaluators), not this benchmark's.
 """
 
 from __future__ import annotations
@@ -29,7 +31,11 @@ import pytest
 from tests.support.arm import arm
 from trellis import Harness, Runtime, Settings, tool
 
-ITERATIONS = 500
+ITERATIONS = 1000
+#: The rounds :func:`measure` times each call in: a median of five leaves out two rounds slowed
+ROUNDS = 5
+#: Untimed calls before each call's turn in a round
+WARMUP = 10
 ROOT = Path(__file__).resolve().parents[2]
 OUT = ROOT / "build" / "benchmark-results.json"
 BASELINE = ROOT / "benchmark-results.json"
@@ -81,21 +87,41 @@ def regressions(
     return found
 
 
-async def measure(call: Callable[[], Awaitable[Any]]) -> dict[str, float]:
-    for _ in range(20):
-        await call()
-    samples = []
-    for _ in range(ITERATIONS):
-        started = time.process_time()
-        await call()
-        samples.append((time.process_time() - started) * 1000)
+def percentiles(samples: list[float]) -> dict[str, float]:
     q = statistics.quantiles(samples, n=100)
     return {
-        "p50": round(q[49], 4),
-        "p90": round(q[89], 4),
-        "p95": round(q[94], 4),
-        "p99": round(q[98], 4),
-        "mean": round(statistics.fmean(samples), 4),
+        "p50": q[49],
+        "p90": q[89],
+        "p95": q[94],
+        "p99": q[98],
+        "mean": statistics.fmean(samples),
+    }
+
+
+async def measure(
+    calls: dict[str, Callable[[], Awaitable[Any]]], rounds: int = ROUNDS
+) -> dict[str, dict[str, float]]:
+    """Each call's percentiles, in milliseconds of CPU time over :data:`ITERATIONS` calls timed
+    in ``rounds`` rounds, the calls taking turns within each round: each percentile is the
+    median of its rounds'. A stretch of a shared runner slowed by a job beside it lands in one
+    round of one or two calls, which the median leaves out; timed in one stretch per call, it
+    made a whole measurement's p95. Taking turns also times the calls compared (a case and the
+    :func:`reference`, a run and the same run again) on the same moments of the machine."""
+    per_round = ITERATIONS // rounds
+    by_call: dict[str, list[dict[str, float]]] = {name: [] for name in calls}
+    for _ in range(rounds):
+        for name, call in calls.items():
+            for _ in range(WARMUP):  # what the other calls left cold is warm again
+                await call()
+            samples = []
+            for _ in range(per_round):
+                started = time.process_time()
+                await call()
+                samples.append((time.process_time() - started) * 1000)
+            by_call[name].append(percentiles(samples))
+    return {
+        name: {k: round(statistics.median(r[k] for r in each), 4) for k in each[0]}
+        for name, each in by_call.items()
     }
 
 
@@ -115,18 +141,18 @@ async def test_harness_overhead() -> None:
             return (await kid.run(input, user="u")).answer  # one child run
 
         nested = arm(h.wrap(nests, id="nested"), [kid])
-        before = await measure(reference)
-        results = {
-            "run": await measure(lambda: plain.run("hi", user="u")),
-            "run_with_tool": await measure(lambda: tooled.run("a", user="u")),
-            "stream": await measure(stream),
-            # a run whose code starts one child run (``admission.branch``, ``child_run``): less
-            # "run_with_tool", the overhead of a child run in process
-            "child_run": await measure(lambda: nested.run("a", user="u")),
-        }
-        after = await measure(reference)
-    # the machine before and after the cases: a runner that slows down in between counts half
-    machine = round((before["p50"] + after["p50"]) / 2, 4)
+        results = await measure(
+            {
+                "reference": reference,
+                "run": lambda: plain.run("hi", user="u"),
+                "run_with_tool": lambda: tooled.run("a", user="u"),
+                "stream": stream,
+                # a run whose code starts one child run (``admission.branch``, ``child_run``):
+                # less "run_with_tool", the overhead of a child run in process
+                "child_run": lambda: nested.run("a", user="u"),
+            }
+        )
+    machine = results.pop("reference")["p50"]
     OUT.parent.mkdir(exist_ok=True)
     report = {"iterations": ITERATIONS, "reference": {"p50": machine}, "results": results}
     OUT.write_text(json.dumps(report, indent=2) + "\n")
@@ -161,7 +187,10 @@ def test_a_slower_machine_is_not_a_regression_and_a_doubled_overhead_is() -> Non
 @pytest.mark.performance
 async def test_the_check_catches_the_harness_doing_twice_its_work_on_this_machine() -> None:
     """Measured here, not made up: a run that does a run's work twice against this machine's
-    own measure of one run is a regression; the same run measured again is not."""
+    own measure of one run is a regression; the same run measured again is not. The gate fails
+    on any percentile past its bound, so that is what is asserted: two runs back to back cost
+    about 1.9 times one (the second runs warm), close to the 1.75 bound, and a check that the
+    p50 was the one past it failed with the p95 past it and the doubling caught."""
     async with Harness(config=Settings()) as h:
         tooled = arm(h.wrap(with_tool, id="tooled"), [lookup])
 
@@ -169,11 +198,61 @@ async def test_the_check_catches_the_harness_doing_twice_its_work_on_this_machin
             await tooled.run("a", user="u")
             await tooled.run("a", user="u")
 
-        machine = (await measure(reference))["p50"]
-        once = await measure(lambda: tooled.run("a", user="u"))
-        again = await measure(lambda: tooled.run("a", user="u"))
-        doubled = await measure(twice)
-    here = {"reference": {"p50": machine}, "results": {"run_with_tool": once}}
-    assert regressions({"run_with_tool": again}, machine, here) == []
-    [doubled_p50, *_] = regressions({"run_with_tool": doubled}, machine, here)
-    assert doubled_p50.startswith("run_with_tool p50")
+        found = await measure(
+            {
+                "reference": reference,
+                "once": lambda: tooled.run("a", user="u"),
+                "again": lambda: tooled.run("a", user="u"),
+                "doubled": twice,
+            }
+        )
+    machine = found["reference"]["p50"]
+    here = {"reference": {"p50": machine}, "results": {"run_with_tool": found["once"]}}
+    assert regressions({"run_with_tool": found["again"]}, machine, here) == []
+    assert regressions({"run_with_tool": found["doubled"]}, machine, here)
+
+
+def spin(ms: float) -> None:
+    """``ms`` milliseconds of this process's CPU time, the clock :func:`measure` reads."""
+    end = time.process_time() + ms / 1000
+    while time.process_time() < end:
+        pass
+
+
+async def test_a_stretch_of_a_slowed_runner_is_not_a_regression_and_every_call_slowed_is() -> None:
+    """A call slowed for 8% of its calls in a row (a job beside it on a shared runner for a
+    moment) is not a regression; timed in one stretch, as main timed every case, the same calls
+    are one, as the p95s of runs 999 and 1008 failed main on 30 November with nothing changed;
+    the same call slowed every time is a regression. The slowed calls are the first timed calls
+    of the first round, whatever :data:`WARMUP` and :data:`ITERATIONS` are."""
+    stretch = range(WARMUP + 1, WARMUP + 1 + ITERATIONS * 8 // 100)
+    assert len(stretch) <= ITERATIONS // ROUNDS  # one round holds all of them
+
+    def slowed_for_a_stretch() -> Callable[[], Awaitable[None]]:
+        calls = 0
+
+        async def call() -> None:
+            nonlocal calls
+            calls += 1
+            spin(4.0 if calls in stretch else 0.6)
+
+        return call
+
+    async def steady() -> None:
+        spin(0.6)
+
+    async def slowed_every_time() -> None:
+        spin(1.5)
+
+    def flagged(found: dict[str, dict[str, float]], case: str) -> list[str]:
+        """The percentiles of ``case`` past the bound, against ``steady`` measured with it."""
+        here = {"reference": {"p50": 1.0}, "results": {"steady": found["steady"]}}
+        return [line.split(":")[0] for line in regressions({"steady": found[case]}, 1.0, here)]
+
+    found = await measure(
+        {"steady": steady, "stretch": slowed_for_a_stretch(), "every": slowed_every_time}
+    )
+    one_stretch = await measure({"steady": steady, "stretch": slowed_for_a_stretch()}, rounds=1)
+    assert flagged(found, "stretch") == []
+    assert flagged(one_stretch, "stretch") == ["steady p95"]
+    assert flagged(found, "every") == ["steady p50", "steady p95"]
