@@ -939,6 +939,7 @@ class Cli:
         by_turn = json.loads(os.environ.get("FAKE_CLAUDE_TURNS") or "[]")
         if by_turn:
             script = by_turn[min(turn, len(by_turn) - 1)]
+        script = keyed_script(session, str(prompt), script)
         script = made_again(script, done) if str(prompt).startswith(PAUSED_PROMPT) else script
         self.in_turn = True
         try:
@@ -996,6 +997,16 @@ class Cli:
                 "resume": argument("--resume") if first else None,
                 "prompt": prompt,
                 "custom_headers": os.environ.get("ANTHROPIC_CUSTOM_HEADERS"),
+                # where a real CLI would send its model calls, and with which login: the route's
+                # names only, never a key's value
+                "route": {
+                    "base_url": os.environ.get("ANTHROPIC_BASE_URL"),
+                    "api_key_dummy": os.environ.get("ANTHROPIC_API_KEY") == "dummy",
+                    "oauth_token_set": bool(os.environ.get("CLAUDE_CODE_OAUTH_TOKEN")),
+                    "auth_token_set": bool(os.environ.get("ANTHROPIC_AUTH_TOKEN")),
+                    "config_dir": os.environ.get("CLAUDE_CONFIG_DIR"),
+                    "model": os.environ.get("ANTHROPIC_MODEL"),
+                },
                 "max_mcp_output_tokens": os.environ.get("MAX_MCP_OUTPUT_TOKENS"),
                 "context": context,
                 "materialised": mirrored(session) is not None,
@@ -1520,6 +1531,25 @@ def assistant(
         "parent_tool_use_id": parent,
         "session_id": session,
     }
+
+
+def keyed_script(session: str, prompt: str, script: list[Any]) -> list[Any]:
+    """The script of a turn keyed by what it is asked: ``FAKE_CLAUDE_KEYED`` names a JSON file
+    (read again at every turn, so a caller may add to it between turns) of ``[text, script]``
+    pairs, the first whose text the prompt holds scripting the turn; a paused run's resume
+    plays its session's last keyed script. No file, or no text in the prompt: ``script``."""
+    path = os.environ.get("FAKE_CLAUDE_KEYED")
+    if not path:
+        return script
+    chosen = SESSIONS / f"{session}.keyed"
+    if prompt.startswith(PAUSED_PROMPT) and chosen.exists():
+        return list(json.loads(chosen.read_text()))
+    for text, keyed in json.loads(Path(path).read_text()):
+        if text and text in prompt:
+            SESSIONS.mkdir(parents=True, exist_ok=True)
+            chosen.write_text(json.dumps(keyed))
+            return list(keyed)
+    return script
 
 
 def stopped(turns: int, steps: int, limit: str | None, cap: str | None) -> tuple[str, str] | None:

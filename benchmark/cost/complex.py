@@ -49,6 +49,7 @@ from __future__ import annotations
 import argparse
 import asyncio
 import collections
+import contextlib
 import csv
 import io
 import json
@@ -268,6 +269,10 @@ class Turn:
     #: store, as two worker processes share agent-runs), its claim loop asking until the store
     #: gives the run out again, finishes it, and its ``restarts`` probe says so
     restart: bool = False
+    #: every question its run pauses on is answered as the user would: a confirmation
+    #: confirmed (its option that confirms), a tool's approval given; each kept in the row
+    #: (``paused``: what it asked, what was answered)
+    confirm: bool = False
 
 
 @dataclass(frozen=True)
@@ -3903,8 +3908,10 @@ class Captured(runner.Meter):
         super().on_chat_model_start(serialized, messages, **kwargs)
         params = kwargs.get("invocation_params") or {}
         tools = params.get("tools")
+        began = time.time()
         for batch in messages:
-            self.requests.append({"messages": convert_to_openai_messages(batch), "tools": tools})
+            self.requests.append({"messages": convert_to_openai_messages(batch), "tools": tools,
+                                  "started": began, "_run": str(kwargs.get("run_id"))})  # fmt: skip
 
     def on_llm_end(self, response: Any, **kwargs: Any) -> None:
         before = (self.input_tokens, self.output_tokens, self.cached_tokens, self.written_tokens)
@@ -3916,8 +3923,15 @@ class Captured(runner.Meter):
             self.written_tokens - before[3],
         )
         self.spend.add(*spent)
-        if self.requests:
-            self.requests[-1] |= {"input_tokens": spent[0], "output_tokens": spent[1]}
+        if self.requests:  # the call this reply ends (calls at once each end their own)
+            run = str(kwargs.get("run_id"))
+            mine = next(
+                (q for q in reversed(self.requests) if q.get("_run") == run), self.requests[-1]
+            )
+            ended = time.time()
+            mine |= {"input_tokens": spent[0], "output_tokens": spent[1], "cached_tokens": spent[2],
+                     "cache_written_tokens": spent[3], "ended": ended,
+                     "seconds": round(ended - float(mine.get("started") or ended), 3)}  # fmt: skip
 
 
 #: The tools a command runs with: a CLI's own shell, the run's sandbox (Deep Agents'
@@ -3934,6 +3948,11 @@ class Trace(Hooks):
 
     def __init__(self) -> None:
         self.calls: list[dict[str, Any]] = []
+        #: when each call under way started (by the call object), for its seconds
+        self.began: dict[int, float] = {}
+        #: every warning each run (by id) gave on its stream (memory_unavailable,
+        #: memory_partial, the figure check's, ...), each attempt's
+        self.warnings: dict[str, list[dict[str, Any]]] = {}
         self.told: dict[str | None, list[str]] = {}
         self.started = asyncio.Event()
         #: every tool each run (by id) used, its framework's own too (Claude's WebSearch,
@@ -3941,10 +3960,17 @@ class Trace(Hooks):
         self.used: dict[str, set[str]] = {}
         #: where each run (by id) keeps its files for its user, in the harness's file store
         self.folders: dict[str, tuple[Any, str]] = {}
+        #: the memory context each run (by id) was given (``Runtime.pushed_context``)
+        self.pushed: dict[str, str] = {}
 
     async def on_run_start(self, run: Any) -> None:
         if run.task:  # the user's message: a later turn may cite its figures
             self.told.setdefault(run.thread, []).append(str(run.task))
+        events = getattr(run, "events", None)
+        if events is not None and hasattr(events, "listen"):
+            # a watcher (``listen``), not the run's log: a log sink is closed at every
+            # attempt's end, and a warning reaches the watchers as it does a front end
+            events.listen(_Warnings(self.warnings.setdefault(run.run_id, [])))
 
     async def kept(self, run_id: str | None) -> dict[str, bytes]:
         """The files the run kept for its user (``query_result``'s ``save_as``, a sandbox's
@@ -3962,14 +3988,18 @@ class Trace(Hooks):
         self.used.setdefault(run.run_id, set()).update(run.used)
         if run.pushed_context:
             self.told.setdefault(run.thread, []).append(run.pushed_context)
+            self.pushed[run.run_id] = run.pushed_context
         if isinstance(getattr(result, "answer", None), str):  # its own answer, in its session
             self.told.setdefault(run.thread, []).append(result.answer)
 
     async def before_tool(self, call: ToolCall) -> None:
         self.started.set()
+        self.began[id(call)] = time.time()
 
     async def after_tool(self, call: ToolCall, outcome: ToolOutcome) -> ToolOutcome:
         runtime = current()
+        ended = time.time()
+        began = self.began.pop(id(call), None)
         if outcome.output is not None:
             thread = runtime.thread if runtime is not None else None
             self.told.setdefault(thread, []).append(str(outcome.output))
@@ -3979,6 +4009,9 @@ class Trace(Hooks):
                 "args": dict(call.args),
                 "status": outcome.status.value,
                 "run": runtime.run_id if runtime is not None else None,
+                # when the call started and how long it took (its own latency)
+                "started": began,
+                "seconds": None if began is None else round(ended - began, 3),
                 # what a failed call told the model, in the turn's record
                 **(
                     {"error": str(outcome.output)[:ERROR_CHARS]}
@@ -3990,8 +4023,85 @@ class Trace(Hooks):
         return outcome
 
 
+#: Each run's calls of memory's context (by run id): when, how long, how it ended — recorded
+#: at the call itself, since the pipeline asks memory before it tells the hooks a run started
+#: (a warning it gives then, ``memory_unavailable``, reaches no hook's listener).
+MEMORY_CALLS: dict[str, list[dict[str, Any]]] = {}
+
+
+def recorded_context(context: Callable[..., Any]) -> Callable[..., Any]:
+    """``RunMemory.context`` with each call noted in :data:`MEMORY_CALLS` under the current
+    run: its start, seconds, and whether it answered (with the sections it went without) or
+    raised (its error)."""
+
+    async def noted(self: Any, *args: Any, **kwargs: Any) -> Any:
+        runtime = current()
+        kept = MEMORY_CALLS.setdefault(getattr(runtime, "run_id", None) or "-", [])
+        began = time.time()
+        try:
+            found = await context(self, *args, **kwargs)
+        except BaseException as exc:
+            kept.append({"started": began, "seconds": round(time.time() - began, 3), "ok": False,
+                         "error": f"{type(exc).__name__}: {exc}"[:300]})  # fmt: skip
+            raise
+        kept.append({"started": began, "seconds": round(time.time() - began, 3), "ok": True,
+                     "missing": list(getattr(found, "missing_sections", None) or ())})  # fmt: skip
+        return found
+
+    noted.__wrapped__ = context  # type: ignore[attr-defined]
+    return noted
+
+
+def record_memory_calls() -> None:
+    """Every ``RunMemory.context`` call of this process noted (:func:`recorded_context`):
+    once."""
+    from trellis.harness.clients.memory import RunMemory
+
+    if not hasattr(RunMemory.context, "__wrapped__"):
+        RunMemory.context = recorded_context(RunMemory.context)  # type: ignore[method-assign]
+
+
+class _Warnings:
+    """A run's warnings as its stream gives them (``CUSTOM`` events named ``warning``)."""
+
+    def __init__(self, kept: list[dict[str, Any]]) -> None:
+        self.kept = kept
+
+    def __call__(self, event: Any) -> None:
+        data = getattr(event, "data", None) or {}
+        if isinstance(data, dict) and data.get("name") == "warning":
+            self.kept.append({"code": data.get("code"), "message": str(data.get("message"))[:300]})
+
+
 #: The most of a failed call's error a turn's record keeps.
 ERROR_CHARS: Final = 500
+
+
+#: The words of an option that confirms (a schedule's "Confirm"), as a user picks it.
+CONFIRMS: Final = ("confirm", "yes", "approve", "allow", "ok", "create", "set up")
+
+
+#: The values of the harness's own approval of a call (allow once, for the conversation,
+#: always, deny): a call asked about so is approved, never answered.
+APPROVAL_CHOICES: Final = frozenset({"once", "run", "always", "reject"})
+
+
+def confirmed(interrupt: Any) -> tuple[str, Any]:
+    """How a user who asked for the thing answers its question: a tool's approval given; of
+    options, the one that confirms; else the first option; with none, "yes"."""
+    options = [o if isinstance(o, str) else (o.value or o.label) for o in interrupt.options or ()]
+    labels = [
+        str(o if isinstance(o, str) else (o.label or o.value)).lower()
+        for o in interrupt.options or ()
+    ]
+    if interrupt.tool_call is not None and (
+        not options or set(map(str, options)) <= APPROVAL_CHOICES
+    ):
+        return "approve", None  # the harness's approval of a call: approved, not answered
+    for n, label in enumerate(labels):
+        if any(label.startswith(w) for w in CONFIRMS):
+            return "answer", options[n]
+    return "answer", options[0] if options else "yes"
 
 
 def said_by(result: Any) -> str:
@@ -4205,12 +4315,39 @@ def target_of(
         async def sent(request: httpx.Request) -> None:
             if wire is not None and request.url.path.endswith("/chat/completions"):
                 body = json.loads(request.content or b"{}")
-                wire.append({"messages": body.get("messages"), "tools": body.get("tools")})
+                request.extensions["kept"] = len(wire)
+                wire.append({"messages": body.get("messages"), "tools": body.get("tools"),
+                             "started": time.time()})  # fmt: skip
+
+        async def came(response: httpx.Response) -> None:
+            """The reply's time and usage on its request's line (read whole: it is small)."""
+            at = response.request.extensions.get("kept")
+            if wire is None or at is None or at >= len(wire):
+                return
+            ended = time.time()
+            line = wire[at]
+            line |= {
+                "ended": ended,
+                "seconds": round(ended - float(line.get("started") or ended), 3),
+            }
+            if "event-stream" in response.headers.get("content-type", ""):
+                return  # a stream is the SDK's to read
+            with contextlib.suppress(Exception):
+                await response.aread()
+                usage = response.json().get("usage") or {}
+                cached = (usage.get("prompt_tokens_details") or {}).get("cached_tokens") or 0
+                line |= {
+                    "input_tokens": usage.get("prompt_tokens"),
+                    "output_tokens": usage.get("completion_tokens"),
+                    "cached_tokens": cached,
+                }
 
         client = AsyncOpenAI(
             base_url=env.llm_base_url,
             api_key=env.llm_api_key or "none",
-            http_client=DefaultAsyncHttpxClient(event_hooks={"request": [sent]}),
+            http_client=DefaultAsyncHttpxClient(
+                event_hooks={"request": [sent], "response": [came]}
+            ),
         )
         served = OpenAIChatCompletionsModel(model=str(model), openai_client=client)
         given: dict[str, Any] = {"max_turns": 2 * max_steps}
@@ -4472,18 +4609,32 @@ async def run_case(
     adapter: str | None = None,
     agent_id: str | None = None,
     variant: str = "main",
+    system: str = r.SYSTEM,
+    base_tools: Sequence[Any] = r.TOOLS,
+    skills: Any = None,
+    without: Collection[str] = (),
+    adapt: Callable[[Any], Any] | None = None,
+    trace: Trace | None = None,
+    conversations: str = "",
+    framework_options: Mapping[str, Any] | None = None,
 ) -> tuple[dict[str, Any], list[dict[str, Any]]]:
     """One case's conversation: its row and every request it made (``agent_id``: the wrapped
     agent's id, one per case unless given — a learning-over-time run gives one for all). A
     turn sent while the one before it works (``Turn.mode``) runs beside it: the two share
-    their requests (the model is one), and each keeps its own run's calls."""
+    their requests (the model is one), and each keeps its own run's calls. Another set may
+    give its own instructions (``system``) and tools (``base_tools``, the retail ones unless
+    given), skills on ``h.wrap(skills=)``, the features the agent is ``without`` (memory off:
+    ``{"memory"}``) and ``adapt``: the built target changed before it is wrapped (the
+    scripted Claude CLI in the real one's place). ``conversations``: a run's own mark in its
+    conversations' names (never in a user's or agent's id), so a run on an earlier run's tag
+    continues none of that run's chats."""
     w = r.world()
     w.reset()
     jobs = watched(h)
     from benchmark.cost import adversarial, longtasks
 
     adversarial.FILES.clear()  # the suite's file store starts empty for each case
-    trace = Trace()
+    trace = trace if trace is not None else Trace()
     kind = adapter_of(history, adapter)
     found: dict[str, Any] = {
         "case": case.id,
@@ -4513,11 +4664,26 @@ async def run_case(
         model = await scripted_endpoint(model, wire)
     #: a CLI calling a real model itself: what it sends is not seen (only what it was given)
     unseen = kind in CLIS and isinstance(model, str)
+    bound = await bound_of(h, kind)
+    if skills is not None and kind == "graph":  # a graph's skill tools are bound with the rest
+        from trellis.harness.adapters import convert
+        from trellis.harness.skills import SkillTools
+
+        bound = [*convert("langchain", await SkillTools().resolve()), *bound]
     target, options = target_of(
         model, history, case.window or window, max_steps, adapter=kind, wire=wire,
-        tools=(*r.TOOLS, *case.tools),
-        bound=await bound_of(h, kind), variant=variant,
+        tools=(*base_tools, *case.tools), bound=bound, variant=variant,
+        skilled=skills is not None, system=system,
     )  # fmt: skip
+    if adapt is not None:
+        target = adapt(target)
+    if skills is not None:
+        options = {**options, "skills": skills}
+    if without:
+        options = {**options, "without": {*options.get("without", ()), *without}}
+    if framework_options:  # the framework's own (an OpenAI Agents session, one per chat)
+        given = {**options.get("framework_options", {}), **framework_options}
+        options = {**options, "framework_options": given}
     # each variant its own agent: a worker claims queued runs by agent id, so two variants on
     # one run store (agent-runs) would take each other's runs
     named = kind if variant == "main" else f"{kind}-{variant}"
@@ -4542,12 +4708,14 @@ async def run_case(
     approved: dict[int, list[str]] = {}
     #: each restart turn's queued run (by the turn's id)
     handles: dict[int, Any] = {}
+    #: what each turn's run paused on and was answered (by the turn's id)
+    paused: dict[int, list[dict[str, Any]]] = {}
 
     #: what each conversation's earlier turns' requests held (:func:`said_in`)
     sent: dict[str, list[str]] = {}
 
     def conversation(t: Turn) -> str:
-        return f"cx-{tag}-{case.id}-{t.thread}"
+        return f"cx-{tag}-{conversations + '-' if conversations else ''}{case.id}-{t.thread}"
 
     async def taken_over(t: Turn) -> Any:
         """The turn's run queued and run by a worker that dies mid-run (a tool raises
@@ -4619,6 +4787,19 @@ async def run_case(
             result = await agent.resume(asked_about, "approve", reviewer=REVIEWER)
             if t.restart and result.status is RunStatus.QUEUED:  # a worker goes on with it
                 result = await worked(t, handles[id(t)])
+        for _ in range(APPROVALS):  # a question answered as the user would (``Turn.confirm``)
+            if not (t.confirm and result.status is RunStatus.PAUSED and result.interrupt):
+                break
+            asked_ = result.interrupt
+            decision, value = confirmed(asked_)
+            paused.setdefault(id(t), []).append({
+                "question": str(asked_.question or asked_.reason or "")[:300],
+                "options": [str(o if isinstance(o, str) else (o.value or o.label)) for o in asked_.options or ()],
+                "tool": asked_.tool_call.tool if asked_.tool_call is not None else None,
+                "decision": decision, "answer": value,
+            })  # fmt: skip
+            given = {"answer": value} if decision == "answer" else {}
+            result = await agent.resume(asked_.interrupt_id, decision, reviewer=REVIEWER, **given)
         # a shell command that only reads, or saves only inside the run's own folder, is
         # approved, as a user reading it would; any other pause stays one
         result, approved[id(t)] = await approvals.approved_reads(
@@ -4648,6 +4829,7 @@ async def run_case(
         on_langchain = kind in runner.LANGCHAIN_ADAPTERS
         captured: Captured | Accounted = Captured(spend) if on_langchain else Accounted(spend)
         began = time.monotonic()
+        started = datetime.now(UTC).isoformat()
         ended: list[tuple[str, str, str | None, str | None]] = []
         try:
             if spend.reached:
@@ -4701,6 +4883,11 @@ async def run_case(
                 "error": error,
                 "calls": calls,
                 "approved": approved.get(id(turn), []),
+                "paused": paused.get(id(turn), []),
+                # every warning the turn's run gave once its hooks started (the figure
+                # check's, ...), and memory's context calls themselves (asked before that)
+                "warnings": trace.warnings.get(run_id or "", []),
+                "memory_calls": MEMORY_CALLS.get(run_id or "", []),
                 # the framework's own tools the run used (its WebSearch, its Bash)
                 "native": sorted(trace.used.get(run_id or "", set()) - {c["tool"] for c in calls}),
                 # the files the run kept for its user, each with its size
@@ -4711,6 +4898,10 @@ async def run_case(
                 "cache_written_tokens": captured.written_tokens if n == 0 else 0,
                 "model_calls": captured.calls if n == 0 else 0,
                 "seconds": seconds,
+                "started": started,
+                # the memory context the turn's run was given (what memory attached)
+                "pushed_context": trace.pushed.get(run_id or ""),
+                "run_id": run_id,
                 "checks": checked(
                     turn,
                     status,
