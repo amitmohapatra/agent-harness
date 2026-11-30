@@ -106,6 +106,11 @@ def test_the_scripted_claude_cli_plays_the_turn_its_prompt_names(tmp_path: Path)
     assert fc.claude_script([("x", [[("Skill", {"skill": "a"})], "ok"])])[0][1][0] == {
         "builtin": "Skill", "args": {"skill": "a"},
     }  # fmt: skip
+    # the background stage's status from Claude Code's own task list: its own tool, never a
+    # call of the harness's server
+    (status,) = fc.own_bg_steps(fc.flow_world(), "claude")["status"].calls
+    played = fc.claude_script([("How?", [status, "fine"])])[0][1][0]
+    assert played == {"builtin": "ReadNotifications", "args": {}}
 
 
 def test_the_pilot_draws_three_workflow_cells_by_the_seed() -> None:
