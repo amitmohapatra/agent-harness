@@ -662,7 +662,7 @@ ff33548, tests only). Nothing here was run on a real model.
 | A LangGraph / create_agent graph you build | only with Deep Agents' own middleware added by hand and a server | same | no | same |
 | OpenAI Agents | no. The SDK has no background run | no | no | no |
 | Claude | its own background agents: start and stop; no check, list or update tool found | partly: the reply to its own turn reaches nobody; the next user turn has it | yes (tests) | no: ends with the process, the next run is told |
-| Kimi | its own: start, stop; output and list tools exist, no test | partly, as Claude | yes (tests) | no, as Claude |
+| Kimi | its own: start, stop; output and list tools exist, no test | partly, as Claude | yes (tests); a harness tool's approval too since 30 Nov (it paused nothing before: the run ended TIMEOUT) | no, as Claude |
 
 Corrections to F-38: a ReAct is always a Deep Agents graph inside; `backend=` alone gives no task
 tools (sub-agents are needed); a hand-built graph does have a background path today, Deep Agents'

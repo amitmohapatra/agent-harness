@@ -506,8 +506,11 @@ class Kept:
     async def asked(self, make: Callable[[Turn], Coroutine[Any, Any, Any]]) -> Any:
         """A request the agent makes for the subagent — a hook, a permission check, a harness
         tool's call — done by ``make`` in the attempt under way, in its context. When the
-        run pauses on it, the request waits and is done again in the attempt that follows
-        the person's answer, whose journal answers it. :data:`OVER`: the run has ended."""
+        run pauses on it, the attempt ends paused, and the request — one the framework lets
+        wait (:meth:`waits`) — waits and is done again in the attempt that follows the
+        person's answer, whose journal answers it; one whose answer the framework cannot wait
+        for (an MCP call: Kimi Code gives it a minute) is answered now, with the pause's
+        placeholder. :data:`OVER`: the run has ended."""
         while True:
             turn = await self._attempt()
             if turn is None:
@@ -516,9 +519,11 @@ class Kept:
                 answer = await turn.within(make(turn))
             except Left:
                 continue
-            if turn.runtime.pending is None or not self.waits(answer):
+            if turn.runtime.pending is None:
                 return answer
             turn.queue.put_nowait(NUDGE)  # the attempt ends paused
+            if not self.waits(answer):
+                return answer
 
     #: whether a relayed request was answered that its run pauses on it (the framework's)
     def waits(self, answer: Any) -> bool: ...

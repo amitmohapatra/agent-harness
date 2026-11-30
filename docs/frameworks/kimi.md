@@ -276,7 +276,12 @@ that ends with nothing at work ends it, as ever.
   Kimi asks (unless it only reads); its harness tool calls run for that run. A call that asks a
   person pauses that run, and Kimi waits; the conversation's **next turn** asks the person
   first (`payload["subagent"]` names the run, with `background: true`), then sends its prompt.
-  Approved the call runs, rejected it does not (ACP carries no reason to the sub-agent). An
+  Approved the call runs, rejected it does not (ACP carries no reason to the sub-agent). A
+  harness tool that asks a person (an irreversible one, a catalog rule's) is let through when
+  Kimi asks, and asks as it runs: its run pauses the same way, but Kimi gives an MCP call a
+  minute (its default), so the sub-agent reads at once that the call waits for a person's
+  approval; approved, the call it makes again (its permission request waits for the answer)
+  runs once. An
   answer that reaches another server, where the session is not, ends the run `ERROR` and the
   turn says so (`acp_session`). Its tokens (its own log) are its run's, under the agent's
   `budget` and `run_timeout`; past them the run ends there.

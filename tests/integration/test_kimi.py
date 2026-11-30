@@ -1292,6 +1292,48 @@ async def test_a_background_sub_agents_harness_tool_call_is_made_in_its_own_run(
     assert lookups == ["tea"]
 
 
+def _refunds(body: dict[str, Any]) -> Any:
+    """A sub-agent that calls the harness's ``refund`` (which asks a person first), makes it
+    again once it read that the call waits for a person's approval, then says what it got."""
+    from trellis.harness.tools.convert import WAITING
+
+    last = body["messages"][-1]
+    if last.get("role") != "tool":
+        return ("mcp__trellis__refund", {"order": "o9"})
+    said = result_text(last["content"])
+    return ("mcp__trellis__refund", {"order": "o9"}) if said == WAITING else f"done: {said}"
+
+
+async def test_a_background_sub_agents_harness_tool_that_asks_pauses_its_run_for_the_next_turn(
+    harness: Harness, tmp_path: Path
+) -> None:
+    """The background sub-agent's harness tool asks a person first (an irreversible refund):
+    its run pauses with the question — the sub-agent reads at once that the call waits for a
+    person's approval (Kimi gives an MCP call a minute) — and the conversation's next turn asks
+    it. Approved, the call the sub-agent makes again runs once, and its run ends with what it
+    said. Before, its run stayed at work with the question nobody asked, until its time ran
+    out."""
+    refunds.clear()
+    stall = lambda body: 1.0 * _member(body)  # noqa: E731 - the sub-agent takes a while
+    async with PlannedEndpoint(turns=_backgrounded(_refunds), stall=stall).serving() as endpoint:
+        agent = arm(harness.wrap(kimi_target(endpoint, tmp_path), id="kimi-bg-refund"), [refund])
+        first = await agent.run("look for tea in the background", user="u1", thread="t1")
+        assert first.status is RunStatus.SUCCESS, first.error
+        [summary] = [s async for s in harness.runs.iterate(parent_run_id=first.run_id)]
+        await _until(lambda: _paused(harness, summary.run_id))
+        paused = await harness.runs.get(summary.run_id)
+        assert paused is not None and paused.awaiting is not None
+        assert paused.awaiting.tool_call is not None and paused.awaiting.tool_call.tool == "refund"
+        assert refunds == []
+        second = await agent.run("how is it going?", user="u1", thread="t1")
+        assert second.status is RunStatus.PAUSED and second.interrupt is not None
+        done = await agent.resume(second.interrupt.interrupt_id, "approve", reviewer="u1")
+        assert done.status is RunStatus.SUCCESS, done.error
+        child = await _until(lambda: _ended(harness, summary.run_id))
+    assert child.status is RunStatus.SUCCESS and child.output == "done: refunded o9"
+    assert refunds == ["o9"]
+
+
 async def test_a_command_kimi_runs_in_the_background_finishes_after_its_turn(
     harness: Harness, endpoint: PlannedEndpoint, tmp_path: Path
 ) -> None:
