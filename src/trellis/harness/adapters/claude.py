@@ -1755,8 +1755,8 @@ def _governance(steps: Steps, shell: Shell) -> Any:
     catalog or the run store out of reach — is refused, saying why; were the refusal to fail
     too, Claude Code blocks the call (the matcher's ``on_failure``)."""
 
-    from trellis.harness.tools.convert import NOT_RUN
-    from trellis.harness.tools.convert.claude import WAITING, bare
+    from trellis.harness.tools.convert import NOT_RUN, WAITING
+    from trellis.harness.tools.convert.claude import bare
 
     async def pre_tool_use(given: Any, tool_use_id: str | None, hook: Any) -> SyncHookJSONOutput:
         if steps.settling:  # the run paused at another call: this one takes no step
@@ -1886,7 +1886,8 @@ async def _decide(steps: Steps, given: Any, tool_use_id: str | None) -> SyncHook
     briefed (:func:`_briefed`), and a workflow's opens its child run. Before Claude takes a
     step, the run's progress is saved — its session as mirrored so far among it — so a worker
     that dies during the step continues the session from there, not from an earlier step."""
-    from trellis.harness.tools.convert.claude import WAITING, bare
+    from trellis.harness.tools.convert import WAITING
+    from trellis.harness.tools.convert.claude import bare
 
     runtime = current()
     assert runtime is not None  # the CLI asks inside the run it works for
@@ -1969,7 +1970,8 @@ def _asked(own: Any, steps: Steps, shell: Shell, deployed: bool) -> Any:
     question to its user is the run's (:func:`_answered`). A call not let through ends its step."""
     from claude_agent_sdk import PermissionResultAllow, PermissionResultDeny
 
-    from trellis.harness.tools.convert.claude import WAITING, bare
+    from trellis.harness.tools.convert import WAITING
+    from trellis.harness.tools.convert.claude import bare
 
     async def can_use_tool(name: str, args: dict[str, Any], context: Any) -> Any:
         this = str(getattr(context, "tool_use_id", None) or name)

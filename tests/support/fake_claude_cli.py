@@ -145,7 +145,7 @@ INITIALIZED: dict[str, Any] = {
 BLOCKED = {"permissionDecision": "deny", "permissionDecisionReason": "PreToolUse hook failed"}
 #: What the real CLI answers a call of a tool it does not offer (``--disallowedTools``).
 NO_SUCH_TOOL = "<tool_use_error>No such tool available: {tool}</tool_use_error>"
-#: What the harness's tools answer when the run paused (``tools.convert.claude.WAITING``).
+#: What the harness's tools answer when the run paused (``tools.convert.WAITING``).
 WAITING = "Waiting for a person's approval."
 SESSIONS = Path(os.environ.get("FAKE_CLAUDE_SESSIONS") or tempfile.gettempdir()) / "fake-claude"
 #: How the harness begins a paused task's resumed prompt (``bridges.resumed.RESUMED*``).
