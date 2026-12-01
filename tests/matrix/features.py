@@ -1856,7 +1856,7 @@ FEATURES: Final[list[Feature]] = [
     ),
     Feature(
         "F96",
-        "the user's runs across their chats: list_runs, how each stands, never what was said",
+        "the user's runs across their chats: list_runs, how each stands and what each did, from the run store",
         "F95",
         "built in with the schedule tools (a graph with its tools bound: h.harness_tools()); off: without=['schedules']",
         own_runs,

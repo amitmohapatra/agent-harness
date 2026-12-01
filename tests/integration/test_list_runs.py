@@ -2,8 +2,8 @@
 stands — queued, running, waiting and on what, done (or cut short at a limit), failed and why,
 out of time, cancelled; when an ended one ended and how long it worked — read from the run
 store, memory on or off, offered where the schedule tools are (off with them:
-``without=["schedules"]``), a governed read. A run's own facts are the run store's; what was
-said in a chat (an answer's text, any output) is memory's and is never given. Never another
+``without=["schedules"]``), a governed read. Everything said is the run store's (memory is
+off): a run's facts, the start of its answer, its steps, spend and approvals. Never another
 user's, agent's, tenant's or a child's run."""
 
 from __future__ import annotations
@@ -51,7 +51,7 @@ from trellis.runs import RunSummary
 USER = "ada"
 AGENT = "desk"
 NEW_CHAT = "chat-new"
-#: What a run may say, and nothing else: never an answer or any output.
+#: What a run may say, and nothing else.
 SHOWN = {
     "id",
     "started",
@@ -71,6 +71,10 @@ SHOWN = {
     "this_chat",
     "warnings",
     "sub_agents",
+    "answer",
+    "steps_taken",
+    "spent",
+    "approvals",
 }
 
 
@@ -120,7 +124,7 @@ async def test_a_run_of_the_chat_it_is_asked_in_is_marked_this_chat() -> None:
     assert "this_chat" not in by_id[other.run_id], by_id
 
 
-async def test_a_new_chat_lists_the_users_runs_in_other_chats_with_their_facts_not_answers() -> (
+async def test_a_new_chat_lists_the_users_runs_in_other_chats_with_their_facts_and_answers() -> (
     None
 ):
     async with Harness(config=Settings()) as h:
@@ -129,7 +133,6 @@ async def test_a_new_chat_lists_the_users_runs_in_other_chats_with_their_facts_n
     runs = json.loads(answer)["runs"]
     by_chat = {r["chat"]: r for r in runs}
     assert set(by_chat) == {WORKING[1], WAITING[1], DONE[1]}, runs
-    assert ANSWERED not in answer, answer  # what was said is memory's
     assert all(set(r) <= SHOWN for r in runs), runs
     done = by_chat[DONE[1]]
     assert done | {"started": None, "ended": None} == {
@@ -140,6 +143,7 @@ async def test_a_new_chat_lists_the_users_runs_in_other_chats_with_their_facts_n
         "status": "done",
         "asked": DONE[0],
         "worked": "0 s",
+        "answer": ANSWERED,  # memory is off: what it answered is the store's to say
     }
     assert done["ended"].endswith(" UTC"), done
     assert by_chat[WAITING[1]]["waiting_for"] == f"your approval of refund: {APPROVAL}"
@@ -172,6 +176,116 @@ async def test_with_none_open_the_count_says_so() -> None:
         await h.runs.finish(run.run_id, RunStatus.SUCCESS, tenant=here)
         said = json.loads(await listed(h, Lister()))
     assert said["open"] == own_runs.NONE_OPEN == "nothing running or waiting", said
+
+
+async def asked_in(h: Harness, monkeypatch: pytest.MonkeyPatch, thread: str = NEW_CHAT) -> Any:
+    """A stand-in run of ``AGENT`` for ``USER`` in ``thread`` that ``list_runs`` reads as the
+    asking run, on ``h``'s store."""
+    runtime = SimpleNamespace(
+        agent=SimpleNamespace(harness=h, id=AGENT, background_agents=[]),
+        tenant=await tenant(h),
+        user=USER,
+        run_id="asking",
+        thread=thread,
+        frontend=None,
+        scheduled=None,
+    )
+    monkeypatch.setattr(own_runs, "current", lambda: runtime)
+    return runtime
+
+
+async def test_an_ended_run_says_its_answer_steps_spend_and_approvals_from_the_store_alone(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Memory is off: "did my refund go through, what did it say, what did it cost, who
+    approved it?" is answered from the run store alone — the start of the run's answer, what
+    it was asked, its steps in order and how each ended, its tokens and cost (its log's
+    ``RUN_FINISHED``) and each approval: its decision, who and when (the store's answered
+    interrupts). The log is read once, bounded, for an ended run only."""
+    from tests.support.chat_model import KeyedChatModel
+    from tests.support.runlog import LoggedRuns
+
+    @tool(side_effects="irreversible")
+    def refund(order: str) -> str:
+        """Refund an order."""
+        return f"refunded {order}"
+
+    asked = "Please refund order 1001 for the customer who sent it back."
+    answer = "Refunded 1001: case closed with RC-7055."
+    model = KeyedChatModel(turns=[("refund", {"order": "1001"}), answer], spends=(1000, 50))
+    runs = LoggedRuns()
+    read: list[str] = []
+    streamed = runs.stream_events
+
+    async def counted(run_id: str, **kw: Any) -> AsyncIterator[Any]:
+        read.append(run_id)
+        async for entry in streamed(run_id, **kw):
+            yield entry
+
+    async with Harness(config=Settings(), runs=runs) as h:
+        agent = arm(h.wrap(ReAct("You refund.", model), id=AGENT), [refund])
+        paused = await agent.run(asked, user=USER, thread="chat-refund")
+        assert paused.interrupt is not None, paused.error
+        done = await agent.resume(paused.interrupt.interrupt_id, "approve", reviewer=USER)
+        assert done.status is RunStatus.SUCCESS, done.error
+        monkeypatch.setattr(runs, "stream_events", counted)
+        await asked_in(h, monkeypatch)
+        said = await own_runs._list_runs({})
+    [shown] = said["runs"]
+    assert set(shown) <= SHOWN, shown
+    assert (shown["asked"], shown["answer"]) == (asked, answer), shown
+    assert shown["steps_taken"] == ["refund: ok"], shown
+    # two model calls of 1,000 tokens in and 50 out, the first not made again on the resume
+    assert shown["spent"] == {"tokens": 2_100, "cost_usd": 0.0}, shown
+    [approval] = shown["approvals"]
+    assert approval | {"at": None} == {"tool": "refund", "decision": "approved", "by": USER,
+                                       "at": None}, approval  # fmt: skip
+    assert approval["at"].endswith(" UTC") and approval["at"].count(":") == 2, approval
+    assert read == [done.run_id], read  # its log, read once
+
+
+async def test_a_long_runs_log_is_read_only_as_far_as_its_bound_and_says_what_was_not(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A run of many steps: its log is read once, never past ``EVENTS_READ`` events, and what
+    that leaves out is said, not guessed — the steps past the read end with ``LOG_CUT`` and no
+    spend is said (its ``RUN_FINISHED`` was not read); read whole, at most ``STEPS_SAID``
+    steps are said, then ``LOG_CUT``."""
+    from tests.support.chat_model import KeyedChatModel
+    from tests.support.runlog import LoggedRuns
+
+    @tool(side_effects="read")
+    def stock(sku: str) -> str:
+        """Units of a SKU in stock."""
+        return f"{sku}: 3"
+
+    calls = [("stock", {"sku": f"SKU-{n}"}) for n in range(3)]
+    model = KeyedChatModel(turns=[*calls, "Three SKUs read."], spends=(10, 1))
+    runs = LoggedRuns()
+    taken: list[int] = []
+    streamed = runs.stream_events
+
+    async def counted(run_id: str, **kw: Any) -> AsyncIterator[Any]:
+        async for entry in streamed(run_id, **kw):
+            taken.append(entry.position)
+            yield entry
+
+    async with Harness(config=Settings(), runs=runs) as h:
+        agent = arm(h.wrap(ReAct("You read stock.", model), id=AGENT), [stock])
+        done = await agent.run("Read three SKUs", user=USER, thread="chat-stock")
+        assert done.status is RunStatus.SUCCESS, done.error
+        assert len(runs.logs[done.run_id]) > 8, "a log longer than the bound below"
+        monkeypatch.setattr(runs, "stream_events", counted)
+        await asked_in(h, monkeypatch)
+        monkeypatch.setattr(own_runs, "EVENTS_READ", 8)
+        [cut] = (await own_runs._list_runs({}))["runs"]
+        assert taken == list(range(1, 9)), taken  # once, from the start, 8 events
+        monkeypatch.setattr(own_runs, "EVENTS_READ", 500)
+        monkeypatch.setattr(own_runs, "STEPS_SAID", 2)
+        [whole] = (await own_runs._list_runs({}))["runs"]
+    assert cut["steps_taken"][-1] == own_runs.LOG_CUT and "spent" not in cut, cut
+    assert whole["steps_taken"] == ["stock: ok", "stock: ok", own_runs.LOG_CUT], whole
+    assert whole["spent"]["tokens"] == 4 * 11, whole  # four model calls of 10 in and 1 out
 
 
 async def test_a_run_says_its_schedule_and_why_it_was_cancelled_when_recorded() -> None:
@@ -269,7 +383,11 @@ async def test_each_way_a_run_ended_is_said_in_plain_words_with_why_it_failed() 
         await h.runs.cancel(stop.run_id, reason="no longer needed", tenant=here)
         answer = await listed(h, Lister())
     shown = {r["asked"]: r for r in json.loads(answer)["runs"]}
-    assert "secret output" not in answer, answer
+    # each ended run's answer, as its record keeps it (memory off: the store's to say)
+    assert {shown[a].get("answer") for a in ("Cut short", "Export it", "Slow one")} == {
+        "secret output"
+    }, shown
+    assert "answer" not in shown["Stop me"], shown  # it ended with no output
     assert shown["Cut short"]["status"] == "done, cut short at a limit"
     assert (shown["Export it"]["status"], shown["Export it"]["error"]) == (
         "failed",
@@ -292,7 +410,7 @@ async def test_react_with_a_deep_agents_capability_lists_them_too() -> None:
     for asked, chat in (WORKING, WAITING, DONE):
         assert asked in answer and chat in answer, answer
     assert APPROVAL in answer and '"done"' in answer, answer
-    assert ANSWERED not in answer, answer
+    assert ANSWERED in answer, answer  # the done run's answer, from the store
 
 
 async def test_another_users_another_agents_another_tenants_and_a_childs_runs_are_never_listed() -> (
@@ -931,12 +1049,13 @@ async def test_background_tasks_are_listed_per_helper_and_cost_nothing_without_o
         assert "asked" not in task, task  # what the agent asked of it: its arguments
 
 
-async def test_a_background_task_started_in_another_chat_is_listed_with_nothing_said_in_it(
+async def test_a_background_task_started_in_another_chat_is_listed_with_what_it_found(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """A ``ReAct`` started a sub-agent's task in the background in one chat; asked in another,
     ``list_runs`` lists it beside the turn that started it: how it stands, its chat, its name and
-    that it is a background task — never what the agent asked of it nor what it found."""
+    that it is a background task, and once ended what it found (memory off: the store's record
+    of its answer) — never what the agent asked of it (the agent wrote that)."""
     from langchain_core.messages import BaseMessage, ToolMessage
 
     from tests.integration.test_react_async_subagent import Model
@@ -967,9 +1086,9 @@ async def test_a_background_task_started_in_another_chat_is_listed_with_nothing_
         await until(lambda: _ended(h, task.run_id))
         done = json.loads(str((await chatted(agent, "Done?", thread="chat-3")).answer))
     for said in (running, done):
-        text = json.dumps(said)
-        assert brief not in text and found not in text, said
+        assert brief not in json.dumps(said), said
         assert all(set(r) <= SHOWN for r in said["runs"]), said
+    assert found not in json.dumps(running), running  # at work: nothing found yet
     [busy] = [r for r in running["runs"] if "background_task" in r]
     assert busy["id"] == task.run_id and busy["chat"] == "chat-1", busy
     assert (busy["background_task"], busy["status"]) == ("research", "running"), busy
@@ -978,6 +1097,7 @@ async def test_a_background_task_started_in_another_chat_is_listed_with_nothing_
     assert first.run_id in {r["id"] for r in running["runs"]}, running
     [ended] = [r for r in done["runs"] if "background_task" in r]
     assert (ended["id"], ended["status"]) == (task.run_id, "done") and "worked" in ended, ended
+    assert ended["answer"] == found, ended
 
 
 async def _busy(*args: Any, **kwargs: Any) -> bool:

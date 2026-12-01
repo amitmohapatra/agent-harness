@@ -4,11 +4,16 @@ another chat, memory on or off. A built-in tool, offered where the schedule tool
 with them (``without=["schedules"]``; none in a run a chat schedule fired): the same adapters,
 conditions, governance (a read: run, never asked) and journal (``schedules.schedule_tools``).
 
-* **A run's facts, not what was said.** That a run ran, in which chat, when it started and
-  ended, how it ended, why it failed, how long it worked and what it waits on are the run
-  store's, and are given. What was said in a chat — an answer's text, any output, a call's
-  arguments or results, anything of the conversation beyond the first words that name the run
-  — is memory's, and is never given here.
+* **From the run store alone.** Memory is off in a deployment that answers this, so a user's
+  questions about their runs are answered from what the run store keeps of each, and nothing
+  of memory's: that a run ran, in which chat, when it started and ended, how it ended, why it
+  failed, how long it worked and what it waits on; and of each run of theirs it lists
+  (:func:`details`), the start of its answer (its record's ``output``), what it was asked
+  (bounded), and — read once, bounded, from the store — each approval of its calls (decision,
+  who, when: the store's answered interrupts) and, for an ended run whose store keeps its
+  event log (agent-runs), its steps in order and how each ended and what it spent (tokens and
+  cost: its log's last ``RUN_FINISHED``). Nothing is stored for this; a store that keeps no
+  log (in process) says no steps or spend.
 * **What it says** of each, newest started first (and says so: :data:`ORDER`): its ``id``,
   ``chat`` (thread; a run of the chat it is asked in also says ``this_chat``: the model cannot
   place a thread's id), when it ``started`` (in the user's zone, as ``chats`` says a time), the
@@ -59,15 +64,17 @@ conditions, governance (a read: run, never asked) and journal (``schedules.sched
 
 from __future__ import annotations
 
-from collections.abc import Mapping
+import json
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field
 from typing import Any, Final
 
-from trellis.contracts import InterruptDecision, RunRecord, RunStatus, ToolSpec
-from trellis.harness import snapshots
+from trellis.contracts import InterruptDecision, RunEventType, RunRecord, RunStatus, ToolSpec
+from trellis.harness import chats, snapshots
 from trellis.harness.conversation import BACKGROUND, TASK_THREAD, text_of
 from trellis.harness.history import notification_in
 from trellis.harness.identity import run_user
+from trellis.harness.runlog import event_log
 from trellis.harness.runs import ERROR_SAID
 from trellis.harness.runtime import Runtime, current
 from trellis.harness.tools.base import Tool
@@ -102,7 +109,24 @@ PAGE: Final = 10
 LOOKED: Final = 50
 LOOK_PAGES: Final = 4
 #: The most characters of what the user asked said.
-WORDS: Final = 160
+WORDS: Final = 500
+#: The most characters of a run's answer said (the start of its record's ``output``).
+ANSWER_CHARS: Final = 400
+#: The most events of an ended run's log read, once (agent-runs' largest page): its steps and
+#: what it spent are what those hold; a longer log says what was not read (:data:`LOG_CUT`).
+EVENTS_READ: Final = 500
+#: The most steps of an ended run said, and approvals of its calls (the first answered).
+STEPS_SAID: Final = 20
+APPROVALS_SAID: Final = 5
+#: The step said last when the log or the steps went on past what is said.
+LOG_CUT: Final = "… (more steps not read)"
+#: How a person decided a call they were asked to approve, in words.
+DECIDED: Final[dict[InterruptDecision, str]] = {
+    InterruptDecision.APPROVE: "approved",
+    InterruptDecision.EDIT: "approved with changes",
+    InterruptDecision.REJECT: "rejected",
+    InterruptDecision.CANCEL: "cancelled",
+}
 #: What it says with none of the user's runs.
 NO_RUNS: Final = "You have no runs here."
 NONE_SO: Final = "You have no {status} runs."
@@ -126,7 +150,8 @@ LOOKED_SAID: Final = "Only your {count} newest runs were looked at: an older one
 SPEC: Final = ToolSpec(
     name=LIST_RUNS,
     description="The user's runs in any of their chats and how each stands (running, waiting "
-    "and on what, done, failed and why); not what was said in them.",
+    "and on what, done, failed and why), with the start of each one's answer, its steps, what "
+    "it spent and who approved what, from the run store.",
     input_schema={
         "type": "object",
         "properties": {
@@ -165,7 +190,7 @@ async def _list_runs(args: dict[str, Any]) -> Any:
         said["open"] = _open_count(reader.found)
     said["order"] = ORDER
     at_work = _at_work(runtime)
-    said["runs"] = [_shown(runtime, r, at_work) for r in page]
+    said["runs"] = [await _shown(runtime, r, at_work) for r in page]
     if more is not None:
         said["more"] = more
     return said
@@ -323,7 +348,9 @@ def _task(runtime: Runtime, record: RunRecord) -> Mapping[str, Any] | None:
     return origin if started else None
 
 
-def _shown(runtime: Runtime, record: RunRecord, at_work: Mapping[str, Runtime]) -> dict[str, Any]:
+async def _shown(
+    runtime: Runtime, record: RunRecord, at_work: Mapping[str, Runtime]
+) -> dict[str, Any]:
     """One run as the tool says it: what it is, how it stands, how far along (``at_work``: the
     attempts under way in this process, :func:`_at_work`) or how it ended; a background task,
     its name and the chat it was started in, not what it was asked."""
@@ -346,7 +373,74 @@ def _shown(runtime: Runtime, record: RunRecord, at_work: Mapping[str, Runtime]) 
         **_cancelled(record),
         **_scheduled(record),
         **_progress(at_work, record.run_id),
+        **await details(runtime, record),
     }
+
+
+async def details(runtime: Runtime, record: RunRecord) -> dict[str, Any]:
+    """What the run store keeps of what a run of the user's did (``list_runs``' runs, a
+    schedule's last run): the start of its ``answer``; each approval of its calls
+    (``approvals``: decision, by whom, when; the store's answered interrupts, one page read,
+    only for a run a person answered); and, ended, from its event log (one bounded read, where
+    the store keeps one) its steps in order and how each ended (``steps_taken``) and what it
+    spent (``spent``: tokens and cost, its last ``RUN_FINISHED``'s)."""
+    said: dict[str, Any] = {}
+    if record.final and record.output is not None:
+        said["answer"] = _clipped(record.output, ANSWER_CHARS)
+    if record.last_resolution is not None:
+        said |= await _approvals(runtime, record)
+    entries = await _logged(runtime, record)
+    steps = [f"{s.tool}: {s.status or 'not completed'}" for s in chats.logged_steps(entries)]
+    finished = [e.event for e in entries if e.event.type is RunEventType.RUN_FINISHED]
+    if len(steps) > STEPS_SAID or (len(entries) == EVENTS_READ and not finished):
+        steps = [*steps[:STEPS_SAID], LOG_CUT]
+    if steps:
+        said["steps_taken"] = steps
+    spent = finished[-1].data.get("spent") if finished else None
+    if isinstance(spent, Mapping):
+        said["spent"] = {"tokens": int(spent.get("tokens") or 0),
+                         "cost_usd": round(float(spent.get("cost") or 0.0), 6)}  # fmt: skip
+    return said
+
+
+async def _logged(runtime: Runtime, record: RunRecord) -> Sequence[Any]:
+    """An ended run's event log, from its start, at most :data:`EVENTS_READ` events (read once:
+    the store's stream of an ended run ends with its last event); none from a store that keeps
+    no log, or for a run not ended (its log is not whole yet)."""
+    log = event_log(runtime.agent.harness.runs)
+    if log is None or not record.final:
+        return []
+    found: list[Any] = []
+    async for entry in log.stream_events(record.run_id, after=0, tenant=runtime.tenant):
+        found.append(entry)
+        if len(found) == EVENTS_READ:
+            break
+    return found
+
+
+async def _approvals(runtime: Runtime, record: RunRecord) -> dict[str, Any]:
+    """Each call of the run a person was asked to approve, the first :data:`APPROVALS_SAID`
+    answered (one page of the store's answered interrupts, oldest first): its tool, the
+    decision in words (:data:`DECIDED`), who answered (where the store keeps it) and when."""
+    runs, zone = runtime.agent.harness.runs, snapshots.zone(runtime)
+    page = await runs.resolutions(record.run_id, limit=APPROVALS_SAID, tenant=runtime.tenant)
+    approvals = [
+        {
+            "tool": entry.interrupt.tool_call.tool,
+            "decision": DECIDED.get(entry.resolution.decision, entry.resolution.decision.value),
+            **({"by": entry.resolution.reviewer} if entry.resolution.reviewer else {}),
+            "at": snapshots.said_at(entry.recorded_at, zone),
+        }
+        for entry in page.items
+        if entry.interrupt.tool_call is not None
+    ]
+    return {"approvals": approvals} if approvals else {}
+
+
+def _clipped(value: Any, limit: int) -> str:
+    """``value`` as text (JSON unless a string), at most ``limit`` characters."""
+    text = value if isinstance(value, str) else json.dumps(value, ensure_ascii=False, default=str)
+    return text if len(text) <= limit else f"{text[: limit - 1]}…"
 
 
 def _active(runtime: Runtime, record: RunRecord) -> dict[str, str]:
@@ -448,4 +542,4 @@ def _question(input: Any) -> str:
 
 
 def _words(text: str) -> str:
-    return text if len(text) <= WORDS else f"{text[: WORDS - 1]}…"
+    return _clipped(text, WORDS)

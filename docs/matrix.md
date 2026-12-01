@@ -61,7 +61,7 @@ nothing, the feature's needs alone, each of them turned off with `without=`).
 | F42 memory pull: the memory tools are the agent's | yes 28 | yes 28 | no (29) | yes 28 | yes 28 | yes 28 | yes 28 | yes 28 |
 | F42d memory pull: forgetting what the user said asks, then forgets it as them | yes 28 | yes 28 | no (30) | yes 28 | yes 28 | yes 28 | yes 28 | yes 28 |
 | F95 schedules set in chat: the built-in schedule tools, the user's own | yes 14 | yes 14 | yes 14 | yes 14 | yes 14 | yes 14 | yes 14 | yes 14 |
-| F96 the user's runs across their chats: list_runs, how each stands, never what was said | yes 14 | yes 14 | yes 14 | yes 14 | yes 14 | yes 14 | yes 14 | yes 14 |
+| F96 the user's runs across their chats: list_runs, how each stands and what each did, from the run store | yes 14 | yes 14 | yes 14 | yes 14 | yes 14 | yes 14 | yes 14 | yes 14 |
 | F43 memory records: transcript, tool calls, outcome | yes 28 | yes 28 | yes 28 | yes 28 | yes 28 | yes 28 | yes 28 | yes 28 |
 | F40 a decision on a call is fed back to memory | yes 28 | yes 28 | yes 28 | yes 28 | yes 28 | yes 28 | yes 28 | yes 28 |
 | F28 tool hints narrow what the model is offered | yes 35 | yes 35 | no (2) | yes 35 | yes 35 | yes 35 | yes 35 | yes 35 |
@@ -162,7 +162,7 @@ code; [the recipes](README.md#way-2-pluggable-blocks-your-framework-our-pieces) 
 | F42 memory pull: the memory tools are the agent's | no (64) |
 | F42d memory pull: forgetting what the user said asks, then forgets it as them | no (65) |
 | F95 schedules set in chat: the built-in schedule tools, the user's own | no (66) |
-| F96 the user's runs across their chats: list_runs, how each stands, never what was said | no (67) |
+| F96 the user's runs across their chats: list_runs, how each stands and what each did, from the run store | no (67) |
 | F43 memory records: transcript, tool calls, outcome | yes 1 |
 | F40 a decision on a call is fed back to memory | yes 1 |
 | F28 tool hints narrow what the model is offered | no (68) |
