@@ -77,7 +77,7 @@ from benchmark.cost import run as runner
 from benchmark.cost.skills import model_calls
 from trellis import Harness, ask_user, current, mcp, skills, stdio, tool
 from trellis.contracts import RunStatus
-from trellis.harness import admission
+from trellis.harness import admission, own_runs
 
 #: The plan's seed: every world, and the pilot's draw.
 SEED: Final = 20261129
@@ -2918,6 +2918,14 @@ async def run_long_flow(
     return out
 
 
+def _held_codes(w: FlowWorld, records: Sequence[Any]) -> tuple[str, ...]:
+    """The world's result codes the workflow runs' records hold as ``list_runs`` gives them
+    (the start of each ended run's answer: ``own_runs.said_answer``), for a turn judged from
+    the store."""
+    given = [own_runs.said_answer(r.output) for r in records if r.final and r.output is not None]
+    return fr.held(w.codes(), given)
+
+
 def run_names(w: FlowWorld) -> tuple[tuple[str, ...], ...]:
     """Each workflow, in the order the conversation starts them, by the forms an answer names
     it by: its skill as written and spaced, and the order or SKU it is for."""
@@ -3078,7 +3086,7 @@ async def run_flows(
                     row,
                     fr.Expect("wf-status", values=(*finished, *waiting), absent=tuple(unfinished),
                               runs=run_names(w), picked=picked, offered=inventory(),
-                              ended=ended),
+                              ended=ended, held=_held_codes(w, then)),
                     3,
                 )  # fmt: skip
             else:  # the plan: a status no answer could fail is not tested, never a pass
@@ -3141,7 +3149,8 @@ async def run_flows(
             remembered = fr.Expect("wf-previous", values=(w.flows[2].skill, w.flows[2].code),
                                    absent=w.codes(), remembered=True, runs=run_names(w),
                                    picked=(len(names) - 1,), offered=inventory(),
-                                   ended=fr.store_said([f.status.value for f in final]))  # fmt: skip
+                                   ended=fr.store_said([f.status.value for f in final]),
+                                   held=_held_codes(w, final))  # fmt: skip
             row = await said(steps["previous"])
             scored("previous", row, remembered, 7)
             await h.writes.drain()

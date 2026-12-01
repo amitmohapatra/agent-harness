@@ -435,7 +435,7 @@ async def details(runtime: Runtime, record: RunRecord) -> dict[str, Any]:
     spent (``spent``: tokens and cost, its last ``RUN_FINISHED``'s)."""
     said: dict[str, Any] = {}
     if record.final and record.output is not None:
-        said["answer"] = _clipped(record.output, ANSWER_CHARS)
+        said["answer"] = said_answer(record.output)
     if record.last_resolution is not None:
         said |= await _approvals(runtime, record)
     entries = await _logged(runtime, record)
@@ -484,6 +484,11 @@ async def _approvals(runtime: Runtime, record: RunRecord) -> dict[str, Any]:
         if entry.interrupt.tool_call is not None
     ]
     return {"approvals": approvals} if approvals else {}
+
+
+def said_answer(output: Any) -> str:
+    """A run's answer as the tool says it: the start of its record's ``output``."""
+    return _clipped(output, ANSWER_CHARS)
 
 
 def _clipped(value: Any, limit: int) -> str:
