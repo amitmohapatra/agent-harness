@@ -15,7 +15,8 @@ asks nothing about). Kimi's own log of each sub-agent (`agents/<id>/wire.jsonl`)
 call it runs and its result: they are now read from there and recorded as its run's, as the
 calls of a run ACP shows are (on its stream, in its tools used, in the memory service's
 record), once each — a call decided on its permission request once, a harness tool's call
-only as the harness made it, and not one Kimi did not run, its approval refused. A foreground
+only as the harness made it, and not one Kimi did not run, its approval refused — those Kimi
+logged before the turn took the sub-agent's launch too (a quick one ends before). A foreground
 sub-agent's calls are still not recorded.
 
 ### Fixed: cancelling a background task that had already ended says how it ended, not "Cancelled"

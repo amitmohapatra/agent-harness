@@ -217,6 +217,15 @@ def declined() -> Any:
     return DeclineElicitationResponse(action="decline")
 
 
+def _of_a_call(entry: Mapping[str, Any]) -> bool:
+    """Whether a line of an agent's log tells of a call it runs itself: Kimi's word on its
+    approval (:data:`APPROVAL_RESULT`), its start or its end (:data:`LOOP_EVENT`)."""
+    event = entry.get("event") or {}
+    if entry.get("type") == LOOP_EVENT:
+        return event.get("type") in (TOOL_CALL, TOOL_RESULT)
+    return entry.get("type") == APPROVAL_RESULT
+
+
 async def _logged_in_time(said: Callable[[], Awaitable[bool]], seconds: float) -> bool:
     """Whether Kimi's log ``said`` so within ``seconds``, asked again as it is written: Kimi
     logs an event after it answers for it — a moment after, long after on a busy machine. A
@@ -424,6 +433,10 @@ class ACPSession(Keeper[Background]):
         #: ``Agent`` call each is the task of: its task's id and its own, until the turn
         #: takes them (:meth:`launches`)
         self._launches: dict[str, tuple[str, str]] = {}
+        #: what the log says of the calls of a sub-agent with no run yet (:func:`_of_a_call`),
+        #: by its id: its background run's once the turn took its launch (:meth:`_launched`),
+        #: kept while a turn is served, which alone takes a launch (:meth:`read`)
+        self._early: dict[str, list[Mapping[str, Any]]] = {}
         #: the harness tool calls of background sub-agents, by tool: whose each is
         self._calling: dict[str, list[Background]] = {}
         self._stack = contextlib.AsyncExitStack()
@@ -652,12 +665,15 @@ class ACPSession(Keeper[Background]):
         assert self.turn is not None  # the call is the turn's
         helpers = self.turn.runtime.helpers
         helper = helpers.detached(call_id) if self.keeps else None
+        early = self._early.pop(agent_id, [])  # what it did before: its run's
         if helper is None:
             helpers.attribute(task_id, call_id, background=True)
         else:
             kept = Background(self, task_id, call_id, helper, agent_id)
             self.background[task_id] = self.sessions.attended[kept.run_id] = kept
             self.usage.skip.add(agent_id)  # its usage is its run's
+            for entry in early:
+                kept.logged(entry)
         if task_id in self._ended:  # it ended before its launch was read
             await self._task_end(task_id, *self._ended[task_id])
         found = self.background.get(task_id)
@@ -693,18 +709,24 @@ class ACPSession(Keeper[Background]):
 
     async def read(self) -> None:
         """What the log says since the last read (:meth:`_logged`, a line at a time); then,
-        with no turn served, the session rests or ends as its work stands."""
+        with no turn served, what was kept of a sub-agent with no run goes (only a turn takes a
+        launch: :meth:`_launched`), and the session rests or ends as its work stands."""
         if self.log is None:
             return
         for agent, entry in self.log.entries():
             await self._logged(agent, entry)
-        if self.turn is None and not self.closed:
-            self._rest()
+        if self.turn is None:
+            self._early.clear()  # no turn to take a launch: what was kept for one is no run's
+            if not self.closed:
+                self._rest()
 
     async def _logged(self, agent: str, entry: Mapping[str, Any]) -> None:
         """One line of ``agent``'s log: a task started or ended, Kimi's own turns, whose a
         permission request is, what a background sub-agent spent and the calls it ran, its
-        run's (``Background.logged``; nothing, of an agent the harness keeps no run of)."""
+        run's (``Background.logged``) — the calls of one with no run yet kept for the run the
+        turn may make it when it takes its launch (:meth:`_launched`: Kimi writes a sub-agent's
+        lines before its launch is read, its log before its task's start even); nothing of an
+        agent the harness keeps no run of."""
         kind = entry.get("type")
         info = entry.get("info") or {}
         if kind == "task.started" and info.get("detached"):
@@ -725,6 +747,8 @@ class ACPSession(Keeper[Background]):
             self._turned(kind, entry)
         elif (found := self._working_as(agent)) is not None:
             found.logged(entry)
+        elif _of_a_call(entry):
+            self._early.setdefault(agent, []).append(entry)
 
     def _working_as(self, agent: str | None) -> Background | None:
         """The background run of the sub-agent ``agent`` (its id in Kimi's log), if it has

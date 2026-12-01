@@ -296,8 +296,9 @@ that ends with nothing at work ends it, as ever.
   approval; approved, the call it makes again (its permission request waits for the answer)
   runs once. Every call it ran is in its run's record once, with its result — one Kimi asks
   nothing about (a `Skill`, a `Read`) and one decided on its request alike, read from its own
-  log, its harness tools' as they are made — never in the turn's; one Kimi did not run, its
-  approval refused, is not recorded, as for the main agent. An
+  log (one read before the turn took its launch from Kimi's log too), its harness tools' as
+  they are made — never in the turn's; one Kimi did not run, its approval refused, is not
+  recorded, as for the main agent. An
   answer that reaches another server, where the session is not, ends the run `ERROR` and the
   turn says so (`acp_session`). Its tokens (its own log) are its run's, under the agent's
   `budget` and `run_timeout`; past them the run ends there.

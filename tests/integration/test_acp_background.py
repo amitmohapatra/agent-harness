@@ -249,15 +249,21 @@ async def calls_of(service: FakeMemoryService, harness: Harness) -> list[tuple[A
     ]
 
 
+@pytest.mark.parametrize(
+    "when",
+    [{"after": 0.3}, {"first": True}],
+    ids=["after-the-turn-took-its-launch", "before-the-turn-took-its-launch"],
+)
 async def test_a_background_sub_agents_own_call_is_recorded_in_its_own_run(
-    memory_harness: Harness, memory_service: FakeMemoryService, tmp_path: Path
+    memory_harness: Harness, memory_service: FakeMemoryService, tmp_path: Path, when: Any
 ) -> None:
     """ACP shows nothing of a background sub-agent's work, and Kimi asks nothing about a call
     that only reads (its ``Skill``): the call and its result are in the sub-agent's own log
-    (``agents/<id>/wire.jsonl``), and recorded as its run's, never the turn's. Before, its
-    run's record held none of them: the free conversation set's Kimi task rows failed "not
-    loaded" with the skill loaded."""
-    task = {"after": 0.3, "runs": SKILL, "result": "refunded"}
+    (``agents/<id>/wire.jsonl``), and recorded as its run's, never the turn's — those read
+    before the turn took its launch from Kimi's log (its run is not kept yet: a quick one
+    ends before) too. Before, its run's record held none of them: the free conversation set's
+    Kimi task rows failed "not loaded" with the skill loaded."""
+    task = {**when, "runs": SKILL, "result": "refunded"}
     script = [{"agent": LOOK, "background": task}, {"text": "started"}]
     agent = memory_harness.wrap(fake(tmp_path, script), id="bg-runs")
     first = await say(agent, "refund it in the background")
