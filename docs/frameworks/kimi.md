@@ -255,7 +255,8 @@ that ends with nothing at work ends it, as ever.
   (`task.started`, `task.terminated`, a sub-agent's last word in `subagent.completed`), the main
   agent's turns (`turn.prompt`, one whose `origin` is not the `user` being Kimi's own,
   `turn.ended`), whose a permission request is (`interaction.request`: ACP's names no agent),
-  each sub-agent's usage, and the calls each sub-agent runs itself (`context.append_loop_event`:
+  each sub-agent's spawn (`subagent.spawned`) and usage, and the calls each sub-agent runs
+  itself (`context.append_loop_event`:
   a `tool.call` and its `tool.result`; Kimi's word on a call's approval before it,
   `permission.record_approval_result`).
 * **A task that ends while a turn waits for it answers that turn.** When a background task
@@ -301,7 +302,10 @@ that ends with nothing at work ends it, as ever.
   recorded, as for the main agent. An
   answer that reaches another server, where the session is not, ends the run `ERROR` and the
   turn says so (`acp_session`). Its tokens (its own log) are its run's, under the agent's
-  `budget` and `run_timeout`; past them the run ends there.
+  `budget` and `run_timeout`; past them the run ends there. All of them, from its first model
+  request: Kimi logs a sub-agent's spawn (`subagent.spawned`, saying it runs in the
+  background) before that request, and its task's start, the launch the turn takes, can come
+  after its usage; from the spawn the turn counts none of it, and its run is charged it once.
 * **No run, no call.** A call Kimi asks about while no run is under way — the main agent's, in the
   turn Kimi runs for a task's end — is refused, and the conversation's next run says how many
   were (`acp_session`). Its reads Kimi runs without asking, as always; what its own turns spend is

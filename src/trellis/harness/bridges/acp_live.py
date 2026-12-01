@@ -143,6 +143,13 @@ WAITS: Final = object()
 APPROVAL_RESULT: Final = "permission.record_approval_result"
 APPROVED: Final = "approved"
 LOOP_EVENT: Final = "context.append_loop_event"
+#: The line of an agent's log a model request's usage is on.
+USAGE_RECORD: Final = "usage.record"
+#: The line of the main agent's log Kimi writes when it spawns a sub-agent, before the
+#: sub-agent's first model request (``emitAgentRunSpawned``): its id (``subagentId``), the call
+#: it is of (``parentToolCallId``: ACP's id less its turn) and whether it runs in the
+#: background (``runInBackground``).
+SPAWNED: Final = "subagent.spawned"
 TOOL_CALL: Final = "tool.call"
 TOOL_RESULT: Final = "tool.result"
 
@@ -217,13 +224,20 @@ def declined() -> Any:
     return DeclineElicitationResponse(action="decline")
 
 
-def _of_a_call(entry: Mapping[str, Any]) -> bool:
-    """Whether a line of an agent's log tells of a call it runs itself: Kimi's word on its
-    approval (:data:`APPROVAL_RESULT`), its start or its end (:data:`LOOP_EVENT`)."""
+def _of_its_work(entry: Mapping[str, Any]) -> bool:
+    """Whether a line of a sub-agent's log is of its work, which its run takes
+    (:meth:`Background.logged`): what a model request spent (:data:`USAGE_RECORD`), or a call
+    it runs itself — Kimi's word on its approval (:data:`APPROVAL_RESULT`), its start or its end
+    (:data:`LOOP_EVENT`)."""
     event = entry.get("event") or {}
     if entry.get("type") == LOOP_EVENT:
         return event.get("type") in (TOOL_CALL, TOOL_RESULT)
-    return entry.get("type") == APPROVAL_RESULT
+    return entry.get("type") in (APPROVAL_RESULT, USAGE_RECORD)
+
+
+def _raw(call_id: str) -> str:
+    """A call's id as Kimi's log names it: its ACP id (``<turn>:<id>``) less its turn."""
+    return call_id.partition(":")[2] or call_id
 
 
 async def _logged_in_time(said: Callable[[], Awaitable[bool]], seconds: float) -> bool:
@@ -298,7 +312,7 @@ class Background(Kept):
         kind, event = entry.get("type"), entry.get("event") or {}
         raw = str(event.get("toolCallId") or entry.get("toolCallId"))
         name = str(event.get("name") or "")
-        if kind == "usage.record":
+        if kind == USAGE_RECORD:
             self.spent(entry)
         elif kind == APPROVAL_RESULT:
             self._decided[raw] = str((entry.get("result") or {}).get("decision"))
@@ -433,7 +447,7 @@ class ACPSession(Keeper[Background]):
         #: ``Agent`` call each is the task of: its task's id and its own, until the turn
         #: takes them (:meth:`launches`)
         self._launches: dict[str, tuple[str, str]] = {}
-        #: what the log says of the calls of a sub-agent with no run yet (:func:`_of_a_call`),
+        #: what the log says of the work of a sub-agent with no run yet (:func:`_of_its_work`),
         #: by its id: its background run's once the turn took its launch (:meth:`_launched`),
         #: kept while a turn is served, which alone takes a launch (:meth:`read`)
         self._early: dict[str, list[Mapping[str, Any]]] = {}
@@ -651,9 +665,9 @@ class ACPSession(Keeper[Background]):
         of such an ``Agent`` call (Kimi 2.6.2 sends no update of its result). Each one's child
         run is the task's from here (:meth:`_launched`); their ids."""
         await self.read()
-        found = [c for c in calls if (c.partition(":")[2] or c) in self._launches]
+        found = [c for c in calls if _raw(c) in self._launches]
         for call_id in found:
-            await self._launched(call_id, *self._launches.pop(call_id.partition(":")[2] or call_id))
+            await self._launched(call_id, *self._launches.pop(_raw(call_id)))
         return found
 
     async def _launched(self, call_id: str, task_id: str, agent_id: str) -> None:
@@ -665,13 +679,15 @@ class ACPSession(Keeper[Background]):
         assert self.turn is not None  # the call is the turn's
         helpers = self.turn.runtime.helpers
         helper = helpers.detached(call_id) if self.keeps else None
-        early = self._early.pop(agent_id, [])  # what it did before: its run's
+        # what it did before: its run's — its usage too, which the turn's reads never counted
+        # from its spawn on (:meth:`_spawned`: Kimi logs it before its task's start)
+        early = self._early.pop(agent_id, [])
         if helper is None:
             helpers.attribute(task_id, call_id, background=True)
         else:
             kept = Background(self, task_id, call_id, helper, agent_id)
             self.background[task_id] = self.sessions.attended[kept.run_id] = kept
-            self.usage.skip.add(agent_id)  # its usage is its run's
+            self.usage.skip.add(agent_id)
             for entry in early:
                 kept.logged(entry)
         if task_id in self._ended:  # it ended before its launch was read
@@ -743,12 +759,33 @@ class ACPSession(Keeper[Background]):
             await self._task_end(str(info.get("taskId")), str(info.get("status")), summary)
         elif kind == "interaction.request":
             self._asked[str(entry.get("toolCallId"))] = (agent, _shown(entry))
+        elif kind == SPAWNED:
+            self._spawned(entry)
         elif agent == "main":
             self._turned(kind, entry)
-        elif (found := self._working_as(agent)) is not None:
+        else:
+            self._of_sub_agent(agent, entry)
+
+    def _of_sub_agent(self, agent: str, entry: Mapping[str, Any]) -> None:
+        """A line of the sub-agent ``agent``'s own log: its background run's
+        (``Background.logged``), else kept for the run the turn may make it when it takes its
+        launch (``_early``: :meth:`_launched`)."""
+        if (found := self._working_as(agent)) is not None:
             found.logged(entry)
-        elif _of_a_call(entry):
+        elif _of_its_work(entry):
             self._early.setdefault(agent, []).append(entry)
+
+    def _spawned(self, entry: Mapping[str, Any]) -> None:
+        """Kimi spawned a sub-agent (:data:`SPAWNED`), before its first model request: one a
+        call of the turn being served runs in the background, of a session that keeps its run
+        (:meth:`_launched`), spends for that run alone — from here the turn's reads of the log
+        count none of its usage (``UsageLog.skip``), which waits for its run with its calls
+        (``_early``) until the turn takes its launch, logged after (Kimi's ``task.started``
+        can come after its first request's usage)."""
+        parent = str(entry.get("parentToolCallId"))
+        turns = self.turn.options.calls if self.turn is not None else {}
+        if entry.get("runInBackground") and self.keeps and any(_raw(c) == parent for c in turns):
+            self.usage.skip.add(str(entry.get("subagentId")))
 
     def _working_as(self, agent: str | None) -> Background | None:
         """The background run of the sub-agent ``agent`` (its id in Kimi's log), if it has
@@ -839,7 +876,7 @@ class ACPSession(Keeper[Background]):
         its id is the request's less its turn): the agent (its id) whose it is, and what Kimi
         shows its own user of the call — waited for while it is not written yet
         (:data:`ATTRIBUTED_SECONDS`). Neither, when no log says."""
-        raw = call_id.partition(":")[2] or call_id
+        raw = _raw(call_id)
 
         async def asked() -> bool:
             await self.read()

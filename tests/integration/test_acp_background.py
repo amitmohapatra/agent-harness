@@ -879,6 +879,31 @@ async def test_a_background_sub_agent_past_its_runs_budget_ends_that_run(
     assert done.status is RunStatus.PARTIAL
 
 
+async def test_a_background_sub_agents_usage_read_before_its_launch_is_its_runs_alone(
+    harness: Harness, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Kimi logs a background sub-agent's spawn, then its first model request's usage, and
+    only then its task's start, the launch the turn takes: that usage, read by the turn's
+    reads of the log before the launch, is the sub-agent's run's — never the turn's, and
+    counted once. Before, the turn counted it, and the run never did."""
+    counted: list[tuple[str, int]] = []
+    account = budget.account
+
+    def counting(runtime: Any, **usage: Any) -> None:
+        counted.append((runtime.run_id, usage["input_tokens"] + usage["output_tokens"]))
+        account(runtime, **usage)
+
+    monkeypatch.setattr(budget, "account", counting)
+    # the launch waits past several of the turn's reads of the log (``acp.USAGE_SECONDS``)
+    early = {"early": {"inputOther": 700, "output": 300}, "launch_after": 1.5}
+    script = [{"agent": LOOK, "background": {**early, "result": "found"}}, {"text": "started"}]
+    agent = harness.wrap(fake(tmp_path, script), id="bg-early")
+    first = await say(agent, "look")
+    [child] = await children(harness, first.run_id)
+    assert (await ended(harness, child.run_id)).status is RunStatus.SUCCESS
+    assert counted == [(child.run_id, 1000)]
+
+
 async def test_a_task_that_ended_before_its_launch_was_read_ends_its_run(
     harness: Harness, tmp_path: Path
 ) -> None:
