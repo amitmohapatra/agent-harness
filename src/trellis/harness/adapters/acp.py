@@ -37,7 +37,11 @@ acp`` — ACP over stdio, through the official Python SDK (``agent-client-protoc
   option it offers;
 * records: every call the main agent runs itself is recorded as the run's once it ends
   (``tool_call`` / ``tool_call_update``: ``tools.bridge.observed``); a sub-agent's own calls are
-  not shown over ACP — only those it asks permission for, which are governed;
+  not shown over ACP — only those it asks permission for, which are governed. A background
+  sub-agent's are read from its own log (its ``tool.call``, ``tool.result``) and recorded the
+  same way, as its child run's (``acp_live.Background.logged``, :meth:`Deciding.ran`), once
+  each: not one Kimi did not run (its approval refused), nor a harness tool's, which the bridge
+  records as it makes it; a foreground sub-agent's are not recorded;
 * helpers: each sub-agent the agent starts or goes on with (Kimi's ``Agent``, its ``resume``)
   and each member of a swarm (``AgentSwarm``, its ``resume_agent_ids``) is a child run of the
   run (``bridges.helpers``), from the call to its result — one run in the background, to its
@@ -127,6 +131,7 @@ from trellis.harness.bridges.acp_live import (
     ACPRunError,
     ACPSession,
     Background,
+    Ran,
     accounted,
     chosen,
     declined,
@@ -1065,13 +1070,17 @@ class ACPAdapter(Keeps):
 
     async def _attended(self, run: Invocation, found: Background) -> AsyncGenerator[Any, None]:
         """One attempt of a background sub-agent's run: what its sub-agent asks permission for
-        decided in it (:class:`Deciding`), its harness tools its own, until its task ends."""
+        decided in it (:class:`Deciding`), its harness tools its own, each call it ran itself
+        recorded in it (``acp_live.Ran``: its log's), until its task ends."""
         runtime = run.runtime
-        deciding = Deciding(runtime, found.session.profile, found.session.shell)
+        deciding = Deciding(self, runtime, found.session.profile, found.session.shell)
         turn = Turn(runtime, deciding, run.native_tools, contextvars.copy_context())
         async with contextlib.aclosing(found.served(turn)) as items:
             async for item in items:
-                yield item
+                if isinstance(item, Ran):
+                    await deciding.ran(item)
+                else:
+                    yield item
 
     async def _attempt(
         self, target: Any, native_input: Any, run: Invocation
@@ -1434,7 +1443,8 @@ def native_spec(name: str, profile: Profile | None) -> ToolSpec:
 # --------------------------------------------------------------------------- one attempt
 @dataclass
 class _Call:
-    """A tool call the main agent made, as its updates told it."""
+    """A tool call the agent made, as its updates told it (a background sub-agent's: as its
+    log tells it, ``acp_live.Ran``)."""
 
     name: str
     args: dict[str, Any]
@@ -1458,7 +1468,46 @@ async def _replied(said: str) -> AsyncGenerator[Any, None]:
     yield AgentMessageChunk(session_update="agent_message_chunk", content=text_block(said))
 
 
-class Attempt:
+class _Records:
+    """What records a call the agent ran itself as its run's — an attempt's ACP client
+    (:class:`Attempt`), a background sub-agent's run's (:class:`Deciding`) — with its adapter,
+    its run, the agent's profile and shell, and the run's sandbox (none: this machine)."""
+
+    adapter: ACPAdapter
+    runtime: Runtime
+    profile: Profile | None
+    shell: Shell
+    boxed: Sandboxed | None
+
+    async def _observed(self, call: _Call, ref: str, output: Any, *, failed: bool) -> None:
+        """``call``, which the agent ran itself (``ref``: its id), ended with ``output``:
+        recorded as the run's, with its duration (``tools.bridge.observed``) — an MCP server's
+        tool joins the agent's tool set (``ACPAdapter.observed``), and a file it wrote directly
+        in the folder it works in is the user's too (:meth:`_wrote`)."""
+        self.adapter.observed(call.name)
+        await self._wrote(call, failed)
+        outcome = ToolOutcome(
+            tool=call.name,
+            status=ToolStatus.ERROR if failed else ToolStatus.OK,
+            output=output,
+            error_class="ACPToolError" if failed else None,
+        )
+        spec = self.runtime.native.get(call.name) or native_spec(call.name, self.profile)
+        await bridge.observed(self.runtime, spec, call.args, outcome, ref=ref, started=call.started)
+
+    async def _wrote(self, call: _Call, failed: bool) -> None:
+        """A call the agent ran that wrote a file directly in the folder it works in
+        (``Shell.made``: a file the user named without a place): the user's too, kept once
+        for them (``Runtime.wrote_file``) — in the run's sandbox, where that folder is at the
+        path the agent names, or on this machine. A call that failed wrote none."""
+        made, boxed = self.shell.made(call.name, call.args), self.boxed
+        if failed or made is None:
+            return
+        there = made if boxed is None else Path(boxed.work) / made.name
+        await self.runtime.wrote_file(there, boxed=boxed is not None)
+
+
+class Attempt(_Records):
     """One attempt's ACP client: the agent's session updates, queued for the turn, and its
     permission requests, decided as the run's."""
 
@@ -1811,29 +1860,7 @@ class Attempt:
         await self._helpers_ended(update.tool_call_id, call, text, failed=failed)
         if call.refused or call.name.startswith(HARNESS_PREFIX):
             return  # not run; or a harness tool, which the bridge records
-        self.adapter.observed(call.name)
-        await self._wrote(call, failed)
-        outcome = ToolOutcome(
-            tool=call.name,
-            status=ToolStatus.ERROR if failed else ToolStatus.OK,
-            output=text,
-            error_class="ACPToolError" if failed else None,
-        )
-        spec = self.runtime.native.get(call.name) or native_spec(call.name, self.profile)
-        await bridge.observed(
-            self.runtime, spec, call.args, outcome, ref=update.tool_call_id, started=call.started
-        )
-
-    async def _wrote(self, call: _Call, failed: bool) -> None:
-        """A call the agent ran that wrote a file directly in the folder it works in
-        (``Shell.made``: a file the user named without a place): the user's too, kept once
-        for them (``Runtime.wrote_file``) — in the run's sandbox, where that folder is at the
-        path the agent names, or on this machine. A call that failed wrote none."""
-        made, boxed = self.shell.made(call.name, call.args), self.boxed
-        if failed or made is None:
-            return
-        there = made if boxed is None else Path(boxed.work) / made.name
-        await self.runtime.wrote_file(there, boxed=boxed is not None)
+        await self._observed(call, update.tool_call_id, text, failed=failed)
 
     async def _helpers_started(self, call_id: str, call: _Call) -> None:
         """A sub-agent the agent starts (its profile's ``helpers``) or goes on with (Kimi's
@@ -2517,18 +2544,31 @@ def _members(text: str) -> dict[tuple[str, str], tuple[str, str]]:
     return found
 
 
-class Deciding:
+class Deciding(_Records):
     """How a background sub-agent's run answers what its sub-agent asks permission for (the
     ``options`` of its attempt's ``live.Turn``): a harness tool's call is let through (the
     bridge decides it as it runs); any other is decided as the run decides a call — let
     through, refused, or (the run paused on it) :data:`acp_live.WAITS`, decided again by the
     attempt that follows the person's answer. Nothing is told the sub-agent (ACP's answer
-    carries no reason, and only the main agent takes a prompt)."""
+    carries no reason, and only the main agent takes a prompt). Each call the sub-agent ran
+    itself is recorded as the run's (:meth:`ran`)."""
 
-    def __init__(self, runtime: Runtime, profile: Profile | None, shell: Shell) -> None:
+    def __init__(
+        self, adapter: ACPAdapter, runtime: Runtime, profile: Profile | None, shell: Shell
+    ) -> None:
+        self.adapter = adapter
         self.runtime = runtime
         self.profile = profile
         self.shell = shell
+        #: a kept session's process works on this machine (a sandboxed run's is never kept)
+        self.boxed = None
+
+    async def ran(self, call: Ran) -> None:
+        """A call the sub-agent ran itself, as its own log tells it (``acp_live.Ran``):
+        recorded as the run's, as an attempt records a call ACP showed it end
+        (:meth:`_observed`)."""
+        made = _Call(name=call.name, args=call.args, started=call.started)
+        await self._observed(made, call.ref, call.output, failed=call.failed)
 
     async def request_permission(
         self, options: list[Any], session_id: str, tool_call: Any, **kwargs: Any

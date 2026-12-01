@@ -19,6 +19,7 @@ from tests.support.arm import with_governance
 from tests.support.catalog import FakeCatalog
 from tests.support.invariants import descendants
 from tests.support.kimi import kimi_home_of
+from tests.support.memory import FakeMemoryService
 from trellis import Harness, Settings
 from trellis.contracts import RunStatus
 from trellis.harness import budget
@@ -230,6 +231,73 @@ async def test_a_background_sub_agents_call_is_governed_in_its_own_run(
             {"task": recorded(tmp_path)["background"][0]["task"], "answer": "approve_once"}
         ]
         assert (await ended(harness, child.run_id)).status is RunStatus.SUCCESS
+
+
+# --------------------------------------------------------------------------- what it runs
+#: A call of the sub-agent's own that Kimi asks nothing about (its ``Skill``: a read), and what
+#: it returns.
+SKILL = {"builtin": "Skill", "args": {"skill": "refund-run"}, "output": "the refund-run runbook"}
+
+
+async def calls_of(service: FakeMemoryService, harness: Harness) -> list[tuple[Any, ...]]:
+    """Each call the memory service was given a record of, once the harness's writes landed:
+    its tool, its status, what it returned and the run it is of."""
+    await harness.writes.drain()
+    return [
+        (c.body["tool"], c.body["status"], c.body["output"], c.scope["agent_run_id"])
+        for c in service.named("record_tool")
+    ]
+
+
+async def test_a_background_sub_agents_own_call_is_recorded_in_its_own_run(
+    memory_harness: Harness, memory_service: FakeMemoryService, tmp_path: Path
+) -> None:
+    """ACP shows nothing of a background sub-agent's work, and Kimi asks nothing about a call
+    that only reads (its ``Skill``): the call and its result are in the sub-agent's own log
+    (``agents/<id>/wire.jsonl``), and recorded as its run's, never the turn's. Before, its
+    run's record held none of them: the free conversation set's Kimi task rows failed "not
+    loaded" with the skill loaded."""
+    task = {"after": 0.3, "runs": SKILL, "result": "refunded"}
+    script = [{"agent": LOOK, "background": task}, {"text": "started"}]
+    agent = memory_harness.wrap(fake(tmp_path, script), id="bg-runs")
+    first = await say(agent, "refund it in the background")
+    [child] = await children(memory_harness, first.run_id)
+    assert (await ended(memory_harness, child.run_id)).status is RunStatus.SUCCESS
+    assert await calls_of(memory_service, memory_harness) == [
+        ("Skill", "ok", "the refund-run runbook", child.run_id)
+    ]
+
+
+@pytest.mark.parametrize(
+    ("asks", "made"),
+    [
+        ({"builtin": "Bash", "args": {"command": "make build"}, "output": "built"}, "Bash"),
+        ({"tool": "lookup", "args": {"topic": "tea"}}, "lookup"),
+    ],
+    ids=["its-own", "a-harness-tools"],
+)
+async def test_a_background_sub_agents_call_decided_on_its_request_is_recorded_once(
+    memory_harness: Harness,
+    memory_service: FakeMemoryService,
+    tmp_path: Path,
+    asks: dict[str, Any],
+    made: str,
+) -> None:
+    """A call the sub-agent asks permission for is decided in its run (``Deciding``), which
+    records nothing; then Kimi runs it and its log has it, as every call's: it is recorded once,
+    as its run's. A harness tool's is made in its run through the harness's MCP server, whose
+    record it is: its lines in Kimi's log (``mcp__trellis__lookup``) do not record it again."""
+    from tests.integration.test_acp import lookup
+    from tests.support.arm import arm
+
+    task = {"after": 0.3, "asks": asks, "result": "done"}
+    script = [{"agent": LOOK, "background": task}, {"text": "started"}]
+    agent = arm(memory_harness.wrap(fake(tmp_path, script), id="bg-asked"), [lookup])
+    first = await say(agent, "work in the background")
+    [child] = await children(memory_harness, first.run_id)
+    assert (await ended(memory_harness, child.run_id)).status is RunStatus.SUCCESS
+    output = asks.get("output", "facts about tea")
+    assert await calls_of(memory_service, memory_harness) == [(made, "ok", output, child.run_id)]
 
 
 async def test_a_call_made_while_no_run_is_under_way_is_refused_and_the_next_run_told(
@@ -739,9 +807,17 @@ async def test_a_background_sub_agents_harness_tool_call_is_made_in_its_own_run(
     ]
 
 
-async def test_a_background_sub_agents_call_a_person_rejects_is_refused(tmp_path: Path) -> None:
+async def test_a_background_sub_agents_call_a_person_rejects_is_refused(
+    tmp_path: Path, memory_service: FakeMemoryService
+) -> None:
+    """Refused, Kimi does not run the call; its log still has it (Kimi's word on its approval,
+    ``rejected``, then the call with Kimi's words for why as its result), which is no call of
+    the run: none is recorded, as of a call the main agent's run refused."""
     catalog = FakeCatalog({"Bash": Rule(risk="irreversible")})
-    async with with_governance(Harness(config=KIMI_HERE), Governance(catalog)) as harness:
+    memory = memory_service.client()
+    async with with_governance(
+        Harness(config=KIMI_HERE, memory=memory), Governance(catalog)
+    ) as harness:
         ask = {"builtin": "Bash", "args": {"command": "rm -rf build"}}
         script = [
             {"agent": LOOK, "background": {"after": 0.2, "asks": ask, "result": "left it"}},
@@ -764,6 +840,7 @@ async def test_a_background_sub_agents_call_a_person_rejects_is_refused(tmp_path
         assert done.status is RunStatus.SUCCESS, done.error
         assert recorded(tmp_path)["background"][0]["answer"] == "reject"
         assert (await ended(harness, child.run_id)).status is RunStatus.SUCCESS
+        assert await calls_of(memory_service, harness) == []
 
 
 # --------------------------------------------------------------------------- how it ends

@@ -81,7 +81,7 @@ command="kimi", reads=())`:
 | Schedules: off | Kimi runs for an attempt — kept only while work in its background goes on ([below](#background-work)) — and ends after it, so a scheduled prompt (`CronCreate`) would never fire: Kimi's own switch is set for it, `KIMI_DISABLE_CRON=1` (the agent's own `env` cannot turn it back on), so a call says `Cron scheduling is disabled` and the model can tell the user, where Kimi scheduled it and answered as if it would run. `CronCreate`, `CronList` and `CronDelete` are not of the run's tool set (no hint offers them); nor are they offered to Kimi's model: ACP has no way to take a built-in off and Kimi no environment switch for it, so the harness sets Kimi's own `disabled = ["CronCreate", "CronList", "CronDelete"]` under `[tools]` in the user's copy of the team's `config.toml` (`acp.cron_hidden`; a team's own `[tools]` is kept as it is, its schedule tools then listed and refused) (pinned by `test_kimi.py`). A recurring task is the harness's `agent.schedule(...)` ([runs.md](../runs.md)) |
 | Tower mode: off | Kimi's experimental tower mode (`KIMI_CODE_EXPERIMENTAL_TOWER`: `TowerInit`, `TowerSpawn`, `TowerMerge`...) starts each worker in Kimi's `auto` permission mode, which asks about none of its calls, so the harness could govern none of them. Kimi's own switch is set for it, `KIMI_CODE_EXPERIMENTAL_TOWER=0`, which Kimi reads over its `config.toml`'s; turned on in the agent's `env` (Kimi then offers `TowerInit`, `TowerStatus` and `TowerTeardown` even over ACP), it stays off and the run says why (`acp_env` warning, as for `KIMI_DISABLE_CRON=0`). A run's sub-agents work through `Agent`, whose calls Kimi asks about |
 | Updates and usage reports: off | Kimi's own update (`KIMI_CODE_NO_AUTO_UPDATE=1`) and its usage reports to Moonshot (`KIMI_DISABLE_TELEMETRY=1`) are off: a server's Kimi stays the version the harness was tested with, and nothing of the tenants' use is sent out. Set otherwise in the agent's `env`, they stay off and the run says why (`acp_env` warning) |
-| Records | every call the main agent ran itself, with its result or error and its duration (from its `tool_call` updates); the harness's tools are recorded by the bridge |
+| Records | every call the main agent ran itself, with its result or error and its duration (from its `tool_call` updates); every call a background sub-agent ran itself, in its child run (from its own log: [below](#background-work)); the harness's tools are recorded by the bridge |
 | Sub-agents | each sub-agent Kimi starts (`Agent`: coder, explore, plan) is a child run of the run, from the call to its result; so is each it goes on with (`Agent(resume=...)`), named by the type Kimi started it with (its log's `profile.bind`), its task the prompt it goes on with. One it runs in the background (`run_in_background`) is a child run until its task ends ([below](#background-work)). Kimi decides when (the model calls the tool): nothing to configure |
 | Swarms: not over ACP | since Kimi Code 2.3.2 `AgentSwarm` runs only in Kimi's swarm mode, which only its user turns on, in its own terminal (`/swarm`). Kimi's ACP server has no mode, option or command for it, so no ACP client can. Kimi still offers the tool; called, it starts nobody and answers `Swarm mode is off...`. The run goes on with that answer; the child run opened for each member ends `ERROR` with Kimi's words. Several sub-agents at once are several `Agent` calls in one step, which Kimi runs together |
 | Allowed for the conversation | Kimi offers "Approve for this session" on a call it asks about, so the person is offered the same choices as for a tool the harness runs: allow once, allow for this conversation, always allow (with a memory service), deny (an `irreversible` tool: once or deny) — one rule, as for every adapter ([governance.md](../governance.md#one-rule-every-adapter-and-every-way-a-tool-arrives)). "Always" is kept as for a harness tool and covers the tool in the user's later conversations. ACP tells the harness nothing of an MCP tool's annotations, so a tool of Kimi's own MCP servers says nothing until the catalog gives it a risk; the catalog's word decides before Kimi's own question. "For this conversation" answers Kimi with its session approval and covers the tool's later calls in the conversation: Kimi asks no more about the same command or file (its own session rule), and what it still asks about the tool the harness lets through without asking the person again, in this run and in the conversation's later runs. Calls Kimi's session rule covers are not asked about, so governance sees them only once they ran (they are recorded); a tool every call of which must be decided is given the risk `irreversible` in the catalog, which is never allowed beyond a call |
@@ -210,8 +210,9 @@ it starts in; only the `mode=` the target gives is set, on a session the run sta
 * **Calls Kimi does not ask about.** ACP has no hook before a tool runs: a read Kimi runs without
   asking (its default mode asks about none) is governed by Kimi's own policy, then recorded.
 * **A sub-agent's own calls.** Kimi shows a sub-agent's calls only when it
-  asks permission for one — those are governed; the others are not recorded, and the child run
-  holds the sub-agent's task and answer. Kimi's request for a sub-agent's call names the tool
+  asks permission for one — those are governed. A sub-agent in the background has every call
+  it ran recorded in its child run, read from its own log ([below](#background-work)); a
+  foreground one's are not recorded, and its child run holds its task and answer. Kimi's request for a sub-agent's call names the tool
   and one line that cuts a command at 50 characters, with no arguments. The harness decides it
   with what Kimi shows its own user of the call, read from Kimi's log of the session
   (`interaction.request`): a `Bash` command whole with the folder it runs in (`command`, `cwd`,
@@ -254,7 +255,9 @@ that ends with nothing at work ends it, as ever.
   (`task.started`, `task.terminated`, a sub-agent's last word in `subagent.completed`), the main
   agent's turns (`turn.prompt`, one whose `origin` is not the `user` being Kimi's own,
   `turn.ended`), whose a permission request is (`interaction.request`: ACP's names no agent),
-  and each sub-agent's usage.
+  each sub-agent's usage, and the calls each sub-agent runs itself (`context.append_loop_event`:
+  a `tool.call` and its `tool.result`; Kimi's word on a call's approval before it,
+  `permission.record_approval_result`).
 * **A task that ends while a turn waits for it answers that turn.** When a background task
   ends while the user's turn runs (the model waiting for it with `WaitFor`, say), Kimi steers
   the task's notification into that turn (`prompt.steered`), ends the turn right after its
@@ -291,7 +294,10 @@ that ends with nothing at work ends it, as ever.
   Kimi asks, and asks as it runs: its run pauses the same way, but Kimi gives an MCP call a
   minute (its default), so the sub-agent reads at once that the call waits for a person's
   approval; approved, the call it makes again (its permission request waits for the answer)
-  runs once. An
+  runs once. Every call it ran is in its run's record once, with its result — one Kimi asks
+  nothing about (a `Skill`, a `Read`) and one decided on its request alike, read from its own
+  log, its harness tools' as they are made — never in the turn's; one Kimi did not run, its
+  approval refused, is not recorded, as for the main agent. An
   answer that reaches another server, where the session is not, ends the run `ERROR` and the
   turn says so (`acp_session`). Its tokens (its own log) are its run's, under the agent's
   `budget` and `run_timeout`; past them the run ends there.

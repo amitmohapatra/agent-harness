@@ -44,7 +44,9 @@ LIMITS: Final = {
         "ACP shows no hook before a tool runs: a call Kimi does not ask permission for (its "
         "reads, in its default mode) runs under Kimi's own policy, and is recorded after.",
         "A sub-agent's own calls are not shown over ACP, only those it "
-        "asks permission for, which are governed; its child run holds its task and answer.",
+        "asks permission for, which are governed; a background sub-agent's are read from its "
+        "own log and recorded in its child run, a foreground one's child run holds its task and "
+        "answer.",
         "Spending: tokens from Kimi's usage log (every agent's), toward the budget; dollars only "
         "with the follow-up that reads the gateway's log (a `max_cost` budget does not see "
         "them yet).",

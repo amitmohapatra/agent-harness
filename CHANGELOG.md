@@ -5,6 +5,19 @@ tested with are in [docs/versioning.md](docs/versioning.md).
 
 ## 0.7.0 — any provider: one route strategy, an auth strategy, a model's profile (unreleased)
 
+### Fixed: a Kimi background sub-agent's own calls are in its run's record
+
+A sub-agent Kimi Code ran in the background had a child run of its own, but its record held
+none of the calls the sub-agent ran: ACP shows nothing of its work, and the calls it asked
+permission for were only decided there. The free-conversation set's Kimi task rows failed
+"refund-run not loaded" though each sub-agent had loaded its skill (Kimi's `Skill`, a read it
+asks nothing about). Kimi's own log of each sub-agent (`agents/<id>/wire.jsonl`) has every
+call it runs and its result: they are now read from there and recorded as its run's, as the
+calls of a run ACP shows are (on its stream, in its tools used, in the memory service's
+record), once each — a call decided on its permission request once, a harness tool's call
+only as the harness made it, and not one Kimi did not run, its approval refused. A foreground
+sub-agent's calls are still not recorded.
+
 ### Fixed: cancelling a background task that had already ended says how it ended, not "Cancelled"
 
 `cancel_async_task` on a `ReAct` sub-agent's background task whose run had ended before the

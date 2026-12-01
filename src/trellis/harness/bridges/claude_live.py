@@ -232,7 +232,7 @@ class Background(Kept):
 
     def took(self, message: Any) -> None:
         """One of the subagent's own messages: its reply's usage on the run, the message to
-        the attempt under way (kept for the next when there is none)."""
+        the attempt under way (kept for the next when there is none: ``live.Kept.took``)."""
         from claude_agent_sdk import AssistantMessage, TextBlock
 
         if self.over:  # its task is being stopped
@@ -247,10 +247,7 @@ class Background(Kept):
                     self._counted.add(message.message_id)
                 self.unbilled += _tokens(message.usage)
                 self.spent(message.usage, 0.0)
-        if self.turn is not None:
-            self.turn.queue.put_nowait(message)
-        else:
-            self._backlog.append(message)
+        super().took(message)
 
     def _charge(self, turn: Turn, *spent: Any) -> None:
         """A reply's ``usage``, or a share of the process's ``cost``, on the attempt ``turn``

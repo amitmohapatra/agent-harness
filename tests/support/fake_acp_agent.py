@@ -26,10 +26,13 @@ runs again with the prompt's arguments — what Kimi's model does, told so:
   {...}}`` a command: the call answers at once with the task's id (and the sub-agent's), as
   Kimi's does, and the task works on — ``"after"`` seconds, and until the file ``"gate"``
   names is there (a test's word that what it waits for is over) — then (a sub-agent's) ``"usage"``
-  in its log and ``"asks"`` (a call it asks permission for, its request in its log first:
-  ``interaction.request``; ``{"tool": ...}`` a harness tool's, called once allowed —
-  ``"call_after"`` seconds later), ``"calls"`` (a harness tool's call it asks nothing for),
-  then it ends (``"result"``, or ``"fails": "why"``) in the main
+  in its log, ``"runs"`` (a call of its own it asks nothing for, ``{"builtin": "Skill", "args":
+  {...}, "output": ...}``), ``"asks"`` (a call it asks permission for, its request in its log
+  first: ``interaction.request``; ``{"tool": ...}`` a harness tool's, called once allowed —
+  ``"call_after"`` seconds later) — each call it runs, and its result, in its own log as Kimi
+  2.6.2 writes them (``call_started``: after Kimi's word on its approval), ``"calls"`` (a
+  harness tool's call it asks nothing for), then it ends (``"result"``, or ``"fails": "why"``)
+  in the main
   agent's log (``task.started``, ``subagent.completed``, ``task.terminated``) — and then Kimi
   runs a turn of its own for the task's end, as Kimi 2.6.2 logs it: ``turn.prompt`` whose
   origin names the task (its ``taskId`` and ``status``), what that turn says (``"says"``: a
@@ -250,6 +253,42 @@ def refused_as_stale() -> bool:
     if path is not None and left > 0:
         path.write_text(str(left - 1))
     return left > 0
+
+
+#: Kimi's word on a call's approval in its agent's log (``permission.record_approval_result``'s
+#: ``result.decision``), by the client's answer: written before the call's own lines (Kimi
+#: 2.6.2); a call not approved is not run, its result Kimi's words for why (``REFUSED``).
+DECIDED = {"approve_once": "approved", "approve_always": "approved", "reject": "rejected"}
+REFUSED = {
+    "rejected": 'Tool "{tool}" was not run because the user rejected the approval request.',
+    "cancelled": 'Tool "{tool}" was not run because the approval request was cancelled.',
+}
+
+
+def call_started(
+    session_id: str, agent: str, call_id: str, name: str, args: dict[str, Any]
+) -> None:
+    """A call ``agent`` makes, in its own log as Kimi 2.6.2 writes it: its wire writer
+    (``writeLoopEvent``, of ``tool.started``) logs a ``context.append_loop_event`` whose
+    ``event`` is the ``tool.call`` — ``toolCallId`` the call's id less its turn (ACP's is
+    ``<turn>:<id>``), its ``name`` (a harness tool's ``mcp__trellis__<tool>``) and ``args`` —
+    then its end (:func:`call_ended`). A sub-agent's are in its own ``agents/<id>/wire.jsonl``,
+    of which ACP shows nothing (the harness reads them: ``bridges.acp_live.Background.logged``)."""
+    event = {"type": "tool.call", "turnId": "0", "step": 1, "toolCallId": call_id}
+    line = {"type": "context.append_loop_event", "agentId": agent}
+    logged(session_id, agent, {**line, "event": {**event, "name": name, "args": args}})
+
+
+def call_ended(
+    session_id: str, agent: str, call_id: str, output: Any, *, failed: bool = False
+) -> None:
+    """The end of a call :func:`call_started` logged, as Kimi 2.6.2 writes it (of
+    ``tool.ended``): the loop event's ``tool.result``, its ``result`` the call's ``output`` and
+    ``isError`` when it failed."""
+    result = {"output": output, **({"isError": True} if failed else {})}
+    event = {"type": "tool.result", "toolCallId": call_id, "result": result}
+    line = {"type": "context.append_loop_event", "agentId": agent}
+    logged(session_id, agent, {**line, "event": event})
 
 
 def logged_end(
@@ -793,14 +832,12 @@ class FakeAgent:
         agent = info.get("agentId", "")
         if "usage" in task:
             logged_usage(session_id, agent, task["usage"])
+        if "runs" in task:  # a call of its own it asks nothing for (a read: Kimi's Skill)
+            ran, call_id = task["runs"], f"call_own_{info['taskId']}"
+            call_started(session_id, agent, call_id, ran["builtin"], ran["args"])
+            call_ended(session_id, agent, call_id, ran.get("output", f"{ran['builtin']} ran"))
         if "asks" in task:
-            asked = task["asks"]
-            chosen = await self.unseen(session_id, agent, f"call_bg_{info['taskId']}", asked)
-            record("background", {"task": info["taskId"], "answer": chosen})
-            if "tool" in asked and chosen == "approve_once":  # its harness tool's call
-                await asyncio.sleep(task.get("call_after", 0))
-                said = await self.called(session_id, asked["tool"], asked["args"])
-                record("background", {"task": info["taskId"], "result": said})
+            await self.asked(session_id, info, task)
         if "calls" in task:  # a harness tool's call it asks no permission for
             said = await self.called(session_id, task["calls"]["tool"], task["calls"]["args"])
             record("background", {"task": info["taskId"], "result": said})
@@ -828,6 +865,36 @@ class FakeAgent:
         finally:
             self.busy = False
             logged_end(session_id, "completed", turn=own)
+
+    async def asked(self, session_id: str, info: dict[str, Any], task: dict[str, Any]) -> None:
+        """The call a background sub-agent asks permission for (its task's ``asks``), its
+        request in its log first (:meth:`unseen`); the answer recorded (``background``), and
+        what comes of it in its log as Kimi 2.6.2 writes it: Kimi's word on its approval, then
+        the call and its result — a harness tool's made once allowed (``call_after`` seconds
+        later; what it read recorded); one not approved is not run, its result Kimi's words
+        for why."""
+        asked, agent = task["asks"], info.get("agentId", "")
+        call_id = f"call_bg_{info['taskId']}"
+        chosen = await self.unseen(session_id, agent, call_id, asked)
+        record("background", {"task": info["taskId"], "answer": chosen})
+        decision = DECIDED.get(chosen, "cancelled")
+        name = f"mcp__trellis__{asked['tool']}" if "tool" in asked else asked["builtin"]
+        approval = {"toolCallId": call_id, "toolName": name, "result": {"decision": decision}}
+        logged(
+            session_id,
+            agent,
+            {"type": "permission.record_approval_result", "agentId": agent, **approval},
+        )
+        call_started(session_id, agent, call_id, name, asked["args"])
+        if decision != "approved":
+            call_ended(session_id, agent, call_id, REFUSED[decision].format(tool=name), failed=True)
+            return
+        output = asked.get("output", f"{name} ran")
+        if "tool" in asked:  # its harness tool's call
+            await asyncio.sleep(task.get("call_after", 0))
+            output = await self.called(session_id, asked["tool"], asked["args"])
+            record("background", {"task": info["taskId"], "result": output})
+        call_ended(session_id, agent, call_id, output)
 
     async def parallel(self, session_id: str, names: list[str]) -> str:
         """Its own read calls made together: each starts and runs, then each ends."""

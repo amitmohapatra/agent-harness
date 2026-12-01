@@ -34,6 +34,7 @@ from tests.support.kimi import (
     text_of,
     unreminded,
 )
+from tests.support.memory import FakeMemoryService
 from tests.support.sandbox import FakeSandboxes
 from trellis import Harness, Hooks, Settings, tool
 from trellis.contracts import RunEventType, RunOutcome, RunStatus
@@ -1323,6 +1324,52 @@ async def test_a_background_sub_agents_harness_tool_call_is_made_in_its_own_run(
         [summary] = [s async for s in harness.runs.iterate(parent_run_id=first.run_id)]
         child = await _until(lambda: _ended(harness, summary.run_id))
     assert child.status is RunStatus.SUCCESS and child.output == "looked: facts about tea"
+    assert lookups == ["tea"]
+
+
+def _reads_then_looks_up(notes: Path) -> Any:
+    """A sub-agent that reads a file with its own ``Read`` (Kimi asks nothing about a read),
+    then calls the harness's ``lookup`` (through its MCP server), then says what it got."""
+
+    def turn(body: dict[str, Any]) -> Any:
+        results = [m for m in body["messages"] if m.get("role") == "tool"]
+        if not results:
+            return ("Read", {"path": str(notes)})
+        if len(results) == 1:
+            return ("mcp__trellis__lookup", {"topic": "tea"})
+        return "looked: " + result_text(results[-1]["content"])
+
+    return turn
+
+
+async def test_a_background_sub_agents_own_calls_are_recorded_once_in_its_own_run(
+    memory_harness: Harness, memory_service: FakeMemoryService, tmp_path: Path
+) -> None:
+    """ACP shows nothing of what a background sub-agent runs: its own ``Read`` — a read Kimi
+    asks nothing about — is in its own log (``agents/<id>/wire.jsonl``: a ``tool.call`` and
+    its ``tool.result``), from which it is recorded as its run's, with what it read; its
+    harness tool's call, made in its run through the harness's MCP server, is recorded there,
+    once — its lines in that log do not record it again."""
+    lookups.clear()
+    notes = tmp_path / "notes.txt"
+    notes.write_text("tea is in the cupboard\n")
+    stall = lambda body: 1.0 * _member(body)  # noqa: E731 - the sub-agent takes a while
+    turns = _backgrounded(_reads_then_looks_up(notes))
+    async with PlannedEndpoint(turns=turns, stall=stall).serving() as endpoint:
+        target = kimi_target(endpoint, tmp_path)
+        agent = arm(memory_harness.wrap(target, id="kimi-background-records"), [lookup])
+        first = await agent.run("look for tea in the background", user="u1", thread="t1")
+        [summary] = [s async for s in memory_harness.runs.iterate(parent_run_id=first.run_id)]
+        child = await _until(lambda: _ended(memory_harness, summary.run_id))
+    assert child.status is RunStatus.SUCCESS and child.output == "looked: facts about tea"
+    await memory_harness.writes.drain()
+    made = memory_service.named("record_tool")
+    assert sorted((c.body["tool"], c.scope["agent_run_id"]) for c in made) == [
+        ("Read", child.run_id),
+        ("lookup", child.run_id),
+    ]
+    [read] = [c.body for c in made if c.body["tool"] == "Read"]
+    assert read["status"] == "ok" and "tea is in the cupboard" in str(read["output"])
     assert lookups == ["tea"]
 
 

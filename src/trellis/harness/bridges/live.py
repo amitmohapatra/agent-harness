@@ -279,11 +279,11 @@ class Kept:
     framework says the task ended (:meth:`finished`).
 
     The run's attempts go through the pipeline (:meth:`_run`): each is served the subagent's
-    own messages, if the framework shows them (:meth:`served`), and ends with a result made of
-    the task's end (:meth:`_result`, the framework's) — or as any run ends: paused, cancelled,
-    out of time, its budget spent. The requests the agent makes for the subagent are done in
-    the attempt under way (:meth:`asked`); one the run pauses on waits there for the attempt
-    that follows the person's answer."""
+    own messages — those the framework shows, or its log tells (:meth:`took`, :meth:`served`)
+    — and ends with a result made of the task's end (:meth:`_result`, the framework's) — or as
+    any run ends: paused, cancelled, out of time, its budget spent. The requests the agent
+    makes for the subagent are done in the attempt under way (:meth:`asked`); one the run
+    pauses on waits there for the attempt that follows the person's answer."""
 
     #: why the run cannot go on when its task was stopped while it waited for a person
     stopped_why: ClassVar[str]
@@ -492,6 +492,15 @@ class Kept:
 
     #: the result an attempt ends with, made of the task's end (the framework's)
     def _result(self, runtime: Runtime) -> Any: ...
+
+    def took(self, message: Any) -> None:
+        """One of the subagent's own messages (the framework's: one it showed, or a call its
+        log tells), to the attempt under way, which is served it (:meth:`served`) — kept for
+        the next when there is none."""
+        if self.turn is not None:
+            self.turn.queue.put_nowait(message)
+        else:
+            self._backlog.append(message)
 
     def _attach(self, turn: Turn) -> None:
         """``turn`` is the attempt under way: it has what came while there was none, and the
