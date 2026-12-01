@@ -272,6 +272,40 @@ class Ran:
     started: float
 
 
+class Calls:
+    """The calls a sub-agent ran itself, as its own log tells them (ACP shows none), each paired
+    from its start (:data:`TOOL_CALL`) to its end (:data:`TOOL_RESULT`) — not one whose approval
+    was refused (:data:`APPROVAL_RESULT`: Kimi did not run it, as the main agent's run records
+    no call it refused), nor a harness tool's, made through the harness's MCP server, whose
+    record it is (:meth:`ACPSession.call`)."""
+
+    def __init__(self) -> None:
+        #: Kimi's word on the approval of each call the sub-agent asked about (its decision),
+        #: by the call's id in its log, until the call's start is read
+        self._decided: dict[str, str] = {}
+        #: the calls it started and has not ended, by their id in its log
+        self._calls: dict[str, tuple[str, str, dict[str, Any], float]] = {}
+
+    def ran(self, entry: Mapping[str, Any]) -> Ran | None:
+        """The call a line of the sub-agent's log ends, when it ends one it ran (:class:`Ran`,
+        to record); ``None`` for any other line."""
+        kind, event = entry.get("type"), entry.get("event") or {}
+        raw = str(event.get("toolCallId") or entry.get("toolCallId"))
+        name = str(event.get("name") or "")
+        if kind == APPROVAL_RESULT:
+            self._decided[raw] = str((entry.get("result") or {}).get("decision"))
+        elif event.get("type") == TOOL_CALL:
+            ran = self._decided.pop(raw, APPROVED) == APPROVED
+            if ran and not name.startswith(HARNESS_PREFIX):
+                ref, args = f"{event.get('turnId')}:{raw}", dict(event.get("args") or {})
+                self._calls[raw] = (ref, name, args, time.time())
+        elif event.get("type") == TOOL_RESULT and raw in self._calls:
+            ref, name, args, started = self._calls.pop(raw)
+            result = event.get("result") or {}
+            return Ran(ref, name, args, result.get("output"), bool(result.get("isError")), started)
+        return None
+
+
 class Background(Kept):
     """A Kimi sub-agent at work in the background of a session (``Agent`` with
     ``run_in_background``), and the child run that is its record (``live.Kept``), kept open
@@ -292,40 +326,20 @@ class Background(Kept):
         self.session: ACPSession = session
         #: its sub-agent's id: whose its requests, its usage and its calls are, in Kimi's log
         self.agent_id = agent_id
-        #: Kimi's word on the approval of each call its sub-agent asked about (its decision),
-        #: by the call's id in its log, until the call's start is read
-        self._decided: dict[str, str] = {}
-        #: the calls its sub-agent started and has not ended, by their id in its log
-        self._calls: dict[str, tuple[str, str, dict[str, Any], float]] = {}
+        self.calls = Calls()
 
     def logged(self, entry: Mapping[str, Any]) -> None:
         """A line of its sub-agent's own log (ACP shows none of its work): what a model
-        request spent (``usage.record``: :meth:`spent`), and each call it ran itself, from its
-        start (:data:`TOOL_CALL`) to its end (:data:`TOOL_RESULT`), served to the run's
-        attempt to record (:class:`Ran`, ``live.Kept.took``) — not one whose approval was
-        refused (:data:`APPROVAL_RESULT`: Kimi did not run it, as the main agent's run records
-        no call it refused), nor a harness tool's, made in the run through the harness's MCP
-        server, whose record it is (:meth:`ACPSession.call`). Nothing once its run ended (its
-        task works on, refused whatever it asks)."""
+        request spent (``usage.record``: :meth:`spent`), and each call it ran itself
+        (:class:`Calls`), served to the run's attempt to record (:class:`Ran`,
+        ``live.Kept.took``). Nothing once its run ended (its task works on, refused whatever it
+        asks)."""
         if self.over:
             return
-        kind, event = entry.get("type"), entry.get("event") or {}
-        raw = str(event.get("toolCallId") or entry.get("toolCallId"))
-        name = str(event.get("name") or "")
-        if kind == USAGE_RECORD:
+        if entry.get("type") == USAGE_RECORD:
             self.spent(entry)
-        elif kind == APPROVAL_RESULT:
-            self._decided[raw] = str((entry.get("result") or {}).get("decision"))
-        elif event.get("type") == TOOL_CALL:
-            ran = self._decided.pop(raw, APPROVED) == APPROVED
-            if ran and not name.startswith(HARNESS_PREFIX):
-                ref, args = f"{event.get('turnId')}:{raw}", dict(event.get("args") or {})
-                self._calls[raw] = (ref, name, args, time.time())
-        elif event.get("type") == TOOL_RESULT and raw in self._calls:
-            ref, name, args, started = self._calls.pop(raw)
-            result = event.get("result") or {}
-            failed = bool(result.get("isError"))
-            self.took(Ran(ref, name, args, result.get("output"), failed, started))
+        elif (ran := self.calls.ran(entry)) is not None:
+            self.took(ran)
 
     def _result(self, runtime: Runtime) -> Any:
         """What an attempt ends with, made of the task's end (the answer: its text)."""
@@ -451,6 +465,10 @@ class ACPSession(Keeper[Background]):
         #: by its id: its background run's once the turn took its launch (:meth:`_launched`),
         #: kept while a turn is served, which alone takes a launch (:meth:`read`)
         self._early: dict[str, list[Mapping[str, Any]]] = {}
+        #: the sub-agents a call of the turn being served runs in the foreground, by their id
+        #: (their spawn's, :meth:`_spawned`): that call's id, and the calls each ran itself
+        #: (:meth:`_helping`), while a turn is served
+        self._helped: dict[str, tuple[str, Calls]] = {}
         #: the harness tool calls of background sub-agents, by tool: whose each is
         self._calling: dict[str, list[Background]] = {}
         self._stack = contextlib.AsyncExitStack()
@@ -733,6 +751,7 @@ class ACPSession(Keeper[Background]):
             await self._logged(agent, entry)
         if self.turn is None:
             self._early.clear()  # no turn to take a launch: what was kept for one is no run's
+            self._helped.clear()
             if not self.closed:
                 self._rest()
 
@@ -760,32 +779,53 @@ class ACPSession(Keeper[Background]):
         elif kind == "interaction.request":
             self._asked[str(entry.get("toolCallId"))] = (agent, _shown(entry))
         elif kind == SPAWNED:
-            self._spawned(entry)
+            await self._spawned(entry)
         elif agent == "main":
             self._turned(kind, entry)
         else:
-            self._of_sub_agent(agent, entry)
+            await self._of_sub_agent(agent, entry)
 
-    def _of_sub_agent(self, agent: str, entry: Mapping[str, Any]) -> None:
+    async def _of_sub_agent(self, agent: str, entry: Mapping[str, Any]) -> None:
         """A line of the sub-agent ``agent``'s own log: its background run's
-        (``Background.logged``), else kept for the run the turn may make it when it takes its
-        launch (``_early``: :meth:`_launched`)."""
+        (``Background.logged``), the turn's for one a call of the turn runs in the foreground
+        (:meth:`_helping`), else kept for the run the turn may make it when it takes its launch
+        (``_early``: :meth:`_launched`)."""
         if (found := self._working_as(agent)) is not None:
             found.logged(entry)
+        elif agent in self._helped:
+            await self._helping(agent, entry)
         elif _of_its_work(entry):
             self._early.setdefault(agent, []).append(entry)
 
-    def _spawned(self, entry: Mapping[str, Any]) -> None:
-        """Kimi spawned a sub-agent (:data:`SPAWNED`), before its first model request: one a
-        call of the turn being served runs in the background, of a session that keeps its run
-        (:meth:`_launched`), spends for that run alone — from here the turn's reads of the log
-        count none of its usage (``UsageLog.skip``), which waits for its run with its calls
-        (``_early``) until the turn takes its launch, logged after (Kimi's ``task.started``
-        can come after its first request's usage)."""
-        parent = str(entry.get("parentToolCallId"))
+    async def _spawned(self, entry: Mapping[str, Any]) -> None:
+        """Kimi spawned a sub-agent (:data:`SPAWNED`) for a call of the turn being served,
+        before its first model request. One it runs in the background, of a session that keeps
+        its run (:meth:`_launched`), spends for that run alone: from here the turn's reads of
+        the log count none of its usage (``UsageLog.skip``), which waits for its run with its
+        calls (``_early``) until the turn takes its launch, logged after (Kimi's
+        ``task.started`` can come after its first request's usage). One in the foreground
+        works for that call: the calls it runs itself are that call's helper's
+        (:meth:`_helping`), from those read before its spawn on."""
+        agent, parent = str(entry.get("subagentId")), str(entry.get("parentToolCallId"))
         turns = self.turn.options.calls if self.turn is not None else {}
-        if entry.get("runInBackground") and self.keeps and any(_raw(c) == parent for c in turns):
-            self.usage.skip.add(str(entry.get("subagentId")))
+        call_id = next((c for c in turns if _raw(c) == parent), None)
+        if call_id is not None and not entry.get("runInBackground"):
+            self._helped[agent] = (call_id, Calls())
+            for early in self._early.pop(agent, []):
+                await self._helping(agent, early)
+        elif call_id is not None and self.keeps:
+            self.usage.skip.add(agent)
+
+    async def _helping(self, agent: str, entry: Mapping[str, Any]) -> None:
+        """A line of the log of a sub-agent a call of the turn runs in the foreground: a call
+        it ran itself (:class:`Calls`) is recorded by the turn as that call's helper's work
+        (``adapters.acp.Attempt.helped``); what it spends is the turn's (its reads of the log
+        count it)."""
+        call_id, calls = self._helped[agent]
+        ran, turn = calls.ran(entry), self.turn
+        if ran is not None and turn is not None:
+            with contextlib.suppress(Left):
+                await turn.within(turn.options.helped(call_id, ran))
 
     def _working_as(self, agent: str | None) -> Background | None:
         """The background run of the sub-agent ``agent`` (its id in Kimi's log), if it has

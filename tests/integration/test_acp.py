@@ -893,6 +893,64 @@ async def test_a_sub_agent_is_a_child_run_and_its_calls_are_governed_with_their_
     assert {c.status for c in kids} == {RunStatus.SUCCESS}
 
 
+@pytest.mark.parametrize(
+    ("step", "made"),
+    [
+        (
+            {"runs": {"builtin": "Skill", "args": {"skill": "refund-run"}, "output": "runbook"}},
+            ("Skill", "ok", "runbook"),
+        ),
+        (
+            {"asks": {"builtin": "Bash", "args": {"command": "ls"}, "output": "a b"}},
+            ("Bash", "ok", "a b"),
+        ),
+    ],
+    ids=["asked-nothing", "decided-on-its-request"],
+)
+async def test_a_foreground_sub_agents_own_call_is_recorded_once_in_its_child_run(
+    memory_harness: Harness,
+    memory_service: FakeMemoryService,
+    tmp_path: Path,
+    step: dict[str, Any],
+    made: tuple[str, str, str],
+) -> None:
+    """ACP shows nothing of a sub-agent's own calls, in the foreground as in the background:
+    Kimi logs each in the sub-agent's own log (``agents/<id>/wire.jsonl``), which the main
+    agent's log names at its spawn (``subagent.spawned``) with the ``Agent`` call that runs it.
+    Each is recorded once, under that call's child run — the one Kimi asks nothing about and
+    the one decided on its request alike. Before, a foreground sub-agent's were not recorded."""
+    look = {"agent": {"description": "look", "prompt": "find tea"}, "result": "found", **step}
+    agent = memory_harness.wrap(fake(tmp_path, [look, {"text": "done"}]), id="fg-own")
+    done = await agent.run("find tea", user="u1")
+    assert done.status is RunStatus.SUCCESS, done.error
+    [kid] = await children(memory_harness, done.run_id)
+    await memory_harness.writes.drain()
+    own = [
+        (c.body["tool"], c.body["status"], c.body["output"], c.scope["agent_run_id"])
+        for c in memory_service.named("record_tool")
+        if c.body["tool"] != "Agent"
+    ]
+    assert own == [(*made, kid.run_id)]
+
+
+async def test_a_foreground_sub_agents_harness_tool_call_is_recorded_once(
+    memory_harness: Harness, memory_service: FakeMemoryService, tmp_path: Path
+) -> None:
+    """A foreground sub-agent's harness tool call is made through the harness's MCP server,
+    whose record it is: its lines in the sub-agent's log (``mcp__trellis__lookup``) do not
+    record it again."""
+    asks = {"asks": {"tool": "lookup", "args": {"topic": "tea"}}}
+    look = {"agent": {"description": "look", "prompt": "find tea"}, "result": "found", **asks}
+    agent = arm(
+        memory_harness.wrap(fake(tmp_path, [look, {"text": "done"}]), id="fg-mcp"), [lookup]
+    )
+    done = await agent.run("find tea", user="u1")
+    assert done.status is RunStatus.SUCCESS, done.error
+    await memory_harness.writes.drain()
+    tools = [c.body["tool"] for c in memory_service.named("record_tool")]
+    assert sorted(tools) == ["Agent", "lookup"]
+
+
 async def test_a_sub_agents_command_that_only_reads_runs_without_asking_a_person(
     harness: Harness, tmp_path: Path
 ) -> None:

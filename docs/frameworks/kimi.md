@@ -211,8 +211,12 @@ it starts in; only the `mode=` the target gives is set, on a session the run sta
   asking (its default mode asks about none) is governed by Kimi's own policy, then recorded.
 * **A sub-agent's own calls.** Kimi shows a sub-agent's calls only when it
   asks permission for one — those are governed. A sub-agent in the background has every call
-  it ran recorded in its child run, read from its own log ([below](#background-work)); a
-  foreground one's are not recorded, and its child run holds its task and answer. Kimi's request for a sub-agent's call names the tool
+  it ran recorded in its child run, read from its own log ([below](#background-work)). So has
+  one in the foreground: Kimi's log names it at its spawn (`subagent.spawned`, with the `Agent`
+  call it is of), and each call it ran itself is in the turn's record once, as the work of the
+  child run its `Agent` call started (the memory service's record of it is that child run's;
+  a harness tool's call as the harness made it, not one Kimi refused). Kimi's request for a
+  sub-agent's call names the tool
   and one line that cuts a command at 50 characters, with no arguments. The harness decides it
   with what Kimi shows its own user of the call, read from Kimi's log of the session
   (`interaction.request`): a `Bash` command whole with the folder it runs in (`command`, `cwd`,

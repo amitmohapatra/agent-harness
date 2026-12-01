@@ -5,6 +5,16 @@ tested with are in [docs/versioning.md](docs/versioning.md).
 
 ## 0.7.0 — any provider: one route strategy, an auth strategy, a model's profile (unreleased)
 
+### Fixed: a Kimi foreground sub-agent's own calls are recorded
+
+A sub-agent Kimi Code ran in the foreground (`Agent` without `run_in_background`) had a child
+run, but none of the calls it ran itself were recorded anywhere: ACP shows none of them, and
+the ones it asked permission for were only decided. Kimi logs them in the sub-agent's own log,
+as it does a background one's, and names the sub-agent at its spawn with the `Agent` call it is
+of (`subagent.spawned`): each is now read from there and recorded in the turn's run, as the
+work of that call's child run (its record in the memory service is the child run's), once —
+not a harness tool's call, which the harness records as it makes it, and not one Kimi refused.
+
 ### Fixed: a Kimi background sub-agent's first spending is its run's, not the turn's
 
 Kimi Code logs a background sub-agent's first model request's usage before its task's start,
@@ -103,8 +113,7 @@ call it runs and its result: they are now read from there and recorded as its ru
 calls of a run ACP shows are (on its stream, in its tools used, in the memory service's
 record), once each — a call decided on its permission request once, a harness tool's call
 only as the harness made it, and not one Kimi did not run, its approval refused — those Kimi
-logged before the turn took the sub-agent's launch too (a quick one ends before). A foreground
-sub-agent's calls are still not recorded.
+logged before the turn took the sub-agent's launch too (a quick one ends before).
 
 ### Fixed: cancelling a background task that had already ended says how it ended, not "Cancelled"
 
