@@ -1373,6 +1373,40 @@ async def test_a_background_sub_agents_own_calls_are_recorded_once_in_its_own_ru
     assert lookups == ["tea"]
 
 
+async def test_a_foreground_sub_agents_own_calls_are_recorded_once_under_its_child_run(
+    memory_harness: Harness, memory_service: FakeMemoryService, tmp_path: Path
+) -> None:
+    """ACP shows nothing of what a foreground sub-agent runs either: its own ``Read`` is in its
+    own log, which Kimi's log of the main agent names at its spawn (``subagent.spawned``, with
+    the ``Agent`` call it is of); it is recorded once, under that call's child run, with what it
+    read. Its harness tool's call is the harness's record, once."""
+    lookups.clear()
+    notes = tmp_path / "notes.txt"
+    notes.write_text("tea is in the cupboard\n")
+    sub = _reads_then_looks_up(notes)
+
+    def turns(body: dict[str, Any]) -> Any:
+        if _member(body):
+            return sub(body)
+        if not [m for m in body["messages"] if m.get("role") == "tool"]:
+            return ("Agent", {"description": "look", "prompt": "find tea"})
+        return "the sub-agent looked"
+
+    async with PlannedEndpoint(turns=turns).serving() as endpoint:
+        target = kimi_target(endpoint, tmp_path)
+        agent = arm(memory_harness.wrap(target, id="kimi-foreground-records"), [lookup])
+        done = await agent.run("look for tea", user="u1")
+    assert done.status is RunStatus.SUCCESS, done.error
+    [kid] = [s async for s in memory_harness.runs.iterate(parent_run_id=done.run_id)]
+    await memory_harness.writes.drain()
+    made = memory_service.named("record_tool")
+    [read] = [c for c in made if c.body["tool"] == "Read"]
+    assert read.scope["agent_run_id"] == kid.run_id and read.body["status"] == "ok"
+    assert "tea is in the cupboard" in str(read.body["output"])
+    assert sorted(c.body["tool"] for c in made) == ["Agent", "Read", "lookup"]
+    assert lookups == ["tea"]
+
+
 def _refunds(body: dict[str, Any]) -> Any:
     """A sub-agent that calls the harness's ``refund`` (which asks a person first), makes it
     again once it read that the call waits for a person's approval, then says what it got."""

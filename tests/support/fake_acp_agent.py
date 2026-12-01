@@ -19,8 +19,10 @@ runs again with the prompt's arguments — what Kimi's model does, told so:
   client's terminal capability, ``Bash`` runs in the client's terminal, and ``Write`` writes
   through the client's ``fs`` (``Read``: reads through it);
 * ``{"agent": {...}, "result": "...", "fails": false}`` a sub-agent (``Agent``, its own call
-  asking nothing; ``"asks": {...builtin step}`` a call it makes asking permission, which shows
-  no update); ``{"swarm": {...}, "result": "..."}`` a swarm (``AgentSwarm``);
+  asking nothing; its spawn in the main agent's log; ``"runs"`` a call it makes asking nothing,
+  ``"asks": {...builtin step}`` one it asks permission for, neither showing an update — each in
+  its own log as a background one's, below); ``{"swarm": {...}, "result": "..."}`` a swarm
+  (``AgentSwarm``);
 * ``{"agent": {..., "run_in_background": true}, "background": {...}}`` a sub-agent in the
   background, and ``{"builtin": "Bash", "args": {..., "run_in_background": true}, "background":
   {...}}`` a command: the call answers at once with the task's id (and the sub-agent's), as
@@ -295,6 +297,13 @@ def spawned(session_id: str, agent: str, call_id: str, *, background: bool) -> N
     line = {"type": "subagent.spawned", "subagentId": agent, "parentAgentId": "main"}
     line |= {"parentToolCallId": _raw(call_id), "runInBackground": background}
     logged(session_id, "main", line)
+
+
+def ran_unasked(session_id: str, agent: str, call_id: str, ran: dict[str, Any]) -> None:
+    """A call of a sub-agent's own it asks nothing for (``ran``: a builtin step, a read such
+    as Kimi's ``Skill``), and its end, in its own log."""
+    call_started(session_id, agent, call_id, ran["builtin"], ran["args"])
+    call_ended(session_id, agent, call_id, ran.get("output", f"{ran['builtin']} ran"))
 
 
 def call_ended(
@@ -854,9 +863,7 @@ class FakeAgent:
         if "usage" in task:
             logged_usage(session_id, agent, task["usage"])
         if "runs" in task:  # a call of its own it asks nothing for (a read: Kimi's Skill)
-            ran, call_id = task["runs"], f"call_own_{info['taskId']}"
-            call_started(session_id, agent, call_id, ran["builtin"], ran["args"])
-            call_ended(session_id, agent, call_id, ran.get("output", f"{ran['builtin']} ran"))
+            ran_unasked(session_id, agent, f"call_own_{info['taskId']}", task["runs"])
         if "asks" in task:
             await self.asked(session_id, info, task)
         if "calls" in task:  # a harness tool's call it asks no permission for
@@ -898,6 +905,25 @@ class FakeAgent:
         call_id = f"call_bg_{info['taskId']}"
         chosen = await self.unseen(session_id, agent, call_id, asked)
         record("background", {"task": info["taskId"], "answer": chosen})
+        output = await self.ran_asked(session_id, agent, call_id, asked, chosen, step=task)
+        if "tool" in asked and output is not None:  # what its harness tool's call read
+            record("background", {"task": info["taskId"], "result": output})
+
+    async def ran_asked(
+        self,
+        session_id: str,
+        agent: str,
+        call_id: str,
+        asked: dict[str, Any],
+        chosen: str,
+        *,
+        step: dict[str, Any],
+    ) -> Any:
+        """What comes of the call a sub-agent asked permission for (``chosen``: the client's
+        answer), in its own log as Kimi 2.6.2 writes it: Kimi's word on its approval, then the
+        call and its result — a harness tool's made once allowed (the step's ``call_after``
+        seconds later); one not approved is not run, its result Kimi's words for why. What it
+        returned (``None``: not run)."""
         decision = DECIDED.get(chosen, "cancelled")
         name = f"mcp__trellis__{asked['tool']}" if "tool" in asked else asked["builtin"]
         approval = {"toolCallId": call_id, "toolName": name, "result": {"decision": decision}}
@@ -909,13 +935,13 @@ class FakeAgent:
         call_started(session_id, agent, call_id, name, asked["args"])
         if decision != "approved":
             call_ended(session_id, agent, call_id, REFUSED[decision].format(tool=name), failed=True)
-            return
+            return None
         output = asked.get("output", f"{name} ran")
         if "tool" in asked:  # its harness tool's call
-            await asyncio.sleep(task.get("call_after", 0))
+            await asyncio.sleep(step.get("call_after", 0))
             output = await self.called(session_id, asked["tool"], asked["args"])
-            record("background", {"task": info["taskId"], "result": output})
         call_ended(session_id, agent, call_id, output)
+        return output
 
     async def parallel(self, session_id: str, names: list[str]) -> str:
         """Its own read calls made together: each starts and runs, then each ends."""
@@ -1058,8 +1084,13 @@ class FakeAgent:
             if step["background"].get("first"):  # it ends before its launch is read
                 await asyncio.wait(self.tasks)
             return launched
+        spawned(session_id, "agent-0", call_id, background=False)
+        if "runs" in step:  # a call of the sub-agent's own it asks nothing for: its log alone
+            ran_unasked(session_id, "agent-0", f"call_own_{_raw(call_id)}", step["runs"])
         if "asks" in step:  # a call of the sub-agent's own: no update, only its permission
-            chosen = await self.unseen(session_id, "agent-0", f"call_sub_{call_id}", step["asks"])
+            asked, own = step["asks"], f"call_sub_{_raw(call_id)}"
+            chosen = await self.unseen(session_id, "agent-0", own, asked)
+            await self.ran_asked(session_id, "agent-0", own, asked, chosen, step=step)
             if chosen == "cancelled":
                 await self.progress(
                     session_id,

@@ -37,11 +37,13 @@ acp`` — ACP over stdio, through the official Python SDK (``agent-client-protoc
   option it offers;
 * records: every call the main agent runs itself is recorded as the run's once it ends
   (``tool_call`` / ``tool_call_update``: ``tools.bridge.observed``); a sub-agent's own calls are
-  not shown over ACP — only those it asks permission for, which are governed. A background
-  sub-agent's are read from its own log (its ``tool.call``, ``tool.result``) and recorded the
-  same way, as its child run's (``acp_live.Background.logged``, :meth:`Deciding.ran`), once
-  each: not one Kimi did not run (its approval refused), nor a harness tool's, which the bridge
-  records as it makes it; a foreground sub-agent's are not recorded;
+  not shown over ACP — only those it asks permission for, which are governed. They are read
+  from its own log (its ``tool.call``, ``tool.result``: ``acp_live.Calls``) and recorded the
+  same way, once each: not one Kimi did not run (its approval refused), nor a harness tool's,
+  which the bridge records as it makes it. A background sub-agent's are its child run's
+  (``acp_live.Background.logged``, :meth:`_Records.ran`); a foreground sub-agent's, the turn's,
+  as the work of the helper its ``Agent`` call started (its child run:
+  ``acp_live.ACPSession._helping``, :meth:`Attempt.helped`);
 * helpers: each sub-agent the agent starts or goes on with (Kimi's ``Agent``, its ``resume``)
   and each member of a swarm (``AgentSwarm``, its ``resume_agent_ids``) is a child run of the
   run (``bridges.helpers``), from the call to its result — one run in the background, to its
@@ -1444,8 +1446,8 @@ def native_spec(name: str, profile: Profile | None) -> ToolSpec:
 # --------------------------------------------------------------------------- one attempt
 @dataclass
 class _Call:
-    """A tool call the agent made, as its updates told it (a background sub-agent's: as its
-    log tells it, ``acp_live.Ran``)."""
+    """A tool call the agent made, as its updates told it (a sub-agent's: as its log tells it,
+    ``acp_live.Ran``)."""
 
     name: str
     args: dict[str, Any]
@@ -1495,6 +1497,12 @@ class _Records:
         )
         spec = self.runtime.native.get(call.name) or native_spec(call.name, self.profile)
         await bridge.observed(self.runtime, spec, call.args, outcome, ref=ref, started=call.started)
+
+    async def ran(self, call: Ran) -> None:
+        """A call a sub-agent ran itself, as its own log tells it (``acp_live.Ran``): recorded
+        as an attempt records a call ACP showed it end (:meth:`_observed`)."""
+        made = _Call(name=call.name, args=call.args, started=call.started)
+        await self._observed(made, call.ref, call.output, failed=call.failed)
 
     async def _wrote(self, call: _Call, failed: bool) -> None:
         """A call the agent ran that wrote a file directly in the folder it works in
@@ -1855,10 +1863,10 @@ class Attempt(_Records):
             runtime.model_ended(STEP)  # the tool's time is not the model's
             await self._helpers_started(update.tool_call_id, call)
         elif update.status in ("completed", "failed"):
+            await self._ran(update, call)  # still the turn's: its sub-agents' logs name it
             self.calls.pop(update.tool_call_id, None)
             if not any(c.running for c in self.calls.values()):
                 runtime.model_started(STEP)
-            await self._ran(update, call)
             return True
         return False
 
@@ -1897,6 +1905,16 @@ class Attempt(_Records):
                 name = self._named(which if kind == "resume" else None, args)
                 await helpers.start(key, kind=Kind.SUBAGENT, name=name, task=task)
 
+    async def helped(self, call_id: str, call: Ran) -> None:
+        """A call the sub-agent the turn's call ``call_id`` runs in the foreground ran itself,
+        as its own log tells it (``acp_live.ACPSession._helping``: ACP shows none): recorded
+        as that call's helper's work (``bridges.helpers``: under its child run), as a
+        background sub-agent's is its run's."""
+        helpers = self.runtime.helpers
+        assert helpers is not None  # the turn runs with the attempt's helpers (``_turns``)
+        with helpers.working(helpers.of_key(call_id)):
+            await self.ran(call)
+
     def _named(self, resumed: str | None, args: Mapping[str, Any] | None = None) -> str:
         """A sub-agent's name: the type its call names (Kimi's default when none); a resumed
         one's (``resumed``: its id), the type it was started with, as Kimi's log says
@@ -1908,15 +1926,17 @@ class Attempt(_Records):
 
     async def _helpers_ended(self, call_id: str, call: _Call, text: str, *, failed: bool) -> None:
         helpers, profile = self.runtime.helpers, self.profile
-        if profile is None:
+        if profile is None or call.name not in profile.helpers | profile.swarms:
             return
-        assert helpers is not None
+        assert helpers is not None and self.session is not None  # bound, with its helpers
+        # the calls its sub-agents ran, in their own logs by now, are theirs: read before they end
+        await self.session.read()
         if call.name in profile.helpers:
             if failed:
                 await helpers.end(call_id, error=text or SUBAGENT_FAILED)
             else:
                 await helpers.end(call_id, output=text)
-        elif call.name in profile.swarms:
+        else:
             members = _members(text)
             for key, which, _ in _swarm(call_id, call.args):
                 member = members.get(which)
@@ -2573,13 +2593,6 @@ class Deciding(_Records):
         self.shell = shell
         #: a kept session's process works on this machine (a sandboxed run's is never kept)
         self.boxed = None
-
-    async def ran(self, call: Ran) -> None:
-        """A call the sub-agent ran itself, as its own log tells it (``acp_live.Ran``):
-        recorded as the run's, as an attempt records a call ACP showed it end
-        (:meth:`_observed`)."""
-        made = _Call(name=call.name, args=call.args, started=call.started)
-        await self._observed(made, call.ref, call.output, failed=call.failed)
 
     async def request_permission(
         self, options: list[Any], session_id: str, tool_call: Any, **kwargs: Any
