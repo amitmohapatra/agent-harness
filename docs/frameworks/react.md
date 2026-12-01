@@ -588,6 +588,8 @@ chat.serve_chat(app)  # a chat a person reads: the five tools are offered
   instructions, on either strategy: the tool answers that it waits for the user's answer to its
   question, asked in this chat, that it takes new instructions once that is answered, and that
   `cancel_async_task` stops it instead — a person's question is never thrown away by the model.
+  A cancel that reaches a task whose run had already ended stops nothing and says so, with how
+  it ended (what `check_async_task` answers): the outcome is never hidden as a cancel.
   Nor is a person's answer: the turn that handed it to the task tells its model so (the task,
   the question, the answer, and that nothing needs passing on), and refuses
   `update_async_task` for that task in that turn — it has no newer instruction from the user —

@@ -5,6 +5,18 @@ tested with are in [docs/versioning.md](docs/versioning.md).
 
 ## 0.7.0 — any provider: one route strategy, an auth strategy, a model's profile (unreleased)
 
+### Fixed: cancelling a background task that had already ended says how it ended, not "Cancelled"
+
+`cancel_async_task` on a `ReAct` sub-agent's background task whose run had ended before the
+cancel reached it (the task finished while the model decided) answered "Cancelled async
+subagent task" and recorded the task as cancelled: the cancel the run store refused (the run
+had ended) was taken as done. The model believed it, and no later read told the task's outcome
+again, so the chat said the task never finished. Seen on a real model: a refund task that had
+closed its case with a result code was told cancelled, and the next question about which tasks
+finished got "not finished, no code". Nothing is stopped now, and the cancel answers that the
+task had ended, with what `check_async_task` says of it (its status and its result, its error,
+or the questions a person answered); the task's record is as its run ended.
+
 ### Fixed: a Claude or Kimi background subagent's end reaches the person while the chat is idle
 
 A subagent Claude Code or Kimi Code ran in the background that ended while nobody was asking
