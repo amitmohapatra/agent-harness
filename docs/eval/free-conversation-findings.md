@@ -1445,12 +1445,19 @@ offered); every fix with a test that failed first, scripted, no model call.
   is not a message from the user", and the model, which never saw the question asked, decided
   the approval was not the user's. Its choice; a proposal, not built: say in the handed
   notification that the harness asked the person (the model does not see that question).
-- **F-72 (product, open, the owner's): a schedule a background task makes is not listed in the
-  chat that started it.** The same turn: the margin task's `schedule_task` was confirmed by the
-  person, and the chat's `list_schedules` answered "You have no schedules", so the chat told
-  the user the schedule was never created. `schedules._mine` lists the user's schedules of the
-  agent the run is (`agent_id`), and the task runs as its sub-agent. Whose a sub-agent's
-  schedule is (the chat's agent, or the sub-agent, whose fire runs it) is a design decision.
+- **F-72 (product, fixed): a schedule a background task makes is not listed in the chat that
+  started it.** The same turn: the margin task's `schedule_task` was confirmed by the person,
+  and the chat's `list_schedules` answered "You have no schedules", so the chat told the user
+  the schedule was never created. `schedules._mine` lists the user's schedules of the agent
+  the run is (`agent_id`), and the task runs as its sub-agent. The owner's decision: a
+  schedule a chat's sub-agent made for the user, in the background or the foreground, is that
+  user's in the chat, listed and changed by its schedule tools as the chat agent's own; its
+  owner stays the sub-agent, whose fires run it. The schedule tools now list the user's
+  schedules once per agent of the chat agent and those its sub-agents run as
+  (`Agent.background_agents`), and change those. The test that failed first
+  (`test_a_schedule_a_sub_agent_made_for_the_user_is_theirs_in_the_chat`: a wrapped sub-agent
+  in the background and in the foreground, a Deep Agents one in the background) got "You have
+  no schedules." on all three.
 - **Faults of the set, fixed:** a value from another chat that a file of the user's own holds
   (the other chat's turn saved `container_seals.txt` with the seal number; the user's files are
   theirs in every chat) was failed as a memory-off leak, though the answer named the file

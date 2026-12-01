@@ -523,7 +523,8 @@ class Agent:
         #: virtual key allows and the memory tools (``tools_for``)
         self.sources: list[Source] = [as_source(t) for t in declared_tools(target)]
         #: the ids of the agents whose runs it starts as background tasks
-        #: (``background.startable``: a ``ReAct``'s own sub-agents), which ``list_runs`` lists
+        #: (``background.startable``: a ``ReAct``'s own sub-agents), which ``list_runs`` lists,
+        #: and whose schedules the user's chat lists with its own (``schedules._agents``)
         self.background_agents = background.startable(target, self.id)
         #: the skills given once for it (``h.wrap(skills=)``, else ``Harness(skills=)``), in
         #: its framework's own slot or as the skill tools (``skills.give``)

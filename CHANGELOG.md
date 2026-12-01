@@ -5,6 +5,22 @@ tested with are in [docs/versioning.md](docs/versioning.md).
 
 ## 0.7.0 — any provider: one route strategy, an auth strategy, a model's profile (unreleased)
 
+### Fixed: a schedule a chat's sub-agent made for the user is listed and changed in the chat
+
+A `ReAct` sub-agent's background task that called `schedule_task`, the person confirming it in
+the chat, made the schedule, but the chat's `list_schedules` answered "You have no schedules",
+so the chat told the user it was never made: the schedule tools listed and changed only the
+schedules of the agent the run is, and the task runs as its sub-agent (a wrapped agent's own
+id, or a Deep Agents sub-agent's, `<agent>.<name>`), as does a wrapped sub-agent called in the
+foreground. Seen on a real model (ReAct on Deep Agents, a margin task's weekly check). Now a
+schedule a chat's sub-agent made for the user, in the background or the foreground, is theirs
+in that chat: `list_schedules` lists it, and `update_schedule` and `cancel_schedule` change it,
+as the chat agent's own (and it counts toward the user's schedules there). It stays the
+sub-agent's: its fires still run the sub-agent, and how a schedule is stored or fired is
+unchanged. The agents are the chat agent and those its sub-agents run as
+(`Agent.background_agents`), each listed once; another user's schedules, and another agent's,
+are still not listed.
+
 ### Fixed: a Kimi background sub-agent's own calls are in its run's record
 
 A sub-agent Kimi Code ran in the background had a child run of its own, but its record held

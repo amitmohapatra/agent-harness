@@ -6,6 +6,7 @@ delivered; a condition that still holds is reported once."""
 
 from __future__ import annotations
 
+import json
 import re
 from collections import deque
 from collections.abc import Sequence
@@ -20,7 +21,7 @@ from tests.support.memory import FakeMemoryService
 from tests.support.planned import PlannedChat
 from trellis import Harness, ReAct, Runtime, Settings, tool
 from trellis.contracts import AgentError, ErrorCategory, RunRecord, RunStatus, ScheduleSpec
-from trellis.harness import pipeline, schedules, snapshots
+from trellis.harness import admission, background, pipeline, schedules, snapshots
 from trellis.harness.budget import BUDGET, Budget
 from trellis.harness.frontend import Frontend
 from trellis.harness.notifications import CHAT, ChatChannel, Kind, Notification
@@ -517,13 +518,13 @@ async def planned(
     return arm(h.wrap(ReAct(system_prompt="Help.", model=model), id=name), [stock, *tools])
 
 
-async def seeded(h: Harness, agent: str, *abouts: dict[str, Any]) -> list[str]:
-    """Schedules ``ada`` has with the agent ``agent``, as ``schedule_task`` makes them."""
+async def seeded(h: Harness, agent: str, *abouts: dict[str, Any], user: str = "ada") -> list[str]:
+    """Schedules ``user`` has with the agent ``agent``, as ``schedule_task`` makes them."""
     made = []
     for about in abouts:
         spec = ScheduleSpec(
             tenant_id=await h._tenant(None), agent_id=agent, name=about["task"],
-            cadence=about["when"], on_behalf_of="ada",
+            cadence=about["when"], on_behalf_of=user,
             metadata={TASK: {"task": about["task"], "condition": about.get("condition"),
                              "once": False}},
         )  # fmt: skip
@@ -1700,3 +1701,73 @@ async def test_a_confirmation_cancelled_or_answered_in_words_makes_nothing() -> 
         other = await planned(h, ("schedule_task", args), name="other")
         said_ = await picked_value(other, await asked(other), "make it Tuesdays at 7 pm")
         assert "Tuesdays at 7 pm" in said_ and not local(h)._schedules
+
+
+# --------------------------------------------------------------------------- a sub-agent's
+#: What the sub-agent schedules for the user, in full (no question asked).
+MARGINS = {"task": "check the margin report", "when": "0 9 * * 1"}
+
+
+async def margins(input: str, agent: Runtime) -> str:
+    """Work on the margin report, and schedule its weekly check."""
+    return text_of(await agent.tools.call("schedule_task", **MARGINS))
+
+
+@pytest.mark.parametrize(
+    ("kind", "owner"),
+    [
+        ("wrapped, in the background", "margin"),
+        ("wrapped, in the foreground", "margin"),
+        ("Deep Agents', in the background", "chat.margin"),
+    ],
+)
+async def test_a_schedule_a_sub_agent_made_for_the_user_is_theirs_in_the_chat(
+    kind: str, owner: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """F-72: a chat's sub-agent — a background task, or a call in the foreground — schedules a
+    task for the user; the chat's ``list_schedules`` lists it and its ``cancel_schedule``
+    removes it, as the chat agent's own. The schedule stays the sub-agent's (its fires run the
+    sub-agent). Another user's schedule with that sub-agent, and the user's own with an agent
+    that is not this one or its sub-agent, are not listed, and a cancel of the second is
+    refused."""
+    from langchain_core.messages import BaseMessage, ToolMessage
+
+    from tests.integration.test_react_async_subagent import Model
+    from tests.integration.test_react_background import _busy, chatted, until
+
+    monkeypatch.setattr(admission, "ADMISSION", admission.Admission())
+    monkeypatch.setattr(background, "idle", _busy)  # the outcome waits for the next turn
+
+    def answers(messages: list[BaseMessage]) -> str:
+        return str(next(m for m in reversed(messages) if isinstance(m, ToolMessage)).content)
+
+    start = ("start_async_task", {"description": "margins", "subagent_type": "margin"})
+    first = [("margin", {"message": "margins"}) if "foreground" in kind else start, "On it."]
+    others, own = ("cancel_schedule", {}), ("cancel_schedule", {})  # the ids, once made
+    model = Model(turns=[*first, ("list_schedules", {}), answers, others, answers, own, answers])
+    native = {
+        "name": "margin",
+        "description": "Works on the margin report.",
+        "system_prompt": "You work on margins.",
+        "model": Model(turns=[("schedule_task", MARGINS), "Scheduled."]),
+    }
+    async with Harness(config=Settings()) as h:
+        sub = native if "Deep Agents" in kind else h.wrap(margins, id="margin")
+        agent = h.wrap(ReAct("You help.", model, subagents=[sub]), id="chat")
+        made = await chatted(agent, "work on the margins", thread=THREAD)
+        assert made.status is RunStatus.SUCCESS, made.error
+        await until(lambda: any(s.agent_id == owner for s in local(h)._schedules.values()))
+        [schedule] = local(h)._schedules.values()
+        assert (schedule.agent_id, schedule.on_behalf_of) == (owner, "ada")
+        [bobs] = await seeded(h, owner, {"task": "bob's", "when": "0 9 * * *"}, user="bob")
+        [elsewhere] = await seeded(h, "desk", {"task": "another agent's", "when": "0 7 * * *"})
+        others[1]["id"], own[1]["id"] = elsewhere, schedule.schedule_id
+        answer = str((await chatted(agent, "my schedules?", thread=THREAD)).answer)
+        assert MARGINS["task"] in answer, answer
+        listed = json.loads(answer)
+        assert [(s["id"], s["task"]) for s in listed] == [(schedule.schedule_id, MARGINS["task"])]
+        refused = await chatted(agent, "cancel the 7 o'clock one", thread=THREAD)
+        assert f"No schedule {elsewhere} of yours" in str(refused.answer)
+        cancelled = await chatted(agent, "cancel the margin one", thread=THREAD)
+        assert str(cancelled.answer).startswith(f"Cancelled {schedule.schedule_id}")
+        assert set(local(h)._schedules) == {bobs, elsewhere}

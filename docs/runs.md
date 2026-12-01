@@ -551,7 +551,7 @@ with its tools bound takes them when it is built, with the harness's other tools
 | Tool | What it does |
 |---|---|
 | `schedule_task(task, when=None, condition=None, once=False, report=None, end_at=None, in_minutes=None, choices=None, timezone=None)` | `when` is a 5-field cron the model writes in the user's zone (`0 9 * * *` daily at 9, `0 9,17 * * *` at 9 and 17, `0 9 * * 1-5` weekdays, `0 8 * * 1` Mondays, `0 9 1 * *` the 1st, `0 9 4 11 *` with `once` for one day), checked with `croniter`; `in_minutes` instead is once, that many minutes from now ("in 2 hours"), rounded up to the next whole minute; `once=True` ends the schedule after its run (a run that fails pauses it instead, said in the error, so the user can run it again); `end_at` when it ends, in the user's zone: their last day (`2026-12-31` for "until 31 December": its runs that day still happen, none after; agent-runs keeps it as the instant that day ends) or an exact `YYYY-MM-DDTHH:MM`, a past one said back; `report` for a condition: `until_clears` (default: when it holds, then not again until it has stopped holding), `every_time` (each run it holds) or `once` (the first time it holds, then the schedule ends); `timezone` only when the user names one; `choices` (a vague ask): 2-3 concrete schedules, the best first, the user picks one with a button, or gives any time of their own: the question carries an answer schema the app renders from the user's settings (`WHEN_ANSWER`: how often, the days, the time, a date, when it ends), and an answer that is none of the suggestions, in words or those fields, goes back to the model as the user's own (nothing is made in its place) |
-| `list_schedules()` | the user's schedules set in chat with this agent: id, task, when it runs (its next two runs as dates in its zone, `next Mon 24 Nov, 09:00, then Mon 1 Dec, 09:00 (Europe/Berlin)`: never its cron, which stays inside), condition, active or paused, its `last_run` (in its zone; `not yet` for one that has not run); where there is one: when it `ends` (in words in its zone), `failed_runs_in_a_row`, why a paused one is `paused_because`, what its last run is `waiting` for (a person's answer: its next tick starts no other run meanwhile), why its last run failed (`last_run_error`, the run record's own error, so it is said with memory off too), `fire_error` (why agent-runs could not fire it), and for a condition how it `reports` and whether it was `reported` (why a watch went quiet) |
+| `list_schedules()` | the user's schedules set in chat with this agent or one of its sub-agents (one a background task or a call in the foreground made: see **Whose** below): id, task, when it runs (its next two runs as dates in its zone, `next Mon 24 Nov, 09:00, then Mon 1 Dec, 09:00 (Europe/Berlin)`: never its cron, which stays inside), condition, active or paused, its `last_run` (in its zone; `not yet` for one that has not run); where there is one: when it `ends` (in words in its zone), `failed_runs_in_a_row`, why a paused one is `paused_because`, what its last run is `waiting` for (a person's answer: its next tick starts no other run meanwhile), why its last run failed (`last_run_error`, the run record's own error, so it is said with memory off too), `fire_error` (why agent-runs could not fire it), and for a condition how it `reports` and whether it was `reported` (why a watch went quiet) |
 | `update_schedule(id, ids=None, when=None, task=None, condition=None, enabled=None)` | `enabled=False` pauses, `True` resumes; `ids`: the schedules the user's words fit, when several do: the user picks one |
 | `cancel_schedule(id, ids=None)` | deletes it; `id="all"` deletes them all once the user confirms; `ids` as `update_schedule`'s |
 
@@ -603,7 +603,12 @@ with its tools bound takes them when it is built, with the harness's other tools
   `irreversible` tool asks every call, so it is never run unattended.
 - **Whose.** A schedule acts for the run's user, in the key's tenant (`on_behalf_of`); each user
   sees and changes only their own, and only those set in chat (a schedule your code makes with
-  `agent.schedule` is not listed).
+  `agent.schedule` is not listed). One a chat's sub-agent made for the user — a `ReAct`'s
+  background task ([subagents.md](subagents.md#in-the-background)), or a wrapped sub-agent
+  called in the foreground — is theirs in that chat too: the chat's `list_schedules` lists it
+  and its `update_schedule` and `cancel_schedule` change it, as the chat agent's own. It stays
+  the sub-agent's (`agent_id`): its fires run the sub-agent. The schedules of any other agent,
+  neither this one nor one of its sub-agents (`Agent.background_agents`), are not listed.
 - **The same chat.** A fired run is the same agent, user and thread: the schedule's metadata
   names the thread (`thread_id`), and agent-runs fires the run into it. Its reply is saved into
   that conversation like any turn (memory's transcript, or this process's history with memory
@@ -627,11 +632,12 @@ with its tools bound takes them when it is built, with the harness's other tools
   next check; `schedule_task` says so when it makes one ("If it does not hold then, it is
   checked again, soon at first and then every 1 hour, until it holds ...").
 - **Limits.** `TRELLIS_SCHEDULE_*` ([configuration.md](configuration.md)), the handoff's
-  defaults: at most one run an hour (`MIN_INTERVAL`, 3600 s), 5 schedules a user per agent
-  (`MAX_PER_USER`), each fired run 10 minutes (`RUN_TIMEOUT`) and 30 tool calls
-  (`RUN_MAX_TOOL_CALLS`: the run's `Budget(max_tool_calls=)`; an agent's own lower limits
-  stay), paused after 3 failed runs in a row (`PAUSE_AFTER_FAILURES`), asked to be kept after
-  90 days unchanged (`EXPIRE_DAYS`), and 09:00 when no time is said (`DEFAULT_TIME`).
+  defaults: at most one run an hour (`MIN_INTERVAL`, 3600 s), 5 schedules a user per agent, its
+  sub-agents' counted with its own in its chat (`MAX_PER_USER`), each fired run 10 minutes
+  (`RUN_TIMEOUT`) and 30 tool calls (`RUN_MAX_TOOL_CALLS`: the run's
+  `Budget(max_tool_calls=)`; an agent's own lower limits stay), paused after 3 failed runs in
+  a row (`PAUSE_AFTER_FAILURES`), asked to be kept after 90 days unchanged (`EXPIRE_DAYS`),
+  and 09:00 when no time is said (`DEFAULT_TIME`).
   `schedule_task`'s description says the default time and the shortest repeat in force, as
   facts the model decides by. Per user or plan, `Harness(schedule_limits=async (user, tenant)
   -> ScheduleLimits | None)`: a `ScheduleLimits` field (the same names without `schedule_`:
