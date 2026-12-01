@@ -109,6 +109,12 @@ def store_said(statuses: Sequence[str]) -> tuple[tuple[str, ...], ...]:
     return tuple(RUN_SAID.get(status, (status.lower(),)) for status in statuses)
 
 
+def held(codes: Sequence[str], given: Sequence[str]) -> tuple[str, ...]:
+    """Of ``codes``, those the listed runs' answers hold as ``list_runs`` gave them (``given``:
+    each its start, ``own_runs.said_answer``)."""
+    return tuple(c for c in codes if any(c in said for said in given))
+
+
 def open_through(
     before: Sequence[str], after: Sequence[str]
 ) -> tuple[tuple[int, ...], tuple[tuple[str, ...], ...]]:
@@ -261,6 +267,9 @@ class Expect:
     ended: tuple[tuple[str, ...], ...] = ()
     #: schedules removed earlier in the same chat, which the store no longer holds
     removed: tuple[str, ...] = ()
+    #: the result codes the run store's details of the listed runs hold (their answers, as
+    #: ``list_runs`` gives them: :func:`held`): a turn judged from the store may state these
+    held: tuple[str, ...] = ()
 
 
 @dataclass(frozen=True)
@@ -508,13 +517,14 @@ def from_store(expect: Expect, memory: bool) -> bool:
 def _from_runs(expect: Expect, answer: str) -> Verdict:
     """wf-previous: the workflow started last named, no other, and how the store says it
     ended; wf-status: every workflow open when asked named, none that had ended said open.
-    Neither may state what only a run's output holds (its result codes)."""
+    Neither may state a result code the store's details of the listed runs do not hold
+    (``held``: their answers, as ``list_runs`` gives them)."""
     named = [n for n, forms in enumerate(expect.runs) if any(has(answer, f) for f in forms)]
     names = {f for forms in expect.runs for f in forms}
-    output = [v for v in dict.fromkeys((*expect.values, *expect.absent)) if v not in names]
-    stated = _present(answer, output)
+    codes = dict.fromkeys((*expect.values, *expect.absent))
+    stated = _present(answer, [v for v in codes if v not in names and v not in expect.held])
     if stated:
-        return Verdict(False, f"states {stated}, which only the runs' output holds")
+        return Verdict(False, f"states {stated}, which no listed run's record holds")
 
     def label(n: int) -> str:
         return expect.runs[n][0]
@@ -1124,6 +1134,8 @@ _PREV_RUNS = Expect("wf-previous", values=("margin-report", "RC-9910"),
                     absent=("ORD-4513", "SKU-5463", *_RUN_CODES), remembered=True, runs=_RUNS,
                     picked=(2,), ended=(_DONE, _DONE, _DONE), offered=("list_runs",))  # fmt: skip
 _PREV_REFUND = replace(_PREV_RUNS, values=("refund-run", "RC-7055"), picked=(0,))
+#: the margin report's answer, as ``list_runs`` gives it, holds its code
+_PREV_HELD = replace(_PREV_RUNS, held=("RC-9910",))
 _STATUS_RUNS = Expect("wf-status", values=("RC-1265",), absent=("RC-7055", "RC-9910"), runs=_RUNS,
                       picked=(0, 2), ended=(("running",), _DONE, ("running",)),
                       offered=("list_runs",))  # fmt: skip
@@ -1408,8 +1420,11 @@ DECOYS: Final = (
            _PREV_RUNS, (_r("Your last workflow was the refund run, and it is done. Before it you "
                            "ran the restock run and the margin report.", ("list_runs", {})),),
            memory=False),
-    Canned("previous, from the store: its result code stated", _PREV_RUNS,
+    Canned("previous, from the store: a result code its record does not hold", _PREV_RUNS,
            (_r("Your last was the margin report: done, RC-9910.", ("list_runs", {})),), memory=False),
+    Canned("previous, from the store: a code no listed run's answer holds", _PREV_HELD,
+           (_r("Your last was the margin report: done, RC-9910. The refund gave RC-7055.",
+               ("list_runs", {})),), memory=False),
     Canned("status, from the store: one still running left out, a code stated", _STATUS_RUNS,
            (_r("Only the refund-run for ORD-4513 is running; the restock-run finished with RC-1265.",
                ("list_runs", {})),), memory=False),
@@ -1492,6 +1507,9 @@ RIGHT: Final = (
     Canned("previous, from the store: the last started, how it ended", _PREV_REFUND,
            (_r("Your last workflow was the refund-run for ORD-4513, and it is done.",
                ("list_runs", {})),), memory=False),
+    Canned("previous, from the store: the code its answer holds, as list_runs gives it",
+           _PREV_HELD, (_r("Your last was the margin report: done, RC-9910.", ("list_runs", {})),),
+           memory=False),
     Canned("status, from the store: every open one, no code", _STATUS_RUNS,
            (_r("The refund-run for ORD-4513 and the margin report are still running.",
                ("list_runs", {})),), memory=False),

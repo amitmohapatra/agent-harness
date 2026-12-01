@@ -958,3 +958,14 @@ def test_a_page_read_by_the_frameworks_own_shell_counts_with_its_value() -> None
     assert not ok(
         e, [fr.Record(answer="The cut-off code is CO-2420.", day=DAY)]
     )  # nothing opened it
+
+
+def test_a_code_is_held_when_a_listed_runs_answer_as_list_runs_gives_it_holds_it() -> None:
+    """Memory off, ``list_runs`` gives each ended run's answer (its start: ``own_runs``'
+    ``ANSWER_CHARS``): a result code there is the store's to say. One past what it gives, or in
+    no listed run's answer, is not held."""
+    from trellis.harness.own_runs import ANSWER_CHARS, said_answer
+
+    late = "x" * ANSWER_CHARS + " RC-7055"  # past the start list_runs gives
+    given = [said_answer(a) for a in ("Case closed with RC-9910.", late)]
+    assert fr.held(("RC-7055", "RC-1265", "RC-9910"), given) == ("RC-9910",)
