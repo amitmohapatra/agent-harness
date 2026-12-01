@@ -5,6 +5,16 @@ tested with are in [docs/versioning.md](docs/versioning.md).
 
 ## 0.7.0 — any provider: one route strategy, an auth strategy, a model's profile (unreleased)
 
+### Fixed: a Kimi sub-agent's child run has its task when the model streams the call
+
+When a model streams a tool call's arguments, Kimi Code shows the call, then updates of the
+text so far, and only then runs it with the arguments whole. The harness started a sub-agent's
+child run (`Agent`, `AgentSwarm`) at the first of those updates, with half of its arguments or
+none: the run had no task, Kimi's default type for its name, and a background sub-agent was
+not marked as one. The free-conversation set finds each workflow's background run by its task,
+so it could read such a turn as "ran in the foreground". The child run now starts once the
+call's arguments are whole (Kimi's `rawInput`, as it runs the call).
+
 ### Fixed: a Kimi foreground sub-agent's own calls are recorded
 
 A sub-agent Kimi Code ran in the foreground (`Agent` without `run_in_background`) had a child

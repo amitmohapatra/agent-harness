@@ -46,9 +46,10 @@ acp`` — ACP over stdio, through the official Python SDK (``agent-client-protoc
   ``acp_live.ACPSession._helping``, :meth:`Attempt.helped`);
 * helpers: each sub-agent the agent starts or goes on with (Kimi's ``Agent``, its ``resume``)
   and each member of a swarm (``AgentSwarm``, its ``resume_agent_ids``) is a child run of the
-  run (``bridges.helpers``), from the call to its result — one run in the background, to its
-  task's end (``acp_live.Background``), what Kimi then says of that end in a turn of its own
-  told in a turn of the chat's own (:func:`_replied`);
+  run (``bridges.helpers``), from the call to its result, of the call's whole arguments (its
+  ``rawInput``, not the text so far a streaming model's updates show) — one run in the
+  background, to its task's end (``acp_live.Background``), what Kimi then says of that end in
+  a turn of its own told in a turn of the chat's own (:func:`_replied`);
   how many members a swarm runs at once is the harness's adaptive limit of child runs
   (``admission.py``), as ``KIMI_CODE_AGENT_SWARM_MAX_CONCURRENCY`` (the agent's own ``env``
   wins);
@@ -1457,6 +1458,9 @@ class _Call:
     refused: bool = False
     #: its arguments came as ``rawInput`` (final), not only as the text of its updates
     given: bool = False
+    #: its helpers were started (a sub-agent's call: ``Attempt._helpers_started``), with its
+    #: arguments whole
+    helped: bool = False
     #: the client's terminal it runs in (a sandboxed run's ``Bash``): its output is the call's
     terminal: str | None = None
 
@@ -1861,6 +1865,10 @@ class Attempt(_Records):
         if update.status == "in_progress" and not call.running:
             call.running = True
             runtime.model_ended(STEP)  # the tool's time is not the model's
+        if update.status == "in_progress" and call.given and not call.helped:
+            # a sub-agent is of its call's whole arguments (its ``rawInput``, as the agent runs
+            # it), not of the text so far of an update while the model streams them
+            call.helped = True
             await self._helpers_started(update.tool_call_id, call)
         elif update.status in ("completed", "failed"):
             await self._ran(update, call)  # still the turn's: its sub-agents' logs name it
