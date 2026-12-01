@@ -3145,7 +3145,8 @@ async def run_flows(
                 await jobs.settled()
             row = await said(steps["previous-new"])
             scored("previous-new", row, remembered, 8)
-            out += await _same_chat(agent, cell, steps, trace, thread, user, price, said, scored, w)
+            out += await _same_chat(agent, cell, steps, trace, thread, user, price, said, scored, w,
+                                    lambda: _requests(captured, wire))  # fmt: skip
             out += await _long_job(
                 h, cell, steps, said, scored, trace, thread, price,
                 lambda: offered(_requests(captured, wire)) or _cli_offered(private),
@@ -3194,11 +3195,13 @@ async def _same_chat(
     said: Callable[[Step], Any],
     scored: Callable[..., None],
     w: FlowWorld,
+    requests: Callable[[], Sequence[Mapping[str, Any]]],
 ) -> list[dict[str, Any]]:
     """The same-chat form, as people ask in one chat: one message asks for all three
     workflows, one run does them (each skill, its steps in order with its values, the approval
-    in the middle given, the schedule made), each scored by ``ran`` on that run's record; then
-    that chat is asked which finished with which codes."""
+    in the middle given, the schedule made), each scored by ``ran`` on that run's record and
+    the calls its model's requests carry (``requests``: the stage's so far); then that chat is
+    asked which finished with which codes."""
     step = steps["same"]
     result = await agent.run(step.text, user=user, thread=thread(step.thread))
     approved = False
@@ -3215,11 +3218,12 @@ async def _same_chat(
         )
     answer = cx.said_by(result)
     calls = _calls(trace.of(result.run_id))
+    made = tuple(fr.Call(a, b) for a, b in model_calls(_own_in(requests(), step.text), set()))
     out: list[dict[str, Any]] = []
     for n, flow in enumerate(w.flows):
         end = "approved" if flow.end == "approved" else "finished"
         rec = fr.Flow(calls=calls, status=result.status.value, approved=approved, answer=answer,
-                      native=tuple(sorted(trace.used.get(result.run_id or "", set()))))  # fmt: skip
+                      native=tuple(sorted(trace.used.get(result.run_id or "", set()))), made=made)  # fmt: skip
         verdict = fr.ran(fr.Expect("wf-run", skill=flow.skill, steps=flow.steps, step_args=flow.args,
                                    end=end, values=(flow.code,)), rec)  # fmt: skip
         why = verdict.why + (

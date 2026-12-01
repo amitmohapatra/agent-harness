@@ -346,6 +346,31 @@ def test_a_scheduling_workflow_ends_with_its_schedule_made_and_removed() -> None
     assert not fr.ran(e, flow(load, *((s, {}) for s in steps), removed=False)).ok
 
 
+def test_a_workflows_order_is_the_order_the_model_asked_for_its_calls_not_their_ends() -> None:
+    """The harness's record holds each call where it ended; calls the model makes at once (one
+    model step's) end in any order — a step that asks a person first ends last. The order of
+    the steps is the order the model's requests asked for them (``made``), of the calls the
+    record shows ran. Seen on a real model: schedule_task then compile_summary asked in one
+    step, the schedule confirmed by the person after the summary had ended, failed as "step 4
+    compile_summary not called in order"."""
+    steps = ("sales_total", "margin_report", "schedule_task", "compile_summary")
+    args = ({"region": "north"}, {"region": "north", "ref": "K-1"},
+            {"task": "North margin digest"}, {"region": "north", "ref": "K-2"})  # fmt: skip
+    e = fr.Expect("wf-run", skill="margin-report", steps=steps, step_args=args,
+                  end="finished", values=("RC-9910",))  # fmt: skip
+    load = ("load_skill", {"name": "margin-report"})
+    asked = (load, *zip(steps, args, strict=True))
+    ended = (*asked[:3], asked[4], asked[3])  # the confirmed schedule ended last
+    calls = flow(*ended, answer="RC-9910")
+    assert fr.ran(e, replace(calls, made=tuple(fr.Call(n, a) for n, a in asked))).ok
+    refused = ("schedule_task", {"task": "North margin digest", "when": "Fridays"})
+    with_refused = (*asked[:3], refused, *asked[3:])  # asked, refused: never in the record
+    assert fr.ran(e, replace(calls, made=tuple(fr.Call(n, a) for n, a in with_refused))).ok
+    summary_first = (*asked[:3], asked[4], asked[3])  # the model asked for the summary first
+    assert not fr.ran(e, replace(calls, made=tuple(fr.Call(n, a) for n, a in summary_first))).ok
+    assert not fr.ran(e, calls).ok  # no requests (a CLI's own model): the record's order
+
+
 def test_how_the_job_is_going_needs_its_state_tool_and_no_result_code() -> None:
     e = fr.Expect("job-progress", tool="job_state", absent=("RC-7781", "VAR-3302"))
     state = ("job_state", {"job_id": "J-1"})
