@@ -524,12 +524,20 @@ async def steps_of(runtime: Runtime, run_id: str) -> Steps | None:
 
 
 async def _calls_logged(log: Any, run_id: str, tenant: str) -> Steps:
-    """A run's tool calls as its event log keeps them: each call's tool, arguments, how its
-    result ended (a call the run's end cut short: not completed) and the start of its output
-    (the result event's: ``events.preview``), in the order the calls started, with what a
+    """A run's tool calls as its event log keeps them (:func:`logged_steps`), with what a
     person decided of them."""
+    entries = [entry async for entry in log.stream_events(run_id, after=0, tenant=tenant)]
+    steps = logged_steps(entries)
+    return _as_said(_decided(steps, await _decisions(log, run_id, tenant)))
+
+
+def logged_steps(entries: Sequence[Any]) -> list[_Step]:
+    """The tool calls of a run's event log ``entries`` (all of it, or its start): each call's
+    tool, arguments, how its result ended (``None``: no result logged — a call the run's end
+    cut short, or one past the entries) and the start of its output (the result event's:
+    ``events.preview``), in the order the calls started."""
     calls: dict[str, dict[str, Any]] = {}
-    async for entry in log.stream_events(run_id, after=0, tenant=tenant):
+    for entry in entries:
         event = entry.event
         data = event.data
         if event.type is RunEventType.TOOL_CALL_START:
@@ -541,7 +549,7 @@ async def _calls_logged(log: Any, run_id: str, tenant: str) -> Steps:
             calls[event.tool_call_id]["status"] = status
             calls[event.tool_call_id]["returned"] = _returned(status, data.get("output"))
             calls[event.tool_call_id]["fetched"] = event.timestamp
-    steps = [
+    return [
         _Step(
             str(c["tool"]),
             c["args"],
@@ -551,7 +559,6 @@ async def _calls_logged(log: Any, run_id: str, tenant: str) -> Steps:
         )
         for c in calls.values()
     ]
-    return _as_said(_decided(steps, await _decisions(log, run_id, tenant)))
 
 
 def _ended_as(result: Mapping[str, Any], call: Mapping[str, Any]) -> Any:

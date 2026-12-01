@@ -5,6 +5,20 @@ tested with are in [docs/versioning.md](docs/versioning.md).
 
 ## 0.7.0 — any provider: one route strategy, an auth strategy, a model's profile (unreleased)
 
+### Changed: `list_runs` says what each run did, from the run store alone
+
+Memory is off in the deployment that asks this, so "did my refund go through, what did it say,
+what did it cost, who approved it?" must be answered from the run store. `list_runs` gave a
+run's facts only and kept what it said for memory. It now says, of each of the user's runs it
+lists (`own_runs.details`): the start of an ended run's `answer` (its record's output, 400
+characters at most); what it was `asked`, up to 500 characters; each approval of its calls a
+person answered (`approvals`: tool, decision, by whom, when; every one the store keeps, not
+only the last); and, where the store keeps runs' event logs (agent-runs), an ended run's
+`steps_taken` in order with how each ended and what it `spent` (tokens and cost, from its
+`RUN_FINISHED`). The log is read once per run, from its start, at most 500 events; a longer
+log says what was not read instead of a guess. Nothing new is stored; an in-process store says
+no steps or spend. A background task now says what it found, still not what it was asked.
+
 ### Fixed: `list_runs` and `list_schedules` say a time to the second
 
 `list_runs` said when a run `started`, was `last_active` and `ended` to the minute, so on a

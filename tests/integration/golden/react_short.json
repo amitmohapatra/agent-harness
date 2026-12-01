@@ -41,7 +41,7 @@
       },
       {
         "function": {
-          "description": "The user's runs in any of their chats and how each stands (running, waiting and on what, done, failed and why); not what was said in them.",
+          "description": "The user's runs in any of their chats and how each stands (running, waiting and on what, done, failed and why), with the start of each one's answer, its steps, what it spent and who approved what, from the run store.",
           "name": "list_runs",
           "parameters": {
             "properties": {
@@ -395,7 +395,7 @@
       },
       {
         "function": {
-          "description": "The user's runs in any of their chats and how each stands (running, waiting and on what, done, failed and why); not what was said in them.",
+          "description": "The user's runs in any of their chats and how each stands (running, waiting and on what, done, failed and why), with the start of each one's answer, its steps, what it spent and who approved what, from the run store.",
           "name": "list_runs",
           "parameters": {
             "properties": {
