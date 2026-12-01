@@ -227,6 +227,7 @@ async def test_a_background_sub_agents_call_is_governed_in_its_own_run(
         assert named["background"] is True and named["run_id"] == child.run_id
         done = await agent.resume(second.interrupt.interrupt_id, "approve", reviewer="u1")
         assert done.status is RunStatus.SUCCESS and done.answer == "and now?", done.error
+        await until(lambda: recorded(tmp_path).get("background"))  # written once it has it
         assert recorded(tmp_path)["background"] == [
             {"task": recorded(tmp_path)["background"][0]["task"], "answer": "approve_once"}
         ]
@@ -844,6 +845,8 @@ async def test_a_background_sub_agents_call_a_person_rejects_is_refused(
         assert second.interrupt is not None
         done = await agent.resume(second.interrupt.interrupt_id, "reject", reviewer="u1")
         assert done.status is RunStatus.SUCCESS, done.error
+        # the stand-in writes the answer it was given once it has it, after the harness's reply
+        await until(lambda: recorded(tmp_path).get("background"))
         assert recorded(tmp_path)["background"][0]["answer"] == "reject"
         assert (await ended(harness, child.run_id)).status is RunStatus.SUCCESS
         assert await calls_of(memory_service, harness) == []
