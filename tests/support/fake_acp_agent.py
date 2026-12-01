@@ -19,7 +19,7 @@ runs again with the prompt's arguments — what Kimi's model does, told so:
   client's terminal capability, ``Bash`` runs in the client's terminal, and ``Write`` writes
   through the client's ``fs`` (``Read``: reads through it);
 * ``{"agent": {...}, "result": "...", "fails": false}`` a sub-agent (``Agent``, its own call
-  asking nothing; its spawn in the main agent's log; ``"runs"`` a call it makes asking nothing,
+  asking nothing; ``"streams": true`` its arguments streamed first, as a model streams them; its spawn in the main agent's log; ``"runs"`` a call it makes asking nothing,
   ``"asks": {...builtin step}`` one it asks permission for, neither showing an update — each in
   its own log as a background one's, below); ``{"swarm": {...}, "result": "..."}`` a swarm
   (``AgentSwarm``);
@@ -752,6 +752,30 @@ class FakeAgent:
             ),
         )
 
+    async def streamed(
+        self, session_id: str, call_id: str, title: str, args: dict[str, Any]
+    ) -> None:
+        """A call whose arguments the model streams, as Kimi 2.6.2 shows it: the call made of
+        the first ``tool.call.delta`` (no text yet), then an ``in_progress`` update of the text
+        so far — half the arguments, which the client takes before the rest comes — then the
+        rest; Kimi runs it with them whole (its ``rawInput``: the caller's next update)."""
+        await self.conn.session_update(
+            session_id,
+            ToolCallStart(
+                session_update="tool_call",
+                tool_call_id=call_id,
+                title=title,
+                kind="other",
+                status="pending",
+                content=[ContentToolCallContent(type="content", content=text_block(""))],
+            ),
+        )
+        text = json.dumps(args)
+        for part in (text[: len(text) // 2], text):
+            said = [ContentToolCallContent(type="content", content=text_block(part))]
+            await self.progress(session_id, call_id, status="in_progress", content=said)
+            await asyncio.sleep(0.3)  # a model streams: the client reads what came so far
+
     async def progress(self, session_id: str, call_id: str, **fields: Any) -> None:
         await self.conn.session_update(
             session_id,
@@ -1068,7 +1092,10 @@ class FakeAgent:
     async def subagent(self, session_id: str, step: dict[str, Any]) -> str:
         args = step["agent"]
         call_id = self.call_id()
-        await self.started(session_id, call_id, "Agent", args)
+        if step.get("streams"):
+            await self.streamed(session_id, call_id, "Agent", args)
+        else:
+            await self.started(session_id, call_id, "Agent", args)
         await self.progress(
             session_id, call_id, status="in_progress", title="Launching agent", raw_input=args
         )

@@ -933,6 +933,28 @@ async def test_a_foreground_sub_agents_own_call_is_recorded_once_in_its_child_ru
     assert own == [(*made, kid.run_id)]
 
 
+@pytest.mark.parametrize("background", [False, True], ids=["foreground", "background"])
+async def test_a_sub_agent_whose_arguments_stream_is_a_child_run_of_its_whole_arguments(
+    harness: Harness, tmp_path: Path, background: bool
+) -> None:
+    """A model streams an ``Agent`` call's arguments: Kimi shows the call, then ``in_progress``
+    updates of the text so far (its ``tool.call.delta``), and runs it with them whole (its
+    ``rawInput``). The sub-agent's child run is of its whole arguments — its task, the type it
+    names. Before, it was started at the first of those updates, with half of them: no task,
+    and Kimi's default type, so the free conversation set could tell no workflow it ran."""
+    look = {"description": "look", "prompt": "find tea", "subagent_type": "explore"}
+    if background:
+        step: dict[str, Any] = {"agent": {**look, "run_in_background": True}}
+        step["background"] = {"result": "found"}
+    else:
+        step = {"agent": look, "result": "found"}
+    script = [{**step, "streams": True}, {"text": "done"}]
+    done = await harness.wrap(fake(tmp_path, script), id="streamed").run("find tea", user="u1")
+    assert done.status is RunStatus.SUCCESS, done.error
+    [kid] = await children(harness, done.run_id)
+    assert (kid.input, kid.metadata["native_helper"]["name"]) == ("find tea", "explore")
+
+
 async def test_a_foreground_sub_agents_harness_tool_call_is_recorded_once(
     memory_harness: Harness, memory_service: FakeMemoryService, tmp_path: Path
 ) -> None:
