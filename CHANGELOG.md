@@ -5,6 +5,14 @@ tested with are in [docs/versioning.md](docs/versioning.md).
 
 ## 0.7.0 — any provider: one route strategy, an auth strategy, a model's profile (unreleased)
 
+### Added: `list_runs(schedule=)`, the runs one schedule fired
+
+"Show the last 5 times my report ran" had no answer but memory's: `list_runs` said which
+schedule fired a run but could not list a schedule's runs. `schedule` (a schedule's id from
+`list_schedules`) lists only the runs it fired, newest started first, each with what it did,
+read from the runs themselves (the schedule's chat, its firing's metadata): no history is
+copied into the schedule. Another user's schedule is said not to be theirs.
+
 ### Changed: `list_schedules` says what the last run did, when each was made, newest first
 
 A schedule's last run was described only while it waited or after it failed, so with memory

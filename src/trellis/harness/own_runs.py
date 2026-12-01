@@ -75,7 +75,7 @@ from trellis.harness.conversation import BACKGROUND, TASK_THREAD, text_of
 from trellis.harness.history import notification_in
 from trellis.harness.identity import run_user
 from trellis.harness.runlog import event_log
-from trellis.harness.runs import ERROR_SAID
+from trellis.harness.runs import ERROR_SAID, THREAD
 from trellis.harness.runtime import Runtime, current
 from trellis.harness.tools.base import Tool
 
@@ -144,6 +144,10 @@ MORE: Final = "Older {what} runs are not listed; a status narrows the list."
 MORE_OPEN: Final = (
     "Only runs not yet ended are listed, the newest started {page}; a status lists ended ones."
 )
+#: What a call for a schedule's runs says of a schedule that is not the user's (or not there).
+NO_SCHEDULE: Final = "No schedule {id} of yours."
+#: What a page of a schedule's runs says it leaves out.
+MORE_FIRED: Final = "Older runs of this schedule are not listed."
 #: What a call says that reached its bound.
 LOOKED_SAID: Final = "Only your {count} newest runs were looked at: an older one may be left out."
 
@@ -156,6 +160,10 @@ SPEC: Final = ToolSpec(
         "type": "object",
         "properties": {
             "status": {"type": "string", "enum": list(STATUSES)},
+            "schedule": {
+                "type": "string",
+                "description": "A schedule's id (list_schedules): only the runs it fired.",
+            },
         },
         "required": [],
     },
@@ -172,15 +180,15 @@ def runs_tools() -> list[Tool]:
 async def _list_runs(args: dict[str, Any]) -> Any:
     runtime = current()
     assert runtime is not None  # the bridge runs a tool inside a run
-    status = args.get("status") or None
+    status, schedule_id = args.get("status") or None, args.get("schedule") or None
     if status is not None and status not in STATUSES:
         return f"status is one of {', '.join(STATUSES)}, not {status!r}."
     reader = _Reader(runtime)
-    if status is None:
-        await reader.everything()
-    else:
-        for each in STATUSES[status]:
-            await reader.listed(each, keep=PAGE + 1)
+    if schedule_id is not None:
+        reader.fired = await _fired_by(runtime, str(schedule_id))
+        if reader.fired is None:
+            return NO_SCHEDULE.format(id=schedule_id)
+    await reader.read(status)
     if not reader.found:
         none = NONE_SO.format(status=status) if status else NO_RUNS
         return f"{none} {_looked()}" if reader.bounded else none
@@ -226,6 +234,8 @@ class _Reader:
     open_whole: bool = False
     #: how many of ``found`` the open listings found (with no status asked), ahead of the rest
     opened: int = 0
+    #: the schedule whose fired runs alone are wanted (``list_runs(schedule=)``)
+    fired: _Fired | None = None
 
     def page(self, status: str | None) -> tuple[list[RunRecord], str | None]:
         """The runs said, newest started first — the open ones (the newest started
@@ -238,8 +248,18 @@ class _Reader:
         if len(opened) >= PAGE:  # the open ones fill the page: no ended run was read
             return page, MORE_OPEN.format(page=PAGE)
         if len(ended) > room:
-            return page, MORE.format(what=status or "ended")
+            return page, MORE_FIRED if self.fired else MORE.format(what=status or "ended")
         return page, _looked() if self.bounded else None
+
+    async def read(self, status: str | None) -> None:
+        """The runs the call says: with no ``status``, :meth:`everything`; with one, its own
+        statuses' newest started; of a schedule (``fired``), its runs of any status or of the
+        one asked, newest started."""
+        if status is None and self.fired is None:
+            await self.everything()
+            return
+        for each in STATUSES[status] if status else (None,):
+            await self.listed(each, keep=PAGE + 1)
 
     async def everything(self) -> None:
         """Every open run, then the newest started ended ones the page has room for, and one
@@ -259,7 +279,8 @@ class _Reader:
         (:func:`_listings`), newest started first, at most ``keep`` of each (``None``: all);
         ``ended``: only ended ones. None is started once the call's reads are spent
         (``bounded`` says so already)."""
-        for agent_id, top_level in _listings(self.runtime):
+        listings = _listings(self.runtime) if self.fired is None else [(self.fired.agent, True)]
+        for agent_id, top_level in listings:
             if self.left == 0:
                 return
             await self._listed(status, agent_id, top_level, keep=keep, ended=ended)
@@ -282,6 +303,7 @@ class _Reader:
             agent_id=agent_id,
             user=runtime.user,
             top_level=top_level,
+            thread_id=None if self.fired is None else self.fired.thread,
             limit=LOOKED,
             tenant=runtime.tenant,
             max_pages=LOOK_PAGES,
@@ -296,7 +318,7 @@ class _Reader:
             self.left -= 1
             self.seen.add(summary.run_id)
             record = await runs.get(summary.run_id, tenant=runtime.tenant)
-            if record is not None and _whose(runtime, record):
+            if record is not None and _whose(runtime, record, self.fired):
                 self.found.append(record)
                 kept += 1
             if self.left == 0:
@@ -328,16 +350,43 @@ def _listings(runtime: Runtime) -> list[tuple[str, bool]]:
     return [(agent.id, True), *((helper, False) for helper in agent.background_agents)]
 
 
-def _whose(runtime: Runtime, record: RunRecord) -> bool:
+def _whose(runtime: Runtime, record: RunRecord, fired: _Fired | None = None) -> bool:
     """Whether ``record`` is the asking user's, of their tenant (``identity.run_user``: whom the
     listing asked the store for, checked again), and a run of this agent no other run started,
-    or a background task it started (:func:`_task`)."""
+    or a background task it started (:func:`_task`) — or, for a schedule's runs (``fired``),
+    a top-level run of its agent that it fired (the fire's metadata names it)."""
+    if record.tenant_id != runtime.tenant or run_user(record) != runtime.user:
+        return False
+    if fired is not None:
+        return (
+            record.agent_id == fired.agent
+            and record.parent_run_id is None
+            and record.metadata.get(SCHEDULE_ID) == fired.schedule_id
+        )
     own = record.agent_id == runtime.agent.id and record.parent_run_id is None
-    return (
-        record.tenant_id == runtime.tenant
-        and run_user(record) == runtime.user
-        and (own or _task(runtime, record) is not None)
-    )
+    return own or _task(runtime, record) is not None
+
+
+@dataclass(frozen=True)
+class _Fired:
+    """A schedule of the user's whose fired runs are listed: its id, the agent it runs (the
+    chat agent, or one its sub-agents run as) and the chat its runs are fired into."""
+
+    schedule_id: str
+    agent: str
+    thread: str | None
+
+
+async def _fired_by(runtime: Runtime, schedule_id: str) -> _Fired | None:
+    """The schedule ``schedule_id`` when it is the user's, of their tenant, and set for this
+    agent or an agent its sub-agents run as (``Agent.background_agents``, as
+    ``list_schedules`` lists them); else ``None``: nothing of it is listed."""
+    found = await runtime.agent.harness.runs.schedules.get(schedule_id, tenant=runtime.tenant)
+    agents = (runtime.agent.id, *runtime.agent.background_agents)
+    if found is None or found.on_behalf_of != runtime.user or found.agent_id not in agents:
+        return None
+    thread = found.metadata.get(THREAD)
+    return _Fired(schedule_id, found.agent_id, thread if isinstance(thread, str) else None)
 
 
 def _task(runtime: Runtime, record: RunRecord) -> Mapping[str, Any] | None:

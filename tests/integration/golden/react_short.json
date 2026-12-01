@@ -45,6 +45,10 @@
           "name": "list_runs",
           "parameters": {
             "properties": {
+              "schedule": {
+                "description": "A schedule's id (list_schedules): only the runs it fired.",
+                "type": "string"
+              },
               "status": {
                 "enum": [
                   "running",
@@ -399,6 +403,10 @@
           "name": "list_runs",
           "parameters": {
             "properties": {
+              "schedule": {
+                "description": "A schedule's id (list_schedules): only the runs it fired.",
+                "type": "string"
+              },
               "status": {
                 "enum": [
                   "running",
