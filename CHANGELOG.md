@@ -5,6 +5,16 @@ tested with are in [docs/versioning.md](docs/versioning.md).
 
 ## 0.7.0 — any provider: one route strategy, an auth strategy, a model's profile (unreleased)
 
+### Fixed: a background task's update tells the model who asked the question it hands an answer to
+
+When a person answered a background task's question in the chat, the model was told, under
+the update's own first line "This is not a message from the user", that "the user answered the
+subagent's question". The model had never seen that question (the harness shows it to the
+person directly), so on a real model it said it had asked nothing, took the approval for a
+fake and cancelled the task, which had already finished. The update now says the harness asked
+the user in this chat, that the model did not see the question, and that this is the user's
+real answer, handed to the task.
+
 ### Fixed: a schedule a chat's sub-agent made for the user is listed and changed in the chat
 
 A `ReAct` sub-agent's background task that called `schedule_task`, the person confirming it in

@@ -967,6 +967,11 @@ async def test_b2_the_turn_that_handed_the_answer_on_tells_its_model_so(harness:
     assert task.thread_id in note
     assert "Approve credit? credit is irreversible." in note and '"answer": "approve"' in note
     assert "reviewer" not in note
+    # who asked, and why the model never saw the question: the harness asked the person in this
+    # chat, so the update that is not the user's message still tells of their real answer
+    # (seen on a real model: told only "The user answered", it said it had asked nothing,
+    # took the approval for a fake and cancelled the task)
+    assert "the harness asked the user" in note and "you did not see it" in note
     assert notes.index(note) == len(notes) - 1  # after the notification that it waited
     refund.paid.set()
     await until(lambda: _final(harness, task.run_id))

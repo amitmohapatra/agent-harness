@@ -129,9 +129,11 @@ NEXT: Final[Mapping[str, str]] = {
     "whether to start it again, or tell the user.",
     "waiting": "The subagent waits for the user: its question is asked in this chat, and you "
     "can't answer or approve it for them. Keep working; once they answer, it goes on.",
-    HANDED_STEP: "The user answered the subagent's question in this chat, and their answer was "
-    "handed to the task: it goes on with it. Nothing needs passing on; don't send the answer "
-    "with `update_async_task`. Use `check_async_task` to see how it goes, or wait for its result.",
+    HANDED_STEP: "This update is not the user's message, but it tells of their real answer: the "
+    "harness asked the user the subagent's question in this chat (you did not see it: it was "
+    "shown to them directly), and their answer was handed to the task, which goes on with it. "
+    "Nothing needs passing on; don't send the answer with `update_async_task`. Use "
+    "`check_async_task` to see how it goes, or wait for its result.",
 }
 #: :data:`NEXT` in a run nobody reads (``Runtime.attended``: no front end), which asks nothing:
 #: a task's question is not asked there.
