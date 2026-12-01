@@ -305,6 +305,32 @@ async def test_an_attempt_that_pauses_keeps_what_comes_after_and_ends_its_reques
     await ended(session, found, store)
 
 
+async def test_what_an_attempt_closed_left_unread_waits_for_the_next() -> None:
+    """An attempt closed with the subagent's messages still in its queue (unread, its run
+    cancelled or left): they are kept, in order, for the attempt that follows, never lost."""
+    session, found, store = await background()
+    store.records["child"] = SimpleNamespace(final=False)
+    turn = turn_of(found.agent, "child")
+    attempt = found.served(turn)
+    first, second = reply("one", None, None), reply("two", None, None)
+    turn.queue.put_nowait(first)
+    assert await anext(attempt) is first
+    turn.queue.put_nowait(NUDGE)
+    turn.queue.put_nowait(second)
+    await attempt.aclose()  # left with the nudge and a message unread
+    assert found._backlog == [second] and found.turn is None
+    await ended(session, found, store)
+
+
+async def test_a_message_that_comes_once_the_run_is_over_is_nobodys() -> None:
+    """The subagent's message that comes once its run ended (its task being stopped) is
+    neither kept nor charged: no attempt of that run follows."""
+    session, found, store = await background()
+    await ended(session, found, store)
+    found.took(reply("late", {"input_tokens": 10, "output_tokens": 2}, "msg_late"))
+    assert found._backlog == [] and found.unbilled == 0 and found.said != "late"
+
+
 async def test_an_attempt_left_with_a_request_under_way_ends_it_first() -> None:
     """An attempt closed while it is served (its run cancelled) cancels the requests under
     way and waits for them before it ends."""
