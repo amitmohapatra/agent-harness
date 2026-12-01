@@ -5,7 +5,9 @@ built-in tools every adapter gets while the run store can schedule (off: ``witho
 * ``schedule_task(task, when, condition=None, once=False, in_minutes=None, timezone=None)``:
   ``when`` is a 5-field cron the model writes, checked with ``croniter`` (agent-runs' own);
   ``list_schedules()``; ``update_schedule(id, ...)``; ``cancel_schedule(id)``. Each user sees
-  and changes only their own (the run's user and tenant), and only those set in chat.
+  and changes only their own (the run's user and tenant), and only those set in chat, with
+  this agent or one of its sub-agents: one a sub-agent made for them, in the background or the
+  foreground, is theirs in the chat too, and its fires still run the sub-agent (:func:`_agents`).
 * A fired run is the same agent, the same user and the same thread: the schedule's metadata
   names the thread (agent-runs fires the run into it), so its reply is in that chat's history.
   It takes the agent's own ``run_timeout`` and budget, and its writes go through the same
@@ -1440,18 +1442,32 @@ def _refused(when: str, min_interval: float) -> str | None:
 
 
 async def _mine(runtime: Runtime) -> list[Schedule]:
-    """The run's user's schedules set in chat with this agent, newest first."""
-    store, found, cursor = runtime.agent.harness.runs.schedules, [], None
-    while True:
-        page = await store.list(
-            agent_id=runtime.agent.id,
-            on_behalf_of=runtime.user,
-            cursor=cursor,
-            tenant=runtime.tenant,
-        )
-        found += [s for s in page.items if _theirs(runtime, s)]
-        if (cursor := page.next_cursor) is None:
-            return found
+    """The run's user's schedules set in chat with this agent or one of its sub-agents
+    (:func:`_agents`), by agent, each one's newest first: the store filters one agent a
+    listing, so one listing each, every page of it."""
+    store, found = runtime.agent.harness.runs.schedules, []
+    for agent_id in _agents(runtime):
+        cursor = None
+        while True:
+            page = await store.list(
+                agent_id=agent_id, on_behalf_of=runtime.user, cursor=cursor, tenant=runtime.tenant
+            )
+            found += [s for s in page.items if _theirs(runtime, s)]
+            if (cursor := page.next_cursor) is None:
+                break
+    return found
+
+
+def _agents(runtime: Runtime) -> list[str]:
+    """The agents whose schedules set in chat are the run's user's in this agent's chat: the
+    agent, and the agents its sub-agents run as (``Agent.background_agents``) — a task in the
+    background, and a wrapped sub-agent's call in the foreground, whose child run is that
+    agent's (a Deep Agents sub-agent called in the foreground works in the agent's own run).
+    Such a schedule stays its sub-agent's: its fires run the sub-agent. Bounded: the sub-agents
+    are what the agent was built with (``ReAct(subagents=)``), none added by a user or a run,
+    so a call lists the store once per agent of them and once for its own."""
+    agent = runtime.agent
+    return [agent.id, *agent.background_agents]
 
 
 async def _own(runtime: Runtime, schedule_id: str) -> Schedule | None:
@@ -1462,7 +1478,7 @@ async def _own(runtime: Runtime, schedule_id: str) -> Schedule | None:
 def _theirs(runtime: Runtime, schedule: Schedule) -> bool:
     return (
         schedule.on_behalf_of == runtime.user
-        and schedule.agent_id == runtime.agent.id
+        and schedule.agent_id in _agents(runtime)
         and isinstance(schedule.metadata.get(TASK), dict)
     )
 
