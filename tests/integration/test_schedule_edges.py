@@ -379,6 +379,23 @@ async def test_why_the_last_run_failed_is_read_from_its_record_with_no_memory() 
         assert "last_run_error" not in await said(agent, chat, "ada", ("list_schedules", {}))
 
 
+async def test_the_last_run_is_said_to_the_second_in_its_zone_as_list_runs_says_a_time() -> None:
+    """Asked "When did my report last run?": the schedule's last run is said as ``list_runs``
+    says when a run started (``snapshots.said_at``): to the second, in the schedule's zone — so
+    the two tools' answers name one time the same way."""
+    chat = Chat()
+    async with Harness(config=Settings()) as h:
+        agent = h.wrap(chat, id="desk")
+        args = {"task": "sales", "when": "0 8 * * 1", "timezone": "Asia/Kolkata"}
+        await said(agent, chat, "ada", ("schedule_task", args))
+        ran = only(h).model_copy(
+            update={"last_fired_at": datetime(2026, 11, 2, 9, 0, 7, tzinfo=UTC)}
+        )
+        local(h)._schedules[ran.schedule_id] = ran
+        listed = await said(agent, chat, "ada", ("list_schedules", {}))
+    assert '"last_run": "Mon 2026-11-02 14:30:07 Asia/Kolkata"' in listed, listed
+
+
 async def test_a_last_run_the_store_no_longer_keeps_says_nothing_of_it() -> None:
     """A run store keeps a few finished runs (``keep_finished``): once the schedule's last run
     is gone from it, list_schedules lists the schedule saying nothing of that run, no error."""

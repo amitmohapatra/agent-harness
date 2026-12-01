@@ -136,7 +136,7 @@ def _texts(body: dict[str, Any]) -> list[Any]:
 
 
 def _undated(text: str) -> str:
-    return re.sub(r"\d{2}:\d{2}( UTC)?", "HH:MM", text)
+    return re.sub(r"\d{2}:\d{2}(:\d{2})?( UTC)?", "HH:MM", text)
 
 
 async def test_openai_agents_is_offered_the_same_words(harness: Harness) -> None:

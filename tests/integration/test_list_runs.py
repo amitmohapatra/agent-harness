@@ -796,6 +796,19 @@ async def counted_call(
     return await own_runs._list_runs({"status": status} if status else {})
 
 
+async def test_runs_started_in_the_same_minute_say_when_to_the_second(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """On a real model three workflows started in one minute all read "22:17": their order
+    showed only in the list's place. Two runs a second apart say when each started and ended
+    to the second, in the user's zone as the harness says a time (``snapshots.said_at``)."""
+    said = await counted_call(monkeypatch, Counted(ended=2), None)
+    assert [(r["started"], r["ended"]) for r in said["runs"]] == [
+        ("Sun 2026-11-01 00:00:01 UTC", "Sun 2026-11-01 00:00:01 UTC"),
+        ("Sun 2026-11-01 00:00:00 UTC", "Sun 2026-11-01 00:00:00 UTC"),
+    ], said
+
+
 #: (the store, the status asked) -> (pages, runs read, runs said, the bound said)
 READS = [
     pytest.param({"ended": 5_000}, None, (4, 11, 10, False), id="none-open-5000-mine"),
