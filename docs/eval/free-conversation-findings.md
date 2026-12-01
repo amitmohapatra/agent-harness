@@ -1488,3 +1488,18 @@ offered); every fix with a test that failed first, scripted, no model call.
   on either OpenAI cell; ReAct had 85% of its long chat's input cached). The steps list of
   earlier turns in the instructions is about 2,600 of those tokens at turn 59, as on every
   memory-off cell. The remedy is the run's cap, or a compacting session of the developer's.
+- **Fault of the set, fixed (1 Dec, the Claude and Kimi cells of the haiku4 run): a real CLI's
+  cell read as offered no tool.** `freeconv._cli_offered` read what a CLI cell was offered only
+  from the scripted Claude CLI's `record.json`; the real Claude Code and Kimi Code CLIs write
+  none and their requests are not captured, so the cell was "offered" nothing and its
+  workflow turns were judged by the memory rule ("memory off, it names ['ORD-4513',
+  'SKU-5463']"; "missing ['RC-1265']"). The set now reads, after the requests and the scripted
+  record, the tools the harness offered the cell's runs (`complex.Trace.offered`: each run's
+  harness tools and its framework's own, as narrowed), through one helper at all nine sites
+  (`freeconv.offered_to`). Re-judged: Claude's "what is running?" passes; its two "previous
+  workflow" turns name the margin report as the last and say it finished, then the other two:
+  read by hand (right). Kimi's "what is running?" names only the refund (its `list_runs` call
+  read the margin report ended) and passes if the margin report had ended by the answer, which
+  the row does not keep (the store's second reading); its first "previous workflow" turn
+  names the refund first (all three "started 07:03": list_runs to the minute) and fails; its
+  second is read by hand (right).

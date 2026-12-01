@@ -3962,10 +3962,18 @@ class Trace(Hooks):
         self.folders: dict[str, tuple[Any, str]] = {}
         #: the memory context each run (by id) was given (``Runtime.pushed_context``)
         self.pushed: dict[str, str] = {}
+        #: the tools the harness offered each run's model (by id): its harness tools (the
+        #: built-in ones too: ``list_runs``, the schedule tools) and its framework's own, as
+        #: narrowed (``Runtime.offers``) — what a CLI was offered, whose requests are not seen
+        self.offered: dict[str, set[str]] = {}
 
     async def on_run_start(self, run: Any) -> None:
         if run.task:  # the user's message: a later turn may cite its figures
             self.told.setdefault(run.thread, []).append(str(run.task))
+        offers = getattr(run, "offers", None)
+        if offers is not None:  # a harness's run (not a stand-in's): each attempt's tools
+            offered = self.offered.setdefault(run.run_id, set())
+            offered.update(n for n in (*run.toolbox, *run.native) if offers(n))
         events = getattr(run, "events", None)
         if events is not None and hasattr(events, "listen"):
             # a watcher (``listen``), not the run's log: a log sink is closed at every
