@@ -5,6 +5,15 @@ tested with are in [docs/versioning.md](docs/versioning.md).
 
 ## 0.7.0 — any provider: one route strategy, an auth strategy, a model's profile (unreleased)
 
+### Fixed: Claude: a background task that ends during a user's turn is told in the chat
+
+A background subagent's end is told by a turn of the chat's own, from what Claude says in the
+turn Claude Code runs for that end. When the task ended while a user's turn was being
+answered (on a real model: the refund task, ending in the turn that took its approval), its run
+ended with that user turn's result, before Claude Code's own turn for the task had run, so what
+Claude said there reached nobody and the chat was never told. The run now ends with the result
+of Claude Code's own turn for its end (waiting 30 s at most), and the chat is told.
+
 ### Added: `list_runs(schedule=)`, the runs one schedule fired
 
 "Show the last 5 times my report ran" had no answer but memory's: `list_runs` said which

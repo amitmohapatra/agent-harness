@@ -1677,6 +1677,64 @@ async def test_a_background_subagents_harness_tool_asks_a_person_and_runs_once(
     assert called == {"result": "refunded o9", "ok": True} and refunds == ["o9"]
 
 
+async def test_a_background_task_approved_in_a_turn_that_ends_after_it_is_told_by_its_own_turn(
+    harness: Harness, tmp_path: Path
+) -> None:
+    """The haiku4 run's refund (Claude, background stage): the task's call waits for a person,
+    a chat turn takes the approval, and the task ends once that turn is over. Its end is told
+    as an idle task's is, in a turn of the chat's own — as the restock and margin tasks were;
+    the refund's never was."""
+    refunds.clear()
+    scripts = [[BACKGROUND, {"text": "started it"}], [{"text": "ok"}]]
+    agent = arm(harness.wrap(options(tmp_path, scripts), id="bg-told"), [refund])
+    first = await agent.run("research the market", user="u1", thread="t1")
+    child = await child_of(harness, first.run_id)
+    step = {"tool": "refund", "args": {"order": "o9"}}
+    (tmp_path / "tasks" / "t1.call").write_text(json.dumps(step))
+    await when(harness, child.run_id, RunStatus.PAUSED)
+    turn = await agent.run("is anything waiting for me?", user="u1", thread="t1")
+    assert turn.status is RunStatus.PAUSED and turn.interrupt is not None
+    done = await agent.resume(turn.interrupt.interrupt_id, "approve", reviewer="u1")
+    assert done.answer == "ok"
+    await until((tmp_path / "tasks" / "t1.called").exists)
+    (tmp_path / "tasks" / "t1.done").write_text("refunded o9: case closed")
+    ended = await when(harness, child.run_id, RunStatus.SUCCESS)
+    assert ended.output == "refunded o9: case closed"
+    [told] = await chats_own_turns(harness)
+    assert told.status is RunStatus.SUCCESS, told.error
+    assert told.output == "Noted: refunded o9: case closed", told.output
+    assert told.metadata[CHATS_OWN]["run_id"] == child.run_id
+
+
+async def test_a_background_task_that_ends_while_its_approvals_turn_still_runs_is_told(
+    harness: Harness, tmp_path: Path
+) -> None:
+    """The refund again, its task ending while the turn that took its approval is still being
+    answered (the turn's model step is slow): the turn's answer does not tell it, so a turn of
+    the chat's own does, once that turn is over."""
+    refunds.clear()
+    scripts = [[BACKGROUND, {"text": "started it"}], [{"stall": 1.0}, {"text": "ok"}]]
+    agent = arm(harness.wrap(options(tmp_path, scripts), id="bg-during"), [refund])
+    first = await agent.run("research the market", user="u1", thread="t1")
+    child = await child_of(harness, first.run_id)
+    step = {"tool": "refund", "args": {"order": "o9"}}
+    (tmp_path / "tasks" / "t1.call").write_text(json.dumps(step))
+    await when(harness, child.run_id, RunStatus.PAUSED)
+    turn = await agent.run("is anything waiting for me?", user="u1", thread="t1")
+    assert turn.status is RunStatus.PAUSED and turn.interrupt is not None
+    # its end is read once its call is answered: during the turn the approval resumes
+    (tmp_path / "tasks" / "t1.done").write_text("refunded o9: case closed")
+    resumed = asyncio.create_task(
+        agent.resume(turn.interrupt.interrupt_id, "approve", reviewer="u1")
+    )
+    assert (await resumed).answer == "ok"
+    ended = await when(harness, child.run_id, RunStatus.SUCCESS)
+    assert ended.output == "refunded o9: case closed"
+    [told] = await chats_own_turns(harness)
+    assert told.status is RunStatus.SUCCESS, told.error
+    assert told.output == "Noted: refunded o9: case closed", told.output
+
+
 async def test_one_background_subagent_waiting_for_a_person_holds_up_no_other(
     harness: Harness, tmp_path: Path
 ) -> None:
