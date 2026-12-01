@@ -27,8 +27,8 @@ never from a guess about the question's words (``Agent.chats_said``, under :data
   conversation and the steps behind its answers itself.
 
 The facts are data (:func:`facts`, :class:`Facts`); :func:`said` renders them as the run's
-context says them today. Times are said to the minute in the user's zone
-(``snapshots.said_at``), as schedules say them.
+context says them today. Times are said to the second in the user's zone
+(``snapshots.said_at``), as the harness's other tools say them.
 """
 
 from __future__ import annotations

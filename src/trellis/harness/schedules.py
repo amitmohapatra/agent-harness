@@ -1591,9 +1591,8 @@ def _history(schedule: Schedule) -> dict[str, Any]:
     said: dict[str, Any] = {}
     if (ends := getattr(schedule, "end_at", None)) is not None:
         said["ends"] = _ends_said(ends, schedule.timezone)
-    if (at := schedule.last_fired_at) is not None:
-        local = at.astimezone(ZoneInfo(zone_of(schedule.timezone) or "UTC"))
-        said["last_run"] = f"{local:%a} {local.day} {local:%b}, {local:%H:%M} ({schedule.timezone})"
+    if (at := schedule.last_fired_at) is not None:  # as list_runs says when a run started
+        said["last_run"] = snapshots.said_at(at, zone_of(schedule.timezone))
     else:  # said, not left out: "when did it last run?" of one that never has is "not yet"
         said["last_run"] = NOT_RUN
     if failures := int(schedule.metadata.get(FAILURES) or 0):

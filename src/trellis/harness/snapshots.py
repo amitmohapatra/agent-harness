@@ -100,10 +100,13 @@ def said(when: datetime, zone: str | None, *, hour: bool = False) -> str:
 
 
 def said_at(when: datetime, zone: str | None) -> str:
-    """When something was said, as a model reads it: the day and the minute in the user's
-    ``zone``, named, or in UTC (``chats``: when a message of a conversation was said)."""
+    """When something happened, as a model reads it: the day and the second in the user's
+    ``zone``, named, or in UTC — the one way the harness's tools say it (``chats``: when a
+    message was said; ``list_runs``: when a run started and ended; ``list_schedules``: its last
+    run). To the second: runs started in one minute say their order, as memory's own times
+    do (a message's ``said_at``)."""
     local = when.astimezone(ZoneInfo(zone or "UTC"))
-    return f"{local:%a %Y-%m-%d %H:%M} {zone or 'UTC'}"
+    return f"{local:%a %Y-%m-%d %H:%M:%S} {zone or 'UTC'}"
 
 
 def today(runtime: Any) -> str:

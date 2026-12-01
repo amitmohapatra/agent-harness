@@ -5,6 +5,17 @@ tested with are in [docs/versioning.md](docs/versioning.md).
 
 ## 0.7.0 — any provider: one route strategy, an auth strategy, a model's profile (unreleased)
 
+### Fixed: `list_runs` and `list_schedules` say a time to the second
+
+`list_runs` said when a run `started`, was `last_active` and `ended` to the minute, so on a
+real model three workflows started in the same minute all read "22:17" and their order showed
+only in the list's place. `list_schedules` said a schedule's `last_run` in a form of its own,
+also to the minute ("Mon 2 Nov, 14:30 (Asia/Kolkata)"). The harness says a time one way
+(`snapshots.said_at`), now to the second in the user's zone, as memory's own times are:
+`list_runs` says `Sun 2026-11-01 22:17:05 Europe/London`, `list_schedules` its `last_run` the
+same way in the schedule's zone, and a chat's earlier turns in the run's context are timed the
+same way.
+
 ### Fixed: a background task's update tells the model who asked the question it hands an answer to
 
 When a person answered a background task's question in the chat, the model was told, under
