@@ -6,6 +6,7 @@ delivered; a condition that still holds is reported once."""
 
 from __future__ import annotations
 
+import asyncio
 import json
 import re
 from collections import deque
@@ -1741,6 +1742,21 @@ async def test_a_schedule_a_sub_agent_made_for_the_user_is_theirs_in_the_chat(
     def answers(messages: list[BaseMessage]) -> str:
         return str(next(m for m in reversed(messages) if isinstance(m, ToolMessage)).content)
 
+    # a Deep Agents task ending while the turn that started it still works hands that turn its
+    # update at the turn's next model step, which then takes the chat's next scripted replies
+    # (``list_schedules`` and its answer; "my schedules?" got the cancel's): its model works
+    # only once that turn is over, and the chat goes on once the task's run has ended
+    opened = asyncio.Event()
+
+    class Gated(Model):
+        async def _agenerate(self, *args: Any, **kwargs: Any) -> Any:
+            await opened.wait()
+            return await super()._agenerate(*args, **kwargs)
+
+    async def ended() -> bool:
+        found = [await h.runs.get(s.run_id) async for s in h.runs.iterate(agent_id=owner)]
+        return bool(found) and all(r is not None and r.final for r in found)
+
     start = ("start_async_task", {"description": "margins", "subagent_type": "margin"})
     first = [("margin", {"message": "margins"}) if "foreground" in kind else start, "On it."]
     others, own = ("cancel_schedule", {}), ("cancel_schedule", {})  # the ids, once made
@@ -1749,14 +1765,16 @@ async def test_a_schedule_a_sub_agent_made_for_the_user_is_theirs_in_the_chat(
         "name": "margin",
         "description": "Works on the margin report.",
         "system_prompt": "You work on margins.",
-        "model": Model(turns=[("schedule_task", MARGINS), "Scheduled."]),
+        "model": Gated(turns=[("schedule_task", MARGINS), "Scheduled."]),
     }
     async with Harness(config=Settings()) as h:
         sub = native if "Deep Agents" in kind else h.wrap(margins, id="margin")
         agent = h.wrap(ReAct("You help.", model, subagents=[sub]), id="chat")
         made = await chatted(agent, "work on the margins", thread=THREAD)
         assert made.status is RunStatus.SUCCESS, made.error
+        opened.set()
         await until(lambda: any(s.agent_id == owner for s in local(h)._schedules.values()))
+        await until(ended)
         [schedule] = local(h)._schedules.values()
         assert (schedule.agent_id, schedule.on_behalf_of) == (owner, "ada")
         [bobs] = await seeded(h, owner, {"task": "bob's", "when": "0 9 * * *"}, user="bob")
