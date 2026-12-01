@@ -25,8 +25,9 @@ SRC = Path(__file__).resolve().parents[2] / "src" / "trellis"
 MAX_COMPLEXITY = 34
 #: the current longest function, in lines
 MAX_FUNCTION_LINES = 198
-#: how many functions may exceed a complexity of 15
-MAX_OVER_15 = 63
+#: how many functions may exceed a complexity of 15 (62 since ``ACPSession._logged`` left a
+#: background sub-agent's lines to its run, 2026-12-01)
+MAX_OVER_15 = 62
 #: the mean (4.1114 today: the spend saves of a worker's run, the one answer rule, a graph's
 #: harness tools, and the hold, event-log and turn-order fixes for load, 2026-11-19; then the
 #: schedule settings, end dates, limits said with their numbers, pause reasons, the model's
