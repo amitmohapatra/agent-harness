@@ -558,6 +558,22 @@ def test_a_turns_own_files_are_those_its_users_earlier_turns_kept_in_any_chat() 
     assert fc.own_files(steps, kept[:1]) == [()]  # a chat cut short: its turns that ran
 
 
+def test_the_item_the_elicitation_turn_moves_is_a_product_its_message_names() -> None:
+    """The turn's message, "Move some <item> to the shop floor", must name what the ledger's
+    transfer moves, so that the one value missing is the warehouse, which the server asks the
+    person for. A unit
+    of handling (pallets, crates, drums) reads as how much of an unnamed product, and a model
+    asks which product instead (a real model, on two cells: "Which item ... and how many
+    pallets?"), so the server's own question is never reached."""
+    units = {"pallets", "crates", "drums", "cases", "boxes", "cartons", "bins", "totes"}
+    w = fc.platform_world()
+    assert w.item not in units
+    elicit = fc.platform_steps(w, "react")["elicit"]
+    assert w.item in elicit.text and elicit.calls == (
+        (("ledger-transfer_stock", {"item": w.item}),),
+    )
+
+
 def test_the_long_workflow_is_24_chained_steps_whose_code_needs_every_one_once() -> None:
     lf = fc.long_flow()
     assert len(lf.steps) == 24 and len(set(lf.steps)) == 6 and lf.steps[lf.approval] == "post_count"

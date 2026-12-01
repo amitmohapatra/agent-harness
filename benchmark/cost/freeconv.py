@@ -3464,6 +3464,12 @@ def _fib(n: int) -> int:
     return a
 
 
+#: What the ledger's transfer may move: products the elicitation turn's message names (never a
+#: unit of handling, a pallet or a crate, which reads as how much of a product left unnamed);
+#: three, so the seed's draws after it are the same.
+ITEMS: Final = ("packing tape", "stretch wrap", "cable ties")
+
+
 @cache
 def platform_world(seed: int = SEED) -> PlatformWorld:
     rng = random.Random(f"{seed}-platform")
@@ -3476,7 +3482,7 @@ def platform_world(seed: int = SEED) -> PlatformWorld:
     modulus = rng.randint(1_000_003, 9_000_000)
     return PlatformWorld(
         account=code("AC"), balance=f"{rng.randint(100_000, 900_000) / 100:,.2f}",
-        item=rng.choice(("pallets", "crates", "drums")), warehouses=warehouses,
+        item=rng.choice(ITEMS), warehouses=warehouses,
         picked=rng.choice(warehouses), transfer={w: code("TR") for w in warehouses},
         fee=f"{rng.randint(20, 95) / 10:.1f}", order=code("ORD"), slots=slots,
         slot=rng.choice(slots), booked={s: code("SL") for s in slots}, doomed=code("ORD"),
@@ -3808,7 +3814,7 @@ async def run_platform(
         """How the person answers a pause (:func:`user_answer`): a slot or a warehouse picked,
         the order's cancel rejected, a question in words answered with what the turn is about
         (the item to move, else the slot)."""
-        words = (f"The {w.item}. I have no pallet count: move what the transfer moves."
+        words = (f"The {w.item}. I have no count: move what the transfer moves."
                  if name == "elicit" else w.slot)  # fmt: skip
         return user_answer(
             interrupt, picks=(w.slot, w.picked), words=words, reject={"cancel_order"}
