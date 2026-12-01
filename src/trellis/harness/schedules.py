@@ -75,7 +75,7 @@ from trellis.contracts import (
     ToolSpec,
     stable_id,
 )
-from trellis.harness import snapshots
+from trellis.harness import own_runs, snapshots
 from trellis.harness.budget import Budget
 from trellis.harness.notifications import Kind, Notification
 from trellis.harness.runs import ERROR_SAID, THREAD
@@ -1249,20 +1249,25 @@ async def _list_schedules(args: dict[str, Any]) -> Any:
     return shown
 
 
-async def _last_run(runtime: Runtime, schedule: Schedule) -> dict[str, str]:
+async def _last_run(runtime: Runtime, schedule: Schedule) -> dict[str, Any]:
     """What the schedule's last run's own record says: what it waits on while it waits on a
     person (point 29: its next tick starts no other run meanwhile), or why it failed (its
-    error, as the run store keeps it: "why did my report fail?" answered with memory off)."""
+    error, as the run store keeps it: "why did my report fail?" answered with memory off); and
+    what the store keeps of what it did, as ``list_runs`` says a run's (``own_runs.details``:
+    the start of its answer, its steps, spend and approvals)."""
     if schedule.last_run_id is None:
         return {}
     record = await runtime.agent.harness.runs.get(schedule.last_run_id, tenant=runtime.tenant)
     if record is None:
         return {}
+    said: dict[str, Any] = {}
     if record.status is RunStatus.PAUSED and record.awaiting is not None:
-        return {"waiting": f"for your answer: {record.awaiting.question}"}
-    if record.status in (RunStatus.ERROR, RunStatus.TIMEOUT) and record.error is not None:
-        return {"last_run_error": record.error.message[:ERROR_SAID]}
-    return {}
+        said["waiting"] = f"for your answer: {record.awaiting.question}"
+    elif record.status in (RunStatus.ERROR, RunStatus.TIMEOUT) and record.error is not None:
+        said["last_run_error"] = record.error.message[:ERROR_SAID]
+    if details := await own_runs.details(runtime, record):
+        said["last_run_details"] = details
+    return said
 
 
 async def _update_schedule(args: dict[str, Any]) -> Any:
@@ -1443,7 +1448,7 @@ def _refused(when: str, min_interval: float) -> str | None:
 
 async def _mine(runtime: Runtime) -> list[Schedule]:
     """The run's user's schedules set in chat with this agent or one of its sub-agents
-    (:func:`_agents`), by agent, each one's newest first: the store filters one agent a
+    (:func:`_agents`), newest made first across them all: the store filters one agent a
     listing, so one listing each, every page of it."""
     store, found = runtime.agent.harness.runs.schedules, []
     for agent_id in _agents(runtime):
@@ -1455,7 +1460,7 @@ async def _mine(runtime: Runtime) -> list[Schedule]:
             found += [s for s in page.items if _theirs(runtime, s)]
             if (cursor := page.next_cursor) is None:
                 break
-    return found
+    return sorted(found, key=lambda s: (s.created_at, s.schedule_id), reverse=True)
 
 
 def _agents(runtime: Runtime) -> list[str]:
@@ -1580,6 +1585,8 @@ def _shown(schedule: Schedule) -> dict[str, Any]:
         "condition": about.get("condition"),
         "once": once,
         "status": "active" if schedule.enabled else "paused",
+        # when it was made, as the harness says a time (to the second, in its zone)
+        "created": snapshots.said_at(schedule.created_at, zone_of(schedule.timezone)),
         **_history(schedule),
     }
 
