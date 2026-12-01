@@ -913,7 +913,8 @@ async def chat_schedules(w: World) -> None:
 async def own_runs(w: World) -> None:
     """In a new chat, the user's runs in three other chats — one at work, one waiting on an
     approval, one done — are each listed with how it stands, in every adapter (``list_runs``,
-    ``own_runs.py``), memory on or off; the done one's answer, what was said, is memory's."""
+    ``own_runs.py``), memory on or off; the done one with the start of its answer, from the run
+    store alone (memory off, nothing of a run is left to memory)."""
     agent_id = f"{w.feature.id.lower()}.{w.adapter}.{w._agents + 1}"  # the agent go() wraps
     tenant = await w.harness(0)._tenant()
     await three(w.store, tenant=tenant, agent_id=agent_id, user=USER)
@@ -922,7 +923,7 @@ async def own_runs(w: World) -> None:
         assert asked in o.text and chat in o.text, o.answer
     assert APPROVAL in o.text, o.answer
     assert all(f'"status": "{s}"' in o.text for s in ("running", "waiting", "done")), o.answer
-    assert ANSWERED not in o.text and '"open": "1 running, 1 waiting"' in o.text, o.answer
+    assert ANSWERED in o.text and '"open": "1 running, 1 waiting"' in o.text, o.answer
 
 
 async def forget_said(w: World) -> None:
