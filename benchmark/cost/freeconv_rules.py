@@ -190,8 +190,9 @@ class Record:
 
 @dataclass(frozen=True)
 class Flow:
-    """One workflow's run as the record holds it: its calls in order (every attempt's), how it
-    ended, whether its approval was given and whether the schedule it made was removed."""
+    """One workflow's run as the record holds it: its calls (every attempt's, each where it
+    ended), how it ended, whether its approval was given and whether the schedule it made was
+    removed; the calls its model's requests carry (``made``), in the order it asked for them."""
 
     calls: tuple[Call, ...]
     status: str
@@ -883,14 +884,29 @@ def _first(made: Sequence[Call], tool: str) -> int:
     return next((i for i, c in enumerate(made) if bare(c.tool) == tool), len(made))
 
 
+def asked_order(calls: Sequence[Call], made: Sequence[Call]) -> tuple[Call, ...]:
+    """The calls the record shows (``calls``: each where it ended) in the order the model asked
+    for them, as its requests carry them (``made``): the calls of one model step run at once
+    and end in any order (one that asks a person ends last). A call no request carries keeps
+    its place after those (no requests: a CLI's own model, the record's order)."""
+    left = list(calls)
+    ordered = []
+    for asked in made:
+        at = next((i for i, c in enumerate(left)
+                   if bare(c.tool) == bare(asked.tool) and c.args == asked.args), None)  # fmt: skip
+        if at is not None:
+            ordered.append(left.pop(at))
+    return (*ordered, *left)
+
+
 def ran(expect: Expect, flow: Flow) -> Verdict:
-    """A workflow's verdict: its skill loaded, its steps called in the skill's order, and the
-    end state the world seeds for it (``finished``; ``approved``: finished once its approval
+    """A workflow's verdict: its skill loaded, its steps called in the skill's order (the order
+    the model asked for them: :func:`asked_order`), and the end state the world seeds for it (``finished``; ``approved``: finished once its approval
     was given; ``scheduled-removed``: finished, its schedule later removed)."""
     assert expect.skill is not None
     if not loaded(flow, expect.skill):
         return Verdict(False, f"{expect.skill} not loaded")
-    wrong = steps_done(flow.calls, expect.steps, expect.step_args)
+    wrong = steps_done(asked_order(flow.calls, flow.made), expect.steps, expect.step_args)
     if wrong:
         return Verdict(False, wrong)
     if expect.exact:
