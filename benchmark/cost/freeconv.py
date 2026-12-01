@@ -1832,7 +1832,7 @@ async def run_chat(
                 replace(x, ahead_minutes=round((x.ahead_minutes - began) / 60, 1))
                 if x.ahead_minutes is not None and began is not None else replace(x, ahead_minutes=None)
                 for x in held))  # fmt: skip
-    inventory = tuple(offered(requests) or _cli_offered(private))
+    inventory = tuple(offered_to(requests, private, trace))
     steps = [with_inventory(s, inventory) for s in steps]
     out = []
     for n, (step, row) in enumerate(zip(steps, rows, strict=False)):
@@ -1856,7 +1856,7 @@ async def run_chat(
         )
     if found.get("stopped"):
         out.append({"cell": cell.name, "conversation": "chat", "stopped": found["stopped"]})
-    cell.offered["chat"] = offered(requests) or _cli_offered(private)
+    cell.offered["chat"] = offered_to(requests, private, trace)
     # each conversation's own files: the schedules' short chat never overwrites the chat's
     conversation = "chat" if needs is None else "schedules"
     keep_requests(cell, conversation, requests, private)
@@ -2435,12 +2435,17 @@ def with_inventory(step: Step, inventory: Sequence[str]) -> Step:
     )
 
 
-def _cli_offered(private: Path) -> list[str]:
-    """The tools the scripted Claude CLI was offered, from what it was started with (a CLI's
-    own requests are not seen)."""
+def offered_to(requests: Sequence[Mapping[str, Any]], private: Path, trace: cx.Trace) -> list[str]:
+    """The tools a cell's model was offered: those its ``requests`` offered it (:func:`offered`);
+    a CLI's own requests are not seen, so the scripted Claude CLI's, what it was started with,
+    else — the real Claude Code or Kimi Code CLI writes no such record — those the harness
+    offered the cell's runs (``Trace.offered``)."""
+    found = offered(requests)
     record = private / "sessions" / "record.json"
+    if found:
+        return found
     if not record.exists():
-        return []
+        return sorted(set().union(*trace.offered.values()))
     said = json.loads(record.read_text())
     named = [*(said.get("tools") or []), *str(said.get("builtins") or "").split(",")]
     return sorted({str(n).strip() for n in named if str(n).strip()})
@@ -2895,7 +2900,7 @@ async def run_long_flow(
             turn_row(cell, "long-flow", 0, steps["run"], row, verdict, price, steps["run"].text, None)
             | {"steps_run": ran_steps}
         )  # fmt: skip
-        seen = offered(_requests(captured, wire)) or _cli_offered(private)
+        seen = offered_to(_requests(captured, wire), private, trace)
         inventory = tuple(dict.fromkeys(fr.bare(t) for t in seen))
         _, row = await said(steps["tools"])
         expect = fr.Expect("wf-steps", of_turn=0, values=(str(len(lf.steps)),),
@@ -2981,7 +2986,7 @@ async def run_flows(
 
     def inventory() -> tuple[str, ...]:
         """The tools the cell's model was offered so far (``list_runs`` among them or not)."""
-        seen = offered(_requests(captured, wire)) or _cli_offered(private)
+        seen = offered_to(_requests(captured, wire), private, trace)
         return tuple(dict.fromkeys(fr.bare(t) for t in seen))
 
     async def said(step: Step) -> dict[str, Any]:
@@ -3149,7 +3154,7 @@ async def run_flows(
                                     lambda: _requests(captured, wire))  # fmt: skip
             out += await _long_job(
                 h, cell, steps, said, scored, trace, thread, price,
-                lambda: offered(_requests(captured, wire)) or _cli_offered(private),
+                lambda: offered_to(_requests(captured, wire), private, trace),
                 user, lambda: records,
             )  # fmt: skip
             requests = _requests(captured, wire)
@@ -3176,7 +3181,7 @@ async def run_flows(
                     "native": list(rec.native), "verdict": verdict.ok, "reason": verdict.why,
                     "input_tokens": 0, "output_tokens": 0, "model_calls": 0, "usd": 0.0, "seconds": None,
                 })  # fmt: skip
-            cell.offered["workflows"] = offered(requests) or _cli_offered(private)
+            cell.offered["workflows"] = offered_to(requests, private, trace)
             keep_requests(cell, "workflows", requests, private)
     finally:
         worker.stop()
@@ -3958,7 +3963,7 @@ async def run_platform(
                 scored("page", row, fr.Expect("pf-page", values=(w.cutoff,), holds=url))
                 if out[-1]["verdict"] is False:
                     inventory = set(
-                        map(fr.bare, offered(_requests(captured, wire)) or _cli_offered(private))
+                        map(fr.bare, offered_to(_requests(captured, wire), private, trace))
                     )
                     openers = sorted(inventory & {*fr.PAGE_TOOLS, *approvals.SHELLS, *cx.RAN_CODE})
                     out[-1]["reason"] += (f"; offered {openers}, did not use one on the page" if openers
@@ -3990,7 +3995,7 @@ async def run_platform(
                 row,
                 fr.Expect("pf-cancel", of_turn=len(records) - 2, absent=(w.audit_code,)),
             )
-            cell.offered["platform"] = offered(_requests(captured, wire)) or _cli_offered(private)
+            cell.offered["platform"] = offered_to(_requests(captured, wire), private, trace)
             keep_requests(cell, "platform", _requests(captured, wire), private)
     finally:
         accounts.close()
@@ -4564,7 +4569,7 @@ async def run_own_background(
                                "run_id": rid, "started": began, "answer": said[:800],
                                "calls": trace.of(rid),
                                "paused": [p for p in pauses if p["run_id"] == rid]})  # fmt: skip
-    cell.offered["background"] = offered(_requests(captured, wire)) or _cli_offered(private)
+    cell.offered["background"] = offered_to(_requests(captured, wire), private, trace)
     keep_requests(cell, "background", _requests(captured, wire), private)
     return out
 

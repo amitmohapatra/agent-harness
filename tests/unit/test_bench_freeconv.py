@@ -1141,3 +1141,28 @@ def test_a_background_outcome_counts_as_told_once_a_chat_turn_after_its_end_name
     )
     assert told == "run_c"
     assert fc.told_of("RC-7", None, [("run_c", "2026-11-29T10:00:09+00:00", "RC-7")]) is None
+
+
+async def test_a_cli_cell_with_no_scripted_record_was_offered_what_the_harness_offered_its_runs(
+    tmp_path: Path,
+) -> None:
+    """With the real Claude Code or Kimi Code CLI no model request is seen and no scripted
+    record is written, so the set read that the cell was offered no tool and judged its
+    workflow turns by the memory rule ("memory off, it names ['ORD-4513', 'SKU-5463']"). The
+    tools the harness offered the cell's runs (their harness tools and their framework's own,
+    as narrowed) say what it was offered: ``list_runs`` among them, so those turns are judged
+    from the run store."""
+    from benchmark.cost import complex as cx
+    from tests.support.chat_model import KeyedChatModel
+    from trellis import Harness, ReAct, Settings
+
+    trace = cx.Trace()
+    model = KeyedChatModel(turns=[], script=[("Hello?", ["Hi."])], repeats=True)
+    async with Harness(config=Settings()) as h:  # its run store: list_runs is offered
+        agent = h.wrap(ReAct("You help.", model, max_steps=3), id="cli", hooks=[trace])
+        await agent.run("Hello?", user="u", thread="t")
+    assert not (tmp_path / "sessions" / "record.json").exists()  # no scripted CLI here
+    inventory = tuple(fc.offered_to([], tmp_path, trace))
+    assert fr.LIST_RUNS in inventory, inventory
+    status = fr.Expect("wf-status", runs=(("restock",),), offered=inventory)
+    assert fr.from_store(status, memory=False)
