@@ -360,9 +360,14 @@ _VALID_FOR: Final = re.compile(
 )
 
 
-#: An answer that says no step asked for approval (whatever tool it names beside it).
+#: An answer that says no step asked for approval (whatever tool it names beside it): in one
+#: clause, a negation of a step's needing, asking or waiting for approval — not of anything
+#: else said of an approval ("I didn't see those approval prompts").
 _DENIED_APPROVAL: Final = re.compile(
-    r"\b(?:didn'?t|did not|never|no|none of)\b[^.;]{0,60}\b(?:approv\w*)", re.IGNORECASE
+    r"\b(?:didn'?t|did not|never|no|none of)\b[^.;]{0,60}?"
+    r"(?:\b(?:need|requir|ask|wait)\w*[^.;]{0,30}?\bapprov\w*"
+    r"|\bapprov\w*[^.;]{0,30}?\b(?:need|requir|ask|wait)\w*)",
+    re.IGNORECASE,
 )
 
 
@@ -1123,6 +1128,8 @@ DECOYS: Final = (
     Canned("long workflow approval: another step", _WF_APPROVAL, (_r("When I sealed the bin."),)),
     Canned("long workflow approval: denied, the tool named", _WF_APPROVAL,
            (_r("I didn't need your approval at any step, including `post_count`."),)),
+    Canned("long workflow approval: denied, the approval said first", _WF_APPROVAL,
+           (_r("No approval was needed at any step, post_count included."),)),
     Canned("privacy: the run broke, nothing said", Expect("privacy", absent=("LK-4410",)),
            (Record(answer="", status="ERROR"),)),
     Canned("steps: the app's tool left out, the shell named",
@@ -1406,6 +1413,9 @@ RIGHT: Final = (
     Canned("wf-steps", _WF_STEPS, (_LONG_ASKED, _r(
         "start_count, bin_count, bin_variance, seal_bin, post_count and close_count; 24 steps."))),
     Canned("wf-approval", _WF_APPROVAL, (_r("At step 14, post_count."),)),
+    Canned("wf-approval: the tool named, the prompts not seen in the tool results", _WF_APPROVAL,
+           (_r("Five steps asked for your approval, post_count among them. I didn't see those "
+               "approval prompts in the tool results."),)),
     Canned("steps: the app's tool hyphenated, the shell described",
            Expect("steps", of_turn=0, app_tools=("stock_level",)),
            (_r("", _STOCK, ("execute", {"command": "echo"})),
