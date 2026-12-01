@@ -213,6 +213,10 @@ class Background(Kept):
         self.said = ""
         #: the tokens its replies used since the process's cost was last shared out
         self.unbilled = 0
+        #: its task ended while a caller's turn was served: the CLI runs its turn of its own
+        #: for that end once that turn is over, and that turn's result, not the caller's
+        #: turn's, says what came of it (``LiveSession.charged``)
+        self.told_after = False
         self._counted: set[str] = set()
 
     def _result(self, runtime: Runtime) -> Any:
@@ -699,6 +703,7 @@ class LiveSession(Keeper[Background]):
         found = self.background.get(task_id)
         if found is not None:  # the CLI tells its session itself (a turn of its own)
             self.told.add(found.run_id)
+            found.told_after = self.turn is not None and not self.injected
         super()._task_ended(task_id, status, summary)
         self._unshared()
 
@@ -828,7 +833,9 @@ class LiveSession(Keeper[Background]):
         if after is not None:  # what that turn said of the task's end: its run's to tell
             after.replied = result if result.result else None
         for found in open_:
-            if found.ended is not None:  # what its task cost is known now
+            # what its task cost is known now — and, ended while a caller's turn was served,
+            # what came of it once the CLI's own turn for that end has its result
+            if found.ended is not None and not (own and found.told_after):
                 found._settled.set()
         if not taken and after is None:  # nobody's turn: its tokens are the next turn's
             self._unclaimed = _added(self._unclaimed, result.usage or {})

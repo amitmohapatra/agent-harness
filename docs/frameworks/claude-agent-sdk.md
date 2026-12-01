@@ -423,7 +423,10 @@ turn the session runs by itself (a finished task's notification) is never a user
   delivered by the chat's thread stream — whose answer is that turn's text. Nothing more is
   asked of the model: Claude Code ran that turn itself, and its cost is the subagent's run's
   (below). A turn of the user's under way when the task ends is answered first; the chat's
-  own turn follows it.
+  own turn follows it: the subagent's run ends with the result of Claude Code's own turn for
+  that end, not with the user's turn's result (waiting `live.SETTLE_SECONDS` at most), so what
+  Claude said there is told — a task whose approval that turn took, ending while it was
+  answered, included.
 
 * **A background subagent keeps its child run.** The child run its `Agent` call started
   ([below](#sub-agents-and-child-runs)) stays `RUNNING` from there until the SDK says its
