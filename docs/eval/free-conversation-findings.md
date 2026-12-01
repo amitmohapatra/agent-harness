@@ -1503,3 +1503,13 @@ offered); every fix with a test that failed first, scripted, no model call.
   the row does not keep (the store's second reading); its first "previous workflow" turn
   names the refund first (all three "started 07:03": list_runs to the minute) and fails; its
   second is read by hand (right).
+- **Read again, no change (1 Dec, haiku4, Claude, background stage): the refund's
+  "its outcome never reached the person" stands.** The turn that took the refund's approval
+  ("Is anything waiting for me?", run_cebb719...) answered, once resumed, "The refund run for
+  ORD-4513 hasn't reported back yet"; "The refund workflow for ORD-4513 ran to completion ...
+  RC-7055" is the subagent's own result (the bg-task row), handed to the main agent, not said
+  to the person. No chat turn but the final one, asked outright, names RC-7055, so counting a
+  turn still running when the task ended would not change the verdict, and no saved run has a
+  turn that would. Open: the restock and margin tasks each got a turn of the chat's own that
+  told their end; the refund, whose approval was answered in a turn, got none. The rows keep
+  no times for the task's end or that turn's, so whether it ended during the turn is not known.
