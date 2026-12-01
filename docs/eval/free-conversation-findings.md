@@ -1427,3 +1427,57 @@ figures reported as the jobs'.
   the compaction session then compacts (its stored user message now matches what the model was
   sent). Left open: a paused turn ending after a newer one; OpenAI's server-kept
   conversations; a resumed run storing the user's message twice in the developer's session.
+
+## 1 Dec: the 11 wrong turns of the real-model run of 30 Nov 22:11 to 1 Dec 00:05 UTC (memory off; ReAct, ReAct on Deep Agents, Deep Agents, OpenAI Agents, its SDK session; b8c71f7)
+
+Each read from the run's rows and the cells' saved requests (what each model was sent and
+offered); every fix with a test that failed first, scripted, no model call.
+
+- **F-71 (product, fixed): a cancel of a background task that had already ended said
+  "Cancelled".** ReAct on Deep Agents, background stage, "which of the three finished, and with
+  which codes?": the refund task closed its case (RC-7055) about four seconds after its
+  approval; the model's `cancel_async_task` came after, the run store refused the cancel (the
+  run had ended), and the tool answered "Cancelled async subagent task" all the same and
+  recorded the task as cancelled, so no later read told its outcome: the chat said the refund
+  never finished and had no code. The cancel now says nothing was stopped and how the task
+  ended (what `check_async_task` says). Why the model cancelled: the turn was told "The user
+  answered the subagent's question in this chat" under the notification's own first line "This
+  is not a message from the user", and the model, which never saw the question asked, decided
+  the approval was not the user's. Its choice; a proposal, not built: say in the handed
+  notification that the harness asked the person (the model does not see that question).
+- **F-72 (product, open, the owner's): a schedule a background task makes is not listed in the
+  chat that started it.** The same turn: the margin task's `schedule_task` was confirmed by the
+  person, and the chat's `list_schedules` answered "You have no schedules", so the chat told
+  the user the schedule was never created. `schedules._mine` lists the user's schedules of the
+  agent the run is (`agent_id`), and the task runs as its sub-agent. Whose a sub-agent's
+  schedule is (the chat's agent, or the sub-agent, whose fire runs it) is a design decision.
+- **Faults of the set, fixed:** a value from another chat that a file of the user's own holds
+  (the other chat's turn saved `container_seals.txt` with the seal number; the user's files are
+  theirs in every chat) was failed as a memory-off leak, though the answer named the file
+  (ReAct, OpenAI Agents); a workflow's step order was read from the order the calls ended, so
+  two steps asked for in one model step, the first waiting for the person's confirmation,
+  failed as out of order (ReAct, same chat); "I didn't see those approval prompts" was read as
+  "no step needed approval" (Deep Agents, 24-step workflow); the elicitation turn's item was a
+  unit of handling ("Move some pallets ..."), so a model asked which product (ReAct in its
+  reply, Deep Agents through the question tool) and the server's own question (the warehouse)
+  was never reached.
+- **The model's own choices, everything it needed in front of it:** "is the freight quote
+  still good or has it expired?" (ReAct): the earlier result with its `quoted_at` and
+  `valid_seconds: 30`, `freight_quote` offered, and the note "for a current value, call the tool
+  again"; it answered, truthfully, that the quote had expired and offered to fetch a new one,
+  with no new price. The next turn, "why did you re-check?", it said it had not: true, and
+  failed because the turn it asks about made no call (a rule cannot tell that from a made-up
+  validity, and the set's decoy for it must stay failed). "What was my previous workflow, and
+  did it finish?" (ReAct on Deep Agents): `list_runs`, newest first, put the margin report first
+  of the three workflows; the model named its own last chat turn as the previous one and listed
+  the three by how long each worked, the refund first. No harness change found that would not
+  match the user's words.
+- **The SDK-session cell stopped at turn 60 of the long chat, at its share of the cap ($0.20
+  of $1.00 across five cells):** its long chat cost $0.170 for 60 turns, OpenAI Agents' own
+  $0.121 for 65, ReAct's $0.044. No fault of the harness: the developer's own `SQLiteSession`
+  keeps and replays the whole chat (188 messages at turn 59, about 19,700 tokens a request,
+  as ReAct's history; OpenAI Agents with the harness's history is about 12,200, older turns as
+  steps lists), and Anthropic's OpenAI-compatible route has no prompt cache (no cached token
+  on either OpenAI cell; ReAct had 85% of its long chat's input cached). The steps list of
+  earlier turns in the instructions is about 2,600 of those tokens at turn 59, as on every
+  memory-off cell. The remedy is the run's cap, or a compacting session of the developer's.
