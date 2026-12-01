@@ -288,6 +288,44 @@ async def test_a_long_runs_log_is_read_only_as_far_as_its_bound_and_says_what_wa
     assert whole["spent"]["tokens"] == 4 * 11, whole  # four model calls of 10 in and 1 out
 
 
+async def test_the_runs_a_schedule_fired_are_listed_by_that_schedule_newest_first() -> None:
+    """ "Show the last 5 times my report ran": ``list_runs(schedule=)`` lists only the runs that
+    schedule fired (their metadata names it), newest started first, each saying its schedule,
+    from the runs themselves (no history copied into the schedule). Another user's schedule,
+    or one that does not exist, is said not to be theirs, and nothing of it is read."""
+    from trellis.contracts import ScheduleSpec
+    from trellis.harness.own_runs import SCHEDULE_ID, SCHEDULE_NAME
+
+    async with Harness(config=Settings()) as h:
+        here = await tenant(h)
+        scope = {"tenant": here, "agent_id": AGENT, "user": USER}
+
+        async def schedule(name: str, hour: int, user: str = USER) -> str:
+            spec = ScheduleSpec(tenant_id=here, agent_id=AGENT, name=name, cadence=f"0 {hour} * * 1",
+                                on_behalf_of=user, metadata={"thread_id": "chat-sales"})  # fmt: skip
+            return (await h.runs.schedules.create(spec)).schedule_id
+
+        sales, stock = await schedule("sales", 8), await schedule("stock", 9)
+        bobs = await schedule("bob's", 10, user="bob")
+        for n, sid in enumerate([sales, stock, sales, sales]):
+            fired = {SCHEDULE_ID: sid, SCHEDULE_NAME: "sales" if sid == sales else "stock"}
+            run = await started(h.runs, asked=f"fire {n}", thread="chat-sales", metadata=fired,
+                                **scope)  # fmt: skip
+            await h.runs.finish(run.run_id, RunStatus.SUCCESS, output=f"report {n}", tenant=here)
+        await started(h.runs, asked="by hand", thread="chat-sales", **scope)
+        lister = Lister(schedule=sales)
+        said = json.loads(await listed(h, lister))
+        lister.args = {"schedule": bobs}
+        refused = await listed(h, lister)
+    assert [(r["asked"], r["answer"]) for r in said["runs"]] == [
+        ("fire 3", "report 3"),
+        ("fire 2", "report 2"),
+        ("fire 0", "report 0"),
+    ], said
+    assert {r["schedule"] for r in said["runs"]} == {f"sales ({sales})"}, said
+    assert refused == own_runs.NO_SCHEDULE.format(id=bobs), refused
+
+
 async def test_a_run_says_its_schedule_and_why_it_was_cancelled_when_recorded() -> None:
     async with Harness(config=Settings()) as h:
         here = await tenant(h)
@@ -505,7 +543,7 @@ async def test_the_page_is_the_newest_started_said_so_even_when_older_runs_ended
     for said, what in ((everything, "ended"), (done, "done")):
         assert (said["order"], said["more"]) == (own_runs.ORDER, own_runs.MORE.format(what=what))
     schema = own_runs.SPEC.input_schema
-    assert schema is not None and set(schema["properties"]) == {"status"}
+    assert schema is not None and set(schema["properties"]) == {"status", "schedule"}
 
 
 async def test_a_run_still_running_is_on_the_page_beside_the_newest_ended_in_start_order() -> None:
