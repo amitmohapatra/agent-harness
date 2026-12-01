@@ -5,6 +5,16 @@ tested with are in [docs/versioning.md](docs/versioning.md).
 
 ## 0.7.0 — any provider: one route strategy, an auth strategy, a model's profile (unreleased)
 
+### Changed: `list_schedules` says what the last run did, when each was made, newest first
+
+A schedule's last run was described only while it waited or after it failed, so with memory
+off "what did my sales summary find last time?" had no answer. Its `last_run_details` now say
+what `list_runs` says of a run from the store (`own_runs.details`: the start of its answer, its
+steps, spend and approvals). Each schedule says when it was `created` (to the second, in its
+zone), and the chat agent's and its sub-agents' schedules are listed newest made first across
+them all; they were listed agent by agent, so a schedule a sub-agent made last came after older
+ones.
+
 ### Changed: `list_runs` says what each run did, from the run store alone
 
 Memory is off in the deployment that asks this, so "did my refund go through, what did it say,

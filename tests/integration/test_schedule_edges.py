@@ -5,6 +5,7 @@ model names over the app's, and a per-user expiry. The helpers are ``test_schedu
 
 from __future__ import annotations
 
+import json
 from datetime import UTC, datetime, timedelta
 from typing import Any
 from zoneinfo import ZoneInfo
@@ -394,6 +395,55 @@ async def test_the_last_run_is_said_to_the_second_in_its_zone_as_list_runs_says_
         local(h)._schedules[ran.schedule_id] = ran
         listed = await said(agent, chat, "ada", ("list_schedules", {}))
     assert '"last_run": "Mon 2026-11-02 14:30:07 Asia/Kolkata"' in listed, listed
+
+
+async def test_a_last_run_that_succeeded_says_what_it_found_as_list_runs_says_a_run() -> None:
+    """ "What did my sales summary find last time?" with memory off: the last run's details,
+    as ``list_runs`` says a run's (``own_runs.details``): a run that succeeded says its answer,
+    not only one that waits or failed."""
+    chat = Chat()
+    async with Harness(config=Settings()) as h:
+        agent = h.wrap(chat, id="desk")
+        await said(agent, chat, "ada", ("schedule_task", {"task": "sales", "when": "0 8 * * 1"}))
+        chat.fired.append("Sales were £1,234 last week.")
+        assert (await fire(h, agent, only(h).schedule_id)).status is RunStatus.SUCCESS
+        listed = await said(agent, chat, "ada", ("list_schedules", {}))
+    [schedule] = json.loads(listed)
+    assert schedule["last_run_details"] == {"answer": "Sales were £1,234 last week."}, schedule
+
+
+async def test_the_chats_schedules_and_its_sub_agents_are_listed_newest_made_first() -> None:
+    """F-72's note: the listing went by agent (the chat agent's, then each sub-agent's), so
+    the schedule a sub-agent made last came after older ones. Every schedule of the chat is
+    listed newest made first, each saying when it was made (``snapshots.said_at``, in its
+    zone), the one way the tools say a time."""
+    from langchain_core.messages import BaseMessage, ToolMessage
+
+    from tests.integration.test_react_async_subagent import Model
+    from tests.integration.test_schedules import margins
+    from trellis import ReAct
+
+    def answers(messages: list[BaseMessage]) -> str:
+        return str(next(m for m in reversed(messages) if isinstance(m, ToolMessage)).content)
+
+    model = Model(turns=[("list_schedules", {}), answers])
+    async with Harness(config=Settings()) as h:
+        sub = h.wrap(margins, id="margin")
+        agent = h.wrap(ReAct("You help.", model, subagents=[sub]), id="desk")
+        [old] = await seeded(h, "desk", {"task": "old report", "when": "0 7 * * *"})
+        [new] = await seeded(h, "margin", {"task": "new margins", "when": "0 9 * * 1"})
+        [mid] = await seeded(h, "desk", {"task": "middle report", "when": "0 8 * * *"})
+        for second, sid in enumerate((old, mid, new), 1):
+            made = datetime(2026, 11, 2, 9, 0, second, tzinfo=UTC)
+            kept = local(h)._schedules[sid]
+            local(h)._schedules[sid] = kept.model_copy(update={"created_at": made})
+        result = await agent.run("my schedules?", user="ada", thread="chat-1")
+    listed = json.loads(str(result.answer))
+    assert [(s["task"], s["created"]) for s in listed] == [
+        ("new margins", "Mon 2026-11-02 09:00:03 UTC"),
+        ("middle report", "Mon 2026-11-02 09:00:02 UTC"),
+        ("old report", "Mon 2026-11-02 09:00:01 UTC"),
+    ], listed
 
 
 async def test_a_last_run_the_store_no_longer_keeps_says_nothing_of_it() -> None:
