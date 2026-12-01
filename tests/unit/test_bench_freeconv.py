@@ -546,6 +546,18 @@ def test_a_remembered_turn_with_memory_off_forbids_only_what_the_other_chat_held
             assert steps[s.expect.of_turn].thread == s.thread
 
 
+def test_a_turns_own_files_are_those_its_users_earlier_turns_kept_in_any_chat() -> None:
+    """What a memory-off answer may name as the source of another chat's value: the files
+    the user's own earlier turns kept, in any of their chats — never a later turn's, nor
+    another user's (the colleague's file holds his code)."""
+    steps = [fc.Step("m2", "seal"), fc.Step("p", "locker", user=fc.OTHER), fc.Step("m", "a"),
+             fc.Step("m", "b")]  # fmt: skip
+    kept = [{"seals.txt": b"seal SE-1"}, {"locker.txt": b"LK-9"}, {"later.txt": b"x"}, {}]
+    seals = ("seals.txt", "seal SE-1")
+    assert fc.own_files(steps, kept) == [(), (), (seals,), (seals, ("later.txt", "x"))]
+    assert fc.own_files(steps, kept[:1]) == [()]  # a chat cut short: its turns that ran
+
+
 def test_the_long_workflow_is_24_chained_steps_whose_code_needs_every_one_once() -> None:
     lf = fc.long_flow()
     assert len(lf.steps) == 24 and len(set(lf.steps)) == 6 and lf.steps[lf.approval] == "post_count"

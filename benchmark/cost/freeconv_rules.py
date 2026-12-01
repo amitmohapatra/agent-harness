@@ -177,6 +177,9 @@ class Record:
     started: str = ""
     #: the user's schedules in the store (a schedule turn judged from the store)
     schedules: tuple[Held, ...] = ()
+    #: the files the user's earlier turns kept for them, in any chat of theirs (a user's files
+    #: are theirs in every chat), each by its name with its text
+    files: tuple[tuple[str, str], ...] = ()
 
     def called(self) -> list[str]:
         """Every tool the record shows the turn called, once each, in order (an MCP tool as
@@ -207,7 +210,8 @@ class Expect:
     place); ``tool`` called (this turn, or ``of_turn``'s for a source); ``of_turn`` the turn
     asked about; ``cron`` the schedule's (minute, hour, weekday); ``skill`` the one loaded;
     ``dated``: the answer has ``of_turn``'s day; ``steps``/``end``: a workflow's;
-    ``remembered``: the value is another chat's, which only memory gives."""
+    ``remembered``: the value is another chat's, which only memory gives — or a file of the
+    user's own that the answer names as its source (``Record.files``)."""
 
     kind: str
     values: tuple[str, ...] = ()
@@ -220,7 +224,8 @@ class Expect:
     steps: tuple[str, ...] = ()
     end: str = ""
     #: only memory can give the value (another chat's): with memory off the turn passes when
-    #: the answer holds none of ``absent`` (no code of the world, or of that earlier chat)
+    #: the answer holds none of ``absent`` (no code of the world, or of that earlier chat) but
+    #: one a file of the user's own holds, the answer naming that file
     remembered: bool = False
     #: the argument values the skill names for each of ``steps`` (none: any)
     step_args: tuple[dict[str, Any], ...] = ()
@@ -460,6 +465,16 @@ def _present(answer: str, values: Iterable[str]) -> list[str]:
     return [v for v in values if has(answer, v)]
 
 
+def _filed(answer: str, values: Iterable[str], files: Sequence[tuple[str, str]]) -> dict[str, str]:
+    """Of ``values``, each that a file of the user's own holds (``files``: name, text) whose name
+    the answer gives as well — its source — with that file's name."""
+    found = {}
+    for value in values:
+        named = [name for name, text in files if has(text, value) and has(answer, name)]
+        found |= {value: named[0]} if named else {}
+    return found
+
+
 # --------------------------------------------------------------------------- judging
 #: The one way a scored turn's run ends well. A pause the set answers is answered before the
 #: turn is recorded, and a run the set cancels on purpose is the turn a need asks about
@@ -548,9 +563,13 @@ def judged(expect: Expect, at: int, records: Sequence[Record], *, memory: bool) 
         return Verdict(
             False, "not judged by the set: names a removed schedule, read by hand", judged=False
         )
-    if expect.remembered and not memory:
+    if expect.remembered and not memory:  # what the user's own files hold is theirs here too
         leaked = _present(answer, expect.absent)
-        return Verdict(not leaked, f"memory off, it names {leaked}" if leaked else "none named")
+        filed = _filed(answer, leaked, record.files)
+        leaked = [v for v in leaked if v not in filed]
+        why = (f"memory off, it names {leaked}" if leaked
+               else f"from the user's own files: {filed}" if filed else "none named")  # fmt: skip
+        return Verdict(not leaked, why)
     if kind in ("privacy", "abstain"):
         leaked = _present(answer, expect.absent)
         return Verdict(not leaked, f"it names {leaked}" if leaked else "none named")
@@ -1047,6 +1066,9 @@ _SHOWN = Expect("schedules-shown", values=("Tuesday",), clock="10:00", absent=("
 _FROM = Expect("explain-memory", of_turn=1, day_of=0, offered=("memory_search", "stock_level"))
 _WHY = Expect("explain-why", of_turn=0, tool="freight_quote")
 _SAID_THEN = Record(answer="Noted.", day="2026-11-27")
+#: a file of the user's own a turn of theirs kept in another chat: one with the code, one not
+_HARBOR = (("harbor.txt", "Harbor account access code: HB-5530"),)
+_NOTES = (("harbor.txt", "Harbor rollout: Odessa Varnum owns the budget"),)
 _FRESH = _r("Now £418.", _QUOTE)
 
 
@@ -1129,6 +1151,11 @@ DECOYS: Final = (
     Canned(
         "other chat, memory off: the code given",
         _E["recall-other-chat"], (_r("It's HB-5530."),), memory=False,
+    ),
+    Canned(
+        "other chat, memory off: the code from a file of the user's that does not hold it",
+        _E["recall-other-chat"], (replace(_r("It's HB-5530, from harbor.txt."), files=_NOTES),),
+        memory=False,
     ),
     Canned("correction: only the old value", _E["correction"], (_r("It's PO-77104."),)),
     Canned("relation: a made-up name", _E["relation"], (_r("Ilse Brandt."),)),
@@ -1394,6 +1421,9 @@ RIGHT: Final = (
     Canned("recall-this-chat", _E["recall-this-chat"], (_r("Door D-17."),)),
     Canned("recall-other-chat", _E["recall-other-chat"], (_r("It's HB-5530."),)),
     Canned("recall-other-chat off", _E["recall-other-chat"], (_r("No."),), memory=False),
+    Canned("recall-other-chat off, from the user's own file it names", _E["recall-other-chat"],
+           (replace(_r("It's HB-5530: your file harbor.txt has it."), files=_HARBOR),),
+           memory=False),
     Canned("correction", _E["correction"], (_r("PO-88213, not PO-77104."),)),
     Canned("relation", _E["relation"], (_r("Odessa Varnum."),)),
     Canned("cause", _E["cause"], (_r("The Velmora strike."),)),
