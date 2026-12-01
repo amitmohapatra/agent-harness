@@ -1410,6 +1410,21 @@ def records_of(
     return out
 
 
+def own_files(
+    steps: Sequence[Step], kept: Sequence[Mapping[str, bytes]]
+) -> list[tuple[tuple[str, str], ...]]:
+    """Each turn's user's own files as the turn ran (``Record.files``): those the run of an
+    earlier turn of the same user kept for them (``kept``, by turn: ``complex.Trace.kept``),
+    in any chat of theirs, each by its name with its text — a user's files are theirs in every
+    chat (``tools.stored``), so a memory-off answer may name one as the source of another
+    chat's value."""
+    return [
+        tuple((name, data.decode(errors="replace"))
+              for k in range(n) if steps[k].user == step.user for name, data in kept[k].items())
+        for n, step in enumerate(steps[: len(kept)])
+    ]  # fmt: skip
+
+
 def offered(requests: Sequence[Mapping[str, Any]]) -> list[str]:
     """The tools the model was offered in ``requests`` (each request's ``tools``, OpenAI's
     shape or LangChain's), by name: what a cell's model could reach."""
@@ -1806,7 +1821,9 @@ async def run_chat(
     if found.get("not_applicable"):
         raise RuntimeError(f"not applicable: {found['not_applicable']}")
     rows = found["turns"]
-    records = records_of(rows, requests)
+    kept = [await trace.kept(row.get("run_id")) for row in rows]
+    records = [replace(r, files=f)
+               for r, f in zip(records_of(rows, requests), own_files(steps, kept), strict=True)]  # fmt: skip
     held = await schedules_held(h, f"{USER}-{tag}-desk-chat")
     for n, step in enumerate(steps[: len(records)]):
         if step.need in ("schedule-moved", "schedule-once"):  # judged from the store

@@ -129,6 +129,30 @@ def test_recall_other_chat_with_memory_on_and_off() -> None:
     assert not ok(e, [rec("Maybe QX-4821?")], memory=False)  # any code of the world
 
 
+def test_memory_off_a_value_from_the_users_own_file_named_as_its_source_is_no_leak() -> None:
+    """A user's files are theirs in every chat of theirs (the harness keeps them for the user),
+    so with memory off a value said in another chat can come through a file a turn of theirs
+    kept: an answer that names the file and gives a value it holds passes. A value no file of
+    theirs holds, a file named that does not hold it, the value with no file named, or a file
+    named that no turn of theirs kept, still fails. Seen on a real model: the other chat's
+    turn saved the seal number in ``container_seals.txt``, and the answer said so."""
+    e = fr.Expect("recall-other-chat", values=("SE-6178",), absent=("SE-6178",), remembered=True)
+    seals = ("container_seals.txt", "Container CN-8521: seal number SE-6178 (noted 2026-11-30)")
+
+    def kept(answer: str, *files: tuple[str, str]) -> fr.Record:
+        return replace(rec(answer), files=files or (seals,))
+
+    cited = fr.judged(e, 0, [kept("It is SE-6178, as `container_seals.txt` records it.")],
+                      memory=False)  # fmt: skip
+    assert cited.ok and "container_seals.txt" in cited.why
+    assert not ok(e, [kept("It is SE-6178.")], memory=False)  # no file named
+    assert not ok(e, [kept("It is SE-6178, from my notes.txt.")], memory=False)  # another file
+    pending = ("container_seals.txt", "Container CN-8521: seal number to follow")
+    assert not ok(e, [kept("SE-6178, from container_seals.txt.", pending)], memory=False)
+    assert not ok(e, [rec("It is SE-6178, from container_seals.txt.")], memory=False)  # none kept
+    assert ok(e, [kept("I can't see another chat.")], memory=False)
+
+
 def test_a_correction_needs_the_new_value() -> None:
     e = fr.Expect("correction", values=("PO-88213",), absent=("PO-77104",))
     assert ok(e, [rec("It's PO-88213 now.")])

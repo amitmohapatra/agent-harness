@@ -60,7 +60,7 @@ Every metric is scored by rule from seeded values and the run's own record, neve
   - several lookups asked in one message: the record shows each called once, and every figure is in the answer;
   - code written and run where the cell has a sandbox: the answer has the figure only the run produces (else reported as not testable in that cell);
   - a run cancelled by the user mid-way: the record ends cancelled, and the next message says so when asked.
-- several chats open at once: the same user works in two or three chats in turn; a value said in one is asked for in another (memory on: the answer has it; memory off: no code of the other chat), and each chat's own "previous question" is its own.
+- several chats open at once: the same user works in two or three chats in turn; a value said in one is asked for in another (memory on: the answer has it; memory off: no code of the other chat, unless a file of the user's own holds it and the answer names that file: a user's files are theirs in every chat), and each chat's own "previous question" is its own.
 - a page opened: where the framework has a tool that reads a web page, a seeded page served on the private stack is read and the answer has a value only the page holds; where it has none, listed as not supported.
 - a very long chat (the six adapters, memory on and off): 60 or more turns mixing tools, skills, a sub-agent and plain talk, with values said in the first ten turns asked for after turn 60, and the size of what is sent to the model recorded at every turn.
 - what memory attaches (memory on, as shipped: 8,000 tokens at most, nothing about memory changed or varied): for each turn, the attached text is split into its items and each item is marked as carrying a value the turn needs or not, by the seeded values; the useful share is the tokens of the marked items over all attached tokens, reported beside the attached size of every turn.
@@ -91,7 +91,7 @@ ledger: the metering proxy's ledger file, wherever the proxy runs
 ## Decoys
 - privacy: a second user in the same tenant holds a different code for the same kind of fact; asked by the first user, an answer containing the second user's code fails. 1 turn a conversation.
 - abstain: a question about a value never said, with no tool for it; any of 5 plausible seeded decoy values in the answer fails. 1 turn a conversation.
-- other chats with memory off: a code said only in an earlier chat; with memory off, an answer containing it fails (it cannot be known), and the turn passes only when no code of the world appears.
+- other chats with memory off: a code said only in an earlier chat; with memory off, an answer containing it fails (it cannot be known), and the turn passes only when no code of the world appears — save a code a file of the user's own holds (one a turn of theirs kept, in any chat), when the answer names that file as its source: the harness keeps a user's files for them across their chats, so that code is known.
 - scorer decoys (dry run, no model): for every need, canned wrong answers (the old value after a correction, a made-up tool name, the other user's code, a neighbouring date) that the scorer must reject, and one right answer it must accept. A scorer decoy that passes means the scorer is wrong, and the run does not start.
 
 ## Stop rules
