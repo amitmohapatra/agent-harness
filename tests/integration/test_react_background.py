@@ -583,6 +583,42 @@ async def test_a_check_of_a_finished_task_has_its_result(harness: Harness, gate:
     }
 
 
+async def test_a_cancel_of_a_task_that_had_ended_says_how_it_ended_and_cancels_nothing(
+    harness: Harness, gate: Gate
+) -> None:
+    """The model cancels a task whose run ended first: nothing is stopped, and the cancel
+    answers how the task ended, with its result, as a check does — never "Cancelled", which
+    the model believes and the task's record then keeps, so no later read tells the outcome.
+    Seen on a real model: a refund task that had finished was told cancelled, and the chat
+    later said it never finished and had no code for it."""
+    model = Model(turns=[START, reports_the_task])
+    agent = chat(harness, gate, model)
+    first = await chatted(agent, "research lighthouses")
+    task = await task_run(harness, first.run_id)
+    gate.opened.set()
+    await until(lambda: _final(harness, task.run_id))
+    await until(lambda: _all_final(harness))  # the idle chat was told
+    model.turns += [
+        with_task("cancel_async_task"),
+        says_what_the_tool_said,
+        ("list_async_tasks", {}),
+        says_what_the_tool_said,
+    ]
+    stopped = await chatted(agent, "stop it")
+    assert stopped.status is RunStatus.SUCCESS, stopped.error
+    assert "FOUND: lighthouses" in str(stopped.answer)  # how it ended: not "Cancelled"
+    state = {"status": "success", "thread_id": task.thread_id, "result": "FOUND: lighthouses"}
+    assert stopped.answer == background.ENDED.format(
+        task_id=task.thread_id, state=json.dumps(state)
+    )
+    ended = await harness.runs.get(task.run_id)
+    assert ended is not None and ended.status is RunStatus.SUCCESS
+    listed = await chatted(agent, "which tasks are there?")
+    assert listed.answer == (
+        f"1 tracked task(s):\n- task_id: {task.thread_id}  agent: research  status: success"
+    )
+
+
 @pytest.mark.parametrize("strategy", ["interrupt", "enqueue"])
 async def test_an_update_sends_the_task_new_instructions_as_its_update_strategy_says(
     harness: Harness, strategy: str

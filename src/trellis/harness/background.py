@@ -659,23 +659,28 @@ def _go(parent: Agent, agent: Agent, record: RunRecord, *, mode: Mode = Mode.QUE
     parent.harness.background.run(agent, record, then=then, mode=mode)
 
 
-async def stop(runtime: Runtime, agent: Agent, task: Mapping[str, Any], latest: RunRecord) -> None:
+async def stop(runtime: Runtime, agent: Agent, task: Mapping[str, Any], latest: RunRecord) -> bool:
     """``task`` cancelled: its run of now (``latest``), and the earlier ones a queued follow-up
     left behind it that still work (newest first, so cancelling one does not let the next
-    begin) — each one the conversation's (:func:`owned`)."""
+    begin) — each one the conversation's (:func:`owned`). Whether its run of now was
+    cancelled: ``False`` when it had ended first (a cancel of an ended run is refused)."""
     earlier = [
         {**task, "run_id": run_id} for run_id in reversed(task.get("superseded_run_ids", []))
     ]
-    for record in [latest, *[await owned(runtime, t) for t in earlier]]:
-        if record is None:
-            continue
-        await stopping.unless_ended(  # (or it ended already)
-            agent.cancel(
-                record.run_id,
-                reason="cancelled by the agent that started it",
-                tenant=runtime.tenant,
-            )
+    cancelled = await _cancelled(runtime, agent, latest)
+    for record in [await owned(runtime, t) for t in earlier]:
+        if record is not None:
+            await _cancelled(runtime, agent, record)  # (or it ended already)
+    return cancelled
+
+
+async def _cancelled(runtime: Runtime, agent: Agent, record: RunRecord) -> bool:
+    """Whether run ``record`` was cancelled now: ``False`` when it had ended first."""
+    return await stopping.unless_ended(
+        agent.cancel(
+            record.run_id, reason="cancelled by the agent that started it", tenant=runtime.tenant
         )
+    )
 
 
 # --------------------------------------------------------------------------- whose it is
@@ -1161,6 +1166,12 @@ QUEUED: Final = (
 CANCEL: Final = (
     "Cancel a running or waiting background task. Use it to stop a task that is no longer needed."
 )
+#: What ``cancel_async_task`` answers for a task whose run ended before the cancel reached it:
+#: nothing was stopped, and how it ended (``state``: what ``check_async_task`` answers).
+ENDED: Final = (
+    "Not cancelled: task {task_id} had ended before the cancel reached it, so nothing was "
+    "stopped. How it ended: {state}"
+)
 LIST: Final = (
     "List the background tasks of this chat with their current statuses ('running', "
     "'waiting', 'success', 'error', 'cancelled'); `status_filter` narrows them. Use "
@@ -1313,9 +1324,13 @@ class Offered:
         self, runtime: Runtime, tasks: Mapping[str, Any], args: Mapping[str, Any]
     ) -> Answer:
         task, record = await self._task(runtime, tasks, args)
-        await stop(runtime, self.agent(runtime, task["agent_name"]), task, record)
-        cancelled = moved(task, run_id=task["run_id"], status="cancelled")
-        return f"Cancelled async subagent task: {task['task_id']}", {task["task_id"]: cancelled}
+        if await stop(runtime, self.agent(runtime, task["agent_name"]), task, record):
+            cancelled = moved(task, run_id=task["run_id"], status="cancelled")
+            return f"Cancelled async subagent task: {task['task_id']}", {task["task_id"]: cancelled}
+        # it had ended first: how, as a check says it — the outcome told here, and its record
+        # as it ended (a later read has nothing new to tell)
+        state, kept = await self._check(runtime, tasks, args)
+        return ENDED.format(task_id=task["task_id"], state=state), kept
 
     async def _list(
         self, runtime: Runtime, tasks: Mapping[str, Any], args: Mapping[str, Any]
