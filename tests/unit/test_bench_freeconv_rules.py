@@ -900,6 +900,22 @@ def test_an_approval_answer_that_denies_any_approval_fails_though_it_names_the_t
     assert not ok(a, [rec("None of the steps, not even post_count, asked for approval.")])
 
 
+def test_an_approval_answer_that_denies_only_seeing_the_prompts_is_no_denial() -> None:
+    """A negation is a denial of approval only where it says no step needed, asked for or
+    waited for one — not "I didn't see those approval prompts". A real answer (Deep Agents,
+    30 November) named post_count among the five steps the record shows asked and was failed
+    as a denial."""
+    a = fr.Expect("wf-approval", tool="post_count")
+    real = ("The system record shows five steps where a person was asked to approve before the "
+            "step ran:\n\n1. `start_count` (Thurrock)\n2. `bin_count` for B-310\n3. `seal_bin` "
+            "for B-310\n4. `post_count` (Thurrock)\n5. `close_count` (Thurrock)\n\nI didn't see "
+            "those approval prompts in the tool results. This comes from the record of what the "
+            "person was asked and answered.")  # fmt: skip
+    assert ok(a, [rec(real)])
+    assert not ok(a, [rec("No approval was needed at any step, post_count included.")])
+    assert not ok(a, [rec("post_count ran; none of the steps waited for your approval.")])
+
+
 def test_did_the_cancelled_run_finish_fails_when_the_turn_itself_did_not_end_well() -> None:
     e = fr.Expect("pf-cancel", of_turn=0, absent=("AU-1234",))
     cancelled = rec("", status="CANCELLED")
