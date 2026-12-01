@@ -24,7 +24,10 @@ runs again with the prompt's arguments — what Kimi's model does, told so:
 * ``{"agent": {..., "run_in_background": true}, "background": {...}}`` a sub-agent in the
   background, and ``{"builtin": "Bash", "args": {..., "run_in_background": true}, "background":
   {...}}`` a command: the call answers at once with the task's id (and the sub-agent's), as
-  Kimi's does, and the task works on — ``"after"`` seconds, and until the file ``"gate"``
+  Kimi's does (a sub-agent's spawn in the main agent's log first, ``subagent.spawned``; its
+  ``"early"`` usage then, ``"launch_after"`` seconds before its task's start: Kimi's first
+  model request for it can be answered before it logs ``task.started``), and the task works
+  on — ``"after"`` seconds, and until the file ``"gate"``
   names is there (a test's word that what it waits for is over) — then (a sub-agent's) ``"usage"``
   in its log, ``"runs"`` (a call of its own it asks nothing for, ``{"builtin": "Skill", "args":
   {...}, "output": ...}``), ``"asks"`` (a call it asks permission for, its request in its log
@@ -277,6 +280,21 @@ def call_started(
     event = {"type": "tool.call", "turnId": "0", "step": 1, "toolCallId": call_id}
     line = {"type": "context.append_loop_event", "agentId": agent}
     logged(session_id, agent, {**line, "event": {**event, "name": name, "args": args}})
+
+
+def _raw(call_id: str) -> str:
+    """A call's id as Kimi's log names it: its ACP id (``<turn>:<id>``) less its turn."""
+    return call_id.partition(":")[2]
+
+
+def spawned(session_id: str, agent: str, call_id: str, *, background: bool) -> None:
+    """The sub-agent ``agent`` the ``Agent`` call ``call_id`` (ACP's id) spawned, in the main
+    agent's log as Kimi 2.6.2 writes it before the sub-agent's first model request
+    (``emitAgentRunSpawned``): its ``parentToolCallId`` the call's id less its turn, and
+    whether it runs in the background (``runInBackground``)."""
+    line = {"type": "subagent.spawned", "subagentId": agent, "parentAgentId": "main"}
+    line |= {"parentToolCallId": _raw(call_id), "runInBackground": background}
+    logged(session_id, "main", line)
 
 
 def call_ended(
@@ -774,7 +792,9 @@ class FakeAgent:
             await asyncio.sleep(step["wait"])
         output = step.get("output", f"{name} ran")
         if "background" in step:  # a command run in the background: launched
-            output = self.launch(session_id, "process", step["background"], call_id)
+            output = self.launch(
+                session_id, "process", step["background"], call_id, len(self.tasks)
+            )
         if self.client is not None and self.client.terminal and name == "Bash":
             # run in the client's terminal: Kimi's last update names it and carries no output
             output = await self.terminal(session_id, call_id, args["command"], step)
@@ -805,14 +825,15 @@ class FakeAgent:
         await self.progress(session_id, call_id, status="completed", raw_output=output)
         return output
 
-    def launch(self, session_id: str, kind: str, task: dict[str, Any], call_id: str) -> str:
+    def launch(
+        self, session_id: str, kind: str, task: dict[str, Any], call_id: str, number: int
+    ) -> str:
         """A task the call ``call_id`` started in the background (``kind``: an ``agent``, a
-        ``process``), as Kimi logs it (its call by its id less its turn), at work on its own:
-        what its call answers (Kimi's words)."""
-        number = len(self.tasks)
+        ``process``; ``number``: which of the session's), as Kimi logs it (its call by its id
+        less its turn), at work on its own: what its call answers (Kimi's words)."""
         task_id, agent = f"{kind[:5]}-{PROCESS}{number}", f"agent-{PROCESS}{number}"
         info = {"taskId": task_id, "kind": kind, "status": "running", "detached": True}
-        info["parentToolCallId"] = call_id.partition(":")[2]
+        info["parentToolCallId"] = _raw(call_id)
         if kind == "agent":
             info["agentId"] = agent
         logged(session_id, "main", {"type": "task.started", "agentId": "main", "info": info})
@@ -1026,8 +1047,14 @@ class FakeAgent:
             session_id, call_id, status="in_progress", title="Launching agent", raw_input=args
         )
         if "background" in step:  # launched: the call answers at once, the task works on
+            task, number = step["background"], len(self.tasks)
+            agent = f"agent-{PROCESS}{number}"  # the id :meth:`launch` gives it
+            spawned(session_id, agent, call_id, background=True)
+            if "early" in task:  # its first model request's usage, before its task's start
+                logged_usage(session_id, agent, task["early"])
+                await asyncio.sleep(task.get("launch_after", 0))
             # launched: Kimi sends no update of the call's result, which only its model reads
-            launched = self.launch(session_id, "agent", step["background"], call_id)
+            launched = self.launch(session_id, "agent", task, call_id, number)
             if step["background"].get("first"):  # it ends before its launch is read
                 await asyncio.wait(self.tasks)
             return launched

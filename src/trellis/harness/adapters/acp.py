@@ -58,7 +58,8 @@ acp`` — ACP over stdio, through the official Python SDK (``agent-client-protoc
 * spending: ACP's own ``usage`` on the prompt's answer when the agent gives it and the harness
   keeps no usage log of it; Kimi gives none, and its own usage log (``usage.record``, every
   model request of every agent, sub-agents included) is read as the turn runs — tokens only
-  (dollars need the gateway's log: not yet); past the budget the turn is cancelled;
+  (dollars need the gateway's log: not yet); past the budget the turn is cancelled. A
+  background sub-agent's is its run's from its spawn (``acp_live.ACPSession._spawned``);
 * models: with a route that attributes calls (``Capability.ATTRIBUTION``: Bifrost) serving the
   harness and a ``model`` named, Kimi's model calls go through
   Bifrost's OpenAI route with the virtual key, carrying the deny-all MCP scope, the run's
@@ -1784,17 +1785,18 @@ class Attempt(_Records):
         usage = self.usage
         if usage is None:
             return
-        ends = asyncio.get_running_loop().time() + SETTLE_SECONDS  # a log that keeps growing
-        self._accounted()
+        loop = asyncio.get_running_loop()
+        ends = loop.time() + SETTLE_SECONDS  # a log that keeps growing
+        await self._read()
         await asyncio.sleep(SETTLE_STEP)
-        while (self._accounted() or not usage.ended) and asyncio.get_running_loop().time() < ends:  # noqa: ASYNC110 - a file, polled
+        while (await self._read() or not usage.ended) and loop.time() < ends:  # noqa: ASYNC110 - a file, polled
             await asyncio.sleep(SETTLE_STEP)
 
     async def _spent(self) -> None:
         """The usage the agent logged since the last read, on the run's budget; the turn
         cancelled once the budget is spent."""
         runtime = self.runtime
-        self._accounted()
+        await self._read()
         spent = budget.reached(runtime)
         if spent is not None and runtime.budget_spent is None:
             budget.stopped(runtime, spent)
@@ -1815,6 +1817,15 @@ class Attempt(_Records):
             cached=usage.cached_read_tokens or 0,
             written=usage.cached_write_tokens or 0,
         )
+
+    async def _read(self) -> int:
+        """What the agent logged since the last read: the session's log first — a sub-agent it
+        keeps a background run of is known there by its spawn, before its first usage
+        (``ACPSession._spawned``), and that usage is not the turn's — then the usage records,
+        on the run's budget (:meth:`_accounted`): how many."""
+        if self.session is not None:
+            await self.session.read()
+        return self._accounted()
 
     def _accounted(self) -> int:
         """The usage records the agent logged since the last read, on the run's budget: how

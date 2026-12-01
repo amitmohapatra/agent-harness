@@ -5,6 +5,15 @@ tested with are in [docs/versioning.md](docs/versioning.md).
 
 ## 0.7.0 — any provider: one route strategy, an auth strategy, a model's profile (unreleased)
 
+### Fixed: a Kimi background sub-agent's first spending is its run's, not the turn's
+
+Kimi Code logs a background sub-agent's first model request's usage before its task's start,
+the launch the turn takes from Kimi's log: the turn counted that usage as its own, and the
+sub-agent's run never did (a quick sub-agent's whole spending went on the turn, outside its
+run's budget). Kimi logs each sub-agent's spawn before its first request (`subagent.spawned`,
+saying whether it runs in the background): from there a background sub-agent's usage is not
+the turn's, and its run is charged all of it, once, when the turn takes its launch.
+
 ### Fixed: Claude: a background task that ends during a user's turn is told in the chat
 
 A background subagent's end is told by a turn of the chat's own, from what Claude says in the
