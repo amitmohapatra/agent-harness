@@ -904,6 +904,15 @@ async def test_a_background_subagents_run_is_held_in_the_run_store_while_its_ses
         return await beating(run_id, worker_id, **given)
 
     monkeypatch.setattr(harness.runs, "heartbeat", heartbeat)
+    told: list[str] = []  # the chat's own turn that tells the person of the run's end
+    starting = harness.runs.start
+
+    async def start(record: Any, *given: Any, **named: Any) -> Any:
+        if CHATS_OWN in record.metadata:
+            told.append(record.run_id)
+        return await starting(record, *given, **named)
+
+    monkeypatch.setattr(harness.runs, "start", start)
     scripts = [[BACKGROUND, {"text": "started it"}], [{"text": "ok"}]]
     agent = harness.wrap(options(tmp_path, scripts), id="held")
     first = await agent.run("research the market", user="u1", thread="t1")
@@ -917,8 +926,11 @@ async def test_a_background_subagents_run_is_held_in_the_run_store_while_its_ses
     (tmp_path / "tasks" / "t1.done").write_text("the market is growing")
     await when(harness, child.run_id, RunStatus.SUCCESS)
     await until(lambda: not harness.holds.holds(child.run_id))
-    # the turn of the chat's own that tells the person of its end is held while it runs, too
-    await until(lambda: not any(harness.holds.holds(run) for run, _, _ in beats))
+    # the chat's own turn telling the person of its end, held while it runs too: it may start
+    # once the child's hold has ended (a loaded machine), so its end is waited for
+    await until(lambda: told)
+    await when(harness, told[0], RunStatus.SUCCESS)
+    await until(lambda: not any(harness.holds.holds(run) for run in {*told, child.run_id}))
     held = len(beats)
     await asyncio.sleep(0.5)  # past a heartbeat's rhythm: no more
     assert len(beats) == held
