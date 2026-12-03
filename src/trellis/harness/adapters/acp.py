@@ -686,8 +686,29 @@ def kimi_home(env: Mapping[str, str], cwd: str, owner: tuple[str, str]) -> str:
             (home / name).symlink_to(team / name)
     config = team / "config.toml"
     given = config.read_text() if config.exists() else ""
-    asked_config(home, cron_hidden(given), [*kimi_allows(env, cwd), *KIMI_ASKED])
+    asked_config(home, mcp_held(cron_hidden(given)), [*kimi_allows(env, cwd), *KIMI_ASKED])
     return str(home)
+
+
+#: How long Kimi lets a call of an MCP server wait (its ``[mcp] toolTimeoutMs``; its own default
+#: is a minute), under the harness: as long as Kimi allows. A harness tool's call a person must
+#: approve is held until they answer (``acp_live.Background.waits``), as Kimi's own permission
+#: requests are; the run's own timeout bounds every call, the team's MCP servers' too.
+KIMI_HELD_MS: Final = 2_147_483_647
+
+
+def mcp_held(given: str) -> str:
+    """``given`` (a Kimi configuration) with ``[mcp] toolTimeoutMs`` at :data:`KIMI_HELD_MS`,
+    where it says nothing of ``[mcp]``: a harness tool's call that waits for a person's answer
+    is held, never answered at once (a model takes that for the call's failure, and the
+    approved call never runs). A team's own ``[mcp]``, or a config that does not parse, is left
+    as it is (its timeout, Kimi's minute by default, then bounds that wait)."""
+    try:
+        if "mcp" in tomllib.loads(given):
+            return given
+    except tomllib.TOMLDecodeError:
+        return given
+    return f"{given}\n[mcp]\ntoolTimeoutMs = {KIMI_HELD_MS}\n"
 
 
 def cron_hidden(given: str) -> str:

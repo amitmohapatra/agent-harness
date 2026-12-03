@@ -1408,26 +1408,24 @@ async def test_a_foreground_sub_agents_own_calls_are_recorded_once_under_its_chi
 
 
 def _refunds(body: dict[str, Any]) -> Any:
-    """A sub-agent that calls the harness's ``refund`` (which asks a person first), makes it
-    again once it read that the call waits for a person's approval, then says what it got."""
-    from trellis.harness.tools.convert import WAITING
-
+    """A sub-agent that calls the harness's ``refund`` (which asks a person first) once, then
+    says what it got, whatever it got: as a real model did, which read "Waiting for a person's
+    approval" as the call's failure and never made it again."""
     last = body["messages"][-1]
     if last.get("role") != "tool":
         return ("mcp__trellis__refund", {"order": "o9"})
-    said = result_text(last["content"])
-    return ("mcp__trellis__refund", {"order": "o9"}) if said == WAITING else f"done: {said}"
+    return f"done: {result_text(last['content'])}"
 
 
-async def test_a_background_sub_agents_harness_tool_that_asks_pauses_its_run_for_the_next_turn(
+async def test_a_background_sub_agents_harness_tool_that_asks_waits_for_the_answer_and_runs(
     harness: Harness, tmp_path: Path
 ) -> None:
     """The background sub-agent's harness tool asks a person first (an irreversible refund):
-    its run pauses with the question — the sub-agent reads at once that the call waits for a
-    person's approval (Kimi gives an MCP call a minute) — and the conversation's next turn asks
-    it. Approved, the call the sub-agent makes again runs once, and its run ends with what it
-    said. Before, its run stayed at work with the question nobody asked, until its time ran
-    out."""
+    its run pauses with the question, the conversation's next turn asks it, and the call waits
+    for the answer, held: approved, it runs once and the sub-agent reads its real result, so
+    its run ends with what it found. Seen on a real model: answered at once that the call waits
+    for a person's approval, the sub-agent took that for the call's failure and ended, and the
+    approved refund never ran."""
     refunds.clear()
     stall = lambda body: 1.0 * _member(body)  # noqa: E731 - the sub-agent takes a while
     async with PlannedEndpoint(turns=_backgrounded(_refunds), stall=stall).serving() as endpoint:
@@ -1447,6 +1445,30 @@ async def test_a_background_sub_agents_harness_tool_that_asks_pauses_its_run_for
         child = await _until(lambda: _ended(harness, summary.run_id))
     assert child.status is RunStatus.SUCCESS and child.output == "done: refunded o9"
     assert refunds == ["o9"]
+
+
+async def test_kimis_mcp_tool_timeout_is_the_harnesss_so_a_held_call_waits_that_long(
+    harness: Harness, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The time a harness tool's held call may wait is the ``[mcp] toolTimeoutMs`` the harness
+    writes in Kimi's config (``acp.KIMI_HELD_MS``): set to a second, an approval that comes
+    after it finds the call given up by Kimi, so the refund never runs — Kimi reads the key."""
+    from trellis.harness.adapters import acp as acp_adapter
+
+    monkeypatch.setattr(acp_adapter, "KIMI_HELD_MS", 1000)
+    refunds.clear()
+    stall = lambda body: 1.0 * _member(body)  # noqa: E731 - the sub-agent takes a while
+    async with PlannedEndpoint(turns=_backgrounded(_refunds), stall=stall).serving() as endpoint:
+        agent = arm(harness.wrap(kimi_target(endpoint, tmp_path), id="kimi-bg-late"), [refund])
+        first = await agent.run("look for tea in the background", user="u1", thread="t1")
+        [summary] = [s async for s in harness.runs.iterate(parent_run_id=first.run_id)]
+        await _until(lambda: _paused(harness, summary.run_id))
+        second = await agent.run("how is it going?", user="u1", thread="t1")
+        assert second.interrupt is not None
+        await asyncio.sleep(4)  # past the call's second
+        await agent.resume(second.interrupt.interrupt_id, "approve", reviewer="u1")
+        child = await _until(lambda: _ended(harness, summary.run_id))
+    assert child.output != "done: refunded o9" and refunds == []
 
 
 async def test_a_command_kimi_runs_in_the_background_finishes_after_its_turn(

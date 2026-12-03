@@ -376,7 +376,19 @@ class Background(Kept):
         self._settled.set()
 
     def waits(self, answer: Any) -> bool:
-        return answer is WAITS
+        """Whether a relayed request was answered that its run pauses on it, so it waits, held,
+        for the attempt after the person's answer: a permission request Kimi asked
+        (:data:`WAITS`), or a harness tool's call the person must approve (its answer the
+        pause's ``WAITING``), which Kimi lets wait as long as its config's MCP tool timeout
+        (``adapters.acp.mcp_held``) — the call then runs, approved, and the sub-agent reads its
+        result, never the placeholder it would take for the call's failure."""
+        from trellis.harness.tools.convert import WAITING
+
+        return answer is WAITS or (
+            bool(getattr(answer, "is_error", False))
+            and [getattr(c, "text", None) for c in getattr(answer, "content", None) or []]
+            == [WAITING]
+        )
 
 
 class ACPSession(Keeper[Background]):

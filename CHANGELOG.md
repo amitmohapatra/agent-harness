@@ -5,6 +5,17 @@ tested with are in [docs/versioning.md](docs/versioning.md).
 
 ## 0.7.0 — any provider: one route strategy, an auth strategy, a model's profile (unreleased)
 
+### Fixed: a Kimi background sub-agent's harness tool that asks a person runs once approved
+
+A background sub-agent's call of a harness tool that a person must approve (an irreversible
+refund) was answered at once, "Waiting for a person's approval", because Kimi gives an MCP call
+a minute. On a real model the sub-agent took that for the call's failure and ended, so the
+approval landed on a call that would never run again: the refund was approved and never made.
+The call now waits for the answer, held, as Kimi's own permission requests do, and, approved,
+runs once and gives the sub-agent its real result. The harness writes Kimi's `[mcp]
+toolTimeoutMs` as long as Kimi allows where the team's `config.toml` says nothing of `[mcp]` (a
+team's own timeout is kept, and bounds that wait); a run's own timeout bounds every call.
+
 ### Fixed: a Kimi sub-agent's child run has its task when the model streams the call
 
 When a model streams a tool call's arguments, Kimi Code shows the call, then updates of the
