@@ -33,7 +33,7 @@ from mcp.server.lowlevel import Server
 from trellis.harness.runtime import Paused, current
 from trellis.harness.tools import bridge, results
 from trellis.harness.tools.base import Tool
-from trellis.harness.tools.convert import NOT_RUN, SERVER, WAITING
+from trellis.harness.tools.convert import NO_TOOL, NOT_RUN, SERVER, WAITING
 
 #: Where the server answers, under its origin.
 PATH: Final = "/mcp"
@@ -111,7 +111,7 @@ def convert(tools: Sequence[Tool]) -> Tools:
             return _result(await reader[3](args), error=False)
         tool = by_name.get(name)
         if tool is None:
-            return _result(f"no tool named {name!r}", error=True)
+            return _result(NO_TOOL.format(name=name), error=True)
         # a task of its own (in this context: the run's), which the attempt's end can cancel
         call = asyncio.ensure_future(bridge.call(tool, args))
         calls.add(call)

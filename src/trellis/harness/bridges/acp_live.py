@@ -676,8 +676,7 @@ class ACPSession(Keeper[Background]):
         background sub-agent's run not ended, or Kimi's own turn for a task that ended, under
         way or due."""
         await self.read()
-        working = bool(self.working) or any(not b.over for b in self.background.values())
-        return working or self.injected or self.due
+        return self.at_work()
 
     async def queued(self, own: int) -> bool:
         """Whether a prompt answered with no turn of its own was queued behind one of Kimi's
@@ -1088,16 +1087,16 @@ class ACPSession(Keeper[Background]):
             self.log.removed()
 
 
-def shape(target: Any, env: Mapping[str, str], tools: Any, headers: str) -> str:
+def shape(target: Any, env: Mapping[str, str], tools: Any, headers: str) -> tuple[str, str]:
     """What a process started for ``target`` with ``env`` and the harness's ``tools`` has for
-    good, which a later turn must bring the same to be served by it: its command, its working
-    directory, its environment less what each turn brings of its own (its run's gateway
-    headers: ``headers``), its own MCP servers, its mode, its model, and the harness tools its
-    server lists with their schemas."""
+    good, which a later turn must bring the same to be served by it: its settings (its
+    command, its working directory, its environment less what each turn brings of its own —
+    its run's gateway headers: ``headers`` —, its own MCP servers, its mode, its model), and
+    the harness tools its server lists with their schemas."""
     listed = [] if tools is None else tools.listed
     kept = {k: v for k, v in env.items() if k != headers}
     fixed = [target.command, target.cwd, kept, target.mcp_servers, target.mode, target.model]
-    return json.dumps([*fixed, listed], sort_keys=True, default=str)
+    return json.dumps(fixed, sort_keys=True, default=str), json.dumps(listed, default=str)
 
 
 __all__ = ["CODE", "GONE", "GONE_SAID", "LOST", "QUEUED", "ACPSession", "Background", "shape"]

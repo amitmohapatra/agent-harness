@@ -26,6 +26,9 @@ NOT_RUN: Final = (
     "Not run: the run paused on another call, which waits for a person's approval. "
     "Make this call again when the run goes on."
 )
+#: What an agent served that server is told about a call of a tool its turn does not have: one
+#: the agent's process listed as it started, which its source has no more.
+NO_TOOL: Final = "no tool named {name!r}"
 
 
 def text_of(output: Any) -> str:

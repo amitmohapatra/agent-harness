@@ -1193,7 +1193,7 @@ class ACPAdapter(Keeps):
         found = cast("ACPSession | None", self.live.get(key)) if key is not None else None
         if found is not None:
             why = None
-            if found.shape != form:
+            if found.shape != form and not await _lists_its_own(found, form):
                 why = "this turn's settings are not the ones it was started with"
             elif found.session_id != runtime.replay.journal.session:
                 why = "this turn does not continue the session it holds"
@@ -1210,7 +1210,7 @@ class ACPAdapter(Keeps):
         return found, resumed
 
     async def _connected(
-        self, key: str | None, form: str, started: Started, run: Invocation
+        self, key: str | None, form: tuple[str, str], started: Started, run: Invocation
     ) -> ACPSession:
         """A new process for the turn (:meth:`_started`) whose agent has the harness's tools. An
         agent that connects to its MCP servers as a session opens (``Profile.connects``) and
@@ -1237,7 +1237,7 @@ class ACPAdapter(Keeps):
         raise ACPRunError(f"{label} did not connect to the harness's tools ({CONNECT_TRIES} tries)")
 
     async def _started(
-        self, key: str | None, form: str, started: Started, run: Invocation
+        self, key: str | None, form: tuple[str, str], started: Started, run: Invocation
     ) -> ACPSession:
         """A new process for the turn, its session the one the run continues (resumed, else
         loaded; forked when another worker's process holds it), or a new one."""
@@ -2640,6 +2640,15 @@ class Deciding(_Records):
         if isinstance(decided, ToolOutcome) or decided.args != args:
             return chosen(options, "reject_once")
         return _let_through(self.runtime, name, options)
+
+
+async def _lists_its_own(found: ACPSession, form: tuple[str, str]) -> bool:
+    """Whether ``found`` serves a turn of this shape (``acp_live.shape``) though its harness
+    server lists other tools: they alone differ (a source of the agent's gained or lost a tool
+    since the process started), and work goes on in its background, which a new process would
+    end. Kimi lists what it listed as it started until that work is done; a tool the turn has
+    no more answers that it has not (``convert.NO_TOOL``)."""
+    return found.shape[0] == form[0] and await found.busy()
 
 
 def _offers_a_choice(options: Sequence[Any]) -> bool:

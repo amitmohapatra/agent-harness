@@ -5,6 +5,23 @@ tested with are in [docs/versioning.md](docs/versioning.md).
 
 ## 0.7.0 — any provider: one route strategy, an auth strategy, a model's profile (unreleased)
 
+### Fixed: a source gaining a tool no longer ends a Claude or Kimi chat's background work
+
+A tool source an agent reaches (an MCP server, an OpenAPI document by URL, the gateway's MCP
+listing) is listed again every 5 minutes, and a tool it gained is offered from the next run on
+every adapter that is given the harness's tools at each run. A Claude Code or Kimi Code process
+kept for a conversation lists the harness tools it was started with, so a turn whose tools
+differ is served by a new process, resuming the session. That ended the old process with its
+background work: a background sub-agent's run ended "the session was closed (this turn's
+options are not the ones it was started with)". A listing that lost a tool, say a gateway that
+leaves out a server it cannot reach, would do the same.
+
+Now, while work goes on in its background (a sub-agent, a background shell, the agent's own
+turn for a task that ended), a process whose harness tools alone differ serves the turn with
+the tools it listed as it started, whatever made them differ: a source's change, or the turn's
+own `without=`. The conversation's first turn after that work is done gets the new ones. A
+call of a tool the turn does not have runs nothing and answers `no tool named ...`.
+
 ### Fixed: a Kimi background sub-agent's harness tool that asks a person runs once approved
 
 A background sub-agent's call of a harness tool that a person must approve (an irreversible

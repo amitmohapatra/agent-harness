@@ -329,6 +329,10 @@ that ends with nothing at work ends it, as ever.
   last turn whatever does, when a turn brings other settings (`framework_options`, other harness
   tools) or does not continue its session, and with the harness (`Harness.aclose`). Work that
   ends with it is said in the conversation's next run (`acp_session`); a restart loses it.
+  Harness tools that alone differ (a source gained or lost a tool, or the turn's own
+  `without=`) do not end work in its background: the process serves the turn with what it
+  listed as it started until that work is done, and a call of a tool the turn does not have
+  runs nothing and answers `no tool named ...`.
   When its time is up, its place is given to another conversation, or the harness closes, the
   session's own folder (`sessions/<workspace>/<session>`) leaves its user's Kimi home too — its
   login and config stay — and the conversation's next turn starts a new session, given its
