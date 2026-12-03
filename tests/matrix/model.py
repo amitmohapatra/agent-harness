@@ -85,6 +85,9 @@ class Switch:
     #: the ``without=`` name that turns it off for an agent whose deployment has what it
     #: requires (``None``: it is off when its service or argument is not given)
     without: str | None = None
+    #: built in: on as the harness comes, wherever what it requires is (a selection that turns
+    #: nothing off keeps it: ``none``, each ``only``); off by its ``without=`` name
+    built_in: bool = False
 
 
 @dataclass(frozen=True, slots=True)
@@ -93,7 +96,7 @@ class Selection:
 
     id: str
     on: frozenset[str]
-    kind: Literal["all", "none", "only", "without", "pairs"] = "all"
+    kind: Literal["all", "none", "bare", "only", "without", "pairs"] = "all"
 
 
 Scenario = Callable[["World"], Awaitable[None]]

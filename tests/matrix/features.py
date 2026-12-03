@@ -79,8 +79,10 @@ from trellis.harness.governance.catalog import Rule
 from trellis.harness.hooks import Ask, Deny, Hooks, Rewrite, Verdict
 from trellis.harness.journal import content_key
 from trellis.harness.middleware import RunCheckpointer
+from trellis.harness.own_runs import LIST_RUNS
 from trellis.harness.prompts import GatewayHeaders
-from trellis.harness.sandbox import sandbox
+from trellis.harness.sandbox import EXEC, sandbox
+from trellis.harness.schedules import SPECS as SCHEDULE_SPECS
 from trellis.harness.schedules import TASK
 from trellis.harness.telemetry import DIMENSION_PREFIX as DIMENSION
 from trellis.harness.tools.base import Tool
@@ -401,12 +403,13 @@ async def answered_in_words(w: World) -> None:
 
 
 async def ask_user_offered(w: World) -> None:
-    """A chat front end's run is given ``ask_user`` with nothing declared. Claude Code and Kimi
-    Code ask with their own question tool (the run's question too): no second one."""
-    if w.adapter in ("claude", "kimi"):
+    """A chat front end's run is given ``ask_user`` with nothing declared, unless it is without
+    it (``without=["ask"]``). Claude Code and Kimi Code ask with their own question tool (the
+    run's question too): no second one."""
+    if w.adapter in ("claude", "kimi") or not w.on:
         (await w.go([Desk().lookup()], [("lookup", {"topic": "x"})])).succeeded()
-        assert w.claude_offered, "the agent was never given the run's tools"
-        assert all("ask_user" not in names for names in w.claude_offered), w.claude_offered
+        assert offered_names(w) or w.adapter == "function", "the agent was never given tools"
+        assert "ask_user" not in offered_names(w), offered_names(w)
         return
 
     def answer(interrupt: Any) -> tuple[str, Any]:
@@ -901,6 +904,9 @@ async def pull(w: World) -> None:
 async def chat_schedules(w: World) -> None:
     """A user schedules a task in chat, and lists it, in every adapter: the built-in tools keep
     it as the user's, its time checked (``schedules.py``)."""
+    if not w.on:
+        await schedules_not_offered(w)
+        return
     asked = {"task": "check stock of A-1", "when": "0 8 * * 1", "condition": "under 5"}
     plan: list[Call] = [("schedule_task", asked), ("list_schedules", {})]
     o = (await w.go([Desk().lookup()], plan)).succeeded()
@@ -915,6 +921,9 @@ async def own_runs(w: World) -> None:
     approval, one done — are each listed with how it stands, in every adapter (``list_runs``,
     ``own_runs.py``), memory on or off; the done one with the start of its answer, from the run
     store alone (memory off, nothing of a run is left to memory)."""
+    if not w.on:
+        await schedules_not_offered(w)
+        return
     agent_id = f"{w.feature.id.lower()}.{w.adapter}.{w._agents + 1}"  # the agent go() wraps
     tenant = await w.harness(0)._tenant()
     await three(w.store, tenant=tenant, agent_id=agent_id, user=USER)
@@ -924,6 +933,62 @@ async def own_runs(w: World) -> None:
     assert APPROVAL in o.text, o.answer
     assert all(f'"status": "{s}"' in o.text for s in ("running", "waiting", "done")), o.answer
     assert ANSWERED in o.text and '"open": "1 running, 1 waiting"' in o.text, o.answer
+
+
+def offered_names(w: World) -> set[str]:
+    """Every tool a model of the cell was offered (Claude's and Kimi's: the run's tools)."""
+    return {n for names in [*w.models.offered(), *w.claude_offered] for n in names}
+
+
+async def schedules_not_offered(w: World) -> None:
+    """Without the schedule tools (``without=["schedules"]``): a run is offered none of them,
+    nor ``list_runs``, and works on."""
+    o = (await w.go([Desk().lookup()], [("lookup", {"topic": "x"})])).succeeded()
+    assert o.answer == "Done. facts about x", o.answer
+    assert offered_names(w) or w.adapter == "function", "the model was never offered anything"
+    assert not offered_names(w) & {*(s.name for s in SCHEDULE_SPECS), LIST_RUNS}, offered_names(w)
+    assert not [s for s in w.store._schedules.values() if TASK in s.metadata]
+
+
+#: The shell the harness gives an agent by itself, as its framework takes it: ``ReAct``'s and a
+#: Deep Agents graph's ``execute`` on the run's working folder, the OpenAI Agents SDK's own
+#: ``ShellTool`` (``shell``, a hosted tool: a model that takes them) in its place, anyone
+#: else's ``sandbox_exec``.
+SHELL: Final = {"react": "execute", "deepagents": "execute", "openai_agents": "shell"}
+
+
+async def given_shell(w: World) -> None:
+    """The harness gives an agent a shell by itself, in a working folder of the run's own (a
+    deployment that allows commands here): its command runs there. Without it
+    (``without=["code"]``) the agent is given none, and works on."""
+    shell = SHELL.get(w.adapter, EXEC)
+    if not w.on or w.adapter == "openai_agents":  # a scripted model calls no hosted tool
+        o = (await w.go([Desk().lookup()], [("lookup", {"topic": "x"})])).succeeded()
+        assert o.answer == "Done. facts about x", o.answer
+        assert offered_names(w) or w.adapter == "function", "the model was never offered anything"
+        assert (shell in offered_names(w)) is w.on, offered_names(w)
+        assert not offered_names(w) & ({*SHELL.values(), EXEC} - {shell}), offered_names(w)
+        return
+    o = (await w.go([], [(shell, {"command": "echo shelled"})])).succeeded()
+    assert "shelled" in o.text, o.answer
+    assert w.adapter == "function" or shell in offered_names(w), offered_names(w)
+
+
+async def recalled(w: World) -> None:
+    """Memory's recall for the request comes with the context it pushes; without it
+    (``without=["recall"]``) each context asks for none and the model searches memory itself
+    (``recall: false`` while ``memory_search`` is the run's). A graph built with its tools keeps
+    the recall: the harness does not see its search."""
+    o = (await w.go([Desk().lookup()], [("lookup", {"topic": "contact"})])).succeeded()
+    assert o.answer == "Done. facts about contact", o.answer
+    if "memory" not in w.switched:
+        return  # no memory to ask: World.verify checks no call was made
+    asked = [c.body.get("recall", True) for c in w.memory_service.named("context")]
+    assert asked, "no context was asked for"
+    searching = not w.on and not w.built_with_tools
+    assert set(asked) == ({False} if searching else {True}), asked
+    if searching and w.adapter != "function":
+        assert "memory_search" in offered_names(w), offered_names(w)
 
 
 async def forget_said(w: World) -> None:
@@ -1493,6 +1558,7 @@ FEATURES: Final[list[Feature]] = [
         "F36 (backlog: ask_user where a person answers)",
         "on over serve_chat; off: without='ask'",
         ask_user_offered,
+        needs=frozenset({"ask"}),
         modes=only_modes(
             "agui",
             reason="only a chat front end's run is known to have a person reading it: "
@@ -1853,6 +1919,7 @@ FEATURES: Final[list[Feature]] = [
         "F95",
         "built in while the run store schedules (a graph with its tools bound: h.schedule_tools()); off: without=['schedules']",
         chat_schedules,
+        needs=frozenset({"schedules"}),
         way2=NA("Way 2 has no run store: your code calls runs.schedules itself"),
     ),
     Feature(
@@ -1861,7 +1928,36 @@ FEATURES: Final[list[Feature]] = [
         "F95",
         "built in with the schedule tools (a graph with its tools bound: h.harness_tools()); off: without=['schedules']",
         own_runs,
+        needs=frozenset({"schedules"}),
         way2=NA("Way 2 has no run store: your code lists runs.iterate itself"),
+    ),
+    Feature(
+        "F97",
+        "the harness's own shell: an agent is given one by itself, its command runs in the "
+        "run's working folder",
+        "F73",
+        "built in where the deployment allows commands here (TRELLIS_HOST_EXECUTION=allow); "
+        "off: without=['code']",
+        given_shell,
+        needs=frozenset({"code"}),
+        adapters={
+            a: NA(
+                "its own shell (Claude Code's Bash, Kimi Code's Shell): without=['code'] "
+                "leaves it, as the agent's own (disallowed_tools turns it off)"
+            )
+            for a in ("claude", "kimi")
+        },
+        way2=NA("the harness's shell is given to a harness run: Way 2 calls sandbox() itself"),
+    ),
+    Feature(
+        "F41r",
+        "memory's recall: what memory ranks for the request comes with the context; off, the "
+        "model searches memory itself",
+        "F41",
+        "the memory service (recall); off: without=['recall']",
+        recalled,
+        needs=frozenset({"memory", "recall"}),
+        way2=NA("the harness's ask of the service: Way 2 calls memory.context(recall=) itself"),
     ),
     Feature(
         "F43",

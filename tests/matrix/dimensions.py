@@ -1,6 +1,11 @@
 """The SELECTION dimension: what a user turns on (``SWITCHES``) and the selections the matrix
 runs — all on, nothing on, each switch alone on, each alone off, and all-pairs rows over the
-switches (``allpairs``). Governance and redaction are no switch: they are always on."""
+switches (``allpairs``). Governance and redaction are no switch: they are always on.
+
+A built-in switch (``Switch.built_in``: the schedule tools, ``ask_user``, the harness's shell,
+memory's recall) is on as the harness comes: a selection that turns nothing off keeps it
+(``none``, each ``only``), its ``without`` row, the all-pairs rows and ``bare`` (nothing at
+all) turn it off."""
 
 from __future__ import annotations
 
@@ -50,6 +55,23 @@ SWITCHES: Final[tuple[Switch, ...]] = (
             ("code_mode", "Code Mode", ("gateway", "mcp")),
         )
     ),
+    # built in: on as the harness comes (recall wherever memory is), off with without=
+    *(
+        Switch(
+            name,
+            title,
+            f"built in{' with ' + '+'.join(needs) if needs else ''}; off: without={name!r}",
+            frozenset(needs),
+            name,
+            built_in=True,
+        )
+        for name, title, needs in (
+            ("schedules", "the schedule tools and list_runs", ()),
+            ("ask", "ask_user, given by itself to a chat front end's run", ()),
+            ("code", "the shell the harness gives an agent by itself", ()),
+            ("recall", "memory's recall for the request, in its context", ("memory",)),
+        )
+    ),
 )
 BY_ID: Final = {s.id: s for s in SWITCHES}
 ALL: Final = frozenset(BY_ID)
@@ -66,6 +88,12 @@ def closure(on: frozenset[str]) -> frozenset[str]:
         found |= more
 
 
+def as_it_comes(on: frozenset[str]) -> frozenset[str]:
+    """``on`` with the built-in switches whose requirements it holds: what a user who turned
+    on ``on`` and nothing off has."""
+    return on | {s.id for s in SWITCHES if s.built_in and s.requires <= on}
+
+
 def valid(row: Mapping[str, object]) -> bool:
     """A (partial) row of switch values breaks no ``requires``."""
     for name, value in row.items():
@@ -77,14 +105,18 @@ def valid(row: Mapping[str, object]) -> bool:
 
 
 def selections() -> list[Selection]:
-    """All on, nothing on, each switch alone on and alone off, then the all-pairs rows that
+    """All on, nothing on (the built-ins as they come), nothing at all, each switch alone on
+    (one that is not ``none`` or an earlier one's) and alone off, then the all-pairs rows that
     are not one of those."""
     found: list[Selection] = [
         Selection("all", ALL, kind="all"),
-        Selection("none", frozenset(), kind="none"),
+        Selection("none", as_it_comes(frozenset()), kind="none"),
+        Selection("bare", frozenset(), kind="bare"),
     ]
     for switch in SWITCHES:
-        found.append(Selection(f"only.{switch.id}", closure(frozenset({switch.id})), kind="only"))
+        alone = as_it_comes(closure(frozenset({switch.id})))
+        if all(s.on != alone for s in found):
+            found.append(Selection(f"only.{switch.id}", alone, kind="only"))
     for switch in SWITCHES:
         off = {switch.id} | {s.id for s in SWITCHES if switch.id in s.requires}
         found.append(Selection(f"without.{switch.id}", ALL - off, kind="without"))

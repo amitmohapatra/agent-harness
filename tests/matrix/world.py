@@ -65,6 +65,7 @@ from trellis.contracts import (
 )
 from trellis.harness import agent as agent_module
 from trellis.harness import evals, pipeline, telemetry
+from trellis.harness import sandbox as sandbox_module
 from trellis.harness.a2a.identity import EXTENSION_URI
 from trellis.harness.agent import Agent
 from trellis.harness.agui.sse import decode
@@ -75,10 +76,15 @@ from trellis.harness.governance.catalog import Rule
 from trellis.harness.hooks import Hooks
 from trellis.harness.identity import identity_headers
 from trellis.harness.middleware import ModelHooks
+from trellis.harness.own_runs import LIST_RUNS
 from trellis.harness.result import Result
 from trellis.harness.runs import LocalRuns
 from trellis.harness.runtime import Runtime
+from trellis.harness.sandbox import EXEC, SandboxSource, SandboxTools, sandbox
+from trellis.harness.sandbox.local import LocalFolders
+from trellis.harness.schedules import SPECS as schedule_specs
 from trellis.harness.tools import base
+from trellis.harness.tools.ask import ASK_USER
 from trellis.runs import Lease, PayloadTooLargeError
 from trellis.runs import Worker as RunsWorker
 
@@ -318,6 +324,11 @@ class World:
             for sw in SWITCHES
             if sw.without and sw.requires <= self.switched and sw.id not in self.switched
         )
+        if feature.id in GIVEN_A_SHELL:
+            # the harness's own shell, as a deployment that allows commands here gives it,
+            # its runs' folders under the cell's (tests/conftest.py gives none elsewhere)
+            given = sandbox(LocalFolders(tmp / "runs"))
+            monkeypatch.setitem(sandbox_module._DEFAULT, "default", given)
         self.recorder = Recorder()
         self.memory_service = FakeMemoryService(candidates=[])  # no narrowing unless asked
         self.fake_gateway = MatrixGateway(tools=[KEY_TOOL])
@@ -336,6 +347,8 @@ class World:
         self.others: list[Harness] = []
         self.overrides: dict[str, Any] = {}
         self._agents = 0
+        #: a graph built with its tools (``native_tools``): the harness sees none of them
+        self.built_with_tools = False
         self._run_options: dict[str, Any] = {}
         self._frontend: dict[str, Any] = {}
         self._current: _Handle | None = None
@@ -501,6 +514,7 @@ class World:
             serving.chat = PlannedChat(plan)
             return ReAct(system_prompt=SYSTEM, model=NAMED_MODEL), tools
         if adapter in FIXED and self.without:
+            self.built_with_tools = True
             # a graph's tools are bound when it is built: built without what the agent goes
             # without, and with the harness's middleware (it hides what a run turns off)
             native = await native_tools(h, *tools, framework=adapter, without=self.without)
@@ -779,6 +793,7 @@ class World:
             self._run_switches(outcome)
         self._memory()
         self._services()
+        self._built_ins()
 
     def _run_switches(self, outcome: Outcome) -> None:
         """One run: memory's parts, the gateway's tools, the judges, tracing and hooks as
@@ -856,6 +871,32 @@ class World:
         if "hooks" not in on:
             assert not self.recorder.seen, "hooks off: a hook ran"
 
+    def _built_ins(self) -> None:
+        """A built-in part the selection turns off (``without=``) was offered to no model: the
+        schedule tools and ``list_runs``; ``ask_user``, unless the cell's agent declares it; the
+        shell the harness gives an agent, unless the agent brings its own. Memory on, every
+        context asks for memory's recall as switched: with it off the model searches itself
+        (``recall: false``, sent while ``memory_search`` is the run's: not for a graph built
+        with its tools, whose search the harness does not see — it keeps the recall)."""
+        offered = {n for names in [*self.models.offered(), *self.claude_offered] for n in names}
+        agents = [a for h in [*self.harnesses, *self.others] for a in h.agents.values()]
+        hidden = {
+            "schedules": {s.name for s in schedule_specs} | {LIST_RUNS},
+            "ask": set() if any(_declares(a, ASK_USER) for a in agents) else {ASK_USER},
+            # ReAct's and Deep Agents' execute; the OpenAI Agents SDK's own shell in its place
+            "code": set() if any(_own_code(a) for a in agents) else {"execute", "shell", EXEC},
+        }
+        for name, names in hidden.items():
+            if name not in self.switched and (found := offered & names):
+                raise OffButOffered(f"{name} off: {sorted(found)} offered to the model")
+        if "memory" not in self.switched:
+            return
+        asked = [c.body.get("recall", True) for c in self.memory_service.named("context")]
+        if "recall" in self.switched:
+            assert False not in asked, "recall on: a context was asked without it"
+        elif asked and "memory_search" in offered and not self.built_with_tools:
+            assert set(asked) == {False}, f"recall off: contexts asked with recall {asked}"
+
     def _timeout_and_version(self, record: RunRecord) -> None:
         """The agent's version and time limit are recorded with each run it starts,
         scheduled ones included."""
@@ -868,8 +909,23 @@ class World:
             assert record.timeout_seconds == limit, ("timeout", record.timeout_seconds)
 
 
+def _declares(agent: Agent, name: str) -> bool:
+    """Whether ``agent`` declares a tool of that name itself."""
+    return any(getattr(getattr(t, "spec", None), "name", None) == name for t in agent.sources)
+
+
+def _own_code(agent: Agent) -> bool:
+    """Whether ``agent`` brings a shell of its own (a sandbox among its tools, a framework's
+    own: ``Agent.codes`` ``"own"``), which ``without=["code"]`` leaves it."""
+    own = (s.source if isinstance(s, SandboxTools) else s for s in agent.sources)
+    return agent.codes == "own" or any(isinstance(s, SandboxSource) for s in own)
+
+
 #: The adapters whose tools are bound when the target is built.
 FIXED: Final = frozenset({"langgraph", "deepagents"})
+#: The rows whose agents the harness gives its own shell (``sandbox.default_sandbox``): the
+#: selection's and the shell's own; the other rows' tool lists stay their scenarios'.
+GIVEN_A_SHELL: Final = frozenset({"SEL", "F97"})
 #: Features on with the team's blocks whatever the selection (its own governance's rules).
 ON_WITH_BLOCKS: Final = frozenset({"F33"})
 

@@ -29,6 +29,7 @@ from trellis.harness.governance import Governance, decision
 from trellis.harness.governance.catalog import Rule
 from trellis.harness.journal import call_key
 from trellis.harness.own_runs import runs_tools
+from trellis.harness.sandbox import given_code
 from trellis.harness.schedules import schedule_tools
 from trellis.harness.tools.sources import as_source
 
@@ -72,8 +73,10 @@ async def resolved(h: Harness, *sources: Any, without: Collection[str] = ()) -> 
 async def native_tools(
     h: Harness, *sources: Any, framework: str, without: Collection[str] = ()
 ) -> Any:
-    """``sources``, the MCP tools the virtual key allows and — memory on — the memory tools,
-    as ``framework``'s own tools (one in-process MCP server for Claude)."""
+    """``sources``, the MCP tools the virtual key allows, — memory on — the memory tools, the
+    schedule tools and the shell the harness gives an agent by itself (``given_code``: none
+    where the deployment gives none), as ``h.harness_tools()`` has them, as ``framework``'s own
+    tools (one in-process MCP server for Claude)."""
     off = features(without)
     tenant = await h._tenant()
     tools = await resolved(h, *sources, without=without)
@@ -82,6 +85,8 @@ async def native_tools(
         tools.extend(t for t in await h._pull_tools(scope) if t.feature not in off)
     if "schedules" not in off:
         tools.extend([*schedule_tools(), *runs_tools()])
+    if "code" not in off:
+        tools.extend(given_code(h.settings.host_execution))
     return convert(FORMATS[framework], tools)  # type: ignore[arg-type]
 
 
