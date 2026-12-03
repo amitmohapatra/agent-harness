@@ -3,9 +3,9 @@ extension points) x ADAPTERS x WAYS x MODES x SELECTIONS. A cell that applies is
 (``RUNNABLE``) that runs, or a strict xfail naming the bug it waits on; a cell that does not
 apply is no test at all: the report lists it with its reason, straight from the table.
 
-Which selections a feature runs under: everything on and nothing on; when it needs switches,
-those alone on and each of them alone off; the selection row (``SEL``) runs under every
-selection. A cell that does not apply is listed once (under ``all``), a Way 2 cell too (Way 2
+Which selections a feature runs under: everything on and nothing on (the built-ins as they
+come); when it needs switches, those alone on and each of them alone off; the selection row
+(``SEL``) runs under every selection, ``bare`` (nothing at all) among them. A cell that does not apply is listed once (under ``all``), a Way 2 cell too (Way 2
 selects by import).
 """
 
@@ -126,10 +126,10 @@ def _selections(feature: Feature) -> list[Selection]:
         return list(SELECTIONS)
     chosen = ["all", "none"]
     if feature.needs:
-        from tests.matrix.dimensions import closure
+        from tests.matrix.dimensions import as_it_comes, closure
 
-        alone = closure(feature.needs)
-        chosen += [s.id for s in SELECTIONS if s.kind == "only" and s.on == alone][:1]
+        alone = as_it_comes(closure(feature.needs))
+        chosen += [s.id for s in SELECTIONS if s.kind in ("none", "only") and s.on == alone][:1]
         chosen += [f"without.{n}" for n in sorted(feature.needs)]
     return [SELECTION_BY_ID[s] for s in dict.fromkeys(chosen)]
 
