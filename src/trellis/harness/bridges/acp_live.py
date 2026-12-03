@@ -78,7 +78,7 @@ from trellis.harness.bridges.live import (
     Turn,
     apart,
 )
-from trellis.harness.tools.convert import MCP_PREFIX
+from trellis.harness.tools.convert import MCP_PREFIX, WAITING
 
 if TYPE_CHECKING:
     from trellis.harness.runtime import Runtime
@@ -382,8 +382,6 @@ class Background(Kept):
         pause's ``WAITING``), which Kimi lets wait as long as its config's MCP tool timeout
         (``adapters.acp.mcp_held``) — the call then runs, approved, and the sub-agent reads its
         result, never the placeholder it would take for the call's failure."""
-        from trellis.harness.tools.convert import WAITING
-
         return answer is WAITS or (
             bool(getattr(answer, "is_error", False))
             and [getattr(c, "text", None) for c in getattr(answer, "content", None) or []]

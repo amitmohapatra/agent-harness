@@ -107,6 +107,7 @@ from trellis.harness.bridges.live import (
     apart,
 )
 from trellis.harness.journal import Journal
+from trellis.harness.tools.convert import NO_TOOL
 
 if TYPE_CHECKING:
     from trellis.contracts import RunRecord
@@ -606,7 +607,6 @@ class LiveSession(Keeper[Background]):
     async def _call(self, name: str, args: dict[str, Any]) -> dict[str, Any]:
         """A harness tool's call: the tool of that name the turn being served has — or, the
         call a background subagent's (:meth:`_noted`), the attempt of its run."""
-        from trellis.harness.tools.convert import NO_TOOL
         from trellis.harness.tools.convert import claude as convert
 
         found = self._calling.pop(convert.call_id() or "", None)
