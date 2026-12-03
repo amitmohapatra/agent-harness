@@ -926,11 +926,25 @@ async def test_b2_an_update_right_after_the_answer_loses_neither_the_approval_no
     }, outcome
 
 
-def refunding(harness: Harness, refund: Refund, *turns: Any) -> tuple[Agent, Model]:
+class Slower(Model):
+    """A scripted chat model that answers a follow-up's start (``update_async_task``'s result)
+    only once ``ready`` holds: a model slower than the task, whose question then comes while
+    the turn still works (``None``: it answers at once)."""
+
+    ready: Callable[[], Any] | None = None
+
+    async def _agenerate(self, messages: list[BaseMessage], *args: Any, **kwargs: Any) -> Any:
+        last = messages[-1] if messages else None
+        if self.ready is not None and getattr(last, "name", None) == "update_async_task":
+            await until(self.ready)
+        return await super()._agenerate(messages, *args, **kwargs)
+
+
+def refunding(harness: Harness, refund: Refund, *turns: Any) -> tuple[Agent, Slower]:
     """A chat whose sub-agent refunds (:class:`Refund`), its model scripted with ``turns``
     after the start."""
     wrapped = arm(harness.wrap(refund.refunder, id="refunder"), [refund.credit])
-    model = Model(
+    model = Slower(
         turns=[
             ("start_async_task", {"description": "refund ORD-1", "subagent_type": "refunder"}),
             "Started.",
@@ -980,9 +994,11 @@ async def test_b2_the_turn_that_handed_the_answer_on_tells_its_model_so(harness:
 async def test_b2_the_next_turns_update_reaches_the_task(harness: Harness) -> None:
     """The refusal does not outlive the turn that handed the answer on: the user's next turn
     sends the task new instructions as today (``interrupt``: its run at work cancelled, a
-    follow-up started)."""
+    follow-up started). The follow-up's question comes while that turn still works (its model
+    answers once the follow-up waits: on a loaded machine a scripted one could end the turn
+    first, and the chat's own turn would ask it instead)."""
     refund = Refund()
-    agent, _ = refunding(
+    agent, model = refunding(
         harness,
         refund,
         "Noted.",
@@ -990,6 +1006,7 @@ async def test_b2_the_next_turns_update_reaches_the_task(harness: Harness) -> No
         *["Noted."] * 4,
     )
     task = await answered_in_the_chat(harness, agent, refund)
+    model.ready = lambda: _follow_up_waits(harness, task)
     sent = await chatted(agent, "refund ORD-2 instead")
     await until(lambda: _two_runs(harness, task))
     old, new = await task_runs(harness, task)
@@ -1003,3 +1020,9 @@ async def test_b2_the_next_turns_update_reaches_the_task(harness: Harness) -> No
 
 async def _two_runs(harness: Harness, task: Any) -> bool:
     return len(await task_runs(harness, task)) == 2
+
+
+async def _follow_up_waits(harness: Harness, task: Any) -> bool:
+    """Whether the run a follow-up started in place of ``task``'s waits on its question."""
+    runs = await task_runs(harness, task)
+    return any(r.run_id != task.run_id and r.status is RunStatus.PAUSED for r in runs)
