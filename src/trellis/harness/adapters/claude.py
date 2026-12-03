@@ -940,7 +940,7 @@ class ClaudeAdapter(Keeps):
         found = cast("LiveSession | None", self.live.get(key))
         if found is not None:
             why = None
-            if found.shape != shape:
+            if found.shape != shape and not _lists_its_own(found, shape):
                 why = (
                     SKILLS_CHANGED
                     if _plugins_of(found.shape) != _plugins_of(shape)
@@ -1036,6 +1036,16 @@ def _own_process(options: Any) -> bool:
         name != SERVER and isinstance(config, Mapping) and config.get("type") == "sdk"
         for name, config in configured_servers(options.mcp_servers).items()
     )
+
+
+def _lists_its_own(found: LiveSession, shape: tuple[Any, ...]) -> bool:
+    """Whether ``found`` serves a turn of this shape (:func:`_shape`) though its ``trellis``
+    server lists other tools: they alone differ (a source of the agent's gained or lost a tool
+    since the process started), and work goes on in its background, which a new process would
+    end. It lists what it listed as it started until that work is done; a tool the turn has no
+    more answers that it has not (``bridges.claude_live``)."""
+    fixed, hooks, _, journaled = shape
+    return found.shape[:2] == (fixed, hooks) and found.shape[3] == journaled and found.at_work()
 
 
 def _plugins_of(shape: tuple[Any, ...]) -> Any:

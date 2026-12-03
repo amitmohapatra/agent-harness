@@ -678,6 +678,13 @@ class Keeper[K: Kept]:
             return False
         return not self.closed
 
+    def at_work(self) -> bool:
+        """Whether work goes on in its background, which the end of its process would end
+        (:meth:`close`): a task at work, a background subagent's run not ended, or the
+        framework's own turn for a task that ended, under way or due."""
+        working = bool(self.working) or any(not b.over for b in self.background.values())
+        return working or self.injected or self.due
+
     async def asks(self, runtime: Runtime) -> None:
         """The questions the session's background runs are paused on, asked in ``runtime``'s
         run — a turn of the conversation, before its prompt is sent — as a sub-agent's

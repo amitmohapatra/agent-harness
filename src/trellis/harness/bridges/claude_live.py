@@ -606,6 +606,7 @@ class LiveSession(Keeper[Background]):
     async def _call(self, name: str, args: dict[str, Any]) -> dict[str, Any]:
         """A harness tool's call: the tool of that name the turn being served has — or, the
         call a background subagent's (:meth:`_noted`), the attempt of its run."""
+        from trellis.harness.tools.convert import NO_TOOL
         from trellis.harness.tools.convert import claude as convert
 
         found = self._calling.pop(convert.call_id() or "", None)
@@ -618,8 +619,12 @@ class LiveSession(Keeper[Background]):
             if answer is not OVER:
                 return answer
         turn = self.turn if found is None else None
+        if turn is not None and not convert.lists(turn.tools, name):
+            # listed as the process started, kept while its background works
+            # (``adapters.claude._lists_its_own``): the turn's tools have it no more
+            gone = NO_TOOL.format(name=name)
+            return {"content": [{"type": "text", "text": gone}], "is_error": True}
         if turn is not None:
-            # the turn lists what the process lists (its shape): it has the tool
             own = convert.handler(turn.tools, name)
 
             async def called() -> dict[str, Any]:

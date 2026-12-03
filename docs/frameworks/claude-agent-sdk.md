@@ -547,7 +547,13 @@ turn the session runs by itself (a finished task's notification) is never a user
   (`framework_options`, another set of harness tools), and with the harness
   (`Harness.aclose`). Background work that ends with it is said in the conversation's next
   run (`claude_session`), and a background subagent's run ends saying so; a restart loses
-  it.
+  it. Harness tools that alone differ do not end work in its background. They differ when a
+  source of the agent's gained or lost a tool (an MCP server, an OpenAPI document, the
+  gateway's listing, read again every 5 minutes), or by the turn's own `without=`. The
+  process serves the turn, listing what it listed as it started, and the conversation's
+  first turn once that work is done (a long background shell's too) starts a process with
+  the turn's tools. A call of a tool the turn does not have runs nothing and answers
+  `no tool named ...`.
 * A turn that reaches its turn limit (`max_turns`) ends with Claude Code's own
   `error_max_turns` result, and the harness leaves it there, as Claude Code does: the run
   ends `PARTIAL` with what Claude said before the limit (its error `BUDGET_EXCEEDED` names
