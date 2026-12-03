@@ -169,6 +169,9 @@ UNFINISHED_CODE: Final = "BackgroundUnfinished"
 #: (:data:`NO_ROOM`), an idle chat's outcome waits for the conversation's next turn, and an
 #: answer waits to be asked for again.
 AT_WORK: Final = MAXSIZE
+#: How long the harness's close waits for the starts under way here (:meth:`Tasks.placed`: a
+#: run the store may have made, not yet at work) before it cuts off what is at work.
+STARTS_SECONDS: Final = 10.0
 #: How many times in a row a task's outcome, told by a turn of the chat's own (:func:`notify`),
 #: may start or update a task with no message of the user's between: past it the chain ends
 #: (:data:`CHAINED`).
@@ -407,8 +410,15 @@ class Tasks:
     def __init__(self) -> None:
         self._at_work: dict[str, asyncio.Task[None]] = {}
         self._agents: dict[str, Agent] = {}
+        #: the record each attempt at work was given (its tenant, the status it began from)
+        self._records: dict[str, RunRecord] = {}
         #: the runs a place is kept for while their caller starts them (:meth:`placed`)
         self._coming: set[str] = set()
+        #: set when none is (:meth:`aclose` waits for it)
+        self._none_coming = asyncio.Event()
+        self._none_coming.set()
+        #: the harness is closing: no place is given any more
+        self._closed = False
         #: how the task runs whose attempt ended here ended: their final records
         self._ended: LRU[str, RunRecord] = LRU()
 
@@ -427,15 +437,18 @@ class Tasks:
         or a free one, taken now and given back when the caller is done: an attempt begun
         meanwhile keeps its own)."""
         held = self.at_work(run_id)
-        free = held or len(self._at_work) + len(self._coming) < AT_WORK
+        free = not self._closed and (held or len(self._at_work) + len(self._coming) < AT_WORK)
         took = free and not held
         if took:
             self._coming.add(run_id)
+            self._none_coming.clear()
         try:
             yield free
         finally:
             if took:
                 self._coming.discard(run_id)
+                if not self._coming:
+                    self._none_coming.set()
 
     def run(
         self,
@@ -455,6 +468,7 @@ class Tasks:
         task = asyncio.get_running_loop().create_task(work, context=contextvars.Context())
         self._at_work[record.run_id] = task
         self._agents[record.run_id] = agent
+        self._records[record.run_id] = record
         task.add_done_callback(lambda _: self._done(record.run_id, task))
 
     def _done(self, run_id: str, task: asyncio.Task[None]) -> None:
@@ -463,6 +477,7 @@ class Tasks:
         if self._at_work.get(run_id) is task:
             del self._at_work[run_id]
             del self._agents[run_id]
+            del self._records[run_id]
 
     async def _work(
         self,
@@ -505,16 +520,24 @@ class Tasks:
 
     async def aclose(self) -> None:
         """The harness closes: each task still at work is cut off — its run ended ``ERROR``
-        (:data:`CUT_OFF`), its attempt stopped."""
+        (:data:`CUT_OFF`), its attempt stopped. A start under way here (:meth:`placed`) is
+        waited for first, :data:`STARTS_SECONDS` at most, so a run the store made as the close
+        began is cut off too, never left ``RUNNING`` with nobody at work on it until its hold
+        lapses; no place is given after."""
+        self._closed = True
+        with contextlib.suppress(TimeoutError):
+            async with asyncio.timeout(STARTS_SECONDS):
+                await self._none_coming.wait()
         error = AgentError(code=UNFINISHED_CODE, category=ErrorCategory.DEPENDENCY, message=CUT_OFF)
         for run_id, task in list(self._at_work.items()):
-            agent = self._agents[run_id]
+            agent, record = self._agents[run_id], self._records[run_id]
             runtime = agent.running.get(run_id)
-            if runtime is not None:
+            # at work, or given here RUNNING and its attempt not begun (a run the store made
+            # for it): ended as cut off; one handed on to resume keeps its state
+            if runtime is not None or record.status is RunStatus.RUNNING:
+                tenant = runtime.tenant if runtime is not None else record.tenant_id
                 await stopping.unless_ended(  # (or it ended meanwhile)
-                    agent.harness.runs.finish(
-                        run_id, RunStatus.ERROR, error=error, tenant=runtime.tenant
-                    )
+                    agent.harness.runs.finish(run_id, RunStatus.ERROR, error=error, tenant=tenant)
                 )
             task.cancel()
         await asyncio.gather(*self._at_work.values(), return_exceptions=True)

@@ -988,6 +988,76 @@ async def test_the_harness_closing_cuts_a_task_at_work_off(gate: Gate) -> None:
     )
 
 
+async def test_the_harness_closing_cuts_off_a_task_whose_start_was_under_way() -> None:
+    """The harness closes while a task's run is being started here (a turn of the chat's own
+    telling it an outcome, ``background.notify``: the store made the run, its answer not yet
+    back): the close waits for the start, and the run ends ``ERROR``, cut off, as one at work
+    does — not left ``RUNNING`` with nobody at work on it until its hold lapses (scenario
+    BG-08). Once closed, no place is given to a run."""
+    harness = Harness(config=Settings())
+
+    async def told(input: str, agent: Any) -> str:
+        await asyncio.Event().wait()  # at work until it is cut off
+        return "told"
+
+    agent = harness.wrap(told, id="chat")
+    made, answered = asyncio.Event(), asyncio.Event()
+    start = harness.runs.start
+
+    async def slow(given: Any, **kwargs: Any) -> Any:
+        found = await start(given, **kwargs)
+        made.set()  # in the store: its answer still on its way
+        await answered.wait()
+        return found
+
+    harness.runs.start = slow  # type: ignore[method-assign]
+    tasks = harness.background
+
+    async def placing() -> str:
+        with tasks.placed("its-run") as free:
+            assert free
+            started = await agent._start("the task ended", user="u", thread="t", tenant=None)
+            record = await harness.runs.start(started)
+            tasks.run(agent, record)
+            return record.run_id
+
+    starting = asyncio.ensure_future(placing())
+    await made.wait()
+    closing = asyncio.ensure_future(harness.aclose())
+    await asyncio.sleep(0.05)
+    assert not closing.done()  # it waits for the start under way
+    answered.set()
+    await closing
+    ended = await harness.runs.get(await starting)
+    assert ended is not None and ended.status is RunStatus.ERROR and ended.error is not None
+    assert ended.error.message == background.CUT_OFF
+    with tasks.placed("another") as free:
+        assert not free  # closed: nothing more starts here
+
+
+async def test_a_task_cut_off_before_its_attempt_began_ends_cut_off() -> None:
+    """A run handed over ``RUNNING`` (the store made it for a start here) whose attempt had not
+    begun when the close came — no runtime of it yet — is ended as cut off too, not left to
+    its hold; one handed over to resume (``PAUSED``) keeps its state."""
+    harness = Harness(config=Settings())
+
+    async def told(input: str, agent: Any) -> str:
+        return "told"
+
+    agent = harness.wrap(told, id="chat")
+    started = await agent._start("the task ended", user="u", thread="t", tenant=None)
+    record = await harness.runs.start(started)
+    paused = record.model_copy(update={"run_id": "paused-elsewhere", "status": RunStatus.PAUSED})
+    harness.background.run(agent, record)
+    harness.background.run(agent, paused)
+    await harness.background.aclose()  # neither attempt has begun
+    ended = await harness.runs.get(record.run_id)
+    assert ended is not None and ended.status is RunStatus.ERROR and ended.error is not None
+    assert ended.error.message == background.CUT_OFF
+    assert await harness.runs.get("paused-elsewhere") is None  # not written to
+    await harness.aclose()
+
+
 # --------------------------------------------------------------------------- more of its life
 class Clocks:
     """``pipeline``'s ``asyncio``, but each attempt's clock (its run's time limit,

@@ -5,6 +5,15 @@ tested with are in [docs/versioning.md](docs/versioning.md).
 
 ## 0.7.0 — any provider: one route strategy, an auth strategy, a model's profile (unreleased)
 
+### Fixed: a run started as the harness closes is cut off, not left RUNNING
+
+A turn of the chat's own that tells it a background task's outcome is started in the run
+store, then run here. When the harness closed while that start was under way, or before the
+run's attempt began, nothing ended the run: it stayed `RUNNING` until its hold lapsed (a
+minute later agent-runs ended it `holder_lost`). Seen in the scenario suite's BG-08, after a
+Claude background sub-agent ran out of its budget. The close now waits for the starts under
+way (10 seconds at most), gives no place to a new one, and ends such a run `ERROR`, cut off,
+as it ends one at work. A run handed over to resume keeps its state.
 ### Fixed: a source gaining a tool no longer ends a Claude or Kimi chat's background work
 
 A tool source an agent reaches (an MCP server, an OpenAPI document by URL, the gateway's MCP
