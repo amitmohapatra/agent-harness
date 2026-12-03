@@ -296,6 +296,48 @@ async def test_definitions_are_listed_again_after_their_ttl(clock: Clock) -> Non
     await writes.aclose()
 
 
+async def test_a_source_the_agent_reaches_itself_is_listed_again_after_the_ttl(
+    clock: Clock,
+) -> None:
+    """A source the agent reaches itself (an MCP server it connects to, an OpenAPI document
+    named by URL) is asked again once the listing is older than ``TOOLS_TTL_SECONDS``: a tool
+    it gained since is in the toolbox then, with no restart, and not before (MCP's
+    ``tools/list_changed`` is not followed: the listing is the toolbox's clock's)."""
+    from trellis.harness.tools.sources import as_source
+
+    @tool(side_effects="read")
+    def get_stock(sku: str) -> int:
+        """Units of a SKU in stock."""
+        return 1
+
+    @tool(side_effects="read")
+    def get_price(sku: str) -> int:
+        """A SKU's price in pence."""
+        return 1
+
+    class Server:
+        """A server whose tools grow: each listing is what it has now."""
+
+        def __init__(self) -> None:
+            self.has = [get_stock]
+            self.asked = 0
+
+        async def resolve(self) -> list[Any]:
+            self.asked += 1
+            return [t for f in self.has for t in await as_source(f).resolve()]
+
+    server = Server()
+    made, _, writes = box([], FakeCatalog(), [server], gateway=Gateway([]))
+    assert [t.name for t in await made.tools()] == ["get_stock"]
+    server.has.append(get_price)  # the server gains a tool
+    clock.now += toolbox.TOOLS_TTL_SECONDS - 1
+    assert [t.name for t in await made.tools()] == ["get_stock"]  # not yet: no instant refresh
+    clock.now += 2
+    assert sorted(t.name for t in await made.tools()) == ["get_price", "get_stock"]
+    assert server.asked == 2
+    await writes.aclose()
+
+
 async def test_a_rule_that_changes_changes_the_code_mode_choice(
     clock: Clock, monkeypatch: pytest.MonkeyPatch
 ) -> None:
