@@ -296,10 +296,12 @@ that ends with nothing at work ends it, as ever.
   first (`payload["subagent"]` names the run, with `background: true`), then sends its prompt.
   Approved the call runs, rejected it does not (ACP carries no reason to the sub-agent). A
   harness tool that asks a person (an irreversible one, a catalog rule's) is let through when
-  Kimi asks, and asks as it runs: its run pauses the same way, but Kimi gives an MCP call a
-  minute (its default), so the sub-agent reads at once that the call waits for a person's
-  approval; approved, the call it makes again (its permission request waits for the answer)
-  runs once. Every call it ran is in its run's record once, with its result — one Kimi asks
+  Kimi asks, and asks as it runs: its run pauses the same way, and the call waits for the
+  answer, held — the harness writes Kimi's `[mcp] toolTimeoutMs` as long as Kimi allows, where
+  the team's `config.toml` says nothing of `[mcp]` (a team's own timeout bounds that wait) —
+  so, approved, it runs once and the sub-agent reads its real result. Before, Kimi gave an MCP
+  call its default minute, the sub-agent was told at once that the call waited for a person's
+  approval, and a real model took that for a failure and ended: the approved call never ran. Every call it ran is in its run's record once, with its result — one Kimi asks
   nothing about (a `Skill`, a `Read`) and one decided on its request alike, read from its own
   log (one read before the turn took its launch from Kimi's log too), its harness tools' as
   they are made — never in the turn's; one Kimi did not run, its approval refused, is not

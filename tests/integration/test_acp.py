@@ -1034,8 +1034,11 @@ async def test_each_user_has_a_home_of_the_agents_own_an_overlay_of_the_teams(
     assert homes == [kimi_home_of("ada"), kimi_home_of("bob")]
     for home in homes:
         assert (home / "credentials").resolve() == team / "credentials"
-        # the team's config, Kimi's own [tools] taking its schedule tools off the list, then asks
-        asked = (home / "config.toml").read_text().removeprefix(acp.cron_hidden(rules))
+        # the team's config, Kimi's own [tools] taking its schedule tools off the list, its
+        # [mcp] holding a call as long as a person takes to answer, then asks
+        asked = (
+            (home / "config.toml").read_text().removeprefix(acp.mcp_held(acp.cron_hidden(rules)))
+        )
         assert asked == "".join(
             f'\n[[permission.rules]]\ndecision = "ask"\npattern = "{pattern}"\n'
             for pattern in ("Bash(rm *)", *KIMI_ASKED)
@@ -1050,6 +1053,14 @@ def test_kimis_schedule_tools_are_taken_off_where_the_teams_config_says_nothing_
     own = '[tools]\ndisabled = ["Bash"]\n'
     assert acp.cron_hidden(own) == own  # the team's own list, as it wrote it
     assert acp.cron_hidden("not = [toml") == "not = [toml"  # nothing changed in a broken config
+
+
+def test_kimis_mcp_calls_are_held_where_the_teams_config_says_nothing_of_mcp() -> None:
+    held = acp.mcp_held('model = "kimi-k2"\n')
+    assert tomllib.loads(held)["mcp"]["toolTimeoutMs"] == acp.KIMI_HELD_MS
+    own = "[mcp]\ntoolTimeoutMs = 120000\n"
+    assert acp.mcp_held(own) == own  # the team's own timeout, as it wrote it
+    assert acp.mcp_held("not = [toml") == "not = [toml"  # nothing changed in a broken config
 
 
 @pytest.mark.parametrize(
@@ -1080,10 +1091,10 @@ async def test_a_config_written_inline_is_asked_over_where_toml_lets_a_rule_foll
     if asked is None:
         assert done.status is RunStatus.ERROR and done.error is not None
         assert "Bash(rm *)" in done.error.message and "prompts" not in recorded(tmp_path)
-        assert own == acp.cron_hidden(given)
+        assert own == acp.mcp_held(acp.cron_hidden(given))
     else:
         assert done.status is RunStatus.SUCCESS, done.error
-        assert own == acp.cron_hidden(given) + asked
+        assert own == acp.mcp_held(acp.cron_hidden(given)) + asked
 
 
 async def test_a_failed_sub_agent_ends_its_child_run_failed(

@@ -552,10 +552,10 @@ class Kept:
         """A request the agent makes for the subagent — a hook, a permission check, a harness
         tool's call — done by ``make`` in the attempt under way, in its context. When the
         run pauses on it, the attempt ends paused, and the request — one the framework lets
-        wait (:meth:`waits`) — waits and is done again in the attempt that follows the
-        person's answer, whose journal answers it; one whose answer the framework cannot wait
-        for (an MCP call: Kimi Code gives it a minute) is answered now, with the pause's
-        placeholder. :data:`OVER`: the run has ended."""
+        wait (:meth:`waits`: Kimi's harness tool calls too, held as long as its config's MCP
+        tool timeout) — waits and is done again in the attempt that follows the person's
+        answer, whose journal answers it; one whose answer the framework cannot wait for is
+        answered now, with the pause's placeholder. :data:`OVER`: the run has ended."""
         while True:
             turn = await self._attempt()
             if turn is None:
