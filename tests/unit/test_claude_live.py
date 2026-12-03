@@ -35,6 +35,7 @@ from trellis.harness.conversation import Turns
 from trellis.harness.holding import Holds
 from trellis.harness.journal import Journal
 from trellis.harness.runs import LocalRuns
+from trellis.harness.tools.convert import NOT_RUN
 from trellis.harness.tools.convert import claude as convert
 
 REFUSED = {"content": [{"type": "text", "text": UNATTENDED}], "is_error": True}
@@ -366,6 +367,26 @@ async def test_a_kept_run_stopped_twice_ends_with_the_first_reason() -> None:
     found.cancel("its session was closed")
     assert attempt.cancelled == "the turn was cancelled" and cancels == ["cancelled"]
     del found.agent.running["child"]
+    await ended(session, found, store)
+
+
+async def test_a_call_beside_the_one_its_run_paused_on_is_answered_at_once() -> None:
+    """A request made while its run is already paused on another call (a harness tool's
+    call beside it, answered ``NOT_RUN``) ends the attempt paused, and is answered now: only
+    the pause's own placeholder waits for the person's answer."""
+    session, found, store = await background()
+    turn = turn_of(found.agent, "child")
+    found.turn = turn
+    beside = {"content": [{"type": "text", "text": NOT_RUN}], "is_error": True}
+
+    async def make(at: Turn) -> Any:
+        at.runtime.pending = SimpleNamespace(tool="refund")  # paused on the other call
+        return beside
+
+    assert not found.waits(beside)
+    assert await found.asked(make) is beside
+    assert turn.queue.get_nowait() is NUDGE  # the attempt ends paused
+    found.turn = None
     await ended(session, found, store)
 
 
