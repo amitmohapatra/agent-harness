@@ -371,6 +371,7 @@ async def test_a_deep_agent_with_a_sandbox_of_its_own_runs_no_command_on_this_ma
     assert [c for c in own.commands if c.startswith("echo")] == ["echo execute"]
     assert not folders.root.exists()  # no folder of the run's on this machine
     assert any(NOT_GIVEN in r for r in results(model))
+    assert EXEC not in offered(model) and "execute" in offered(model)  # one shell listed
 
 
 async def test_a_deep_agent_given_the_harness_tools_runs_its_own_execute_alone(
@@ -631,6 +632,7 @@ async def test_a_sandbox_a_function_adds_after_the_default_ran_runs_nothing_ther
     assert "is a local sandbox, and its tools make fake sandboxes" in str(done.answer)
     assert "theirs" not in str(done.answer).replace("echo theirs", "")
     assert theirs.calls == [] and theirs.commands == []
+    assert not list(folders.root.glob("trellis-*"))  # its end deletes its folder all the same
 
 
 async def test_a_pause_leaves_the_runs_sandbox_to_the_provider_that_made_it(
@@ -652,7 +654,7 @@ async def test_a_pause_leaves_the_runs_sandbox_to_the_provider_that_made_it(
     assert theirs.calls == []
     done = await agent.resume(paused.interrupt.interrupt_id, "answer", answer="y", reviewer="u")
     assert done.status is RunStatus.SUCCESS, done.error
-    assert theirs.calls == []
+    assert theirs.calls == [] and not list(folders.root.glob("trellis-*"))
 
 
 def test_an_openai_agent_with_its_own_code_gets_none(

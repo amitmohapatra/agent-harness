@@ -64,7 +64,7 @@ import socket
 import time
 import uuid
 import weakref
-from collections.abc import Awaitable, Callable, Collection, Mapping, Sequence
+from collections.abc import Awaitable, Callable, Collection, Iterator, Mapping, Sequence
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Final
 
@@ -949,15 +949,13 @@ async def paused(runtime: Runtime) -> None:
         await _named(runtime, None)
     except Exception as exc:
         runtime.events.warning(EVENT, f"the files the run named were not kept: {exc}")
-    source = _source(runtime.agent, runtime.added)
-    if runtime.sandbox is None or source is None:
+    if runtime.sandbox is None:
         return
     journal = runtime.replay.journal
     ref = SandboxRef.model_validate(journal.sandbox)
     try:
-        provider = source.provider_for()
-        if provider.name != ref.provider:  # only the provider that made it acts on it
-            runtime.events.warning(EVENT, f"the {ref.provider} sandbox {ref.id} is left as it is")
+        provider = _maker(runtime.agent, runtime.added, ref)  # the one that made it, alone
+        if provider is None:
             return
         if isinstance(provider, SupportsSnapshot):
             snapshot = await provider.snapshot(ref)
@@ -980,13 +978,12 @@ async def ended(
     if recorded is None:
         return
     ref = SandboxRef.model_validate(recorded)
-    source = _source(agent, added)
-    provider = source.provider_for() if source is not None else None
-    if ref.provider == HostSandbox.name and (provider is None or provider.name != ref.provider):
+    provider = _maker(agent, added, ref)
+    if provider is None and ref.provider == HostSandbox.name:
         provider = layer_of(ref)  # a command on the host (isolated_run): the layer's
-    # not among the agent's own sources (a handoff's specialist's), or another provider's (the
-    # shell the deployment gives every agent by itself): only the one that made it deletes it
-    if provider is None or provider.name != ref.provider:
+    # none of the agent's own sandboxes made it (a handoff's specialist's): only the provider
+    # that made it deletes it
+    if provider is None:
         log.warning("the sandbox %s of run %s is left to the reaper", ref.id, run_id)
         return
     if not _claimed(ref):  # the reaper is deleting it
@@ -1038,11 +1035,27 @@ def _spec(
 def _source(agent: Agent, added: Sequence[Any] = ()) -> SandboxSource | None:
     """The agent's sandbox, else one the run's code (or its backend) added (one at most: two
     would give it two tools of one name), else the one the harness gave it (:func:`code_for`)."""
+    return next(_sources(agent, added), None)
+
+
+def _sources(agent: Agent, added: Sequence[Any]) -> Iterator[SandboxSource]:
+    """Each sandbox of the agent's, in :func:`_source`'s order."""
     code = [getattr(agent, "code", None)]  # the one the harness gave the agent: last
     given = (
         s.source if isinstance(s, SandboxTools) else s for s in [*agent.sources, *added, *code]
     )
-    return next((s for s in given if isinstance(s, SandboxSource)), None)
+    return (s for s in given if isinstance(s, SandboxSource))
+
+
+def _maker(agent: Agent, added: Sequence[Any], ref: SandboxRef) -> SandboxProvider | None:
+    """The provider of the agent's sandboxes (:func:`_sources`) that made ``ref``: the one that
+    deletes, snapshots and pauses it — not another provider's, whose sandbox it is not (the
+    harness's shell ran a command before the run's code added its own: :func:`_same_provider`
+    refuses the second's tools in it). ``None`` where none of its sandboxes made it."""
+    for source in _sources(agent, added):
+        if (provider := source.provider_for()).name == ref.provider:
+            return provider
+    return None
 
 
 def _same_provider(ref: SandboxRef, provider: SandboxProvider) -> None:

@@ -28,8 +28,9 @@ middleware is not offered it there. A Deep Agent's shell is Deep Agents' own `ex
 
 A run also works in one sandbox: a sandbox's tools refuse to work in one another provider made
 (a function that adds `sandbox().tools()` after the harness's shell ran a command), as they
-already did after a pause, and a pause snapshots and pauses the run's sandbox only through the
-provider that made it.
+already did after a pause; and the run's end deletes, and its pause snapshots and pauses, its
+sandbox through the one of the agent's sandboxes that made it, not the first one listed (which
+left the run's folder on this machine behind).
 
 ### Fixed: a run's sandbox is deleted only through the provider that made it
 
