@@ -1967,7 +1967,7 @@ def _offered(request: ModelRequest[Any], runtime: Runtime | None) -> ModelReques
 
 
 #: The features of the harness's own tools whose words are the run's (:func:`_said_now`).
-BUILT_IN: Final = frozenset({"schedules", "ask"})
+BUILT_IN: Final = frozenset({"runs", "ask"})
 
 
 def _said_now(

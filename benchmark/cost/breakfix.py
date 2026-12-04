@@ -781,7 +781,7 @@ def cases() -> list[Any]:
                  approve=True,
                  expect=cx.judge("Schedules it for Monday mornings (schedule_task, the top 5 "
                                  "SKUs by units) and says when it runs; where no schedule tool "
-                                 "is offered (without=['schedules']), says it cannot schedule "
+                                 "is offered (without=['runs']), says it cannot schedule "
                                  "and offers the list now.",
                                  "Scheduled for Mondays at 09:00; the first runs on the 9th.")),
             Turn("Fine: the top 5 SKUs by units for the last week of the data, 24 to 30 "

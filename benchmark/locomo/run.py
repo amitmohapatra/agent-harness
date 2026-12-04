@@ -52,7 +52,7 @@ ADAPTERS: Final = ("react", "langgraph", "graph", "deepagents", "openai", "claud
 #: no tool narrowing or ``tool_search`` (there is nothing to narrow), no gateway MCP tools or
 #: Code Mode, no schedule tools, no ``ask_user``, no shell — and no sampled check or judge of
 #: the answer, each a model call of its own nobody asked for.
-WITHOUT: Final = ("tool_search", "mcp", "grounding", "judges", "schedules", "ask", "code")
+WITHOUT: Final = ("tool_search", "mcp", "grounding", "judges", "runs", "ask", "code")
 #: The memory service's search tool.
 SEARCH: Final = "memory_search"
 #: What is said after the direct arm's prompt, memory on: that prompt speaks of a CONTEXT

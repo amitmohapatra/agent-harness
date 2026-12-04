@@ -143,7 +143,7 @@ async def test_a_graph_built_with_its_tools_has_the_tools_it_was_built_with(
     harness cannot add one to it. ``middleware()`` gives a graph the harness's tools at each
     model call instead."""
     model = ScriptedChatModel(turns=["one", "two", "three"])
-    built = await native_tools(harness, server, framework="langgraph", without={"schedules"})
+    built = await native_tools(harness, server, framework="langgraph", without={"runs"})
     agent = harness.wrap(create_agent(model, tools=built), id="built")
     seen = await twice(agent, grown, lambda: list(model.described[-1]))
     assert seen == [["get_stock"], ["get_stock"], ["get_stock"]]

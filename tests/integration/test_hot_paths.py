@@ -210,7 +210,7 @@ async def test_a_tool_set_is_converted_once_for_its_runs(
     monkeypatch.setattr(converted, "convert", counting)
     model = ScriptedChat(["one", "two", "three"])
     agent = arm(
-        harness.wrap(ReAct(system_prompt="s", model=model), id="conv", without={"schedules"}),
+        harness.wrap(ReAct(system_prompt="s", model=model), id="conv", without={"runs"}),
         [stock],
     )
     for n in range(3):

@@ -167,7 +167,7 @@ async def test_claude_code_says_the_date_itself_so_the_harness_adds_none(
     first prompt, whatever the system prompt): a second one from the harness would be a
     duplicate, in another zone when the two differ."""
     target = options(tmp_path, [{"text": "Wednesday"}], system_prompt="You help.")
-    agent = harness.wrap(target, id="today-claude", without={"schedules"})
+    agent = harness.wrap(target, id="today-claude", without={"runs"})
     await agent.run("what day is it?", user="u1")
     started = started_with(tmp_path)
     assert started["system_prompt"] == f"You help.\n\n{DELIVERS_HERE}"

@@ -103,7 +103,7 @@ async def test_a_stdio_servers_tools_are_filtered_by_the_sdk_and_governed_by_the
         agent = memory_harness.wrap(
             Agent(name="desk", model=model, mcp_servers=[server]),
             id="filtered",
-            without={"schedules"},
+            without={"runs"},
         )
         paused = await agent.run("tidy the notes", user="u")
         assert paused.status is RunStatus.PAUSED and paused.interrupt is not None
@@ -132,7 +132,7 @@ async def test_a_servers_dynamic_filter_and_tool_cache_are_the_sdks(harness: Har
         agent = harness.wrap(
             Agent(name="desk", model=model, mcp_servers=[server]),
             id="dynamic",
-            without={"schedules"},
+            without={"runs"},
         )
         result = await agent.run("read b", user="u")
         assert result.status is RunStatus.SUCCESS and results(model) == ["note at b"]
@@ -153,7 +153,7 @@ async def test_a_servers_own_approval_policy_pauses_the_run_as_the_sdk_does(
         agent = memory_harness.wrap(
             Agent(name="desk", model=model, mcp_servers=[server]),
             id=f"policy-{decision}",
-            without={"schedules"},
+            without={"runs"},
         )
         paused = await agent.run("read a", user="u")
         assert paused.status is RunStatus.PAUSED and paused.interrupt is not None
@@ -183,7 +183,7 @@ async def test_a_write_the_servers_policy_asked_about_is_not_asked_about_twice(
     async with stdio(require_approval="always") as server:
         model = ScriptedModel([("add_note", {"text": "milk"}), "added"])
         agent = memory_harness.wrap(
-            Agent(name="desk", model=model, mcp_servers=[server]), id="once", without={"schedules"}
+            Agent(name="desk", model=model, mcp_servers=[server]), id="once", without={"runs"}
         )
         paused = await agent.run("note milk", user="u")
         assert paused.interrupt is not None
@@ -206,7 +206,7 @@ async def test_a_servers_error_is_what_the_model_reads_and_structured_content_is
         agent = memory_harness.wrap(
             Agent(name="desk", model=model, mcp_servers=[server]),
             id="errors",
-            without={"schedules"},
+            without={"runs"},
         )
         result = await agent.run("try", user="u")
         assert result.status is RunStatus.SUCCESS and result.answer == "done"
@@ -226,7 +226,7 @@ async def test_a_server_over_http_with_its_headers_is_governed_the_same(
         plan = [("whoami", {}), ("delete_note", {"path": "a"})]
         model = PlannedModel(plan, final="done")
         agent = memory_harness.wrap(
-            Agent(name="desk", model=model, mcp_servers=[server]), id="http", without={"schedules"}
+            Agent(name="desk", model=model, mcp_servers=[server]), id="http", without={"runs"}
         )
         paused = await agent.run("who am I, then delete a", user="u")
         assert paused.status is RunStatus.PAUSED and paused.interrupt is not None
@@ -321,7 +321,7 @@ async def test_a_call_the_server_could_not_take_is_told_as_its_failure_function_
     agent = memory_harness.wrap(
         Agent(name="desk", model=model, mcp_servers=[server]),
         id=f"unreachable-{policy}",
-        without={"schedules"},
+        without={"runs"},
     )
     result = await agent.run("find o1", user="u")
     await memory_harness.writes.drain()
@@ -370,7 +370,7 @@ async def test_a_failed_call_a_hook_rewords_is_told_in_its_words_as_the_sdk_tell
     agent = harness.wrap(
         Agent(name="desk", model=model, mcp_servers=[unreachable(**settings)]),
         id=f"withheld-{policy}",
-        without={"schedules"},
+        without={"runs"},
         hooks=[Withheld()],
     )
     result = await agent.run("find o1", user="u")
@@ -391,7 +391,7 @@ async def test_a_failed_call_a_hook_makes_a_result_is_read_as_one(harness: Harne
             mcp_servers=[unreachable(failure_error_function=None)],
         ),
         id="withheld-ok",
-        without={"schedules"},
+        without={"runs"},
         hooks=[Withheld(ok=True)],
     )
     result = await agent.run("find o1", user="u")

@@ -941,7 +941,7 @@ def offered_names(w: World) -> set[str]:
 
 
 async def schedules_not_offered(w: World) -> None:
-    """Without the schedule tools (``without=["schedules"]``): a run is offered none of them,
+    """Without the schedule tools (``without=["runs"]``): a run is offered none of them,
     nor ``list_runs``, and works on."""
     o = (await w.go([Desk().lookup()], [("lookup", {"topic": "x"})])).succeeded()
     assert o.answer == "Done. facts about x", o.answer
@@ -1917,18 +1917,18 @@ FEATURES: Final[list[Feature]] = [
         "F95",
         "schedules set in chat: the built-in schedule tools, the user's own",
         "F95",
-        "built in while the run store schedules (a graph with its tools bound: h.schedule_tools()); off: without=['schedules']",
+        "built in while the run store schedules (a graph with its tools bound: h.schedule_tools()); off: without=['runs']",
         chat_schedules,
-        needs=frozenset({"schedules"}),
+        needs=frozenset({"runs"}),
         way2=NA("Way 2 has no run store: your code calls runs.schedules itself"),
     ),
     Feature(
         "F96",
         "the user's runs across their chats: list_runs, how each stands and what each did, from the run store",
         "F95",
-        "built in with the schedule tools (a graph with its tools bound: h.harness_tools()); off: without=['schedules']",
+        "built in with the schedule tools (a graph with its tools bound: h.harness_tools()); off: without=['runs']",
         own_runs,
-        needs=frozenset({"schedules"}),
+        needs=frozenset({"runs"}),
         way2=NA("Way 2 has no run store: your code lists runs.iterate itself"),
     ),
     Feature(

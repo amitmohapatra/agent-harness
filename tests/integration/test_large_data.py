@@ -357,7 +357,7 @@ async def test_a_tool_that_filters_on_its_own_side_answers_small_and_exact(
 
     model = ScriptedChat([("find_skus", {"top_by_revenue": 5}), "done"])
     agent = arm(
-        harness.wrap(ReAct(system_prompt="s", model=model), id="filtered", without={"schedules"}),
+        harness.wrap(ReAct(system_prompt="s", model=model), id="filtered", without={"runs"}),
         [find_skus],
     )
     assert (await agent.run("top 5 by revenue", user="u")).status is RunStatus.SUCCESS

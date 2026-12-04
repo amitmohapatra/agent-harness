@@ -98,7 +98,7 @@ async def test_schedule_task_makes_the_runs_user_a_schedule(harness: Harness) ->
 
 @pytest.mark.parametrize(
     ("without", "call"),
-    [("schedules", ("schedule_task", WATCH)), ("ask", (ASK_USER, {"question": "Which?"}))],
+    [("runs", ("schedule_task", WATCH)), ("ask", (ASK_USER, {"question": "Which?"}))],
 )
 async def test_a_part_the_run_is_without_answers_that_it_is_off(
     harness: Harness, without: str, call: tuple[str, dict[str, Any]]

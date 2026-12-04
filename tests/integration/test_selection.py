@@ -53,6 +53,18 @@ def test_without_names_features_and_refuses_anything_else() -> None:
         features(["memroy"])
 
 
+def test_runs_names_the_agents_run_store_tools_and_schedules_is_no_name() -> None:
+    """``runs`` turns off the tools an agent reads and changes the run store with (the schedule
+    tools, ``list_runs``); ``schedules``, its name before, is refused like any word that
+    names no feature."""
+    assert features(["runs"]) == {"runs"}
+    every = "memory, recall, tool_search, mcp, code_mode, grounding, judges, runs, ask, code"
+    with pytest.raises(
+        ConfigurationError, match=f"names no feature 'schedules': the features are {every}$"
+    ):
+        features(["schedules"])
+
+
 async def test_an_unknown_feature_is_refused_on_wrap_and_on_run(harness: Harness) -> None:
     async def fn(input: str, agent: Runtime) -> str:
         return input
@@ -186,11 +198,11 @@ async def test_without_mcp_the_gateway_is_not_asked_for_the_keys_tools(
     async with Harness(
         config=Settings(), memory=memory_service.client(), gateway=cast("Gateway", stub)
     ) as h:
-        agent = arm(h.wrap(fn, id="local", without={"mcp", "schedules"}), [stock])
+        agent = arm(h.wrap(fn, id="local", without={"mcp", "runs"}), [stock])
         local = (await agent.run("q", user="u")).answer
         assert "stock" in local and "wiki-search" not in local
         built = await native_tools(
-            h, stock, framework="langgraph", without={"mcp", "memory", "schedules"}
+            h, stock, framework="langgraph", without={"mcp", "memory", "runs"}
         )
         assert [t.name for t in built] == ["stock"]
         await h.writes.drain()
@@ -219,7 +231,7 @@ async def test_a_graph_with_the_middleware_is_offered_only_the_tools_its_run_use
     from langchain.agents import create_agent
 
     async with Harness(config=Settings(), memory=memory_service.client()) as h:
-        tools = await native_tools(h, stock, framework="langgraph", without={"schedules"})
+        tools = await native_tools(h, stock, framework="langgraph", without={"runs"})
         bound = sorted(t.name for t in tools)
         assert "memory_search" in bound and "stock" in bound
         model = Offering(plan=[("stock", {"sku": "A-1"})])

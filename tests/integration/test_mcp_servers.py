@@ -59,7 +59,7 @@ def http_server() -> Iterator[str]:
 
 
 async def names_and(agent_fn: Any, harness: Harness, *tools: Any, **wrap: Any) -> Any:
-    without = {"schedules", *wrap.pop("without", ())}
+    without = {"runs", *wrap.pop("without", ())}
     agent = harness.wrap(agent_fn, id="notes", without=without, **wrap)
     return await arm(agent, list(tools)).run("go", user="u")
 
@@ -80,7 +80,7 @@ async def test_a_local_servers_tools_are_named_by_it_and_judged_by_their_annotat
         seen.extend([sorted(agent.toolbox), read, added])
         return "done"
 
-    agent = arm(harness.wrap(notes, id="notes", without={"schedules"}), [local()])
+    agent = arm(harness.wrap(notes, id="notes", without={"runs"}), [local()])
     paused = await agent.run("go", user="u")  # a change asks; a read runs
     assert paused.interrupt is not None and paused.interrupt.tool_call is not None, paused
     assert paused.interrupt.tool_call.tool == "notes_box-add_note"

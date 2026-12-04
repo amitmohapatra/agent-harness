@@ -559,6 +559,6 @@ async def test_an_agents_own_tool_keeps_its_own_enabled_rule(harness: Harness) -
 
     model = ScriptedModel(["done"])
     await harness.wrap(
-        Agent(name="c", model=model, tools=[hidden, shown]), id="own-rule", without={"schedules"}
+        Agent(name="c", model=model, tools=[hidden, shown]), id="own-rule", without={"runs"}
     ).run("x", user="u")
     assert model.tools[0] == ["shown"]

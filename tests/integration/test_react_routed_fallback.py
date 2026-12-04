@@ -59,7 +59,7 @@ def gateway(monkeypatch: pytest.MonkeyPatch) -> Any:
 async def run(graph: Any) -> Any:
     settings = Settings(llm_gateway="bifrost", llm_base_url=GATEWAY, llm_api_key="vk")
     async with Harness(config=settings) as h:
-        return await h.wrap(graph, id="named", without={"schedules"}).run("x", user="u")
+        return await h.wrap(graph, id="named", without={"runs"}).run("x", user="u")
 
 
 def gateway_headers(request: httpx.Request) -> dict[str, str]:

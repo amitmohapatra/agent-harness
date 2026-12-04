@@ -5,6 +5,16 @@ tested with are in [docs/versioning.md](docs/versioning.md).
 
 ## 0.7.0 — any provider: one route strategy, an auth strategy, a model's profile (unreleased)
 
+### Changed: `without=["runs"]` names the agent's run-store tools, in place of `"schedules"`
+
+The switch that turns off the schedule tools also turned off `list_runs`, so its name said less
+than it did. It is `runs` now: the agent's own tools over the run store (`schedule_task`,
+`list_schedules`, `update_schedule`, `cancel_schedule`, `list_runs`). The run store itself
+stays on: runs are kept and resumed, and schedules already set still fire. `without=
+["schedules"]` is refused now (`ConfigurationError`, naming the features), as any word that
+names no feature is: nothing outside this repository said it. The `without=` table in
+docs/configuration.md also gains the `code` row it lacked.
+
 ### Fixed: a run started as the harness closes is cut off, not left RUNNING
 
 A turn of the chat's own that tells it a background task's outcome is started in the run

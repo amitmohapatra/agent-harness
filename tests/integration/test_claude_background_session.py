@@ -1122,7 +1122,7 @@ async def test_a_live_session_with_nothing_to_tell_adds_nothing_to_its_prompts(
     among the user's chats (``chats``): the first, then the turn before it."""
     scripts = [[{"text": "one: {context}"}], [{"text": "two: {context}"}]]
     target = options(tmp_path, scripts, system_prompt="You help.")  # told of outputs/ there
-    agent = harness.wrap(target, id="quiet", without={"schedules"})
+    agent = harness.wrap(target, id="quiet", without={"runs"})
     first = await agent.run("hello", user="u1", thread="t1")
     second = await agent.run("again", user="u1", thread="t1")
     first_said = "\n".join((chats.HEADING, chats.FIRST, chats.UNREADABLE))
@@ -1152,7 +1152,7 @@ async def test_a_continued_session_is_told_its_earlier_steps_without_their_resul
         [{"text": "two: {context}"}],
     ]
     target = options(tmp_path, scripts, system_prompt="You help.")
-    agent = arm(harness.wrap(target, id="quoted", without={"schedules"}), [freight_quote])
+    agent = arm(harness.wrap(target, id="quoted", without={"runs"}), [freight_quote])
     await agent.run("quote lane LN-1", user="u1", thread="t1")
     second = await agent.run("when was it quoted?", user="u1", thread="t1")
     assert second.status is RunStatus.SUCCESS, second.error
@@ -2378,7 +2378,7 @@ async def test_another_users_thread_of_the_same_name_has_a_session_of_its_own(
 ) -> None:
     scripts = [[{"text": "noted"}], [{"text": "you told me: {heard}"}]]
     # with no harness tool at all, too (no ``trellis`` server to relay)
-    agent = harness.wrap(options(tmp_path, scripts), id="two-users", without={"schedules"})
+    agent = harness.wrap(options(tmp_path, scripts), id="two-users", without={"runs"})
     await agent.run("the code is 4242", user="ada", thread="t1")
     await agent.run("the code is 9999", user="bob", thread="t1")
     hers = await agent.run("what is it?", user="ada", thread="t1")

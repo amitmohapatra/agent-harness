@@ -514,7 +514,7 @@ async def test_the_tools_are_offered_in_a_stable_order(harness: Harness) -> None
     ]
     model = ScriptedChat([("zeta", {}), "done"])
     agent = arm(
-        harness.wrap(ReAct(system_prompt="s", model=model), id="sorted", without={"schedules"}),
+        harness.wrap(ReAct(system_prompt="s", model=model), id="sorted", without={"runs"}),
         tools,
     )
     await agent.run("x", user="u")

@@ -1,7 +1,7 @@
 """``list_runs``: the user's runs of this agent in any of their chats, in any state, and how each
 stands — "what is running right now?", "did my report finish?", "did anything fail?" asked from
 another chat, memory on or off. A built-in tool, offered where the schedule tools are and off
-with them (``without=["schedules"]``; none in a run a chat schedule fired): the same adapters,
+with them (``without=["runs"]``; none in a run a chat schedule fired): the same adapters,
 conditions, governance (a read: run, never asked) and journal (``schedules.schedule_tools``).
 
 * **From the run store alone.** Memory is off in a deployment that answers this, so a user's
@@ -174,7 +174,7 @@ SPEC: Final = ToolSpec(
 
 def runs_tools() -> list[Tool]:
     """The tool, of the schedule tools' feature: offered and turned off with them."""
-    return [Tool(SPEC, _list_runs, feature="schedules", confined=True)]
+    return [Tool(SPEC, _list_runs, feature="runs", confined=True)]
 
 
 async def _list_runs(args: dict[str, Any]) -> Any:

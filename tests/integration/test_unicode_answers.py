@@ -30,7 +30,7 @@ async def test_unicode_reaches_the_model_and_is_the_answer_as_it_is(
     harness: Harness, tmp_path: Path, framework: str
 ) -> None:
     target, tools = await BUILDERS[framework](harness, [note], tmp_path, [("note", {"sku": "ä"})])
-    agent = arm(harness.wrap(target, id=f"unicode-{framework}", without={"schedules"}), tools)
+    agent = arm(harness.wrap(target, id=f"unicode-{framework}", without={"runs"}), tools)
     events = [e async for e in agent.stream("the note of ä?", user="u")]
     finished = events[-1]
     assert finished.type is RunEventType.RUN_FINISHED, finished

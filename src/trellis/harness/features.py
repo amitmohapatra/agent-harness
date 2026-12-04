@@ -15,8 +15,10 @@ else is a setting. Ten names, each one part (:data:`NAMES`):
 * ``code_mode`` — Code Mode alone;
 * ``grounding`` — the check of an answer against the context it was given;
 * ``judges`` — the online judges;
-* ``schedules`` — the tools a user schedules tasks with in chat (``schedules.py``) and
-  ``list_runs``, their runs in any chat (``own_runs.py``);
+* ``runs`` — the agent's own tools over the run store: the ones a user schedules tasks with in
+  chat (``schedules.py``) and ``list_runs``, their runs in any chat (``own_runs.py``). The run
+  store stays: runs are kept, resumed and listed through the API, and schedules already set
+  still fire;
 * ``ask`` — ``ask_user``, the model's question to the person, as a chat front end's run is
   offered it by itself (``tools/ask.py``; a tool the agent declares stays);
 * ``code`` — the shell the harness gives an agent by itself, in a working folder of the run's
@@ -45,7 +47,7 @@ Name = Literal[
     "code_mode",
     "grounding",
     "judges",
-    "schedules",
+    "runs",
     "ask",
     "code",
 ]
@@ -61,7 +63,7 @@ Feature = Literal[
     "code_mode",
     "grounding",
     "judges",
-    "schedules",
+    "runs",
     "ask",
     "code",
 ]
@@ -76,7 +78,7 @@ COVERS: Final[dict[str, tuple[Feature, ...]]] = {
     "code_mode": ("code_mode",),
     "grounding": ("grounding",),
     "judges": ("judges",),
-    "schedules": ("schedules",),
+    "runs": ("runs",),
     "ask": ("ask",),
     "code": ("code",),
 }
