@@ -53,21 +53,21 @@ where the sandbox cannot run, the CLI refuses to start and the run ends in error
 missing (`apt install bubblewrap socat`). Options that say `failIfUnavailable: False` are
 honoured, and `deny` refuses them at `h.wrap`.
 
-### Changed: Claude Code's own tool search takes a run of many tools nothing narrowed
+### Changed: Claude Code's own tool search works as it is for the harness's tools
 
 The harness's `trellis` server said `alwaysLoad` on every run, which turned Claude Code's own
 tool search off for it: a run of 40 tools of its own and no memory sent all of them whole on
 every request (in a check against the bundled CLI, 59 tools and about 48,000 to 64,000
 characters a request, where Claude Code's search sends 12 and names the rest). It now says
-`alwaysLoad` only when the run's tools are already the harness's choice (the tool hints
-narrowed them) or are few (fewer than the 30 the hints narrow from). Otherwise the model is
-told every tool's name and loads one with `ToolSearch` before calling it, as it does a team's
-own servers; in the same check, `ToolSearch` loaded the tool and the call ran, one request more
-than loaded up front. A live session's process keeps the flag its first turn had, and a turn
-whose flag differs starts its own.
+nothing of it, however many tools the run has, as a team's own servers say nothing: the model
+is told every tool's name and loads one with `ToolSearch` (a read the harness asks no one
+about) before calling it; in the same check, `ToolSearch` loaded the tool and the call ran,
+one request more than loaded up front. What memory adds is on top of Claude Code's search, not
+in its place: with memory on, the tool hints narrow a run of many tools, and the search takes
+what is left. A team's server keeps its own `alwaysLoad`.
 
-The threshold moved to `trellis.harness.runtime.NARROW_FROM` (it was `agent.NARROW_FROM`), with
-`Runtime.narrowable()` the one check the hints and the Claude adapter both use.
+The hints' threshold moved to `trellis.harness.runtime.NARROW_FROM` (it was
+`agent.NARROW_FROM`), checked by `Runtime.narrowable()`.
 
 ### Changed: past the listing's cap, every other skill is told by name
 

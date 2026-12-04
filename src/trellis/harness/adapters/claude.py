@@ -1073,8 +1073,7 @@ def _shape(options: Any) -> tuple[Any, ...]:
     same to be served by it: the options less what each turn brings of its own (its hooks'
     and its permission check's code, its harness tools' code, its journal, the session it
     resumes), the hooks' places, and the tools its ``trellis``
-    server lists with their schemas (not their wording of the moment: ``convert.listing``)
-    and whether they are loaded from the first step (``convert.loads``)."""
+    server lists with their schemas (not their wording of the moment: ``convert.listing``)."""
     from trellis.harness.tools.convert import claude as convert
 
     servers = options.mcp_servers
@@ -1095,7 +1094,7 @@ def _shape(options: Any) -> tuple[Any, ...]:
         for event, matchers in sorted((options.hooks or {}).items())
     )
     own = servers.get(convert.SERVER) if isinstance(servers, dict) else None
-    listed = None if own is None else (convert.listing(own), convert.loads(own))
+    listed = None if own is None else convert.listing(own)
     return (fixed, hooks, listed, journaled)
 
 
@@ -1584,16 +1583,6 @@ class Steps:
         return found
 
 
-def _loaded(runtime: Runtime) -> bool:
-    """Whether the run's harness tools are loaded from the first step (``convert.loaded``)
-    rather than deferred behind Claude Code's own tool search: when they are already the
-    harness's choice (the tool hints narrowed the run's tools, memory's ``tool_search`` adds
-    to them) or too few to narrow (``Runtime.narrowable``). A run of
-    many tools that nothing narrowed is left to Claude Code's search, as a team's own servers
-    are: the model is told every tool's name and loads the ones it needs."""
-    return runtime.offered is not None or not runtime.narrowable()
-
-
 def _options(
     options: Any,
     context: str | None,
@@ -1650,8 +1639,9 @@ def _options(
         changes["session_store_flush"] = SESSION_FLUSH
     if run.native_tools is not None:
         servers = configured_servers(options.mcp_servers)
-        own = convert.loaded(run.native_tools, load=_loaded(runtime))
-        changes["mcp_servers"] = {**servers, convert.SERVER: own}
+        # Claude Code's own tool search takes the harness's tools as it takes a team's servers'
+        # (no ``alwaysLoad``): what memory adds — the hints' narrowing — is on top of it
+        changes["mcp_servers"] = {**servers, convert.SERVER: run.native_tools}
     changes["disallowed_tools"] = _disallowed(runtime, options.disallowed_tools)
     if session is not None:
         changes["resume"] = session

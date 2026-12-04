@@ -15,10 +15,9 @@ the start: before a result was kept it finds nothing to read.
 
 Claude Code defers every MCP server's tools behind its own tool search (``ToolSearch``: the
 model is told their names, and loads the ones it needs before it calls one) unless the
-server's config says ``alwaysLoad`` (:func:`loaded`). The adapter says it when the run's tools
-are already the harness's choice (the tool hints narrowed them, memory's ``tool_search``) or
-are few; a run of many tools that nothing narrowed is left to Claude Code's own search, as a
-team's own servers are.
+server's config says ``alwaysLoad``. The harness's server says nothing of it:
+Claude Code's search takes the harness's tools as it takes a team's servers', and what memory
+adds (the hints' narrowing, its ``tool_search``) is on top of it.
 
 A CLI process that serves several turns of a conversation (``bridges.claude_live``) lists the
 server once, for all of them, while each turn has its own tools (bound to its run): that
@@ -44,9 +43,6 @@ from trellis.harness.tools.base import Tool
 from trellis.harness.tools.convert import MCP_PREFIX as PREFIX
 from trellis.harness.tools.convert import SERVER, WAITING
 
-#: The server config's key (the CLI's ``--mcp-config``, which the SDK passes on with all but the
-#: server's instance) that loads its tools from the first step instead of deferring them.
-ALWAYS_LOAD: Final = "alwaysLoad"
 #: What the CLI is told about a call the process's own end stopped (the attempt ends with it).
 STOPPED: Final = "The worker running this call stopped before it finished; it did not complete."
 
@@ -104,17 +100,6 @@ def _server(served: list[Any]) -> McpSdkServerConfig:
     return server
 
 
-def loaded(server: McpSdkServerConfig, *, load: bool = True) -> McpSdkServerConfig:
-    """``server`` with its tools loaded from the first step (its config's ``alwaysLoad``)
-    instead of deferred behind Claude Code's tool search; as it is where ``load`` is false."""
-    return cast("McpSdkServerConfig", {**server, ALWAYS_LOAD: True}) if load else server
-
-
-def loads(server: McpSdkServerConfig) -> bool:
-    """Whether ``server``'s config loads its tools from the first step (:func:`loaded`)."""
-    return cast("dict[str, Any]", server).get(ALWAYS_LOAD) is True
-
-
 def listing(server: McpSdkServerConfig) -> tuple[tuple[str, str], ...]:
     """What ``server`` (one :func:`convert` made) offers: each tool's name and input schema
     (as JSON) — what a CLI process that lists it once must have for good to serve a later
@@ -145,9 +130,8 @@ def tool_handler(tool: Tool) -> Handler:
 def relayed(
     server: McpSdkServerConfig, call: Callable[[str, dict[str, Any]], Awaitable[dict[str, Any]]]
 ) -> McpSdkServerConfig:
-    """A server that lists what ``server`` lists, loaded as it is (:func:`loaded`), and hands
-    each call to ``call`` (the tool's name, its arguments): the one a CLI process serving
-    several turns is given."""
+    """A server that lists what ``server`` lists and hands each call to ``call`` (the tool's
+    name, its arguments): the one a CLI process serving several turns is given."""
 
     def relay(tool: Any) -> Any:
         async def relayed_call(args: dict[str, Any]) -> dict[str, Any]:
@@ -155,8 +139,7 @@ def relayed(
 
         return sdk_tool(tool.name, tool.description, tool.input_schema)(relayed_call)
 
-    made = _server([relay(t) for t in _SERVED[server["instance"]]])
-    return loaded(made, load=loads(server))
+    return _server([relay(t) for t in _SERVED[server["instance"]]])
 
 
 def _one(tool: Tool) -> Any:

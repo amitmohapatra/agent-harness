@@ -59,11 +59,11 @@ memory on, the memory tools — reach Claude as one more in-process MCP server n
 path or its JSON text); the harness's permission callback lets them through: the bridge is
 their check. Claude Code defers every MCP server's tools behind its own tool search
 (`ToolSearch`: the model is told each tool's name and loads the ones it needs) unless the
-server's config says `alwaysLoad`. The harness says it for its server when the run's tools are
-already its choice (the tool hints narrowed them, memory's `tool_search` adds to them) or are
-few (fewer than the 30 the hints narrow from): those are loaded from the first step. A run of
-many tools that nothing narrowed (no memory, or hints too weak to narrow) is left to Claude
-Code's search, as your own servers are. The narrowing never takes Claude Code's `Skill` tool away: it is how the run's skills
+server's config says `alwaysLoad`. The harness's server says nothing of it: Claude Code's
+search takes the harness's tools as it takes your own servers', however many the run has. What
+memory adds is on top of it: with memory on, the tool hints narrow a run of many tools to those
+the question needs (memory's `tool_search` finds the rest), and Claude Code's search takes what
+is left. The narrowing never takes Claude Code's `Skill` tool away: it is how the run's skills
 (a skill source's plugin, your own skill folders) reach Claude.
 
 **`query(...)` itself is not intercepted**: call `agent.run`/`stream`/`resume`/`start` instead.
