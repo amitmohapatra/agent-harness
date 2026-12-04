@@ -165,6 +165,7 @@ from trellis.harness.outbound import TargetRefused
 from trellis.harness.prompts import ResolvedPrompt, Stored, message_text
 from trellis.harness.removed import removed
 from trellis.harness.runtime import DEFERRED, ModelTimeout, Runtime, current
+from trellis.harness.sandbox import gives_exec
 from trellis.harness.schedules import schedule_tools
 from trellis.harness.skills import serves_skills
 from trellis.harness.telemetry import failed, gateway_headers, model_span, tool_span, usage
@@ -1997,6 +1998,8 @@ def _said_now(
 def _offers(runtime: Runtime, tool: BaseTool | dict[str, Any]) -> bool:
     feature = (getattr(tool, "metadata", None) or {}).get(converted.FEATURE)
     if feature is not None and not runtime.uses(feature):
+        return False
+    if feature == "code" and not gives_exec(runtime):  # bound by hand beside a shell of its own
         return False
     return runtime.offers(_named(tool))  # the graph's own tools of the run's set narrowed too
 

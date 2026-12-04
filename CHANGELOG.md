@@ -14,6 +14,23 @@ ranking what it keeps. The model writes it, so it is bounded: at most 200 charac
 a second over all of a run's skills (the `regex` library's timeout, now a dependency; Python's
 own `re` cannot be stopped), refused saying why when too long, not a pattern, or too slow.
 
+### Fixed: `sandbox_exec` runs only for an agent with no shell of its own
+
+The harness's `sandbox_exec` is for an agent whose framework has no shell: a function, a
+LangGraph graph without Deep Agents, an OpenAI agent whose model takes no hosted shell. Bound by
+hand (`h.harness_tools()`, which the docs give a Deep Agent for its skills tools), it ran for any
+agent, on this machine: beside a Deep Agent's own sandbox (`sandbox().deep_agent()`) its command
+ran on the host, and the run's sandbox, attached there first, took the agent's own `execute`
+along with it; beside Deep Agents' file permissions, it was the shell Deep Agents refuses there.
+Now it answers that the agent's own shell runs its commands (`sandbox.NOT_GIVEN`) wherever the
+harness did not give it (`sandbox.gives_exec`), and a model whose graph has the harness's
+middleware is not offered it there. A Deep Agent's shell is Deep Agents' own `execute` alone.
+
+A run also works in one sandbox: a sandbox's tools refuse to work in one another provider made
+(a function that adds `sandbox().tools()` after the harness's shell ran a command), as they
+already did after a pause, and a pause snapshots and pauses the run's sandbox only through the
+provider that made it.
+
 ### Fixed: a run's sandbox is deleted only through the provider that made it
 
 When a run ends, the sandbox its journal names is deleted through the agent's sandbox source.
