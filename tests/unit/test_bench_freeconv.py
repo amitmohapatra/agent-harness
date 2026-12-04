@@ -1143,6 +1143,33 @@ def test_a_background_outcome_counts_as_told_once_a_chat_turn_after_its_end_name
     assert fc.told_of("RC-7", None, [("run_c", "2026-11-29T10:00:09+00:00", "RC-7")]) is None
 
 
+async def test_the_clis_own_turn_for_a_tasks_end_is_waited_for_past_a_second(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A CLI takes its own turn for a task's end when it gets to it: the stage waits for it as
+    the harness does before a person's prompt (``live.SETTLE_SECONDS``), not a fixed second —
+    a turn sent sooner is handed the notification, and the outcome is scored as never told."""
+    monkeypatch.setattr(fc, "SETTLE_POLL", 0.01)
+    ended = "2026-11-29T10:00:00+00:00"
+    own = ("run_own", "2026-11-29T10:00:04+00:00", "Refund finished: RC-7.")
+    reads: list[int] = []
+    answered: list[int] = []
+
+    async def turns() -> list[tuple[str, str, str]]:
+        reads.append(1)
+        return [own] if len(reads) > 150 else []  # the CLI's own turn comes after 1.5 s
+
+    async def answer() -> None:
+        answered.append(1)
+
+    assert fc.SETTLE_SECONDS >= 30
+    assert await fc.wait_told([("RC-7", ended)], turns, answer) is True
+    assert len(reads) == 151 and len(answered) == 151  # a pause it raises is answered meanwhile
+    reads.clear()
+    assert await fc.wait_told([("RC-7", ended), ("RC-8", ended)], turns, answer, 0.2) is False
+    assert await fc.wait_told([], turns, answer) is True  # nothing ended: no wait
+
+
 async def test_a_cli_cell_with_no_scripted_record_was_offered_what_the_harness_offered_its_runs(
     tmp_path: Path,
 ) -> None:

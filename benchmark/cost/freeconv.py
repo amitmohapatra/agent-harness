@@ -78,6 +78,7 @@ from benchmark.cost.skills import model_calls
 from trellis import Harness, ask_user, current, mcp, skills, stdio, tool
 from trellis.contracts import RunStatus
 from trellis.harness import admission, own_runs
+from trellis.harness.bridges.live import SETTLE_SECONDS
 
 #: The plan's seed: every world, and the pilot's draw.
 SEED: Final = 20261129
@@ -4248,6 +4249,29 @@ def told_of(code: str, ended: str | None, turns: Sequence[tuple[str, str, str]])
     return next((rid for rid, began, said in turns if began >= ended and code in said), None)
 
 
+async def wait_told(
+    ended: Sequence[tuple[str, str]],
+    turns: Callable[[], Awaitable[Sequence[tuple[str, str, str]]]],
+    answer: Callable[[], Awaitable[None]],
+    seconds: float = SETTLE_SECONDS,
+) -> bool:
+    """Each task that ended with a result (``(code, ended)``) told in a chat run started after
+    its end (:func:`told_of` over ``turns()``), a chat run's pause answered meanwhile
+    (``answer``), or ``seconds`` gone: the CLI's own turn for a task's end waited for as the
+    harness waits for it before a person's next prompt (``live.SETTLE_SECONDS``). A turn sent
+    sooner is handed the due notification and answers it (``live`` ``_attach``): the outcome
+    reaches the person in a turn asked outright, which is no news. Whether each was told."""
+    until = time.monotonic() + seconds
+    while True:
+        await answer()
+        found = await turns()
+        if all(told_of(code, end, found) for code, end in ended):
+            return True
+        if time.monotonic() > until:
+            return False
+        await asyncio.sleep(SETTLE_POLL)
+
+
 async def drive_claude_tasks(folder: Path, w: FlowWorld, adapter: str, seconds: float) -> None:
     """The scripted Claude CLI's background subagents worked as a subagent would
     (``FAKE_CLAUDE_TASKS``): each workflow's task loads its skill and makes its steps' calls,
@@ -4513,9 +4537,13 @@ async def run_own_background(
         if driver is not None:
             driver.cancel()
             await asyncio.gather(driver, return_exceptions=True)
-        await asyncio.sleep(1.0)  # the CLI's own turn for the last one to end, if it takes one
-        final, asked = await chatted(steps["final"])
         ended_as = dict(zip(mapped, ends, strict=True))
+        await wait_told(  # the CLI's own turn for each that ended, before the person's next one
+            [(f.code, r.updated_at.isoformat()) for f in w.flows
+             if (r := ended_as.get(f.skill)) is not None and r.status is RunStatus.SUCCESS],
+            chat_runs, answer_open_chat_runs,
+        )  # fmt: skip
+        final, asked = await chatted(steps["final"])
         done_ = tuple(f.code for f in w.flows
                       if getattr(ended_as.get(f.skill), "status", None) is RunStatus.SUCCESS)  # fmt: skip
         not_done = tuple(f.code for f in w.flows if f.code not in done_)
