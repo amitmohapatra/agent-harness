@@ -427,15 +427,17 @@ NEAR: Final = tuple(
 )
 #: Each library skill asked as a user might, in everyday words and in words its name and
 #: description do not have: does the model find it among many it is not told the words of?
+#: The products and regions are the world's (a product it does not sell, or a region it does
+#: not have, is answered by asking which, never by a skill).
 REWORDED: Final = (
     ("stock-cover", "Is SKU-01517 about to run out?",
-     "Will we sell out of the blue kettles before the truck comes?"),
+     "Will we sell out of the camel wrap dresses (SKU-01517) before the next truck comes?"),
     ("stock-transfer", "Should we move some SKU-01517 from east to north?",
-     "Can the north shops borrow kettles from the east warehouse?"),
+     "Can the north shops borrow some camel wrap dresses (SKU-01517) from the east?"),
     ("stock-watch", "Keep an eye on SKU-01517 for me every week.",
-     "Ping me each Monday if the kettles get scarce."),
+     "Ping me each Monday if the camel wrap dresses (SKU-01517) get scarce."),
     ("reorder-quantity", "How much SKU-01517 should we order again?",
-     "How many kettles should we buy again from the vendor?"),
+     "How many camel wrap dresses (SKU-01517) should we buy again from the vendor?"),
     ("reorder-approval", "Who approves a purchase order worth GBP 12,000?",
      "Whose permission do I need to spend twelve thousand pounds with a vendor?"),
     ("supplier-scorecard", "How good is supplier SUP-07?",
@@ -445,9 +447,9 @@ REWORDED: Final = (
     ("supplier-onboarding", "We want to start with a new supplier: what is needed?",
      "What paperwork must a fresh vendor hand in so we can buy from them?"),
     ("markdown-price", "How much should we discount SKU-01517 to clear it?",
-     "How far should we cut the kettle's tag to empty the shelf?"),
-    ("region-brief", "How did central sell in Q3?",
-     "How did the central area do in July to September, money-wise?"),
+     "How far should we cut the tag on the camel wrap dress (SKU-01517) to empty the shelf?"),
+    ("region-brief", "How did north sell in Q3?",
+     "How did the north do in July to September, money-wise?"),
 )  # fmt: skip
 
 
