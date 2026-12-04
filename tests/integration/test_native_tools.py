@@ -167,7 +167,8 @@ async def test_a_deep_agents_own_tools_and_the_runs_few_are_all_offered_beside_t
     memory_service.candidates = ["t1"]
     disk = FilesystemBackend(root_dir=str(tmp_path), virtual_mode=True)
     probe = create_deep_agent(model=ScriptedChatModel(turns=["done"]), backend=disk)
-    framework = {t.name for t in graph_tools(probe)}
+    # less ``execute``: Deep Agents takes it off each model call on a backend that runs no command
+    framework = {t.name for t in graph_tools(probe)} - {"execute"}
     model = ScriptedChatModel(turns=["done"])
     graph = create_deep_agent(model=model, tools=lookups(3), backend=disk)
     result = await memory_harness.wrap(graph, id="deep-few").run("look a up", user="u")
