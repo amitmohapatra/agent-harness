@@ -738,6 +738,18 @@ async def test_a_pattern_too_long_not_one_or_too_slow_is_refused_saying_why() ->
     assert time.monotonic() - started < 5
 
 
+def test_a_pattern_is_stopped_once_the_skills_together_take_its_time(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Half a second is over all of a run's skills, not each: a pattern quick on each skill is
+    stopped before the next one once the skills before it used the time up."""
+    clock = iter([0.0, 0.1, 0.6])  # the start, before the first skill, before the second
+    monkeypatch.setattr(module, "time", SimpleNamespace(monotonic=lambda: next(clock)))
+    skills = [module.Chosen(n, "x", "1", "s", "tenant") for n in ("first", "second", "third")]
+    with pytest.raises(ToolError, match="write a simpler one"):
+        module.matching(skills, "x")
+
+
 async def test_the_skill_tools_of_the_run_read_none_outside_a_run_and_tell_nothing() -> None:
     tools = {t.name: t for t in await module.SkillTools().resolve()}
     assert await tools["list_skills"].run({}) == "no skills"
