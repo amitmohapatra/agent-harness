@@ -48,6 +48,8 @@ def arm(agent: Agent, tools: Sequence[Any]) -> Agent:
     gives it by itself chosen again (``sandbox.code_for``), as for tools its builder declares:
     none where ``tools`` bring a sandbox of their own (``sandbox().tools()``)."""
     agent.sources = [as_source(t) for t in tools]
+    # chosen as at construction: the shell given then is not a sandbox the agent brings
+    agent.code, agent._code_tools = None, []
     agent.code, agent._code_tools = code_for(agent)
     return agent
 
