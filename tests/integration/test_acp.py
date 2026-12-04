@@ -2121,8 +2121,15 @@ async def test_a_sandboxed_command_that_fails_or_outlives_the_run(
     result = await harness.wrap(target, id="boxed2", run_timeout=3.0).run("x", user="u1")
     assert result.status is RunStatus.TIMEOUT
     record = recorded(tmp_path)
-    [crashed] = [t for t in record["terminal"] if "exit" in t]
-    assert crashed["signal"] == "SIGKILL" and "the sandbox is gone" in crashed["output"]
+    exits = [t for t in record["terminal"] if "exit" in t]
+    [crashed] = [t for t in exits if "the sandbox is gone" in t["output"]]
+    assert crashed["signal"] == "SIGKILL" and crashed["exit"] is None
+    # the command out of time is killed: as the run ends, or an instant before at its own limit
+    # (the run's time left: ``Sandboxed.create``), when the agent waiting on it is told so
+    outlived = [t for t in exits if t is not crashed]
+    assert len(outlived) <= 1 and all(
+        t["signal"] == "SIGKILL" and t["exit"] is None for t in outlived
+    )
     assert "HOME" in record["started"][0]["env"] and "KIMI_CODE_HOME" in record["started"][0]["env"]
     assert "sleep 30" in sandboxes.killed  # the command still running when the run ended
 

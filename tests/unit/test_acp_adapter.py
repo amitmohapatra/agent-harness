@@ -328,6 +328,23 @@ async def test_a_request_still_being_answered_as_the_attempt_ends_is_given_up() 
     assert answering.cancelled() and not answered.cancelled()
 
 
+async def test_a_sandboxed_command_still_running_as_the_attempt_ends_is_stopped() -> None:
+    """The attempt ending (``Sandboxed.stopped``) stops each of its sandbox's commands still
+    running and waits for it; one that ended is left as it is."""
+    import asyncio
+
+    events = SimpleNamespace(warning=lambda *_: None)
+    runtime = SimpleNamespace(added=[], agent_id="runs-on", events=events)
+    target = SimpleNamespace(sandbox=SimpleNamespace())
+    boxed = acp.Sandboxed(target, runtime, SimpleNamespace(work="/w"))  # type: ignore[arg-type]
+    running = asyncio.create_task(asyncio.sleep(30))
+    ended = asyncio.create_task(asyncio.sleep(0))
+    await ended
+    boxed.terminals |= {"terminal-1": (running, None), "terminal-2": (ended, None)}
+    await boxed.stopped()
+    assert running.cancelled() and not ended.cancelled()
+
+
 def test_kimi_is_refused_without_ripgrep_on_its_path_never_left_to_download_it(
     tmp_path: Path,
 ) -> None:

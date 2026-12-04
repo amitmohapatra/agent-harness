@@ -23,7 +23,7 @@ from trellis.harness.governance import ApprovalRuleError, Governance
 from trellis.harness.governance.catalog import Rule
 from trellis.harness.history import ASKED_WITH
 from trellis.harness.journal import content_key
-from trellis.harness.tools.bridge import SAME_CALL
+from trellis.harness.tools.bridge import MAX_REPEATS, SAME_CALL
 
 done: list[str] = []
 
@@ -746,6 +746,33 @@ async def test_with_the_hints_every_tool_is_offered_each_turn_the_teams_own_too(
     everything = sorted(["eta", *(f"t{i}" for i in range(6)), *MEMORY_TOOLS])
     for offered in model.tools:
         assert sorted(offered) == everything and offered[0] == "eta"
+
+
+async def test_an_agents_own_tool_that_failed_each_time_is_held_back_its_others_still_offered(
+    harness: Harness,
+) -> None:
+    """The agent's own tool failing the same call at each try stalls and is held back
+    (``Runtime.offers``): the SDK is told it is off from the next turn, its other tool on."""
+    tried: list[str] = []
+
+    @function_tool
+    def stock(sku: str) -> str:
+        tried.append(sku)
+        raise RuntimeError("the stock service is down")
+
+    @function_tool
+    def eta(order: str) -> str:
+        return "tomorrow"
+
+    model = ScriptedModel(
+        [*[("stock", {"sku": "S1"})] * MAX_REPEATS, ("eta", {"order": "o1"}), "ok"]
+    )
+    target = Agent(name="s", model=model, tools=[stock, eta])
+    agent = declaring(harness, stock="read", eta="read").wrap(target, id="held", without={"runs"})
+    assert (await agent.run("stock of S1?", user="u1")).answer == "ok"
+    assert tried == ["S1"] * (MAX_REPEATS - 1)
+    assert model.tools[0] == ["stock", "eta"]
+    assert model.tools[MAX_REPEATS] == ["eta"]  # held back; the other still offered
 
 
 async def test_two_sdk_approvals_in_one_turn_are_answered_one_at_a_time(
