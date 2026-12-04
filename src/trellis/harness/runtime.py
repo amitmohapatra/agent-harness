@@ -89,6 +89,13 @@ HELPER: Final = "helper"
 #: (Claude Code's and Kimi's built-ins, Deep Agents' own): of the run's tool set, but not of
 #: what the narrowing counts (``adapters.base.BUILTIN``).
 BUILTIN: Final = "builtin"
+#: The fewest tools of the run's own (:meth:`Runtime.own_tools`: not its framework's built-ins,
+#: Claude Code's, Kimi's or Deep Agents', nor memory's) before the hints narrow them: fewer fit
+#: the model's attention whole, and narrowing them hid a tool the question needed. Measured
+#: (the holistic small-model run, 20 tools offered): a needed tool was narrowed away in 22-26%
+#: of turns, and those turns were wrong 2-3 times as often. Counted with Claude's or Kimi's ~20
+#: built-ins, a run of 14 tools narrowed and hid ``find_sku`` (the break-and-fix gate: 4 turns).
+NARROW_FROM: Final = 30
 #: The first wait, and the longest, between tries to save the start of a call that does more
 #: than read while agent-runs cannot be reached (:meth:`Runtime.saved_start`).
 START_RETRY_SECONDS: Final = (1.0, 8.0)
@@ -534,6 +541,11 @@ class Runtime:
         return [
             n for n in self.tool_set() if BUILTIN not in getattr(self.native.get(n), "tags", ())
         ]
+
+    def narrowable(self) -> bool:
+        """Whether the run brought tools enough for the tool hints to narrow them: at least
+        :data:`NARROW_FROM` of its own (:meth:`own_tools`)."""
+        return len(self.own_tools()) >= NARROW_FROM
 
     def offers(self, name: str) -> bool:
         """Whether the model is offered ``name`` now (per turn where the framework allows): a

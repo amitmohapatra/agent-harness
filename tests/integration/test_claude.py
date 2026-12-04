@@ -38,11 +38,12 @@ from trellis.harness.adapters.claude import (
     TRANSCRIPT_DAYS,
     native_spec,
 )
-from trellis.harness.agent import ASKING, NARROW_FROM
+from trellis.harness.agent import ASKING
 from trellis.harness.bridges.resumed import RESUMED_ASKED, RESUMED_CALL, RESUMED_DENIED
 from trellis.harness.governance import Governance
 from trellis.harness.governance.catalog import Rule
 from trellis.harness.journal import content_key
+from trellis.harness.runtime import NARROW_FROM
 from trellis.harness.sandbox import DELIVERS_HERE
 from trellis.harness.tools.base import Tool
 from trellis.harness.tools.convert import NOT_RUN, WAITING

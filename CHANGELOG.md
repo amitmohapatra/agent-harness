@@ -39,6 +39,9 @@ own servers; in the same check, `ToolSearch` loaded the tool and the call ran, o
 than loaded up front. A live session's process keeps the flag its first turn had, and a turn
 whose flag differs starts its own.
 
+The threshold moved to `trellis.harness.runtime.NARROW_FROM` (it was `agent.NARROW_FROM`), with
+`Runtime.narrowable()` the one check the hints and the Claude adapter both use.
+
 ### Changed: past the listing's cap, every other skill is told by name
 
 When a run's skills did not fit the listing's 8,000 characters, the ones its request was about

@@ -1588,12 +1588,10 @@ def _loaded(runtime: Runtime) -> bool:
     """Whether the run's harness tools are loaded from the first step (``convert.loaded``)
     rather than deferred behind Claude Code's own tool search: when they are already the
     harness's choice (the tool hints narrowed the run's tools, memory's ``tool_search`` adds
-    to them) or few (fewer than the narrowing counts from, ``agent.NARROW_FROM``). A run of
+    to them) or too few to narrow (``Runtime.narrowable``). A run of
     many tools that nothing narrowed is left to Claude Code's search, as a team's own servers
     are: the model is told every tool's name and loads the ones it needs."""
-    from trellis.harness.agent import NARROW_FROM
-
-    return runtime.offered is not None or len(runtime.own_tools()) < NARROW_FROM
+    return runtime.offered is not None or not runtime.narrowable()
 
 
 def _options(
@@ -1652,7 +1650,7 @@ def _options(
         changes["session_store_flush"] = SESSION_FLUSH
     if run.native_tools is not None:
         servers = configured_servers(options.mcp_servers)
-        own = convert.loaded(run.native_tools) if _loaded(runtime) else run.native_tools
+        own = convert.loaded(run.native_tools, load=_loaded(runtime))
         changes["mcp_servers"] = {**servers, convert.SERVER: own}
     changes["disallowed_tools"] = _disallowed(runtime, options.disallowed_tools)
     if session is not None:

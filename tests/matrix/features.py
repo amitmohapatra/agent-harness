@@ -1047,10 +1047,10 @@ async def decisions_fed_back(w: World) -> None:
 
 
 def narrow_any_size(w: World) -> None:
-    """The hints narrow from :data:`agent.NARROW_FROM` tools; these cells' sets are small."""
-    from trellis.harness import agent
+    """The hints narrow from :data:`runtime.NARROW_FROM` tools; these cells' sets are small."""
+    from trellis.harness import runtime
 
-    w.monkeypatch.setattr(agent, "NARROW_FROM", 0)
+    w.monkeypatch.setattr(runtime, "NARROW_FROM", 0)
 
 
 async def hints(w: World) -> None:

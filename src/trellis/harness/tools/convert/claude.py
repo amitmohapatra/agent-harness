@@ -104,10 +104,10 @@ def _server(served: list[Any]) -> McpSdkServerConfig:
     return server
 
 
-def loaded(server: McpSdkServerConfig) -> McpSdkServerConfig:
+def loaded(server: McpSdkServerConfig, *, load: bool = True) -> McpSdkServerConfig:
     """``server`` with its tools loaded from the first step (its config's ``alwaysLoad``)
-    instead of deferred behind Claude Code's tool search."""
-    return cast("McpSdkServerConfig", {**server, ALWAYS_LOAD: True})
+    instead of deferred behind Claude Code's tool search; as it is where ``load`` is false."""
+    return cast("McpSdkServerConfig", {**server, ALWAYS_LOAD: True}) if load else server
 
 
 def loads(server: McpSdkServerConfig) -> bool:
@@ -156,7 +156,7 @@ def relayed(
         return sdk_tool(tool.name, tool.description, tool.input_schema)(relayed_call)
 
     made = _server([relay(t) for t in _SERVED[server["instance"]]])
-    return loaded(made) if loads(server) else made
+    return loaded(made, load=loads(server))
 
 
 def _one(tool: Tool) -> Any:

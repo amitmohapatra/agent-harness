@@ -163,7 +163,7 @@ async def test_a_deep_agents_own_tools_do_not_count_toward_narrowing_the_runs_ow
     from deepagents.backends import FilesystemBackend
 
     from tests.integration.test_memory_pipeline import graph_tools as lookups
-    from trellis.harness.agent import NARROW_FROM
+    from trellis.harness.runtime import NARROW_FROM
 
     memory_service.candidates = ["t1"]
     disk = FilesystemBackend(root_dir=str(tmp_path), virtual_mode=True)
