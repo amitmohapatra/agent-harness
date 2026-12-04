@@ -1,8 +1,9 @@
 """CI's ``gates`` job (``.github/workflows/ci.yml``): its script, run as the job runs it
-(``bash -e``) against a stand-in ``gh`` that answers each read in turn — the run's jobs, or the
-API's ``502`` — and a ``sleep`` that only counts. Every job of the Python must have ended in
-``success``; a read that fails, a job not listed yet or a conclusion not published yet is read
-again, never taken for the answer."""
+(``bash -e``) with the ``needs`` GitHub gives it, against a stand-in ``gh`` that answers each
+read in turn — the run's jobs, or the API's ``502`` — and a ``sleep`` that only counts. Every
+job of both Pythons a success (``needs``): it passes with no read. Else every job of its Python
+must have ended in ``success``; a read that fails, a job not listed yet or a conclusion not
+published yet is read again, never taken for the answer."""
 
 from __future__ import annotations
 
@@ -58,9 +59,20 @@ ANSWERS: Final = {
 }
 
 
-def _run(tmp_path: Path, *answers: str) -> tuple[int, int, str]:
-    """The gate run against ``answers`` (one a read, the last again): its exit, the reads it
-    made and the last line it said."""
+#: ``needs`` as GitHub gives it when a job of either Python did not succeed.
+FAILED_NEEDS: Final = {
+    "checks": {"result": "success", "outputs": {}},
+    "tests": {"result": "failure", "outputs": {}},
+    "coverage": {"result": "skipped", "outputs": {}},
+    "examples": {"result": "success", "outputs": {}},
+}
+
+
+def _run(
+    tmp_path: Path, *answers: str, needs: dict[str, Any] = FAILED_NEEDS
+) -> tuple[int, int, str]:
+    """The gate run with ``needs`` against ``answers`` (one a read, the last again): its exit,
+    the reads it made and the last line it said."""
     bin_ = tmp_path / "bin"
     bin_.mkdir()
     (bin_ / "gh").write_text(GH)
@@ -78,6 +90,7 @@ def _run(tmp_path: Path, *answers: str) -> tuple[int, int, str]:
         "TEST_SHARDS": str(SHARDS),
         "GITHUB_REPOSITORY": "o/r",
         "GITHUB_RUN_ID": "1",
+        "NEEDS": json.dumps(needs),
     }
     done = subprocess.run(
         ["bash", "-e", "gate.sh"],
@@ -90,7 +103,19 @@ def _run(tmp_path: Path, *answers: str) -> tuple[int, int, str]:
         check=False,
     )
     said = done.stdout.strip().splitlines()
-    return done.returncode, int((tmp_path / "count").read_text()), said[-1] if said else ""
+    count = tmp_path / "count"
+    reads = int(count.read_text()) if count.exists() else 0
+    return done.returncode, reads, said[-1] if said else ""
+
+
+def test_every_job_of_both_pythons_a_success_passes_with_no_read_of_the_api(
+    tmp_path: Path,
+) -> None:
+    """The API down (every read a ``502``) does not hold a run whose every job passed."""
+    passed = {name: {"result": "success", "outputs": {}} for name in FAILED_NEEDS}
+    code, reads, said = _run(tmp_path, "502", needs=passed)
+    assert (code, reads) == (0, 0)
+    assert said == "every job of both Pythons passed: checks, coverage, examples, tests"
 
 
 @pytest.mark.parametrize(
