@@ -47,7 +47,10 @@ about come first — ranked by BM25 over each skill's name and description, in-w
 trigrams so another form of a word still matches, with no word lists or language rules — and
 the last line names every other one, by name only, as Claude Code keeps every skill's name:
 the model sees each skill and picks for itself, with no other model choosing for it.
-`list_skills` takes `query` (the ones it is about first, with what each is for) and `page`;
+`list_skills` takes `query` (the ones it is about first, with what each is for), `pattern` (a
+regular expression, Python's syntax in any case, searched in each skill's name and what it is
+for, as Claude's tool search has a regex variant beside its BM25 one: `^supplier-`,
+`refund|return`; at most 200 characters, stopped past half a second) and `page`;
 `load_skill` reads any of the run's skills. A framework's own skills mechanism lists the same
 subset, and the run is told the others' names (a Deep Agent reads one at
 `/skills/<name>/SKILL.md`). The names add to each request, about 16 characters a skill:

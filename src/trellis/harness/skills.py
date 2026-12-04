@@ -49,6 +49,7 @@ import os
 import re
 import shutil
 import tempfile
+import time
 import weakref
 from collections import Counter
 from collections.abc import Callable, Iterator, Mapping, Sequence
@@ -57,6 +58,8 @@ from dataclasses import dataclass
 from datetime import UTC, datetime
 from pathlib import Path, PurePosixPath
 from typing import TYPE_CHECKING, Any, Final, Literal, Protocol, runtime_checkable
+
+import regex
 
 from trellis.contracts import ConfigurationError, ToolError, ToolSpec, stable_id
 from trellis.harness import telemetry
@@ -157,6 +160,12 @@ SKILLS_GIVEN: Final = (
 )
 #: What a skill tool says in a run given no skills (``h.harness_tools()`` bound to a graph).
 NO_SKILLS: Final = "this run has no skills"
+#: A pattern ``list_skills`` takes (as Claude's tool search has a regex variant beside its BM25
+#: one): Python's syntax, any case, searched in each skill's name and what it is for; at most
+#: :data:`MAX_PATTERN` characters, and :data:`PATTERN_SECONDS` over all of a run's skills (a
+#: pattern that backtracks without end is stopped, said so).
+MAX_PATTERN: Final = 200
+PATTERN_SECONDS: Final = 0.5
 #: BM25's constants (term saturation, length normalisation) for ranking skills to a request.
 BM25_K1: Final = 1.2
 BM25_B: Final = 0.75
@@ -332,6 +341,32 @@ def ranked(chosen: Sequence[Chosen], query: str) -> list[Chosen]:
 
     scored = sorted(zip(map(score, docs), chosen, strict=True), key=lambda p: (-p[0], p[1].name))
     return [c for _, c in scored]
+
+
+def matching(chosen: Sequence[Chosen], pattern: str) -> list[Chosen]:
+    """``chosen`` whose name or description ``pattern`` finds (``re.search``'s syntax, any
+    case), in their order; a pattern too long, not one, or too slow over them is refused."""
+    if len(pattern) > MAX_PATTERN:
+        raise ToolError(f"a pattern is at most {MAX_PATTERN} characters", source="tools")
+    try:
+        compiled = regex.compile(pattern, regex.IGNORECASE | regex.VERSION0)
+    except regex.error as exc:
+        raise ToolError(f"not a pattern: {exc}", source="tools") from None
+    until = time.monotonic() + PATTERN_SECONDS
+    found = []
+    try:
+        for c in chosen:
+            left = until - time.monotonic()
+            if left <= 0:
+                raise TimeoutError
+            if compiled.search(f"{c.name}\n{c.description}", timeout=left):
+                found.append(c)
+    except TimeoutError:
+        raise ToolError(
+            f"the pattern ran over {PATTERN_SECONDS} s over the skills: write a simpler one",
+            source="tools",
+        ) from None
+    return found
 
 
 def line(chosen: Chosen) -> str:
@@ -1037,12 +1072,21 @@ class SkillTools:
             name=LIST_SKILLS,
             description=(
                 "List the skills you can load: each one's name and what it is for; with query, "
-                "the ones it is about first."
+                "the ones it is about first; with pattern, only those whose name or what it is "
+                "for it finds."
             ),
             input_schema={
                 "type": "object",
                 "properties": {
                     "query": {"type": "string", "description": "what the skill is for (optional)"},
+                    "pattern": {
+                        "type": "string",
+                        "description": (
+                            "a regular expression (Python's, any case) searched in each "
+                            "skill's name and what it is for, e.g. 'supplier' or "
+                            "'^stock-|reorder' (optional)"
+                        ),
+                    },
                     "page": {"type": "integer", "description": "a later page (optional)"},
                 },
             },
@@ -1088,7 +1132,12 @@ class SkillTools:
         found = self.of_run()
         chosen = list((await found.pinned()).values()) if found is not None else []
         query = str(args.get("query") or "")
+        pattern = str(args.get("pattern") or "")
         page = max(int(args.get("page") or 1), 1)
+        if pattern:
+            chosen = await asyncio.to_thread(matching, chosen, pattern)
+            if not chosen:
+                return f"no skill's name or what it is for matches {pattern!r}"
         shown, rest = paged([line(c) for c in (ranked(chosen, query) if query else chosen)], page)
         if rest:
             shown.append(NEXT_PAGE.format(more=rest, page=page + 1))

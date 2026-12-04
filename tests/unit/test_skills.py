@@ -6,6 +6,7 @@ Claude plugin, ``deep_agent``)."""
 from __future__ import annotations
 
 import asyncio
+import time
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from pathlib import Path
@@ -695,6 +696,46 @@ async def test_list_skills_searches_pages_and_says_a_page_past_the_last() -> Non
     assert await tools["list_skills"].run({"page": 9}) == "no page 9"
     found = await tools["list_skills"].run({"query": "invoice disputed"})
     assert found.startswith("- wire-dispute:")
+
+
+async def test_list_skills_takes_a_pattern_over_names_and_what_each_is_for() -> None:
+    """As Claude's tool search has a regex variant beside its BM25 one: a pattern, any case,
+    keeps the skills whose name or description it finds; a query still ranks those first."""
+    store = SkillStore()
+    store.put("supplier-scorecard", "x", description="Grades a vendor from its delivery record.")
+    store.put("supplier-lead-time", "x", description="Days to promise a store for a delivery.")
+    store.put("stock-cover", "x", description="Whether a SKU is running low.")
+    store.put("region-brief", "x", description="The sales brief of a region for a period.")
+    tools = {t.name: t for t in await module.SkillTools(combine(store)).resolve()}
+
+    async def names(**args: str) -> list[str]:
+        said = await tools["list_skills"].run(args)
+        return [x.split(":")[0].removeprefix("- ") for x in said.splitlines()]
+
+    assert await names(pattern="^supplier-") == ["supplier-lead-time", "supplier-scorecard"]
+    assert await names(pattern="VENDOR|sales") == ["region-brief", "supplier-scorecard"]
+    assert (await names(pattern="supplier", query="days to promise"))[0] == "supplier-lead-time"
+    assert await tools["list_skills"].run({"pattern": "payroll"}) == (
+        "no skill's name or what it is for matches 'payroll'"
+    )
+    schema = tools["list_skills"].spec.input_schema or {}
+    assert "pattern" in schema["properties"]
+
+
+async def test_a_pattern_too_long_not_one_or_too_slow_is_refused_saying_why() -> None:
+    """The model writes the pattern: one that backtracks without end is stopped at the time
+    the run's skills allow it (half a second), never left running."""
+    store = SkillStore()
+    store.put("slow", "x", description="a" * 80)
+    tools = {t.name: t for t in await module.SkillTools(combine(store)).resolve()}
+    with pytest.raises(ToolError, match="a pattern is at most 200 characters"):
+        await tools["list_skills"].run({"pattern": "a" * 201})
+    with pytest.raises(ToolError, match="not a pattern"):
+        await tools["list_skills"].run({"pattern": "(unclosed"})
+    started = time.monotonic()
+    with pytest.raises(ToolError, match="write a simpler one"):
+        await tools["list_skills"].run({"pattern": "(a|aa)+b"})
+    assert time.monotonic() - started < 5
 
 
 async def test_the_skill_tools_of_the_run_read_none_outside_a_run_and_tell_nothing() -> None:

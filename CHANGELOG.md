@@ -5,6 +5,15 @@ tested with are in [docs/versioning.md](docs/versioning.md).
 
 ## 0.7.0 — any provider: one route strategy, an auth strategy, a model's profile (unreleased)
 
+### Added: `list_skills(pattern=)`, a regular expression over the skills
+
+Beside `query` (BM25 over each skill's name and what it is for), `list_skills` takes `pattern`,
+as Claude's tool search has a regex variant beside its BM25 one: Python's syntax in any case,
+searched in each skill's name and description (`^supplier-`, `refund|return`), a query still
+ranking what it keeps. The model writes it, so it is bounded: at most 200 characters, and half
+a second over all of a run's skills (the `regex` library's timeout, now a dependency; Python's
+own `re` cannot be stopped), refused saying why when too long, not a pattern, or too slow.
+
 ### Changed: past the listing's cap, every other skill is told by name
 
 When a run's skills did not fit the listing's 8,000 characters, the ones its request was about
