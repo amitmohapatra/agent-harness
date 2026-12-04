@@ -881,7 +881,7 @@ class World:
         offered = {n for names in [*self.models.offered(), *self.claude_offered] for n in names}
         agents = [a for h in [*self.harnesses, *self.others] for a in h.agents.values()]
         hidden = {
-            "schedules": {s.name for s in schedule_specs} | {LIST_RUNS},
+            "runs": {s.name for s in schedule_specs} | {LIST_RUNS},
             "ask": set() if any(_declares(a, ASK_USER) for a in agents) else {ASK_USER},
             # ReAct's and Deep Agents' execute; the OpenAI Agents SDK's own shell in its place
             "code": set() if any(_own_code(a) for a in agents) else {"execute", "shell", EXEC},

@@ -115,7 +115,7 @@ async def test_a_turn_without_the_schedule_tools_is_sent_nothing_of_it(
     four schedule tools and ``list_runs``): the sentence lives in ``schedule_task``'s
     description alone."""
     offered = (await _chat(harness, deep=deep, without=set()))[0]
-    bare = (await _chat(harness, deep=deep, without={"schedules"}))[0]
+    bare = (await _chat(harness, deep=deep, without={"runs"}))[0]
     assert LATER not in json.dumps(bare)
     assert len(FEATURE_TOOLS) == 5 and set(FEATURE_TOOLS) <= _described(offered).keys()
     assert not set(FEATURE_TOOLS) & _described(bare).keys()

@@ -83,7 +83,7 @@ async def native_tools(
     if h.memory is not None and "memory_pull" not in off:
         scope = h.memory.scoped(tenant)
         tools.extend(t for t in await h._pull_tools(scope) if t.feature not in off)
-    if "schedules" not in off:
+    if "runs" not in off:
         tools.extend([*schedule_tools(), *runs_tools()])
     if "code" not in off:
         tools.extend(given_code(h.settings.host_execution))

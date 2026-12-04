@@ -1,6 +1,6 @@
 """Schedules set in chat: ``schedule_task``, ``list_schedules``, ``update_schedule`` and
 ``cancel_schedule``, the built-in tools every adapter gets while the run store can schedule
-(off: ``without=["schedules"]``), against the in-process run store. A fired run is the same
+(off: ``without=["runs"]``), against the in-process run store. A fired run is the same
 agent, user and thread; a run whose condition does not hold answers ``NO_REPORT`` and is not
 delivered; a condition that still holds is reported once."""
 
@@ -114,15 +114,15 @@ def only(h: Harness) -> Any:
     return schedule
 
 
-async def test_every_run_gets_the_tools_and_without_schedules_turns_them_off() -> None:
+async def test_every_run_gets_the_tools_and_without_runs_turns_them_off() -> None:
     chat = Chat()
     async with Harness(config=Settings()) as h:
         agent = h.wrap(chat, id="desk")
         await agent.run("hi", user="ada")
         assert set(SCHEDULE_TOOLS) <= chat.toolboxes[-1]
-        await agent.run("hi", user="ada", without={"schedules"})
+        await agent.run("hi", user="ada", without={"runs"})
         assert not set(SCHEDULE_TOOLS) & chat.toolboxes[-1]
-        off = h.wrap(chat, id="off", without={"schedules"})
+        off = h.wrap(chat, id="off", without={"runs"})
         await off.run("hi", user="ada")
         assert not set(SCHEDULE_TOOLS) & chat.toolboxes[-1]
 

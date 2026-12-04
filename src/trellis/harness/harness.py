@@ -723,7 +723,7 @@ class Harness:
         run's skills. Each call is the harness's own tool, run as the
         run making it: governed, journaled and recorded; ``ask_user`` pauses the run and its
         answer is the call's result; a part the run is without (``without=["mcp"]``,
-        ``["memory"]``, ``["schedules"]``, ``["ask"]``, ``["code"]``) answers that it is off in
+        ``["memory"]``, ``["runs"]``, ``["ask"]``, ``["code"]``) answers that it is off in
         this run, and a schedule tool answers so in a run a schedule fired. Outside a run a
         call is refused (``ToolError``). ``tenant`` as
         :meth:`memory_tools`'s."""

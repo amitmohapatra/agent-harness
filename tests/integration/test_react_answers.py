@@ -49,7 +49,7 @@ async def test_the_streamed_text_is_the_answer_and_unicode_is_kept(
     harness: Harness, build: Any
 ) -> None:
     model = ScriptedChat([("stock", {"sku": "a"}), UNICODE])
-    agent = arm(harness.wrap(build(model), id="streamed", without={"schedules"}), [stock])
+    agent = arm(harness.wrap(build(model), id="streamed", without={"runs"}), [stock])
     events = [e async for e in agent.stream("how many a?", user="u")]
     finished = events[-1]
     assert finished.type is RunEventType.RUN_FINISHED, finished
@@ -69,7 +69,7 @@ async def test_an_empty_reply_ends_the_run_saying_it_had_no_text(
     harness: Harness, build: Any, before: list[Any]
 ) -> None:
     model = ScriptedChat([*before, ""])
-    agent = arm(harness.wrap(build(model), id="empty", without={"schedules"}), [stock])
+    agent = arm(harness.wrap(build(model), id="empty", without={"runs"}), [stock])
     result = await agent.run("how many a?", user="u")
     assert result.status is RunStatus.ERROR and result.error is not None, result
     assert result.error.code == NO_ANSWER and "had no text" in result.error.message
@@ -84,7 +84,7 @@ async def test_a_tool_that_fails_is_read_by_the_model_and_the_run_answers(
         raise ValueError(f"no price list for {sku} — 価格なし")
 
     model = ScriptedChat([("prices", {"sku": "a"}), "I could not read the price."])
-    agent = arm(harness.wrap(build(model), id="failing", without={"schedules"}), [prices])
+    agent = arm(harness.wrap(build(model), id="failing", without={"runs"}), [prices])
     events = [e async for e in agent.stream("price of a?", user="u")]
     assert events[-1].type is RunEventType.RUN_FINISHED
     assert events[-1].data["result"] == "I could not read the price."
@@ -121,15 +121,13 @@ async def _kept(harness: Harness, build: Any, then: list[Any]) -> tuple[Scripted
     the model's next calls ``then`` made with the path the preview gives; the model, and the
     run's result."""
     probe = ScriptedChat([("skus", {}), "seen"])
-    await arm(harness.wrap(build(probe), id="probe", without={"schedules"}), [skus]).run(
-        "x", user="u"
-    )
+    await arm(harness.wrap(build(probe), id="probe", without={"runs"}), [skus]).run("x", user="u")
     preview = str(probe.requests[1]["messages"][-1]["content"])
     assert len(preview) < 10_000 and "SKU-00000,0" in preview, preview[:500]
     [path] = set(re.findall(r"/large_tool_results/[\w-]+", preview))
     # a model of the same script: its call has the same id, so its result the same path
     model = ScriptedChat([("skus", {}), *[(n, {**a, "file_path": path}) for n, a in then], "ok"])
-    agent = arm(harness.wrap(build(model), id="kept", without={"schedules"}), [skus])
+    agent = arm(harness.wrap(build(model), id="kept", without={"runs"}), [skus])
     return model, await agent.run("x", user="u")
 
 
@@ -159,7 +157,7 @@ async def test_a_write_waits_for_approval_and_runs_once(harness: Harness, build:
         return f"reordered {sku} ✓"
 
     model = ScriptedChat([("reorder", {"sku": "a"}), "Reordered."])
-    agent = arm(harness.wrap(build(model), id="approved", without={"schedules"}), [reorder])
+    agent = arm(harness.wrap(build(model), id="approved", without={"runs"}), [reorder])
     paused = await agent.run("reorder a", user="u")
     assert paused.status is RunStatus.PAUSED and paused.interrupt is not None, paused
     assert paused.interrupt.reason is InterruptReason.APPROVAL and ran == []
@@ -181,7 +179,7 @@ async def test_a_rejected_write_never_runs_and_the_model_reads_why(
         return "reordered"
 
     model = ScriptedChat([("reorder", {"sku": "a"}), "Not reordered."])
-    agent = arm(harness.wrap(build(model), id="rejected", without={"schedules"}), [reorder])
+    agent = arm(harness.wrap(build(model), id="rejected", without={"runs"}), [reorder])
     paused = await agent.run("reorder a", user="u")
     assert paused.interrupt is not None, paused
     done = await agent.resume(
@@ -206,7 +204,7 @@ def _slow(started: asyncio.Event) -> Any:
 async def test_a_cancelled_run_ends_cancelled_with_its_reason(harness: Harness, build: Any) -> None:
     started = asyncio.Event()
     model = ScriptedChat([("slow", {"sku": "a"}), "never"])
-    agent = arm(harness.wrap(build(model), id="cancelled", without={"schedules"}), [_slow(started)])
+    agent = arm(harness.wrap(build(model), id="cancelled", without={"runs"}), [_slow(started)])
     events: list[Any] = []
 
     async def watch() -> None:
@@ -230,7 +228,7 @@ async def test_a_cancelled_run_ends_cancelled_with_its_reason(harness: Harness, 
 async def test_a_run_past_its_time_limit_ends_timeout(harness: Harness, build: Any) -> None:
     started = asyncio.Event()
     model = ScriptedChat([("slow", {"sku": "a"}), "never"])
-    agent = arm(harness.wrap(build(model), id="timeout", without={"schedules"}), [_slow(started)])
+    agent = arm(harness.wrap(build(model), id="timeout", without={"runs"}), [_slow(started)])
     async with asyncio.timeout(10):
         result = await agent.run("x", user="u", run_timeout=0.5)
     assert result.status is RunStatus.TIMEOUT, result
@@ -246,7 +244,7 @@ async def test_a_run_past_its_budget_answers_with_what_it_has(harness: Harness, 
         return "1"
 
     model = ScriptedChat([("count", {"sku": s}) for s in "abc"] + ["counted"])
-    agent = arm(harness.wrap(build(model), id="budget", without={"schedules"}), [count])
+    agent = arm(harness.wrap(build(model), id="budget", without={"runs"}), [count])
     result = await agent.run("count", user="u", budget=Budget(max_tool_calls=2))
     assert calls == ["a", "b"], calls  # the third call is over the budget: never run
     # told so, offered no tool, the model answers with what it has: the run is partial
@@ -263,7 +261,7 @@ async def test_a_run_with_its_memory_service_down_still_answers(
     for down in ("context", "agent_tools", "tool_hints", "messages", "record_tool"):
         memory_service.failures[down] = 503
     model = ScriptedChat([("stock", {"sku": "a"}), UNICODE])
-    agent = arm(memory_harness.wrap(build(model), id="no-memory", without={"schedules"}), [stock])
+    agent = arm(memory_harness.wrap(build(model), id="no-memory", without={"runs"}), [stock])
     events = [e async for e in agent.stream("how many a?", user="u")]
     assert events[-1].type is RunEventType.RUN_FINISHED, events[-1]
     assert events[-1].data["result"] == UNICODE

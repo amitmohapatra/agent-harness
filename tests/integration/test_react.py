@@ -55,7 +55,7 @@ async def test_react_is_a_create_agent_graph_the_langgraph_adapter_runs(harness:
     model = ScriptedChat([("stock", {"sku": "a"}), "7 units"])
     graph = ReAct(system_prompt="You answer stock questions.", model=model)
     assert isinstance(graph, Pregel) and isinstance(graph.checkpointer, RunCheckpointer)
-    agent = arm(harness.wrap(graph, id="stock", without={"schedules"}), [stock])
+    agent = arm(harness.wrap(graph, id="stock", without={"runs"}), [stock])
     assert isinstance(agent.adapter, LangGraphAdapter)
     result = await agent.run("how many a?", user="u1")
     assert result.answer == "7 units"
@@ -144,7 +144,7 @@ async def test_a_model_name_is_a_gateway_model(monkeypatch: pytest.MonkeyPatch) 
     async with Harness(
         config=Settings(llm_gateway="bifrost", llm_base_url="http://gw.test/v1", llm_api_key="vk")
     ) as h:
-        agent = h.wrap(graph, id="named", without={"schedules"})  # a model with no tools
+        agent = h.wrap(graph, id="named", without={"runs"})  # a model with no tools
         result = await agent.run("x", user="u")
     assert result.answer == "hi"
     request = route.calls[0].request
@@ -475,7 +475,7 @@ async def test_a_huge_result_is_saved_as_a_file_the_model_reads_in_pages(
         harness.wrap(
             ReAct(system_prompt="s", model=model, backend=JournalBackend()),
             id="dumper",
-            without={"schedules"},
+            without={"runs"},
         ),
         [dump],
     ).run("x", user="u")

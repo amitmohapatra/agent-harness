@@ -107,7 +107,7 @@ def recorded(tmp_path: Path) -> dict[str, Any]:
 async def test_a_turn_answers_and_calls_harness_tools(harness: Harness, tmp_path: Path) -> None:
     refunds.clear()
     script = [{"tool": "lookup", "args": {"topic": "tea"}}, {"text": "found: {last}"}]
-    agent = arm(harness.wrap(fake(tmp_path, script), id="lookups", without={"schedules"}), [lookup])
+    agent = arm(harness.wrap(fake(tmp_path, script), id="lookups", without={"runs"}), [lookup])
     result = await agent.run("tell me about tea", user="u1")
     assert result.status is RunStatus.SUCCESS and result.answer == "found: facts about tea"
     record = recorded(tmp_path)
@@ -1749,7 +1749,7 @@ async def test_a_kept_session_its_provider_refuses_for_good_is_left_and_the_turn
     (tmp_path / "ran").mkdir()
     script = [{"text": "noted"}, {"stop": "end_turn"}]
     script += [{"tool": "lookup", "args": {"topic": "tea"}}, {"turn_fails": refused}]
-    worked = harness.wrap(fake(tmp_path / "ran", script), id="ran", without={"schedules"})
+    worked = harness.wrap(fake(tmp_path / "ran", script), id="ran", without={"runs"})
     worked = arm(worked, [lookup])
     await worked.run("The locker code is 4242.", user="u1", thread="t3")
     cut = await worked.run("Look up tea, then the code.", user="u1", thread="t3")
@@ -1765,7 +1765,7 @@ def _stale_conversation(
     (``session.stale``, before the turn begins): the agent, and the count's file."""
     count = tmp_path / "stale-count"
     target = fake(tmp_path, script, env={"FAKE_ACP_STALE": str(count)})
-    agent = arm(harness.wrap(target, id="stale", without={"schedules"}), [lookup])
+    agent = arm(harness.wrap(target, id="stale", without={"runs"}), [lookup])
     return agent, count
 
 
@@ -1886,7 +1886,7 @@ async def test_framework_options_add_env_and_servers_and_replace_the_rest(
     agent = harness.wrap(
         fake(tmp_path, [{"text": "ok"}], env={"KIMI_ONE": "1"}),
         id="opts",
-        without={"schedules"},
+        without={"runs"},
         framework_options={"env": {"KIMI_TWO": "2"}, "mcp_servers": [server]},
     )
     await agent.run("x", user="u1", framework_options={"mode": "default"})
@@ -1913,7 +1913,7 @@ async def test_the_teams_http_and_sse_servers_go_to_the_agent(
         {"type": "sse", "name": "old", "url": "http://127.0.0.1:9/sse", "headers": []},
     )
     await harness.wrap(
-        fake(tmp_path, [{"text": "ok"}], mcp_servers=servers), id="srv", without={"schedules"}
+        fake(tmp_path, [{"text": "ok"}], mcp_servers=servers), id="srv", without={"runs"}
     ).run("x", user="u1")
     assert [s["name"] for s in recorded(tmp_path)["sessions"][0]["servers"]] == ["web", "old"]
 

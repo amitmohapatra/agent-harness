@@ -72,7 +72,7 @@ async def test_a_graph_with_harness_tools_takes_the_runs_tools_sorted_per_call(
     alpha = tool(lambda: "a", name="alpha", side_effects="read")
     model = ScriptedChatModel(turns=[("zeta", {}), "done"])
     target = graph(model, HarnessTools(), checkpointer=RunCheckpointer())
-    agent = arm(harness.wrap(target, id="sorted", without={"schedules"}), [zeta, alpha])
+    agent = arm(harness.wrap(target, id="sorted", without={"runs"}), [zeta, alpha])
     assert isinstance(agent.adapter, LangGraphAdapter)
     assert (agent.adapter.fixed_tools, agent.adapter.narrows) == (False, "turn")
     assert HARNESS_TOOLS in _HarnessToolsState.__annotations__  # how the harness tells
@@ -99,7 +99,7 @@ async def test_a_graphs_own_tools_stay_beside_the_runs(harness: Harness) -> None
 
     model = ScriptedChatModel(turns=[("mine", {"x": "1"}), "done"])
     target = graph(model, HarnessTools(), tools=[mine])
-    agent = arm(harness.wrap(target, id="own", without={"schedules"}), [look])
+    agent = arm(harness.wrap(target, id="own", without={"runs"}), [look])
     assert (await agent.run("x", user="u")).answer == "done"
     assert model.requests[0]["tools"] == ["look", "mine"]
     assert tool_messages(model, 1) == [("call_1_0", "mine 1")]
@@ -559,7 +559,7 @@ async def test_a_call_that_failed_each_time_stalls_with_the_other_tools_still_of
     scan_a: Any = ("scan", {"item": "a"})
     model = ScriptedChatModel(turns=[scan_a, scan_a, scan_a, ("look", {"item": "a"}), "a found"])
     target = graph(model, HarnessTools(), StallGuard(3), checkpointer=RunCheckpointer())
-    agent = arm(harness.wrap(target, id="elsewhere", without={"schedules"}), [scan, look])
+    agent = arm(harness.wrap(target, id="elsewhere", without={"runs"}), [scan, look])
     result = await agent.run("x", user="u")
     assert result.status is RunStatus.SUCCESS, result.error
     assert result.answer == "a found"
@@ -571,7 +571,7 @@ async def test_a_call_that_failed_each_time_stalls_with_the_other_tools_still_of
 
     again = ScriptedChatModel(turns=[scan_a, scan_a, scan_a, scan_a])
     target = graph(again, HarnessTools(), StallGuard(3), checkpointer=RunCheckpointer())
-    agent = arm(harness.wrap(target, id="elsewhere-2", without={"schedules"}), [scan, look])
+    agent = arm(harness.wrap(target, id="elsewhere-2", without={"runs"}), [scan, look])
     result = await agent.run("x", user="u")
     assert result.error is not None and "3 times in a row (a stall)" in result.error.message
 

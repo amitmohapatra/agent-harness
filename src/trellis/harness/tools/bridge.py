@@ -787,7 +787,7 @@ def _off(runtime: Runtime, tool: Tool) -> str | None:
         return None
     if not runtime.uses(tool.feature):
         return f"{tool.name} is off in this run (without {tool.feature})"
-    if tool.feature == "schedules" and runtime.scheduled is not None:
+    if tool.feature == "runs" and runtime.scheduled is not None:
         return FIRED.format(tool=tool.name)
     return None
 

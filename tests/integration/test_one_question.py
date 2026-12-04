@@ -745,7 +745,7 @@ async def test_a_local_shell_command_is_one_question(
     watch, asked = Watch(), Asked()
     memory_service.catalog = {"local_shell": {"side_effects": "irreversible"}}  # it asks
     async with Harness(config=HOST_ALLOWED, memory=memory_service.client()) as h:
-        agent = h.wrap(target, id="ops", hooks=[watch], without={"schedules"})
+        agent = h.wrap(target, id="ops", hooks=[watch], without={"runs"})
         first = await agent.run("remove x", user="ada", thread=THREAD)
         done = await settled(agent, first, asked, lambda _: {"decision": decision})
         assert done.status is RunStatus.SUCCESS, done
@@ -769,7 +769,7 @@ async def test_an_mcp_server_tool_is_one_question(
     ):
         model = PlannedModel([("add_note", {"text": "milk"})], final="ok")
         target = Agent(name="desk", model=model, mcp_servers=[server])
-        agent = h.wrap(target, id="desk", hooks=[watch], without={"schedules"})
+        agent = h.wrap(target, id="desk", hooks=[watch], without={"runs"})
         first = await agent.run("note milk", user="ada", thread=THREAD)
         done = await settled(agent, first, asked, lambda _: {"decision": decision})
         assert done.status is RunStatus.SUCCESS, done

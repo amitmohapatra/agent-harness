@@ -113,7 +113,7 @@ Each is the harness's own tool, called as the run that makes the call: governed,
 recorded as its `ToolNode`'s calls are; `schedule_task` makes the run's user a schedule in their
 zone; `ask_user` pauses the run (LangGraph's `interrupt` with a checkpointer, a re-run from the
 journal without one) and the answer is the call's result. A part the run is without
-(`without=["mcp"]`, `["memory"]`, `["schedules"]`, `["ask"]`) answers that it is off in this
+(`without=["mcp"]`, `["memory"]`, `["runs"]`, `["ask"]`) answers that it is off in this
 run, and a schedule tool answers so in a run a schedule fired (it does its task, no more).
 Called outside a run, each is refused (`ToolError`). `ask_user` is bound, so every run of the
 graph may ask, not only a chat front end's: bind the tools without it where nobody answers.

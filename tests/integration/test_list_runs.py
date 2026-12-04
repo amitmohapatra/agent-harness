@@ -2,7 +2,7 @@
 stands — queued, running, waiting and on what, done (or cut short at a limit), failed and why,
 out of time, cancelled; when an ended one ended and how long it worked — read from the run
 store, memory on or off, offered where the schedule tools are (off with them:
-``without=["schedules"]``), a governed read. Everything said is the run store's (memory is
+``without=["runs"]``), a governed read. Everything said is the run store's (memory is
 off): a run's facts, the start of its answer, its steps, spend and approvals. Never another
 user's, agent's, tenant's or a child's run."""
 
@@ -744,9 +744,9 @@ async def test_offered_with_the_schedule_tools_and_off_with_them() -> None:
     async with Harness(config=Settings()) as h:
         assert isinstance(h.runs, LocalRuns)
         await listed(h, lister)
-        await listed(h, lister, agent_id="off", without=["schedules"])
+        await listed(h, lister, agent_id="off", without=["runs"])
         off_lister = Lister()
-        await h.wrap(off_lister, id="wrapped-off", without=["schedules"]).run("hi", user=USER)
+        await h.wrap(off_lister, id="wrapped-off", without=["runs"]).run("hi", user=USER)
         handed = {t.name for t in await h.harness_tools()}
     assert set(RUNS_TOOLS) <= lister.toolboxes[0]
     assert LIST_RUNS not in lister.toolboxes[1]

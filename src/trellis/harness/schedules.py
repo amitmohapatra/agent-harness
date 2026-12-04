@@ -1,6 +1,6 @@
 """Schedules a user sets in chat ("every Monday at 8 check stock and tell me if under 5"): four
 built-in tools every adapter gets while the run store can schedule (off: ``without=
-["schedules"]``), on agent-runs' schedules (``RUNS_URL``) or ``LocalRuns``'.
+["runs"]``), on agent-runs' schedules (``RUNS_URL``) or ``LocalRuns``'.
 
 * ``schedule_task(task, when, condition=None, once=False, in_minutes=None, timezone=None)``:
   ``when`` is a 5-field cron the model writes, checked with ``croniter`` (agent-runs' own);
@@ -774,7 +774,7 @@ def schedule_tools(
     if runtime is not None:
         said = f"{said} {now_said(runtime)}"
     specs = [SPECS[0].model_copy(update={"description": said}), *SPECS[1:]]
-    return [Tool(spec, _RUN[spec.name], feature="schedules", confined=True) for spec in specs]
+    return [Tool(spec, _RUN[spec.name], feature="runs", confined=True) for spec in specs]
 
 
 def _every(seconds: float) -> str:

@@ -737,9 +737,7 @@ async def test_the_hints_narrow_the_tools_each_turn_the_teams_own_too(
     memory_service.candidates_for = {"find t4": ["t4", "eta"]}
     model = ScriptedModel([("tool_search", {"task": "find t4"}), ("t4", {"key": "k"}), "done"])
     target = Agent(name="n", model=model, tools=[eta])
-    agent = arm(
-        memory_harness.wrap(target, id="n", without={"schedules"}), [make(i) for i in range(6)]
-    )
+    agent = arm(memory_harness.wrap(target, id="n", without={"runs"}), [make(i) for i in range(6)])
     assert (await agent.run("find t2", user="u1")).answer == "done"
     memory_tools = MEMORY_TOOLS
     # the agent's own first, in its order, then the harness's
@@ -1050,7 +1048,7 @@ async def test_an_agent_handed_off_to_pulls_from_memory_and_is_narrowed(
     )
     triage, billing, _ = _desk(model)
     agent = arm(
-        memory_harness.wrap(triage, id="desk", without={"schedules"}), [make(i) for i in range(6)]
+        memory_harness.wrap(triage, id="desk", without={"runs"}), [make(i) for i in range(6)]
     )
     assert (await agent.run("find t2", user="u1")).answer == "checked"
     assert sorted(model.tools[0]) == sorted(["t2", *MEMORY_TOOLS])

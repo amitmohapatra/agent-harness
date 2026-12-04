@@ -544,7 +544,9 @@ for work; in agent-runs its ticker queues the run.
 "Every Monday at 8 check stock and tell me if it's under 5", then "what are my schedules",
 "change it to 9", "pause it", "cancel it": every agent has four built-in tools for this
 (`trellis/harness/schedules.py`), on agent-runs' schedules (`RUNS_URL`) or `LocalRuns`'. Nothing
-to configure; `without=["schedules"]` turns them off (for the agent or one run). A graph built
+to configure; `without=["runs"]` turns them off, with `list_runs` (for the agent or one
+run). It turns off only the agent's own tools over the run store: the store stays, its runs are kept and resumed, and schedules already set still
+fire. A graph built
 with its tools bound takes them when it is built, with the harness's other tools: `await h.harness_tools()`
 ([frameworks/langgraph.md](frameworks/langgraph.md#the-harnesss-tools-on-a-graph-you-build); `h.schedule_tools()` alone). A run a schedule fired is offered none: a graph's bound ones answer that they are not for it.
 
@@ -707,7 +709,7 @@ async def hook(request: Request) -> Response:
 
 "What is running right now?", "did my report finish?", "did anything fail?" asked in a new chat:
 every agent has `list_runs` (`trellis/harness/own_runs.py`) beside the schedule tools, offered
-where they are and off with them (`without=["schedules"]`; none in a run a chat schedule
+where they are and off with them (`without=["runs"]`; none in a run a chat schedule
 fired), memory on or off. A read: governed, journaled and recorded as any, never asked.
 
 The line it keeps: memory is off in a deployment that answers this, so a user's questions about

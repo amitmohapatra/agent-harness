@@ -66,7 +66,7 @@ SWITCHES: Final[tuple[Switch, ...]] = (
             built_in=True,
         )
         for name, title, needs in (
-            ("schedules", "the schedule tools and list_runs", ()),
+            ("runs", "the agent's run-store tools: the schedule tools and list_runs", ()),
             ("ask", "ask_user, given by itself to a chat front end's run", ()),
             ("code", "the shell the harness gives an agent by itself", ()),
             ("recall", "memory's recall for the request, in its context", ("memory",)),

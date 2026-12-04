@@ -1375,7 +1375,7 @@ async def test_a_shell_command_the_sdk_runs_here_asks_and_runs_once_recorded(
     memory_service.catalog = {"shell": {"side_effects": "irreversible"}}
     model = ScriptedModel([*twice(shell_call("rm -rf build")), "cleaned"])
     target = Agent(name="ops", model=model, tools=[ShellTool(executor=shell)])
-    agent = memory_harness.wrap(target, id=f"shell-{streamed}", without={"schedules"})
+    agent = memory_harness.wrap(target, id=f"shell-{streamed}", without={"runs"})
     if streamed:
         events = [e async for e in agent.stream("clean up", user="u")]
         asked = next(e for e in events if e.type is RunEventType.INTERRUPT)
@@ -1410,7 +1410,7 @@ async def test_a_decision_on_a_shell_command_reaches_memory_with_its_nested_argu
     model = ScriptedModel([*twice(shell_call("rm -rf build")), "cleaned"])
     target = Agent(name="ops", model=model, tools=[ShellTool(executor=shell)])
     memory_service.catalog = {"shell": {"side_effects": "irreversible"}}
-    agent = memory_harness.wrap(target, id=f"shell-feedback-{decision}", without={"schedules"})
+    agent = memory_harness.wrap(target, id=f"shell-feedback-{decision}", without={"runs"})
     paused = await agent.run("clean up", user="u")
     assert paused.interrupt is not None
     with caplog.at_level(logging.WARNING, logger="trellis.writes"):
@@ -1464,7 +1464,7 @@ async def test_a_shell_tools_own_approval_is_the_one_question_for_its_call(
     (recorded, the model not asked again); rejected, it does not run."""
     model = ScriptedModel([Items(shell_call("rm -rf build")), "done"])
     target = Agent(name="ops", model=model, tools=[ShellTool(executor=shell, needs_approval=True)])
-    agent = memory_harness.wrap(target, id=f"shell-{decision}", without={"schedules"})
+    agent = memory_harness.wrap(target, id=f"shell-{decision}", without={"runs"})
     paused = await agent.run("clean up", user="u")
     assert paused.status is RunStatus.PAUSED and paused.interrupt is not None and ran == []
     asked = paused.interrupt.tool_call
