@@ -57,11 +57,13 @@ adapter ([governance.md](../governance.md#one-rule-every-adapter-and-every-way-a
 memory on, the memory tools — reach Claude as one more in-process MCP server named `trellis`
 (tool names `mcp__trellis__<tool>`), added beside your own `mcp_servers` (a dict, a config file
 path or its JSON text); the harness's permission callback lets them through: the bridge is
-their check. That server is loaded from the first step (its config says `alwaysLoad`): Claude
-Code otherwise defers every MCP server's tools behind its `ToolSearch`, so the model sees their
-names only and spends a step loading them. Which tools a run offers is already the harness's
-choice (the tool hints' narrowing, memory's `tool_search`); your own servers keep the CLI's
-deferral. The narrowing never takes Claude Code's `Skill` tool away: it is how the run's skills
+their check. Claude Code defers every MCP server's tools behind its own tool search
+(`ToolSearch`: the model is told each tool's name and loads the ones it needs) unless the
+server's config says `alwaysLoad`. The harness says it for its server when the run's tools are
+already its choice (the tool hints narrowed them, memory's `tool_search` adds to them) or are
+few (fewer than the 30 the hints narrow from): those are loaded from the first step. A run of
+many tools that nothing narrowed (no memory, or hints too weak to narrow) is left to Claude
+Code's search, as your own servers are. The narrowing never takes Claude Code's `Skill` tool away: it is how the run's skills
 (a skill source's plugin, your own skill folders) reach Claude.
 
 **`query(...)` itself is not intercepted**: call `agent.run`/`stream`/`resume`/`start` instead.

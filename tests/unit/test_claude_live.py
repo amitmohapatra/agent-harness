@@ -12,7 +12,7 @@ from types import SimpleNamespace
 from typing import Any
 
 import pytest
-from claude_agent_sdk import HookMatcher, PermissionResultDeny
+from claude_agent_sdk import ClaudeAgentOptions, HookMatcher, PermissionResultDeny
 from claude_agent_sdk._internal.message_parser import parse_message
 
 from trellis.contracts import RunStatus
@@ -548,6 +548,36 @@ def test_the_harness_tools_a_live_session_lists_are_the_same_in_every_turn() -> 
     assert first == listed()
     [update] = [schema for name, schema in first if name == "update_schedule"]
     assert '"enabled": {"description": "false pauses it, true resumes it."' in update
+
+
+def test_a_live_sessions_harness_tools_are_loaded_as_its_first_turn_had_them() -> None:
+    """A live session's process is given a server that relays each call to the turn being
+    served (``convert.relayed``): its tools loaded from the first step (``alwaysLoad``) as the
+    first turn's were, or left to Claude Code's tool search; a later turn whose tools are
+    loaded otherwise is not served by that process (``adapters.claude._shape``)."""
+    from trellis.harness.adapters.claude import _shape
+    from trellis.harness.schedules import SPECS
+    from trellis.harness.tools.base import Tool
+
+    async def run(args: dict[str, Any]) -> Any:
+        return None
+
+    async def call(name: str, args: dict[str, Any]) -> dict[str, Any]:
+        return {"content": []}
+
+    def made() -> Any:
+        return convert.convert([Tool(spec, run) for spec in SPECS])
+
+    def shape(server: Any) -> tuple[Any, ...]:
+        return _shape(ClaudeAgentOptions(mcp_servers={convert.SERVER: server}))
+
+    deferred, loaded = made(), convert.loaded(made())
+    assert not convert.loads(deferred) and convert.loads(loaded)
+    assert not convert.loads(convert.relayed(deferred, call))
+    assert convert.loads(convert.relayed(loaded, call))
+    assert convert.listing(convert.relayed(loaded, call)) == convert.listing(loaded)
+    assert shape(deferred) == shape(made()) and shape(loaded) == shape(convert.loaded(made()))
+    assert shape(deferred) != shape(loaded)
 
 
 async def test_a_workflow_agents_call_is_the_workflows_run_only_while_one_works() -> None:

@@ -1598,14 +1598,14 @@ async def test_a_large_result_is_the_harness_s_to_keep_not_the_cli_s(
     assert started_with(tmp_path)["max_mcp_output_tokens"] == "90000"
 
 
-async def test_the_harness_tools_are_loaded_from_the_first_step(
+async def test_a_runs_few_harness_tools_are_loaded_from_the_first_step(
     harness: Harness, tmp_path: Path
 ) -> None:
-    """Claude Code defers an MCP server's tools behind its ``ToolSearch`` (the model sees their
-    names only, and spends a step loading them) unless the server's config says ``alwaysLoad``.
-    The harness's tools are the ones the run chose to offer (the hints' narrowing and
-    ``tool_search`` are the harness's): its server is loaded; a team's own servers keep the
-    CLI's deferral."""
+    """Claude Code defers an MCP server's tools behind its own tool search (the model is told
+    their names, and spends a step loading one) unless the server's config says
+    ``alwaysLoad``. A run of few tools of its own (fewer than the hints narrow from) has them
+    loaded: they fit the model's attention whole. A team's own servers keep the CLI's
+    deferral."""
     erp = {"type": "stdio", "command": "erp-mcp", "args": []}
     script = [{"tool": "refund", "args": {"order": "o2"}}, {"text": "done"}]
     target = options(tmp_path, script, mcp_servers={"erp": erp})
@@ -1614,6 +1614,37 @@ async def test_the_harness_tools_are_loaded_from_the_first_step(
     servers = json.loads(started_with(tmp_path)["mcp_config"])["mcpServers"]
     assert servers["trellis"] == {"type": "sdk", "name": "trellis", "alwaysLoad": True}
     assert servers["erp"] == erp
+
+
+async def test_many_tools_nothing_narrowed_are_left_to_claude_codes_tool_search(
+    harness: Harness, tmp_path: Path
+) -> None:
+    """A run of many tools of its own that nothing narrowed (no memory, so no hints) is left to
+    Claude Code's own tool search, as a team's servers are: every tool is listed, deferred,
+    and the model loads the ones it needs. Loaded from the first step, each request carried
+    all of them whole."""
+    target = options(tmp_path, [{"text": "done"}])
+    own = lookups(NARROW_FROM)
+    assert (await arm(harness.wrap(target, id="many"), own).run("x", user="u1")).answer == "done"
+    started = started_with(tmp_path)
+    assert {f"t{i}" for i in range(NARROW_FROM)} <= set(started["tools"])
+    servers = json.loads(started["mcp_config"])["mcpServers"]
+    assert servers["trellis"] == {"type": "sdk", "name": "trellis"}
+
+
+async def test_many_tools_the_hints_narrowed_are_loaded_from_the_first_step(
+    memory_harness: Harness, memory_service: FakeMemoryService, tmp_path: Path
+) -> None:
+    """The tools left once the hints narrowed a run of many are the harness's choice for the
+    question: loaded from the first step, with memory's ``tool_search`` for the rest."""
+    memory_service.candidates = ["t2", "t5"]
+    target = options(tmp_path, [{"text": "done"}])
+    agent = arm(memory_harness.wrap(target, id="n", without={"runs"}), lookups(NARROW_FROM))
+    assert (await agent.run("x", user="u1")).answer == "done"
+    started = started_with(tmp_path)
+    assert {"t2", "t5"} <= set(started["tools"]) and "t3" not in started["tools"]
+    servers = json.loads(started["mcp_config"])["mcpServers"]
+    assert servers["trellis"] == {"type": "sdk", "name": "trellis", "alwaysLoad": True}
 
 
 @pytest.mark.parametrize("said", ["Refunding o1 first.", None])

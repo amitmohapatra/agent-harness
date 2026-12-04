@@ -14,6 +14,19 @@ ranking what it keeps. The model writes it, so it is bounded: at most 200 charac
 a second over all of a run's skills (the `regex` library's timeout, now a dependency; Python's
 own `re` cannot be stopped), refused saying why when too long, not a pattern, or too slow.
 
+### Changed: Claude Code's own tool search takes a run of many tools nothing narrowed
+
+The harness's `trellis` server said `alwaysLoad` on every run, which turned Claude Code's own
+tool search off for it: a run of 40 tools of its own and no memory sent all of them whole on
+every request (in a check against the bundled CLI, 59 tools and about 48,000 to 64,000
+characters a request, where Claude Code's search sends 12 and names the rest). It now says
+`alwaysLoad` only when the run's tools are already the harness's choice (the tool hints
+narrowed them) or are few (fewer than the 30 the hints narrow from). Otherwise the model is
+told every tool's name and loads one with `ToolSearch` before calling it, as it does a team's
+own servers; in the same check, `ToolSearch` loaded the tool and the call ran, one request more
+than loaded up front. A live session's process keeps the flag its first turn had, and a turn
+whose flag differs starts its own.
+
 ### Changed: past the listing's cap, every other skill is told by name
 
 When a run's skills did not fit the listing's 8,000 characters, the ones its request was about

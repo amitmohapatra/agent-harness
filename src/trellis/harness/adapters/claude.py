@@ -1067,7 +1067,8 @@ def _shape(options: Any) -> tuple[Any, ...]:
     same to be served by it: the options less what each turn brings of its own (its hooks'
     and its permission check's code, its harness tools' code, its journal, the session it
     resumes), the hooks' places, and the tools its ``trellis``
-    server lists with their schemas (not their wording of the moment: ``convert.listing``)."""
+    server lists with their schemas (not their wording of the moment: ``convert.listing``)
+    and whether they are loaded from the first step (``convert.loads``)."""
     from trellis.harness.tools.convert import claude as convert
 
     servers = options.mcp_servers
@@ -1088,7 +1089,8 @@ def _shape(options: Any) -> tuple[Any, ...]:
         for event, matchers in sorted((options.hooks or {}).items())
     )
     own = servers.get(convert.SERVER) if isinstance(servers, dict) else None
-    return (fixed, hooks, None if own is None else convert.listing(own), journaled)
+    listed = None if own is None else (convert.listing(own), convert.loads(own))
+    return (fixed, hooks, listed, journaled)
 
 
 def _queried(prompt: Any, options: Any) -> AsyncGenerator[Any, None]:
@@ -1576,6 +1578,18 @@ class Steps:
         return found
 
 
+def _loaded(runtime: Runtime) -> bool:
+    """Whether the run's harness tools are loaded from the first step (``convert.loaded``)
+    rather than deferred behind Claude Code's own tool search: when they are already the
+    harness's choice (the tool hints narrowed the run's tools, memory's ``tool_search`` adds
+    to them) or few (fewer than the narrowing counts from, ``agent.NARROW_FROM``). A run of
+    many tools that nothing narrowed is left to Claude Code's search, as a team's own servers
+    are: the model is told every tool's name and loads the ones it needs."""
+    from trellis.harness.agent import NARROW_FROM
+
+    return runtime.offered is not None or len(runtime.own_tools()) < NARROW_FROM
+
+
 def _options(
     options: Any,
     context: str | None,
@@ -1631,7 +1645,8 @@ def _options(
         changes["session_store_flush"] = SESSION_FLUSH
     if run.native_tools is not None:
         servers = configured_servers(options.mcp_servers)
-        changes["mcp_servers"] = {**servers, convert.SERVER: run.native_tools}
+        own = convert.loaded(run.native_tools) if _loaded(runtime) else run.native_tools
+        changes["mcp_servers"] = {**servers, convert.SERVER: own}
     changes["disallowed_tools"] = _disallowed(runtime, options.disallowed_tools)
     if session is not None:
         changes["resume"] = session
