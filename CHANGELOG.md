@@ -14,6 +14,15 @@ ranking what it keeps. The model writes it, so it is bounded: at most 200 charac
 a second over all of a run's skills (the `regex` library's timeout, now a dependency; Python's
 own `re` cannot be stopped), refused saying why when too long, not a pattern, or too slow.
 
+### Fixed: a run's sandbox is deleted only through the provider that made it
+
+When a run ends, the sandbox its journal names is deleted through the agent's sandbox source.
+Only a host workspace's provider was checked: an agent whose own sandbox is another provider's
+asked that provider to delete it, which deleted nothing, and the log said it was deleted while
+it stayed. Since every agent has the deployment's shell by itself (`TRELLIS_HOST_EXECUTION=allow`),
+a handoff's router ending its specialist's run did so. The sandbox is now left to the reaper, said
+in a warning, as for an agent with no sandbox source.
+
 ### Fixed: a Claude sandbox that cannot start no longer runs commands on the host
 
 `ClaudeAgentOptions(sandbox={"enabled": True, "allowUnsandboxedCommands": False})` keeps every

@@ -957,7 +957,9 @@ async def ended(
     provider = source.provider_for() if source is not None else None
     if ref.provider == HostSandbox.name and (provider is None or provider.name != ref.provider):
         provider = layer_of(ref)  # a command on the host (isolated_run): the layer's
-    if provider is None:  # not among the agent's own sources (a handoff's specialist's)
+    # not among the agent's own sources (a handoff's specialist's), or another provider's (the
+    # shell the deployment gives every agent by itself): only the one that made it deletes it
+    if provider is None or provider.name != ref.provider:
         log.warning("the sandbox %s of run %s is left to the reaper", ref.id, run_id)
         return
     if not _claimed(ref):  # the reaper is deleting it
