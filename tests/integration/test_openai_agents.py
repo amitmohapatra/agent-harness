@@ -511,7 +511,8 @@ async def test_a_queued_run_allowed_for_the_conversation_does_not_ask_again() ->
         assert await h.worker([agent]).run_once() is True
         finished = await h.runs.get(run.id)
     assert finished is not None
-    assert finished.status is RunStatus.SUCCESS and done == ["o1", "o2"]
+    # one turn's calls run at once (the SDK starts a task for each): in no fixed order
+    assert finished.status is RunStatus.SUCCESS and sorted(done) == ["o1", "o2"]
 
 
 async def test_your_own_gate_on_a_tool_the_catalog_asks_about_is_the_one_asked() -> None:
