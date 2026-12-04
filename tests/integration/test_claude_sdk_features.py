@@ -287,6 +287,31 @@ async def test_a_sandbox_of_the_options_is_merged_into_the_settings_the_cli_gets
     }
 
 
+KEPT_IN: dict[str, Any] = {"enabled": True, "allowUnsandboxedCommands": False}
+
+
+@pytest.mark.host_execution
+@pytest.mark.parametrize(
+    ("given", "sent"),
+    [
+        (KEPT_IN, {**KEPT_IN, "failIfUnavailable": True}),
+        ({**KEPT_IN, "failIfUnavailable": False}, {**KEPT_IN, "failIfUnavailable": False}),
+        ({"enabled": True}, {"enabled": True}),
+    ],
+)
+async def test_a_sandbox_that_keeps_every_command_in_it_is_required_to_start(
+    harness: Harness, tmp_path: Path, given: dict[str, Any], sent: dict[str, Any]
+) -> None:
+    """SEC: where its sandbox cannot run (Linux without bubblewrap and socat), Claude Code runs
+    every command unconfined, as the service's user, saying so only on its stderr. Options that
+    keep every command in the sandbox have it refuse to start there instead
+    (``failIfUnavailable``), unless the team says otherwise; other options go as given."""
+    target = options(tmp_path, [{"text": "ok"}], sandbox=given)
+    assert (await harness.wrap(target, id="boxed").run("hi", user="u1")).answer == "ok"
+    settings = json.loads(str(flag(started_with(tmp_path)["argv"], "--settings")))
+    assert settings["sandbox"] == sent
+
+
 # --------------------------------------------------------------------------- hooks
 @pytest.mark.parametrize("path", PATHS)
 async def test_every_hook_event_of_the_teams_own_runs_inside_the_run(

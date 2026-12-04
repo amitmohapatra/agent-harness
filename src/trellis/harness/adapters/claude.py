@@ -409,6 +409,12 @@ INBOUND: Final = {"crossSessionInbound": "refuse"}
 #: conversation's last turn past its end), so the worker's copy is never read back — it seeds
 #: a resumed session's folder (:func:`config_folder`), and a large one slows every resume.
 TRANSCRIPT_DAYS: Final = 7
+#: Claude Code's sandbox setting that makes the CLI refuse to start where its sandbox cannot run
+#: (on Linux, bubblewrap or socat missing; a platform it does not support). Its default runs
+#: every command unconfined there, as the service's user, saying so only on its stderr: in a
+#: check, a command the options kept in the sandbox wrote outside the run's folder and reached
+#: the network, on a deployment that denies commands on this machine.
+FAIL_IF_UNAVAILABLE: Final = "failIfUnavailable"
 #: What Claude Code says on its stream beside the model's replies that explains a slow, a
 #: shortened or a rerouted turn — the system frame's ``subtype`` — and the code of the run's
 #: warning that says it: a model call tried again, the session's context compacted, another
@@ -1634,6 +1640,7 @@ def _options(
         "max_buffer_size": options.max_buffer_size or CLI_MESSAGE_BYTES,
         "env": env,
         "settings": _settings(options),
+        "sandbox": _confined(options.sandbox),
         # a user's text is delivered as written: an ``@path`` in it reads no file, a
         # ``/command`` runs nothing — unless the app says so for the run
         "verbatim_prompts": runtime.framework_options.get("verbatim_prompts", True),
@@ -1676,6 +1683,20 @@ def _settings(options: Any) -> str:
         raise ConfigurationError(
             f"the options' settings ({options.settings!r}) could not be read: {exc}"
         ) from exc
+
+
+def _confined(box: Any) -> Any:
+    """The options' ``sandbox``, with Claude Code told to refuse to start where it cannot run it
+    (:data:`FAIL_IF_UNAVAILABLE`) when it keeps every command in it (``enabled``, and
+    ``allowUnsandboxedCommands`` false) and the team said nothing of that: what the options ask
+    holds, or no query runs, its error naming what is missing. Any other, as given."""
+    keeps = (
+        isinstance(box, Mapping)
+        and box.get("enabled")
+        and box.get("allowUnsandboxedCommands") is False
+        and FAIL_IF_UNAVAILABLE not in box
+    )
+    return {**box, FAIL_IF_UNAVAILABLE: True} if keeps else box
 
 
 def _kept_for(settings: dict[str, Any]) -> dict[str, int]:

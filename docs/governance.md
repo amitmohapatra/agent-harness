@@ -87,7 +87,9 @@ Shell commands are allowed by default (`TRELLIS_HOST_EXECUTION=allow`). What run
 * **To isolate a framework's own shell, run it in a sandbox.** A team's own Claude
   `SandboxSettings` is honoured as given. To isolate them, run them in a sandbox: Claude Code's own
   (`ClaudeAgentOptions(sandbox={"enabled": True, "allowUnsandboxedCommands": False})`, which
-  needs bubblewrap and socat on Linux — without them the CLI runs the command unsandboxed,
+  needs bubblewrap and socat on Linux: without them, those options have the CLI refuse to
+  start, the run's error naming what is missing — the harness says Claude Code's
+  `failIfUnavailable` for them, where the CLI's default would run every command unsandboxed,
   warning only on its stderr), `kimi(sandbox=sandbox())`. An OpenAI agent's `LocalShellTool` or
   local `ShellTool` runs its executor — code of yours — announced and recorded as every
   framework's shell is, never asked; the

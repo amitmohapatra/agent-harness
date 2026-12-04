@@ -14,6 +14,18 @@ ranking what it keeps. The model writes it, so it is bounded: at most 200 charac
 a second over all of a run's skills (the `regex` library's timeout, now a dependency; Python's
 own `re` cannot be stopped), refused saying why when too long, not a pattern, or too slow.
 
+### Fixed: a Claude sandbox that cannot start no longer runs commands on the host
+
+`ClaudeAgentOptions(sandbox={"enabled": True, "allowUnsandboxedCommands": False})` keeps every
+command in Claude Code's sandbox, and `TRELLIS_HOST_EXECUTION=deny` accepted it as such. On
+Linux the sandbox needs bubblewrap and socat, and without them Claude Code ran every command
+unsandboxed, as the service's user, warning only on its stderr. In a check with the bundled
+CLI and `deny`, a command wrote outside the run's folder and reached the network. Those options
+now go to the CLI with Claude Code's own `failIfUnavailable`, unless the team's options say it:
+where the sandbox cannot run, the CLI refuses to start and the run ends in error naming what is
+missing (`apt install bubblewrap socat`). Options that say `failIfUnavailable: False` are
+honoured, and `deny` refuses them at `h.wrap`.
+
 ### Changed: Claude Code's own tool search takes a run of many tools nothing narrowed
 
 The harness's `trellis` server said `alwaysLoad` on every run, which turned Claude Code's own
