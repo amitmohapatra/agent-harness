@@ -205,11 +205,12 @@ async def test_react_with_a_sandbox_and_skills_works_in_both(harness: Harness) -
     assert "Check every JOIN." in tool_said(model) and provider.commands == ["echo ran"]
 
 
-async def test_with_hundreds_of_skills_react_is_told_the_capped_listing_not_every_one(
+async def test_with_hundreds_of_skills_react_is_told_every_name_and_capped_descriptions(
     harness: Harness,
 ) -> None:
-    """On the one route ``ReAct`` is told at most the listing's cap: no longer every skill's
-    description in its instructions (44k characters for 301), nor a load of each per run."""
+    """On the one route ``ReAct`` is told every skill's name but descriptions only up to the
+    listing's cap: not every description in its instructions (44k characters for 301), nor a
+    load of each per run."""
     store = SkillStore()
     for n in range(300):
         store.put(f"skill-{n:03d}", "x", description=f"Handles case {n} of the ledger rules.")
@@ -218,6 +219,7 @@ async def test_with_hundreds_of_skills_react_is_told_the_capped_listing_not_ever
     assert (await agent.run("go", user="ada")).status is RunStatus.SUCCESS
     said = first_said(model)
     assert len(said) < 12_000 and said.count("- skill-") < 300 and store.loads == []
+    assert all(f"skill-{n:03d}" in said for n in range(300))  # every one, by name
 
 
 # --------------------------------------------------------------------------- Deep Agents
@@ -671,7 +673,7 @@ async def test_with_hundreds_of_skills_a_deep_agents_listing_is_the_capped_subse
     harness: Harness,
 ) -> None:
     """The route lists the run's top skills within the cap — not 300 descriptions (44k
-    characters) nor 300 loads — and the run is told how many more its own search finds."""
+    characters) nor 300 loads — and the run is told the others by name, read from the route."""
     store = SkillStore()
     for n in range(300):
         store.put(f"skill-{n:03d}", "x", description=f"Handles case {n} of the ledger rules.")
@@ -682,7 +684,10 @@ async def test_with_hundreds_of_skills_a_deep_agents_listing_is_the_capped_subse
     system = str(model.seen[0][0].content)
     assert system.count("Handles case") < 200 and len(system) < 30_000  # the capped subset
     assert len(store.loads) < 300
-    assert "more skills than your skills listing shows: search /skills/" in first_said(model)
+    said = first_said(model)
+    assert "More skills than your skills listing shows, by name only: " in said
+    assert "Read /skills/<name>/SKILL.md of the one a task needs" in said
+    assert all(f"skill-{n:03d}" in said for n in range(300))  # every one, by name
 
 
 async def test_a_deep_agent_built_without_the_route_takes_the_skill_tools_or_is_refused(

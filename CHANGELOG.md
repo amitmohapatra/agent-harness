@@ -5,6 +5,21 @@ tested with are in [docs/versioning.md](docs/versioning.md).
 
 ## 0.7.0 — any provider: one route strategy, an auth strategy, a model's profile (unreleased)
 
+### Changed: past the listing's cap, every other skill is told by name
+
+When a run's skills did not fit the listing's 8,000 characters, the ones its request was about
+were listed with what each is for and the rest were only counted ("and 245 more"): a skill
+whose words the request did not share was never seen. In a check of 30 questions over 340 to
+5,040 skills, "How did central sell in Q3?" left `region-brief` out (it ranked 337th of 340)
+and "Ping me each Monday if the kettles get scarce" left `stock-watch` out from 1,040 skills.
+Now every other skill follows by name only, as Claude Code keeps every skill's name, and the
+model picks for itself: `load_skill(name)` reads one, `list_skills(query)` gives what each is
+for. The same names reach a framework's own slot (Claude's plugin, Kimi's folder, an OpenAI
+`SandboxAgent`, a Deep Agent's route) in the note about the rest. The descriptions stay within
+the cap; the names add to each request, about 16 characters a skill (some 4,000 characters for
+300 skills, 16,000 for 1,000). In the same check, every question's skill is now told (at
+1,040 skills, 28 with what it is for and 2 by name).
+
 ### Changed: `without=["runs"]` names the agent's run-store tools, in place of `"schedules"`
 
 The switch that turns off the schedule tools also turned off `list_runs`, so its name said less

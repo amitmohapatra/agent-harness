@@ -465,11 +465,16 @@ async def test_a_listing_of_8000_characters_exactly_is_told_whole() -> None:
 
     whole = await told(87)
     assert whole[-1].startswith("- skill-079: ") and "more" not in whole[-1]
-    cut = await told(88)  # one character past 8,000
-    assert cut[-1] == "- and 1 more: list_skills(query) finds them"
+    cut = await told(88)  # one character past 8,000: the last one by name only
+    assert cut[-1] == (
+        "Other skills, by name only: skill-079. load_skill(name) reads one; list_skills(query) "
+        "finds them with what each is for."
+    )
 
 
-async def test_the_listing_a_run_is_told_is_cut_at_its_cap_saying_how_many_more() -> None:
+async def test_the_listing_a_run_is_told_is_cut_at_its_cap_naming_every_other_one() -> None:
+    """Past the cap, the rest are told by name only, as Claude Code keeps every skill's name:
+    the model sees each one and picks for itself."""
     store = SkillStore()
     for n in range(300):
         store.put(f"skill-{n:03d}", "x", description="d" * 90)
@@ -479,7 +484,8 @@ async def test_the_listing_a_run_is_told_is_cut_at_its_cap_saying_how_many_more(
     lines = run.context.splitlines()
     shown = [x for x in lines if x.startswith("- skill-")]
     assert sum(map(len, shown)) <= 8_000 < sum(map(len, shown)) + len(shown[0])  # 8,000 at most
-    assert lines[-1] == f"- and {300 - len(shown)} more: list_skills(query) finds them"
+    rest = ", ".join(f"skill-{n:03d}" for n in range(len(shown), 300))
+    assert lines[-1] == module.MORE.format(names=rest)  # every other one, once, in order
     assert shown[0].startswith("- skill-000:")  # by name, as every listing is
 
 

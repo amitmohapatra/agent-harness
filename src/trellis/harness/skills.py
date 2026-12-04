@@ -111,25 +111,31 @@ NOTE: Final = (
     f"covers, read it with {LOAD_SKILL}(name) and follow it."
 )
 NOTE_CHARS: Final = 8_000
-MORE: Final = f"- and {{more}} more: {LIST_SKILLS}(query) finds them"
+#: The skills past those lines, by name only (as Claude Code keeps every skill's name), so the
+#: model sees every one and picks for itself; ``names`` is them, comma-separated.
+MORE: Final = (
+    "Other skills, by name only: {names}. "
+    f"{LOAD_SKILL}(name) reads one; {LIST_SKILLS}(query) finds them with what each is for."
+)
 #: What a page of ``list_skills`` says of the pages after it.
 NEXT_PAGE: Final = (
     f"- and {{more}} more: {LIST_SKILLS}(page={{page}}) lists them, {LIST_SKILLS}(query) finds them"
 )
-#: What a run is told whose framework's own slot lists only some of its skills.
+#: What a run is told whose framework's own slot lists only some of its skills: the others'
+#: names.
 REST: Final = (
     "## Skills\n"
-    f"{{more}} more skills than your skills listing shows: {LIST_SKILLS}(query) finds them, "
-    f"{LOAD_SKILL}(name) reads one. Before you work on a task one of them covers, read it and "
-    "follow it."
+    "More skills than your skills listing shows, by name only: {names}. "
+    f"{LOAD_SKILL}(name) reads one; {LIST_SKILLS}(query) finds them with what each is for. "
+    "Before you work on a task one of them covers, read it and follow it."
 )
-#: What a Deep Agent whose tools are fixed is told when its skills route lists only some:
-#: the route serves every one, found with its own search.
+#: What a Deep Agent whose tools are fixed is told when its skills route lists only some: the
+#: others' names; the route serves every one.
 REST_ROUTE: Final = (
     "## Skills\n"
-    "{more} more skills than your skills listing shows: search {root} with grep or glob and "
-    "read the SKILL.md of the one a task needs. Before you work on a task one of them covers, "
-    "read it and follow it."
+    "More skills than your skills listing shows, by name only: {names}. Read {root}<name>/"
+    "SKILL.md of the one a task needs (grep or glob {root} searches them). Before you work on "
+    "a task one of them covers, read it and follow it."
 )
 #: Why a graph whose tools are fixed, bound without the skill tools, takes no skills.
 UNBOUND: Final = (
@@ -333,6 +339,11 @@ def line(chosen: Chosen) -> str:
     return f"- {chosen.name}: {chosen.description}"
 
 
+def name_list(chosen: Sequence[Chosen]) -> str:
+    """Skills told by name only, in their order: comma-separated."""
+    return ", ".join(c.name for c in chosen)
+
+
 def paged(lines: Sequence[str], page: int = 1) -> tuple[list[str], int]:
     """Page ``page`` (from 1) of ``lines``, each page at most :data:`NOTE_CHARS` of them, and
     how many lines come after it."""
@@ -430,17 +441,18 @@ class SkillSet:
         telemetry.attribute("trellis.skills", ",".join(f"{n}@{v}" for n, v in versions.items()))
         return listed
 
-    async def listed(self) -> tuple[list[Chosen], int]:
-        """What a listing of the run's skills shows, and how many it leaves out: every pinned
-        skill, by name, when their lines fit :data:`NOTE_CHARS`; else the ones the run's
-        request is about first (:func:`ranked`) that fit."""
+    async def listed(self) -> tuple[list[Chosen], list[Chosen]]:
+        """What a listing of the run's skills shows with what each is for, and the others,
+        told by name only: every pinned skill, by name, when their lines fit
+        :data:`NOTE_CHARS`; else the ones the run's request is about first (:func:`ranked`)
+        that fit, then the rest in that order."""
         chosen = list((await self.pinned()).values())
         runtime = current()
         task = runtime.task if runtime is not None else ""
         if task and sum(len(line(c)) for c in chosen) > NOTE_CHARS:
             chosen = ranked(chosen, task)
-        shown, rest = paged([line(c) for c in chosen])
-        return chosen[: len(shown)], rest
+        shown, _ = paged([line(c) for c in chosen])
+        return chosen[: len(shown)], chosen[len(shown) :]
 
     async def in_slot(self) -> dict[str, Chosen]:
         """The skills a framework's own slot lists in the run (:meth:`listed`'s, by name): its
@@ -1154,13 +1166,13 @@ async def told(runtime: Runtime) -> list[Tool]:
     the listing a framework's own slot puts in the model's instructions itself (Deep Agents,
     Claude, Kimi, the OpenAI sandbox agent), so a task a skill covers finds it without a
     listing call first. At most :data:`NOTE_CHARS` of lines (:meth:`SkillSet.listed`: by
-    name when they all fit, else the ones the run's request is about first), then how many
-    more :data:`LIST_SKILLS` finds; the two tools stay offered where the run's tools are
-    narrowed.
+    name when they all fit, else the ones the run's request is about first), then every other
+    one by name (:data:`MORE`), so the model sees each skill and picks for itself; the two tools
+    stay offered where the run's tools are narrowed.
 
     Where the skills given once for the agent are in its framework's slot and the slot lists
     only some (:meth:`SkillSet.in_slot`), the run gets the two tools for the rest — returned,
-    to be added to the run's tools — and is told how many more there are (:data:`REST`).
+    to be added to the run's tools — and is told the others' names (:data:`REST`).
 
     The skills are those behind either tool (:func:`_behind`): an application that keeps the
     harness's ``list_skills`` and wraps ``load_skill`` in a tool of its own - to log the
@@ -1187,12 +1199,12 @@ async def told(runtime: Runtime) -> list[Tool]:
 
 async def _listing(tools: SkillTools) -> str | None:
     """:data:`NOTE` and the skills ``tools`` read, as :meth:`SkillSet.listed` shows them,
-    then how many more :data:`LIST_SKILLS` finds; ``None`` for none."""
+    then the others by name (:data:`MORE`); ``None`` for none."""
     source = tools.of_run()
-    shown, rest = await source.listed() if source is not None else ([], 0)
+    shown, others = await source.listed() if source is not None else ([], [])
     if not shown:
         return None
-    more = [MORE.format(more=rest)] if rest else []
+    more = [MORE.format(names=name_list(others))] if others else []
     return "\n".join([NOTE, *map(line, shown), *more])
 
 
@@ -1202,14 +1214,14 @@ async def _rest(runtime: Runtime) -> tuple[str | None, list[Tool]]:
     given = runtime.agent.skills
     if given is None:
         return None, []
-    _, rest = await given.listed()
-    if not rest:
+    _, others = await given.listed()
+    if not others:
         return None, []
-    if runtime.agent.adapter.fixed_tools:  # a Deep Agent's route: its own search
-        return REST_ROUTE.format(more=rest, root=SKILLS_ROOT), []
+    if runtime.agent.adapter.fixed_tools:  # a Deep Agent's route: it reads them itself
+        return REST_ROUTE.format(names=name_list(others), root=SKILLS_ROOT), []
     added = await SkillTools(given).resolve()
     runtime.toolbox.update({t.name: t for t in added})
-    return REST.format(more=rest), added
+    return REST.format(names=name_list(others)), added
 
 
 # --------------------------------------------------------------------------- built-in sources
