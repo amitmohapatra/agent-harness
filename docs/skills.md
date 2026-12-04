@@ -89,10 +89,6 @@ through a decorator's `__wrapped__`, a `partial`, or what the wrapper's closure 
 `load_skill` with nothing of the harness's behind it is not the harness's to list (the
 `trellis.skills` log says `skills.not_told`).
 
-**The tools a skill names.** Where a run's tools are narrowed for the request (the tool hints,
-a memory context), loading a skill with the harness's `load_skill` offers the run's tools its
-text names, from the next model call; a name the run does not have is never offered.
-
 A framework's own native skills that you set up in the library yourself (`create_deep_agent(
 skills=[...])` on your own backend, `ClaudeAgentOptions(skills=[...])` over the CLI's folders,
 a `SandboxAgent`'s `Skills(from_=LocalDir(...))`) are the framework's; the harness does not

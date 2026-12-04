@@ -67,13 +67,11 @@ class MemorySession:
             said = await thread(self.runtime)
         except DependencyUnavailableError as exc:
             said = await _from_run_store(self.runtime, exc)
-        # an earlier value of a live tool is out of date, as the memory window's replay says,
-        # and its tool stays offered: the model fetches it again
-        said, stale = snapshots.out_of_date(
+        # an earlier value of a live tool is out of date, as the memory window's replay says:
+        # the model fetches it again
+        said, _ = snapshots.out_of_date(
             said, lambda name: snapshots.declared_max_age(self.runtime, name)
         )
-        if stale and self.runtime.offered is not None:
-            self.runtime.offered |= set(stale)
         items = [item for s in answered(said) for item in input_items(s)]
         return items if limit is None else items[-limit:] if limit > 0 else []
 

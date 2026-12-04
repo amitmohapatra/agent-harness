@@ -97,7 +97,7 @@ sequenceDiagram
   P->>A: push(task, the run's tool names)
   A->>Mem: POST /v1/context {query, scope, budget, tools.available (from 5 tools)}
   Mem-->>A: rendered, bundle_id, evidence_status, tools [name, confidence]
-  A-->>P: the context, the tools offered (hints, memory tools, those already used)
+  A-->>P: the context, with the tools that fit named (every tool stays offered)
   P->>FW: the context as a system message (window off when the framework keeps the thread)
   Note over FW,Mem: pull
   FW->>Br: memory_search(query)
@@ -547,7 +547,7 @@ sequenceDiagram
   Note over G: once per invocation (before the agent): PatchToolCalls answers calls left unanswered
   G->>FS: wrap_model_call(request)
   FS->>HT: + the read_file tool's guidance
-  HT->>SG: tools = the run's offered tools (hints, memory, used), sorted
+  HT->>SG: tools = the run's offered tools (every tool but one held back), sorted
   SG->>SL: the last steps repeat a call max_repeats times, or 3 failed? → ModelError
   SL->>CE: before the model: call n of max_steps (past it: the run ends with LangChain's message)
   CE->>SU: over half the window: older tool results cleared (placeholder → read_file by the call's id)

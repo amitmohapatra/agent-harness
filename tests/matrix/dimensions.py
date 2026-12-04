@@ -48,9 +48,9 @@ SWITCHES: Final[tuple[Switch, ...]] = (
             name, title, f"on with {'+'.join(needs)}; off: without={name!r}", frozenset(needs), name
         )
         for name, title, needs in (
-            # the tool narrowing comes with the pushed context; Code Mode is scripts over the
-            # MCP tools
-            ("tool_search", "tool search (the narrowing)", ("memory",)),
+            # the tool hints come with the pushed context; Code Mode is scripts over the MCP
+            # tools
+            ("tool_search", "tool search (the hints and memory's tool_search)", ("memory",)),
             ("mcp", "the key's MCP tools (and Code Mode)", ("gateway",)),
             ("code_mode", "Code Mode", ("gateway", "mcp")),
         )

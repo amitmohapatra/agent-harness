@@ -189,15 +189,6 @@ def an_applications_tracer_provider(monkeypatch: pytest.MonkeyPatch) -> None:
 
 
 @pytest.fixture
-def narrowing(monkeypatch: pytest.MonkeyPatch) -> None:
-    """The hints narrow a tool set of any size (``runtime.NARROW_FROM`` off): the narrowing's
-    own tests, whose tool sets are small."""
-    from trellis.harness import runtime
-
-    monkeypatch.setattr(runtime, "NARROW_FROM", 0)
-
-
-@pytest.fixture
 def attended(monkeypatch: pytest.MonkeyPatch) -> None:
     """Every run not fired by a schedule is one a person reads and answers
     (``Runtime.attended``), as a chat front end's is: the tests of what a framework's own

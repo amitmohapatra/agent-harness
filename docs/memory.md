@@ -74,9 +74,9 @@ def triage(state: Ticket) -> dict[str, str]:
   tools a compiled graph's tool nodes run: the context then includes the skills the agent
   learned for the task ([skills.md](skills.md#learned-skills)) and, with 5 or more tools, the
   tools section (next step, argument values found in memory, what is missing) and its `tools`
-  (`[{name, confidence}]`, confidence 0–1), which narrow the tools the model is offered
-  ([tools.md](tools.md)). One call: the harness asks for no hints of its own;
-  `without={"tool_search"}` keeps the learned skills and offers every tool.
+  (`[{name, confidence}]`, confidence 0–1), which name the tools that fit beside the context; every
+  tool stays offered ([tools.md](tools.md#tool-hints-what-the-model-is-offered)). One call: the harness asks for no hints of its own;
+  `without={"tool_search"}` keeps the learned skills and turns off the hints (every tool is offered either way).
 
 A failed context call is a `warning` event (`memory_unavailable`); the run continues without
 it. Where memory replays the conversation (its window), the conversation's earlier turns then
@@ -132,8 +132,7 @@ agent = h.wrap(graph, id="inventory", without=["recall"])
 
 The memory service still says whether it holds something for the request
 (`evidence_status`), so the note is only there when a search is worth making, and it is left
-out when a confidently hinted tool answers the question. `memory_search` is never narrowed
-away. A run whose memory service offers no `memory_search` gets the default push whatever it
+out when a confidently hinted tool answers the question. A run whose memory service offers no `memory_search` gets the default push whatever it
 left out: recall is left to the model only where the model can search. Sub-agents' and
 helpers' own contexts are pushed as before. The cost of this choice is that an old memory
 reaches the answer only if the model decides to search; what must hold on every request

@@ -102,7 +102,7 @@ async def test_a_model_error_that_is_no_overflow_is_raised_and_not_sent_again() 
     assert len(calls) == 1
 
 
-async def test_the_tools_are_narrowed_to_the_most_relevant_then_compacted(narrowing: None) -> None:
+async def test_the_tools_are_narrowed_to_the_most_relevant_then_compacted() -> None:
     tools = [lc(f"tool_{n}") for n in range(40)] + [lc("refund_order", "Refunds an order.")]
     given = request([HumanMessage("please refund order o-7")], tools)
     window = int(_size(request([HumanMessage("please refund order o-7")], tools[:12])) / 0.95)

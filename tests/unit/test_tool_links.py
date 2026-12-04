@@ -12,7 +12,7 @@ from tests.unit.test_mcp_source import FakeClient, connected
 from tests.unit.test_toolbox import resolved
 from trellis import tool
 from trellis.contracts import ToolSpec
-from trellis.harness.tools.links import Link, chained, links, related
+from trellis.harness.tools.links import Link, chained, links
 from trellis.harness.tools.mcp import mcp, stdio
 
 
@@ -162,24 +162,6 @@ def test_each_tool_says_its_links_in_its_description() -> None:
     assert again == described  # said once
 
 
-def test_a_candidates_chain_is_the_tools_it_feeds_and_those_it_needs() -> None:
-    specs = [t.spec for t in (find_sku, get_stock, supplier_lead_time, reorder_quantity)]
-    required = {s.name: (s.input_schema or {}).get("required", []) for s in specs}
-    found = links(specs)
-    assert related({"find_sku"}, found, required) == {
-        "get_stock",
-        "supplier_lead_time",
-        "reorder_quantity",
-    }
-    # its required supplier_id comes from get_stock, whose sku_id comes from find_sku
-    assert related({"supplier_lead_time"}, found, required) == {
-        "get_stock",
-        "find_sku",
-        "reorder_quantity",
-    }
-    assert related({"find_sku"}, [], required) == set()
-
-
 async def test_the_toolbox_offers_every_tool_with_its_links() -> None:
     tools, _, _ = await resolved([], sources=[find_sku, get_stock, search_notes])
     assert "find_sku → sku_id → get_stock" in tools["get_stock"].spec.description
@@ -266,9 +248,6 @@ def test_nested_records_references_and_nullable_types() -> None:
     found = links([get_part.spec, lead, parts])
     assert Link("get_part", "supplier.id", "lead_time", "supplier_id") in found
     assert Link("get_part", "part_id", "parts_by_number", "part_id") in found
-    # parts_by_number's part_id is optional: get_part is not needed before it
-    assert related({"parts_by_number"}, found, {"parts_by_number": []}) == set()
-    assert related({"lead_time"}, found, {"lead_time": ["supplier_id"]}) == {"get_part"}
     assert Link("get_part", "supplier.id", "lead_time", "supplier_id").said() == (
         "get_part → id as supplier_id → lead_time"
     )
@@ -294,15 +273,3 @@ def test_a_schema_deeper_than_its_bound_is_read_to_the_bound() -> None:
     deep = ToolSpec(name="deep", output_schema=schema)
     takes = ToolSpec(name="takes", input_schema={"type": "object", "properties": {"leaf_id": {}}})
     assert links([deep, takes]) == []  # past the bound: not read
-
-
-async def test_the_toolbox_keeps_each_chain_for_the_hints() -> None:
-    from tests.unit.test_toolbox import box
-
-    made, _, writes = box([], sources=[find_sku, get_stock, search_notes])
-    assert made.related({"find_sku"}) == set()  # nothing built yet
-    await made.tools()
-    await writes.drain()
-    assert made.related({"find_sku"}) == {"get_stock"}
-    assert made.related({"get_stock"}) == {"find_sku"}  # its required sku_id
-    assert made.related({"search_notes"}) == set()

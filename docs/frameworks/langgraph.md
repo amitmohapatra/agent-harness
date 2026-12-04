@@ -128,7 +128,7 @@ graph is built, each a tool of its own (no Code Mode). `h.memory_tools()` and
 
 `create_agent(model, tools, middleware=trellis.middleware(...))` gives a `create_agent` graph
 everything `ReAct` adds on top of
-Deep Agents: the run's tools per model call narrowed per turn (the memory and gateway MCP tools
+Deep Agents: the run's tools per model call offered per turn as the run offers them (the memory and gateway MCP tools
 among them), the graph's own tools governed, `max_steps` (LangChain's model call limit), the stall guard,
 the hooks and spans, `call_timeout`, the budget's stop, planning on a long task, older results
 cleared and read back with a `context_window`, the request fitted to the window, Anthropic's
@@ -137,7 +137,7 @@ model, a model name the harness routes too; on a Deep Agents graph, in its own c
 middleware's place), and its checkpoint in the run: compiled without a checkpointer, it is run with `RunCheckpointer()`, so a
 resume after a pause or a crash continues where it stopped
 ([react.md](react.md#middleware-on-your-own-graph), [runs.md](../runs.md#continuing-where-a-run-stopped)). A `create_agent` graph wrapped without it
-is still narrowed and governed, said once at `h.wrap`.
+is still governed and offered the run's tools, said once at `h.wrap`.
 
 A checkpoint kept in the run is read back in LangGraph's strict mode: stored data becomes
 only LangGraph's and LangChain's own types (messages, `Command`, `Send`...) and the types
@@ -156,7 +156,7 @@ data after a resume: declare the type in the state, or use a checkpointer of you
 | Records | the transcript (the question and the final AI message), every tool call, the run's `system` outcome; approvals as `TOOL_CALL` feedback |
 | Governance and approvals | every tool call — the graph's own and the harness's — is governed by the catalog as it is at the call (a rule set after the graph was compiled applies) |
 | A shell on this machine | LangChain's `ShellToolMiddleware` with its default `HostExecutionPolicy` (or a policy of your own) runs its commands on the host, unisolated, as the library runs them; `TRELLIS_HOST_EXECUTION=deny` refuses the graph at `h.wrap`; `DockerExecutionPolicy` and `CodexSandboxExecutionPolicy` confine it and are never refused ([governance.md](../governance.md#commands-on-the-host)) |
-| Tool hints | the context is asked for with the toolbox's names (5 or more); from 30 tools of the run's own, a `create_agent` graph is offered, at each model call, only the tools the run offers — the hinted ones, the memory tools, those already used, what a `tool_search` found (`narrows="turn"`): the harness runs a copy of it whose model calls go through one more `awrap_model_call` handler, innermost, so your graph object is unchanged. A hand-built `StateGraph` binds its model's tools itself: not narrowed (`narrows="none"`), but its `ToolNode`'s calls are governed, journaled and recorded as the run's |
+| Tool hints | the context is asked for with the toolbox's names (5 or more); a `create_agent` graph is offered, at each model call, the tools the run offers — every tool but one held back at its stall, the memory tools, what a `tool_search` found (`narrows="turn"`); the hinted tools (best confidence 0.5 or more) are named beside the context: the harness runs a copy of it whose model calls go through one more `awrap_model_call` handler, innermost, so your graph object is unchanged. A hand-built `StateGraph` binds its model's tools itself: not set per call (`narrows="none"`), but its `ToolNode`'s calls are governed, journaled and recorded as the run's |
 | Large results and compute | where the harness runs the loop — a `create_agent` or Deep Agents graph with `middleware()` (`HarnessTools`), and `ReAct`: a result of a tool over 80,000 characters is kept in the run and previewed, a table of 5 rows or more read whole is kept too, and once the run keeps one the model is offered `read_file` (its pages) and `query_result` (read-only SQL over its rows: a count, a sum or a ranking exact, not done by hand). A `create_agent` graph without `middleware()` gets the same: the harness runs its model calls through its narrowing copy, so a large result or a table read whole is kept and `read_file` and `query_result` are offered once one is; a run that keeps nothing is sent what it was. A Deep Agents graph without it keeps its own `read_file`: its `FilesystemMiddleware` saves a large result under the call's id (`/large_tool_results/<call id>`), its `read_file` pages it, and `query_result` is offered beside it, querying that file or a table read whole. Only a hand-built `StateGraph` binds its model's tools itself, in a model call the harness cannot reach: its tools' results reach its model as the library returns them and no reader is added, unless it binds `await h.harness_tools()` |
 | Grounding, judges | sampled successful runs with an answer ([evaluation.md](../evaluation.md)) |
 | Hooks | the tool and run hooks as for every target; a model call is LangChain's own middleware, given when the graph is built: `create_agent(model, tools=..., middleware=[yours, ModelHooks()])` (`from trellis.harness.middleware import ModelHooks`: the span, `call_timeout`, a failed call's `on_error`; the other harness middleware — the run's tools per model call, a step limit, stall detection, the checkpoint in the run — is in [react.md](react.md#the-middleware)) — a hand-built `StateGraph` calls its model itself: none ([hooks.md](../hooks.md)) |
@@ -386,11 +386,10 @@ the graph's messages and in the run's transcript); any other graph waits as `"qu
   middleware would have left it. What the model is sent, the stream, the memory context and
   the recorded turn of a run that ends are covered (above).
 * A graph's tools are fixed when it is compiled: a tool of a part turned off
-  (`h.wrap(without=)`, a run's `without=`) stays bound, and so do the tools the hints leave
-  out: a `create_agent` graph's model calls are offered only what the run offers (the
+  (`h.wrap(without=)`, a run's `without=`) stays bound, and so do the tools a stall holds back: a `create_agent` graph's model calls are offered what the run offers (the
   harness runs it with one more `awrap_model_call` handler; `ModelHooks` does the same); a
   hand-built `StateGraph` binds its model's tools in its own node code, which the harness
-  cannot reach, so it is offered every tool it bound — the hints shape its context only, and
+  cannot reach, so it is offered every tool it bound — the hints name the tools that fit in its context only, and
   a call of a part turned off is an error the model reads ("off in this run"). The harness's
   own tools (`h.harness_tools()`) say what they said when they were bound
   ([above](#the-harnesss-tools-on-a-graph-you-build)).

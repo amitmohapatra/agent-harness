@@ -1,5 +1,5 @@
 """What the harness decides on its own, against the real services: who the key says the
-deployment is, approval rules from the tool catalog, tool hints narrowing a large toolbox, a
+deployment is, approval rules from the tool catalog, tool hints ranking a large toolbox, a
 large ``ask`` payload stored as a run artifact and served back, the inbox by default assignee,
 and the sampled grounding check."""
 
@@ -56,7 +56,7 @@ async def test_an_approval_rule_in_the_catalog_decides_which_calls_wait() -> Non
         assert entry.approve_when == "amount > 100"  # the harness's publication kept it
 
 
-async def test_hints_narrow_a_large_toolbox_to_the_task() -> None:
+async def test_hints_rank_a_large_toolbox_by_the_task() -> None:
     suffix = uuid.uuid4().hex[:8]
     names = [f"weather_{suffix}", f"stock_{suffix}", f"invoice_{suffix}"]
     names += [f"shipping_{suffix}", f"payroll_{suffix}", f"calendar_{suffix}"]
@@ -90,7 +90,7 @@ async def test_hints_narrow_a_large_toolbox_to_the_task() -> None:
         await h.writes.drain()
         result = await agent.run("How many units of SKU A-1 are in the warehouse?", user="live-ada")
         assert result.status is RunStatus.SUCCESS, result.error
-        # the candidates the model would be offered: the warehouse tool first
+        # the tools that fit, best first: the warehouse tool first
         assert result.answer and result.answer[0] == f"stock_{suffix}", result.answer
 
 

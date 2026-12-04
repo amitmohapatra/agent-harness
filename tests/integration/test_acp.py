@@ -34,7 +34,6 @@ from trellis.harness.adapters.acp import (
     EDITED,
     KIMI,
     KIMI_ASKED,
-    KIMI_BUILTINS,
     KIMI_ENV,
     REJECTED,
     ACPAgent,
@@ -46,7 +45,6 @@ from trellis.harness.bridges import acp_live, live
 from trellis.harness.bridges.resumed import RESUMED_ASKED, RESUMED_CALL, RESUMED_DENIED
 from trellis.harness.budget import Budget
 from trellis.harness.history import ASKED_WITH
-from trellis.harness.runtime import NARROW_FROM
 from trellis.harness.sandbox import DELIVERS_HERE, sandbox
 from trellis.harness.tools import bridge
 from trellis.harness.tools.convert import NOT_RUN
@@ -1442,12 +1440,11 @@ async def test_an_agent_the_harness_does_not_know_keeps_the_mode_it_starts_in(
     assert recorded(tmp_path / "b")["modes"] == ["plan"]
 
 
-async def test_kimis_built_in_tools_do_not_count_toward_narrowing_the_runs_own(
+async def test_with_the_hints_the_trellis_server_lists_every_tool_of_the_run(
     memory_harness: Harness, memory_service: FakeMemoryService, tmp_path: Path
 ) -> None:
-    """Kimi's built-ins are the framework's, not the run's: the tools the hints narrow from
-    (``NARROW_FROM``) are the run's own. Counted with them, a run of a few tools of its own
-    narrowed, and the ``trellis`` server did not list the tool a question needed."""
+    """The hints name the tools that fit and hide none: however many tools the run has, the
+    ``trellis`` server lists each, beside Kimi's built-ins."""
 
     def make(i: int) -> Any:
         def look(key: str) -> str:
@@ -1456,7 +1453,7 @@ async def test_kimis_built_in_tools_do_not_count_toward_narrowing_the_runs_own(
         return tool(look, name=f"t{i}", side_effects="read")
 
     memory_service.candidates = ["t1"]
-    own = NARROW_FROM - len(KIMI_BUILTINS) + 1  # with the built-ins, past the threshold
+    own = 30
     script = [{"tool": "t0", "args": {"key": "a"}}, {"text": "{last}"}]
     agent = arm(
         memory_harness.wrap(fake(tmp_path, script), id="own"), [make(i) for i in range(own)]

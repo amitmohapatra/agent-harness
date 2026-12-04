@@ -77,7 +77,7 @@ from trellis.harness.repository import (
     inside,
     journaled,
 )
-from trellis.harness.runtime import Runtime, current, named_in
+from trellis.harness.runtime import Runtime, current
 from trellis.harness.sandbox import SandboxSource
 from trellis.harness.tools.base import FRESHNESS, STATIC, Tool
 
@@ -1153,21 +1153,7 @@ class SkillTools:
         listed = "".join(f"\n- {f}" for f in doc.files)
         files = f"\n\nFiles ({LOAD_SKILL}(name, path)):{listed}" if listed else ""
         text = await skills.full_text(name)
-        offer_named(current(), text)
         return f"{text}{files}"
-
-
-def offer_named(runtime: Runtime | None, text: str) -> set[str]:
-    """Offer the run's tools a loaded skill names, where its tools are narrowed: a skill's
-    steps call tools by name, and a narrowing chosen for the request before the skill was
-    read (the tool hints', a memory context's) does not know them - the model was told to
-    call a tool it was not offered. Those it adds; none where the run's tools are not
-    narrowed, or outside a run."""
-    if runtime is None or runtime.offered is None:
-        return set()
-    named = named_in(text, runtime.tool_set()) - runtime.offered
-    runtime.offered |= named
-    return named
 
 
 def _behind(run: Any) -> SkillTools | None:
@@ -1216,8 +1202,7 @@ async def told(runtime: Runtime) -> list[Tool]:
     Claude, Kimi, the OpenAI sandbox agent), so a task a skill covers finds it without a
     listing call first. At most :data:`NOTE_CHARS` of lines (:meth:`SkillSet.listed`: by
     name when they all fit, else the ones the run's request is about first), then every other
-    one by name (:data:`MORE`), so the model sees each skill and picks for itself; the two tools
-    stay offered where the run's tools are narrowed.
+    one by name (:data:`MORE`), so the model sees each skill and picks for itself.
 
     Where the skills given once for the agent are in its framework's slot and the slot lists
     only some (:meth:`SkillSet.in_slot`), the run gets the two tools for the rest — returned,
@@ -1241,8 +1226,6 @@ async def told(runtime: Runtime) -> list[Tool]:
     if not said:
         return []
     runtime.context = "\n\n".join(part for part in (runtime.pushed_context, said) if part)
-    if runtime.offered is not None:
-        runtime.offered |= {LIST_SKILLS, LOAD_SKILL}
     return added
 
 

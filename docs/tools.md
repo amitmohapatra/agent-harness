@@ -162,7 +162,7 @@ format. What helps it choose, whatever the source:
 |---|---|
 | **Descriptions worth choosing by** — what the tool is for, when to use it rather than a broader or narrower one, each parameter described | the tool's author: the docstring (functions), the MCP server, the OpenAPI document. The harness checks, below |
 | **A check of the tool set** — `trellis.harness.tools.lint.lint(specs)`: a missing or short description (under 5 words), an undescribed parameter, a name the OpenAI API refuses (letters, digits, `_`, `-`, at most 64), names differing only in case or separators, two tools described the same or nearly (75% of their words shared), 20 tools or more at once (OpenAI's guide suggests fewer), over 128 (the most the OpenAI API takes) | automatic: the toolbox logs each finding as a warning (`trellis.tools`, `tool choice: ...`) when the tools it lists change; in CI, assert `lint([t.spec for t in tools]) == []` |
-| **Fewer tools per call** — the memory service's tool hints (they narrow from 30 tools of the run's own, [below](#tool-hints-what-the-model-is-offered)) and its `tool_search` tool: the one owner of narrowing. Without memory every tool is offered (the check below warns from 20). A team that wants narrowing without memory adds its own: LangChain's `LLMToolSelectorMiddleware` in a `ReAct` or `create_agent` graph (its own model call per step picks the tools) — the team's code, not a harness fallback | automatic with memory; your opt-in without: `ReAct(middleware=[LLMToolSelectorMiddleware(max_tools=8, on_parsing_failure="all")])` |
+| **Fewer tools per call** — the memory service's tool hints name the tools that fit the request, but every tool stays offered ([below](#tool-hints-what-the-model-is-offered)); its `tool_search` tool answers which tools fit a task. The check below warns from 20 tools. A team that wants fewer tools per call adds its own: LangChain's `LLMToolSelectorMiddleware` in a `ReAct` or `create_agent` graph (its own model call per step picks the tools) — the team's code, not a harness fallback | your opt-in: `ReAct(middleware=[LLMToolSelectorMiddleware(max_tools=8, on_parsing_failure="all")])` |
 | **Tool chains** — which tool's output is another's argument (`find_sku → sku_id → get_stock`), read from the schemas the tools publish ([below](#tool-chains)) | automatic: a function's return annotation, an MCP tool's `outputSchema` |
 | **What it can do** — capabilities beyond the tools, said plainly | the instructions: `ReAct("... You cannot accept an image upload.", ...)` |
 | **Measured** — `tool_coverage()` scores each evaluation item by the share of its `needed_tools` the run called | [evaluation.md](evaluation.md#trajectories) |
@@ -184,8 +184,7 @@ link nothing. Each linked tool's description then ends with its chains, in every
 Chains: find_sku → sku_id → get_stock; get_stock → supplier_id → supplier_lead_time.
 ```
 
-so a model with nothing learned yet calls them in order, and the tool hints keep a hinted
-tool's chain offered ([below](#tool-hints-what-the-model-is-offered)). The output schema is a
+so a model with nothing learned yet calls them in order. The output schema is a
 function's return annotation (`-> Stock`, a pydantic model or a `TypedDict`: pydantic's
 `TypeAdapter`), an MCP server's `outputSchema`; a tool that declares none (an untyped
 function, an OpenAPI operation, a gateway's MCP tool, whose listing carries no output schema)
@@ -357,9 +356,9 @@ Agents' scratch space says what the run has instead (`middleware.SCRATCH_TO_USER
 its code, or that no tool of the run makes a file — which the model is to tell the user. Deep
 Agents' `execute` on a backend that runs no command (its default `StateBackend`, which takes
 the tool off each model call) is no tool that runs code. A `create_agent` or Deep Agents graph
-built without `middleware()` keeps its results the same way (the harness narrows its model calls
-already) and is offered the readers once one is held: a run that keeps nothing is sent exactly
-what it was. Only a graph built by hand, whose model call the harness cannot reach, gets none.
+built without `middleware()` keeps its results the same way (the harness sets its model calls'
+tools already) and is offered the readers once one is held: a run that keeps nothing is sent
+exactly what it was. Only a graph built by hand, whose model call the harness cannot reach, gets none.
 
 ### Files kept for the user, read back
 
@@ -425,8 +424,7 @@ framework keeps is told it, its earlier results marked the same way: in the cont
 question, a model answered follow-ups from earlier values five times as often; told the values
 were out of date, a model asked only which tools it had called said its right answer of the turn
 before was wrong, and told on each result to call the tool again, one called again a tool whose
-result was a job it had started), and the tool stays offered
-even when the tool hints narrow the rest: the model
+result was a job it had started), and the tool stays offered: the model
 fetches the value again instead of answering from the old one, and the fresh result, with the
 older one dated beside it, is what the answer uses (`trellis.harness.snapshots`). Only a call
 that returned a value is marked: one that failed, or was stopped before it came back, has no
@@ -477,56 +475,65 @@ servers list them), its handoffs (`transfer_to_...`) and the tools of the agents
 or runs as tools, Claude Code's built-ins and its MCP servers' tools (an in-process server's as
 it lists them, the ones `allowed_tools` names, the ones it was seen calling). The set is sorted
 by name, each name once, so the memory context's cache key holds. It is what the tool hints and
-`tool_search` choose among, what the tenant's catalog is told about (once per set of names) and
-what the narrowing narrows. A tool that hands the work to another agent (Deep Agents' `task`, a
-handoff, an agent tool, Claude's `Agent`) is of the set but never narrowed away, and its call is
-a `read`: each of the other agent's own calls is governed on its own.
+`tool_search` choose among and what the tenant's catalog is told about (once per set of names).
+A tool that hands the work to another agent (Deep Agents' `task`, a handoff, an agent tool,
+Claude's `Agent`) is of the set, and its call is a `read`: each of the other agent's own calls
+is governed on its own.
 
 ## Tool hints: what the model is offered
+
+Every tool of the run is offered to the model, whatever the hints say and at any number of
+tools; memory adds on top only: its context, its hints and its tools (`memory_search`,
+`tool_search`, ...). Nothing of a framework's own is taken away. (Narrowing the set to the
+hinted tools hid a tool the question needed in about a quarter of the turns at 20 tools, and
+those turns went wrong two to three times as often: the holistic small-model run. It was
+removed.)
 
 The memory context is asked for with the run's tool set (not the memory tools): it comes back
 with the skills the agent learned for the task ("Learned skills for this task", any number of
 tools) and, from five tools (the memory service's threshold), the tools section (the next step,
 argument values found in memory, what is missing) and the `tools` that fit the task
-(`[{name, confidence}]`, confidence 0–1) — one call, no separate hints request. With 30 or
-more tools of the run's own (`NARROW_FROM`, `Runtime.own_tools`: the harness's tools and the ones
-your agent declares; not memory's, and not the framework's built-ins — Claude Code's and Kimi's
-own tools, Deep Agents' `task` and file tools, tagged `builtin`), the model is then offered the
-following; with fewer, every tool, and the tools section still says which fit (narrowing a set
-of 20 hid a tool the question needed in about a quarter of the turns, and those turns went
-wrong two to three times as often: the holistic small-model run). Counted with Claude's or
-Kimi's 20-odd built-ins, a run of 14 tools of its own narrowed, and the `trellis` server, which
-the CLI lists once per query, never listed the `find_sku` a later `tool_search` found (the
-break-and-fix gate: 4 turns):
+(`[{name, confidence}]`, confidence 0–1) — one call, no separate hints request. When the best
+hint's confidence is `HINT_FLOOR` (0.5, `agent.py`) or more, the hinted tools are kept in
+`Runtime.fitting` (best first), and the ones the context's own `## Tools` section does not
+already name are named in one line beside the context (`agent.fitting_line`):
 
-* the memory tools,
-* the tools the service named (at most 8),
-* every tool the run has already called (kept in the journal across a pause),
-* whatever a `tool_search` call found during the run,
-* the chain of a tool named ([tool chains](#tool-chains)): the tools its output feeds, and
-  those whose output gives an argument it requires.
+```
+Of your tools, these fit this request, best first: find_sku, get_stock.
+```
 
-| Framework | Narrowing |
+Below the floor — the service names no tools, nothing matched the task (as before the index has
+the tools), or the context call failed — there is no line and nothing is kept. A confident hint
+also means a tool answers the question: the "Memory holds nothing … do not guess" note is then
+left out of the context. The tools behind Code Mode are asked about too.
+
+The hints change what the model is offered in one case: `middleware.FitWindow`, which fits a
+request into a small model window, ranks the `fitting` tools first when the window cannot hold
+every tool's schema, before it trims and compacts ([frameworks/react.md](frameworks/react.md#when-a-request-does-not-fit)).
+When the window holds every schema, nothing changes.
+
+How far what the run offers reaches the model is the adapter's `narrows` (`"turn"`, `"run"`,
+`"none"`):
+
+| Framework | Offered |
 |---|---|
 | `ReAct`, a graph with `HarnessTools` | per model call (each request carries the tools offered at that moment, in the order first offered — the first call's by name, those offered later after them — so the set only grows at its end within a run and a provider's prompt cache keeps its prefix) |
-| OpenAI Agents | per turn (`FunctionTool.is_enabled`): the harness's tools and the agent's own function tools (theirs is kept, and asked first); its hosted tools are the provider's |
-| Claude Agent SDK | per run (the CLI lists an MCP server's tools once per query): the harness's tools, and Claude's own built-ins and MCP tools left out of the query's `disallowed_tools` (yours are kept) |
-| `create_agent` / Deep Agents graph | per model call: the harness runs a copy of the graph whose model calls go through one more `awrap_model_call` handler, offering the tools offered at that moment — its own tools of the set too (your graph object is unchanged) |
+| OpenAI Agents | per turn (`FunctionTool.is_enabled`): every tool, but one withheld at its stall (`Runtime.withheld`); the harness's tools and the agent's own function tools (theirs is kept, and asked first); its hosted tools, handoffs and agent tools are the provider's |
+| Claude Agent SDK | per run (the CLI lists an MCP server's tools once per query): the harness's tools, and every built-in and MCP tool of Claude's own but those in the query's `disallowed_tools`: yours, and the few no run can serve ([Claude page](frameworks/claude-agent-sdk.md)); the hints disallow none |
+| `create_agent` / Deep Agents graph | per model call: the harness runs a copy of the graph whose model calls go through one more `awrap_model_call` handler, offering the tools the run offers — its own tools of the set too (your graph object is unchanged) |
 | hand-written LangGraph `StateGraph` | none: its own code binds the model's tools (`model.bind_tools(...)`) when it is built, out of the harness's reach |
 | function | n/a: it calls tools by name |
 
-A tool outside the offered set still runs if the model calls it. When the context call fails,
-the service names no tools, or its best hint's confidence is under 0.5 (`NARROW_FLOOR`:
-nothing matched the task, as before the index has the tools), every tool is offered — the
-window fits them — with `tool_search` among the memory tools. The tools behind Code Mode are
-asked about too; when the service names one, the Code Mode meta-tools stay in the offered set,
-the only way to reach it.
+What the run offers is every tool but one held back at its stall, less the parts turned off
+with `without=`. A tool the model calls always runs.
+
+Memory's `tool_search` tool answers which tools fit a task. `without={"tool_search"}` turns off
+the hints and memory's `tool_search` ([configuration.md](configuration.md)); every tool is offered
+either way.
 
 A tenant's tools are published to the catalog when a worker starts (the key's tenant), and a
 tenant's first hints wait — at most 5 s (`INDEX_WAIT_SECONDS`) — until the catalog says tool
-search finds them (`GET /v1/tools`, `indexed`): asked before, every hint is a zero. A confident hint (0.5
-or more) also means a tool answers the question: the "Memory holds nothing … do not guess" note
-is then left out of the context.
+search finds them (`GET /v1/tools`, `indexed`): asked before, every hint is a zero.
 
 ## Code Mode
 
@@ -550,7 +557,7 @@ the bridge ([gateway.md](gateway.md#what-the-gateway-never-does-for-a-run)).
 A framework's agent keeps its tools: a LangGraph graph's (bound when it is built), an OpenAI
 Agents agent's `function_tool`s and handoffs, Claude Code's built-ins and your in-process MCP
 servers. The harness finds them in the target, adds them to the run's tool set (the tool hints
-and the narrowing see them), publishes them to the catalog, and governs every call as the
+see them), publishes them to the catalog, and governs every call as the
 framework makes it — the catalog's risk and `approve_when`, approvals, the journal, the records:
 
 ```python
@@ -573,6 +580,6 @@ it was set, within the 30 s the rules are kept ([governance.md](governance.md#wa
 `trellis.current().tools.call(tool, **args)` calls one of the run's tools through the bridge —
 by name, or a tool itself (`tool(fn)`, `mcp(...)`, `a2a(url)`...: it joins the run first);
 `tools.use(*sources)` adds a function target's own tools to the run;
-`tools.hints(task)` asks the memory service which of them fit (and offers the tools it names).
+`tools.hints(task)` asks the memory service which of them fit (every tool stays offered).
 Inside a tool call, `trellis.current().idempotency_key` is that call's key and
 `trellis.current().remaining()` the seconds it may still take (`None`: no limit).

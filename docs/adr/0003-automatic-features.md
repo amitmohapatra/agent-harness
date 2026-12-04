@@ -41,7 +41,9 @@ long tasks; a short task must keep sending exactly that.
 
 6. **One owner per concern, no fallback chains.** When the owner is not there, the feature is
    off (or the user's explicit setting applies), said once in the log:
-   * tool narrowing — the memory service's tool hints and `tool_search`; without memory, every
+   * tool narrowing — the memory service's tool hints and `tool_search` (changed 2026-12-04: the
+     hints no longer narrow, every tool is offered; see
+     [tool hints](../tools.md#tool-hints-what-the-model-is-offered)); without memory, every
      tool is offered (the toolbox's check warns from 20 tools). `LLMToolSelectorMiddleware` is
      the team's own opt-in, not a fallback;
    * a model's context window — `context_window=`, else the chat model's public LangChain

@@ -5,6 +5,31 @@ tested with are in [docs/versioning.md](docs/versioning.md).
 
 ## 0.7.0 — any provider: one route strategy, an auth strategy, a model's profile (unreleased)
 
+### Changed: memory's tool hints name the tools that fit; none is hidden
+
+With memory on, the tool hints narrowed what the model was offered: from 30 tools of the run's
+own, hints of confidence 0.5 or more left only the hinted tools (with memory's, the ones
+already used, helpers, a hinted tool's chain and the skill tools), and a Claude run had the
+built-ins they left out disallowed for the query. A narrowing hid the tool a question needed:
+in the holistic small-model run (20 tools offered), a needed tool was narrowed away in 22-26%
+of turns, and those turns were wrong two to three times as often. Memory now only adds, on top
+of what the framework offers: its context, its tools, and the hints as context. The hints at
+`agent.HINT_FLOOR` (0.5) or more are named in one line beside the context, best first, where
+its `## Tools` section does not name them already (`agent.FITTING`), and kept in the run
+(`Runtime.fitting`). Every tool stays offered, as the framework offers it: Claude Code keeps
+every built-in (and its own tool search), Kimi lists every tool, an OpenAI agent's tools are
+all enabled, a graph's model calls offer every tool. Only `FitWindow` reads the hints, where a
+model's window cannot hold every tool's schema: it keeps the ones that fit first. A tool held
+back at its stall is still held back (`Runtime.withheld`), and `without={"tool_search"}` turns
+off the hints with memory's `tool_search`.
+
+Removed with it: `Runtime.offered`, `Runtime.offer()`, `Runtime.narrowable()`,
+`runtime.NARROW_FROM` (`agent.NARROW_FROM` in 0.6), `agent.NARROW_FLOOR` (now `HINT_FLOOR`),
+`Toolbox.related()`, `tools.links.related()` and `skills.offer_named()` (a loaded skill no
+longer offers the tools it names: every tool is offered already), and the tool-chains
+benchmark's narrowing report. `Runtime.offers(name)` now says only whether a tool is held back
+at its stall.
+
 ### Added: `list_skills(pattern=)`, a regular expression over the skills
 
 Beside `query` (BM25 over each skill's name and what it is for), `list_skills` takes `pattern`,
@@ -63,11 +88,8 @@ nothing of it, however many tools the run has, as a team's own servers say nothi
 is told every tool's name and loads one with `ToolSearch` (a read the harness asks no one
 about) before calling it; in the same check, `ToolSearch` loaded the tool and the call ran,
 one request more than loaded up front. What memory adds is on top of Claude Code's search, not
-in its place: with memory on, the tool hints narrow a run of many tools, and the search takes
-what is left. A team's server keeps its own `alwaysLoad`.
-
-The hints' threshold moved to `trellis.harness.runtime.NARROW_FROM` (it was
-`agent.NARROW_FROM`), checked by `Runtime.narrowable()`.
+in its place: with memory on, its context names the tools that fit, and the search takes every
+tool as it is. A team's server keeps its own `alwaysLoad`.
 
 ### Changed: past the listing's cap, every other skill is told by name
 

@@ -17,7 +17,8 @@ Claude Code defers every MCP server's tools behind its own tool search (``ToolSe
 model is told their names, and loads the ones it needs before it calls one) unless the
 server's config says ``alwaysLoad``. The harness's server says nothing of it:
 Claude Code's search takes the harness's tools as it takes a team's servers', and what memory
-adds (the hints' narrowing, its ``tool_search``) is on top of it.
+adds (its context, the hints naming the tools that fit, its ``tool_search``) is on top of it:
+nothing of Claude Code's is taken away.
 
 A CLI process that serves several turns of a conversation (``bridges.claude_live``) lists the
 server once, for all of them, while each turn has its own tools (bound to its run): that

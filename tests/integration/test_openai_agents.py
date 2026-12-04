@@ -721,9 +721,12 @@ async def test_the_freshness_note_is_said_after_the_question(
     assert question == f"how to reach me?\n\n{note}"
 
 
-async def test_the_hints_narrow_the_tools_each_turn_the_teams_own_too(
-    memory_harness: Harness, memory_service: FakeMemoryService, narrowing: None
+async def test_with_the_hints_every_tool_is_offered_each_turn_the_teams_own_too(
+    memory_harness: Harness, memory_service: FakeMemoryService
 ) -> None:
+    """The hints name the tools that fit and hide none: every turn offers the agent's own tools
+    first, in its order, then the harness's, whatever the hints or ``tool_search`` name."""
+
     @function_tool
     def eta(order: str) -> str:
         return "tomorrow"
@@ -740,12 +743,9 @@ async def test_the_hints_narrow_the_tools_each_turn_the_teams_own_too(
     target = Agent(name="n", model=model, tools=[eta])
     agent = arm(memory_harness.wrap(target, id="n", without={"runs"}), [make(i) for i in range(6)])
     assert (await agent.run("find t2", user="u1")).answer == "done"
-    memory_tools = MEMORY_TOOLS
-    # the agent's own first, in its order, then the harness's
-    assert sorted(model.tools[0]) == sorted(["t2", *memory_tools])  # its own eta: no candidate
-    # tool_search found t4 and the agent's own eta: both offered from then on
-    assert sorted(model.tools[1]) == sorted(["eta", "t2", "t4", *memory_tools])
-    assert model.tools[1][0] == "eta"
+    everything = sorted(["eta", *(f"t{i}" for i in range(6)), *MEMORY_TOOLS])
+    for offered in model.tools:
+        assert sorted(offered) == everything and offered[0] == "eta"
 
 
 async def test_two_sdk_approvals_in_one_turn_are_answered_one_at_a_time(
@@ -1031,11 +1031,11 @@ async def test_an_agent_handed_off_to_has_its_own_tools_governed_by_the_catalog(
     assert len(model.inputs) == 3  # the specialist's run continued: no model call again
 
 
-async def test_an_agent_handed_off_to_pulls_from_memory_and_is_narrowed(
-    memory_harness: Harness, memory_service: FakeMemoryService, narrowing: None
+async def test_an_agent_handed_off_to_pulls_from_memory_and_is_offered_its_own_tools(
+    memory_harness: Harness, memory_service: FakeMemoryService
 ) -> None:
     """The specialist a run hands off to gets the run's memory tools (not the harness tools of
-    the agent it started with), and its own tools are offered as the hints narrow them."""
+    the agent it started with), and its own tools are offered whatever the hints name."""
 
     def make(i: int) -> Any:
         def lookup(key: str) -> str:
@@ -1052,9 +1052,9 @@ async def test_an_agent_handed_off_to_pulls_from_memory_and_is_narrowed(
         memory_harness.wrap(triage, id="desk", without={"runs"}), [make(i) for i in range(6)]
     )
     assert (await agent.run("find t2", user="u1")).answer == "checked"
-    assert sorted(model.tools[0]) == sorted(["t2", *MEMORY_TOOLS])
-    # billing: its own refund narrowed away, the memory tools added (not triage's t0..t5)
-    assert sorted(model.tools[1]) == sorted(MEMORY_TOOLS)
+    assert sorted(model.tools[0]) == sorted([*(f"t{i}" for i in range(6)), *MEMORY_TOOLS])
+    # billing: its own refund, the memory tools added (not triage's t0..t5)
+    assert sorted(model.tools[1]) == sorted(["refund", *MEMORY_TOOLS])
     [call] = memory_service.named("call_agent_tool")  # no thread: billing's search only
     assert call.path["name"] == "memory_search" and call.body["args"] == {"query": "orders"}
     assert [t.name for t in billing.tools] == ["refund"]  # yours, unchanged

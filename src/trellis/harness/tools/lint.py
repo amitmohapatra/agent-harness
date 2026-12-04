@@ -43,8 +43,8 @@ NAME: Final = re.compile(r"^[a-zA-Z0-9_-]{1,64}$")
 #: Two descriptions sharing this share of their words (Jaccard) or more read as one: say in
 #: each when to use it rather than the other.
 OVERLAP: Final = 0.75
-#: From this many tools offered at once, narrow them (the memory service's tool hints, a tool
-#: selector): OpenAI's function-calling guide suggests fewer than 20 for accuracy.
+#: From this many tools offered at once, narrow them (a tool selector, or a framework's own tool
+#: search): OpenAI's function-calling guide suggests fewer than 20 for accuracy.
 MANY_TOOLS: Final = 20
 #: The most tools the OpenAI API takes in one request.
 MOST_TOOLS: Final = 128
@@ -102,7 +102,7 @@ def lint(specs: Iterable[ToolSpec]) -> list[Finding]:
                 None,
                 "too_many_tools",
                 f"{len(tools)} tools: the OpenAI API takes at most {MOST_TOOLS} in one request — "
-                "narrow them (tool hints, a tool selector) or split the agent",
+                "narrow them (a tool selector, a framework's own tool search) or split the agent",
             )
         )
     elif len(tools) >= MANY_TOOLS:
@@ -111,7 +111,7 @@ def lint(specs: Iterable[ToolSpec]) -> list[Finding]:
                 None,
                 "many_tools",
                 f"{len(tools)} tools: models choose less reliably among many — narrow what each "
-                "call is offered (tool hints, a tool selector)",
+                "call is offered (a tool selector, a framework's own tool search)",
             )
         )
     return found

@@ -575,7 +575,7 @@ def governed_agents(
     """``target`` and every agent reachable through its handoffs and its agent tools
     (``Agent.as_tool``), each a copy whose own tools are governed
     (``tools.convert.openai_agents.governed``: hooks, the catalog's rules, the journal, and
-    offered per turn only while the run offers them: the tool hints' narrowing), whose MCP
+    offered per turn only while the run offers them: not one held back at its stall), whose MCP
     servers' calls are governed the same way (:class:`GovernedServer`), whose sandbox
     capabilities' tools — made inside the SDK's run (``exec_command``, ``apply_patch``...) —
     are governed as the SDK makes them (:func:`governed_capability`), and whose agent tools

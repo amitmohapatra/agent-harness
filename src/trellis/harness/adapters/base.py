@@ -18,20 +18,21 @@
   and agent tools' agents' too —, Claude's built-ins and its MCP servers' tools, the tools a
   compiled graph's tool nodes run, a Deep Agent's sub-agents'), as specs, sorted by name, each
   once (:func:`unique`): with the harness's they are the run's tool set
-  (``Runtime.tool_set``), which the tool hints, ``tool_search``, the catalog and the
-  narrowing read.
+  (``Runtime.tool_set``), which the tool hints, ``tool_search`` and the catalog read.
 
 ``run`` carries the per-run tools (already converted by ``tools.convert`` for the format the
 adapter names) and the runtime. Adapters never wrap models, never re-implement a loop, and
 use only their framework's public API.
 
-``narrows`` says how far the tool schemas sent to the model follow the tool hints
-(``Runtime.offers``): ``"turn"`` — every model call sees the tools offered at that moment (a
-``create_agent`` graph, Deep Agents' and ``ReAct`` among them: ``middleware.HarnessTools``, or
-the handler ``middleware.narrowing`` adds to the copy the harness runs; OpenAI Agents through
-``FunctionTool.is_enabled``); ``"run"`` — the tools offered when the run starts (Claude: the
-CLI lists an MCP server's tools once per query); ``"none"`` — the target binds its model's
-tools in its own code (a hand-written LangGraph graph) or has no model (a function).
+``narrows`` says how far the tool schemas sent to the model follow what the run offers
+(``Runtime.offers``: every tool but one held back at its stall, and the parts a run is without;
+memory's tool hints take none away): ``"turn"`` — every model call sees the tools offered at
+that moment (a ``create_agent`` graph, Deep Agents' and ``ReAct`` among them:
+``middleware.HarnessTools``, or the handler ``middleware.narrowing`` adds to the copy the
+harness runs; OpenAI Agents through ``FunctionTool.is_enabled``); ``"run"`` — the tools offered
+when the run starts (Claude: the CLI lists an MCP server's tools once per query); ``"none"`` —
+the target binds its model's tools in its own code (a hand-written LangGraph graph) or has no
+model (a function).
 """
 
 from __future__ import annotations
@@ -361,13 +362,13 @@ class Adapter(Protocol):
 
 #: The tag of a framework's own tool that hands the work to another agent — Deep Agents'
 #: ``task``, an OpenAI agent's handoff or agent tool, Claude's ``Agent`` —: it joins the run's
-#: tool set (hints, the catalog, records) but the narrowing never takes it away.
+#: tool set (hints, the catalog, records).
 HELPER: Final = HELPER_TAG
 
 
 #: The tag of a tool the framework gives the model of itself (Claude Code's and Kimi's built-ins,
-#: Deep Agents' own): of the run's tool set, but the narrowing's threshold counts only the run's
-#: own tools (``Runtime.own_tools``), so the framework's never narrow a run's few away.
+#: Deep Agents' own): of the run's tool set, but not of what the run brought
+#: (``Runtime.own_tools``).
 BUILTIN: Final = BUILTIN_TAG
 
 

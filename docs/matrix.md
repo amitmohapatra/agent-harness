@@ -66,8 +66,8 @@ nothing, the feature's needs alone, each of them turned off with `without=`).
 | F41r memory's recall: what memory ranks for the request comes with the context; off, the model searches memory itself | yes 35 | yes 35 | yes 35 | yes 35 | yes 35 | yes 35 | yes 35 | yes 35 |
 | F43 memory records: transcript, tool calls, outcome | yes 28 | yes 28 | yes 28 | yes 28 | yes 28 | yes 28 | yes 28 | yes 28 |
 | F40 a decision on a call is fed back to memory | yes 28 | yes 28 | yes 28 | yes 28 | yes 28 | yes 28 | yes 28 | yes 28 |
-| F28 tool hints narrow what the model is offered | yes 35 | yes 35 | no (2) | yes 35 | yes 35 | yes 35 | yes 35 | yes 35 |
-| F28c tool chains: said in the descriptions, kept whole when the hints narrow | yes 35 | yes 35 | no (2) | yes 35 | yes 35 | yes 35 | yes 35 | yes 35 |
+| F28 tool hints name the tools that fit; none is hidden | yes 35 | yes 35 | no (2) | yes 35 | yes 35 | yes 35 | yes 35 | yes 35 |
+| F28c tool chains: said in the descriptions, both tools offered with the hints | yes 35 | yes 35 | no (2) | yes 35 | yes 35 | yes 35 | yes 35 | yes 35 |
 | F17 the key's MCP tools (through the gateway) | yes 35 | yes 35 | yes 35 | yes 35 | yes 35 | yes 35 | yes 35 | yes 35 |
 | F18s MCP servers of the agent's own: a server over stdio, its tools governed and journaled | yes 14 | yes 14 | yes 14 | yes 14 | yes 14 | yes 14 | yes 14 | yes 14 |
 | F18c Credentials for tools: the run's user's token on each call, over the fixed headers | yes 14 | yes 14 | yes 14 | yes 14 | yes 14 | yes 14 | yes 14 | yes 14 |
@@ -169,8 +169,8 @@ code; [the recipes](README.md#way-2-pluggable-blocks-your-framework-our-pieces) 
 | F41r memory's recall: what memory ranks for the request comes with the context; off, the model searches memory itself | no (70) |
 | F43 memory records: transcript, tool calls, outcome | yes 1 |
 | F40 a decision on a call is fed back to memory | yes 1 |
-| F28 tool hints narrow what the model is offered | no (71) |
-| F28c tool chains: said in the descriptions, kept whole when the hints narrow | no (72) |
+| F28 tool hints name the tools that fit; none is hidden | no (71) |
+| F28c tool chains: said in the descriptions, both tools offered with the hints | no (72) |
 | F17 the key's MCP tools (through the gateway) | yes 1 |
 | F18s MCP servers of the agent's own: a server over stdio, its tools governed and journaled | no (73) |
 | F18c Credentials for tools: the run's user's token on each call, over the fixed headers | no (74) |

@@ -330,7 +330,7 @@ class World:
             given = sandbox(LocalFolders(tmp / "runs"))
             monkeypatch.setitem(sandbox_module._DEFAULT, "default", given)
         self.recorder = Recorder()
-        self.memory_service = FakeMemoryService(candidates=[])  # no narrowing unless asked
+        self.memory_service = FakeMemoryService(candidates=[])  # no tool hinted unless asked
         self.fake_gateway = MatrixGateway(tools=[KEY_TOOL])
         #: ``MATRIX_MODELS=named``: a ``ReAct`` names its model, served by the gateway in the
         #: deployment's mode — Bifrost with the gateway on, an OpenAI-compatible endpoint (a
