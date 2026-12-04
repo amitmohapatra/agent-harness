@@ -179,13 +179,15 @@ jobs:
 
   gates:
     # The check to merge on: every gate passed on this Python. `needs` waits for the jobs of
-    # both Pythons and reports them as one, so this Python's verdict is read from the run's own
-    # jobs: checks, coverage, examples and the TEST_SHARDS tests jobs, each a success.
+    # both Pythons and reports them as one: every one a success, so is each of this Python's,
+    # with no read of the API. Else this Python's verdict is read from the run's own jobs:
+    # checks, coverage, examples and the TEST_SHARDS tests jobs, each a success.
     name: gates (Python ${{ matrix.python-version }})
     needs: [checks, tests, coverage, examples]
     if: ${{ !cancelled() }}
     runs-on: ubuntu-latest
-    timeout-minutes: 5
+    # the reads of the jobs wait about 5.5 minutes at most, when the API fails
+    timeout-minutes: 10
     permissions:
       actions: read
     strategy:
@@ -197,7 +199,13 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           PYTHON: ${{ matrix.python-version }}
+          NEEDS: ${{ toJSON(needs) }}
         run: |
+          # every job of both Pythons a success: so is each of this Python's
+          if [ "$(jq -r '[.[].result] | unique | join(" ")' <<< "$NEEDS")" = success ]; then
+            echo "every job of both Pythons passed: $(jq -r 'keys | join(", ")' <<< "$NEEDS")"
+            exit 0
+          fi
           # every job in `needs` has ended, so a failed read (the API's 5xx), a job missing or a
           # null conclusion is only the API: read again, each wait longer (5 s, 10 s ... 55 s)
           for read in $(seq 1 12); do
