@@ -75,7 +75,7 @@ from trellis.harness.skills import (
     SkillTools,
 )
 
-CATEGORIES: Final = ("pick", "follow", "tools", "scope", "robust")
+CATEGORIES: Final = ("pick", "follow", "tools", "scope", "robust", "reworded")
 #: The rules only the skills state: days of cover under which stock is low, the review days of
 #: a reorder, the buffer days of a promised delivery, a markdown's discount by margin (% at
 #: least: % off), the scorecard's weights and the lead time it measures against, its grades.
@@ -388,6 +388,69 @@ def crowd(n: int) -> tuple[Skill, ...]:
     )
 
 
+#: Other retail teams' skills, close to the library's in kind: what a question the library is
+#: for must be told apart from (the ``reworded`` cases).
+NEAR: Final = tuple(
+    Skill(name, description, f"# {name}\n\nThe team's steps.")
+    for name, description in (
+        ("store-opening", "How a new store is opened: fit-out, staff and first stock delivery."),
+        ("shelf-planogram", "How products are laid out on a store's shelves."),
+        ("price-check", "How to check a competitor's price for a product."),
+        ("promo-calendar", "Which promotions run in which weeks."),
+        ("returns-policy", "What a customer can return, and within how many days."),
+        ("refund-approval", "Who signs off a customer refund, by its amount."),
+        ("shrinkage-report", "How to report stock lost to theft or damage in a store."),
+        ("delivery-slot", "How to book a delivery slot at a distribution centre."),
+        ("vendor-invoice", "How to match a vendor's invoice to its purchase order."),
+        ("warehouse-count", "How to run a cycle count of a warehouse aisle."),
+        ("product-recall", "What to do when a product is recalled by its maker."),
+        ("store-rota", "How to plan a store's staff rota for a week."),
+        ("loyalty-points", "How a customer earns and spends loyalty points."),
+        ("online-order-cancel", "How to cancel an online order before it ships."),
+        ("gift-card", "How to sell, load and refund a gift card."),
+        ("damaged-goods", "What to do with goods that arrive damaged from a supplier."),
+        ("seasonal-buy", "How the buying team plans seasonal ranges a year ahead."),
+        ("click-collect", "How click and collect orders are picked and handed over."),
+        ("store-sales-target", "How a store's weekly sales target is set."),
+        ("category-review", "How a product category is reviewed each quarter."),
+        ("price-match", "How we match a lower price a customer found elsewhere."),
+        ("transport-claim", "How to claim from a haulier for a late or lost delivery."),
+        ("vendor-dispute", "How to raise a dispute with a vendor over a short shipment."),
+        ("new-product-listing", "How a new product is listed on the website and in stores."),
+        ("store-closing", "The steps to close a store for good."),
+        ("fridge-temperature", "How often store fridges are checked and logged."),
+        ("customer-complaint", "How a customer complaint is logged and answered."),
+        ("mystery-shopper", "How mystery shopper visits are scored."),
+        ("pallet-labels", "How pallets are labelled for the warehouse."),
+        ("budget-forecast", "How the finance team forecasts a region's budget for the year."),
+    )
+)
+#: Each library skill asked as a user might, in everyday words and in words its name and
+#: description do not have: does the model find it among many it is not told the words of?
+REWORDED: Final = (
+    ("stock-cover", "Is SKU-01517 about to run out?",
+     "Will we sell out of the blue kettles before the truck comes?"),
+    ("stock-transfer", "Should we move some SKU-01517 from east to north?",
+     "Can the north shops borrow kettles from the east warehouse?"),
+    ("stock-watch", "Keep an eye on SKU-01517 for me every week.",
+     "Ping me each Monday if the kettles get scarce."),
+    ("reorder-quantity", "How much SKU-01517 should we order again?",
+     "How many kettles should we buy again from the vendor?"),
+    ("reorder-approval", "Who approves a purchase order worth GBP 12,000?",
+     "Whose permission do I need to spend twelve thousand pounds with a vendor?"),
+    ("supplier-scorecard", "How good is supplier SUP-07?",
+     "How dependable has vendor SUP-07 been lately?"),
+    ("supplier-lead-time", "When will SUP-07's goods reach the Leeds store?",
+     "When can I tell the Leeds shop their shipment from SUP-07 will turn up?"),
+    ("supplier-onboarding", "We want to start with a new supplier: what is needed?",
+     "What paperwork must a fresh vendor hand in so we can buy from them?"),
+    ("markdown-price", "How much should we discount SKU-01517 to clear it?",
+     "How far should we cut the kettle's tag to empty the shelf?"),
+    ("region-brief", "How did central sell in Q3?",
+     "How did the central area do in July to September, money-wise?"),
+)  # fmt: skip
+
+
 def _with(*own: Skill) -> tuple[Skill, ...]:
     """The library with ``own`` over it: one of the same name and level replaces the
     library's, any other is added."""
@@ -667,7 +730,7 @@ class Case:
 def cases() -> list[Case]:
     """The set (every figure from the retail world, by the rules the skills state)."""
     w = r.world()
-    P, F, T, S, R = CATEGORIES
+    P, F, T, S, R, W = CATEGORIES
     low = "Is {} running low?"
     busy, slow = "SKU-01517", "SKU-00374"  # 21.5 and 11.5 days of cover
     august = {"start": "2026-08-01", "end": "2026-08-31"}
@@ -791,6 +854,10 @@ def cases() -> list[Case]:
              every(reads("markdown-price", files=("tiers.md",)),
                    approved("set_price", sku="SKU-00964", price=markdown("SKU-00964"))),
              decide={"set_price": "approve"}),
+        # ---------------------------------------------------------------- reworded
+        *(Case(f"reworded-{form}-{name}", W, (Turn(ask),), reads(name), (*LIBRARY, *NEAR))
+          for name, *asks in REWORDED
+          for form, ask in zip(("everyday", "unshared"), asks, strict=True)),
     ]  # fmt: skip
 
 

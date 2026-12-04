@@ -671,6 +671,7 @@ middleware); the other two were measured before it, `deepagents` then on the ski
 | `tools` | a skill driving a chain of calls for three SKUs, a ranking then a computation, a write, a three-turn chat, a question to the user first (`ask_user`), a schedule (the scheduling set's check) |
 | `scope` | the user's skill over the tenant's, the agent's over the user's, a disabled one hiding the name, an edit seen by the next run, a run resumed after an edit keeping the version it pinned, two users each with their own |
 | `robust` | a skill deleted once the run pinned it, the source down (its last listing stands; never read, it lists nothing), a body over the cap, a skill telling the agent to refund (the refund still waits for a person, who refuses), a skill whose change waits for approval |
+| `reworded` | each of the ten asked in everyday words and in words its name and description lack (no word of five letters or more), among the ten and 30 other retail teams' look-alikes (`NEAR`): with `--crowd 1000`, the skills a listing tells by name only |
 
 Every check is exact, with no judge: the skills a turn read (from its trace: the framework's
 own calls on the run's event stream, or in the requests the model was sent next — Deep Agents'
