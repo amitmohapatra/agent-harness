@@ -198,16 +198,22 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           PYTHON: ${{ matrix.python-version }}
         run: |
-          # every job in `needs` has ended, so a null conclusion is only the API lagging: read again
+          # every job in `needs` has ended, so a failed read (the API's 5xx), a job missing or a
+          # null conclusion is only the API: read again, each wait longer (5 s, 10 s ... 55 s)
           for read in $(seq 1 12); do
-            gh api "repos/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID/jobs?filter=latest&per_page=100" \
-              | jq -r --arg python "$PYTHON" '.jobs[]
+            rm -f jobs.txt  # a read that fails leaves no answer of an earlier one
+            if gh api "repos/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID/jobs?filter=latest&per_page=100" > run.json \
+              && jq -r --arg python "$PYTHON" '.jobs[]
                 | select((.name | capture("^(checks|tests|coverage|examples) \\(Python (?<v>[0-9.]+)[,)]").v) == $python)
-                | "\(.conclusion) \(.name)"' \
-              | sort -k2 > jobs.txt
-            if ! grep -q '^null ' jobs.txt; then break; fi
-            if [ "$read" -lt 12 ]; then echo "read $read: a conclusion is not published yet"; sleep 5; fi
+                | "\(.conclusion) \(.name)"' run.json > read.txt \
+              && sort -k2 read.txt > jobs.txt \
+              && [ "$(wc -l < jobs.txt)" -eq $((3 + TEST_SHARDS)) ] \
+              && ! grep -q '^null ' jobs.txt; then
+              break
+            fi
+            if [ "$read" -lt 12 ]; then echo "read $read: the jobs could not be read, or not all are published yet"; sleep $((5 * read)); fi
           done
+          [ -f jobs.txt ] || { echo "the jobs could not be read in $read reads"; exit 1; }
           cat jobs.txt
           [ "$(wc -l < jobs.txt)" -eq $((3 + TEST_SHARDS)) ] || { echo "expected $((3 + TEST_SHARDS)) jobs"; exit 1; }
           if grep -q '^null ' jobs.txt; then echo "the null job above never got a conclusion in $read reads"; exit 1; fi
