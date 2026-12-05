@@ -252,13 +252,29 @@ items above. Not covered: an agent's MCP servers, agent tools, a sandbox agent.
 
 **LangChain, Deep Agents, LangGraph** (`adapters/langgraph.py`, `middleware.py`):
 
-* The input: the per-turn note as a system message, moved beside the question per model call
-  and never stored (`middleware.with_question`).
-* With `middleware()` (and in `ReAct`): the harness's tools offered per model call, the
-  readers, steering, and the window fitted only when a request does not fit.
-* A Deep Agents graph on its default backend: Deep Agents' own `execute` on the harness's
-  working folder.
+* The input: the per-turn note as a system message of a fixed id (`trellis-memory-context`),
+  sent per model call as a part of its own before the question (`middleware.with_question`).
+  The graph's checkpointer keeps it: one per thread, replaced each turn — **fix**: alone the
+  thread holds none.
+* The system prompt: yours, then the day, a part of its own after a blank line.
+* A tool result of an earlier turn is marked as current when fetched, and a later question is
+  followed by the note that such values may have changed — **decide**: the freshness the
+  harness keeps for every framework.
+* With `middleware()` (and in `ReAct`): the harness's tools after yours, per model call (the
+  scheduling tools, `list_runs`, and `sandbox_exec` where commands may run); before the day,
+  the line on large results (`middleware.KEPT_SAID`); the readers, steering, and the window
+  fitted only when a request does not fit.
+* A Deep Agents graph on its default backend, where commands may run: Deep Agents' own
+  `execute` on the harness's working folder, and what Deep Agents itself says with it (its
+  section on shell paths before the day, its `grep`'s line on regex).
 * Without `middleware()` — **fix**: no harness tool at all today.
+
+Checked by [test_native_langgraph.py](../../tests/contract/test_native_langgraph.py): LangChain's
+`create_agent`, the same with `middleware()`, and `create_deep_agent` on its default backend,
+each alone (its own `ainvoke` and checkpointer) and wrapped, with commands on this machine
+allowed and denied, on a scripted endpoint behind a real `ChatOpenAI` that keeps every request
+body; every model call of a turn of a tool call and words and of one more compared, and what
+the graph's checkpointer keeps. Its two expected failures are the two **fix** items above.
 
 ## Recorded for the per-turn note
 
