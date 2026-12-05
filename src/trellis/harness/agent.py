@@ -260,8 +260,9 @@ def memory_note(status: str, *, answered: bool, search: bool, recall: bool) -> s
 
 
 #: The line beside a memory context naming the run's tools that fit the request, best first
-#: (memory's tool hints): what its ``## Tools`` section does not name already, as it names only
-#: a tool it has more to say of. Context on top of the tools the run has — none is taken away.
+#: (memory's tool hints): those the context does not name already (its ``## Tools`` section
+#: names only a tool it has more to say of; a learned skill's steps name theirs). Context on top
+#: of the tools the run has — none is taken away.
 FITTING: Final = "Of your tools, these fit this request, best first: {tools}."
 
 
@@ -1580,7 +1581,7 @@ class Agent:
         it carries the skills the agent learned for the task, and - from five tools, the
         service's threshold - the tools that fit (the ``hints`` feature): context on top of the
         tools the run has, which takes none away. They are named beside the context
-        (:func:`fitting_line`, those its ``## Tools`` section does not name) and kept in the
+        (:func:`fitting_line`, those the context does not name already) and kept in the
         runtime (``Runtime.fitting``); every tool stays offered as its framework offers it.
         The tenant's first hints wait for its tools to be indexed (``Toolbox.indexed``); hints
         below :data:`HINT_FLOOR` name none; the tools behind Code Mode are asked about too.

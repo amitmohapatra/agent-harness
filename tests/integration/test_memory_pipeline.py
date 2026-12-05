@@ -430,6 +430,39 @@ async def test_from_five_tools_the_hints_name_what_fits_and_react_is_offered_eve
     assert found["role"] == "tool" and "t5" in str(found["content"]), found
 
 
+async def test_on_a_small_window_tool_search_offers_a_tool_held_back_again(
+    memory_harness: Harness, memory_service: FakeMemoryService
+) -> None:
+    """With memory on and a window too small for every schema, the instructions name each tool
+    held back and say what finds one (``FIT_FOUND``): a ``tool_search`` that finds it offers it
+    from the next call on — what the line promises the model."""
+    from trellis.harness import middleware as fit
+
+    described = "Looks something up in one of the many systems this company runs. " * 6
+
+    def make(i: int) -> Any:
+        def lookup(key: str) -> str:
+            return f"t{i}:{key}"
+
+        return tool(lookup, name=f"t{i}", side_effects="read", description=described)
+
+    memory_service.candidates = []  # nothing fits the question: no tool is ranked first
+    memory_service.candidates_for = {"archive it": ["t59"]}
+    model = ScriptedChat([("tool_search", {"task": "archive it"}), ("t59", {"key": "a"}), "done"])
+    target = ReAct(system_prompt="s", model=model, context_window=6000)
+    agent = arm(memory_harness.wrap(target, id="n", without={"runs"}), [make(i) for i in range(60)])
+    result = await agent.run("look up a", user="u")
+    assert result.status is RunStatus.SUCCESS, result.error
+
+    first, after = ({t["function"]["name"] for t in r["tools"]} for r in model.requests[:2])
+    assert "t59" not in first and "tool_search" in first  # held back, and what finds it kept
+    told = model.requests[0]["messages"][0]["content"]
+    line = next(part for part in str(told).split("\n\n") if part.startswith(fit._HELD))
+    assert "t59" in line and fit.FIT_FOUND in line
+    assert "t59" in after  # found: offered again, and called
+    assert result.answer == "done"
+
+
 async def test_confident_hints_take_no_tool_away_from_a_large_tool_set(
     memory_harness: Harness, memory_service: FakeMemoryService
 ) -> None:

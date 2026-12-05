@@ -495,8 +495,8 @@ tools) and, from five tools (the memory service's threshold), the tools section 
 argument values found in memory, what is missing) and the `tools` that fit the task
 (`[{name, confidence}]`, confidence 0–1) — one call, no separate hints request. When the best
 hint's confidence is `HINT_FLOOR` (0.5, `agent.py`) or more, the hinted tools are kept in
-`Runtime.fitting` (best first), and the ones the context's own `## Tools` section does not
-already name are named in one line beside the context (`agent.fitting_line`):
+`Runtime.fitting` (best first), and the ones the context does not already name are named in
+one line beside the context (`agent.fitting_line`):
 
 ```
 Of your tools, these fit this request, best first: find_sku, get_stock.
@@ -527,9 +527,11 @@ How far what the run offers reaches the model is the adapter's `narrows` (`"turn
 What the run offers is every tool but one held back at its stall, less the parts turned off
 with `without=`. A tool the model calls always runs.
 
-Memory's `tool_search` tool answers which tools fit a task. `without={"tool_search"}` turns off
-the hints and memory's `tool_search` ([configuration.md](configuration.md)); every tool is offered
-either way.
+Memory's `tool_search` tool answers which tools fit a task; the tools it names join
+`Runtime.fitting`, so a tool `FitWindow` held back to fit the window is offered from the next
+call on once `tool_search` finds it (what the line naming the held tools says).
+`without={"tool_search"}` turns off the hints and memory's `tool_search`
+([configuration.md](configuration.md)); every tool is offered either way.
 
 A tenant's tools are published to the catalog when a worker starts (the key's tenant), and a
 tenant's first hints wait — at most 5 s (`INDEX_WAIT_SECONDS`) — until the catalog says tool

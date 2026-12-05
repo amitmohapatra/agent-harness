@@ -19,8 +19,9 @@ its `## Tools` section does not name them already (`agent.FITTING`), and kept in
 (`Runtime.fitting`). Every tool stays offered, as the framework offers it: Claude Code keeps
 every built-in (and its own tool search), Kimi lists every tool, an OpenAI agent's tools are
 all enabled, a graph's model calls offer every tool. Only `FitWindow` reads the hints, where a
-model's window cannot hold every tool's schema: it keeps the ones that fit first. A tool held
-back at its stall is still held back (`Runtime.withheld`), and `without={"tool_search"}` turns
+model's window cannot hold every tool's schema: it keeps the ones that fit first, and the ones
+memory's `tool_search` finds join them, so a tool it held back is offered from the next call
+on once found (as the line naming the held tools says). A tool held back at its stall is still held back (`Runtime.withheld`), and `without={"tool_search"}` turns
 off the hints with memory's `tool_search`.
 
 Removed with it: `Runtime.offered`, `Runtime.offer()`, `Runtime.narrowable()`,

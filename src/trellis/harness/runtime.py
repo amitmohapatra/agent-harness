@@ -209,7 +209,8 @@ class Runtime:
     #: memory's tool hints for the request: the run's tools that fit it, best first. Context on
     #: top of the tools the run has (``agent.fitting_line``), never a narrowing: every tool
     #: stays offered, and these are kept first only where the model's window cannot hold every
-    #: tool's schema (``middleware.FitWindow``)
+    #: tool's schema (``middleware.FitWindow``). What a ``tool_search`` finds joins them
+    #: (:meth:`Tools.hints`)
     fitting: tuple[str, ...] = ()
     #: the tools this run has called, in any attempt (the journal keeps them across a pause)
     used: set[str] = field(default_factory=set)
@@ -1225,11 +1226,15 @@ class Tools:
 
     async def hints(self, task: str) -> ToolHints:
         """What the memory service suggests for ``task`` among this run's tool set (its harness
-        tools and the framework's own): what fits, not a narrowing (every tool stays
-        offered)."""
+        tools and the framework's own): what fits, not a narrowing (every tool stays offered).
+        The tools it names join :attr:`Runtime.fitting`, after those there: a window too small
+        for every schema (``FitWindow``) offers them from the next call on, as the line naming
+        the tools it held back says (``tool_search`` finds one)."""
         if self.runtime.run_memory is None:
             raise ConfigurationError("tool hints come from the memory service: set MEMORY_URL")
         hints = await self.runtime.run_memory.tool_hints(task, self.runtime.tool_set())
+        fitting = self.runtime.fitting
+        self.runtime.fitting = (*fitting, *(t.name for t in hints.tools if t.name not in fitting))
         return hints  # type: ignore[no-any-return]
 
 
@@ -1243,10 +1248,10 @@ def _joined(toolbox: dict[str, Tool], found: Tool) -> None:
 
 
 def named_in(text: str, names: Collection[str]) -> set[str]:
-    """The tool ``names`` that ``text`` names, as whole words (a learned skill's steps in the
-    memory context, a hint's line, a skill's instructions): one pass over the text, whatever
-    the number of tools. A name may hold a dot, a colon or a hyphen, and so does the
-    punctuation after it: "Call fetch_consent_message." names the tool."""
+    """The tool ``names`` that ``text`` names, as whole words (the memory context: its tools
+    section, a learned skill's steps): one pass over the text, whatever the number of tools. A
+    name may hold a dot, a colon or a hyphen, and so does the punctuation after it: "Call
+    fetch_consent_message." names the tool."""
     found = set(re.findall(r"[A-Za-z0-9_.:-]+", text or ""))
     found |= {word.rstrip(".:-") for word in found}
     return {name for name in names if name in found}

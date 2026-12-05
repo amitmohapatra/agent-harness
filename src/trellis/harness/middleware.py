@@ -37,8 +37,8 @@ run with a :class:`RunCheckpointer` without being given one: ``adapters.langgrap
   model name the harness routes too, and the answer that ends a replayed history marked with it;
 * :func:`narrowing` — not given by anyone: the harness runs a ``create_agent`` graph built
   without :class:`HarnessTools` as a copy whose model calls are offered only the tools the run
-  offers (not the parts it is without, nor a tool held back at its stall), as
-  :class:`ModelHooks` does.
+  offers (not the parts it is without, a tool held back at its stall, nor a ``sandbox_exec``
+  bound beside the framework's own shell), as :class:`ModelHooks` does.
 
 The harness's middleware run inside a harness run (``trellis.current()``); outside one they
 step aside (:class:`RunCheckpointer` keeps the checkpoint in memory). They are asynchronous: a
@@ -1953,9 +1953,10 @@ def _unbroken(request: ModelRequest[Any]) -> ModelRequest[Any]:
 def _offered(request: ModelRequest[Any], runtime: Runtime | None) -> ModelRequest[Any]:
     """The request with only the tools the run offers now: a graph's are bound when it is
     built, so a part turned off afterwards (``h.wrap(without=)``, a run's
-    ``without=``) would still be offered (a call of it is refused: it is off), and so would the
-    tools the tool hints leave out (``Runtime.offers``) — the harness's and the graph's own
-    tools of the run's set alike; a tool outside the set (the graph's state tools) stays."""
+    ``without=``) would still be offered (a call of it is refused: it is off), and so would a
+    tool held back at its stall (``Runtime.offers``) and a ``sandbox_exec`` bound beside the
+    framework's own shell (``sandbox.gives_exec``) — the harness's and the graph's own tools of
+    the run's set alike; a tool outside the set (the graph's state tools) stays."""
     if runtime is None:
         return request
     now = _said_now(runtime, request.tools)
@@ -2063,8 +2064,9 @@ def _stubs_tabled(runtime: Runtime, request: ModelRequest[Any]) -> ModelRequest[
 def narrowing(graph: Any, node: Callable[..., Any]) -> Any | None:
     """A copy of a ``create_agent`` graph (Deep Agents' too) — ``node`` is its model node's
     async function — whose every model call is offered only the tools the run offers
-    (:func:`_offers`: not the parts the run is without, nor a tool held back at its stall), or
-    ``None`` when ``node`` is not of the shape this LangChain release builds.
+    (:func:`_offers`: not the parts the run is without, a tool held back at its stall, nor a
+    ``sandbox_exec`` bound beside the framework's own shell), or ``None`` when ``node`` is not
+    of the shape this LangChain release builds.
 
     ``create_agent`` composes its middleware's ``awrap_model_call`` into one handler when the
     graph is built; the copy's model node composes the same handlers with :func:`_narrow`

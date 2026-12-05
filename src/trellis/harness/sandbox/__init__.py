@@ -972,9 +972,10 @@ async def ended(
     agent: Agent, recorded: dict[str, Any] | None, run_id: str, added: Sequence[Any] = ()
 ) -> None:
     """The run ``run_id`` of ``agent`` ended: the sandbox its journal names (``recorded``:
-    ``Journal.sandbox``) deleted, by the agent's sandbox source or one its code added
-    (``added``). A failure is logged — the run's end stands, and :func:`reap` deletes the
-    sandbox later."""
+    ``Journal.sandbox``) deleted by the provider that made it (:func:`_maker`: of the agent's
+    sandboxes, or one its code added, ``added``; a command's on the host, the layer's), else
+    left to :func:`reap`. A failure is logged — the run's end stands, and :func:`reap` deletes
+    the sandbox later."""
     if recorded is None:
         return
     ref = SandboxRef.model_validate(recorded)

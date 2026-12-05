@@ -25,9 +25,9 @@ adapter names) and the runtime. Adapters never wrap models, never re-implement a
 use only their framework's public API.
 
 ``narrows`` says how far the tool schemas sent to the model follow what the run offers
-(``Runtime.offers``: every tool but one held back at its stall, and the parts a run is without;
-memory's tool hints take none away): ``"turn"`` — every model call sees the tools offered at
-that moment (a ``create_agent`` graph, Deep Agents' and ``ReAct`` among them:
+(every tool but one held back at its stall, ``Runtime.offers``, or of a part the run is
+without; memory's tool hints take none away): ``"turn"`` — every model call sees the tools
+offered at that moment (a ``create_agent`` graph, Deep Agents' and ``ReAct`` among them:
 ``middleware.HarnessTools``, or the handler ``middleware.narrowing`` adds to the copy the
 harness runs; OpenAI Agents through ``FunctionTool.is_enabled``); ``"run"`` — the tools offered
 when the run starts (Claude: the CLI lists an MCP server's tools once per query); ``"none"`` —
