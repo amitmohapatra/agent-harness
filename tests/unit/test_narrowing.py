@@ -115,7 +115,8 @@ async def test_a_tool_held_back_is_named_and_can_be_found(
     count: int, window: int, turn: int, seed: int
 ) -> None:
     """A tool the request no longer offers is never dropped in silence: the instructions name
-    every one of them, and say what finds one."""
+    them, the most relevant first as far as :data:`FIT_HELD_SHARE` of the budget, count the
+    rest, and say what finds one."""
     request, runtime, _ = situation(count, turn, seed)
     request = request.override(tools=[*request.tools, made(TOOL_SEARCH, random.Random(seed))])
     out = await fitted(window, request, runtime)
@@ -127,7 +128,14 @@ async def test_a_tool_held_back_is_named_and_can_be_found(
         return
     assert TOOL_SEARCH in sent  # what finds a held tool is never held itself
     line = next(part for part in told.split("\n\n") if part.startswith(ours._HELD))
-    assert held == set(line.split(": ")[1].split(", "))
+    *named, last = line.split(": ")[1].split(", ")
+    more = ours.FIT_HELD_MORE.format(count=len(held) - len(named))
+    if last != more:  # every one named
+        named, more = [*named, last], ""
+    assert set(named) <= held and len(set(named)) == len(named)
+    assert set(named) == held or (
+        more and sum(len(n) + 2 for n in named) / 4 <= window * 0.95 * ours.FIT_HELD_SHARE
+    )
     assert ours.FIT_FOUND in line
 
 

@@ -66,9 +66,9 @@ Agents sends them on an Anthropic model (its caching middleware marks them), eac
 more block with nothing before it, and the provider joins the blocks as they are: the model
 read "You help.A tool result too large ...", or the day glued to the last line of Deep Agents'
 own note on shell and virtual paths. Each is now set apart by a blank line, as Deep Agents sets
-apart a block it adds (`append_to_system_message`); so are a stale-data note after a question
-given as blocks, and the todo list said before the question after a summary. What is cached
-before them is unchanged.
+apart a block it adds (`append_to_system_message`); so is the todo list said before the
+question after a summary. A note after a user's question stays a part of its own, as it was.
+What is cached before them is unchanged.
 
 ### Fixed: Deep Agents' `delete` works in the run's sandbox
 
@@ -77,6 +77,44 @@ before them is unchanged.
 only asynchronously, so every delete answered "delete failed: the sandbox backend runs in a
 harness run's graph, asynchronously (ainvoke)". It now runs Deep Agents' own two commands
 (`test -e`, `rm -rf`) awaited, with the library's own answers.
+
+### Fixed: fitting the window with thousands of tools, a server's own window, deferred tools
+
+`FitWindow` (every `ReAct` and `middleware()` graph), checked at its edges:
+
+- **2,000 tools of generated names at a 32,000-token window failed as if the user's message
+  were too long.** Each held tool was named after the instructions: 33,000 tokens of names.
+  The line now names the most relevant held tools, as far as 5% of the request's budget
+  (`FIT_HELD_SHARE`), and counts the rest ("and 1,950 more"). A `ContextTooLarge` counts the
+  instructions without that line.
+- **A server whose window is below the one given refused the same request twice.** Its
+  refusal named its window (`maximum context length is N`), and the request was sent again
+  unchanged, so the run failed. The request is now fitted to the window the server named, and
+  that model's later requests are fitted to it at once.
+- **One refusal could teach a ratio that narrowed every later call.** A provider counts a
+  screenshot as about 1,600 tokens, and the estimate counts 85. A refusal of 40 screenshots
+  taught a ratio of 18 for the model, for the whole process. After it, an unrelated
+  conversation of 9,000 tokens lost 12 of its 17 messages. The ratio a refusal teaches is now
+  kept within 0.8 to 2.0, as the ratio a reply teaches already was. A model with no name keeps
+  none, since every such model would share it.
+- **A request sent over its budget on purpose no longer raises the ratio.** The first 8 tools
+  are offered by their signature whatever the room. When those signatures were over the
+  window, each refusal still raised the ratio by a tenth (1.61 after five calls). Such a
+  refusal now teaches only the count the server gave.
+- **A tool that joins a narrowed run stays in the ranking.** `task` (added once a task is
+  long) or a source added mid-run was held for the rest of the run, even with room for it.
+  Only tools an earlier call held back stay held. A call that fits offers every tool, and
+  after it the next narrowing starts afresh.
+- **A tool's signature now leaves out its arguments' descriptions at every depth.** An
+  OpenAPI operation's signature was 13,354 tokens of its 13,369, because nested descriptions
+  were kept. Descriptions are now left out at any depth (properties, items, choices,
+  definitions). An argument named `description` stays.
+- **A tool in Anthropic's own form keeps that form when made smaller.** A tool given with
+  `input_schema` used to become an OpenAI function and lose its `cache_control`.
+- **Tools the provider defers are neither counted nor narrowed.** A tool marked
+  `defer_loading` (Anthropic's tool search) is loaded only once the provider's search surfaces
+  it. Counted as loaded, 300 of them were 41,000 tokens of a request the model receives as 37,
+  and 80 were held back out of the provider's own search.
 
 ### Fixed: the check of a large tool set no longer holds every run for half a minute
 

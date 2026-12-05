@@ -3041,11 +3041,19 @@ FIT_HELD: Final = "Tools held back to fit the window ({how}): {names}"
 FIT_FOUND: Final = f"{TOOL_SEARCH} finds one and offers it again"
 FIT_NOT_FOUND: Final = "not offered at this window size"
 _HELD: Final = FIT_HELD.split("(", maxsplit=1)[0]
+#: The share of a request's budget the line naming held tools takes at most: past it, the
+#: rest are counted (:data:`FIT_HELD_MORE`) — 2,000 tools' names were more than a window.
+FIT_HELD_SHARE: Final = 0.05
+FIT_HELD_MORE: Final = "and {count} more"
+#: What the line says when not one name fits its share.
+FIT_HELD_COUNT: Final = "{count} tools"
 #: What the latest question of a request opens with when no ``write_todos`` call in it shows
 #: the todo list the graph's state keeps (:func:`todos_shown`).
 TODOS_SHOWN: Final = "Your todo list (write_todos), as you last wrote it:\n{todos}"
 _TODOS_SHOWN: Final = TODOS_SHOWN.split(":", maxsplit=1)[0]
 _HELD_SIZE: Final = len(FIT_HELD.format(how=FIT_FOUND, names="")) / 4 + 1
+#: What the count of the held tools past the line's share takes.
+_MORE_SIZE: Final = len(FIT_HELD_MORE.format(count=10**6)) / 4 + 1
 #: The characters a cut result's marker takes at most (its size, and where the rest is read).
 CUT_MARKER: Final = 192
 #: The steps :class:`FitWindow` takes, in order, each only while the request does not fit;
@@ -3327,10 +3335,9 @@ class FitWindow(AgentMiddleware):
         self.turns = turns
         #: each run's tools its last narrowed call kept (:func:`_narrowed`'s ``before``)
         self._kept: weakref.WeakKeyDictionary[Runtime, frozenset[str]] = weakref.WeakKeyDictionary()
-        #: and every tool it offered, whole or by signature (``shown``): no other is added later
-        self._shown: weakref.WeakKeyDictionary[Runtime, frozenset[str]] = (
-            weakref.WeakKeyDictionary()
-        )
+        #: and those it was given and offered in no form (``held``): they stay held, while a
+        #: tool new to the request is ranked as any other
+        self._held: weakref.WeakKeyDictionary[Runtime, frozenset[str]] = weakref.WeakKeyDictionary()
 
     async def awrap_model_call(
         self,
@@ -3343,25 +3350,53 @@ class FitWindow(AgentMiddleware):
         budget = self._budget(request)
         if budget is None:
             return await self._learning(request, handler)
-        name = _model_name(request.model) or ""
-        ratio = _RATIOS.get(name) or 1.0
-        sent, counted = self._within(request, int(budget / ratio))
+        name = _model_name(request.model)
+        ratio = (_RATIOS.get(name) if name else None) or 1.0
+        within = int(budget / ratio)
+        sent, counted = self._within(request, within)
+        if sent is request:
+            self._forget(current())  # every tool offered: the run's narrowed set is over
         try:
             return await handler(sent)
         except Exception as exc:
             real = _refused_size(exc)
             if real is None:
                 raise
-            # the server counts more than the estimate: fitted again by its count, once — a
-            # count it stated is the model's from then on; a refusal that states none (Deep
-            # Agents' own budget check after its summary) tightens this call only
-            if real and counted:
-                learned = _RATIOS[name] = max(ratio * 1.1, real / counted)
-            else:
-                learned = ratio * 1.25
-            FITTED["refit"] += 1
-            log.info("the model's server refused %s tokens: fitted again", real or "too many")
-            return await handler(self._within(request, int(budget / learned), refit=True)[0])
+            limit = _refused_limit(exc)
+        # the server's own window, where it names one: a model holds no more, whatever else
+        # was said of it — from then on (a model with no name: this call)
+        now = budget
+        if limit:
+            if name:
+                _LEARNED[name] = limit
+            stated = self._budget(request, limit)
+            assert stated is not None  # a window is known
+            now = stated
+        lowered = now < budget
+        # fitted again by the server's count, once. A request sent over its budget knowingly
+        # (the tools offered whatever the room) or over a window the server now named says
+        # only its count; one that fit by the estimate says the estimate is short, at least a
+        # tenth. The model keeps it within FIT_RATIOS (an image the count gives 85 tokens, a
+        # provider some 1,600: 40 screenshots taught 18). A refusal that states no count (Deep
+        # Agents' own budget check after its summary) tightens this call only.
+        if real and counted:
+            observed = real / counted
+            learned = observed if lowered or counted > within else max(ratio * 1.1, observed)
+            if name:
+                low, high = FIT_RATIOS
+                _RATIOS[name] = min(high, max(low, learned))
+        else:
+            learned = ratio if lowered else ratio * 1.25
+        FITTED["refit"] += 1
+        log.info("the model's server refused %s tokens: fitted again", real or "too many")
+        return await handler(self._within(request, int(now / learned), refit=True)[0])
+
+    def _forget(self, runtime: Runtime | None) -> None:
+        """The run's narrowed set ended: a call offered every tool, so the next narrowing of the
+        run is a first one (what an earlier one held back was offered since)."""
+        if runtime is not None:
+            self._kept.pop(runtime, None)
+            self._held.pop(runtime, None)
 
     async def _learning(
         self,
@@ -3410,7 +3445,9 @@ class FitWindow(AgentMiddleware):
     def _budget(self, request: ModelRequest[Any], said_now: int | None = None) -> int | None:
         """What the request may hold: the window's share (:data:`FIT_SHARE`), and no more than
         the model's own window leaves beside the reply the call will send — a provider takes
-        input and reply together. The reply is the call's own setting, else the chat model's
+        input and reply together. A window the model's server named holds whatever else was
+        said: a window given above it had the same request refused, call after call. The
+        reply is the call's own setting, else the chat model's
         that makes the call (a model name's: the one its route resolves to; read from the
         name there was none, and 950,000 tokens were sent where the provider took 872,000).
         A window the caller gives below the model's own is not what the reply is taken out
@@ -3421,7 +3458,8 @@ class FitWindow(AgentMiddleware):
         has said it."""
         profile = getattr(request.model, "profile", None)
         said = profile if isinstance(profile, dict) else {}
-        learned = said_now or _LEARNED.get(_model_name(request.model) or "")
+        name = _model_name(request.model)
+        learned = said_now or (_LEARNED.get(name) if name else None)
         window = self.window or said.get("max_input_tokens") or learned
         if not isinstance(window, int) or isinstance(window, bool):
             return None
@@ -3434,6 +3472,8 @@ class FitWindow(AgentMiddleware):
         # the model's own window: kept beside the given one by ReAct, the profile's where the
         # window was given here (``middleware(context_window=)``), else the one in use
         own = said.get(OWN_WINDOW) or said.get("max_input_tokens") or learned or window
+        if learned:  # the server's own word
+            window, own = min(window, learned), min(own, learned)
         return max(0, min(int(window * FIT_SHARE), int(own * FIT_SHARE) - reply))
 
     def _results(
@@ -3478,7 +3518,7 @@ class FitWindow(AgentMiddleware):
             least=0,
             signed=0 if refit else FIT_KEEP,
             before=before[0],
-            shown=before[1],
+            held=before[1],
             given=given,
         )
         return fitted if older is None else _newest_back(fitted, older, budget)
@@ -3488,16 +3528,16 @@ class FitWindow(AgentMiddleware):
     ) -> ModelRequest[Any]:
         runtime = current()
         before = self._kept.get(runtime, frozenset()) if runtime is not None else frozenset()
-        shown = self._shown.get(runtime, frozenset()) if runtime is not None else frozenset()
+        held = self._held.get(runtime, frozenset()) if runtime is not None else frozenset()
         given = request.tools
         taken: list[str] = []
         steps: tuple[Callable[[ModelRequest[Any], int], ModelRequest[Any]], ...] = (
             lambda r, b: _narrowed(
-                r, b, runtime, least=FIT_KEEP, before=before, shown=shown, given=given
+                r, b, runtime, least=FIT_KEEP, before=before, held=held, given=given
             ),
-            lambda r, b: r.override(tools=[_compact(t) for t in r.tools]),
+            lambda r, b: r.override(tools=[t if _deferred(t) else _compact(t) for t in r.tools]),
             lambda r, b: self._results(r, b, refit=refit),
-            lambda r, b: self._turns(r, b, runtime, (before, shown), given, refit=refit),
+            lambda r, b: self._turns(r, b, runtime, (before, held), given, refit=refit),
             lambda r, b: _steps_said(r, b) if self.turns else r,
             lambda r, b: _remembered_less(r, b, after=None if self.turns else _latest),
         )
@@ -3522,7 +3562,8 @@ class FitWindow(AgentMiddleware):
             )
         if runtime is not None and ("tools" in taken or "turns" in taken):
             self._kept[runtime] = frozenset(_named(t) for t in request.tools if _whole(t))
-            self._shown[runtime] = frozenset(_named(t) for t in request.tools)
+            offered = {_named(t) for t in request.tools}
+            self._held[runtime] = frozenset(_named(t) for t in given) - offered
         said = (
             f"the request was made to fit the model's window ({budget} tokens): {', '.join(taken)}"
         )
@@ -3540,8 +3581,8 @@ def _calibrated(name: str, counted: int, reply: Any) -> None:
     said = reply.result[-1] if isinstance(reply, ModelResponse) and reply.result else reply
     usage = getattr(said, "usage_metadata", None) or {}
     real = usage.get("input_tokens")
-    if not isinstance(real, int) or real <= 0 or counted <= 0:
-        return
+    if not name or not isinstance(real, int) or real <= 0 or counted <= 0:
+        return  # a model with no name keeps nothing: every such model would share it
     low, high = FIT_RATIOS
     observed = min(high, max(low, real / counted))
     known = _RATIOS.get(name)
@@ -3602,15 +3643,28 @@ def _in_place(sent: ModelRequest[Any], summarized: list[AnyMessage]) -> ModelReq
 
 
 def _size(request: ModelRequest[Any]) -> int:
-    """The request's tokens, as Deep Agents' summarization counts them."""
+    """The request's tokens, as Deep Agents' summarization counts them — but for the tools
+    the provider defers (:func:`_deferred`): not in the model's context."""
     system = [request.system_message] if request.system_message is not None else []
-    return count_tokens_approximately([*system, *request.messages], tools=list(request.tools))
+    loaded = [t for t in request.tools if not _deferred(t)]
+    return count_tokens_approximately([*system, *request.messages], tools=loaded)
+
+
+def _deferred(tool: BaseTool | dict[str, Any]) -> bool:
+    """Whether the provider defers loading the tool (Anthropic's ``defer_loading``, a field of
+    the definition or of LangChain's ``extras``): known to the request, and loaded into the
+    model's context only once its own tool search surfaces it. Neither counted nor narrowed:
+    held back, it was out of the provider's own search (one it surfaced is counted short:
+    the server's refusal fits it again)."""
+    found = tool if isinstance(tool, dict) else (tool.extras or {})
+    return bool(found.get("defer_loading"))
 
 
 def _bare(request: ModelRequest[Any]) -> ModelRequest[Any]:
-    """The request with only its instructions and the user's latest message, no tools."""
+    """The request with only its instructions and the user's latest message, no tools (nor
+    the line naming those held back: not the instructions)."""
     asked = next((m for m in reversed(request.messages) if typed(m)), None)
-    return request.override(messages=[asked] if asked is not None else [], tools=[])
+    return _unheld(request).override(messages=[asked] if asked is not None else [], tools=[])
 
 
 def _narrowed(
@@ -3621,25 +3675,28 @@ def _narrowed(
     least: int,
     signed: int = FIT_KEEP,
     before: Collection[str] = (),
-    shown: Collection[str] = (),
+    held: Collection[str] = (),
     given: Sequence[BaseTool | dict[str, Any]] | None = None,
 ) -> ModelRequest[Any]:
     """The request's tools ranked — those it must keep (the run's used ones, the graph's own
     state tools, the readers of a result the run keeps, :data:`SAVING`, which its preview says
     to call, and what finds a held tool, ``tool_search``), those an earlier call of the run
     kept whole (``before``: the same set call after call, so a prompt cache keeps its prefix;
-    a tool none offered, ``shown``, is not offered later unless the hints choose it), those
-    the tool hints chose, then by the words they share with the user's latest message — and
-    kept in that order while they fit what the messages leave, ``least`` of them at least
-    besides those it must keep — which are set aside first by their first sentence
-    (:func:`_compact`), and kept whole only where that leaves the others room.
+    a tool an earlier call held back, ``held``, stays held unless the hints choose it; a tool
+    new to the request since is ranked as any other), those the tool hints chose, then by the
+    words they share with the user's latest message — and kept in that order while they fit
+    what the messages leave, ``least`` of them at least besides those it must keep — which are
+    set aside first by their first sentence (:func:`_compact`), and kept whole only where that
+    leaves the others room. A tool the provider defers (:func:`_deferred`) is as it is.
 
     A tool it does not keep is still offered while its signature fits (:func:`_signature`:
     its name and arguments, what a call takes), and whatever the room when the tool hints chose
     it or it is among the first ``signed`` besides those it must keep: the model reaches for a
     tool it has not called yet, and it is there at every window size. Only past those is a
     tool held back, and the instructions name it (:func:`_held_said`: of ``given``, the tools
-    before any narrowing of the call) — a line whose room is set aside first."""
+    before any narrowing of the call, the most relevant first, as far as
+    :data:`FIT_HELD_SHARE` of the budget, the rest counted) — a line whose room is set aside
+    first."""
     tools, incoming = list(request.tools), request
     if not tools:
         return request
@@ -3659,13 +3716,20 @@ def _narrowed(
         tier = 0 if name in must else 1 if name in before else 2 if name in hinted else 3
         return (tier, -shared, n)
 
-    offered = [_named(t) for t in (tools if given is None else given)]
+    source = tools if given is None else list(given)
+    offered = [_named(t) for _, t in sorted(enumerate(source), key=rank) if not _deferred(t)]
     # what naming a held tool takes is set aside for each that could be, and given back by
-    # each that stays: the line is part of what must fit
-    aside = {name: (len(name) + 2) / 4 for name in offered if name not in must}
-    room = budget - _size(request.override(tools=[])) - (_HELD_SIZE + sum(aside.values()))
-    kept: dict[int, BaseTool | dict[str, Any]] = {}
-    ranked = sorted(enumerate(tools), key=rank)
+    # each that stays: the line is part of what must fit — of a share of the budget at most,
+    # past which no tool that stays gives any back (the line is as long as its share)
+    naming = {name: (len(name) + 2) / 4 for name in offered if name not in must}
+    most = budget * FIT_HELD_SHARE
+    aside = naming if sum(naming.values()) <= most else {}
+    reserve = sum(aside.values()) if aside or not naming else most + _MORE_SIZE
+    room = budget - _size(request.override(tools=[])) - (_HELD_SIZE + reserve)
+    kept: dict[int, BaseTool | dict[str, Any]] = {
+        n: tool for n, tool in enumerate(tools) if _deferred(tool)
+    }
+    ranked = sorted(((n, t) for n, t in enumerate(tools) if n not in kept), key=rank)
     # those it must keep take their compacted room first, and are kept whole only where the
     # others still fit beside them (``write_todos`` whole held back the task's tools at 8,000)
     musts = {n: tool for n, tool in ranked if _named(tool) in must}
@@ -3674,7 +3738,7 @@ def _narrowed(
     more = 0  # kept, or offered by signature, beside those it must keep
     for n, tool in ranked:
         name = _named(tool)
-        if n in musts or (shown and name not in shown and name not in hinted):
+        if n in musts or (name in held and name not in hinted):
             continue  # a tool an earlier call held back stays held: the same set call after call
         cost = count_tokens_approximately([], tools=[tool]) - aside.get(name, 0)
         if more < least or cost <= room:
@@ -3695,7 +3759,7 @@ def _narrowed(
     if all(kept.get(n) is tool for n, tool in enumerate(tools)):
         return incoming
     out = request.override(tools=[kept[n] for n in sorted(kept)])  # the offered order kept
-    return _held_said(out, offered)
+    return _held_said(out, offered, most)
 
 
 def _provider_own(tool: dict[str, Any]) -> bool:
@@ -3715,16 +3779,32 @@ def _whole(tool: BaseTool | dict[str, Any]) -> bool:
     return _described(tool) != FIT_SIGNATURE
 
 
-def _held_said(request: ModelRequest[Any], offered: Sequence[str]) -> ModelRequest[Any]:
+def _held_said(
+    request: ModelRequest[Any], offered: Sequence[str], most: float | None = None
+) -> ModelRequest[Any]:
     """The request saying, after its instructions, which of the tools ``offered`` before any
-    narrowing it no longer offers, and what finds one: a tool is never held back in silence (a
-    model that was not told answered that no tool held the data)."""
+    narrowing (the most relevant first) it no longer offers, and what finds one: a tool is
+    never held back in silence (a model that was not told answered that no tool held the
+    data). Named as far as ``most`` tokens, the rest counted: 2,000 tools' names were more than
+    the window, and the call failed as if the user's message were too long."""
     now = {_named(t) for t in request.tools}
     held = [name for name in offered if name not in now]
     if not held:
         return request
+    named: list[str] = []
+    taken = 0.0
+    for name in held:
+        taken += (len(name) + 2) / 4
+        if most is not None and taken > most:
+            break
+        named.append(name)
+    rest = len(held) - len(named)
+    if rest:
+        named.append(
+            FIT_HELD_MORE.format(count=rest) if named else FIT_HELD_COUNT.format(count=rest)
+        )
     how = FIT_FOUND if TOOL_SEARCH in now else FIT_NOT_FOUND
-    line = FIT_HELD.format(how=how, names=", ".join(held))
+    line = FIT_HELD.format(how=how, names=", ".join(named))
     system = request.system_message
     content = system.content if system is not None else ""
     said = after(content, line)
@@ -3751,23 +3831,66 @@ def _described(tool: BaseTool | dict[str, Any]) -> str:
 
 def _compact(tool: BaseTool | dict[str, Any], said: str | None = None) -> BaseTool | dict[str, Any]:
     """A tool as its definition with the description cut to its first sentence (at most
-    :data:`FIT_DESCRIPTION` characters; ``said``: in its place) and no parameter
-    descriptions. A provider's own tool (a definition that is no function: web search, code
-    execution) is as it is: nothing of it is the harness's to cut. A tool carrying provider
-    fields (LangChain's ``extras``: Anthropic's ``defer_loading``, a ``cache_control``) stays
-    a tool carrying them — a provider reads them from the tool, not from a definition."""
+    :data:`FIT_DESCRIPTION` characters; ``said``: in its place) and no description of its
+    arguments at any depth (:func:`_undescribed`: an OpenAPI operation's "signature" was 13,354
+    tokens of 13,369, its nested descriptions kept). A provider's own tool (a definition that
+    is no function: web search, code execution) is as it is: nothing of it is the harness's to
+    cut. A tool carrying provider fields (LangChain's ``extras``: Anthropic's
+    ``defer_loading``, a ``cache_control``) stays a tool carrying them — a provider reads them
+    from the tool, not from a definition — and one in Anthropic's own form (``input_schema``)
+    stays in it, with every field it has."""
     if isinstance(tool, dict) and tool.get("type", "function") != "function":
         return tool
-    found = copy.deepcopy(convert_to_openai_tool(tool))
+    own = isinstance(tool, dict) and "input_schema" in tool and "function" not in tool
+    given = tool if isinstance(tool, dict) and own else convert_to_openai_tool(tool)
+    found = copy.deepcopy(given)
     function = found.get("function", found)
     first = re.split(r"(?<=[.!?])\s", str(function.get("description") or ""), maxsplit=1)[0]
     function["description"] = first[:FIT_DESCRIPTION] if said is None else said
-    for spec in (function.get("parameters") or {}).get("properties", {}).values():
-        spec.pop("description", None)
+    _undescribed(function.get("input_schema" if own else "parameters"))
     if isinstance(tool, dict) or not tool.extras:
         return found
     cut = {"description": function["description"], "args_schema": function["parameters"]}
     return tool.model_copy(update=cut)
+
+
+#: Where a JSON schema holds more schemas: a mapping of them (the keys are names — of
+#: arguments, of definitions — never fields), a list of them, or one.
+_SCHEMAS_BY_NAME: Final = ("properties", "patternProperties", "$defs", "definitions")
+_SCHEMAS_LISTED: Final = ("anyOf", "oneOf", "allOf", "prefixItems")
+_SCHEMA_OF: Final = (
+    "items",
+    "additionalItems",
+    "additionalProperties",
+    "unevaluatedProperties",
+    "contains",
+    "propertyNames",
+    "not",
+    "if",
+    "then",
+    "else",
+)
+
+
+def _undescribed(schema: Any) -> None:
+    """``schema`` (a JSON schema, changed in place) with no ``description`` at any depth — of
+    an argument, an item, a choice, a definition — and nothing else changed: an argument named
+    ``description`` is a key of ``properties``, and stays."""
+    seen: set[int] = set()
+    found = [schema]
+    while found:
+        node = found.pop()
+        if not isinstance(node, dict) or id(node) in seen:
+            continue
+        seen.add(id(node))
+        node.pop("description", None)
+        for key in _SCHEMAS_BY_NAME:
+            inner = node.get(key)
+            if isinstance(inner, dict):
+                found.extend(inner.values())
+        for key in (*_SCHEMAS_LISTED, *_SCHEMA_OF):
+            inner = node.get(key)
+            found.extend(inner if isinstance(inner, list) else [inner])
 
 
 def _asked(request: ModelRequest[Any]) -> int | None:

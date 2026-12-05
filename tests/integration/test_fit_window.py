@@ -398,10 +398,11 @@ async def test_a_request_the_server_refuses_as_too_large_is_fitted_by_its_count(
         return ModelResponse(result=[AIMessage(content="ok")])
 
     fit, before = FitWindow(window), FITTED["refit"]
-    model = given.model
+    model = Named(turns=[], model_name="counts-twice")  # a model with a name: it keeps a ratio
+    given = given.override(model=model)
     await fit.awrap_model_call(given, handler)
     assert seen[0] is given and _size(seen[1]) <= int(window * 0.95) // 2  # the server's count
-    assert FITTED["refit"] == before + 1 and ours._RATIOS.get(ours._model_name(model) or "")
+    assert FITTED["refit"] == before + 1 and ours._RATIOS.get("counts-twice")
     seen.clear()
     await fit.awrap_model_call(given, handler)  # that model's later calls: fitted at once
     assert len(seen) == 1 and len(seen[0].tools) < len(tools)
@@ -412,7 +413,7 @@ async def test_a_request_the_server_refuses_as_too_large_is_fitted_by_its_count(
 
     with pytest.raises(ContextOverflowError):  # once only: a second refusal is the call's
         await fit.awrap_model_call(given, refused)
-    assert ours._RATIOS.get(ours._model_name(model) or "") is None  # no count said: kept
+    assert ours._RATIOS.get("counts-twice") is None  # no count said: nothing kept
     ours._RATIOS._data.clear()
 
     async def broken(r: ModelRequest[Any]) -> ModelResponse[Any]:
@@ -428,6 +429,7 @@ async def test_the_ratio_is_learned_from_what_replies_say_their_requests_were() 
     ours._RATIOS._data.clear()
     tools = [lc(f"tool_{n}") for n in range(30)]
     given = request([HumanMessage("please refund order o-7")], tools)
+    given = given.override(model=Named(turns=[], model_name="says-its-count"))
     counted = _size(given)
     window = int((counted - 40) / 0.95)  # over the window by the estimate
     seen: list[ModelRequest[Any]] = []
@@ -461,6 +463,9 @@ async def test_the_ratio_is_learned_from_what_replies_say_their_requests_were() 
     before = ours._RATIOS.get(name)
     await fit.awrap_model_call(given, silent)  # a reply that says nothing teaches nothing
     assert ours._RATIOS.get(name) == before
+    usage = UsageMetadata(input_tokens=counted * 2, output_tokens=1, total_tokens=1)
+    ours._calibrated("", counted, AIMessage(content="ok", usage_metadata=usage))
+    assert "" not in ours._RATIOS._data  # a model with no name: every such model would share it
     ours._RATIOS._data.clear()
 
     async def summarized(r: ModelRequest[Any]) -> ModelResponse[Any]:

@@ -136,8 +136,8 @@ The names are Deep Agents' where both have one. In four tiers:
   parts are off — clearing old tool results and the long-task tools — said once in the log, and
   Deep Agents' summarization uses its own thresholds: give it for a server whose model list
   names no window (Ollama, llama.cpp's `-c`) and for a chat model object without a profile.
-  A model whose window no one said is still not sent a request its server refuses twice:
-  the refusal names the window (OpenAI-compatible servers', Anthropic's, llama.cpp's
+  A model whose window no one said, or one said above what its server holds, is still not
+  sent a request its server refuses twice: the refusal names the window (OpenAI-compatible servers', Anthropic's, llama.cpp's
   wording), the request is fitted to it and sent again, and later requests are fitted at
   once. A request is fitted to 95% of the window, and to no more than the model's own
   window leaves beside the reply the call will send (its `max_tokens`).
@@ -404,7 +404,7 @@ smaller, step by step, only as far as it must, in this order:
 | Step | What goes | Kept |
 |---|---|---|
 | `tools` | the offered tools narrowed to the most relevant; one not kept is still offered by its signature (its name and arguments, the description left out) while that fits, and always when the tool hints chose it | those the run used, the graph's own state tools and `tool_search` (by their first sentence where whole they would leave the others no room: `write_todos` alone is 1,100 tokens); then the hinted ones; then by the words they share with the request; 8 of them at least besides |
-| `descriptions` | the kept tools' descriptions cut to their first sentence, no parameter descriptions | the names and parameters |
+| `descriptions` | the kept tools' descriptions cut to their first sentence, and no description of an argument at any depth (an OpenAPI operation's nested ones too) | the names and parameters |
 | `results` | the longest tool results cut to head and tail (clearing is `ContextEditingMiddleware`'s alone; on Deep Agents, none: its summarization offloads them whole to its backend), each kept whole in the run and its cut naming the `read_file` call that reads on from where it starts | the latest |
 | `turns` | the older turns, in layers: their tool calls and results, the oldest turn's first, then the turns whole (a todo list whose `write_todos` call went with them opens the turn's question) (`ReAct`: Deep Agents' summarization summarizes them, the turns saved for `read_file`); then the tools past the first step's 8, only as far as the latest turn leaves no room | the older turns' questions and answers while they fit; the latest turn whole, from the user's question (not a note the step limit or the budget appends); the tools it must keep, and the first 8 besides by their signature whatever the room (only a request the model's server itself refused gives those up) |
 | `steps` | the latest turn's older steps (a call and its results), the oldest first, only as far as it must: a turn of many small steps (200 lookups) is over a small window by itself (`ReAct` with a Deep Agents capability: its summarization has them) | each said in a line of one note after the question — the call and the start of its result — the earliest lines left out too when the lines alone do not fit; the latest 3 steps whole |
@@ -412,17 +412,28 @@ smaller, step by step, only as far as it must, in this order:
 
 No tool is held back in silence: a tool the request no longer offers at all is named after the
 instructions ("Tools held back to fit the window (...)"), with what finds one (`tool_search`,
-where the run has it, which is never held itself). So at any window size a tool the model has
-not called yet is there when it reaches for it, or it knows the tool exists.
+where the run has it, which is never held itself) — the most relevant first, as far as 5% of
+the request's budget, and the rest counted ("and 1,950 more": 2,000 tools' names were more than
+a 32,000-token window). So at any window size a tool the model has not called yet is there when
+it reaches for it, or it knows the tool exists (with memory off there is no `tool_search`: a
+held tool is not reachable in that run).
 A tool held back stays held for the run's later calls, unless the tool hints choose it: a later
 call with a little more room does not add one, so the offered set is the same call after call
-and a provider's prompt cache keeps its prefix.
+and a provider's prompt cache keeps its prefix. A tool new to the request since (`task`, which
+a long task adds; a source `agent.tools.use` adds) is ranked as any other, and a call that fits
+— every tool offered — ends the run's narrowed set: its next narrowing is a first one.
+A tool the provider defers (Anthropic's `defer_loading`, loaded into the model's context only
+once its own tool search surfaces it) is neither counted nor narrowed: held back, it was out of
+the provider's search.
 
 Each step taken is said on the run (a `warning` event, code `context_fit`, naming the steps) and
 in the log. The count is an estimate (Deep Agents'): when the model's server still refuses the
 request as over its window — its tokenizer makes more tokens of it — the request is fitted again
 by the server's own count and sent once more, and — when the server stated its count — that
-model's later calls are fitted by the learned ratio from the start. The ratio is also learned
+model's later calls are fitted by the learned ratio from the start (kept within 0.8 to 2.0, by
+the model's name: a model with no name keeps none; a request sent over its budget knowingly,
+the first 8 tools by their signature, teaches only its count). A window the server names in
+its refusal holds from then on, whatever window was given or profiled above it. The ratio is also learned
 from what each reply says its request was, so a request that fits by the model's own count is
 sent as it is; and the tools a run's narrowing kept are kept first on its later calls (the
 same set while it fits: a prompt cache keeps its prefix). Only when the instructions and the user's own message alone do not fit does the call
