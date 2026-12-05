@@ -39,6 +39,7 @@ from typing import Any
 import acp
 import pytest
 from acp import PROTOCOL_VERSION, text_block
+from acp.client.connection import ClientSideConnection
 from acp.schema import (
     ClientCapabilities,
     ElicitationCapabilities,
@@ -97,6 +98,10 @@ FORMS = ClientCapabilities(elicitation=ElicitationCapabilities(form=ElicitationF
 SERVER = "trellis"
 #: A message of Kimi's own reminders.
 REMINDER = re.compile(r"(<system-reminder>.*?</system-reminder>\s*)+", re.DOTALL)
+#: One of Kimi's reminders.
+ONE_REMINDER = re.compile(r"<system-reminder>.*?</system-reminder>", re.DOTALL)
+#: How Kimi's reminder of the session's project (its working folder's AGENTS.md) begins.
+PROJECT = "<system-reminder>\nThe active project context is now "
 
 
 def notes(url: str) -> dict[str, Any]:
@@ -157,7 +162,7 @@ def heard(monkeypatch: pytest.MonkeyPatch) -> Iterator[Heard]:
         return spawn(client, *command, **options)
 
     monkeypatch.setattr(acp, "spawn_agent_process", spawned)
-    connection = acp.ClientSideConnection
+    connection = ClientSideConnection
     for name in ("initialize", "new_session", "resume_session", "load_session", "prompt"):
         method = getattr(connection, name)
 
@@ -246,10 +251,13 @@ def plain(value: Any, tmp: Path) -> str:
 def theirs(body: dict[str, Any], notes: list[str]) -> dict[str, Any]:
     """``body``'s stored conversation with the harness's prompt blocks (``notes``) taken out (a
     user message left one text, as Kimi stores a prompt of one text block): its messages in
-    order, but Kimi's own reminders (a user message of ``<system-reminder>`` alone), apart and
-    sorted — Kimi adds its project's as its scan of the project ends, before the first model
-    request or after it, as it happens."""
-    said, reminders = [], []
+    order, but Kimi's own reminders (a user message of ``<system-reminder>`` alone) apart and
+    sorted, and its project's reminder apart again. Once the session's folder is bound, Kimi
+    reads the folder's ``AGENTS.md`` files in the background (``probeProjectContext``, not
+    awaited) and adds that reminder when the read ends: at once if its agent loop is idle,
+    else at the loop's next quiet point (``flushReminders``) — before the first model request
+    or after the first tool result, as it happens; once added it is stored like any other."""
+    said, reminders, project = [], [], []
     for message in body.get("messages") or ():
         content = message.get("content")
         if isinstance(content, list):
@@ -259,10 +267,11 @@ def theirs(body: dict[str, Any], notes: list[str]) -> dict[str, Any]:
             if len(content) == 1 and content[0].get("type") == "text":
                 content = content[0]["text"]
         if message.get("role") == "user" and REMINDER.fullmatch(text_of(content).strip()):
-            reminders.append(text_of(content))
+            for one in ONE_REMINDER.findall(text_of(content)):
+                (project if one.startswith(PROJECT) else reminders).append(one)
         else:
             said.append({**message, "content": content})
-    return {"said": said, "reminders": sorted(reminders)}
+    return {"said": said, "reminders": sorted(reminders), "project": project}
 
 
 def tools_of(body: dict[str, Any]) -> dict[str, str]:
@@ -365,15 +374,25 @@ async def test_requests_are_kimis_own_with_listed_additions(
 
     assert [d.status for d in done] == [RunStatus.SUCCESS] * len(TURNS)
     assert len(their_end.requests) == len(alone_end.requests) == len(TURNS) + len(plan)
+    projects: list[tuple[list[str], list[str]]] = []
     for kimis, ours in zip(alone_end.requests, their_end.requests, strict=True):
         added = set(tools_of(ours)) - set(tools_of(kimis))
         assert added and all(name.startswith(f"mcp__{SERVER}__") for name in added)
         assert plain(
             {n: t for n, t in tools_of(ours).items() if n not in added}, tmp_path
         ) == plain(tools_of(kimis), tmp_path)
-        assert plain(theirs(ours, notes), tmp_path) == plain(theirs(kimis, []), tmp_path)
+        told, own_told = theirs(ours, notes), theirs(kimis, [])
+        projects.append((told.pop("project"), own_told.pop("project")))
+        assert plain(told, tmp_path) == plain(own_told, tmp_path)
         for key in set(kimis) - {"messages", "tools"}:
             assert plain(ours[key], tmp_path) == plain(kimis[key], tmp_path), key
+    # Kimi's project reminder, wherever its own timing put it: said once, kept from then on,
+    # and the same alone and wrapped.
+    for side in zip(*projects, strict=True):
+        assert len(side[-1]) == 1
+        assert all(not said or said == side[-1] for said in side)
+        assert [bool(said) for said in side] == sorted(bool(said) for said in side)
+    assert plain(projects[-1][0], tmp_path) == plain(projects[-1][1], tmp_path)
 
 
 def stored(body: dict[str, Any]) -> str:

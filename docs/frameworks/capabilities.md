@@ -211,8 +211,11 @@ alone (an ACP client that allows what Kimi asks) and wrapped, for a team home wi
 `AGENTS.md`, skill and `config.toml`, without and with its own environment and MCP server;
 what each turn's process, `initialize`, session and prompt are given, and every request of a
 turn of Kimi's `Bash` and two more compared, the alone run with the listed changes (its
-schedule tools off, resumed a turn at a time). Kimi adds its project's reminder as its scan
-ends — before the first request or after it — so its own reminders are compared as a set. Its
+schedule tools off, resumed a turn at a time). Kimi's own reminders are compared as a set, and
+its project's reminder apart: once the session's folder is bound, Kimi reads the folder's
+`AGENTS.md` files in the background (not awaited) and adds the reminder when that ends, at once
+if its agent loop is idle, else at the loop's next quiet point (after the first tool result).
+So the test checks it is said once, kept from then on, and the same alone and wrapped. Its
 two expected failures are what step 1 fixes.
 
 **OpenAI Agents** (`adapters/openai_agents.py`):
