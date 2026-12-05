@@ -39,6 +39,17 @@ ranking what it keeps. The model writes it, so it is bounded: at most 200 charac
 a second over all of a run's skills (the `regex` library's timeout, now a dependency; Python's
 own `re` cannot be stopped), refused saying why when too long, not a pattern, or too slow.
 
+### Fixed: the check of a large tool set no longer holds every run for half a minute
+
+The toolbox checks its tools each time their names change (`tools.lint`, on an agent's first
+listing too), on the event loop and holding the toolbox's lock. Its pair check tried every pair
+of tools and read both descriptions anew for each: 2,000 tools are 1,999,000 pairs, about 30
+seconds in which no run of the process moved. It now reads each tool once and tries only the
+pairs a finding can be about: tools named alike or described the same (grouped), and those
+whose descriptions can share three quarters of their words (each description's rarest words,
+sizes within reach). The findings are the same, in the same order; 2,000 tools of the cost
+suite's catalogue are checked in under a second.
+
 ### Fixed: `sandbox_exec` runs only for an agent with no shell of its own
 
 The harness's `sandbox_exec` is for an agent whose framework has no shell: a function, a

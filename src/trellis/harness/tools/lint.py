@@ -16,10 +16,11 @@ findings say where it is missing.
 from __future__ import annotations
 
 import re
+from collections import Counter, defaultdict
 from collections.abc import Iterable
 from dataclasses import dataclass
 from itertools import combinations
-from typing import Final, Literal
+from typing import Final, Literal, NamedTuple
 
 from trellis.contracts import ToolSpec
 
@@ -94,8 +95,9 @@ def lint(specs: Iterable[ToolSpec]) -> list[Finding]:
     tool's own findings, then the pairs', then the set's."""
     tools = list(specs)
     found = [f for spec in tools for f in _one(spec)]
-    for a, b in combinations(tools, 2):
-        found.extend(_pair(a, b))
+    read = [_Read(spec, _key(spec.name), _words(spec.description)) for spec in tools]
+    for i, j in _candidates(read):
+        found.extend(_pair(read[i], read[j]))
     if len(tools) > MOST_TOOLS:
         found.append(
             Finding(
@@ -156,30 +158,71 @@ def _one(spec: ToolSpec) -> list[Finding]:
     return found
 
 
-def _pair(a: ToolSpec, b: ToolSpec) -> list[Finding]:
-    if a.name != b.name and _key(a.name) == _key(b.name):
+class _Read(NamedTuple):
+    """A tool as the pair checks read it, worked out once: its definition, its name as two names
+    are compared (:func:`_key`) and its description's words (:func:`_words`)."""
+
+    spec: ToolSpec
+    key: str
+    words: set[str]
+
+
+def _candidates(read: list[_Read]) -> list[tuple[int, int]]:
+    """The pairs of tools (by index, in the order of every pair) a finding of :func:`_pair` can
+    be about, without trying every pair: a set of thousands has millions. Those named alike and
+    those described the same, by grouping; those whose descriptions may share :data:`OVERLAP` of
+    their words, by prefix filtering: each description's words rarest first, two descriptions
+    that share that much share a word among each one's first ``len - floor(OVERLAP * len) + 1``
+    and are of sizes within :data:`OVERLAP` of each other, so no such pair is missed and few
+    others are tried."""
+    pairs: set[tuple[int, int]] = set()
+    groups: defaultdict[tuple[str, str], list[int]] = defaultdict(list)
+    for i, tool in enumerate(read):
+        groups["name", tool.key].append(i)
+        described = tool.spec.description.strip()
+        if described:
+            groups["description", described].append(i)
+    for members in groups.values():
+        pairs.update(combinations(members, 2))
+    frequency = Counter(w for tool in read for w in tool.words)
+    seen: defaultdict[str, list[int]] = defaultdict(list)
+    for j, tool in enumerate(read):
+        n = len(tool.words)
+        rarest = sorted(tool.words, key=lambda w: (frequency[w], w))
+        for w in rarest[: n - int(OVERLAP * n) + 1]:
+            pairs.update(
+                (i, j) for i in seen[w] if min(n, m := len(read[i].words)) >= OVERLAP * max(n, m)
+            )
+            seen[w].append(j)
+    return sorted(pairs)
+
+
+def _pair(a: _Read, b: _Read) -> list[Finding]:
+    if a.spec.name != b.spec.name and a.key == b.key:
         return [
             Finding(
-                b.name,
+                b.spec.name,
                 "similar_names",
-                f"named like {a.name} (they differ in case or separators only)",
+                f"named like {a.spec.name} (they differ in case or separators only)",
             )
         ]
-    if a.description.strip() and a.description.strip() == b.description.strip():
+    described = a.spec.description.strip()
+    if described and described == b.spec.description.strip():
         return [
             Finding(
-                b.name,
+                b.spec.name,
                 "same_description",
-                f"described as {a.name} is: say what each is for, and when to use which",
+                f"described as {a.spec.name} is: say what each is for, and when to use which",
             )
         ]
-    one, other = _words(a.description), _words(b.description)
+    one, other = a.words, b.words
     if one and other and len(one & other) / len(one | other) >= OVERLAP:
         return [
             Finding(
-                b.name,
+                b.spec.name,
                 "overlapping_descriptions",
-                f"described much as {a.name} is: say in each when to use it rather than the other",
+                f"described much as {a.spec.name} is: say in each when to use it rather than "
+                "the other",
             )
         ]
     return []

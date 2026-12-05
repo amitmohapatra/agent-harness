@@ -234,6 +234,74 @@ def test_too_many_tools_at_once() -> None:
     assert str(found[-1]) == found[-1].message
 
 
+#: The findings about a pair of tools.
+PAIRS = ("similar_names", "same_description", "overlapping_descriptions")
+
+
+def every_pair(tools: list[ToolSpec]) -> list[Finding]:
+    """The pairs' findings with every pair tried, one by one."""
+    from itertools import combinations
+
+    from trellis.harness.tools import lint as checks
+
+    read = [checks._Read(t, checks._key(t.name), checks._words(t.description)) for t in tools]
+    return [f for a, b in combinations(read, 2) for f in checks._pair(a, b)]
+
+
+def test_the_pairs_found_are_those_every_pair_tried_finds_in_the_same_order() -> None:
+    import random
+
+    vocabulary = [
+        "ledger", "totals", "lines", "stock", "style", "store", "region", "week", "sales", "lost",
+        "excess", "the",
+    ]  # fmt: skip
+    bases = ["lost_sales", "Lost-Sales", "lostsales", "stock", "STOCK", "ledger", "week_view"]
+    for seed in range(200):
+        rnd = random.Random(seed)
+        tools: list[ToolSpec] = []
+        for n in range(rnd.randint(2, 40)):
+            name = rnd.choice(bases) if rnd.random() < 0.4 else f"tool_{n}"
+            kind = rnd.random()
+            if kind < 0.1:
+                described = ""
+            elif kind < 0.25 and tools:
+                described = rnd.choice(tools).description  # the same as another's
+            else:
+                described = " ".join(rnd.sample(vocabulary, rnd.randint(1, 8)))
+            tools.append(spec(name, described))
+        assert [f for f in lint(tools) if f.code in PAIRS] == every_pair(tools), seed
+
+
+def test_a_set_of_thousands_is_checked_without_trying_every_pair(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from trellis.harness.tools import lint as checks
+
+    regions = ("north", "south", "east", "west")
+    tools = [  # 500 systems, each as four regional twins: 2,000 tools, 1,999,000 pairs
+        spec(
+            f"system{k}_{region}",
+            f"Lists the records of system s{k}a s{k}b s{k}c s{k}d by store for {region}.",
+        )
+        for k in range(500)
+        for region in regions
+    ]
+    tried: list[str] = []
+    pair = checks._pair
+
+    def counted(a: Any, b: Any) -> list[Finding]:
+        tried.append(b.spec.name)
+        return pair(a, b)
+
+    monkeypatch.setattr(checks, "_pair", counted)
+    found = lint(tools)
+    alike = [f for f in found if f.code == "overlapping_descriptions"]
+    assert len(alike) == 500 * 6  # each system's twins: 8 of their 10 words shared
+    assert len(tried) == len(alike)  # the twins tried, no other pair
+    assert [f for f in found if f.code in PAIRS] == alike
+    assert alike[:60] == every_pair(tools[:40])  # the first ten systems, every pair tried
+
+
 async def test_the_harness_own_tools_pass_the_check() -> None:
     from trellis.harness.schedules import SPECS
 
