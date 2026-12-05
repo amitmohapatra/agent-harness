@@ -57,9 +57,9 @@ import functools
 import hashlib
 import itertools
 import logging
-import os
 import posixpath
 import shlex
+import shutil
 import socket
 import time
 import uuid
@@ -70,6 +70,7 @@ from typing import TYPE_CHECKING, Any, Final
 
 from trellis.contracts import ConfigurationError, ToolError, ToolSpec
 from trellis.harness.bounded import LRU
+from trellis.harness.files import unfollowed
 from trellis.harness.runtime import Runtime, current
 from trellis.harness.sandbox.base import (
     AGENT,
@@ -610,14 +611,31 @@ def default_provider(image: str | None = None) -> SandboxProvider:
     return layer if why is None else NoShell(why)
 
 
+#: Why no agent gets the harness's own shell where this machine has no POSIX shell, said once.
+NO_POSIX_SHELL: Final = (
+    "no POSIX shell (sh) on this machine's PATH: agents get no shell of the harness's own "
+    "(ReAct's execute, sandbox_exec). Put one on PATH (on Windows, Git for Windows' usr\\bin) "
+    "or give the agent a sandbox() with a Docker daemon"
+)
+
+
 def default_sandbox() -> SandboxSource | None:
     """The sandbox the harness gives an agent by itself (:func:`code_for`), one per process: a
     working folder of the run's own on this machine, with no isolation
-    (``local.LocalFolders``) — as Claude Code's and Kimi Code's own shells run."""
+    (``local.LocalFolders``) — as Claude Code's and Kimi Code's own shells run. The harness
+    reads that folder with POSIX ``sh`` commands (what it holds, what the user gets of it,
+    before and after each of the model's commands, ``ReAct``'s ``execute`` too) and runs
+    ``sandbox_exec`` there: where there is no ``sh`` (Windows, unless Git for Windows' is on
+    ``PATH``), no shell is given, said once (:data:`NO_POSIX_SHELL`), rather than one whose
+    every command fails."""
     if "default" not in _DEFAULT:
-        from trellis.harness.sandbox.local import LocalFolders  # noqa: PLC0415
+        from trellis.harness.sandbox.local import SHELL, LocalFolders  # noqa: PLC0415
 
-        _DEFAULT["default"] = sandbox(LocalFolders())
+        if shutil.which(SHELL) is None:
+            log.warning(NO_POSIX_SHELL)
+            _DEFAULT["default"] = None
+        else:
+            _DEFAULT["default"] = sandbox(LocalFolders())
     return _DEFAULT["default"]
 
 
@@ -711,11 +729,15 @@ def _host_denied(provider: SandboxProvider, runtime: Runtime | None) -> bool:
 
 def docker_answers() -> bool:
     """Whether the Docker daemon (``sandbox.docker.docker_host``: a ``unix://`` socket or a
-    ``tcp://`` address) answers its ``/_ping`` within :data:`PING_SECONDS`."""
+    ``tcp://`` address) answers its ``/_ping`` within :data:`PING_SECONDS`. Any other address
+    (Docker Desktop's ``npipe://`` on Windows: set ``DOCKER_HOST=tcp://...`` there) does not."""
     where = docker_host()
     try:
         if where.startswith("unix://"):
-            held = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+            family = getattr(socket, "AF_UNIX", None)  # none on Windows: no such socket there
+            if family is None:
+                return False
+            held = socket.socket(family, socket.SOCK_STREAM)
             held.settimeout(PING_SECONDS)
             held.connect(where.removeprefix("unix://"))
         elif where.startswith("tcp://"):
@@ -880,13 +902,13 @@ def _sized(path: Path) -> list[tuple[int, str]]:
 
 def _written(path: Path) -> bytes:
     """The bytes of the file at ``path`` itself, never of where a link there leads: any file
-    this process may read, which the run's own account may not (``O_NOFOLLOW``, so a link
-    put there after it was listed is refused too)."""
+    this process may read, which the run's own account may not (``files.unfollowed``, so a
+    link put there after it was listed is refused too)."""
     try:
-        handle = os.open(path, os.O_RDONLY | os.O_NOFOLLOW)
+        opened = unfollowed(path)
     except OSError as exc:  # ELOOP: a link
         raise ToolError("a link, not a file written there", source="tools") from exc
-    with os.fdopen(handle, "rb") as opened:
+    with opened:
         return opened.read()
 
 

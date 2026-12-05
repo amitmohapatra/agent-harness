@@ -39,6 +39,36 @@ as judged, and a turn resumed after a question reads as it did. **Code that call
 Checked by scripted tests on every path, each shown failing without its fix; a Haiku rerun of
 the cases that showed them is pending.
 
+### Fixed: the harness as a library on Windows, macOS and slim Linux images
+
+Found by reading the harness for what each system lacks, each case simulated in a test on
+Linux (the attribute removed, the time-zone path emptied); no macOS or Windows CI leg runs
+yet, so these are fixed and simulated, not run there.
+
+- **Time zones.** Windows and slim images have no system time-zone database: every schedule
+  in a zone, and every `ReAct` run (its date line), failed with `No time zone found with key
+  UTC`. `tzdata` is now a dependency; `zoneinfo` reads the system's first.
+- **Wrapping an OpenAI agent** failed on Windows: the harness imported the SDK's Unix-local
+  sandbox, which refuses to import there. Where it cannot be imported, none is in use.
+- **Files kept for the user** were read with `O_NOFOLLOW` (not on Windows: every kept file
+  failed) and in text mode there (line ends changed, so a file's digest no longer matched).
+  One helper reads bytes, never through a link: `O_NOFOLLOW` where it exists, else the file
+  checked and the one opened compared.
+- **The harness's own shell** ran `sh` and killed a command past its time with
+  `os.killpg`. Without `sh` on `PATH`, no shell of the harness's own is given, said once
+  (`sandbox.NO_POSIX_SHELL`); without process groups, the command itself is killed.
+- **Admitting child runs** read `os.getloadavg`, which Windows lacks: the load is now not
+  known there, as on a machine with no cgroup.
+- **Choosing a sandbox** read `socket.AF_UNIX`, which Python on Windows lacks: with none,
+  Docker is not reached through a Unix socket (set `DOCKER_HOST=tcp://...`).
+- **Text in a locale's encoding.** Kimi Code's config, Claude settings files and Docker's
+  config were read and written in the system's encoding (cp1252 on Windows); all are UTF-8
+  now, and a test fails on any text read or write in `src` that names no encoding.
+- **A skill file path with Windows' separator.** A skill a source serves could list
+  `..\..\x`, which stays in its folder by `/` and leaves it on Windows, where its files are
+  written for Claude Code and Deep Agents. Paths are now read at `/` and `\` alike, and a
+  drive or share at the start is refused.
+
 ### Added: with memory off, the window's own `tool_search` finds the tools it held back
 
 With memory off, a tool `FitWindow` held back to fit the window could not be reached in that

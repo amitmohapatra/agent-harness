@@ -2263,7 +2263,7 @@ def configured_servers(configured: Any) -> dict[str, Any]:
     if not configured:
         return {}
     text = str(configured).strip()
-    data = json.loads(text if text.startswith("{") else Path(text).read_text())
+    data = json.loads(text if text.startswith("{") else Path(text).read_text(encoding="utf-8"))
     servers = data.get("mcpServers") if isinstance(data, dict) else None
     if not isinstance(servers, dict):
         raise ConfigurationError(f"mcp_servers {text[:80]!r} holds no mcpServers object")

@@ -116,10 +116,11 @@ class Machine:
 
     def cpu(self) -> float | None:
         """The share of the CPU quota used since the last reading (``None``: the first one,
-        or not known)."""
+        or not known: no cgroup and no load average, as on Windows)."""
         used = self._cpu_seconds()
-        if used is None:
-            return os.getloadavg()[0] / (os.cpu_count() or 1)
+        if used is None:  # no cgroup: the host's load average, where it has one (not Windows)
+            load = getattr(os, "getloadavg", None)
+            return None if load is None else load()[0] / (os.cpu_count() or 1)
         now = self.clock()
         last, self._last = self._last, (now, used)
         if last is None or now <= last[0]:
@@ -146,14 +147,14 @@ class Machine:
 
     def _read(self, name: str) -> str | int | None:
         try:
-            text = (self.root / name).read_text().strip()
+            text = (self.root / name).read_text(encoding="utf-8").strip()
         except OSError:
             return None
         return int(text) if text.lstrip("-").isdigit() else text
 
     def _stat(self, name: str, key: str) -> float | None:
         try:
-            lines = (self.root / name).read_text().splitlines()
+            lines = (self.root / name).read_text(encoding="utf-8").splitlines()
         except OSError:
             return None
         for line in lines:
@@ -164,7 +165,7 @@ class Machine:
 
     def _meminfo(self) -> dict[str, float]:
         try:
-            lines = self.meminfo.read_text().splitlines()
+            lines = self.meminfo.read_text(encoding="utf-8").splitlines()
         except OSError:
             return {}
         found: dict[str, float] = {}

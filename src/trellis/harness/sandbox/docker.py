@@ -95,12 +95,14 @@ def docker_host(environ: Mapping[str, str] | None = None) -> str:
         return env["DOCKER_HOST"]
     config = Path(env.get("DOCKER_CONFIG") or Path.home() / ".docker")
     try:
-        context = env.get("DOCKER_CONTEXT") or json.loads((config / "config.json").read_text()).get(
-            "currentContext"
-        )
+        context = env.get("DOCKER_CONTEXT") or json.loads(
+            (config / "config.json").read_text(encoding="utf-8")
+        ).get("currentContext")
         if context and context != "default":
             digest = hashlib.sha256(context.encode()).hexdigest()
-            meta = json.loads((config / "contexts" / "meta" / digest / "meta.json").read_text())
+            meta = json.loads(
+                (config / "contexts" / "meta" / digest / "meta.json").read_text(encoding="utf-8")
+            )
             host = meta["Endpoints"]["docker"]["Host"]
             if isinstance(host, str) and host:
                 return host

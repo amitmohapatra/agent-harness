@@ -64,6 +64,10 @@ None is given:
 * `without=["code"]` on `h.wrap` (every run) or on a run — the agent's own switch, as Claude
   Code's `disallowed_tools` is its shell's;
 * where the deployment says `TRELLIS_HOST_EXECUTION=deny`;
+* where this machine has no POSIX shell (`sh` on `PATH`: Windows, unless Git for Windows'
+  `usr\bin` is on it): the harness reads the run's folder with `sh` commands, so none is
+  given, said once as a warning (`sandbox.NO_POSIX_SHELL`). Agents with a shell of their
+  own (Claude Code, Kimi Code, a `sandbox()` with a Docker daemon) keep it;
 * to an agent that brings its own: a Deep Agents backend that runs commands (a
   `LocalShellBackend`, a sandbox), LangChain's `shell`, an OpenAI `SandboxAgent`, code
   interpreter or shell tool, a `sandbox()` among its tools, or one a function adds

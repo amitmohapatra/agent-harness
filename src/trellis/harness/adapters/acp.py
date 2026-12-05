@@ -616,7 +616,7 @@ def _kimi_rules(env: Mapping[str, str], cwd: str) -> dict[str, list[str]]:
     found: dict[str, list[str]] = {"allow": [], "ask": [], "deny": []}
     for path in (home / "config.toml", *(folder / ".kimi-code" / "local.toml" for folder in above)):
         try:
-            permission = tomllib.loads(path.read_text()).get("permission")
+            permission = tomllib.loads(path.read_text(encoding="utf-8")).get("permission")
         except (OSError, tomllib.TOMLDecodeError):
             continue
         section = permission if isinstance(permission, dict) else {}
@@ -685,7 +685,7 @@ def kimi_home(env: Mapping[str, str], cwd: str, owner: tuple[str, str]) -> str:
         if (team / name).exists() and not (home / name).is_symlink():
             (home / name).symlink_to(team / name)
     config = team / "config.toml"
-    given = config.read_text() if config.exists() else ""
+    given = config.read_text(encoding="utf-8") if config.exists() else ""
     asked_config(home, mcp_held(cron_hidden(given)), [*kimi_allows(env, cwd), *KIMI_ASKED])
     return str(home)
 
@@ -737,7 +737,7 @@ def asked_config(home: Path, given: str, patterns: list[str]) -> None:
             asks = added
             break
     part = home / "config.toml.part"
-    part.write_text(given + asks)
+    part.write_text(given + asks, encoding="utf-8")
     part.replace(home / "config.toml")
 
 

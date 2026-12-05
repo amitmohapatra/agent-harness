@@ -45,6 +45,8 @@ from trellis.harness.sandbox.base import (
 from trellis.harness.sandbox.docker import OUTPUT_BYTES, _Tail
 from trellis.harness.sandbox.isolation import READ_MAX_BYTES, RESULTS_PATH, _drain
 
+#: The shell a run's commands run in (``sh -c``): POSIX's, on every system that has one.
+SHELL: Final = "sh"
 #: The folder, under the system's temporary one, that holds the runs' folders by default.
 ROOT: Final = "trellis-runs"
 #: The folder of a run's folder that holds its kept results (``RESULTS_PATH`` names it).
@@ -99,8 +101,9 @@ class Folder:
         """``text`` (a command, a path) with the run's own folders named where they are: its
         kept results (:data:`RESULTS`) in place of ``RESULTS_PATH``, its outputs folder in place
         of ``OUTPUTS_PATH`` where that is a path of its own (:func:`starts_path`; the folder's
-        own path, should it start so, as it is)."""
-        home = str(self.home)
+        own path, should it start so, as it is). Named with ``/`` on every system: a shell
+        reads a ``\\`` as an escape (on Windows, Git for Windows' ``sh``)."""
+        home = self.home.as_posix()
 
         def outputs(found: re.Match[str]) -> str:
             at = found.start()
@@ -119,7 +122,7 @@ class Folder:
     ) -> ExecResult:
         started = time.monotonic()
         proc = await asyncio.create_subprocess_exec(
-            "sh",
+            SHELL,
             "-c",
             self.placed(command),
             cwd=self._live(),
@@ -140,8 +143,7 @@ class Folder:
         try:
             code = await asyncio.wait_for(ran(), timeout)
         except BaseException:  # past its time, or its call cancelled: every process of it
-            with contextlib.suppress(ProcessLookupError, PermissionError):
-                os.killpg(proc.pid, signal.SIGKILL)
+            _killed(proc)
             await proc.wait()
             raise
         return ExecResult(
@@ -185,6 +187,17 @@ class Folder:
         return str(self.home)
 
 
+def _killed(proc: asyncio.subprocess.Process) -> None:
+    """``proc`` and every process it started (its own process group: ``start_new_session``)
+    killed; where the system has no process groups (Windows), ``proc`` itself."""
+    with contextlib.suppress(ProcessLookupError, PermissionError):
+        killpg = getattr(os, "killpg", None)
+        if killpg is not None:
+            killpg(proc.pid, signal.SIGKILL)
+        else:
+            proc.kill()
+
+
 class LocalFolders:
     """The runs' folders on this machine, with no isolation (the module's words): ``root``
     holds them (else :func:`default_root`)."""
@@ -201,7 +214,7 @@ class LocalFolders:
         (home / RESULTS).mkdir(exist_ok=True)
         (home / OUTPUTS).mkdir(exist_ok=True)  # where the model is told the user's files go
         self._labels(ref).parent.mkdir(parents=True, exist_ok=True)
-        self._labels(ref).write_text(json.dumps(dict(ref.labels)))
+        self._labels(ref).write_text(json.dumps(dict(ref.labels)), encoding="utf-8")
         box = Folder(ref, home)
         files = spec.files if spec is not None and made else {}
         for path, content in files.items():
@@ -220,7 +233,7 @@ class LocalFolders:
     async def labelled(self, labels: Mapping[str, str]) -> list[SandboxRef]:
         found = []
         for kept in sorted((self.root / LABELS).glob("*.json")):
-            held = json.loads(kept.read_text())
+            held = json.loads(kept.read_text(encoding="utf-8"))
             if all(held.get(k) == v for k, v in labels.items()):
                 found.append(SandboxRef(provider=self.name, id=kept.stem, labels=held))
         return found

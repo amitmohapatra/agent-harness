@@ -56,7 +56,7 @@ from collections.abc import Callable, Iterator, Mapping, Sequence
 from contextlib import contextmanager
 from dataclasses import dataclass
 from datetime import UTC, datetime
-from pathlib import Path, PurePosixPath
+from pathlib import Path, PurePosixPath, PureWindowsPath
 from typing import TYPE_CHECKING, Any, Final, Literal, Protocol, runtime_checkable
 
 import regex
@@ -283,9 +283,11 @@ def _described(text: str) -> str:
 
 
 def _relative(path: str) -> bool:
-    """Whether a skill's file path stays in its folder: relative, no ``..``."""
-    parts = PurePosixPath(path).parts
-    return bool(parts) and not path.startswith("/") and ".." not in parts
+    """Whether a skill's file path stays in its folder on every system: no root, drive or
+    share at its start, no ``..`` part, read at ``/`` and at ``\\`` alike (a path a source
+    serves can carry Windows' separator: ``..\\x`` leaves the folder there)."""
+    pure = PureWindowsPath(path)
+    return bool(pure.parts) and not pure.anchor and ".." not in pure.parts
 
 
 def valid_name(name: str) -> bool:

@@ -38,6 +38,9 @@ dependencies = [
   "duckdb>=2.0,<2.1",
   # `list_skills(pattern=)`: a regular expression stopped past its time (`skills.matching`)
   "regex>=2024.11.6",
+  # every IANA zone (schedules, a run's date line) where the system has no tz database:
+  # Windows, slim images; `zoneinfo` reads the system's first
+  "tzdata>=2024.1",
 ]
 
 [project.scripts]

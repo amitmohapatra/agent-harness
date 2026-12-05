@@ -21,11 +21,14 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
+import errno
 import hashlib
+import io
 import json
 import mimetypes
 import os
 import re
+import stat
 from collections.abc import AsyncIterator
 from datetime import datetime
 from pathlib import Path
@@ -85,14 +88,35 @@ def file_name(name: str) -> str:
     return name
 
 
+def unfollowed(path: str | Path) -> io.BufferedReader:
+    """The file at ``path`` itself, open to read its bytes — never where a link there leads.
+    ``O_NOFOLLOW`` where the system has it; where it has not (Windows), a link there is
+    refused, and so is a file put in its place between that check and the open (the file
+    opened must be the one checked). Always binary: ``os.open`` reads text on Windows
+    otherwise, its line ends changed. ``OSError`` when no file is there, or a link is."""
+    flags = os.O_RDONLY | getattr(os, "O_BINARY", 0)
+    nofollow = getattr(os, "O_NOFOLLOW", None)
+    if nofollow is not None:
+        return os.fdopen(os.open(path, flags | nofollow), "rb")
+    seen = os.lstat(path)
+    if stat.S_ISLNK(seen.st_mode):
+        raise OSError(errno.ELOOP, "a link, not a file", str(path))
+    handle = os.open(path, flags)
+    opened = os.fstat(handle)
+    if (opened.st_dev, opened.st_ino) != (seen.st_dev, seen.st_ino):
+        os.close(handle)
+        raise OSError(errno.ELOOP, "replaced while it was opened", str(path))
+    return os.fdopen(handle, "rb")
+
+
 def digest_of(path: Path) -> str | None:
-    """The SHA-256 of the file at ``path`` on this machine itself (no link there followed);
-    ``None`` when no file is there."""
+    """The SHA-256 of the file at ``path`` on this machine itself (no link there followed:
+    :func:`unfollowed`); ``None`` when no file is there."""
     try:
-        handle = os.open(path, os.O_RDONLY | os.O_NOFOLLOW)
+        opened = unfollowed(path)
     except OSError:
         return None
-    with os.fdopen(handle, "rb") as opened:
+    with opened:
         return hashlib.file_digest(opened, "sha256").hexdigest()
 
 

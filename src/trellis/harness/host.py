@@ -178,15 +178,22 @@ def _isolated(middleware: Any) -> bool:
 
 def _openai(target: Any, options: Mapping[str, Any]) -> list[HostShell]:
     """An OpenAI agent's: a local shell tool on it or on an agent it reaches, the SDK's
-    Unix-local sandbox in the run's ``run_config``."""
+    Unix-local sandbox in the run's ``run_config`` — where the SDK has one: on Windows it
+    refuses to import it (``ImportError``), so none can be in use there."""
     from agents import LocalShellTool, ShellTool
-    from agents.sandbox.sandboxes.unix_local import (
-        UnixLocalSandboxClient,
-        UnixLocalSandboxSession,
-        UnixLocalSandboxSessionState,
-    )
 
     from trellis.harness.adapters.openai_agents import reachable
+
+    try:
+        from agents.sandbox.sandboxes.unix_local import (
+            UnixLocalSandboxClient,
+            UnixLocalSandboxSession,
+            UnixLocalSandboxSessionState,
+        )
+    except ImportError:
+        unix_local: tuple[type, ...] = ()
+    else:
+        unix_local = (UnixLocalSandboxClient, UnixLocalSandboxSession, UnixLocalSandboxSessionState)
 
     shells: list[HostShell] = []
     for agent in reachable(target):
@@ -206,8 +213,7 @@ def _openai(target: Any, options: Mapping[str, Any]) -> list[HostShell]:
     # field the SDK does not have is the SDK's to refuse when the run is made)
     sandbox = _field(options.get("run_config"), "sandbox")
     held = [_field(sandbox, name) for name in ("client", "session", "session_state")]
-    local = (UnixLocalSandboxClient, UnixLocalSandboxSession, UnixLocalSandboxSessionState)
-    if any(isinstance(given, local) for given in held):
+    if unix_local and any(isinstance(given, unix_local) for given in held):
         shells.append(
             HostShell(
                 "the OpenAI Agents SDK's UnixLocalSandboxClient (no isolation)",

@@ -412,6 +412,33 @@ async def test_a_skill_never_lists_a_file_out_of_its_folder_and_claudes_plugin_i
     assert kept == other and plugin == {"type": "local", "path": ""} and plugin.skills is src
 
 
+@pytest.mark.parametrize(
+    "out",
+    [
+        "../../escape.md",
+        "..\\..\\escape.md",
+        "refs\\..\\..\\x.md",
+        "/etc/x",
+        "\\x.md",
+        "C:\\x.md",
+        "C:x.md",
+        "\\\\server\\share\\x.md",
+        "",
+        ".",
+    ],
+)
+async def test_a_skill_file_out_of_its_folder_on_any_system_is_never_listed(out: str) -> None:
+    """A source serves a skill's file paths: one that leaves the skill's folder on Windows (its
+    separator ``\\``, a drive, a share), not only on POSIX, is left out, so no adapter writes
+    it (``write_files``, a Claude plugin, Deep Agents' files)."""
+    store = SkillStore()
+    store.put(
+        "tone", "Be brief.", files={"words.md": "a", "refs/a.md": "b", "refs\\b.md": "c", out: "x"}
+    )
+    listed = (await combine(store).document("tone")).files
+    assert sorted(listed) == ["refs/a.md", "refs\\b.md", "words.md"]
+
+
 # --------------------------------------------------------------------------- no skills slot
 async def test_a_run_offered_the_skill_tools_is_told_its_skills_with_its_context() -> None:
     """The listing a framework's own skills slot puts before the model, said by the harness
