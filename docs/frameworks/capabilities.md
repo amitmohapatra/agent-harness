@@ -188,17 +188,32 @@ the harness sets whatever yours say. Its two expected failures are what step 1 f
 
 **Kimi** (`adapters/acp.py`):
 
-* `env`: `KIMI_DISABLE_CRON=1`, `KIMI_CODE_EXPERIMENTAL_TOWER=0` (its tower workers ask about
-  nothing, so nothing could be governed), `KIMI_CODE_NO_AUTO_UPDATE=1`,
-  `KIMI_DISABLE_TELEMETRY=1`; `HOME` and `KIMI_CODE_HOME`, the run's own home over your team's.
-* `config.toml`: `[tools] disabled` with its scheduling tools, `[mcp] toolTimeoutMs` (a call
-  waiting for a person is held), `ask` rules for the calls governance decides — each only where
-  yours says nothing of it.
-* ACP: the harness's MCP server beside yours; the client says it shows forms.
+* `env`, whatever yours says: `KIMI_DISABLE_CRON=1`, `KIMI_CODE_EXPERIMENTAL_TOWER=0` (its
+  tower workers ask about nothing, so nothing could be governed), `KIMI_CODE_NO_AUTO_UPDATE=1`,
+  `KIMI_DISABLE_TELEMETRY=1`. Where yours says nothing: `KIMI_CODE_AGENT_SWARM_MAX_CONCURRENCY`,
+  the harness's limit of child runs (Kimi's own default otherwise; not checked).
+  `KIMI_CODE_HOME`: the run's own home over your team's, linking your team's credentials,
+  skills, agents, plugins, `AGENTS.md` and `mcp.json`; `HOME` too with a sandbox.
+* `config.toml`: yours as it is, then `[tools] disabled` with its scheduling tools,
+  `[mcp] toolTimeoutMs` (a call waiting for a person is held) — each only where yours says
+  nothing of it — and `ask` rules for the calls governance decides.
+* A process a turn, the session resumed (Kimi's own `session/resume`): Kimi resumed so — alone
+  too — names `ReadMediaFile` among its sub-agents' tools in its `Agent` tool.
+* ACP: the harness's MCP server after yours (Kimi's `Agent` tool then names its tools among
+  its sub-agents'); the client says it shows forms.
 * Prompt blocks: the `outputs/` note (no sandbox of yours), the per-turn note, then the user's
-  words — **fix**: each block is stored as the user's words, so the notes pile up and outlast
-  Kimi's summarizing.
+  words as they are — **fix**: each block is stored as the user's words, so the notes pile up
+  and outlast Kimi's summarizing.
 * Skills: the run's skills in its skills folder.
+
+Checked by [test_native_kimi.py](../../tests/contract/test_native_kimi.py): Kimi Code itself,
+alone (an ACP client that allows what Kimi asks) and wrapped, for a team home with its own
+`AGENTS.md`, skill and `config.toml`, without and with its own environment and MCP server;
+what each turn's process, `initialize`, session and prompt are given, and every request of a
+turn of Kimi's `Bash` and two more compared, the alone run with the listed changes (its
+schedule tools off, resumed a turn at a time). Kimi adds its project's reminder as its scan
+ends — before the first request or after it — so its own reminders are compared as a set. Its
+two expected failures are what step 1 fixes.
 
 **OpenAI Agents** (`adapters/openai_agents.py`):
 
