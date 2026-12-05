@@ -3114,7 +3114,6 @@ _OVERFLOW_LIMIT: Final = re.compile(
 #: The window a model's server named when it refused a request, by model name: what is known
 #: of a model whose window no one else said (:meth:`FitWindow._learning`).
 _LEARNED: Final[LRU[str, int]] = LRU(64)
-_WORD: Final = re.compile(r"[a-z0-9]+")
 
 
 #: What says a line of the memory context states a rule (``FitWindow`` never trims it): a rule,
@@ -3317,11 +3316,11 @@ class FitWindow(AgentMiddleware):
 
     1. ``tools`` — the offered tools narrowed to the most relevant: those the run already used
        (and the graph's own state tools) always kept, then those the tool hints chose, then by
-       the words they share with the request, :data:`FIT_KEEP` of them at least besides; a
-       tool not kept is still offered by its signature while that fits (always, when the
-       hints chose it), and one held back altogether is named after the instructions, with
-       what finds one: memory's ``tool_search``, else the window's own (:data:`FINDER`,
-       offered on such a call only);
+       how much each is about the request (BM25: a term fewer tools hold counts more),
+       :data:`FIT_KEEP` of them at least besides; a tool not kept is still offered by its
+       signature while that fits (always, when the hints chose it), and one held back
+       altogether is named after the instructions, with what finds one: memory's
+       ``tool_search``, else the window's own (:data:`FINDER`, offered on such a call only);
     2. ``descriptions`` — the kept tools' descriptions compacted (the first sentence, no
        parameter descriptions);
     3. ``results`` — the longest results cut to their head and tail, each kept whole and its
@@ -3812,8 +3811,9 @@ def _narrowed(
     to call, and what finds a held tool, ``tool_search``), those an earlier call of the run
     kept whole (``before``: the same set call after call, so a prompt cache keeps its prefix;
     a tool an earlier call held back, ``held``, stays held unless the hints choose it; a tool
-    new to the request since is ranked as any other), those the tool hints chose, then by the
-    words they share with the user's latest message — and kept in that order while they fit
+    new to the request since is ranked as any other), those the tool hints chose, then by how
+    much each is about the user's latest message (:func:`_about`) — and kept in that order
+    while they fit
     what the messages leave, ``least`` of them at least besides those it must keep — which are
     set aside first by their first sentence (:func:`_compact`), and kept whole only where that
     leaves the others room. A tool the provider defers (:func:`_deferred`) is as it is.
@@ -3833,16 +3833,15 @@ def _narrowed(
     must = _must_keep(request, tools, runtime)
     hinted = set(runtime.fitting) if runtime is not None else set()
     asked = next((m.text for m in reversed(request.messages) if typed(m)), "")
-    words = set(_WORD.findall(asked.lower()))
+    source = tools if given is None else list(given)
+    about = _about(source, asked)
 
-    def rank(item: tuple[int, BaseTool | dict[str, Any]]) -> tuple[int, int, int]:
+    def rank(item: tuple[int, BaseTool | dict[str, Any]]) -> tuple[int, float, int]:
         n, tool = item
         name = _named(tool)
-        shared = len(words & set(_WORD.findall(f"{name} {_described(tool)}".lower())))
         tier = 0 if name in must else 1 if name in before else 2 if name in hinted else 3
-        return (tier, -shared, n)
+        return (tier, -about.get(name, 0.0), n)
 
-    source = tools if given is None else list(given)
     offered = [_named(t) for _, t in sorted(enumerate(source), key=rank) if not _deferred(t)]
     most = budget * FIT_HELD_SHARE
     aside, reserve = _naming_set_aside(offered, must, most)
@@ -3883,9 +3882,30 @@ def _narrowed(
     return _held_said(out, offered, most)
 
 
+def _text(tool: BaseTool | dict[str, Any], arguments: Iterable[str] | None = None) -> str:
+    """What a tool is matched to a task by: its name, its description and its arguments' names
+    (``_`` and ``-`` part words in each, :func:`skills.relevance`'s terms)."""
+    names = _properties(tool) if arguments is None else arguments
+    return f"{_named(tool)} {_described(tool)} {' '.join(names)}"
+
+
+def _about(tools: Sequence[BaseTool | dict[str, Any]], asked: str) -> dict[str, float]:
+    """How much each of ``tools`` is about ``asked`` (the user's latest message), by name:
+    :func:`skills.relevance` over each one's :func:`_text` — a term fewer of the tools hold
+    counts more, so the words every tool's description has ("the", "of", "a list of") count for
+    little, and a long description no more for its length; 0: no term shared. Counting the
+    words each shared, the everyday ones as much as the rarest, put 7 of the 23 tools the cost
+    suite's tasks need past the first 8 of 2,000 (one 745th); this puts all 23 in the first
+    6."""
+    if not asked.strip():
+        return {}
+    scores = relevance([_text(t) for t in tools], asked)
+    return {_named(t): score for t, score in zip(tools, scores, strict=True) if score > 0}
+
+
 def _found(tools: Sequence[BaseTool | dict[str, Any]], task: str) -> list[dict[str, Any]]:
-    """Of ``tools``, those that fit ``task`` — by :func:`skills.relevance` over each one's name,
-    description and argument names, its words apart — the best first, at most
+    """Of ``tools``, those that fit ``task`` — by :func:`skills.relevance` over each one's
+    :func:`_text` — the best first, at most
     :data:`FIT_FINDS`, each as a call reads it: its name, its first sentence and its arguments.
     A tool the provider defers or defines itself is the provider's to find; one sharing no term
     with the task is not found."""
@@ -3897,11 +3917,7 @@ def _found(tools: Sequence[BaseTool | dict[str, Any]], task: str) -> list[dict[s
         and _named(t) != TOOL_SEARCH
     ]
     argued = [list(_properties(t)) for t in among]
-    texts = [
-        re.sub(r"[-_]", " ", f"{_named(t)} {_described(t)} {' '.join(names)}")
-        for t, names in zip(among, argued, strict=True)
-    ]
-    scores = relevance(texts, task)
+    scores = relevance([_text(t, names) for t, names in zip(among, argued, strict=True)], task)
     best = sorted((n for n, s in enumerate(scores) if s > 0), key=lambda n: (-scores[n], n))
     return [
         {

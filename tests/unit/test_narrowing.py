@@ -211,3 +211,62 @@ async def test_a_large_tool_it_must_keep_does_not_crowd_out_the_tools_of_the_tas
     sent = offered(await fitted(6_000, request, runtime))
     assert set(sent) == {ours._named(t) for t in request.tools}  # nothing held back for it
     assert ours._described(sent["write_todos"]) == ours._described(ours._compact(todos))
+
+
+def shop(count: int) -> ModelRequest[Any]:
+    """A question about one tool among ``count`` that share only its everyday words with it."""
+
+    def run(item: str, page: int = 1) -> str:
+        return item
+
+    tools: list[Any] = [
+        StructuredTool.from_function(
+            func=run,
+            name=f"shop_page_{n:02d}",
+            description="Lists the items of the shop in the order the account of the user keeps "
+            "them, a page of the results at a time.",
+        )
+        for n in range(count)
+    ]
+    tools.append(
+        StructuredTool.from_function(
+            func=run, name="count_stock", description="Counts units on hand."
+        )
+    )
+    asked: list[Any] = [HumanMessage("How many units of the blue lamp are on hand in the shop?")]
+    return ModelRequest(
+        model=ScriptedChatModel(turns=[]),
+        messages=asked,
+        system_message=SystemMessage(content="You help."),
+        tools=tools,
+        tool_choice=None,
+        response_format=None,
+        state={"messages": asked},
+        runtime=None,  # type: ignore[arg-type]
+        model_settings={},
+    )
+
+
+@pytest.mark.parametrize("window", (2_000, 3_000))
+async def test_the_tool_a_question_is_about_is_ranked_first_not_those_sharing_its_common_words(
+    window: int,
+) -> None:
+    """Nothing chosen for the task, nothing used: the tools are ranked by what the question
+    says (BM25: a term fewer tools hold counts more, a long description no more for its length).
+    By the words a tool shares with it, each everyday one counting as much as the rarest, the
+    shop's sixty listings ("the", "of", "in", "shop": four words) came before the one tool that
+    counts units on hand (three), and the window held it back."""
+    request = shop(60)
+    out = await fitted(window, request, Run(used=set(), fitting=set()))
+    sent = offered(out)
+    assert len(sent) < len(request.tools)  # the window holds tools back
+    assert "count_stock" in sent and ours._described(sent["count_stock"]) == "Counts units on hand."
+
+
+def test_a_word_joined_by_underscores_is_its_words() -> None:
+    """A question naming ``stock_level`` asks for the words of ``stock level``, as a tool's
+    name is read — a term across the ``_`` matched nothing."""
+    from trellis.harness import skills
+
+    assert skills._terms("stock_level") == skills._terms("stock level")
+    assert skills._terms("list-project_resources") == skills._terms("list project resources")

@@ -32,6 +32,32 @@ the task's question taken as what is searched for (23 labels, from three domains
 the other tools do not share). Checked with scripted models only: whether a real model calls
 it is not measured yet.
 
+### Changed: `FitWindow` ranks the tools by what the question is about, not by the words it shares
+
+Past the tools a run must keep, the ones it used and the ones the tool hints chose,
+`FitWindow` ranked the tools by the number of words each shared with the user's latest
+message, each word counting as much as any other: "the", "of" and "a" as much as the rarest,
+so a long description full of everyday words came first. Over the cost suite's 2,000 tools,
+7 of the 23 tools its tasks need were ranked past the first 8 (one 745th), where a small
+window holds them back. Now it ranks them by BM25 over each tool's name, description and
+argument names (`skills.relevance`, which the window's own `tool_search` and `list_skills`
+rank with): a term fewer tools hold counts more, and a long description no more for its
+length. All 23 are in the first 6. A question's words joined by `_` or `-` are its words too
+(`stock_level` is `stock level`, as a tool's name is read), for `list_skills` and the
+window's `tool_search` as well. Measured with scripted models (free): over the tool-chain
+cases at 2,000 tools and 32,000 tokens, the cases where some call did not offer a tool the
+case needed went from 37 to 22 of 42 on `ReAct` and from 39 to 22 on Deep Agents. What is
+still held is mostly `find_product` and `find_store`, whose words a question about a named
+product or store never says; the window's `tool_search` finds them when the model says what
+it looks for (7 of 9 phrasings tried), not when it names only the item ("look up the coastal
+chino"); a real model's searches are not measured yet. Ranked against a
+case's first question, each tool the chain needs went from a median of 89th to 4th. It
+orders only what the room is filled with: the tools a run must keep and the hinted ones
+still come first (so memory on, the hints decide first), and a run's later calls keep the
+set its first narrowing chose, for the prompt cache. At 2,000 tools a narrowing's ranking
+takes some 40 to 44 ms on this machine, once per model call (the word count, done twice,
+took some 31 ms).
+
 ### Changed: memory's tool hints name the tools that fit; none is hidden
 
 With memory on, the tool hints narrowed what the model was offered: from 30 tools of the run's

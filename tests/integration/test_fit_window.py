@@ -1,5 +1,5 @@
 """``FitWindow``: a model call never fails because its request does not fit the window — the
-tools narrowed (the used ones kept, the hinted ones next, then by the words they share with the
+tools narrowed (the used ones kept, the hinted ones next, then by how much each is about the
 request), their descriptions compacted, older results cleared and cut, older turns left out —
 each only as far as needed, said on the run and counted; a request that fits is the same object;
 one whose user message alone cannot fit fails saying so."""

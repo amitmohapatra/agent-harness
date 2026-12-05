@@ -162,7 +162,7 @@ COUNT = "query_inventory_on_hand_count"
 def with_inventory() -> dict[str, Any]:
     """:func:`document` and two operations a question names no word of: one that finds an item
     by its label, and one that counts it by the id the first returns — named after the others
-    (tools sharing as few words with the question are ranked in their order)."""
+    (tools the question is no more about than another are ranked in their order)."""
     found = document()
 
     def operation(op: str, summary: str, param: str, described: str) -> dict[str, Any]:

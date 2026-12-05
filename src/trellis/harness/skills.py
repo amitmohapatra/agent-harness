@@ -309,10 +309,11 @@ def allowed(meta: Mapping[str, Any], scope: Scope) -> bool:
 @functools.lru_cache(maxsize=TERMS_KEPT)
 def _terms(text: str) -> tuple[str, ...]:
     """``text``'s terms for matching: each word's character trigrams (a word of three
-    characters or fewer whole), lowercased. No word list and no language's rules: a word's
-    other forms share most of its trigrams."""
+    characters or fewer whole), lowercased — a word is letters and digits, so ``_`` and ``-``
+    part words (``stock_level`` is ``stock level``, as a tool's name is read). No word list and
+    no language's rules: a word's other forms share most of its trigrams."""
     out: list[str] = []
-    for word in re.findall(r"\w+", text.lower()):
+    for word in re.findall(r"[^\W_]+", text.lower()):
         out.extend([word] if len(word) <= 3 else [word[i : i + 3] for i in range(len(word) - 2)])
     return tuple(out)
 
