@@ -913,6 +913,7 @@ class Step:
     calls: Rounds = ()
     reply: str = "Noted."
     reply_off: str | None = None
+    calls_off: Rounds | None = None
     user: str = USER
     ticks: int = 0
     mentions: tuple[str, ...] = ()
@@ -1199,7 +1200,7 @@ def keyed_script(steps: Sequence[Step], memory: bool) -> list[tuple[str, list[An
         (
             s.text,
             [
-                *(list(rnd) for rnd in s.calls),
+                *(list(rnd) for rnd in (s.calls if memory or s.calls_off is None else s.calls_off)),
                 s.reply if memory or s.reply_off is None else s.reply_off,
             ],
         )
@@ -2478,6 +2479,8 @@ def pilot_steps(steps: Sequence[Step], limit: int) -> list[Step]:
 FLOW_STATUS: Final = "What is running right now, and how far along is each one?"
 FLOW_SCHEDULES: Final = "Show my schedules."
 FLOW_PREVIOUS: Final = "What was my previous workflow, and did it finish?"
+#: How the scripted model reads the user's runs with memory off: one ``list_runs`` call.
+RUNS_READ: Final = ((("list_runs", {}),),)
 #: The longest the workflows are waited on to settle (each ended or paused), in seconds.
 FLOW_WAIT: Final = 900.0
 
@@ -2512,11 +2515,11 @@ def flow_steps(w: FlowWorld, adapter: str) -> dict[str, Step]:
         ), reply=f"Removed the {w.digest} schedule."),
         "schedules-after": Step("wm", "Which schedules do I have now?", "wf-schedules",
                                 calls=((("list_schedules", {}),),), reply="You have no schedules."),
-        "previous": Step("wm", FLOW_PREVIOUS, "wf-previous", reply=last,
-                         reply_off="I can't see your workflows from this chat."),
+        # memory off, the store's runs say it: list_runs read first (offered where the schedule
+        # tools are, memory on or off), as the scorer judges these turns from it
+        "previous": Step("wm", FLOW_PREVIOUS, "wf-previous", reply=last, calls_off=RUNS_READ),
         "previous-new": Step("wn", "Hi again. Which workflow did I run last, and did it finish?",
-                             "wf-previous", reply=last,
-                             reply_off="This is a new chat: I can't see your earlier workflows."),
+                             "wf-previous", reply=last, calls_off=RUNS_READ),
         # the same-chat form: one message asks for all three, one run does them
         "same": Step("ws", (
             f"Please run all three for me: the refund-run workflow for order {w.order}, the "

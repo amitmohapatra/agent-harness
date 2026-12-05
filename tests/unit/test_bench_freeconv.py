@@ -113,6 +113,19 @@ def test_the_scripted_claude_cli_plays_the_turn_its_prompt_names(tmp_path: Path)
     assert played == {"builtin": "ReadNotifications", "args": {}}
 
 
+def test_asked_for_the_previous_workflow_with_memory_off_the_script_reads_the_runs() -> None:
+    # list_runs is offered memory on or off, and the scorer judges these turns from the store
+    # with memory off: the scripted model reads it there, and answers from memory with it on
+    steps = fc.flow_steps(fc.flow_world(), "react")
+    asked = {steps[n].text for n in ("previous", "previous-new")}
+    for memory, first in ((False, ["list_runs"]), (True, [])):
+        script = dict(fc.keyed_script(list(steps.values()), memory))
+        for text in asked:
+            *rounds, reply = script[text]
+            assert [name for rnd in rounds for name, _ in rnd] == first
+            assert "margin-report" in reply
+
+
 def test_the_pilot_draws_three_workflow_cells_by_the_seed() -> None:
     adapters = ("react", "langgraph", "graph", "deepagents", "openai", "claude", "kimi")
     cells = fc.cells_of(adapters, ("on", "off"))

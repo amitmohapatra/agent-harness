@@ -1513,3 +1513,13 @@ offered); every fix with a test that failed first, scripted, no model call.
   turn that would. Open: the restock and margin tasks each got a turn of the chat's own that
   told their end; the refund, whose approval was answered in a turn, got none. The rows keep
   no times for the task's end or that turn's, so whether it ended during the turn is not known.
+- **Fault of the set, fixed (5 Dec, scripted run, memory off): the scripted model's "previous
+  workflow" turns did not read the store.** With memory off the scripted model answered "I
+  can't see your workflows from this chat" with no call, while `list_runs` is offered memory
+  on or off (where the schedule tools are) and the rule judges both turns from the store
+  (`freeconv_rules.from_store`), so both failed on ReAct and ReAct on Deep Agents ("does not
+  name margin-report"). The script and the rule were written together (af728e47); the
+  memory-off reply predates the store-based rule. Now the scripted model calls `list_runs`
+  first with memory off (`Step.calls_off`). What it was given, read in the kept requests:
+  newest started first, the margin report the last workflow started, `done`, its answer
+  holding its code. The harness was right; both turns pass.
