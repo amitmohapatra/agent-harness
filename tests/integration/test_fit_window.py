@@ -683,7 +683,7 @@ def test_what_is_said_after_instructions_given_as_blocks_is_set_apart() -> None:
     """Instructions given as content blocks (Deep Agents' on an Anthropic model: its caching
     middleware marks them) keep their blocks; a line the harness says after them is one more,
     set apart as Deep Agents sets apart a block it adds — a provider joins the blocks as they
-    are, so a bare one was glued to the line before it. So is a note after a question's."""
+    are, so a bare one was glued to the line before it."""
     blocks: list[Any] = [{"type": "text", "text": "You help.", "cache_control": {"type": "x"}}]
     given = request([HumanMessage("q")], [lc("a")]).override(
         system_message=SystemMessage(content=blocks)
@@ -692,9 +692,10 @@ def test_what_is_said_after_instructions_given_as_blocks_is_set_apart() -> None:
     assert held is not None and isinstance(held.content, list) and held.content[:1] == blocks
     line: Any = held.content[1]
     assert line["text"].startswith(f"\n\n{ours._HELD}"), held.content
-    assert ours.noted_after(blocks, "Stale.") == [*blocks, {"type": "text", "text": "\n\nStale."}]
-    assert ours.noted_after([], "Stale.") == [{"type": "text", "text": "Stale."}]
-    assert ours.noted_after("q", "Stale.") == "q\n\nStale."
+    assert ours.after(blocks, "Said.") == [*blocks, {"type": "text", "text": "\n\nSaid."}]
+    assert ours.after([], "Said.") == [{"type": "text", "text": "Said."}]
+    assert ours.after("q", "Said.") == "q\n\nSaid."
+    assert ours.after("", "Said.") == "Said."
 
 
 def test_the_readers_of_a_kept_result_stay_offered_when_the_tools_are_narrowed() -> None:

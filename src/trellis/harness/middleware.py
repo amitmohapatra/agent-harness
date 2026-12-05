@@ -1079,8 +1079,11 @@ def after(content: str | list[Any], text: str) -> str | list[Any]:
 
 
 def noted_after(content: str | list[Any], note: str) -> str | list[Any]:
-    """A question's ``content`` with the freshness ``note`` after it (:func:`after`)."""
-    return after(content, note)
+    """A question's ``content`` with the freshness ``note`` after its text: a part of its own
+    after its parts, or after its text."""
+    if isinstance(content, list):
+        return [*content, {"type": "text", "text": note}]
+    return f"{content}\n\n{note}"
 
 
 def _no_own_reader(request: ToolCallRequest) -> bool:
