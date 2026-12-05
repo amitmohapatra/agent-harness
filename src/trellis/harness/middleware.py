@@ -3372,21 +3372,10 @@ class FitWindow(AgentMiddleware):
             stated = self._budget(request, limit)
             assert stated is not None  # a window is known
             now = stated
-        lowered = now < budget
-        # fitted again by the server's count, once. A request sent over its budget knowingly
-        # (the tools offered whatever the room) or over a window the server now named says
-        # only its count; one that fit by the estimate says the estimate is short, at least a
-        # tenth. The model keeps it within FIT_RATIOS (an image the count gives 85 tokens, a
-        # provider some 1,600: 40 screenshots taught 18). A refusal that states no count (Deep
-        # Agents' own budget check after its summary) tightens this call only.
-        if real and counted:
-            observed = real / counted
-            learned = observed if lowered or counted > within else max(ratio * 1.1, observed)
-            if name:
-                low, high = FIT_RATIOS
-                _RATIOS[name] = min(high, max(low, learned))
-        else:
-            learned = ratio if lowered else ratio * 1.25
+        # fitted again by the server's count, once
+        learned = _refusal_taught(
+            name, ratio, real, counted, sent_over=counted > within, lowered=now < budget
+        )
         FITTED["refit"] += 1
         log.info("the model's server refused %s tokens: fitted again", real or "too many")
         return await handler(self._within(request, int(now / learned), refit=True)[0])
@@ -3573,6 +3562,27 @@ class FitWindow(AgentMiddleware):
         return request
 
 
+def _refusal_taught(
+    name: str | None, ratio: float, real: int, counted: int, *, sent_over: bool, lowered: bool
+) -> float:
+    """The server's tokens per counted token a refusal of a request of ``counted`` tokens teaches
+    (``real``: the count the server stated, 0: none), to fit the call again by. A request sent
+    over its budget knowingly (``sent_over``: the tools offered whatever the room) or over a
+    window the server has just named (``lowered``) says only its count; one that fit by the
+    estimate says the estimate is short, at least a tenth. A named model keeps it within
+    :data:`FIT_RATIOS` (an image the count gives 85 tokens, a provider some 1,600: 40
+    screenshots taught 18). A refusal that states no count (Deep Agents' own budget check after
+    its summary) tightens this call only."""
+    if not (real and counted):
+        return ratio if lowered else ratio * 1.25
+    observed = real / counted
+    learned = observed if lowered or sent_over else max(ratio * 1.1, observed)
+    if name:
+        low, high = FIT_RATIOS
+        _RATIOS[name] = min(high, max(low, learned))
+    return learned
+
+
 def _calibrated(name: str, counted: int, reply: Any) -> None:
     """The model's tokens per counted token, from what its reply says the request was
     (``usage_metadata``): the count is an estimate, over a tokenizer's count or under it; a
@@ -3701,10 +3711,7 @@ def _narrowed(
     if not tools:
         return request
     request = _unheld(request)  # an earlier narrowing's line: said anew, of what is held now
-    must = set(runtime.used) if runtime is not None else set()
-    must |= {*STATE_TOOLS, TOOL_SEARCH, *(SAVING if _saved(request.state) else ())}
-    # a provider's own tool (``provider_tools``): its definition is the provider's, not cut
-    must |= {_named(t) for t in tools if isinstance(t, dict) and _provider_own(t)}
+    must = _must_keep(request, tools, runtime)
     hinted = set(runtime.fitting) if runtime is not None else set()
     asked = next((m.text for m in reversed(request.messages) if typed(m)), "")
     words = set(_WORD.findall(asked.lower()))
@@ -3718,13 +3725,8 @@ def _narrowed(
 
     source = tools if given is None else list(given)
     offered = [_named(t) for _, t in sorted(enumerate(source), key=rank) if not _deferred(t)]
-    # what naming a held tool takes is set aside for each that could be, and given back by
-    # each that stays: the line is part of what must fit — of a share of the budget at most,
-    # past which no tool that stays gives any back (the line is as long as its share)
-    naming = {name: (len(name) + 2) / 4 for name in offered if name not in must}
     most = budget * FIT_HELD_SHARE
-    aside = naming if sum(naming.values()) <= most else {}
-    reserve = sum(aside.values()) if aside or not naming else most + _MORE_SIZE
+    aside, reserve = _naming_set_aside(offered, must, most)
     room = budget - _size(request.override(tools=[])) - (_HELD_SIZE + reserve)
     kept: dict[int, BaseTool | dict[str, Any]] = {
         n: tool for n, tool in enumerate(tools) if _deferred(tool)
@@ -3760,6 +3762,30 @@ def _narrowed(
         return incoming
     out = request.override(tools=[kept[n] for n in sorted(kept)])  # the offered order kept
     return _held_said(out, offered, most)
+
+
+def _must_keep(
+    request: ModelRequest[Any], tools: Sequence[BaseTool | dict[str, Any]], runtime: Runtime | None
+) -> set[str]:
+    """The tools a narrowing keeps whatever the room: the run's used ones, the graph's own state
+    tools, what finds a held tool (``tool_search``), :data:`SAVING` where a result is kept, and a
+    provider's own tool (``provider_tools``: its definition is the provider's, not cut)."""
+    must = set(runtime.used) if runtime is not None else set()
+    must |= {*STATE_TOOLS, TOOL_SEARCH, *(SAVING if _saved(request.state) else ())}
+    return must | {_named(t) for t in tools if isinstance(t, dict) and _provider_own(t)}
+
+
+def _naming_set_aside(
+    offered: Sequence[str], must: Collection[str], most: float
+) -> tuple[dict[str, float], float]:
+    """What naming a held tool takes, set aside for each tool of ``offered`` that could be held
+    and given back by each that stays (by name), and the room set aside for the line: the line
+    is part of what must fit — of ``most`` at most, past which no tool that stays gives any
+    back (the line is as long as its share, the rest counted)."""
+    naming = {name: (len(name) + 2) / 4 for name in offered if name not in must}
+    if sum(naming.values()) <= most:
+        return naming, sum(naming.values())
+    return {}, most + _MORE_SIZE
 
 
 def _provider_own(tool: dict[str, Any]) -> bool:
