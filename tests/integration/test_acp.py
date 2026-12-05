@@ -6,7 +6,9 @@ usage log and the sandbox included. ``tests/integration/test_kimi.py`` runs Kimi
 from __future__ import annotations
 
 import asyncio
+import dataclasses
 import json
+import os
 import sys
 import tomllib
 from pathlib import Path
@@ -1900,6 +1902,35 @@ async def test_framework_options_add_env_and_servers_and_replace_the_rest(
         )
     with pytest.raises(ConfigurationError, match="the command that starts it"):
         ACPAgent(command=())
+
+
+async def test_an_agent_named_alone_is_started_by_where_its_path_finds_it(
+    harness: Harness, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Windows starts a program named alone only as a ``.exe``, and npm installs Kimi Code's
+    ``kimi`` as ``kimi.cmd``: the harness starts the program by where the agent's ``PATH``
+    finds it (Windows simulated: a start refused unless its program is named with its folder)."""
+    folder = tmp_path / "bin"
+    folder.mkdir()
+    launcher = folder / "fake-kimi"
+    launcher.write_text(f'#!/bin/sh\nexec "{sys.executable}" "{FAKE}" "$@"\n')
+    launcher.chmod(0o755)
+    started: list[str] = []
+    spawn = asyncio.create_subprocess_exec
+
+    async def windows(program: str, *args: Any, **options: Any) -> Any:
+        started.append(program)
+        if not os.path.dirname(program):
+            raise FileNotFoundError(2, "The system cannot find the file specified", program)
+        return await spawn(program, *args, **options)
+
+    monkeypatch.setattr(asyncio, "create_subprocess_exec", windows)
+    target = fake(tmp_path, [{"text": "ok"}])
+    path = f"{folder}{os.pathsep}{os.environ.get('PATH', os.defpath)}"
+    target = dataclasses.replace(target, command=("fake-kimi",), env={**target.env, "PATH": path})
+    done = await harness.wrap(target, id="named").run("hi", user="u1")
+    assert done.status is RunStatus.SUCCESS and done.answer == "ok", done.error
+    assert str(launcher) in started and "fake-kimi" not in started
 
 
 async def test_the_teams_http_and_sse_servers_go_to_the_agent(

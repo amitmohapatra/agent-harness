@@ -23,6 +23,7 @@ from trellis.harness import sandbox as sandbox_module
 from trellis.harness.adapters.acp import kimi
 from trellis.harness.adapters.base import TOOLS_ATTRIBUTE
 from trellis.harness.sandbox import CODE, EXEC, NOT_GIVEN, SandboxSource
+from trellis.harness.sandbox import backend as backend_module
 from trellis.harness.sandbox.backend import NO_CODE, CodeBackend
 from trellis.harness.sandbox.local import LocalFolders
 
@@ -133,6 +134,38 @@ async def test_reacts_command_is_run_by_deep_agents_own_local_shell(
     assert cwd.startswith(str(folders.root)) and inherited
     assert sent == command.replace("/large_tool_results", f"{cwd}/.results")
     assert any("42" in r for r in results(model))
+    assert [(a["command"], a["exit_code"]) for a in audits] == [(command, 0)]
+
+
+async def test_on_windows_reacts_command_runs_in_the_folders_sh(
+    harness: Harness, folders: LocalFolders, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Deep Agents' ``LocalShellBackend`` runs ``cmd.exe`` on Windows, where the model is told
+    ``sh -c`` and its paths are named for ``sh``: there the command runs in the folder's ``sh``
+    (Windows simulated: ``LIBRARY_SHELL`` off) — a kept result named where it is, told what the
+    user gets of what it wrote, audited as every command is."""
+    from deepagents.backends import LocalShellBackend
+
+    def cmd_exe(self: Any, command: str, *, timeout: int | None = None) -> Any:
+        raise AssertionError("cmd.exe: not the shell the model was told")
+
+    monkeypatch.setattr(LocalShellBackend, "execute", cmd_exe)
+    monkeypatch.setattr(backend_module, "LIBRARY_SHELL", False)
+    audits: list[dict[str, Any]] = []
+    monkeypatch.setattr(
+        "trellis.harness.sandbox.base.telemetry.command",
+        lambda record, where=None: audits.append(dict(record)),
+    )
+    command = "echo $((6 * 7)); echo 6,7 > outputs/pair.csv; ls /large_tool_results"
+    model = ScriptedChatModel(turns=[("execute", {"command": command}), "42"])
+    done = await harness.wrap(ReAct("You analyse data.", model), id="analyst").run(
+        "multiply", user="ada"
+    )
+    assert done.status is RunStatus.SUCCESS, done.error
+    assert offered(model)["execute"] == CODE
+    [result] = results(model)
+    assert "42" in result and "for the user: pair.csv" in result
+    assert "No such file" not in result and "Exit code" not in result
     assert [(a["command"], a["exit_code"]) for a in audits] == [(command, 0)]
 
 

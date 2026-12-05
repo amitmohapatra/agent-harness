@@ -70,6 +70,7 @@ command="kimi", reads=())`:
 | `mode` | Kimi's session mode for a session the run starts: `"default"` or `"plan"`. `"auto"` and `"yolo"` are refused: they approve on their own, and governance would see no call. Whatever is given, every session is set to ask ([below](#the-session-mode)) |
 | `sandbox` | `sandbox()`: Kimi's `Bash` and file writes go to the run's sandbox (below). Without one Kimi's shell runs on this machine as the service's user, **without the harness's isolation**; `TRELLIS_HOST_EXECUTION=deny` refuses it at `h.wrap` ([governance.md](../governance.md#commands-on-the-host)) |
 | `reads` | folders besides `cwd` the run may read (its shell's commands run unasked either way: [who decides what](#who-decides-what)) |
+| `command` | the program that starts Kimi Code (`kimi`): named alone, it is started by where the agent's `PATH` finds it — on Windows npm installs it as `kimi.cmd`, which Windows starts by its full path only |
 
 ## What is automatic
 

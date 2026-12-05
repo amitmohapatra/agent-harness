@@ -82,6 +82,24 @@ yet, so these are fixed and simulated, not run there.
   `..\..\x`, which stays in its folder by `/` and leaves it on Windows, where its files are
   written for Claude Code and Deep Agents. Paths are now read at `/` and `\` alike, and a
   drive or share at the start is refused.
+- **Kimi Code started by its name.** Windows starts a program named alone only as a `.exe`,
+  and npm installs Kimi Code's `kimi` as `kimi.cmd`: every Kimi run failed there, the file
+  not found. The program is now started by where the agent's `PATH` finds it
+  (`acp.launchable`), the file a POSIX system starts by that name.
+- **Names Windows keeps for its devices.** A file named `nul.csv`, `con`, `Aux.txt`, `com1`,
+  `lpt9.log` (any case, whatever follows a dot), or ending in a dot, passed the file-name
+  check: on Windows it went to a device, or was renamed. Such a name is now refused on every
+  system, saying why, and a path's part of that form (a tenant, user or conversation id) is
+  its digest. This changes Linux too: a file kept earlier under an id of that form (`aux`,
+  `j.r.`) is no longer found by it.
+- **`ReAct`'s `execute` on Windows** ran in `cmd.exe` (Deep Agents' `LocalShellBackend`
+  there), while the model is told `sh -c` and its paths are named for `sh`: `ls`, `cat`,
+  `$((...))` failed. On Windows the command now runs in the run's folder's `sh`, the one the
+  harness reads that folder with (no `execute` is offered without one); elsewhere Deep Agents'
+  own shell, as before. A command past its time there is said as any sandbox's is.
+- **Python's programs folder** is `Scripts` on Windows, not `bin`: the shell policy now
+  counts the folder Python's own scheme names among the system's (before, a program there
+  was asked about: more questions, nothing run unasked).
 
 ### Added: with memory off, the window's own `tool_search` finds the tools it held back
 

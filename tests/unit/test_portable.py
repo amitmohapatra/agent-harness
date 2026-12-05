@@ -1,7 +1,8 @@
 """The harness as a library on any system: what macOS and Windows lack or do otherwise, each
 simulated here on Linux (CI runs Linux only) — no ``O_NOFOLLOW``, no process groups, no load
 average, no ``AF_UNIX``, no ``sh``, no system time-zone database, an OpenAI SDK module that
-refuses to import, text read in a locale's encoding, a temporary folder behind a link."""
+refuses to import, text read in a locale's encoding, a temporary folder behind a link, names
+Windows keeps for its devices, a program found only by its extension, Python's ``Scripts``."""
 
 from __future__ import annotations
 
@@ -9,6 +10,7 @@ import ast
 import hashlib
 import logging
 import os
+import subprocess
 import sys
 import time
 import tomllib
@@ -20,8 +22,10 @@ from typing import Any
 
 import pytest
 
+from trellis.contracts import ToolError
 from trellis.harness import files, host
 from trellis.harness import sandbox as sandbox_module
+from trellis.harness.adapters import acp
 from trellis.harness.admission import Machine
 from trellis.harness.sandbox.base import SandboxRef
 from trellis.harness.sandbox.local import LocalFolders
@@ -150,6 +154,67 @@ async def test_a_temporary_folder_behind_a_link_works_as_its_target(tmp_path: Pa
     assert files.digest_of(linked / "trellis-runs" / "trellis-mac" / "outputs" / "r.csv") == (
         hashlib.sha256(kept.read_bytes()).hexdigest()
     )
+
+
+# ------------------------------------------------------------------ names Windows keeps
+@pytest.mark.parametrize(
+    "name", ["con", "CON.txt", "nul.tar.gz", "Aux.csv", "com1.xlsx", "com0", "lpt9.log", "report."]
+)
+def test_a_windows_device_or_a_name_ending_in_a_dot_is_no_file_name_and_a_part_of_it_digested(
+    name: str,
+) -> None:
+    """Windows writes ``nul.txt`` to its null device and keeps ``report.`` as ``report``: such
+    a name is refused (the model reads why), and a path's part so named (a user's id) is its
+    digest - the same on every system, so a store moved between them reads the same."""
+    with pytest.raises(ToolError, match="every system keeps"):
+        files.file_name(name)
+    assert files.part(name) == hashlib.sha256(name.encode()).hexdigest()[:32]
+
+
+def test_a_name_that_only_starts_like_a_device_is_kept_as_it_is() -> None:
+    for name in ("console.txt", "nullable.csv", "com10.log", "auxiliary", "con-report.xlsx", "lpt"):
+        assert files.file_name(name) == name
+        assert files.part(name) == name
+
+
+# ------------------------------------------------------------------ programs
+def test_an_agents_program_named_alone_is_named_where_its_path_finds_it(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Windows starts a program named alone only as a ``.exe`` (npm installs Kimi Code's
+    ``kimi`` as ``kimi.cmd``): the harness names it by where the agent's ``PATH`` finds it."""
+    folder = tmp_path / "bin"
+    folder.mkdir()
+    program = folder / "agent"
+    program.write_text("#!/bin/sh\n", encoding="utf-8")
+    program.chmod(0o755)
+    env = {"PATH": str(folder)}
+    assert acp.launchable(("agent", "acp"), env) == (str(program), "acp")
+    # named with its folder, or found nowhere: as it is (its start says why it fails)
+    assert acp.launchable(("./agent", "acp"), env) == ("./agent", "acp")
+    assert acp.launchable(("none", "acp"), env) == ("none", "acp")
+    # no PATH of its own: this process's, as the ACP SDK starts it
+    monkeypatch.setenv("PATH", str(folder))
+    assert acp.launchable(("agent",), {}) == (str(program),)
+    assert acp.missing(acp.KIMI, {}) is not None  # no ripgrep in that folder: said
+
+
+def test_pythons_own_programs_are_trusted_where_its_scheme_keeps_them() -> None:
+    """A Python keeps its programs in ``bin`` on POSIX, ``Scripts`` on Windows: the shell's
+    trusted folders hold the folder its scheme names (Windows' scheme, ``nt``, simulated)."""
+    code = (
+        "import os, sys, sysconfig\n"
+        "real = sysconfig.get_path\n"
+        "sysconfig.get_path = lambda name, scheme=None, vars=None, expand=True: "
+        "real(name, 'nt', vars, expand)\n"
+        "from trellis.harness.governance import shell\n"
+        "print(os.path.join(sys.prefix, 'Scripts') in shell.SYSTEM)\n"
+    )
+    env = {**os.environ, "PYTHONPATH": str(SRC.parent)}
+    said = subprocess.run(
+        [sys.executable, "-c", code], env=env, capture_output=True, text=True, check=True
+    )
+    assert said.stdout.strip() == "True", said.stderr
 
 
 # ------------------------------------------------------------------ Docker, OpenAI

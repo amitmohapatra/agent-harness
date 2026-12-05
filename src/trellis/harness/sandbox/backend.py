@@ -28,6 +28,7 @@ from __future__ import annotations
 import asyncio
 import math
 import shlex
+import sys
 import time
 from collections.abc import Awaitable, Callable
 from typing import Any, Final
@@ -68,6 +69,12 @@ WRITE_FILE: Final = "write_file"
 ASYNC_ONLY: Final = "the sandbox backend runs in a harness run's graph, asynchronously (ainvoke)"
 #: What a command on :class:`CodeBackend` answers in a run with no shell (never offered there).
 NO_CODE: Final = "Error: this run has no shell (without=['code'], or switched off)."
+#: Whether the run's own folder runs a model's command with Deep Agents' ``LocalShellBackend``:
+#: not on Windows, where that library's shell is ``cmd.exe``. There the harness reads the
+#: folder with ``sh`` and offers no command without one (``sandbox.default_sandbox``), tells
+#: the model ``sh -c`` (``sandbox.CODE``) and names its paths for ``sh`` (``Folder.placed``):
+#: the command runs in that ``sh`` too (``LocalFolders.exec``).
+LIBRARY_SHELL: Final = sys.platform != "win32"
 
 
 class SandboxBackend(BaseSandbox):
@@ -238,7 +245,8 @@ class CodeBackend(JournalBackend, SandboxBackendProtocol):
     and Deep Agents' ``execute`` a command in the run's working folder — the one the harness
     gives the run's agent by itself (``Agent.code``, ``sandbox.code_of``), made at its first
     command and told what the user gets of the files it wrote —, run there by Deep Agents' own
-    ``LocalShellBackend`` (:func:`_own_shell`): the library's shell from end to end. Where the
+    ``LocalShellBackend`` (:func:`_own_shell`): the library's shell from end to end — on
+    Windows, the folder's ``sh`` (:data:`LIBRARY_SHELL`). Where the
     deployment switched commands off, ``execute`` is not offered (:class:`CodeCard`); a call
     there all the same answers :data:`NO_CODE`."""
 
@@ -266,11 +274,12 @@ class CodeBackend(JournalBackend, SandboxBackendProtocol):
             return ExecuteResponse(output=NO_CODE, exit_code=126)
         box = await code.opened(runtime, changes=True)
         await code.seen(runtime, box)
-        if isinstance(box, Folder):  # the harness's own default: the library's own shell
+        if isinstance(box, Folder) and LIBRARY_SHELL:  # the harness's default: the library's
             await code.with_results(runtime, box)  # the results the run keeps, there too
             bounds = [s for s in (timeout, code.call_timeout, runtime.remaining()) if s is not None]
             ran = await _own_shell(box, command, min(bounds))
-        else:  # a sandbox given as the default (a test's, a deployment's later): its own way
+        else:  # a sandbox given as the default (a test's, a deployment's later), or the run's
+            # folder on Windows (its ``sh``: :data:`LIBRARY_SHELL`): the sandbox's own way
             ran = await SandboxBackend(code, call_timeout=code.call_timeout).aexecute(
                 command, timeout=timeout
             )

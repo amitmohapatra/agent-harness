@@ -771,13 +771,31 @@ KIMI: Final = Profile(
 )
 
 
+def agent_path(env: Mapping[str, str]) -> str:
+    """The ``PATH`` the agent's process gets: ``env``'s, else this process's (the ACP SDK
+    starts it with this process's ``PATH`` under ``env``), else the system's default."""
+    return env["PATH"] if "PATH" in env else os.environ.get("PATH", os.defpath)
+
+
+def launchable(command: Sequence[str], env: Mapping[str, str]) -> tuple[str, ...]:
+    """``command`` with its program named where the agent's ``PATH`` (in ``env``) finds it. A
+    program named alone is found on that ``PATH`` by POSIX systems, but Windows finds it only
+    as a ``.exe`` — and npm installs an agent's command as a ``.cmd`` (Kimi Code's ``kimi``):
+    named by where it is, it starts everywhere, the file a POSIX system would start. A program
+    named with its folder, or found nowhere, as it is (its start then says why it failed)."""
+    program, *rest = command
+    if os.path.dirname(program):
+        return tuple(command)
+    return (shutil.which(program, path=agent_path(env)) or program, *rest)
+
+
 def missing(profile: Profile | None, env: Mapping[str, str]) -> str | None:
     """What ``profile``'s agent needs on its ``PATH`` (in ``env``) and lacks, said with how to
     install it; ``None`` when nothing is missing."""
     lacking = [
         f"{program}: {how}"
         for program, how in (profile.needs if profile is not None else {}).items()
-        if shutil.which(program, path=env.get("PATH", os.defpath)) is None
+        if shutil.which(program, path=agent_path(env)) is None
     ]
     if not lacking:
         return None
@@ -1261,7 +1279,7 @@ class ACPAdapter(Keeps):
         def spawned(client: Any) -> Any:
             return _spawned(
                 client,
-                *target.command,
+                *launchable(target.command, env),
                 env=env,
                 cwd=started.cwd,
                 transport_kwargs={"limit": _buffer_limit()},

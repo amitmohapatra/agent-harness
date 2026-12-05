@@ -35,6 +35,7 @@ import re
 import shlex
 import shutil
 import sys
+import sysconfig
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import Path
@@ -120,11 +121,13 @@ _VALUED: Final[Mapping[str, re.Pattern[str]]] = {
     "sed": re.compile(r"-[nEr]*e"),
 }
 #: Where the system keeps its programs, and this Python its own: a program is trusted there.
+#: Python's are where its scheme says (``bin`` on POSIX, ``Scripts`` on Windows).
 SYSTEM: Final = frozenset(
     {"/bin", "/sbin", "/usr/bin", "/usr/sbin", "/usr/local/bin", "/opt/homebrew/bin"}
     | {
         os.path.dirname(sys.executable),
         *(os.path.join(p, "bin") for p in (sys.prefix, sys.base_prefix)),
+        *(sysconfig.get_path("scripts", vars={"base": p}) for p in (sys.prefix, sys.base_prefix)),
     }
 )
 #: The variables that put a folder on Python's path, or run a file as it starts.

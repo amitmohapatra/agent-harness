@@ -48,6 +48,18 @@ PART_CHARS: Final = 120
 SAFE: Final = re.compile(r"[A-Za-z0-9][A-Za-z0-9_.@=-]*")
 #: The event a stored file is announced with on the run's stream.
 EVENT: Final = "file"
+#: The names Windows keeps for its devices, in any case and whatever follows a dot (``nul.txt``
+#: is the device too): a file or folder so named is never made there.
+DEVICES: Final = frozenset(
+    {"con", "prn", "aux", "nul", *(f"{d}{n}" for d in ("com", "lpt") for n in range(10))}
+)
+
+
+def portable(text: str) -> bool:
+    """Whether ``text``, safe as a path's part, names the same file on every system: not a
+    Windows device (:data:`DEVICES`), and no dot at its end (Windows drops it: ``a.`` would be
+    the file ``a``)."""
+    return text.split(".", 1)[0].lower() not in DEVICES and not text.endswith(".")
 
 
 class StoredFile(BaseModel):
@@ -69,20 +81,27 @@ class StoredFile(BaseModel):
 
 
 def part(text: str) -> str:
-    """One part of a stored file's path: ``text`` as it is when it is short and safe, else its
-    digest (so no part can climb out of its scope)."""
-    if len(text) <= PART_CHARS and SAFE.fullmatch(text) and ".." not in text:
+    """One part of a stored file's path: ``text`` as it is when it is short and safe, on every
+    system (:func:`portable`), else its digest (so no part can climb out of its scope)."""
+    if len(text) <= PART_CHARS and SAFE.fullmatch(text) and ".." not in text and portable(text):
         return text
     return hashlib.sha256(text.encode()).hexdigest()[:32]
 
 
 def file_name(name: str) -> str:
-    """``name`` checked as a stored file's name: one safe path part, refused otherwise (the
-    model reads why)."""
+    """``name`` checked as a stored file's name: one safe path part, the same file on every
+    system (:func:`portable`), refused otherwise (the model reads why)."""
     if len(name) > PART_CHARS or not SAFE.fullmatch(name) or ".." in name:
         raise ToolError(
             f"{name!r} is not a file name: use letters, digits, '.', '_' and '-' (at most "
             f"{PART_CHARS}), e.g. sales-2026.xlsx",
+            source="tools",
+        )
+    if not portable(name):
+        raise ToolError(
+            f"{name!r} is not a file name every system keeps: no dot at its end, and not a name "
+            "Windows keeps for a device (con, prn, aux, nul, com0-com9, lpt0-lpt9, whatever "
+            "follows a dot), e.g. sales-2026.xlsx",
             source="tools",
         )
     return name
