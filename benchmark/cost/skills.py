@@ -9,9 +9,9 @@ agent, edited and deleted while runs go on) given once, on ``h.wrap(skills=)``, 
 docs/skills.md says: the harness puts them in the framework's own skills mechanism (a Deep
 Agent built with ``deep_agent()``, Claude's plugin, Kimi's skills folder) or gives the run
 ``list_skills``/``load_skill`` (``ReAct``, ``create_agent``, a graph binding the harness's
-tools, a plain OpenAI ``Agent``). ``--crowd N`` adds N other teams' skills. Memory is an
-in-process memory service (``tests.support.memory``), as the asking
-set's. Categories:
+tools, a plain OpenAI ``Agent``). ``--crowd N`` adds N other teams' skills. Memory is off:
+nothing of memory reaches the model, and the skill store's tenant is the harness's local one.
+Categories:
 
 * ``pick`` — the right skill among ten alike (three about stock, three about suppliers, two
   about reorders): named, not named, a near miss; and two questions no skill is for (none
@@ -50,7 +50,6 @@ from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from typing import Any, Final
 
-from tests.support.memory import FakeMemoryService
 from tests.support.skills import SkillStore
 
 from benchmark.cost import approvals, asking, prices
@@ -1064,10 +1063,14 @@ async def run_case(
     given on ``h.wrap``. ``crowd_of``: that many skills for other teams' work (:func:`crowd`)
     beside the case's."""
     RAN.clear()
-    service = FakeMemoryService(context_text="", shown=[])
     # Claude Code and Kimi Code run in work folders of this machine: allowed for the suite
     config = Settings.from_env().model_copy(
-        update={"runs_url": None, "otlp_endpoint": None, "host_execution": "allow"}
+        update={
+            "runs_url": None,
+            "memory_url": None,
+            "otlp_endpoint": None,
+            "host_execution": "allow",
+        }
     )
     spend = cx.Spend(prices.price_of(model) if isinstance(model, str) else None, None)
     on_langchain = adapter in runner.LANGCHAIN_ADAPTERS
@@ -1078,7 +1081,7 @@ async def run_case(
     users = {name: f"sk-{tag}-{case.id}-{name}" for name in owners}
     chat = Chat(now=datetime.now(UTC), zone=case.zone)
     started = time.monotonic()
-    async with Harness(config=config, memory=service.client(), gateway=False) as h:
+    async with Harness(config=config, gateway=False) as h:
         shelf = Shelf(tenant=await h._tenant(None), agent=agent_id, users=users)
         for skill in (*case.skills, *crowd(crowd_of)):
             shelf.add(skill)
