@@ -205,19 +205,27 @@ is a failure. **Fix** marks an addition that changes the framework's own behavio
   working folder.
 * Without `middleware()` — **fix**: no harness tool at all today.
 
+## Recorded for the per-turn note
+
+* Claude with no system prompt of yours sends its own one-line prompt; a fixed note given as the
+  system prompt arrives as one more block beside it, nothing of Claude's own changed (R).
+* Claude, a resumed session: a changed `append` does not reach the next turn; the session's
+  first prompt is sent again (`snapshot` on by default; with `snapshot=False` the new one is
+  sent) (R). A note that changes per turn has no place in Claude's system prompt.
+* Kimi: an `AGENTS.md` in its home is in the system prompt of a new session, and the same text
+  stays in it on a resume in another process (after the file changed) and on a fork; it is
+  never added to the user's messages (R). Kimi's own fixed channel.
+* "No tool calls" on Claude and Kimi: the earlier-turns list is made from the run's journal
+  (`chats.ran`, `Journal.trajectory`), which holds only the calls the harness runs; Claude's
+  and Kimi's own tools run inside them and are never on it, so a turn that ran Kimi's `Bash`
+  (a call Kimi asks about) reads "no tool calls" (R).
+
 ## Open checks
 
 Each is recorded before the code that rests on it changes:
 
-* Claude with no system prompt of yours: where a note told once goes.
-* Claude, a resumed session: whether a changed system prompt reaches the next turn
-  (`snapshot`).
-* Kimi: whether an `AGENTS.md` in the run's home reaches the system prompt of a new and of a
-  resumed session (a fixed channel of Kimi's own).
 * What Claude's and Kimi's summarizing keep of a note told once.
 * Where Claude's and Kimi's saved result files live, and whether a conversation's later turn on
   another worker can read them.
 * Kimi's date and ours: which one the model reads.
-* "No tool calls" in "This conversation" on Claude and Kimi for a turn that used their own
-  tools.
 * Kimi's goal mode: turns Kimi starts itself report nothing over ACP.
