@@ -38,8 +38,11 @@ def test_a_result_within_the_limit_is_read_as_it_is(journal: Journal) -> None:
 def test_outside_a_run_nothing_is_cut_or_kept() -> None:
     assert readable("x" * (MAX_CHARS + 1)) == "x" * (MAX_CHARS + 1)
     assert not kept()
-    assert read_file("/large_tool_results/abc") == query.GONE.format(path="/large_tool_results/abc")
-    assert read_file("/elsewhere") == "Error: File '/elsewhere' not found"
+    # a path no run of the conversation held: never kept here, and no tool to call again
+    for path in ("/large_tool_results/abc", "/elsewhere", "/stock-report-1.csv"):
+        said = read_file(path)
+        assert said == query.NOT_KEPT.format(path=path)
+        assert said.startswith(f"Error: File '{path}' not found: ") and "again" not in said
 
 
 def test_a_large_result_is_kept_and_previewed_by_its_head_and_tail(journal: Journal) -> None:
@@ -150,7 +153,7 @@ def test_outside_a_run_nothing_is_kept_and_no_code_runs() -> None:
 async def test_outside_a_run_a_readers_answer_is_recorded_nowhere() -> None:
     """A reader answered outside a run (no stream, trajectory or memory to record it on)."""
     [_, _, _, answer] = results.READERS[0]
-    assert await answer({"file_path": "/elsewhere"}) == "Error: File '/elsewhere' not found"
+    assert await answer({"file_path": "/elsewhere"}) == query.NOT_KEPT.format(path="/elsewhere")
 
 
 @pytest.mark.parametrize(

@@ -499,7 +499,7 @@ def read_file(
     if text is None and runtime is not None:
         text = query.saved(runtime).get(path)
     if text is None:
-        return query.not_found(path)
+        return query.not_found(path, runtime)
     return page(text, path, offset, limit)
 
 

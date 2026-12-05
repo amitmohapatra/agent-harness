@@ -26,7 +26,7 @@ from trellis.harness.history import Said, Speaker
 from trellis.harness.journal import Journal, content_key
 from trellis.harness.middleware import RunCheckpointer
 from trellis.harness.runs import KEEP_FINISHED, LocalArtifacts, LocalRuns
-from trellis.harness.tools import results
+from trellis.harness.tools import query, results
 from trellis.runs import PayloadTooLargeError
 
 ROWS = 6000
@@ -170,6 +170,23 @@ async def test_it_is_kept_as_long_as_the_run_that_kept_it_is(finished: int, told
     turns = ("list the stock", "thanks", "how many are low?")
     await restarted(runs, target, *((asked, "ada", "t1") for asked in turns))
     assert told in said(model), said(model)[-400:]
+
+
+async def test_a_result_whose_run_is_forgotten_is_said_gone_with_the_tool_that_returned_it() -> (
+    None
+):
+    """The run store let go of the run that kept it: the turn that reads its path is told it is
+    not kept any more and which tool returned it, which runs again if called; another
+    conversation's path (``ada`` in ``t2``) was never this one's: no tool to call again."""
+    model = ScriptedChat([("stock_list", {}), "saved", "fine", *FOLLOW_UP, *FOLLOW_UP])
+    target, runs = ReAct(system_prompt="s", model=model), LocalRuns(keep_finished=1)
+    turns = ("list the stock", "thanks", "how many are low?")
+    await restarted(runs, target, *((asked, "ada", "t1") for asked in turns))
+    told = said(model)
+    assert query.GONE.format(path=PATH, tool="stock_list") in told, told[-600:]
+    await restarted(runs, target, ("how many are low?", "ada", "t2"))
+    told = said(model)
+    assert query.NOT_KEPT.format(path=PATH) in told and "again" not in told[-400:], told[-600:]
 
 
 async def test_a_run_that_kept_nothing_ending_after_the_turn_hides_nothing() -> None:

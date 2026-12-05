@@ -17,6 +17,20 @@ as judged, and a turn resumed after a question reads as it did. **Code that call
 `schedule_task` itself** (`agent.tools.call`) for a user who has schedules calls
 `list_schedules` first.
 
+### Fixed: reading a path the conversation never kept no longer says to call its tool again
+
+`read_file` or `query_result` on a path no result of the conversation is at answered as if
+the result had been kept and lost: "it is not a result this conversation keeps here … Call
+the tool that returned it again". In a Haiku round Claude read an export's file name with the
+harness's `read_file`, was told that, and offered the user a second export (a write, asked
+again) instead of opening the file it had with the app's own tool. Now only a result the
+conversation did hold, whose run the run store let go of, says it is no longer kept, naming
+the tool that returned it and that, called again, it runs again. Any other path (a guess, a
+file another tool made, another conversation's result) says it is not a result this
+conversation keeps, what is kept here, and that a file another tool made is read with that
+tool's own tools. Every adapter whose large results the harness keeps (`ReAct`, a
+`create_agent` graph with `middleware()`, OpenAI Agents, Claude, Kimi).
+
 ### Fixed: three schedule mistakes the Haiku rounds showed, on every adapter
 
 - **A daily schedule read as two dates.** `schedule_task` and `list_schedules` said a

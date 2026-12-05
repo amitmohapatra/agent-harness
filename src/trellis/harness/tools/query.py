@@ -374,23 +374,39 @@ def not_rows(path: str, what: str) -> str:
     return NOT_ROWS.format(path=path, what=what, how=how)
 
 
-#: Where a large result is kept (``tools.results.PREFIX``), and what a path there that no run
-#: keeps reads as: a result saved in a turn this process no longer keeps.
+#: Where a large result is kept (``tools.results.PREFIX``).
 KEPT_PREFIX: Final = "/large_tool_results/"
-GONE: Final = (
-    "Error: File '{path}' not found: it is not a result this conversation keeps here (a result "
-    "is kept for a conversation's later turns while the run that saved it is kept). Call the "
-    "tool that returned it again."
+#: What a path the conversation does not hold reads as (:func:`not_found`): what is kept here,
+#: and that another tool's file is read with that tool's own tools. Never to call a tool again:
+#: told "call the tool that returned it again" of a file name an export gave, guessed as a kept
+#: result's path, a model offered to export again (a second file) rather than open the one it
+#: had (Claude, advfile-02).
+NOT_KEPT: Final = (
+    "Error: File '{path}' not found: it is not a result this conversation keeps. A large tool "
+    f"result is kept at the path its tool's message gave (under {KEPT_PREFIX}) while the run "
+    "that saved it is kept; a file another tool made is read with that tool's own tools."
 )
+#: What a result the conversation held by reference reads as once the run store let go of its
+#: run or its artifact (``Runtime.results_gone``, :func:`load`): no longer kept, the tool that
+#: returned it named, and that calling it runs it again.
+GONE: Final = (
+    "Error: File '{path}' not found: it is not a result this conversation keeps any more (a "
+    "result is kept for a conversation's later turns while the run that saved it is kept). "
+    "{tool}, called again, runs again and returns what it returns now."
+)
+#: :data:`GONE`'s tool when its reference did not say which.
+GONE_TOOL: Final = "The tool that returned it"
 
 
-def not_found(path: str) -> str:
-    """What reading or querying ``path``, which nothing keeps, answers."""
-    return (
-        GONE.format(path=path)
-        if path.startswith(KEPT_PREFIX)
-        else f"Error: File '{path}' not found"
-    )
+def not_found(path: str, runtime: Any = None) -> str:
+    """What reading or querying ``path``, which nothing keeps, answers in ``runtime``'s run: a
+    result its conversation held by reference and the run store let go of
+    (``Runtime.results_gone``) is no longer kept (:data:`GONE`); any other path was never kept
+    here (:data:`NOT_KEPT`): a guess, another tool's file, another conversation's result."""
+    gone: Mapping[str, str | None] = getattr(runtime, "results_gone", None) or {}
+    if path in gone:
+        return GONE.format(path=path, tool=gone[path] or GONE_TOOL)
+    return NOT_KEPT.format(path=path)
 
 
 #: The results a Deep Agents graph saved in its state (each at its own path,
@@ -461,7 +477,8 @@ async def load(runtime: Any, path: str | None = None) -> None:
     read from its artifact only while the run that kept it is a turn of this conversation
     (``conversation.of_this``: the same tenant, user and chat), as the run store keeps that
     run and its artifacts: one whose run is gone or another's, or whose artifact the store let
-    go of, is dropped — no later turn is handed it — and reads as not kept (:data:`GONE`)."""
+    go of, is dropped — no later turn is handed it — and reads as no longer kept, naming the
+    tool that returned it (:data:`GONE`)."""
     if runtime is None:
         return
     refs = runtime.replay.journal.result_refs
@@ -470,7 +487,7 @@ async def load(runtime: Any, path: str | None = None) -> None:
     texts = await asyncio.gather(*(_read_back(runtime, refs[p]) for p in wanted))
     for kept, text in zip(wanted, texts, strict=True):
         if text is None:
-            del refs[kept]
+            runtime.results_gone[kept] = refs.pop(kept).tool
         else:
             runtime.earlier_results[kept] = text
 
@@ -746,7 +763,7 @@ def loadable(
         if text is None:
             text = kept.get(path)
         if text is None or runtime is None:
-            return not_found(path)
+            return not_found(path, runtime)
         what = document(text) if isinstance(text, str) else None
         if what is not None and what != MARKUP:
             return f"Error: {not_rows(path, what)}"

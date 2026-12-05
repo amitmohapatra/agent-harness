@@ -270,8 +270,12 @@ agent-runs: a run's artifacts for their retention, 7 days by default); a chat ha
 newest results as far as 64 million characters, what one query loads. The process that saved
 them also keeps them per conversation, up to 64 million characters for the agent, the least
 recently used conversation forgotten first, so a later turn there reads them without the run
-store. A path no longer kept reads `Error: File '…' not found: it is not a result this
-conversation keeps here … Call the tool that returned it again.`
+store. A path the conversation held whose run the store let go of reads `Error: File '…' not
+found: it is not a result this conversation keeps any more …`, naming the tool that returned it
+and that, called again, it runs again; any other path (a guess, a file another tool made,
+another conversation's result) reads that it is not a result this conversation keeps, what is
+kept here, and that another tool's file is read with that tool's own tools — never to call a
+tool again.
 
 ### Counting, summing, ranking over a large result
 

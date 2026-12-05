@@ -136,7 +136,7 @@ def test_a_wrong_call_is_said(journal: Journal) -> None:
     unknown = asyncio.run(query.query({"sql": "SELECT 1", "where": "x"}))
     assert "unknown argument(s): where" in unknown  # no argument of its own: said
     missing = asyncio.run(query.query({"file_path": "/x", "sql": "SELECT 1"}))
-    assert missing == "Error: File '/x' not found"
+    assert missing == query.NOT_KEPT.format(path="/x")
     given = asyncio.run(
         query.query({"file_path": "x", "sql": "SELECT count(*) AS n FROM result"}, "a\nb")
     )
@@ -156,7 +156,7 @@ def test_a_query_names_at_most_8_past_results(journal: Journal) -> None:
 
 def test_outside_a_run_nothing_is_read() -> None:
     said = asyncio.run(query.query({"file_path": "/x", "sql": "SELECT 1"}, "a,b\n1,2"))
-    assert said == "Error: File '/x' not found"
+    assert said == query.NOT_KEPT.format(path="/x")
 
 
 #: The kind a column's ``typeof`` names.
@@ -553,7 +553,7 @@ def test_a_mark_the_graph_wrote_back_or_saved_is_never_read_as_the_result(
         found = asyncio.run(middleware._kept_read(run, request))  # type: ignore[arg-type]
         assert found is not None
         kept = path in journal.results
-        wanted = f"{count},{total}" if kept else query.GONE.format(path=path)
+        wanted = f"{count},{total}" if kept else query.NOT_KEPT.format(path=path)
         assert found.text.splitlines()[-1] == wanted.splitlines()[-1], found.text
 
 

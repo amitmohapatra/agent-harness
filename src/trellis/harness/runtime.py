@@ -300,6 +300,10 @@ class Runtime:
     #: the results the conversation's earlier turns saved in this process, by path
     #: (``Agent.results``): read and queried as the run's own (``tools.query.saved``)
     earlier_results: dict[str, str] = field(default_factory=dict)
+    #: the results the conversation held by reference whose run, or artifact, the run store
+    #: let go of as this run read them (``tools.query.load``), by path: the tool that returned
+    #: each (``None``: not said), so a read of one says it is gone and what returned it
+    results_gone: dict[str, str | None] = field(default_factory=dict)
     #: the graph state the run's conversation carries from turn to turn
     #: (``adapters.langgraph.CARRIED``): what its last turn ended with (``Agent.results`` in
     #: this process, the file store anywhere: ``pipeline``), then what the attempt's graph
