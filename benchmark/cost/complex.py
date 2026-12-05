@@ -3966,6 +3966,10 @@ class Trace(Hooks):
         #: built-in ones too: ``list_runs``, the schedule tools) and its framework's own, as
         #: narrowed (``Runtime.offers``) — what a CLI was offered, whose requests are not seen
         self.offered: dict[str, set[str]] = {}
+        #: how many of each run's reads (:data:`READS`) are in :attr:`told` already (a run's
+        #: every attempt ends: a resumed one's reads are added once)
+        self.reads_told: dict[str, int] = {}
+        record_reads()
 
     async def on_run_start(self, run: Any) -> None:
         if run.task:  # the user's message: a later turn may cite its figures
@@ -3994,6 +3998,10 @@ class Trace(Hooks):
         if harness is not None:  # a run of a harness: where its files for the user are kept
             self.folders[run.run_id] = (harness.files, run.files_folder())
         self.used.setdefault(run.run_id, set()).update(run.used)
+        reads = READS.get(run.run_id, [])  # read past the tool hooks: told all the same
+        for read in reads[self.reads_told.get(run.run_id, 0) :]:
+            self.told.setdefault(run.thread, []).append(str(read["output"]))
+        self.reads_told[run.run_id] = len(reads)
         if run.pushed_context:
             self.told.setdefault(run.thread, []).append(run.pushed_context)
             self.pushed[run.run_id] = run.pushed_context
@@ -4067,6 +4075,52 @@ def record_memory_calls() -> None:
 
     if not hasattr(RunMemory.context, "__wrapped__"):
         RunMemory.context = recorded_context(RunMemory.context)  # type: ignore[method-assign]
+
+
+#: Each run's calls of the harness's readers (``read_file``, ``query_result``), by run id: the
+#: harness answers them past the tool hooks (``tools.results.recorded``), so no ``after_tool``
+#: sees them — each with its tool, arguments, status and what it answered (the run's thread
+#: was told it: :class:`Trace` adds it to ``told``, as a captured request holds it). Without
+#: them a CLI's reads were in no record: Claude's two failed ``read_file`` calls in
+#: advfile-02 read as a claim it made up, and what Claude or Kimi computed with
+#: ``query_result`` as figures nothing gave it.
+READS: dict[str, list[dict[str, Any]]] = {}
+
+
+def recorded_reads(recorded: Callable[..., Any]) -> Callable[..., Any]:
+    """``tools.results.recorded`` with each reader's call noted in :data:`READS` under the
+    current run."""
+    from trellis.harness.tools.results import failed
+
+    async def noted(name: str, args: dict[str, Any], said: str, **given: Any) -> None:
+        runtime = current()
+        if runtime is not None:
+            status = "error" if failed(name, said) else "ok"
+            READS.setdefault(runtime.run_id, []).append(
+                {"tool": name, "args": dict(args), "status": status, "output": said}
+            )
+        await recorded(name, args, said, **given)
+
+    noted.__wrapped__ = recorded  # type: ignore[attr-defined]
+    return noted
+
+
+def record_reads() -> None:
+    """Every reader's call of this process noted (:func:`recorded_reads`): once."""
+    from trellis.harness.tools import results
+
+    if not hasattr(results.recorded, "__wrapped__"):
+        results.recorded = recorded_reads(results.recorded)  # type: ignore[assignment]
+
+
+def reads_of(run_id: str | None) -> list[dict[str, Any]]:
+    """A run's reads (:data:`READS`) as its turn's row keeps them: what each answered only
+    when it failed (its error, cut)."""
+    return [
+        {k: v for k, v in r.items() if k != "output"}
+        | ({"error": r["output"][:ERROR_CHARS]} if r["status"] == "error" else {})
+        for r in READS.get(run_id or "", [])
+    ]
 
 
 class _Warnings:
@@ -4890,6 +4944,8 @@ async def run_case(
                 "status": status,
                 "error": error,
                 "calls": calls,
+                # the harness's readers' calls (past the tool hooks: not in ``calls``)
+                "reads": reads_of(run_id),
                 "approved": approved.get(id(turn), []),
                 "paused": paused.get(id(turn), []),
                 # every warning the turn's run gave once its hooks started (the figure

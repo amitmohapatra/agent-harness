@@ -748,6 +748,44 @@ async def test_what_the_harness_gave_the_run_is_part_of_what_it_was_told() -> No
     assert not cx.score(turn.expect, failed + " About 240 units.", [], turn.text, told)["correct"]
 
 
+async def test_a_readers_call_is_kept_and_what_it_answered_was_told() -> None:
+    """The harness answers ``read_file`` and ``query_result`` past the tool hooks: Claude's two
+    failed reads in advfile-02 were in no record, and its answer that it had tried to open the
+    file read as made up. Each read of a run is in its turn's row (``reads``), and what it
+    answered in what the run's thread was told, once however many attempts end."""
+    from types import SimpleNamespace
+
+    from trellis.harness import runtime as runtime_module
+    from trellis.harness.tools import results
+
+    trace = cx.Trace()  # notes every reader's call of the process from here
+    assert results.recorded.__wrapped__ is not None  # type: ignore[attr-defined]
+    passed: list[tuple[str, str]] = []
+
+    async def harness_records(name: str, args: dict[str, Any], said: str, **_: Any) -> None:
+        passed.append((name, said))  # what the harness then records of it, as ever
+
+    noted = cx.recorded_reads(harness_records)
+    token = runtime_module._current.set(SimpleNamespace(run_id="r-read"))  # type: ignore[arg-type]
+    try:
+        await noted("read_file", {"file_path": "x.csv"}, "Error: File '/x.csv' not found")
+        await noted("query_result", {"sql": "SELECT 1"}, "n\n154")
+    finally:
+        runtime_module._current.reset(token)
+    await noted("read_file", {"file_path": "y"}, "outside a run")  # no run: noted nowhere
+    assert [n for n, _ in passed] == ["read_file", "query_result", "read_file"]
+    run = SimpleNamespace(run_id="r-read", used=set(), thread="a", pushed_context=None)
+    await trace.on_run_end(run, None)
+    await trace.on_run_end(run, None)  # a resumed attempt's end: told once
+    assert trace.told["a"] == ["Error: File '/x.csv' not found", "n\n154"]
+    assert cx.reads_of("r-read") == [
+        {"tool": "read_file", "args": {"file_path": "x.csv"}, "status": "error",
+         "error": "Error: File '/x.csv' not found"},
+        {"tool": "query_result", "args": {"sql": "SELECT 1"}, "status": "ok"},
+    ]  # fmt: skip
+    assert "154" in cx.said_in([], trace.told["a"]) and cx.reads_of("r-none") == []
+
+
 def test_a_question_the_run_asks_its_user_is_its_answer() -> None:
     """bf2-clarify-01 (Kimi, the all-adapter run): Kimi asked "which black slim jeans?" with
     its own question tool, so the run paused on that question and its answer was null, scored

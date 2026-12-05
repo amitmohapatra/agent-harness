@@ -14,6 +14,14 @@ need; every method does nothing by default.
 | `on_error(stage, error)` | a run that failed or ran out of time (`"run"`), a model call that failed (`"model"`), a tool call that failed or timed out (`"tool"`) | observe (what it raises is logged) |
 | `on_output(item) -> item` (synchronous) | what leaves for the user: the answer `agent.run`, `agent.resume` and `RunHandle.result` return, every event of `agent.stream`, `agent.events` and AG-UI | return another item: what the user is sent ([below](#mask-what-the-ui-sees)) |
 
+**The harness's readers.** `read_file` and `query_result` on what the run keeps (a large
+result, a file kept for the user) are answered by the harness itself, not passed to these
+hooks: a large result they read was kept after your `after_tool` hooks (a value they masked
+stays masked), and a file kept for the user is what made it (a query's `save_as`, a sandbox's
+`outputs/`). Each call still appears on the run's stream, in its steps (what its
+conversation's later turns are told), in memory's record and in metrics: an audit trail that
+must list them reads the stream's tool events.
+
 **When.** For custom logic a rule cannot express. **When a call needs a person is never a
 hook's**: approval rules live in one place, the tool catalog — a tool's `risk` and its
 `approve_when` (`amount > 100`), set by an administrator or a deploy script, read by every
