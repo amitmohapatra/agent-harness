@@ -4,19 +4,27 @@ harness adds to each request").
 
 Claude Code itself — the CLI the SDK bundles — runs the same options alone (the SDK's own
 ``ClaudeSDKClient``) and wrapped (``h.wrap``), against a stand-in endpoint
-(``tests.support.claude_endpoint``). Two things are compared:
+(``tests.support.claude_endpoint``), for two teams: one that gives nothing of its own beyond
+its text, and one that gives its own of every option the harness adds to (:class:`Team`: an
+environment variable, hooks, an MCP server, settings, a disallowed tool, ``can_use_tool``).
+Two things are compared:
 
-* the options the SDK hands the CLI (:func:`seen`): a field, environment variable, setting or
-  disallowed tool the harness changes must be on the allow-list below, which mirrors the doc's;
-* the requests the CLI then sends its model: with the allow-list's own changes made to the
-  alone run too (Claude's auto memory off, the tools the harness turns off), the wrapped
-  run's system prompt is the alone run's with the ``outputs/`` note after the team's text, its
-  tools are the same tools, word for word, and the conversation it stores is the alone run's
-  with the harness's per-turn notes added — nothing of Claude's own moved or removed.
+* the options the SDK hands the CLI on every turn (:func:`seen`): a field, environment
+  variable, setting or disallowed tool the harness changes must be on the allow-list below,
+  which mirrors the doc's, and everything of the team's is kept (one setting is the
+  harness's whatever the team says: :data:`FORCED_SETTINGS`);
+* the requests the CLI then sends its model, over a turn of tool calls (Claude's ``Bash``, its
+  ``ToolSearch``, the team's MCP tool) and two more: with the allow-list's own changes made
+  to the alone run too (Claude's auto memory off, the tools the harness turns off, a
+  ``can_use_tool`` — which makes Claude offer its plan tools), the wrapped run's system prompt
+  is the alone run's with the ``outputs/`` note after the team's text, its tools are the same
+  tools word for word, the team's hooks see the same calls, and the conversation it stores
+  is the alone run's with the harness's per-turn notes added (and its tools in Claude's list
+  of deferred ones) — nothing of Claude's own or the team's moved or removed.
 
 Two tests mark what step 1 (send only what is new) fixes, red until then: a line of the
-per-turn note is stored once, not again each turn; and a turn whose calls were Claude's own
-(its ``Bash``) is not said to have had none.
+per-turn note — its heading too — is stored once, a later turn's note saying only what is
+new; and a turn whose calls were Claude's own (its ``Bash``) is not said to have had none.
 """
 
 from __future__ import annotations
@@ -30,8 +38,16 @@ from pathlib import Path
 from typing import Any
 
 import pytest
-from claude_agent_sdk import ClaudeAgentOptions, ClaudeSDKClient, PermissionResultAllow
+from claude_agent_sdk import (
+    ClaudeAgentOptions,
+    ClaudeSDKClient,
+    HookMatcher,
+    PermissionResultAllow,
+    create_sdk_mcp_server,
+    tool,
+)
 from claude_agent_sdk._internal.transport.subprocess_cli import SubprocessCLITransport
+from mcp.types import ToolAnnotations
 
 from tests.support.claude_endpoint import (
     CLAUDE_BIN,
@@ -81,11 +97,13 @@ ADDED_ENV = frozenset({
     AUTO_MEMORY_OFF,  # Claude's own memory folder is one worker's
     "MAX_MCP_OUTPUT_TOKENS",  # step 2 takes it away: Claude's own limit and file first
 })  # fmt: skip
-#: The settings the harness may add.
+#: The settings the harness may add, and the one it sets whatever the team's say: every run on
+#: a worker is that one OS user's, so another Claude session's messages are refused.
 ADDED_SETTINGS = frozenset({
-    "crossSessionInbound",  # other Claude sessions' messages refused
+    "crossSessionInbound",
     "cleanupPeriodDays",  # the worker's copy of a transcript kept a bounded number of days
 })  # fmt: skip
+FORCED_SETTINGS = {"crossSessionInbound": "refuse"}
 #: The tools the harness may turn off.
 TURNED_OFF = frozenset({
     "CronCreate", "CronDelete", "CronList", "ScheduleWakeup", "RemoteTrigger",  # outlive the query
@@ -106,10 +124,83 @@ def project(tmp: Path) -> Path:
     return root
 
 
-def options(endpoint: ClaudeEndpoint, cwd: Path, **more: Any) -> ClaudeAgentOptions:
+TEAM_NOTE = "Prices are in pounds."
+
+
+@tool(
+    "price",
+    "The price of an item in the shop.",
+    {"item": str},
+    annotations=ToolAnnotations(read_only_hint=True),
+)
+async def price(args: dict[str, Any]) -> dict[str, Any]:
+    return {"content": [{"type": "text", "text": f"{args['item']}: 3.50"}]}
+
+
+#: The team's MCP server: one, as a team's options hold one.
+SHOP = create_sdk_mcp_server("shop", tools=[price])
+
+
+async def allow(tool: str, given: dict[str, Any], context: Any) -> PermissionResultAllow:
+    """A ``can_use_tool`` that lets every call run."""
+    return PermissionResultAllow()
+
+
+class Team:
+    """A team's own of every option the harness adds to, and the calls its own hook saw."""
+
+    def __init__(self) -> None:
+        self.calls: list[str] = []
+
+    def options(self) -> dict[str, Any]:
+        async def note(given: Any, tool_use_id: str | None, hook: Any) -> Any:
+            return {
+                "hookSpecificOutput": {
+                    "hookEventName": "UserPromptSubmit",
+                    "additionalContext": TEAM_NOTE,
+                }
+            }
+
+        async def watch(given: Any, tool_use_id: str | None, hook: Any) -> Any:
+            self.calls.append(given["tool_name"])
+            return {}
+
+        settings = {
+            "permissions": {"deny": ["Bash(rm:*)"]},
+            "cleanupPeriodDays": 30,
+            "crossSessionInbound": "accept",
+        }
+        return {
+            "env": {"SHOP_REGION": "uk", "MAX_MCP_OUTPUT_TOKENS": "90000"},
+            "hooks": {
+                "UserPromptSubmit": [HookMatcher(hooks=[note])],
+                "PreToolUse": [HookMatcher(hooks=[watch])],
+            },
+            "mcp_servers": {"shop": SHOP},
+            "settings": json.dumps(settings),
+            "disallowed_tools": ["WebSearch"],
+            "can_use_tool": allow,
+        }
+
+
+#: The calls of the turn compared: Claude's own, then (a team with an MCP server) its tool
+#: search and the team's tool.
+CALLS = [("Bash", {"command": "ls"})]
+TEAM_CALLS = [
+    *CALLS,
+    ("ToolSearch", {"query": "select:mcp__shop__price"}),
+    ("mcp__shop__price", {"item": "tea"}),
+]
+
+
+def options(
+    endpoint: ClaudeEndpoint, cwd: Path, team: Team | None, **more: Any
+) -> ClaudeAgentOptions:
     """The team's options: Claude Code's preset with their text, their project's settings
-    (Claude Code's own folder is the test's home, :func:`isolated`)."""
-    env = {**endpoint.env(), **more.pop("env", {})}
+    (Claude Code's own folder is the test's home, :func:`isolated`), and ``team``'s own; then
+    ``more`` (an ``env`` added to theirs)."""
+    own = team.options() if team is not None else {}
+    env = {**endpoint.env(), **own.pop("env", {}), **more.pop("env", {})}
     return ClaudeAgentOptions(
         cli_path=CLAUDE_BIN,
         system_prompt={"type": "preset", "preset": "claude_code", "append": SYSTEM},
@@ -117,7 +208,7 @@ def options(endpoint: ClaudeEndpoint, cwd: Path, **more: Any) -> ClaudeAgentOpti
         env=env,
         cwd=str(cwd),
         setting_sources=["project"],
-        **more,
+        **{**own, **more},
     )
 
 
@@ -135,9 +226,11 @@ def seen(monkeypatch: pytest.MonkeyPatch) -> Iterator[list[ClaudeAgentOptions]]:
     yield kept
 
 
-async def alone(endpoint: ClaudeEndpoint, cwd: Path, turns: tuple[str, ...], **more: Any) -> None:
+async def alone(
+    endpoint: ClaudeEndpoint, cwd: Path, turns: tuple[str, ...], team: Team | None, **more: Any
+) -> None:
     """Claude Code run by the SDK alone: one session, a query per turn."""
-    async with ClaudeSDKClient(options=options(endpoint, cwd, **more)) as client:
+    async with ClaudeSDKClient(options=options(endpoint, cwd, team, **more)) as client:
         for said in turns:
             await client.query(said)
             async for _ in client.receive_response():
@@ -145,10 +238,14 @@ async def alone(endpoint: ClaudeEndpoint, cwd: Path, turns: tuple[str, ...], **m
 
 
 async def wrapped(
-    harness: Harness, endpoint: ClaudeEndpoint, cwd: Path, turns: tuple[str, ...]
+    harness: Harness,
+    endpoint: ClaudeEndpoint,
+    cwd: Path,
+    turns: tuple[str, ...],
+    team: Team | None = None,
 ) -> list[Any]:
     """The same options wrapped: a run per turn, one conversation."""
-    agent = harness.wrap(options(endpoint, cwd), id="store")
+    agent = harness.wrap(options(endpoint, cwd, team), id="store")
     return [await agent.run(said, user="ada", thread="t1") for said in turns]
 
 
@@ -176,7 +273,7 @@ def claudes_own(body: dict[str, Any], notes: list[str]) -> list[dict[str, Any]]:
     after Claude's environment message on the first turn), and its own server's tools in Claude's
     list of the tools it defers. A text or message left empty is dropped, and the cache marks
     left out (Claude Code marks the last message: with a note added, the note)."""
-    marks = [f"{HOOK_CONTEXT} {note}" for note in notes]
+    marks = sorted((f"{HOOK_CONTEXT} {note}" for note in notes), key=len, reverse=True)
     ours = f"mcp__{SERVER}__"
 
     def cut(text: str) -> str:
@@ -211,12 +308,6 @@ def notes_given(monkeypatch: pytest.MonkeyPatch) -> Iterator[list[str]]:
     yield given
 
 
-async def allow(tool: str, given: dict[str, Any], context: Any) -> PermissionResultAllow:
-    """A team's own ``can_use_tool`` that lets every call run (Claude Code offers its plan tools
-    only to a client that answers its questions, as the harness does)."""
-    return PermissionResultAllow()
-
-
 def told(body: dict[str, Any], notes: list[str]) -> dict[str, int]:
     """How many times each line of the per-turn notes the harness gave (``notes``) is in
     ``body``'s stored conversation."""
@@ -235,52 +326,84 @@ def plain(value: Any, root: Path) -> str:
     return re.sub(r'"cache_control": \{[^}]*\}(, )?', "", text)
 
 
+@pytest.mark.parametrize("own", [False, True], ids=["bare", "team"])
 async def test_options_change_only_listed(
-    harness: Harness, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    harness: Harness, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, own: bool
 ) -> None:
-    """Every option the harness changes is on the allow-list, and of those, only by adding."""
+    """On every turn, each option the harness changes is on the allow-list, and everything of
+    the team's is kept: its environment, settings (but :data:`FORCED_SETTINGS`), disallowed
+    tools first, hooks first, MCP servers."""
     with isolated(monkeypatch, tmp_path), seen(monkeypatch) as kept, ClaudeEndpoint() as endpoint:
         cwd = project(tmp_path)
-        await alone(endpoint, cwd, TURNS[:1])
-        await wrapped(harness, endpoint, cwd, TURNS[:1])
-    mine, theirs = kept[0], kept[1]
+        await alone(endpoint, cwd, TURNS[:1], Team() if own else None)
+        await wrapped(harness, endpoint, cwd, TURNS[:2], Team() if own else None)
+    mine, sent = kept[0], kept[1:]
     assert isinstance(mine.system_prompt, dict)
+    assert sent
 
-    assert changed(mine, theirs) <= CHANGED_FIELDS
-    assert set(theirs.env) - set(mine.env) <= ADDED_ENV
-    assert {k: theirs.env[k] for k in mine.env} == mine.env
-    assert set(settings_of(theirs)) - set(settings_of(mine)) <= ADDED_SETTINGS
-    assert set(theirs.disallowed_tools) - set(mine.disallowed_tools) <= TURNED_OFF
-    assert theirs.system_prompt == {**mine.system_prompt, "append": f"{SYSTEM}\n\n{DELIVERS_HERE}"}
+    for theirs in sent:
+        assert changed(mine, theirs) <= CHANGED_FIELDS
+        assert set(theirs.env) - set(mine.env) <= ADDED_ENV
+        assert {k: theirs.env[k] for k in mine.env} == mine.env
+        given, kept_settings = settings_of(mine), settings_of(theirs)
+        assert set(kept_settings) - set(given) <= ADDED_SETTINGS
+        assert {k: kept_settings[k] for k in FORCED_SETTINGS} == FORCED_SETTINGS
+        assert {k: kept_settings[k] for k in given if k not in FORCED_SETTINGS} == {
+            k: v for k, v in given.items() if k not in FORCED_SETTINGS
+        }
+        assert theirs.disallowed_tools[: len(mine.disallowed_tools)] == mine.disallowed_tools
+        assert set(theirs.disallowed_tools) - set(mine.disallowed_tools) <= TURNED_OFF
+        assert theirs.hooks is not None
+        assert isinstance(mine.mcp_servers, dict) and isinstance(theirs.mcp_servers, dict)
+        for event, matchers in mine.hooks.items() if mine.hooks else ():
+            assert [m.matcher for m in theirs.hooks[event][: len(matchers)]] == [
+                m.matcher for m in matchers
+            ]
+        assert {k: theirs.mcp_servers[k] for k in mine.mcp_servers} == mine.mcp_servers
+        assert theirs.system_prompt == {
+            **mine.system_prompt,
+            "append": f"{SYSTEM}\n\n{DELIVERS_HERE}",
+        }
 
 
+@pytest.mark.parametrize("own", [False, True], ids=["bare", "team"])
 async def test_requests_are_claudes_own_with_listed_additions(
-    harness: Harness, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    harness: Harness, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, own: bool
 ) -> None:
-    """Claude Code's own requests are the same alone and wrapped, but for the listed additions:
-    the outputs/ note after the team's text and the per-turn notes."""
+    """Claude Code's own requests are the same alone and wrapped, over a turn of tool calls and
+    two more, but for the listed additions: the outputs/ note after the team's text, the
+    per-turn notes, the harness's tools in Claude's deferred list. The team's hooks see the same
+    calls."""
+    plan = TEAM_CALLS if own else CALLS
+    mine_team, their_team = (Team(), Team()) if own else (None, None)
     with (
         isolated(monkeypatch, tmp_path),
         seen(monkeypatch) as kept,
         notes_given(monkeypatch) as notes,
     ):
         cwd = project(tmp_path)
-        with ClaudeEndpoint() as wrapped_end:
-            await wrapped(harness, wrapped_end, cwd, TURNS)
+        with ClaudeEndpoint(plan) as wrapped_end:
+            done = await wrapped(harness, wrapped_end, cwd, TURNS, their_team)
         # the allow-list's own changes, made by the team's options alone
-        turned_off = [n for n in kept[0].disallowed_tools if n in TURNED_OFF]
-        with ClaudeEndpoint() as alone_end:
-            await alone(
-                alone_end,
-                cwd,
-                TURNS,
-                env={AUTO_MEMORY_OFF: "1"},
-                disallowed_tools=turned_off,
-                can_use_tool=allow,
-            )
+        own_off = mine_team.options()["disallowed_tools"] if mine_team else []
+        more: dict[str, Any] = {
+            "env": {AUTO_MEMORY_OFF: "1"},
+            "disallowed_tools": [
+                *own_off,
+                *(n for n in kept[0].disallowed_tools if n in TURNED_OFF),
+            ],
+        }
+        if not own:
+            more["can_use_tool"] = allow
+        with ClaudeEndpoint(plan) as alone_end:
+            await alone(alone_end, cwd, TURNS, mine_team, **more)
 
-    assert len(wrapped_end.requests) == len(alone_end.requests) == len(TURNS)
+    assert [d.status for d in done] == [RunStatus.SUCCESS] * len(TURNS)
+    assert len(results_of(wrapped_end.requests[-1])) == len(plan)
+    assert len(wrapped_end.requests) == len(alone_end.requests) == len(TURNS) + len(plan)
     assert wrapped_end.side == alone_end.side == []
+    if mine_team and their_team:
+        assert their_team.calls == mine_team.calls == [name for name, _ in plan]
     for mine, theirs in zip(alone_end.requests, wrapped_end.requests, strict=True):
         assert plain(theirs["tools"], tmp_path) == plain(mine["tools"], tmp_path)
         expected = [b.replace(SYSTEM, f"{SYSTEM}\n\n{DELIVERS_HERE}") for b in system_text(mine)]

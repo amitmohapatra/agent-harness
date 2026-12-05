@@ -173,12 +173,18 @@ is a failure. **Fix** marks an addition that changes the framework's own behavio
   (`permission_prompt_tool_name` is the SDK's own, set wherever `can_use_tool` is.)
 * The date line in the per-turn note — **fix**: Claude has its own.
 
-Claude Code answers some of these itself, which the test allows: given `can_use_tool` it offers
-its plan tools (`EnterPlanMode`, `ExitPlanMode`); with `SendMessage` off, its `Agent` tool's
-text no longer names it; the harness's tools are in its list of deferred tools. Checked by
-[test_native_claude.py](../../tests/contract/test_native_claude.py): the same options alone and
-wrapped against Claude Code itself (the CLI the SDK bundles), the options and every request
-compared; its two expected failures are what step 1 fixes.
+Claude Code answers two of these itself, changing the tools it offers — **decide**: given
+`can_use_tool` (the harness's, to answer Claude's own questions and approvals) it offers its
+plan tools (`EnterPlanMode`, `ExitPlanMode`), which a team that gave none does not see alone;
+with `SendMessage` off, its `Agent` tool's text no longer names it. The harness's own tools
+are in its list of deferred tools (its MCP server, above).
+
+Checked by [test_native_claude.py](../../tests/contract/test_native_claude.py): the same
+options alone and wrapped against Claude Code itself (the CLI the SDK bundles), for a team
+with nothing of its own and one with its own of every option above; the options of every
+turn and every request of a turn of tool calls and two more compared, with the listed
+changes made to the alone run too. The team's own are kept, but `crossSessionInbound`, which
+the harness sets whatever yours say. Its two expected failures are what step 1 fixes.
 
 **Kimi** (`adapters/acp.py`):
 

@@ -57,6 +57,7 @@ class ClaudeEndpoint:
         self.plan = list(plan)
         self.requests: list[dict[str, Any]] = []
         self.side: list[dict[str, Any]] = []
+        self._lock = threading.Lock()
         endpoint = self
 
         class Handler(BaseHTTPRequestHandler):
@@ -74,8 +75,10 @@ class ClaudeEndpoint:
                     return self._json(200, {"input_tokens": len(raw) // 4})
                 if not path.endswith("/messages"):
                     return self._json(404, {"type": "error", "error": {"type": "not_found_error"}})
-                (endpoint.requests if body.get("tools") else endpoint.side).append(body)
-                return self._stream(endpoint.reply(body), body.get("model", MODEL))
+                with endpoint._lock:
+                    (endpoint.requests if body.get("tools") else endpoint.side).append(body)
+                    serial = len(endpoint.requests) + len(endpoint.side)
+                return self._stream(endpoint.reply(body), body.get("model", MODEL), serial)
 
             def _json(self, code: int, data: dict[str, Any]) -> None:
                 raw = json.dumps(data).encode()
@@ -85,11 +88,11 @@ class ClaudeEndpoint:
                 self.end_headers()
                 self.wfile.write(raw)
 
-            def _stream(self, block: dict[str, Any], model: str) -> None:
+            def _stream(self, block: dict[str, Any], model: str, serial: int) -> None:
                 self.send_response(200)
                 self.send_header("content-type", "text/event-stream")
                 self.end_headers()
-                for name, data in _events(block, model):
+                for name, data in _events(block, model, f"msg_scripted_{serial}"):
                     self.wfile.write(f"event: {name}\ndata: {json.dumps(data)}\n\n".encode())
                 self.wfile.flush()
 
@@ -139,10 +142,11 @@ def results_of(body: dict[str, Any]) -> list[str]:
     return found
 
 
-def _events(block: dict[str, Any], model: str) -> list[tuple[str, dict[str, Any]]]:
-    """``block`` as the Messages API streams one reply of it."""
+def _events(block: dict[str, Any], model: str, ident: str) -> list[tuple[str, dict[str, Any]]]:
+    """``block`` as the Messages API streams one reply of it, ``ident`` its message's id (each
+    reply's own, as the API's: Claude Code joins the blocks of replies of one id)."""
     message = {
-        "id": "msg_scripted", "type": "message", "role": "assistant", "model": model,
+        "id": ident, "type": "message", "role": "assistant", "model": model,
         "content": [], "stop_reason": None, "stop_sequence": None,
         "usage": {"input_tokens": 10, "output_tokens": 1},
     }  # fmt: skip
