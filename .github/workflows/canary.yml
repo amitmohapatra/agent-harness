@@ -3,7 +3,8 @@ name: canary
 # Weekly: the latest release of every framework the harness supports, unpinned, through the
 # tests and the feature matrix. It never blocks a pull request (it runs on a schedule and on
 # demand only); its report says which framework releases the next harness release must handle
-# (docs/versioning.md, docs/adr/0001-version-policy.md).
+# (docs/versioning.md, docs/adr/0001-version-policy.md). A run whose tests or matrix failed
+# ends red, after every step has run and reported.
 on:
   schedule:
     - cron: "17 5 * * 1"  # Mondays, 05:17 UTC
@@ -13,7 +14,6 @@ jobs:
   latest-frameworks:
     name: latest frameworks (Python ${{ matrix.python-version }})
     runs-on: ubuntu-latest
-    continue-on-error: true
     strategy:
       fail-fast: false
       matrix:
@@ -50,11 +50,20 @@ jobs:
         with:
           python-version: ${{ matrix.python-version }}
       - name: Install, then the latest frameworks over the lock
+        # one resolution of the harness with every extra and the latest frameworks (the
+        # overrides lift its own caps on them), so each package is one the others accept, as a
+        # fresh install would have it; then checked. Upgrading the frameworks alone left
+        # packages of the harness's own extras behind (opentelemetry-sdk on an older
+        # opentelemetry-api) and the tests failed to import.
         run: |
           uv sync --all-extras
-          uv pip install --python .venv/bin/python --upgrade \
-            langgraph langchain langchain-core langchain-openai deepagents \
-            openai-agents claude-agent-sdk 'a2a-sdk[http-server]'
+          mkdir -p build
+          printf '%s\n' langgraph langchain langchain-core langchain-openai deepagents \
+            openai-agents claude-agent-sdk agent-client-protocol 'a2a-sdk[http-server]' \
+            > build/latest.txt
+          uv pip install --python .venv/bin/python --upgrade -e '.[all]' \
+            -r build/latest.txt --overrides build/latest.txt
+          uv pip check --python .venv/bin/python
       - name: Versions against the tested ranges
         run: |
           mkdir -p build
@@ -85,6 +94,10 @@ jobs:
             echo "make matrix: ${{ steps.matrix.outcome }}"
           } | tee -a build/canary.md
           cat build/canary.md >> "$GITHUB_STEP_SUMMARY"
+      - name: Red when the tests or the matrix failed
+        if: always()
+        run: |
+          [ "${{ steps.tests.outcome }}" = success ] && [ "${{ steps.matrix.outcome }}" = success ]
       - uses: actions/upload-artifact@v4
         if: always()
         with:
