@@ -57,6 +57,9 @@ from trellis.runs import (
 )
 
 THREAD = "chat-1"
+#: What a run calls before it makes a schedule while the user has one it did not make: their
+#: schedules are read first, so the model can judge one alike (``schedules.UNREAD``).
+READ = ("list_schedules", {})
 
 
 class Chat:
@@ -178,14 +181,13 @@ async def test_a_task_set_in_chat_is_the_users_in_its_thread_with_the_agents_lim
 
 
 #: A schedule's next runs, as the model and the user read them: the day, the date, the hour.
-NEXT_RUNS = re.compile(
-    r"next Mon \d{1,2} \w{3}, 09:00, then Mon \d{1,2} \w{3}, 09:00 \(Europe/Berlin\)"
-)
+NEXT_RUNS = re.compile(r"every Monday at 09:00 \(Europe/Berlin\), next Mon \d{1,2} \w{3}, 09:00")
 
 
 async def test_a_schedule_is_said_by_its_next_runs_in_the_users_zone_never_its_cron() -> None:
     """The user never reads a cron (handoff 2.4): what the model is told it scheduled, and what
-    it lists, say the next two runs as dates in the schedule's zone; the cron stays inside."""
+    it lists, say how it repeats in words and its next run as a date in the schedule's zone;
+    the cron stays inside."""
     chat = Chat()
     async with Harness(config=Settings()) as h:
         agent = h.wrap(chat, id="desk")
@@ -204,9 +206,43 @@ def test_a_one_time_run_says_its_one_date_and_its_year_when_not_this_one() -> No
         runs_said("0 9 4 1 *", "UTC", once=True, after=after) == "next Mon 4 Jan 2027, 09:00 (UTC)"
     )
     assert runs_said("0 9 * * *", "Asia/Kolkata", after=after) == (
-        "next Thu 31 Dec, 09:00, then Fri 1 Jan 2027, 09:00 (Asia/Kolkata)"
+        "every day at 09:00 (Asia/Kolkata), next Thu 31 Dec, 09:00"
     )
     assert runs_said("not a cron", "UTC") == "'not a cron' (UTC)"
+
+
+@pytest.mark.parametrize(
+    ("when", "said_"),
+    [
+        ("0 9 * * *", "every day at 09:00 (UTC), next Thu 31 Dec, 09:00"),
+        ("30 8 * * 1-5", "every weekday (Monday to Friday) at 08:30 (UTC), next Thu 31 Dec"),
+        ("30 8 * * MON-FRI", "every weekday (Monday to Friday) at 08:30 (UTC), next Thu 31 Dec"),
+        ("0 10 * * 0,6", "every Saturday and Sunday at 10:00 (UTC), next Sat 2 Jan 2027"),
+        ("0 10 * * 6,7", "every Saturday and Sunday at 10:00 (UTC), next Sat 2 Jan 2027"),
+        ("0 9 * * 0-6", "every day at 09:00 (UTC)"),
+        ("0 9 * * 1-7", "every day at 09:00 (UTC)"),
+        ("0 17,9 * * 4,1", "every Monday and Thursday at 09:00 and 17:00 (UTC), next Thu 31 Dec"),
+        ("0 9 * * sun", "every Sunday at 09:00 (UTC), next Sun 3 Jan 2027"),
+        ("0 9 ? * 1", "every Monday at 09:00 (UTC), next Mon 4 Jan 2027"),
+        ("0 7 1 * *", "on day 1 of every month at 07:00 (UTC), next Fri 1 Jan 2027"),
+        ("0 7 31 * *", "on day 31 of every month that has one at 07:00 (UTC), next Thu 31 Dec"),
+        # a shape not said in words: its next two runs, "and so on" — never two dates alone
+        ("*/15 * * * *", "repeating: next Wed 30 Dec, 12:15, then Wed 30 Dec, 12:30, and so on"),
+        ("0 9 * 1 *", "repeating: next Fri 1 Jan 2027, 09:00, then Sat 2 Jan 2027, 09:00, and"),
+        ("0 9-17 * * *", "repeating: next Wed 30 Dec, 13:00, then Wed 30 Dec, 14:00, and so on"),
+        ("0 9 * * 1#2", "repeating: next Mon 11 Jan 2027, 09:00"),
+        ("0 9 * * 5-1", "repeating: "),  # a range across Sunday: not said in words
+        ("0 9 1 * 1", "repeating: "),  # a day of the month or a weekday: croniter's either
+    ],
+)
+def test_a_repeating_schedule_is_said_by_how_it_repeats_in_words(when: str, said_: str) -> None:
+    """Said by its next two dates alone, a daily check read as one that runs on those two days:
+    models told users so, and one changed a daily schedule to run on those two dates only. How
+    it repeats is said in words; a shape words do not say is said "and so on"."""
+    after = datetime(2026, 12, 30, 12, tzinfo=UTC)
+    out = runs_said(when, "UTC", after=after)
+    assert out.startswith(said_), out
+    assert "then" not in out or out.endswith("and so on (UTC)"), out
 
 
 @pytest.mark.parametrize(
@@ -231,7 +267,8 @@ async def test_the_env_limit_and_the_per_user_hook() -> None:
     async with Harness(config=settings) as h:
         agent = h.wrap(chat, id="desk")
         for task in ("check stock", "send revenue"):
-            await said(agent, chat, "ada", ("schedule_task", {"task": task, "when": "0 9 * * *"}))
+            made = ("schedule_task", {"task": task, "when": "0 9 * * *"})
+            await said(agent, chat, "ada", READ, made)
         answer = await said(
             agent, chat, "ada", ("schedule_task", {"task": "list suppliers", "when": "0 9 * * *"})
         )
@@ -258,7 +295,7 @@ async def test_the_env_limit_and_the_per_user_hook() -> None:
         )
         assert "You have 1 of 1 schedules" in answer
         await said(agent, chat, "paid", ("schedule_task", {"task": "a", "when": "*/5 * * * *"}))
-        await said(agent, chat, "paid", ("schedule_task", {"task": "b", "when": "0 9 * * *"}))
+        await said(agent, chat, "paid", READ, ("schedule_task", {"task": "b", "when": "0 9 * * *"}))
         assert len(local(h)._schedules) == 3 and seen[0][0] == "free"
 
 
@@ -351,7 +388,7 @@ async def test_without_a_condition_every_run_reports_and_once_ends_the_schedule(
             chat.fired.append("hi")
             assert (await fire(h, agent, sid)).output == "hi"
         args = {"task": "remind me", "when": "0 9 4 11 *", "once": True}
-        await said(agent, chat, "ada", ("schedule_task", args))
+        await said(agent, chat, "ada", READ, ("schedule_task", args))
         [once] = [s for s in local(h)._schedules.values() if s.schedule_id != sid]
         chat.fired.append("reminder")
         assert (await fire(h, agent, once.schedule_id)).output == "reminder"
@@ -468,7 +505,8 @@ async def test_a_schedule_gone_or_unwritable_after_its_run_leaves_the_run_as_it_
         monkeypatch.setattr(h.runs.schedules, "delete", gone)
         chat.fired.append("low: 2")
         assert (await fire(h, agent, sid)).output == "low: 2"
-        await said(agent, chat, "ada", ("schedule_task", {**args, "task": "again", "once": False}))
+        again_args = {**args, "task": "again", "once": False}
+        await said(agent, chat, "ada", READ, ("schedule_task", again_args))
         [again] = [s for s in local(h)._schedules.values() if s.schedule_id != sid]
         monkeypatch.setattr(h.runs.schedules, "update", broken)
         chat.fired.append("low: 1")
@@ -593,7 +631,7 @@ async def test_alike_words_the_model_did_not_judge_alike_are_made_with_no_rule_o
     async with Harness(config=Settings()) as h:
         await seeded(h, "desk", {"task": "Send the sales summary", "when": "0 8 * * 1"})
         later = {"task": "send me the sales summary", "when": "0 9 * * 1"}
-        agent = await planned(h, ("schedule_task", later))
+        agent = await planned(h, READ, ("schedule_task", later))  # read, and judged not alike
         assert "Scheduled" in str((await agent.run("schedule it", user="ada")).answer)
         other = {"task": "check returns", "when": "0 7 * * 1", "alike": "sch_none"}
         made = await planned(h, ("schedule_task", other), name="other")
@@ -933,7 +971,7 @@ async def test_list_schedules_says_why_a_schedule_is_paused() -> None:
         assert '"paused_because": "the user paused it"' in listed, listed
 
         once = {"task": "remind me", "when": "0 9 4 11 *", "once": True}
-        await said(agent, chat, "ada", ("schedule_task", once))
+        await said(agent, chat, "ada", READ, ("schedule_task", once))
         [one] = [s for s in local(h)._schedules.values() if s.schedule_id != sid]
         chat.fired.appendleft("x")
         await fire(h, agent, one.schedule_id)
@@ -1479,7 +1517,9 @@ async def test_a_repeating_condition_and_a_one_time_task_without_one_are_as_befo
                 agent, chat, "ada", ("schedule_task", {"task": "t", "when": often})
             )
             assert "more often than every 30 minutes" in refused, refused
-        made = await said(agent, chat, "ada", ("schedule_task", {"task": "hi", "in_minutes": 5}))
+        made = await said(
+            agent, chat, "ada", READ, ("schedule_task", {"task": "hi", "in_minutes": 5})
+        )
         assert "checked again" not in made
         [once] = [s for s in local(h)._schedules.values() if s.schedule_id != sid]
         chat.fired.append(NO_REPORT)

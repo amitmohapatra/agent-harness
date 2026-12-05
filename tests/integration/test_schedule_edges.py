@@ -14,6 +14,7 @@ import pytest
 from croniter import croniter
 
 from tests.integration.test_schedules import (
+    READ,
     WATCH,
     Chat,
     Failing,
@@ -246,7 +247,7 @@ async def test_the_zone_the_model_names_beats_the_apps_and_the_app_beats_utc(
         agent = h.wrap(chat, id="desk")
         tokyo = {"task": "a", "when": "0 9 * * *", "timezone": "Asia/Tokyo"}
         await said(agent, chat, "ada", ("schedule_task", tokyo))
-        await said(agent, chat, "ada", ("schedule_task", {"task": "b", "when": "0 9 * * *"}))
+        await said(agent, chat, "ada", READ, ("schedule_task", {"task": "b", "when": "0 9 * * *"}))
         zones = {s.name: s.timezone for s in local(h)._schedules.values()}
         assert zones == {"a": "Asia/Tokyo", "b": "Europe/Berlin"}
         for schedule in list(local(h)._schedules.values()):

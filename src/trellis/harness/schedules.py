@@ -73,6 +73,7 @@ from trellis.contracts import (
     Schedule,
     ScheduleSpec,
     ToolSpec,
+    ToolStatus,
     stable_id,
 )
 from trellis.harness import own_runs, snapshots
@@ -108,6 +109,26 @@ TOUCHED: Final = "trellis_touched"
 ZONE: Final = "trellis_zone"
 #: The schedule metadata key of how a condition reports (:data:`REPORTS`), when not the default.
 REPORT: Final = "trellis_report"
+#: The schedule metadata key of the run that made it: what that run made is not one it has to
+#: read before it makes another (:func:`_unread`).
+MADE_IN: Final = "trellis_made_in"
+#: The schedule metadata key of the run in which the user chose to keep it when asked to cancel
+#: all (:data:`KEPT_SAID`): that run cancels none of them one by one.
+KEPT: Final = "trellis_kept_in"
+#: What a run is told that cancels, one by one, a schedule the user chose to keep in it.
+KEPT_SAID: Final = (
+    "Not cancelled: {id} is one the user chose to keep in this turn, when asked to cancel "
+    "all. Cancel none of them unless the user asks for it again."
+)
+#: What ``schedule_task`` says when the user has schedules the run has not read: the model reads
+#: them and judges whether one already does the same thing (``alike``), never code by the
+#: words (handoff 2.5).
+UNREAD: Final = (
+    "Nothing scheduled yet: the user has {count} schedule{s} this turn has not read. Call "
+    "list_schedules, then schedule_task again: with alike set to the id of one that does the "
+    "same thing (the user is asked), or as it was if none does. If one is this very schedule, "
+    "tell the user it is already set instead."
+)
 #: A schedule's last run, said of one that has not run (``list_schedules``).
 NOT_RUN: Final = "not yet"
 #: How a condition reports: until it clears (once while it holds, again after it stopped: the
@@ -142,6 +163,8 @@ LAST_CHECK: Final = (
 )
 #: The tools' names.
 SCHEDULE_TOOLS: Final = ("schedule_task", "list_schedules", "update_schedule", "cancel_schedule")
+#: The tool that reads the user's schedules: read before one more is made (:func:`_unread`).
+LIST: Final = "list_schedules"
 #: Occurrences measured to find a cron's shortest interval (as agent-runs measures its floor).
 PROBES: Final = 8
 _PROBE_FROM: Final = datetime(2024, 1, 1, tzinfo=UTC)
@@ -670,10 +693,11 @@ SPECS: Final = (
         "tools can run, the best first; the user picks one. With no time said, use "
         "{default_time} and list time in inferred. One schedule can run at several times or days "
         "('0 9,17 * * *', '0 9 * * 1,4'). Runs at most every {every}. A condition reports as "
-        "report says. When the user may already have one like it, read list_schedules first; "
-        "one doing the same thing, perhaps at another time or value: pass its id as alike, "
-        "and the user is asked to update it or keep both. The very same again is not made "
-        "twice. Tell the user when it runs as days and times in their zone, never the cron.",
+        "report says. Read list_schedules first in this turn (while the user has any, none is "
+        "made before); one doing the same thing, perhaps at another time or value: pass its "
+        "id as alike, and the user is asked to update it or keep both. The very same again is "
+        "not made twice. Tell the user when it runs as days and times in their zone, never "
+        "the cron.",
         {
             "task": _TASK,
             "when": _WHEN,
@@ -789,7 +813,7 @@ def _every(seconds: float) -> str:
 async def _schedule_task(args: dict[str, Any]) -> Any:
     runtime = _runtime()
     if choices := args.get("choices"):  # a vague ask: the user picks one of these
-        return await _chosen(runtime, args, list(choices)[:CHOICES])
+        return await _vague(runtime, args, list(choices))
     task, when = str(args["task"]).strip(), str(args.get("when") or "").strip()
     condition = (args.get("condition") or "").strip() or None
     zone = str(args.get("timezone") or "").strip() or snapshots.zone(runtime) or "UTC"
@@ -809,6 +833,7 @@ async def _schedule_task(args: dict[str, Any]) -> Any:
         or (ends if isinstance(ends, str) else _unending(ends, when, place))
         or _already(mine, about, when, place)
         or _full(mine, max_per_user)
+        or _unread(runtime, mine, args)
     ):
         return said
     metadata = _made_metadata(runtime, held, about, zone, args.get("report"))
@@ -939,6 +964,7 @@ def _made_metadata(
         **agent._metadata(runtime.without, None, budget=budget),
         TASK: about,
         TOUCHED: _now(),
+        MADE_IN: runtime.run_id,
         ZONE: zone,
         UNAPPROVED: UNATTENDED[0],  # never waiting for nobody, unless the user says so
     }
@@ -1062,6 +1088,56 @@ async def _asking(runtime: Runtime, names: list[Any]) -> list[str]:
         if decision.asks and decision.risk != "irreversible" and not confined:
             asking.append(name)
     return asking
+
+
+async def _vague(runtime: Runtime, args: dict[str, Any], choices: list[Any]) -> Any:
+    """A vague ask's choices, asked as one question (:func:`_chosen`) — those that can be made
+    only: what no pick could make (the user at their limit, their schedules not read, every
+    choice too often) is said instead, never asked first. Asked "Which should I set up?" at
+    their limit, a user's every pick was refused after."""
+    held = await limits(runtime)
+    mine = await _mine(runtime)
+    if said := _full(mine, int(held.max_per_user or 0)) or _unread(runtime, mine, args):
+        return said
+    min_interval = float(held.min_interval or 0)
+    tasks = [c for c in choices if isinstance(c, dict) and c.get("task")]
+    why = {id(c): _refused(str(c.get("when") or ""), min_interval) for c in tasks}
+    offered = [c for c in tasks if why[id(c)] is None]
+    if tasks and not offered:  # none of them can be made: why, not a question
+        return why[id(tasks[0])]
+    return await _chosen(runtime, args, offered[:CHOICES])
+
+
+def _unread(runtime: Runtime, mine: list[Schedule], args: dict[str, Any]) -> str | None:
+    """Why a schedule is not made yet while the user has schedules this run has not read
+    (``list_schedules``): the model reads them first and judges whether one does the same thing
+    (:data:`UNREAD`); ``None`` once it has, when its ``alike`` names one of theirs (it judged
+    against one it read: an id it made up is not that), or when they have none but those this
+    run made itself (:data:`MADE_IN`: two schedules asked for in one message). Read is a
+    ``list_schedules`` call of the run that returned its listing (on the run's trajectory,
+    which its journal keeps: a run resumed after a question asked in ``schedule_task`` reads as
+    it did); one started and not returned — made in the same step, as a framework runs a
+    step's calls at once — or one that failed is not a read: the model has seen no listing.
+
+    Never a dead end: told to read, the model is offered ``list_schedules`` from its next call
+    whatever the window (``Runtime.fitting``, as ``tool_search`` offers what it finds: a
+    narrowing to fit may have held it back), and a run with no ``list_schedules`` tool is not
+    told to read with it."""
+    others = [m for m in mine if m.metadata.get(MADE_IN) != runtime.run_id]
+    judged = any(m.schedule_id == args.get("alike") for m in mine)
+    if not others or judged or LIST not in runtime.toolbox or _read(runtime):
+        return None
+    if LIST not in runtime.fitting:
+        runtime.fitting = (*runtime.fitting, LIST)
+    return UNREAD.format(count=len(others), s="" if len(others) == 1 else "s")
+
+
+def _read(runtime: Runtime) -> bool:
+    """Whether the run read the user's schedules: a ``list_schedules`` call that returned them."""
+    return any(
+        call.tool == LIST and outcome.status is ToolStatus.OK
+        for call, outcome in runtime.replay.journal.trajectory
+    )
 
 
 def _already(mine: list[Schedule], about: dict[str, Any], when: str, zone: str) -> str | None:
@@ -1347,14 +1423,23 @@ async def _cancel_schedule(args: dict[str, Any]) -> Any:
                 Option(value=NEITHER, label="Keep them"),
             ],
         )
-        if sure != UPDATE:
-            return "Nothing cancelled: the user keeps them."
+        if sure != UPDATE:  # kept ("Keep them", or a no): the rest of the run cancels none
+            for schedule in mine:
+                if schedule.metadata.get(KEPT) != runtime.run_id:
+                    await store.update(
+                        schedule.schedule_id,
+                        ScheduleUpdate(metadata={KEPT: runtime.run_id}),
+                        tenant=runtime.tenant,
+                    )
+            return "Nothing cancelled: the user chose to keep them all."
         for schedule in mine:
             await store.delete(schedule.schedule_id, tenant=runtime.tenant)
         return f"Cancelled all {len(mine)}: " + "; ".join(_label(s) for s in mine)
     schedule = await _which(runtime, args, "cancel")
     if isinstance(schedule, str):
         return schedule
+    if schedule.metadata.get(KEPT) == runtime.run_id:
+        return KEPT_SAID.format(id=schedule.schedule_id)
     await store.delete(schedule.schedule_id, tenant=runtime.tenant)
     return f"Cancelled {schedule.schedule_id}: {schedule.metadata[TASK]['task']}."
 
@@ -1543,10 +1628,79 @@ def _about(about: dict[str, Any]) -> dict[str, Any]:
     }
 
 
+#: The days of the week as a cron numbers them (0 and 7: Sunday), and their names' first three
+#: letters, as a cron may name them.
+_DAYS: Final = ("Sunday", "Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday")
+_DAY_NAMES: Final = {name[:3].lower(): n for n, name in enumerate(_DAYS)}
+WEEKDAYS: Final = frozenset(range(1, 6))
+WEEKEND: Final = frozenset({0, 6})
+#: The days every month has: a day of the month after it is not in every month.
+SHORTEST_MONTH: Final = 28
+
+
+def _and(words: list[str]) -> str:
+    return words[0] if len(words) == 1 else f"{', '.join(words[:-1])} and {words[-1]}"
+
+
+def _day_number(field: str) -> int | None:
+    """A day of the week as a cron writes it (0 to 7, or its name), as its number there."""
+    if field.isdigit():
+        return int(field) if int(field) <= len(_DAYS) else None
+    return _DAY_NAMES.get(field.lower())
+
+
+def _days_said(field: str) -> str | None:
+    """A cron's day-of-week field in words ("every day", "every weekday (Monday to Friday)",
+    "every Monday and Thursday"); ``None`` for a shape it does not say (a step, a ``#``, ``L``,
+    a range across Sunday)."""
+    if field == "*":
+        return "every day"
+    days: set[int] = set()
+    for part in field.split(","):
+        first, _, last = part.partition("-")
+        start, end = _day_number(first), _day_number(last or first)
+        if start is None or end is None or start > end:
+            return None
+        days |= {n % len(_DAYS) for n in range(start, end + 1)}  # 7 is Sunday too
+    if days == set(range(len(_DAYS))):
+        return "every day"
+    if days == WEEKDAYS:
+        return "every weekday (Monday to Friday)"
+    if days == WEEKEND:
+        return "every Saturday and Sunday"
+    return "every " + _and([_DAYS[d] for d in sorted(days, key=lambda d: (d - 1) % 7)])
+
+
+def _repeats(when: str) -> str | None:
+    """How a repeating cron repeats, in words, with its times: "every day at 09:00", "every
+    weekday (Monday to Friday) at 08:30", "every Monday and Thursday at 09:00 and 17:00", "on
+    day 1 of every month at 07:00"; ``None`` for any other shape (a step, a month named), which
+    is said by its next runs alone."""
+    fields = when.split()
+    if len(fields) != CRON_FIELDS:
+        return None
+    # "?" is "any" in either day field, as "*"
+    minute, hours, day, month, weekdays = (f if f != "?" else "*" for f in fields)
+    if not minute.isdigit() or month != "*" or not all(h.isdigit() for h in hours.split(",")):
+        return None
+    hour_list = sorted({int(h) for h in hours.split(",")})
+    times = _and([f"{h:02d}:{int(minute):02d}" for h in hour_list])
+    if day == "*":
+        days = _days_said(weekdays)
+        return None if days is None else f"{days} at {times}"
+    if weekdays == "*" and day.isdigit():
+        some = " that has one" if int(day) > SHORTEST_MONTH else ""  # 29 to 31: not every month
+        return f"on day {int(day)} of every month{some} at {times}"
+    return None
+
+
 def runs_said(when: str, zone: str, *, once: bool = False, after: datetime | None = None) -> str:
-    """When a schedule runs, as the model and the user read it: its next run (and the one after,
-    for a repeating one) as a day, a date and an hour in its zone — never its cron, which stays
-    inside (handoff 2.4). A cron that does not parse is said as it is."""
+    """When a schedule runs, as the model and the user read it — never its cron, which stays
+    inside (handoff 2.4): a one-time run by its day, date and hour in its zone; a repeating one
+    by how it repeats, in words (:func:`_repeats`), and its next run — or, a shape not said in
+    words, by its next two runs "and so on". Said by its next two dates alone, a daily check
+    read as one that runs on those two days: models told users so, and one changed a daily
+    schedule to run on those two dates only. A cron that does not parse is said as it is."""
     try:
         start = (after or datetime.now(UTC)).astimezone(ZoneInfo(zone))
         cursor = croniter(when, start)
@@ -1561,7 +1715,10 @@ def runs_said(when: str, zone: str, *, once: bool = False, after: datetime | Non
 
     if once:
         return f"next {day(first)} ({zone})"
-    return f"next {day(first)}, then {day(cursor.get_next(datetime))} ({zone})"
+    if (repeats := _repeats(when)) is not None:
+        return f"{repeats} ({zone}), next {day(first)}"
+    then = day(cursor.get_next(datetime))
+    return f"repeating: next {day(first)}, then {then}, and so on ({zone})"
 
 
 def _said(about: dict[str, Any], when: str, zone: str) -> str:

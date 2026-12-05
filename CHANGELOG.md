@@ -5,6 +5,40 @@ tested with are in [docs/versioning.md](docs/versioning.md).
 
 ## 0.7.0 — any provider: one route strategy, an auth strategy, a model's profile (unreleased)
 
+### Changed: `schedule_task` makes none until the turn has read the user's schedules
+
+While the user has schedules the turn did not make, `schedule_task` now makes none until the
+turn has called `list_schedules` and that call has returned, and it says so (the model reads,
+then calls again). The model judges whether a schedule is like one the user has (`alike`),
+but in the Haiku rounds it judged without reading them and made the same one again in other
+words. A listing still running in the same step, or one that failed, is not a read. Two
+schedules asked for in one message are both made, an `alike` that names one of theirs counts
+as judged, and a turn resumed after a question reads as it did. **Code that calls
+`schedule_task` itself** (`agent.tools.call`) for a user who has schedules calls
+`list_schedules` first.
+
+### Fixed: three schedule mistakes the Haiku rounds showed, on every adapter
+
+- **A daily schedule read as two dates.** `schedule_task` and `list_schedules` said a
+  repeating schedule by its next two runs ("next Sun 6 Dec, 09:00, then Mon 7 Dec, 09:00").
+  Models told users it ran on those two days, and one changed a daily schedule to cron
+  `0 10 6,7 12 *`. A repeating schedule is now said by how it repeats and its next run:
+  "every day at 09:00 (Asia/Kolkata), next Thu 31 Dec, 09:00", "every weekday (Monday to
+  Friday) at 08:30", "every Monday and Thursday at 09:00 and 17:00", "on day 1 of every month
+  at 07:00". A shape words do not say (every 15 minutes, a month named) is said by its next
+  two runs "and so on". The buttons of a vague ask say it the same way.
+- **Cancelled one by one after "Keep them".** Asked to cancel all, the user chose to keep
+  them, and the model then cancelled each by id in the same turn. That choice now binds the
+  rest of the turn: a single cancel of one kept is refused, saying why. The user's next
+  message may cancel it.
+- **Asked which to set up, then refused.** A vague ask (`choices`) asked "Which should I set
+  up?" of a user at their limit, and every pick was refused. The limit, the read, and how
+  often each choice runs are checked first: only choices that can be made are offered, else
+  the reason is said and nothing is asked.
+
+Checked by scripted tests on every path, each shown failing without its fix; a Haiku rerun of
+the cases that showed them is pending.
+
 ### Added: with memory off, the window's own `tool_search` finds the tools it held back
 
 With memory off, a tool `FitWindow` held back to fit the window could not be reached in that

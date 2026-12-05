@@ -1,0 +1,239 @@
+"""What binds a schedule within one turn, as the Haiku rounds showed models need: the user's
+schedules are read before one more is made (a model that did not read made the same one twice),
+"Keep them" binds the rest of the turn (a model cancelled each one by id after the user chose to
+keep them all), and a vague ask offers only choices that can be made (one asked "Which should I
+set up?" of a user at their limit, and every pick was refused)."""
+
+from __future__ import annotations
+
+import asyncio
+from typing import Any
+
+import pytest
+
+from tests.integration.test_schedules import (
+    READ,
+    WATCH,
+    Chat,
+    asked,
+    local,
+    picked,
+    planned,
+    said,
+    seeded,
+)
+from trellis import Harness, Settings
+from trellis.contracts import RunStatus
+from trellis.harness import schedules
+from trellis.harness.runtime import Runtime
+from trellis.harness.schedules import KEPT, KEPT_SAID, NEITHER, UNREAD, ScheduleLimits
+from trellis.harness.tools.convert import text_of
+
+OTHER = {"task": "send the revenue summary", "when": "0 18 * * 5"}
+
+
+async def test_a_schedule_is_made_only_once_the_users_schedules_are_read() -> None:
+    """The model judges whether one the user has does the same thing (``alike``, handoff 2.5):
+    so it reads them first. Not read, nothing is made and it is told to read; read, it is."""
+    chat = Chat()
+    async with Harness(config=Settings()) as h:
+        agent = h.wrap(chat, id="desk")
+        await said(agent, chat, "ada", ("schedule_task", WATCH))  # they have none: made
+        answer = await said(agent, chat, "ada", ("schedule_task", OTHER))
+        assert answer == UNREAD.format(count=1, s="")
+        assert len(local(h)._schedules) == 1
+        # told so, it reads and calls again in the same turn
+        await said(agent, chat, "ada", ("schedule_task", OTHER), READ, ("schedule_task", OTHER))
+        assert chat.said[0] == UNREAD.format(count=1, s="")
+        assert chat.said[2].startswith("Scheduled"), chat.said[2]
+        assert len(local(h)._schedules) == 2
+        third = {"task": "list suppliers", "when": "0 7 * * 1"}
+        assert await said(agent, chat, "ada", ("schedule_task", third)) == UNREAD.format(
+            count=2, s="s"
+        )
+        # another user's schedules are not this one's to read
+        assert (await said(agent, chat, "bob", ("schedule_task", OTHER))).startswith("Scheduled")
+
+
+async def test_two_schedules_asked_for_in_one_message_are_both_made() -> None:
+    """What this turn made it has not to read before it makes the next one."""
+    chat = Chat()
+    async with Harness(config=Settings()) as h:
+        agent = h.wrap(chat, id="desk")
+        await said(agent, chat, "ada", ("schedule_task", WATCH), ("schedule_task", OTHER))
+        assert all(s.startswith("Scheduled") for s in chat.said), chat.said
+        assert len(local(h)._schedules) == 2
+        more = [("schedule_task", {"task": f"t{n}", "when": f"0 {n} * * *"}) for n in (6, 7)]
+        await said(agent, chat, "ada", READ, *more)
+        assert all(s.startswith("Scheduled") for s in chat.said[1:]), chat.said
+        assert len(local(h)._schedules) == 4
+
+
+async def test_an_alike_naming_none_of_theirs_is_not_a_read() -> None:
+    """``alike`` naming one of theirs is a judgment made of what was read; an id made up is
+    not, and the schedules are to be read first."""
+    chat = Chat()
+    async with Harness(config=Settings()) as h:
+        agent = h.wrap(chat, id="desk")
+        await said(agent, chat, "ada", ("schedule_task", WATCH))
+        made_up = {**OTHER, "alike": "sch_made_up"}
+        assert await said(agent, chat, "ada", ("schedule_task", made_up)) == UNREAD.format(
+            count=1, s=""
+        )
+        assert len(local(h)._schedules) == 1
+
+
+async def test_a_turn_that_read_and_was_asked_resumes_as_it_was() -> None:
+    """Read is what the run's journal keeps of its calls: a turn that read, was asked which to
+    set up, and resumed with the user's pick makes it — not told to read again."""
+    choices = [{"task": "revenue yesterday", "when": "0 9 * * *"}, OTHER]
+    async with Harness(config=Settings()) as h:
+        await seeded(h, "desk", WATCH)
+        unread = await planned(h, ("schedule_task", {"task": "watch sales", "choices": choices}))
+        result = await unread.run("schedule it", user="ada")
+        assert result.status is RunStatus.SUCCESS  # nothing asked of the user before it read
+        assert UNREAD.format(count=1, s="") in str(result.answer)
+        agent = await planned(
+            h, READ, ("schedule_task", {"task": "watch sales", "choices": choices}), name="read"
+        )
+        await seeded(h, "read", WATCH)
+        interrupt = await asked(agent)
+        assert interrupt.question == "Which should I set up?"
+        assert "Scheduled" in await picked(agent, interrupt, "1")
+        made = [s.cadence for s in local(h)._schedules.values() if s.agent_id == "read"]
+        assert sorted(made) == sorted([WATCH["when"], OTHER["when"]])
+
+
+async def test_keep_them_binds_the_rest_of_the_turn_and_not_the_next() -> None:
+    """The user chose to keep them all: this turn cancels none of them one by one (it is told
+    why); the user's next message may."""
+    chat = Chat()
+    async with Harness(config=Settings()) as h:
+        agent = h.wrap(chat, id="desk")
+        a, b = await seeded(h, "desk", WATCH, OTHER)
+        chat.calls.extend([("cancel_schedule", {"id": "all"}), ("cancel_schedule", {"id": a})])
+        paused = await agent.run("cancel them all", user="ada", thread="t1")
+        assert paused.status is RunStatus.PAUSED and paused.interrupt is not None
+        assert paused.interrupt.question == "Cancel all 2 of your schedules?"
+        done = await agent.resume(
+            paused.interrupt.interrupt_id, "answer", answer=NEITHER, reviewer="ada"
+        )
+        assert done.status is RunStatus.SUCCESS, done.error
+        assert chat.said == ["Nothing cancelled: the user chose to keep them all.",
+                             KEPT_SAID.format(id=a)]  # fmt: skip
+        assert set(local(h)._schedules) == {a, b}
+        assert {s.metadata[KEPT] for s in local(h)._schedules.values()} == {paused.run_id}
+        later = await said(agent, chat, "ada", ("cancel_schedule", {"id": a}))
+        assert later.startswith(f"Cancelled {a}"), later
+        assert set(local(h)._schedules) == {b}
+
+
+async def test_a_vague_ask_at_the_users_limit_is_refused_not_asked() -> None:
+    async def plans(user: str, tenant: str) -> ScheduleLimits | None:
+        return ScheduleLimits(max_per_user=1)
+
+    choices = [{"task": "revenue yesterday", "when": "0 9 * * *"}, OTHER]
+    async with Harness(config=Settings(), schedule_limits=plans) as h:
+        await seeded(h, "desk", WATCH)
+        agent = await planned(h, READ, ("schedule_task", {"task": "sales", "choices": choices}))
+        result = await agent.run("schedule something for sales", user="ada")
+        assert result.status is RunStatus.SUCCESS, result.interrupt
+        assert "You have 1 of 1 schedules" in str(result.answer)
+        assert len(local(h)._schedules) == 1
+
+
+@pytest.mark.parametrize(
+    ("choices", "offered"),
+    [
+        # one too often: only the other is offered
+        ([{"task": "a", "when": "*/5 * * * *"}, {"task": "b", "when": "0 9 * * *"}], ["0"]),
+        ([{"task": "a", "when": "0 9 * * *"}, {"task": "b", "when": "0 10 * * *"}], ["0", "1"]),
+    ],
+)
+async def test_a_vague_ask_offers_only_choices_that_can_be_made(
+    choices: list[dict[str, str]], offered: list[str]
+) -> None:
+    async with Harness(config=Settings(schedule_min_interval=3600)) as h:
+        agent = await planned(h, ("schedule_task", {"task": "sales", "choices": choices}))
+        interrupt = await asked(agent)
+        assert [o.value for o in interrupt.options] == [*offered, NEITHER]
+        labels = " ".join(str(o.label) for o in interrupt.options)
+        assert "every day at 09:00" in labels
+        assert ("*/5" not in labels) and ("every 5" not in labels)
+
+
+async def test_a_vague_ask_none_of_whose_choices_can_be_made_says_why() -> None:
+    choices = [{"task": "a", "when": "*/5 * * * *"}, {"task": "b", "when": "*/10 * * * *"}]
+    async with Harness(config=Settings(schedule_min_interval=3600)) as h:
+        agent = await planned(h, ("schedule_task", {"task": "sales", "choices": choices}))
+        result = await agent.run("watch sales", user="ada")
+        assert result.status is RunStatus.SUCCESS, result.interrupt
+        assert "more often than every 1 hour" in str(result.answer)
+        assert not local(h)._schedules
+
+
+def test_the_rule_is_named_where_the_model_reads_it() -> None:
+    """``list_schedules`` is named in what the model is told, so it knows what reads them."""
+    assert "list_schedules" in UNREAD and "alike" in UNREAD
+    assert schedules.MADE_IN != schedules.KEPT
+
+
+async def test_a_listing_that_has_not_returned_is_not_a_read() -> None:
+    """Read is a ``list_schedules`` call of the turn that returned its listing, not one
+    started: made in the same step as ``schedule_task`` (a framework runs a step's calls at
+    once), the model has seen no listing when the schedule is asked for, so nothing is made,
+    however fast the store."""
+    release, started = asyncio.Event(), asyncio.Event()
+
+    async def chat(input: str, agent: Runtime) -> str:
+        listing = asyncio.create_task(agent.tools.call("list_schedules"))
+        await started.wait()  # the listing is under way, not returned
+        made = text_of(await agent.tools.call("schedule_task", **OTHER))
+        release.set()
+        await listing
+        return made
+
+    async with Harness(config=Settings()) as h:
+        agent = h.wrap(chat, id="desk")
+        await seeded(h, "desk", WATCH)
+        store = local(h).schedules
+        listed, calls = store.list, 0
+
+        async def slow(*args: Any, **kwargs: Any) -> Any:
+            nonlocal calls
+            calls += 1
+            if calls == 1:  # the listing's own: held until the schedule was asked for
+                started.set()
+                await release.wait()
+            return await listed(*args, **kwargs)
+
+        store.list = slow  # type: ignore[method-assign]
+        result = await agent.run("list them and add one", user="ada", thread="t1")
+        assert result.status is RunStatus.SUCCESS, result.error
+        assert str(result.answer) == UNREAD.format(count=1, s="")
+        assert len(local(h)._schedules) == 1
+
+
+async def test_told_to_read_the_listing_is_offered_whatever_the_window() -> None:
+    """Never a dead end: a narrowing to fit the window may have held ``list_schedules`` back,
+    so told to read, the model is offered it from its next call (``Runtime.fitting``, as
+    ``tool_search`` offers what it finds); a run with no ``list_schedules`` is not told to read
+    with it."""
+    fitted: list[tuple[str, ...]] = []
+
+    async def chat(input: str, agent: Runtime) -> str:
+        if input == "no listing here":
+            del agent.toolbox["list_schedules"]
+        made = text_of(await agent.tools.call("schedule_task", **OTHER))
+        fitted.append(agent.fitting)
+        return made
+
+    async with Harness(config=Settings()) as h:
+        agent = h.wrap(chat, id="desk")
+        await seeded(h, "desk", WATCH)
+        told = await agent.run("add one", user="ada", thread="t1")
+        assert str(told.answer) == UNREAD.format(count=1, s="")
+        assert fitted == [("list_schedules",)]
+        made = await agent.run("no listing here", user="ada", thread="t1")
+        assert str(made.answer).startswith("Scheduled"), made.answer
+        assert len(local(h)._schedules) == 2

@@ -305,6 +305,7 @@ async def test_the_users_zone_comes_in_forwarded_props_for_their_schedules(
 
     async def chat(input: Any, agent: Runtime) -> str:
         seen.append(agent.toolbox["schedule_task"].spec.description)
+        await agent.tools.call("list_schedules")  # read first: the user may have some already
         return str(await agent.tools.call("schedule_task", task=input, when="0 9 * * *"))
 
     agent = harness.wrap(chat, id="desk")
