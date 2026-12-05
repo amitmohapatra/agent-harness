@@ -5,6 +5,8 @@ The standing rules for every harness and `ReAct` change. They sit with the
 
 1. **The framework's own mechanism first.** Each adapter's framework (LangGraph, Deep Agents,
    OpenAI Agents, Claude Agent SDK, Kimi) is used for what it already does, through its own slot.
+   What each does itself, and the allow-list of what the harness adds, is
+   [frameworks/capabilities.md](../frameworks/capabilities.md): check a change against it.
 2. **The harness adds only what is missing,** and adds it at the harness level so every adapter
    gets it. `ReAct` adds in-loop intelligence on top, so it does better than every adapter.
 3. **Research-backed, library-first.** Every addition cites its evidence and uses the best

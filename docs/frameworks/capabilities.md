@@ -1,0 +1,223 @@
+# What each framework does itself, and where the harness adds its own
+
+The reference every adapter change is checked against. It answers two questions per framework:
+what the framework already does on its own, and where the harness adds something of its own.
+
+**The rule** ([DESIGN_RULES.md](../research/DESIGN_RULES.md), rules 1 and 2):
+
+* **The framework's own way first.** Where the framework has a capability, in the agent as you
+  configured it (with or without a sandbox, one agent or several), the harness uses it and adds
+  nothing beside it.
+* **Ours only as a fallback:** where that agent has no such capability, or where the
+  framework's own dies with the process (a server ends the process after each run, so a
+  framework's in-process timer would never fire).
+* **What the harness adds must not change the framework's own behaviour.** Each addition is
+  listed below ([what the harness adds](#what-the-harness-adds-to-each-request)) with its
+  reason; the contract tests (`tests/contract/test_native_*.py`) run each framework alone and
+  wrapped and fail on any other difference.
+* **`ReAct` is ours.** It is a Deep Agents graph the harness builds, so the harness's own
+  tools go on top of what Deep Agents gives it. The rule above holds for the frameworks we do
+  not own: Claude Agent SDK, Kimi Code, OpenAI Agents SDK, LangChain `create_agent`, a Deep
+  Agents graph you build (`create_deep_agent`) and a LangGraph graph you build by hand.
+
+**Grades.** Every cell carries how it is known: **R** recorded (the framework run alone and
+wrapped against a scripted model, its requests compared), **C** read in the installed source,
+**T** an existing test, **N** not checked. A change rests on R or T; a C cell is recorded
+before code relies on it.
+
+**Versions read:** langchain 1.5.0, langgraph 1.2.22, deepagents 0.7.38, openai-agents 0.24.0,
+claude-agent-sdk 0.2.182 with its bundled Claude Code CLI 2.1.325, Kimi Code 2.6.2.
+
+## The harness's own pieces
+
+What "ours" means in the tables:
+
+| Piece | What it is |
+|---|---|
+| Gateway MCP tools | The tools your Bifrost virtual key allows. Your tools, not a copy of any framework's. |
+| Schedule tools | `schedule_task`, `list_schedules`, `update_schedule`, `cancel_schedule`: durable, in the run store. |
+| `list_runs` | The user's runs in any chat: status, why one failed, approvals, steps, spend. |
+| `ask_user` | A question to the person; the run pauses until it is answered. |
+| `read_file` | Pages a result too large to read, kept whole in the run's journal. |
+| `query_result` | Read-only SQL over a result's rows: exact counts, sums and rankings. |
+| `sandbox_exec` | A shell in a working folder of the run's own. |
+| Memory tools | The memory service's tools, with memory on (memory work is parked; not changed here). |
+| The per-turn note | The run's context: the date, "This conversation", the asking rule, the `outputs/` note, the `query_result` line, and memory's context with memory on. |
+
+## Capabilities
+
+Columns: **Claude** (Agent SDK with Claude Code), **Kimi** (Kimi Code over ACP), **OA Agent**
+(OpenAI `Agent`), **OA Sandbox** (OpenAI `SandboxAgent`), **create_agent**, **Deep Agents**
+(a graph you build), **Graph** (a LangGraph graph you build by hand), **ReAct** (ours).
+"own" is the framework's own and used; "ours" is the harness's fallback.
+
+| Capability | Claude | Kimi | OA Agent | OA Sandbox | create_agent | Deep Agents | Graph | ReAct |
+|---|---|---|---|---|---|---|---|---|
+| Ask the person | own `AskUserQuestion` (C, R) | own `AskUserQuestion` (C) | ours (C) | ours (C) | ours (C) | ours (C) | ours, bound by you (C) | ours |
+| Approve a call | own gate, governance decides (T) | own gate, governance decides (T) | own gate, governance decides (T) | own gate (T) | own gate (T) | own gate (T) | own gate (T) | ours |
+| Shell | own `Bash` (C) | own `Bash` (C) | ours, or own with a shell tool (C) | own `exec_command` (C) | ours, or own with its shell middleware (C) | own `execute` (C) | ours (C) | own `execute`, our folder |
+| Files | own (C) | own (C) | none | own (C) | none | own (C) | none | own when asked |
+| Store and page an oversize result | own: saved to a file (C) — **ours runs first today** | own: saved to a file (C) — **ours runs first above 80,000 characters today** | ours (C) | ours (C) | ours (C) | own (C) | ours (C) | ours on top of own |
+| Exact compute over rows | ours (C) | ours (C) | ours (C) | ours (C) | ours (C) | ours (C) | ours (C) | ours |
+| Skills | own plugin, your source (T) | own skills folder, your source (T) | ours (C) | own `Skills`, your source (T) | ours (C) | own skills middleware, your source (C) | yours to call (C) | Deep Agents' skills middleware, your source — **planned** |
+| Tool search | own `ToolSearch`, on (C, R) | own, experimental, off: left off (C) | own hosted, opt-in: left as is (C) | same (C) | own selector middleware, opt-in: left as is (C) | none | none | LangChain's selector, for many tools |
+| Scheduling | own dies with the process: off, ours (C, T) | own dies with the process: off, ours (C, T) | ours (C) | ours (C) | ours (C) | ours (C) | ours (C) | ours |
+| Runs: list, background, stop | ours (own background work dies with the process) (C) | ours (same) (C) | ours (C) | ours (C) | ours (C) | ours (C) | ours (C) | ours |
+| Today's date | own, stored — **ours too today: twice** (C, R) | own, stored (C) — ours too: N | ours (C) | ours (C) | ours (C) | ours (C) | ours (C) | ours |
+| Summarizing a long chat | own auto-compact, on (C) | own, on (C) | opt-in, off (C) | own, on (C) | opt-in, off (C) | own, on (C) | none | ours, Deep Agents' when asked |
+| Conversation history | own transcript (C) | own session (C) | your session (C) | your session (C) | your checkpointer (C) | your checkpointer (C) | your checkpointer (C) | ours |
+| Planning list | own (C) | own (C) | none | none | opt-in (C) | not by default (C) | none | LangChain's todo list |
+| Sub-agents | own `Agent` (C) | own `Agent` (C) | own handoffs, agent tools (C) | same (C) | none | own `task` (C) | your subgraphs | own `task` |
+| Gateway MCP tools | ours (T) | ours (T) | ours on the first agent — **not after a handoff today** (C, R) | same | ours with `middleware()` — **none without it today** (C) | same as create_agent | ours, bound by you (C) | ours |
+
+### Notes on the cells
+
+* **Ask the person.** Claude offers `AskUserQuestion` only when `can_use_tool` is set; the
+  harness sets it, and answers it as the run's question. Kimi asks with forms
+  (`elicitation/create`) when its client says it can show them; the harness says so. No other
+  framework has a question tool: LangChain's approval middleware can answer a tool you write,
+  and LangGraph's `interrupt` is a node's code, so `ask_user` is added
+  (`Agent.tools_for`: only where `Adapter.asks` is false, in a run a person reads).
+* **Shell.** Decided per agent (`Adapter.code`: `own`, `default`, `none`). A Deep Agents graph
+  on its default file backend lists no `execute`; the harness gives Deep Agents' own `execute`
+  its working folder (`Adapter.give_shell`), so the tool stays Deep Agents'. With file
+  permissions set, Deep Agents refuses a shell, and none is added.
+* **Store and page an oversize result.** Claude saves a shell output over 30,000 characters,
+  any tool's result past its size limit, and an MCP result over its token limit (25,000 by
+  default) to a file, and the model reads it back. Kimi saves any result over 50,000
+  characters to a file in its home and tells the model to page it with `Read`. Deep Agents
+  saves a result over 20,000 tokens under `/large_tool_results/` and reads it with
+  `read_file`. OpenAI Agents and LangChain cut nothing (OpenAI's `ToolOutputTrimmer` is opt-in
+  and shortens older results only). Today the harness raises Claude's MCP limit to 60,000
+  tokens and cuts its own tools' results at 80,000 characters, so on Claude and Kimi ours runs
+  before theirs: to change, after the file's place and lifetime are recorded.
+* **Exact compute over rows.** A table of `results.TABLE_ROWS` rows or more is also kept, and
+  the model is told to compute over it with `query_result`: a model counting or adding a few
+  dozen rows by hand gets it wrong (the measured cases are in `results.TABLE_ROWS`). No
+  framework has this; Claude, Kimi and Deep Agents can compute with their shell, but none
+  offers a query. Ours stays everywhere.
+* **Skills.** Your source (a folder, Bifrost's repository, Langfuse) fills each framework's own
+  place: Claude's plugin, Kimi's skills folder, a `SandboxAgent`'s `Skills` capability, Deep
+  Agents' skills middleware (`ReAct(skills=src)`, `create_deep_agent(**deep_agent(...))`).
+  A plain OpenAI `Agent` and `create_agent` have no skills mechanism. Today they get
+  `list_skills` and `load_skill` and the skills listed in the per-turn note beside every
+  question, seen to pull ordinary questions toward skills (not yet measured). **Planned:** the skills listed once
+  in the agent's instructions (never stored) and one tool that reads a skill; `ReAct` on Deep
+  Agents' skills middleware; `Harness(skills=)` and `h.wrap(skills=)` removed. A graph you
+  build calls `await src.instructions()` in its model node. Deep Agents' own listing ends
+  "When in doubt, check if a skill exists for the task!": on `ReAct` (ours) its text can be
+  replaced through Deep Agents' own `SkillsMiddleware(system_prompt=...)` if ordinary questions
+  still go to skills; a graph you build keeps its default.
+* **Tool search.** The harness adds none of its own with memory off and turns on no framework's
+  experimental one. Claude Code defers MCP tools behind its `ToolSearch` unless a server says
+  `alwaysLoad`; the harness sets no `alwaysLoad`. With memory on, memory's `tool_search` is
+  offered on top (memory work, parked).
+* **Scheduling.** Claude's `CronCreate` jobs live in memory and are "gone when Claude exits";
+  Kimi's "fire only while this session is alive and idle". The harness ends the process after
+  each run, so both are turned off (Claude: `disallowed_tools`; Kimi: `KIMI_DISABLE_CRON` and
+  `[tools] disabled`) and the schedule tools are offered instead. LangGraph's `CronClient`
+  drives a remote LangGraph server only.
+* **Today's date.** Claude adds "Today's date is ..." to its transcript and restates it when it
+  changes; Kimi adds it as a reminder in the server's time zone. OpenAI Agents, LangChain,
+  LangGraph and Deep Agents add no date anywhere.
+* **Summarizing.** LangChain's `SummarizationMiddleware` never fires unless a trigger is set,
+  and deletes the messages it summarizes; Deep Agents' keeps them and stores its summary
+  beside them. A `SandboxAgent`'s `Compaction` capability is on by default.
+* **Sub-agents.** On a handoff, the OpenAI SDK resolves the next agent's instructions and tools
+  afresh, so the harness's tools must be on each agent's copy. Today only the first agent gets
+  them; every other gets the memory tools alone (`governed_agents`).
+
+## Per-turn channels: stored or not
+
+Where something added to one turn can go, and whether the framework keeps it for later turns.
+Something stored is sent again with every later request, so a note added each turn piles up.
+
+| Framework | Channel | Stored? |
+|---|---|---|
+| Claude | `UserPromptSubmit` hook `additionalContext` | yes, in the transcript (C, R) |
+| Claude | system prompt (`append`, custom) | recorded at the session's first request and reused, after a resume too, unless `snapshot=False` (C) |
+| Claude | its own date line | yes (C) |
+| Kimi | text blocks of an ACP prompt | yes, as the user's words; kept when Kimi summarizes (C, R) |
+| Kimi | `UserPromptSubmit` hook output | yes, as a hook result; dropped when Kimi summarizes (C) |
+| Kimi | `AGENTS.md` in its home | in the system prompt, rendered when the session is made (C) |
+| OpenAI | `RunConfig.call_model_input_filter` | not in a local session; with a server conversation the filtered input becomes server state (C, R) |
+| OpenAI | callable `instructions` | never stored (C) |
+| OpenAI | `session_input_callback` | what it adds is stored (C) |
+| LangChain, Deep Agents | `wrap_model_call` `request.override(...)` | not stored (C) |
+| LangChain, Deep Agents | what `before_model` and `after_model` return | stored (C) |
+| LangGraph by hand | what a node passes to `model.invoke` | not stored; what a node returns is (C) |
+
+## What the harness adds to each request
+
+The allow-list the contract tests check. Anything else that differs from the framework alone
+is a failure. **Fix** marks an addition that changes the framework's own behaviour today.
+
+**Claude** (`adapters/claude.py`, `_options`):
+
+* `env`: the gateway route when routed; `CLAUDE_CONFIG_DIR`, a folder of the run's tenant and
+  user; `CLAUDE_CODE_DISABLE_AUTO_MEMORY=1` (Claude's own memory folder is one worker's: on
+  only by your word); `MAX_MCP_OUTPUT_TOKENS=60000` — **fix**: Claude's own limit and file.
+  Each only where your `env` says nothing of it.
+* `hooks`: `PreToolUse` and `PostToolUse` (governance, steering); `UserPromptSubmit` with the
+  per-turn note — **fix**: stored each turn, so it piles up.
+* `system_prompt`: the `outputs/` note after yours (with the per-turn note where you gave none).
+* `can_use_tool`: the harness answers Claude's questions and approvals, yours asked first.
+* `settings`: other Claude sessions' messages refused; transcripts kept a bounded number of
+  days unless yours say. `sandbox`: Claude told to refuse to start rather than run unsandboxed
+  where every command must be sandboxed.
+* `verbatim_prompts=True`: the user's text reads no `@file` and runs no `/command`.
+* `mcp_servers`: the harness's server beside yours; `disallowed_tools`: the scheduling tools,
+  the tools that reach other sessions, and those the run does not offer.
+* `session_store`: each step mirrored to the run's journal; `resume`: the run's own session.
+* The date line in the per-turn note — **fix**: Claude has its own.
+
+**Kimi** (`adapters/acp.py`):
+
+* `env`: `KIMI_DISABLE_CRON=1`, `KIMI_CODE_EXPERIMENTAL_TOWER=0` (its tower workers ask about
+  nothing, so nothing could be governed), `KIMI_CODE_NO_AUTO_UPDATE=1`,
+  `KIMI_DISABLE_TELEMETRY=1`; `HOME` and `KIMI_CODE_HOME`, the run's own home over your team's.
+* `config.toml`: `[tools] disabled` with its scheduling tools, `[mcp] toolTimeoutMs` (a call
+  waiting for a person is held), `ask` rules for the calls governance decides — each only where
+  yours says nothing of it.
+* ACP: the harness's MCP server beside yours; the client says it shows forms.
+* Prompt blocks: the `outputs/` note (no sandbox of yours), the per-turn note, then the user's
+  words — **fix**: each block is stored as the user's words, so the notes pile up and outlast
+  Kimi's summarizing.
+* Skills: the run's skills in its skills folder.
+
+**OpenAI Agents** (`adapters/openai_agents.py`):
+
+* A copy of each agent reachable through handoffs and agent tools, its own tools, MCP servers
+  and capabilities governed; the harness's tools on the first agent's copy — **fix**: on every
+  agent's copy.
+* `RunConfig.call_model_input_filter`: the date after the instructions, a steered message, and
+  with your own session the per-turn note in the instructions.
+* The input: the per-turn note as a system item before the user's message.
+* Tracing: the SDK's default left on, with a warning naming the switch.
+
+**LangChain, Deep Agents, LangGraph** (`adapters/langgraph.py`, `middleware.py`):
+
+* The input: the per-turn note as a system message, moved beside the question per model call
+  and never stored (`middleware.with_question`).
+* With `middleware()` (and in `ReAct`): the harness's tools offered per model call, the
+  readers, steering, and the window fitted only when a request does not fit.
+* A Deep Agents graph on its default backend: Deep Agents' own `execute` on the harness's
+  working folder.
+* Without `middleware()` — **fix**: no harness tool at all today.
+
+## Open checks
+
+Each is recorded before the code that rests on it changes:
+
+* Claude with no system prompt of yours: where a note told once goes.
+* Claude, a resumed session: whether a changed system prompt reaches the next turn
+  (`snapshot`).
+* Kimi: whether an `AGENTS.md` in the run's home reaches the system prompt of a new and of a
+  resumed session (a fixed channel of Kimi's own).
+* What Claude's and Kimi's summarizing keep of a note told once.
+* Where Claude's and Kimi's saved result files live, and whether a conversation's later turn on
+  another worker can read them.
+* Kimi's date and ours: which one the model reads.
+* "No tool calls" in "This conversation" on Claude and Kimi for a turn that used their own
+  tools.
+* Kimi's goal mode: turns Kimi starts itself report nothing over ACP.
