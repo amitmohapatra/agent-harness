@@ -391,7 +391,7 @@ middleware(*, max_steps=12, max_repeats=3, call_timeout=None, context_window=Non
 The harness's part of `ReAct` for a LangChain `create_agent` or a Deep Agents
 `create_deep_agent` graph of your own — `create_deep_agent(model, tools,
 middleware=middleware())` — the settings meaning what
-[`ReAct`](#react)'s do: the run's tools per model call (narrowed per turn; the memory and gateway
+[`ReAct`](#react)'s do: the run's tools per model call (offered per turn as the run offers them; the memory and gateway
 MCP tools), the graph's own tools governed, `max_repeats`, `max_steps` (LangChain's model call limit), the
 run's budget, planning on a long task (in `create_agent`: a Deep Agents graph keeps its own
 `TodoListMiddleware`, offered at every window), older results cleared and read back (with a
@@ -399,7 +399,7 @@ run's budget, planning on a long task (in `create_agent`: a Deep Agents graph ke
 call's `on_error`, `call_timeout`, a `stored(...)` `system_prompt` pinned per run). A graph
 compiled without a checkpointer is run with `RunCheckpointer()` (`trellis.harness.middleware`):
 its checkpoint lives in the run; one of its own (or `checkpointer=False`) stays
-([runs.md](runs.md#continuing-where-a-run-stopped)). A `create_agent` or Deep Agents graph wrapped without it still runs governed and narrowed,
+([runs.md](runs.md#continuing-where-a-run-stopped)). A `create_agent` or Deep Agents graph wrapped without it still runs governed, with its model calls offered the run's tools,
 said once ([frameworks/react.md](frameworks/react.md#middleware-on-your-own-graph)).
 
 ## Budget

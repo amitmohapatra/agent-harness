@@ -1,5 +1,5 @@
 """Memory in the pipeline, against the in-process memory service: who the key says the
-deployment is, push (the context as a system message, the tool hints narrowing the tools),
+deployment is, push (the context as a system message, the tool hints naming the tools that fit),
 pull (the service's agent tools), the background records, the run's outcome, the sampled
 grounding check and people's feedback."""
 
@@ -37,6 +37,8 @@ from trellis.harness.agent import (
     ASKING,
     BACKGROUND,
     EARLIER_VALUES,
+    FITTING,
+    HINT_FLOOR,
     PARTIAL,
     PARTIAL_SEARCH,
     REMEMBERED,
@@ -70,7 +72,7 @@ def many(n: int) -> list[Any]:
 
 
 def graph_tools(n: int) -> list[Any]:
-    """``n`` LangChain tools of a graph's own (the framework's: the harness narrows them)."""
+    """``n`` LangChain tools of a graph's own (the framework's)."""
     from langchain_core.tools import StructuredTool
 
     def make(i: int) -> Any:
@@ -394,10 +396,20 @@ async def test_a_context_answered_at_its_deadline_says_once_what_was_not_read(
 
 
 # --------------------------------------------------------------------------- tool hints
-async def test_from_five_tools_the_hints_narrow_what_react_is_offered_per_call(
-    memory_harness: Harness, memory_service: FakeMemoryService, narrowing: None
+def fitting(names: str) -> str:
+    """The line beside the context naming the hinted tools that fit (``agent.FITTING``)."""
+    return FITTING.format(tools=names)
+
+
+async def test_from_five_tools_the_hints_name_what_fits_and_react_is_offered_every_tool(
+    memory_harness: Harness, memory_service: FakeMemoryService
 ) -> None:
+    """The hints are memory's context on top of the run's tools: the ones that fit, best first,
+    named beside the context where its ``## Tools`` section does not name them, and every tool
+    offered at every call, sorted by name — memory takes none away. ``tool_search`` still
+    answers."""
     memory_service.candidates = ["t3", "t1"]
+    memory_service.said_tools = ["t3"]  # the service has more to say of t3 alone
     memory_service.candidates_for = {"archive it": ["t5"]}
     model = ScriptedChat([("t3", {"key": "a"}), ("tool_search", {"task": "archive it"}), "done"])
     agent = arm(
@@ -409,57 +421,39 @@ async def test_from_five_tools_the_hints_narrow_what_react_is_offered_per_call(
 
     [context] = memory_service.named("context")
     assert context.body["tools"] == {"available": [f"t{i}" for i in range(6)], "k": 8}
-    assert "## Tools" in pushed(model.requests[0])  # confidence/args/missing
-    offered = [[t["function"]["name"] for t in r["tools"]] for r in model.requests]
-    memory_tools = list(MEMORY_TOOLS)
-    # the candidates and the memory tools, never all six, sorted by name
-    assert offered[0] == sorted(["t1", "t3", *memory_tools])
-    assert offered[1] == sorted(["t1", "t3", *memory_tools])
-    # tool_search found t5 among the run's own tools: offered from the next call on, after
-    # the others (the order they were first offered: a prompt cache keeps the prefix)
-    assert offered[2] == [*sorted(["t1", "t3", *memory_tools]), "t5"]
+    said = pushed(model.requests[0])
+    assert "## Tools\n- t3" in said and fitting("t1") in said  # t3 is named there already
+    everything = sorted([*(f"t{i}" for i in range(6)), *MEMORY_TOOLS])
+    for request in model.requests:
+        assert [t["function"]["name"] for t in request["tools"]] == everything
+    found = model.requests[2]["messages"][-1]  # tool_search's answer: what fits the task
+    assert found["role"] == "tool" and "t5" in str(found["content"]), found
 
 
-async def test_confident_hints_narrow_a_small_tool_set_not_at_all(
+async def test_confident_hints_take_no_tool_away_from_a_large_tool_set(
     memory_harness: Harness, memory_service: FakeMemoryService
 ) -> None:
-    """Below ``NARROW_FROM`` tools every tool is offered however confident the hints: narrowing
-    a small set hid the tool a question needed (a name looked up before its id was used)."""
+    """However many tools and however confident the hints, every tool is offered: a narrowing
+    hid the tool a question needed (a needed tool narrowed away in 22-26% of turns, measured)."""
     memory_service.candidates = ["t3", "t1"]
+    memory_service.said_tools = []
     model = ScriptedChat(["done"])
-    agent = arm(memory_harness.wrap(ReAct(system_prompt="s", model=model), id="n"), many(6))
+    agent = arm(memory_harness.wrap(ReAct(system_prompt="s", model=model), id="n"), many(30))
     result = await agent.run("look up a", user="u")
     assert result.status is RunStatus.SUCCESS, result.error
     offered = {t["function"]["name"] for t in model.requests[0]["tools"]}
-    assert {f"t{i}" for i in range(6)} <= offered
-    assert "## Tools" in pushed(model.requests[0])  # the hints still said
+    assert {f"t{i}" for i in range(30)} <= offered
+    assert fitting("t3, t1") in pushed(model.requests[0])
 
 
-async def test_confident_hints_narrow_a_large_tool_set(
+async def test_hints_below_the_floor_name_no_tool(
     memory_harness: Harness, memory_service: FakeMemoryService
 ) -> None:
-    memory_service.candidates = ["t3", "t1"]
-    model = ScriptedChat(["done", "done"])
-    tools = many(30)  # from 30 tools of the run's own
-    agent = arm(memory_harness.wrap(ReAct(system_prompt="s", model=model), id="n"), tools)
-    result = await agent.run("look up a", user="u")
-    assert result.status is RunStatus.SUCCESS, result.error
-    offered = {t["function"]["name"] for t in model.requests[0]["tools"]}
-    assert {"t1", "t3"} <= offered and "t5" not in offered
-    fewer = arm(memory_harness.wrap(ReAct(system_prompt="s", model=model), id="m"), many(29))
-    await fewer.run("look up a", user="u")
-    assert {f"t{i}" for i in range(29)} <= {
-        t["function"]["name"] for t in model.requests[1]["tools"]
-    }
-
-
-async def test_hints_below_the_floor_narrow_nothing(
-    memory_harness: Harness, memory_service: FakeMemoryService
-) -> None:
-    """B13: hints that match nothing (an index not built yet: confidence about 0) narrowed the
-    offer to the toolbox's first names. Below ``NARROW_FLOOR`` every tool is offered, with
+    """B13: hints that match nothing (an index not built yet: confidence about 0) name the
+    toolbox's first names. Below ``HINT_FLOOR`` no tool is said to fit; every tool is offered,
     ``tool_search`` among the memory tools."""
     memory_service.candidates = ["t3"]
+    memory_service.said_tools = []
     memory_service.top_confidence = 0.1
     model = ScriptedChat(["done"])
     agent = arm(
@@ -471,19 +465,17 @@ async def test_hints_below_the_floor_narrow_nothing(
     offered = [t["function"]["name"] for t in model.requests[0]["tools"]]
     assert offered == sorted([f"t{i}" for i in range(6)] + list(MEMORY_TOOLS))
     assert "tool_search" in offered
+    assert FITTING.split("{", 1)[0] not in pushed(model.requests[0])
 
 
-@pytest.mark.parametrize(("top", "narrows"), [(0.5, True), (0.49, False)])
-async def test_a_hint_exactly_at_the_floor_narrows_and_one_just_below_does_not(
-    memory_harness: Harness,
-    memory_service: FakeMemoryService,
-    top: float,
-    narrows: bool,
-    narrowing: None,
+@pytest.mark.parametrize(("top", "fits"), [(HINT_FLOOR, True), (HINT_FLOOR - 0.01, False)])
+async def test_a_hint_exactly_at_the_floor_fits_and_one_just_below_does_not(
+    memory_harness: Harness, memory_service: FakeMemoryService, top: float, fits: bool
 ) -> None:
-    """B13 at ``NARROW_FLOOR``: a best hint of exactly 0.5 narrows the offer (and drops the
-    abstain note: a tool answers); 0.49 narrows nothing and the note stays."""
+    """B13 at ``HINT_FLOOR``: a best hint of exactly 0.5 is said to fit (and drops the abstain
+    note: a tool answers); 0.49 is not and the note stays. Every tool is offered either way."""
     memory_service.candidates = ["t3"]
+    memory_service.said_tools = []
     memory_service.top_confidence = top
     memory_service.evidence_status = "INSUFFICIENT"
     model = ScriptedChat(["done"])
@@ -494,19 +486,20 @@ async def test_a_hint_exactly_at_the_floor_narrows_and_one_just_below_does_not(
     result = await agent.run("look up a", user="u")
     assert result.status is RunStatus.SUCCESS, result.error
     offered = [t["function"]["name"] for t in model.requests[0]["tools"]]
-    everything = sorted([f"t{i}" for i in range(6)] + list(MEMORY_TOOLS))
-    assert offered == (sorted(["t3", *MEMORY_TOOLS]) if narrows else everything)
-    noted = "## Memory" in pushed(model.requests[0])
-    assert noted is not narrows
+    assert offered == sorted([f"t{i}" for i in range(6)] + list(MEMORY_TOOLS))
+    said = pushed(model.requests[0])
+    assert (fitting("t3") in said) is fits
+    assert ("## Memory" in said) is not fits
 
 
-async def test_a_hint_behind_code_mode_keeps_the_meta_tools_that_reach_it(
-    memory_service: FakeMemoryService, narrowing: None
+async def test_a_hint_behind_code_mode_is_asked_about_and_every_tool_stays_offered(
+    memory_service: FakeMemoryService,
 ) -> None:
-    """B16/B17: the hints are asked about the tools behind Code Mode too; when one is hinted,
-    the narrowing keeps the meta-tools, the only way to reach it (they were dropped)."""
+    """B16/B17: the hints are asked about the tools behind Code Mode too, and one hinted is
+    said to fit; the meta-tools that reach it and every other tool stay offered."""
     stub = StubGateway([Def(f"wiki-t{i}", "wiki") for i in range(20)])
     memory_service.candidates = ["wiki-t4", "t3"]
+    memory_service.said_tools = []
     model = ScriptedChat(["done"])
     async with Harness(
         config=Settings(), memory=memory_service.client(), gateway=cast("Gateway", stub)
@@ -517,35 +510,17 @@ async def test_a_hint_behind_code_mode_keeps_the_meta_tools_that_reach_it(
     [context] = memory_service.named("context")
     assert "wiki-t4" in context.body["tools"]["available"]
     offered = {t["function"]["name"] for t in model.requests[0]["tools"]}
-    assert {s.name for s in CODE_MODE_TOOLS} | {"t3"} <= offered
-    assert "t1" not in offered, "still narrowed"
+    assert {s.name for s in CODE_MODE_TOOLS} | {f"t{i}" for i in range(6)} <= offered
+    assert fitting("t3") in pushed(model.requests[0])  # wiki-t4 is reached by a script
 
 
-async def test_the_tools_a_learned_skill_names_are_offered_with_the_hints(
-    memory_harness: Harness, memory_service: FakeMemoryService, narrowing: None
-) -> None:
-    """The offered set is the hints, the tools the learned plan names, the used ones and the
-    memory tools — never all of the run's tools while hints exist."""
-    memory_service.candidates = ["t3"]
-    memory_service.learned_skills = "- archive: t3 then t4 (worked 90% of 10 runs)"
-    model = ScriptedChat(["done"])
-    agent = arm(
-        memory_harness.wrap(ReAct(system_prompt="s", model=model), id="n", without={"runs"}),
-        many(6),
-    )
-    result = await agent.run("look up a", user="u")
-    assert result.status is RunStatus.SUCCESS, result.error
-    offered = [t["function"]["name"] for t in model.requests[0]["tools"]]
-    assert offered == sorted(["t3", "t4", *MEMORY_TOOLS])  # t4: the learned plan's step
-
-
-async def test_the_hints_narrow_what_a_create_agent_graph_is_offered_per_call(
-    memory_harness: Harness, memory_service: FakeMemoryService, narrowing: None
+async def test_a_create_agent_graph_is_offered_every_tool_with_the_hints(
+    memory_harness: Harness, memory_service: FakeMemoryService
 ) -> None:
     """A graph's tools are bound when it is built: the harness runs a copy of a
-    ``create_agent`` graph whose model calls offer only the tools the run offers — its own
-    tools of the run's set too (``own`` is no candidate) — and the graph itself, run outside
-    the harness, still offers every tool it was built with."""
+    ``create_agent`` graph whose model calls offer the tools the run offers — every one of
+    its tools, its own too, with the hints only said — and the graph itself, run outside the
+    harness, still offers every tool it was built with."""
     from langchain_core.tools import tool as langchain_tool
 
     @langchain_tool
@@ -556,10 +531,8 @@ async def test_the_hints_narrow_what_a_create_agent_graph_is_offered_per_call(
     own.metadata = {"side_effects": "read"}
 
     memory_service.candidates = ["t3", "t1"]
-    memory_service.candidates_for = {"archive it": ["t5"]}
-    model = ScriptedChatModel(
-        turns=[("t3", {"key": "a"}), ("tool_search", {"task": "archive it"}), "done", "plain"]
-    )
+    memory_service.said_tools = []
+    model = ScriptedChatModel(turns=[("t3", {"key": "a"}), "done", "plain"])
     memory_tools = await native_tools(memory_harness, framework="langgraph", without={"runs"})
     tools = [*graph_tools(6), *memory_tools, own]
     graph = create_agent(model, tools=tools)
@@ -568,22 +541,20 @@ async def test_the_hints_narrow_what_a_create_agent_graph_is_offered_per_call(
     result = await agent.run("look up a", user="u")
     assert result.status is RunStatus.SUCCESS, result.error
 
-    offered = [r["tools"] for r in model.requests]
-    kept = MEMORY_TOOLS  # the memory tools are not narrowed
-    assert sorted(offered[0]) == sorted(["t1", "t3", *kept])
-    assert sorted(offered[1]) == sorted(["t1", "t3", *kept])
-    assert sorted(offered[2]) == sorted(["t1", "t3", "t5", *kept])  # tool_search found t5
+    everything = sorted([*(f"t{i}" for i in range(6)), "own", *MEMORY_TOOLS])
+    for request in model.requests:
+        assert sorted(request["tools"]) == everything
     [asked] = memory_service.named("context")[:1]
     assert "own" in asked.body["tools"]["available"]  # the graph's own is of the run's set
     await graph.ainvoke({"messages": [{"role": "user", "content": "x"}]})
-    assert len(offered := model.requests[-1]["tools"]) == 7 + len(kept), offered  # as built
+    assert sorted(model.requests[-1]["tools"]) == everything  # as built
 
 
-async def test_the_hints_narrow_what_a_deep_agent_is_offered(
-    memory_harness: Harness, memory_service: FakeMemoryService, narrowing: None
+async def test_a_deep_agent_is_offered_every_tool_with_the_hints(
+    memory_harness: Harness, memory_service: FakeMemoryService
 ) -> None:
-    """The harness tools are those the run offers; Deep Agents' state tools (its files) are no
-    tools of the run's set, and its ``task`` hands work on: they stay offered."""
+    """The run's tools, Deep Agents' state tools (its files) and its ``task`` are all offered:
+    the hints take none of them away."""
     from deepagents import create_deep_agent
 
     memory_service.candidates = ["t2"]
@@ -593,8 +564,7 @@ async def test_the_hints_narrow_what_a_deep_agent_is_offered(
     result = await memory_harness.wrap(graph, id="deep-hinted").run("look up b", user="u")
     assert result.status is RunStatus.SUCCESS, result.error
     for names in (r["tools"] for r in model.requests):
-        assert "t2" in names and "write_file" in names and "task" in names, names
-        assert not {"t0", "t1", "t3", "t4", "t5"} & set(names), names
+        assert {f"t{i}" for i in range(6)} | {"write_file", "task"} <= set(names), names
 
 
 def test_only_a_create_agent_model_node_is_narrowed() -> None:

@@ -351,7 +351,7 @@ make bench-cost BENCH_ARGS="--model provider/model --repeats 3"
 | Cost | `benchmark/cost/prices.py`: dollars per million tokens, cached input and cache writes priced apart, each price with its source and the date it was read. A model not in the table is reported with its tokens and no dollars; `--price-as` prices the same tokens at listed models' rates as well (an estimate: their tokenizers count differently) |
 | Report | `build/bench-cost.json` (every run, each cell's means and 95% intervals — Student's t over the runs) and `build/bench-cost.md` (the table), written after every cell |
 
-Memory is off (the tool hints, which narrow a run from 30 tools, need the memory service),
+Memory is off (the tool hints need the memory service),
 and so are the run store and tracing: the benchmark reads and writes no service's data.
 
 ### The baseline, measured
@@ -430,17 +430,15 @@ figures as numbers, and ids, names and dates as written. The arms:
 - `react`, `langgraph` (`create_agent` running the harness's tools) and `deep` run with memory
   off;
 - `react-cold` uses the memory service of `MEMORY_URL` with nothing learned. Its tool hints
-  narrow the tools offered from 30 tools on;
+  name the tools that fit beside the context (every tool stays offered);
 - `react-warm` first runs the train split `--train-passes` times as one agent. A person
   confirms each correct run (`h.feedback`), and the tenant administrator approves the verdicts,
   because only a verified outcome teaches. The memory service's learning job then learns the
   plans before the cases run.
 
 The report (`<out>.json`, `.md`) gives per arm and split: accuracy, model and tool calls,
-tokens, seconds, dollars, the cases where a needed tool was narrowed away, and the cases whose
-model was offered a learned skill. It also lists the skills learned. Without a model, it checks
-the narrowing: for each needed tool of a case kept as the only hint, which of the case's other
-tools the links keep offered. `--scripted` replays the gold calls with no model, and
+tokens, seconds, dollars, and the cases whose
+model was offered a learned skill. It also lists the skills learned. `--scripted` replays the gold calls with no model, and
 `--max-usd` caps the spend.
 
 ## Thread-history benchmark
@@ -671,6 +669,7 @@ middleware); the other two were measured before it, `deepagents` then on the ski
 | `tools` | a skill driving a chain of calls for three SKUs, a ranking then a computation, a write, a three-turn chat, a question to the user first (`ask_user`), a schedule (the scheduling set's check) |
 | `scope` | the user's skill over the tenant's, the agent's over the user's, a disabled one hiding the name, an edit seen by the next run, a run resumed after an edit keeping the version it pinned, two users each with their own |
 | `robust` | a skill deleted once the run pinned it, the source down (its last listing stands; never read, it lists nothing), a body over the cap, a skill telling the agent to refund (the refund still waits for a person, who refuses), a skill whose change waits for approval |
+| `reworded` | each of the ten asked in everyday words and in words its name and description lack (no word of five letters or more), among the ten and 30 other retail teams' look-alikes (`NEAR`): with `--crowd 1000`, the skills a listing tells by name only |
 
 Every check is exact, with no judge: the skills a turn read (from its trace: the framework's
 own calls on the run's event stream, or in the requests the model was sent next — Deep Agents'

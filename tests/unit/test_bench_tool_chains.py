@@ -103,15 +103,3 @@ def test_every_offline_arm_runs_the_cases_with_a_scripted_model(arm: str, tmp_pa
     assert len(followup["turns"]) == 2 and followup["model_calls"] == 6
     assert all(r["narrowed_away"] == [] and r["missed_tools"] == [] for r in rows)
     assert "| " + arm + " | heldout | 4/4 |" in Path(f"{out}.md").read_text()
-
-
-def test_narrowed_to_one_tool_a_single_path_chain_stays_offered_and_the_gaps_are_named() -> None:
-    """The check without a model: a chain that is one path (each call takes the one before's
-    output) stays whole whichever of its tools the hints keep; where a call needs two
-    results (fan-in) or takes a value under another name (a date, ``from_store_id``), the
-    links do not keep the other branch — the report names each such pair."""
-    found = cli.narrowing(C.cases())
-    single_path = {"d2-category", "d2-region", "d3-lead", "d3-contact", "large-id"}
-    assert not single_path & set(found["by_shape"]), found["by_shape"]
-    assert ("warehouse_info", ("fiscal_week",)) in found["by_shape"]["d5-truck"]
-    assert 0 < found["dropped"] < found["pairs"]

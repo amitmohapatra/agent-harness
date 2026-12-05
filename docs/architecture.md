@@ -376,9 +376,9 @@ flowchart TB
 5. **record** — journaled (the tool is then offered for the rest of the run), counted, and with
    memory writes on sent to the memory service's tool records in the background.
 
-A tool called outside a harness run is refused. What the model is *offered* (the tools the
-context names, the memory tools, the tools already used) is `Runtime.offers`; each adapter
-narrows as far as its framework allows (`Adapter.narrows`: per turn, per run, or none).
+A tool called outside a harness run is refused. What the model is *offered* (every tool but one held
+back at its stall) is `Runtime.offers`; each adapter offers it as far as its framework allows
+(`Adapter.narrows`: per turn, per run, or none).
 
 ### Tools and governance
 
@@ -454,9 +454,9 @@ adapter from the target's type, before anything is imported.
 ```mermaid
 flowchart LR
   target["target"] --> detect{"detect(target)<br/>by its type's module"}
-  detect -->|"langgraph.* Pregel<br/>(create_agent, Deep Agents, ReAct)"| lg["LangGraphAdapter<br/>tools: the graph's own, governed<br/>narrows: per call (create_agent, Deep Agents)"]
-  detect -->|"agents.Agent"| oa["OpenAIAgentsAdapter<br/>tools: added to a copy per run<br/>narrows: per turn"]
-  detect -->|"ClaudeAgentOptions"| cl["ClaudeAdapter<br/>tools: the trellis MCP server<br/>narrows: per run"]
+  detect -->|"langgraph.* Pregel<br/>(create_agent, Deep Agents, ReAct)"| lg["LangGraphAdapter<br/>tools: the graph's own, governed<br/>tools offered: per call (create_agent, Deep Agents)"]
+  detect -->|"agents.Agent"| oa["OpenAIAgentsAdapter<br/>tools: added to a copy per run<br/>tools offered: per turn"]
+  detect -->|"ClaudeAgentOptions"| cl["ClaudeAdapter<br/>tools: the trellis MCP server<br/>tools offered: per run"]
   detect -->|"async (input, agent)"| fn["FunctionAdapter<br/>tools: agent.tools.call"]
   lg & oa & cl & fn --> contract["prepare_input · invoke / stream ·<br/>extract · resume_input · check_options"]
 ```
@@ -473,7 +473,7 @@ flowchart LR
 * `check_options(options)` — refuses `framework_options=` its run call cannot take, at wrap and
   call time ([configuration.md](configuration.md#the-frameworks-own-run-options)).
 
-| Target | Stream | Pause / resume | Harness tools | Tools narrowed | Memory push |
+| Target | Stream | Pause / resume | Harness tools | Tools offered as the run offers | Memory push |
 |---|---|---|---|---|---|
 | LangGraph graph, Deep Agents | text deltas and tool events | native `interrupt` / `Command(resume=)` with a checkpointer; re-run against the journal without; `HumanInTheLoopMiddleware` / `interrupt_on` pauses are approvals answered with the harness's decisions | the graph's own, governed as it runs them; the harness's with `HarnessTools()` | per model call for a `create_agent` / Deep Agents graph (one more `awrap_model_call` handler in the copy the harness runs, or `HarnessTools`); a hand-built `StateGraph`: no (its code binds the tools) | leading system message, one per checkpointed thread; a `create_agent` / Deep Agents graph sends it with the question, after the history |
 | `ReAct` (a `create_agent` graph — `create_deep_agent` on demand — with `middleware()`) | text deltas and tool events | the graph's checkpoint kept in the run: the resume continues it (no repeated model call) | per model call (`HarnessTools`) | per model call | with the turn's question, after the history a prompt cache keeps |
@@ -494,7 +494,7 @@ a Deep Agents capability is asked for (`backend=`, a sub-agent of
 its own, `memory_files=`, `permissions=`) — (`react.py`); any `create_agent` or Deep
 Agents graph may take `middleware()` too. The stack `ReAct` builds on Deep Agents, in order — each `wrap_model_call` wraps the ones after it, so the first is
 outermost; Deep Agents' own first, then the harness's (Deep Agents' summarization placed after
-what narrows the tools, so it counts what is sent), then Deep Agents' tail:
+what sets the tools, so it counts what is sent), then Deep Agents' tail:
 
 ```mermaid
 flowchart TB

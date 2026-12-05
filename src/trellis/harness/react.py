@@ -26,7 +26,7 @@ loop is the harness's. What it is built with:
   with a preview in its place, summarization near the window's end, prompt caching, and its
   tools and planning from the first call;
 * **the harness's** — :func:`middleware`, what neither has a piece for: the run's tools per
-  model call (narrowed per turn: the tool hints, the memory and gateway MCP tools), governed
+  model call (offered per turn, the memory and gateway MCP tools among them), governed
   with full parity; the model call's span, ``call_timeout`` and model routing; ``max_steps`` then a
   final answer; ``max_repeats``; older results cleared past half the window and read back; the
   request fitted to the window; the run's budget; planning on a long task
@@ -149,7 +149,7 @@ def middleware(
     In order: planning on a long task (:class:`~.automatic.Planning`: in ``create_agent``; in
     ``create_deep_agent`` it steps aside, Deep Agents' planning being the ``TodoListMiddleware``
     a team adds beside it, offered at every window); the run's tools per
-    model call, narrowed per turn, the memory and gateway MCP tools among them
+    model call, offered per turn, the memory and gateway MCP tools among them
     (:class:`~.middleware.HarnessTools`); the graph's own tools governed with full parity
     (:class:`~.middleware.GovernTools`); ``max_repeats`` (:class:`~.middleware.StallGuard`);
     ``max_steps`` model calls (LangChain's ``ModelCallLimitMiddleware``,

@@ -45,9 +45,16 @@ A run is told at most 8,000 characters of its skills, a line each. When every sk
 by name; when they do not (hundreds, thousands, across levels), the ones the run's request is
 about come first — ranked by BM25 over each skill's name and description, in-word character
 trigrams so another form of a word still matches, with no word lists or language rules — and
-the last line says how many more there are. `list_skills` takes `query` (the ones it is about
-first) and `page`; `load_skill` reads any of the run's skills. A framework's own skills
-mechanism lists the same subset, and the run is told how to find the rest.
+the last line names every other one, by name only, as Claude Code keeps every skill's name:
+the model sees each skill and picks for itself, with no other model choosing for it.
+`list_skills` takes `query` (the ones it is about first, with what each is for), `pattern` (a
+regular expression, Python's syntax in any case, searched in each skill's name and what it is
+for, as Claude's tool search has a regex variant beside its BM25 one: `^supplier-`,
+`refund|return`; at most 200 characters, stopped past half a second) and `page`;
+`load_skill` reads any of the run's skills. A framework's own skills mechanism lists the same
+subset, and the run is told the others' names (a Deep Agent reads one at
+`/skills/<name>/SKILL.md`). The names add to each request, about 16 characters a skill:
+some 4,000 characters for 300 skills, 16,000 for 1,000, 90,000 for 5,000.
 
 With 5,000 skills in one source a run's listing, ranked, takes about 40 ms (an in-process
 store); a source with `changed_since` is listed again only when something changed, and
@@ -81,10 +88,6 @@ in a tool of its own keeps the listing: the harness finds its skills behind eith
 through a decorator's `__wrapped__`, a `partial`, or what the wrapper's closure holds. A
 `load_skill` with nothing of the harness's behind it is not the harness's to list (the
 `trellis.skills` log says `skills.not_told`).
-
-**The tools a skill names.** Where a run's tools are narrowed for the request (the tool hints,
-a memory context), loading a skill with the harness's `load_skill` offers the run's tools its
-text names, from the next model call; a name the run does not have is never offered.
 
 A framework's own native skills that you set up in the library yourself (`create_deep_agent(
 skills=[...])` on your own backend, `ClaudeAgentOptions(skills=[...])` over the CLI's folders,

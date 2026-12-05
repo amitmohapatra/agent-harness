@@ -16,13 +16,13 @@ from langchain_core.messages import ToolMessage
 
 from tests.support.chat_model import ScriptedChatModel
 from tests.support.openai_model import Items, ScriptedModel
-from tests.support.sandbox import FakeSandboxes
+from tests.support.sandbox import FakeSandboxes, PausingSandboxes
 from trellis import Harness, ReAct, Runtime, Settings, middleware, sandbox
 from trellis.contracts import RunStatus
 from trellis.harness import sandbox as sandbox_module
 from trellis.harness.adapters.acp import kimi
 from trellis.harness.adapters.base import TOOLS_ATTRIBUTE
-from trellis.harness.sandbox import CODE, EXEC, SandboxSource
+from trellis.harness.sandbox import CODE, EXEC, NOT_GIVEN, SandboxSource
 from trellis.harness.sandbox.backend import NO_CODE, CodeBackend
 from trellis.harness.sandbox.local import LocalFolders
 
@@ -346,6 +346,87 @@ async def test_a_graph_built_by_hand_binds_it_with_the_harness_tools(
     assert ("delete", boxes.made()[0]) in boxes.calls  # its run's end finds it
 
 
+@pytest.mark.parametrize("first", [EXEC, "execute"])
+async def test_a_deep_agent_with_a_sandbox_of_its_own_runs_no_command_on_this_machine(
+    harness: Harness, folders: LocalFolders, first: str
+) -> None:
+    """The wiring the docs give a Deep Agent with a sandbox of its own —
+    ``create_deep_agent(model, tools=await h.harness_tools(), **sandbox().deep_agent())`` —
+    lists the harness's ``sandbox_exec`` beside Deep Agents' ``execute``. The agent brings its
+    shell, so the harness gave it none (``Agent.code``): ``sandbox_exec`` refuses, saying so,
+    in whichever order the model calls the two, and no command runs on this machine."""
+    from deepagents import create_deep_agent
+
+    own = FakeSandboxes()
+    other = "execute" if first == EXEC else EXEC
+    turns = [(first, {"command": f"echo {first}"}), (other, {"command": f"echo {other}"}), "done"]
+    model = ScriptedChatModel(turns=turns)
+    built = create_deep_agent(
+        model=model, tools=await harness.harness_tools(), **sandbox(own).deep_agent()
+    )
+    agent = harness.wrap(built, id="boxed")
+    assert agent.code is None
+    done = await agent.run("go", user="ada")
+    assert done.status is RunStatus.SUCCESS, done.error
+    assert [c for c in own.commands if c.startswith("echo")] == ["echo execute"]
+    assert not folders.root.exists()  # no folder of the run's on this machine
+    assert any(NOT_GIVEN in r for r in results(model))
+    assert EXEC not in offered(model) and "execute" in offered(model)  # one shell listed
+
+
+async def test_a_deep_agent_given_the_harness_tools_runs_its_own_execute_alone(
+    harness: Harness, folders: LocalFolders
+) -> None:
+    """A Deep Agent of your own whose backend runs no command, given ``h.harness_tools()`` (its
+    skills tools, say): its shell is Deep Agents' ``execute``, which the harness turns on in
+    the run's folder. ``sandbox_exec``, bound beside it, is not its shell: the model is not
+    offered it, and a call of it is refused; ``execute`` runs."""
+    from deepagents import create_deep_agent
+
+    turns: list[Any] = [
+        (EXEC, {"command": "echo bound"}),
+        ("execute", {"command": "echo $((6 * 7))"}),
+        "done",
+    ]
+    model = ScriptedChatModel(turns=turns)
+    built = create_deep_agent(
+        model=model, tools=await harness.harness_tools(), middleware=middleware()
+    )
+    agent = harness.wrap(built, id="deep-bound")
+    assert agent.codes == "default" and agent._code_tools == []
+    done = await agent.run("go", user="ada")
+    assert done.status is RunStatus.SUCCESS, done.error
+    assert "execute" in offered(model) and EXEC not in offered(model)
+    said = results(model)
+    assert any(NOT_GIVEN in r for r in said) and not any("bound" in r for r in said)
+    assert any("42" in r for r in said)
+
+
+async def test_a_deep_agent_with_permissions_runs_no_command_with_the_harness_tools(
+    harness: Harness, folders: LocalFolders, tmp_path: Path
+) -> None:
+    """Deep Agents gives no shell beside file permissions not scoped to a route (a shell reads
+    past them), and neither does the harness: its ``sandbox_exec``, bound by hand
+    (``h.harness_tools()``), refuses there too."""
+    from deepagents import create_deep_agent
+    from deepagents.backends import FilesystemBackend
+    from deepagents.middleware.permissions import FilesystemPermission
+
+    rule = FilesystemPermission(operations=["read"], paths=["/secret/**"], mode="deny")
+    disk = FilesystemBackend(root_dir=tmp_path / "disk", virtual_mode=True)
+    model = ScriptedChatModel(turns=[(EXEC, {"command": "echo read past"}), "done"])
+    built = create_deep_agent(
+        model=model, tools=await harness.harness_tools(), backend=disk, permissions=[rule]
+    )
+    agent = harness.wrap(built, id="deep-rules")
+    assert agent.code is None
+    done = await agent.run("go", user="ada")
+    assert done.status is RunStatus.SUCCESS, done.error
+    assert not folders.root.exists()
+    [said] = results(model)
+    assert NOT_GIVEN in said and "read past" not in said
+
+
 class NoHostedTools(ScriptedModel):
     """A model whose API takes function tools only, as the SDK's chat completions model does
     (it refuses a hosted tool before it asks) and as an OpenAI model without the shell tool
@@ -532,6 +613,48 @@ async def test_a_sandbox_a_function_adds_wins(harness: Harness, boxes: FakeSandb
     done = await harness.wrap(work, id="adds").run("go", user="ada")
     assert done.answer == "theirs", done.error
     assert theirs.made() and boxes.calls == []
+
+
+async def test_a_sandbox_a_function_adds_after_the_default_ran_runs_nothing_there(
+    harness: Harness, folders: LocalFolders
+) -> None:
+    """A run works in one sandbox: once the harness's own ran a command, a sandbox the function
+    adds after refuses its calls — it does not run them in the run's folder on this machine."""
+    theirs = FakeSandboxes()
+
+    async def work(input: str, agent: Runtime) -> str:
+        await agent.tools.call(EXEC, command="echo here")  # the harness's own, on this machine
+        await agent.tools.use(sandbox(theirs).tools())
+        return str(await agent.tools.call(EXEC, command="echo theirs"))
+
+    done = await harness.wrap(work, id="adds-late").run("go", user="ada")
+    assert done.status is RunStatus.SUCCESS, done.error
+    assert "is a local sandbox, and its tools make fake sandboxes" in str(done.answer)
+    assert "theirs" not in str(done.answer).replace("echo theirs", "")
+    assert theirs.calls == [] and theirs.commands == []
+    assert not list(folders.root.glob("trellis-*"))  # its end deletes its folder all the same
+
+
+async def test_a_pause_leaves_the_runs_sandbox_to_the_provider_that_made_it(
+    harness: Harness, folders: LocalFolders
+) -> None:
+    """A run that pauses after its function added a sandbox of its own, its commands having run
+    in the harness's: the sandbox the run worked in is not snapshotted or paused through the
+    added one's provider, which did not make it."""
+    theirs = PausingSandboxes()
+
+    async def work(input: str, agent: Runtime) -> str:
+        await agent.tools.call(EXEC, command="echo here")
+        await agent.tools.use(sandbox(theirs).tools())
+        return str(await agent.ask("Go on?"))
+
+    agent = harness.wrap(work, id="adds-then-asks")
+    paused = await agent.run("go", user="ada")
+    assert paused.interrupt is not None, paused.error
+    assert theirs.calls == []
+    done = await agent.resume(paused.interrupt.interrupt_id, "answer", answer="y", reviewer="u")
+    assert done.status is RunStatus.SUCCESS, done.error
+    assert theirs.calls == [] and not list(folders.root.glob("trellis-*"))
 
 
 def test_an_openai_agent_with_its_own_code_gets_none(

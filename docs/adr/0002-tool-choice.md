@@ -15,7 +15,7 @@ or without Code Mode), other MCP servers behind the gateway, or Python functions
 What the harness had: every source's names, descriptions and schemas passed through to each
 framework's format (a function's description cut to its docstring's first paragraph, its
 parameters undescribed); duplicate names refused and MCP tools namespaced `<server>-<tool>`;
-the memory service's tool hints narrowing a call to at most 8 tools from 5 on; governance asking
+the memory service's tool hints narrowing a call to at most 8 tools from 5 on (changed 2026-12-04: the hints no longer narrow, see [tool hints](../tools.md#tool-hints-what-the-model-is-offered)); governance asking
 for approval when a write is *called*; `called` and `tool_sequence` evaluators per dataset.
 Nothing checked a tool set's descriptions, nothing made sure each part of a request was
 served or that a requested change was made by its tool, and an evaluation could not say which
@@ -45,7 +45,8 @@ of a write request.
    (a `capabilities=` parameter that only added those lines was removed, 2026-10-27).
 4. **The check widens a narrowed run.** When tool hints narrowed what the run offers, the
    check offers every tool (only the writes past 128), so a part the hints did not foresee can
-   be served; for that `AnswerCheck` sits outside `HarnessTools`.
+   be served; for that `AnswerCheck` sits outside `HarnessTools`. (Changed 2026-12-04: the hints
+   no longer narrow what the run offers, so there is nothing to widen; see [tool hints](../tools.md#tool-hints-what-the-model-is-offered).)
 5. **Native first.** LangChain's `LLMToolSelectorMiddleware` (many tools), `TodoListMiddleware`
    (a plan) and `tool_choice` are used and documented rather than rebuilt; a first call forced
    to `"required"` is not offered, since a request needing no tool would be made to call one.
@@ -82,6 +83,6 @@ a custom rule only when it clearly earns its place.
 What follows: a run's tool choice rests on the tools' descriptions and the instructions, the
 check of the tool set, the tool hints (and `tool_search`), and, for many tools without hints,
 LangChain's tool selector; `tool_coverage()` measures it. A run its hints narrowed is no longer
-widened to every tool before its answer — only `tool_search` adds tools. The "no record" and
+widened to every tool before its answer — only `tool_search` adds tools (2026-12-04: the hints no longer narrow; every tool is offered, see [tool hints](../tools.md#tool-hints-what-the-model-is-offered)). The "no record" and
 "check a change against the rules" prompts went with the check: a rule in the instructions or
 the memory context is still text the model reads, and governance still asks before a change.

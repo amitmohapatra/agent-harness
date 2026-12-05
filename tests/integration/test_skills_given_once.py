@@ -243,8 +243,9 @@ async def test_with_many_skills_the_ones_the_question_is_about_are_listed_and_th
     told = contexts[0] if contexts else seen[0].said()
     assert "- wire-dispute: When a customer disputes an invoice charge." in told
     assert "list_skills(query)" in told  # the rest: searched
-    listing = told[told.index("## Skills") : told.index("list_skills(query) finds them")]
-    assert len(listing) < NOTE_CHARS + 1_000
+    listing = told[told.index("## Skills") : told.index("Other skills, by name only: ")]
+    assert len(listing) < NOTE_CHARS + 1_000  # what each is for: within the cap
+    assert all(f"skill-{i:03d}" in told for i in range(300))  # every one, by name
     found = results_of(events)[0] if framework != "function" else str(events[-1].data.get("result"))
     assert found.splitlines()[0].startswith("- wire-dispute:")
 
@@ -304,7 +305,10 @@ async def test_with_many_skills_claudes_plugin_holds_the_relevant_ones_and_the_t
     assert "wire-dispute" in written and len(written) < 150  # the relevant first, within the cap
     offered = json.dumps(started["tools"])
     assert "list_skills" in offered and "load_skill" in offered  # the rest: found and read
-    assert "more skills than your skills listing shows" in json.dumps(started)
+    said = json.dumps(started)
+    assert "More skills than your skills listing shows, by name only: " in said
+    rest = [f"skill-{i:03d}" for i in range(300) if f"skill-{i:03d}" not in written]
+    assert rest and all(name in said for name in rest)  # the others, by name
 
 
 async def test_with_many_skills_kimis_folder_holds_the_relevant_ones_and_the_tools_find_the_rest(
@@ -317,7 +321,8 @@ async def test_with_many_skills_kimis_folder_holds_the_relevant_ones_and_the_too
     events = [e async for e in agent.stream(QUESTION, user="ada")]
     assert events[-1].error is None, events[-1].error
     said = seen[0].said()
-    assert "wire-dispute" in said and "skill-299" not in said.split("more skills than")[0][-200:]
+    assert "wire-dispute" in said and "skill-299" not in said.split("More skills than")[0][-200:]
+    assert all(f"skill-{i:03d}" in said for i in range(300))  # the others, by name
     assert any("list_skills" in name for names in seen[0].offered() for name in names)
 
 
@@ -406,9 +411,13 @@ async def test_with_5000_skills_a_run_is_told_the_capped_listing_and_finds_the_r
     assert result.status is RunStatus.SUCCESS, result.error
     told, found, *pages = result.answer
     listing = told[told.index("## Skills") :]
-    assert len(listing) < NOTE_CHARS + 1_000 and "- wire-dispute:" in listing
-    assert listing.splitlines()[-1].startswith("- and ") and "list_skills(query)" in listing
-    assert "skill-4321" not in listing and found.startswith("- skill-4321:")  # not told: found
+    described, named = listing.split("\nOther skills, by name only: ")
+    assert len(described) < NOTE_CHARS + 1_000 and "- wire-dispute:" in described
+    assert named.endswith("list_skills(query) finds them with what each is for.")
+    by_name = named[: named.index(". load_skill(name)")].split(", ")
+    assert len(by_name) + described.count("\n- ") == 5_001  # every one, once
+    assert "- skill-4321:" not in described and "skill-4321" in by_name  # by name only
+    assert found.startswith("- skill-4321:")  # what it is for: found
     listed = [
         x
         for p in pages

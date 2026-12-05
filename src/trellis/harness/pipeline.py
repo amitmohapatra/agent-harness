@@ -1,7 +1,7 @@
 """One attempt of one run: the fixed pipeline every framework goes through.
 
 identity → (the run record, written by the caller) → tools → memory push (with the tool
-hints that narrow what the model is offered) → the adapter → the outcome recorded (paused
+hints that name the tools that fit, taking none away) → the adapter → the outcome recorded (paused
 with its journal as the run's checkpoint, finished with its answer or error; the run's sandbox
 paused or deleted with it) → background writes (transcript, the run's ``system`` outcome, the
 grounding check of a run given a context, the sampled online judges). The adapter is the only

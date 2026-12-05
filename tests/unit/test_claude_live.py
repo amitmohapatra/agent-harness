@@ -12,7 +12,7 @@ from types import SimpleNamespace
 from typing import Any
 
 import pytest
-from claude_agent_sdk import HookMatcher, PermissionResultDeny
+from claude_agent_sdk import ClaudeAgentOptions, HookMatcher, PermissionResultDeny
 from claude_agent_sdk._internal.message_parser import parse_message
 
 from trellis.contracts import RunStatus
@@ -548,6 +548,34 @@ def test_the_harness_tools_a_live_session_lists_are_the_same_in_every_turn() -> 
     assert first == listed()
     [update] = [schema for name, schema in first if name == "update_schedule"]
     assert '"enabled": {"description": "false pauses it, true resumes it."' in update
+
+
+def test_a_live_sessions_harness_tools_are_left_to_claude_codes_tool_search() -> None:
+    """A live session's process is given a server that relays each call to the turn being
+    served (``convert.relayed``): it lists what the first turn's lists, and, as the harness's
+    server, says no ``alwaysLoad`` (Claude Code's own tool search takes its tools); a later
+    turn listing the same tools is served by that process (``adapters.claude._shape``)."""
+    from trellis.harness.adapters.claude import _shape
+    from trellis.harness.schedules import SPECS
+    from trellis.harness.tools.base import Tool
+
+    async def run(args: dict[str, Any]) -> Any:
+        return None
+
+    async def call(name: str, args: dict[str, Any]) -> dict[str, Any]:
+        return {"content": []}
+
+    def made() -> Any:
+        return convert.convert([Tool(spec, run) for spec in SPECS])
+
+    def shape(server: Any) -> tuple[Any, ...]:
+        return _shape(ClaudeAgentOptions(mcp_servers={convert.SERVER: server}))
+
+    first = made()
+    relay = convert.relayed(first, call)
+    assert "alwaysLoad" not in first and "alwaysLoad" not in relay
+    assert convert.listing(relay) == convert.listing(first)
+    assert shape(first) == shape(made())
 
 
 async def test_a_workflow_agents_call_is_the_workflows_run_only_while_one_works() -> None:

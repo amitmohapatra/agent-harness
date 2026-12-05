@@ -10,8 +10,8 @@ any ``create_agent`` or Deep Agents graph may take any of them:
 (A graph built with ``middleware()`` — :class:`HarnessTools` among it — and no checkpointer is
 run with a :class:`RunCheckpointer` without being given one: ``adapters.langgraph.checkpointing``.)
 
-* :class:`HarnessTools` — the run's harness tools offered per model call (the tool hints'
-  narrowing, the memory tools, what ``tool_search`` found), sorted by name so the cached prompt
+* :class:`HarnessTools` — the run's harness tools offered per model call (every one but those
+  of a part the run is without and one held back at its stall), sorted by name so the cached prompt
   holds; every call goes through the bridge (``tools.bridge``: governance, journal, record),
   numbered in the model's order, and a call that does more than read waits for the earlier
   ones of the same model step (the model's order); a call repeating an earlier one of its step
@@ -37,7 +37,8 @@ run with a :class:`RunCheckpointer` without being given one: ``adapters.langgrap
   model name the harness routes too, and the answer that ends a replayed history marked with it;
 * :func:`narrowing` — not given by anyone: the harness runs a ``create_agent`` graph built
   without :class:`HarnessTools` as a copy whose model calls are offered only the tools the run
-  offers (the tool hints, the parts it is without), as :class:`ModelHooks` does.
+  offers (not the parts it is without, nor a tool held back at its stall), as
+  :class:`ModelHooks` does.
 
 The harness's middleware run inside a harness run (``trellis.current()``); outside one they
 step aside (:class:`RunCheckpointer` keeps the checkpoint in memory). They are asynchronous: a
@@ -165,6 +166,7 @@ from trellis.harness.outbound import TargetRefused
 from trellis.harness.prompts import ResolvedPrompt, Stored, message_text
 from trellis.harness.removed import removed
 from trellis.harness.runtime import DEFERRED, ModelTimeout, Runtime, current
+from trellis.harness.sandbox import gives_exec
 from trellis.harness.schedules import schedule_tools
 from trellis.harness.skills import serves_skills
 from trellis.harness.telemetry import failed, gateway_headers, model_span, tool_span, usage
@@ -1046,13 +1048,11 @@ def _with_readers(runtime: Runtime, request: ModelRequest[Any]) -> ModelRequest[
     return request.override(tools=[*request.tools, *held]) if held else request
 
 
-def _stale_marked(
-    runtime: Runtime, request: ModelRequest[Any]
-) -> tuple[ModelRequest[Any], set[str]]:
+def _stale_marked(runtime: Runtime, request: ModelRequest[Any]) -> ModelRequest[Any]:
     """The request with each earlier turn's live result marked as one (:func:`_earlier`) and
-    its latest question saying which tools (:func:`_stale_noted`), and those tools."""
+    its latest question saying which tools (:func:`_stale_noted`)."""
     messages, stale = _earlier(runtime, request.messages, request.tools)
-    return (request.override(messages=_stale_noted(messages, stale)) if stale else request), stale
+    return request.override(messages=_stale_noted(messages, stale)) if stale else request
 
 
 def _stale_noted(messages: list[AnyMessage], stale: Collection[str]) -> list[AnyMessage]:
@@ -1779,11 +1779,9 @@ class HarnessTools(AgentMiddleware):
         if harness is None:
             harness = self._tools[runtime] = self._converted(runtime)
         _PAGED.add(runtime)
-        # a thread the framework keeps: an earlier turn's live value is said to be one, and
-        # its tool stays offered (the memory window's replay is stamped where it is read)
-        request, stale = _stale_marked(runtime, request)
-        if stale and runtime.offered is not None:
-            runtime.offered |= stale
+        # a thread the framework keeps: an earlier turn's live value is said to be one (the
+        # memory window's replay is stamped where it is read)
+        request = _stale_marked(runtime, request)
         request = _stubs_tabled(runtime, request)
         own = [t for t in request.tools if _named(t) not in runtime.toolbox]
         offered = [t for name, t in harness.items() if runtime.offers(name)]
@@ -1998,7 +1996,9 @@ def _offers(runtime: Runtime, tool: BaseTool | dict[str, Any]) -> bool:
     feature = (getattr(tool, "metadata", None) or {}).get(converted.FEATURE)
     if feature is not None and not runtime.uses(feature):
         return False
-    return runtime.offers(_named(tool))  # the graph's own tools of the run's set narrowed too
+    if feature == "code" and not gives_exec(runtime):  # bound by hand beside a shell of its own
+        return False
+    return runtime.offers(_named(tool))  # the graph's own tools too: held back at a stall
 
 
 async def _narrow(
@@ -2016,7 +2016,7 @@ async def _narrow(
     runtime = current()
     if runtime is not None:
         _PAGED.add(runtime)
-        request = _with_readers(runtime, _stale_marked(runtime, request)[0])
+        request = _with_readers(runtime, _stale_marked(runtime, request))
     asked = history_marked(with_question(_offered(request, runtime)))
     return await handler(_dated(asked, runtime))
 
@@ -2063,8 +2063,8 @@ def _stubs_tabled(runtime: Runtime, request: ModelRequest[Any]) -> ModelRequest[
 def narrowing(graph: Any, node: Callable[..., Any]) -> Any | None:
     """A copy of a ``create_agent`` graph (Deep Agents' too) — ``node`` is its model node's
     async function — whose every model call is offered only the tools the run offers
-    (:func:`_offered`: the tool hints' narrowing, the parts the run is without), or ``None``
-    when ``node`` is not of the shape this LangChain release builds.
+    (:func:`_offers`: not the parts the run is without, nor a tool held back at its stall), or
+    ``None`` when ``node`` is not of the shape this LangChain release builds.
 
     ``create_agent`` composes its middleware's ``awrap_model_call`` into one handler when the
     graph is built; the copy's model node composes the same handlers with :func:`_narrow`
@@ -3645,7 +3645,7 @@ def _narrowed(
     must |= {*STATE_TOOLS, TOOL_SEARCH, *(SAVING if _saved(request.state) else ())}
     # a provider's own tool (``provider_tools``): its definition is the provider's, not cut
     must |= {_named(t) for t in tools if isinstance(t, dict) and _provider_own(t)}
-    hinted = (runtime.offered or set()) if runtime is not None else set()
+    hinted = set(runtime.fitting) if runtime is not None else set()
     asked = next((m.text for m in reversed(request.messages) if typed(m)), "")
     words = set(_WORD.findall(asked.lower()))
 

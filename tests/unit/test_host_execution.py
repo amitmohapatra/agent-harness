@@ -113,6 +113,15 @@ def openai_sandbox_agent() -> Any:
     return SandboxAgent(name="box", instructions="work")
 
 
+#: Claude Code's sandbox keeping every command in it, told to run them unconfined where it
+#: cannot start (Claude Code's own default; the SDK's ``SandboxSettings`` does not name it).
+MAY_RUN_UNCONFINED: Any = {
+    "enabled": True,
+    "allowUnsandboxedCommands": False,
+    "failIfUnavailable": False,
+}
+
+
 #: Each way to a shell on this machine outside a sandbox that runs by default and that
 #: ``deny`` switches off: the target, the framework options it is wrapped with, and what the
 #: refusal names besides the setting (the way to a sandbox instead).
@@ -127,6 +136,11 @@ HOST_PATHS: dict[str, tuple[Callable[[], Any], Callable[[], dict[str, Any]], str
         lambda: ClaudeAgentOptions(sandbox={"enabled": True}),  # Claude's default lets it out
         dict,
         "allowUnsandboxedCommands",
+    ),
+    "claude-sandbox-may-not-start": (
+        lambda: ClaudeAgentOptions(sandbox=MAY_RUN_UNCONFINED),
+        dict,
+        "failIfUnavailable",
     ),
     "claude-excluded-commands": (
         lambda: ClaudeAgentOptions(

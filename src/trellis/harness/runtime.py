@@ -87,7 +87,7 @@ INLINE_PAYLOAD_BYTES: Final = 16 * 1024
 HELPER: Final = "helper"
 #: The tag of a tool the framework gives the model of itself, which the run's code did not bring
 #: (Claude Code's and Kimi's built-ins, Deep Agents' own): of the run's tool set, but not of
-#: what the narrowing counts (``adapters.base.BUILTIN``).
+#: what the run brought (:meth:`Runtime.own_tools`, ``adapters.base.BUILTIN``).
 BUILTIN: Final = "builtin"
 #: The first wait, and the longest, between tries to save the start of a call that does more
 #: than read while agent-runs cannot be reached (:meth:`Runtime.saved_start`).
@@ -206,9 +206,11 @@ class Runtime:
     #: what each object given to ``agent.tools.use`` added, by its id (the object held, so the
     #: id stays its own): a tool called again in the run joins it once
     joined: dict[int, tuple[Any, list[str]]] = field(default_factory=dict)
-    #: the tools offered to the model (``None``: all of them) — the tool hints' candidates,
-    #: the memory tools, and every tool this run has used (``used``)
-    offered: set[str] | None = None
+    #: memory's tool hints for the request: the run's tools that fit it, best first. Context on
+    #: top of the tools the run has (``agent.fitting_line``), never a narrowing: every tool
+    #: stays offered, and these are kept first only where the model's window cannot hold every
+    #: tool's schema (``middleware.FitWindow``)
+    fitting: tuple[str, ...] = ()
     #: the tools this run has called, in any attempt (the journal keeps them across a pause)
     used: set[str] = field(default_factory=set)
     #: governance's action (``run``, ``announce``, ``ask``) on each call its framework runs
@@ -524,36 +526,21 @@ class Runtime:
 
     def tool_set(self) -> list[str]:
         """The run's tool set: its harness tools (:meth:`tool_names`) and the framework's own
-        (:attr:`native`), each once — what the tool hints, ``tool_search`` and the narrowing
-        choose among."""
+        (:attr:`native`), each once — what the tool hints and ``tool_search`` choose among."""
         return list(dict.fromkeys([*self.tool_names(), *self.native]))
 
     def own_tools(self) -> list[str]:
         """The run's tool set (:meth:`tool_set`) less its framework's built-ins
-        (:data:`BUILTIN`): the tools the run brought — what the narrowing counts."""
+        (:data:`BUILTIN`): the tools the run brought."""
         return [
             n for n in self.tool_set() if BUILTIN not in getattr(self.native.get(n), "tags", ())
         ]
 
     def offers(self, name: str) -> bool:
-        """Whether the model is offered ``name`` now (per turn where the framework allows): a
-        tool of the run's tool set the narrowing left out is not; a memory tool always is, and
-        so is a schedule tool, and a tool outside the set (a graph's own state tools,
-        ``read_file``)."""
-        if name in self.withheld:
-            return False
-        if self.offered is None or name in self.offered or name in self.used:
-            return True
-        found = self.toolbox.get(name)
-        if found is not None:
-            return _built_in(found)
-        own = self.native.get(name)
-        return own is None or HELPER in own.tags  # a helper: never narrowed away
-
-    def offer(self, names: Sequence[str]) -> None:
-        """Offer more tools of the run's tool set (a ``tool_search`` found them)."""
-        if self.offered is not None:
-            self.offered.update(n for n in names if n in self.toolbox or n in self.native)
+        """Whether the model is offered ``name`` now (per turn where the framework allows):
+        every tool is, but one held back at its stall (:attr:`withheld`). Memory's hints take
+        none away (:attr:`fitting`)."""
+        return name not in self.withheld
 
     def child_number(self, place: str, agent_id: str) -> int:
         """How many runs of ``agent_id`` this attempt started at ``place`` (a tool call's key,
@@ -1238,12 +1225,11 @@ class Tools:
 
     async def hints(self, task: str) -> ToolHints:
         """What the memory service suggests for ``task`` among this run's tool set (its harness
-        tools and the framework's own); the candidates are offered to the model from then
-        on."""
+        tools and the framework's own): what fits, not a narrowing (every tool stays
+        offered)."""
         if self.runtime.run_memory is None:
             raise ConfigurationError("tool hints come from the memory service: set MEMORY_URL")
         hints = await self.runtime.run_memory.tool_hints(task, self.runtime.tool_set())
-        self.runtime.offer([t.name for t in hints.tools])
         return hints  # type: ignore[no-any-return]
 
 
@@ -1268,5 +1254,5 @@ def named_in(text: str, names: Collection[str]) -> set[str]:
 
 def _built_in(tool: Tool) -> bool:
     """A tool the harness gives a run by itself: the memory service's pull tools, the schedule
-    tools, ``ask_user``, the code tool — never a hint's candidate, never narrowed away."""
+    tools, ``ask_user``, the code tool — never a hint's candidate."""
     return tool.spec.source == "memory" or tool.feature in ("runs", "ask", "code")

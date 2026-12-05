@@ -366,7 +366,7 @@ Read-only audit, 2026-11-14. Harness: `/var/tmp/cons/final-agent-harness` (branc
 | `MCP: claude.ai connectors (claudeai-proxy)` | Account connectors | loaded by the CLI if the host is logged in | UNDECLARED -> person | - | **untested** |  |
 | `MCP elicitation (team servers)` | Server asks the user | SDK 0.2.160 rejects the control request | - | - | **not reachable** |  |
 | `MCP resources` | List/read resources | built-in tools, read | governed/recorded | - | **untested** |  |
-| `Tool search` | Deferred tool loading | trellis server alwaysLoad; team servers deferred | ToolSearch asks a person | test_claude.py::test_the_harness_tools_are_loaded_from_the_first_step (fake, config only) | **broken** | Gap P1-4 |
+| `Tool search` | Deferred tool loading | trellis server alwaysLoad; team servers deferred | ToolSearch asks a person | test_claude.py::test_a_runs_few_harness_tools_are_loaded_from_the_first_step, test_many_tools_nothing_narrowed_are_left_to_claude_codes_tool_search (fake, config only) | **broken** | Gap P1-4 |
 | `Sandboxing` | OS sandbox for Bash | pass | - | (fake, settings merge) | **works** |  |
 | `Permission modes incl. auto classifier` | default/acceptEdits/plan/bypass/dontAsk/auto | pass | governance on top | (fake) | **works** |  |
 | `Checkpointing / rewind` | File backups and rewind | flag passes; rewind unreachable | - | - | **not reachable** |  |

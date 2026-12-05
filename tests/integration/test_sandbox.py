@@ -731,6 +731,43 @@ async def test_a_sandbox_that_cannot_be_paused_is_a_warning_and_one_no_source_ho
     assert provider.boxes == {}
 
 
+async def test_an_agent_whose_sandbox_is_another_providers_leaves_a_runs_sandbox_to_the_reaper(
+    harness: Harness,
+    caplog: pytest.LogCaptureFixture,
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+) -> None:
+    """The sandbox a run's journal names is deleted only through the provider that made it. An
+    agent whose own sandbox is of another provider — the shell a deployment gives every agent
+    by itself (``TRELLIS_HOST_EXECUTION=allow``), as a handoff's router has while its
+    specialist's sandbox is the run's — leaves it to the reaper and says so: it does not ask
+    its own provider to delete it and log it deleted while it is still there."""
+    from trellis.harness import sandbox as sandbox_module
+    from trellis.harness.sandbox.local import LocalFolders
+
+    given = sandbox(LocalFolders(tmp_path / "runs"))
+    monkeypatch.setitem(sandbox_module._DEFAULT, "default", given)
+    provider = FakeSandboxes()
+    router = harness.wrap(_asking, id="router")  # the deployment's shell: another provider
+    left: list[str] = []
+
+    async def work(input: str, agent: Runtime) -> Any:
+        await agent.tools.call("sandbox_exec", command="echo hi")
+        await ended(router, agent.replay.journal.sandbox, agent.run_id)
+        left.extend(provider.boxes)
+        return "done"
+
+    specialist = arm(harness.wrap(work, id="specialist"), [sandbox(provider).tools()])
+    with caplog.at_level(logging.INFO, logger="trellis.sandbox"):
+        result = await specialist.run("x", user="u")
+    assert result.status is RunStatus.SUCCESS, result.error
+    name = f"trellis-{result.run_id}"
+    assert left == [name]  # the router's end deleted nothing
+    assert f"the sandbox {name} of run {result.run_id} is left to the reaper" in caplog.text
+    deleted = f"the sandbox {name} of run {result.run_id} was deleted"
+    assert caplog.text.count(deleted) == 1 and provider.boxes == {}  # by its own run's end
+
+
 class Unpausable(PausingSandboxes):
     async def pause(self, ref: SandboxRef) -> None:
         raise ConnectionError("the daemon is gone")

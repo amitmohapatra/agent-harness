@@ -152,7 +152,7 @@ you want the SDK's own tracing sent to OpenAI.
 |---|---|---|
 | where the pause lives | the `RunState` JSON you put in the checkpoint | the harness keeps the `RunState` and continues it on `agent.resume` |
 | governance | `needs_approval` asking `check` | every harness tool; the SDK's own `needs_approval` is answered with the harness's decisions |
-| recording, memory push | yours | automatic; the tools offered are narrowed per turn by the tool hints |
+| recording, memory push | yours | automatic; every tool is offered per turn (one withheld at its stall is held back); the tool hints name the ones that fit |
 | evaluation, serving | `judge(...)` where you choose; serving is yours | judges in the background; `serve_chat`, `serve_a2a` |
 
 To run both ways in one deployment, see [mixing.md](mixing.md).

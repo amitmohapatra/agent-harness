@@ -23,7 +23,7 @@ from trellis.harness.governance import ApprovalRuleError, Governance
 from trellis.harness.governance.catalog import Rule
 from trellis.harness.history import ASKED_WITH
 from trellis.harness.journal import content_key
-from trellis.harness.tools.bridge import SAME_CALL
+from trellis.harness.tools.bridge import MAX_REPEATS, SAME_CALL
 
 done: list[str] = []
 
@@ -511,7 +511,8 @@ async def test_a_queued_run_allowed_for_the_conversation_does_not_ask_again() ->
         assert await h.worker([agent]).run_once() is True
         finished = await h.runs.get(run.id)
     assert finished is not None
-    assert finished.status is RunStatus.SUCCESS and done == ["o1", "o2"]
+    # one turn's calls run at once (the SDK starts a task for each): in no fixed order
+    assert finished.status is RunStatus.SUCCESS and sorted(done) == ["o1", "o2"]
 
 
 async def test_your_own_gate_on_a_tool_the_catalog_asks_about_is_the_one_asked() -> None:
@@ -720,9 +721,12 @@ async def test_the_freshness_note_is_said_after_the_question(
     assert question == f"how to reach me?\n\n{note}"
 
 
-async def test_the_hints_narrow_the_tools_each_turn_the_teams_own_too(
-    memory_harness: Harness, memory_service: FakeMemoryService, narrowing: None
+async def test_with_the_hints_every_tool_is_offered_each_turn_the_teams_own_too(
+    memory_harness: Harness, memory_service: FakeMemoryService
 ) -> None:
+    """The hints name the tools that fit and hide none: every turn offers the agent's own tools
+    first, in its order, then the harness's, whatever the hints or ``tool_search`` name."""
+
     @function_tool
     def eta(order: str) -> str:
         return "tomorrow"
@@ -739,12 +743,36 @@ async def test_the_hints_narrow_the_tools_each_turn_the_teams_own_too(
     target = Agent(name="n", model=model, tools=[eta])
     agent = arm(memory_harness.wrap(target, id="n", without={"runs"}), [make(i) for i in range(6)])
     assert (await agent.run("find t2", user="u1")).answer == "done"
-    memory_tools = MEMORY_TOOLS
-    # the agent's own first, in its order, then the harness's
-    assert sorted(model.tools[0]) == sorted(["t2", *memory_tools])  # its own eta: no candidate
-    # tool_search found t4 and the agent's own eta: both offered from then on
-    assert sorted(model.tools[1]) == sorted(["eta", "t2", "t4", *memory_tools])
-    assert model.tools[1][0] == "eta"
+    everything = sorted(["eta", *(f"t{i}" for i in range(6)), *MEMORY_TOOLS])
+    for offered in model.tools:
+        assert sorted(offered) == everything and offered[0] == "eta"
+
+
+async def test_an_agents_own_tool_that_failed_each_time_is_held_back_its_others_still_offered(
+    harness: Harness,
+) -> None:
+    """The agent's own tool failing the same call at each try stalls and is held back
+    (``Runtime.offers``): the SDK is told it is off from the next turn, its other tool on."""
+    tried: list[str] = []
+
+    @function_tool
+    def stock(sku: str) -> str:
+        tried.append(sku)
+        raise RuntimeError("the stock service is down")
+
+    @function_tool
+    def eta(order: str) -> str:
+        return "tomorrow"
+
+    model = ScriptedModel(
+        [*[("stock", {"sku": "S1"})] * MAX_REPEATS, ("eta", {"order": "o1"}), "ok"]
+    )
+    target = Agent(name="s", model=model, tools=[stock, eta])
+    agent = declaring(harness, stock="read", eta="read").wrap(target, id="held", without={"runs"})
+    assert (await agent.run("stock of S1?", user="u1")).answer == "ok"
+    assert tried == ["S1"] * (MAX_REPEATS - 1)
+    assert model.tools[0] == ["stock", "eta"]
+    assert model.tools[MAX_REPEATS] == ["eta"]  # held back; the other still offered
 
 
 async def test_two_sdk_approvals_in_one_turn_are_answered_one_at_a_time(
@@ -1030,11 +1058,11 @@ async def test_an_agent_handed_off_to_has_its_own_tools_governed_by_the_catalog(
     assert len(model.inputs) == 3  # the specialist's run continued: no model call again
 
 
-async def test_an_agent_handed_off_to_pulls_from_memory_and_is_narrowed(
-    memory_harness: Harness, memory_service: FakeMemoryService, narrowing: None
+async def test_an_agent_handed_off_to_pulls_from_memory_and_is_offered_its_own_tools(
+    memory_harness: Harness, memory_service: FakeMemoryService
 ) -> None:
     """The specialist a run hands off to gets the run's memory tools (not the harness tools of
-    the agent it started with), and its own tools are offered as the hints narrow them."""
+    the agent it started with), and its own tools are offered whatever the hints name."""
 
     def make(i: int) -> Any:
         def lookup(key: str) -> str:
@@ -1051,9 +1079,9 @@ async def test_an_agent_handed_off_to_pulls_from_memory_and_is_narrowed(
         memory_harness.wrap(triage, id="desk", without={"runs"}), [make(i) for i in range(6)]
     )
     assert (await agent.run("find t2", user="u1")).answer == "checked"
-    assert sorted(model.tools[0]) == sorted(["t2", *MEMORY_TOOLS])
-    # billing: its own refund narrowed away, the memory tools added (not triage's t0..t5)
-    assert sorted(model.tools[1]) == sorted(MEMORY_TOOLS)
+    assert sorted(model.tools[0]) == sorted([*(f"t{i}" for i in range(6)), *MEMORY_TOOLS])
+    # billing: its own refund, the memory tools added (not triage's t0..t5)
+    assert sorted(model.tools[1]) == sorted(["refund", *MEMORY_TOOLS])
     [call] = memory_service.named("call_agent_tool")  # no thread: billing's search only
     assert call.path["name"] == "memory_search" and call.body["args"] == {"query": "orders"}
     assert [t.name for t in billing.tools] == ["refund"]  # yours, unchanged

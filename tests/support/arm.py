@@ -29,7 +29,7 @@ from trellis.harness.governance import Governance, decision
 from trellis.harness.governance.catalog import Rule
 from trellis.harness.journal import call_key
 from trellis.harness.own_runs import runs_tools
-from trellis.harness.sandbox import given_code
+from trellis.harness.sandbox import code_for, given_code
 from trellis.harness.schedules import schedule_tools
 from trellis.harness.tools.sources import as_source
 
@@ -44,8 +44,13 @@ FORMATS: Final = {
 
 
 def arm(agent: Agent, tools: Sequence[Any]) -> Agent:
-    """``agent`` with ``tools`` as the tools the harness runs for it."""
+    """``agent`` with ``tools`` as the tools the harness runs for it, and the shell the harness
+    gives it by itself chosen again (``sandbox.code_for``), as for tools its builder declares:
+    none where ``tools`` bring a sandbox of their own (``sandbox().tools()``)."""
     agent.sources = [as_source(t) for t in tools]
+    # chosen as at construction: the shell given then is not a sandbox the agent brings
+    agent.code, agent._code_tools = None, []
+    agent.code, agent._code_tools = code_for(agent)
     return agent
 
 

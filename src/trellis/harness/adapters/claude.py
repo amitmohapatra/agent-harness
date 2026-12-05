@@ -313,8 +313,7 @@ OUTLIVES_THE_QUERY: Final = (
     "RemoteTrigger",  # a claude.ai scheduled task: it fires with no run either
 )
 #: Claude Code's skills slot: the tool a skill source's plugin (``skills.for_run``) and its own
-#: skill folders reach the model through. The tool hints never narrow it away, as the harness's
-#: own ``list_skills`` and ``load_skill`` stay offered (``skills.told``): a run keeps its skills.
+#: skill folders reach the model through.
 SKILLS_SLOT: Final = "Skill"
 #: Claude Code's built-in tools that start agents no run of the harness can hold, disallowed
 #: too. ``SendMessage`` resumes a finished background subagent as a new task, whose messages
@@ -409,6 +408,12 @@ INBOUND: Final = {"crossSessionInbound": "refuse"}
 #: conversation's last turn past its end), so the worker's copy is never read back — it seeds
 #: a resumed session's folder (:func:`config_folder`), and a large one slows every resume.
 TRANSCRIPT_DAYS: Final = 7
+#: Claude Code's sandbox setting that makes the CLI refuse to start where its sandbox cannot run
+#: (on Linux, bubblewrap or socat missing; a platform it does not support). Its default runs
+#: every command unconfined there, as the service's user, saying so only on its stderr: in a
+#: check, a command the options kept in the sandbox wrote outside the run's folder and reached
+#: the network, on a deployment that denies commands on this machine.
+FAIL_IF_UNAVAILABLE: Final = "failIfUnavailable"
 #: What Claude Code says on its stream beside the model's replies that explains a slow, a
 #: shortened or a rerouted turn — the system frame's ``subtype`` — and the code of the run's
 #: warning that says it: a model call tried again, the session's context compacted, another
@@ -1088,7 +1093,8 @@ def _shape(options: Any) -> tuple[Any, ...]:
         for event, matchers in sorted((options.hooks or {}).items())
     )
     own = servers.get(convert.SERVER) if isinstance(servers, dict) else None
-    return (fixed, hooks, None if own is None else convert.listing(own), journaled)
+    listed = None if own is None else convert.listing(own)
+    return (fixed, hooks, listed, journaled)
 
 
 def _queried(prompt: Any, options: Any) -> AsyncGenerator[Any, None]:
@@ -1620,6 +1626,7 @@ def _options(
         "max_buffer_size": options.max_buffer_size or CLI_MESSAGE_BYTES,
         "env": env,
         "settings": _settings(options),
+        "sandbox": _confined(options.sandbox),
         # a user's text is delivered as written: an ``@path`` in it reads no file, a
         # ``/command`` runs nothing — unless the app says so for the run
         "verbatim_prompts": runtime.framework_options.get("verbatim_prompts", True),
@@ -1631,6 +1638,8 @@ def _options(
         changes["session_store_flush"] = SESSION_FLUSH
     if run.native_tools is not None:
         servers = configured_servers(options.mcp_servers)
+        # Claude Code's own tool search takes the harness's tools as it takes a team's servers'
+        # (no ``alwaysLoad``): what memory adds — its context, its hints — is on top of it
         changes["mcp_servers"] = {**servers, convert.SERVER: run.native_tools}
     changes["disallowed_tools"] = _disallowed(runtime, options.disallowed_tools)
     if session is not None:
@@ -1661,6 +1670,20 @@ def _settings(options: Any) -> str:
         raise ConfigurationError(
             f"the options' settings ({options.settings!r}) could not be read: {exc}"
         ) from exc
+
+
+def _confined(box: Any) -> Any:
+    """The options' ``sandbox``, with Claude Code told to refuse to start where it cannot run it
+    (:data:`FAIL_IF_UNAVAILABLE`) when it keeps every command in it (``enabled``, and
+    ``allowUnsandboxedCommands`` false) and the team said nothing of that: what the options ask
+    holds, or no query runs, its error naming what is missing. Any other, as given."""
+    keeps = (
+        isinstance(box, Mapping)
+        and box.get("enabled")
+        and box.get("allowUnsandboxedCommands") is False
+        and FAIL_IF_UNAVAILABLE not in box
+    )
+    return {**box, FAIL_IF_UNAVAILABLE: True} if keeps else box
 
 
 def _kept_for(settings: dict[str, Any]) -> dict[str, int]:
@@ -1733,18 +1756,11 @@ def _disallowed(runtime: Runtime, denied: Sequence[str] | None) -> list[str]:
     those whose work outlives the query (:data:`OUTLIVES_THE_QUERY`), those that start agents
     no run holds (:data:`UNHELD_AGENTS`), its question to its user in a run nobody is known to
     read (:data:`QUESTION_TOOL`: a process kept for the conversation is started anew, its
-    options differing), and those the tool hints narrow away (Claude's built-ins and MCP tools
-    too, for the whole query; never its skills slot, :data:`SKILLS_SLOT`)."""
+    options differing). Memory's tool hints take none away: they are context
+    (``Runtime.fitting``)."""
     given = list(denied or ())
-    narrowed = (
-        [n for n in runtime.native if n != SKILLS_SLOT and not runtime.offers(n)]
-        if runtime.offered is not None
-        else []
-    )
     unasked = () if runtime.attended else (QUESTION_TOOL,)
-    hidden = [
-        n for n in (*OUTLIVES_THE_QUERY, *UNHELD_AGENTS, *unasked, *narrowed) if n not in given
-    ]
+    hidden = [n for n in (*OUTLIVES_THE_QUERY, *UNHELD_AGENTS, *unasked) if n not in given]
     return [*given, *dict.fromkeys(hidden)]
 
 

@@ -26,7 +26,7 @@ graph = create_deep_agent(
     tools=tools,
     system_prompt="You process refund requests.",
     # Deep Agents' planning (write_todos), as Deep Agents takes it; then the harness's part of
-    # ReAct: the MCP and memory tools per call, narrowed per turn; the step limit and stall
+    # ReAct: the MCP and memory tools per call, offered per turn as the run offers them; the step limit and stall
     # guard; the hooks, spans and call_timeout
     middleware=[TodoListMiddleware(), *middleware(max_steps=20, call_timeout=60)],
     subagents=[
@@ -45,7 +45,7 @@ agent = h.wrap(graph, id="refunds")
 result = await agent.run("Refund order o-7.", user="ada", thread="ticket-7")
 ```
 
-Without `middleware()` the graph still runs governed and narrowed (said once at `h.wrap`):
+Without `middleware()` the graph still runs governed, with its model calls offered the run's tools (said once at `h.wrap`):
 the gateway's MCP tools and the memory tools, the step limit, the stall guard, the hooks and
 `call_timeout` are what it adds ([react.md](react.md#middleware-on-your-own-graph)). Any
 checkpointer of yours works too (`InMemorySaver`, Postgres); `RunCheckpointer()` keeps the
@@ -65,7 +65,7 @@ no checkpointer is run with it. Runnable:
 | `interrupt_on={tool: True \| InterruptOnConfig}` | LangChain's `HumanInTheLoopMiddleware`: an approval of the calls it holds, answered with `approve`, `edit`, `reject` (with a reason the model reads), `answer` ([interrupts.md](../interrupts.md#framework-approvals-langchains-middleware-and-openai-agents-needs_approval)); needs a checkpointer |
 | Hooks | the tool and run hooks as for every target; a model call is LangChain middleware, as for `create_agent`: `create_deep_agent(..., middleware=[yours, ModelHooks()])` ([hooks.md](../hooks.md)) |
 | A stored prompt of the gateway (`middleware=[ModelHooks(prompt=stored("triage"))]`) | pinned at each run's start, journaled and said (a `prompt` event, the span's `trellis.prompt.*`); each model call gets the version the run pinned ([prompts.md](../prompts.md)) |
-| Tool hints | as for a `create_agent` graph ([langgraph.md](langgraph.md#what-is-automatic)): from 30 tools of the run's own (Deep Agents' `task` and file tools are not counted), each model call of the main agent is offered only the harness tools the run offers (the hinted ones, the memory tools, those already used); Deep Agents' state tools (`ls`, `read_file`...) and `task` are always offered, its other own tools as the run offers them; a sub-agent's model is offered the tools it was built with, and their calls are governed and recorded as the run's |
+| Tool hints | as for a `create_agent` graph ([langgraph.md](langgraph.md#what-is-automatic)): the hints name the tools that fit beside the context and take none away: each model call of the main agent is offered every harness tool the run offers; Deep Agents' state tools (`ls`, `read_file`...) and `task` are always offered, its other own tools as the run offers them; a sub-agent's model is offered the tools it was built with, and their calls are governed and recorded as the run's |
 | Memory | the context as a leading system message of the main agent, sent to the model with the turn's question, after the history a prompt cache keeps; a sub-agent, a child run, gets the context for its task before the task description (`## Your task`); the memory tools come with `HarnessTools` (or `await h.memory_tools()` for a sub-agent you give them to) |
 
 Deep Agents' own `memory=[...]` (AGENTS.md files) and `skills=[...]` are prompts it loads from

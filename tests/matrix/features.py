@@ -71,7 +71,7 @@ from trellis.contracts import (
 )
 from trellis.harness import telemetry
 from trellis.harness.a2a import client as a2a_client
-from trellis.harness.agent import ABSTAIN_NOTES, ASKING
+from trellis.harness.agent import ABSTAIN_NOTES, ASKING, FITTING
 from trellis.harness.clients import bifrost
 from trellis.harness.credentials import Target
 from trellis.harness.events import WARNING
@@ -794,7 +794,7 @@ async def abstains(w: World) -> None:
     hinted with confidence: the note that says so — name what is missing, offer to look it
     up — reaches the model with the context, in every adapter."""
     w.memory_service.evidence_status = "INSUFFICIENT"
-    w.memory_service.top_confidence = 0.3  # under NARROW_FLOOR: no tool answers it for sure
+    w.memory_service.top_confidence = 0.3  # under HINT_FLOOR: no tool answers it for sure
     d = Desk()
     o = (await w.go([d.lookup()], [("lookup", {"topic": "contact"})])).succeeded()
     note = ABSTAIN_NOTES["INSUFFICIENT"]
@@ -1046,17 +1046,12 @@ async def decisions_fed_back(w: World) -> None:
         assert decided == []
 
 
-def narrow_any_size(w: World) -> None:
-    """The hints narrow from :data:`agent.NARROW_FROM` tools; these cells' sets are small."""
-    from trellis.harness import agent
-
-    w.monkeypatch.setattr(agent, "NARROW_FROM", 0)
-
-
 async def hints(w: World) -> None:
-    narrow_any_size(w)
+    """Memory's tool hints name the tools that fit beside its context (those its ``## Tools``
+    section does not name) and take none away: every tool is offered, memory on or off."""
     d = Desk()
     w.memory_service.candidates = ["lookup", CONFIRM[0]]
+    w.memory_service.said_tools = []  # the service has nothing more to say of either
     tools = [
         d.lookup(),
         d.note(),
@@ -1067,18 +1062,18 @@ async def hints(w: World) -> None:
     (await w.go(tools, [("lookup", {"topic": "x"})])).succeeded()
     offered = w.models.offered() or w.claude_offered
     assert offered, "the model was never offered anything"
-    narrowed = all("note" not in names for names in offered)
+    assert all({"lookup", "note", "refund"} <= set(names) for names in offered), offered
+    named = FITTING.split("{", 1)[0]
     if w.on:
-        assert narrowed and all("lookup" in names for names in offered), offered
+        assert named in w.said(), "the tools that fit were never named"
     else:
-        assert not narrowed, offered
+        assert named not in w.said()
 
 
 async def chains(w: World) -> None:
     """A two-tool chain (``find_sku``'s ``sku_id`` is ``get_stock``'s argument, as their
-    schemas say): every model reads it in the tools' descriptions, and the hints, narrowed to
-    the first tool, keep the second offered."""
-    narrow_any_size(w)
+    schemas say): every model reads it in the tools' descriptions, and with the hints naming
+    the first tool every tool stays offered."""
     d = Desk()
     w.memory_service.candidates = ["find_sku", CONFIRM[0]]
     tools = [
@@ -1096,9 +1091,7 @@ async def chains(w: World) -> None:
     assert CHAIN in described.get("find_sku", ""), described
     offered = w.models.offered() or w.claude_offered
     assert offered, "the model was never offered anything"
-    assert all({"find_sku", "get_stock"} <= set(names) for names in offered), offered
-    narrowed = all("note" not in names for names in offered)
-    assert narrowed == w.on, offered
+    assert all({"find_sku", "get_stock", "note"} <= set(names) for names in offered), offered
 
 
 # --------------------------------------------------------------------------- gateway
@@ -1979,9 +1972,9 @@ FEATURES: Final[list[Feature]] = [
     ),
     Feature(
         "F28",
-        "tool hints narrow what the model is offered",
+        "tool hints name the tools that fit; none is hidden",
         "F28",
-        "automatic from 30 tools in the run, with memory",
+        "automatic with memory: beside its context, on top of the run's tools",
         hints,
         needs=frozenset({"memory", "tool_search"}),
         adapters={"function": NO_MODEL},
@@ -1991,7 +1984,7 @@ FEATURES: Final[list[Feature]] = [
     ),
     Feature(
         "F28c",
-        "tool chains: said in the descriptions, kept whole when the hints narrow",
+        "tool chains: said in the descriptions, both tools offered with the hints",
         "F28",
         "the tools' schemas (a return annotation, an MCP outputSchema); with memory",
         chains,

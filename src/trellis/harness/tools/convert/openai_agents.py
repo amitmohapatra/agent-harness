@@ -109,7 +109,7 @@ def governed(tool: Any, helpers: Helpers | None = None) -> Any:
     harness's are — governance (the catalog's risk; the SDK's tool has nowhere to say what it
     does, so without one each call asks), a person when it asks, the journal (a resume does
     not run a call again), its time and its trace — and offered per turn only while the run
-    offers it (the tool hints' narrowing), as a copy: the
+    offers it (not one held back at its stall), as a copy: the
     agent's own tool is not changed. Its result is what its function returned, unchanged — an
     image or a file the model sees, a typed result the SDK hands its ``tool_use_behavior``,
     output guardrails and hooks — the record keeping its readable form; a call the journal
@@ -376,8 +376,8 @@ async def asked_again(item: Any, context: Any) -> bool | None:
 
 def _narrowed(name: str, own: Any) -> Any:
     """An agent's own tool enabled per turn as it was (``own``: a bool, or a sync or async
-    callable) and only while the run offers it (``Runtime.offers``: the tool hints' narrowing
-    reaches the framework's own tools too)."""
+    callable) and only while the run offers it (``Runtime.offers``: not one held back at its
+    stall, the framework's own tools too)."""
 
     async def enabled(context: Any, agent: Any) -> bool:
         if not _offered(name):

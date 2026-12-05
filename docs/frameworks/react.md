@@ -278,7 +278,7 @@ asked for a chart, a model had saved an SVG there and told the user to open it.
 |---|---|
 | `FilesystemMiddleware` | the file tools (`ls`, `read_file`, `write_file`, `edit_file`, `delete`, `glob`, `grep`, and `execute` on a sandbox backend) on `backend`; a tool result over 20,000 tokens saved as a file (`/large_tool_results/<call id>`), a head-and-tail preview in its place, `read_file` reading it by lines |
 | `SubAgentMiddleware` | the `task` tool: your `SubAgent`/`CompiledSubAgent` sub-agents, and its general-purpose helper |
-| summarization (`create_summarization_middleware`) | past 85% of the window (its own thresholds when the window is not known), the older turns summarized by one model call, the turns it replaced saved where `read_file` reads them (`/conversation_history/...`), oversized tool arguments in older turns truncated first, a context overflow summarized and retried. `ReAct` places it after the harness's middleware that narrow the tools, so it counts what the model is sent; with a capability and a window known to be under 32,000 tokens it is left out and `FitWindow` leaves the older turns out instead |
+| summarization (`create_summarization_middleware`) | past 85% of the window (its own thresholds when the window is not known), the older turns summarized by one model call, the turns it replaced saved where `read_file` reads them (`/conversation_history/...`), oversized tool arguments in older turns truncated first, a context overflow summarized and retried. `ReAct` places it after the harness's middleware that set the tools, so it counts what the model is sent; with a capability and a window known to be under 32,000 tokens it is left out and `FitWindow` leaves the older turns out instead |
 | `PatchToolCallsMiddleware` | a tool call left with no answer (a crash, a cancel) gets one, so the conversation stays valid |
 | `MemoryMiddleware` | `memory_files=` |
 | prompt caching | Anthropic's (and Bedrock's, Fireworks') cache breakpoints, when the model is theirs; `ReAct` puts `PromptCache` in the Anthropic one's place ([below](#the-middleware)) |
@@ -295,7 +295,7 @@ the run's history ([below](#checkpoint-history-langgraphs-time-travel)).
 | Middleware | What it does |
 |---|---|
 | `TodoListMiddleware` (LangChain), `LongTaskTools` | `ReAct` alone: a long task — a conversation past half the window (counted as LangChain's context editing counts it; where old results start being cleared), on a known window of at least 32,000 tokens — is offered planning (`write_todos`), Deep Agents' scratch file tools and its general-purpose helper, for the rest of the thread; a shorter task is sent none of them (together about 2,600 tokens a call), whatever its wording or the calls it made. `ReAct` asked for a Deep Agents capability offers them from the first call. On a `create_agent` graph of your own, `middleware()` offers planning the same way; in a `create_deep_agent` graph it steps aside for Deep Agents' own (the `TodoListMiddleware` you add, offered at every window: [deepagents.md](deepagents.md#planning)) |
-| `HarnessTools` | the run's tools — your own, memory, skills, the MCP tools, what a `tool_search` found — offered per model call (narrowed once per run by the tool hints, then only growing: a `tool_search` find, a long task's tools; in the order first offered — the first call's by name, the later ones after them — so a provider's prompt cache keeps its prefix) and run through the harness: governed, journaled (a resume does not run a finished call again), traced. The calls whose tool only reads run at once; the others in the model's order. With no `read_file` of the graph's own (no backend), a result over 80,000 characters is kept in the run and previewed, and `read_file` and `query_result` (read-only SQL over its rows) are offered once one is ([tools.md](../tools.md#large-results)); every call that offers a tool is told so in one fixed line after the instructions (`KEPT_SAID`, about 30 tokens: a fact, not an order), before any result is kept; with a backend, `query_result` runs over the result Deep Agents saved in the state |
+| `HarnessTools` | the run's tools — your own, memory, skills, the MCP tools, what a `tool_search` found — offered per model call (every tool the run offers, the set only growing: a `tool_search` find, a long task's tools; in the order first offered — the first call's by name, the later ones after them — so a provider's prompt cache keeps its prefix) and run through the harness: governed, journaled (a resume does not run a finished call again), traced. The calls whose tool only reads run at once; the others in the model's order. With no `read_file` of the graph's own (no backend), a result over 80,000 characters is kept in the run and previewed, and `read_file` and `query_result` (read-only SQL over its rows) are offered once one is ([tools.md](../tools.md#large-results)); every call that offers a tool is told so in one fixed line after the instructions (`KEPT_SAID`, about 30 tokens: a fact, not an order), before any result is kept; with a backend, `query_result` runs over the result Deep Agents saved in the state |
 | `GovernTools` | the graph's own tools — your LangChain tools, Deep Agents' `task`, its file tools on a backend outside the state, a sub-agent's tools — governed as the harness's are (catalog, approval, journal, records) |
 | `StallGuard` | the same call in `max_repeats` consecutive steps, or 3 consecutive steps in which every call failed and a failure was met again (the same tool, the same error): the model is told so and called once more with no tool (`tool_choice="none"`), so the user is told what went wrong; no answer then stops the run with a `ModelError`. Failures that each differ are a model correcting itself, bounded by `max_steps` |
 | `ModelCallLimitMiddleware` (LangChain, as `AnswerAtLimit`) | `max_steps` model calls; then one more, offered no tool, whose answer ends the run (one extra call at most; LangChain's own limit one call later is the backstop) |
@@ -344,8 +344,8 @@ harness's is refused, `middleware()` itself among them). Each works the same in 
 `trellis.middleware()` is the harness's part on its own: give it to a `create_agent` or a
 `create_deep_agent` graph of yours (compiled without a checkpointer, it is run with the run's,
 `RunCheckpointer()`), and `h.wrap` runs it as it runs
-`ReAct` — the run's tools per model call (the memory and gateway MCP tools among them), narrowed
-per turn, its own tools governed, the step limit and the stall guard, the hooks and spans,
+`ReAct` — the run's tools per model call (the memory and gateway MCP tools among them), offered
+per turn as the run offers them, its own tools governed, the step limit and the stall guard, the hooks and spans,
 `call_timeout`, the budget's stop, the checkpoint in the run. The settings are `ReAct`'s, meaning
 the same: `max_steps`, `max_repeats`, `call_timeout`, `context_window`, and
 `system_prompt=stored(...)` (a text goes to the graph's own
@@ -367,8 +367,8 @@ plain = create_agent(
 agent = h.wrap(deep, id="quotes")
 ```
 
-A `create_agent` or Deep Agents graph wrapped without it still runs governed and narrowed (the
-harness runs a copy of its model node that offers only the run's tools), said once: without the
+A `create_agent` or Deep Agents graph wrapped without it still runs governed (the
+harness runs a copy of its model node that offers the run's tools), said once: without the
 memory and gateway MCP tools, the step limit, the stall guard, the hooks, `call_timeout` and the
 checkpoint in the run. Runnable:
 [`examples/02_way1_deepagents/middleware.py`](../../examples/02_way1_deepagents/middleware.py).
@@ -454,7 +454,7 @@ default, and the harness has no fallback to it; a team adds it through `middlewa
 |---|---|
 | Memory push | the context is a system message after `system` |
 | Memory pull | the memory tools are offered to every model call |
-| Tool hints | each model call is offered the tools offered at that moment (the hinted ones, the memory tools, those already used, what a `tool_search` found) |
+| Tool hints | each model call is offered the tools offered at that moment (every tool but one held back at its stall, the memory tools, what a `tool_search` found); the hints name the tools that fit beside the context, and `FitWindow` ranks them first only when the window cannot hold every schema |
 | Model steps | the graph's checkpoint is the run's: a resume continues from the last step, so the model is not asked again for what it already decided |
 | Several calls in one step | the read-only calls run at once; the others one at a time, in the model's order; a call that pauses lets the others finish (journaled) before the run pauses, and the pauses of one step come one by one; a call the step repeats (same tool, same arguments) runs once, each repeat told to read the first one's result ([reliability.md](../reliability.md#calls-made-at-once)) |
 | Sub-agents | each call a child run, Deep Agents' through `task` and the wrapped and A2A agents as tools ([above](#sub-agents-and-child-runs)) |

@@ -10,7 +10,7 @@ kept result and a follow-up turn — measured per arm (``benchmark.tool_chains.c
 **Arms** (:data:`ARMS`): an adapter (``react``: ``ReAct`` as it is built; ``langgraph``:
 LangChain's ``create_agent`` with only the harness's tool running; ``deep``: ``ReAct`` on Deep
 Agents) and its memory — off; ``cold``, the memory service of ``MEMORY_URL`` with nothing
-learned (its context and tool hints, which narrow the tools offered from 30 tools on); or
+learned (its context and tool hints, which name the tools that fit, hiding none); or
 ``warm``, the same after the ``train`` split ran ``--train-passes`` times as the same agent,
 so the memory service learned its plans. The tools are the world's fifteen and distractors
 up to ``--size`` (``benchmark.cost.catalog``: realistic MCP-style tools of other systems).
@@ -314,33 +314,6 @@ async def run_arm(
     return rows
 
 
-def narrowing(every: Sequence[C.Case]) -> dict[str, Any]:
-    """The check without a model: the hints narrowed to one needed tool of a case, which of
-    its other needed tools the links keep offered (``tools.links.related``, as the toolbox
-    asks it) — by shape, the (candidate, dropped tools) pairs, and how many of all pairs drop
-    one."""
-    from trellis.harness.tools.links import links, related
-
-    specs = [t.spec for t in world.TOOLS]
-    found = links(specs)
-    required = {s.name: list((s.input_schema or {}).get("required") or []) for s in specs}
-    drops: dict[str, set[tuple[str, tuple[str, ...]]]] = {}
-    pairs = dropped = 0
-    for case in every:
-        needed = set(case.needed)
-        for candidate in case.needed:
-            pairs += 1
-            lost = needed - {candidate} - related({candidate}, found, required)
-            if lost:
-                dropped += 1
-                drops.setdefault(case.shape, set()).add((candidate, tuple(sorted(lost))))
-    return {
-        "pairs": pairs,
-        "dropped": dropped,
-        "by_shape": {k: sorted(v) for k, v in sorted(drops.items())},
-    }
-
-
 def _mean(rows: Sequence[dict[str, Any]], key: str) -> dict[str, Any]:
     return stats.interval([float(r[key]) for r in rows if r.get(key) is not None])
 
@@ -400,22 +373,7 @@ def markdown(report: dict[str, Any]) -> str:
     for arm, cell in report["arms"].items():
         shown = ", ".join(f"{s} {v}" for s, v in cell["by_shape"].items())
         lines.append(f"- **{arm}**: {shown}")
-    n = report["narrowing"]
-    lines += [
-        "",
-        "## Narrowed to one tool, without a model",
-        "",
-        f"The hints narrowed to one needed tool of a case: {n['dropped']} of {n['pairs']} "
-        "(case, tool) pairs drop another needed tool from what is offered.",
-        "",
-        *(
-            f"- **{shape}**: " + "; ".join(f"{c} drops {', '.join(lost)}" for c, lost in pairs)
-            for shape, pairs in n["by_shape"].items()
-        ),
-        "",
-        f"Spent: US${report['usd']:.4f}",
-        "",
-    ]
+    lines += ["", f"Spent: US${report['usd']:.4f}", ""]
     return "\n".join(lines)
 
 
@@ -464,7 +422,6 @@ async def bench(args: argparse.Namespace) -> dict[str, Any]:
         "stopped_at_cap": budget.over,
         "arms": summary(rows),
         "learned": taught,
-        "narrowing": narrowing(chosen),
     }
     return report
 

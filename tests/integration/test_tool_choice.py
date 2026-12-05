@@ -117,8 +117,8 @@ async def test_an_item_paused_on_a_question_is_not_scored(harness: Harness) -> N
 
 
 async def test_without_hints_no_harness_selector_narrows_the_tools(harness: Harness) -> None:
-    """One owner of tool narrowing (ADR 0003 §6): memory's hints. Without them every tool is
-    offered and no selector of the harness's makes a model call of its own: there is no
+    """No harness selector narrows the tools (ADR 0003 §6), and memory's hints hide none.
+    Without them every tool is offered and no selector of the harness's makes a model call of its own: there is no
     fallback chain (``LLMToolSelectorMiddleware`` stays the team's own opt-in, above)."""
     from trellis.harness import automatic, react
 

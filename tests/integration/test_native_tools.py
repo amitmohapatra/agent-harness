@@ -1,7 +1,7 @@
 """The run's tool set: the harness's tools and the framework's own — a graph's tool nodes', a
 Deep Agent's sub-agents', an OpenAI agent's function, hosted, MCP server and handoff tools,
 Claude's built-ins and MCP tools — one set, sorted, each once, that the tool hints and
-``tool_search`` choose among, the catalog is told about and the narrowing narrows; and the
+``tool_search`` choose among and the catalog is told about, none taken away; and the
 framework's own tools governed, journaled and recorded as the harness's are, with no
 middleware of the harness's in the agent."""
 
@@ -110,19 +110,20 @@ async def test_a_graphs_own_tool_is_governed_journaled_recorded_and_published(
     assert {"refund", "lookup"} <= set(asked.body["tools"]["available"])
 
 
-async def test_a_graphs_own_tools_are_narrowed_with_the_harnesss(
-    memory_harness: Harness, memory_service: FakeMemoryService, narrowing: None
+async def test_a_graphs_own_tools_stay_offered_beside_the_hints(
+    memory_harness: Harness, memory_service: FakeMemoryService
 ) -> None:
+    """The hints may name a graph's own tools with the harness's: memory takes none away."""
     from tests.integration.test_memory_pipeline import graph_tools
 
     memory_service.candidates = ["t1", "lookup"]
     model = ScriptedChatModel(turns=["done"])
     tools = [*graph_tools(6), refund, lookup]
     graph = create_agent(model, tools=tools)
-    result = await memory_harness.wrap(graph, id="narrowed").run("look o1 up", user="u")
+    result = await memory_harness.wrap(graph, id="hinted").run("look o1 up", user="u")
     assert result.status is RunStatus.SUCCESS
     offered = set(model.requests[0]["tools"])
-    assert {"t1", "lookup"} <= offered and not {"refund", "t0", "t2"} & offered
+    assert {*(f"t{i}" for i in range(6)), "refund", "lookup"} <= offered
 
 
 async def test_a_deep_agents_sub_agents_tools_are_of_the_run_and_governed(
@@ -130,7 +131,7 @@ async def test_a_deep_agents_sub_agents_tools_are_of_the_run_and_governed(
 ) -> None:
     """A Deep Agent's ``task`` sub-agent runs its own tools in a graph of its own: they are of
     the run's tool set, and a call of one is the run's (the catalog's rule asks); ``task`` only
-    hands the work on (a helper: read, never narrowed away)."""
+    hands the work on (a helper: read)."""
     from deepagents import create_deep_agent
 
     memory_service.catalog = {"refund": {"side_effects": "irreversible"}}
@@ -153,28 +154,26 @@ async def test_a_deep_agents_sub_agents_tools_are_of_the_run_and_governed(
     assert told["task"]["side_effects"] == "read" and "refund" in told
 
 
-async def test_a_deep_agents_own_tools_do_not_count_toward_narrowing_the_runs_own(
+async def test_a_deep_agents_own_tools_and_the_runs_few_are_all_offered_beside_the_hints(
     memory_harness: Harness, memory_service: FakeMemoryService, tmp_path: Path
 ) -> None:
-    """Deep Agents' own tools — ``task``, its file tools on a disk — are the framework's, not
-    the run's: the tools the hints narrow from (``NARROW_FROM``) are the run's own. Counted with
-    them, a run whose own tools are fewer narrowed, hiding the ones a question needed."""
+    """Deep Agents' own tools (``task``, its file tools on a disk) and the run's own few are
+    all offered with the hints: they name what fits and hide nothing."""
     from deepagents import create_deep_agent
     from deepagents.backends import FilesystemBackend
 
     from tests.integration.test_memory_pipeline import graph_tools as lookups
-    from trellis.harness.agent import NARROW_FROM
 
     memory_service.candidates = ["t1"]
     disk = FilesystemBackend(root_dir=str(tmp_path), virtual_mode=True)
     probe = create_deep_agent(model=ScriptedChatModel(turns=["done"]), backend=disk)
-    framework = {t.name for t in graph_tools(probe)}
-    own = NARROW_FROM - len(framework) + 1  # with the framework's, past the threshold
+    # less ``execute``: Deep Agents takes it off each model call on a backend that runs no command
+    framework = {t.name for t in graph_tools(probe)} - {"execute"}
     model = ScriptedChatModel(turns=["done"])
-    graph = create_deep_agent(model=model, tools=lookups(own), backend=disk)
+    graph = create_deep_agent(model=model, tools=lookups(3), backend=disk)
     result = await memory_harness.wrap(graph, id="deep-few").run("look a up", user="u")
     assert result.status is RunStatus.SUCCESS
-    assert {f"t{i}" for i in range(own)} <= set(model.requests[0]["tools"])
+    assert {"t0", "t1", "t2"} | framework <= set(model.requests[0]["tools"])
 
 
 def test_a_task_tool_whose_code_holds_no_graphs_has_no_sub_agents() -> None:
@@ -351,12 +350,16 @@ async def test_a_governed_mcp_server_passes_through_outside_a_run_and_reports_er
 
 
 @pytest.mark.host_execution
-async def test_claudes_own_tools_the_hints_leave_out_are_disallowed_for_the_query(
-    memory_harness: Harness, memory_service: FakeMemoryService, tmp_path: Path, narrowing: None
+async def test_the_hints_disallow_none_of_claudes_own_tools(
+    memory_harness: Harness, memory_service: FakeMemoryService, tmp_path: Path
 ) -> None:
+    """The hints are context on top of Claude Code's own tools: the query's ``disallowed_tools``
+    are the options' own first, then only those no run can serve (the work outliving the
+    query, the agents no run holds), whatever the hints name."""
     from claude_agent_sdk import ClaudeAgentOptions
 
     from tests.integration.test_claude import CLI
+    from trellis.harness.adapters.claude import OUTLIVES_THE_QUERY, UNHELD_AGENTS
 
     memory_service.candidates = ["Read", "Grep", "Bash", "Write", "Edit"]
     record = tmp_path / "cli.json"
@@ -365,11 +368,11 @@ async def test_claudes_own_tools_the_hints_leave_out_are_disallowed_for_the_quer
         disallowed_tools=["WebFetch"],
         env={"FAKE_CLAUDE_SCRIPT": json.dumps([{"text": "ok"}]), "FAKE_CLAUDE_RECORD": str(record)},
     )
-    await memory_harness.wrap(options, id="claude-narrowed").run("read it", user="u1")
+    await memory_harness.wrap(options, id="claude-hinted").run("read it", user="u1")
     disallowed = json.loads(record.read_text())["disallowed_tools"].split(",")
     assert disallowed[0] == "WebFetch"  # theirs first, kept
-    assert "Glob" in disallowed and "Read" not in disallowed
-    assert "Agent" not in disallowed and "Task" not in disallowed  # helpers stay
+    assert set(disallowed[1:]) <= {*OUTLIVES_THE_QUERY, *UNHELD_AGENTS, "AskUserQuestion"}
+    assert not {"Glob", "Read", "WebSearch", "Agent", "Task"} & set(disallowed)
 
 
 # --------------------------------------------------------------------------- the set

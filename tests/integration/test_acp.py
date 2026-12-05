@@ -34,7 +34,6 @@ from trellis.harness.adapters.acp import (
     EDITED,
     KIMI,
     KIMI_ASKED,
-    KIMI_BUILTINS,
     KIMI_ENV,
     REJECTED,
     ACPAgent,
@@ -42,7 +41,6 @@ from trellis.harness.adapters.acp import (
     kimi,
     native_spec,
 )
-from trellis.harness.agent import NARROW_FROM
 from trellis.harness.bridges import acp_live, live
 from trellis.harness.bridges.resumed import RESUMED_ASKED, RESUMED_CALL, RESUMED_DENIED
 from trellis.harness.budget import Budget
@@ -1442,12 +1440,11 @@ async def test_an_agent_the_harness_does_not_know_keeps_the_mode_it_starts_in(
     assert recorded(tmp_path / "b")["modes"] == ["plan"]
 
 
-async def test_kimis_built_in_tools_do_not_count_toward_narrowing_the_runs_own(
+async def test_with_the_hints_the_trellis_server_lists_every_tool_of_the_run(
     memory_harness: Harness, memory_service: FakeMemoryService, tmp_path: Path
 ) -> None:
-    """Kimi's built-ins are the framework's, not the run's: the tools the hints narrow from
-    (``NARROW_FROM``) are the run's own. Counted with them, a run of a few tools of its own
-    narrowed, and the ``trellis`` server did not list the tool a question needed."""
+    """The hints name the tools that fit and hide none: however many tools the run has, the
+    ``trellis`` server lists each, beside Kimi's built-ins."""
 
     def make(i: int) -> Any:
         def look(key: str) -> str:
@@ -1456,7 +1453,7 @@ async def test_kimis_built_in_tools_do_not_count_toward_narrowing_the_runs_own(
         return tool(look, name=f"t{i}", side_effects="read")
 
     memory_service.candidates = ["t1"]
-    own = NARROW_FROM - len(KIMI_BUILTINS) + 1  # with the built-ins, past the threshold
+    own = 30
     script = [{"tool": "t0", "args": {"key": "a"}}, {"text": "{last}"}]
     agent = arm(
         memory_harness.wrap(fake(tmp_path, script), id="own"), [make(i) for i in range(own)]
@@ -2124,8 +2121,15 @@ async def test_a_sandboxed_command_that_fails_or_outlives_the_run(
     result = await harness.wrap(target, id="boxed2", run_timeout=3.0).run("x", user="u1")
     assert result.status is RunStatus.TIMEOUT
     record = recorded(tmp_path)
-    [crashed] = [t for t in record["terminal"] if "exit" in t]
-    assert crashed["signal"] == "SIGKILL" and "the sandbox is gone" in crashed["output"]
+    exits = [t for t in record["terminal"] if "exit" in t]
+    [crashed] = [t for t in exits if "the sandbox is gone" in t["output"]]
+    assert crashed["signal"] == "SIGKILL" and crashed["exit"] is None
+    # the command out of time is killed: as the run ends, or an instant before at its own limit
+    # (the run's time left: ``Sandboxed.create``), when the agent waiting on it is told so
+    outlived = [t for t in exits if t is not crashed]
+    assert len(outlived) <= 1 and all(
+        t["signal"] == "SIGKILL" and t["exit"] is None for t in outlived
+    )
     assert "HOME" in record["started"][0]["env"] and "KIMI_CODE_HOME" in record["started"][0]["env"]
     assert "sleep 30" in sandboxes.killed  # the command still running when the run ended
 

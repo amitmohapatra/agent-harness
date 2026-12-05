@@ -9,7 +9,10 @@ by each framework's own word for it:
 
 * **Claude Code's and Kimi Code's own shell** (Claude's ``Bash``, ``PowerShell``, ``REPL``,
   ``Monitor``; Kimi's ``Bash`` with no ``sandbox=``), in their working folder. A team's own
-  Claude ``SandboxSettings`` is honoured as given; ``kimi(sandbox=sandbox())`` isolates Kimi's.
+  Claude ``SandboxSettings`` is honoured as given — one that keeps every command in it with
+  Claude Code told to refuse to start where it cannot run it (``failIfUnavailable``: Linux
+  without bubblewrap and socat), rather than run them here —; ``kimi(sandbox=sandbox())``
+  isolates Kimi's.
 * **Deep Agents' ``execute`` on a ``LocalShellBackend``** (alone, a ``CompositeBackend``'s
   default, a sub-agent's; ``ReAct(backend=)`` too).
 * **LangChain's ``ShellToolMiddleware`` on the host**.
@@ -234,12 +237,19 @@ def _claude(target: Any, options: Mapping[str, Any]) -> list[HostShell]:
     if not (offered & CLAUDE_SHELLS) - denied:
         return []
     box = given("sandbox") or {}
-    confined = box.get("enabled") and box.get("allowUnsandboxedCommands") is False
+    # where its sandbox cannot run, Claude Code refuses to start (the adapter says
+    # ``failIfUnavailable`` unless the team said otherwise); told not to, it runs every command
+    # here
+    confined = (
+        box.get("enabled")
+        and box.get("allowUnsandboxedCommands") is False
+        and box.get("failIfUnavailable") is not False
+    )
     if confined and not box.get("excludedCommands"):
         return []
     fix = (
         "ClaudeAgentOptions(sandbox={'enabled': True, 'allowUnsandboxedCommands': False}) "
-        "with no excludedCommands, or tools without its shell ("
+        "with no excludedCommands and no failIfUnavailable=False, or tools without its shell ("
         + ", ".join(sorted(CLAUDE_SHELLS))
         + ")"
     )

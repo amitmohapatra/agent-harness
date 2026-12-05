@@ -219,8 +219,8 @@ async def test_a_graphs_own_tools_count_and_never_narrow_it(
     memory_service: FakeMemoryService,
 ) -> None:
     """A ``create_agent`` graph built with its own tools: they count for the hints; the
-    candidates the service names among them narrow none of its tools (narrowing is for the
-    harness's tools alone)."""
+    candidates the service names among them take none of its tools away (the hints hide
+    none)."""
 
     @lc_tool
     def lookup_price(sku: str) -> str:

@@ -62,7 +62,7 @@ for you.
 
 Every target gets the same harness: memory push and pull, governance and approvals, records,
 grounding, judges, traces, durable runs and both surfaces. What differs is how a pause resumes,
-how far the tool schemas are narrowed, and what the framework does on its own — each page says,
+how far the tools the run offers reach the model per turn, and what the framework does on its own — each page says,
 and [architecture.md](architecture.md#the-adapters) compares them.
 
 ## Way 2: pluggable blocks (your framework, our pieces)

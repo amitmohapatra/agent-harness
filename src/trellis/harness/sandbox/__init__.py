@@ -64,7 +64,7 @@ import socket
 import time
 import uuid
 import weakref
-from collections.abc import Awaitable, Callable, Collection, Mapping, Sequence
+from collections.abc import Awaitable, Callable, Collection, Iterator, Mapping, Sequence
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Final
 
@@ -238,6 +238,14 @@ CODE: Final = (
     "Run a shell command in your working folder (sh -c; python3 too): its exit code and output. "
     f"{DELIVERED}"
 )
+#: What the harness's own ``sandbox_exec`` answers in a run whose agent it did not give it
+#: (:func:`gives_exec`): one bound by hand (``h.harness_tools()``) to an agent whose framework
+#: has a shell of its own, or to one its framework allows none (Deep Agents beside file
+#: permissions).
+NOT_GIVEN: Final = (
+    f"{EXEC} is not this agent's: it runs commands with its framework's own shell (Deep Agents' "
+    "execute, its sandbox's tools), or has none (its framework allows none)"
+)
 #: The sandbox the harness gives an agent by itself, once made (:func:`default_sandbox`;
 #: ``None``: none, as the test suite's agents have it).
 _DEFAULT: dict[str, SandboxSource | None] = {}
@@ -291,7 +299,7 @@ class SandboxSource:
         #: alone, in a few words, off in a run ``without=["code"]``
         self._code = Tool(
             _spec(EXEC, CODE, {"command": "the command"}, side_effects="write"),
-            self._exec,
+            self._given_exec,
             feature="code",
             timeout=timeout,
             confined=True,
@@ -376,6 +384,8 @@ class SandboxSource:
         async with runtime.replay.exclusive(EVENT):
             if runtime.sandbox is None:
                 runtime.sandbox = await self._opened(runtime)
+            # one sandbox a run: another provider's tools never work in the one it has
+            _same_provider(runtime.sandbox.ref, self.provider_for())
             if changes and journal.sandbox is not None and journal.sandbox.pop("snapshot", None):
                 await runtime.progress(now=True)
             return runtime.sandbox
@@ -393,12 +403,7 @@ class SandboxSource:
             runtime.events.custom(EVENT, action="created", sandbox=box.ref.id)
             return box
         ref = SandboxRef.model_validate(journal.sandbox)
-        if ref.provider != provider.name:
-            raise SandboxLost(
-                f"the run's sandbox {ref.id} is a {ref.provider} sandbox, and its tools make "
-                f"{provider.name} sandboxes now",
-                source="tools",
-            )
+        _same_provider(ref, provider)
         try:
             box, action = await provider.attach(ref), "attached"
         except SandboxLost:
@@ -436,6 +441,16 @@ class SandboxSource:
             await reap(provider, harness.runs, tenant=tenant)
 
         await harness.writes.submit("sandbox.reap", work, events=runtime.events)
+
+    async def _given_exec(self, args: dict[str, Any]) -> dict[str, Any]:
+        """The harness's own ``sandbox_exec`` (:meth:`code`): a command run only for an agent
+        the harness gave it (:func:`gives_exec`), never for one it is bound to by hand
+        (``h.harness_tools()``) whose framework has a shell of its own — its commands stay
+        there — or allows none."""
+        runtime = _running()
+        if not gives_exec(runtime) or code_of(runtime) is not self:
+            raise ToolError(NOT_GIVEN, source="tools")
+        return await self._exec(args)
 
     async def _exec(self, args: dict[str, Any]) -> dict[str, Any]:
         runtime = _running()
@@ -658,6 +673,15 @@ def code_of(runtime: Runtime | None) -> SandboxSource | None:
     if runtime is None or not runtime.uses("code"):
         return None
     return getattr(runtime.agent, "code", None)
+
+
+def gives_exec(runtime: Runtime) -> bool:
+    """Whether the harness gave ``runtime``'s agent its own ``sandbox_exec`` (:func:`code_for`):
+    only an agent whose framework has no shell (``Agent.codes`` ``"none"``: a function, a
+    LangGraph graph without Deep Agents, an OpenAI agent whose model takes no hosted shell), in
+    a run with code. One whose framework has its own — Claude Code's, Kimi Code's, Deep
+    Agents' ``execute``, a sandbox of its own — runs its commands there."""
+    return getattr(runtime.agent, "codes", None) == "none" and code_of(runtime) is not None
 
 
 def default_files() -> Any:
@@ -925,13 +949,14 @@ async def paused(runtime: Runtime) -> None:
         await _named(runtime, None)
     except Exception as exc:
         runtime.events.warning(EVENT, f"the files the run named were not kept: {exc}")
-    source = _source(runtime.agent, runtime.added)
-    if runtime.sandbox is None or source is None:
+    if runtime.sandbox is None:
         return
     journal = runtime.replay.journal
     ref = SandboxRef.model_validate(journal.sandbox)
     try:
-        provider = source.provider_for()
+        provider = _maker(runtime.agent, runtime.added, ref)  # the one that made it, alone
+        if provider is None:
+            return
         if isinstance(provider, SupportsSnapshot):
             snapshot = await provider.snapshot(ref)
             journal.sandbox = _recorded(ref.model_copy(update={"snapshot": snapshot}))
@@ -953,11 +978,12 @@ async def ended(
     if recorded is None:
         return
     ref = SandboxRef.model_validate(recorded)
-    source = _source(agent, added)
-    provider = source.provider_for() if source is not None else None
-    if ref.provider == HostSandbox.name and (provider is None or provider.name != ref.provider):
+    provider = _maker(agent, added, ref)
+    if provider is None and ref.provider == HostSandbox.name:
         provider = layer_of(ref)  # a command on the host (isolated_run): the layer's
-    if provider is None:  # not among the agent's own sources (a handoff's specialist's)
+    # none of the agent's own sandboxes made it (a handoff's specialist's): only the provider
+    # that made it deletes it
+    if provider is None:
         log.warning("the sandbox %s of run %s is left to the reaper", ref.id, run_id)
         return
     if not _claimed(ref):  # the reaper is deleting it
@@ -1009,11 +1035,38 @@ def _spec(
 def _source(agent: Agent, added: Sequence[Any] = ()) -> SandboxSource | None:
     """The agent's sandbox, else one the run's code (or its backend) added (one at most: two
     would give it two tools of one name), else the one the harness gave it (:func:`code_for`)."""
+    return next(_sources(agent, added), None)
+
+
+def _sources(agent: Agent, added: Sequence[Any]) -> Iterator[SandboxSource]:
+    """Each sandbox of the agent's, in :func:`_source`'s order."""
     code = [getattr(agent, "code", None)]  # the one the harness gave the agent: last
     given = (
         s.source if isinstance(s, SandboxTools) else s for s in [*agent.sources, *added, *code]
     )
-    return next((s for s in given if isinstance(s, SandboxSource)), None)
+    return (s for s in given if isinstance(s, SandboxSource))
+
+
+def _maker(agent: Agent, added: Sequence[Any], ref: SandboxRef) -> SandboxProvider | None:
+    """The provider of the agent's sandboxes (:func:`_sources`) that made ``ref``: the one that
+    deletes, snapshots and pauses it — not another provider's, whose sandbox it is not (the
+    harness's shell ran a command before the run's code added its own: :func:`_same_provider`
+    refuses the second's tools in it). ``None`` where none of its sandboxes made it."""
+    for source in _sources(agent, added):
+        if (provider := source.provider_for()).name == ref.provider:
+            return provider
+    return None
+
+
+def _same_provider(ref: SandboxRef, provider: SandboxProvider) -> None:
+    """Refused (:class:`SandboxLost`) where the run's sandbox ``ref`` is not one ``provider``
+    makes: a run works in one sandbox, and its commands never move to another provider's."""
+    if ref.provider != provider.name:
+        raise SandboxLost(
+            f"the run's sandbox {ref.id} is a {ref.provider} sandbox, and its tools make "
+            f"{provider.name} sandboxes now",
+            source="tools",
+        )
 
 
 def _running() -> Runtime:
@@ -1048,6 +1101,7 @@ __all__ = [
     "default_sandbox",
     "delivered",
     "given_code",
+    "gives_exec",
     "isolated_end",
     "isolated_run",
     "offered",

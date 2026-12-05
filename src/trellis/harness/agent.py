@@ -165,22 +165,16 @@ NO_HISTORY: Final = (
 )
 #: How often ``RunHandle.result`` looks at a queued run.
 POLL_SECONDS: Final = 0.5
-#: The best tool hint's confidence below which the hints narrow nothing: every tool is offered
-#: (the window fits them) with ``tool_search``. A match scores about 0.6 at its best (the
-#: service scores relative to the best match); nothing matching scores 0 to 0.1.
-NARROW_FLOOR: Final = 0.5
+#: The best tool hint's confidence from which the hints say which tools fit the request
+#: (:data:`FITTING`) and a hinted tool answers the question (``memory_note``): below it they
+#: say nothing. A match scores about 0.6 at its best (the service scores relative to the best
+#: match); nothing matching scores 0 to 0.1. Every tool is offered either way.
+HINT_FLOOR: Final = 0.5
 #: What a reply is left room for when the replayed conversation's budget is sized from the
 #: model's window (:func:`conversation_budget`), in tokens.
 REPLY_TOKENS: Final = 1024
 #: The fewest and most tokens the memory service sizes a conversation window to.
 CONVERSATION_TOKENS: Final = (100, 1_000_000)
-#: The fewest tools of the run's own (``Runtime.own_tools``: not its framework's built-ins,
-#: Claude Code's, Kimi's or Deep Agents', nor memory's) before the hints narrow them: fewer fit
-#: the model's attention whole, and narrowing them hid a tool the question needed. Measured
-#: (the holistic small-model run, 20 tools offered): a needed tool was narrowed away in 22-26%
-#: of turns, and those turns were wrong 2-3 times as often. Counted with Claude's or Kimi's ~20
-#: built-ins, a run of 14 tools narrowed and hid ``find_sku`` (the break-and-fix gate: 4 turns).
-NARROW_FROM: Final = 30
 #: How a run's memory context reaches an agent whose input has no place for it, by framework
 #: (``Agent.unreached``): what the warning names as the fix.
 UNREACHED_FIX: Final = {
@@ -213,7 +207,7 @@ BLANK: Final = (
 #: honest "I don't know" instead of a confident guess the memory never held — one that names
 #: the detail it does not have and offers to look it up or to be told it, so the user knows
 #: what is missing and what to do next. Not when a hinted tool answers the question (its
-#: confidence at least :data:`NARROW_FLOOR`): told "do not guess", a weak model searched
+#: confidence at least :data:`HINT_FLOOR`): told "do not guess", a weak model searched
 #: memory in loops instead of calling it.
 ABSTAIN_NOTES: Final = {
     "INSUFFICIENT": (
@@ -265,6 +259,20 @@ def memory_note(status: str, *, answered: bool, search: bool, recall: bool) -> s
     return note
 
 
+#: The line beside a memory context naming the run's tools that fit the request, best first
+#: (memory's tool hints): what its ``## Tools`` section does not name already, as it names only
+#: a tool it has more to say of. Context on top of the tools the run has — none is taken away.
+FITTING: Final = "Of your tools, these fit this request, best first: {tools}."
+
+
+def fitting_line(candidates: Sequence[str], context: str) -> str | None:
+    """:data:`FITTING` for the hinted ``candidates`` the ``context`` does not name (none:
+    ``None``)."""
+    named = named_in(context, set(candidates))
+    left = [name for name in candidates if name not in named]
+    return FITTING.format(tools=", ".join(left)) if left else None
+
+
 #: The line beside a memory context the service answered at its deadline without some of its
 #: parts (its ``missing_sections``): a fact, said once, with where the rest is when the run
 #: has the search tool (:data:`PARTIAL_SEARCH`), else a full stop.
@@ -273,7 +281,7 @@ PARTIAL_SEARCH: Final = "; memory_search reaches them."
 
 
 #: The section of missing tool hints: advice on the run's own tools, not what memory holds -
-#: missing, it narrows nothing, and memory_search does not reach it - so the model is not told.
+#: missing, it names no tool, and memory_search does not reach it - so the model is not told.
 HINTS_SECTION: Final = "tools"
 
 
@@ -1570,14 +1578,14 @@ class Agent:
         (``Runtime.native``: an OpenAI Agents agent's own, hosted, MCP and handoff tools,
         Claude's built-ins and MCP tools, a graph's tool nodes', a Deep Agent's sub-agents') —
         it carries the skills the agent learned for the task, and - from five tools, the
-        service's threshold - the tools that fit, whose candidates narrow the tools the model is
-        offered (the ``hints`` feature), the framework's own among them where the framework
-        lets them be narrowed. The tenant's first hints wait for its tools to be indexed
-        (``Toolbox.indexed``); hints below :data:`NARROW_FLOOR` narrow nothing; the tools
-        behind Code Mode are asked about too, and a hint naming one keeps the meta-tools that
-        reach it; a hinted tool keeps its chain (``Toolbox.related``: the tools its output
-        feeds, and those whose output it needs). ``budget``: its tokens (else the agent's
-        :attr:`context_budget`). A failure is a warning."""
+        service's threshold - the tools that fit (the ``hints`` feature): context on top of the
+        tools the run has, which takes none away. They are named beside the context
+        (:func:`fitting_line`, those its ``## Tools`` section does not name) and kept in the
+        runtime (``Runtime.fitting``); every tool stays offered as its framework offers it.
+        The tenant's first hints wait for its tools to be indexed (``Toolbox.indexed``); hints
+        below :data:`HINT_FLOOR` name none; the tools behind Code Mode are asked about too.
+        ``budget``: its tokens (else the agent's :attr:`context_budget`). A failure is a
+        warning."""
         memory = runtime.run_memory
         if memory is None or not runtime.task or not runtime.uses("memory_push"):
             return None
@@ -1620,28 +1628,11 @@ class Agent:
                 await self.caught_up(runtime, said),
                 lambda name: snapshots.declared_max_age(runtime, name),
             )
-        # candidates the model is offered — the hints, and the tools the context names (the
-        # plan of a skill learned for the task lists its steps); no hint, or none confident
-        # enough, narrows nothing
+        # the hints are memory's context, on top of the tools the run has: they name the tools
+        # that fit, and take none away (every tool stays listed as its framework lists it)
         candidates = [n for n in pushed.tool_names if n in runtime.toolbox or n in runtime.native]
         best = max((t.confidence for t in pushed.tools or ()), default=0.0)
-        if (
-            hints
-            and candidates
-            and best >= NARROW_FLOOR
-            and len(runtime.own_tools()) >= NARROW_FROM
-            and self.adapter.narrows != "none"
-        ):
-            offered = set(candidates) | named_in(pushed.rendered, runtime.tool_set())
-            # a candidate's chain stays whole: the tools its output feeds, and those giving
-            # what it needs (``tools.links``, from the tools' schemas)
-            chain = box.related(offered, code_mode=runtime.uses("code_mode"))
-            offered |= chain & set(runtime.toolbox)
-            if set(pushed.tool_names) & set(behind):  # reached through the meta-tools
-                offered |= {n for n, t in runtime.toolbox.items() if t.feature == "code_mode"}
-            runtime.offered = offered
-        if stale and runtime.offered is not None:
-            runtime.offered |= set(stale)  # a tool whose earlier values are out of date: again
+        runtime.fitting = tuple(candidates) if hints and best >= HINT_FLOOR else ()
         status = pushed.evidence_status
         runtime.evidence = status
         runtime.pushed = {
@@ -1651,7 +1642,7 @@ class Agent:
         note = memory_note(
             status,
             # a question a hinted tool answers is no question memory must answer
-            answered=hints and best >= NARROW_FLOOR,
+            answered=hints and best >= HINT_FLOOR,
             search=SEARCH_TOOL in runtime.toolbox,
             recall=recall,
         )
@@ -1662,6 +1653,7 @@ class Agent:
             )
         parts = (
             told_once(pushed.rendered, note),
+            fitting_line(runtime.fitting, pushed.rendered),
             partial_line(missing, search=SEARCH_TOOL in runtime.toolbox),
             self.unwritten_said(runtime, pushed.rendered, on_its_way),
             note,

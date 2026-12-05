@@ -32,7 +32,7 @@
   takes the memory tools from ``h.memory_tools()`` at build time. A ``create_agent`` graph
   (Deep Agents' too) without ``HarnessTools`` narrows per model call as well: the harness
   runs a copy of it whose model calls go through one more ``awrap_model_call`` handler
-  (``middleware.narrowing``), so the tool hints and a part turned off reach the model; a
+  (``middleware.narrowing``), so a part turned off and a tool held back reach the model; a
   hand-written graph binds its model's tools in its own code, which
   the harness cannot reach (``narrows="none"``: every tool it bound is offered);
 * a graph that checkpoints into its run (``middleware.RunCheckpointer``, as ``ReAct(...)``
@@ -492,7 +492,7 @@ class LangGraphAdapter(Keeps):
         the graph's own machinery (``MACHINERY``: ``ReAct``'s idle ``execute``, its
         general-purpose helper), nor Deep Agents' ``execute`` on a backend that runs no command
         (:func:`idle_execute`). Deep Agents' own (``task``, its file tools outside the
-        state) are tagged ``BUILTIN``: the framework's, not counted for the narrowing. A graph
+        state) are tagged ``BUILTIN``: the framework's, not of what the run brought. A graph
         that takes the run's tools per model call (``ReAct``, ``middleware()``) has its own
         LangChain tools and sub-agents here, beside the run's toolbox. Read once per graph."""
         if self._native is None:

@@ -10,7 +10,7 @@ from collections.abc import AsyncIterator
 from dataclasses import replace
 from pathlib import Path
 from types import SimpleNamespace
-from typing import Any, cast
+from typing import Any, Final, cast
 
 import pytest
 from claude_agent_sdk import (
@@ -34,11 +34,10 @@ from trellis.contracts import (
 )
 from trellis.harness.adapters import claude as claude_adapter
 from trellis.harness.adapters.claude import (
-    BUILTIN_SIDE_EFFECTS,
     TRANSCRIPT_DAYS,
     native_spec,
 )
-from trellis.harness.agent import ASKING, NARROW_FROM
+from trellis.harness.agent import ASKING
 from trellis.harness.bridges.resumed import RESUMED_ASKED, RESUMED_CALL, RESUMED_DENIED
 from trellis.harness.governance import Governance
 from trellis.harness.governance.catalog import Rule
@@ -1376,6 +1375,10 @@ async def test_without_memory_the_context_is_when_to_ask_alone(
     assert result.answer == f"told: {ASKING}" and started_with(tmp_path)["context"] == ASKING
 
 
+#: Many tools of the run's own: more than a model's tool list carries well.
+MANY: Final = 30
+
+
 def lookups(n: int) -> list[Any]:
     """``n`` read tools of the run's own, ``t0`` to ``t<n-1>``."""
 
@@ -1388,33 +1391,33 @@ def lookups(n: int) -> list[Any]:
     return [make(i) for i in range(n)]
 
 
-async def test_the_hints_narrow_the_tools_for_the_run(
-    memory_harness: Harness, memory_service: FakeMemoryService, tmp_path: Path, narrowing: None
+async def test_with_the_hints_every_tool_of_the_run_is_listed_for_the_query(
+    memory_harness: Harness, memory_service: FakeMemoryService, tmp_path: Path
 ) -> None:
+    """The hints name the tools that fit and take none away: the ``trellis`` server lists every
+    tool of the run's, memory's own and the readers of a kept result."""
     memory_service.candidates = ["t2", "t5"]
     target = options(tmp_path, [{"text": "done"}])
     await arm(memory_harness.wrap(target, id="n", without={"runs"}), lookups(6)).run("x", user="u1")
     assert started_with(tmp_path)["tools"] == [
-        "t2",
-        "t5",
+        *(f"t{i}" for i in range(6)),
         *MEMORY_TOOLS,
         "read_file",
         "query_result",
     ]
 
 
-async def test_the_hints_never_narrow_claudes_skills_slot_away(
-    memory_harness: Harness, memory_service: FakeMemoryService, tmp_path: Path, narrowing: None
+async def test_the_hints_leave_claudes_skills_slot_and_its_other_built_ins_allowed(
+    memory_harness: Harness, memory_service: FakeMemoryService, tmp_path: Path
 ) -> None:
     """Claude Code's ``Skill`` tool is its skills slot: what a skill source's plugin and its own
-    skill folders reach it through. Narrowed, the run's skills stay usable, as the harness's own
-    ``list_skills`` and ``load_skill`` stay offered (``skills.told``); its other built-ins the
-    hints left out are disallowed for the query."""
+    skill folders reach it through. The hints naming none of its built-ins disallow none of
+    them: ``Skill``, ``WebFetch`` and the rest stay Claude Code's to use."""
     memory_service.candidates = ["t2", "t5"]
     target = options(tmp_path, [{"text": "done"}])
     await arm(memory_harness.wrap(target, id="n", without={"runs"}), lookups(6)).run("x", user="u1")
-    disallowed = started_with(tmp_path)["disallowed_tools"].split(",")
-    assert "Skill" not in disallowed and "WebFetch" in disallowed
+    disallowed = (started_with(tmp_path)["disallowed_tools"] or "").split(",")
+    assert not {"Skill", "WebFetch", "Read", "Bash"} & set(disallowed)
 
 
 async def test_a_skill_claude_loads_is_a_call_of_the_run_and_asks_where_the_catalog_says(
@@ -1453,15 +1456,14 @@ async def test_a_skill_claude_loads_is_a_call_of_the_run_and_asks_where_the_cata
         assert done.answer == "said: Skill ran" and built_ins(tmp_path / "b") == ran
 
 
-async def test_claudes_built_in_tools_do_not_count_toward_narrowing_the_runs_own(
+async def test_with_the_hints_a_large_tool_set_is_listed_whole_for_the_query(
     memory_harness: Harness, memory_service: FakeMemoryService, tmp_path: Path
 ) -> None:
-    """Claude Code's built-ins are the framework's, not the run's: the tools the hints narrow
-    from (``NARROW_FROM``) are the run's own. Counted with them, a run of a few tools of its
-    own narrowed, and the one tool a question needed was not listed for the query (the
-    break-and-fix suite: "find_sku isn't available to me in this session")."""
+    """However many tools the run has, the hints hide none: a narrowing once left the one tool
+    a question needed unlisted for the query (the break-and-fix suite: "find_sku isn't
+    available to me in this session")."""
     memory_service.candidates = ["t2"]
-    own = NARROW_FROM - len(BUILTIN_SIDE_EFFECTS) + 1  # with the built-ins, past the threshold
+    own = 40
     target = options(tmp_path, [{"text": "done"}])
     await arm(memory_harness.wrap(target, id="n"), lookups(own)).run("x", user="u1")
     assert {f"t{i}" for i in range(own)} <= set(started_with(tmp_path)["tools"])
@@ -1598,22 +1600,42 @@ async def test_a_large_result_is_the_harness_s_to_keep_not_the_cli_s(
     assert started_with(tmp_path)["max_mcp_output_tokens"] == "90000"
 
 
-async def test_the_harness_tools_are_loaded_from_the_first_step(
-    harness: Harness, tmp_path: Path
+@pytest.mark.parametrize("many", [False, True])
+async def test_the_harness_tools_are_left_to_claude_codes_own_tool_search(
+    harness: Harness, tmp_path: Path, many: bool
 ) -> None:
-    """Claude Code defers an MCP server's tools behind its ``ToolSearch`` (the model sees their
-    names only, and spends a step loading them) unless the server's config says ``alwaysLoad``.
-    The harness's tools are the ones the run chose to offer (the hints' narrowing and
-    ``tool_search`` are the harness's): its server is loaded; a team's own servers keep the
-    CLI's deferral."""
-    erp = {"type": "stdio", "command": "erp-mcp", "args": []}
+    """Claude Code defers an MCP server's tools behind its own tool search (the model is told
+    their names, and loads the ones it needs) unless the server's config says ``alwaysLoad``.
+    The harness's server says nothing of it, as a team's own servers do: few tools of the
+    run's or many, Claude Code's search works as it is, and a team's server keeps its own
+    config."""
+    erp = {"type": "stdio", "command": "erp-mcp", "args": [], "alwaysLoad": True}
     script = [{"tool": "refund", "args": {"order": "o2"}}, {"text": "done"}]
     target = options(tmp_path, script, mcp_servers={"erp": erp})
-    agent = arm(harness.wrap(target, id="loaded"), [tool(refund.fn, side_effects="write")])
+    given = [tool(refund.fn, side_effects="write"), *(lookups(MANY) if many else [])]
+    agent = arm(harness.wrap(target, id="searched"), given)
     assert (await agent.run("refund o2", user="u1")).answer == "done"
-    servers = json.loads(started_with(tmp_path)["mcp_config"])["mcpServers"]
-    assert servers["trellis"] == {"type": "sdk", "name": "trellis", "alwaysLoad": True}
+    started = started_with(tmp_path)
+    assert many is ({f"t{i}" for i in range(MANY)} <= set(started["tools"]))
+    servers = json.loads(started["mcp_config"])["mcpServers"]
+    assert servers["trellis"] == {"type": "sdk", "name": "trellis"}
     assert servers["erp"] == erp
+
+
+async def test_with_memory_claude_codes_tool_search_takes_every_tool_as_it_is(
+    memory_harness: Harness, memory_service: FakeMemoryService, tmp_path: Path
+) -> None:
+    """Memory adds on top of Claude Code's tool search, it does not replace it: the hints name
+    the tools that fit (memory's ``tool_search`` for the rest) and hide none, and Claude
+    Code's own search takes every one of the server's tools as it takes any server's."""
+    memory_service.candidates = ["t2", "t5"]
+    target = options(tmp_path, [{"text": "done"}])
+    agent = arm(memory_harness.wrap(target, id="n", without={"runs"}), lookups(MANY))
+    assert (await agent.run("x", user="u1")).answer == "done"
+    started = started_with(tmp_path)
+    assert {f"t{i}" for i in range(MANY)} | {"tool_search"} <= set(started["tools"])
+    servers = json.loads(started["mcp_config"])["mcpServers"]
+    assert servers["trellis"] == {"type": "sdk", "name": "trellis"}
 
 
 @pytest.mark.parametrize("said", ["Refunding o1 first.", None])

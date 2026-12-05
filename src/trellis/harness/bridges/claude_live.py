@@ -917,9 +917,9 @@ async def opened(
 
 def _handler(at: Turn, name: str) -> Callable[[dict[str, Any]], Awaitable[dict[str, Any]]]:
     """The harness tool ``name`` a background subagent's call runs in ``at``, its run's
-    attempt: the one its run's own server lists — or, one the process lists that its run was
-    not offered (the hints narrow each run by its own task), made of its run's tool set and
-    offered to it now: the subagent was offered what the process lists."""
+    attempt: the one its run's own server lists — or, one the process lists (its first turn's
+    tools, listed once) that its run's server does not, made of its run's tool set: the
+    subagent was offered what the process lists."""
     from trellis.harness.tools.convert import claude as convert
 
     if convert.lists(at.tools, name):
@@ -927,7 +927,6 @@ def _handler(at: Turn, name: str) -> Callable[[dict[str, Any]], Awaitable[dict[s
     found = at.runtime.toolbox.get(name)
     if found is None:
         return _unknown(name)
-    at.runtime.offer([name])
     return convert.tool_handler(found)
 
 

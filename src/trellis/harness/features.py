@@ -3,14 +3,15 @@
 for one run (added to the agent's). Everything configured is on unless named here; nothing
 else is a setting. Ten names, each one part (:data:`NAMES`):
 
-* ``memory`` — the memory context pushed, the memory tools, the records, the tool narrowing;
+* ``memory`` — the memory context pushed, the memory tools, the records, the tool hints;
 * ``recall`` — what memory ranks for the request (memories, document passages, graph facts,
   earlier conversations' answers), attached to the prompt: without it the context carries
   what stands for the user whatever is asked (their profile, the rules and preferences
   that apply, the conversation, the learned skills, the tool hints) and the model searches
   memory itself, when the request needs it (``memory_search``) — the choice for an agent
   that should read memory the way it reads a file, on demand;
-* ``tool_search`` — the tool narrowing and the memory service's ``tool_search`` tool;
+* ``tool_search`` — the tool hints (the tools that fit, named in the context: none is taken
+  away) and the memory service's ``tool_search`` tool;
 * ``mcp`` — the gateway's MCP tools, and Code Mode, whose scripts reach them;
 * ``code_mode`` — Code Mode alone;
 * ``grounding`` — the check of an answer against the context it was given;

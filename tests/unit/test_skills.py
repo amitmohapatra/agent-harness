@@ -6,6 +6,7 @@ Claude plugin, ``deep_agent``)."""
 from __future__ import annotations
 
 import asyncio
+import time
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from pathlib import Path
@@ -414,21 +415,20 @@ async def test_a_skill_never_lists_a_file_out_of_its_folder_and_claudes_plugin_i
 # --------------------------------------------------------------------------- no skills slot
 async def test_a_run_offered_the_skill_tools_is_told_its_skills_with_its_context() -> None:
     """The listing a framework's own skills slot puts before the model, said by the harness
-    where the framework has none: after the run's context, the two tools kept offered."""
+    where the framework has none: after the run's context."""
     store = SkillStore()
     store.put("sql-review", "Check JOINs.", description="Reviews SQL.")
     store.put("tone", "Be brief.", description="How we write.")
     tools = {t.name: t for t in await module.SkillTools(combine(store)).resolve()}
-    run = SimpleNamespace(toolbox=tools, offered={"other"}, pushed_context="## Profile\n- x")
+    run = SimpleNamespace(toolbox=tools, pushed_context="## Profile\n- x")
     await module.told(run)  # type: ignore[arg-type]
     assert run.context == (
         f"## Profile\n- x\n\n{module.NOTE}\n- sql-review: Reviews SQL.\n- tone: How we write."
     )
     assert "load_skill(name)" in module.NOTE
-    assert run.offered == {"other", "list_skills", "load_skill"}  # named: not narrowed away
-    alone = SimpleNamespace(toolbox=tools, offered=None, pushed_context=None)
+    alone = SimpleNamespace(toolbox=tools, pushed_context=None)
     await module.told(alone)  # type: ignore[arg-type]
-    assert alone.context.startswith(module.NOTE) and alone.offered is None
+    assert alone.context.startswith(module.NOTE)
 
 
 async def test_a_run_is_told_nothing_without_the_skill_tools_or_without_a_skill() -> None:
@@ -444,13 +444,10 @@ async def test_a_run_is_told_nothing_without_the_skill_tools_or_without_a_skill(
         },  # no skill kept
     ):
         run = SimpleNamespace(
-            toolbox=toolbox,
-            offered={"other"},
-            pushed_context="kept",
-            agent=SimpleNamespace(skills=None),
+            toolbox=toolbox, pushed_context="kept", agent=SimpleNamespace(skills=None)
         )
         assert await module.told(run) == []  # type: ignore[arg-type]
-        assert not hasattr(run, "context") and run.offered == {"other"}
+        assert not hasattr(run, "context")
 
 
 async def test_a_listing_of_8000_characters_exactly_is_told_whole() -> None:
@@ -459,27 +456,33 @@ async def test_a_listing_of_8000_characters_exactly_is_told_whole() -> None:
         for n in range(80):  # "- skill-NNN: " and its description: 100 characters a line
             store.put(f"skill-{n:03d}", "x", description="d" * (longest if n == 79 else 87))
         tools = {t.name: t for t in await module.SkillTools(combine(store)).resolve()}
-        run = SimpleNamespace(toolbox=tools, offered=None, pushed_context=None)
+        run = SimpleNamespace(toolbox=tools, pushed_context=None)
         await module.told(run)  # type: ignore[arg-type]
         return run.context.splitlines()
 
     whole = await told(87)
     assert whole[-1].startswith("- skill-079: ") and "more" not in whole[-1]
-    cut = await told(88)  # one character past 8,000
-    assert cut[-1] == "- and 1 more: list_skills(query) finds them"
+    cut = await told(88)  # one character past 8,000: the last one by name only
+    assert cut[-1] == (
+        "Other skills, by name only: skill-079. load_skill(name) reads one; list_skills(query) "
+        "finds them with what each is for."
+    )
 
 
-async def test_the_listing_a_run_is_told_is_cut_at_its_cap_saying_how_many_more() -> None:
+async def test_the_listing_a_run_is_told_is_cut_at_its_cap_naming_every_other_one() -> None:
+    """Past the cap, the rest are told by name only, as Claude Code keeps every skill's name:
+    the model sees each one and picks for itself."""
     store = SkillStore()
     for n in range(300):
         store.put(f"skill-{n:03d}", "x", description="d" * 90)
     tools = {t.name: t for t in await module.SkillTools(combine(store)).resolve()}
-    run = SimpleNamespace(toolbox=tools, offered=None, pushed_context=None)
+    run = SimpleNamespace(toolbox=tools, pushed_context=None)
     await module.told(run)  # type: ignore[arg-type]
     lines = run.context.splitlines()
     shown = [x for x in lines if x.startswith("- skill-")]
     assert sum(map(len, shown)) <= 8_000 < sum(map(len, shown)) + len(shown[0])  # 8,000 at most
-    assert lines[-1] == f"- and {300 - len(shown)} more: list_skills(query) finds them"
+    rest = ", ".join(f"skill-{n:03d}" for n in range(len(shown), 300))
+    assert lines[-1] == module.MORE.format(names=rest)  # every other one, once, in order
     assert shown[0].startswith("- skill-000:")  # by name, as every listing is
 
 
@@ -537,10 +540,9 @@ async def test_a_run_whose_load_skill_wraps_the_harnesses_is_told_its_skills() -
             {"list_skills": listing, "load_skill": module.Tool(spec, wrapper)},
             {"load_skill": module.Tool(spec, wrapper)},  # and no listing tool at all
         ):
-            run = SimpleNamespace(toolbox=toolbox, offered={"other"}, pushed_context=None)
+            run = SimpleNamespace(toolbox=toolbox, pushed_context=None)
             await module.told(run)  # type: ignore[arg-type]
             assert run.context == f"{module.NOTE}\n- allocate: Creates an allocation."
-            assert run.offered == {"other", "list_skills", "load_skill"}
 
     # the harness's listing beside a load_skill that is wholly the team's: still told
     async def theirs(args: dict[str, Any]) -> str:
@@ -548,7 +550,6 @@ async def test_a_run_whose_load_skill_wraps_the_harnesses_is_told_its_skills() -
 
     run = SimpleNamespace(
         toolbox={"list_skills": listing, "load_skill": module.Tool(spec, theirs)},
-        offered=None,
         pushed_context=None,
     )
     await module.told(run)  # type: ignore[arg-type]
@@ -562,58 +563,11 @@ async def test_a_load_skill_with_nothing_of_the_harnesses_behind_it_is_said_in_t
         return "theirs"
 
     spec = module.ToolSpec(name="load_skill", description="A tool of the team's own.")
-    run = SimpleNamespace(toolbox={"load_skill": module.Tool(spec, load_skill)}, offered=None)
+    run = SimpleNamespace(toolbox={"load_skill": module.Tool(spec, load_skill)})
     with caplog.at_level("INFO", logger="trellis.skills"):
         await module.told(run)  # type: ignore[arg-type]
     assert not hasattr(run, "context")
     assert "skills.not_told" in caplog.text and "load_skill" in caplog.text
-
-
-async def test_loading_a_skill_offers_the_tools_it_names_where_the_tools_are_narrowed(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    """A narrowing chosen for the request before the skill was read does not know the skill's
-    steps: the model was told to call a tool it was not offered."""
-    store = SkillStore()
-    body = (
-        "1. Call fetch_consent_message.\n2. Then create_allocation with the store.\n"
-        "Never call drop_table."
-    )
-    store.put("allocate", body, description="Creates an allocation.")
-    tools = {t.name: t for t in await module.SkillTools(combine(store)).resolve()}
-
-    class Run:  # what the offer reads of a run
-        def __init__(self, offered: set[str] | None) -> None:
-            self.offered = offered
-
-        def tool_set(self) -> list[str]:
-            return ["get_stock", "create_allocation", "fetch_consent_message"]
-
-    # the load hands the skill's text and the run it is called in to the offer
-    offered: list[tuple[Any, str]] = []
-    monkeypatch.setattr(module, "offer_named", lambda run, text: offered.append((run, text)))
-    text = await tools["load_skill"].run({"name": "allocate"})
-    [(run, loaded)] = offered
-    assert run is None and body in loaded and body in text  # outside a run: none to offer in
-    monkeypatch.undo()
-
-    # the run's tools the skill names, and only those: not a name the run does not have
-    narrowed = Run({"get_stock", "load_skill"})
-    assert module.offer_named(narrowed, body) == {  # type: ignore[arg-type]
-        "create_allocation",
-        "fetch_consent_message",
-    }
-    assert narrowed.offered == {
-        "get_stock",
-        "load_skill",
-        "create_allocation",
-        "fetch_consent_message",
-    }
-    assert module.offer_named(narrowed, body) == set()  # type: ignore[arg-type]
-    # not narrowed: nothing to add; outside a run: nothing at all
-    whole = Run(None)
-    assert module.offer_named(whole, body) == set() and whole.offered is None  # type: ignore[arg-type]
-    assert module.offer_named(None, body) == set()
 
 
 def test_what_is_behind_a_tool_is_looked_for_a_few_layers_deep_and_no_further() -> None:
@@ -691,12 +645,64 @@ async def test_list_skills_searches_pages_and_says_a_page_past_the_last() -> Non
     assert found.startswith("- wire-dispute:")
 
 
+async def test_list_skills_takes_a_pattern_over_names_and_what_each_is_for() -> None:
+    """As Claude's tool search has a regex variant beside its BM25 one: a pattern, any case,
+    keeps the skills whose name or description it finds; a query still ranks those first."""
+    store = SkillStore()
+    store.put("supplier-scorecard", "x", description="Grades a vendor from its delivery record.")
+    store.put("supplier-lead-time", "x", description="Days to promise a store for a delivery.")
+    store.put("stock-cover", "x", description="Whether a SKU is running low.")
+    store.put("region-brief", "x", description="The sales brief of a region for a period.")
+    tools = {t.name: t for t in await module.SkillTools(combine(store)).resolve()}
+
+    async def names(**args: str) -> list[str]:
+        said = await tools["list_skills"].run(args)
+        return [x.split(":")[0].removeprefix("- ") for x in said.splitlines()]
+
+    assert await names(pattern="^supplier-") == ["supplier-lead-time", "supplier-scorecard"]
+    assert await names(pattern="VENDOR|sales") == ["region-brief", "supplier-scorecard"]
+    assert (await names(pattern="supplier", query="days to promise"))[0] == "supplier-lead-time"
+    assert await tools["list_skills"].run({"pattern": "payroll"}) == (
+        "no skill's name or what it is for matches 'payroll'"
+    )
+    schema = tools["list_skills"].spec.input_schema or {}
+    assert "pattern" in schema["properties"]
+
+
+async def test_a_pattern_too_long_not_one_or_too_slow_is_refused_saying_why() -> None:
+    """The model writes the pattern: one that backtracks without end is stopped at the time
+    the run's skills allow it (half a second), never left running."""
+    store = SkillStore()
+    store.put("slow", "x", description="a" * 80)
+    tools = {t.name: t for t in await module.SkillTools(combine(store)).resolve()}
+    with pytest.raises(ToolError, match="a pattern is at most 200 characters"):
+        await tools["list_skills"].run({"pattern": "a" * 201})
+    with pytest.raises(ToolError, match="not a pattern"):
+        await tools["list_skills"].run({"pattern": "(unclosed"})
+    started = time.monotonic()
+    with pytest.raises(ToolError, match="write a simpler one"):
+        await tools["list_skills"].run({"pattern": "(a|aa)+b"})
+    assert time.monotonic() - started < 5
+
+
+def test_a_pattern_is_stopped_once_the_skills_together_take_its_time(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Half a second is over all of a run's skills, not each: a pattern quick on each skill is
+    stopped before the next one once the skills before it used the time up."""
+    clock = iter([0.0, 0.1, 0.6])  # the start, before the first skill, before the second
+    monkeypatch.setattr(module, "time", SimpleNamespace(monotonic=lambda: next(clock)))
+    skills = [module.Chosen(n, "x", "1", "s", "tenant") for n in ("first", "second", "third")]
+    with pytest.raises(ToolError, match="write a simpler one"):
+        module.matching(skills, "x")
+
+
 async def test_the_skill_tools_of_the_run_read_none_outside_a_run_and_tell_nothing() -> None:
     tools = {t.name: t for t in await module.SkillTools().resolve()}
     assert await tools["list_skills"].run({}) == "no skills"
     with pytest.raises(ToolError, match="this run has no skills"):
         await tools["load_skill"].run({"name": "tone"})
-    run = SimpleNamespace(toolbox=tools, offered=None, pushed_context=None, agent=None)
+    run = SimpleNamespace(toolbox=tools, pushed_context=None, agent=None)
     assert await module.told(run) == [] and not hasattr(run, "context")  # type: ignore[arg-type]
 
 

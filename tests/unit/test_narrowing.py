@@ -26,10 +26,10 @@ TURNS = (0, 6_000, 400_000)
 
 
 class Run:
-    """What the narrowing reads of a run: the tools it used and those the hints chose."""
+    """What the narrowing reads of a run: the tools it used and those the hints say fit."""
 
-    def __init__(self, used: set[str], offered: set[str] | None) -> None:
-        self.used, self.offered = used, offered
+    def __init__(self, used: set[str], fitting: set[str] | None) -> None:
+        self.used, self.fitting = used, tuple(sorted(fitting or ()))
         self.events = SimpleNamespace(warning=lambda *said: None)
         self.replay = SimpleNamespace(journal=SimpleNamespace(results={}, result_refs={}))
         self.earlier_results: dict[str, str] = {}
@@ -142,7 +142,7 @@ async def test_the_tools_ranked_first_stay_callable_when_the_latest_turn_fills_t
     tool it has not called yet and it is there (``long-multi-02`` at 8k: three of three runs
     said "none of my tools hold supplier delivery data" of a tool dropped a step before)."""
     request, runtime, _ = situation(count, TURNS[-1], 0)
-    runtime.offered = None
+    runtime.fitting = ()
     used = runtime.used
     sent = offered(await fitted(window, request, runtime))
     assert used <= set(sent)
@@ -188,7 +188,7 @@ async def test_a_large_tool_it_must_keep_does_not_crowd_out_the_tools_of_the_tas
     from langchain.agents.middleware import TodoListMiddleware
 
     request, runtime, _ = situation(40, 0, 0)
-    runtime.offered = None
+    runtime.fitting = ()
     assert len(offered(await fitted(6_000, request, runtime))) == 40  # all of them fit
     todos = TodoListMiddleware().tools[0]
     request = request.override(tools=[todos, *request.tools])

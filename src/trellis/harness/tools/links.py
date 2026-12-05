@@ -13,17 +13,15 @@ one tool's output that a declared argument of another takes —
 The links are said where every framework's model reads how to use a tool, its description
 (:func:`chained`: ``Chains: find_sku → sku_id → get_stock.``), on both ends — so a model that
 starts cold, with nothing learned, knows that one call's answer is the next one's argument
-and in what order to call them; and the tool hints that narrow what a run is offered keep a
-candidate's chain whole (:func:`related`), so the next tool of it is still there. A tool that
-publishes no output schema (an untyped function, a gateway's MCP tool) links nothing: nothing
-is guessed.
+and in what order to call them. A tool that publishes no output schema (an untyped function, a
+gateway's MCP tool) links nothing: nothing is guessed.
 """
 
 from __future__ import annotations
 
 import re
 from collections import defaultdict
-from collections.abc import Collection, Iterator, Mapping, Sequence
+from collections.abc import Iterator, Mapping, Sequence
 from dataclasses import dataclass
 from typing import Any, Final
 
@@ -202,27 +200,3 @@ def chained(specs: Sequence[ToolSpec], found: Sequence[Link] | None = None) -> l
         described = f"{spec.description.rstrip()}\n{line}".strip()
         out.append(spec.model_copy(update={"description": described}))
     return out
-
-
-def related(
-    names: Collection[str], found: Sequence[Link], required: Mapping[str, Collection[str]]
-) -> set[str]:
-    """The tools a chain through ``names`` needs besides them: those their outputs feed, on and
-    on, and those whose output gives a ``required`` argument (by tool) of one of them, back and
-    back."""
-    onward: dict[str, set[str]] = defaultdict(set)
-    back: dict[str, set[str]] = defaultdict(set)
-    for link in found:
-        onward[link.source].add(link.target)
-        if link.argument in required.get(link.target, ()):
-            back[link.target].add(link.source)
-    out: set[str] = set()
-    for edges in (onward, back):
-        seen, todo = set(names), list(names)
-        while todo:
-            for name in edges.get(todo.pop(), ()):
-                if name not in seen:
-                    seen.add(name)
-                    todo.append(name)
-        out |= seen
-    return out - set(names)

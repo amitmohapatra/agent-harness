@@ -13,11 +13,12 @@ preview naming where; the server's ``read_file`` pages it. The CLI lists a serve
 when its session starts (the SDK carries no ``list_changed``), so ``read_file`` is listed from
 the start: before a result was kept it finds nothing to read.
 
-The server's config says ``alwaysLoad``: Claude Code otherwise defers every MCP server's tools
-behind its ``ToolSearch`` (the model is told their names only, and spends a step loading them
-before it can call one). Which tools a run offers is the harness's choice (the tool hints'
-narrowing, memory's ``tool_search``), made before the query: they are the tools to load. A
-team's own servers keep the CLI's deferral.
+Claude Code defers every MCP server's tools behind its own tool search (``ToolSearch``: the
+model is told their names, and loads the ones it needs before it calls one) unless the
+server's config says ``alwaysLoad``. The harness's server says nothing of it:
+Claude Code's search takes the harness's tools as it takes a team's servers', and what memory
+adds (its context, the hints naming the tools that fit, its ``tool_search``) is on top of it:
+nothing of Claude Code's is taken away.
 
 A CLI process that serves several turns of a conversation (``bridges.claude_live``) lists the
 server once, for all of them, while each turn has its own tools (bound to its run): that
@@ -43,9 +44,6 @@ from trellis.harness.tools.base import Tool
 from trellis.harness.tools.convert import MCP_PREFIX as PREFIX
 from trellis.harness.tools.convert import SERVER, WAITING
 
-#: The server config's key (the CLI's ``--mcp-config``, which the SDK passes on with all but the
-#: server's instance) that loads its tools from the first step instead of deferring them.
-ALWAYS_LOAD: Final = "alwaysLoad"
 #: What the CLI is told about a call the process's own end stopped (the attempt ends with it).
 STOPPED: Final = "The worker running this call stopped before it finished; it did not complete."
 
@@ -100,7 +98,7 @@ def _server(served: list[Any]) -> McpSdkServerConfig:
     server = create_sdk_mcp_server(SERVER, tools=served)
     server["instance"].middleware.append(named_call)
     _SERVED[server["instance"]] = served
-    return cast("McpSdkServerConfig", {**server, ALWAYS_LOAD: True})
+    return server
 
 
 def listing(server: McpSdkServerConfig) -> tuple[tuple[str, str], ...]:

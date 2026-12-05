@@ -250,14 +250,11 @@ def test_an_age_is_said_as_a_person_says_it(seconds: float, said: str) -> None:
     assert _duration(seconds) == said
 
 
-async def test_a_live_tool_whose_value_is_out_of_date_stays_offered_when_hints_narrow(
-    memory_harness: Harness,
-    memory_service: FakeMemoryService,
-    monkeypatch: pytest.MonkeyPatch,
-    narrowing: None,
+async def test_a_live_tool_whose_value_is_out_of_date_stays_offered_when_hints_name_another(
+    memory_harness: Harness, memory_service: FakeMemoryService, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """The tool hints narrow the second turn to another tool: the live tool whose earlier value
-    is out of date is offered all the same — the model can fetch it again."""
+    """The tool hints name another tool on the second turn: the live tool whose earlier value
+    is out of date is offered all the same, as every tool is — the model can fetch it again."""
     get_stock = stock_tool(freshness="live")
 
     @tool(side_effects="read")
@@ -275,8 +272,7 @@ async def test_a_live_tool_whose_value_is_out_of_date_stays_offered_when_hints_n
     monkeypatch.setattr(snapshots, "now", at(FETCHED + timedelta(hours=1)))
     await agent.run("What is SKU-00123, and its stock now?", user="u1", thread=THREAD)
     offered = [t["function"]["name"] for t in model.requests[-1]["tools"]]
-    assert "catalog" in offered and "get_stock" in offered
-    assert "t0" not in offered  # narrowed: the hinted tool, and the live one out of date
+    assert {"catalog", "get_stock", "t0"} <= set(offered)  # the hints hide none
 
 
 async def test_a_framework_kept_thread_marks_an_earlier_live_result_out_of_date(
@@ -429,11 +425,11 @@ async def test_a_framework_kept_threads_failed_call_is_not_marked_out_of_date(
     assert later["get_stock"] == snapshots.EARLIER.format(tool="get_stock") + "\n40"
 
 
-async def test_a_framework_kept_threads_live_tool_stays_offered_when_hints_narrow(
-    memory_harness: Harness, memory_service: FakeMemoryService, narrowing: None
+async def test_a_framework_kept_threads_live_tool_stays_offered_when_hints_name_another(
+    memory_harness: Harness, memory_service: FakeMemoryService
 ) -> None:
     """The hints name another tool: the live tool whose earlier value the thread replays is
-    offered again on the next turn, so the model can fetch it."""
+    offered on every turn, as every tool is, so the model can fetch it."""
     from langchain.agents import create_agent
     from langgraph.checkpoint.memory import InMemorySaver
 
@@ -446,9 +442,9 @@ async def test_a_framework_kept_threads_live_tool_stays_offered_when_hints_narro
     model = ScriptedChatModel(turns=[("get_stock", {"sku": "SKU-00123"}), "40", "7"])
     graph = create_agent(model, tools=[], middleware=middleware(), checkpointer=InMemorySaver())
     setattr(graph, TOOLS_ATTRIBUTE, [get_stock, *many(6)])
-    agent = memory_harness.wrap(graph, id="kept-narrowed")
+    agent = memory_harness.wrap(graph, id="kept-hinted")
     await agent.run("stock of SKU-00123?", user="u1", thread=THREAD)
-    assert "get_stock" not in model.requests[0]["tools"]  # narrowed to the hinted tool
+    assert "get_stock" in model.requests[0]["tools"]  # the hints hide none
     await agent.run("and now?", user="u1", thread=THREAD)
     assert "get_stock" in model.requests[2]["tools"]
 

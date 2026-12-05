@@ -5,6 +5,107 @@ tested with are in [docs/versioning.md](docs/versioning.md).
 
 ## 0.7.0 — any provider: one route strategy, an auth strategy, a model's profile (unreleased)
 
+### Changed: memory's tool hints name the tools that fit; none is hidden
+
+With memory on, the tool hints narrowed what the model was offered: from 30 tools of the run's
+own, hints of confidence 0.5 or more left only the hinted tools (with memory's, the ones
+already used, helpers, a hinted tool's chain and the skill tools), and a Claude run had the
+built-ins they left out disallowed for the query. A narrowing hid the tool a question needed:
+in the holistic small-model run (20 tools offered), a needed tool was narrowed away in 22-26%
+of turns, and those turns were wrong two to three times as often. Memory now only adds, on top
+of what the framework offers: its context, its tools, and the hints as context. The hints at
+`agent.HINT_FLOOR` (0.5) or more are named in one line beside the context, best first, where
+its `## Tools` section does not name them already (`agent.FITTING`), and kept in the run
+(`Runtime.fitting`). Every tool stays offered, as the framework offers it: Claude Code keeps
+every built-in (and its own tool search), Kimi lists every tool, an OpenAI agent's tools are
+all enabled, a graph's model calls offer every tool. Only `FitWindow` reads the hints, where a
+model's window cannot hold every tool's schema: it keeps the ones that fit first. A tool held
+back at its stall is still held back (`Runtime.withheld`), and `without={"tool_search"}` turns
+off the hints with memory's `tool_search`.
+
+Removed with it: `Runtime.offered`, `Runtime.offer()`, `Runtime.narrowable()`,
+`runtime.NARROW_FROM` (`agent.NARROW_FROM` in 0.6), `agent.NARROW_FLOOR` (now `HINT_FLOOR`),
+`Toolbox.related()`, `tools.links.related()` and `skills.offer_named()` (a loaded skill no
+longer offers the tools it names: every tool is offered already), and the tool-chains
+benchmark's narrowing report. `Runtime.offers(name)` now says only whether a tool is held back
+at its stall.
+
+### Added: `list_skills(pattern=)`, a regular expression over the skills
+
+Beside `query` (BM25 over each skill's name and what it is for), `list_skills` takes `pattern`,
+as Claude's tool search has a regex variant beside its BM25 one: Python's syntax in any case,
+searched in each skill's name and description (`^supplier-`, `refund|return`), a query still
+ranking what it keeps. The model writes it, so it is bounded: at most 200 characters, and half
+a second over all of a run's skills (the `regex` library's timeout, now a dependency; Python's
+own `re` cannot be stopped), refused saying why when too long, not a pattern, or too slow.
+
+### Fixed: `sandbox_exec` runs only for an agent with no shell of its own
+
+The harness's `sandbox_exec` is for an agent whose framework has no shell: a function, a
+LangGraph graph without Deep Agents, an OpenAI agent whose model takes no hosted shell. Bound by
+hand (`h.harness_tools()`, which the docs give a Deep Agent for its skills tools), it ran for any
+agent, on this machine: beside a Deep Agent's own sandbox (`sandbox().deep_agent()`) its command
+ran on the host, and the run's sandbox, attached there first, took the agent's own `execute`
+along with it; beside Deep Agents' file permissions, it was the shell Deep Agents refuses there.
+Now it answers that the agent's own shell runs its commands (`sandbox.NOT_GIVEN`) wherever the
+harness did not give it (`sandbox.gives_exec`), and a model whose graph has the harness's
+middleware is not offered it there. A Deep Agent's shell is Deep Agents' own `execute` alone.
+
+A run also works in one sandbox: a sandbox's tools refuse to work in one another provider made
+(a function that adds `sandbox().tools()` after the harness's shell ran a command), as they
+already did after a pause; and the run's end deletes, and its pause snapshots and pauses, its
+sandbox through the one of the agent's sandboxes that made it, not the first one listed (which
+left the run's folder on this machine behind).
+
+### Fixed: a run's sandbox is deleted only through the provider that made it
+
+When a run ends, the sandbox its journal names is deleted through the agent's sandbox source.
+Only a host workspace's provider was checked: an agent whose own sandbox is another provider's
+asked that provider to delete it, which deleted nothing, and the log said it was deleted while
+it stayed. Since every agent has the deployment's shell by itself (`TRELLIS_HOST_EXECUTION=allow`),
+a handoff's router ending its specialist's run did so. The sandbox is now left to the reaper, said
+in a warning, as for an agent with no sandbox source.
+
+### Fixed: a Claude sandbox that cannot start no longer runs commands on the host
+
+`ClaudeAgentOptions(sandbox={"enabled": True, "allowUnsandboxedCommands": False})` keeps every
+command in Claude Code's sandbox, and `TRELLIS_HOST_EXECUTION=deny` accepted it as such. On
+Linux the sandbox needs bubblewrap and socat, and without them Claude Code ran every command
+unsandboxed, as the service's user, warning only on its stderr. In a check with the bundled
+CLI and `deny`, a command wrote outside the run's folder and reached the network. Those options
+now go to the CLI with Claude Code's own `failIfUnavailable`, unless the team's options say it:
+where the sandbox cannot run, the CLI refuses to start and the run ends in error naming what is
+missing (`apt install bubblewrap socat`). Options that say `failIfUnavailable: False` are
+honoured, and `deny` refuses them at `h.wrap`.
+
+### Changed: Claude Code's own tool search works as it is for the harness's tools
+
+The harness's `trellis` server said `alwaysLoad` on every run, which turned Claude Code's own
+tool search off for it: a run of 40 tools of its own and no memory sent all of them whole on
+every request (in a check against the bundled CLI, 59 tools and about 48,000 to 64,000
+characters a request, where Claude Code's search sends 12 and names the rest). It now says
+nothing of it, however many tools the run has, as a team's own servers say nothing: the model
+is told every tool's name and loads one with `ToolSearch` (a read the harness asks no one
+about) before calling it; in the same check, `ToolSearch` loaded the tool and the call ran,
+one request more than loaded up front. What memory adds is on top of Claude Code's search, not
+in its place: with memory on, its context names the tools that fit, and the search takes every
+tool as it is. A team's server keeps its own `alwaysLoad`.
+
+### Changed: past the listing's cap, every other skill is told by name
+
+When a run's skills did not fit the listing's 8,000 characters, the ones its request was about
+were listed with what each is for and the rest were only counted ("and 245 more"): a skill
+whose words the request did not share was never seen. In a check of 30 questions over 340 to
+5,040 skills, "How did central sell in Q3?" left `region-brief` out (it ranked 337th of 340)
+and "Ping me each Monday if the kettles get scarce" left `stock-watch` out from 1,040 skills.
+Now every other skill follows by name only, as Claude Code keeps every skill's name, and the
+model picks for itself: `load_skill(name)` reads one, `list_skills(query)` gives what each is
+for. The same names reach a framework's own slot (Claude's plugin, Kimi's folder, an OpenAI
+`SandboxAgent`, a Deep Agent's route) in the note about the rest. The descriptions stay within
+the cap; the names add to each request, about 16 characters a skill (some 4,000 characters for
+300 skills, 16,000 for 1,000). In the same check, every question's skill is now told (at
+1,040 skills, 28 with what it is for and 2 by name).
+
 ### Changed: `without=["runs"]` names the agent's run-store tools, in place of `"schedules"`
 
 The switch that turns off the schedule tools also turned off `list_runs`, so its name said less

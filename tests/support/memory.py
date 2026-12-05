@@ -143,6 +143,9 @@ class FakeMemoryService:
     candidates_for: dict[str, list[str]] = field(default_factory=dict)
     #: the best candidate's confidence in the context (each next one 0.1 less)
     top_confidence: float = 0.9
+    #: the hinted tools the context's ``## Tools`` section names (``None``: every one): the
+    #: service names a tool there only when it has more to say of it (its arguments, a gap)
+    said_tools: list[str] | None = None
     #: the claims ``/v1/verify`` finds, and how many of them the evidence does not support
     claims: int = 5
     unsupported: int = 1
@@ -371,9 +374,15 @@ class FakeMemoryService:
         ):
             chosen = self._candidates("", available)
             top = self.top_confidence
-            rendered += "\n\n## Tools\n" + "\n".join(
-                f"- {n} (confidence {top - i / 10:.2f})" for i, n in enumerate(chosen)
-            )
+            said = [
+                (i, n)
+                for i, n in enumerate(chosen)
+                if self.said_tools is None or n in self.said_tools
+            ]
+            if said or self.said_tools is None:
+                rendered += "\n\n## Tools\n" + "\n".join(
+                    f"- {n} (confidence {top - i / 10:.2f})" for i, n in said
+                )
             if not self.omit_candidates:
                 answer["tools"] = [
                     {"name": n, "confidence": round(max(0.0, top - i / 10), 2)}

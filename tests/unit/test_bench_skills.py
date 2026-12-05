@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import json
 import math
+import re
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
@@ -48,12 +49,26 @@ def offline(monkeypatch: pytest.MonkeyPatch) -> None:
 
 
 # --------------------------------------------------------------------------- the cases
-def test_the_set_has_every_category_and_about_thirty_cases() -> None:
+def test_the_set_has_every_category_about_thirty_cases_and_twenty_reworded() -> None:
     cases = b.cases()
     assert {c.category for c in cases} == set(b.CATEGORIES)
-    assert len({c.id for c in cases}) == len(cases) and 28 <= len(cases) <= 34
     per = {k: sum(c.category == k for c in cases) for k in b.CATEGORIES}
-    assert min(per.values()) >= 5, per
+    assert len({c.id for c in cases}) == len(cases) and 28 <= len(cases) - per["reworded"] <= 34
+    assert min(per.values()) >= 5 and per["reworded"] == 2 * len(b.LIBRARY), per
+
+
+def test_a_reworded_question_shares_no_long_word_with_its_skill() -> None:
+    """The ``unshared`` form: no word of five letters or more of the skill's name or what it is
+    for — the words a listing's ranking would match on. Each skill's case reads it alone, among
+    the library and the look-alikes."""
+    words = lambda text: {w for w in re.findall(r"[a-z]+", text.lower()) if len(w) >= 5}  # noqa: E731
+    library = {s.name: s for s in b.LIBRARY}
+    assert set(library) == {name for name, *_ in b.REWORDED}
+    for name, _, unshared in b.REWORDED:
+        skill = library[name]
+        assert not words(unshared) & words(f"{name.replace('-', ' ')} {skill.description}"), name
+    reworded = [c for c in b.cases() if c.category == "reworded"]
+    assert all(set(b.LIBRARY) | set(b.NEAR) == set(c.skills) for c in reworded)
 
 
 def test_every_case_serves_skills_a_store_can_hold() -> None:

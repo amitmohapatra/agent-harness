@@ -36,7 +36,7 @@ from tests.support.arm import arm, with_governance
 from tests.support.catalog import FakeCatalog
 from tests.support.memory import FakeMemoryService
 from tests.support.skills import SkillStore
-from trellis import Budget, Deny, Harness, Hooks, Settings, current, tool
+from trellis import Budget, Deny, Harness, Hooks, Runtime, Settings, current, tool
 from trellis.contracts import (
     ConfigurationError,
     RunEvent,
@@ -67,6 +67,7 @@ from trellis.harness.governance import Governance
 from trellis.harness.governance.catalog import Rule
 from trellis.harness.identity import conversation_key
 from trellis.harness.runs import LocalRuns
+from trellis.harness.tools.bridge import MAX_REPEATS, STALLED
 from trellis.skills import combine
 
 #: Claude Code and Kimi Code run their shells in a folder of this machine: the tests' deployment
@@ -1813,17 +1814,15 @@ async def test_a_background_subagents_harness_tool_call_a_hook_rewrote_is_its_ru
     assert said == {"result": f"{child.run_id}:rewritten", "ok": True}
 
 
-async def test_a_background_subagents_call_of_a_tool_its_own_run_was_not_offered(
+async def test_a_background_subagents_call_of_a_tool_the_hints_named_for_the_turn_runs_in_its_run(
     memory_harness: Harness,
     memory_service: FakeMemoryService,
     tmp_path: Path,
-    narrowing: None,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """The hints narrow each run's tools by its own task: the process lists the tools the
-    turn that started it was offered, and the background subagent's run may be offered
-    others. The subagent is offered what the process lists, so its call of a tool its own
-    run was not offered runs, in its run (``read_file`` and such are offered to any)."""
+    """The hints name the tools that fit each run's own task and take none away: the process
+    lists every tool of the turn that started it, and the background subagent's call of a
+    tool the hints named for the turn, not for its own task, runs, in its run."""
 
     def lookup(i: int) -> Any:
         def find(key: str) -> str:
@@ -1837,14 +1836,46 @@ async def test_a_background_subagents_call_of_a_tool_its_own_run_was_not_offered
     monkeypatch.setattr(memory_service, "_candidates", lambda task, available: next(hinted, ["t1"]))
     dig = {"background": {"id": "t1", "agent": "researcher", "prompt": "dig"}}
     scripts = [[dig, {"text": "started it"}], [{"text": "ok"}]]
-    agent = arm(memory_harness.wrap(options(tmp_path, scripts), id="bg-narrowed"),
+    agent = arm(memory_harness.wrap(options(tmp_path, scripts), id="bg-hinted"),
                 [lookup(i) for i in range(3)])  # fmt: skip
     first = await agent.run("research the market", user="u1", thread="t1")
     [listed] = served(tmp_path)
-    assert "t0" in listed["tools"] and "t1" not in listed["tools"]
+    assert {"t0", "t1", "t2"} <= set(listed["tools"])
     child = await child_of(memory_harness, first.run_id, None)
     said = await calls(tmp_path, {"tool": "t0", "args": {"key": "k"}})
     assert said == {"result": f"t0:k:{child.run_id}", "ok": True}
+
+
+async def test_a_background_subagents_call_of_a_tool_its_run_held_back_is_refused_unrun(
+    harness: Harness, tmp_path: Path
+) -> None:
+    """The process lists every tool of the turn that started it; one the subagent's own run
+    holds back (a stall's, ``Runtime.withheld``) its run's server lists no more, and the
+    subagent's call of it, made of its run's tool set, is refused as held back: it never runs."""
+    ran: list[str] = []
+
+    def lookup(i: int) -> Any:
+        def find(key: str) -> str:
+            ran.append(f"t{i}")
+            return f"t{i}:{key}"
+
+        return tool(find, name=f"t{i}", side_effects="read")
+
+    class HeldInItsRun(Hooks):
+        async def on_run_start(self, run: Runtime) -> None:
+            if run.thread != "t1":  # the subagent's run, on its own thread: t0 held back
+                run.withheld.add("t0")
+
+    dig = {"background": {"id": "t1", "agent": "researcher", "prompt": "dig"}}
+    scripts = [[dig, {"text": "started it"}], [{"text": "ok"}]]
+    target = harness.wrap(options(tmp_path, scripts), id="bg-held", hooks=[HeldInItsRun()])
+    agent = arm(target, [lookup(i) for i in range(3)])
+    await agent.run("research the market", user="u1", thread="t1")
+    [listed] = served(tmp_path)
+    assert {"t0", "t1", "t2"} <= set(listed["tools"])
+    said = await calls(tmp_path, {"tool": "t0", "args": {"key": "k"}})
+    held = STALLED.format(tool="t0", times=MAX_REPEATS)
+    assert said == {"result": held, "ok": False} and ran == []
 
 
 async def test_a_background_subagents_call_of_a_tool_its_run_does_not_have_is_refused() -> None:
