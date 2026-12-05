@@ -643,9 +643,10 @@ framework's own skills mechanism (a Deep Agent built with `deep_agent()`, Claude
 Kimi's skills folder) or gives the run `list_skills`/`load_skill` (`react`, `langgraph`,
 `graph` binding the harness's tools, a plain OpenAI `Agent`). The tools are the retail world's,
 the asking set's writes, two changes that wait for a person (`issue_refund`, `set_price`) and
-`ask_user`; memory is an in-process memory service. `--adapter` is any framework the complex
-suite wraps, `--variant deep` gives `ReAct` a backend, and `--crowd N` adds N skills for other
-teams' work, named to sort before the case's: a listing by name would leave the case's out.
+`ask_user`; memory is off (the skill store is the harness's local one). `--adapter` is any
+framework the complex suite wraps, `--variant deep` gives `ReAct` a backend, and `--crowd N`
+adds N skills for other teams' work, named to sort before the case's: a listing by name would
+leave the case's out.
 
 Measured (Haiku 5.5; `pick`: four questions a skill is for, two none is for; `follow`: the
 skill's steps, threshold, formula, line and second file followed), skills given on `h.wrap`.
