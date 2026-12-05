@@ -32,6 +32,7 @@ from __future__ import annotations
 
 import dataclasses
 import functools
+import json
 import re
 from collections.abc import Iterator
 from pathlib import Path
@@ -156,10 +157,30 @@ class Recording(ScriptedModel):
             "output_schema": repr(kwargs.get("output_schema")),
             "tracing": str(kwargs.get("tracing")),
             **{k: kwargs.get(k) for k in ("previous_response_id", "conversation_id", "prompt")},
+            # what the SDK passes beyond these (a release may add an argument): kept, so a
+            # difference between alone and wrapped shows
+            "unnamed": {k: kept(v) for k, v in kwargs.items() if k not in NAMED},
+            "positional": [kept(a) for a in args],
         })  # fmt: skip
         return await super().get_response(
             system_instructions, input, model_settings, tools, *args, **kwargs
         )
+
+
+#: The keyword arguments of ``Model.get_response`` a call records by name.
+NAMED = frozenset({
+    "handoffs", "output_schema", "tracing", "previous_response_id", "conversation_id", "prompt",
+})  # fmt: skip
+
+
+def kept(value: Any) -> Any:
+    """``value`` as JSON-able data, or its type's name when it has no plain form."""
+    plain = plainly(value)
+    try:
+        json.dumps(plain)
+    except (TypeError, ValueError):
+        return type(value).__name__
+    return plain
 
 
 def described(tool: Any) -> dict[str, Any]:
