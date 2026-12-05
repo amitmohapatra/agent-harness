@@ -128,6 +128,35 @@ async def test_keep_them_binds_the_rest_of_the_turn_and_not_the_next() -> None:
         assert set(local(h)._schedules) == {b}
 
 
+async def test_keep_them_twice_in_a_turn_keeps_each_one_once(monkeypatch: Any) -> None:
+    """Asked again in the same turn and kept again: each schedule is marked kept once, not
+    written again."""
+    chat = Chat()
+    async with Harness(config=Settings()) as h:
+        agent = h.wrap(chat, id="desk")
+        a, b = await seeded(h, "desk", WATCH, OTHER)
+        store, written = local(h).schedules, []
+        update = store.update
+
+        async def counted(schedule_id: str, changes: Any, **kwargs: Any) -> Any:
+            written.append(schedule_id)
+            return await update(schedule_id, changes, **kwargs)
+
+        monkeypatch.setattr(store, "update", counted)
+        chat.calls.extend([("cancel_schedule", {"id": "all"})] * 2)
+        run = await agent.run("cancel them all", user="ada", thread="t1")
+        for _ in range(2):
+            assert run.status is RunStatus.PAUSED and run.interrupt is not None, run.error
+            assert run.interrupt.question == "Cancel all 2 of your schedules?"
+            run = await agent.resume(
+                run.interrupt.interrupt_id, "answer", answer=NEITHER, reviewer="ada"
+            )
+        assert run.status is RunStatus.SUCCESS, run.error
+        assert chat.said == ["Nothing cancelled: the user chose to keep them all."] * 2
+        assert sorted(written) == sorted([a, b])
+        assert set(local(h)._schedules) == {a, b}
+
+
 async def test_a_vague_ask_at_the_users_limit_is_refused_not_asked() -> None:
     async def plans(user: str, tenant: str) -> ScheduleLimits | None:
         return ScheduleLimits(max_per_user=1)
@@ -237,3 +266,19 @@ async def test_told_to_read_the_listing_is_offered_whatever_the_window() -> None
         made = await agent.run("no listing here", user="ada", thread="t1")
         assert str(made.answer).startswith("Scheduled"), made.answer
         assert len(local(h)._schedules) == 2
+
+
+async def test_told_twice_in_a_turn_the_listing_is_offered_once() -> None:
+    fitted: list[tuple[str, ...]] = []
+
+    async def chat(input: str, agent: Runtime) -> str:
+        told = [text_of(await agent.tools.call("schedule_task", **OTHER)) for _ in range(2)]
+        fitted.append(agent.fitting)
+        return "\n".join(told)
+
+    async with Harness(config=Settings()) as h:
+        agent = h.wrap(chat, id="desk")
+        await seeded(h, "desk", WATCH)
+        done = await agent.run("add one", user="ada", thread="t1")
+        assert str(done.answer) == "\n".join([UNREAD.format(count=1, s="")] * 2)
+        assert fitted == [("list_schedules",)]

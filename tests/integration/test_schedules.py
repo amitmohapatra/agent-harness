@@ -233,6 +233,8 @@ def test_a_one_time_run_says_its_one_date_and_its_year_when_not_this_one() -> No
         ("0 9 * * 1#2", "repeating: next Mon 11 Jan 2027, 09:00"),
         ("0 9 * * 5-1", "repeating: "),  # a range across Sunday: not said in words
         ("0 9 1 * 1", "repeating: "),  # a day of the month or a weekday: croniter's either
+        # six fields (seconds last, croniter's), as a schedule made elsewhere may hold
+        ("0 9 * * * 30", "repeating: next Thu 31 Dec, 09:00, then Fri 1 Jan 2027, 09:00, and"),
     ],
 )
 def test_a_repeating_schedule_is_said_by_how_it_repeats_in_words(when: str, said_: str) -> None:

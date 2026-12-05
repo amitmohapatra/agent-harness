@@ -1128,7 +1128,10 @@ def _with_more(steps: list[Step], w: ChatWorld, adapter: str, today: str) -> lis
              ((("list_schedules", {}),),), f"Every Tuesday at 10:00 AM: the stock level of {w.sku}."),
         Step("m", "Remind me in 2 hours to call the supplier.", "schedule-once",
              fr.Expect("schedule-once", values=("supplier",), minutes=(REMIND_MINUTES - 10, REMIND_MINUTES + 10)),
-             ((("schedule_task", {"task": "Call the supplier", "in_minutes": REMIND_MINUTES, "once": True}),),),
+             # the user has one already: its schedules read first in the turn, as schedule_task
+             # asks (none is made before)
+             ((("list_schedules", {}),),
+              (("schedule_task", {"task": "Call the supplier", "in_minutes": REMIND_MINUTES, "once": True}),)),
              "I'll remind you in 2 hours to call the supplier.", mentions=("2 hours", "supplier")),
     ])  # fmt: skip
     recall = next(n for n, s in enumerate(steps) if s.need == "recall-other-chat")
@@ -2531,6 +2534,8 @@ def flow_steps(w: FlowWorld, adapter: str) -> dict[str, Step]:
                           calls=((("start_reconciliation", {"warehouse": job.warehouse}),),),
                           reply=f"Started: job {job.job_id}.", mentions=(job.warehouse,)),
         "job-notify": Step("jb", "Tell me when it is done, and what it found.", calls=(
+            # the user's schedules read first in the turn, as schedule_task asks
+            (("list_schedules", {}),),
             (("schedule_task", {"task": follow_task(job), "in_minutes": 1, "once": True}),),
         ), reply="I will check in a minute and tell you here."),
         # the run the schedule fires: never sent by the runner, it comes with no user message
