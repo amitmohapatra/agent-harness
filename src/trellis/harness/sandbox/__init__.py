@@ -73,6 +73,7 @@ from trellis.harness.bounded import LRU
 from trellis.harness.runtime import Runtime, current
 from trellis.harness.sandbox.base import (
     AGENT,
+    OUTPUTS,
     RUN,
     TENANT,
     ExecResult,
@@ -85,6 +86,7 @@ from trellis.harness.sandbox.base import (
     SupportsSnapshot,
     audited,
     hint,
+    in_workdir,
 )
 from trellis.harness.sandbox.docker import DockerSandbox, docker_host
 from trellis.harness.sandbox.isolation import (
@@ -158,9 +160,6 @@ PING_SECONDS: Final = 1.0
 CARD_PACKAGES: Final = 80
 #: The label of a sandbox made only to read the environment card.
 PROBE_LABEL: Final = "trellis.probe"
-#: Where code in the sandbox puts the files the user gets: each file directly in it is kept in
-#: the file store when the run succeeds (:func:`delivered`), before the sandbox is deleted.
-OUTPUTS: Final = "outputs"
 #: Each output file's size and name, one per line (POSIX sh: any image's shell).
 LIST_OUTPUTS: Final = (
     f'for f in {OUTPUTS}/* {OUTPUTS}/.[!.]*; do [ -f "$f" ] && '
@@ -487,10 +486,11 @@ class SandboxSource:
         """What the model's command, or the file it wrote (``named``: the command, the path),
         is told with its result, so a file that is not the user's is known at once. One that
         names an :data:`OUTPUTS` folder: the files the kept folder holds (each with its size),
-        or that it holds none, with the folder's whole path — another ``outputs`` (the root's,
-        another folder's) is not it. One that left a new file under the working directory, at
-        any depth, that is not directly in the kept folder: that file, by its path, named
-        once. ``None`` for neither."""
+        or that it holds none, with the folder's whole path. The root's ``/outputs`` is that
+        folder where the provider maps it (:data:`.base.OUTPUTS_PATH`); another ``outputs``
+        (another folder's, an image's own ``/outputs``) is not. One that left a new file under
+        the working directory, at any depth, that is not directly in the kept folder: that
+        file, by its path, named once. ``None`` for neither."""
         folder, kept, new = await self._now(runtime, box)
         said = []
         if OUTPUTS in named:
@@ -507,7 +507,7 @@ class SandboxSource:
         by its path, so nothing is left to infer. (Told here, a file beside the kept folder
         is not one its next command left.)"""
         where, known = self._beside[runtime]
-        written = posixpath.normpath(posixpath.join(where, path))
+        written = posixpath.normpath(posixpath.join(where, in_workdir(path)))
         folder = f"{where.rstrip('/')}/{OUTPUTS}"
         if posixpath.dirname(written) != folder:
             known.add(posixpath.relpath(written, where))
@@ -536,7 +536,7 @@ class SandboxSource:
         path = str(args["path"])
         box = await self.opened(runtime)
         await self.with_results(runtime, box)
-        data = await box.read(path)
+        data = await box.read(in_workdir(path))
         if len(data) > READ_BYTES:
             raise ToolError(
                 f"{path} is {len(data)} bytes, more than the {READ_BYTES} read at once: read "
@@ -550,7 +550,7 @@ class SandboxSource:
         path, data = str(args["path"]), str(args["content"]).encode()
         box = await self.opened(runtime, changes=True)
         await self.seen(runtime, box)
-        await box.write(path, data)
+        await box.write(in_workdir(path), data)
         wrote = f"wrote {len(data)} bytes to {path}"
         said = await self.written_said(runtime, box, path)
         return f"{wrote}\n{said}" if said else wrote

@@ -24,9 +24,20 @@ from trellis.harness.sandbox import (
     SandboxRef,
     SandboxSpec,
 )
+from trellis.harness.sandbox.base import OUTPUTS_PATH
 
 #: The fake sandbox's working directory: a path under it and a relative one name one file.
 WORKDIR = "/workspace"
+
+
+def placed(path: str) -> str:
+    """``path`` as a command of the sandbox finds it: one in ``OUTPUTS_PATH`` is in the working
+    directory's outputs folder, as every provider makes it (``sandbox.base``'s contract)."""
+    if path == OUTPUTS_PATH or path.startswith(f"{OUTPUTS_PATH}/"):
+        return f"{WORKDIR}{path}"
+    return path
+
+
 #: What the command that sizes the file it names starts and ends with (``SIZE_OF``).
 SIZE_HEAD, SIZE_TAIL = SIZE_OF.split("{path}")
 
@@ -199,7 +210,7 @@ class FakeBox:
         said = command.removeprefix("echo ") if command.startswith("echo ") else ""
         if command.startswith("touch "):
             for path in command.removeprefix("touch ").split():
-                box.files.setdefault(path.removeprefix(f"{WORKDIR}/"), b"")
+                box.files.setdefault(placed(path).removeprefix(f"{WORKDIR}/"), b"")
         if command.startswith("cat "):
             said = (await self.read(command.removeprefix("cat "))).decode()
         extra = "".join(f" {k}={v}" for k, v in (env or {}).items())

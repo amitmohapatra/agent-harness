@@ -27,17 +27,25 @@ from __future__ import annotations
 
 import asyncio
 import math
+import shlex
 import time
 from collections.abc import Awaitable, Callable
 from typing import Any, Final
 
 from deepagents.backends.protocol import (
+    DeleteResult,
+    EditResult,
     ExecuteOffloadResult,
     ExecuteResponse,
     FileDownloadResponse,
     FileOperationError,
     FileUploadResponse,
+    GlobResult,
+    GrepResult,
+    LsResult,
+    ReadResult,
     SandboxBackendProtocol,
+    WriteResult,
 )
 from deepagents.backends.sandbox import BaseSandbox
 from langchain.agents.middleware import AgentMiddleware, ModelRequest, ModelResponse
@@ -49,7 +57,7 @@ from langgraph.types import Command
 from trellis.contracts import ConfigurationError, ToolError
 from trellis.harness.automatic import JournalBackend
 from trellis.harness.runtime import Runtime, current
-from trellis.harness.sandbox.base import audited, hint, recorded
+from trellis.harness.sandbox.base import audited, hint, in_workdir, recorded
 from trellis.harness.sandbox.local import Folder
 from trellis.harness.tools.base import REMOTE_TIMEOUT_SECONDS
 from trellis.harness.tools.results import EXECUTE
@@ -130,7 +138,7 @@ class SandboxBackend(BaseSandbox):
         done = []
         for path, data in files:
             try:
-                await box.write(path, data)
+                await box.write(in_workdir(path), data)
             except ToolError as exc:
                 done.append(FileUploadResponse(path=path, error=_error_of(exc)))
             else:
@@ -143,12 +151,75 @@ class SandboxBackend(BaseSandbox):
         found = []
         for path in paths:
             try:
-                content = await box.read(path)
+                content = await box.read(in_workdir(path))
             except ToolError as exc:
                 found.append(FileDownloadResponse(path=path, error=_error_of(exc)))
             else:
                 found.append(FileDownloadResponse(path=path, content=content))
         return found
+
+    # ------------------------------------------------------------------ paths as the box has them
+    async def _placed(self, path: str) -> str:
+        """``path`` as the run's sandbox has it, where that differs: a local folder's
+        ``/outputs`` and kept results (:meth:`Folder.placed`). The file tools below run as
+        commands that carry their path encoded, out of reach of the folder's reading of a
+        command's text; elsewhere those paths are the sandbox's own (``sandbox.base``)."""
+        box = await self.source.opened(_running(self))
+        return box.placed(path) if isinstance(box, Folder) else path
+
+    async def als(self, path: str) -> LsResult:
+        placed = await self._placed(path)
+        return _named(await super().als(placed), placed, path)
+
+    async def aread(self, file_path: str, offset: int = 0, limit: int = 2000) -> ReadResult:
+        placed = await self._placed(file_path)
+        return _named(await super().aread(placed, offset, limit), placed, file_path)
+
+    async def awrite(self, file_path: str, content: str) -> WriteResult:
+        placed = await self._placed(file_path)
+        return _named(await super().awrite(placed, content), placed, file_path)
+
+    async def aedit(
+        self, file_path: str, old_string: str, new_string: str, replace_all: bool = False
+    ) -> EditResult:
+        placed = await self._placed(file_path)
+        edited = await super().aedit(placed, old_string, new_string, replace_all)
+        return _named(edited, placed, file_path)
+
+    async def aglob(self, pattern: str, path: str | None = None) -> GlobResult:
+        if path is None:
+            return await super().aglob(pattern)
+        placed = await self._placed(path)
+        return _named(await super().aglob(pattern, placed), placed, path)
+
+    async def agrep(
+        self,
+        pattern: str,
+        path: str | None = None,
+        glob: str | None = None,
+        *,
+        max_count: int | None = None,
+    ) -> GrepResult:
+        if path is None:
+            return await super().agrep(pattern, glob=glob, max_count=max_count)
+        placed = await self._placed(path)
+        found = await super().agrep(pattern, placed, glob, max_count=max_count)
+        return _named(found, placed, path)
+
+    async def adelete(self, file_path: str) -> DeleteResult:
+        """Deep Agents' ``delete``, its own two commands awaited: its ``adelete`` runs the
+        synchronous one in a thread, which this backend refuses (the model was told the delete
+        failed, whatever the path)."""
+        placed = await self._placed(file_path)
+        quoted = shlex.quote(placed)
+        exists = await self.aexecute(f"test -e {quoted} || test -L {quoted}")
+        if exists.exit_code is not None and exists.exit_code != 0:
+            return DeleteResult(error=f"Error: '{file_path}' not found")
+        removed = await self.aexecute(f"rm -rf {quoted}")
+        if removed.exit_code == 0:
+            return DeleteResult(path=file_path)
+        why = removed.output.strip().replace(placed, file_path) or "unknown error"
+        return DeleteResult(error=f"Error deleting file '{file_path}': {why}")
 
     # ------------------------------------------------------------------ synchronous: none
     def execute(self, command: str, *, timeout: int | None = None) -> ExecuteResponse:
@@ -325,6 +396,27 @@ def _running(backend: SandboxBackend) -> Runtime:
     if backend.source not in runtime.added:
         runtime.added.append(backend.source)
     return runtime
+
+
+def _named[R: (LsResult, ReadResult, WriteResult, EditResult, GlobResult, GrepResult)](
+    result: R, placed: str, named: str
+) -> R:
+    """``result`` of a file tool given ``placed`` with that path named as the model named it
+    (``named``): in its error, its path, and each path it found."""
+    if placed == named:
+        return result
+
+    def back(path: str) -> str:
+        return named + path.removeprefix(placed) if path.startswith(placed) else path
+
+    if result.error:
+        result.error = result.error.replace(placed, named)
+    if isinstance(result, (WriteResult, EditResult)) and result.path:
+        result.path = back(result.path)
+    found = getattr(result, "entries", None) or getattr(result, "matches", None) or []
+    for each in found:
+        each["path"] = back(each["path"])
+    return result
 
 
 def _error_of(exc: ToolError) -> FileOperationError:

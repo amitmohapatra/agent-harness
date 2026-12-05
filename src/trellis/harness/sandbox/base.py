@@ -20,7 +20,12 @@ The contract a provider keeps:
 * ``delete(ref)`` removes the sandbox and its snapshots; deleting one that is gone succeeds;
 * a command's non-zero exit is a result, never an error; past ``timeout`` (or cancelled) the
   command is killed, with what it started, and ``TimeoutError`` (or the cancellation) raised;
-* an error that may pass (the provider unreachable) propagates as it is: a read is tried again.
+* an error that may pass (the provider unreachable) propagates as it is: a read is tried again;
+* :data:`OUTPUTS_PATH` is, for a command, the working directory's :data:`OUTPUTS` (Docker's a
+  link to it, the isolation layer's a mount of it, a folder on this machine's the command read
+  so): the folder a model whose framework names every file from the root writes the user's
+  files in. A provider that cannot leaves the path its own — what is written there is not the
+  user's, and the model is told so with its command's result (``SandboxSource.outputs_said``).
 """
 
 from __future__ import annotations
@@ -40,6 +45,26 @@ from pydantic import (
 
 from trellis.contracts import ToolError
 from trellis.harness import telemetry
+
+#: Where code in the sandbox puts the files the user gets — its working directory's: each file
+#: directly in it is kept in the file store when the run succeeds (``sandbox.delivered``),
+#: before the sandbox is deleted.
+OUTPUTS: Final = "outputs"
+#: The same folder named from the root, as a kept result is (``/large_tool_results``): what a
+#: model whose framework names every file from the root (Deep Agents') writes the user's file
+#: in — the live chart case, three adapters' charts left at the root, never given to the user.
+#: A command finds the folder here (the provider's: the module's contract), and a file a tool
+#: writes or reads by its path is placed in it (:func:`in_workdir`).
+OUTPUTS_PATH: Final = f"/{OUTPUTS}"
+
+
+def in_workdir(path: str) -> str:
+    """``path``, a file a tool names, as the sandbox has it: one in :data:`OUTPUTS_PATH` in the
+    working directory's :data:`OUTPUTS` (a relative path), any other as it is."""
+    if path == OUTPUTS_PATH or path.startswith(f"{OUTPUTS_PATH}/"):
+        return OUTPUTS + path.removeprefix(OUTPUTS_PATH)
+    return path
+
 
 #: What every label the harness gives a sandbox begins with (the ones a provider lists).
 PREFIX: Final = "trellis."

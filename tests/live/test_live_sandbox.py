@@ -209,6 +209,69 @@ async def test_a_file_the_code_writes_in_outputs_is_kept_for_the_user(tmp_path: 
     assert kept.read_bytes() == b"n\r\n42\r\n" and kept.parent.name == result.run_id
 
 
+async def test_a_file_written_at_the_root_outputs_is_the_users_unless_the_image_has_its_own(
+    tmp_path: Any,
+) -> None:
+    """A model whose framework names every file from the root (Deep Agents') writes the user's
+    file at ``/outputs``, as it reads a kept result at ``/large_tool_results``: in the container
+    that is a link to the working directory's ``outputs/`` — a command's file, a script's, one
+    written by its path, read back by it — kept for the user. An image with its own
+    ``/outputs`` keeps it: what is written there is not the user's, and the command is told."""
+    async with Harness(config=Settings(files_url=tmp_path.as_uri())) as h:
+
+        async def work(input: str, agent: Runtime) -> Any:
+            made = await agent.tools.call(
+                "sandbox_exec",
+                command="mkdir -p /outputs && echo n > /outputs/a.csv && "
+                "python -c \"open('/outputs/b.txt', 'w').write('py')\" && readlink /outputs",
+            )
+            await agent.tools.call("sandbox_write", path="/outputs/c.txt", content="c")
+            read = await agent.tools.call("sandbox_read", path="/outputs/b.txt")
+            return [made, read]
+
+        agent = arm(h.wrap(work, id="root-outputs"), [sandbox(PROVIDER).tools()])
+        result = await agent.run("x", user="u")
+        assert result.status is RunStatus.SUCCESS, result.error
+        made, read = result.answer
+        assert made["exit_code"] == 0 and made["stdout"] == "/workspace/outputs\n", made
+        assert made["outputs"].startswith("In /workspace/outputs/ for the user: "), made
+        assert read == "py"
+        kept = sorted(p.name for p in tmp_path.rglob("*") if p.is_file() and p.suffix != ".json")
+        assert kept == ["a.csv", "b.txt", "c.txt"], kept
+
+        image = "trellis-test-own-outputs:1"
+        build = await engine(  # the default image with a folder of its own at /outputs
+            "POST",
+            "/containers/create",
+            json={"Image": DockerSandbox().image, "Cmd": ["mkdir", "/outputs"]},
+        )
+        made_id = build.json()["Id"]
+        await engine("POST", f"/containers/{made_id}/start")
+        await engine("POST", f"/containers/{made_id}/wait")
+        repo, tag = image.split(":")
+        await engine("POST", "/commit", params={"container": made_id, "repo": repo, "tag": tag})
+        await engine("DELETE", f"/containers/{made_id}", params={"force": "true"})
+        try:
+
+            async def own(input: str, agent: Runtime) -> Any:
+                ran = await agent.tools.call(
+                    "sandbox_exec",
+                    command="echo n > /outputs/d.csv; test -d /outputs && ! test -L /outputs",
+                )
+                wrote = await agent.tools.call("sandbox_write", path="/outputs/e.txt", content="e")
+                return [ran, wrote]
+
+            spec = SandboxSpec(image=image)
+            boxed = arm(h.wrap(own, id="own-outputs"), [sandbox(PROVIDER, spec=spec).tools()])
+            ran, wrote = (await boxed.run("x", user="u")).answer
+            assert ran["exit_code"] == 0, ran  # the image's folder, as it was
+            assert ran["outputs"].startswith("No file is in /workspace/outputs/ yet"), ran
+            # a path a file tool is given is the kept folder's all the same, and said so
+            assert wrote.endswith("In /workspace/outputs/ for the user: e.txt (1 bytes)."), wrote
+        finally:
+            await engine("DELETE", f"/images/{image}", params={"force": "true"})
+
+
 async def test_a_command_killed_past_its_memory_or_missing_a_module_says_why(
     harness: Harness,
 ) -> None:

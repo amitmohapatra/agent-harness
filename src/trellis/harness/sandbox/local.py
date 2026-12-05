@@ -10,8 +10,12 @@ switch that turns this one off (``host``).
 removed with its run as any sandbox is (``sandbox.ended``, the reaper); its labels are kept in
 a file beside it, and it starts with the folder the user's files are written in
 (``sandbox.OUTPUTS``). The run's kept results, which the model names at ``/large_tool_results``,
-are files of the folder (:data:`RESULTS`): a command or a path naming one there is read as
-that file (:meth:`Folder.placed`), since nothing on a plain host puts a folder at that path.
+are files of the folder (:data:`RESULTS`), and its outputs folder named from the root
+(``/outputs``) is the folder's: a command or a path naming either is read as the folder's
+(:meth:`Folder.placed`), since nothing on a plain host puts a folder of the run's at those
+paths: the machine's own ``/outputs``, which every run would share, is not the one a run names.
+Only the command's text, and a path a file tool is given, are read so: a path a script builds,
+or one in a file it runs, is the machine's (nothing confines this folder).
 """
 
 from __future__ import annotations
@@ -20,6 +24,7 @@ import asyncio
 import contextlib
 import json
 import os
+import re
 import shutil
 import signal
 import tempfile
@@ -29,7 +34,14 @@ from pathlib import Path
 from typing import Final
 
 from trellis.contracts import ToolError
-from trellis.harness.sandbox.base import ExecResult, SandboxLost, SandboxRef, SandboxSpec
+from trellis.harness.sandbox.base import (
+    OUTPUTS,
+    OUTPUTS_PATH,
+    ExecResult,
+    SandboxLost,
+    SandboxRef,
+    SandboxSpec,
+)
 from trellis.harness.sandbox.docker import OUTPUT_BYTES, _Tail
 from trellis.harness.sandbox.isolation import READ_MAX_BYTES, RESULTS_PATH, _drain
 
@@ -39,6 +51,31 @@ ROOT: Final = "trellis-runs"
 RESULTS: Final = ".results"
 #: Where the labels of the runs' folders are kept, under the root.
 LABELS: Final = ".labels"
+#: ``OUTPUTS_PATH`` in a command's text, not the start of another name (``/outputs_v2``,
+#: ``/outputs.old``); :func:`starts_path` says whether it is a path of its own there.
+NAMED_OUTPUTS: Final = re.compile(rf"{re.escape(OUTPUTS_PATH)}(?![\w.-])")
+#: What a path of its own follows in a command or the code it runs: a space, a shell's
+#: operator, an option's ``=``, a call's, list's or object's opening.
+OPENS: Final = frozenset(" \t\n=<>(;|&,[{")
+#: The letters a string may start with in code (Python's ``f"..."``, ``r'...'``).
+PREFIXES: Final = "fFrRbBuU"
+
+
+def starts_path(text: str, at: int) -> bool:
+    """Whether the ``OUTPUTS_PATH`` at ``at`` in ``text`` is a path of its own: at the start,
+    after one of :data:`OPENS`, or opening a quoted string that follows one (``ls "/outputs"``,
+    ``open(f'/outputs/a.png')``). Not the end of another path (``/mnt/outputs``,
+    ``$HOME/outputs``, ``~/outputs``, ``*/outputs``, ``$(pwd)/outputs``), of a closed string
+    (``"$PWD"/outputs``) or of one joined to another (``os.getcwd() + '/outputs'``)."""
+    if at == 0 or text[at - 1] in OPENS:
+        return True
+    if text[at - 1] not in "'\"":
+        return False
+    before = text[: at - 1]
+    head = before.rstrip(PREFIXES)
+    if len(before) - len(head) > 2 or head.rstrip().endswith("+"):
+        return False
+    return not head or head[-1] in OPENS
 
 
 def default_root() -> Path:
@@ -59,9 +96,19 @@ class Folder:
         return self._ref
 
     def placed(self, text: str) -> str:
-        """``text`` (a command, a path) with the run's kept results named where they are: the
-        folder's own (:data:`RESULTS`) in place of ``RESULTS_PATH``."""
-        return text.replace(RESULTS_PATH, str(self.home / RESULTS))
+        """``text`` (a command, a path) with the run's own folders named where they are: its
+        kept results (:data:`RESULTS`) in place of ``RESULTS_PATH``, its outputs folder in place
+        of ``OUTPUTS_PATH`` where that is a path of its own (:func:`starts_path`; the folder's
+        own path, should it start so, as it is)."""
+        home = str(self.home)
+
+        def outputs(found: re.Match[str]) -> str:
+            at = found.start()
+            if text.startswith(home, at) or not starts_path(text, at):
+                return found[0]
+            return f"{home}/{OUTPUTS}"
+
+        return NAMED_OUTPUTS.sub(outputs, text).replace(RESULTS_PATH, f"{home}/{RESULTS}")
 
     async def exec(
         self,
@@ -148,8 +195,6 @@ class LocalFolders:
         self.root = Path(root) if root is not None else default_root()
 
     async def create(self, ref: SandboxRef, spec: SandboxSpec | None = None) -> Folder:
-        from trellis.harness.sandbox import OUTPUTS  # noqa: PLC0415 - it imports this module
-
         home = self._home(ref)
         made = not home.is_dir()
         home.mkdir(parents=True, exist_ok=True)

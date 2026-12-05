@@ -55,6 +55,8 @@ from pydantic import BaseModel, ConfigDict, Field
 from trellis.contracts import ConfigurationError, ToolError, stable_id
 from trellis.harness.runtime import current
 from trellis.harness.sandbox.base import (
+    OUTPUTS,
+    OUTPUTS_PATH,
     RUN,
     TENANT,
     ExecResult,
@@ -174,8 +176,9 @@ fi
 printf '%s' "$n" > "$reg/uids/$u/ws"; printf '%s' "$labels" > "$reg/ws/$n/labels"
 w=$R/$t/$n
 killall "$u" \
-  && mkdir -p "$R/$t" && chmod 711 "$R/$t" && rm -rf "$w" && mkdir -p "$w/.tmp" "$w/.results" \
-  && chown -R "$u:$u" "$w" && chmod 700 "$w" "$w/.tmp" "$w/.results" \
+  && mkdir -p "$R/$t" && chmod 711 "$R/$t" && rm -rf "$w" \
+  && mkdir -p "$w/.tmp" "$w/.results" "$w/outputs" \
+  && chown -R "$u:$u" "$w" && chmod 700 "$w" "$w/.tmp" "$w/.results" "$w/outputs" \
   || { rm -rf "$reg/ws/$n" "$reg/uids/$u"; echo "the workspace was not made: $w" >&2; exit 70; }
 printf '%s' "$w" > "$reg/ws/$n/home"; printf '%s' "$u" > "$reg/ws/$n/uid"
 echo "$u $w new"
@@ -220,8 +223,9 @@ KILL_PID: Final = (
 )
 #: Inside the command's own namespaces, as root: the service's paths hidden, the workspace (and
 #: its temporary folder, as /tmp, /var/tmp and /dev/shm) the only writable places — each other
-#: filesystem read-only — the run's aliases bound, the limits set, then the command run as the
-#: run's uid with no capability and an environment of its own (``env -i``).
+#: filesystem read-only — the run's aliases bound (each a folder of its workspace, made the
+#: run's when it has none: a workspace made before the alias was), the limits set, then the
+#: command run as the run's uid with no capability and an environment of its own (``env -i``).
 STAGE: Final = r"""w=$1 u=$2 hide=$3 alias=$4 cpu=$5 cpuhard=$6 mem=$7 nproc=$8 fsize=$9; shift 9
 nofile=$1 cwd=$2; shift 2
 fail() { echo "the command was not started: $1" >&2; exit 126; }
@@ -239,6 +243,8 @@ for d in /tmp /var/tmp /dev/shm; do
 done
 for a in $alias; do
   src=${a%%=*} dst=${a#*=}
+  [ -d "$src" ] || { mkdir -p "$src" && chown "$u:$u" "$src" && chmod 700 "$src"; } \
+    || fail "$dst has no folder"
   { mkdir -p "$dst" && mount --bind "$src" "$dst"; } || fail "$dst cannot be its own"
   keep="$keep$dst "
 done
@@ -495,8 +501,13 @@ class Workspace:
         self.limits = limits
         self.network: Literal["none", "open"] = network
         #: paths a command finds its own folders at (the path → its folder): the run's kept
-        #: results at theirs, and what :meth:`alias` adds
-        self.aliases: dict[str, str] = {RESULTS_PATH: f"{home}/.results"}
+        #: results at theirs, its outputs folder named from the root (``OUTPUTS_PATH``: where a
+        #: model whose framework names every file from the root writes the user's), and what
+        #: :meth:`alias` adds
+        self.aliases: dict[str, str] = {
+            RESULTS_PATH: f"{home}/.results",
+            OUTPUTS_PATH: f"{home}/{OUTPUTS}",
+        }
         #: where a command starts
         self.cwd = home
 

@@ -316,16 +316,36 @@ over 50 MiB. A run that fails keeps none. The sandbox is the run's, whichever at
 it: a file written before the run paused for a person is kept when the run succeeds, though the
 attempt that ends it ran nothing there.
 
+`/outputs`, named from the root, is the same kept folder. A framework that names every file from
+the root (Deep Agents', whose kept results are at `/large_tool_results`) writes the user's file at
+`/outputs/chart.svg`: each provider makes that path the working directory's `outputs/` for a
+command, and a path a file tool is given (`write_file`, `sandbox_write`, `sandbox_read`) is read
+the same way.
+
+- Docker: before each command, a link from `/outputs` to `/workspace/outputs`, unless the image
+  has its own `/outputs`. That one is left as it is: a command that writes there is told no file
+  is in the kept folder, while a file tool's `/outputs` path still goes to the kept folder. An
+  image whose user cannot write at `/` gets no link, and a command naming `/outputs` fails with
+  its own error.
+- Host execution (the isolation layer): bound over the run's own `outputs/`, as kept results are
+  at `/large_tool_results`. Each run sees its own folder.
+- A local folder with no isolation (`sandbox.local`): a `/outputs` path in the command's text,
+  where it starts a path (`cd /outputs`, `savefig('/outputs/a.png')`, not `"$PWD"/outputs`), and
+  the path Deep Agents' file tools are given, are read as the run's folder's `outputs/`. Only
+  the text is read: a path the command builds (`os.getcwd() + "/outputs"` is the folder's anyway),
+  or one in a script the model wrote and then runs (`python3 plot.py` whose code names
+  `/outputs`), is the machine's own `/outputs`, which every run shares.
+
 A file that is not the user's is known at once, with the call that wrote it, before the answer
 says it was saved:
 
 - A command that names an `outputs` folder is told what the kept folder holds and where it is
   ("In /workspace/outputs/ for the user: report.csv (85731 bytes)." or "No file is in
   /workspace/outputs/ yet: only a file written directly there is given to the user."). Another
-  `outputs` (the root's `/outputs/`) is not the kept one.
+  `outputs` (`/mnt/outputs/`, `~/outputs/`) is not the kept one.
 - A file written by its path (`write_file`, `sandbox_write`) is told the same when it is
   directly in the kept folder, and otherwise that it is not the user's, by its path ("Not in
-  /workspace/outputs/, so not given to the user: /outputs/chart.svg.").
+  /workspace/outputs/, so not given to the user: /mnt/outputs/chart.svg.").
 - A command that left a new file directly in the working directory, beside the kept folder, is
   told so, once per file ("Not in /workspace/outputs/, so not given to the user: chart.png.").
   A file the sandbox started with is not named, nor one already told of when it was written

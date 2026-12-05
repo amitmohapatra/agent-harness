@@ -286,7 +286,34 @@ async def test_a_runs_end_kills_its_processes_deletes_its_workspace_and_frees_it
         await layer.attach(ws.ref)
     await isolated_end("r1", layer=layer)  # ending it again: nothing left to do
     fresh = await layer.workspace("acme", "ada", "r1")  # a later run: a fresh workspace
-    assert (await fresh.exec("ls -A")).stdout.split() == [".results", ".tmp"]
+    assert (await fresh.exec("ls -A")).stdout.split() == [".results", ".tmp", "outputs"]
+
+
+async def test_the_outputs_folder_named_from_the_root_is_the_runs_own(
+    layer: HostSandbox, helper: tuple[str, ...]
+) -> None:
+    """A model whose framework names every file from the root (Deep Agents') writes the user's
+    file at ``/outputs``, as it reads a kept result at ``/large_tool_results``: in the run's
+    namespace that path is its workspace's ``outputs`` — a command's, a file written by its
+    path, a file a script writes — and no other run's, nor the container's own. A workspace
+    made before it had the folder gets one at its next command."""
+    ws = await layer.workspace("acme", "ada", "r1")
+    other = await layer.workspace("acme", "bob", "r2")
+    ran = await ws.exec(
+        "mkdir -p /outputs && echo made > /outputs/a.txt && "
+        "python3 -c \"open('/outputs/b.txt', 'w').write('py')\""
+    )
+    assert ran.exit_code == 0, ran.stderr
+    await ws.write("/outputs/c.csv", b"n\n1\n")
+    assert (await ws.exec("ls outputs")).stdout.split() == ["a.txt", "b.txt", "c.csv"]
+    assert await ws.read("/outputs/b.txt") == b"py"
+    assert (await other.exec("ls -A /outputs")).stdout == ""  # its own, empty
+    assert as_root(helper, "test", "-e", "/outputs/a.txt").returncode == 1  # nothing on the host
+    old = await layer.workspace("acme", "cy", "r3")
+    assert as_root(helper, "rm", "-rf", f"{old.home}/outputs").returncode == 0
+    made = await old.exec("echo x > /outputs/d.txt && ls -ld outputs | cut -c1-4 && ls outputs")
+    assert made.exit_code == 0, made.stderr
+    assert made.stdout.split() == ["drwx", "d.txt"]  # the run's own folder, written as it
 
 
 async def test_reads_and_writes_are_the_runs_own_and_say_what_failed(layer: HostSandbox) -> None:

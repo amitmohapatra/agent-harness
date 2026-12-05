@@ -40,6 +40,32 @@ ranking what it keeps. The model writes it, so it is bounded: at most 200 charac
 a second over all of a run's skills (the `regex` library's timeout, now a dependency; Python's
 own `re` cannot be stopped), refused saying why when too long, not a pattern, or too slow.
 
+### Fixed: a file written at `/outputs` is the user's in every sandbox
+
+Deep Agents names every file from the root: a kept result is `/large_tool_results/...`, and a
+model on it writes the user's file at `/outputs/chart.svg`. Only the working directory's
+`outputs/` was kept, so that file was never given to the user. In a judged round, three
+adapters' charts were written at `/outputs` and lost: on a plain host they landed in the
+machine's own `/outputs`, which every run shares. `/outputs` is now the run's kept folder for
+each provider: Docker links it to `/workspace/outputs` before each command (unless the image has
+its own `/outputs`), host execution binds it over the run's own folder as it does
+`/large_tool_results`, and a local folder reads a `/outputs` path in the command's text as its
+own `outputs/` where it starts a path (`cd /outputs`, `savefig('/outputs/a.png')`; never
+`"$PWD"/outputs` or `os.getcwd() + '/outputs'`, which already were the folder's). A file tool's
+`/outputs` path (`write_file`, `sandbox_write`, `sandbox_read`) is the kept folder in every
+provider, and in a local folder so is the path of Deep Agents' tools that run as commands with
+their path encoded (`ls`, `read_file`, `edit_file`, `glob`, `grep`), named back as the model
+named it: else `write_file` wrote the run's file and `read_file` read the machine's. What the
+model is told did not change; another `outputs` (`/mnt/outputs`) is not the kept one, as before.
+
+### Fixed: Deep Agents' `delete` works in the run's sandbox
+
+`ReAct(backend=sandbox())` and `create_deep_agent(**sandbox().deep_agent())` offer Deep Agents'
+`delete`, whose `adelete` runs the synchronous operation in a thread; the sandbox backend runs
+only asynchronously, so every delete answered "delete failed: the sandbox backend runs in a
+harness run's graph, asynchronously (ainvoke)". It now runs Deep Agents' own two commands
+(`test -e`, `rm -rf`) awaited, with the library's own answers.
+
 ### Fixed: the check of a large tool set no longer holds every run for half a minute
 
 The toolbox checks its tools each time their names change (`tools.lint`, on an agent's first

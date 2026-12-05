@@ -36,6 +36,8 @@ import httpx
 
 from trellis.contracts import ConfigurationError, ToolError
 from trellis.harness.sandbox.base import (
+    OUTPUTS,
+    OUTPUTS_PATH,
     PREFIX,
     ExecResult,
     SandboxLost,
@@ -62,9 +64,20 @@ OUTPUT_BYTES: Final = 256 * 1024
 REQUEST_SECONDS: Final = 30.0
 #: What a sandbox's container does when no command runs: nothing, until it is deleted.
 IDLE: Final = ["sh", "-c", "while :; do sleep 3600; done"]
+#: The run's outputs folder named from the root (``OUTPUTS_PATH``) made a link to the working
+#: directory's, where the image has nothing of its own there — before each command, so none
+#: runs before it, and a container made again from a snapshot or an image has it too. Where
+#: the image's user cannot make it, or the image has its own, the path stays the image's (the
+#: model is told what its command left for the user: ``SandboxSource.outputs_said``).
+LINKED: Final = (
+    f"[ -d {WORKDIR}/{OUTPUTS} ] || mkdir -p {WORKDIR}/{OUTPUTS} 2>/dev/null; "
+    f"[ -e {OUTPUTS_PATH} ] || [ -L {OUTPUTS_PATH} ] || "
+    f"ln -s {WORKDIR}/{OUTPUTS} {OUTPUTS_PATH} 2>/dev/null; "
+)
 #: A command, run as ``sh -c WRAPPER <pid file> <command>``: its process id written first (the
-#: leader of its process group), the file removed when it ends.
-WRAPPER: Final = 'echo $$ >"$0"; sh -c "$1"; status=$?; rm -f "$0"; exit $status'
+#: leader of its process group), the outputs folder linked (:data:`LINKED`), the file removed
+#: when it ends.
+WRAPPER: Final = f'echo $$ >"$0"; {LINKED}sh -c "$1"; status=$?; rm -f "$0"; exit $status'
 #: Kills the process group a pid file names (waiting a moment for a command that has not
 #: written it yet).
 KILL: Final = (

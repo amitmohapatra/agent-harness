@@ -7,18 +7,21 @@ a call outside a run refused."""
 from __future__ import annotations
 
 import re
+from pathlib import Path
 from typing import Any
 
 import pytest
+from deepagents.backends.protocol import ExecuteResponse
 from langchain_core.messages import ToolMessage
 
 from tests.support.arm import arm
 from tests.support.chat_model import ScriptedChatModel
 from tests.support.sandbox import FakeSandboxes, PausingSandboxes
-from trellis import Harness, ReAct, Runtime, sandbox, tool
+from trellis import Harness, ReAct, Runtime, Settings, sandbox, tool
 from trellis.contracts import ConfigurationError, RunEventType, RunStatus, ToolError
 from trellis.harness.sandbox import DELIVERS, STARTS, SandboxSource, SandboxSpec
 from trellis.harness.sandbox.backend import ASYNC_ONLY, SandboxBackend, _error_of
+from trellis.harness.sandbox.local import LocalFolders
 
 
 def backend_of(*args: Any, **kwargs: Any) -> SandboxBackend:
@@ -255,15 +258,16 @@ async def test_executes_output_ends_with_what_the_sandbox_knows_about_why(
 
 
 async def test_a_command_naming_outputs_is_told_what_the_user_gets(harness: Harness) -> None:
-    """Only a file written directly in ``outputs/`` of the working directory is the user's. A
-    command that names an ``outputs`` folder is told at once, with its result, what that folder
-    holds and where it is: a model that copied its file to ``/outputs/`` at the root kept
-    nothing and answered that the file was saved (the priced pilot's bf2-mixed-04). A command
-    that names none, and leaves no file beside the folder, is told nothing."""
+    """Only a file written directly in ``outputs/`` of the working directory (``/outputs`` from
+    the root) is the user's. A command that names an ``outputs`` folder is told at once, with
+    its result, what that folder holds and where it is: a model that copied its file to another
+    ``outputs`` (a chat app's ``/mnt/outputs/``) keeps nothing, and is told so before it answers
+    that the file was saved (the priced pilot's bf2-mixed-04). A command that names none, and
+    leaves no file beside the folder, is told nothing."""
     provider = FakeSandboxes()
     model = ScriptedChatModel(
         turns=[
-            ("execute", {"command": "cp /large_tool_results/abc /outputs/report.csv"}),
+            ("execute", {"command": "cp /large_tool_results/abc /mnt/outputs/report.csv"}),
             ("execute", {"command": "echo 42"}),
             "saved",
         ]
@@ -279,7 +283,7 @@ async def test_a_command_naming_outputs_is_told_what_the_user_gets(harness: Harn
 
     async def work(input: str, runtime: Runtime) -> Any:
         await runtime.tools.use(sandbox(provider).tools())
-        first = await runtime.tools.call("sandbox_exec", command="cp a /outputs/a.csv")
+        first = await runtime.tools.call("sandbox_exec", command="cp a /mnt/outputs/a.csv")
         await runtime.tools.call("sandbox_write", path="outputs/report.csv", content="n\n1\n")
         return [first, await runtime.tools.call("sandbox_exec", command="cat outputs/report.csv")]
 
@@ -297,14 +301,14 @@ async def test_a_file_written_outside_the_kept_folder_is_known_at_once_not_to_be
     harness: Harness,
 ) -> None:
     """A file for the user written with ``write_file`` to an ``outputs`` that is not the kept
-    folder (the root's: the live chart case), or left by a command beside the kept folder (a
+    folder (a chat app's ``/mnt/outputs``), or left by a command beside the kept folder (a
     chart saved in the working directory), is said with that call's result, with the kept
     folder's whole path — once per file; a file the sandbox started with, or one the model
     was told of when it wrote it by its path, is not one a command left."""
     provider = FakeSandboxes()
     model = ScriptedChatModel(
         turns=[
-            ("write_file", {"file_path": "/outputs/chart.svg", "content": "<svg/>"}),
+            ("write_file", {"file_path": "/mnt/outputs/chart.svg", "content": "<svg/>"}),
             ("write_file", {"file_path": "/workspace/plot.py", "content": "pass"}),
             ("execute", {"command": "touch chart.png"}),
             ("execute", {"command": "echo 42"}),
@@ -320,7 +324,7 @@ async def test_a_file_written_outside_the_kept_folder_is_known_at_once_not_to_be
         "Not in /workspace/outputs/, so not given to the user: /workspace/plot.py."
     ), own
     assert root.endswith(
-        "Not in /workspace/outputs/, so not given to the user: /outputs/chart.svg."
+        "Not in /workspace/outputs/, so not given to the user: /mnt/outputs/chart.svg."
     ), root
     assert "Not in /workspace/outputs/, so not given to the user: chart.png." in beside, beside
     assert "outputs" not in plain, plain  # said once, and never of the file it started with
@@ -328,7 +332,7 @@ async def test_a_file_written_outside_the_kept_folder_is_known_at_once_not_to_be
 
     async def work(input: str, runtime: Runtime) -> Any:
         await runtime.tools.use(sandbox(provider).tools())
-        wrote = await runtime.tools.call("sandbox_write", path="/outputs/a.svg", content="x")
+        wrote = await runtime.tools.call("sandbox_write", path="/mnt/outputs/a.svg", content="x")
         ran = await runtime.tools.call("sandbox_exec", command="touch b.png")
         return [wrote, ran, await runtime.tools.call("sandbox_exec", command="echo 1")]
 
@@ -336,7 +340,7 @@ async def test_a_file_written_outside_the_kept_folder_is_known_at_once_not_to_be
     assert done.status is RunStatus.SUCCESS, done.error
     wrote, ran, then = done.answer
     assert wrote.endswith(
-        "Not in /workspace/outputs/, so not given to the user: /outputs/a.svg."
+        "Not in /workspace/outputs/, so not given to the user: /mnt/outputs/a.svg."
     ), wrote
     assert ran["outputs"] == "Not in /workspace/outputs/, so not given to the user: b.png.", ran
     assert "outputs" not in then, then
@@ -352,7 +356,8 @@ WRITERS = {
 #: Where a file is written, and whether the user is given it: only directly in the kept folder.
 PLACES = {
     "/workspace/outputs/chart.svg": True,
-    "/outputs/chart.svg": False,  # another outputs: the root's
+    "/outputs/chart.svg": True,  # the same, named from the root (as Deep Agents names a file)
+    "/mnt/outputs/chart.svg": False,  # another outputs: a chat app's
     "/workspace/chart.svg": False,  # beside the kept folder
 }
 
@@ -367,7 +372,8 @@ async def test_whichever_tool_wrote_a_file_the_model_knows_whether_the_user_has_
 ) -> None:
     """Every tool that writes a file in the sandbox (Deep Agents' ``write_file`` and
     ``execute`` on ``ReAct(backend=sandbox())``; ``sandbox_write`` and ``sandbox_exec`` of
-    ``sandbox().tools()``), to a path inside the kept folder and to two outside it: its result
+    ``sandbox().tools()``), to a path inside the kept folder (by either name) and to two
+    outside it: its result
     says at once whether the user is given the file, with the kept folder's whole path."""
     provider, call = FakeSandboxes(), WRITERS[writer](path)
     if writer in ("write_file", "execute"):
@@ -395,6 +401,41 @@ async def test_whichever_tool_wrote_a_file_the_model_knows_whether_the_user_has_
 @pytest.mark.usefixtures(
     "writes_unasked"
 )  # not about the write's approval (it asks: test_approval_rule)
+@pytest.mark.parametrize("store", ["file", "memory"])
+async def test_a_file_written_at_the_root_outputs_is_kept_for_the_user_in_any_store(
+    tmp_path: Path, store: str
+) -> None:
+    """A model on Deep Agents names every file from the root, and a kept result is at
+    ``/large_tool_results``: it writes the user's file at ``/outputs`` — with ``write_file``,
+    with a command (the live chart case: three adapters' charts left there, never given). That
+    is the working directory's ``outputs/``, so each is kept for the user when the run
+    succeeds, and told so; in whichever store the files are kept (this disk's, or a cloud
+    store: ``memory://`` stands in for one)."""
+    url = (tmp_path / "files").as_uri() if store == "file" else f"memory://root-out-{id(tmp_path)}"
+    harness = Harness(config=Settings(files_url=url))
+    model = ScriptedChatModel(
+        turns=[
+            ("write_file", {"file_path": "/outputs/chart.svg", "content": "<svg/>"}),
+            ("execute", {"command": "touch /outputs/chart.png"}),
+            "saved",
+        ]
+    )
+    agent = harness.wrap(ReAct("s", model, backend=sandbox(FakeSandboxes())), id="root-out")
+    events = [e async for e in agent.stream("chart it", user="u")]
+    wrote, ran = [str(m.content) for m in model.seen[-1] if m.type == "tool"]
+    assert wrote.endswith("In /workspace/outputs/ for the user: chart.svg (6 bytes)."), wrote
+    assert "In /workspace/outputs/ for the user: chart.svg (6 bytes), chart.png (0 bytes)." in ran
+    announced = [e.data["file"] for e in events if e.data.get("name") == "file"]
+    assert sorted(announced) == ["chart.png", "chart.svg"], events
+    files = harness.files
+    stored = {p.rsplit("/", 1)[-1]: files.fs.size(p) for p in files.fs.find(files.root)}
+    assert (stored["chart.svg"], stored["chart.png"]) == (6, 0), stored
+    await harness.aclose()
+
+
+@pytest.mark.usefixtures(
+    "writes_unasked"
+)  # not about the write's approval (it asks: test_approval_rule)
 async def test_a_write_that_failed_is_told_its_error_and_nothing_of_the_users_files(
     harness: Harness,
 ) -> None:
@@ -408,3 +449,124 @@ async def test_a_write_that_failed_is_told_its_error_and_nothing_of_the_users_fi
     told = model.seen[-1][-1]
     assert isinstance(told, ToolMessage) and told.status == "error", told
     assert "given to the user" not in told.text
+
+
+def cleared(path: str) -> bool:
+    """Whether the machine holds a file at ``path`` — removed if so."""
+    left = Path(path).exists()
+    if left:
+        Path(path).unlink()
+    return left
+
+
+@pytest.mark.usefixtures(
+    "writes_unasked"
+)  # not about the write's approval (it asks: test_approval_rule)
+async def test_every_file_tool_finds_a_file_at_the_root_outputs_in_a_local_folder(
+    tmp_path: Path,
+) -> None:
+    """On this machine with no isolation (``sandbox.local``) ``/outputs`` is not a path of its
+    own: Deep Agents' file tools that run as commands (``ls``, ``read_file``, ``glob``,
+    ``grep``, ``edit_file``) carry their path inside the command, encoded, so each is given the
+    run's folder's ``outputs/`` as ``write_file`` and ``execute`` are — the same file, and never
+    the machine's own ``/outputs`` (another run's)."""
+    name = f"trellis-{id(tmp_path)}.txt"
+    at = f"/outputs/{name}"
+    model = ScriptedChatModel(
+        turns=[
+            ("write_file", {"file_path": at, "content": "alpha\n"}),
+            ("read_file", {"file_path": at}),
+            ("edit_file", {"file_path": at, "old_string": "alpha", "new_string": "beta"}),
+            ("ls", {"path": "/outputs"}),
+            ("glob", {"pattern": "*.txt", "path": "/outputs"}),
+            ("grep", {"pattern": "beta", "path": "/outputs", "output_mode": "content"}),
+            ("execute", {"command": f"cat {at}"}),
+            ("read_file", {"file_path": "/outputs/missing.txt"}),
+            "done",
+        ]
+    )
+    harness = Harness()
+    boxes = LocalFolders(tmp_path / "runs")
+    agent = harness.wrap(ReAct("s", model, backend=sandbox(boxes)), id="local-out")
+    try:
+        result = await agent.run("go", user="u")
+    finally:
+        left = cleared(at)
+        await harness.aclose()
+    assert result.answer == "done", result.error
+    told = [str(m.content) for m in model.seen[-1] if m.type == "tool"]
+    _, read, edited, listed, globbed, grepped, ran, missing = told
+    found = [re.sub(r"In \S+/ for the user: .*", "", t) for t in told]  # the kept folder's, told
+    assert not [t for t in found if str(tmp_path) in t], told  # named as the model named them
+    assert "alpha" in read, read
+    assert "Successfully replaced 1" in edited, edited
+    assert at in listed and at in globbed, (listed, globbed)
+    assert at in grepped and "beta" in grepped, grepped
+    assert ran.startswith("beta"), ran
+    assert missing == "Error: File '/outputs/missing.txt': file_not_found", missing
+    assert not left  # the machine's own /outputs never written
+
+
+@pytest.mark.usefixtures(
+    "writes_unasked"
+)  # not about the write's approval (it asks: test_approval_rule)
+async def test_delete_removes_a_file_of_the_runs_sandbox_and_says_when_none_is_there(
+    tmp_path: Path,
+) -> None:
+    """Deep Agents' ``delete`` runs its synchronous operation in a thread, which this backend
+    refuses: the model was told every delete failed. It is Deep Agents' own two commands,
+    awaited, on the same file the other tools see, named as the model named it."""
+    at = f"/outputs/trellis-{id(tmp_path)}.txt"
+    model = ScriptedChatModel(
+        turns=[
+            ("write_file", {"file_path": at, "content": "x"}),
+            ("delete", {"file_path": at}),
+            ("delete", {"file_path": at}),
+            ("edit_file", {"file_path": at, "old_string": "x", "new_string": "y"}),
+            ("ls", {"path": "/outputs"}),
+            "done",
+        ]
+    )
+    harness = Harness()
+    agent = harness.wrap(
+        ReAct("s", model, backend=sandbox(LocalFolders(tmp_path / "runs"))), id="local-delete"
+    )
+    result = await agent.run("go", user="u")
+    await harness.aclose()
+    assert result.answer == "done", result.error
+    _, deleted, again, edited, listed = [str(m.content) for m in model.seen[-1] if m.type == "tool"]
+    assert deleted == f"Deleted {at}", deleted
+    assert again == f"Error: '{at}' not found", again
+    assert at in edited and str(tmp_path) not in edited, edited
+    assert listed == "No files found", listed  # Deep Agents' words for an empty folder
+
+
+async def test_a_delete_the_sandbox_refuses_says_why_as_the_model_named_the_file() -> None:
+    class Refusing(SandboxBackend):
+        async def _placed(self, path: str) -> str:
+            return f"/run{path}"
+
+        async def aexecute(
+            self,
+            command: str,
+            *,
+            timeout: int | None = None,  # noqa: ASYNC109 - the backend's own signature
+        ) -> ExecuteResponse:
+            if command.startswith("test "):
+                return ExecuteResponse(output="", exit_code=0)
+            return ExecuteResponse(output=f"rm: cannot remove '{command[7:]}': busy", exit_code=1)
+
+    said = await Refusing(object()).adelete("/outputs/a")
+    assert said.error == "Error deleting file '/outputs/a': rm: cannot remove '/outputs/a': busy"
+    assert said.path is None
+
+
+async def test_a_search_with_no_path_is_deep_agents_own(harness: Harness) -> None:
+    backend = backend_of(FakeSandboxes())
+
+    async def work(input: str, agent: Runtime) -> str:
+        globbed, grepped = await backend.aglob("*.txt"), await backend.agrep("x")
+        return f"{globbed.error} {globbed.matches} {grepped.error} {grepped.matches}"
+
+    result = await harness.wrap(work, id="searched").run("go", user="u")
+    assert result.answer == "None [] None []", result.error

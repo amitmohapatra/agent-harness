@@ -79,6 +79,87 @@ async def test_a_kept_result_is_a_file_of_the_folder_named_as_the_model_names_it
     assert counted.stdout.strip() == "1"
 
 
+#: Commands that name the run's outputs folder by its absolute path, and the same commands as the
+#: folder runs them (``{out}``: the folder's own ``outputs``).
+NAMED = {
+    "cd /outputs": "cd {out}",
+    "mkdir -p /outputs && cd /outputs": "mkdir -p {out} && cd {out}",
+    "echo x >/outputs/a.txt": "echo x >{out}/a.txt",
+    "python3 -c \"open('/outputs/a.png', 'wb')\"": "python3 -c \"open('{out}/a.png', 'wb')\"",
+    'plot --out=/outputs/x.svg; ls "/outputs"': 'plot --out={out}/x.svg; ls "{out}"',
+    "cp a.csv /outputs": "cp a.csv {out}",
+    "/outputs/run.sh 2>/outputs/err.log": "{out}/run.sh 2>{out}/err.log",
+    "ls -d ~/outputs /outputs": "ls -d ~/outputs {out}",
+    "python3 - <<EOF\nplt.savefig(f'/outputs/{n}.png')\nEOF": (
+        "python3 - <<EOF\nplt.savefig(f'{out}/{n}.png')\nEOF"
+    ),
+    "python3 -c \"import os; os.path.join('/outputs', n)\"": (
+        "python3 -c \"import os; os.path.join('{out}', n)\""
+    ),
+    """jq -n '{"path": "/outputs/a", "all": ["/outputs"]}'""": (
+        """jq -n '{"path": "{out}/a", "all": ["{out}"]}'"""
+    ),
+}
+#: Commands naming another folder called ``outputs``: as they are.
+OTHERS = (
+    "ls ./outputs/a outputs/b",
+    "cp a /mnt/outputs/a /mnt/user-data/outputs/b",
+    "ls /outputs_v2/a /outputs.old",
+    'ls "$HOME/outputs" ~/outputs',
+    'cp a "$PWD"/outputs/b; cd "$(dirname "$0")"/outputs',  # a closed string's end
+    "python3 -c \"open(os.getcwd() + '/outputs/a.png', 'wb')\"",  # joined to another
+    'node -e \'fs.writeFileSync(process.cwd()+"/outputs/a.txt", "x")\'',
+    "ls */outputs `pwd`/outputs/x $(pwd)/outputs file:///outputs/a",
+    "echo hello'/outputs' ab'/outputs'",
+)
+
+
+@pytest.mark.parametrize("command", list(NAMED))
+async def test_a_command_naming_the_outputs_folder_by_its_root_path_is_read_as_the_runs(
+    folders: LocalFolders, command: str
+) -> None:
+    """A model whose framework names every file from the root (Deep Agents') writes the user's
+    file at ``/outputs``, as it reads a kept result at ``/large_tool_results``: on a plain host
+    nothing is at that path but the machine's own, which every run shares — read as the run's
+    folder's ``outputs`` (the live chart case: three adapters' charts left at the machine's
+    root, never given to the user)."""
+    box = await folders.create(ref())
+    assert box.placed(command) == NAMED[command].replace("{out}", f"{box.home}/outputs")
+
+
+@pytest.mark.parametrize("command", OTHERS)
+async def test_a_command_naming_another_outputs_folder_is_left_as_it_is(
+    folders: LocalFolders, command: str
+) -> None:
+    box = await folders.create(ref())
+    assert box.placed(command) == command
+    assert box.placed(f"ls {box.home}/outputs") == f"ls {box.home}/outputs"  # its own: once
+
+
+def cleared(*names: str) -> list[str]:
+    """Which of ``names`` the machine's own ``/outputs`` holds — each removed."""
+    found = [n for n in names if Path("/outputs", n).exists()]
+    for name in found:
+        Path("/outputs", name).unlink()
+    return found
+
+
+async def test_a_file_written_at_the_root_outputs_is_in_the_runs_folder_not_the_machines(
+    folders: LocalFolders,
+) -> None:
+    box = await folders.create(ref())
+    name = f"trellis-test-{os.getpid()}-{id(box)}.txt"
+    try:
+        ran = await box.exec(f"mkdir -p /outputs && echo made > /outputs/{name}")
+        await box.write(f"/outputs/w-{name}", b"written")
+        assert ran.exit_code == 0, ran.stderr
+        assert sorted(p.name for p in (box.home / "outputs").iterdir()) == [name, f"w-{name}"]
+        assert await box.read(f"/outputs/{name}") == b"made\n"
+    finally:  # nothing left at the machine's root (what an unfixed folder wrote, removed)
+        left = cleared(name, f"w-{name}")
+    assert left == []
+
+
 async def test_a_file_that_cannot_be_read_says_why(
     folders: LocalFolders, monkeypatch: pytest.MonkeyPatch
 ) -> None:
