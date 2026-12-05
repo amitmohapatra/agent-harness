@@ -453,7 +453,8 @@ It is to the day, in the zone the user's app sends (AG-UI `forwardedProps.timezo
 [surfaces.md](surfaces.md)), else in UTC, said as not theirs. It is the day the run started, so
 every model call of a run reads the same line, and the instructions before it are the same from
 day to day, as a prompt cache keeps them; instructions given as content blocks keep their
-blocks, the day one more after them. It states the date and nothing else. `schedule_task`'s
+blocks, the day one more after them, set apart by a blank line as Deep Agents sets apart a
+block it adds (a provider joins the blocks as they are). It states the date and nothing else. `schedule_task`'s
 description says the hour too, in the same words ([runs.md](runs.md)).
 
 | Target | The day |

@@ -12,12 +12,15 @@ from typing import Any
 
 import pytest
 from agents import Agent
+from deepagents import create_deep_agent
 from langchain.agents import create_agent
+from langchain_anthropic import ChatAnthropic
 from langchain_core.messages import SystemMessage
 
 from tests.integration.test_agui_frontend import PATH, served
 from tests.integration.test_claude import options, started_with
 from tests.integration.test_fit_window import request
+from tests.integration.test_prompt_cache import anthropic  # noqa: F401 - the fixture
 from tests.support.arm import arm
 from tests.support.chat_model import ScriptedChatModel
 from tests.support.kimi import PlannedEndpoint, kimi_target, needs_kimi, text_of
@@ -129,8 +132,9 @@ async def test_a_create_agent_graph_is_told_the_day_once(
 
 async def test_instructions_given_as_blocks_keep_their_blocks(clock: list[datetime]) -> None:
     """Instructions marked for a provider's prompt cache (content blocks) stay as they are: the
-    day is one more block after them, so what is cached is what never changes. Outside a run
-    nothing is added."""
+    day is one more block after them, so what is cached is what never changes — set apart as
+    Deep Agents sets apart a block it adds (a provider joins the blocks as they are). Outside a
+    run nothing is added."""
     blocks = [{"type": "text", "text": "You help.", "cache_control": {"type": "ephemeral"}}]
     given = request([], [])
     given = given.override(system_message=SystemMessage(content=blocks))  # type: ignore[arg-type]
@@ -138,10 +142,33 @@ async def test_instructions_given_as_blocks_keep_their_blocks(clock: list[dateti
     run: Any = type("Run", (), {"started_at": NOW, "frontend": None})()
     system = ours._dated(given, run).system_message
     assert system is not None
-    assert system.content == [*blocks, {"type": "text", "text": IN_UTC}]
+    assert system.content == [*blocks, {"type": "text", "text": f"\n\n{IN_UTC}"}]
     assert ours._dated(ours._dated(given, run), run).system_message == system  # said once
     bare = ours._dated(given.override(system_message=None), run).system_message
     assert bare is not None and bare.content == IN_UTC
+    empty = given.override(system_message=SystemMessage(content=[]))  # type: ignore[arg-type]
+    none_given = ours._dated(empty, run).system_message
+    assert none_given is not None and none_given.content == [{"type": "text", "text": IN_UTC}]
+
+
+async def test_a_deep_agent_of_your_own_is_told_the_day_apart_from_its_instructions(
+    harness: Harness,
+    clock: list[datetime],
+    anthropic: list[dict[str, Any]],  # noqa: F811 - the fixture imported above
+) -> None:
+    """On an Anthropic model Deep Agents sends a graph's instructions as content blocks (its
+    caching middleware marks them) and adds its own notes as blocks set apart (``\\n\\n``
+    first: on a shell, its note on shell and virtual paths). The day after them is a block set
+    apart too: the provider joins the blocks as they are, so a bare one was glued to the last
+    line before it ("You help.It is now ...")."""
+    model = ChatAnthropic(model_name="claude-x", api_key="test-key")  # type: ignore[call-arg,arg-type]
+    graph = create_deep_agent(model=model, system_prompt="You help.")
+    await harness.wrap(graph, id="today-deep").run("what day is it?", user="u1")
+    [body] = anthropic
+    blocks = [b["text"] for b in body["system"]]
+    assert len(blocks) >= 2 and blocks[0].startswith("You help."), blocks
+    assert blocks[-1] == f"\n\n{IN_UTC}", blocks  # as the model reads them: set apart
+    assert not "".join(blocks[:-1]).endswith("\n"), blocks
 
 
 async def test_an_openai_agent_is_told_the_day_after_its_instructions(

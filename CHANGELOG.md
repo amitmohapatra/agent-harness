@@ -58,6 +58,18 @@ their path encoded (`ls`, `read_file`, `edit_file`, `glob`, `grep`), named back 
 named it: else `write_file` wrote the run's file and `read_file` read the machine's. What the
 model is told did not change; another `outputs` (`/mnt/outputs`) is not the kept one, as before.
 
+### Fixed: what the harness says after instructions given as blocks is no longer glued to them
+
+The harness says lines after a graph's instructions: the day, what a kept result is
+(`query_result`), the tools held back to fit the window. Given as content blocks, as Deep
+Agents sends them on an Anthropic model (its caching middleware marks them), each line was one
+more block with nothing before it, and the provider joins the blocks as they are: the model
+read "You help.A tool result too large ...", or the day glued to the last line of Deep Agents'
+own note on shell and virtual paths. Each is now set apart by a blank line, as Deep Agents sets
+apart a block it adds (`append_to_system_message`); so are a stale-data note after a question
+given as blocks, and the todo list said before the question after a summary. What is cached
+before them is unchanged.
+
 ### Fixed: Deep Agents' `delete` works in the run's sandbox
 
 `ReAct(backend=sandbox())` and `create_deep_agent(**sandbox().deep_agent())` offer Deep Agents'

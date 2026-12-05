@@ -1068,12 +1068,19 @@ def _stale_noted(messages: list[AnyMessage], stale: Collection[str]) -> list[Any
     return [*messages[:asked], said.model_copy(update={"content": more}), *messages[asked + 1 :]]
 
 
-def noted_after(content: str | list[Any], note: str) -> str | list[Any]:
-    """A question's ``content`` with the freshness ``note`` after its text: a part of its own
-    after its parts, or after its text."""
+def after(content: str | list[Any], text: str) -> str | list[Any]:
+    """``content`` (a message's: a text, or its parts) with ``text`` after it, set apart by a
+    blank line: after its text, or a part of its own after its parts, as Deep Agents adds one
+    (``append_to_system_message``) — a provider joins the parts as they are, so a bare one is
+    read glued to the line before it."""
     if isinstance(content, list):
-        return [*content, {"type": "text", "text": note}]
-    return f"{content}\n\n{note}"
+        return [*content, {"type": "text", "text": f"\n\n{text}" if content else text}]
+    return "\n\n".join(part for part in (content, text) if part)
+
+
+def noted_after(content: str | list[Any], note: str) -> str | list[Any]:
+    """A question's ``content`` with the freshness ``note`` after it (:func:`after`)."""
+    return after(content, note)
 
 
 def _no_own_reader(request: ToolCallRequest) -> bool:
@@ -1347,12 +1354,7 @@ def _kept_said(request: ModelRequest[Any]) -> ModelRequest[Any]:
     if not request.tools or (system is not None and KEPT_SAID in system.text):
         return request
     given = system.content if system is not None else ""
-    content: str | list[str | dict[Any, Any]] = (
-        [*given, {"type": "text", "text": KEPT_SAID}]
-        if isinstance(given, list)
-        else "\n\n".join(part for part in (given, KEPT_SAID) if part)
-    )
-    return request.override(system_message=SystemMessage(content=content))
+    return request.override(system_message=SystemMessage(content=after(given, KEPT_SAID)))
 
 
 async def _helped(
@@ -2253,20 +2255,16 @@ def _dated(request: ModelRequest[Any], runtime: Runtime | None) -> ModelRequest[
     """The request with the day it is said after its instructions (``snapshots.today``: the
     run's start, the same line for every call of the run), so the instructions before it are
     the same from day to day, as a prompt cache keeps them — instructions given as content
-    blocks keep their blocks, the day one more after them. Said once (a graph given
-    ``ModelHooks`` alone is run through :func:`_narrow` too). Outside a run, as it is."""
+    blocks keep their blocks, the day one more after them, set apart (:func:`after`).
+    Said once (a graph given ``ModelHooks`` alone is run through :func:`_narrow` too). Outside
+    a run, as it is."""
     if runtime is None:
         return request
     system, day = request.system_message, snapshots.today(runtime)
     if system is not None and system.text.endswith(day):
         return request
     given = system.content if system is not None else ""
-    content: str | list[str | dict[Any, Any]] = (
-        [*given, {"type": "text", "text": day}]
-        if isinstance(given, list)
-        else "\n\n".join(part for part in (given, day) if part)
-    )
-    return request.override(system_message=SystemMessage(content=content))
+    return request.override(system_message=SystemMessage(content=after(given, day)))
 
 
 def _with_task(request: ModelRequest[Any], runtime: Runtime | None) -> ModelRequest[Any]:
@@ -3726,11 +3724,7 @@ def _held_said(request: ModelRequest[Any], offered: Sequence[str]) -> ModelReque
     line = FIT_HELD.format(how=how, names=", ".join(held))
     system = request.system_message
     content = system.content if system is not None else ""
-    said: str | list[str | dict[Any, Any]] = (
-        [*content, {"type": "text", "text": line}]
-        if isinstance(content, list)
-        else "\n\n".join(part for part in (content, line) if part)
-    )
+    said = after(content, line)
     return request.override(system_message=SystemMessage(content=said))
 
 
@@ -3982,7 +3976,7 @@ def todos_shown(request: ModelRequest[Any]) -> ModelRequest[Any]:
         if isinstance(question.content, list)
         else [{"type": "text", "text": question.content}]
     )
-    told = [{"type": "text", "text": TODOS_SHOWN.format(todos=listed)}, *said]
+    told = [{"type": "text", "text": f"{TODOS_SHOWN.format(todos=listed)}\n\n"}, *said]
     messages[at] = question.model_copy(update={"content": told})
     return request.override(messages=messages)
 

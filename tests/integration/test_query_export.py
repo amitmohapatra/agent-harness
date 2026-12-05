@@ -304,9 +304,9 @@ def test_a_run_is_told_before_any_result_that_a_large_one_is_kept_whole() -> Non
         {"type": "text", "text": "You help.", "cache_control": {"type": "ephemeral"}}
     ]
     given = made(system_message=SystemMessage(content=blocks))
-    assert said(given).content == [
+    assert said(given).content == [  # set apart: a provider joins the blocks as they are
         *blocks,
-        {"type": "text", "text": ours.KEPT_SAID},
+        {"type": "text", "text": f"\n\n{ours.KEPT_SAID}"},
     ]
     assert said(made(system_message=None)).content == ours.KEPT_SAID
     bare = made(tools=[])
