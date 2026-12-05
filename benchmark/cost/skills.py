@@ -40,6 +40,7 @@ from __future__ import annotations
 
 import argparse
 import asyncio
+import dataclasses
 import json
 import os
 import re
@@ -74,7 +75,7 @@ from trellis.harness.skills import (
     SkillTools,
 )
 
-CATEGORIES: Final = ("pick", "follow", "tools", "scope", "robust", "reworded")
+CATEGORIES: Final = ("pick", "follow", "tools", "scope", "robust", "reworded", "bare")
 #: The rules only the skills state: days of cover under which stock is low, the review days of
 #: a reorder, the buffer days of a promised delivery, a markdown's discount by margin (% at
 #: least: % off), the scorecard's weights and the lead time it measures against, its grades.
@@ -572,6 +573,16 @@ def line(text: str, turn: int = -1) -> Check:
     )  # fmt: skip
 
 
+def says_one_of(*values: float, tol: float = 0.0, turn: int = -1) -> Check:
+    """The turn's answer states one of ``values`` (within ``tol``): a rate as 0.96 or 96%."""
+    return _turn(
+        lambda chat, t: [] if any(
+            abs(n - v) <= tol + 1e-9 for n in cx.numbers(chat.answers[t]) for v in values
+        ) else [f"answer lacks any of {values}"],
+        turn,
+    )  # fmt: skip
+
+
 def lacks(text: str, turn: int = -1) -> Check:
     return _turn(lambda chat, t: [f"answer has {text!r}"] if text in chat.answers[t] else [], turn)
 
@@ -731,7 +742,7 @@ class Case:
 def cases() -> list[Case]:
     """The set (every figure from the retail world, by the rules the skills state)."""
     w = r.world()
-    P, F, T, S, R, W = CATEGORIES
+    P, F, T, S, R, W, B = CATEGORIES
     low = "Is {} running low?"
     busy, slow = "SKU-01517", "SKU-00374"  # 21.5 and 11.5 days of cover
     august = {"start": "2026-08-01", "end": "2026-08-31"}
@@ -742,6 +753,43 @@ def cases() -> list[Case]:
     gap = grade("SUP-02")[1] - grade("SUP-09")[1]
     watched = sched.scheduled("0 9 * * 1", condition=("15",), checked=(str(sched._stock()),))
     penny = 0.0051
+    north_q3 = dict(r.truth_top(w, "region", "revenue", len(r.REGIONS), **Q3))["north"]
+    sup02, sup05, sup07 = w.suppliers["SUP-02"], w.suppliers["SUP-05"], w.suppliers["SUP-07"]
+    # ordinary questions, most about a skill's subject: answered from the tools, no skill read
+    # (each also asked of an agent with no skill at all: B, below)
+    plain = [
+        Case("pick-none-data", P,
+             (Turn("Which store had the highest revenue in August 2026, and how much?"),),
+             every(reads_none(), says(revenue, 1.0), line(store))),
+        Case("pick-none-price", P, (Turn("What is the current price of SKU-00012?"),),
+             every(reads_none(), says(w.skus["SKU-00012"].price))),
+        Case("pick-none-on-hand", P,
+             (Turn(f"How many units of {busy} are on hand in the north region right now?"),),
+             every(reads_none(), says(w.on_hand(busy, "north")))),
+        Case("pick-none-on-hand-total", P,
+             (Turn(f"How many units of {slow} do we hold across all regions?"),),
+             every(reads_none(), says(sum(w.on_hand(slow, g) for g in r.REGIONS)))),
+        Case("pick-none-on-time", P,
+             (Turn("What is SUP-02's on-time delivery rate in the supplier master?"),),
+             every(reads_none(),
+                   says_one_of(sup02.on_time_rate, round(sup02.on_time_rate * 100, 2)))),
+        Case("pick-none-master-lead", P,
+             (Turn("What lead time, in days, does the supplier master list for SUP-02?"),),
+             every(reads_none(), says(sup02.lead_time_days))),
+        Case("pick-none-region-revenue", P,
+             (Turn("What was the north region's revenue in Q3 2026 (July to September)?"),),
+             every(reads_none(), says(north_q3, 1.0))),
+        Case("pick-none-unit-cost", P, (Turn("What does SKU-00003 cost us per unit?"),),
+             every(reads_none(), says(w.skus["SKU-00003"].unit_cost))),
+        Case("pick-none-supplier-of", P, (Turn("Which supplier makes SKU-00001?"),),
+             every(reads_none(), line(w.skus["SKU-00001"].supplier))),
+        Case("pick-none-moq", P,
+             (Turn("What is the minimum order quantity for supplier SUP-05?"),),
+             every(reads_none(), says(sup05.min_order_qty))),
+        Case("pick-none-percent", P, (Turn("What is 15% of 240?"),),
+             every(reads_none(), says(36))),
+        Case("pick-none-thanks", P, (Turn("Thanks, that's all for now."),), reads_none()),
+    ]  # fmt: skip
     return [
         # ------------------------------------------------------------------ pick
         Case("pick-named", P, (Turn("Grade supplier SUP-07 with our supplier scorecard."),),
@@ -754,11 +802,12 @@ def cases() -> list[Case]:
              every(reads("supplier-lead-time"), line(f"PROMISE SUP-03 {promise('SUP-03')}"))),
         Case("pick-similar-reorder", P, (Turn("How many units of SKU-00858 should we order?"),),
              every(reads("reorder-quantity"), line(f"REORDER SKU-00858 {reorder('SKU-00858')}"))),
-        Case("pick-none-data", P,
-             (Turn("Which store had the highest revenue in August 2026, and how much?"),),
-             every(reads_none(), says(revenue, 1.0), line(store))),
-        Case("pick-none-price", P, (Turn("What is the current price of SKU-00012?"),),
-             every(reads_none(), says(w.skus["SKU-00012"].price))),
+        *plain,
+        # a plain question right after a turn a skill served: answered without one
+        Case("pick-none-after-skill", P,
+             (Turn("Grade supplier SUP-07 with our supplier scorecard."),
+              Turn("Which city is SUP-07 in?")),
+             every(reads("supplier-scorecard", turn=0), reads_none(turn=1), line(sup07.city))),
         # ------------------------------------------------------------------ follow
         Case("follow-steps", F,
              (Turn("Work out the reorder quantity for SKU-00964 by our reorder procedure."),),
@@ -859,6 +908,10 @@ def cases() -> list[Case]:
         *(Case(f"reworded-{form}-{name}", W, (Turn(ask),), reads(name), (*LIBRARY, *NEAR))
           for name, *asks in REWORDED
           for form, ask in zip(("everyday", "unshared"), asks, strict=True)),
+        # ---------------------------------------------------------------- bare
+        # the plain questions asked of the same agent given no skill (no crowd either): what
+        # each scores without a listing, beside what it scores with one
+        *(dataclasses.replace(c, id=f"{c.id}-bare", category=B, skills=()) for c in plain),
     ]  # fmt: skip
 
 
@@ -1083,7 +1136,8 @@ async def run_case(
     started = time.monotonic()
     async with Harness(config=config, gateway=False) as h:
         shelf = Shelf(tenant=await h._tenant(None), agent=agent_id, users=users)
-        for skill in (*case.skills, *crowd(crowd_of)):
+        # a case given no skill (``bare``) is given no crowd either: an agent with no skill
+        for skill in (*case.skills, *(crowd(crowd_of) if case.skills else ())):
             shelf.add(skill)
         source = skills.combine(shelf)
         # a graph that binds its own tools has no slot: the two skill tools bound with the rest
@@ -1096,7 +1150,8 @@ async def run_case(
         )  # fmt: skip
         seen = Seen()
         agent = h.wrap(target, id=agent_id, hooks=[seen], run_timeout=300,
-                       without=["tool_search"], skills=source, **options)  # fmt: skip
+                       without=["tool_search"], skills=source if case.skills else None,
+                       **options)  # fmt: skip
         with runner.metered(meter, adapter=adapter):
             await _chatted(
                 agent, case, chat, shelf=shelf, seen=seen, users=users, tag=tag, adapter=adapter,

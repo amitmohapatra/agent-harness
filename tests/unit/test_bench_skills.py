@@ -49,12 +49,30 @@ def offline(monkeypatch: pytest.MonkeyPatch) -> None:
 
 
 # --------------------------------------------------------------------------- the cases
-def test_the_set_has_every_category_about_thirty_cases_and_twenty_reworded() -> None:
+def test_the_set_has_every_category_about_forty_cases_and_twenty_reworded() -> None:
     cases = b.cases()
     assert {c.category for c in cases} == set(b.CATEGORIES)
     per = {k: sum(c.category == k for c in cases) for k in b.CATEGORIES}
-    assert len({c.id for c in cases}) == len(cases) and 28 <= len(cases) - per["reworded"] <= 34
+    assert len({c.id for c in cases}) == len(cases)
+    assert 38 <= len(cases) - per["reworded"] - per["bare"] <= 44
     assert min(per.values()) >= 5 and per["reworded"] == 2 * len(b.LIBRARY), per
+
+
+def test_a_dozen_plain_questions_each_also_asked_of_an_agent_with_no_skill() -> None:
+    """Ordinary questions, most about a skill's subject, read no skill; each is asked again of
+    the same agent given none (``bare``): what it scores without a listing."""
+    cases = {c.id: c for c in b.cases()}
+    plain = [
+        c
+        for c in cases.values()
+        if c.category == "pick" and c.id.startswith("pick-none") and len(c.turns) == 1
+    ]
+    bare = [c for c in cases.values() if c.category == "bare"]
+    assert len(plain) >= 12 and all(c.skills for c in plain)
+    assert sorted(c.id for c in bare) == sorted(f"{c.id}-bare" for c in plain)
+    for c in bare:
+        twin = cases[c.id.removesuffix("-bare")]
+        assert c.skills == () and c.turns == twin.turns and c.check is twin.check
 
 
 def test_a_reworded_question_shares_no_long_word_with_its_skill() -> None:
@@ -345,6 +363,15 @@ async def test_a_scripted_run_that_reads_the_skill_and_answers_by_it_passes(offl
     assert row["model_calls"] == 3 and row["input_tokens"] == 3000 and row["category"] == "pick"
     first = "\n".join(str(m.content) for m in model.seen[0])
     assert "- supplier-scorecard:" in first and "- supplier-lead-time:" in first  # told the run
+
+
+async def test_a_case_with_no_skill_is_run_with_none_and_no_crowd(offline: None) -> None:
+    case, model = scripted("pick-none-percent-bare", ["15% of 240 is 36."])
+    row = await b.run_case(case, model, "t", crowd_of=300)
+    assert row["passed"], row["problems"]
+    assert row["pinned"] == [{}] and row["read"] == [[]]  # no skill, so none of the crowd
+    said = "\n".join(str(m.content) for m in model.seen[0])
+    assert "## Skills" not in said and "ops-000" not in said
 
 
 async def test_a_scripted_run_that_answers_without_the_skill_fails(offline: None) -> None:
