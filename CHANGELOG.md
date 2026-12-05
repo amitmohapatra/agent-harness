@@ -130,11 +130,12 @@ suite's catalogue are checked in under a second.
 Tools all described alike were still slow to check. An OpenAPI document of 2,000 generated
 operations, whose summaries differ only by a number, gave a finding for each pair: 1,999,000
 findings. Building them took 8 seconds and some 400 MB, and logging them one warning each took
-14 seconds more. The toolbox now tries each tool against at most 8 tools it may be alike
-(`lint(specs, most=)`; `toolbox.LINT_PARTNERS`), the first ones found. It logs the set's
-findings and the first 20 others (`toolbox.LINT_SAID`), then one line that counts the rest by
-kind ("and 15944 more (overlapping_descriptions 15944)"). Those 2,000 operations now take a third
-of a second and 7 MB. With few tools alike, the findings are the same as before.
+14 seconds more. The toolbox now finds each tool alike at most 8 earlier ones, the first in
+order (`lint(specs, most=)`; `toolbox.LINT_PARTNERS`). It logs the set's findings and the first
+20 others (`toolbox.LINT_SAID`), then one line that counts the rest by kind ("and 15944 more
+(overlapping_descriptions 15944)"). Those 2,000 operations now take under half a second and
+9 MB. A tool alike 8 earlier ones or fewer has every finding of before: of the cost suite's
+2,000 tools, 226 are alike more (up to 39), and the 1,841 findings past their eighth go unsaid.
 `lint(specs)` without `most` still lists every finding, for a team that asserts a clean set in
 CI.
 

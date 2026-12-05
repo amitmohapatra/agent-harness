@@ -58,7 +58,7 @@ log = logging.getLogger("trellis.tools")
 #: The findings of the tool check the toolbox says one by one, besides the set's: the rest
 #: are counted (:data:`LINT_MORE`).
 LINT_SAID: Final = 20
-#: How many earlier tools the toolbox's check tries each tool with, of those it may be alike.
+#: How many earlier tools the toolbox's check finds each tool alike at most, the first in order.
 LINT_PARTNERS: Final = 8
 #: The findings past :data:`LINT_SAID`, counted by kind: how many, and of each kind.
 LINT_MORE: Final = (
@@ -319,8 +319,8 @@ def _scriptable(
 
 
 def _linted(listing: Listing) -> None:
-    """What makes the listed tools hard to choose among (``tools.lint``, each tool tried with
-    at most :data:`LINT_PARTNERS` it may be alike): the set's findings and the first
+    """What makes the listed tools hard to choose among (``tools.lint``, each tool found alike
+    at most :data:`LINT_PARTNERS` earlier ones): the set's findings and the first
     :data:`LINT_SAID` others, each a warning, then how many more of each kind (one warning for
     each finding of 2,000 operations described alike was 1,999,000 of them: 14 seconds of the
     run's first listing, the event loop held); and the tools that do not say what they do

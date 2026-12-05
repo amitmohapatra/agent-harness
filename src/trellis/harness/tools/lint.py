@@ -6,8 +6,8 @@ among well — or than a provider takes.
 
 :func:`lint` reads the tools' definitions (``ToolSpec``: a function's, an MCP server's through
 the gateway, an OpenAPI operation's — whatever the source) and says what it found; it changes
-nothing. The toolbox runs it each time it lists the tools anew, each tool tried with at most a
-few earlier ones it may be alike (``most``), and logs the set's findings and the first few
+nothing. The toolbox runs it each time it lists the tools anew, each tool found alike at most
+a few earlier ones (``most``), and logs the set's findings and the first few
 others, then how many more of each kind (``trellis.tools``, warnings); a team that wants a tool
 set clean in CI asserts ``lint(...) == []`` in a test of its own. What a description should
 say — what the tool is for, when to use it rather than a broader or narrower one — only its
@@ -16,9 +16,10 @@ author knows: the findings say where it is missing.
 
 from __future__ import annotations
 
+import heapq
 import re
 from collections import Counter, defaultdict
-from collections.abc import Iterable
+from collections.abc import Iterable, Iterator
 from dataclasses import dataclass
 from typing import Final, Literal, NamedTuple
 
@@ -92,15 +93,14 @@ class Finding:
 
 def lint(specs: Iterable[ToolSpec], *, most: int | None = None) -> list[Finding]:
     """What makes these tools hard for a model to choose among, in the tools' order: each
-    tool's own findings, then the pairs', then the set's. ``most``: each tool tried with at
-    most that many earlier ones it may be alike, the first found (the toolbox's: 2,000
-    operations described alike are 1,999,000 pairs, each a finding — 8 seconds and some 400 MB
-    to build); ``None``: every pair a finding can be about."""
+    tool's own findings, then the pairs', then the set's. ``most``: each tool found alike at
+    most that many earlier ones, the first in order (the toolbox's: 2,000 operations described
+    alike are 1,999,000 pairs, each a finding — 8 seconds and some 400 MB to build); with no
+    tool alike more, the same findings. ``None``: every pair a finding can be about."""
     tools = list(specs)
     found = [f for spec in tools for f in _one(spec)]
     read = [_Read(spec, _key(spec.name), _words(spec.description)) for spec in tools]
-    for i, j in _candidates(read, most):
-        found.extend(_pair(read[i], read[j]))
+    found.extend(f for _, f in sorted(_alike(read, most), key=lambda pair: pair[0]))
     if len(tools) > MOST_TOOLS:
         found.append(
             Finding(
@@ -170,53 +170,46 @@ class _Read(NamedTuple):
     words: set[str]
 
 
-def _candidates(read: list[_Read], most: int | None = None) -> list[tuple[int, int]]:
-    """The pairs of tools (by index, in the order of every pair) a finding of :func:`_pair` can
-    be about, without trying every pair: a set of thousands has millions. Those named alike and
-    those described the same, by grouping; those whose descriptions may share :data:`OVERLAP` of
-    their words, by prefix filtering: each description's words rarest first, two descriptions
-    that share that much share a word among each one's first ``len - floor(OVERLAP * len) + 1``
-    and are of sizes within :data:`OVERLAP` of each other, so no such pair is missed and few
-    others are tried. ``most``: at most that many for each tool, the first found (:func:`lint`)."""
-    pairs = _Pairs(most)
-    groups: defaultdict[tuple[str, str], list[int]] = defaultdict(list)
-    for i, tool in enumerate(read):
-        groups["name", tool.key].append(i)
-        described = tool.spec.description.strip()
-        if described:
-            groups["description", described].append(i)
-    for members in groups.values():
-        for at, j in enumerate(members):
-            pairs.extend(members[:at], j)
+def _alike(read: list[_Read], most: int | None) -> list[tuple[tuple[int, int], Finding]]:
+    """Each finding of :func:`_pair` with its pair of tools (by index), without trying every
+    pair: a set of thousands has millions. Each tool is tried with the earlier ones a finding
+    can be about, in their order: those named alike and those described the same, by grouping;
+    those whose descriptions may share :data:`OVERLAP` of their words, by prefix filtering —
+    each description's words rarest first, two descriptions that share that much share a word
+    among each one's first ``len - floor(OVERLAP * len) + 1`` and are of sizes within
+    :data:`OVERLAP` of each other, so no such pair is missed and few others are tried.
+    ``most``: until that many are found alike (:func:`lint`)."""
     frequency = Counter(w for tool in read for w in tool.words)
+    groups: defaultdict[tuple[str, str], list[int]] = defaultdict(list)
     seen: defaultdict[str, list[int]] = defaultdict(list)
+    found: list[tuple[tuple[int, int], Finding]] = []
     for j, tool in enumerate(read):
+        described = tool.spec.description.strip()
+        keys = [("name", tool.key), *([("description", described)] if described else [])]
         n = len(tool.words)
-        rarest = sorted(tool.words, key=lambda w: (frequency[w], w))
-        for w in rarest[: n - int(OVERLAP * n) + 1]:
-            pairs.extend(
-                (i for i in seen[w] if min(n, m := len(read[i].words)) >= OVERLAP * max(n, m)), j
-            )
+        prefix = sorted(tool.words, key=lambda w: (frequency[w], w))[: n - int(OVERLAP * n) + 1]
+        near = [_sized(seen[w], read, n) for w in prefix]
+        alike, last = 0, -1
+        for i in heapq.merge(*(groups[key] for key in keys), *near):  # each in index order
+            if i == last:
+                continue
+            last = i
+            for finding in _pair(read[i], tool):
+                found.append(((i, j), finding))
+                alike += 1
+            if most is not None and alike >= most:
+                break  # its first alike found: the others are not tried
+        for key in keys:
+            groups[key].append(j)
+        for w in prefix:
             seen[w].append(j)
-    return sorted(pairs.found)
+    return found
 
 
-class _Pairs:
-    """The candidate pairs found, each tool's earlier partners counted: at most ``most`` of
-    them (``None``: every one)."""
-
-    def __init__(self, most: int | None) -> None:
-        self.most = most
-        self.found: set[tuple[int, int]] = set()
-        self.partners: Counter[int] = Counter()
-
-    def extend(self, earlier: Iterable[int], j: int) -> None:
-        for i in earlier:
-            if self.most is not None and self.partners[j] >= self.most:
-                return  # its first partners found: the others are not tried
-            if (i, j) not in self.found:
-                self.found.add((i, j))
-                self.partners[j] += 1
+def _sized(earlier: list[int], read: list[_Read], n: int) -> Iterator[int]:
+    """Of ``earlier``, those whose descriptions are of a size within :data:`OVERLAP` of ``n``
+    words: no others can share that much."""
+    return (i for i in earlier if min(n, m := len(read[i].words)) >= OVERLAP * max(n, m))
 
 
 def _pair(a: _Read, b: _Read) -> list[Finding]:

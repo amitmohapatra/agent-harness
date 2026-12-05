@@ -6,6 +6,7 @@ set (``tools.lint``) — and the toolbox logging what the check found."""
 from __future__ import annotations
 
 import logging
+from collections import Counter
 from typing import Annotated, Any
 
 import pytest
@@ -460,6 +461,37 @@ def test_a_bound_tries_at_most_that_many_partners_for_each_tool_and_finds_them_i
         for r in regions
     ]  # fmt: skip
     assert lint(twins, most=4) == lint(twins)  # few alike: the same findings, in the same order
+
+
+def test_a_bound_counts_the_tools_found_alike_not_those_tried() -> None:
+    """The bound counted each tool's candidates, not its findings: on the cost suite's 2,000
+    tools, 3,770 of 7,922 findings went missing, each a twin tried after as many regional
+    copies that share its words but are not alike. Here, as there: four regions of a document
+    store's operations, no tool alike more than 8 earlier ones — with a bound of 8, every
+    finding of the full check."""
+    regions = {
+        "": "",
+        "eu": " for Europe",
+        "apac": " for Asia-Pacific",
+        "latam": " for Latin America",
+    }
+    verbs, kinds = (
+        ("Delete", "Update", "Archive", "Copy"),
+        ("document", "template", "folder", "link"),
+    )
+    tools = [
+        spec(
+            f"docs{'_' + region if region else ''}-{verb.lower()}_{kind}",
+            f"{verb} a {kind} from the document store{where} permanently. It cannot be undone.",
+        )
+        for region, where in regions.items()
+        for verb in verbs
+        for kind in kinds
+    ]
+    full = lint(tools)
+    alike = Counter(f.tool for f in full if f.code in PAIRS)
+    assert max(alike.values()) == 8
+    assert lint(tools, most=8) == full
 
 
 async def test_the_toolbox_says_a_set_of_thousands_alike_in_a_few_lines(

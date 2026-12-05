@@ -28,7 +28,7 @@ of a write request.
    description is its whole docstring but the sections, its parameters described from `Args:`
    or `:param:`. `tools/lint.py` finds what makes a set hard to choose among; the toolbox logs
    the findings as warnings when its names change: the first 20 and the set's, then the rest
-   counted by kind, each tool tried against at most 8 it may be alike. It never refuses a
+   counted by kind, each tool found alike at most 8 earlier ones. It never refuses a
    tool: a team that wants a clean set asserts `lint(...) == []` in its own CI, where every
    finding is listed.
 2. **The guards are LangChain middleware, off by default.** `ToolGuidance` (instructions on
