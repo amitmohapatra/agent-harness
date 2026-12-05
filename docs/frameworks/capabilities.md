@@ -60,7 +60,7 @@ Columns: **Claude** (Agent SDK with Claude Code), **Kimi** (Kimi Code over ACP),
 | Store and page an oversize result | own: saved to a file (C) — **ours runs first today** | own: saved to a file (C) — **ours runs first above 80,000 characters today** | ours (C) | ours (C) | ours (C) | own (C) | ours (C) | ours on top of own |
 | Exact compute over rows | ours (C) | ours (C) | ours (C) | ours (C) | ours (C) | ours (C) | ours (C) | ours |
 | Skills | own plugin, your source (T) | own skills folder, your source (T) | ours (C) | own `Skills`, your source (T) | ours (C) | own skills middleware, your source (C) | yours to call (C) | Deep Agents' skills middleware, your source — **planned** |
-| Tool search | own `ToolSearch`, on (C, R) | own, experimental, off: left off (C) | own hosted, opt-in: left as is (C) | same (C) | own selector middleware, opt-in: left as is (C) | none | none | LangChain's selector, for many tools |
+| Tool search | own `ToolSearch`, on (C, R) | own, experimental, off: left off (C) | own hosted, opt-in: left as is (C) | same (C) | own selector middleware, opt-in: left as is (C) | none | none | ours, where the window holds tools back |
 | Scheduling | own dies with the process: off, ours (C, T) | own dies with the process: off, ours (C, T) | ours (C) | ours (C) | ours (C) | ours (C) | ours (C) | ours |
 | Runs: list, background, stop | ours (own background work dies with the process) (C) | ours (same) (C) | ours (C) | ours (C) | ours (C) | ours (C) | ours (C) | ours |
 | Today's date | own, stored — **ours too today: twice** (C, R) | own, stored (C) — ours too: N | ours (C) | ours (C) | ours (C) | ours (C) | ours (C) | ours |
@@ -108,10 +108,14 @@ Columns: **Claude** (Agent SDK with Claude Code), **Kimi** (Kimi Code over ACP),
   "When in doubt, check if a skill exists for the task!": on `ReAct` (ours) its text can be
   replaced through Deep Agents' own `SkillsMiddleware(system_prompt=...)` if ordinary questions
   still go to skills; a graph you build keeps its default.
-* **Tool search.** The harness adds none of its own with memory off and turns on no framework's
-  experimental one. Claude Code defers MCP tools behind its `ToolSearch` unless a server says
-  `alwaysLoad`; the harness sets no `alwaysLoad`. With memory on, memory's `tool_search` is
-  offered on top (memory work, parked).
+* **Tool search.** The harness turns on no framework's experimental one. Claude Code defers MCP
+  tools behind its `ToolSearch` unless a server says `alwaysLoad`; the harness sets no
+  `alwaysLoad`. With memory on, memory's `tool_search` is offered on top (memory work, parked).
+  With memory off, `ReAct` and a graph with `middleware()` are offered `FitWindow`'s own
+  `tool_search` only on a call whose window holds a tool back (none of the framework's own:
+  Deep Agents and `create_agent` have no tool search); a call that fits is sent as the
+  framework's. Checked by [test_react_many_tools.py](../../tests/integration/test_react_many_tools.py)
+  and [test_fit_finder.py](../../tests/unit/test_fit_finder.py).
 * **Scheduling.** Claude's `CronCreate` jobs live in memory and are "gone when Claude exits";
   Kimi's "fire only while this session is alive and idle". The harness ends the process after
   each run, so both are turned off (Claude: `disallowed_tools`; Kimi: `KIMI_DISABLE_CRON` and

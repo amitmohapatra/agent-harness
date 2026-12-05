@@ -415,8 +415,18 @@ instructions ("Tools held back to fit the window (...)"), with what finds one (`
 where the run has it, which is never held itself) — the most relevant first, as far as 5% of
 the request's budget, and the rest counted ("and 1,950 more": 2,000 tools' names were more than
 a 32,000-token window). So at any window size a tool the model has not called yet is there when
-it reaches for it, or it knows the tool exists (with memory off there is no `tool_search`: a
-held tool is not reachable in that run).
+it reaches for it, or it knows the tool exists and how to get it. A run with no `tool_search` of
+memory's (memory off, or `without={"memory"}`) is offered the window's own, only on a call that
+holds a tool back: it ranks the tools the call was given (BM25 over each one's name,
+description and argument names, as `list_skills` ranks skills), names the best 5 with their
+first sentence and arguments, and those join the hinted ones, offered from the next call on —
+where memory's finds go (`Runtime.fitting`). It runs through the bridge as the harness's tools
+do, governed as a read; a narrowed call that holds nothing back offers none. Its room is one
+tool's (one offered whole is offered by its signature instead, or one offered by its signature
+is held). `FitWindow` given to a graph alone offers none: `middleware()` builds it with
+`finder=True`, beside the `HarnessTools` that runs it.
+`without={"tool_search"}` turns it off with memory's (the line then says the held tools are not
+offered at this window size).
 A tool held back stays held for the run's later calls, unless the tool hints choose it: a later
 call with a little more room does not add one, so the offered set is the same call after call
 and a provider's prompt cache keeps its prefix. A tool new to the request since (`task`, which

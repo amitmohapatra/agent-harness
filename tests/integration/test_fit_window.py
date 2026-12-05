@@ -163,9 +163,17 @@ async def test_a_window_given_below_the_models_own_reserves_the_reply_out_of_the
     assert FitWindow(16_000)._budget(alone) == int(16_000 * FIT_SHARE) - 1_000
 
 
+@pytest.mark.parametrize(
+    ("without", "finds"),
+    [({"runs"}, True), ({"runs", "memory"}, True), ({"runs", "tool_search"}, False)],
+    ids=["memory-off", "without-memory", "without-tool-search"],
+)
 async def test_react_on_a_small_window_with_many_tools_runs_and_says_what_it_dropped(
-    harness: Harness,
+    harness: Harness, without: set[str], finds: bool
 ) -> None:
+    """Memory off, the line naming the held tools says the window's own ``tool_search`` finds
+    one, offered beside them (``without={"memory"}`` leaves it on); without ``tool_search``,
+    that nothing offers them at this size."""
     many = []
     for n in range(60):
 
@@ -175,7 +183,7 @@ async def test_react_on_a_small_window_with_many_tools_runs_and_says_what_it_dro
         many.append(tool(look, name=f"look_{n}", description=LONG, side_effects="read"))
     model = ScriptedChatModel(turns=[("look_3", {"query": "a"}), "found it"])
     target = ReAct("s", model, context_window=4096)
-    agent = arm(harness.wrap(target, id="crowded", without={"runs"}), many)
+    agent = arm(harness.wrap(target, id="crowded", without=without), many)
     events = [e async for e in agent.stream("look a up with look_3", user="u")]
     finished = [e for e in events if e.type is RunEventType.RUN_FINISHED][-1]
     assert finished.data.get("result") == "found it", finished.data
@@ -193,10 +201,68 @@ async def test_react_on_a_small_window_with_many_tools_runs_and_says_what_it_dro
     held = {f"look_{n}" for n in range(60)} - set(model.requests[0]["tools"])
     line = next(part for part in told.split("\n\n") if part.startswith(ours._HELD))
     assert held and held == set(line.split(": ")[1].split(", "))
-    assert told.count(ours._HELD) == 1 and ours.FIT_NOT_FOUND in told
+    assert told.count(ours._HELD) == 1
+    assert (ours.FIT_FOUND if finds else ours.FIT_NOT_FOUND) in line
+    assert (ours.TOOL_SEARCH in model.requests[0]["tools"]) is finds
     assert told.count("It is now") == 1 and model.seen[1][0].text.count("It is now") == 1
-    # and some are offered by their signature alone: callable, their description left out
-    assert ours.FIT_SIGNATURE in model.described[0].values()
+    # and the one tool there was room for by its signature alone (callable, its description
+    # left out) gives that room to the window's own tool_search (test_the_window_s_tool_search_
+    # takes_one_tool_s_room)
+    assert (ours.FIT_SIGNATURE in model.described[0].values()) is not finds
+
+
+def crowded() -> list[Any]:
+    """60 tools of some 100 tokens each, as the run's own."""
+    many = []
+    for n in range(60):
+
+        def look(query: str, n: int = n) -> str:
+            return f"found {query}"
+
+        many.append(tool(look, name=f"look_{n}", description=LONG, side_effects="read"))
+    return many
+
+
+@pytest.mark.parametrize("window", [4096, 6000, 8000])
+async def test_the_window_s_tool_search_takes_one_tool_s_room(
+    harness: Harness, window: int
+) -> None:
+    """What the window's own ``tool_search`` costs a request where it holds tools back: one
+    tool's room — one of the run's own tools offered whole is offered by its signature alone,
+    or one offered by its signature is held (at 4,096 tokens, the one there was)."""
+    whole: dict[bool, set[str]] = {}
+    signed: dict[bool, set[str]] = {}
+    for finds in (True, False):
+        model = ScriptedChatModel(turns=["found it"])
+        without = {"runs"} if finds else {"runs", "tool_search"}
+        target = ReAct("s", model, context_window=window)
+        wrapped = harness.wrap(target, id=f"crowded-{finds}", without=without)
+        await arm(wrapped, crowded()).run("look a up with look_3", user="u")
+        said = {n: d for n, d in model.described[0].items() if n.startswith("look_")}
+        whole[finds] = {n for n, d in said.items() if d != ours.FIT_SIGNATURE}
+        signed[finds] = set(said) - whole[finds]
+        assert (ours.TOOL_SEARCH in model.requests[0]["tools"]) is finds
+    demoted = whole[False] - whole[True]  # whole without it, by its signature with it
+    dropped = (whole[False] | signed[False]) - (whole[True] | signed[True])  # held with it
+    assert whole[True] <= whole[False] and len(demoted) + len(dropped) == 1
+
+
+async def test_a_window_alone_in_a_graph_offers_no_tool_search_nothing_runs(
+    harness: Harness,
+) -> None:
+    """``FitWindow`` given to ``create_agent`` without the rest of ``middleware()``: no
+    ``HarnessTools`` runs the window's own ``tool_search``, and LangChain refuses a run whose
+    middleware offers a tool nothing runs ("Middleware added tools that the agent doesn't know
+    how to execute") — so it is not offered, and the run goes on as before."""
+    model = ScriptedChatModel(turns=["found it"])
+    tools = [lc(f"look_{n}") for n in range(60)]
+    graph = create_agent(
+        model, tools=tools, middleware=[FitWindow(4096)], checkpointer=RunCheckpointer()
+    )
+    done = await harness.wrap(graph, id="alone").run("look a up with look_3", user="u")
+    assert done.status is RunStatus.SUCCESS, done.error
+    told = model.seen[0][0].text
+    assert ours.TOOL_SEARCH not in model.requests[0]["tools"] and ours.FIT_NOT_FOUND in told
 
 
 async def test_middleware_on_create_agent_fits_with_its_window(harness: Harness) -> None:

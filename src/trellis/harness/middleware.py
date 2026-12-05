@@ -56,6 +56,7 @@ import functools
 import itertools
 import json
 import logging
+import operator
 import re
 import sys
 import time
@@ -168,7 +169,7 @@ from trellis.harness.removed import removed
 from trellis.harness.runtime import DEFERRED, ModelTimeout, Runtime, current
 from trellis.harness.sandbox import gives_exec
 from trellis.harness.schedules import schedule_tools
-from trellis.harness.skills import serves_skills
+from trellis.harness.skills import relevance, serves_skills
 from trellis.harness.telemetry import failed, gateway_headers, model_span, tool_span, usage
 from trellis.harness.telemetry import output as span_output
 from trellis.harness.tools import ask, bridge, export, query, results, stored
@@ -1796,7 +1797,8 @@ class HarnessTools(AgentMiddleware):
 
     def _converted(self, runtime: Runtime) -> dict[str, BaseTool]:
         """The run's tools as LangChain's, by name: its tool set's, converted once."""
-        tools = tuple(runtime.toolbox.values())
+        # the window's own ``tool_search`` is ``FitWindow``'s to offer, where it holds a tool back
+        tools = tuple(t for t in runtime.toolbox.values() if t.feature != "tool_finder")
         # by the tools' identity (a ``Tool`` holds its schema, a dict: not hashable); the
         # entry keeps them, so no id is reused while it is kept
         _, made = self._toolsets.setdefault(
@@ -3040,6 +3042,35 @@ FIT_SIGNATURE: Final = "(description left out to fit the window)"
 FIT_HELD: Final = "Tools held back to fit the window ({how}): {names}"
 FIT_FOUND: Final = f"{TOOL_SEARCH} finds one and offers it again"
 FIT_NOT_FOUND: Final = "not offered at this window size"
+#: The window's own ``tool_search`` (:class:`FitWindow`): in a run with no other — memory's,
+#: or a framework's own of that name — offered where a call holds tools back, it finds them by
+#: what they are for, and those it names are offered from the next call (``Runtime.fitting``,
+#: where memory's finds go). Memory off, a tool the question named no word of was held with
+#: nothing to find it.
+FINDER: Final = ToolSpec(
+    name=TOOL_SEARCH,
+    # one sentence within FIT_DESCRIPTION: compacted, it is said whole
+    description="Finds tools held back to fit the window by a task: those it names are offered "
+    "from your next step.",
+    input_schema={
+        "type": "object",
+        "properties": {
+            "task": {
+                "type": "string",
+                "description": "What a tool is to do, in a few words (count the units on "
+                "hand of an item).",
+            }
+        },
+        "required": ["task"],
+    },
+    side_effects="read",
+    idempotent=True,
+)
+#: The most tools the window's ``tool_search`` names for a task, the best first.
+FIT_FINDS: Final = 5
+#: What it says beside the tools it found, and when it found none.
+FINDER_FOUND: Final = "offered from your next step: call one by its name"
+FINDER_NONE: Final = "no tool fits that task: say it in other words, or do without one"
 _HELD: Final = FIT_HELD.split("(", maxsplit=1)[0]
 #: The share of a request's budget the line naming held tools takes at most: past it, the
 #: rest are counted (:data:`FIT_HELD_MORE`) — 2,000 tools' names were more than a window.
@@ -3288,7 +3319,9 @@ class FitWindow(AgentMiddleware):
        (and the graph's own state tools) always kept, then those the tool hints chose, then by
        the words they share with the request, :data:`FIT_KEEP` of them at least besides; a
        tool not kept is still offered by its signature while that fits (always, when the
-       hints chose it), and one held back altogether is named after the instructions;
+       hints chose it), and one held back altogether is named after the instructions, with
+       what finds one: memory's ``tool_search``, else the window's own (:data:`FINDER`,
+       offered on such a call only);
     2. ``descriptions`` — the kept tools' descriptions compacted (the first sentence, no
        parameter descriptions);
     3. ``results`` — the longest results cut to their head and tail, each kept whole and its
@@ -3327,17 +3360,42 @@ class FitWindow(AgentMiddleware):
     profile's; neither known, it steps aside."""
 
     @removed(optional="it dropped the tool guidance, which is gone: nothing else is optional")
-    def __init__(self, window: int | None = None, *, turns: bool = True) -> None:
+    def __init__(
+        self, window: int | None = None, *, turns: bool = True, finder: bool = False
+    ) -> None:
         super().__init__()
         if window is not None and window <= 0:
             raise ConfigurationError("a window is a number of tokens over 0")
         self.window = window
         self.turns = turns
+        #: a call that holds tools back offers the window's own ``tool_search`` (:data:`FINDER`),
+        #: run by the stack's ``HarnessTools`` (``middleware()`` and ``ReAct`` set it): alone, a
+        #: graph has nothing that runs it, and LangChain refuses a tool no middleware runs
+        self.finder = finder
         #: each run's tools its last narrowed call kept (:func:`_narrowed`'s ``before``)
         self._kept: weakref.WeakKeyDictionary[Runtime, frozenset[str]] = weakref.WeakKeyDictionary()
         #: and those it was given and offered in no form (``held``): they stay held, while a
         #: tool new to the request is ranked as any other
         self._held: weakref.WeakKeyDictionary[Runtime, frozenset[str]] = weakref.WeakKeyDictionary()
+        #: each run's tools before its last call that held some back: what its window's own
+        #: ``tool_search`` (:data:`FINDER`) finds among
+        self._given: weakref.WeakKeyDictionary[Runtime, Sequence[BaseTool | dict[str, Any]]] = (
+            weakref.WeakKeyDictionary()
+        )
+        #: that ``tool_search``, as the run's toolbox holds it (run through the bridge as the
+        #: harness's tools are: governed as a read, journaled), and as a request offers it
+        #: (:attr:`_offered`)
+        self._finder = Tool(FINDER, self._find, feature="tool_finder", confined=True)
+        self._converted: BaseTool | None = None
+
+    @property
+    def _offered(self) -> BaseTool:
+        """The window's own ``tool_search`` as a request offers it, converted on the first call
+        that may offer it: a stack whose calls all fit converts nothing more than its tools,
+        once for its runs."""
+        if self._converted is None:
+            self._converted = converted.convert([self._finder])[0]
+        return self._converted
 
     async def awrap_model_call(
         self,
@@ -3386,6 +3444,7 @@ class FitWindow(AgentMiddleware):
         if runtime is not None:
             self._kept.pop(runtime, None)
             self._held.pop(runtime, None)
+            self._given.pop(runtime, None)
 
     async def _learning(
         self,
@@ -3500,17 +3559,72 @@ class FitWindow(AgentMiddleware):
             if _size(request) <= budget:
                 return request
             older, request = request, todos_shown(_latest(request))
-        fitted = _narrowed(
+        fitted = self._narrowing(
             request,
-            budget,
             runtime,
-            least=0,
-            signed=0 if refit else FIT_KEEP,
-            before=before[0],
-            held=before[1],
-            given=given,
+            given,
+            lambda r: _narrowed(
+                r,
+                budget,
+                runtime,
+                least=0,
+                signed=0 if refit else FIT_KEEP,
+                before=before[0],
+                held=before[1],
+                given=given,
+            ),
         )
         return fitted if older is None else _newest_back(fitted, older, budget)
+
+    def _narrowing(
+        self,
+        request: ModelRequest[Any],
+        runtime: Runtime | None,
+        given: Sequence[BaseTool | dict[str, Any]],
+        narrow: Callable[[ModelRequest[Any]], ModelRequest[Any]],
+    ) -> ModelRequest[Any]:
+        """``narrow(request)``, with the window's own ``tool_search`` (:data:`FINDER`) among the
+        tools it must keep where the run has no other (:meth:`_finds`) and a tool of ``given``
+        (the call's tools before any narrowing) is held back — offered in no form: the line
+        naming them then says it finds one. A call that holds none back is as without it."""
+        if not self._finds(runtime, request.tools):
+            return narrow(request)
+        assert runtime is not None  # a run's call
+        tools = list(request.tools)
+        out = narrow(request.override(tools=[*tools, self._offered]))
+        if not {_named(t) for t in given} - {_named(t) for t in out.tools}:  # none held back
+            kept = [t for t in out.tools if _named(t) != TOOL_SEARCH]  # whole or compacted
+            same = len(kept) == len(tools) and all(map(operator.is_, kept, tools))
+            return request if same else out.override(tools=kept)
+        runtime.toolbox[TOOL_SEARCH] = self._finder
+        self._given[runtime] = given
+        return out
+
+    def _finds(self, runtime: Runtime | None, tools: Sequence[BaseTool | dict[str, Any]]) -> bool:
+        """Whether a narrowing of the run's call may offer the window's own ``tool_search``: the
+        stack runs it (:attr:`finder`), the run is not without it (``tool_search``: ``memory``
+        leaves it on), it is not held back at a stall (``Runtime.offers``), and the run has no
+        other — memory's, in its toolbox, or a framework's own of the name, among the call's
+        tools."""
+        if not self.finder or runtime is None:
+            return False
+        if not (runtime.uses("tool_finder") and runtime.offers(TOOL_SEARCH)):
+            return False
+        held = runtime.toolbox.get(TOOL_SEARCH)
+        if held is not None and held.feature != "tool_finder":
+            return False
+        return all(_named(t) != TOOL_SEARCH for t in tools)
+
+    async def _find(self, args: dict[str, Any]) -> dict[str, Any]:
+        """The window's ``tool_search``: of the tools the run's latest call held some of back,
+        those that fit the ``task`` best (:func:`_found`), joined to the tools offered from the
+        next call on, after those there (``Runtime.fitting``: what memory's finds join)."""
+        runtime = current()
+        assert runtime is not None  # the bridge runs it in a run
+        found = _found(self._given.get(runtime, ()), str(args.get("task", "")))
+        fitting = runtime.fitting
+        runtime.fitting = (*fitting, *(f["name"] for f in found if f["name"] not in fitting))
+        return {"tools": found, "said": FINDER_FOUND if found else FINDER_NONE}
 
     def _fitted(
         self, request: ModelRequest[Any], budget: int, *, refit: bool = False
@@ -3521,8 +3635,13 @@ class FitWindow(AgentMiddleware):
         given = request.tools
         taken: list[str] = []
         steps: tuple[Callable[[ModelRequest[Any], int], ModelRequest[Any]], ...] = (
-            lambda r, b: _narrowed(
-                r, b, runtime, least=FIT_KEEP, before=before, held=held, given=given
+            lambda r, b: self._narrowing(
+                r,
+                runtime,
+                given,
+                lambda r: _narrowed(
+                    r, b, runtime, least=FIT_KEEP, before=before, held=held, given=given
+                ),
             ),
             lambda r, b: r.override(tools=[t if _deferred(t) else _compact(t) for t in r.tools]),
             lambda r, b: self._results(r, b, refit=refit),
@@ -3764,6 +3883,52 @@ def _narrowed(
     return _held_said(out, offered, most)
 
 
+def _found(tools: Sequence[BaseTool | dict[str, Any]], task: str) -> list[dict[str, Any]]:
+    """Of ``tools``, those that fit ``task`` — by :func:`skills.relevance` over each one's name,
+    description and argument names, its words apart — the best first, at most
+    :data:`FIT_FINDS`, each as a call reads it: its name, its first sentence and its arguments.
+    A tool the provider defers or defines itself is the provider's to find; one sharing no term
+    with the task is not found."""
+    among = [
+        t
+        for t in tools
+        if not _deferred(t)
+        and not (isinstance(t, dict) and _provider_own(t))
+        and _named(t) != TOOL_SEARCH
+    ]
+    argued = [list(_properties(t)) for t in among]
+    texts = [
+        re.sub(r"[-_]", " ", f"{_named(t)} {_described(t)} {' '.join(names)}")
+        for t, names in zip(among, argued, strict=True)
+    ]
+    scores = relevance(texts, task)
+    best = sorted((n for n, s in enumerate(scores) if s > 0), key=lambda n: (-scores[n], n))
+    return [
+        {
+            "name": _named(among[n]),
+            "description": _first_sentence(_described(among[n])),
+            "arguments": argued[n],
+        }
+        for n in best[:FIT_FINDS]
+    ]
+
+
+def _properties(tool: BaseTool | dict[str, Any]) -> dict[str, Any]:
+    """The arguments a tool takes, by name (its schema's ``properties``; a schema with none
+    takes none — ``BaseTool.args`` raises on it)."""
+    if not isinstance(tool, dict):
+        given = tool.args_schema
+        return dict(given.get("properties") or {}) if isinstance(given, dict) else dict(tool.args)
+    function = tool.get("function") or tool
+    schema = function.get("parameters") or function.get("input_schema") or {}
+    return dict(schema.get("properties") or {})
+
+
+def _first_sentence(text: str) -> str:
+    """``text``'s first sentence, at most :data:`FIT_DESCRIPTION` characters."""
+    return re.split(r"(?<=[.!?])\s", text, maxsplit=1)[0][:FIT_DESCRIPTION]
+
+
 def _must_keep(
     request: ModelRequest[Any], tools: Sequence[BaseTool | dict[str, Any]], runtime: Runtime | None
 ) -> set[str]:
@@ -3871,8 +4036,8 @@ def _compact(tool: BaseTool | dict[str, Any], said: str | None = None) -> BaseTo
     given = tool if isinstance(tool, dict) and own else convert_to_openai_tool(tool)
     found = copy.deepcopy(given)
     function = found.get("function", found)
-    first = re.split(r"(?<=[.!?])\s", str(function.get("description") or ""), maxsplit=1)[0]
-    function["description"] = first[:FIT_DESCRIPTION] if said is None else said
+    first = _first_sentence(str(function.get("description") or ""))
+    function["description"] = first if said is None else said
     _undescribed(function.get("input_schema" if own else "parameters"))
     if isinstance(tool, dict) or not tool.extras:
         return found

@@ -531,7 +531,11 @@ with `without=`. A tool the model calls always runs.
 Memory's `tool_search` tool answers which tools fit a task; the tools it names join
 `Runtime.fitting`, so a tool `FitWindow` held back to fit the window is offered from the next
 call on once `tool_search` finds it (what the line naming the held tools says).
-`without={"tool_search"}` turns off the hints and memory's `tool_search`
+With memory off, a run whose window `FitWindow` fits (`ReAct`, a graph with `middleware()`) is
+offered `FitWindow`'s own `tool_search` on a call that holds a tool back: it finds the call's
+tools by their names, descriptions and arguments, and the ones it names join `Runtime.fitting`
+the same way ([frameworks/react.md](frameworks/react.md)).
+`without={"tool_search"}` turns off the hints and both tool searches
 ([configuration.md](configuration.md)); every tool is offered either way.
 
 A tenant's tools are published to the catalog when a worker starts (the key's tenant), and a

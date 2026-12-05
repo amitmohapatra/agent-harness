@@ -255,7 +255,7 @@ def _middleware(
         *([card] if card is not None else []),
         # the request made to fit the window, after everything that adds to it; a
         # summarization after it summarizes the older turns, else it leaves them out
-        ours.FitWindow(window, turns=summarization is None),
+        ours.FitWindow(window, turns=summarization is None, finder=True),
         *([summarization] if summarization is not None else []),
         ours.ModelHooks(timeout=call_timeout, prompt=system_prompt),
     ]

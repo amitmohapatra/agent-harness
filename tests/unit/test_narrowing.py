@@ -35,6 +35,13 @@ class Run:
         self.earlier_results: dict[str, str] = {}
         self.toolbox: dict[str, object] = {}  # the run's own tools: none runs code
         self.native: dict[str, object] = {}
+        self.without: set[str] = set()  # the parts it is without (``Runtime.uses``)
+
+    def uses(self, feature: str) -> bool:
+        return feature not in self.without
+
+    def offers(self, name: str) -> bool:
+        return True
 
 
 def made(name: str, rng: random.Random) -> Any:
@@ -83,7 +90,8 @@ async def fitted(window: int, request: ModelRequest[Any], runtime: Run) -> Model
 
     token = runtime_module._current.set(runtime)  # type: ignore[arg-type]
     try:
-        await FitWindow(window).awrap_model_call(request, handler)
+        # as ``ReAct`` and ``middleware()`` build it: its own tool_search where it holds tools back
+        await FitWindow(window, finder=True).awrap_model_call(request, handler)
     finally:
         runtime_module._current.reset(token)
     return seen[0]
@@ -155,7 +163,7 @@ async def test_the_tools_ranked_first_stay_callable_when_the_latest_turn_fills_t
     sent = offered(await fitted(window, request, runtime))
     assert used <= set(sent)
     # the generated tools (those it must keep besides — ``read_file`` — may be compacted)
-    beside = [name for name in sent if name not in used and name.startswith("tool_")]
+    beside = [n for n in sent if n not in used and n.removeprefix("tool_").isdigit()]
     assert len(beside) >= min(ours.FIT_KEEP, count - len(used))
     for name in beside[: ours.FIT_KEEP]:
         function = sent[name]["function"] if isinstance(sent[name], dict) else None

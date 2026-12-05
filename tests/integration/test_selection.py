@@ -45,7 +45,9 @@ def test_without_names_features_and_refuses_anything_else() -> None:
     assert features(["memory", "judges"]) == {*memory, "judges"}
     assert features(["recall"]) == {"memory_recall"}
     assert features(["mcp"]) == {"mcp", "code_mode"}
-    assert features(["tool_search"]) == {"hints", "tool_search"}
+    # the memory service's tool search, and the window's own: ``memory`` leaves that one on
+    assert features(["tool_search"]) == {"hints", "tool_search", "tool_finder"}
+    assert "tool_finder" not in features(["memory"])
     every = "memory, recall, tool_search, mcp, code_mode, grounding, judges"
     with pytest.raises(
         ConfigurationError, match=f"names no feature 'memroy': the features are {every}"

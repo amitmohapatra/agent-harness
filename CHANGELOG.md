@@ -5,6 +5,33 @@ tested with are in [docs/versioning.md](docs/versioning.md).
 
 ## 0.7.0 — any provider: one route strategy, an auth strategy, a model's profile (unreleased)
 
+### Added: with memory off, the window's own `tool_search` finds the tools it held back
+
+With memory off, a tool `FitWindow` held back to fit the window could not be reached in that
+run: its ranking reads only the user's latest message, so a tool the question named no word of
+was held, and the line naming the held tools said "not offered at this window size". With
+2,000 OpenAPI operations at 32,000 tokens, a question about blue lamps never reached the
+inventory lookup it needed. Now a `ReAct` or `middleware()` run with no `tool_search` of
+memory's is offered `FitWindow`'s own (`middleware.FINDER`), only on a call that holds a tool
+back (84 tokens, 69 compacted, kept like memory's whatever the room): it ranks the call's tools by BM25 over their names,
+descriptions and argument names (`skills.relevance`, which `list_skills` ranks with), returns
+the best 5 (`FIT_FINDS`) with their first sentence and arguments, and those join
+`Runtime.fitting`, offered from the next call on, where memory's finds go. It runs through the
+bridge as the harness's tools do (governed as a read, journaled). A call that fits is sent as
+before, so the frameworks' own requests are unchanged (`test_native_langgraph.py` passes as it
+was); a narrowed call that holds nothing back offers none (its narrowing set the room aside).
+It leaves alone a provider's deferred and own tools, and a framework's own tool named
+`tool_search`. `FitWindow` given alone offers none (`FitWindow(finder=True)` is
+`middleware()`'s: no `HarnessTools` would run it, and LangChain refuses a run whose middleware
+offers a tool nothing runs). `without={"tool_search"}` turns it off (a new part,
+`tool_finder`); `without={"memory"}` leaves it on. Its room is one tool's: with 60 tools of some
+100 tokens at 4,096 to 8,000 tokens, one offered whole is offered by its signature instead, or
+the one offered by its signature is held. Over the cost suite's 2,000 tools (regional
+near-twins past 500), its top 5 hold 22 of the 23 tools its tasks need, and its top 10 all 23,
+the task's question taken as what is searched for (23 labels, from three domains whose words
+the other tools do not share). Checked with scripted models only: whether a real model calls
+it is not measured yet.
+
 ### Changed: memory's tool hints name the tools that fit; none is hidden
 
 With memory on, the tool hints narrowed what the model was offered: from 30 tools of the run's

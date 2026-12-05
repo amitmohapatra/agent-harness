@@ -317,11 +317,12 @@ def _terms(text: str) -> tuple[str, ...]:
     return tuple(out)
 
 
-def ranked(chosen: Sequence[Chosen], query: str) -> list[Chosen]:
-    """``chosen`` with the skills ``query`` is about first: BM25 of the query's terms
-    (:func:`_terms`) over each skill's name and description — a term fewer skills hold counts
-    more — then by name (ties, and the skills it shares no term with)."""
-    docs = [_terms(f"{c.name.replace('-', ' ')} {c.description}") for c in chosen]
+def relevance(texts: Sequence[str], query: str) -> list[float]:
+    """How much each of ``texts`` is about ``query``: BM25 of the query's terms
+    (:func:`_terms`) — a term fewer texts hold counts more; 0: no term shared. What ranks the
+    skills to a request (:func:`ranked`) and the tools a window holds back to a task
+    (``middleware.FitWindow``'s ``tool_search``)."""
+    docs = [_terms(text) for text in texts]
     if not docs:
         return []
     average = sum(map(len, docs)) / len(docs) or 1.0
@@ -339,7 +340,14 @@ def ranked(chosen: Sequence[Chosen], query: str) -> list[Chosen]:
             for t in asked & counts.keys()
         )
 
-    scored = sorted(zip(map(score, docs), chosen, strict=True), key=lambda p: (-p[0], p[1].name))
+    return [score(doc) for doc in docs]
+
+
+def ranked(chosen: Sequence[Chosen], query: str) -> list[Chosen]:
+    """``chosen`` with the skills ``query`` is about first (:func:`relevance` over each skill's
+    name and description), then by name (ties, and the skills it shares no term with)."""
+    scores = relevance([f"{c.name.replace('-', ' ')} {c.description}" for c in chosen], query)
+    scored = sorted(zip(scores, chosen, strict=True), key=lambda p: (-p[0], p[1].name))
     return [c for _, c in scored]
 
 

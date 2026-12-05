@@ -11,7 +11,9 @@ else is a setting. Ten names, each one part (:data:`NAMES`):
   memory itself, when the request needs it (``memory_search``) — the choice for an agent
   that should read memory the way it reads a file, on demand;
 * ``tool_search`` — the tool hints (the tools that fit, named in the context: none is taken
-  away) and the memory service's ``tool_search`` tool;
+  away) and the memory service's ``tool_search`` tool; and, in a run without that one, the
+  harness's own ``tool_search`` over the tools a model's window holds back
+  (``middleware.FitWindow``), which ``memory`` leaves on;
 * ``mcp`` — the gateway's MCP tools, and Code Mode, whose scripts reach them;
 * ``code_mode`` — Code Mode alone;
 * ``grounding`` — the check of an answer against the context it was given;
@@ -60,6 +62,7 @@ Feature = Literal[
     "records",
     "hints",
     "tool_search",
+    "tool_finder",
     "mcp",
     "code_mode",
     "grounding",
@@ -74,7 +77,7 @@ NAMES: Final[tuple[str, ...]] = get_args(Name)
 COVERS: Final[dict[str, tuple[Feature, ...]]] = {
     "memory": ("memory_push", "memory_recall", "memory_pull", "records", "hints", "tool_search"),
     "recall": ("memory_recall",),
-    "tool_search": ("hints", "tool_search"),
+    "tool_search": ("hints", "tool_search", "tool_finder"),
     "mcp": ("mcp", "code_mode"),
     "code_mode": ("code_mode",),
     "grounding": ("grounding",),

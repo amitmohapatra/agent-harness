@@ -1259,5 +1259,6 @@ def named_in(text: str, names: Collection[str]) -> set[str]:
 
 def _built_in(tool: Tool) -> bool:
     """A tool the harness gives a run by itself: the memory service's pull tools, the schedule
-    tools, ``ask_user``, the code tool — never a hint's candidate."""
-    return tool.spec.source == "memory" or tool.feature in ("runs", "ask", "code")
+    tools, ``ask_user``, the code tool, the window's own ``tool_search`` — never a hint's
+    candidate."""
+    return tool.spec.source == "memory" or tool.feature in ("runs", "ask", "code", "tool_finder")

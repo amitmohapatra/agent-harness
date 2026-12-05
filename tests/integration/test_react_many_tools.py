@@ -9,7 +9,7 @@ from __future__ import annotations
 
 import json
 import re
-from typing import Any
+from typing import Any, Final
 
 import httpx
 import respx
@@ -18,7 +18,8 @@ from tests.support.arm import arm
 from tests.support.models import Script, ScriptedChat
 from trellis import Harness, ReAct, openapi
 from trellis.contracts import RunStatus
-from trellis.harness.middleware import FIT_HELD_SHARE, FIT_SHARE
+from trellis.harness.clients.memory import TOOL_SEARCH
+from trellis.harness.middleware import FIT_FOUND, FIT_HELD_SHARE, FIT_SHARE
 
 WINDOW = 32_000
 #: the server's tokens: a character in four, as the estimate counts
@@ -152,3 +153,78 @@ async def test_thousands_of_operations_fit_the_window_and_the_one_needed_is_call
     assert set(named).isdisjoint(offered)
     budget = WINDOW * FIT_SHARE
     assert sum(len(n) + 2 for n in named) / 4 <= budget * FIT_HELD_SHARE
+
+
+LOOKUP = "query_inventory_label_lookup"
+COUNT = "query_inventory_on_hand_count"
+
+
+def with_inventory() -> dict[str, Any]:
+    """:func:`document` and two operations a question names no word of: one that finds an item
+    by its label, and one that counts it by the id the first returns — named after the others
+    (tools sharing as few words with the question are ranked in their order)."""
+    found = document()
+
+    def operation(op: str, summary: str, param: str, described: str) -> dict[str, Any]:
+        where = {"name": param, "in": "path", "required": True, "schema": {"type": "string"}}
+        return {"get": {"operationId": op, "summary": summary, "parameters": [
+            {**where, "description": described}
+        ]}}  # fmt: skip
+
+    found["paths"]["/inventory/labels/{label}"] = operation(
+        LOOKUP, "Looks up an inventory item's id by the label printed on it.", "label", "The label."
+    )
+    found["paths"]["/inventory/{item_id}/on-hand"] = operation(
+        COUNT, "Counts the units on hand of an inventory item, by its id.", "item_id", "Its id."
+    )
+    return found
+
+
+class Finding(Server):
+    """The model finds each operation it needs with ``tool_search``, then calls it."""
+
+    PLAN: Final = (
+        (TOOL_SEARCH, {"task": "look up an inventory item by its label"}),
+        (LOOKUP, {"label": "blue-lamp"}),
+        (TOOL_SEARCH, {"task": "count the units on hand of an inventory item"}),
+        (COUNT, {"item_id": "i-9"}),
+    )
+
+    def next(self, body: dict[str, Any]) -> Any:
+        done = sum(m.get("role") == "tool" for m in body["messages"])
+        return self.PLAN[done] if done < len(self.PLAN) else "We have 4 blue lamps."
+
+
+def offered_in(body: dict[str, Any]) -> set[str]:
+    return {t["function"]["name"] for t in body.get("tools", [])}
+
+
+@respx.mock
+async def test_with_memory_off_a_held_operation_is_found_and_offered_from_the_next_call(
+    harness: Harness,
+) -> None:
+    """Memory off, the operations a question needs share no word with it: the window holds them
+    back, and nothing found them — the line said "not offered at this window size". Where the
+    run has no ``tool_search`` of memory's, the harness's own finds a held tool by what it is
+    for, and offers it from the next call, as memory's does."""
+    lookup = respx.get(url__regex=r"http://api\.test/inventory/labels/blue-lamp").mock(
+        return_value=httpx.Response(200, json={"item_id": "i-9"})
+    )
+    count = respx.get(url__regex=r"http://api\.test/inventory/i-9/on-hand").mock(
+        return_value=httpx.Response(200, json={"units": 4})
+    )
+    server = Finding()
+    target = ReAct("You answer questions about the shop.", ScriptedChat(script=server),
+                   context_window=WINDOW)  # fmt: skip
+    agent = arm(harness.wrap(target, id="finding-operations"), [openapi(with_inventory())])
+    done = await agent.run("How many blue lamps do we still have?", user="u")
+    assert done.status is RunStatus.SUCCESS, done.error
+    assert done.answer == "We have 4 blue lamps."
+    assert lookup.called and count.called
+    assert max(server.sizes) <= WINDOW, server.sizes
+    first, found, again, counted = server.requests[:4]
+    assert TOOL_SEARCH in offered_in(first) and not {LOOKUP, COUNT} & offered_in(first)
+    assert FIT_FOUND in system_of(first)
+    assert LOOKUP in str(found["messages"][-1]["content"])  # what it found, said
+    assert LOOKUP in offered_in(found) and COUNT in offered_in(counted)
+    assert TOOL_SEARCH in offered_in(again)
