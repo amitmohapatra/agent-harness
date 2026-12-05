@@ -3,9 +3,11 @@
 * input: a message list, the memory context first as a ``system`` message — the run's to place:
   sent in the user's turn (:func:`_asked_with`), or, with a ``session`` of the developer's own,
   left out of the input that session keeps and said in each model call's instructions
-  (:func:`_turn`); where memory keeps the conversation (no ``session`` given), its recent
-  messages follow as the SDK's own input items — messages, ``function_call`` and
-  ``function_call_output`` — as a session replays them;
+  (:func:`_turn`); the run's skills listing (``skills.told``) is never part of it: it is said
+  after the instructions, before the day (:func:`_options`); where memory keeps the
+  conversation (no ``session`` given), its recent messages follow as the SDK's own input
+  items — messages, ``function_call`` and ``function_call_output`` — as a session replays
+  them;
 * transcript: the run's new items — its answers, its tool calls and their results — in order;
 * run: ``Runner.run``/``Runner.run_streamed`` on a clone of the agent carrying the harness
   tools next to its own (the caller's agent is never changed) — and every agent it can hand off
@@ -96,6 +98,7 @@ from trellis.harness.gateways import Capability, per_loop
 from trellis.harness.history import ASKED_WITH, MEMORY_THREAD, Called, Said, Speaker, answered
 from trellis.harness.journal import Pending, governance_held
 from trellis.harness.runtime import Runtime, current, reason_of
+from trellis.harness.skills import apart
 from trellis.harness.tools import bridge
 from trellis.harness.tools.mcp import data_of_listed, side_effects_of
 
@@ -1170,12 +1173,14 @@ def _options(runtime: Runtime, target: Any, native_input: Any) -> dict[str, Any]
     made the SDK's ``RunConfig`` as ``Runner.run`` makes it (:func:`_coerced`), a ``session``
     the agent was wrapped with made the conversation's own (:func:`per_conversation`) — with
     the memory service's thread as the session (``bridges.session``) when the run keeps no
-    thread of its own and memory is on, the pushed memory context said in the user's turn
-    (:func:`_asked_with`) — or, with a session of the developer's own (:func:`_yours`), after
-    the instructions and the day (:func:`_instructed`; its input is given without it,
-    :func:`_turn`) —, the model names routed through Bifrost when it serves the harness
-    (:func:`_routed`), and the model of a run resumed from its input told which call the person
-    answered about (:class:`_Again`)."""
+    thread of its own and memory is on, the run's skills listing (``Runtime.skills_said``)
+    after each agent's instructions and before the day — where the SDK's own ``Skills``
+    capability puts its listing, never beside the question —, the rest of the pushed context
+    said in the user's turn (:func:`_asked_with`) — or, with a session of the developer's own
+    (:func:`_yours`), after the instructions and the day (:func:`_instructed`; its input is
+    given without it, :func:`_turn`) —, the model names routed through Bifrost when it serves
+    the harness (:func:`_routed`), and the model of a run resumed from its input told which
+    call the person answered about (:class:`_Again`)."""
     options = dict(runtime.framework_options)
     given = options.get("run_config")
     if given is not None:
@@ -1187,9 +1192,10 @@ def _options(runtime: Runtime, target: Any, native_input: Any) -> dict[str, Any]
     kept = _thread_store(options, keeps_thread(gateway, target, options))
     if runtime.run_memory is not None and kept is MEMORY_THREAD:
         options["session"] = MemorySession(runtime)
-    told = _dated(runtime, _told_unknown_tools(options, given))
+    skills = runtime.skills_said
+    told = _dated(runtime, _instructed(_told_unknown_tools(options, given), skills))
     if _yours(runtime):
-        asked = _instructed(told, runtime.pushed_context)
+        asked = _instructed(told, apart(runtime.pushed_context or "", skills))
     else:
         asked = _asked_with(runtime, told, _question(native_input, runtime.pushed_context))
     again = native_input.told if isinstance(native_input, _Again) else None
@@ -1325,7 +1331,8 @@ def _asked_with(runtime: Runtime, options: dict[str, Any], question: Any = None)
     meant. The turn is this run's question (``question``: its content, :func:`_question`) —
     the first user message after the context that says it, wherever the run's
     ``session_input_callback`` put the earlier turns —, else the last user message after the
-    context."""
+    context. The run's skills listing is not sent with it (said after the instructions:
+    :func:`_options`); a context that is only the listing leaves the turn as it is."""
     from agents.run_config import ModelInputData
 
     context = runtime.pushed_context
@@ -1348,7 +1355,10 @@ def _asked_with(runtime: Runtime, options: dict[str, Any], question: Any = None)
         found = said_it[0] if said_it else users[-1] if users else None
         if at is None or found is None:
             return given
-        items[found] = {**items[found], "content": _told_with(items[found].get("content"), context)}
+        rest = apart(context, runtime.skills_said)
+        if rest:
+            said = _told_with(items[found].get("content"), rest)
+            items[found] = {**items[found], "content": said}
         del items[at]
         return ModelInputData(input=items, instructions=given.instructions)
 

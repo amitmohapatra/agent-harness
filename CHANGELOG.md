@@ -5,6 +5,31 @@ tested with are in [docs/versioning.md](docs/versioning.md).
 
 ## 0.7.0 — any provider: one route strategy, an auth strategy, a model's profile (unreleased)
 
+### Fixed: the skills listing is said after the instructions, never beside the question
+
+`ReAct`, `ReAct` on Deep Agents, a `create_agent` graph with `middleware()` and a plain OpenAI
+`Agent` are told their skills with the run's context, and the harness sends that context in
+the user's message, marked off before the question (memory's context is new each question).
+So every question, a plain one too, was read beside the whole list of skills, labelled as
+memory, and it was sent again each turn. The listing is now said after the agent's
+instructions and before the day on every model call, where Deep Agents, Claude Code and the
+OpenAI SDK's `Skills` capability put theirs. The user's message holds the question and,
+marked off before it, only the rest of the context (memory's, where the turn stands in the
+conversation). While every skill fits the listing, the instructions are the same call after
+call, so a prompt cache keeps them. Past 8,000 characters the listing is ranked by the
+question, as before, so there the instructions change with each question and a cache keeps
+only what comes before the listing. A function target still gets the listing at the end of
+`agent.context`, which its own code places. Checked by scripted tests on every path (turn 1,
+the next turn, resume, memory on, no skills, a crowd, an OpenAI agent with a session of its
+own); each fails without the fix.
+
+**A measured cost, before this code.** A Haiku round with this placement as an experiment
+(300 other skills beside the ten, twice) lost the same case in both rounds on `ReAct` and on
+`ReAct` on Deep Agents. That case asks about stock cover in words that share none with the
+skill's, and the model worked the answer out without reading the skill. Beside the question,
+the listing had it read every time. Placed here on the owner's word. A Haiku rerun on this
+code, with a dozen plain questions each also asked of an agent with no skill, is pending.
+
 ### Changed: `schedule_task` makes none until the turn has read the user's schedules
 
 While the user has schedules the turn did not make, `schedule_task` now makes none until the

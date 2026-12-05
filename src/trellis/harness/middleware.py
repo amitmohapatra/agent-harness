@@ -169,7 +169,7 @@ from trellis.harness.removed import removed
 from trellis.harness.runtime import DEFERRED, ModelTimeout, Runtime, current
 from trellis.harness.sandbox import gives_exec
 from trellis.harness.schedules import schedule_tools
-from trellis.harness.skills import relevance, serves_skills
+from trellis.harness.skills import apart, relevance, serves_skills
 from trellis.harness.telemetry import failed, gateway_headers, model_span, tool_span, usage
 from trellis.harness.telemetry import output as span_output
 from trellis.harness.tools import ask, bridge, export, query, results, stored
@@ -2025,8 +2025,9 @@ async def _narrow(
     if runtime is not None:
         _PAGED.add(runtime)
         request = _with_readers(runtime, _stale_marked(runtime, request))
-    asked = history_marked(with_question(_offered(request, runtime)))
-    return await handler(_dated(asked, runtime))
+    skills = runtime.skills_said if runtime is not None else None
+    asked = history_marked(with_question(_offered(request, runtime), skills))
+    return await handler(_dated(_skills_after(asked, skills), runtime))
 
 
 #: What the stub of each result Deep Agents saved says of its table (``results.table_said``),
@@ -2171,11 +2172,12 @@ class ModelHooks(AgentMiddleware):
     ) -> ModelResponse[Any]:
         runtime = current()
         request = _with_task(_unbroken(_offered(request, runtime)), runtime)
-        request = self._in_order(with_question(request), runtime)
+        skills = runtime.skills_said if runtime is not None else None
+        request = self._in_order(with_question(request, skills), runtime)
         prompt = await self._pinned(runtime)
         if prompt is not None:
             request = self._prompted(request, prompt)
-        request = _held_named(runtime, _dated(request, runtime))
+        request = _held_named(runtime, _dated(_skills_after(request, skills), runtime))
         name = _model_name(request.model)
         extra = prompt.attributes() if prompt is not None else None
         with model_span(name or "model", lambda: _said(request), extra=extra) as span:
@@ -2256,6 +2258,23 @@ class ModelHooks(AgentMiddleware):
         )
 
 
+def _skills_after(request: ModelRequest[Any], skills: str | None) -> ModelRequest[Any]:
+    """The request with the run's skills listing (``skills.told``: ``Runtime.skills_said``)
+    after its instructions, before the day (:func:`_dated`) — where Deep Agents' own skills
+    middleware and Claude Code put theirs, not with the question (:func:`with_question` leaves
+    it out of the context it moves there): the user's message is theirs alone, and a plain
+    question is not read beside a list of skills. While every skill fits the listing it is the
+    same call after call, so a prompt cache keeps it; past that it is ranked by the question
+    (``SkillSet.listed``). Said once; outside a run, or with no skill, as it is."""
+    if not skills:
+        return request
+    system = request.system_message
+    if system is not None and skills in system.text:
+        return request
+    given = system.content if system is not None else ""
+    return request.override(system_message=SystemMessage(content=after(given, skills)))
+
+
 def _dated(request: ModelRequest[Any], runtime: Runtime | None) -> ModelRequest[Any]:
     """The request with the day it is said after its instructions (``snapshots.today``: the
     run's start, the same line for every call of the run), so the instructions before it are
@@ -2308,6 +2327,7 @@ def _asked_again(messages: Sequence[BaseMessage], runtime: Runtime | None) -> Hu
         return None
     said: list[str | dict[str, Any]] = [{"type": "text", "text": runtime.task}]
     context, note = snapshots.parted(runtime.pushed_context or "")
+    context = apart(context, runtime.skills_said)  # after the instructions: _skills_after
     if note is not None:  # after the question, as a thread the framework keeps is told it
         said = [{"type": "text", "text": noted_after(runtime.task, note)}]
     if context:
@@ -2316,7 +2336,7 @@ def _asked_again(messages: Sequence[BaseMessage], runtime: Runtime | None) -> Hu
     return HumanMessage(content=said)
 
 
-def with_question(request: ModelRequest[Any]) -> ModelRequest[Any]:
+def with_question(request: ModelRequest[Any], skills: str | None = None) -> ModelRequest[Any]:
     """The request with the pushed memory context (the system message
     :data:`~trellis.harness.adapters.langgraph.CONTEXT_MESSAGE_ID`) sent as the first part of
     this turn's question rather than ahead of the history. It is new for every question, and a
@@ -2327,7 +2347,10 @@ def with_question(request: ModelRequest[Any]) -> ModelRequest[Any]:
     question is the latest user message the graph's state holds (a spent budget's last word
     is not). The context is marked off (``history.ASKED_WITH``): after a long one, a model read
     the question as one more saved note. A cache that keeps only what a request marks keeps
-    the history too (:func:`history_marked`)."""
+    the history too (:func:`history_marked`). The run's skills listing (``skills``:
+    ``Runtime.skills_said``) is not moved with it: it is said after the instructions
+    (:func:`_skills_after`), and a context that held nothing else leaves the question as the
+    user asked it."""
     messages = list(request.messages)
     at = next(
         (
@@ -2354,14 +2377,17 @@ def with_question(request: ModelRequest[Any]) -> ModelRequest[Any]:
     # the freshness note of a replayed window after the question, as a thread the framework
     # keeps is told it (:func:`_stale_noted`), not in the context before it
     context, note = snapshots.parted(messages[at].text)
+    context = apart(context, skills)
+    del messages[at]
+    if not context and note is None:
+        return request.override(messages=messages)
     content = question.content if note is None else noted_after(question.content, note)
     said = content if isinstance(content, list) else [{"type": "text", "text": content}]
     told = [
         *([{"type": "text", "text": ASKED_WITH.format(context=context)}] if context else []),
         *said,
     ]
-    messages[asked] = question.model_copy(update={"content": told})
-    del messages[at]
+    messages[asked - 1] = question.model_copy(update={"content": told})
     return request.override(messages=messages)
 
 

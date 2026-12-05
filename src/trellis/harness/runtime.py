@@ -171,6 +171,10 @@ class Runtime:
     #: the pushed memory context, as the framework's system message carries it (the run's
     #: own code reads it as :attr:`context`, the harness as :attr:`pushed_context`)
     _context: str | None = field(default=None, repr=False)
+    #: the run's skills listing (``skills.told``), part of :attr:`context`: where the harness
+    #: moves the context into the question (``middleware.with_question``) it is said after the
+    #: instructions instead, never beside the user's message
+    skills_said: str | None = field(default=None, repr=False)
     #: whether the run's own code read :attr:`context` (a function target, a graph's node)
     context_read: bool = field(default=False, repr=False)
     #: where memory keeps the conversation and the framework replays it as messages: the

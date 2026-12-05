@@ -1224,7 +1224,10 @@ async def told(runtime: Runtime) -> list[Tool]:
     is offered :data:`LOAD_SKILL`): :data:`NOTE`, then each one's name and what it is for —
     the listing a framework's own slot puts in the model's instructions itself (Deep Agents,
     Claude, Kimi, the OpenAI sandbox agent), so a task a skill covers finds it without a
-    listing call first. At most :data:`NOTE_CHARS` of lines (:meth:`SkillSet.listed`: by
+    listing call first. Where the harness moves the context into the user's message (a
+    LangGraph agent with its middleware: ``ReAct``), the listing is said after the
+    instructions instead (``Runtime.skills_said``, ``middleware._skills_after``): never beside
+    the question. At most :data:`NOTE_CHARS` of lines (:meth:`SkillSet.listed`: by
     name when they all fit, else the ones the run's request is about first), then every other
     one by name (:data:`MORE`), so the model sees each skill and picks for itself.
 
@@ -1237,6 +1240,7 @@ async def told(runtime: Runtime) -> list[Tool]:
     load, to add a line - is told as one that wraps neither. A run with no skill is told
     nothing; so is one whose ``load_skill`` has nothing of the harness's behind it (the name,
     not the tool), and that is logged: its skills are listed only when the model asks."""
+    runtime.skills_said = None
     tools = [t for name in (LOAD_SKILL, LIST_SKILLS) if (t := runtime.toolbox.get(name))]
     behind = next((s for t in tools if (s := _behind(t.run)) is not None), None)
     if behind is None and tools:
@@ -1250,7 +1254,18 @@ async def told(runtime: Runtime) -> list[Tool]:
     if not said:
         return []
     runtime.context = "\n\n".join(part for part in (runtime.pushed_context, said) if part)
+    runtime.skills_said = said  # said after the instructions where the context is moved
     return added
+
+
+def apart(context: str, listing: str | None) -> str:
+    """``context`` without the run's skills ``listing`` (:func:`told`: ``Runtime.skills_said``),
+    for an adapter that says the listing after the instructions and moves the rest of the
+    context into the user's message: the listing is never beside the question."""
+    if not listing or listing not in context:
+        return context
+    before, _, rest = context.partition(listing)
+    return "\n\n".join(part for part in (before.strip(), rest.strip()) if part)
 
 
 async def _listing(tools: SkillTools) -> str | None:

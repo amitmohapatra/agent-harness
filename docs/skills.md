@@ -53,7 +53,9 @@ for, as Claude's tool search has a regex variant beside its BM25 one: `^supplier
 `refund|return`; at most 200 characters, stopped past half a second) and `page`;
 `load_skill` reads any of the run's skills. A framework's own skills mechanism lists the same
 subset, and the run is told the others' names (a Deep Agent reads one at
-`/skills/<name>/SKILL.md`). The names add to each request, about 16 characters a skill:
+`/skills/<name>/SKILL.md`), with the run's context as its framework takes it: Claude Code by
+its prompt hook's context, Kimi Code marked off before the question (ACP has no system
+message), a Deep Agent built with `deep_agent()` after its instructions. The names add to each request, about 16 characters a skill:
 some 4,000 characters for 300 skills, 16,000 for 1,000, 90,000 for 5,000.
 
 With 5,000 skills in one source a run's listing, ranked, takes about 40 ms (an in-process
@@ -71,10 +73,11 @@ Information, not setup: the harness does this from the source given once.
 | Kimi Code | Kimi's own skills folder (`$KIMI_CODE_HOME/skills`), written before each attempt beside Kimi's own skills, in a home of the skills a conversation's turn pinned (kept while the conversation's process that reads it lives) or, for a run with no `thread`, of the run's own; Kimi lists them and loads one with its `Skill` tool |
 | OpenAI Agents SDK, `SandboxAgent` | the SDK's `Skills` capability, added to a copy of the agent: listed in its instructions, a skill copied into the sandbox by its `load_skill` (a `SandboxAgent` that has a `Skills` capability of its own keeps it) |
 | Deep Agents built with `deep_agent()` | Deep Agents' own skills middleware: `create_deep_agent(model, **deep_agent())` (or `deep_agent(sandbox())`) gives the graph a `/skills/` route that serves the calling run's skills, listed in its system prompt, each `SKILL.md` read with `read_file`, its general-purpose `task` helper given them as Deep Agents gives them; a run given no skills has an empty route, which Deep Agents' own prompt says has no skills yet; a Deep Agent whose skills middleware reads only skills of its own (Deep Agents' `skills=[...]` without `deep_agent()`) is refused at `h.wrap(..., skills=)` and, given only the harness's, runs with its own, the log saying how to have both: `given = deep_agent(your_backend)`, then `create_deep_agent(model, backend=given["backend"], skills=[*given["skills"], "/your/skills/"])` |
-| `ReAct`, `create_agent` (with `middleware()`), a plain OpenAI `Agent`, a function | `list_skills` and `load_skill(name, path=None)`, harness tools (governed, journaled, recorded), and the listing with the run's context, after its memory context; `ReAct`'s helpers have the two tools too |
+| `ReAct`, `create_agent` (with `middleware()`), a plain OpenAI `Agent` | `list_skills` and `load_skill(name, path=None)`, harness tools (governed, journaled, recorded), and the listing after the agent's instructions, before the day, on every model call — where Deep Agents, Claude Code and the OpenAI SDK's `Skills` capability put theirs (the same call after call while every skill fits; ranked by the question past 8,000 characters, so there it changes with the question). Never with the question: the rest of the run's context (memory's, where the turn stands in the conversation) goes in the user's message, marked off before it, and the listing is not part of it; `ReAct`'s helpers have the two tools too |
+| a function | the two tools, and the listing at the end of the run's context (`agent.context`): your code places it |
 | a graph whose tools are fixed when it is built (`create_agent` without `middleware()`, a hand-built graph, a Deep Agent without `deep_agent()`) | the two tools where it binds them: `h.harness_tools()` has them when the `Harness` was given skills, and they read the calling run's. One that binds neither is refused at `h.wrap(..., skills=)` (its model would be told to call a tool it does not have); given the harness's source, it is given none, and the log says why |
 
-The listing with the run's context reads:
+The listing reads:
 
 ```text
 ## Skills
