@@ -127,6 +127,17 @@ whose descriptions can share three quarters of their words (each description's r
 sizes within reach). The findings are the same, in the same order; 2,000 tools of the cost
 suite's catalogue are checked in under a second.
 
+Tools all described alike were still slow to check. An OpenAPI document of 2,000 generated
+operations, whose summaries differ only by a number, gave a finding for each pair: 1,999,000
+findings. Building them took 8 seconds and some 400 MB, and logging them one warning each took
+14 seconds more. The toolbox now tries each tool against at most 8 tools it may be alike
+(`lint(specs, most=)`; `toolbox.LINT_PARTNERS`), the first ones found. It logs the set's
+findings and the first 20 others (`toolbox.LINT_SAID`), then one line that counts the rest by
+kind ("and 15944 more (overlapping_descriptions 15944)"). Those 2,000 operations now take a third
+of a second and 7 MB. With few tools alike, the findings are the same as before.
+`lint(specs)` without `most` still lists every finding, for a team that asserts a clean set in
+CI.
+
 ### Fixed: `sandbox_exec` runs only for an agent with no shell of its own
 
 The harness's `sandbox_exec` is for an agent whose framework has no shell: a function, a

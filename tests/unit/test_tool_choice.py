@@ -413,3 +413,71 @@ async def test_the_toolbox_logs_what_the_check_found_when_its_tools_change(
         "tool choice: erp-get: the description is 2 words: say what it is for, and when to "
         "use it rather than a similar tool",
     ]
+
+
+def alike(count: int) -> list[ToolSpec]:
+    """``count`` operations of a generated OpenAPI document: named alike, described alike."""
+    return [
+        spec(
+            f"get_api_v2_organizations_org_id_projects_project_id_record_{n:04d}",
+            f"Writes record {n} of a project's organization. Returns it.",
+        )
+        for n in range(count)
+    ]
+
+
+def test_a_bound_tries_at_most_that_many_partners_for_each_tool_and_finds_them_in_order(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """2,000 operations described alike have 1,999,000 pairs, every one a finding: the full
+    check builds them all (8 seconds, some 400 MB of findings). With ``most``, each tool is
+    tried with at most that many earlier ones — the first it is alike — so the work and the
+    findings grow with the tools, not their pairs; a set with few alike finds what the full
+    check finds."""
+    from trellis.harness.tools import lint as checks
+
+    tried: list[str] = []
+    pair = checks._pair
+
+    def counted(a: Any, b: Any) -> list[Finding]:
+        tried.append(b.spec.name)
+        return pair(a, b)
+
+    monkeypatch.setattr(checks, "_pair", counted)
+    tools = alike(2_000)
+    found = lint(tools, most=4)
+    alike_found = [f for f in found if f.code == "overlapping_descriptions"]
+    assert len(tried) <= 4 * len(tools) and len(alike_found) == len(tried)
+    assert len(alike_found) == sum(min(n, 4) for n in range(len(tools)))
+    full = lint(tools[:6])
+    assert [f for f in lint(tools[:6], most=4) if f.code not in PAIRS] == [
+        f for f in full if f.code not in PAIRS
+    ]  # each tool's own findings and the set's: all of them
+    regions = ("north", "south", "east", "west")
+    twins = [
+        spec(f"system{k}_{r}", f"Lists the records of system s{k}a s{k}b s{k}c s{k}d by store for {r}.")
+        for k in range(50)
+        for r in regions
+    ]  # fmt: skip
+    assert lint(twins, most=4) == lint(twins)  # few alike: the same findings, in the same order
+
+
+async def test_the_toolbox_says_a_set_of_thousands_alike_in_a_few_lines(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    """The toolbox logged each finding: for 2,000 operations described alike, 1,999,000
+    warnings — 14 seconds of the run's first listing, the event loop held. It says the first
+    :data:`~trellis.harness.tools.toolbox.LINT_SAID`, then how many more of each kind, and
+    how to list every one."""
+    from trellis.harness.tools import toolbox
+
+    sources = [
+        tool(lambda: 1, name=s.name, description=s.description, side_effects="read")
+        for s in alike(2_000)
+    ]
+    with caplog.at_level(logging.WARNING, logger="trellis.tools"):
+        await resolved([], sources=sources)
+    said = [r.getMessage() for r in caplog.records if "tool choice" in r.getMessage()]
+    assert len(said) == toolbox.LINT_SAID + 2  # the first ones, the set's, the rest counted
+    assert "2000 tools: the OpenAI API takes at most 128" in said[-2]  # the set's, always said
+    assert "more" in said[-1] and "overlapping_descriptions" in said[-1] and "lint(" in said[-1]

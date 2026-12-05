@@ -55,6 +55,15 @@ if TYPE_CHECKING:
     from bifrost_sdk import ToolDef
 
 log = logging.getLogger("trellis.tools")
+#: The findings of the tool check the toolbox says one by one, besides the set's: the rest
+#: are counted (:data:`LINT_MORE`).
+LINT_SAID: Final = 20
+#: How many earlier tools the toolbox's check tries each tool with, of those it may be alike.
+LINT_PARTNERS: Final = 8
+#: The findings past :data:`LINT_SAID`, counted by kind: how many, and of each kind.
+LINT_MORE: Final = (
+    "tool choice: and %d more (%s): trellis.harness.tools.lint.lint(specs) lists every one"
+)
 
 #: What the toolbox says once of the tools that declare no side effects, when it lists them.
 UNDECLARED_SAID: Final = (
@@ -310,11 +319,21 @@ def _scriptable(
 
 
 def _linted(listing: Listing) -> None:
-    """What makes the listed tools hard to choose among (``tools.lint``), each a warning, and
-    the tools that do not say what they do (:func:`said_undeclared`)."""
+    """What makes the listed tools hard to choose among (``tools.lint``, each tool tried with
+    at most :data:`LINT_PARTNERS` it may be alike): the set's findings and the first
+    :data:`LINT_SAID` others, each a warning, then how many more of each kind (one warning for
+    each finding of 2,000 operations described alike was 1,999,000 of them: 14 seconds of the
+    run's first listing, the event loop held); and the tools that do not say what they do
+    (:func:`said_undeclared`)."""
     specs = [t.spec for t in listing.local if t.spec.source != "memory"]
-    for finding in lint([*specs, *(_spec(d) for d in listing.defs)]):
+    found = lint([*specs, *(_spec(d) for d in listing.defs)], most=LINT_PARTNERS)
+    tools = [f for f in found if f.tool is not None]
+    for finding in [*tools[:LINT_SAID], *(f for f in found if f.tool is None)]:
         log.warning("tool choice: %s", finding)
+    rest = Counter(f.code for f in tools[LINT_SAID:])
+    if rest:
+        kinds = ", ".join(f"{code} {count}" for code, count in rest.most_common())
+        log.warning(LINT_MORE, rest.total(), kinds)
     said_undeclared(specs)
 
 
