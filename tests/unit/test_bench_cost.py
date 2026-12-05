@@ -30,12 +30,34 @@ DEFECTS = {"invalid_name", "no_description", "short_description", "undescribed_p
 
 
 # --------------------------------------------------------------------------- catalogues
-def test_there_are_500_distinct_distractors_in_a_fixed_order() -> None:
+def test_there_are_2000_distinct_distractors_in_a_fixed_order() -> None:
     specs = catalog.distractor_specs()
-    assert len(specs) == 500 == len({s.name for s in specs})
+    assert len(specs) == 2000 == len({s.name for s in specs})
     assert [s.name for s in specs] == [s.name for s in catalog.distractor_specs()]
-    assert {s.server for s in specs} == {s.name for s in catalog.SERVERS}
+    first, regions = specs[:500], specs[500:]
+    assert {s.server for s in first} == {s.name for s in catalog.SERVERS}
+    assert {s.server for s in regions} == {
+        f"{server.name}_{region}" for region, _ in catalog.REGIONS for server in catalog.SERVERS
+    }
     assert {s.side_effects for s in specs} == {"read", "write", "irreversible"}
+
+
+def test_a_regional_instance_is_its_systems_twin_named_for_its_region() -> None:
+    specs = {s.name: s for s in catalog.distractor_specs()}
+    home, there = specs["crm-list_deals"], specs["crm_eu-list_deals"]
+    assert there.input_schema == home.input_schema
+    assert "for Europe" in there.description and "for Europe" not in home.description
+
+
+async def test_a_catalogue_of_2000_is_its_size_and_one_past_the_distractors_is_refused() -> None:
+    taskset = catalog.task_sets()[0]
+    tools = catalog.catalogue(taskset.tools, 2000)
+    resolved = [t for source in tools for t in await source.resolve()]
+    assert len(resolved) == 2000 == len({t.spec.name for t in resolved})
+    most = len(taskset.tools) + 2000
+    assert len(catalog.catalogue(taskset.tools, most)) == len(taskset.tools) + 1
+    with pytest.raises(ValueError, match=f"make {most}"):
+        catalog.catalogue(taskset.tools, most + 1)
 
 
 def test_every_distractor_is_a_valid_described_mcp_style_definition() -> None:

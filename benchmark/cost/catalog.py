@@ -1,4 +1,5 @@
-"""The benchmark's tasks and its tool catalogues of 10, 50, 100 and 500 tools.
+"""The benchmark's tasks and its tool catalogues of 10, 50, 100 and 500 tools (and up to
+2,000: ``--size`` / ``--sizes``).
 
 **Tasks** — short (two parts, a change behind approval, a read that sounds like a change) and
 long (four and five parts) — come from the tool-choice sets the live suite already uses — the store set
@@ -14,8 +15,12 @@ company runs (code hosting, CRM, billing, HR, monitoring...), 20 tools each: lis
 update and delete of four kinds of record, every one with a description and a JSON schema of
 described, typed parameters (enums, bounds, required), the way an MCP server lists them. None
 is about stock, the help desk or travel, so a task's needed tools stay the only right ones.
-The order is fixed (a seeded shuffle), so a run is reproducible and a size's catalogue holds
-the smaller sizes' tools.
+Past 500, the same 25 systems again, each run as a regional instance of its own
+(:data:`REGIONS`: ``crm_eu-list_deals`` beside ``crm-list_deals``, its descriptions naming the
+region), as a company with offices on several continents runs them: up to 2,000 tools, many
+of them near twins. The order is fixed (a seeded shuffle; the first 500 as before the regions
+were added), so a run is reproducible and a size's catalogue holds the smaller sizes' tools.
+A size the distractors cannot fill is refused.
 """
 
 from __future__ import annotations
@@ -37,6 +42,9 @@ scenario = importlib.import_module("examples.06_scenarios.tool_choice")
 SIZES: Final = (10, 50, 100, 500)
 #: The seed of the distractors' order.
 SEED: Final = 7
+#: The regions each system is run in again past the first 500 distractors (name suffix, the
+#: words its descriptions use).
+REGIONS: Final = (("eu", "Europe"), ("apac", "Asia-Pacific"), ("latam", "Latin America"))
 
 
 # --------------------------------------------------------------------------- distractors
@@ -337,11 +345,24 @@ def _tools_of(server: Server) -> list[ToolSpec]:
     return specs
 
 
+def regional(server: Server, region: str, words: str) -> Server:
+    """``server`` run again as its ``region``'s own instance."""
+    return Server(f"{server.name}_{region}", f"{server.title} for {words}", server.kinds)
+
+
 def distractor_specs() -> list[ToolSpec]:
-    """Every distractor (500), in the benchmark's fixed order."""
+    """Every distractor (2,000), in the benchmark's fixed order: the 25 systems' 500 first,
+    then their regional instances' (:data:`REGIONS`), each part a seeded shuffle of its own."""
     specs = [spec for server in SERVERS for spec in _tools_of(server)]
     random.Random(SEED).shuffle(specs)
-    return specs
+    regions = [
+        spec
+        for region, words in REGIONS
+        for server in SERVERS
+        for spec in _tools_of(regional(server, region, words))
+    ]
+    random.Random(SEED).shuffle(regions)
+    return [*specs, *regions]
 
 
 def _answer(spec: ToolSpec) -> Any:
@@ -966,5 +987,11 @@ def chain_tasks() -> list[dict[str, Any]]:
 
 def catalogue(tools: list[Any], size: int) -> list[Any]:
     """A set's own tools and the distractors up to ``size`` tools (its own tools alone when
-    they are already as many)."""
+    they are already as many). A size past what the distractors can fill is refused: a
+    catalogue is never smaller than its size says."""
+    most = len(tools) + len(distractor_specs())
+    if size > most:
+        raise ValueError(
+            f"a catalogue of {size} tools: these tools and the distractors make {most}"
+        )
     return [*tools, Distractors(size - len(tools))]
