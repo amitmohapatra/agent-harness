@@ -371,6 +371,57 @@ async def test_a_resumed_claude_run_finds_its_skills_where_they_were(
 
 
 @pytest.mark.host_execution
+async def test_a_claude_run_resumed_after_an_edit_is_shown_the_version_it_started_with(
+    harness: Harness, tmp_path: Path
+) -> None:
+    """A skill edited while the run waits for a person: the resumed query's plugin holds the
+    version the run pinned at its start, as a ReAct run's load_skill reads it."""
+
+    @tool(side_effects="irreversible")
+    def publish(text: str) -> str:
+        """Publish a text."""
+        return f"published {text}"
+
+    store = store_with("Version one.")
+    options, _ = await BUILDERS["claude_agent_sdk"](harness, [], tmp_path, [("publish", {"text": "x"})])
+    record = Path(options.env["FAKE_CLAUDE_RECORD"])
+    agent = arm(harness.wrap(options, id="claude-edited", skills=combine(store)), [publish])
+    paused = await agent.run("go", user="ada")
+    assert paused.status is RunStatus.PAUSED and paused.interrupt is not None, paused.error
+    store.put("sql-review", "Version two.")  # edited while the run waits
+    done = await agent.resume(paused.interrupt.interrupt_id, "approve", reviewer="lead")
+    assert done.status is RunStatus.SUCCESS, done.error
+    [files] = json.loads(await asyncio.to_thread(record.read_text))["plugins"].values()
+    assert "Version one." in files["skills/sql-review/SKILL.md"]
+    assert "Version two." not in json.dumps(files)
+
+
+async def test_a_kimi_run_resumed_after_an_edit_reads_the_version_it_started_with(
+    harness: Harness, tmp_path: Path
+) -> None:
+    """A skill edited while the run waits for a person: after the resume, Kimi's Skill tool
+    reads the version the run pinned at its start."""
+
+    @tool(side_effects="irreversible")
+    def publish(text: str) -> str:
+        """Publish a text."""
+        return f"published {text}"
+
+    seen: list[Any] = []
+    plan = [("mcp__trellis__publish", {"text": "x"}), ("Skill", {"skill": "sql-review"})]
+    target, _ = await BUILDERS["kimi"](harness, [], tmp_path, plan, seen=seen)
+    store = store_with("Version one.")
+    agent = arm(harness.wrap(target, id="kimi-edited", skills=combine(store)), [publish])
+    paused = await agent.run("go", user="ada")
+    assert paused.status is RunStatus.PAUSED and paused.interrupt is not None, paused.error
+    store.put("sql-review", "Version two.")  # edited while the run waits
+    done = await agent.resume(paused.interrupt.interrupt_id, "approve", reviewer="lead")
+    assert done.status is RunStatus.SUCCESS, done.error
+    said = seen[0].said()
+    assert "Version one." in said and "Version two." not in said
+
+
+@pytest.mark.host_execution
 async def test_claudes_plugin_holds_each_tenants_and_users_own_skills(
     memory_service: FakeMemoryService, tmp_path: Path
 ) -> None:

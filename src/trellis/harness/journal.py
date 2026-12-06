@@ -915,6 +915,14 @@ class Replay:
             self._mark("c", key, index, self.here())  # a step's record: now this step's
         return True, recorded[index]
 
+    def kept(self, key: str) -> tuple[bool, Any]:
+        """``(True, output)`` of the run's first record of ``key`` — a version pinned for the
+        run (``repository.journaled``) — whatever this attempt's cursor: an attempt that goes on
+        from the framework's own state is past the calls made before (:meth:`_seed`), but
+        what they pinned is still the run's."""
+        recorded = self.journal.calls.get(key)
+        return (True, recorded[0]) if recorded else (False, None)
+
     def record_call(
         self,
         key: str,

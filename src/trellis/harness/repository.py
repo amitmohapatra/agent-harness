@@ -67,10 +67,14 @@ async def journaled[T](
     load: Callable[[Any], T],
 ) -> T:
     """What ``read`` gives, pinned for the run: inside a run the journal's, when an earlier
-    attempt recorded it, else read now and recorded; outside one, read now."""
+    attempt recorded it — also an attempt that goes on from the framework's own state, past
+    the calls made before (a Claude or Kimi run resumed after a pause: ``Replay.kept``) —
+    else read now and recorded; outside one, read now."""
     if runtime is None:
         return await read()
     replayed, recorded = runtime.replay.call(key)
+    if not replayed:
+        replayed, recorded = runtime.replay.kept(key)
     if replayed:
         return load(recorded)
     value = await read()

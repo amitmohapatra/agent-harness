@@ -5,6 +5,18 @@ tested with are in [docs/versioning.md](docs/versioning.md).
 
 ## 0.7.0 — any provider: one route strategy, an auth strategy, a model's profile (unreleased)
 
+### Fixed: a Claude or Kimi run resumed after a pause keeps the skill versions it started with
+
+A run pins the versions of its skills when it first lists them, so an edit made while it runs
+applies from the next run. A `ReAct` run resumed after a person's approval replays from its
+start and found that pin in its journal. A Claude or Kimi run goes on from its own session
+instead, past the calls made before the pause, so the harness pinned the skills again: a
+skill edited while the run waited reached the resumed query (Kimi read the new version's
+file, Claude was given the new plugin). Found by the Haiku skills round (`edit-resume-pinned`
+failed on both, passed on every `ReAct` and Deep Agents run). A value pinned for the run is
+now the run's first record of it in either kind of attempt (`Replay.kept`). Tests for Claude
+and Kimi fail without the fix.
+
 ### Fixed: the skills listing is said after the instructions, never beside the question
 
 `ReAct`, `ReAct` on Deep Agents, a `create_agent` graph with `middleware()` and a plain OpenAI
