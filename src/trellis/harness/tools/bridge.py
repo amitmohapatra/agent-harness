@@ -31,8 +31,10 @@ keeps what it was told, and it is never run again blind (unless its tool is idem
 continues where it was: a sub-agent's run).
 
 Calls may come at once (a ``ReAct`` step's, the frameworks that run tools concurrently): their
-steps are numbered as they arrive (or as the caller numbered them, ``step=``), identical calls
-take their turn (``Replay.exclusive``), and the journal's progress saves go one at a time.
+steps are numbered as they arrive, or as the caller numbered them (``step=``, or
+:func:`numbered` around the call: a LangGraph tool node's calls of one model step are numbered
+with the step's other calls, in the model's order); identical calls take their turn
+(``Replay.exclusive``), and the journal's progress saves go one at a time.
 
 A model step that makes the same call more than once (the same tool, the same arguments: a
 small model repeating itself) runs it once: where the harness reads the step's calls
@@ -44,11 +46,13 @@ the first call's.
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import logging
 import time
 import types
 import weakref
-from collections.abc import Hashable, Iterable
+from collections.abc import Hashable, Iterable, Iterator
+from contextvars import ContextVar
 from datetime import UTC, datetime
 from typing import Any, Final
 
@@ -94,6 +98,33 @@ log = logging.getLogger("trellis.run")
 MADE_BY: Final = "made_by"
 #: The tenants whose tool permissions could not be read, said once each (of the most recent).
 _UNREAD: LRUSet[str] = LRUSet(maxsize=SAID_ONCE)
+#: The number the caller gave the call about to run (:func:`numbered`), until a call takes it.
+_NUMBER: ContextVar[list[int] | None] = ContextVar("trellis_call_number", default=None)
+
+
+@contextlib.contextmanager
+def numbered(step: int) -> Iterator[None]:
+    """The first call made inside the block numbered ``step`` — one call of a model step its
+    caller numbered with the step's other calls — whatever runs it (the bridge, a reader, a call
+    its framework ran: :func:`next_number`); a call after it (one the tool itself makes, a try
+    after the first) the run's next."""
+    token = _NUMBER.set([step])
+    try:
+        yield
+    finally:
+        _NUMBER.reset(token)
+
+
+def next_number(runtime: Runtime, step: int | None = None) -> int:
+    """The number of the call about to run: ``step`` where its caller gave it, else the one
+    :func:`numbered` gave it, else the run's next (``Runtime.next_step``). Either way the
+    number :func:`numbered` gave is taken: a call made after this one is not given it."""
+    given = _NUMBER.get()
+    taken = given.pop() if given else None
+    if step is not None:
+        return step
+    return taken if taken is not None else runtime.next_step()
+
 
 #: Why a person is asked about a call its framework asks about (:func:`asked`).
 FRAMEWORK_ASKS: Final = "{framework} asks before it runs this call."
@@ -186,7 +217,7 @@ async def call(
         )
     made = runtime.replay.made(tool.name, args)  # the paused call made again runs as it was
     key = call_key(tool.name, made.args)
-    step = runtime.next_step() if step is None else step
+    step = next_number(runtime, step)
     # the call's identity: its framework's id (given, or said before its MCP request came)
     ident = call_id or runtime.replay.claimed(call_key(tool.name, args))
     async with runtime.replay.exclusive(key):
@@ -447,7 +478,7 @@ async def observed(
     pause, it makes its calls again and reads their results), else as the stream previews it
     (``events.preview``: bounded) — the transcript has the rest."""
     call = ToolCall(
-        tool=spec.name, args=args, task=runtime.task, step=runtime.next_step(), idempotency_key=ref
+        tool=spec.name, args=args, task=runtime.task, step=next_number(runtime), idempotency_key=ref
     )
     outcome.latency_ms = round(max(0.0, time.time() - started) * 1000, 3)
     start_time = int(started * 1e9)

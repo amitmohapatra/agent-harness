@@ -5,6 +5,19 @@ tested with are in [docs/versioning.md](docs/versioning.md).
 
 ## 0.7.0 — any provider: one route strategy, an auth strategy, a model's profile (unreleased)
 
+### Fixed: a model step's calls are numbered together, in the model's order
+
+A LangGraph model step numbered some of its calls as they arrived, each with a number of its
+own past the step's: a harness tool, a read of a result the run keeps, a Deep Agents file
+write, a call refused, and every call of a graph wrapped without `middleware()`. The step's
+numbers could have a gap, and its calls read in the order they ran, not the model's. Every call a LangGraph tool node runs (`ReAct`,
+`middleware()`, any `create_agent` or Deep Agents graph, a graph built by hand) now takes its
+number from the step's block, in the order the model made the calls, with the harness's
+middleware or without it. A call a tool makes itself (`runtime.tools.call`) takes the run's
+next number after the step's. The number is the call's `ToolCall.step`: on the run's
+trajectory, its stream, an approval and memory's record of its calls. The tests in
+`test_step_numbers.py` fail without the fix.
+
 ### Changed: a `create_agent` or Deep Agents graph built without `middleware()` is offered the harness's tools
 
 A `create_agent` or Deep Agents graph wrapped without `trellis.middleware()` was offered none of

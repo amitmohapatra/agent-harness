@@ -1459,7 +1459,7 @@ async def _scratch_recorded(
         output=told,
         latency_ms=round(max(0.0, time.time() - started) * 1000, 3),
     )
-    called = ToolCall(tool=name, args=dict(call["args"]), step=runtime.next_step())
+    called = ToolCall(tool=name, args=dict(call["args"]), step=bridge.next_number(runtime))
     await bridge.answered(runtime, str(call["id"]), called, outcome)
 
 
@@ -1545,24 +1545,18 @@ def govern_tool_nodes() -> None:
         step = _step_key(tool_runtime.state, str(call["id"]))
         beside = runtime.beside.setdefault(step, set())
         beside.add(calling)
+        # the call numbered with its step's other calls, in the model's order, whatever answers
+        # it (``HarnessTools``, the graph's own tool, a reader, the graph's refusal)
+        made, n = _step_called(runtime, tool_runtime.state, call)
         try:
-            while True:
-                calling.trying()
-                done: Any = None
-                error: Exception | None = None
-                try:
-                    done = await _tried(
-                        calling, beside, run_one(self, call, input_type, tool_runtime)
-                    )
-                except Exception as exc:
-                    error = exc
-                if not await _again(calling, error, tool_runtime.config):
-                    await calling.ended_try()
-                    if error is not None:
-                        raise error
-                    await _refused_by_graph(runtime, self, call, calling, done)
-                    return done
-                calling.tried += 1
+            with bridge.numbered(made.first + n):
+                return await _until_ended(
+                    calling,
+                    beside,
+                    lambda: run_one(self, call, input_type, tool_runtime),
+                    lambda done: _refused_by_graph(runtime, self, call, calling, done),
+                    tool_runtime.config,
+                )
         finally:
             _CALLING.reset(token)
             calling.ended.set()
@@ -1573,6 +1567,33 @@ def govern_tool_nodes() -> None:
     setattr(governed, _INSTALLED, True)
     ToolNode._execute_tool_async = governed  # type: ignore[method-assign]
     ToolNode._arun_one = called  # type: ignore[method-assign]
+
+
+async def _until_ended(
+    calling: _Calling,
+    beside: Collection[_Calling],
+    run: Callable[[], Awaitable[Any]],
+    refused: Callable[[Any], Awaitable[None]],
+    config: RunnableConfig,
+) -> Any:
+    """A tool node's call (``run``) tried until it ended: again where the harness tries it again
+    (:func:`_again`), its error raised once it is not, a call the graph refused recorded
+    (``refused``: :func:`_refused_by_graph`)."""
+    while True:
+        calling.trying()
+        done: Any = None
+        error: Exception | None = None
+        try:
+            done = await _tried(calling, beside, run())
+        except Exception as exc:
+            error = exc
+        if not await _again(calling, error, config):
+            await calling.ended_try()
+            if error is not None:
+                raise error
+            await refused(done)
+            return done
+        calling.tried += 1
 
 
 async def _refused_by_graph(
@@ -1750,9 +1771,6 @@ class HarnessTools(AgentMiddleware):
         self._tools: weakref.WeakKeyDictionary[Runtime, dict[str, BaseTool]] = (
             weakref.WeakKeyDictionary()
         )
-        self._steps: weakref.WeakKeyDictionary[Runtime, dict[str, _Step]] = (
-            weakref.WeakKeyDictionary()
-        )
         #: each tool set's LangChain tools, by its tools (kept: the toolbox gives a tenant's
         #: runs the same ``Tool``s, so a run converts none), the most recent :data:`TOOLSETS`
         self._toolsets: LRU[tuple[int, ...], tuple[tuple[Tool, ...], dict[str, BaseTool]]] = LRU(
@@ -1848,27 +1866,8 @@ class HarnessTools(AgentMiddleware):
         return _cut_said(request, _message(outcome, request, kept=_paged(runtime, request)))
 
     def _step(self, runtime: Runtime, request: ToolCallRequest) -> tuple[_Step, int]:
-        """The model step the call is one of (numbered on its first call's arrival), and the
-        call's place in it."""
-        call_id = request.tool_call["id"]
-        at, message = _step_of(request)
-        calls = message.tool_calls
-        # where the step is in the conversation, and what it is: a model may reuse call ids
-        key = content_key("step", at, message.id, [c["id"] for c in calls])
-        steps = self._steps.setdefault(runtime, {})
-        step = steps.get(key)
-        if step is None:
-            repeats = _repeats(message)
-            writes = [
-                str(c["id"])
-                for c in calls
-                if _writes(runtime.toolbox.get(c["name"])) and str(c["id"]) not in repeats
-            ]
-            ran = {w for w in writes if runtime.replay.journal.calls.get(_ran(key, w))}
-            step = steps[key] = _Step(
-                key, runtime.next_step(len(calls)), writes, ran, repeats=repeats
-            )
-        return step, next(n for n, c in enumerate(calls) if c["id"] == call_id)
+        """The model step the call is one of, and the call's place in it (:func:`_step_called`)."""
+        return _step_called(runtime, request.state, request.tool_call)
 
 
 def _cut_said(request: ToolCallRequest, done: ToolMessage) -> ToolMessage:
@@ -1884,13 +1883,47 @@ def _cut_said(request: ToolCallRequest, done: ToolMessage) -> ToolMessage:
 
 def _step_of(request: ToolCallRequest) -> tuple[int, AIMessage]:
     """The model message making a tool call's request, and where it is in the conversation the
-    request carries (its graph's state); one of the call alone, at the end, when the
-    conversation does not hold it."""
-    messages = request.state.get("messages", []) if isinstance(request.state, dict) else []
-    return _calling(messages, request.tool_call["id"]) or (
+    request carries (its graph's state): :func:`_made_in`."""
+    return _made_in(request.state, request.tool_call)
+
+
+def _made_in(state: Any, call: Mapping[str, Any]) -> tuple[int, AIMessage]:
+    """The model message making ``call``, and where it is in the conversation ``state`` holds (a
+    graph's state); one of the call alone, at the end, when the conversation does not hold it."""
+    messages = state.get("messages", []) if isinstance(state, dict) else []
+    return _calling(messages, call["id"]) or (
         len(messages),
-        AIMessage(content="", tool_calls=[request.tool_call]),
+        AIMessage(content="", tool_calls=[call]),
     )
+
+
+#: Each run's model steps as their calls run (:func:`_step_called`), by the step's key: every
+#: caller numbering a call of a step — ``HarnessTools``, a tool node's (:func:`govern_tool_nodes`)
+#: — reads the one block of numbers it was given.
+_STEPS: weakref.WeakKeyDictionary[Runtime, dict[str, _Step]] = weakref.WeakKeyDictionary()
+
+
+def _step_called(runtime: Runtime, state: Any, call: Mapping[str, Any]) -> tuple[_Step, int]:
+    """The model step ``call`` is one of, and the call's place in it: numbered on its first
+    call's arrival, a number for each of its calls in the model's order — a harness tool's, a
+    tool of the graph's own, a Deep Agents file tool's, a reader's alike, whichever arrives
+    first."""
+    at, message = _made_in(state, call)
+    calls = message.tool_calls
+    # where the step is in the conversation, and what it is: a model may reuse call ids
+    key = content_key("step", at, message.id, [c["id"] for c in calls])
+    steps = _STEPS.setdefault(runtime, {})
+    step = steps.get(key)
+    if step is None:
+        repeats = _repeats(message)
+        writes = [
+            str(c["id"])
+            for c in calls
+            if _writes(runtime.toolbox.get(c["name"])) and str(c["id"]) not in repeats
+        ]
+        ran = {w for w in writes if runtime.replay.journal.calls.get(_ran(key, w))}
+        step = steps[key] = _Step(key, runtime.next_step(len(calls)), writes, ran, repeats=repeats)
+    return step, next(n for n, c in enumerate(calls) if c["id"] == call["id"])
 
 
 def _repeats(message: AIMessage) -> dict[str, str]:

@@ -342,8 +342,12 @@ one step: the reads at once, the writes one at a time in the model's order —
 
 **Automatic.**
 
-* Each call's step is numbered as it arrives — `ReAct` numbers a step's calls in the model's
-  order — and is the call's `ToolCall.step` (an approval shows it).
+* Each call's step is numbered in the model's order where the harness reads a step's calls —
+  a LangGraph tool node's (`ReAct`, `middleware()`, any `create_agent` or Deep Agents graph,
+  a graph built by hand): every call of one model step from the step's block, the harness's
+  tools with the graph's own — and as it arrives elsewhere; a call a tool makes itself
+  (`runtime.tools.call`) takes the run's next number. It is the call's `ToolCall.step` (an
+  approval shows it).
 * A call one model step repeats (the same tool with the same arguments, in any key order — a
   small model emitting one call many times) runs once: each repeat runs nothing — no hooks,
   governance, approval, budget charge or journal entry — and the model reads, under the

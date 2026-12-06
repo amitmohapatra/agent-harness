@@ -608,7 +608,7 @@ async def recorded(name: str, args: dict[str, Any], said: str, *, ref: str | Non
     if runtime is None:
         return
     key = call_key(name, args)
-    call = ToolCall(tool=name, args=args, step=runtime.next_step())
+    call = ToolCall(tool=name, args=args, step=bridge.next_number(runtime))
     ref = ref or runtime.replay.claimed(key) or f"{runtime.run_id}:{key}:{call.step}"
     status = ToolStatus.ERROR if failed(name, said) else ToolStatus.OK
     await bridge.answered(runtime, ref, call, ToolOutcome(tool=name, status=status, output=said))

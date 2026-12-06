@@ -122,7 +122,7 @@ async def test_a_step_calling_its_own_tool_and_a_harness_one_runs_both_as_with_t
     harness: Harness,
 ) -> None:
     """One model step calling a tool of the graph's and a harness tool: both answered, each
-    journaled once, as with ``middleware()``."""
+    journaled once and numbered in the model's order, as with ``middleware()``."""
     both = [("stock", {"sku": "a"}), ("schedule_task", WATCH)]
     found, ran = [], Ran()
     for given in ((), middleware()):
@@ -133,8 +133,10 @@ async def test_a_step_calling_its_own_tool_and_a_harness_one_runs_both_as_with_t
         assert done.status is RunStatus.SUCCESS, done.error
         answered = results(model)
         assert answered[0] == "a: 7" and "not a valid tool" not in answered[1], answered
-        found.append(sorted(ran.of(done.run_id)))
-    assert found == [["schedule_task", "stock"]] * 2
+        found.append(ran.steps[done.run_id])
+    assert [sorted(f, key=lambda s: s[1] or 0) for f in found] == [
+        [("stock", 1), ("schedule_task", 2)]
+    ] * 2  # numbered in the model's order, as with the middleware (test_step_numbers)
 
 
 async def test_a_part_the_run_is_without_is_neither_offered_nor_run(harness: Harness) -> None:
