@@ -38,7 +38,15 @@ model (a function).
 from __future__ import annotations
 
 import contextlib
-from collections.abc import AsyncIterator, Callable, Collection, Iterable, Mapping, Sequence
+from collections.abc import (
+    AsyncIterator,
+    Awaitable,
+    Callable,
+    Collection,
+    Iterable,
+    Mapping,
+    Sequence,
+)
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, ClassVar, Final, Literal, Protocol
@@ -128,6 +136,18 @@ class Output:
     """The last item of a stream: what ``invoke`` returns."""
 
     value: Any
+
+
+@dataclass(frozen=True, slots=True)
+class Left:
+    """A file the run's framework left for its user in a sandbox of its own, one the harness
+    did not make (``Adapter.outputs``): its name and size, what reads it, and what takes it
+    from there once it is kept (``None``: nothing to take, the sandbox gone)."""
+
+    name: str
+    size: int
+    read: Callable[[], Awaitable[bytes]]
+    taken: Callable[[], Awaitable[None]] | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -222,6 +242,9 @@ class Keeps:
 
     def binds(self, target: Any, names: Collection[str]) -> bool:
         return False  # no tools fixed in the target that the harness reads
+
+    async def outputs(self, runtime: Runtime) -> list[Left]:
+        return []  # no sandbox of the framework's own whose files the harness reads
 
 
 class Adapter(Protocol):
@@ -350,6 +373,12 @@ class Adapter(Protocol):
         """The folder on this machine the framework works and writes in (``options``: the run's
         framework options), whose ``outputs/`` is the user's (``sandbox.delivered``); ``None``
         for a framework with no such folder."""
+        ...
+
+    async def outputs(self, runtime: Runtime) -> list[Left]:
+        """The files ``runtime``'s run left directly in ``outputs/`` of a sandbox its framework
+        made itself (an OpenAI ``SandboxAgent``'s), for its user (``sandbox.delivered``): read
+        when the run has succeeded."""
         ...
 
     def code(self, target: Any, options: Mapping[str, Any]) -> Code:

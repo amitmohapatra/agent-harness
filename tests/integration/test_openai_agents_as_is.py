@@ -7,7 +7,7 @@ import asyncio
 import json
 import logging
 from pathlib import Path
-from typing import Any, cast
+from typing import Any, Final, cast
 
 import pytest
 from agents import (
@@ -33,8 +33,8 @@ from tests.support.chat_model import own_words
 from tests.support.memory import FakeMemoryService
 from tests.support.openai_model import ScriptedModel
 from tests.support.planned import PlannedModel
-from trellis import Harness
-from trellis.contracts import ConfigurationError, RunEventType, RunStatus
+from trellis import Harness, Settings
+from trellis.contracts import ConfigurationError, RunEventType, RunOutcome, RunStatus
 from trellis.harness import adapters
 from trellis.harness.adapters.openai_agents import (
     OpenAIAgentsAdapter,
@@ -44,6 +44,7 @@ from trellis.harness.adapters.openai_agents import (
 )
 from trellis.harness.gateways import Bifrost
 from trellis.harness.governance.catalog import Rule
+from trellis.harness.sandbox import DELIVERED
 from trellis.harness.tools import bridge
 
 GOLDEN = Path(__file__).parent / "golden"
@@ -600,6 +601,201 @@ async def test_a_sandbox_shell_asks_where_the_administrator_said_so(
             result.interrupt.interrupt_id, "approve", reviewer="u", remember="run"
         )
     assert result.status is RunStatus.SUCCESS and asked >= asks
+
+
+# --------------------------------------------------------------------------- sandbox outputs
+#: What a sandbox agent's command leaves: a file for the user, and one beside it.
+WRITES_OUTPUTS: Final = "mkdir -p outputs && echo 42 > outputs/report.csv && echo x > beside.txt"
+
+
+def boxed(model: ScriptedModel, *more: Any, **sandbox: Any) -> tuple[Any, RunConfig]:
+    """A ``SandboxAgent`` with the SDK's shell (and ``more`` capabilities), and the run config
+    giving it a sandbox: one the SDK makes for each run on this machine, unless ``sandbox``
+    says otherwise."""
+    from agents.sandbox import SandboxAgent, SandboxRunConfig
+    from agents.sandbox.capabilities import Shell
+    from agents.sandbox.sandboxes.unix_local import UnixLocalSandboxClient
+
+    capabilities = [Shell(), *more]
+    target = SandboxAgent(name="box", instructions="Work.", model=model, capabilities=capabilities)
+    given = sandbox or {"client": UnixLocalSandboxClient()}
+    return target, RunConfig(sandbox=SandboxRunConfig(**given))
+
+
+def storing(tmp_path: Path) -> Harness:
+    """A harness allowing commands on this machine, with a file store of the test's own."""
+    store = (tmp_path / "files").as_uri()
+    return Harness(config=Settings(host_execution="allow", files_url=store))
+
+
+async def kept_names(harness: Harness) -> list[str]:
+    return sorted(name for _, name, _ in await harness.files.files(""))
+
+
+async def test_a_file_a_sandbox_agent_writes_in_outputs_is_given_to_its_user(
+    tmp_path: Path,
+) -> None:
+    """A file the SDK's shell writes directly in ``outputs/`` of the sandbox's working
+    directory is kept for the run's user, as every sandbox's is: read before the SDK deletes
+    the sandbox it made for the run (the session's pre-stop hook, the SDK's own seam, where its
+    ``Memory`` flushes). One written beside it is not. The model is told so after the shell's
+    own words, as a library's shell is (``sandbox.DELIVERED``) — once, however many of its
+    capabilities the SDK binds to the sandbox."""
+    from agents.sandbox.capabilities import Filesystem
+
+    model = ScriptedModel([("exec_command", {"cmd": WRITES_OUTPUTS}), "done"])
+    target, config = boxed(model, Filesystem())
+    async with storing(tmp_path) as h:
+        agent = h.wrap(target, id="outputs", framework_options={"run_config": config})
+        result = await agent.run("go", user="u")
+        assert result.status is RunStatus.SUCCESS, result.error
+        [(folder, name, _)] = await h.files.files("")
+        assert name == "report.csv" and folder.endswith(f"/{result.run_id}")
+        assert await h.files.read(folder, name) == b"42\n"
+    assert str(model.system[0]).count(DELIVERED) == 1
+
+
+async def test_a_kept_sandbox_sessions_outputs_are_given_once(tmp_path: Path) -> None:
+    """A sandbox session the app keeps for its conversation outlives the run (the SDK does not
+    stop it, nor run its pre-stop hooks): its ``outputs/`` are read when the run ends and taken
+    from it, so the conversation's next run does not give them again."""
+    from agents.sandbox.sandboxes.unix_local import UnixLocalSandboxClient
+
+    client = UnixLocalSandboxClient()
+    session = await client.create()
+    await session.start()
+    model = ScriptedModel([("exec_command", {"cmd": WRITES_OUTPUTS}), "done", "nothing new"])
+    target, config = boxed(model, session=session)
+    try:
+        async with storing(tmp_path) as h:
+            agent = h.wrap(target, id="kept")
+            options = {"run_config": config}
+            first = await agent.run("go", user="u", framework_options=options)
+            second = await agent.run("again", user="u", framework_options=options)
+            assert first.status is second.status is RunStatus.SUCCESS
+            assert await kept_names(h) == ["report.csv"]  # once, by the first run
+        assert [e.path for e in await session.ls("outputs")] == []
+        assert [e.path.rsplit("/", 1)[-1] for e in await session.ls(".")].count("beside.txt") == 1
+    finally:
+        await session.shutdown()
+        await client.delete(session)
+
+
+async def test_a_kept_sandbox_sessions_output_that_cannot_be_taken_is_said(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """An output kept for the user that cannot be taken from the app's session is said in a
+    warning; the run succeeds."""
+    from agents.sandbox.sandboxes.unix_local import UnixLocalSandboxClient
+
+    client = UnixLocalSandboxClient()
+    session = await client.create()
+    await session.start()
+
+    async def stuck(self: Any, path: Any, **_: Any) -> None:
+        raise OSError("read-only")
+
+    monkeypatch.setattr(type(session), "rm", stuck)
+    model = ScriptedModel([("exec_command", {"cmd": WRITES_OUTPUTS}), "done"])
+    target, config = boxed(model, session=session)
+    try:
+        async with storing(tmp_path) as h:
+            agent = h.wrap(target, id="stuck")
+            events = [
+                e
+                async for e in agent.stream(
+                    "go", user="u", framework_options={"run_config": config}
+                )
+            ]
+            assert events[-1].outcome is RunOutcome.SUCCESS
+            assert await kept_names(h) == ["report.csv"]
+    finally:
+        await session.shutdown()
+        await client.delete(session)
+    warned = [e.data["message"] for e in events if e.data.get("code") == "sandbox"]
+    assert warned == ["outputs/report.csv was kept but left in the sandbox: read-only"]
+
+
+async def test_a_paused_sandbox_agent_gives_its_outputs_once_it_succeeds(tmp_path: Path) -> None:
+    """The SDK stops the sandbox it made at a pause, and runs its pre-stop hooks then too: what
+    its ``outputs/`` held is not the user's until the run succeeds — then once, with what was
+    written after the pause (the SDK made the sandbox again from its snapshot)."""
+    model = ScriptedModel(
+        [
+            ("exec_command", {"cmd": "mkdir -p outputs && echo 1 > outputs/a.txt"}),
+            ("exec_command", {"cmd": "echo 2 > outputs/b.txt"}),
+            "done",
+        ]
+    )
+    target, config = boxed(model)
+    async with declaring(storing(tmp_path), exec_command="irreversible") as h:
+        agent = h.wrap(target, id="paused", framework_options={"run_config": config})
+        result = await agent.run("go", user="u")
+        while result.interrupt is not None:
+            assert await kept_names(h) == []  # nothing given while the run waits
+            result = await agent.resume(result.interrupt.interrupt_id, "approve", reviewer="u")
+        assert result.status is RunStatus.SUCCESS, result.error
+        assert await kept_names(h) == ["a.txt", "b.txt"]
+
+
+async def test_a_sandbox_agents_output_that_cannot_be_kept_is_said(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """An output past what is kept is left, said in a warning, as any sandbox's is."""
+    from trellis.harness import sandbox as sandboxes
+
+    monkeypatch.setattr(sandboxes, "OUTPUT_MAX_BYTES", 5)
+    script = "mkdir -p outputs && echo 123456789 > outputs/big.txt"
+    model = ScriptedModel([("exec_command", {"cmd": script}), "done"])
+    target, config = boxed(model)
+    async with storing(tmp_path) as h:
+        agent = h.wrap(target, id="big", framework_options={"run_config": config})
+        events = [e async for e in agent.stream("go", user="u")]
+        assert events[-1].outcome is RunOutcome.SUCCESS
+        assert await kept_names(h) == []
+    warned = [e.data["message"] for e in events if e.data.get("code") == "sandbox"]
+    assert warned == ["the output big.txt was not kept: 10 bytes, past the 5 kept"]
+
+
+@pytest.mark.parametrize(
+    ("failing", "said"),
+    [
+        ("read_bounded", "the output report.csv was not kept: the disk is gone"),
+        ("ls", "the sandbox's outputs/ was not read: the disk is gone"),
+    ],
+    ids=["file", "folder"],
+)
+async def test_a_sandbox_agents_outputs_that_cannot_be_read_are_said_and_its_sandbox_stops(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, failing: str, said: str
+) -> None:
+    """An output the sandbox cannot read, or its ``outputs/`` it cannot list, is said in a
+    warning, and the SDK still stops and deletes its sandbox (a pre-stop hook that raised
+    would leave it running): the run succeeds."""
+    from agents.sandbox.sandboxes.unix_local import UnixLocalSandboxClient
+    from agents.sandbox.session.sandbox_session import SandboxSession
+
+    async def unreadable(self: Any, path: Any, **_: Any) -> bytes:
+        raise OSError("the disk is gone")
+
+    deleted: list[Any] = []
+    delete = UnixLocalSandboxClient.delete
+
+    async def deleting(self: Any, session: Any) -> Any:
+        deleted.append(session)
+        return await delete(self, session)
+
+    monkeypatch.setattr(SandboxSession, failing, unreadable)  # the session the SDK binds
+    monkeypatch.setattr(UnixLocalSandboxClient, "delete", deleting)
+    model = ScriptedModel([("exec_command", {"cmd": WRITES_OUTPUTS}), "done"])
+    target, config = boxed(model)
+    async with storing(tmp_path) as h:
+        agent = h.wrap(target, id="unread", framework_options={"run_config": config})
+        events = [e async for e in agent.stream("go", user="u")]
+        assert events[-1].outcome is RunOutcome.SUCCESS
+        assert await kept_names(h) == []
+    warned = [e.data["message"] for e in events if e.data.get("code") == "sandbox"]
+    assert warned == [said]
+    assert len(deleted) == 1
 
 
 # --------------------------------------------------------------------------- pass-throughs

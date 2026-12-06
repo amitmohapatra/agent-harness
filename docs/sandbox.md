@@ -382,6 +382,19 @@ directly in that `outputs/` is kept, announced and served as above, then removed
 working folder share its `outputs/`: give each user's runs a folder of their own. A sandboxed
 Kimi run writes in its sandbox instead.
 
+An OpenAI `SandboxAgent` works in a sandbox the SDK makes itself (its client's: Docker,
+Unix-local, hosted), and its `outputs/` (in the run config's `cwd`, else the workspace's root) is
+the user's the same way. Its `Shell` capability's instructions end with "Only files you write
+directly in outputs/ are given to the user.", as a library's shell is told. The SDK deletes
+the sandbox it made for a run when the run ends or pauses (keeping its workspace in a snapshot
+to resume from), so the files are read just before, at the session's pre-stop hook (the SDK's
+own seam, where its `Memory` flushes); they are kept only when the run succeeds, once, with
+what was written after a pause. A sandbox session the app keeps for its conversation
+(`SandboxRunConfig(session=...)`, given per run) outlives the run: its `outputs/` are read when
+the run succeeds and taken from it, so the next run does not give them again. A file past the
+size kept, or one the sandbox cannot read, is left, said in a warning; the SDK still stops its
+sandbox.
+
 **A file the user names without a place is theirs too.** "Save it as `report.md`" is written
 in the working folder, and the user of a chat cannot reach that folder — nor can the
 conversation's next turn on another server, and a sandboxed run's folder goes with its

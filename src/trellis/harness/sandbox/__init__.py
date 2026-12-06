@@ -793,13 +793,19 @@ async def delivered(runtime: Runtime) -> None:
     on this machine (``Adapter.workdir``: Claude Code's, Kimi Code's), moved out of it so a
     later run does not give it again. A file that cannot be kept (its name, its size past
     :data:`OUTPUT_MAX_BYTES`, a link there: :func:`_written`) is left, said in a warning.
+    And each file directly in :data:`OUTPUTS` of a sandbox its framework made itself
+    (``Adapter.outputs``: an OpenAI ``SandboxAgent``'s), taken from it when it outlives the run.
     Then each file the framework's own file tools wrote by a bare name in the folder it works
     in — a file the user named without a place — that is not kept yet (:func:`_named`)."""
     source = _source(runtime.agent, runtime.added)
     box = await _its_box(runtime, source)
     boxed = (box, source.call_timeout) if box is not None and source is not None else None
     # the names its outputs/ hold: a file named beside one of them is left to it
-    given = await _box_outputs(runtime, boxed) + await _folder_outputs(runtime)
+    given = (
+        await _box_outputs(runtime, boxed)
+        + await _folder_outputs(runtime)
+        + await _framework_outputs(runtime)
+    )
     await _named(runtime, boxed, but=given)
 
 
@@ -843,9 +849,31 @@ async def _folder_outputs(runtime: Runtime) -> list[str]:
     async def read(name: str) -> bytes:
         return await asyncio.to_thread(_written, here / name)
 
+    async def moved(name: str) -> None:
+        await asyncio.to_thread((here / name).unlink)
+
     sized = [(f.lstat().st_size, f.name) for f in files]
-    await _kept(runtime, sized, read, agent.adapter.name, moved=lambda n: (here / n).unlink())
+    await _kept(runtime, sized, read, agent.adapter.name, moved=moved)
     return [name for _, name in sized]
+
+
+async def _framework_outputs(runtime: Runtime) -> list[str]:
+    """The files directly in :data:`OUTPUTS` of the sandbox the run's framework made itself
+    (``Adapter.outputs``), kept, and taken from a sandbox that outlives the run; their names."""
+    adapter = runtime.agent.adapter
+    left = {f.name: f for f in await adapter.outputs(runtime)}
+
+    async def read(name: str) -> bytes:
+        return await left[name].read()
+
+    async def taken(name: str) -> None:
+        take = left[name].taken
+        if take is not None:
+            await take()
+
+    sized = [(f.size, f.name) for f in left.values()]
+    await _kept(runtime, sized, read, adapter.name, moved=taken)
+    return list(left)
 
 
 async def _named(
@@ -918,7 +946,7 @@ async def _kept(
     read: Callable[[str], Awaitable[bytes]],
     source: str,
     *,
-    moved: Callable[[str], None] | None = None,
+    moved: Callable[[str], Awaitable[None]] | None = None,
 ) -> None:
     """Each of ``sized`` (its size and name) read and kept for the run's user, ``source`` what
     made it, then ``moved`` (taken from where it was), when given. One past
@@ -932,7 +960,7 @@ async def _kept(
             runtime.events.warning(EVENT, f"the output {name} was not kept: {exc}")
             continue
         if moved is not None:
-            moved(name)
+            await moved(name)
 
 
 def card_of(found: ExecResult, *, offline: bool) -> str:

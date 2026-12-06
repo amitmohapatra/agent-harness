@@ -59,10 +59,11 @@ import functools
 import inspect
 import json
 import logging
+import posixpath
 import types
 import weakref
 from collections.abc import AsyncIterator, Callable, Mapping, Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, ClassVar, Final, cast
 
@@ -70,6 +71,7 @@ from trellis.contracts import (
     ConfigurationError,
     InterruptDecision,
     InterruptResolution,
+    ToolError,
     ToolOutcome,
     ToolSpec,
     ToolStatus,
@@ -81,6 +83,7 @@ from trellis.harness.adapters.base import (
     HistoryIn,
     Invocation,
     Keeps,
+    Left,
     Narrowing,
     NativePause,
     Output,
@@ -407,6 +410,19 @@ class OpenAIAgentsAdapter(Keeps):
     def workdir(self, target: Any, options: Mapping[str, Any]) -> Path | None:
         return None  # no folder of its own: a sandbox's outputs/ are its outputs
 
+    async def outputs(self, runtime: Runtime) -> list[Left]:
+        """The files directly in ``outputs/`` of the sandboxes the run's ``SandboxAgent``\\ s
+        worked in (:func:`_watched`): what the SDK's own pre-stop hook read of each sandbox the
+        SDK made and deleted, and what a session the app keeps holds now, taken from it once
+        kept."""
+        left = _LEFT.pop(runtime, None)
+        if left is None:
+            return []
+        found = dict(left.staged)
+        for session in left.kept:
+            found.update({f.name: f for f in await _outputs_in(session, runtime, now=False)})
+        return list(found.values())
+
     async def native(self, target: Any) -> list[ToolSpec]:
         """The tools of every agent the run can reach (:func:`reachable`: ``target``, the agents
         it hands off to and the agents its agent tools run): their function and hosted tools,
@@ -716,8 +732,134 @@ def _governing(kind: type) -> type:
             _capability_served(self, sampling_params.get("model"), asked)
             return asked
 
+        def bind(self, session: Any) -> None:
+            super().bind(session)
+            runtime = current()
+            assert runtime is not None  # the SDK binds the run's sandbox inside the run
+            _watched(runtime, session)
+
+        async def instructions(self, manifest: Any) -> str | None:
+            own = await super().instructions(manifest)
+            if not issubclass(kind, Shell):
+                return own
+            # which of the files its commands write the user is given, as a library's shell
+            # is told after its own words (``sandbox.DELIVERED``)
+            from trellis.harness.sandbox import DELIVERED
+
+            return "\n".join(said for said in (own, DELIVERED) if said)
+
+    from agents.sandbox.capabilities.shell import Shell
+
     Governing.__name__ = Governing.__qualname__ = kind.__name__
     return Governing
+
+
+@dataclass
+class _Sessions:
+    """What one attempt of a run left in the sandbox sessions its ``SandboxAgent``\\ s were
+    bound to (:func:`_watched`)."""
+
+    #: every session watched, once each (several capabilities bind the same one)
+    watched: list[Any] = field(default_factory=list)
+    #: the files read from ``outputs/`` of the sessions the SDK made, at their pre-stop hook
+    staged: dict[str, Left] = field(default_factory=dict)
+    #: the sessions the app keeps, which outlive the run: read when it ends
+    kept: list[Any] = field(default_factory=list)
+
+
+#: Each attempt's sandbox sessions (:class:`_Sessions`), until its outputs are read.
+_LEFT: weakref.WeakKeyDictionary[Runtime, _Sessions] = weakref.WeakKeyDictionary()
+
+
+def _watched(runtime: Runtime, session: Any) -> None:
+    """``session``, a sandbox the SDK just bound a capability of ``runtime``'s run to, watched
+    for what its commands write in ``outputs/`` (``Adapter.outputs``): one the SDK made for the
+    run — and deletes when the run ends or pauses, its workspace kept in a snapshot to resume
+    from — read at its pre-stop hook (the SDK's seam to act before a session stops, where its
+    ``Memory`` flushes), the last read of each file winning; one the app keeps for its
+    conversation (``SandboxRunConfig(session=...)``), never stopped by the SDK, read once the
+    run succeeds."""
+    sessions = _LEFT.setdefault(runtime, _Sessions())
+    if any(seen is session for seen in sessions.watched):
+        return
+    sessions.watched.append(session)
+    given = _sandbox_of(runtime.framework_options.get("run_config"))
+    if given is not None and getattr(given, "session", None) is session:
+        sessions.kept.append(session)
+        return
+
+    async def staged() -> None:
+        found = await _outputs_in(session, runtime, now=True)
+        sessions.staged.update({f.name: f for f in found})
+
+    session.register_pre_stop_hook(staged)
+
+
+async def _outputs_in(session: Any, runtime: Runtime, *, now: bool) -> list[Left]:
+    """The files directly in ``outputs/`` of ``session``'s working directory (the run config's
+    ``cwd`` in its workspace): read ``now`` (the session is about to be deleted) or when they
+    are kept, and then taken from it (a session that outlives the run). Never raises — a
+    pre-stop hook that raised would leave the SDK's sandbox running: a listing that fails is
+    said in a warning (no ``outputs/`` is no file), a read that fails when its file is kept."""
+    from agents.sandbox.errors import ExecNonZeroError
+    from agents.sandbox.files import EntryKind
+
+    from trellis.harness import sandbox as boxes
+
+    given = _sandbox_of(runtime.framework_options.get("run_config"))
+    folder = posixpath.join(getattr(given, "cwd", None) or "", boxes.OUTPUTS)
+    try:
+        entries = await session.ls(folder)
+    except ExecNonZeroError:
+        return []  # no such folder: nothing written there
+    except Exception as exc:  # any failure of the SDK's sandbox is said
+        runtime.events.warning(boxes.EVENT, f"the sandbox's {folder}/ was not read: {exc}")
+        return []
+    found: list[Left] = []
+    for entry in (e for e in entries if e.kind is EntryKind.FILE):
+        path = posixpath.join(folder, posixpath.basename(entry.path))
+        read = functools.partial(_read_from, session, path)
+        if now:
+            read = functools.partial(_given, await _outcome(read))
+        taken = None if now else functools.partial(_taken_from, session, path, runtime)
+        found.append(Left(posixpath.basename(path), entry.size, read, taken))
+    return found
+
+
+async def _read_from(session: Any, path: str) -> bytes:
+    """The file at ``path`` in ``session``, at most the largest output kept; a failure is the
+    tools' (``sandbox._kept`` says it in a warning)."""
+    from trellis.harness import sandbox as boxes
+
+    try:
+        return bytes(await session.read_bounded(path, max_bytes=boxes.OUTPUT_MAX_BYTES))
+    except Exception as exc:  # any failure of the SDK's sandbox
+        raise ToolError(str(exc), source="tools") from exc
+
+
+async def _outcome(read: Callable[[], Any]) -> bytes | ToolError:
+    """What ``read`` reads, or how it failed: read before the sandbox is gone."""
+    try:
+        return await read()
+    except ToolError as exc:
+        return exc
+
+
+async def _given(outcome: bytes | ToolError) -> bytes:
+    if isinstance(outcome, ToolError):
+        raise outcome
+    return outcome
+
+
+async def _taken_from(session: Any, path: str, runtime: Runtime) -> None:
+    """The file at ``path`` taken from ``session``, the app's, once kept for the user: its
+    conversation's next run does not give it again — a failure said in a warning."""
+    from trellis.harness import sandbox as boxes
+
+    try:
+        await session.rm(path)
+    except Exception as exc:  # any failure of the SDK's sandbox is said
+        runtime.events.warning(boxes.EVENT, f"{path} was kept but left in the sandbox: {exc}")
 
 
 def _capability_served(capability: Any, model: Any, asked: Mapping[str, Any]) -> None:

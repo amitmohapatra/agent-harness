@@ -155,6 +155,9 @@ read; `apply_patch` writes files and asks, as their `Write` does. A risk the cat
 overrides each (`write`: the shell asks once a conversation; `irreversible`: at every
 command), and so does an `approve_when`. Only the SDK's own `Shell` capability's tools are the
 sandbox shell: a capability of your own whose tool has the same name says what it does itself.
+The files its commands write directly in `outputs/` are given to the user when the run succeeds,
+as every sandbox's are, and its `Shell` instructions say so
+([sandbox.md](../sandbox.md#files-for-the-user-outputs)).
 
 A sandbox is one conversation's. `SandboxRunConfig(client=...)` on `h.wrap` makes a sandbox per
 run. A live `SandboxRunConfig(session=...)` or a `session_state` on `h.wrap` would be one
