@@ -1091,8 +1091,38 @@ async def test_the_deep_agents_helper_has_the_runs_tools_and_its_step_limit() ->
     helper, answering = model.requests[1], model.requests[2]
     assert {"stock_level", "list_runs"} <= set(helper["tools"]) and "task" not in helper["tools"]
     assert answering.get("tool_choice") == "none"
-    skilled, _ = cx.target_of("m", "thread", None, 1, adapter="deepagents", skilled=True)
-    assert "task" in {t.name for t in graph_tools(skilled)}  # the named helper with the skills
+
+
+async def test_the_skilled_deep_agents_helper_reads_the_skills_one_way_only() -> None:
+    """Skilled, the named helper is given Deep Agents' skills as its default one is: listed in
+    its system prompt and read with ``read_file`` on the ``/skills/`` route, never offered the
+    harness's ``list_skills``/``load_skill`` beside them."""
+    from tests.support.chat_model import ScriptedChatModel
+    from tests.support.skills import SkillStore
+    from trellis.harness.skills import combine
+
+    store = SkillStore()
+    store.put("sql-review", "Check every JOIN.", description="Reviews SQL.")
+    model = ScriptedChatModel(
+        turns=[
+            ("task", {"description": "review the query", "subagent_type": "general-purpose"}),
+            ("read_file", {"file_path": "/skills/sql-review/SKILL.md", "limit": 1000}),
+            "reviewed",
+            "done",
+        ]
+    )
+    graph, _ = cx.target_of(model, "thread", None, 4, adapter="deepagents", skilled=True)
+    async with Harness(config=Settings()) as h:
+        agent = h.wrap(graph, id="deep", skills=combine(store))
+        done = await agent.run("review my SQL", user="u", thread="t")
+    assert done.answer == "done", done.error
+    assert "Reviews SQL." in str(model.seen[1][0].content)  # Deep Agents' listing, the helper's
+    helper = set(model.requests[1]["tools"])
+    assert "list_runs" in helper and not helper & {"list_skills", "load_skill"}
+    said = "\n".join(
+        str(m.content) for call in model.seen for m in call if type(m).__name__ == "ToolMessage"
+    )
+    assert "Check every JOIN." in said
 
 
 def test_the_long_set_truths_are_worked_from_the_tools_own_output() -> None:
