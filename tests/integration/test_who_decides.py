@@ -220,6 +220,37 @@ async def test_claude_sandbox_network_out_is_refused_until_the_catalog_allows_it
         assert asked.interrupt.tool_call.args == {"host": "example.com"}
 
 
+async def test_claude_sandbox_network_out_a_person_approves_connects_once_or_for_the_conversation(
+    tmp_path: Path,
+) -> None:
+    """Under an ``approve_when`` a person answers each connection's question: approved once,
+    the command connects there (Claude Code's question is not asked again at the resume) and
+    a connection to another host is asked about anew; approved for the conversation, the
+    tool's later connections connect unasked, whatever their host — as an approval covers a
+    tool's later calls (docs/governance.md: hosts a team opens go in ``allowedDomains``)."""
+    service = FakeMemoryService()
+    service.catalog[SANDBOX_NETWORK] = {"name": SANDBOX_NETWORK, "approve_when": "host != ''"}
+    steps = ({"network": "a.example"}, {"network": "b.example"})
+    async with Harness(config=Settings(), memory=service.client()) as h:
+        agent = h.wrap(claude(tmp_path / "once", *steps), id="once")
+        first = await agent.run("fetch", user="ada")
+        assert first.interrupt is not None and first.interrupt.tool_call is not None
+        assert first.interrupt.tool_call.args == {"host": "a.example"}
+        second = await agent.resume(first.interrupt.interrupt_id, "approve", reviewer="ada")
+        assert second.interrupt is not None and second.interrupt.tool_call is not None
+        assert second.interrupt.tool_call.args == {"host": "b.example"}  # a.example connected
+        done = await agent.resume(second.interrupt.interrupt_id, "approve", reviewer="ada")
+        assert done.status is RunStatus.SUCCESS and done.answer == "done: connected to b.example"
+
+        agent = h.wrap(claude(tmp_path / "run", *steps), id="conversation")
+        first = await agent.run("fetch", user="ada")
+        assert first.interrupt is not None
+        done = await agent.resume(
+            first.interrupt.interrupt_id, "approve", reviewer="ada", remember="run"
+        )
+        assert done.status is RunStatus.SUCCESS and done.answer == "done: connected to b.example"
+
+
 async def test_claude_sandbox_network_out_the_catalog_allows_is_refused_by_a_hook(
     tmp_path: Path,
 ) -> None:
