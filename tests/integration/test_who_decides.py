@@ -9,7 +9,7 @@ administrator's (``docs/governance.md#who-decides-what``).
 | ``Write``, ``Edit`` of any other file | the user, under the one rule: once, for this conversation, always |
 | the shell in the sandbox | nobody: it runs unasked, announced and recorded |
 | the shell on the host | runs as the framework runs it, unasked and announced, unless the administrator says ``TRELLIS_HOST_EXECUTION=deny`` |
-| the network out (``WebFetch``, ``WebSearch``; Kimi's ``FetchURL``, ``WebSearch``) | the administrator, in the tool catalog: refused until it gives the tool a risk or an ``approve_when`` |
+| the network out (``WebFetch``, ``WebSearch``; Kimi's ``FetchURL``, ``WebSearch``; a command in Claude Code's sandbox connecting to a host its settings do not name, ``SandboxNetworkAccess``) | the administrator, in the tool catalog: refused until it gives the tool a risk or an ``approve_when`` |
 | MCP servers, permission modes | the deployment: on ``h.wrap``, never a run's own ``framework_options`` |
 """
 
@@ -26,10 +26,11 @@ from claude_agent_sdk import ClaudeAgentOptions, PermissionResultAllow
 from tests.support.adapters import CLI
 from tests.support.memory import FakeMemoryService
 from tests.support.sandbox import FakeSandboxes
-from trellis import Harness, Settings, sandbox
-from trellis.contracts import ConfigurationError, RunEventType, RunStatus
+from trellis import Deny, Harness, Hooks, Settings, sandbox
+from trellis.contracts import ConfigurationError, RunEventType, RunStatus, ToolCall
 from trellis.harness.adapters.acp import KIMI, ACPAgent
-from trellis.harness.events import NOTICE
+from trellis.harness.adapters.claude import SANDBOX_NETWORK
+from trellis.harness.events import DECISION, NOTICE
 from trellis.harness.governance.decision import ALWAYS, CONVERSATION, DENY, ONCE
 
 FAKE_ACP = str(Path(__file__).resolve().parents[1] / "support" / "fake_acp_agent.py")
@@ -173,6 +174,73 @@ async def test_claude_network_out_is_refused_until_the_catalog_allows_it(
         asked = await h.wrap(claude(tmp_path, step), id="ruled").run("fetch", user="ada")
         assert asked.interrupt is not None and asked.interrupt.tool_call is not None, asked
         assert asked.interrupt.tool_call.tool == name
+
+
+def connections(events: list[Any]) -> list[tuple[str, str]]:
+    """The decisions on a sandboxed command's connections recorded on a run's stream: each one's
+    decision and host."""
+    return [
+        (e.data["decision"], e.data["host"])
+        for e in events
+        if e.data.get("name") == DECISION and e.data.get("tool") == SANDBOX_NETWORK
+    ]
+
+
+async def test_claude_sandbox_network_out_is_refused_until_the_catalog_allows_it(
+    tmp_path: Path,
+) -> None:
+    """A command in Claude Code's sandbox connecting to a host its settings do not name (their
+    ``network.allowedDomains``: the deployment's word) is the network out too: Claude Code asks
+    about ``SandboxNetworkAccess`` with the host alone, and the administrator's catalog decides,
+    never the run's user — refused with no word there, with no pause; a risk lets the command
+    connect unasked; an ``approve_when`` that holds asks, as the administrator's rule says. Each
+    decision is recorded on the run's stream, its host named."""
+    step = {"network": "example.com"}
+
+    async def streamed(h: Harness, name: str) -> list[Any]:
+        agent = h.wrap(claude(tmp_path, step), id=name)
+        return [e async for e in agent.stream("fetch", user="ada")]
+
+    async with Harness(config=Settings(), memory=False) as h:
+        events = await streamed(h, "off")
+    assert events[-1].error is None, events[-1].error
+    assert not [e for e in events if e.type is RunEventType.INTERRUPT]
+    assert connections(events) == [("REJECT", "example.com")]
+
+    service = FakeMemoryService()
+    async with Harness(config=Settings(), memory=service.client()) as h:
+        assert connections(await streamed(h, "unlisted")) == [("REJECT", "example.com")]
+        service.catalog[SANDBOX_NETWORK] = {"name": SANDBOX_NETWORK, "side_effects": "read"}
+        allowed = await h.wrap(claude(tmp_path, step), id="allowed").run("fetch", user="ada")
+        assert allowed.answer == "done: connected to example.com", allowed
+        service.catalog[SANDBOX_NETWORK] = {"name": SANDBOX_NETWORK, "approve_when": "host != ''"}
+        asked = await h.wrap(claude(tmp_path, step), id="ruled").run("fetch", user="ada")
+        assert asked.interrupt is not None and asked.interrupt.tool_call is not None, asked
+        assert asked.interrupt.tool_call.tool == SANDBOX_NETWORK
+        assert asked.interrupt.tool_call.args == {"host": "example.com"}
+
+
+async def test_claude_sandbox_network_out_the_catalog_allows_is_refused_by_a_hook(
+    tmp_path: Path,
+) -> None:
+    """With the catalog's word on it, a sandboxed command's connection is decided as any call:
+    a ``before_tool`` hook that refuses it is heeded — no tool call or hook of Claude Code's
+    came before the question — and the refusal recorded."""
+
+    class Offline(Hooks):
+        async def before_tool(self, call: ToolCall) -> Deny | None:
+            return Deny("no network here") if call.tool == SANDBOX_NETWORK else None
+
+    service = FakeMemoryService()
+    service.catalog[SANDBOX_NETWORK] = {"name": SANDBOX_NETWORK, "side_effects": "read"}
+    async with Harness(config=Settings(), memory=service.client()) as h:
+        target = claude(tmp_path, {"network": "example.com"})
+        agent = h.wrap(target, id="hooked", hooks=[Offline()])
+        events = [e async for e in agent.stream("fetch", user="ada")]
+    assert events[-1].error is None, events[-1].error
+    assert connections(events) == [("REJECT", "example.com")]
+    [refused] = [e for e in events if e.data.get("tool") == SANDBOX_NETWORK]
+    assert "no network here" in refused.data["reason"]
 
 
 async def test_claude_mcp_servers_and_permission_modes_are_the_deployments(

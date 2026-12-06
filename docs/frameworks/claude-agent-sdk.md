@@ -102,7 +102,8 @@ the user Claude Code would ask:
   announced and recorded — in Claude Code's sandbox when the team gave one, else on this
   machine as the service's user, without the harness's isolation — the deployment's, never the
   user's ([below](#who-decides-what)); `TRELLIS_HOST_EXECUTION=deny` switches it off. `WebFetch` and `WebSearch` are the tool catalog's
-  (below). Any other asks a person, who picks as for a harness tool: allow once, for this
+  (below), and so is a command in its sandbox connecting to a host the sandbox does not allow
+  (`SandboxNetworkAccess`). Any other asks a person, who picks as for a harness tool: allow once, for this
   conversation, always (with a memory service), deny — allow once or deny for an irreversible
   tool. What Claude Code would keep for its session ("don't ask again"), the run keeps: a tool
   allowed for the conversation or always is not asked about again there, in a query or a live
@@ -152,7 +153,10 @@ the user Claude Code would ask:
   network outside the deployment: the tool catalog alone decides them — refused (Claude reads
   why) until an administrator gives them a risk (`read`: they run unasked) or an
   `approve_when` there; with memory off there is no catalog, and they are refused. The harness
-  publishes them with no risk of its own, so the catalog's is the administrator's.
+  publishes them with no risk of its own, so the catalog's is the administrator's. So is
+  `SandboxNetworkAccess`, what Claude Code asks when a command in its sandbox connects to a host
+  outside the sandbox's `network.allowedDomains` (`{"host": ...}`, once for each connection):
+  refused until the catalog allows it, the command's connection failing.
   Your in-process server's tool is what its annotations say; any other tool (an MCP server's
   of yours the CLI reaches itself, a tool of a newer CLI's the harness has no word on) says
   nothing of what it does: a person approves its calls (and may allow it for the
@@ -260,6 +264,7 @@ The run's user decides only the actions taken in their name; the rest is the dep
 | its shell in its sandbox | the deployment | runs unasked, announced (`tool_notice`) and recorded |
 | its shell on the host (no sandbox, or one that lets a command out) | the deployment | runs as the service's user, **without the harness's isolation**, unasked and announced; `TRELLIS_HOST_EXECUTION=deny` refuses it at `h.wrap`. To isolate it, give Claude Code its own sandbox (below) |
 | `WebFetch`, `WebSearch` | the administrator, in the tool catalog | refused until the catalog gives the tool a risk or an `approve_when` |
+| a command in its sandbox connecting to a host outside the sandbox's `network.allowedDomains` (Claude Code asks with `SandboxNetworkAccess`, for each connection) | the administrator, in the tool catalog | refused (the command's connection fails; Claude reads why) until the catalog gives `SandboxNetworkAccess` a risk or an `approve_when` (its argument is `host`); a `before_tool` hook may refuse it still. Each answer is a `decision` event naming the host. Hosts in `allowedDomains` connect unasked |
 | MCP servers, `allowed_tools`, a `permission_mode` that lets calls through (`acceptEdits`, `bypassPermissions`, `dontAsk`, `auto`), the CLI's own flags (`extra_args`), its `settings` | the deployment | on the options you wrap or `h.wrap(framework_options=)`; a run's own `framework_options` that change them are refused (`default` and `plan` it may choose) |
 
 ## Where sandbox, skills and hooks go

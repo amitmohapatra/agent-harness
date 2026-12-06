@@ -22,7 +22,10 @@ are called before every tool call, before any permission rule: ``allow`` runs it
 ``can_use_tool`` whatever the rules (with their ``updatedInput``); with no decision the
 permission rules go on (``--allowedTools``, then ``can_use_tool``). After a call that ran, the
 ``PostToolUse`` hooks are called with its result, or the ``PostToolUseFailure`` hooks with its
-error (``{"builtin": ..., "fails": "why"}`` scripts a built-in that fails). ``{"stall":
+error (``{"builtin": ..., "fails": "why"}`` scripts a built-in that fails). ``{"network":
+"<host>"}`` is a command in Claude Code's sandbox connecting to a host its settings do not
+name: ``can_use_tool`` is asked about ``SandboxNetworkAccess`` alone, no call or hook before
+it (:meth:`Cli.network`). ``{"stall":
 seconds}`` is a step on which the "model" sends nothing for that long (then goes on). A call's
 ``"again": {...}`` is the arguments the "model" makes it with when a resumed session has it
 make that call again (a real model rarely repeats a call word for word). ``{"calls": [...]}``
@@ -157,6 +160,9 @@ PAUSED_PROMPT = "This task was paused"
 #: The tool the "model" hands a structured answer to (``--json-schema``): the CLI runs it
 #: without asking, and the turn's result carries what it was given (``structured_output``).
 STRUCTURED = "StructuredOutput"
+#: What Claude Code's sandbox asks about a command's connection to a host its settings do not
+#: name (:meth:`Cli.network`).
+NETWORK = "SandboxNetworkAccess"
 #: The slash command that compacts the conversation (its ``PreCompact`` hooks run).
 COMPACT = "/compact"
 #: The tools ``--permission-mode acceptEdits`` lets run without asking.
@@ -1166,9 +1172,46 @@ class Cli:
             return None, answer, completed, interrupted, inner
         if "calls" in item:  # several calls in one reply
             read, completed, interrupted = self.batch(session, step, item["calls"])
+        elif "network" in item:  # a sandboxed command connecting to a host
+            read, completed, interrupted = self.network(item["network"])
         else:
             read, completed, interrupted = self.tool(session, step, item)
         return None, read, completed, interrupted, 0
+
+    def network(self, host: str) -> tuple[str, bool, bool]:
+        """A command in Claude Code's sandbox connecting to ``host``, one the sandbox's settings
+        do not name (``network.allowedDomains``): the bundled CLI (2.1.325) asks
+        ``can_use_tool`` about ``SandboxNetworkAccess`` with the host alone — no tool call of
+        its own, no hook — offering to allow the host for the session, and the command connects
+        or not. What the command read, whether it connected, and whether the answer stopped the
+        turn (a refusal that does not is done all the same, as a denied call is)."""
+        rule = {"toolName": "WebFetch", "ruleContent": f"domain:{host}"}
+        answered = self.control(
+            {
+                "subtype": "can_use_tool",
+                "tool_name": NETWORK,
+                "display_name": NETWORK,
+                "input": {"host": host},
+                "permission_suggestions": [
+                    {
+                        "type": "addRules",
+                        "rules": [rule],
+                        "behavior": "allow",
+                        "destination": "session",
+                    }
+                ],
+                "tool_use_id": str(uuid.uuid4()),
+                "description": f"Allow network connection to {host}?",
+            }
+        )
+        record = os.environ.get("FAKE_CLAUDE_RECORD")
+        if record:  # what the SDK answered, as the CLI reads it
+            appended(f"{record}.permissions", {"tool": NETWORK, "answer": answered})
+        if answered.get("behavior") == "allow":
+            return f"connected to {host}", True, False
+        stops = answered.get("message") == WAITING or bool(answered.get("interrupt"))
+        self.denied = not stops
+        return f"could not connect to {host}", False, stops
 
     def batch(self, session: str, step: int, calls: list[dict[str, Any]]) -> tuple[str, bool, bool]:
         """Several tool calls in one reply (``{"calls": [...]}``), then each in turn: every

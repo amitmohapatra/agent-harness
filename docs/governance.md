@@ -35,7 +35,7 @@ tool records, and traced.
 | `Write`, `Edit` of any other file | the user | the one rule: allow once, for this conversation, always (with memory), deny |
 | the shell (`Bash`) in the sandbox | the deployment | runs unasked, announced and recorded: the framework's own permission question is not the user's |
 | the shell on the host | the administrator | runs as Claude Code or Kimi runs it — as the service's user, without the harness's isolation — unasked and announced; `TRELLIS_HOST_EXECUTION=deny` switches it off ([below](#commands-on-the-host)) |
-| the network out: Claude's `WebFetch`, `WebSearch`; Kimi's `FetchURL`, `WebSearch` | the administrator, in the catalog | **refused by default**: until the catalog gives the tool a risk (`read`: runs unasked) or an `approve_when` (asks when it holds); with memory off there is no catalog, and they are refused |
+| the network out: Claude's `WebFetch`, `WebSearch`, and a command in Claude Code's sandbox connecting to a host outside the sandbox's `network.allowedDomains` (`SandboxNetworkAccess`, asked for each connection); Kimi's `FetchURL`, `WebSearch` | the administrator, in the catalog | **refused by default**: until the catalog gives the tool a risk (`read`: runs unasked) or an `approve_when` (asks when it holds); with memory off there is no catalog, and they are refused |
 | an MCP server's tool | the administrator chooses the servers; the user the actions in their name | the one rule, by what the tool says ([below](#one-rule-every-adapter-and-every-way-a-tool-arrives)) |
 
 The network is closed by default because a fetch can carry what the run read to any host, and a

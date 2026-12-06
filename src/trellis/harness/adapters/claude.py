@@ -293,6 +293,14 @@ PLAN_WAITS: Final = (
 #: risk or an ``approve_when``), never a question to the run's user; published with no risk of
 #: the harness's, so the catalog's is an administrator's.
 CLAUDE_NETWORK: Final = frozenset({"WebFetch", "WebSearch"})
+#: What Claude Code's sandbox asks about a command's connection to a host its settings do not
+#: name (its ``network.allowedDomains``, the deployment's word): the network out too, the tool
+#: catalog's (``tools.bridge.outbound``: refused until an administrator gives it a risk or an
+#: ``approve_when``, which then decide it as governance decides any call), never a question to
+#: the run's user (:func:`_connecting`). Claude Code asks with the host alone, no call of a tool
+#: before it and no hook, so each decision is recorded on the run's stream (a ``decision`` event
+#: naming the host).
+SANDBOX_NETWORK: Final = "SandboxNetworkAccess"
 #: Claude Code's question to its user, asked as the run's (:func:`_answered`); disallowed in a
 #: run nobody is known to read (``Runtime.attended``: :func:`_disallowed`), which never waits on
 #: a question.
@@ -2127,12 +2135,9 @@ def _asked(own: Any, steps: Steps, shell: Shell, deployed: bool) -> Any:
         if verdict is not None:
             pass
         elif name == QUESTION_TOOL:
-            try:
-                verdict = PermissionResultAllow(updated_input=await _answered(runtime, args))
-            except Paused:  # the run pauses: Claude stops here, and the resume goes on
-                verdict = PermissionResultDeny(message=WAITING, interrupt=True)
-            except ToolError as exc:  # a call that cannot be asked: Claude reads why
-                verdict = PermissionResultDeny(message=exc.message)
+            verdict = await _question(runtime, args)
+        elif name == SANDBOX_NETWORK:  # the network out: the administrator's, not the user's
+            verdict = await _connecting(runtime, spec, args, this)
         elif (
             steps.carries(getattr(context, "tool_use_id", None))
             # a harness tool: the hook decided it (in plan mode too, where the CLI still
@@ -2170,6 +2175,46 @@ def _asked(own: Any, steps: Steps, shell: Shell, deployed: bool) -> Any:
         return verdict
 
     return can_use_tool
+
+
+async def _question(runtime: Runtime, args: dict[str, Any]) -> Any:
+    """Claude's question to its user, the run's (:func:`_answered`): let through with the
+    person's answers; a pause stops Claude here, and the resume goes on; a question that cannot
+    be asked is refused, Claude reading why."""
+    from claude_agent_sdk import PermissionResultAllow, PermissionResultDeny
+
+    try:
+        return PermissionResultAllow(updated_input=await _answered(runtime, args))
+    except Paused:
+        return PermissionResultDeny(message=WAITING, interrupt=True)
+    except ToolError as exc:
+        return PermissionResultDeny(message=exc.message)
+
+
+async def _connecting(runtime: Runtime, spec: ToolSpec, args: dict[str, Any], call_id: str) -> Any:
+    """Claude Code's sandbox asking whether a command may connect to a host
+    (:data:`SANDBOX_NETWORK`): refused with no word of the tool catalog's (``bridge.outbound``),
+    else decided as the run decides a call — its ``before_tool`` hooks, then governance by the
+    catalog's risk or rule, a person when that rule asks — never Claude Code's own question to
+    its user. Each decision is recorded (a ``decision`` event naming the host); a pause stops
+    Claude here, and the resume asks again."""
+    from claude_agent_sdk import PermissionResultAllow, PermissionResultDeny
+
+    from trellis.harness.events import DECISION
+
+    host = args.get("host")
+    refused = await bridge.outbound(spec)
+    if refused is None:
+        try:
+            decided = await bridge.permitted(spec, args, call_id=call_id, kept=True)
+        except Paused:  # a person is asked, as the catalog's rule says
+            return PermissionResultDeny(message=WAITING, interrupt=True)
+        if not isinstance(decided, ToolOutcome):
+            runtime.events.custom(DECISION, tool=spec.name, decision="APPROVE", host=host)
+            return PermissionResultAllow(updated_input=decided.args)
+        refused = str(decided.output)
+    runtime.events.custom(DECISION, tool=spec.name, decision="REJECT", host=host, reason=refused)
+    return PermissionResultDeny(message=refused)
 
 
 async def _answered(runtime: Runtime, args: dict[str, Any]) -> dict[str, Any]:
