@@ -57,11 +57,17 @@ characters a skill: some 4,000 characters for 300 skills, 16,000 for 1,000, 90,0
 Claude Code and Kimi Code list every skill their own way, however many: the harness writes
 each one into Claude's plugin or Kimi's skills folder and adds nothing beside them (no cut, no
 ranking, no `list_skills` or `load_skill`), so a run is what the CLI alone does with that many.
-Measured with a scripted model: Claude Code lists 300 with what each is for, and at 2,000 keeps
-every name and drops the descriptions (a budget of its own: some 75,000 characters at 2,000,
-159,000 at 5,000); Kimi Code lists every one with what it is for, some 211,000 characters at
-2,000 and 428,000 (about 110,000 tokens) at 5,000. Either loads any of them with its `Skill`
-tool, the last one too. A Deep Agent's route and an OpenAI `SandboxAgent`'s `Skills` list the
+Claude Code (2.1.325) keeps its listing within 1% of the model's context window, in characters
+(8,000 for a 200,000-token window); past that it lists the last skills of its alphabetical
+order by name only. At 300 skills on Haiku 96 of 310 lost their descriptions (63 with the same
+skills in Claude Code's own skills folder, no harness: the plugin's `trellis:` prefix takes
+part of the budget), and a run read the skill a question needed far less often: 48 of 73
+cases passed, against 70 with the harness's ranked part and `load_skill` (one round each).
+Claude Code's own settings raise the budget: `skillListingBudgetFraction` in its settings
+(0.05 kept every description at 300) or `SLASH_COMMAND_TOOL_CHAR_BUDGET`. Kimi Code lists every
+one with what it is for, some 211,000 characters at 2,000 and 428,000 (about 110,000 tokens)
+at 5,000, and scored as with the harness's split at 300 (52 and 54 of 57 cases). Either loads
+any of them with its `Skill` tool, the last one too. A Deep Agent's route and an OpenAI `SandboxAgent`'s `Skills` list the
 listing's subset, and the run is told the others' names, with the run's context as its
 framework takes it (a Deep Agent built with `deep_agent()` after its instructions): a Deep
 Agent reads one at `/skills/<name>/SKILL.md` with its own `read_file`, given no skill tool of

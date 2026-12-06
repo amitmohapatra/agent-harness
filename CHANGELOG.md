@@ -22,12 +22,16 @@ ranked listing stays. A test with `middleware()` fails without the change.
 
 With many skills (past 8,000 characters of listing), the harness wrote only the ones the
 question was about into Claude's plugin or Kimi's skills folder, added `list_skills` and
-`load_skill` beside them and named the rest in the run's context. Neither CLI needs that:
-each lists every skill it is given itself (Claude Code keeps every name and drops the
-descriptions past a budget of its own; Kimi Code keeps every description) and loads any one
-with its `Skill` tool. The harness now writes every skill there and adds nothing: a run is
-what the CLI alone does with those skills, so the two can be compared with `ReAct`, where
-`list_skills` and `load_skill` are the harness's. A Deep Agent's route and an OpenAI
+`load_skill` beside them and named the rest in the run's context. Each CLI lists every skill
+it is given itself and loads any one with its `Skill` tool, so the harness now writes every
+skill there and adds nothing: a run is what the CLI alone does with those skills, so the two
+can be compared with `ReAct`, where `list_skills` and `load_skill` are the harness's. What
+that costs, measured with Haiku at 300 skills (one round each): Kimi Code keeps every
+description and scored as with the split (52 and 54 of 57 cases); Claude Code keeps its
+listing within 1% of the model's window (8,000 characters at 200,000 tokens) and lists the
+last skills of its alphabetical order by name only, the same without the harness, and passed
+48 of 73 cases against 70 with the split. Its own `skillListingBudgetFraction` setting (or
+`SLASH_COMMAND_TOOL_CHAR_BUDGET`) raises that budget. A Deep Agent's route and an OpenAI
 `SandboxAgent`'s `Skills` still list the ranked subset and point to the rest. Adapters say
 which way theirs goes (`lists_every_skill`). The tests for 300 skills on Claude and Kimi fail
 without the change; the Kimi one has Kimi load the last skill.
