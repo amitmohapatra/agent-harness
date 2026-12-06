@@ -2506,7 +2506,9 @@ def with_question(request: ModelRequest[Any], skills: str | None = None) -> Mode
     the history too (:func:`history_marked`). The run's skills listing (``skills``:
     ``Runtime.skills_said``) is not moved with it: it is said after the instructions
     (:func:`_skills_after`), and a context that held nothing else leaves the question as the
-    user asked it."""
+    user asked it. A question this call's request sends with the note already (a handler before
+    this one sent it: ``ModelHooks`` in a graph the harness runs a copy of, :func:`_narrow` after
+    it) is sent it once (:func:`_sent_with_note`)."""
     messages = list(request.messages)
     at = next(
         (
@@ -2530,6 +2532,9 @@ def with_question(request: ModelRequest[Any], skills: str | None = None) -> Mode
     if asked is None:
         return request
     question = messages[asked]
+    if _sent_with_note(question, request.state):
+        del messages[at]
+        return request.override(messages=messages)
     # the freshness note of a replayed window after the question, as a thread the framework
     # keeps is told it (:func:`_stale_noted`), not in the context before it
     context, note = snapshots.parted(messages[at].text)
@@ -2545,6 +2550,22 @@ def with_question(request: ModelRequest[Any], skills: str | None = None) -> Mode
     ]
     messages[asked - 1] = question.model_copy(update={"content": told})
     return request.override(messages=messages)
+
+
+#: How a question sent with the run's note begins (:func:`with_question`).
+_NOTE_HEAD: Final = ASKED_WITH.partition("{context}")[0]
+
+
+def _sent_with_note(question: BaseMessage, state: Mapping[str, Any]) -> bool:
+    """Whether this model call's copy of ``question`` begins with the run's note, which the
+    question the graph keeps (``state``) does not: a handler before this one sent the note with
+    it (:func:`with_question`)."""
+    parts = question.content if isinstance(question.content, list) else []
+    first = parts[0] if parts else None
+    if not (isinstance(first, dict) and str(first.get("text", "")).startswith(_NOTE_HEAD)):
+        return False
+    kept = next((m for m in state.get("messages", []) if m.id == question.id), None)
+    return kept is not None and kept.content != question.content
 
 
 def history_marked(request: ModelRequest[Any]) -> ModelRequest[Any]:

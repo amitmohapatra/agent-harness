@@ -5,6 +5,19 @@ tested with are in [docs/versioning.md](docs/versioning.md).
 
 ## 0.7.0 — any provider: one route strategy, an auth strategy, a model's profile (unreleased)
 
+### Fixed: the per-turn note is sent with each model call, once, and never kept in a graph's checkpoint
+
+A `create_agent` or Deep Agents graph whose model calls the harness makes (`ReAct`,
+`middleware()`, a graph wrapped without it) was given the run's note (memory's context, or with
+memory off what the harness says of the conversation) in its input, where its checkpointer kept
+it as one more system message each turn. The note is now sent with each model call, before the
+question, and the checkpoint holds the conversation as the graph keeps it alone; a note an older
+checkpoint kept is left out, never sent. A graph built with `ModelHooks` and no other middleware
+of the harness's, wrapped as it is, was sent the note twice in each call (by `ModelHooks`, and by
+the copy the harness runs in the graph's place); it is sent once. A graph built by hand still
+gets the note in its input. `test_native_langgraph.py` compares the checkpoint with the graph's
+alone; `test_a_graph_with_model_hooks_alone_is_sent_the_note_once` fails without the second fix.
+
 ### Fixed: a graph's own tools keep their order; the harness's follow them by name
 
 `HarnessTools` (`middleware()`, `ReAct`) sorted a run's first model call's tools by name, the

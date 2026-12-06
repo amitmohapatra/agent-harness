@@ -248,3 +248,29 @@ async def test_the_warning_says_whether_it_is_offered_the_harness_tools(
     [offered], [none] = said["tooled-said"], said["plain-said"]
     assert "the run's harness tools offered after its own" in offered
     assert "no harness tool offered (it has no tool node to run one)" in none
+
+
+@pytest.mark.usefixtures("attended")
+@pytest.mark.parametrize("kind", KINDS)
+async def test_a_graph_with_model_hooks_alone_is_sent_the_note_once(
+    harness: Harness, kind: str
+) -> None:
+    """A graph built with ``ModelHooks`` and no other middleware of the harness's is sent the
+    run's note once with each model call, before its question: ``ModelHooks`` and the copy the
+    harness runs in the graph's place both send it with the question, and only the first does."""
+    from langchain_core.messages import HumanMessage
+
+    from trellis.harness.history import ASKED_WITH
+    from trellis.harness.middleware import ModelHooks
+
+    tag = ASKED_WITH.partition("\n")[0]
+    model = ScriptedChatModel(turns=[("stock", {"sku": "a"}), "7 of a."])
+    agent = harness.wrap(built(kind, model, given=[ModelHooks()]), id="hooked")
+    done = await agent.run("stock of a?", user="ada", thread="t1")
+    assert done.status is RunStatus.SUCCESS, done.error
+    assert len(model.seen) == 2
+    for request in model.seen:
+        [asked] = [m for m in request if isinstance(m, HumanMessage)][-1:]
+        parts = asked.content if isinstance(asked.content, list) else []
+        texts = [str(p.get("text", "")) for p in parts if isinstance(p, dict)]
+        assert len([t for t in texts if t.startswith(tag)]) == 1, texts
