@@ -227,9 +227,11 @@ two expected failures are what step 1 fixes.
 
 * A copy of each agent reachable through handoffs and agent tools, its own tools, MCP servers
   and capabilities governed (a `handoff()` kept with its name and input filter); the harness's
-  tools after the first agent's own: `shell` (the SDK's own `ShellTool`, where the agent has no
-  shell), the scheduling tools and `list_runs` (the SDK has none) — **fix**: on every agent's
-  copy.
+  tools after the first agent's own: `shell` (the SDK's own `ShellTool`, where no agent the run
+  reaches has a shell), the scheduling tools and `list_runs` (the SDK has none). The same
+  harness tools after the own tools of every agent a handoff leads to (it answers in the first
+  one's place), not the tools given the first agent; an agent tool's agent is given the memory
+  tools only. An agent's own tool of the same name wins.
 * `hooks`: the harness's `RunHooks` (governance, the journal), around yours.
 * `run_config`: yours, with `RunConfig.call_model_input_filter` after yours (the date after the
   instructions, a steered message, and with your own session the per-turn note after them) and
@@ -238,9 +240,9 @@ two expected failures are what step 1 fixes.
 * `session`: yours as each conversation's own (its class and storage, a `session_id` of the
   conversation's).
 * Without a session of yours, the input: the per-turn note marked off before the user's words in
-  their message, and its freshness note after them — **decide** (told before the question, a
-  model answered follow-ups from earlier values five times as often); joined to the user's words
-  where they are one text — **fix**: a part of its own. The earlier turns as the harness keeps
+  their message, and its freshness note after them, a part of its own — **decide** (told before
+  the question, a model answered follow-ups from earlier values five times as often). The user's
+  words stay the part they are alone. The earlier turns as the harness keeps
   them: the user's words and the agents' answers, not the SDK's own items of a turn (its calls,
   their outputs, a handoff) — **decide**: alone the SDK keeps no conversation without a session,
   and `to_input_list()` or a session keeps all of them.
@@ -252,8 +254,8 @@ that keep every argument of each call, for a team with nothing of its own and on
 session, `run_config` (its input filter, its `tool_not_found_behavior`, its model provider),
 run hooks, turn limit, `handoff()` and model settings; what `Runner.run` is given each turn and
 every model call of a turn of a tool call, one of words, one of a handoff and one more compared.
-The team's session keeps what it keeps alone. Its two expected failures are the two **fix**
-items above. Not covered: an agent's MCP servers, agent tools, a sandbox agent.
+The team's session keeps what it keeps alone. Not covered: an agent's MCP servers, agent tools,
+a sandbox agent.
 
 **LangChain, Deep Agents, LangGraph** (`adapters/langgraph.py`, `middleware.py`):
 

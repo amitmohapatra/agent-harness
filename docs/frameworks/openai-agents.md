@@ -80,7 +80,10 @@ guardrails and hooks are handed as the object; the call's record keeps its reada
 
 **Handoffs.** Every agent reachable through its `handoffs` (recursively, cycles included) runs
 as a copy whose own tools are governed like the wrapped agent's — hooks, the catalog's rules,
-the journal — and that has the memory tools; your agents are not changed. A `Handoff` object
+the journal — and that answers in the wrapped agent's place, so after its own tools it has the
+harness's: the memory tools, the scheduling tools, `list_runs`, `ask_user` and the shell, as the
+wrapped agent has them (not the tools you gave the wrapped agent through the harness); your
+agents are not changed. An agent your agent calls as a tool has the memory tools. A `Handoff` object
 (`handoff(agent, ...)`, with its name, `input_filter`, `on_handoff` and input type kept) hands
 off to the governed copy of its agent the same way; its agent is read from the SDK's
 `Handoff` where the agent is wrapped, and an SDK release whose `Handoff` no longer says it is

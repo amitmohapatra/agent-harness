@@ -518,6 +518,24 @@ async def test_an_openai_agent_runs_the_sdks_own_shell(
     assert DELIVERED not in said[1]
 
 
+async def test_an_agent_handed_off_to_runs_the_same_shell(
+    harness: Harness, boxes: FakeSandboxes
+) -> None:
+    """The agent a run hands off to answers in the first one's place, so it is offered the
+    harness's own tools as the first one is: the SDK's ``ShellTool`` too, in the run's one
+    working folder. The team's agents are not changed."""
+    from tests.integration.test_openai_agents_features import shell_call
+
+    model = ScriptedModel([("transfer_to_billing", {}), Items(shell_call("echo billing")), "done"])
+    billing = Agent(name="billing", model=model)
+    desk = Agent(name="desk", model=model, handoffs=[billing])
+    done = await harness.wrap(desk, id="openai-handoff-shell").run("go", user="ada")
+    assert done.status is RunStatus.SUCCESS, done.error
+    assert "shell" in model.tools[0] and "shell" in model.tools[1]
+    assert boxes.commands[-1:] == ["echo billing"] and len(boxes.made()) == 1
+    assert billing.tools == [] and desk.tools == []
+
+
 @pytest.mark.parametrize("refusal", _refusals(), ids=["sdk", "api"])
 async def test_an_openai_agent_whose_model_refuses_the_shell_gets_sandbox_exec(
     harness: Harness, boxes: FakeSandboxes, refusal: Exception, monkeypatch: pytest.MonkeyPatch

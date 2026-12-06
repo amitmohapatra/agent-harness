@@ -706,19 +706,20 @@ async def test_the_freshness_note_is_said_after_the_question(
     memory_harness: Harness, memory_service: FakeMemoryService
 ) -> None:
     """The context's line that earlier values are out of date (``snapshots.note``) is said
-    after the question, as a thread the framework keeps is told it
-    (``middleware._stale_noted``): told it in the context before the question, a model
-    answered follow-ups from earlier values five times as often."""
+    after the question, a part of its own (the user's words theirs, as the SDK alone sends
+    them), as a thread the framework keeps is told it (``middleware._stale_noted``): told it in
+    the context before the question, a model answered follow-ups from earlier values five times
+    as often."""
     note = snapshots.note(["stock"])
     memory_service.context_text = f"## Facts\n- prefers email\n\n{note}"
     model = ScriptedModel(["email"])
     agent = memory_harness.wrap(Agent(name="m", model=model), id="m")
     assert (await agent.run("how to reach me?", user="u1")).answer == "email"
     asked = model.inputs[0][-1]
-    context, question = (p["text"] for p in asked["content"])
+    context, question, after = (p["text"] for p in asked["content"])
     assert note not in context and context.startswith(ASKED_WITH.split("{", 1)[0])
     assert "## Facts\n- prefers email" in context
-    assert question == f"how to reach me?\n\n{note}"
+    assert (question, after) == ("how to reach me?", note)  # the user's words a part of their own
 
 
 async def test_with_the_hints_every_tool_is_offered_each_turn_the_teams_own_too(
@@ -1061,8 +1062,8 @@ async def test_an_agent_handed_off_to_has_its_own_tools_governed_by_the_catalog(
 async def test_an_agent_handed_off_to_pulls_from_memory_and_is_offered_its_own_tools(
     memory_harness: Harness, memory_service: FakeMemoryService
 ) -> None:
-    """The specialist a run hands off to gets the run's memory tools (not the harness tools of
-    the agent it started with), and its own tools are offered whatever the hints name."""
+    """The specialist a run hands off to gets the run's memory tools (not the tools given the
+    agent it started with), and its own tools are offered whatever the hints name."""
 
     def make(i: int) -> Any:
         def lookup(key: str) -> str:

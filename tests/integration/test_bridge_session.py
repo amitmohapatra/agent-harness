@@ -25,6 +25,7 @@ from trellis.harness.adapters.openai_agents import _said_inside
 from trellis.harness.bridges.session import HISTORY_LIMIT, MemorySession, ThreadReadOnly
 from trellis.harness.governance import Governance
 from trellis.harness.governance.catalog import Rule
+from trellis.harness.history import ASKED_WITH
 from trellis.harness.runs import LocalRuns
 from trellis.memory.models import MessageInfo
 
@@ -303,8 +304,9 @@ async def test_an_agent_tools_call_asks_as_the_catalog_rules() -> None:
 # ------------------------------------------------- the turns still on their way to memory
 def sent_to_model(model: ScriptedModel, call: int) -> list[tuple[str, str]]:
     """What the model was sent on its ``call``-th request, in order: each message as
-    ``(role, text)`` (a message in parts as its last part, the question), each tool call as
-    ``("call", name)`` and each result as ``("result", output)``."""
+    ``(role, text)`` (a message in parts as its parts after the per-turn context, a blank line
+    between them: the question, then any note after it), each tool call as ``("call", name)``
+    and each result as ``("result", output)``."""
     sent: list[tuple[str, str]] = []
     for item in model.inputs[call]:
         if not isinstance(item, dict):
@@ -314,8 +316,19 @@ def sent_to_model(model: ScriptedModel, call: int) -> list[tuple[str, str]]:
         elif item.get("type") == "function_call_output":
             sent.append(("result", str(item["output"])))
         elif isinstance(c := item.get("content"), (str, list)) and c:
-            sent.append((item["role"], c if isinstance(c, str) else c[-1]["text"]))
+            sent.append((item["role"], c if isinstance(c, str) else asked(c)))
     return sent
+
+
+#: How the per-turn context part begins.
+CONTEXT_TAG = ASKED_WITH.partition("\n")[0]
+
+
+def asked(parts: list[dict[str, Any]]) -> str:
+    """A message in parts as the model reads the person's: the per-turn context left out
+    (``history.ASKED_WITH``), the question and what follows it."""
+    texts = [str(part["text"]) for part in parts]
+    return "\n\n".join(t for t in texts if not t.startswith(CONTEXT_TAG))
 
 
 class HeldWrites:

@@ -370,11 +370,13 @@ def as_words(items: list[Any]) -> list[dict[str, Any]]:
 
 def asked(said: str, context: str | None) -> list[dict[str, Any]]:
     """The question as the harness gives it without a session of the team's: the run's context
-    marked off first, its freshness note after the user's words (**decide**: told before the
-    question, a model answered follow-ups from earlier values five times as often)."""
+    marked off first, its freshness note a part of its own after the user's words (**decide**:
+    told before the question, a model answered follow-ups from earlier values five times as
+    often)."""
     told, note = snapshots.parted(context or "")
     marked = [{"type": "input_text", "text": ASKED_WITH.format(context=told)}] if told else []
-    return [*marked, {"type": "input_text", "text": f"{said}\n\n{note}" if note else said}]
+    noted = [{"type": "input_text", "text": note}] if note else []
+    return [*marked, {"type": "input_text", "text": said}, *noted]
 
 
 def pairs(found: Both) -> Iterator[tuple[dict[str, Any], dict[str, Any]]]:
@@ -498,10 +500,6 @@ async def test_nothing_of_the_harness_is_stored(
     assert await mine["session"].get_items() == []  # the team's own, as it gave it
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason="fix: the harness's tools are on the first agent's copy only (step 2)",
-)
 async def test_a_handoffs_agent_is_offered_the_harness_tools(
     harness: Harness, tmp_path: Path, runs: list[dict[str, Any]]
 ) -> None:
@@ -510,10 +508,6 @@ async def test_a_handoffs_agent_is_offered_the_harness_tools(
     assert offered and all(tools >= HARNESS_TOOLS for tools in offered)
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason="fix: the freshness note is joined to the user's words when they are one text",
-)
 async def test_the_users_words_are_their_own_part(
     harness: Harness, tmp_path: Path, runs: list[dict[str, Any]]
 ) -> None:

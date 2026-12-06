@@ -505,12 +505,18 @@ class OpenAIAgentsAdapter(Keeps):
         # it hands off to answers from memory as the one it started with
         memory = {t.spec.name for t in run.tools if t.feature in MEMORY_TOOLS}
         shared = [t for t in run.native_tools or () if t.name in memory]
+        # an agent handed off to answers the user in the first one's place: the harness's own
+        # tools too (scheduling, ``list_runs``, ``ask_user``, the shell), not those given the
+        # first agent (its ``openapi()``, ``mcp()`` and tools)
+        harness = {t.spec.name for t in run.tools if t.feature in {*MEMORY_TOOLS, *HANDED}}
+        handed = [t for t in run.native_tools or () if t.name in harness]
         runtime = run.runtime
         return governed_agents(
             target,
             added=list(run.native_tools or ()),
             shell=shell,
             shared=shared,
+            handed=handed,
             agent_id=runtime.agent_id,
             helpers=helpers,
             gated=gated,
@@ -538,6 +544,9 @@ class OpenAIAgentsAdapter(Keeps):
         return state
 
 
+#: The features of the harness's own tools (``Agent.tools``), which an agent a run hands off to
+#: is offered beside the memory tools: scheduling and ``list_runs``, ``ask_user``, the shell.
+HANDED: Final[frozenset[str]] = frozenset({"runs", "ask", "code"})
 #: The models (:func:`_shell_key`) that refused the SDK's own shell, for this process: their
 #: runs are given ``sandbox_exec`` from the first request.
 _SHELL_REFUSED: set[str] = set()
@@ -587,6 +596,7 @@ def governed_agents(
     added: list[Any],
     agent_id: str,
     shared: Sequence[Any] = (),
+    handed: Sequence[Any] | None = None,
     helpers: Helpers | None = None,
     gated: Mapping[str, ToolSpec] | None = None,
     nested: Callable[[Any, Any], Any],
@@ -600,9 +610,13 @@ def governed_agents(
     capabilities' tools — made inside the SDK's run (``exec_command``, ``apply_patch``...) —
     are governed as the SDK makes them (:func:`governed_capability`), and whose agent tools
     run the governed copy of their agent — recursively, each agent copied once, so handoffs that
-    lead back are kept — ``added`` (the run's harness tools) on ``target``'s and ``shared``
-    (the run's memory tools) on every other's, after the agent's own, in the order the agent
-    gives them. A tool an agent carries already (built with the harness) is not added twice. A
+    lead back are kept — ``added`` (the run's tools: those given with ``target`` and the
+    harness's) on ``target``'s; ``handed`` (the harness's own tools: ``shared`` where none are
+    given) on every agent a handoff leads to from it, which answers the user in its place; and
+    ``shared`` (the run's memory tools) on an agent tool's agent and those it hands off to —
+    after the agent's own, in the order the agent gives them. A tool an agent carries already
+    (its own of the name, or one built with the harness) is not added to it. The harness's
+    shell is among them only where no agent the run reaches has one of its own (``code``). A
     ``Handoff`` object (``handoff(agent, ...)``) is kept with all it gives the SDK — its name,
     its input filter, its callback — and hands off to the governed copy of its agent
     (:func:`_handed`). With ``helpers``, each agent tool's call is a helper of the run; its
@@ -620,8 +634,11 @@ def governed_agents(
         sdk_shell,
     )
 
+    onward = list(shared if handed is None else handed)
     if shell is not None:  # the SDK's own ``ShellTool``, in the place of the harness's shell
-        added = [sdk_shell(helpers) if t.name == shell else t for t in added]
+        theirs = sdk_shell(helpers)
+        added = [theirs if t.name == shell else t for t in added]
+        onward = [theirs if t.name == shell else t for t in onward]
     gates = gated or {}
 
     def gate(tool: Any) -> Any:
@@ -630,7 +647,7 @@ def governed_agents(
 
     copies: dict[int, Any] = {}
 
-    def copied(agent: Any, extra: Sequence[Any]) -> Any:
+    def copied(agent: Any, extra: Sequence[Any], onward: Sequence[Any]) -> Any:
         found = copies.get(id(agent))
         if found is not None:
             return found
@@ -639,7 +656,9 @@ def governed_agents(
         for tool in agent.tools:
             inner = getattr(tool, AGENT_OF_TOOL, None)
             ran = (
-                _running(tool, copied(inner, shared), nested) if isinstance(inner, Agent) else None
+                _running(tool, copied(inner, shared, shared), nested)
+                if isinstance(inner, Agent)
+                else None
             )
             if inner is not None and ran is None:
                 _ungoverned_inside(agent_id, tool)
@@ -653,13 +672,13 @@ def governed_agents(
         handoffs = []
         for handoff in agent.handoffs:
             if isinstance(handoff, Agent):
-                handoffs.append(copied(handoff, shared))
+                handoffs.append(copied(handoff, onward, onward))
             else:
-                handoffs.append(_handed(handoff, lambda a: copied(a, shared), agent_id))
+                handoffs.append(_handed(handoff, lambda a: copied(a, onward, onward), agent_id))
         copy.handoffs = handoffs
         return copy
 
-    return copied(target, added)
+    return copied(target, added, onward)
 
 
 def governed_capability(capability: Any) -> Any:
@@ -1506,19 +1525,15 @@ def _asked_with(runtime: Runtime, options: dict[str, Any], question: Any = None)
 
 def _told_with(said: Any, context: str) -> list[Any]:
     """The user's turn's content ``said``, as its parts, after the pushed ``context`` marked
-    off (``ASKED_WITH``) — and the freshness note the context carries after it, as a thread
-    the framework keeps is told it (``middleware._stale_noted``), not in the context before
-    it (``snapshots.parted``)."""
+    off (``ASKED_WITH``) — and the freshness note the context carries after it, a part of its
+    own, as a thread the framework keeps is told it (``middleware._stale_noted``), not in the
+    context before it (``snapshots.parted``): the user's words stay a part as they gave them,
+    as the SDK alone sends them."""
     told, note = snapshots.parted(context)
-    if note is not None:
-        said = (
-            [*said, {"type": "input_text", "text": note}]
-            if isinstance(said, list)
-            else f"{said}\n\n{note}"
-        )
     parts = said if isinstance(said, list) else [{"type": "input_text", "text": str(said)}]
+    noted = [{"type": "input_text", "text": note}] if note is not None else []
     marked = [{"type": "input_text", "text": ASKED_WITH.format(context=told)}] if told else []
-    return [*marked, *parts]
+    return [*marked, *parts, *noted]
 
 
 def _restorable(state: Mapping[str, Any]) -> dict[str, Any]:
