@@ -5,6 +5,12 @@ tested with are in [docs/versioning.md](docs/versioning.md).
 
 ## 0.7.0 — any provider: one route strategy, an auth strategy, a model's profile (unreleased)
 
+### Fixed: the line of what still waits says when it was asked
+
+The context's line for a paused turn's question (`conversation.WAITING`) names the call it holds
+back and now when it was asked (`conversation.ASKED_AT`, in the user's zone as the conversation's
+other times are said): "when did I ask for that?" is answered from it.
+
 ### Fixed: the per-turn note is sent with each model call, once, and never kept in a graph's checkpoint
 
 A `create_agent` or Deep Agents graph whose model calls the harness makes (`ReAct`,

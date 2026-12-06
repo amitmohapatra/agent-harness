@@ -112,9 +112,11 @@ async def test_two_threads_each_wait_on_their_own_paused_call(
         assert a.interrupt is not None and b.interrupt is not None
         # each thread is told only its own waiting call
         runtime_a = await _waiting_line(payer_a, "A")
-        assert runtime_a is not None and '"amount": 11' in runtime_a and "22" not in runtime_a
+        assert runtime_a is not None and '"amount": 11' in runtime_a
+        assert '"amount": 22' not in runtime_a  # (a bare 22 may be the time it was asked)
         runtime_b = await _waiting_line(payer_b, "B")
-        assert runtime_b is not None and '"amount": 22' in runtime_b and "11" not in runtime_b
+        assert runtime_b is not None and '"amount": 22' in runtime_b
+        assert '"amount": 11' not in runtime_b
         done_b = await payer_b.resume(b.interrupt.interrupt_id, "approve", reviewer="ada")
         assert done_b.status is RunStatus.SUCCESS and PAID == [22], done_b
         still = await h.runs.get(a.run_id)
@@ -138,5 +140,6 @@ async def _waiting_line(agent: Any, thread: str) -> str | None:
             self.agent_id = agent.id
             self.thread = thread
             self.conversation = conversation_key("acme", "ada", thread)
+            self.frontend = None  # no app said the user's zone
 
     return await conversation.waiting(_Runtime())  # type: ignore[arg-type]

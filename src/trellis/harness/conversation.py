@@ -45,6 +45,7 @@ from enum import StrEnum
 from typing import TYPE_CHECKING, Any, Final
 
 from trellis.contracts import Interrupt, InterruptDecision, InterruptResolution, RunStatus
+from trellis.harness import snapshots
 from trellis.harness.bounded import LRU, SAID_ONCE
 from trellis.harness.governance.decision import CONVERSATION, reach
 from trellis.harness.history import Said, Speaker, notification_in
@@ -98,12 +99,16 @@ TASK_THREAD: Final = "task_"
 #: The reason a run cancelled by a message sent with ``mode="interrupt"`` ends with.
 INTERRUPTED: Final = "interrupted by a newer message of the conversation"
 #: The context's line for what an earlier turn of the conversation still waits on a person for
-#: (:func:`waiting`): each paused run's question, and the call it holds back.
+#: (:func:`waiting`): each paused run's question, the call it holds back and when it was asked
+#: (:data:`ASKED_AT`).
 WAITING: Final = (
     "An earlier turn of this conversation still waits for the user, so it has not happened "
     "yet: {waiting}. The user's new message is not their answer to it (they answer it where "
     "it was asked): do not do it again, and do not say it was done."
 )
+#: When a waiting question was asked, after it (``snapshots.said_at``: as the conversation's
+#: other times are said): "when did I ask for that?" is answered from it.
+ASKED_AT: Final = "(asked {at})"
 
 
 def a_turn(record: RunRecord) -> bool:
@@ -432,20 +437,20 @@ async def waiting(runtime: Runtime) -> str | None:
             continue
         record = await runs.get(summary.run_id, tenant=tenant)
         if record is not None and record.user_id == runtime.user and not record.parent_run_id:
-            asked.append(_awaited(summary.awaiting))
+            asked.append(_awaited(summary.awaiting, snapshots.zone(runtime)))
     if not asked:
         waits.discard(runtime.conversation)  # answered or ended: nothing to list next turn
         return None
     return WAITING.format(waiting="; ".join(asked))
 
 
-def _awaited(interrupt: Interrupt) -> str:
-    """A paused run's question, as asked, and the call it holds back (``tool(args)``)."""
-    call = interrupt.tool_call
-    if call is None:
-        return interrupt.question
-    args = json.dumps(call.args, ensure_ascii=False, default=str)
-    return f"{interrupt.question} {call.tool}({args})"
+def _awaited(interrupt: Interrupt, zone: str | None) -> str:
+    """A paused run's question, as asked, the call it holds back (``tool(args)``) and when it
+    was asked (:data:`ASKED_AT`, in the user's ``zone``)."""
+    said = interrupt.question
+    if (call := interrupt.tool_call) is not None:
+        said += f" {call.tool}({json.dumps(call.args, ensure_ascii=False, default=str)})"
+    return f"{said} {ASKED_AT.format(at=snapshots.said_at(interrupt.created_at, zone))}"
 
 
 @dataclass(frozen=True, slots=True)

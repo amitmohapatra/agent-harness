@@ -25,7 +25,7 @@ from tests.support.models import Script, ScriptedChat
 from tests.support.planned import Call, PlannedChat
 from trellis import Ask, Harness, Hooks, ReAct, Runtime, Settings, tool
 from trellis.contracts import ConfigurationError, InterruptReason, RunStatus, ToolCall, ToolSpec
-from trellis.harness import conversation
+from trellis.harness import conversation, snapshots
 from trellis.harness.automatic import JournalBackend
 from trellis.harness.governance.decision import ALWAYS, CONVERSATION, DENY, ONCE
 from trellis.harness.runs import LocalRuns
@@ -169,6 +169,8 @@ async def test_a_new_message_to_a_thread_whose_run_waits_on_approval_is_told_so(
     sent = json.dumps(model.requests[-1])
     assert WAITS in sent and json.dumps(first.interrupt.question)[1:-1] in sent
     assert 'pay({\\"amount\\": 5})' in sent  # the call held back
+    # when it was asked, as the conversation's other times are said (no zone known: UTC)
+    assert f"asked {snapshots.said_at(first.interrupt.created_at, None)}" in sent
     still = await harness.runs.get(first.run_id)
     assert still is not None and still.status is RunStatus.PAUSED  # not answered
     # another user's thread named alike, and another thread, have nothing waiting
