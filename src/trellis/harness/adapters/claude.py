@@ -2192,7 +2192,13 @@ def _prompt(context: Any) -> str | None:
     """What the CLI shows its own user of a call it asks about (its permission request's
     ``title`` and ``description``), each a sentence; ``None`` when it says neither."""
     said = (getattr(context, "title", None), getattr(context, "description", None))
-    return " ".join(f"{part.rstrip('. ')}." for part in said if part) or None
+    return " ".join(_sentence(part) for part in said if part) or None
+
+
+def _sentence(text: str) -> str:
+    """``text`` ending as a sentence does: its own ``?`` or ``!``, else a full stop."""
+    text = text.rstrip(". ")
+    return text if text.endswith(("?", "!")) else f"{text}."
 
 
 def _spec(runtime: Runtime, name: str) -> ToolSpec:

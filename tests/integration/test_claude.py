@@ -772,6 +772,15 @@ async def test_claudes_permission_prompt_is_the_clis_own_title_and_description(
         "Approve Edit? Claude wants to edit build.txt. Bumps the build number. "
         "Allow once, allow for this conversation, or deny."
     )
+    # words that end as a question, or an exclamation, keep their own mark
+    asking = {**edit, "title": "Edit build.txt?", "description": "It bumps the build number!"}
+    agent = harness.wrap(options(tmp_path, [asking, {"text": "done"}]), id="questioned")
+    asked = await agent.run("bump it", user="u1")
+    assert asked.interrupt is not None
+    assert asked.interrupt.question == (
+        "Approve Edit? Edit build.txt? It bumps the build number! "
+        "Allow once, allow for this conversation, or deny."
+    )
 
 
 @pytest.mark.usefixtures("attended")
