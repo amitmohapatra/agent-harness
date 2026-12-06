@@ -1,15 +1,16 @@
 """LangGraph compiled graphs — and Deep Agents, whose ``create_deep_agent`` returns one.
 
-* input: ``{"messages": [...]}`` with the memory context as a leading system message (a
-  string input becomes one user message; any other state dict passes through untouched).
-  The context message has a fixed id, so a checkpointed thread holds at most one — each turn
-  replaces it in place (``add_messages``) — and it leaves out the recent conversation, which
-  the checkpointer already holds. Where memory keeps the conversation instead, its recent
-  messages follow the context as LangChain's own — ``HumanMessage``, ``AIMessage`` with its
-  ``tool_calls``, ``ToolMessage`` — the messages a checkpointer would replay. A
-  ``create_agent`` graph (``ReAct``'s, Deep Agents') sends its model the context as the first
-  part of the turn's question instead, after the history a prompt cache keeps
-  (``middleware.with_question``);
+* input: ``{"messages": [...]}`` (a string input becomes one user message; any other state
+  dict passes through untouched). A ``create_agent`` graph (``ReAct``'s, Deep Agents'), whose
+  model calls the harness makes (``HarnessTools``, the narrowing copy), is sent the memory
+  context with each model call as the first part of the turn's question, after the history a
+  prompt cache keeps (``middleware.noted``, ``middleware.with_question``), and never in its
+  input: its checkpointer keeps what it keeps alone. A graph built by hand gets it in its
+  input as a leading system message of a fixed id, so a checkpointed thread holds at most
+  one — each turn replaces it in place (``add_messages``). The context leaves out the recent
+  conversation a checkpointer already holds. Where memory keeps the conversation instead, its
+  recent messages follow the context as LangChain's own — ``HumanMessage``, ``AIMessage``
+  with its ``tool_calls``, ``ToolMessage`` — the messages a checkpointer would replay;
 * transcript: the messages the run added after the question — tool calls and their results
   with the answer — so the conversation memory keeps replays as the framework's would;
 * run: ``astream`` with ``version="v2"`` (``agent.run``), or ``astream_events`` with
@@ -122,7 +123,9 @@ HITL: Final = "langchain_hitl"
 #: The state key a graph declares when it takes the run's tools per model call
 #: (``middleware.HarnessTools``; kept here so detecting it imports no LangChain).
 HARNESS_TOOLS: Final = "trellis_harness_tools"
-#: The id of the memory context message: one per thread, replaced every turn.
+#: The id of the memory context message: a graph built by hand keeps one per thread, replaced
+#: every turn; one a ``create_agent`` graph's older checkpoint kept is never sent
+#: (``middleware.noted``: such a graph is sent the note with each model call instead).
 CONTEXT_MESSAGE_ID: Final = "trellis-memory-context"
 #: The qualified name of a ``create_agent`` graph's async model node (Deep Agents' too).
 MODEL_NODE: Final = "create_agent.<locals>.amodel_node"
@@ -206,6 +209,9 @@ class LangGraphAdapter(Keeps):
         #: its model calls are the harness's to change (``HarnessTools``, the narrowing copy):
         #: an earlier turn's result is marked in the request (``middleware._stale_noted``)
         self.marks_earlier = per_turn
+        #: and the run's per-turn note is sent with each of them (``middleware.noted``), not
+        #: put in the graph's input: its checkpointer keeps what it keeps alone
+        self.notes_per_call = per_turn
         #: the graph's own tools (:meth:`native`), once read
         self._native: list[ToolSpec] | None = None
         #: the async tasks (Deep Agents' ``start_async_task``) its runs started that this
@@ -314,7 +320,9 @@ class LangGraphAdapter(Keeps):
     ) -> Any:
         from langchain_core.messages import SystemMessage
 
-        # the context is sent with the user's message: checked as that message is
+        # the context is sent with the user's message: checked as that message is — with each
+        # model call where the harness makes them (``middleware.noted``), else in the input
+        context = None if self.notes_per_call else context
         context = screened(target, context) if context else context
         system = [SystemMessage(content=context, id=CONTEXT_MESSAGE_ID)] if context else []
         system += [langchain_message(said) for said in history]

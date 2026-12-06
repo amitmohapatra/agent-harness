@@ -7,6 +7,7 @@ the run rewound left as it was."""
 from __future__ import annotations
 
 import asyncio
+import logging
 from typing import Any
 
 import pytest
@@ -219,6 +220,45 @@ async def test_a_rewound_run_sees_the_state_langgraphs_time_travel_gives(harness
     assert result.status is RunStatus.SUCCESS and result.answer == "only a"
     assert conversation(ours) == conversation(theirs)
     assert conversation(ours)[-1] == ("tool", "value of a")  # nothing past the checkpoint
+
+
+async def test_a_rewound_run_is_sent_no_note_and_told_of_none(
+    harness: Harness, caplog: pytest.LogCaptureFixture
+) -> None:
+    """A rewound run continues its checkpoint as LangGraph's time travel does, sent no
+    per-turn note of its own (``middleware._note``), and is not said to have one that reached
+    nothing: a graph sent its note with each model call is never handed it in its input."""
+    caplog.set_level(logging.WARNING, logger="trellis.run")
+
+    @lc_tool
+    def lookup(key: str) -> str:
+        """Look a key up."""
+        return f"value of {key}"
+
+    @lc_tool
+    def publish(key: str) -> str:
+        """Publish a key."""
+        return f"published {key}"
+
+    lookup.metadata = {"side_effects": "read"}
+    publish.metadata = {"side_effects": "irreversible"}
+    model = ScriptedChatModel(
+        turns=[("lookup", {"key": "a"}), ("lookup", {"key": "b"}), ("publish", {"key": "a"}), "a"]
+    )
+    graph = create_agent(
+        model, tools=[lookup, publish], middleware=middleware(), checkpointer=RunCheckpointer()
+    )
+    agent = harness.wrap(graph, id="lookups")
+    asked = {"messages": [{"role": "user", "content": "look a and b up"}]}
+    paused = await agent.run(asked, user="u")
+    assert paused.status is RunStatus.PAUSED
+    states = await history(agent, paused.run_id)
+    checkpoint = [s for s in states if said(s)[-1:] == ["value of a"]][-1]
+    result = await agent.rewind(paused.run_id, id_of(checkpoint), reviewer="u")
+    assert result.status is RunStatus.SUCCESS and result.answer == "a"
+    [question] = [m for m in model.seen[-1] if m.type == "human"]
+    assert question.content == "look a and b up"
+    assert "reaches neither its input nor its code" not in caplog.text
 
 
 async def test_a_write_made_past_the_checkpoint_asks_again_and_runs_once_when_approved(

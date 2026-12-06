@@ -155,7 +155,7 @@ from trellis.harness.adapters.langgraph import (
     screened,
 )
 from trellis.harness.bounded import LRU, SAID_ONCE, LRUSet
-from trellis.harness.bridges.helpers import Kind
+from trellis.harness.bridges.helpers import Kind, inside
 from trellis.harness.clients.memory import TOOL_SEARCH
 from trellis.harness.conversation import question_id
 from trellis.harness.gateways import Capability, route_now, routed
@@ -1785,6 +1785,8 @@ class HarnessTools(AgentMiddleware):
         if harness is None:
             harness = self._tools[runtime] = self._converted(runtime)
         _PAGED.add(runtime)
+        # the run's note ahead of what the stack after it counts and fits (``FitWindow``)
+        request = noted(request, runtime)
         # a thread the framework keeps: an earlier turn's live value is said to be one (the
         # memory window's replay is stamped where it is read)
         request = _stale_marked(runtime, request)
@@ -2013,18 +2015,18 @@ async def _narrow(
     request: ModelRequest[Any],
     handler: Callable[[ModelRequest[Any]], Awaitable[ModelResponse[Any]]],
 ) -> ModelResponse[Any]:
-    """A model call offered only the tools the run offers (:func:`_offered`), the memory
-    context sent with the question (:func:`with_question`), the end of the history marked when
-    a caching middleware marks the request (:func:`history_marked`), and the day it is after
-    the instructions (:func:`_dated`). The run's results are kept as ``HarnessTools`` keeps
-    them (:data:`_PAGED`: a table read whole kept for ``query_result``, its calls answered by
-    the governed tool node), and the harness's readers offered once one is held
-    (:func:`_readers`: a run that holds none is sent nothing more); an earlier turn's live
-    result is marked as one, and the question says which (:func:`_stale_noted`)."""
+    """A model call offered only the tools the run offers (:func:`_offered`), the run's note
+    (:func:`noted`) sent with the question (:func:`with_question`), the end of the history
+    marked when a caching middleware marks the request (:func:`history_marked`), and the day
+    it is after the instructions (:func:`_dated`). The run's results are kept as
+    ``HarnessTools`` keeps them (:data:`_PAGED`: a table read whole kept for ``query_result``,
+    its calls answered by the governed tool node), and the harness's readers offered once one
+    is held (:func:`_readers`: a run that holds none is sent nothing more); an earlier turn's
+    live result is marked as one, and the question says which (:func:`_stale_noted`)."""
     runtime = current()
     if runtime is not None:
         _PAGED.add(runtime)
-        request = _with_readers(runtime, _stale_marked(runtime, request))
+        request = _with_readers(runtime, _stale_marked(runtime, noted(request, runtime)))
     skills = runtime.skills_said if runtime is not None else None
     asked = history_marked(with_question(_offered(request, runtime), skills))
     return await handler(_dated(_skills_after(asked, skills), runtime))
@@ -2171,7 +2173,7 @@ class ModelHooks(AgentMiddleware):
         handler: Callable[[ModelRequest[Any]], Awaitable[ModelResponse[Any]]],
     ) -> ModelResponse[Any]:
         runtime = current()
-        request = _with_task(_unbroken(_offered(request, runtime)), runtime)
+        request = _with_task(noted(_unbroken(_offered(request, runtime)), runtime), runtime)
         skills = runtime.skills_said if runtime is not None else None
         request = self._in_order(with_question(request, skills), runtime)
         prompt = await self._pinned(runtime)
@@ -2310,10 +2312,19 @@ def _with_task(request: ModelRequest[Any], runtime: Runtime | None) -> ModelRequ
     if asked is None:
         again = _asked_again(messages, runtime)
         return request if again is None else request.override(messages=[again, *messages])
-    lead = itertools.takewhile(lambda m: isinstance(m, SystemMessage), state)
+    # the conversation's leading system messages: the run's note first, as the state held it
+    # where it was given in the input (:func:`noted`)
+    note = _note(runtime)
+    lead = [*([note] if note else []), *itertools.takewhile(_led, state)]
     sent = {m.id for m in messages if m.id is not None}
     kept = [m for m in [*lead, asked] if m.id is None or m.id not in sent]
     return request.override(messages=[*kept, *messages]) if kept else request
+
+
+def _led(message: BaseMessage) -> bool:
+    """Whether ``message`` is a system message of the graph's own (not a note a checkpoint
+    kept from before: :func:`noted`)."""
+    return isinstance(message, SystemMessage) and message.id != CONTEXT_MESSAGE_ID
 
 
 def _asked_again(messages: Sequence[BaseMessage], runtime: Runtime | None) -> HumanMessage | None:
@@ -2334,6 +2345,57 @@ def _asked_again(messages: Sequence[BaseMessage], runtime: Runtime | None) -> Hu
         told = ASKED_WITH.format(context=screened(runtime.agent.target, context))
         said.insert(0, {"type": "text", "text": told})
     return HumanMessage(content=said)
+
+
+#: Each run's per-turn note as its graph's model calls are sent it (:func:`noted`): the run's
+#: pushed context, screened once, and the message made of it.
+_NOTES: weakref.WeakKeyDictionary[Runtime, tuple[str, SystemMessage]] = weakref.WeakKeyDictionary()
+
+
+def _note(runtime: Runtime | None) -> SystemMessage | None:
+    """The run's per-turn note (``Runtime.pushed_context``: memory's context, or with memory off
+    what the harness says of the conversation) as the system message
+    :data:`CONTEXT_MESSAGE_ID`, for a graph whose model calls the harness makes
+    (``LangGraphAdapter.notes_per_call``: ``HarnessTools``, the narrowing copy), which is never
+    given it in its input: its checkpointer keeps what it keeps alone. Screened as the graph
+    screens the user's message (``langgraph.screened``), once a run. ``None`` outside a run, in
+    a helper's work (a Deep Agents sub-agent is given its own: ``bridges.helpers``), with no
+    note, for any other graph (its input carries the note), and in a rewound run
+    (``Agent.rewind``): it continues its checkpoint as LangGraph's time travel does, asked
+    nothing new — its question was asked in the run it was rewound from, and a note made now
+    would say that run's pause waits and its question was an earlier turn."""
+    adapter = getattr(getattr(runtime, "agent", None), "adapter", None)
+    if runtime is None or not getattr(adapter, "notes_per_call", False):
+        return None
+    context = runtime.pushed_context
+    if not context or runtime.rewound_from is not None or inside(runtime) is not None:
+        return None
+    found = _NOTES.get(runtime)
+    if found is None or found[0] != context:
+        text = screened(runtime.agent.target, context)
+        found = _NOTES[runtime] = (context, SystemMessage(content=text, id=CONTEXT_MESSAGE_ID))
+    runtime.context_read = True  # it reaches the model: not said to reach nothing
+    return found[1]
+
+
+def noted(request: ModelRequest[Any], runtime: Runtime | None) -> ModelRequest[Any]:
+    """The request with the run's note (:func:`_note`) ahead of the conversation, where a graph's
+    input once put it in the graph's state (:func:`with_question` then sends it with the
+    question) — one a checkpoint kept from before is left out, never sent. A request that
+    starts with a summary is sent none here: the summary took the older turns' place, as it
+    took the note's from the state, and the run's task is put back ahead of it with the note
+    (:func:`_with_task`). The request as it is for a graph the note is not sent so."""
+    note = _note(runtime)
+    if note is None:
+        return request
+    messages = [m for m in request.messages if m.id != CONTEXT_MESSAGE_ID]
+    if not (messages and _summary(messages[0])):
+        messages.insert(0, note)
+    if len(messages) == len(request.messages) and all(
+        a is b for a, b in zip(messages, request.messages, strict=True)
+    ):
+        return request
+    return request.override(messages=messages)
 
 
 def with_question(request: ModelRequest[Any], skills: str | None = None) -> ModelRequest[Any]:

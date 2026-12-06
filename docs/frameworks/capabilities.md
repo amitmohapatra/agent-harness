@@ -259,10 +259,12 @@ a sandbox agent.
 
 **LangChain, Deep Agents, LangGraph** (`adapters/langgraph.py`, `middleware.py`):
 
-* The input: the per-turn note as a system message of a fixed id (`trellis-memory-context`),
-  sent per model call as a part of its own before the question (`middleware.with_question`).
-  The graph's checkpointer keeps it: one per thread, replaced each turn — **fix**: alone the
-  thread holds none.
+* The input: the per-turn note, sent with each model call as a part of its own before the
+  question (`middleware.noted`, `middleware.with_question`) and never stored: the graph's
+  checkpointer keeps the conversation as it does alone. A note an older checkpoint kept (a
+  system message of id `trellis-memory-context`) is left out, never sent. A rewound run sends
+  none: it continues its checkpoint as LangGraph's time travel does. A graph built by hand
+  (no `middleware()`, not a `create_agent` graph) still gets the note in its input.
 * The system prompt: yours, then the day, a part of its own after a blank line.
 * A tool result of an earlier turn is marked as current when fetched, and a later question is
   followed by the note that such values may have changed — **decide**: the freshness the
@@ -281,7 +283,7 @@ Checked by [test_native_langgraph.py](../../tests/contract/test_native_langgraph
 each alone (its own `ainvoke` and checkpointer) and wrapped, with commands on this machine
 allowed and denied, on a scripted endpoint behind a real `ChatOpenAI` that keeps every request
 body; every model call of a turn of a tool call and words and of one more compared, and what
-the graph's checkpointer keeps. Its two expected failures are the two **fix** items above.
+the graph's checkpointer keeps. Its expected failure is the **fix** item above.
 
 ## Recorded for the per-turn note
 

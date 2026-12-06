@@ -761,8 +761,10 @@ async def test_summarization_middleware_replaces_older_messages_with_its_summary
 ) -> None:
     """Past its trigger, ``SummarizationMiddleware`` replaces the older messages with a summary
     its own model writes: the model reads the summary, every tool still runs once, and the
-    run's question and answer are what memory is told of the turn."""
-    summarizer = ScriptedChatModel(turns=["They asked about a and b."] * 2)
+    run's question and answer are what memory is told of the turn. Its trigger counts the
+    graph's own messages, as alone: once here (the per-turn note is sent with each model call,
+    never put in the graph's state, where it was one more message and set off a second)."""
+    summarizer = ScriptedChatModel(turns=["They asked about a and b."])
     model = ScriptedChatModel(
         turns=[("stock", {"sku": "a"}), ("stock", {"sku": "b"}), "a: 7, b: 7"]
     )

@@ -17,6 +17,7 @@ from tests.support.chat_model import ScriptedChatModel, StreamingChatModel
 from tests.support.memory import MEMORY_TOOLS, FakeMemoryService, pushed
 from trellis import Harness, current, middleware, tool
 from trellis.contracts import ConfigurationError, Option, RunEventType, RunStatus
+from trellis.harness.adapters.langgraph import CONTEXT_MESSAGE_ID
 from trellis.harness.harness import LOCAL_TENANT
 from trellis.harness.history import ASKED_WITH
 from trellis.harness.identity import conversation_key
@@ -216,9 +217,13 @@ async def test_the_memory_context_comes_with_the_question(
     ]
 
 
-async def test_a_checkpointed_thread_keeps_one_context_message_without_the_conversation(
+async def test_a_checkpointed_thread_keeps_the_conversation_and_no_note(
     memory_harness: Harness, memory_service: FakeMemoryService, monkeypatch: pytest.MonkeyPatch
 ) -> None:
+    """The graph's checkpointer keeps what it keeps alone, the conversation: the run's note is
+    sent with each model call, with the question it is the note of, and never stored — the
+    earlier question is sent as it was asked, and memory is asked for no conversation the
+    checkpointer already holds."""
     from trellis.harness import history
 
     monkeypatch.setattr(history, "IN_RAM", {})  # the checkpointer taken as durable
@@ -229,12 +234,43 @@ async def test_a_checkpointed_thread_keeps_one_context_message_without_the_conve
         assert (await agent.run(question, user="u1", thread="th")).status is RunStatus.SUCCESS
     thread = await memory_harness.conversation(user="u1", thread="th")
     state = await graph.aget_state({"configurable": {"thread_id": thread}})
-    systems = [m for m in state.values["messages"] if m.type == "system"]
-    # one context message in the checkpointed thread, replaced each turn, asked for without
-    # the conversation the checkpointer already holds
-    assert [m.content for m in systems] == [pushed(memory_service.context_text)]
-    assert [m.type for m in model.seen[1]] == ["system", "human", "ai", "human"]
+    kept = [(m.type, m.content) for m in state.values["messages"]]
+    assert kept == [("human", "one?"), ("ai", "first"), ("human", "two?"), ("ai", "second")]
+    told = {"type": "text", "text": ASKED_WITH.format(context=pushed(memory_service.context_text))}
+    assert [(m.type, m.content) for m in model.seen[1][1:]] == [
+        ("human", "one?"),
+        ("ai", "first"),
+        ("human", [told, {"type": "text", "text": "two?"}]),
+    ]
     assert [c.body["window"] for c in memory_service.named("context")] == [False, False]
+
+
+async def test_a_note_an_older_checkpoint_kept_is_never_sent(
+    memory_harness: Harness, memory_service: FakeMemoryService, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A thread checkpointed by an older harness keeps the note it was given in its input (a
+    system message of id ``CONTEXT_MESSAGE_ID``): left out of every later request, the run's
+    own sent with its question instead."""
+    from langchain_core.messages import SystemMessage
+
+    from trellis.harness import history
+
+    monkeypatch.setattr(history, "IN_RAM", {})  # the checkpointer taken as durable
+    model = ScriptedChatModel(turns=["first", "second"])
+    graph = create_agent(model, tools=[], system_prompt="You help.", checkpointer=InMemorySaver())
+    agent = memory_harness.wrap(graph, id="helper")
+    assert (await agent.run("one?", user="u1", thread="th")).status is RunStatus.SUCCESS
+    thread = await memory_harness.conversation(user="u1", thread="th")
+    config: Any = {"configurable": {"thread_id": thread}}
+    older = SystemMessage(content="an older note", id=CONTEXT_MESSAGE_ID)
+    await graph.aupdate_state(config, {"messages": [older]})
+    assert (await agent.run("two?", user="u1", thread="th")).status is RunStatus.SUCCESS
+    told = {"type": "text", "text": ASKED_WITH.format(context=pushed(memory_service.context_text))}
+    assert [(m.type, m.content) for m in model.seen[1][1:]] == [
+        ("human", "one?"),
+        ("ai", "first"),
+        ("human", [told, {"type": "text", "text": "two?"}]),
+    ]
 
 
 async def test_memory_tools_are_built_in_with_h_tools(

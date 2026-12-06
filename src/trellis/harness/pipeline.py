@@ -1645,8 +1645,10 @@ async def _invoked(
         run_tools = [t for t in run_tools if runtime.offers(t.name)]
     invocation = Invocation(runtime, run_tools, convert(adapter.tool_format, run_tools))
     produced = await _execute(agent, native_input, invocation, streaming=streaming)
-    # the input had no place for it: handed on as it was (an adapter may hand on a copy)
-    if runtime.pushed_context and (prepared is input or prepared == input):
+    # the input had no place for it: handed on as it was (an adapter may hand on a copy); a
+    # graph sent it with each model call instead (``notes_per_call``) is never handed it here
+    handed = not getattr(adapter, "notes_per_call", False)
+    if runtime.pushed_context and handed and (prepared is input or prepared == input):
         agent.unreached(runtime)
     return adapter.extract(target, produced)
 

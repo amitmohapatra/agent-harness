@@ -24,10 +24,9 @@ compared with the alone run's:
   the freshness the harness keeps for every framework);
 * everything else of the request the same.
 
-What the graph's checkpointer keeps is what it keeps alone, and the per-turn note: one system
-message of a fixed id, replaced each turn. Two expected failures, the doc's **fix** items: the
-note is kept in the graph's checkpoint; and without ``middleware()``, the graph is offered no
-harness tool.
+What the graph's checkpointer keeps is what it keeps alone: the per-turn note is sent with each
+model call, never stored. One expected failure, the doc's **fix** item: without
+``middleware()``, the graph is offered no harness tool.
 """
 
 from __future__ import annotations
@@ -43,7 +42,6 @@ from deepagents import create_deep_agent
 from deepagents.backends import CompositeBackend, StateBackend
 from deepagents.middleware.filesystem import _GREP_REGEX_EXECUTE_FALLBACK, _route_host_path_prompt
 from langchain.agents import create_agent
-from langchain_core.messages import SystemMessage
 from langchain_core.tools import tool
 from langgraph.checkpoint.memory import InMemorySaver
 
@@ -217,25 +215,14 @@ async def test_requests_are_the_frameworks_own_with_listed_additions(
 
 
 @pytest.mark.parametrize("graph", GRAPHS)
-async def test_the_checkpoint_keeps_the_conversation_and_one_note(graph: str) -> None:
-    """The graph's checkpointer keeps the conversation it keeps alone, and the per-turn note as
-    one system message of a fixed id, replaced each turn ([frameworks/langgraph.md]
-    (../../docs/frameworks/langgraph.md), "Memory push"): never one a turn."""
+async def test_nothing_of_the_harness_is_stored(graph: str) -> None:
+    """The graph's checkpointer keeps what it keeps alone: the per-turn note is sent with each
+    model call ([frameworks/langgraph.md](../../docs/frameworks/langgraph.md), "Memory push"),
+    never put in the graph's state."""
     found = await both(graph, commands=False)
     alone, wrapped = found.kept
-    notes = [m for m in wrapped if m.id == CONTEXT_MESSAGE_ID]
-    assert len(notes) == 1 and isinstance(notes[0], SystemMessage)
-    assert TURNS[0] in notes[0].text  # the latest turn's note: it names the turn before
-    assert alone and plain([m for m in wrapped if m.id != CONTEXT_MESSAGE_ID]) == plain(alone)
-
-
-@pytest.mark.xfail(
-    strict=True,
-    reason="fix: the per-turn note is kept in the graph's checkpoint (one, replaced each turn)",
-)
-async def test_nothing_of_the_harness_is_stored() -> None:
-    found = await both("langchain", commands=False)
-    assert plain(found.kept[1]) == plain(found.kept[0])
+    assert alone and not any(m.id == CONTEXT_MESSAGE_ID for m in wrapped)
+    assert plain(wrapped) == plain(alone)
 
 
 @pytest.mark.xfail(strict=True, reason="fix: without middleware(), no harness tool at all")

@@ -49,8 +49,9 @@ def triage(state: Ticket) -> dict[str, str]:
 * `window=false` when the framework keeps the thread's messages itself in a durable store (a
   LangGraph graph with a durable checkpointer, an OpenAI Agents session on a file;
   `trellis.harness.history.owner`): the service leaves the recent conversation out. Such a
-  graph's context message has a fixed id (`trellis-memory-context`), so its thread holds one
-  that each turn replaces. A store kept in RAM only (`InMemorySaver`, `SQLiteSession(":memory:")`)
+  graph stores no context: a `create_agent` or Deep Agents graph is sent it with each model
+  call, and a graph built by hand gets one message of a fixed id (`trellis-memory-context`),
+  which each turn replaces in its thread. A store kept in RAM only (`InMemorySaver`, `SQLiteSession(":memory:")`)
   replays the thread while the process lives and loses it on a restart: memory's window stays
   on there, in the context's text (`## Recent conversation`), never as messages next to the
   store's own.
