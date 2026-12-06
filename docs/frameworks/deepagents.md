@@ -59,7 +59,7 @@ no checkpointer is run with it. Runnable:
 | Part | |
 |---|---|
 | Your tools | the graph's own, governed at each call as the graph runs them: the catalog's risk and rules, approvals, journal, records, spans — in the main agent and in a sub-agent alike (a sub-agent's calls happen inside the run, so they are the run's) |
-| Sub-agents (`subagents=[...]`, the `task` tool) | each `task` call is a child run of the run ([below](#sub-agents-and-child-runs)): its own record, its turns in memory, its spans in the run's trace. Give a sub-agent the tools it needs (`"tools": tools`); the default `general-purpose` sub-agent gets the main agent's tools |
+| Sub-agents (`subagents=[...]`, the `task` tool) | each `task` call is a child run of the run ([below](#sub-agents-and-child-runs)): its own record, its turns in memory, its spans in the run's trace. Give a sub-agent the tools it needs (`"tools": tools`); the default `general-purpose` sub-agent gets the graph's own tools (`create_deep_agent(tools=)`), not those `middleware()` offers per call, nor its step limit: name it to give it them ([below](#the-general-purpose-helper)) |
 | Planning (`TodoListMiddleware`, `write_todos`) | Deep Agents' own, opt-in there: `create_deep_agent` has no `write_todos` until you add LangChain's `TodoListMiddleware` ([below](#planning)). The plan lives in the graph's state (`state["todos"]`, read with `graph.aget_state(...)` on the thread); `write_todos` is the library's tool, not a harness tool |
 | Built-in tools | Deep Agents' own. Those that only change the graph's state — `write_todos`, `ls`, `read_file`, `write_file`, `edit_file`, `glob`, `grep` on its default backend — run as they are, never governed or journaled (the run's checkpoint keeps them), and each call is recorded once as the run's call — on its stream, a step, in memory's record — with its real status (an `Error` it answers is a failed call); `execute` is governed as a write (the catalog's risk over it), and a tool of yours as any of the graph's own is — one that shares a built-in's name too; `task` is a child run. On the run's own sandbox backend (`sandbox().deep_agent()`) the file writes are the run's scratch work, governed and announced, never asked. On another backend outside the graph's state (a disk, a store), the file tools change real files and are governed too, `ls`, `read_file`, `glob` and `grep` as reads, `write_file`, `edit_file` and `delete` as writes — a write asks the person (allow once, for this conversation, always with memory, deny), as a tool of yours that writes does, never only announced — in the main agent and its sub-agents alike. A `CompositeBackend` is decided call by call, by where Deep Agents routes the path: a file on a state route is the graph's own, a file on a disk, store or sandbox route is governed — and so is a read of the run's skills under `/skills/` (a `SKILL.md` or a file of its skill: a read, recorded, never asked), and so is a listing or a search from a folder that holds such a route. Gate more with `interrupt_on` — the harness turns that pause into an approval in the run store like any other |
 | `interrupt_on={tool: True \| InterruptOnConfig}` | LangChain's `HumanInTheLoopMiddleware`: an approval of the calls it holds, answered with `approve`, `edit`, `reject` (with a reason the model reads), `answer` ([interrupts.md](../interrupts.md#framework-approvals-langchains-middleware-and-openai-agents-needs_approval)); needs a checkpointer |
@@ -117,6 +117,31 @@ updating the graph's state: the journal keeps it with the call, so a run that re
 `task` call (a resume without a checkpointer) has the sub-agent's files without the sub-agent
 working twice ([langgraph.md](langgraph.md#a-tool-of-the-graphs-own-what-it-returns-what-it-raises)).
 A sub-agent that forks the main agent's conversation (`mode="fork"`) is a child run like any.
+
+### The general-purpose helper
+
+Deep Agents builds its default `general-purpose` helper with the graph's own tools — those given
+to `create_deep_agent(tools=)` — and, of the graph's middleware, only what takes one of its
+default slots. So the tools `middleware()` offers each model call (the MCP, memory and runs
+tools) and its step limit stay the main agent's: the helper is not offered them, and it is
+bounded only by LangGraph's `recursion_limit`, the run's timeout and its `budget`. Deep Agents'
+own way to change the helper is a sub-agent of its name, and given `middleware()` it has the
+run's tools and a step limit of its own:
+
+```python
+from deepagents.middleware.subagents import GENERAL_PURPOSE_SUBAGENT
+
+graph = create_deep_agent(
+    model=model,
+    tools=tools,
+    middleware=middleware(max_steps=20),
+    subagents=[{**GENERAL_PURPOSE_SUBAGENT, "model": model, "middleware": middleware(max_steps=20)}],
+)
+```
+
+Built with `**deep_agent()`, give it the skills too (`"skills": deep_agent()["skills"]`), as
+Deep Agents gives its default one the main agent's. `ReAct` gives its helper so
+([react.md](react.md)).
 
 ## The store
 

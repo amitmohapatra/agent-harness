@@ -4355,6 +4355,7 @@ def target_of(
             )  # fmt: skip
         else:
             from deepagents import create_deep_agent
+            from deepagents.middleware.subagents import GENERAL_PURPOSE_SUBAGENT, SubAgent
             from langchain.agents.middleware import TodoListMiddleware
 
             from trellis import deep_agent
@@ -4362,12 +4363,21 @@ def target_of(
             # with memory on, no checkpointer of its own unless threaded: memory keeps its turns,
             # and the harness carries its files and todos
             saver = InMemorySaver() if threaded else None
+            skills = deep_agent() if skilled else {}
+            # Deep Agents' general-purpose helper named, as docs/frameworks/deepagents.md says a
+            # team gives it the run's tools and a step limit: its default one has neither (and
+            # the skills Deep Agents gives its default one)
+            general: SubAgent = {
+                **GENERAL_PURPOSE_SUBAGENT, "model": chat,
+                "middleware": middleware(max_steps=max_steps, context_window=window),
+            }  # fmt: skip
+            if skilled:
+                general["skills"] = skills["skills"]
             if variant in (PLANNED, PLANNED_THREADED):
                 stack = [TodoListMiddleware(), *stack]  # Deep Agents' planning, as a team adds it
             graph = create_deep_agent(
                 model=chat, tools=[], system_prompt=system, middleware=stack,
-                checkpointer=saver, name="complex",
-                **(deep_agent() if skilled else {}),
+                subagents=[general], checkpointer=saver, name="complex", **skills,
             )  # fmt: skip
         setattr(graph, TOOLS_ATTRIBUTE, list(tools))
         return graph, {}

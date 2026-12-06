@@ -105,6 +105,56 @@ async def test_the_general_purpose_sub_agent_works_with_the_main_agents_tools(
     assert [k.status for k in kids] == [RunStatus.SUCCESS]
 
 
+async def test_the_general_purpose_helper_has_the_harnesss_tools_and_limit_once_named(
+    harness: Harness,
+) -> None:
+    """Deep Agents builds its default ``general-purpose`` helper with the graph's own tools and
+    only the middleware in its default slots: the tools ``middleware()`` offers each call (the
+    run's, ``list_runs`` among them) and its step limit stay the main agent's. Named as Deep
+    Agents lets a team override it, with ``middleware()``, the helper is offered them and
+    answers at its own limit (``max_steps=1``: its second call may call no tool)."""
+    from deepagents.middleware.subagents import GENERAL_PURPOSE_SUBAGENT
+
+    def turns() -> list[Any]:
+        return [
+            ("task", {"description": "count a", "subagent_type": "general-purpose"}),
+            ("stock", {"sku": "a"}),  # the helper's
+            "a: 7",  # the helper's answer
+            "7 units of a",
+        ]
+
+    def offered(model: ScriptedChatModel) -> list[set[str]]:  # what each call may call
+        return [
+            set() if request.get("tool_choice") == "none" else set(request.get("tools") or ())
+            for request in model.requests
+        ]
+
+    plain = ScriptedChatModel(turns=turns())
+    graph = create_deep_agent(
+        model=plain, tools=[stock], middleware=middleware(max_steps=6), checkpointer=InMemorySaver()
+    )
+    done = await harness.wrap(graph, id="plain").run("how many a?", user="u", thread="t")
+    assert done.answer == "7 units of a"
+    main, helper, answering, _ = offered(plain)
+    assert {"stock", "list_runs", "task"} <= main
+    assert "stock" in helper and "list_runs" not in helper and "stock" in answering
+
+    named = ScriptedChatModel(turns=turns())
+    general = {**GENERAL_PURPOSE_SUBAGENT, "model": named, "middleware": middleware(max_steps=1)}
+    graph = create_deep_agent(
+        model=named,
+        tools=[stock],
+        middleware=middleware(max_steps=6),
+        subagents=[general],  # type: ignore[list-item]
+        checkpointer=InMemorySaver(),
+    )
+    done = await harness.wrap(graph, id="named").run("how many a?", user="u", thread="t2")
+    assert done.answer == "7 units of a"
+    main, helper, answering, _ = offered(named)
+    assert {"stock", "list_runs"} <= helper and "task" not in helper
+    assert answering == set()
+
+
 async def test_a_sub_agents_calls_are_on_its_parents_log_between_its_start_and_end() -> None:
     """SUB-HELPER-LOG (docs/subagents.md, Limits): a framework's own helper is a step of its
     parent's run — its tool calls are on the parent's log in agent-runs, between

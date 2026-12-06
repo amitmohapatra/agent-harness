@@ -1069,6 +1069,32 @@ def test_a_planned_deep_agent_has_deep_agents_planning(window: int | None) -> No
     assert "write_todos" not in {t.name for t in graph_tools(plain)}
 
 
+async def test_the_deep_agents_helper_has_the_runs_tools_and_its_step_limit() -> None:
+    """The Deep Agents arm names Deep Agents' ``general-purpose`` helper with ``middleware()``,
+    as docs/frameworks/deepagents.md says a team gives it the run's tools and a step limit: its
+    default one is offered neither the tools declared to the harness nor the runs tools, and
+    has no step limit (``max_steps=1``: its second call may call no tool)."""
+    from tests.support.chat_model import ScriptedChatModel
+
+    model = ScriptedChatModel(
+        turns=[
+            ("task", {"description": "units of a", "subagent_type": "general-purpose"}),
+            ("stock_level", {"sku": "a"}),  # the helper's
+            "a: 7",  # the helper's answer
+            "7 units of a",
+        ]
+    )
+    graph, _ = cx.target_of(model, "thread", None, 1, adapter="deepagents")
+    async with Harness(config=Settings()) as h:
+        done = await h.wrap(graph, id="deep").run("units of a?", user="u", thread="t")
+    assert done.answer == "7 units of a"
+    helper, answering = model.requests[1], model.requests[2]
+    assert {"stock_level", "list_runs"} <= set(helper["tools"]) and "task" not in helper["tools"]
+    assert answering.get("tool_choice") == "none"
+    skilled, _ = cx.target_of("m", "thread", None, 1, adapter="deepagents", skilled=True)
+    assert "task" in {t.name for t in graph_tools(skilled)}  # the named helper with the skills
+
+
 def test_the_long_set_truths_are_worked_from_the_tools_own_output() -> None:
     """Gross profit and margins from the CSVs the tools return, not from the world's objects."""
     by = {c.id: c.turns[-1].expect.value for c in longtasks.cases()}
