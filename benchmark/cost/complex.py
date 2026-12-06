@@ -4239,23 +4239,53 @@ KIMI_ROOT: Final = "build/kimi"
 #: Where a ``claude`` run works (``CLAUDE_RUN_ROOT``): its own folder, not this checkout.
 CLAUDE_ROOT: Final = "build/claude"
 #: The most a Kimi model reply may be (Kimi asks for the model's whole window by default, which
-#: a provider refuses), and the window it is told — where the route has no record of the model
-#: (:func:`kimi_limits`).
+#: a provider refuses), and the window it is told — where neither the route nor LangChain knows
+#: the model (:func:`kimi_limits`).
 KIMI_OUTPUT: Final = "16000"
 KIMI_WINDOW: Final = "200000"
-#: The thinking effort Kimi Code is told on Anthropic's own API (its ``KIMI_MODEL_THINKING_EFFORT``):
-#: the model's own default (Haiku 5.5's, ``medium``), which every other adapter runs at — the
-#: LangChain and OpenAI arms send none, Claude Code sends ``medium`` — where Kimi Code asks for
-#: ``high`` by itself on a model whose efforts include it. One level on every adapter.
+#: The thinking effort Kimi Code is told on Anthropic's own API: the model's own default (Haiku
+#: 5.5's, ``medium``), which every other adapter runs at — the LangChain and OpenAI arms send
+#: none, Claude Code sends ``medium`` — where Kimi Code asks for ``high`` by itself on a model
+#: whose efforts include it. Said in Kimi's own ``config.toml`` (:func:`kimi_effort`): its
+#: ``KIMI_MODEL_THINKING_EFFORT`` forces an effort on Kimi's own provider alone (2.6.2), and
+#: changes nothing on its ``anthropic`` one. One level on every adapter.
 KIMI_EFFORT: Final = "medium"
 
 
-def kimi_limits(limits: tuple[int | None, int | None]) -> tuple[str, str]:
-    """The window and the most one reply may be that Kimi Code is told, from the route's own
-    record of the model (``ModelGateway.limits``: what every other adapter's model is built
-    with), each the fixed figure where the route says none."""
+def kimi_limits(
+    limits: tuple[int | None, int | None], profile: Mapping[str, Any] | None = None
+) -> tuple[str, str]:
+    """The window and the most one reply may be that Kimi Code is told: the route's own record
+    of the model (``ModelGateway.limits``), else what LangChain knows of it (its ``profile``,
+    which the LangChain and OpenAI arms' model is built with: ``gateways.routed_chat_model``,
+    :func:`reply_limit`), else the fixed figure."""
     window, output = limits
+    known = profile or {}
+    window = window or known.get("max_input_tokens")
+    output = output or known.get("max_output_tokens")
     return str(window or KIMI_WINDOW), str(output or KIMI_OUTPUT)
+
+
+def kimi_effort(home: Path) -> None:
+    """Kimi Code's ``config.toml`` in ``home`` (its ``KIMI_CODE_HOME``, which the harness lays
+    each user's home over) with :data:`KIMI_EFFORT` as its thinking effort (its ``[thinking]``
+    table's ``effort``, what a session starts with), the rest of the file as it was. A file that
+    already says it is left alone; one that says another effort is refused, not overwritten."""
+    import tomllib
+
+    config = home / "config.toml"
+    given = config.read_text(encoding="utf-8") if config.exists() else ""
+    thinking = tomllib.loads(given).get("thinking")
+    if thinking is not None:
+        if thinking.get("effort") == KIMI_EFFORT:
+            return
+        raise SystemExit(
+            f"{config} says Kimi's thinking is {thinking}: the bench runs every adapter at the "
+            f"model's own default effort ({KIMI_EFFORT}); remove its [thinking] table"
+        )
+    home.mkdir(parents=True, exist_ok=True)
+    gap = "\n" if given and not given.endswith("\n") else ""
+    config.write_text(f'{given}{gap}[thinking]\neffort = "{KIMI_EFFORT}"\n', encoding="utf-8")
 
 
 def reply_limit(model: Any) -> int | None:
@@ -4519,9 +4549,11 @@ def kimi_target(
     if scripted:
         window, output = kimi_limits((None, None))
     else:
-        from trellis.harness.gateways import _limits_of  # the route's record, asked once
+        from trellis.harness.gateways import _limits_of, _profile_of  # the route's, asked once
 
-        window, output = kimi_limits(_limits_of(model))
+        window, output = kimi_limits(_limits_of(model), _profile_of(model))
+    if anthropic and not scripted:
+        kimi_effort(root / "home")
     env = {
         "KIMI_MODEL_PROVIDER_TYPE": "anthropic" if anthropic else "openai",
         "KIMI_MODEL_BASE_URL": "https://api.anthropic.com" if anthropic else base,
@@ -4533,7 +4565,6 @@ def kimi_target(
         "KIMI_CODE_HOME": str(root / "home"),
         "KIMI_CODE_NO_AUTO_UPDATE": "1",
         **({"KIMI_LOOP_MAX_STEPS_PER_TURN": str(max_steps)} if max_steps else {}),
-        **({"KIMI_MODEL_THINKING_EFFORT": KIMI_EFFORT} if anthropic and not scripted else {}),
     }
     agent = kimi(
         model=name, cwd=str(cwd), env=env, command=os.environ.get("KIMI_BIN", "kimi"),

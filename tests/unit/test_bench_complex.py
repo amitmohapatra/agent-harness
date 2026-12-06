@@ -581,13 +581,93 @@ def test_kimi_is_an_adapter_with_its_instructions_in_its_own_agents_md(
     assert agent.env["KIMI_MODEL_BASE_URL"] == "https://api.anthropic.com"
     assert agent.env["KIMI_MODEL_NAME"] == "claude-haiku-5-5"
     assert agent.env["KIMI_CODE_HOME"] == str(tmp_path / "home")
-    # the model's own default effort, as every other adapter runs at, not Kimi's own "high"
-    assert agent.env["KIMI_MODEL_THINKING_EFFORT"] == "medium"
     monkeypatch.setenv("LLM_BASE_URL", "http://127.0.0.1:8080/v1")
     agent, _ = cx.target_of("granite", "memory", None, 6, adapter="kimi")
     assert agent.env["KIMI_MODEL_PROVIDER_TYPE"] == "openai"
     assert agent.env["KIMI_MODEL_BASE_URL"] == "http://127.0.0.1:8080/v1"
-    assert "KIMI_MODEL_THINKING_EFFORT" not in agent.env  # another provider's own default
+
+
+def test_kimis_effort_is_its_own_configs_and_keeps_what_the_file_says(tmp_path: Path) -> None:
+    """The effort goes in Kimi's own ``config.toml`` (its ``[thinking]`` table), the rest of
+    the file as it was; a file that already says it is left alone, and one that says another
+    effort is refused: every adapter thinks at one level."""
+    import tomllib
+
+    home = tmp_path / "home"
+    cx.kimi_effort(home)
+    assert tomllib.loads((home / "config.toml").read_text()) == {"thinking": {"effort": "medium"}}
+    cx.kimi_effort(home)  # said once
+    assert (home / "config.toml").read_text().count("[thinking]") == 1
+    (home / "config.toml").write_text('default_model = "x"\n[tools]\nmax = 3')
+    cx.kimi_effort(home)
+    assert tomllib.loads((home / "config.toml").read_text()) == {
+        "default_model": "x", "tools": {"max": 3}, "thinking": {"effort": "medium"},
+    }  # fmt: skip
+    (home / "config.toml").write_text('[thinking]\neffort = "high"\n')
+    with pytest.raises(SystemExit, match="high"):
+        cx.kimi_effort(home)
+
+
+@needs_kimi
+async def test_kimi_on_anthropics_api_asks_for_the_effort_every_other_adapter_runs_at(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The effort reaches the wire: Kimi Code under the harness, made as the bench makes it for
+    Anthropic's own API (only its host a local stand-in), asks for ``medium`` — the model's own
+    default, which the LangChain and OpenAI arms get by sending none and Claude Code sends —
+    not the ``high`` Kimi asks for by itself on a model whose efforts include it."""
+    import asyncio
+    import contextlib
+
+    import uvicorn
+    from starlette.applications import Starlette
+    from starlette.requests import Request
+    from starlette.responses import StreamingResponse
+    from starlette.routing import Route
+
+    bodies: list[dict[str, Any]] = []
+
+    def event(kind: str, **data: Any) -> str:
+        return f"event: {kind}\ndata: {json.dumps({'type': kind, **data})}\n\n"
+
+    async def messages(request: Request) -> StreamingResponse:
+        bodies.append(await request.json())
+        usage = {"input_tokens": 10, "output_tokens": 1}
+        start = {"id": "m1", "type": "message", "role": "assistant", "content": [], "usage": usage}
+        said = [
+            event("message_start", message={**start, "model": bodies[-1].get("model")}),
+            event("content_block_start", index=0, content_block={"type": "text", "text": ""}),
+            event("content_block_delta", index=0, delta={"type": "text_delta", "text": "hi"}),
+            event("content_block_stop", index=0),
+            event("message_delta", delta={"stop_reason": "end_turn"}, usage={"output_tokens": 2}),
+            event("message_stop"),
+        ]
+        return StreamingResponse(iter(said), media_type="text/event-stream")
+
+    app = Starlette(routes=[Route("/v1/messages", messages, methods=["POST"])])
+    server = uvicorn.Server(uvicorn.Config(app, host="127.0.0.1", port=0, log_level="error"))
+    server.capture_signals = contextlib.nullcontext  # type: ignore[method-assign]
+    task = asyncio.create_task(server.serve())
+    while not server.started:  # noqa: ASYNC110 - uvicorn says so with a flag only
+        await asyncio.sleep(0.01)
+    port = server.servers[0].sockets[0].getsockname()[1]
+    monkeypatch.setenv("KIMI_RUN_ROOT", str(tmp_path))
+    monkeypatch.setenv("LLM_BASE_URL", "https://api.anthropic.com/v1/")
+    monkeypatch.setenv("LLM_API_KEY", "k")
+    try:
+        agent, _ = cx.target_of("claude-haiku-5-5", "thread", None, 6, adapter="kimi")
+        here = {**agent.env, "KIMI_MODEL_BASE_URL": f"http://127.0.0.1:{port}"}
+        object.__setattr__(agent, "env", here)  # a frozen dataclass: the host alone changes
+        async with Harness(config=Settings(host_execution="allow")) as h:
+            done = await h.wrap(agent, id="kimi-effort").run("Say hi.", user="ada")
+    finally:
+        server.should_exit = True
+        await task
+    assert done.status.value == "SUCCESS", done.error
+    assert bodies and all(b.get("output_config") == {"effort": "medium"} for b in bodies)
+    # with no record of the route's (no Models API here), what LangChain knows of the model:
+    # the output limit the LangChain and OpenAI arms are built with
+    assert all(b.get("max_tokens") == 128_000 for b in bodies)
 
 
 def test_a_cannot_do_answer_must_say_so_why_and_what_instead_with_nothing_made_up() -> None:
@@ -3532,10 +3612,15 @@ def test_kimi_is_told_the_models_own_limits_as_every_other_adapter_is() -> None:
     record of the model, which every other adapter's model is built with — not a fixed 16,000
     tokens, at which a reply writing a file's rows was cut mid-call (the other CLI wrote
     50,000 and more on the same turns) and left a session its provider refused from then on.
-    The fixed figures stay for a route that says none (the scripted model's)."""
+    Where the route says none, what LangChain knows of the model (its profile, which the
+    LangChain and OpenAI arms are built with); the fixed figures stay for a model neither knows
+    (the scripted model's)."""
     assert cx.kimi_limits((1_000_000, 128_000)) == ("1000000", "128000")
     assert cx.kimi_limits((None, None)) == (cx.KIMI_WINDOW, cx.KIMI_OUTPUT)
     assert cx.kimi_limits((400_000, None)) == ("400000", cx.KIMI_OUTPUT)
+    known = {"max_input_tokens": 1_000_000, "max_output_tokens": 128_000}  # LangChain's profile
+    assert cx.kimi_limits((None, None), known) == ("1000000", "128000")
+    assert cx.kimi_limits((400_000, 64_000), known) == ("400000", "64000")  # the route's first
 
 
 def test_items_listed_as_having_missed_are_not_presented_as_the_result() -> None:
