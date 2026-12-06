@@ -27,6 +27,7 @@ import pytest
 from benchmark.cost import adversarial, breakfix, carry, history, judge, longtasks, prices, run
 from benchmark.cost import complex as cx
 from benchmark.cost import retail as r
+from tests.support.claude_endpoint import CLAUDE_BIN, ClaudeEndpoint, isolated, needs_claude_cli
 from tests.support.kimi import needs_kimi
 from trellis import Harness, Settings
 from trellis.harness.adapters.langgraph import graph_tools
@@ -729,6 +730,42 @@ async def test_the_openai_agents_reply_limit_is_sent_on_its_requests(
             done = await h.wrap(agent, id="oa-limit", **options).run("Say hi.", user="ada")
     assert done.status.value == "SUCCESS", done.error
     assert bodies and all(b.get("max_tokens") == 4321 for b in bodies)
+
+
+def test_claude_code_is_told_the_reply_limit_every_arm_is_given(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The Claude arm is told the route's reply limit (:func:`complex.reply_limit`, what the
+    other arms are given) in Claude Code's own setting, :data:`complex.CLAUDE_OUTPUT_ENV`; with
+    none known (the scripted model, no route yet) it is told nothing, and Claude Code keeps its
+    own."""
+    monkeypatch.setenv("CLAUDE_RUN_ROOT", str(tmp_path / "claude"))
+    monkeypatch.setattr(cx, "reply_limit", lambda model: 4321)
+    options, _ = cx.target_of("m", "thread", None, 6, adapter="claude")
+    assert options.env == {"CLAUDE_CODE_MAX_OUTPUT_TOKENS": "4321"}
+    monkeypatch.setattr(cx, "reply_limit", lambda model: None)
+    options, _ = cx.target_of("m", "thread", None, 6, adapter="claude")
+    assert "CLAUDE_CODE_MAX_OUTPUT_TOKENS" not in options.env
+
+
+@needs_claude_cli
+async def test_claude_codes_requests_carry_the_reply_limit_every_arm_is_given(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The limit reaches the wire: the Claude arm as the bench builds it, run under the harness
+    by the Claude Code CLI the SDK bundles against the repo's stand-in Anthropic endpoint (no
+    model, no key), sends it as each request's ``max_tokens``."""
+    monkeypatch.setattr(cx, "reply_limit", lambda model: 4321)
+    with isolated(monkeypatch, tmp_path), ClaudeEndpoint() as endpoint:
+        monkeypatch.setenv("CLAUDE_RUN_ROOT", str(tmp_path / "claude"))
+        options, extra = cx.target_of("m", "thread", None, 6, adapter="claude", tools=r.TOOLS[:1])
+        options.cli_path = CLAUDE_BIN
+        options.env = {**endpoint.env(), **options.env}
+        async with Harness(config=Settings()) as h:
+            done = await h.wrap(options, id="claude-reply", **extra).run("Say hi.", user="ada")
+    assert done.status.value == "SUCCESS", done.error
+    assert endpoint.requests
+    assert [b.get("max_tokens") for b in endpoint.requests] == [4321] * len(endpoint.requests)
 
 
 async def test_the_openai_arms_limits_are_said_as_every_arms(

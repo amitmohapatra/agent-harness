@@ -4305,6 +4305,10 @@ NO_SCRIPTED_CLAUDE: Final = (
     "--scripted has no Claude Code CLI to run here (the real one would call a real model): "
     "run the claude adapter with --model, or freeconv's scripted Claude cells"
 )
+#: Claude Code's own setting for the most one reply may be (documented; it lowers a value
+#: above the model's cap to the cap): the Claude arm is told there the reply limit every other
+#: arm is given (:func:`reply_limit`), as Kimi is told it in ``KIMI_MODEL_MAX_OUTPUT_SIZE``.
+CLAUDE_OUTPUT_ENV: Final = "CLAUDE_CODE_MAX_OUTPUT_TOKENS"
 #: Where a ``kimi`` run keeps its working directory and Kimi's home (``KIMI_RUN_ROOT``), and the
 #: ``kimi`` program it starts (``KIMI_BIN``).
 KIMI_ROOT: Final = "build/kimi"
@@ -4363,8 +4367,10 @@ def kimi_effort(home: Path) -> None:
 def reply_limit(model: Any) -> int | None:
     """The most one reply may be that the LangChain adapters' model of ``model`` is built with
     (``gateways.routed_chat_model``, resolved to the route's chat model: the route's output
-    limit where LangChain names none), for an adapter that sends none of its own (an OpenAI
-    ``Agent``: the endpoint's default, which Anthropic's does not document). None for the
+    limit where LangChain names none), which every other arm is given in its own slot: the
+    OpenAI ``Agent``'s ``max_tokens`` (it sends none of its own: the endpoint's default, which
+    Anthropic's does not document), Claude Code's :data:`CLAUDE_OUTPUT_ENV` (Kimi's through
+    :func:`kimi_limits`, from the same profile). None for the
     scripted model, where the model has none, or where no route is configured yet (the run's
     first model call says so)."""
     if not isinstance(model, str):
@@ -4576,9 +4582,11 @@ def target_of(
             raise SystemExit(NO_SCRIPTED_CLAUDE)
         # no filesystem settings (the SDK's isolation mode): by default the CLI loads the
         # CLAUDE.md of the directory it runs in, which is this checkout
+        limit = reply_limit(model)  # none known: Claude Code keeps its own
         options = ClaudeAgentOptions(
             model=str(model), system_prompt=system, max_turns=max_steps,  # a model call a turn
             setting_sources=[], cwd=str(work_folder("claude")),
+            env={CLAUDE_OUTPUT_ENV: str(limit)} if limit else {},
         )  # fmt: skip
         setattr(options, TOOLS_ATTRIBUTE, list(tools))
         return options, {}

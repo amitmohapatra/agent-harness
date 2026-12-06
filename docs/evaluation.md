@@ -484,10 +484,13 @@ Every adapter is given the same limits, each in its own slot (`complex.target_of
 LangGraph's recursion limit (twice the steps, and one) on a graph built by hand, `max_turns`
 for the OpenAI Agents SDK and Claude Code, Kimi's steps per turn
 (`KIMI_LOOP_MAX_STEPS_PER_TURN`) — and the route's reply limit (`complex.reply_limit`: the
-LangChain model's own, the OpenAI `Agent`'s `max_tokens`, Kimi's `KIMI_MODEL_MAX_OUTPUT_SIZE`).
-Claude Code keeps its own reply limit (32,000 tokens in the requests recorded here) and its own
-recovery past it. Each turn's row says which limit its run reached (`limits`: `steps`,
-`output`, both or neither; `complex.limits_hit`): from the run's `step_limit` or
+LangChain model's own, the OpenAI `Agent`'s `max_tokens`, Kimi's `KIMI_MODEL_MAX_OUTPUT_SIZE`,
+Claude Code's `CLAUDE_CODE_MAX_OUTPUT_TOKENS`, which it lowers to the model's cap). With none
+known (the scripted model, a route whose chat model names none) Claude Code keeps its own; a
+model LangChain has no profile for is given LangChain's own default on every arm (4,096 tokens
+on Anthropic's route), so run the bench on a model LangChain knows. Each
+turn's row says which limit its run reached (`limits`: `steps`, `output`, both or neither;
+`complex.limits_hit`): from the run's `step_limit` or
 `output_limit` warning, the error a run stopped with, and the framework's own word that its
 last reply reached the limit, text in it or not (Claude Code's result and Kimi's turn,
 `Runtime.cut_off`; an OpenAI reply's `finish_reason` on the wire, the SDK keeping none). The
