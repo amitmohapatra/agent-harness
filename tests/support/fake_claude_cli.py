@@ -1041,6 +1041,7 @@ class Cli:
                     "model": os.environ.get("ANTHROPIC_MODEL"),
                 },
                 "max_mcp_output_tokens": os.environ.get("MAX_MCP_OUTPUT_TOKENS"),
+                "skills_budget": os.environ.get("SLASH_COMMAND_TOOL_CHAR_BUDGET"),
                 "context": context,
                 "materialised": mirrored(session) is not None,
                 "earlier": earlier,

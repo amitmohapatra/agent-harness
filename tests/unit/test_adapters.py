@@ -226,7 +226,10 @@ async def test_the_stream_yields_only_the_assistant_text(monkeypatch: pytest.Mon
     )
     options = ClaudeAgentOptions(system_prompt="Mine.")
     gateway = SimpleNamespace(model_gateway=ProviderSDK())
-    runtime.agent = SimpleNamespace(harness=gateway, target=options, framework_options={})
+    # given no skills (an agent's ``skills``): Claude Code's own listing budget
+    runtime.agent = SimpleNamespace(
+        harness=gateway, target=options, framework_options={}, skills=None
+    )
     run = Invocation(runtime=runtime, tools=[])  # type: ignore[arg-type]
     adapter = ClaudeAdapter()
     native = adapter.prepare_input(None, "go", None)

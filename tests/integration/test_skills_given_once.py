@@ -10,6 +10,7 @@ elsewhere the ones the question is about are listed first and the rest are found
 from __future__ import annotations
 
 import asyncio
+import dataclasses
 import json
 from pathlib import Path
 from typing import Any
@@ -21,6 +22,7 @@ from tests.support.arm import declaring
 from tests.support.skills import SkillStore
 from trellis import Harness, Runtime, skills
 from trellis.contracts import ConfigurationError, RunEventType, RunStatus
+from trellis.harness.adapters.claude import SKILLS_BUDGET, SKILLS_BUDGET_ENV, SKILLS_FRACTION
 from trellis.harness.skills import NOTE_CHARS, SkillSet, SkillTools, combine
 
 #: Adapters with no skills slot the harness can fill at run time: the skill tools and the
@@ -308,6 +310,49 @@ async def test_with_many_skills_claudes_plugin_holds_every_one_and_the_harness_a
     offered = json.dumps(started["tools"])
     assert "list_skills" not in offered and "load_skill" not in offered  # none of the harness's
     assert "More skills than" not in json.dumps(started)  # nor a word on them
+    # Claude Code's listing budget raised as claude.ai raises it: each one with its description
+    assert started["skills_budget"] == str(SKILLS_BUDGET)
+
+
+#: a team's own word on Claude Code's listing budget: the options' ``env``, the options'
+#: ``settings``, the process's environment; and the budget the CLI starts with
+OWN_BUDGET: list[tuple[dict[str, str], str | None, str | None, str | None]] = [
+    ({SKILLS_BUDGET_ENV: "12000"}, None, None, "12000"),
+    ({}, json.dumps({SKILLS_FRACTION: 0.02}), None, None),  # their fraction: no budget
+    ({}, None, "9000", "9000"),
+]
+
+
+@pytest.mark.parametrize("own", OWN_BUDGET, ids=["options-env", "options-settings", "process-env"])
+async def test_a_teams_own_skill_listing_budget_stands(
+    harness: Harness,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    own: tuple[dict[str, str], str | None, str | None, str | None],
+) -> None:
+    env, settings, process, budget = own
+    if process is not None:
+        monkeypatch.setenv(SKILLS_BUDGET_ENV, process)
+    options, _ = await BUILDERS["claude_agent_sdk"](harness, [], tmp_path, [])
+    record = Path(options.env["FAKE_CLAUDE_RECORD"])
+    options = dataclasses.replace(options, env={**options.env, **env}, settings=settings)
+    agent = harness.wrap(options, id="claude-budget", skills=combine(many()))
+    result = await agent.run(QUESTION, user="ada")
+    assert result.status is RunStatus.SUCCESS, result.error
+    started = json.loads(await asyncio.to_thread(record.read_text))
+    assert started["skills_budget"] == budget
+
+
+async def test_without_skills_claude_codes_listing_budget_is_its_own(
+    harness: Harness, tmp_path: Path
+) -> None:
+    options, _ = await BUILDERS["claude_agent_sdk"](harness, [], tmp_path, [])
+    record = Path(options.env["FAKE_CLAUDE_RECORD"])
+    agent = harness.wrap(options, id="claude-bare")
+    result = await agent.run(QUESTION, user="ada")
+    assert result.status is RunStatus.SUCCESS, result.error
+    started = json.loads(await asyncio.to_thread(record.read_text))
+    assert started["skills_budget"] is None
 
 
 async def test_with_many_skills_kimis_folder_holds_every_one_and_kimi_loads_the_last(

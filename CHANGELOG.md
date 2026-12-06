@@ -5,6 +5,21 @@ tested with are in [docs/versioning.md](docs/versioning.md).
 
 ## 0.7.0 — any provider: one route strategy, an auth strategy, a model's profile (unreleased)
 
+### Changed: Claude Code lists each of many skills with its description, as on claude.ai
+
+Claude Code keeps its skill listing within a budget, 1% of the model's context window in
+characters by default (8,000 at 200,000 tokens), and lists the skills past it by name only:
+with 300 skills given through the harness, 96 of 310 had no description, and Haiku passed 48
+of 73 cases against 70 with the harness's split. claude.ai raises that budget with a flag of
+its own, up to 100,000 characters. For an agent the harness gives skills, the harness now sets
+Claude Code's own variable for it, `SLASH_COMMAND_TOOL_CHAR_BUDGET`, to 100,000: at 300 skills
+every one keeps its description (checked against the bundled CLI: a listing of some 44,000
+characters, against 35,000). It is a ceiling, so a short listing sends no more. A team's own
+budget stays (the variable in the options' `env` or the process's, or
+`skillListingBudgetFraction` in the options' `settings`); a fraction in a project or user
+settings file is outranked by the variable, so give it in the options' `settings`. An agent
+given no skills starts Claude Code as before. The tests fail without the change.
+
 ### Changed: a Deep Agent reads the skills past its listing with its own `read_file`
 
 With many skills a Deep Agent's skills route lists the ones the question is about, and the run

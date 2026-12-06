@@ -337,6 +337,18 @@ AGENT_KEYS: Final = ("agent_id", "agent_type")
 #: for a resume on another worker. A team's own limit (the options' ``env``, the process's) stays.
 MCP_OUTPUT_ENV: Final = "MAX_MCP_OUTPUT_TOKENS"
 MCP_OUTPUT_TOKENS: Final = 60_000
+#: Claude Code's budget for its skill listing, in characters: ``SLASH_COMMAND_TOOL_CHAR_BUDGET``,
+#: else the settings' ``skillListingBudgetFraction`` of the model's context window (1% by default:
+#: 8,000 characters at 200,000 tokens). Past it, Claude Code drops descriptions from the end of
+#: the list and keeps the names. claude.ai raises it with a flag of its own, up to 100,000; for an
+#: agent the harness gives skills, the harness raises it to that, so each skill is listed with its
+#: description, as Kimi Code and Deep Agents list every one. It is a ceiling: a short listing
+#: sends no more. A team's own budget (the options' ``env``, the process's) or fraction (the
+#: options' ``settings``) stays; a fraction in a settings file Claude Code reads itself (the
+#: project's, the user's) does not, as the variable outranks it: give it in the options' instead.
+SKILLS_BUDGET_ENV: Final = "SLASH_COMMAND_TOOL_CHAR_BUDGET"
+SKILLS_BUDGET: Final = 100_000
+SKILLS_FRACTION: Final = "skillListingBudgetFraction"
 #: The most MCP tools a Claude agent was seen calling that join its tool set (the most recent).
 SEEN_KEPT: Final = 1024
 #: The most one message from the CLI may be (the SDK's ``max_buffer_size``: 1 MiB unless the
@@ -1671,13 +1683,8 @@ def _options(
     # whose the CLI's model calls are, told the gateway for as long as the process lives: a
     # query's own, its run and trace; one a live session may keep, what holds for every turn
     headers = lasting_headers(runtime) if kept else gateway_headers()
-    env = dict(routed_env(options.env, runtime, headers) or options.env)
-    if MCP_OUTPUT_ENV not in env and MCP_OUTPUT_ENV not in os.environ:
-        env[MCP_OUTPUT_ENV] = str(MCP_OUTPUT_TOKENS)
-    # the run's tenant and user's own Claude Code folder, with no auto memory (the team's own
-    # word in the options' ``env`` stands)
-    env.setdefault(CONFIG_ENV, config_folder(runtime.tenant, runtime.user))
-    env.setdefault(AUTO_MEMORY_ENV, "1")
+    settings = _settings(options)
+    env = _env(options, runtime, headers, settings)
     if options.permission_mode == PLAN_MODE:
         steps.plans = Path(env[CONFIG_ENV]) / PLANS
     shell = _shell(options, env)
@@ -1690,7 +1697,7 @@ def _options(
         "can_use_tool": _asked(options.can_use_tool, steps, shell, _deployed(runtime, options)),
         "max_buffer_size": options.max_buffer_size or CLI_MESSAGE_BYTES,
         "env": env,
-        "settings": _settings(options),
+        "settings": settings,
         "sandbox": _confined(options.sandbox),
         # a user's text is delivered as written: an ``@path`` in it reads no file, a
         # ``/command`` runs nothing — unless the app says so for the run
@@ -1735,6 +1742,32 @@ def _settings(options: Any) -> str:
         raise ConfigurationError(
             f"the options' settings ({options.settings!r}) could not be read: {exc}"
         ) from exc
+
+
+def _env(
+    options: Any, runtime: Runtime, headers: Mapping[str, str], settings: str
+) -> dict[str, str]:
+    """The environment the CLI starts with: the options' ``env`` (routed through the gateway:
+    :func:`routed_env`) with what the harness sets where the team said nothing — room for a large
+    tool result (:data:`MCP_OUTPUT_ENV`), the run's tenant and user's own Claude Code folder with
+    no auto memory, and, for an agent the harness gives skills, the listing budget that lists
+    each with its description (:data:`SKILLS_BUDGET_ENV`)."""
+    env = dict(routed_env(options.env, runtime, headers) or options.env)
+    if MCP_OUTPUT_ENV not in env and MCP_OUTPUT_ENV not in os.environ:
+        env[MCP_OUTPUT_ENV] = str(MCP_OUTPUT_TOKENS)
+    if runtime.agent.skills is not None and not _own_budget(env, settings):
+        env[SKILLS_BUDGET_ENV] = str(SKILLS_BUDGET)
+    env.setdefault(CONFIG_ENV, config_folder(runtime.tenant, runtime.user))
+    env.setdefault(AUTO_MEMORY_ENV, "1")
+    return env
+
+
+def _own_budget(env: Mapping[str, str], settings: str) -> bool:
+    """Whether the team sized Claude Code's skill listing itself (:data:`SKILLS_BUDGET_ENV`):
+    a budget in the options' ``env`` or the process's, or a fraction in the options'
+    ``settings`` (inline JSON, as :func:`_settings` gives them)."""
+    named = SKILLS_BUDGET_ENV in env or SKILLS_BUDGET_ENV in os.environ
+    return named or SKILLS_FRACTION in json.loads(settings)
 
 
 def _confined(box: Any) -> Any:
