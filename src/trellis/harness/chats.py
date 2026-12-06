@@ -71,6 +71,16 @@ TURNS: Final = (
     "with the arguments you gave it, how it ended and the start of what it returned; a result "
     "cut short says so."
 )
+#: Said after :data:`TURNS` when some of the turns listed are in the run's history whole (a
+#: session or a checkpointer its framework keeps, the turns replayed with their results): those
+#: say no step the history holds, but the steps a person decided (:data:`DECISIONS`).
+HELD_TOO: Final = "A turn your history above holds says only the steps a person decided."
+#: The list's first line when every turn listed is in the run's history whole: their steps are
+#: there, and only when each was asked is said here (the history has no times).
+TIMES: Final = (
+    "Its {which} turns, oldest first, each with when it was asked; your history above holds "
+    "their steps."
+)
 NO_CALLS: Final = "no tool calls"
 UNRECORDED: Final = "steps not recorded here"
 #: The most characters of a message, and of one call, said here.
@@ -141,6 +151,8 @@ class EarlierTurn:
     shown: int | None = None
     #: a person decided one of its steps (:class:`Steps`)
     decided: bool = False
+    #: the run's history holds it whole (``_held``): its steps are the ones a person decided
+    held: bool = False
 
 
 @dataclass(frozen=True, slots=True)
@@ -222,9 +234,9 @@ async def _read(
     """``turns``' questions, times, endings and steps (:func:`steps_of`), oldest first: from
     the newest back while they fit ``budget`` with no step said — an older one would not be
     said, whatever its steps were shortened to. A turn the run holds whole already (``held``)
-    says its steps without their results."""
+    says only the steps a person decided, without their results: the history has the rest."""
     found: list[EarlierTurn] = []
-    used = _head(decided=False)
+    used = _head(())
     for t in reversed(turns):
         turn = EarlierTurn(_question(t.input), t.created_at, (), t.status)
         used += _cost(len(turns), turn, zone)
@@ -232,9 +244,10 @@ async def _read(
             break
         steps = await steps_of(runtime, t.run_id)
         decided = steps is not None and steps.decided
-        if steps is not None and held(t.run_id):
-            steps = Steps(steps.bare, decided=decided)
-        found.append(dataclasses.replace(turn, steps=steps, decided=decided))
+        whole = held(t.run_id)
+        if whole:  # its steps are in the history: those a person decided are not
+            steps = Steps(steps.marked if steps is not None else (), decided=decided)
+        found.append(dataclasses.replace(turn, steps=steps, decided=decided, held=whole))
     return found[::-1]
 
 
@@ -283,7 +296,7 @@ def _within(turns: list[EarlierTurn], budget: int, zone: str | None) -> tuple[Ea
         return _cost(len(turns), turn, zone)
 
     costs = [cost(t) for t in turns]
-    over = _head(any(t.decided for t in turns)) + sum(costs) - budget
+    over = _head(turns) + sum(costs) - budget
     for n, turn in enumerate(turns):  # the oldest first
         if over <= 0:
             break
@@ -318,11 +331,23 @@ def _steps_said(steps: tuple[str, ...], shown: int | None) -> str:
     return "; ".join([*steps[:shown], LEFT_OUT.format(left=len(steps) - shown)])
 
 
-def _head(decided: bool) -> int:
-    """The tokens the list's heading and first lines take, the line breaks counted: with
-    :data:`DECISIONS` where a step of it carries a person's decision (``decided``)."""
-    said = tokens(DECISIONS) + 1 if decided else 0
-    return tokens(HEADING) + tokens(TURNS.format(which="earlier")) + 2 + said
+def _heading(turns: Sequence[EarlierTurn], latest: bool) -> list[str]:
+    """The list's first lines for ``turns`` — the one place they are chosen: :data:`TURNS`
+    where a turn's steps are said, with :data:`HELD_TOO` where others are in the history whole;
+    :data:`TIMES` where every one is; :data:`DECISIONS` where a step said carries a person's
+    decision. ``()``: the most they take, for a list not read yet."""
+    which = "latest" if latest else "earlier"
+    held = any(t.held for t in turns) or not turns
+    lines = [TURNS.format(which=which), *([HELD_TOO] if held else [])]
+    if turns and all(t.held for t in turns):
+        lines = [TIMES.format(which=which)]
+    return lines + ([DECISIONS] if any(t.decided for t in turns) or not turns else [])
+
+
+def _head(turns: Sequence[EarlierTurn]) -> int:
+    """The tokens the list's heading and first lines take (:func:`_heading`), the line breaks
+    counted; ``()``: the most they take."""
+    return tokens(HEADING) + 1 + sum(tokens(line) + 1 for line in _heading(turns, latest=True))
 
 
 def _cost(n: int, turn: EarlierTurn, zone: str | None) -> int:
@@ -342,9 +367,11 @@ def facts_budget(runtime: Runtime) -> int:
 
 def _line(n: int, turn: EarlierTurn, zone: str | None) -> str:
     """Earlier turn number ``n`` as said."""
-    done = UNRECORDED if turn.steps is None else _steps_said(turn.steps, turn.shown)
     asked = json.dumps(turn.asked, ensure_ascii=False)
-    line = f"{n}. {snapshots.said_at(turn.at, zone)} {asked}: {done}"
+    line = f"{n}. {snapshots.said_at(turn.at, zone)} {asked}"
+    if not (turn.held and not turn.steps):  # (a turn held whole: no step of it but decided)
+        done = UNRECORDED if turn.steps is None else _steps_said(turn.steps, turn.shown)
+        line = f"{line}: {done}"
     ending = ENDINGS.get(turn.ended)
     return line if ending is None else f"{line} — {ending}"
 
@@ -357,8 +384,7 @@ def tokens(text: str) -> int:
 def said(found: Facts, zone: str | None) -> str:
     """``found`` as the run's context says it, under :data:`HEADING`, times in ``zone``."""
     if not found.first:
-        lines = [TURNS.format(which="latest" if found.latest else "earlier")]
-        lines += [DECISIONS] if any(turn.decided for turn in found.turns) else []
+        lines = _heading(found.turns, found.latest)
         lines += [_line(n, turn, zone) for n, turn in enumerate(found.turns, 1)]
         return "\n".join((HEADING, *lines))
     if not found.readable:
@@ -433,38 +459,39 @@ async def previous(runtime: Runtime) -> Previous | None:
 # --------------------------------------------------------------------------- earlier turns
 class Steps(tuple[str, ...]):
     """A run's tool calls as said (:func:`steps_of`), each with the start of what it returned;
-    the same without their results (``bare``: for a turn the run holds whole already); and
     whether a person decided one of them (``decided``: the list then says :data:`DECISIONS`);
-    and the results said, each its tool and when it was fetched (``shown``: ``None`` where the
-    record does not say)."""
+    the results said, each its tool and when it was fetched (``shown``: ``None`` where the
+    record does not say); and those a person decided, without their results (``marked``: all a
+    turn the run holds whole says of its steps)."""
 
     decided: bool
-    bare: tuple[str, ...]
     shown: tuple[tuple[str, datetime | None], ...]
+    marked: tuple[str, ...]
 
     def __new__(
         cls,
         said: Sequence[str],
         *,
         decided: bool = False,
-        bare: Sequence[str] | None = None,
         shown: Sequence[tuple[str, datetime | None]] = (),
+        marked: Sequence[str] = (),
     ) -> Steps:
         made = super().__new__(cls, said)
         made.decided = decided
-        made.bare = tuple(said if bare is None else bare)
         made.shown = tuple(shown)
+        made.marked = tuple(marked)
         return made
 
 
 def _as_said(steps: Sequence[_Step]) -> Steps:
-    """``steps`` as said, with their results and without, and whether a person decided one of
-    them."""
+    """``steps`` as said, whether a person decided one of them, and those they decided
+    without their results."""
+    decided = [s for s in steps if s.decided is not None]
     return Steps(
         tuple(map(_said, steps)),
-        decided=any(s.decided is not None for s in steps),
-        bare=[_said(dataclasses.replace(s, returned=None)) for s in steps],
+        decided=bool(decided),
         shown=[(s.tool, s.fetched) for s in steps if s.returned is not None],
+        marked=[_said(dataclasses.replace(s, returned=None)) for s in decided],
     )
 
 
@@ -670,6 +697,7 @@ __all__ = [
     "ENDINGS",
     "FIRST",
     "HEADING",
+    "HELD_TOO",
     "LAST_SAID",
     "LEFT_OUT",
     "NONE_BEFORE",
@@ -678,6 +706,7 @@ __all__ = [
     "REJECTED",
     "RESULT_CHARS",
     "RETURNED",
+    "TIMES",
     "TURNS",
     "UNREADABLE",
     "EarlierTurn",

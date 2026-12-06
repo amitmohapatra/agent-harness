@@ -153,9 +153,10 @@ async def test_with_memory_off_react_replays_an_earlier_turns_tool_results(
     # and the question says so, after it, as a thread the framework keeps is told it: without
     # it a model took an on-hand count of the turn before as an input of the next turn's
     # formula (``freshness-03``, wrong in 4 of 5 runs); before it, the earlier turns' times
-    # and steps (``chats``) are all the context there is
+    # (``chats``): their steps are in the history replayed above, not said again
     told_first, asked = model.requests[-1]["messages"][-1]["content"]
-    assert chats.HEADING in told_first["text"] and "supplier(sku=" in told_first["text"]
+    assert chats.TIMES.format(which="earlier") in told_first["text"]
+    assert "supplier(sku=" not in told_first["text"]
     note = snapshots.NOTE.format(tools="supplier")
     assert asked["text"] == f"Why is its lead time so long?\n\n{note}"
     # a turn with no out-of-date result is sent what it was: its question, as asked

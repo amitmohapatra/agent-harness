@@ -396,9 +396,13 @@ Every run of a conversation, on every adapter, memory on or off, is told under
   it ended alone), as the list's first line says: a later turn that holds no earlier tool
   result (an OpenAI agent without a `session`, a graph without a checkpointer, `ReAct` with no
   window known or on another process) sees the results there, once. Where the later turn holds
-  them already (a framework that keeps the conversation itself, such as Claude's continued
-  session; a turn `ReAct` with a known window replays whole) the step leaves its result out.
-  Every step is said, within the
+  the turn whole already (a framework that keeps the conversation itself, such as Claude's or
+  Kimi's continued session, a graph's checkpointer, an OpenAI `session`; a turn `ReAct` with a
+  known window replays whole) the list says when it was asked and only the steps a person
+  decided: the history holds the rest, and nothing is said twice (Claude's and Kimi's own
+  tools, which the run's journal never sees, are no longer listed as "no tool calls"). After a
+  framework summarizes a long chat away, its turns' steps are no longer in its history; the
+  run store keeps them (`list_runs`). Every step is said, within the
   list's budget and never cut by a count: past the budget the oldest turns' steps are
   shortened first, each saying how many it left out. A step a person approved or rejected
   says so (the run store's answered approvals, no person named); a turn that was cancelled,

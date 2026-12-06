@@ -5,6 +5,19 @@ tested with are in [docs/versioning.md](docs/versioning.md).
 
 ## 0.7.0 — any provider: one route strategy, an auth strategy, a model's profile (unreleased)
 
+### Fixed: with memory off, a turn the history holds is not listed with its steps again
+
+With memory off, `## This conversation` listed each earlier turn's steps, and repeated the calls
+(without their results) of a turn the run's history already held whole: a framework's own
+session or checkpointer, an OpenAI `session`, a turn `ReAct` replays with its results. On
+Claude and Kimi the list was wrong too: their own tools (`Bash`, `Read`, …) never reach the
+harness's journal, so a turn that ran them read "no tool calls". A held turn is now listed by
+when it was asked, with only the steps a person decided (`Steps.marked`): the history holds the
+rest. A list of held turns alone opens with `chats.TIMES`; one with both kinds adds
+`chats.HELD_TOO` after `chats.TURNS`. The list's budget counts the heading it says
+(`chats._heading`). The two strict xfails "Claude's/Kimi's own calls are not in the harness's
+steps" pass.
+
 ### Fixed: the line of what still waits says when it was asked
 
 The context's line for a paused turn's question (`conversation.WAITING`) names the call it holds

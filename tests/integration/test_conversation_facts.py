@@ -29,6 +29,12 @@ from trellis.harness import chats, snapshots
 #: memory on; memory off (the run store in this process); and memory off with the turn asked in
 #: another process (a harness of its own on the same run store, which keeps runs' events)
 SETUPS = ["memory", "off", "store"]
+#: The adapters whose framework keeps a session of the conversation that a later turn
+#: continues, holding the earlier turns' calls (``Runtime.continued``): with the setups where it
+#: is continued — Claude's in another process too (its session is kept past a turn's end in the
+#: run store), Kimi's in the process that kept it. The list says those turns' times, not their
+#: steps: the session has them (its contract tests: ``test_native_*``).
+CONTINUED = {"claude_agent_sdk": {"off", "store"}, "kimi": {"off"}}
 STOCK = ("stock", {"sku": "SKU-22"})
 
 
@@ -180,7 +186,12 @@ async def test_with_memory_off_a_later_message_is_told_each_earlier_turns_time_a
     record = await h.runs.get(first.run_id)
     assert record is not None
     assert snapshots.said_at(record.created_at, None) in sent
-    assert json.dumps('stock(sku="SKU-22")')[1:-1] in sent or 'stock(sku="SKU-22")' in sent
+    step = 'stock(sku="SKU-22")'
+    listed = json.dumps(step)[1:-1] in sent or step in sent
+    if setup in CONTINUED.get(framework, ()):  # the session holds the step: not said twice
+        assert not listed and chats.TIMES.format(which="earlier") in sent
+    else:
+        assert listed
 
 
 async def test_with_memory_a_functions_tool_calls_are_its_turns_steps(setting: Any) -> None:
@@ -302,7 +313,9 @@ async def test_every_adapter_with_memory_on_and_off(
         assert steps.status is RunStatus.SUCCESS
         if configuration == "off":
             step = 'counted_stock(sku="SKU-22") ok'
-            assert step in sent or json.dumps(step)[1:-1] in sent  # as said, or in JSON
+            listed = step in sent or json.dumps(step)[1:-1] in sent  # as said, or in JSON
+            # where the session holds the step it is not said twice: its time is
+            assert listed is ("off" not in CONTINUED.get(framework, ())), sent
         # another thread with memory off: it cannot know thread a, and is told to say so
         if configuration == "off":
             _, sent = await asked(agent, "what was my previous question?", "b")

@@ -1128,8 +1128,9 @@ async def test_a_live_session_with_nothing_to_tell_adds_nothing_to_its_prompts(
     second = await agent.run("again", user="u1", thread="t1")
     first_said = "\n".join((chats.HEADING, chats.FIRST, chats.UNREADABLE))
     assert first.answer == f"one: {first_said}"
-    assert second.answer.startswith(f"two: {chats.HEADING}\n{chats.TURNS.format(which='earlier')}")
-    assert second.answer.endswith('"hello": no tool calls')
+    # the continued session holds the turn before: its time is said, not its steps
+    assert second.answer.startswith(f"two: {chats.HEADING}\n{chats.TIMES.format(which='earlier')}")
+    assert second.answer.endswith('"hello"') and chats.NO_CALLS not in second.answer
     one, two = served(tmp_path)
     assert two["pid"] == one["pid"]  # the same process, its hook asked each turn
     # what its hook gave each turn is what the turn's prompt said
@@ -1143,11 +1144,12 @@ def freight_quote(lane: str) -> dict[str, Any]:
     return {"price": 331.45, "quoted_at": "2026-11-30T00:16:40Z", "valid_s": 30}
 
 
-async def test_a_continued_session_is_told_its_earlier_steps_without_their_results(
+async def test_a_continued_session_is_told_when_its_earlier_turn_was_asked_not_its_steps(
     harness: Harness, tmp_path: Path
 ) -> None:
     """The session the conversation's next turn continues holds the earlier turn's calls and
-    their results (``Agent.keeps_turns``): the list says the step, and not its result again."""
+    their results (``Agent.keeps_turns``): the list says when the turn was asked, and neither
+    its step nor its result again."""
     scripts = [
         [{"tool": "freight_quote", "args": {"lane": "LN-1"}}, {"text": "one"}],
         [{"text": "two: {context}"}],
@@ -1159,8 +1161,8 @@ async def test_a_continued_session_is_told_its_earlier_steps_without_their_resul
     assert second.status is RunStatus.SUCCESS, second.error
     one, two = served(tmp_path)
     assert two["pid"] == one["pid"]  # the same session, continued
-    assert second.answer.endswith('"quote lane LN-1": freight_quote(lane="LN-1") ok')
-    assert ", returned" not in second.answer and "00:16:40" not in second.answer
+    assert second.answer.endswith('"quote lane LN-1"')
+    assert "freight_quote(" not in second.answer and "00:16:40" not in second.answer
 
 
 async def test_each_turn_of_a_live_session_is_told_the_day_and_hour_it_is(

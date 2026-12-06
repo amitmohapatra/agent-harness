@@ -401,11 +401,12 @@ async def test_an_earlier_result_of_a_tool_that_does_not_age_comes_with_no_note(
     assert not [r for r in _requests(kind, model) if NOTE_START in r]
 
 
-async def test_a_turn_replayed_whole_in_this_process_says_its_steps_without_their_results(
+async def test_a_turn_replayed_whole_in_this_process_says_when_it_was_asked_not_its_steps(
     harness: Harness,
 ) -> None:
     """ReAct with a known window replays the turns this process kept whole — the calls and
-    their results among its messages: the list says the steps, and not their results again."""
+    their results among its messages: the list says when each was asked, and neither the steps
+    nor their results again."""
     first = [("freight_quote", {"lane": "LN-1"})]
     replies = ["Quoted 331.45 at 00:16:40 UTC, valid 30 s.", "At 00:16:40 UTC."]
     model = _model("react_window", turns=[first, *replies])
@@ -413,8 +414,10 @@ async def test_a_turn_replayed_whole_in_this_process_says_its_steps_without_thei
     await _ran(agent, "Quote freight for lane LN-1.")
     await _ran(agent, "When was the quote made?")
     listed = _listed("react_window", model)
-    assert 'freight_quote(lane="LN-1") ok' in listed, listed
-    assert "returned" not in listed.split("\n", 2)[2] and QUOTED_AT not in listed, listed
+    assert chats.TIMES.format(which="earlier") in listed, listed
+    [line] = [line for line in listed.splitlines() if line.startswith("1. ")]
+    assert line.endswith('"Quote freight for lane LN-1."'), listed
+    assert "freight_quote(" not in listed and QUOTED_AT not in listed, listed
     sent = _sent("react_window", model)
     assert sum(t.count(QUOTED_AT) for t in sent) == 1, sent  # once: in the replayed result
 

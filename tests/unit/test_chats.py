@@ -15,7 +15,7 @@ from tests.support.memory import FakeMemoryService
 from tests.support.runlog import LoggedRuns
 from trellis import Harness, Runtime, Settings
 from trellis.contracts import InterruptDecision, RunEvent, RunEventType, RunStatus, ToolStatus
-from trellis.harness import chats, conversation
+from trellis.harness import chats, conversation, snapshots
 from trellis.harness.bounded import LRU
 from trellis.harness.history import Said, Speaker
 from trellis.harness.runs import LocalRuns
@@ -263,6 +263,51 @@ def test_a_turn_says_all_its_steps_or_its_first_ones_and_how_many_are_left_out(
     turn = chats.EarlierTurn("q", datetime(2026, 11, 29, 9, 0, tzinfo=UTC), steps, shown=shown)
     said = chats.said(chats.Facts(first=False, turns=(turn,)), "UTC")
     assert said.splitlines()[-1].endswith(f'"q": {done}'), said
+
+
+AT = datetime(2026, 11, 29, 9, 0, tzinfo=UTC)
+
+
+def test_a_turn_the_history_holds_says_no_step_but_those_a_person_decided() -> None:
+    """A turn the run's history holds whole (its framework's session or checkpointer, or the
+    replay with its results) has its steps there: the list says when it was asked and only the
+    steps a person decided — no step said twice, and never "no tool calls" for a turn whose
+    calls the framework made itself (Claude's and Kimi's own tools)."""
+    plain = chats.EarlierTurn("q1", AT, chats.Steps(()), held=True)
+    decided = chats.EarlierTurn(
+        "q2", AT, chats.Steps(("pay(amount=5) ok (a person approved it)",)), decided=True, held=True
+    )
+    said = chats.said(chats.Facts(first=False, turns=(plain, decided)), "UTC")
+    lines = said.splitlines()
+    assert lines[:3] == [chats.HEADING, chats.TIMES.format(which="earlier"), chats.DECISIONS]
+    assert lines[3] == f'1. {snapshots.said_at(AT, "UTC")} "q1"'
+    assert lines[4].endswith('"q2": pay(amount=5) ok (a person approved it)')
+    assert chats.NO_CALLS not in said and chats.TURNS.split(":", 1)[0] not in said
+
+
+def test_a_list_of_turns_held_and_not_says_which_say_their_steps() -> None:
+    """Turns the history holds and turns it does not (a replay without their results): the
+    list's first line says what each step tells, and that a held turn says only the decided."""
+    held = chats.EarlierTurn("q1", AT, chats.Steps(()), held=True)
+    listed = chats.EarlierTurn("q2", AT, chats.Steps(('stock(sku="S") ok',)))
+    lines = chats.said(chats.Facts(first=False, turns=(held, listed)), None).splitlines()
+    assert lines[1:3] == [chats.TURNS.format(which="earlier"), chats.HELD_TOO]
+    assert lines[3].endswith('"q1"') and lines[4].endswith('"q2": stock(sku="S") ok')
+
+
+def test_the_lists_heading_is_counted_as_said() -> None:
+    """The list's budget counts the heading it says (``_head``: the lines ``_heading``
+    chooses) and each turn's line: what is said never takes more than they count; before the
+    turns are read, the most a heading takes is counted."""
+    held = chats.EarlierTurn("q", AT, chats.Steps(()), held=True)
+    marked = chats.EarlierTurn("q", AT, chats.Steps(("pay() ok (x)",)), decided=True, held=True)
+    listed = chats.EarlierTurn("q", AT, ())
+    lists = ((held,), (listed,), (held, listed), (marked, listed), (held, marked))
+    for turns in lists:
+        said = chats.said(chats.Facts(first=False, turns=turns, latest=True), None)
+        counted = chats._head(turns) + sum(chats._cost(len(turns), t, None) for t in turns)
+        assert chats.tokens(said) <= counted, said
+    assert chats._head(()) >= max(chats._head(t) for t in lists)
 
 
 def test_a_rejected_call_with_no_step_and_none_decided_before_it_is_said_last() -> None:

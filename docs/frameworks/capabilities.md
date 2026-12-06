@@ -300,10 +300,11 @@ the graph's checkpointer keeps; a graph without `middleware()` by
 * Kimi: an `AGENTS.md` in its home is in the system prompt of a new session, and the same text
   stays in it on a resume in another process (after the file changed) and on a fork; it is
   never added to the user's messages (R). Kimi's own fixed channel.
-* "No tool calls" on Claude and Kimi: the earlier-turns list is made from the run's journal
-  (`chats.ran`, `Journal.trajectory`), which holds only the calls the harness runs; Claude's
-  and Kimi's own tools run inside them and are never on it, so a turn that ran Kimi's `Bash`
-  (a call Kimi asks about) reads "no tool calls" (R).
+* "No tool calls" on Claude and Kimi (fixed): the earlier-turns list is made from the run's
+  journal (`chats.ran`, `Journal.trajectory`), which holds only the calls the harness runs;
+  Claude's and Kimi's own tools run inside them and are never on it, so a turn that ran Kimi's
+  `Bash` read "no tool calls" (R). A turn their continued session holds is now listed by its
+  time alone (and the steps a person decided): the session has its calls.
 
 ## Open checks
 

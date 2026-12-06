@@ -418,7 +418,6 @@ async def test_a_note_line_is_stored_once(
     assert {line: n for line, n in counted.items() if n != 1} == {}
 
 
-@pytest.mark.xfail(reason="step 1: Kimi's own calls are not in the harness's steps", strict=True)
 async def test_a_turn_of_kimis_own_calls_is_not_said_to_have_none(
     harness: Harness, homes: tuple[Path, Path], monkeypatch: pytest.MonkeyPatch
 ) -> None:
