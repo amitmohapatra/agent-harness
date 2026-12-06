@@ -5,6 +5,19 @@ tested with are in [docs/versioning.md](docs/versioning.md).
 
 ## 0.7.0 — any provider: one route strategy, an auth strategy, a model's profile (unreleased)
 
+### Fixed: with memory off, the run's note is not called memory's
+
+The context sent before the user's words was always marked off as memory's
+(`<memory_context>`, "What memory holds for this message"), with memory off too, where it holds
+only what the run itself notes: the conversation's turns, what still waits, how old a result
+is. It is now marked by `history.marked`: as before, word for word, with memory on
+(`history.ASKED_WITH`); as `<context>`, "What is known for this message", with memory off
+(`history.NOTED_WITH`). This applies to `create_agent`, `ReAct`, Deep Agents, OpenAI Agents and
+ACP (Kimi). A question already sent with either is sent it once (`history.MARKED_HEADS`). The
+scripted test model, the scenario brain and the benchmark's `attached` read either
+(`history.MARKED_OFF`, old recordings too). Claude's hook and a function's `agent.context`
+were never marked. The new lead-in's effect on answers is not measured yet (round 1).
+
 ### Fixed: with memory off, a turn the history holds is not listed with its steps again
 
 With memory off, `## This conversation` listed each earlier turn's steps, and repeated the calls

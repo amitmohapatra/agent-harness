@@ -150,7 +150,7 @@ from trellis.harness.bridges.live import LiveSessions, Turn
 from trellis.harness.bridges.resumed import RESUMED, resumed_call
 from trellis.harness.gateways import NO_KEY, Capability, OpenAICompatible
 from trellis.harness.governance.shell import SHELLS, Shell
-from trellis.harness.history import ASKED_WITH, Called, Said, Speaker
+from trellis.harness.history import Called, Said, Speaker, marked
 from trellis.harness.journal import Pending, call_key
 from trellis.harness.prompts import GatewayHeaders
 from trellis.harness.removed import removed
@@ -1744,7 +1744,8 @@ class Attempt(_Records):
 
         blocks = [text_block(native_input.prompt)]
         if native_input.context:  # marked off: the question is the block after it
-            blocks.insert(0, text_block(ASKED_WITH.format(context=native_input.context)))
+            memory = self.runtime.run_memory is not None
+            blocks.insert(0, text_block(marked(native_input.context, memory=memory)))
         # the folder it works in has outputs/ the user is given: its own (``workdir``), or its
         # sandbox's, which the harness reads when the run ends (``sandbox.delivered``). First,
         # so the user's words never start the prompt, where ACP reads a ``/`` as a command of

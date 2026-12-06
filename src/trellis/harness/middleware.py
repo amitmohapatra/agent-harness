@@ -160,7 +160,7 @@ from trellis.harness.bridges.helpers import Kind, inside
 from trellis.harness.clients.memory import TOOL_SEARCH
 from trellis.harness.conversation import question_id
 from trellis.harness.gateways import Capability, route_now, routed
-from trellis.harness.history import ASKED_WITH
+from trellis.harness.history import MARKED_HEADS, marked
 from trellis.harness.hooks import running
 from trellis.harness.host import shell_middleware
 from trellis.harness.journal import call_key, content_key
@@ -2074,7 +2074,9 @@ async def _narrow(
         _PAGED.add(runtime)
         request = _with_readers(runtime, _stale_marked(runtime, noted(request, runtime)))
     skills = runtime.skills_said if runtime is not None else None
-    asked = history_marked(with_question(_offered(request, runtime), skills))
+    asked = history_marked(
+        with_question(_offered(request, runtime), skills, memory=_remembers(runtime))
+    )
     return await handler(_dated(_skills_after(asked, skills), runtime))
 
 
@@ -2267,7 +2269,9 @@ class ModelHooks(AgentMiddleware):
         runtime = current()
         request = _with_task(noted(_unbroken(_offered(request, runtime)), runtime), runtime)
         skills = runtime.skills_said if runtime is not None else None
-        request = self._in_order(with_question(request, skills), runtime)
+        request = self._in_order(
+            with_question(request, skills, memory=_remembers(runtime)), runtime
+        )
         prompt = await self._pinned(runtime)
         if prompt is not None:
             request = self._prompted(request, prompt)
@@ -2422,8 +2426,8 @@ def _led(message: BaseMessage) -> bool:
 
 
 def _asked_again(messages: Sequence[BaseMessage], runtime: Runtime | None) -> HumanMessage | None:
-    """The run's question as its turn asked it — the memory context pushed with it marked off
-    ahead of it (``history.ASKED_WITH``), screened as the graph screens the user's message —
+    """The run's question as its turn asked it — the context pushed with it marked off ahead
+    of it (``history.marked``), screened as the graph screens the user's message —
     for a request whose summary left neither in the graph's state; ``None`` with no run, no
     question, or one the request still sends."""
     if runtime is None or not runtime.task:
@@ -2436,7 +2440,7 @@ def _asked_again(messages: Sequence[BaseMessage], runtime: Runtime | None) -> Hu
     if note is not None:  # after the question, as a thread the framework keeps is told it
         said = [{"type": "text", "text": noted_after(runtime.task, note)}]
     if context:
-        told = ASKED_WITH.format(context=screened(runtime.agent.target, context))
+        told = marked(screened(runtime.agent.target, context), memory=_remembers(runtime))
         said.insert(0, {"type": "text", "text": told})
     return HumanMessage(content=said)
 
@@ -2492,23 +2496,24 @@ def noted(request: ModelRequest[Any], runtime: Runtime | None) -> ModelRequest[A
     return request.override(messages=messages)
 
 
-def with_question(request: ModelRequest[Any], skills: str | None = None) -> ModelRequest[Any]:
-    """The request with the pushed memory context (the system message
-    :data:`~trellis.harness.adapters.langgraph.CONTEXT_MESSAGE_ID`) sent as the first part of
-    this turn's question rather than ahead of the history. It is new for every question, and a
-    provider's prompt cache keeps only what a request shares with an earlier one from its start:
-    so the next turn's request repeats this one's history as it was sent (audit K1). It is a
-    part of the user's message, never a system message after the first: some providers refuse
-    one there. Only the request changes; the conversation the graph keeps does not. The
-    question is the latest user message the graph's state holds (a spent budget's last word
-    is not). The context is marked off (``history.ASKED_WITH``): after a long one, a model read
-    the question as one more saved note. A cache that keeps only what a request marks keeps
-    the history too (:func:`history_marked`). The run's skills listing (``skills``:
-    ``Runtime.skills_said``) is not moved with it: it is said after the instructions
-    (:func:`_skills_after`), and a context that held nothing else leaves the question as the
-    user asked it. A question this call's request sends with the note already (a handler before
-    this one sent it: ``ModelHooks`` in a graph the harness runs a copy of, :func:`_narrow` after
-    it) is sent it once (:func:`_sent_with_note`)."""
+def with_question(
+    request: ModelRequest[Any], skills: str | None = None, *, memory: bool = True
+) -> ModelRequest[Any]:
+    """The request with the pushed context (the system message
+    :data:`~trellis.harness.adapters.langgraph.CONTEXT_MESSAGE_ID`) sent as the first part of this
+    turn's question rather than ahead of the history. It is new for every question, and a provider's
+    prompt cache keeps only what a request shares with an earlier one from its start: so the next
+    turn's request repeats this one's history as it was sent (audit K1). It is a part of the user's
+    message, never a system message after the first: some providers refuse one there. Only the
+    request changes; the conversation the graph keeps does not. The question is the latest user
+    message the graph's state holds (a spent budget's last word is not). The context is marked off
+    (``history.marked``: as memory's only with ``memory``): after a long one, a model read the
+    question as one more saved note. A cache that keeps only what a request marks keeps the history
+    too (:func:`history_marked`). The run's skills listing (``skills``: ``Runtime.skills_said``) is
+    not moved with it: it is said after the instructions (:func:`_skills_after`), and a context that
+    held nothing else leaves the question as the user asked it. A question this call's request sends
+    with the note already (a handler before this one sent it: ``ModelHooks`` in a graph the harness
+    runs a copy of, :func:`_narrow` after it) is sent it once (:func:`_sent_with_note`)."""
     messages = list(request.messages)
     at = next(
         (
@@ -2545,15 +2550,17 @@ def with_question(request: ModelRequest[Any], skills: str | None = None) -> Mode
     content = question.content if note is None else noted_after(question.content, note)
     said = content if isinstance(content, list) else [{"type": "text", "text": content}]
     told = [
-        *([{"type": "text", "text": ASKED_WITH.format(context=context)}] if context else []),
+        *([{"type": "text", "text": marked(context, memory=memory)}] if context else []),
         *said,
     ]
     messages[asked - 1] = question.model_copy(update={"content": told})
     return request.override(messages=messages)
 
 
-#: How a question sent with the run's note begins (:func:`with_question`).
-_NOTE_HEAD: Final = ASKED_WITH.partition("{context}")[0]
+def _remembers(runtime: Runtime | None) -> bool:
+    """Whether ``runtime`` has memory: the note sent with its question is marked memory's
+    (``history.marked``) only then."""
+    return runtime is not None and runtime.run_memory is not None
 
 
 def _sent_with_note(question: BaseMessage, state: Mapping[str, Any]) -> bool:
@@ -2562,7 +2569,7 @@ def _sent_with_note(question: BaseMessage, state: Mapping[str, Any]) -> bool:
     it (:func:`with_question`)."""
     parts = question.content if isinstance(question.content, list) else []
     first = parts[0] if parts else None
-    if not (isinstance(first, dict) and str(first.get("text", "")).startswith(_NOTE_HEAD)):
+    if not (isinstance(first, dict) and str(first.get("text", "")).startswith(MARKED_HEADS)):
         return False
     kept = next((m for m in state.get("messages", []) if m.id == question.id), None)
     return kept is not None and kept.content != question.content

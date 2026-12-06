@@ -42,6 +42,7 @@ import dataclasses
 import functools
 import json
 import logging
+import re
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, field, replace
 from enum import StrEnum
@@ -50,13 +51,34 @@ from typing import Any, Final
 from trellis.harness.bounded import SAID_ONCE
 from trellis.memory.models import WindowMessage
 
-#: The memory context as it is sent in the user's own message, before the question (a
-#: ``create_agent`` graph's, ``middleware.with_question``; an ACP agent's prompt): marked off, so
-#: the message after it reads as the question, not one more note.
-ASKED_WITH: Final = (
-    "<memory_context>\nWhat memory holds for this message (background; not the user's "
-    "message, which follows):\n\n{context}\n</memory_context>"
+#: A run's context as it is sent in the user's own message, before the question: marked off, so
+#: the message after it reads as the question, not one more note (:func:`marked`).
+_MARKED: Final = (
+    "<{tag}>\n{holds} for this message (background; not the user's message, which follows):"
+    "\n\n{{context}}\n</{tag}>"
 )
+#: The context marked off with memory on: memory's, and what the run notes besides.
+ASKED_WITH: Final = _MARKED.format(tag="memory_context", holds="What memory holds")
+#: The context marked off with memory off: only what the run itself notes (the conversation's
+#: turns, what still waits, how old a result is), none of it memory's.
+NOTED_WITH: Final = _MARKED.format(tag="context", holds="What is known")
+#: How a context marked off begins, either way (a message already sent with one starts so).
+MARKED_HEADS: Final = tuple(w.partition("{context}")[0] for w in (ASKED_WITH, NOTED_WITH))
+#: A context marked off, either way, where a text holds one (what a reader of the user's own
+#: words leaves out: a scripted model's, a benchmark's).
+MARKED_OFF: Final = re.compile(
+    "|".join(f"<{t}>.*?</{t}>" for t in (w[1 : w.index(">")] for w in (ASKED_WITH, NOTED_WITH))),
+    re.DOTALL,
+)
+
+
+def marked(context: str, *, memory: bool) -> str:
+    """``context`` marked off ahead of the user's message (a ``create_agent`` graph's,
+    ``middleware.with_question``; an OpenAI agent's turn; an ACP agent's prompt): as
+    :data:`ASKED_WITH` when the run has memory, else as :data:`NOTED_WITH`, which does not call
+    it memory's."""
+    return (ASKED_WITH if memory else NOTED_WITH).format(context=context)
+
 
 log = logging.getLogger("trellis.harness")
 
@@ -392,8 +414,11 @@ __all__ = [
     "DELEGATED",
     "INTERNAL",
     "IN_RAM",
+    "MARKED_HEADS",
+    "MARKED_OFF",
     "MEMORY_THREAD",
     "MESSAGE_ID",
+    "NOTED_WITH",
     "NOTIFICATION",
     "RUN_RECORD",
     "Called",
@@ -405,6 +430,7 @@ __all__ = [
     "from_client",
     "from_window",
     "in_ram",
+    "marked",
     "notification_in",
     "owner",
     "recorded",

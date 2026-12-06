@@ -99,7 +99,7 @@ from trellis.harness.bridges.session import MemorySession, input_items
 from trellis.harness.conversation import remembered
 from trellis.harness.features import MEMORY_TOOLS
 from trellis.harness.gateways import Capability, per_loop
-from trellis.harness.history import ASKED_WITH, MEMORY_THREAD, Called, Said, Speaker, answered
+from trellis.harness.history import MEMORY_THREAD, Called, Said, Speaker, answered, marked
 from trellis.harness.journal import Pending, governance_held
 from trellis.harness.runtime import Runtime, current, reason_of
 from trellis.harness.skills import apart
@@ -1481,8 +1481,8 @@ def _question(native_input: Any, context: str | None) -> Any:
 
 
 def _asked_with(runtime: Runtime, options: dict[str, Any], question: Any = None) -> dict[str, Any]:
-    """The options with the pushed memory context sent as the first part of the user's turn,
-    marked off (``history.ASKED_WITH``), as ``ReAct``'s and ``create_agent``'s
+    """The options with the pushed context sent as the first part of the user's turn, marked
+    off (``history.marked``), as ``ReAct``'s and ``create_agent``'s
     (``middleware.with_question``), and not as a system message of its own (:func:`_filtered`).
     Haiku, a question 14 products match: given the context as its own system message it
     answered for one of them 9 times in 10, given it in the user's turn it asked which one was
@@ -1496,6 +1496,7 @@ def _asked_with(runtime: Runtime, options: dict[str, Any], question: Any = None)
     context = runtime.pushed_context
     if not context:
         return options
+    memory = runtime.run_memory is not None
 
     def asked(given: Any) -> Any:
         items: list[Any] = list(given.input)
@@ -1515,7 +1516,7 @@ def _asked_with(runtime: Runtime, options: dict[str, Any], question: Any = None)
             return given
         rest = apart(context, runtime.skills_said)
         if rest:
-            said = _told_with(items[found].get("content"), rest)
+            said = _told_with(items[found].get("content"), rest, memory=memory)
             items[found] = {**items[found], "content": said}
         del items[at]
         return ModelInputData(input=items, instructions=given.instructions)
@@ -1523,17 +1524,17 @@ def _asked_with(runtime: Runtime, options: dict[str, Any], question: Any = None)
     return _filtered(options, asked)
 
 
-def _told_with(said: Any, context: str) -> list[Any]:
+def _told_with(said: Any, context: str, *, memory: bool) -> list[Any]:
     """The user's turn's content ``said``, as its parts, after the pushed ``context`` marked
-    off (``ASKED_WITH``) — and the freshness note the context carries after it, a part of its
-    own, as a thread the framework keeps is told it (``middleware._stale_noted``), not in the
-    context before it (``snapshots.parted``): the user's words stay a part as they gave them,
-    as the SDK alone sends them."""
+    off (``history.marked``: as memory's only with ``memory``) — and the freshness note the
+    context carries after it, a part of its own, as a thread the framework keeps is told it
+    (``middleware._stale_noted``), not in the context before it (``snapshots.parted``): the
+    user's words stay a part as they gave them, as the SDK alone sends them."""
     told, note = snapshots.parted(context)
     parts = said if isinstance(said, list) else [{"type": "input_text", "text": str(said)}]
     noted = [{"type": "input_text", "text": note}] if note is not None else []
-    marked = [{"type": "input_text", "text": ASKED_WITH.format(context=told)}] if told else []
-    return [*marked, *parts, *noted]
+    ahead = [{"type": "input_text", "text": marked(told, memory=memory)}] if told else []
+    return [*ahead, *parts, *noted]
 
 
 def _restorable(state: Mapping[str, Any]) -> dict[str, Any]:

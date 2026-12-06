@@ -77,7 +77,7 @@ from benchmark.cost import run as runner
 from benchmark.cost.skills import model_calls
 from trellis import Harness, ask_user, current, mcp, skills, stdio, tool
 from trellis.contracts import RunStatus
-from trellis.harness import admission, own_runs
+from trellis.harness import admission, history, own_runs
 from trellis.harness.bridges.live import SETTLE_SECONDS
 
 #: The plan's seed: every world, and the pilot's draw.
@@ -2068,10 +2068,19 @@ def keep_request(
     return path
 
 
-#: The lines of a memory context that frame it rather than carry an item: its tags, its
-#: headings and its lead-in.
+#: The lines of a context that frame it rather than carry an item: its headings, a
+#: parenthesized lead-in, and the lines it is marked off with either way (``history.marked``),
+#: its lead-in by the words before its parenthesis (an older one said nothing after them).
 _FRAME: Final = re.compile(
-    r"^\s*(#|</?memory_context>|What memory holds|\(?background)", re.IGNORECASE
+    r"^\s*(#|\(?background|"
+    + "|".join(
+        re.escape(line.partition(" (")[0])
+        for marked in (history.ASKED_WITH, history.NOTED_WITH)
+        for line in marked.splitlines()
+        if line and "{context}" not in line
+    )
+    + ")",
+    re.IGNORECASE,
 )
 
 

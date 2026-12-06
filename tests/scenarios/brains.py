@@ -52,7 +52,7 @@ from tests.support.chat_model import ScriptedChatModel
 from tests.support.models import BASE_URL, Script, ScriptedChat
 from tests.support.openai_model import ScriptedModel
 from trellis import Harness, ReAct, Runtime, middleware
-from trellis.harness import chats
+from trellis.harness import chats, history
 from trellis.harness.agent import Agent
 from trellis.harness.automatic import JournalBackend
 from trellis.harness.middleware import STEPS_LEFT_COUNT, RunCheckpointer
@@ -145,8 +145,8 @@ def decide(messages: Sequence[tuple[str, str]]) -> Turned:
     if latest < 0:
         everything = " ".join(t for _, t in messages)
         return Turned(answer=f"ANS NONE SEEN {_seen(everything, None)} MEM  LAST ")
-    # the message itself, not the memory context before it; its token is the first it holds
-    asked = messages[latest][1].split("</memory_context>")[-1]
+    # the message itself, not the context marked off before it; its token is the first it holds
+    asked = history.MARKED_OFF.split(messages[latest][1])[-1]
     mine = (TOKEN.findall(asked) or TOKEN.findall(messages[latest][1]))[0]
     asked = asked[asked.find(mine) :]
     # the steps the harness left out to fit the window, said in a note: made, as it says

@@ -4,7 +4,6 @@ each thread waits on its own paused call; with memory off each thread sees only 
 
 from __future__ import annotations
 
-import re
 from pathlib import Path
 from typing import Any
 
@@ -18,15 +17,13 @@ from tests.support.memory import FakeMemoryService
 from trellis import Harness, tool
 from trellis.contracts import RunStatus
 from trellis.harness import chats, conversation
+from trellis.harness.history import MARKED_OFF
 from trellis.harness.identity import conversation_key
 
 CONFIGURATIONS = ["memory", "off"]
 #: The function target has no model to read what it is sent: its context is its own suite's.
 MODELLED = sorted(set(BUILDERS) - {"function"})
 PAID: list[int] = []
-#: A run's context sent with a message (Kimi's session replays B1's, which was told A's last
-#: message as the user's previous conversation).
-CONTEXT = re.compile(r"<memory_context>.*?</memory_context>", re.DOTALL)
 
 
 @tool(side_effects="write")
@@ -81,8 +78,9 @@ async def test_two_threads_at_once_keep_their_own_history(
         asked_in_b = await _said(h, agent, seen, "what was my previous question?", "B")
         assert "B2: and to Hartford?" in asked_in_b
         # A's words reach B only as the user's other chat, in a run's context (B1's first
-        # message, told what the previous conversation ended with), never as B's history
-        history_b = CONTEXT.sub("", asked_in_b)
+        # message, told what the previous conversation ended with; Kimi's session replays it),
+        # never as B's history: what a run's note marks off is not the history
+        history_b = MARKED_OFF.sub("", asked_in_b)
         assert "A1:" not in history_b and "A2:" not in history_b
         if configuration == "memory":  # each thread's turns in its own memory thread
             b_key = conversation_key("acme", "ada", "B")

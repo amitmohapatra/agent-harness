@@ -51,6 +51,7 @@ from trellis import Harness, Settings, middleware, sandbox
 from trellis.contracts import RunStatus
 from trellis.harness import sandbox as sandbox_module
 from trellis.harness.adapters.langgraph import CONTEXT_MESSAGE_ID
+from trellis.harness.history import NOTED_WITH
 from trellis.harness.middleware import KEPT_SAID
 from trellis.harness.own_runs import runs_tools
 from trellis.harness.sandbox import given_code
@@ -63,8 +64,8 @@ TURNS = ["How many JEANS-32 are in stock?", "Should we reorder?"]
 REPLIES = [("stock", {"sku": "JEANS-32"}), "7 in stock.", "Yes, reorder."]
 DAY = r"It is now \w{3} \d{4}-\d{2}-\d{2} \(UTC; the user's zone is not known\)\."
 GRAPHS = ("langchain", "langchain-middleware", "deepagents", "deepagents-middleware")
-#: The per-turn note's part: ``<memory_context>`` ... ``</memory_context>``.
-NOTED = re.compile(r"<memory_context>\n.*\n</memory_context>", re.DOTALL)
+#: The per-turn note's part, memory off: marked off as the run's own (``history.NOTED_WITH``).
+NOTED = re.compile(".*".join(map(re.escape, NOTED_WITH.split("{context}"))), re.DOTALL)
 
 
 @tool

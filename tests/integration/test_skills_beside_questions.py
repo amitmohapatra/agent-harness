@@ -26,7 +26,7 @@ from tests.support.openai_model import ScriptedModel
 from tests.support.skills import SkillStore
 from trellis import Harness, ReAct, Settings, middleware, tool
 from trellis.contracts import RunStatus
-from trellis.harness.history import ASKED_WITH
+from trellis.harness.history import ASKED_WITH, NOTED_WITH
 from trellis.harness.middleware import ModelHooks
 from trellis.harness.sandbox import default_files
 from trellis.harness.skills import LISTING_CHARS, MORE, NOTE, NOTE_CHARS, combine
@@ -105,7 +105,7 @@ async def test_a_plain_question_is_asked_as_it_is_and_the_skills_are_in_the_inst
     # the conversation (its first message), which is about this question
     *told, asked = parts_of(asked_of(one))
     assert asked == "What is the capital of France?"
-    assert all(t.startswith(ASKED_WITH.split("{")[0]) and "## This conversation" in t for t in told)
+    assert all(t.startswith(NOTED_WITH.split("{")[0]) and "## This conversation" in t for t in told)
     # the next turn: the same instructions (a prompt cache keeps them), the listing in no
     # earlier message either
     only_in_instructions(two)

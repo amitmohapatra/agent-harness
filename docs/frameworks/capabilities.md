@@ -42,7 +42,7 @@ What "ours" means in the tables:
 | `query_result` | Read-only SQL over a result's rows: exact counts, sums and rankings. |
 | `sandbox_exec` | A shell in a working folder of the run's own. |
 | Memory tools | The memory service's tools, with memory on (memory work is parked; not changed here). |
-| The per-turn note | The run's context: the date, "This conversation", the asking rule, the `outputs/` note, the `query_result` line, and memory's context with memory on. |
+| The per-turn note | The run's context: the date, "This conversation", the asking rule, the `outputs/` note, the `query_result` line, and memory's context with memory on. Where it goes before the user's words it is marked off (`history.marked`): `<memory_context>` with memory on, `<context>` with memory off, which never calls it memory's. |
 
 ## Capabilities
 
@@ -305,6 +305,10 @@ the graph's checkpointer keeps; a graph without `middleware()` by
   Claude's and Kimi's own tools run inside them and are never on it, so a turn that ran Kimi's
   `Bash` read "no tool calls" (R). A turn their continued session holds is now listed by its
   time alone (and the steps a person decided): the session has its calls.
+* The note called memory's with memory off (fixed): it was marked off as "What memory holds"
+  (`<memory_context>`) on every adapter that marks it, though memory held none of it. With
+  memory off it is now `<context>` ("What is known for this message"); with memory on it is as
+  it was, word for word. Claude's hook and a function's `agent.context` were never marked.
 
 ## Open checks
 

@@ -260,10 +260,9 @@ async def test_a_graph_with_model_hooks_alone_is_sent_the_note_once(
     harness runs in the graph's place both send it with the question, and only the first does."""
     from langchain_core.messages import HumanMessage
 
-    from trellis.harness.history import ASKED_WITH
+    from trellis.harness.history import MARKED_HEADS
     from trellis.harness.middleware import ModelHooks
 
-    tag = ASKED_WITH.partition("\n")[0]
     model = ScriptedChatModel(turns=[("stock", {"sku": "a"}), "7 of a."])
     agent = harness.wrap(built(kind, model, given=[ModelHooks()]), id="hooked")
     done = await agent.run("stock of a?", user="ada", thread="t1")
@@ -273,4 +272,4 @@ async def test_a_graph_with_model_hooks_alone_is_sent_the_note_once(
         [asked] = [m for m in request if isinstance(m, HumanMessage)][-1:]
         parts = asked.content if isinstance(asked.content, list) else []
         texts = [str(p.get("text", "")) for p in parts if isinstance(p, dict)]
-        assert len([t for t in texts if t.startswith(tag)]) == 1, texts
+        assert len([t for t in texts if t.startswith(MARKED_HEADS)]) == 1, texts

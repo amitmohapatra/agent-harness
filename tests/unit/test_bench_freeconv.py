@@ -15,6 +15,7 @@ import pytest
 
 from benchmark.cost import freeconv as fc
 from benchmark.cost import freeconv_rules as fr
+from trellis.harness import history
 
 TODAY = "2026-11-29"
 WORDS = re.compile(rf"({'|'.join(fc.FORBIDDEN)})", re.IGNORECASE)
@@ -143,6 +144,15 @@ def test_what_memory_attached_is_split_and_marked_by_the_values_the_turn_needs()
     assert found["attached_items"] == 2 and found["useful_items"] == 1
     assert 0 < found["useful_share"] < 1
     assert fc.attached(None, ("HB-1234",))["useful_share"] is None
+
+
+@pytest.mark.parametrize("memory", [True, False])
+def test_the_lines_a_context_is_marked_off_with_are_no_items(memory: bool) -> None:
+    """A context marked off, memory on or off (``history.marked``): its tags and lead-in frame
+    it, as its headings do; only its lines are items."""
+    context = history.marked("## This conversation\n1. HB-1234 asked\n- Odessa", memory=memory)
+    found = fc.attached(context, ("HB-1234",))
+    assert found["attached_items"] == 2 and found["useful_items"] == 1
 
 
 def test_the_preload_is_fixed_and_holds_no_value_of_the_world() -> None:

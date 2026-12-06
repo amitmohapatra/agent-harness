@@ -46,6 +46,7 @@ from trellis.harness.bridges.resumed import RESUMED_CALL
 from trellis.harness.budget import Budget
 from trellis.harness.governance import Governance
 from trellis.harness.governance.catalog import Rule
+from trellis.harness.history import MARKED_OFF
 from trellis.harness.identity import conversation_key
 from trellis.harness.sandbox import sandbox
 from trellis.harness.tools import bridge
@@ -1152,7 +1153,7 @@ def _said_last(body: dict[str, Any]) -> str:
     run's context sent with it, which quotes the conversation's earlier turns: ``chats``)."""
     users = [text_of(m.get("content")) for m in body["messages"] if m.get("role") == "user"]
     last = [u for u in users if not u.startswith("<system-reminder>")][-1]
-    return last.rpartition("</memory_context>")[2].strip()
+    return MARKED_OFF.split(last)[-1].strip()
 
 
 def _backgrounded(sub: Any) -> Any:
@@ -1509,10 +1510,7 @@ def _waits_for_its_command(gate: Path) -> Any:
     def turn(body: dict[str, Any]) -> Any:
         messages = body["messages"]
         # each message's own words: not the run's context sent with a prompt (``chats``)
-        said = [
-            unreminded(text_of(m.get("content"))).rpartition("</memory_context>")[2]
-            for m in messages
-        ]
+        said = [MARKED_OFF.split(unreminded(text_of(m.get("content"))))[-1] for m in messages]
         asked = [
             i for i, m in enumerate(messages) if m["role"] == "user" and _PROMPT.search(said[i])
         ]

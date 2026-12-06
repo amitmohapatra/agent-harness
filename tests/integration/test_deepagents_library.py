@@ -46,6 +46,7 @@ from tests.support.runlog import LoggedRuns
 from trellis import Harness, Settings, middleware
 from trellis.contracts import ConfigurationError, RunEventType, RunStatus
 from trellis.harness.adapters.langgraph import graph_tools
+from trellis.harness.history import MARKED_OFF
 from trellis.harness.middleware import RunCheckpointer
 
 ran: list[str] = []
@@ -644,7 +645,7 @@ async def test_the_todo_list_stays_in_view_when_the_turns_that_wrote_it_do_not(
     assert len(unseen) >= (8 if small else 1)
     for seen in unseen:  # said at the start of the turn's question, the instructions as ever
         shown = [m.text for m in seen if isinstance(m, HumanMessage)][-1]
-        shown = shown.rpartition("</memory_context>")[2]  # after the run's context (``chats``)
+        shown = MARKED_OFF.split(shown)[-1]  # after the run's context, marked off (``chats``)
         assert shown.startswith("Your todo list (write_todos), as you last wrote it:")
         assert "- [completed] check monday tides\n- [pending] check sunday tides" in shown
         assert "check sunday" not in seen[0].text

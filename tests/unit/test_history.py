@@ -25,6 +25,8 @@ from trellis.harness.adapters.openai_agents import OpenAIAgentsAdapter, said_in
 from trellis.harness.bridges.session import input_items
 from trellis.harness.history import (
     INTERNAL,
+    MARKED_HEADS,
+    MARKED_OFF,
     Called,
     Owner,
     Said,
@@ -32,6 +34,7 @@ from trellis.harness.history import (
     answered,
     from_window,
     in_ram,
+    marked,
     owner,
     recorded,
     said_of,
@@ -281,3 +284,18 @@ def test_a_user_message_the_person_did_not_type_says_who_put_it_together() -> No
     assert told["origin"] == APP
     assert "origin" not in recorded(Said(Speaker.USER, "check stock", delegated=True))
     assert "origin" not in recorded(Said(Speaker.ASSISTANT, "done", origin=SCHEDULE))
+
+
+def test_a_context_is_marked_memorys_only_with_memory_on() -> None:
+    """The context sent ahead of the user's message is marked off either way; only with memory
+    on is it called memory's (as it always was, word for word). A message sent with either
+    begins with its head, and a reader of the user's own words finds either."""
+    on, off = marked("x", memory=True), marked("x", memory=False)
+    assert on == (
+        "<memory_context>\nWhat memory holds for this message (background; not the user's "
+        "message, which follows):\n\nx\n</memory_context>"
+    )
+    assert off.startswith("<context>\n") and off.endswith("\n\nx\n</context>")
+    assert "memory" not in off and "background; not the user's message" in off
+    assert all(m.startswith(MARKED_HEADS) for m in (on, off))
+    assert [MARKED_OFF.sub("", f"{m}How many a?") for m in (on, off)] == ["How many a?"] * 2

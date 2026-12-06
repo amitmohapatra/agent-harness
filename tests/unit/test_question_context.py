@@ -192,11 +192,12 @@ def test_the_freshness_note_comes_after_the_question_not_in_the_context() -> Non
         image,
         {"type": "text", "text": note},
     ]
-    runtime: Any = SimpleNamespace(
+    runtime: Any = SimpleNamespace(  # a run with memory: its context is memory's
         task="b?",
         pushed_context=context.text,
         skills_said=None,
         agent=SimpleNamespace(target=None),
+        run_memory=object(),
     )
     again = _asked_again([HumanMessage("a?")], runtime)
     assert again is not None and again.content == [

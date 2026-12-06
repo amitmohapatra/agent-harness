@@ -32,6 +32,7 @@ from tests.support.kimi import needs_kimi
 from trellis import Harness, Settings
 from trellis.harness import gateways
 from trellis.harness.adapters.langgraph import graph_tools
+from trellis.harness.history import MARKED_OFF
 from trellis.harness.middleware import KEPT_BY_RUN
 from trellis.harness.own_runs import RUNS_TOOLS
 from trellis.harness.runs import LocalRuns
@@ -257,7 +258,7 @@ async def test_a_scripted_run_scores_and_keeps_every_request(tmp_path: Path, off
     assert said[0].startswith("What was the top SKU")
     # the latest question after its context (``chats``: the earlier turns' times and steps),
     # then the line naming the tools whose earlier results are out of date
-    asked_now = said[-1].rpartition("</memory_context>")[2].strip()
+    asked_now = MARKED_OFF.split(said[-1])[-1].strip()
     assert asked_now.startswith("And what's their lead time?\n\nThe values sales_summary")
     # and the built-in ones: the schedule tools with list_runs, and the code tool every run has
     # by default

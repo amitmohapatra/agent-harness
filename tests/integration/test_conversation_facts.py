@@ -24,7 +24,7 @@ from tests.support.planned import PlannedChat
 from tests.support.runlog import LoggedRuns
 from trellis import Harness, Hooks, ReAct, Runtime, ask_user, tool
 from trellis.contracts import RunStatus
-from trellis.harness import chats, snapshots
+from trellis.harness import chats, history, snapshots
 
 #: memory on; memory off (the run store in this process); and memory off with the turn asked in
 #: another process (a harness of its own on the same run store, which keeps runs' events)
@@ -118,6 +118,12 @@ async def setting(request: pytest.FixtureRequest, tmp_path: Path) -> AsyncIterat
         await chats_.aclose()
 
 
+def _said_in(said: str, sent: str) -> bool:
+    """Whether ``sent`` (what the model read, :func:`told`) holds ``said``: as it is, or as a
+    string in JSON (an adapter's request, recorded)."""
+    return said in sent or json.dumps(said)[1:-1] in sent
+
+
 async def _asked(agent: Any, text: str, *, user: str, thread: str) -> Any:
     result = await agent.run(text, user=user, thread=thread)
     assert result.status is RunStatus.SUCCESS, result.error
@@ -187,11 +193,22 @@ async def test_with_memory_off_a_later_message_is_told_each_earlier_turns_time_a
     assert record is not None
     assert snapshots.said_at(record.created_at, None) in sent
     step = 'stock(sku="SKU-22")'
-    listed = json.dumps(step)[1:-1] in sent or step in sent
+    listed = _said_in(step, sent)
     if setup in CONTINUED.get(framework, ()):  # the session holds the step: not said twice
         assert not listed and chats.TIMES.format(which="earlier") in sent
     else:
         assert listed
+    # with memory off, nothing the run notes is called memory's: marked off as the run's own,
+    # where the adapter marks it (a function reads it as given; Claude's hook adds it as is)
+    assert history.ASKED_WITH.partition("\n")[0] not in sent and "What memory holds" not in sent
+    if framework not in UNMARKED:
+        assert _said_in(history.NOTED_WITH.partition("{context}")[0], sent)
+
+
+#: The adapters whose context is not marked off before the question: a function's, read as it
+#: is given (``Runtime.context``); Claude's, which its ``UserPromptSubmit`` hook adds as it is; a
+#: graph built by hand, whose model calls no middleware of the harness's sees (a system message).
+UNMARKED = {"function", "claude_agent_sdk", "graph"}
 
 
 async def test_with_memory_a_functions_tool_calls_are_its_turns_steps(setting: Any) -> None:
@@ -313,7 +330,7 @@ async def test_every_adapter_with_memory_on_and_off(
         assert steps.status is RunStatus.SUCCESS
         if configuration == "off":
             step = 'counted_stock(sku="SKU-22") ok'
-            listed = step in sent or json.dumps(step)[1:-1] in sent  # as said, or in JSON
+            listed = _said_in(step, sent)
             # where the session holds the step it is not said twice: its time is
             assert listed is ("off" not in CONTINUED.get(framework, ())), sent
         # another thread with memory off: it cannot know thread a, and is told to say so

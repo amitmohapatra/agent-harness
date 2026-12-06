@@ -18,13 +18,11 @@ from langgraph.checkpoint.memory import InMemorySaver
 from tests.support.chat_model import ScriptedChatModel
 from trellis import Harness, middleware
 from trellis.contracts import RunStatus
-from trellis.harness.history import ASKED_WITH
+from trellis.harness.history import MARKED_HEADS
 from trellis.harness.tools.ask import ASK_USER
 
 KINDS = ["create_agent", "create_agent-middleware", "deepagents"]
 ASKS = (ASK_USER, {"question": "Which region?", "options": ["north", "south"]})
-#: How the note's part begins.
-TAG = ASKED_WITH.partition("\n")[0]
 
 
 @tool
@@ -50,7 +48,7 @@ def notes(model: ScriptedChatModel) -> list[str]:
         [asked] = [m for m in request if isinstance(m, HumanMessage)][-1:]
         parts = asked.content if isinstance(asked.content, list) else []
         texts = [str(p.get("text", "")) for p in parts if isinstance(p, dict)]
-        [note] = [t for t in texts if t.startswith(TAG)]
+        [note] = [t for t in texts if t.startswith(MARKED_HEADS)]
         found.append(note)
     return found
 

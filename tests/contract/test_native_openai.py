@@ -60,7 +60,7 @@ from trellis import Harness
 from trellis.contracts import RunStatus
 from trellis.harness import snapshots
 from trellis.harness.adapters import openai_agents as openai_adapter
-from trellis.harness.history import ASKED_WITH
+from trellis.harness.history import marked
 
 SYSTEM = "You sell tea."
 BILLING = "You refund orders."
@@ -374,9 +374,9 @@ def asked(said: str, context: str | None) -> list[dict[str, Any]]:
     told before the question, a model answered follow-ups from earlier values five times as
     often)."""
     told, note = snapshots.parted(context or "")
-    marked = [{"type": "input_text", "text": ASKED_WITH.format(context=told)}] if told else []
+    ahead = [{"type": "input_text", "text": marked(told, memory=False)}] if told else []
     noted = [{"type": "input_text", "text": note}] if note else []
-    return [*marked, {"type": "input_text", "text": said}, *noted]
+    return [*ahead, {"type": "input_text", "text": said}, *noted]
 
 
 def pairs(found: Both) -> Iterator[tuple[dict[str, Any], dict[str, Any]]]:

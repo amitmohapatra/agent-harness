@@ -24,6 +24,8 @@ from langchain_core.runnables import Runnable
 from langchain_core.utils.function_calling import convert_to_openai_tool
 from pydantic import Field
 
+from trellis.harness.history import MARKED_OFF
+
 Turn = str | tuple[str, dict[str, Any]] | list[tuple[str, dict[str, Any]]]
 
 
@@ -126,14 +128,10 @@ SAVED: Final = "{saved}"
 _SAVED_PATH: Final = re.compile(r"/large_tool_results/[^\s'\"`),;]+")
 
 
-#: The run's context sent as a part of the user's message (``history.ASKED_WITH``).
-_CONTEXT: Final = re.compile(r"<memory_context>.*?</memory_context>", re.DOTALL)
-
-
 def own_words(content: Any) -> str:
     """A user message's own words: without the run's context sent with it, which quotes the
     conversation's earlier questions (``chats``)."""
-    return _CONTEXT.sub("", _said(content)).strip()
+    return MARKED_OFF.sub("", _said(content)).strip()
 
 
 def _said(content: Any) -> str:
