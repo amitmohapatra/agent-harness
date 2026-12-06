@@ -338,8 +338,8 @@ AGENT_KEYS: Final = ("agent_id", "agent_type")
 MCP_OUTPUT_ENV: Final = "MAX_MCP_OUTPUT_TOKENS"
 MCP_OUTPUT_TOKENS: Final = 60_000
 #: Claude Code's budget for its skill listing, in characters: ``SLASH_COMMAND_TOOL_CHAR_BUDGET``,
-#: else the settings' ``skillListingBudgetFraction`` of the model's context window (1% by default:
-#: 8,000 characters at 200,000 tokens). Past it, Claude Code drops descriptions from the end of
+#: else the settings' ``skillListingBudgetFraction`` of the model's context window, counted in
+#: characters (1% by default: 30,000 for Haiku 5.5). Past it, Claude Code drops descriptions from
 #: the list and keeps the names. claude.ai raises it with a flag of its own, up to 100,000; for an
 #: agent the harness gives skills, the harness raises it to that, so each skill is listed with its
 #: description, as Kimi Code and Deep Agents list every one. It is a ceiling: a short listing

@@ -7,14 +7,15 @@ tested with are in [docs/versioning.md](docs/versioning.md).
 
 ### Changed: Claude Code lists each of many skills with its description, as on claude.ai
 
-Claude Code keeps its skill listing within a budget, 1% of the model's context window in
-characters by default (8,000 at 200,000 tokens), and lists the skills past it by name only:
+Claude Code keeps its skill listing within a budget, 1% of the model's context window counted
+in characters by default (30,000 for Haiku 5.5), and lists the skills past it by name only:
 with 300 skills given through the harness, 96 of 310 had no description, and Haiku passed 48
 of 73 cases against 70 with the harness's split. claude.ai raises that budget with a flag of
 its own, up to 100,000 characters. For an agent the harness gives skills, the harness now sets
 Claude Code's own variable for it, `SLASH_COMMAND_TOOL_CHAR_BUDGET`, to 100,000: at 300 skills
 every one keeps its description (checked against the bundled CLI: a listing of some 44,000
-characters, against 35,000). It is a ceiling, so a short listing sends no more. A team's own
+characters, against 35,000 with 133 of 340 by name only). It is a ceiling, so a short listing
+sends no more. A team's own
 budget stays (the variable in the options' `env` or the process's, or
 `skillListingBudgetFraction` in the options' `settings`); a fraction in a project or user
 settings file is outranked by the variable, so give it in the options' `settings`. An agent
@@ -46,7 +47,7 @@ skill there and adds nothing: a run is what the CLI alone does with those skills
 can be compared with `ReAct`, where `list_skills` and `load_skill` are the harness's. What
 that costs, measured with Haiku at 300 skills (one round each): Kimi Code keeps every
 description and scored as with the split (52 and 54 of 57 cases); Claude Code keeps its
-listing within 1% of the model's window (8,000 characters at 200,000 tokens) and lists the
+listing within 1% of the model's context window in characters (30,000 for Haiku 5.5) and lists the
 last skills of its alphabetical order by name only, the same without the harness, and passed
 48 of 73 cases against 70 with the split. Its own `skillListingBudgetFraction` setting (or
 `SLASH_COMMAND_TOOL_CHAR_BUDGET`) raises that budget. An OpenAI `SandboxAgent`'s `Skills`

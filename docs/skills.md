@@ -58,16 +58,18 @@ Claude Code and Kimi Code list every skill their own way, however many: the harn
 each one into Claude's plugin or Kimi's skills folder and adds nothing beside them (no cut, no
 ranking, no `list_skills` or `load_skill`), so a run is what the CLI alone does with that many.
 Claude Code (2.1.325) keeps its listing within a budget: `SLASH_COMMAND_TOOL_CHAR_BUDGET`
-characters, else its `skillListingBudgetFraction` setting of the model's context window (1% by
-default: 8,000 characters for a 200,000-token window). Past it, it lists the last skills of its
-alphabetical order by name only; claude.ai raises the budget with a flag of its own, up to
-100,000 characters. At the default, at 300 skills on Haiku, 96 of 310 lost their descriptions
+characters, else its `skillListingBudgetFraction` setting of the model's context window,
+counted in characters (1% by default: 30,000 for Haiku 5.5, measured: a budget of 30,000 gives
+the very same listing). Past it, it lists the last skills of its alphabetical order by name
+only; claude.ai raises the budget with a flag of its own, up to 100,000 characters. At the
+default, at 300 skills on Haiku, 96 of 310 lost their descriptions
 (63 with the same skills in Claude Code's own skills folder, no harness: the plugin's
 `trellis:` prefix takes part of the budget), and a run read the skill a question needed far
 less often: 48 of 73 cases passed, against 70 with the harness's ranked part and `load_skill`
 (one round each). So for an agent the harness gives skills, the harness sets the variable to
-claude.ai's 100,000: at 300 skills every one keeps its description (a listing of some 44,000
-characters, against 35,000 with 96 names only). It is a ceiling, so a short listing sends no
+claude.ai's 100,000: with the 340 skills of a skills case at 300 others, every one keeps its
+description (a listing of some 44,000 characters, against 35,000 with 133 names only at the
+default). It is a ceiling, so a short listing sends no
 more. A team's own budget stays: the variable in the options' `env` or the process's
 environment, or `skillListingBudgetFraction` in the options' `settings`. A fraction in a
 settings file Claude Code reads itself (the project's, the user's) does not, as the variable
