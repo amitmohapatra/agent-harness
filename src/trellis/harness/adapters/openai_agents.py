@@ -76,6 +76,7 @@ from trellis.contracts import (
     ToolSpec,
     ToolStatus,
 )
+from trellis.harness import sandbox as boxes
 from trellis.harness import snapshots
 from trellis.harness.adapters.base import (
     Code,
@@ -744,9 +745,8 @@ def _governing(kind: type) -> type:
                 return own
             # which of the files its commands write the user is given, as a library's shell
             # is told after its own words (``sandbox.DELIVERED``)
-            from trellis.harness.sandbox import DELIVERED
 
-            return "\n".join(said for said in (own, DELIVERED) if said)
+            return "\n".join(said for said in (own, boxes.DELIVERED) if said)
 
     from agents.sandbox.capabilities.shell import Shell
 
@@ -804,8 +804,6 @@ async def _outputs_in(session: Any, runtime: Runtime, *, now: bool) -> list[Left
     from agents.sandbox.errors import ExecNonZeroError
     from agents.sandbox.files import EntryKind
 
-    from trellis.harness import sandbox as boxes
-
     given = _sandbox_of(runtime.framework_options.get("run_config"))
     folder = posixpath.join(getattr(given, "cwd", None) or "", boxes.OUTPUTS)
     try:
@@ -829,8 +827,6 @@ async def _outputs_in(session: Any, runtime: Runtime, *, now: bool) -> list[Left
 async def _read_from(session: Any, path: str) -> bytes:
     """The file at ``path`` in ``session``, at most the largest output kept; a failure is the
     tools' (``sandbox._kept`` says it in a warning)."""
-    from trellis.harness import sandbox as boxes
-
     try:
         return bytes(await session.read_bounded(path, max_bytes=boxes.OUTPUT_MAX_BYTES))
     except Exception as exc:  # any failure of the SDK's sandbox
@@ -854,8 +850,6 @@ async def _given(outcome: bytes | ToolError) -> bytes:
 async def _taken_from(session: Any, path: str, runtime: Runtime) -> None:
     """The file at ``path`` taken from ``session``, the app's, once kept for the user: its
     conversation's next run does not give it again — a failure said in a warning."""
-    from trellis.harness import sandbox as boxes
-
     try:
         await session.rm(path)
     except Exception as exc:  # any failure of the SDK's sandbox is said

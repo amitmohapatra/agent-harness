@@ -150,6 +150,7 @@ from trellis.harness.bridges.claude_live import (
 from trellis.harness.bridges.helpers import STOPPED, Helper, Helpers, Kind, helping, naming
 from trellis.harness.bridges.live import LiveSessions, Turn
 from trellis.harness.bridges.resumed import RESUMED, resumed_call
+from trellis.harness.events import DECISION
 from trellis.harness.gateways import NO_KEY, Capability, OpenAICompatible
 from trellis.harness.governance.shell import EDITORS, SHELLS, Shell, file_of, moves
 from trellis.harness.history import Called, Said, Speaker
@@ -2200,8 +2201,6 @@ async def _connecting(runtime: Runtime, spec: ToolSpec, args: dict[str, Any], ca
     its user. Each decision is recorded (a ``decision`` event naming the host); a pause stops
     Claude here, and the resume asks again."""
     from claude_agent_sdk import PermissionResultAllow, PermissionResultDeny
-
-    from trellis.harness.events import DECISION
 
     host = args.get("host")
     refused = await bridge.outbound(spec)

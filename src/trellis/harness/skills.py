@@ -42,6 +42,7 @@ from __future__ import annotations
 import asyncio
 import contextvars
 import functools
+import itertools
 import json
 import logging
 import math
@@ -281,11 +282,9 @@ def parted(text: str, most: int) -> tuple[str, str]:
     line = " ".join(text.split())
     if len(line.encode("utf-16-le", "surrogatepass")) // 2 <= most:
         return line, ""
-    size = cut = 0
-    for cut, char in enumerate(line):  # noqa: B007 - where the loop stops is the cut
-        size += 2 if ord(char) > 0xFFFF else 1
-        if size > most:
-            break
+    # the first character past ``most``: there is one, the line being longer
+    sizes = itertools.accumulate(2 if ord(char) > 0xFFFF else 1 for char in line)
+    cut = next(n for n, size in enumerate(sizes) if size > most)
     space = line.rfind(" ", 0, cut + 1)
     cut = space if space > 0 else cut
     return line[:cut].rstrip(), line[cut:].strip()
