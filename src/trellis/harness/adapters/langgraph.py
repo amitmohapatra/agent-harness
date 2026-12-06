@@ -169,6 +169,9 @@ CARRIED: Final = ("async_tasks", "files", "todos", ACTIVE_AGENT)
 
 class LangGraphAdapter(Keeps):
     name: ClassVar[str] = "langgraph"
+    #: its only skills slot is a Deep Agent's route (:meth:`give_skills`), which its
+    #: ``read_file`` reads whole
+    reads_skills_route: bool = True
 
     replays_history = True
     history_in: HistoryIn = "messages"

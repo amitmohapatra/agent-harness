@@ -124,16 +124,16 @@ MORE: Final = (
 NEXT_PAGE: Final = (
     f"- and {{more}} more: {LIST_SKILLS}(page={{page}}) lists them, {LIST_SKILLS}(query) finds them"
 )
-#: What a run is told whose framework's own slot lists only some of its skills (a Deep
-#: Agent's route, an OpenAI sandbox agent's ``Skills``): the others' names.
+#: What a run is told whose framework's own slot lists only some of its skills (an OpenAI
+#: sandbox agent's ``Skills``): the others' names.
 REST: Final = (
     "## Skills\n"
     "More skills than your skills listing shows, by name only: {names}. "
     f"{LOAD_SKILL}(name) reads one; {LIST_SKILLS}(query) finds them with what each is for. "
     "Before you work on a task one of them covers, read it and follow it."
 )
-#: What a Deep Agent whose tools are fixed is told when its skills route lists only some: the
-#: others' names; the route serves every one.
+#: What a Deep Agent is told when its skills route lists only some: the others' names, read
+#: with its own ``read_file`` (``Adapter.reads_skills_route``); the route serves every one.
 REST_ROUTE: Final = (
     "## Skills\n"
     "More skills than your skills listing shows, by name only: {names}. Read {root}<name>/"
@@ -1237,11 +1237,11 @@ async def told(runtime: Runtime) -> list[Tool]:
     one by name (:data:`MORE`), so the model sees each skill and picks for itself.
 
     Where the skills given once for the agent are in its framework's slot and the slot lists
-    only some (:meth:`SkillSet.in_slot`: a Deep Agent's route, an OpenAI sandbox agent's
-    ``Skills``), the run gets the two tools for the rest — returned, to be added to the run's
-    tools — and is told the others' names (:data:`REST`). A slot that lists every skill its
-    own way (Claude Code's plugin, Kimi Code's skills folder) is left to do so: nothing is
-    added.
+    only some (:meth:`SkillSet.in_slot`), the run is told the others' names: a Deep Agent
+    reads one from its route with its own ``read_file`` (:data:`REST_ROUTE`); an OpenAI
+    sandbox agent's run gets the two tools for the rest — returned, to be added to the run's
+    tools (:data:`REST`). A slot that lists every skill its own way (Claude Code's plugin, Kimi
+    Code's skills folder) is left to do so: nothing is added.
 
     The skills are those behind either tool (:func:`_behind`): an application that keeps the
     harness's ``list_skills`` and wraps ``load_skill`` in a tool of its own - to log the
@@ -1289,15 +1289,16 @@ async def _listing(tools: SkillTools) -> str | None:
 
 async def _rest(runtime: Runtime) -> tuple[str | None, list[Tool]]:
     """:data:`REST` and the skill tools, where the skills given once for the run's agent are
-    in its framework's slot and the slot lists only some (:meth:`SkillSet.in_slot`); nothing
-    where it lists every one its own way (``Adapter.lists_every_skill``)."""
+    in its framework's slot and the slot lists only some (:meth:`SkillSet.in_slot`); a Deep
+    Agent's :data:`REST_ROUTE` alone (``Adapter.reads_skills_route``); nothing where the slot
+    lists every one its own way (``Adapter.lists_every_skill``)."""
     given = runtime.agent.skills
     if given is None or runtime.agent.adapter.lists_every_skill:
         return None, []
     _, others = await given.listed()
     if not others:
         return None, []
-    if runtime.agent.adapter.fixed_tools:  # a Deep Agent's route: it reads them itself
+    if runtime.agent.adapter.reads_skills_route:  # a Deep Agent's: its read_file, not ours
         return REST_ROUTE.format(names=name_list(others), root=SKILLS_ROOT), []
     added = await SkillTools(given).resolve()
     runtime.toolbox.update({t.name: t for t in added})

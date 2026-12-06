@@ -62,9 +62,12 @@ every name and drops the descriptions (a budget of its own: some 75,000 characte
 159,000 at 5,000); Kimi Code lists every one with what it is for, some 211,000 characters at
 2,000 and 428,000 (about 110,000 tokens) at 5,000. Either loads any of them with its `Skill`
 tool, the last one too. A Deep Agent's route and an OpenAI `SandboxAgent`'s `Skills` list the
-listing's subset, and the run is told the others' names (a Deep Agent reads one at
-`/skills/<name>/SKILL.md`, a sandbox agent's run gets the two tools), with the run's context
-as its framework takes it (a Deep Agent built with `deep_agent()` after its instructions).
+listing's subset, and the run is told the others' names, with the run's context as its
+framework takes it (a Deep Agent built with `deep_agent()` after its instructions): a Deep
+Agent reads one at `/skills/<name>/SKILL.md` with its own `read_file`, given no skill tool of
+the harness's; a sandbox agent's run gets the two tools. A Deep Agent left to list every skill
+itself did worse at 300 (Haiku, two rounds: a reworded question's skill was never opened in
+either, where the ranked listing opened it in all four runs), so the ranking stays.
 
 With 5,000 skills in one source a run's listing, ranked, takes about 40 ms (an in-process
 store); a source with `changed_since` is listed again only when something changed, and

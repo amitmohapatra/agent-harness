@@ -24,7 +24,7 @@ from tests.support.memory import FakeMemoryService
 from tests.support.planned import PlannedModel
 from tests.support.sandbox import FakeSandboxes
 from tests.support.skills import SkillStore, kept_apart
-from trellis import Harness, ReAct, Runtime, Settings, deep_agent, sandbox, tool
+from trellis import Harness, ReAct, Runtime, Settings, deep_agent, middleware, sandbox, tool
 from trellis.contracts import RunEventType, RunStatus
 from trellis.harness.adapters import convert
 from trellis.harness.skills import UNAVAILABLE, SkillTools, combine
@@ -383,7 +383,9 @@ async def test_a_claude_run_resumed_after_an_edit_is_shown_the_version_it_starte
         return f"published {text}"
 
     store = store_with("Version one.")
-    options, _ = await BUILDERS["claude_agent_sdk"](harness, [], tmp_path, [("publish", {"text": "x"})])
+    options, _ = await BUILDERS["claude_agent_sdk"](
+        harness, [], tmp_path, [("publish", {"text": "x"})]
+    )
     record = Path(options.env["FAKE_CLAUDE_RECORD"])
     agent = arm(harness.wrap(options, id="claude-edited", skills=combine(store)), [publish])
     paused = await agent.run("go", user="ada")
@@ -814,6 +816,28 @@ async def test_with_hundreds_of_skills_a_deep_agents_listing_is_the_capped_subse
     assert "More skills than your skills listing shows, by name only: " in said
     assert "Read /skills/<name>/SKILL.md of the one a task needs" in said
     assert all(f"skill-{n:03d}" in said for n in range(300))  # every one, by name
+
+
+async def test_with_hundreds_of_skills_a_deep_agent_with_the_middleware_reads_the_rest_itself(
+    harness: Harness,
+) -> None:
+    """A Deep Agent given the run's tools per call (the harness's ``middleware()``) is told the
+    others by name too, read with its own ``read_file`` from the route: the harness's
+    ``list_skills`` and ``load_skill`` are not offered beside Deep Agents' own mechanism."""
+    store = SkillStore()
+    for n in range(300):
+        store.put(f"skill-{n:03d}", f"Steps {n}.", description=f"Handles case {n} of the rules.")
+    model = ScriptedChatModel(turns=[read_file("/skills/skill-299/SKILL.md"), "read"])
+    graph = create_deep_agent(model=model, middleware=middleware(), **deep_agent())
+    agent = harness.wrap(graph, id="deep-many-per-call", skills=combine(store))
+    result = await agent.run("go", user="ada")
+    assert result.answer == "read", result.error
+    said = first_said(model)
+    assert "Read /skills/<name>/SKILL.md of the one a task needs" in said
+    assert all(f"skill-{n:03d}" in said for n in range(300))  # every one, by name
+    offered = {name for request in model.requests for name in request.get("tools") or ()}
+    assert "read_file" in offered and not offered & {"list_skills", "load_skill"}
+    assert "Steps 299." in tool_said(model)  # the last one, read through the route
 
 
 async def test_a_deep_agent_built_without_the_route_takes_the_skill_tools_or_is_refused(

@@ -5,6 +5,19 @@ tested with are in [docs/versioning.md](docs/versioning.md).
 
 ## 0.7.0 — any provider: one route strategy, an auth strategy, a model's profile (unreleased)
 
+### Changed: a Deep Agent reads the skills past its listing with its own `read_file`
+
+With many skills a Deep Agent's skills route lists the ones the question is about, and the run
+is told the others' names. A Deep Agent given the run's tools per call (built with the
+harness's `middleware()`) was also offered the harness's `list_skills` and `load_skill` for
+them, beside Deep Agents' own mechanism; one with fixed tools already read them from the route.
+Now every Deep Agent reads them as Deep Agents does, `/skills/<name>/SKILL.md` with its
+`read_file`, and is offered no skill tool of the harness's (`Adapter.reads_skills_route`).
+Decided by a Haiku comparison at 300 skills, two rounds each, rule written first: the route
+(46 and 46 of 50) did no worse than the harness's tools (47 and 44); Deep Agents listing every
+skill itself (42 and 45) never opened a reworded question's skill in either round, so the
+ranked listing stays. A test with `middleware()` fails without the change.
+
 ### Changed: Claude Code and Kimi Code list every skill their own way, however many
 
 With many skills (past 8,000 characters of listing), the harness wrote only the ones the
