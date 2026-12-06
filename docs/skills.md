@@ -74,13 +74,15 @@ settings file Claude Code reads itself (the project's, the user's) does not, as 
 outranks it; give it in the options' `settings` instead. Kimi Code lists every
 one with what it is for, some 211,000 characters at 2,000 and 428,000 (about 110,000 tokens)
 at 5,000, and scored as with the harness's split at 300 (52 and 54 of 57 cases). Either loads
-any of them with its `Skill` tool, the last one too. A Deep Agent's route and an OpenAI `SandboxAgent`'s `Skills` list the
-listing's subset, and the run is told the others' names, with the run's context as its
-framework takes it (a Deep Agent built with `deep_agent()` after its instructions): a Deep
-Agent reads one at `/skills/<name>/SKILL.md` with its own `read_file`, given no skill tool of
-the harness's; a sandbox agent's run gets the two tools. A Deep Agent left to list every skill
-itself did worse at 300 (Haiku, two rounds: a reworded question's skill was never opened in
-either, where the ranked listing opened it in all four runs), so the ranking stays.
+any of them with its `Skill` tool, the last one too. A Deep Agent built with `deep_agent()`
+lists every one too: its route serves each skill, Deep Agents' skills middleware lists each
+with what it is for (no cut, no ranking), and it reads one at `/skills/<name>/SKILL.md` with
+its own `read_file`, given no skill tool of the harness's. At 300 skills on Haiku (50 cases,
+two rounds) it passed 42 and 45, against 46 and 46 with the harness's ranked listing in front
+of it (a reworded question's skill was never opened with every skill listed, and was in all
+four ranked runs): that is Deep Agents' own result, and the ranking stays `ReAct`'s. An OpenAI
+`SandboxAgent`'s `Skills` list the listing's subset, and its run is told the others' names
+and gets the two tools for them.
 
 With 5,000 skills in one source a run's listing, ranked, takes about 40 ms (an in-process
 store); a source with `changed_since` is listed again only when something changed, and

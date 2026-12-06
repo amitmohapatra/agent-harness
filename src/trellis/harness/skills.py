@@ -132,14 +132,6 @@ REST: Final = (
     f"{LOAD_SKILL}(name) reads one; {LIST_SKILLS}(query) finds them with what each is for. "
     "Before you work on a task one of them covers, read it and follow it."
 )
-#: What a Deep Agent is told when its skills route lists only some: the others' names, read
-#: with its own ``read_file`` (``Adapter.reads_skills_route``); the route serves every one.
-REST_ROUTE: Final = (
-    "## Skills\n"
-    "More skills than your skills listing shows, by name only: {names}. Read {root}<name>/"
-    "SKILL.md of the one a task needs (grep or glob {root} searches them). Before you work on "
-    "a task one of them covers, read it and follow it."
-)
 #: Why a graph whose tools are fixed, bound without the skill tools, takes no skills.
 UNBOUND: Final = (
     f"its tools are fixed when it is built and none is {LOAD_SKILL} or {LIST_SKILLS}: give "
@@ -503,8 +495,8 @@ class SkillSet:
     async def in_slot(self) -> dict[str, Chosen]:
         """The skills a framework's own slot lists in the run, by name: every one where the
         framework lists them its own way, however many (``Adapter.lists_every_skill``: Claude
-        Code, Kimi Code); else :meth:`listed`'s, and its run takes the skill tools for the
-        rest (:func:`told`). Outside a run, every one."""
+        Code, Kimi Code, a Deep Agent's route); else :meth:`listed`'s, and its run takes the
+        skill tools for the rest (:func:`told`). Outside a run, every one."""
         runtime = current()
         if runtime is None:  # outside a run: the default tenant's, every one
             return await self.pinned()
@@ -1237,11 +1229,11 @@ async def told(runtime: Runtime) -> list[Tool]:
     one by name (:data:`MORE`), so the model sees each skill and picks for itself.
 
     Where the skills given once for the agent are in its framework's slot and the slot lists
-    only some (:meth:`SkillSet.in_slot`), the run is told the others' names: a Deep Agent
-    reads one from its route with its own ``read_file`` (:data:`REST_ROUTE`); an OpenAI
-    sandbox agent's run gets the two tools for the rest — returned, to be added to the run's
-    tools (:data:`REST`). A slot that lists every skill its own way (Claude Code's plugin, Kimi
-    Code's skills folder) is left to do so: nothing is added.
+    only some (:meth:`SkillSet.in_slot`: an OpenAI sandbox agent's ``Skills``), the run is
+    told the others' names and gets the two tools for them — returned, to be added to the
+    run's tools (:data:`REST`). A slot that lists every skill its own way (Claude Code's
+    plugin, Kimi Code's skills folder, a Deep Agent's route) is left to do so: nothing is
+    added.
 
     The skills are those behind either tool (:func:`_behind`): an application that keeps the
     harness's ``list_skills`` and wraps ``load_skill`` in a tool of its own - to log the
@@ -1289,17 +1281,14 @@ async def _listing(tools: SkillTools) -> str | None:
 
 async def _rest(runtime: Runtime) -> tuple[str | None, list[Tool]]:
     """:data:`REST` and the skill tools, where the skills given once for the run's agent are
-    in its framework's slot and the slot lists only some (:meth:`SkillSet.in_slot`); a Deep
-    Agent's :data:`REST_ROUTE` alone (``Adapter.reads_skills_route``); nothing where the slot
-    lists every one its own way (``Adapter.lists_every_skill``)."""
+    in its framework's slot and the slot lists only some (:meth:`SkillSet.in_slot`); nothing
+    where the slot lists every one its own way (``Adapter.lists_every_skill``)."""
     given = runtime.agent.skills
     if given is None or runtime.agent.adapter.lists_every_skill:
         return None, []
     _, others = await given.listed()
     if not others:
         return None, []
-    if runtime.agent.adapter.reads_skills_route:  # a Deep Agent's: its read_file, not ours
-        return REST_ROUTE.format(names=name_list(others), root=SKILLS_ROOT), []
     added = await SkillTools(given).resolve()
     runtime.toolbox.update({t.name: t for t in added})
     return REST.format(names=name_list(others)), added

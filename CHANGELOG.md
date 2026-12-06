@@ -20,18 +20,21 @@ budget stays (the variable in the options' `env` or the process's, or
 settings file is outranked by the variable, so give it in the options' `settings`. An agent
 given no skills starts Claude Code as before. The tests fail without the change.
 
-### Changed: a Deep Agent reads the skills past its listing with its own `read_file`
+### Changed: a Deep Agent lists every one of many skills its own way
 
-With many skills a Deep Agent's skills route lists the ones the question is about, and the run
-is told the others' names. A Deep Agent given the run's tools per call (built with the
-harness's `middleware()`) was also offered the harness's `list_skills` and `load_skill` for
-them, beside Deep Agents' own mechanism; one with fixed tools already read them from the route.
-Now every Deep Agent reads them as Deep Agents does, `/skills/<name>/SKILL.md` with its
-`read_file`, and is offered no skill tool of the harness's (`Adapter.reads_skills_route`).
-Decided by a Haiku comparison at 300 skills, two rounds each, rule written first: the route
-(46 and 46 of 50) did no worse than the harness's tools (47 and 44); Deep Agents listing every
-skill itself (42 and 45) never opened a reworded question's skill in either round, so the
-ranked listing stays. A test with `middleware()` fails without the change.
+With many skills (past 8,000 characters of listing), a Deep Agent's skills route listed only
+the ones the question was about and the run was told the others' names; one given the run's
+tools per call (built with the harness's `middleware()`) was offered the harness's
+`list_skills` and `load_skill` for them too. Deep Agents' skills middleware lists every skill
+it finds, with what each is for, however many, so the route now serves every one and the
+harness adds nothing beside it: no cut, no ranking, no note, no skill tool of its own. A Deep
+Agent reads any of them as Deep Agents does, `/skills/<name>/SKILL.md` with its `read_file`.
+What that costs, measured with Haiku at 300 skills (50 cases, two rounds): 42 and 45 passed,
+against 46 and 46 with the harness's ranked listing in front of it; a reworded question's
+skill was never opened with every skill listed. That is Deep Agents' own result, so it can be
+compared with `ReAct`, whose ranked listing and skill tools are the harness's. Adapters say
+which way theirs goes (`lists_every_skill`). The tests for 300 skills on a Deep Agent, with
+and without `middleware()`, fail without the change.
 
 ### Changed: Claude Code and Kimi Code list every skill their own way, however many
 
@@ -46,8 +49,8 @@ description and scored as with the split (52 and 54 of 57 cases); Claude Code ke
 listing within 1% of the model's window (8,000 characters at 200,000 tokens) and lists the
 last skills of its alphabetical order by name only, the same without the harness, and passed
 48 of 73 cases against 70 with the split. Its own `skillListingBudgetFraction` setting (or
-`SLASH_COMMAND_TOOL_CHAR_BUDGET`) raises that budget. A Deep Agent's route and an OpenAI
-`SandboxAgent`'s `Skills` still list the ranked subset and point to the rest. Adapters say
+`SLASH_COMMAND_TOOL_CHAR_BUDGET`) raises that budget. An OpenAI `SandboxAgent`'s `Skills`
+still lists the ranked subset and points to the rest. Adapters say
 which way theirs goes (`lists_every_skill`). The tests for 300 skills on Claude and Kimi fail
 without the change; the Kimi one has Kimi load the last skill.
 

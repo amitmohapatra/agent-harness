@@ -797,11 +797,12 @@ async def test_a_deep_agents_route_keeps_the_pinned_version_after_an_edit(
     assert said.count("Version one.") >= 2 and "Version two." not in said
 
 
-async def test_with_hundreds_of_skills_a_deep_agents_listing_is_the_capped_subset(
+async def test_with_hundreds_of_skills_a_deep_agent_lists_every_one_itself(
     harness: Harness,
 ) -> None:
-    """The route lists the run's top skills within the cap — not 300 descriptions (44k
-    characters) nor 300 loads — and the run is told the others by name, read from the route."""
+    """Deep Agents' skills middleware lists every skill the route holds, each with what it is
+    for, however many: the harness's route serves all 300 and adds no note of its own beside
+    them (no cut, no ranking by the question, no names of others)."""
     store = SkillStore()
     for n in range(300):
         store.put(f"skill-{n:03d}", "x", description=f"Handles case {n} of the ledger rules.")
@@ -810,19 +811,15 @@ async def test_with_hundreds_of_skills_a_deep_agents_listing_is_the_capped_subse
     agent = harness.wrap(graph, id="deep-many", skills=combine(store))
     assert (await agent.run("go", user="ada")).status is RunStatus.SUCCESS
     system = str(model.seen[0][0].content)
-    assert system.count("Handles case") < 200 and len(system) < 30_000  # the capped subset
-    assert len(store.loads) < 300
-    said = first_said(model)
-    assert "More skills than your skills listing shows, by name only: " in said
-    assert "Read /skills/<name>/SKILL.md of the one a task needs" in said
-    assert all(f"skill-{n:03d}" in said for n in range(300))  # every one, by name
+    assert all(f"Handles case {n} of the ledger rules." in system for n in range(300))
+    assert "More skills than" not in first_said(model)  # nothing of the harness's beside it
 
 
-async def test_with_hundreds_of_skills_a_deep_agent_with_the_middleware_reads_the_rest_itself(
+async def test_with_hundreds_of_skills_a_deep_agent_with_the_middleware_reads_any_itself(
     harness: Harness,
 ) -> None:
-    """A Deep Agent given the run's tools per call (the harness's ``middleware()``) is told the
-    others by name too, read with its own ``read_file`` from the route: the harness's
+    """A Deep Agent given the run's tools per call (the harness's ``middleware()``) lists every
+    skill too and reads one with its own ``read_file`` from the route: the harness's
     ``list_skills`` and ``load_skill`` are not offered beside Deep Agents' own mechanism."""
     store = SkillStore()
     for n in range(300):
@@ -832,9 +829,9 @@ async def test_with_hundreds_of_skills_a_deep_agent_with_the_middleware_reads_th
     agent = harness.wrap(graph, id="deep-many-per-call", skills=combine(store))
     result = await agent.run("go", user="ada")
     assert result.answer == "read", result.error
-    said = first_said(model)
-    assert "Read /skills/<name>/SKILL.md of the one a task needs" in said
-    assert all(f"skill-{n:03d}" in said for n in range(300))  # every one, by name
+    system = str(model.seen[0][0].content)
+    assert all(f"Handles case {n} of the rules." in system for n in range(300))  # every one
+    assert "More skills than" not in first_said(model)
     offered = {name for request in model.requests for name in request.get("tools") or ()}
     assert "read_file" in offered and not offered & {"list_skills", "load_skill"}
     assert "Steps 299." in tool_said(model)  # the last one, read through the route

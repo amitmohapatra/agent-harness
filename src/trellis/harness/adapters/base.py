@@ -219,7 +219,6 @@ class Keeps:
     #: a skills slot that lists only some of many skills (``SkillSet.in_slot``), and no file
     #: tools of the framework's own that read the rest: the harness's skill tools find them
     lists_every_skill: bool = False
-    reads_skills_route: bool = False
 
     def binds(self, target: Any, names: Collection[str]) -> bool:
         return False  # no tools fixed in the target that the harness reads
@@ -232,13 +231,10 @@ class Adapter(Protocol):
     #: at wrap time; the memory tools come from ``h.memory_tools()`` instead
     fixed_tools: bool
     #: its framework's skills slot (``give_skills``) lists every skill of the run its own
-    #: way, however many — Claude Code's plugin, Kimi Code's skills folder: no cut, no
-    #: ranking, no skill tools of the harness's beside it (``SkillSet.in_slot``)
+    #: way, however many — Claude Code's plugin, Kimi Code's skills folder, a Deep Agent's
+    #: route: no cut, no ranking, no skill tools of the harness's beside it
+    #: (``SkillSet.in_slot``)
     lists_every_skill: bool
-    #: its framework reads any skill of the run at the skills route with file tools of its own
-    #: (Deep Agents' ``read_file`` of ``/skills/``): the skills its slot does not list are
-    #: named, to be read there, with no skill tools of the harness's beside its mechanism
-    reads_skills_route: bool
 
     def binds(self, target: Any, names: Collection[str]) -> bool:
         """Whether one of ``names`` is among the tools fixed in ``target`` when it was built
