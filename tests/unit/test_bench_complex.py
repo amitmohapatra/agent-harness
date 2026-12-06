@@ -536,6 +536,34 @@ PROVIDER_FAILED = {
     '"Overloaded", "name": "APIProviderOverloadedError", "details": {"statusCode": 529, '
     '"requestId": null, "traceId": null, "',
     "harness": "the model call failed (503): Service Unavailable",
+    # rate limited (429), each arm's retries spent
+    "langchain-429": "Error code: 429 - {'type': 'error', 'error': {'type': 'rate_limit_error', "
+    "'message': 'Number of request tokens has exceeded your per-minute rate limit'}}",
+    "openai-429": "Error code: 429 - {'type': 'error', 'error': {'type': 'rate_limit_error', "
+    "'message': 'Number of request tokens has exceeded your per-minute rate limit'}}",
+    "claude-429": "Claude Code returned an error result: API Error: Request rejected (429) · "
+    "Number of request tokens has exceeded your per-minute rate limit (exit code: 1)",
+    "kimi-429": 'the agent could not finish its turn: {"code": "provider.rate_limit", '
+    '"message": "Number of request tokens has exceeded your per-minute rate limit", "name": '
+    '"APIProviderRateLimitError", "details": {"st',
+    # the connection dropped with no answer, each arm's retries spent
+    "langchain-dropped": "Connection error.",
+    "openai-dropped": "Connection error.",
+    "claude-dropped": "Claude Code returned an error result: API Error: Connection dropped "
+    "(ECONNRESET). Check the gateway set in ANTHROPIC_BASE_URL, then try again. (exit code: 1)",
+    "kimi-dropped": 'the agent could not finish its turn: {"code": "provider.connection_error", '
+    '"message": "Connection error.", "name": "APIConnectionError", "retryable": true}',
+    # a server error (500, 503)
+    "langchain-500": "Error code: 500 - {'type': 'error', 'error': {'type': 'api_error', "
+    "'message': 'Internal server error'}}",
+    "claude-503": "Claude Code returned an error result: API Error: 503 Service unavailable. "
+    "This is a server-side issue, usually temporary — try again in a moment.",
+    "kimi-500": 'the agent could not finish its turn: {"code": "provider.api_error", "message": '
+    '"Internal server error", "name": "APIStatusError", "details": {"statusCode": 500, '
+    '"requestId": null, "traceId": null, "di',
+    # nothing listening: every connection refused
+    "claude-refused": "Claude Code returned an error result: API Error: Connection refused — a "
+    "firewall or proxy may be blocking it (ECONNREFUSED) (exit code: 1)",
 }
 
 
@@ -553,6 +581,11 @@ def test_a_turn_failed_on_the_providers_side_is_told_from_the_agents_own_failure
         "'message': 'invalid x-api-key'}}",
         'the agent could not finish its turn: {"code": "provider.bad_request", "details": '
         '{"statusCode": 400}}',
+        'the agent could not finish its turn: {"code": "provider.api_error", "message": "bad", '
+        '"name": "APIStatusError", "details": {"statusCode": 400}}',
+        "Claude Code returned an error result: API Error: Request rejected (400) · prompt is "
+        "too long (exit code: 1)",
+        "ToolError: lookup_stock: Connection error.",  # a tool's, not the provider's
         middleware.STEP_STOPPED.format(limit=12),
         middleware.CUT_STOPPED,
         "the run ended with no answer: " + pipeline.UNANSWERED,
@@ -595,7 +628,7 @@ async def test_rerun_provider_failed_reruns_only_those_and_keeps_what_they_cost(
                 row["turns"][0]["score"]["correct"] = False  # a real model's wrong answer
         saves.write_text("".join(json.dumps(x) + "\n" for x in saved))
 
-    attempts = []
+    attempts, report = [], {}
     for _ in range(cx.MOST_ATTEMPTS + 1):
         failed_again(busy)
         ran: list[str] = []

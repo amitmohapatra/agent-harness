@@ -4206,11 +4206,23 @@ def limits_hit(
 #: conflict, too many requests, a server error) and Anthropic's 529 (overloaded).
 PROVIDER_STATUSES: Final = frozenset(RETRYABLE) | {529}
 #: How each arm's error says the provider's status once its own retries are spent (each
-#: recorded against a stand-in endpoint that answers every request so): the Anthropic and
-#: OpenAI SDKs' ``Error code: 529``, Claude Code's ``API Error: 529``, Kimi Code's
-#: ``"statusCode": 529``, the harness's own ``the model call failed (503)``.
+#: recorded against a stand-in endpoint that answers every request with 429, 500, 503 or
+#: 529): the Anthropic and OpenAI SDKs' ``Error code: 529``, Claude Code's ``API Error: 529``
+#: and ``API Error: Request rejected (429)``, Kimi Code's ``"statusCode": 529``, the harness's
+#: own ``the model call failed (503)``.
 PROVIDER_SAID: Final = re.compile(
-    r'(?:Error code: |API Error: |"statusCode": |model call failed \()(\d{3})\b'
+    r'(?:Error code: |API Error: (?:Request rejected \()?|"statusCode": |model call failed \()'
+    r"(\d{3})\b"
+)
+#: How each arm's error says the provider never answered, or was busy, once its own retries
+#: are spent, where it names no status (each recorded against a stand-in that drops every
+#: connection unanswered, and against a port nothing listens on): the Anthropic and OpenAI
+#: SDKs' ``Connection error.``, Claude Code's ``API Error: Connection dropped (ECONNRESET)``
+#: and ``API Error: Connection refused … (ECONNREFUSED)``, Kimi Code's own codes (its
+#: ``statusCode`` comes later, past where a long message is cut).
+PROVIDER_GONE: Final = re.compile(
+    r"^Connection error\.|API Error: Connection "
+    r'|"code": "provider\.(?:connection_error|rate_limit|overloaded)"'
 )
 #: The most times ``--rerun-provider-failed`` runs a case (its first run among them).
 MOST_ATTEMPTS: Final = 3
@@ -4218,14 +4230,19 @@ MOST_ATTEMPTS: Final = 3
 
 def provider_failed(turn: Mapping[str, Any]) -> bool:
     """Whether a turn's run failed on the model provider's side (a status among
-    :data:`PROVIDER_STATUSES`, as its arm's error says it: :data:`PROVIDER_SAID`), not the
-    agent's. Each framework retries such a failure its own way first (the Anthropic and OpenAI
-    SDKs twice within seconds, Claude Code and Kimi Code about ten times over minutes), so a
-    busy spell fails some arms' turns and not others': what ``--rerun-provider-failed`` runs
-    again, on any arm alike. A wrong answer, a limit or a refused request is never one."""
+    :data:`PROVIDER_STATUSES`, as its arm's error says it: :data:`PROVIDER_SAID`; or no answer
+    at all: :data:`PROVIDER_GONE`), not the agent's. Each framework retries such a failure its
+    own way first (the Anthropic and OpenAI SDKs twice within seconds, Claude Code about ten
+    times over three minutes, Kimi Code as many over two, though a refused connection only
+    for seconds), so a busy spell fails some arms' turns and not others': what
+    ``--rerun-provider-failed`` runs again, on any arm alike. A wrong answer, a limit or a
+    request the provider refused as wrong is never one."""
     if turn.get("status") == "SUCCESS":
         return False
-    found = PROVIDER_SAID.search(turn.get("error") or "")
+    said = turn.get("error") or ""
+    if PROVIDER_GONE.search(said):
+        return True
+    found = PROVIDER_SAID.search(said)
     return found is not None and int(found.group(1)) in PROVIDER_STATUSES
 
 

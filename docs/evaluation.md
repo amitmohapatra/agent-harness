@@ -499,13 +499,18 @@ last reply reached the limit, text in it or not (Claude Code's result and Kimi's
 report counts them per group: a difference between adapters that is only a limit shows as one.
 
 A provider's failure is counted apart too (`provider failed`, `complex.provider_failed`): a
-turn whose error says a 429, a 5xx or a 529 once its framework's own retries were spent, as
-each says it (the Anthropic and OpenAI SDKs' `Error code: 529`, Claude Code's `API Error:
-529`, Kimi's `"statusCode": 529`). The frameworks retry differently, each its own way, and
-the bench leaves them so. Against an endpoint that answered every request with 529, the
-LangChain and OpenAI arms made 3 requests and gave up within seconds; Claude Code made 11
-and Kimi 10, over about three minutes. A busy spell therefore fails some arms' turns and not
-others'. A comparison reruns such cases only, on every arm alike (`--rerun-provider-failed`:
+turn whose error says a 429, a 5xx or a 529, or a connection dropped or refused, once its
+framework's own retries were spent, as each says it (the Anthropic and OpenAI SDKs' `Error
+code: 529` and `Connection error.`, Claude Code's `API Error: 529`, `API Error: Request
+rejected (429)` and `API Error: Connection dropped (ECONNRESET)`, Kimi's `"statusCode": 529`
+and its `provider.*` codes). Each wording was recorded against a stand-in endpoint answering
+every request with 429, 500, 503 or 529, dropping every connection, or not listening. A
+provider that answers nothing until a timeout has not been recorded: such a turn is counted
+as an ordinary failure. The frameworks retry differently, each its own way, and the bench
+leaves them so. In those recordings the LangChain and OpenAI arms made 3 requests and gave up
+within seconds; Claude Code made 11 over about three minutes; Kimi made 10 over about two and
+a half, but gave up on a refused connection within seconds. A busy spell therefore fails some
+arms' turns and not others'. A comparison reruns such cases only, on every arm alike (`--rerun-provider-failed`:
 at most `complex.MOST_ATTEMPTS` runs of a case, each replaced run kept in
 `<out>.replaced.jsonl` and its spend counted). It never uses `--rerun-failed`, which reruns
 wrong answers too: a second try only the arms that failed would get. Run the arms over the
