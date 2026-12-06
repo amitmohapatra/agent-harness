@@ -27,7 +27,7 @@ import re
 import shutil
 import time
 import weakref
-from collections.abc import AsyncIterator, Callable, Sequence
+from collections.abc import AsyncIterator, Callable, Collection, Sequence
 from pathlib import Path
 from typing import Any, Final
 
@@ -105,6 +105,14 @@ def kimi_name(tool: str) -> str:
     """A tool as Kimi names it: its own by name, the harness's through the ``trellis`` server."""
     own = tool in KIMI_BUILTINS or tool in KIMI_OUTLIVES_THE_TURN or tool.startswith("mcp__")
     return tool if own else f"mcp__trellis__{tool}"
+
+
+def offered_name(tool: str, offered: Collection[str]) -> str:
+    """A planned call's tool named as the request offered it: by its own name where the agent
+    has a tool of that name (an OpenAI Agents SDK agent's harness tools), else as Kimi names it
+    (:func:`kimi_name`, its tools through the ``trellis`` server)."""
+    bare = tool.removeprefix("mcp__trellis__")
+    return bare if bare in offered else kimi_name(tool)
 
 
 class PlannedEndpoint:
@@ -204,6 +212,7 @@ class PlannedEndpoint:
         elif isinstance(turn, tuple | list):
             calls = turn if isinstance(turn, list) else [turn]
             n = len(self.requests)
+            offered = {t["function"]["name"] for t in body.get("tools") or ()}
             message = {
                 "role": "assistant",
                 "content": None,
@@ -211,7 +220,10 @@ class PlannedEndpoint:
                     {
                         "id": f"call_{n}_{i}",
                         "type": "function",
-                        "function": {"name": kimi_name(name), "arguments": json.dumps(args)},
+                        "function": {
+                            "name": offered_name(name, offered),
+                            "arguments": json.dumps(args),
+                        },
                     }
                     for i, (name, args) in enumerate(calls)
                 ],

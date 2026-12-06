@@ -487,11 +487,14 @@ for the OpenAI Agents SDK and Claude Code, Kimi's steps per turn
 LangChain model's own, the OpenAI `Agent`'s `max_tokens`, Kimi's `KIMI_MODEL_MAX_OUTPUT_SIZE`).
 Claude Code keeps its own reply limit (32,000 tokens in the requests recorded here) and its own
 recovery past it. Each turn's row says which limit its run reached (`limits`: `steps`,
-`output`, both or neither; `complex.limits_hit`, from the run's `step_limit` or
-`output_limit` warning and from the error a run stopped with), and the report counts them per
-group: a difference between adapters that is only a limit shows as one. A reply cut with text
-in it is said by the LangChain adapters alone (the OpenAI SDK keeps no finish reason; Claude's
-and Kimi's runs end with what they said).
+`output`, both or neither; `complex.limits_hit`): from the run's `step_limit` or
+`output_limit` warning, the error a run stopped with, and the framework's own word that its
+last reply reached the limit, text in it or not (Claude Code's result and Kimi's turn,
+`Runtime.cut_off`; an OpenAI reply's `finish_reason` on the wire, the SDK keeping none). The
+report counts them per group: a difference between adapters that is only a limit shows as one.
+`--scripted` serves the scripted model to the OpenAI arm as to Kimi (an endpoint in the
+process; the `LLM_*` endpoint is never called), and refuses the `claude` adapter: this suite
+has no stand-in for the Claude Code CLI, and the real one would call a real model.
 
 **Break-and-fix rounds** (`benchmark/cost/breakfix.py`, `--cases breakfix`, `round:<n>`,
 `heldout`): long conversations that mix past chats (two or more earlier chats of the same

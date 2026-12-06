@@ -14,6 +14,7 @@ import csv
 import io
 import json
 import math
+import os
 import re
 import statistics
 from collections.abc import AsyncIterator, Callable
@@ -227,6 +228,8 @@ def offline(monkeypatch: pytest.MonkeyPatch) -> None:
 
 
 PICK = "multihop-01,conversation-01,explain-03,explain-07,freshness-03,edge-03,nodata-01"
+#: The repo's stand-in for the Claude Code CLI (``tests/support/fake_claude_cli.py``).
+FAKE_CLAUDE_CLI = str(Path(__file__).resolve().parents[1] / "support" / "fake_claude_cli.py")
 
 
 async def test_a_scripted_run_scores_and_keeps_every_request(tmp_path: Path, offline: None) -> None:
@@ -300,6 +303,113 @@ def test_a_reply_cut_at_its_output_limit_is_said_as_the_harness_and_the_sdks_say
     assert cx.limits_hit(stopped, [{"code": "output_limit"}]) == ["steps", "output"]
     assert cx.limits_hit("stopped: the step limit (twelve) was reached", []) == []
     assert cx.limits_hit(None, [{"code": "budget"}, {"code": "stalled"}]) == []
+    assert cx.limits_hit(None, [], cut=True) == ["output"]  # the framework's own word
+
+
+async def test_the_scripted_openai_arm_calls_the_scripted_model_served_here(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """``--scripted --adapter openai``: the OpenAI Agents SDK's client calls the scripted model
+    served in this process, as Kimi does (``cx.SERVED``), never the ``LLM_*`` endpoint a real
+    run calls (here one that refuses every connection, with a key that is never sent); each
+    planned call is named as the agent was offered it, so it runs and is recorded as on every
+    other arm."""
+    real = Settings(llm_base_url="http://127.0.0.1:9/v1/", llm_api_key="never-sent")
+    monkeypatch.setattr(run.Settings, "from_env", classmethod(lambda cls: real))
+    out = tmp_path / "cx"
+    report = await cx.bench(
+        _args(out, cases="multihop-01", adapter="openai"), progress=lambda _: None
+    )
+    rows = [json.loads(x) for x in out.with_suffix(".jsonl").read_text().splitlines()]
+    turn = rows[0]["turns"][0]
+    assert turn["status"] == "SUCCESS", turn["error"]
+    assert [c["tool"] for c in turn["calls"]] == ["find_sku", "stock_level"]
+    assert report["summary"]["all"]["strict"]["mean"] == 1.0
+    with pytest.raises(SystemExit, match="served as an endpoint"):  # not served: refused
+        cx.target_of(object(), "thread", None, 6, adapter="openai")
+
+
+async def test_claudes_turn_limit_reaches_the_turns_record_as_steps(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The Claude arm as the bench builds it (the suite's step limit as ``max_turns``), Claude
+    Code played by the repo's stand-in CLI: at its limit the run says a ``step_limit`` warning,
+    which the bench's own ``Trace`` keeps, and the turn says ``steps``. ``--scripted`` refuses
+    the Claude arm: this suite has no stand-in CLI, and the real one calls a real model."""
+    monkeypatch.setenv("CLAUDE_RUN_ROOT", str(tmp_path / "claude"))
+    options, extra = cx.target_of("m", "thread", None, 1, adapter="claude", tools=r.TOOLS[:1])
+    script = [
+        {"tool": "find_sku", "args": {"query": "Merino Crew Sweater Navy"}},
+        {"tool": "find_sku", "args": {"query": "Merino Crew Sweater Grey"}},  # past the limit
+    ]
+    options.cli_path = FAKE_CLAUDE_CLI
+    options.env = {
+        "FAKE_CLAUDE_TURNS": json.dumps([script, [{"text": "Navy is SKU-00001."}]]),
+        "FAKE_CLAUDE_RECORD": str(tmp_path / "cli.json"),
+        "FAKE_CLAUDE_SESSIONS": str(tmp_path),
+        "FAKE_CLAUDE_BUILTINS": str(tmp_path / "builtins.jsonl"),
+    }
+    trace = cx.Trace()
+    async with Harness(config=Settings()) as h:
+        wrapped = h.wrap(options, id="claude-limit", hooks=[trace], **extra)
+        done = await wrapped.run("Find both sweaters.", user="ada")
+    error = done.error.message if done.error is not None else None
+    warned = trace.warnings.get(done.run_id, [])
+    assert "step_limit" in {w["code"] for w in warned}, warned
+    assert cx.limits_hit(error, warned) == ["steps"], (error, warned)
+    with pytest.raises(SystemExit):
+        cx.arguments(["--scripted", "--adapter", "claude"])
+    with pytest.raises(SystemExit, match="no Claude Code CLI"):
+        cx.target_of(object(), "thread", None, 6, adapter="claude")
+
+
+async def test_a_framework_that_says_its_reply_was_cut_reaches_the_turns_record_as_output(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """``output`` from the framework's own word: Claude Code's result with ``max_tokens`` (the
+    stand-in CLI's cut step: ``Runtime.cut_off``, kept by the bench's ``Trace``), and an OpenAI
+    reply whose ``finish_reason`` is ``length`` with text in it — a run that succeeds with the
+    cut answer, which only the wire says was cut (the SDK keeps no reason)."""
+    monkeypatch.setenv("CLAUDE_RUN_ROOT", str(tmp_path / "claude"))
+    options, extra = cx.target_of("m", "thread", None, 6, adapter="claude", tools=r.TOOLS[:1])
+    options.cli_path = FAKE_CLAUDE_CLI
+    options.env = {
+        "FAKE_CLAUDE_SCRIPT": json.dumps([{"cut": True}]),
+        "FAKE_CLAUDE_RECORD": str(tmp_path / "cli.json"),
+        "FAKE_CLAUDE_SESSIONS": str(tmp_path),
+        "FAKE_CLAUDE_BUILTINS": str(tmp_path / "builtins.jsonl"),
+    }
+    trace = cx.Trace()
+    async with Harness(config=Settings()) as h:
+        done = await h.wrap(options, id="claude-cut", hooks=[trace], **extra).run("Hi.", user="ada")
+    assert trace.cut[done.run_id] is True
+    assert cx.limits_hit(None, [], cut=trace.cut[done.run_id]) == ["output"]
+    cut = {"finish_reason": "length", "message": {"role": "assistant", "content": "The top SKU"}}
+    async with _chat_completions(monkeypatch, lambda body: cut):
+        real = Settings(llm_base_url=os.environ["LLM_BASE_URL"], llm_api_key="k")
+        monkeypatch.setattr(run.Settings, "from_env", classmethod(lambda cls: real))
+        out = tmp_path / "cx"
+        args = _args(out, cases="multihop-01", adapter="openai", scripted=False, model="m")
+        await cx.bench(args, progress=lambda _: None)
+    turn = json.loads(out.with_suffix(".jsonl").read_text().splitlines()[0])["turns"][0]
+    assert (turn["status"], turn["answer"]) == ("SUCCESS", "The top SKU"), turn
+    assert turn["limits"] == ["output"], turn
+
+
+@needs_kimi
+async def test_kimis_step_limit_reaches_the_turns_record_as_steps(
+    tmp_path: Path, offline: None, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Kimi run by the scripted bench at one step (its ``KIMI_LOOP_MAX_STEPS_PER_TURN``) for a
+    question of two: its turn says ``steps``, as every other arm's does at its limit."""
+    monkeypatch.setenv("KIMI_RUN_ROOT", str(tmp_path / "kimi"))
+    out = tmp_path / "cx"
+    report = await cx.bench(
+        _args(out, cases="multihop-01", adapter="kimi", max_steps=1), progress=lambda _: None
+    )
+    rows = [json.loads(x) for x in out.with_suffix(".jsonl").read_text().splitlines()]
+    assert [t["limits"] for t in rows[0]["turns"]] == [["steps"]], rows[0]["turns"]
+    assert report["summary"]["all"]["at_step_limit"] == 1
 
 
 async def test_runs_puts_the_environments_run_store_under_the_run(

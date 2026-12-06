@@ -3973,6 +3973,9 @@ class Trace(Hooks):
         #: every warning each run (by id) gave on its stream (memory_unavailable,
         #: memory_partial, the figure check's, ...), each attempt's
         self.warnings: dict[str, list[dict[str, Any]]] = {}
+        #: the runs (by id) whose last reply its framework said reached the output limit
+        #: (``Runtime.cut_off``: Claude Code's result, Kimi's turn, a LangChain reply with nothing)
+        self.cut: dict[str, bool] = {}
         self.told: dict[str | None, list[str]] = {}
         self.started = asyncio.Event()
         #: every tool each run (by id) used, its framework's own too (Claude's WebSearch,
@@ -4018,6 +4021,7 @@ class Trace(Hooks):
         if harness is not None:  # a run of a harness: where its files for the user are kept
             self.folders[run.run_id] = (harness.files, run.files_folder())
         self.used.setdefault(run.run_id, set()).update(run.used)
+        self.cut[run.run_id] = bool(getattr(run, "cut_off", False))
         reads = READS.get(run.run_id, [])  # read past the tool hooks: told all the same
         for read in reads[self.reads_told.get(run.run_id, 0) :]:
             self.told.setdefault(run.thread, []).append(str(read["output"]))
@@ -4171,7 +4175,9 @@ STEP_STOPPED: Final = re.compile(
 )
 
 
-def limits_hit(error: str | None, warnings: Sequence[Mapping[str, Any]]) -> list[str]:
+def limits_hit(
+    error: str | None, warnings: Sequence[Mapping[str, Any]], *, cut: bool = False
+) -> list[str]:
     """The limits a turn's run reached, said alike for every arm (each given the same step
     limit and reply limit in its own slot, :func:`target_of`): ``"steps"`` — its step limit
     (a ``step_limit`` warning: the harness's on a LangChain agent that answered at it, Claude
@@ -4180,14 +4186,16 @@ def limits_hit(error: str | None, warnings: Sequence[Mapping[str, Any]]) -> list
     graph built by hand); ``"output"`` — a reply reached its output limit (LangChain's
     ``output_limit`` warning, or ``middleware.CUT_STOPPED`` when it did not answer; a run that
     ended with no answer for it, ``pipeline.UNANSWERED_CUT``; the OpenAI SDK's own error for a
-    reply cut before any text). A reply cut with text in it is said by the LangChain arms
-    alone: the OpenAI SDK keeps no finish reason, and Claude's and Kimi's runs end with what
-    they said."""
+    reply cut before any text) or ``cut``: its framework said its last reply reached the limit,
+    text in it or not (Claude Code's result, Kimi's turn: ``Trace.cut``; an OpenAI reply whose
+    ``finish_reason`` is ``length``, read from the wire, the SDK keeping none)."""
     codes = {w.get("code") for w in warnings}
     said = error or ""
     steps = "step_limit" in codes or RECURSION_LIMITED in said or bool(STEP_STOPPED.search(said))
-    output = "output_limit" in codes or any(
-        cut in said for cut in (middleware.CUT_STOPPED, pipeline.UNANSWERED_CUT, OPENAI_CUT)
+    output = (
+        cut
+        or "output_limit" in codes
+        or any(why in said for why in (middleware.CUT_STOPPED, pipeline.UNANSWERED_CUT, OPENAI_CUT))
     )
     return [name for name, hit in (("steps", steps), ("output", output)) if hit]
 
@@ -4286,6 +4294,17 @@ def heard(told: Sequence[str], answer: str) -> list[str]:
 ADAPTERS: Final = ("react", "langgraph", "graph", "deepagents", "openai", "claude", "kimi")
 #: The adapters whose CLI calls the model itself: their requests are not the suite's to see.
 CLIS: Final = ("claude", "kimi")
+#: The adapters whose agent calls its model itself over a chat completions endpoint (Kimi Code,
+#: the OpenAI Agents SDK's client): with ``--scripted``, the scripted model is served to them
+#: as one (:func:`scripted_endpoint`), never the ``LLM_*`` endpoint a real run calls.
+SERVED: Final = ("kimi", "openai")
+#: Why ``--scripted`` does not run the ``claude`` adapter: this suite has no stand-in for the
+#: Claude Code CLI, and the real one would call a real model with whatever credentials it finds
+#: (the free-conversation set's scripted cells have one: ``freeconv.fake_claude``).
+NO_SCRIPTED_CLAUDE: Final = (
+    "--scripted has no Claude Code CLI to run here (the real one would call a real model): "
+    "run the claude adapter with --model, or freeconv's scripted Claude cells"
+)
 #: Where a ``kimi`` run keeps its working directory and Kimi's home (``KIMI_RUN_ROOT``), and the
 #: ``kimi`` program it starts (``KIMI_BIN``).
 KIMI_ROOT: Final = "build/kimi"
@@ -4518,20 +4537,29 @@ def target_of(
                 await response.aread()
                 usage = response.json().get("usage") or {}
                 cached = (usage.get("prompt_tokens_details") or {}).get("cached_tokens") or 0
+                choices = response.json().get("choices") or [{}]
                 line |= {
                     "input_tokens": usage.get("prompt_tokens"),
                     "output_tokens": usage.get("completion_tokens"),
                     "cached_tokens": cached,
+                    # ``length``: the reply reached its output limit (the SDK keeps no reason)
+                    "finish_reason": choices[0].get("finish_reason"),
                 }
 
+        # the scripted model as the endpoint it is served at (:func:`scripted_endpoint`); a
+        # scripted model not served is refused, never sent to the ``LLM_*`` endpoint
+        scripted = not isinstance(model, str)
+        if scripted and not getattr(model, "url", ""):
+            raise SystemExit("the OpenAI arm calls the scripted model served as an endpoint")
         client = AsyncOpenAI(
-            base_url=env.llm_base_url,
-            api_key=env.llm_api_key or "none",
+            base_url=model.url if scripted else env.llm_base_url,
+            api_key="scripted" if scripted else env.llm_api_key or "none",
             http_client=DefaultAsyncHttpxClient(
                 event_hooks={"request": [sent], "response": [came]}
             ),
         )
-        served = OpenAIChatCompletionsModel(model=str(model), openai_client=client)
+        name = "scripted" if scripted else str(model)
+        served = OpenAIChatCompletionsModel(model=name, openai_client=client)
         # a turn of the SDK's is one model call (with the tool calls it makes): the suite's
         # limit as it is, the model calls every other adapter is given
         given: dict[str, Any] = {"max_turns": max_steps}
@@ -4544,6 +4572,8 @@ def target_of(
     if kind == "claude":
         from claude_agent_sdk import ClaudeAgentOptions
 
+        if not isinstance(model, str):  # the real CLI would call a real model with what it finds
+            raise SystemExit(NO_SCRIPTED_CLAUDE)
         # no filesystem settings (the SDK's isolation mode): by default the CLI loads the
         # CLAUDE.md of the directory it runs in, which is this checkout
         options = ClaudeAgentOptions(
@@ -4858,8 +4888,9 @@ async def run_case(
             "not_applicable": "its calls are the scripted model's (malformed, looping)"
         }, []
     wire: list[dict[str, Any]] = []
-    if kind == "kimi" and not isinstance(model, str):  # the scripted model: Kimi calls it
-        model = await scripted_endpoint(model, wire)
+    if kind in SERVED and not isinstance(model, str):  # the scripted model: the agent calls it
+        # Kimi's requests are kept from the endpoint, the OpenAI arm's by its own client's hooks
+        model = await scripted_endpoint(model, wire if kind == "kimi" else [])
     #: a CLI calling a real model itself: what it sends is not seen (only what it was given)
     unseen = kind in CLIS and isinstance(model, str)
     bound = await bound_of(h, kind)
@@ -5060,6 +5091,8 @@ async def run_case(
         if spend.reached and any((e[2] or "").find("spend cap") >= 0 for e in ended):
             stopped = next(e[2] for e in ended if (e[2] or "").find("spend cap") >= 0)
         seconds = round(time.monotonic() - began, 3)
+        # an OpenAI reply the output limit cut (its finish reason, on the turn's wire)
+        cut_on_wire = any(line.get("finish_reason") == "length" for line in wire)
         for n, (turn, (answer, status, error, run_id)) in enumerate(
             zip(together, ended, strict=True)
         ):
@@ -5088,7 +5121,11 @@ async def run_case(
                 # check's, ...), and memory's context calls themselves (asked before that)
                 "warnings": trace.warnings.get(run_id or "", []),
                 # the step limit or reply limit it reached, alike on every arm
-                "limits": limits_hit(error, trace.warnings.get(run_id or "", [])),
+                "limits": limits_hit(
+                    error,
+                    trace.warnings.get(run_id or "", []),
+                    cut=trace.cut.get(run_id or "", False) or (n == 0 and cut_on_wire),
+                ),
                 "memory_calls": MEMORY_CALLS.get(run_id or "", []),
                 # the framework's own tools the run used (its WebSearch, its Bash)
                 "native": sorted(trace.used.get(run_id or "", set()) - {c["tool"] for c in calls}),
@@ -5483,6 +5520,8 @@ def arguments(argv: Sequence[str] | None = None) -> argparse.Namespace:
     args = p.parse_args(argv)
     if not args.scripted and not args.model:
         p.error("no model: --model (or TRELLIS_BENCH_MODEL), or --scripted")
+    if args.scripted and args.adapter == "claude":
+        p.error(NO_SCRIPTED_CLAUDE)
     return args
 
 
