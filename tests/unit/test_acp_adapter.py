@@ -358,3 +358,20 @@ def test_kimi_is_refused_without_ripgrep_on_its_path_never_left_to_download_it(
     said = acp.missing(acp.KIMI, {"PATH": str(tmp_path / "without")})
     assert said is not None and "ripgrep" in said and "apt-get install -y ripgrep" in said
     assert acp.missing(acp.Profile(name="other", builtins={}), {"PATH": ""}) is None
+
+
+def test_a_sessions_own_folder_holds_what_kimi_saved_of_its_tools_and_nothing_else(
+    tmp_path: Path,
+) -> None:
+    """``UsageLog.holds``: the session's folder (``sessions/<workspace>/<session>``) holds the
+    long outputs Kimi keeps of its own tools; another session's, a path out of it by ``..``, a
+    relative one and one elsewhere are not."""
+    usage = acp.UsageLog(tmp_path, "session_1")
+    own = tmp_path / "sessions" / "wd_work" / "session_1" / "agents" / "main"
+    assert usage.holds(str(own / "tasks" / "bash-1" / "output.log"))
+    assert usage.holds(str(own.parent.parent))
+    assert not usage.holds(str(tmp_path / "sessions" / "wd_work" / "session_2" / "x.log"))
+    assert not usage.holds(str(own / ".." / ".." / ".." / "session_2" / "x.log"))
+    assert not usage.holds("sessions/wd_work/session_1/x.log")
+    assert not usage.holds(str(tmp_path / "config.toml"))
+    assert not usage.holds(str(tmp_path / "sessions" / "wd_work"))

@@ -1954,6 +1954,45 @@ async def test_a_result_kimi_would_keep_itself_is_kept_by_the_harness_first(
     stub = next(t for t in told if results.EVICTED in t)
     assert path in stub and "query_result" in stub and len(stub) < KIMI.results
     assert list((tmp_path / "kimi-home").rglob("tool-results/*")) == []
+    # a table just under the cut, which the note on its rows takes past it: kept too
+    big = big[: big.rfind("\n", 0, KIMI.results - 20)]
+    assert KIMI.results - 100 < len(big) <= KIMI.results
+    endpoint.plan = [("rows", {})]
+    result = await agent.run("count the rows", user="u1")
+    assert result.status is RunStatus.SUCCESS, result.error
+    told = [text_of(m.get("content")) for m in endpoint.requests[-1]["messages"]]
+    assert any(results.EVICTED in t and "query_result" in t for t in told)
+    assert list((tmp_path / "kimi-home").rglob("tool-results/*")) == []
+
+
+async def test_kimis_own_long_output_it_keeps_itself_is_searched_as_the_runs(
+    harness: Harness, endpoint: PlannedEndpoint, tmp_path: Path
+) -> None:
+    """A long output of Kimi's own tools is Kimi's to keep: it saves it in its session's folder
+    (a ``Bash`` call's ``tasks/<id>/output.log``) and tells its model to page it with ``Read``
+    or search it with ``Grep``. A ``Grep`` of that file is the run's own work
+    (``UsageLog.holds``), not a file outside the run's folders: it runs, where it was refused
+    and the turn stopped."""
+    seen: list[str] = []
+
+    def turns(body: dict[str, Any]) -> Any:
+        told = [result_text(m.get("content")) for m in body["messages"] if m["role"] == "tool"]
+        if not told:
+            return ("Bash", {"command": "seq 1 20000"})
+        spill = re.search(r"^output_path: (\S+)$", told[0], re.MULTILINE)
+        if len(told) == 1 and spill is not None:
+            seen.append(spill[1])
+            return ("Grep", {"pattern": "^19999$", "path": spill[1], "output_mode": "content"})
+        return "done: " + told[-1][-500:]
+
+    endpoint.turns = turns
+    result = await harness.wrap(kimi_target(endpoint, tmp_path), id="kimi-spill").run(
+        "count", user="u1"
+    )
+    assert result.status is RunStatus.SUCCESS, result.error
+    assert seen and "/sessions/" in seen[0]  # in Kimi's home of the user's: no run folder
+    assert "outside the folders this run works in" not in endpoint.said()
+    assert "19999" in str(result.answer)
 
 
 async def test_at_its_step_limit_with_nothing_said_kimi_is_asked_once_for_an_answer(

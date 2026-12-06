@@ -48,6 +48,18 @@ def test_a_result_past_a_shorter_cut_is_kept_counted_as_a_javascript_agent_count
     assert len(journal.results) == 2
 
 
+def test_a_table_its_note_takes_past_a_shorter_cut_is_kept_as_a_longer_result_is(
+    journal: Journal,
+) -> None:
+    """What the model is handed is held to the cut, the table's note after its rows too: a
+    table just under Kimi's cut, its note taking it over, would be Kimi's to keep."""
+    rows = "sku,units\n" + "\n".join(f"s{n},{n % 7}" for n in range(3_000))
+    told = readable(rows, most=len(rows))
+    assert results.EVICTED in told and len(told) <= len(rows)
+    whole = readable(rows, most=10 * len(rows))
+    assert whole.startswith(rows) and len(whole) > len(rows)  # its note, within the cut
+
+
 def test_outside_a_run_nothing_is_cut_or_kept() -> None:
     assert readable("x" * (MAX_CHARS + 1)) == "x" * (MAX_CHARS + 1)
     assert not kept()

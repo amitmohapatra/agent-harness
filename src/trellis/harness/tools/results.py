@@ -149,11 +149,13 @@ CLIPPED: Final = (
 def readable(output: Any, tool: str | None = None, most: int = MAX_CHARS) -> str:
     """A tool's result (``tool``'s, when named) as the model of the current run reads it: its
     text, or — longer than ``most`` (:data:`MAX_CHARS`; less for a framework that keeps a
-    shorter result itself, Kimi's ``Profile.results``: the harness keeps it first) — the stub
-    naming where it is kept, with a preview."""
+    shorter result itself, Kimi's ``Profile.results``: the harness keeps it first), with
+    what :func:`tabled` adds to a table counted — the stub naming where it is kept, with a
+    preview."""
     text = text_of(output)
-    if fits(text, most):
-        return tabled(text, tool, most)
+    told = tabled(text, tool, most) if fits(text, most) else None
+    if told is not None and fits(told, most):  # a table with its note after it too
+        return told
     path = keep(text, tool=tool)
     runtime = current()
     if path is None or runtime is None:

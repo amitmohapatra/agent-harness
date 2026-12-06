@@ -492,6 +492,21 @@ class UsageLog:
         found = self.home.glob(f"sessions/*/{self.session_id}/agents/{agent}/wire.jsonl")
         return sorted(path for path in found if path.parent.name not in self.skip)
 
+    def holds(self, path: str) -> bool:
+        """Whether ``path`` (absolute; its ``..`` and links followed) is in the session's own
+        folder (``sessions/<workspace>/<session>``): where Kimi keeps its own tools' long
+        outputs (a ``Bash`` call's ``agents/<agent>/tasks/<id>/output.log``, another tool's
+        ``tool-results``) and names the file, for its model to page with ``Read`` or search
+        with ``Grep`` — the run's own work, as its folders are."""
+        if not os.path.isabs(path):
+            return False
+        sessions = Path(os.path.realpath(self.home / "sessions"))
+        try:
+            inside = Path(os.path.realpath(path)).relative_to(sessions)
+        except ValueError:
+            return False
+        return len(inside.parts) >= 2 and inside.parts[1] == self.session_id
+
     def removed(self) -> None:
         """The session's own files removed from Kimi's home: its folder
         (``sessions/<workspace>/<session>``), its log in it. What Kimi keeps for every session
@@ -2095,6 +2110,12 @@ class Attempt(_Records):
             return await self._question(options, name, tool_call)
         return await self._decided(options, name, tool_call)
 
+    def _reaches(self, path: str) -> bool:
+        """Whether a file tool of the agent's may read ``path``: in the run's folders, or in its
+        session's own folder, where it keeps its own tools' long outputs
+        (:meth:`UsageLog.holds`)."""
+        return self.shell.reaches(path) or (self.usage is not None and self.usage.holds(path))
+
     async def _decided(self, options: list[Any], name: str, tool_call: Any) -> Any:
         """A call of the agent's own, decided as the run decides a call."""
         runtime = self.runtime
@@ -2108,7 +2129,7 @@ class Attempt(_Records):
         asks_as = self.profile.label if self.profile is not None else THE_AGENT
         refused = await bridge.outbound(spec) if name in KIMI_NETWORK else None
         path = args.get(KIMI_FILE_PATHS.get(name, ""))
-        if isinstance(path, str) and path and not self.shell.reaches(path):
+        if isinstance(path, str) and path and not self._reaches(path):
             refused = OUTSIDE.format(path=path, tool=name)
         if refused is not None:
             self._refused(known)
