@@ -233,7 +233,7 @@ configure:
 |---|---|---|
 | `ReAct` given a backend, Deep Agents | Deep Agents' `FilesystemMiddleware` (on by default: [react.md](frameworks/react.md#the-middleware)) | the graph's backend (its state, a disk, the run's sandbox) |
 | `ReAct` (no backend), a `create_agent` graph with `middleware()` | the harness (`HarnessTools`, as Deep Agents does: `tools/results.py`), its `read_file` offered once a result is kept | the run's journal: it stays readable for the rest of the run, across a pause and on another worker; for the conversation's later turns, a run artifact (below) |
-| OpenAI Agents, Claude, Kimi (MCP) | the harness, the same way (Deep Agents is not needed) | the run's journal, then a run artifact |
+| OpenAI Agents, Claude, Kimi (MCP) | the harness, the same way (Deep Agents is not needed); on Kimi from 50,000 characters, where Kimi Code would keep the result itself (in its home, a 4,096 + 1,024-character preview, out of `query_result`'s reach), so the harness keeps it first | the run's journal, then a run artifact |
 | a `create_agent` graph of your own (no `middleware()`) | add `FilesystemMiddleware(tools=["read_file"])` (or build it with `create_deep_agent`) | the graph's state |
 | a function target, Way 2 | nobody: your code gets the whole result and decides what its model reads | — |
 

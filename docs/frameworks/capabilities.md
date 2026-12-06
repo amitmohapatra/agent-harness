@@ -57,7 +57,7 @@ Columns: **Claude** (Agent SDK with Claude Code), **Kimi** (Kimi Code over ACP),
 | Approve a call | own gate, governance decides (T) | own gate, governance decides (T) | own gate, governance decides (T) | own gate (T) | own gate (T) | own gate (T) | own gate (T) | ours |
 | Shell | own `Bash` (C) | own `Bash` (C) | ours, or own with a shell tool (C) | own `exec_command` (C) | ours, or own with its shell middleware (C) | own `execute` (C) | ours (C) | own `execute`, our folder |
 | Files | own (C) | own (C) | none | own (C) | none | own (C) | none | own when asked |
-| Store and page an oversize result | own: saved to a file (C) — **ours runs first today** | own: saved to a file (C) — **ours runs first above 80,000 characters today** | ours (C) | ours (C) | ours (C) | own (C) | ours (C) | ours on top of own |
+| Store and page an oversize result | own: saved to a file (C) — **ours runs first today** | own: saved to a file (C) — **ours runs first today** | ours (C) | ours (C) | ours (C) | own (C) | ours (C) | ours on top of own |
 | Exact compute over rows | ours (C) | ours (C) | ours (C) | ours (C) | ours (C) | ours (C) | ours (C) | ours |
 | Skills | own plugin, your source (T) | own skills folder, your source (T) | ours (C) | own `Skills`, your source (T) | ours (C) | own skills middleware, your source (C) | yours to call (C) | Deep Agents' skills middleware, your source — **planned** |
 | Tool search | own `ToolSearch`, on (C, R) | own, experimental, off: left off (C) | own hosted, opt-in: left as is (C) | same (C) | own selector middleware, opt-in: left as is (C) | none | none | ours, where the window holds tools back |
@@ -89,7 +89,8 @@ Columns: **Claude** (Agent SDK with Claude Code), **Kimi** (Kimi Code over ACP),
   saves a result over 20,000 tokens under `/large_tool_results/` and reads it with
   `read_file`. OpenAI Agents and LangChain cut nothing (OpenAI's `ToolOutputTrimmer` is opt-in
   and shortens older results only). Today the harness raises Claude's MCP limit to 60,000
-  tokens and cuts its own tools' results at 80,000 characters, so on Claude and Kimi ours runs
+  tokens and cuts its own tools' results at 80,000 characters, and at Kimi's 50,000 on Kimi
+  (its `Profile.results`: Kimi's cut is not a setting), so on Claude and Kimi ours runs
   before theirs: to change, after the file's place and lifetime are recorded.
 * **Exact compute over rows.** A table of `results.TABLE_ROWS` rows or more is also kept, and
   the model is told to compute over it with `query_result`: a model counting or adding a few

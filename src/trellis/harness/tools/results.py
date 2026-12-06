@@ -1,5 +1,6 @@
-"""Large tool results where the framework has no cut of its own (OpenAI Agents, Claude, Kimi,
-``ReAct`` without a backend, a ``create_agent`` graph with ``middleware()``): the convention
+"""Large tool results where the framework has no cut of its own or a longer one (OpenAI Agents;
+Claude, its limit raised past this one; Kimi, read at its own shorter cut; ``ReAct`` without a
+backend, a ``create_agent`` graph with ``middleware()``): the convention
 Deep Agents' ``FilesystemMiddleware`` gives ``ReAct`` with a backend and Deep Agents, so a
 model reads one convention everywhere — without importing Deep Agents (an optional extra).
 
@@ -145,13 +146,14 @@ CLIPPED: Final = (
 )
 
 
-def readable(output: Any, tool: str | None = None) -> str:
+def readable(output: Any, tool: str | None = None, most: int = MAX_CHARS) -> str:
     """A tool's result (``tool``'s, when named) as the model of the current run reads it: its
-    text, or — longer than :data:`MAX_CHARS` — the stub naming where it is kept, with a
-    preview."""
+    text, or — longer than ``most`` (:data:`MAX_CHARS`; less for a framework that keeps a
+    shorter result itself, Kimi's ``Profile.results``: the harness keeps it first) — the stub
+    naming where it is kept, with a preview."""
     text = text_of(output)
-    if len(text) <= MAX_CHARS:
-        return tabled(text, tool)
+    if fits(text, most):
+        return tabled(text, tool, most)
     path = keep(text, tool=tool)
     runtime = current()
     if path is None or runtime is None:
@@ -212,14 +214,23 @@ def stub_tabled(stub: str, table: str) -> str:
     return f"{head}\n\n{table}{found}{preview}" if found else f"{stub.rstrip()}\n\n{table}"
 
 
-def tabled(text: str, tool: str | None = None) -> str:
+def fits(text: str, most: int) -> bool:
+    """Whether ``text`` is at most ``most`` characters, as Python counts them and as a
+    JavaScript agent does (UTF-16 code units: a character past the Basic Multilingual Plane,
+    an emoji, is two): read whole, it is read whole by either."""
+    if len(text) > most:
+        return False
+    return 2 * len(text) <= most or len(text.encode("utf-16-le", "surrogatepass")) // 2 <= most
+
+
+def tabled(text: str, tool: str | None = None, most: int = MAX_CHARS) -> str:
     """``text`` read whole, as it is — and, when it is a table of :data:`TABLE_ROWS` rows or
     more (``tools.query.rows_of``: CSV with a header, or JSON objects), kept as well, followed
     by where and how ``query_result`` computes over its rows, so a count, a sum or a ranking is
     exact rather than done by hand. Parsed only when long enough to hold that many rows; a text
-    over :data:`MAX_CHARS` is the cut's (:func:`readable`, or the framework's own), not this."""
+    over ``most`` is the cut's (:func:`readable`, or the framework's own), not this."""
     runtime = current()
-    if runtime is None or not TABLE_ROWS * MIN_ROW_CHARS <= len(text) <= MAX_CHARS:
+    if runtime is None or len(text) < TABLE_ROWS * MIN_ROW_CHARS or not fits(text, most):
         return text
     columns, rows = query.rows_of(text)
     if len(rows) < TABLE_ROWS or columns == ["line"]:

@@ -1882,6 +1882,40 @@ async def test_a_kept_result_stays_out_of_the_workspace_and_pages_smaller_than_k
     assert "sku,units" not in told and told.startswith("<system>ERROR")
 
 
+async def test_a_result_kimi_would_keep_itself_is_kept_by_the_harness_first(
+    harness: Harness, endpoint: PlannedEndpoint, tmp_path: Path
+) -> None:
+    """Kimi Code keeps a tool result over 50,000 characters itself (its ``tool-results``
+    folder under its home, 4,096 + 1,024 characters of preview in the model's context: only
+    its own ``Read`` is exempt), where the harness keeps one over ``results.MAX_CHARS``: a
+    result between the two would be Kimi's, in a folder the run's journal does not hold and
+    ``query_result`` does not reach. Its profile names its cut (``Profile.results``), so the
+    harness keeps such a result first, as it does on every other framework: the model reads
+    the harness's stub, and Kimi keeps nothing of it."""
+    from trellis.harness.adapters.acp import KIMI
+    from trellis.harness.journal import content_key
+    from trellis.harness.tools import results
+
+    assert KIMI.results is not None and KIMI.results < results.MAX_CHARS
+    big = "sku,units\n" + "\n".join(f"s{n},{n % 7}" for n in range(7_000))
+    assert KIMI.results < len(big) < results.MAX_CHARS
+
+    @tool(side_effects="read")
+    def rows() -> str:
+        """Every row."""
+        return big
+
+    path = f"{results.PREFIX}/{content_key('result', big)}"
+    endpoint.plan = [("rows", {})]
+    agent = arm(harness.wrap(kimi_target(endpoint, tmp_path), id="kimi-between"), [rows])
+    result = await agent.run("count the rows", user="u1")
+    assert result.status is RunStatus.SUCCESS, result.error
+    told = [text_of(m.get("content")) for m in endpoint.requests[-1]["messages"]]
+    stub = next(t for t in told if results.EVICTED in t)
+    assert path in stub and "query_result" in stub and len(stub) < KIMI.results
+    assert list((tmp_path / "kimi-home").rglob("tool-results/*")) == []
+
+
 async def test_at_its_step_limit_with_nothing_said_kimi_is_asked_once_for_an_answer(
     harness: Harness, endpoint: PlannedEndpoint, tmp_path: Path
 ) -> None:

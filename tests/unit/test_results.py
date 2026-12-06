@@ -35,6 +35,19 @@ def test_a_result_within_the_limit_is_read_as_it_is(journal: Journal) -> None:
     assert journal.results == {} and not kept()
 
 
+def test_a_result_past_a_shorter_cut_is_kept_counted_as_a_javascript_agent_counts(
+    journal: Journal,
+) -> None:
+    """A framework that keeps a result shorter than :data:`MAX_CHARS` itself (Kimi's
+    ``Profile.results``) has the harness keep it first, at that length (``most``), counted as
+    the agent counts it: in UTF-16 code units, an emoji two."""
+    assert readable("x" * 1_000, most=1_000) == "x" * 1_000
+    assert results.fits("😀" * 500, 1_000) and not results.fits("😀" * 501, 1_000)
+    assert results.EVICTED in readable("😀" * 600, most=1_000)  # 600 characters, 1,200 units
+    assert results.EVICTED in readable("x" * 1_001, most=1_000)
+    assert len(journal.results) == 2
+
+
 def test_outside_a_run_nothing_is_cut_or_kept() -> None:
     assert readable("x" * (MAX_CHARS + 1)) == "x" * (MAX_CHARS + 1)
     assert not kept()

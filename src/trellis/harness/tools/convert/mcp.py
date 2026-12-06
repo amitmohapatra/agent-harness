@@ -10,12 +10,13 @@ the attempt that started it (a conversation's kept ACP agent: ``bridges.acp_live
 goes to the bridge, as every framework's does; a call that pauses the run tells the agent it
 waits (:data:`WAITING`), and one that comes once the run paused at another (Kimi makes a
 message's calls one after the other, and the turn's cancel may land late) is not run and says
-so (``convert.NOT_RUN``). A result longer
-than ``tools.results.MAX_CHARS`` is kept in the run and the model reads a preview naming
-where; the server's ``read_file`` pages it (listed from the start: an agent lists a server's
-tools once, when its session starts). A call still under way when the attempt ends (the run
-cancelled, out of time, or paused at another call) is cancelled there, as an in-process tool
-is: it never runs on past the run's end.
+so (``convert.NOT_RUN``). A result longer than ``tools.results.MAX_CHARS`` — or than the
+agent's own cut, where it keeps a shorter one itself (:attr:`Tools.most`: Kimi Code's 50,000
+characters) — is kept in the run and the model reads a preview naming where; the server's
+``read_file`` pages it (listed from the start: an agent lists a server's tools once, when its
+session starts). A call still under way when the attempt ends (the run cancelled, out of time,
+or paused at another call) is cancelled there, as an in-process tool is: it never runs on past
+the run's end.
 """
 
 from __future__ import annotations
@@ -73,6 +74,10 @@ class Tools(Server[Any]):
         self.called = called
         #: each tool it lists, by name with its input schema (not its wording of the moment)
         self.listed: list[tuple[str, Any]] = []
+        #: the longest result the agent's model reads whole (``results.readable``): the
+        #: harness's cut, or the agent's own where it keeps a shorter result itself (its
+        #: ``Profile.results``, set by the adapter), so the harness keeps it first
+        self.most: int = results.MAX_CHARS
         #: what ended a call that was not an error (``BaseException``: the worker dying,
         #: ``SystemExit``): the run's to raise (the attempt serving it), not this request's —
         #: raised here it ended the server's own task group, and the run went on
@@ -130,7 +135,8 @@ def convert(tools: Sequence[Tool]) -> Tools:
             outcome = call.result()
         except Paused:  # the run stops here (the adapter reads the pause from the runtime)
             return _result(WAITING, error=True)
-        return _result(results.readable(outcome.output, tool.name), error=not outcome.ok)
+        text = results.readable(outcome.output, tool.name, server.most)
+        return _result(text, error=not outcome.ok)
 
     server = Tools(calls, list_tools, called)
     server.listed = [(t.name, t.spec.input_schema) for t in tools]

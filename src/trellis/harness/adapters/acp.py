@@ -418,6 +418,11 @@ class Profile:
     #: waits for them before its first model request): one that did not list the harness's tools
     #: would answer without the run's tools, so it is started again (:data:`CONNECT_TRIES`)
     connects: bool = False
+    #: the longest tool result it hands its model whole, where that is shorter than the
+    #: harness's (``tools.results.MAX_CHARS``): past it the agent keeps the result itself, in
+    #: a folder of its own the run's journal does not hold and ``query_result`` does not
+    #: reach, so the harness keeps one that long first (``convert.mcp.Tools.most``)
+    results: int | None = None
 
 
 def _kimi_routed(env: dict[str, str], runtime: Runtime, model: str | None) -> None:
@@ -750,6 +755,11 @@ UNASKED: Final = (
     "harness the tool catalog's rules decide what runs without a person"
 )
 
+#: The longest tool result Kimi Code hands its model whole: past it, it keeps the result under
+#: its home (``tool-results``) and the model reads 4,096 + 1,024 characters of it (its
+#: ``ToolResultTruncationService``; only its own ``Read`` is exempt), not a setting.
+KIMI_RESULT_CHARS: Final = 50_000
+
 KIMI: Final = Profile(
     name="kimi-code",
     builtins=KIMI_BUILTINS,
@@ -766,6 +776,7 @@ KIMI: Final = Profile(
     homed=kimi_home,
     label=KIMI_CODE,
     connects=True,
+    results=KIMI_RESULT_CHARS,
     # its Glob: without it, Kimi Code downloads it from its own CDN at the first Glob, or fails
     needs={"rg": "ripgrep (apt-get install -y ripgrep, or brew install ripgrep)"},
 )
@@ -1119,7 +1130,8 @@ class ACPAdapter(Keeps):
         recorded in it (``acp_live.Ran``: its log's), until its task ends."""
         runtime = run.runtime
         deciding = Deciding(self, runtime, found.session.profile, found.session.shell)
-        turn = Turn(runtime, deciding, run.native_tools, contextvars.copy_context())
+        tools = _cut(run.native_tools, found.session.profile)
+        turn = Turn(runtime, deciding, tools, contextvars.copy_context())
         async with contextlib.aclosing(found.served(turn)) as items:
             async for item in items:
                 if isinstance(item, Ran):
@@ -1162,7 +1174,7 @@ class ACPAdapter(Keeps):
         # kept result is read (the name the model is told): what a command may read unasked
         reads = [str(home.agent_home / "skills")] if home is not None else []
         attempt.shell = Shell(cwd, [*target.reads, *reads, results.PREFIX], env)
-        attempt.served = run.native_tools
+        attempt.served = _cut(run.native_tools, profile)
         # a form of the agent's for its user is answered (Kimi asks every question of an
         # ``AskUserQuestion`` call in one form; over a permission request, only the first)
         forms = ElicitationCapabilities(form=ElicitationFormCapabilities())
@@ -1471,6 +1483,15 @@ async def _harness_server(server: Any, relay: ACPSession) -> AsyncIterator[Any]:
         relay.reached = served.reached
         headers = [HttpHeader(name=k, value=v) for k, v in served.headers.items()]
         yield HttpMcpServer(type="http", name=SERVER, url=served.url, headers=headers)
+
+
+def _cut(tools: Any, profile: Profile | None) -> Any:
+    """``tools`` (the run's MCP server, ``convert.mcp.Tools``) keeping a result past the agent's
+    own cut (``Profile.results``) where it is shorter than the harness's: the model reads the
+    harness's stub, as on every framework, not the agent's own spill."""
+    if tools is not None and profile is not None and profile.results is not None:
+        tools.most = min(tools.most, profile.results)
+    return tools
 
 
 def native_spec(name: str, profile: Profile | None) -> ToolSpec:
