@@ -18,7 +18,7 @@ from __future__ import annotations
 import asyncio
 import functools
 import logging
-from collections.abc import Iterator
+from collections.abc import Iterator, Mapping
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any, Final
 
@@ -139,6 +139,31 @@ def _runs(runtime: Runtime) -> Iterator[Runtime]:
         at = at.parent
 
 
+#: How Anthropic gives a reply's cache writes by how long the cache keeps them (its usage's
+#: ``cache_creation``; LangChain's ``ChatAnthropic``'s ``input_token_details``).
+WRITTEN_5M: Final = "ephemeral_5m_input_tokens"
+WRITTEN_1H: Final = "ephemeral_1h_input_tokens"
+
+
+def cache_written(details: Mapping[str, Any] | None) -> tuple[int, int]:
+    """The prompt tokens a LangChain reply's ``input_token_details`` say it wrote to the
+    provider's cache, and those of them the cache keeps an hour. LangChain's ``ChatAnthropic``
+    gives its writes by that lifetime (:data:`WRITTEN_5M`, :data:`WRITTEN_1H`), its
+    ``cache_creation`` 0 then; another chat model, as ``cache_creation`` alone — the total
+    LangChain's own input count takes."""
+    found = details or {}
+    hour = int(found.get(WRITTEN_1H) or 0)
+    by_lifetime = int(found.get(WRITTEN_5M) or 0) + hour
+    return by_lifetime or int(found.get("cache_creation") or 0), hour
+
+
+def written_for_an_hour(usage: Mapping[str, Any] | None) -> int:
+    """The prompt tokens an Anthropic ``usage`` (Claude Code's, as the API gives it) says were
+    written to a cache kept an hour (its ``cache_creation``'s :data:`WRITTEN_1H`)."""
+    by_lifetime = (usage or {}).get("cache_creation")
+    return int(by_lifetime.get(WRITTEN_1H) or 0) if isinstance(by_lifetime, Mapping) else 0
+
+
 def account(
     runtime: Runtime,
     *,
@@ -147,12 +172,15 @@ def account(
     output_tokens: int,
     cached: int = 0,
     written: int = 0,
+    written_1h: int = 0,
     cost: float | None = None,
     calls: int = 1,
 ) -> None:
     """One model reply's spending, on the run and every run it works inside: ``input_tokens``
     counts every prompt token, of which ``cached`` were read from the provider's prompt cache
-    and ``written`` written to it (priced apart: a cache write costs more than plain input);
+    and ``written`` written to it (priced apart: a cache write costs more than plain input),
+    ``written_1h`` of those to a cache kept an hour (Anthropic prices them above a five-minute
+    write: the run keeps the total, a meter that prices replies reads the split);
     ``calls``: 0 for a cost that came apart from its replies. A reply in a thread (a sync
     graph node's model) is accounted on the run's loop, its next turn: never while the loop
     reads the spending to save it (``Runtime.spent_more``)."""
@@ -230,6 +258,7 @@ def account_reply(runtime: Runtime, reply: Any) -> None:
     usage: dict[str, Any] = dict(message.usage_metadata or {})
     details = usage.get("input_token_details") or {}
     metadata = message.response_metadata or {}
+    written, hour = cache_written(details)
     account(
         runtime,
         model=metadata.get("model_name"),
@@ -237,7 +266,8 @@ def account_reply(runtime: Runtime, reply: Any) -> None:
         input_tokens=int(usage.get("input_tokens") or 0),
         output_tokens=int(usage.get("output_tokens") or 0),
         cached=int(details.get("cache_read") or 0),
-        written=int(details.get("cache_creation") or 0),
+        written=written,
+        written_1h=hour,
     )
 
 
@@ -296,12 +326,16 @@ __all__ = [
     "SPENT",
     "SPENT_KEYS",
     "TURN_LIMIT",
+    "WRITTEN_1H",
+    "WRITTEN_5M",
     "Budget",
     "account",
     "account_reply",
+    "cache_written",
     "count_tool_call",
     "gateway_cost",
     "reached",
     "spent",
     "stopped",
+    "written_for_an_hour",
 ]

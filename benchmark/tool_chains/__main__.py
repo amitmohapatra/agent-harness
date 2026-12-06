@@ -131,6 +131,7 @@ class Budget:
             output_tokens=meter.output_tokens,
             cached=meter.cached_tokens if meter.cache_reported else 0,
             written=meter.written_tokens,
+            written_1h=meter.written_1h_tokens,
         )
         self.spent += cost
         return cost

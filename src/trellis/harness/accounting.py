@@ -131,13 +131,15 @@ class UsageAccounting(BaseCallbackHandler):
             return
         used = outputs.usage
         details = used.get("input_token_details") or {}
+        written, hour = budget.cache_written(details)
         budget.account(
             runtime,
             model=outputs.model,
             input_tokens=int(used.get("input_tokens") or 0),
             output_tokens=int(used.get("output_tokens") or 0),
             cached=int(details.get("cache_read") or 0),
-            written=int(details.get("cache_creation") or 0),
+            written=written,
+            written_1h=hour,
         )
 
     def on_llm_end(self, response: Any, *, run_id: UUID, **kwargs: Any) -> None:

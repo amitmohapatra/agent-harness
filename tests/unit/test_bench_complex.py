@@ -1390,6 +1390,75 @@ def test_a_runs_spend_prices_cache_writes_at_the_cache_write_rate() -> None:
     assert called.usd == pytest.approx(priced)
 
 
+async def test_a_langchain_replys_cache_writes_are_priced_at_their_lifetimes_rate(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Anthropic says how many prompt tokens a reply wrote to the cache and for how long the
+    cache keeps them; LangChain's ``ChatAnthropic`` gives them by that lifetime
+    (``ephemeral_5m_input_tokens``, ``ephemeral_1h_input_tokens``) with ``cache_creation`` 0.
+    Read from ``cache_creation`` alone, the LangChain arms of November wrote nothing and were
+    priced as plain input; each write is priced at its own lifetime's rate (Haiku 5.5: $0.125
+    a million for five minutes, $0.20 for an hour)."""
+    from langchain_anthropic import ChatAnthropic
+
+    from tests.support.anthropic_api import messages_api, reply
+
+    usage = {
+        "input_tokens": 10,
+        "output_tokens": 3,
+        "cache_read_input_tokens": 100,
+        "cache_creation_input_tokens": 900,
+        "cache_creation": {"ephemeral_5m_input_tokens": 600, "ephemeral_1h_input_tokens": 300},
+    }
+    messages_api(monkeypatch, lambda sent: reply("ok", usage))
+    haiku = prices.price_of("claude-haiku-5-5")
+    spend = cx.Spend(haiku, None)
+    captured = cx.Captured(spend)
+    model = ChatAnthropic(model_name="claude-x", api_key="test-key")  # type: ignore[call-arg,arg-type]
+    await model.ainvoke("hi", config={"callbacks": [captured]})
+    priced = (10 * 0.10 + 100 * 0.01 + 600 * 0.125 + 300 * 0.20 + 3 * 0.50) / 1e6
+    assert spend.usd == pytest.approx(priced)
+    assert captured.requests[-1]["cache_written_tokens"] == 900
+    assert captured.requests[-1]["cache_written_1h_tokens"] == 300
+
+
+def test_claude_codes_hour_long_cache_writes_are_priced_as_claude_code_prices_them() -> None:
+    """Claude Code asks Anthropic to keep what it caches an hour (``"ttl": "1h"``), and its
+    usage says so (``cache_creation.ephemeral_1h_input_tokens``): a query Claude Code recorded
+    on Haiku 5.5 reported ``total_cost_usd`` 0.0029187 — its 13,145 written tokens at $0.20 a
+    million, not the five-minute $0.125 the comparisons of November priced every write at."""
+    from types import SimpleNamespace
+
+    from claude_agent_sdk import AssistantMessage, ResultMessage
+
+    from trellis.harness.adapters import claude as claude_adapter
+    from trellis.harness.bounded import LRU
+    from trellis.harness.journal import Journal, Replay
+
+    used = {
+        "input_tokens": 2,
+        "cache_creation_input_tokens": 13145,
+        "cache_read_input_tokens": 28750,
+        "output_tokens": 4,
+        "cache_creation": {"ephemeral_1h_input_tokens": 13145, "ephemeral_5m_input_tokens": 0},
+    }
+    top: Any = SimpleNamespace(
+        called=None,
+        replay=Replay(Journal()),
+        parent=None,
+        budget=None,
+        spent_more=lambda: None,
+        running_in=None,
+    )
+    spend = cx.Spend(prices.price_of("claude-haiku-5-5"), None)
+    with run.metered(cx.Accounted(spend), adapter="claude"):
+        spending = claude_adapter.Spending(top, SimpleNamespace(model="m"), LRU(), None)
+        spending.replied(AssistantMessage(content=[], model="m", message_id="msg_1", usage=used))
+        result = ResultMessage("success", 1, 1, False, 1, "s", total_cost_usd=0.0029187, usage=used)
+        spending.ended(result, None)
+    assert spend.usd == pytest.approx(0.0029187)
+
+
 def test_a_call_whose_prompt_passes_100k_tokens_is_priced_on_the_long_card() -> None:
     """Haiku 5.5 has two rate cards, chosen by a call's prompt length: up to 100,000 tokens
     $0.10 / $0.50 a million (input / output), past it $0.50 / $2.50, its cache reads and writes
@@ -1407,6 +1476,9 @@ def test_a_call_whose_prompt_passes_100k_tokens_is_priced_on_the_long_card() -> 
     past.add(120_000, 1_000, 100_000, 10_000)  # 10,000 plain, 100,000 read, 10,000 written
     long = (10_000 * 0.50 + 100_000 * 0.05 + 10_000 * 0.625 + 1_000 * 2.50) / 1e6
     assert past.usd == pytest.approx(long) and past.long == 1
+    hour = cx.Spend(haiku, None)
+    hour.add(120_000, 0, 100_000, 10_000, written_1h=10_000)  # its writes kept an hour: $1
+    assert hour.usd == pytest.approx((10_000 * 0.50 + 100_000 * 0.05 + 10_000 * 1.00) / 1e6)
     together = cx.Spend(haiku, None)
     cx.Accounted(together).accounted(150_000, 2_000, 0, 0, 2)  # two calls of 75,000
     assert together.usd == pytest.approx((150_000 * 0.10 + 2_000 * 0.50) / 1e6)

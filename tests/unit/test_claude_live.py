@@ -797,3 +797,23 @@ async def test_with_no_context_the_prompt_hook_adds_nothing() -> None:
     [matcher] = with_context(None, "")[PROMPT_EVENT]
     [hook] = matcher.hooks
     assert await hook({}, None, {}) == {}
+
+
+def test_a_turns_tokens_carried_to_the_next_keep_their_cache_writes_by_lifetime() -> None:
+    """The tokens of a turn no run was served for are added to the next turn's result: its
+    cache writes by lifetime (``cache_creation``) too, so those kept an hour are priced at
+    their own rate (``budget.written_for_an_hour``)."""
+    from trellis.harness import budget
+
+    hour, five = budget.WRITTEN_1H, budget.WRITTEN_5M
+    first = {
+        "input_tokens": 1,
+        "cache_creation_input_tokens": 6,
+        "cache_creation": {hour: 5, five: 1},
+    }
+    later = {"input_tokens": 2, "cache_creation_input_tokens": 7, "cache_creation": {hour: 7}}
+    added = claude_live._added(first, later)
+    assert added["cache_creation"] == {hour: 12, five: 1}
+    assert (added["input_tokens"], added["cache_creation_input_tokens"]) == (3, 13)
+    assert budget.written_for_an_hour(added) == 12
+    assert "cache_creation" not in claude_live._added({"input_tokens": 1}, {"input_tokens": 2})

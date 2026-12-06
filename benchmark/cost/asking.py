@@ -1026,7 +1026,8 @@ async def run_case(
     price = prices.price_of(model) if isinstance(model, str) else None  # else a model object
     usd = (
         prices.dollars(price, input_tokens=meter.input_tokens, output_tokens=meter.output_tokens,
-                       cached=meter.cached_tokens, written=meter.written_tokens)
+                       cached=meter.cached_tokens, written=meter.written_tokens,
+                       written_1h=meter.written_1h_tokens)
         if price else 0.0
     )  # fmt: skip
     q = chat.asked

@@ -1453,6 +1453,7 @@ def _dollars(price: prices.Price | None, row: Mapping[str, Any]) -> float:
         output_tokens=int(row.get("output_tokens") or 0),
         cached=int(row.get("cached_tokens") or 0),
         written=int(row.get("cache_written_tokens") or 0),
+        written_1h=int(row.get("cache_written_1h_tokens") or 0),
     )
 
 
@@ -1690,6 +1691,7 @@ def turn_row(
         "output_tokens": row.get("output_tokens", 0),
         "cached_tokens": row.get("cached_tokens", 0),
         "cache_written_tokens": row.get("cache_written_tokens", 0),
+        "cache_written_1h_tokens": row.get("cache_written_1h_tokens", 0),
         "model_calls": row.get("model_calls", 0),
         "run_id": row.get("run_id"),
         # the harness's figure check sent the answer back ("asked again: N figure(s) of the
@@ -2020,7 +2022,8 @@ def keep_turns(
         folder / f"{cell.label}-memory-{'on' if cell.memory else 'off'}.{conversation}.turns.jsonl"
     )
     keys = ("turn", "need", "status", "calls", "native", "input_tokens", "output_tokens", "cached_tokens",
-            "cache_written_tokens", "model_calls", "request_tokens_est", "attached_tokens")  # fmt: skip
+            "cache_written_tokens", "cache_written_1h_tokens", "model_calls", "request_tokens_est",
+            "attached_tokens")  # fmt: skip
     with path.open("w") as fh:
         for row in rows:
             if "turn" in row:
@@ -4703,7 +4706,7 @@ async def run_background(
             step.text, user=user, thread=thread, tenant=None, app=Frontend()
         )
         before = (captured.input_tokens, captured.output_tokens, captured.cached_tokens,
-                  captured.written_tokens, captured.calls)  # fmt: skip
+                  captured.written_tokens, captured.calls, captured.written_1h_tokens)  # fmt: skip
         result = await pipeline.attempt(agent, record, step.text)
         asked_pauses.clear()
         for _ in range(4):  # a question answered (its confirming option), a call approved
@@ -4722,6 +4725,7 @@ async def run_background(
             "input_tokens": captured.input_tokens - before[0], "output_tokens": captured.output_tokens - before[1],
             "cached_tokens": captured.cached_tokens - before[2],
             "cache_written_tokens": captured.written_tokens - before[3], "model_calls": captured.calls - before[4],
+            "cache_written_1h_tokens": captured.written_1h_tokens - before[5],
         }  # fmt: skip
         return result
 

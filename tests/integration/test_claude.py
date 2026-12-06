@@ -297,6 +297,7 @@ async def test_a_query_that_pauses_counts_what_its_steps_spent(
     paused = await agent.run("refund o3", user="u1")
     assert paused.status is RunStatus.PAUSED and paused.interrupt is not None
     step = {"model": "m", "input_tokens": 10, "output_tokens": 5, "cached": 0, "written": 0}
+    step |= {"written_1h": 0}
     step |= {"cost": 0.0}
     assert counted == [step]
     counted.clear()

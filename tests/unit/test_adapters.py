@@ -239,7 +239,7 @@ async def test_the_stream_yields_only_the_assistant_text(monkeypatch: pytest.Mon
     # the query's usage and cost, read from its ResultMessage (cache reads and writes are input)
     assert spent == [
         {"model": None, "input_tokens": 17, "output_tokens": 5, "cached": 4, "written": 3}
-        | {"cost": 0.25}
+        | {"written_1h": 0, "cost": 0.25}
     ]
     # the query watched for a stall from its start, anew at each message, until it ended
     assert watched[0] == ("started", "claude_agent_sdk") and watched[-1][0] == "ended"

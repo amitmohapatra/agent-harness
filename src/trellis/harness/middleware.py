@@ -2604,7 +2604,7 @@ def _replied(span: Any, reply: ModelResponse[Any]) -> None:
         output_tokens=counts.get("output_tokens"),
         finish_reasons=[reason] if isinstance(reason, str) else [],
         cached_tokens=details.get("cache_read"),
-        written_tokens=details.get("cache_creation"),
+        written_tokens=budget.cache_written(details)[0],
         cost=budget.gateway_cost(metadata),
     )
     span_output(span, message.text or _spoken(message).get("tool_calls"))

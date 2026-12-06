@@ -35,6 +35,7 @@ from benchmark.cost import catalog, prices, stats
 from benchmark.cost.variants import VARIANTS, Setup, give_code
 from trellis import Harness, Hooks, Settings
 from trellis.contracts import ToolCall, ToolOutcome
+from trellis.harness import budget
 from trellis.harness.middleware import FITTED
 
 scenario = importlib.import_module("examples.06_scenarios.tool_choice")
@@ -60,6 +61,8 @@ class Meter(BaseCallbackHandler):
         self.output_tokens = 0
         self.cached_tokens = 0
         self.written_tokens = 0
+        #: of the written, those to a cache kept an hour (priced apart: ``prices.dollars``)
+        self.written_1h_tokens = 0
         #: whether any reply said how much of its prompt the cache held
         self.cache_reported = False
         #: the prompt tokens of the calls the server refused as too long, as it counted them
@@ -90,7 +93,9 @@ class Meter(BaseCallbackHandler):
                 if "cache_read" in details:
                     self.cache_reported = True
                 self.cached_tokens += details.get("cache_read") or 0
-                self.written_tokens += details.get("cache_creation") or 0
+                written, hour = budget.cache_written(details)
+                self.written_tokens += written
+                self.written_1h_tokens += hour
 
     def on_llm_error(self, error: BaseException, **kwargs: Any) -> None:
         self.calls += 1
@@ -101,16 +106,24 @@ class Meter(BaseCallbackHandler):
             self.refused_tokens += int(refused.group(1))
 
     def accounted(
-        self, input_tokens: int, output_tokens: int, cached: int, written: int, calls: int
+        self,
+        input_tokens: int,
+        output_tokens: int,
+        cached: int,
+        written: int,
+        calls: int,
+        *,
+        written_1h: int = 0,
     ) -> None:
         """What the harness accounted to the run's budget (an adapter not on LangChain): the
         model ``calls`` it counts as, ``cached`` of its input tokens read from the prompt cache,
-        ``written`` written to it."""
+        ``written`` written to it (``written_1h`` of them to a cache kept an hour)."""
         self.calls += calls
         self.input_tokens += input_tokens
         self.output_tokens += output_tokens
         self.cached_tokens += cached
         self.written_tokens += written
+        self.written_1h_tokens += written_1h
 
 
 _METER: ContextVar[Meter | None] = ContextVar("trellis_bench_meter", default=None)
@@ -145,8 +158,6 @@ def metered(meter: Meter | None = None, *, adapter: str = "react") -> Iterator[M
 def _accounting_hook() -> None:
     """``budget.account`` also reports to the innermost :func:`metered` block of an adapter
     not on LangChain (patched once)."""
-    from trellis.harness import budget
-
     if getattr(budget.account, "_metered", False):
         return
     original = budget.account
@@ -160,6 +171,7 @@ def _accounting_hook() -> None:
                 int(kw.get("cached") or 0),
                 int(kw.get("written") or 0),
                 int(kw.get("calls", 1)),
+                written_1h=int(kw.get("written_1h") or 0),
             )
 
     account._metered = True  # type: ignore[attr-defined]
@@ -251,6 +263,7 @@ def row_of(
         "output_tokens": meter.output_tokens,
         "cached_tokens": meter.cached_tokens if meter.cache_reported else None,
         "cache_written_tokens": meter.written_tokens,
+        "cache_written_1h_tokens": meter.written_1h_tokens,
         "model_calls": meter.calls,
         "failed_model_calls": meter.failed,
         "refused_prompt_tokens": meter.refused_tokens,
@@ -409,6 +422,7 @@ def summary(
                 output_tokens=r["output_tokens"],
                 cached=(r["cached_tokens"] or 0) if mine else 0,
                 written=(r["cache_written_tokens"] or 0) if mine else 0,
+                written_1h=(r.get("cache_written_1h_tokens") or 0) if mine else 0,
             )
             for r in rows
         ]

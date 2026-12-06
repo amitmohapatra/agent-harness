@@ -15,7 +15,10 @@ from __future__ import annotations
 from dataclasses import dataclass
 from typing import Final
 
-ANTHROPIC: Final = "https://platform.claude.com/docs/en/about-claude/pricing (read 2026-10-21)"
+ANTHROPIC: Final = (
+    "https://platform.claude.com/docs/en/about-claude/pricing (read 2026-10-21; the 1-hour "
+    "cache writes 2026-12-06)"
+)
 #: Haiku 5.5's second card ("for prompts over 100,000 tokens"; "Each request is priced on its
 #: own"), from the same page.
 ANTHROPIC_LONG: Final = (
@@ -47,6 +50,8 @@ class Price:
     #: on ``long``, all of its tokens, each request on its own (``None``: one card at any length)
     long_from: int | None = None
     long: Price | None = None
+    #: a cache write kept an hour (``None``: priced as a 5-minute one)
+    cache_write_1h: float | None = None
 
     def card(self, prompt: float) -> Price:
         """The card a request whose prompt is ``prompt`` tokens is priced on."""
@@ -56,9 +61,9 @@ class Price:
 
 
 PRICES: Final[dict[str, Price]] = {
-    # Anthropic: base input, 5m cache write, cache hit, output
-    "claude-opus-5-5": Price(4.00, 0.20, 20.00, 5.00, ANTHROPIC),
-    "claude-sonnet-5-5": Price(2.00, 0.10, 10.00, 2.50, ANTHROPIC),
+    # Anthropic: base input, cache hit, output, 5m cache write; a 1h cache write is 2x input
+    "claude-opus-5-5": Price(4.00, 0.20, 20.00, 5.00, ANTHROPIC, cache_write_1h=8.00),
+    "claude-sonnet-5-5": Price(2.00, 0.10, 10.00, 2.50, ANTHROPIC, cache_write_1h=4.00),
     "claude-haiku-5-5": Price(  # prompts up to 100,000 tokens; past that, its long card
         0.10,
         0.01,
@@ -66,7 +71,8 @@ PRICES: Final[dict[str, Price]] = {
         0.125,
         ANTHROPIC,
         long_from=100_000,
-        long=Price(0.50, 0.05, 2.50, 0.625, ANTHROPIC_LONG),
+        long=Price(0.50, 0.05, 2.50, 0.625, ANTHROPIC_LONG, cache_write_1h=1.00),
+        cache_write_1h=0.20,
     ),
     # OpenAI: input, cached input, output (no cache-write charge)
     "gpt-6-sol": Price(2.00, 0.20, 10.00, None, OPENAI),
@@ -90,17 +96,22 @@ def dollars(
     output_tokens: float,
     cached: float = 0,
     written: float = 0,
+    written_1h: float = 0,
 ) -> float:
     """What the tokens cost on ``price``'s card as given: ``input_tokens`` counts every prompt
-    token, of which ``cached`` were read from the cache and ``written`` written to it. A total
-    of many requests is priced on the first card (each request's own card is the caller's:
-    ``Price.card``, which needs each request's prompt)."""
+    token, of which ``cached`` were read from the cache and ``written`` written to it,
+    ``written_1h`` of those to a cache kept an hour. A total of many requests is priced on the
+    first card (each request's own card is the caller's: ``Price.card``, which needs each
+    request's prompt)."""
     plain = max(input_tokens - cached - written, 0)
     write = price.input if price.cache_write is None else price.cache_write
+    hour = write if price.cache_write_1h is None else price.cache_write_1h
+    kept_an_hour = min(written_1h, written)
     return (
         plain * price.input
         + cached * price.cached_input
-        + written * write
+        + (written - kept_an_hour) * write
+        + kept_an_hour * hour
         + output_tokens * price.output
     ) / 1_000_000
 

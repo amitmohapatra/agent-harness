@@ -3876,12 +3876,19 @@ class Spend:
     long: int = 0
 
     def add(
-        self, input_tokens: int, output_tokens: int, cached: int, written: int, calls: int = 1
+        self,
+        input_tokens: int,
+        output_tokens: int,
+        cached: int,
+        written: int,
+        calls: int = 1,
+        *,
+        written_1h: int = 0,
     ) -> None:
         """A reply's tokens — or ``calls`` replies' together (a Claude Code query's, each
         taken as their mean) — priced on the card its prompt's length picks: ``cached`` of its
         input read from the prompt cache, ``written`` written to it (at the card's cache-write
-        rate)."""
+        rate; ``written_1h`` of them at its rate for a cache kept an hour)."""
         if self.price is None:
             return
         card = self.price.card(input_tokens / max(calls, 1))
@@ -3893,6 +3900,7 @@ class Spend:
             output_tokens=output_tokens,
             cached=cached,
             written=written,
+            written_1h=written_1h,
         )
 
     @property
@@ -3924,7 +3932,8 @@ class Captured(runner.Meter):
                                   "started": began, "_run": str(kwargs.get("run_id"))})  # fmt: skip
 
     def on_llm_end(self, response: Any, **kwargs: Any) -> None:
-        before = (self.input_tokens, self.output_tokens, self.cached_tokens, self.written_tokens)
+        before = (self.input_tokens, self.output_tokens, self.cached_tokens,
+                  self.written_tokens, self.written_1h_tokens)  # fmt: skip
         super().on_llm_end(response, **kwargs)
         spent = (
             self.input_tokens - before[0],
@@ -3932,7 +3941,8 @@ class Captured(runner.Meter):
             self.cached_tokens - before[2],
             self.written_tokens - before[3],
         )
-        self.spend.add(*spent)
+        hour = self.written_1h_tokens - before[4]
+        self.spend.add(*spent, written_1h=hour)
         if self.requests:  # the call this reply ends (calls at once each end their own)
             run = str(kwargs.get("run_id"))
             mine = next(
@@ -3940,7 +3950,7 @@ class Captured(runner.Meter):
             )
             ended = time.time()
             mine |= {"input_tokens": spent[0], "output_tokens": spent[1], "cached_tokens": spent[2],
-                     "cache_written_tokens": spent[3], "ended": ended,
+                     "cache_written_tokens": spent[3], "cache_written_1h_tokens": hour, "ended": ended,
                      "seconds": round(ended - float(mine.get("started") or ended), 3)}  # fmt: skip
 
 
@@ -4594,10 +4604,19 @@ class Accounted(runner.Meter):
         self.requests: list[dict[str, Any]] = []
 
     def accounted(
-        self, input_tokens: int, output_tokens: int, cached: int, written: int, calls: int
+        self,
+        input_tokens: int,
+        output_tokens: int,
+        cached: int,
+        written: int,
+        calls: int,
+        *,
+        written_1h: int = 0,
     ) -> None:
-        super().accounted(input_tokens, output_tokens, cached, written, calls)
-        self.spend.add(input_tokens, output_tokens, cached, written, calls)
+        super().accounted(
+            input_tokens, output_tokens, cached, written, calls, written_1h=written_1h
+        )
+        self.spend.add(input_tokens, output_tokens, cached, written, calls, written_1h=written_1h)
 
 
 async def scripted_endpoint(model: Any, sent: list[dict[str, Any]]) -> Any:
@@ -5044,6 +5063,7 @@ async def run_case(
                 "output_tokens": captured.output_tokens if n == 0 else 0,
                 "cached_tokens": captured.cached_tokens if n == 0 else 0,
                 "cache_written_tokens": captured.written_tokens if n == 0 else 0,
+                "cache_written_1h_tokens": captured.written_1h_tokens if n == 0 else 0,
                 "model_calls": captured.calls if n == 0 else 0,
                 "seconds": seconds,
                 "started": started,

@@ -229,6 +229,23 @@ def test_prices_are_per_million_tokens_with_cached_input_apart() -> None:
     assert found == pytest.approx((400_000 * 2.0 + 500_000 * 0.2 + 100_000 * 2.5) / 1e6 + 1.0)
     no_write = prices.Price(1.0, 0.1, 1.0, None, "x")
     assert prices.dollars(no_write, input_tokens=10, output_tokens=0, written=10) == 1e-5
+    # of the writes, those kept an hour at their own rate; with none listed, at the write rate
+    hour = prices.Price(2.0, 0.2, 10.0, 2.5, "x", cache_write_1h=4.0)
+    found = prices.dollars(hour, input_tokens=1_000, output_tokens=0, written=1_000, written_1h=400)
+    assert found == pytest.approx((600 * 2.5 + 400 * 4.0) / 1e6)
+    assert prices.dollars(
+        price, input_tokens=1_000, output_tokens=0, written=1_000, written_1h=400
+    ) == pytest.approx(1_000 * 2.5 / 1e6)
+
+
+def test_anthropics_hour_long_cache_writes_are_twice_the_input_price() -> None:
+    """Anthropic's pricing page (read 2026-12-06): a cache write kept an hour is 2x the base
+    input price, on each of Haiku 5.5's two cards too."""
+    assert prices.PRICES["claude-opus-5-5"].cache_write_1h == 8.00
+    assert prices.PRICES["claude-sonnet-5-5"].cache_write_1h == 4.00
+    haiku = prices.PRICES["claude-haiku-5-5"]
+    assert haiku.cache_write_1h == 0.20
+    assert haiku.long is not None and haiku.long.cache_write_1h == 1.00
 
 
 def test_a_model_is_priced_by_its_gateway_names_last_part() -> None:
@@ -258,6 +275,10 @@ def test_the_meter_counts_every_call_its_tokens_and_failures() -> None:
     assert (meter.calls, meter.failed, meter.refused_tokens) == (4, 2, 71121)
     assert (meter.input_tokens, meter.output_tokens) == (100, 7)
     assert (meter.cached_tokens, meter.written_tokens, meter.cache_reported) == (60, 10, True)
+    hour = {"cache_creation": 0, "ephemeral_5m_input_tokens": 30, "ephemeral_1h_input_tokens": 20}
+    reply = AIMessage(content="hi", usage_metadata=usage | {"input_token_details": hour})  # type: ignore[arg-type]
+    meter.on_llm_end(LLMResult(generations=[[ChatGeneration(message=reply)]]))
+    assert (meter.written_tokens, meter.written_1h_tokens) == (10 + 50, 20)
 
 
 async def test_the_benchmark_harness_keeps_the_run_store_only_when_asked(
@@ -522,6 +543,13 @@ def test_only_the_measured_models_own_price_counts_its_cache() -> None:
     found = run.summary([row], "anthropic/claude-sonnet-5-5", ["gpt-6-sol"])["dollars"]
     assert found["claude-sonnet-5-5"]["mean"] == pytest.approx(0.1 * 2.0 + 0.9 * 0.10)
     assert found["gpt-6-sol"]["mean"] == pytest.approx(2.0)  # every input token in full
+    row |= {
+        "cached_tokens": 0,
+        "cache_written_tokens": 1_000_000,
+        "cache_written_1h_tokens": 400_000,
+    }
+    found = run.summary([row], "anthropic/claude-sonnet-5-5", [])["dollars"]
+    assert found["claude-sonnet-5-5"]["mean"] == pytest.approx(0.6 * 2.50 + 0.4 * 4.00)
 
 
 async def test_a_resumed_run_keeps_the_runs_measured_and_runs_only_the_others(

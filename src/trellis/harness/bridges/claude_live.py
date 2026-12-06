@@ -174,9 +174,15 @@ TOKEN_KEYS: Final = (
 
 
 def _added(usage: Mapping[str, Any] | None, more: Mapping[str, Any]) -> dict[str, Any]:
-    """``usage`` with the token counts of ``more`` added to its own."""
+    """``usage`` with the token counts of ``more`` added to its own, its cache writes by
+    lifetime (``cache_creation``) too."""
     used = usage or {}
-    return {**used, **{k: int(used.get(k) or 0) + int(more.get(k) or 0) for k in TOKEN_KEYS}}
+    added = {**used, **{k: int(used.get(k) or 0) + int(more.get(k) or 0) for k in TOKEN_KEYS}}
+    lifetimes = [w for w in (used.get("cache_creation"), more.get("cache_creation")) if w]
+    if lifetimes:
+        keys = dict.fromkeys(k for w in lifetimes for k in w)
+        added["cache_creation"] = {k: sum(int(w.get(k) or 0) for w in lifetimes) for k in keys}
+    return added
 
 
 def _tokens(usage: Mapping[str, Any] | None) -> int:
@@ -268,6 +274,7 @@ class Background(Kept):
             output_tokens=output,
             cached=cached,
             written=int(used.get("cache_creation_input_tokens") or 0),
+            written_1h=budget.written_for_an_hour(used),
             cost=cost,
             calls=1 if usage else 0,
         )

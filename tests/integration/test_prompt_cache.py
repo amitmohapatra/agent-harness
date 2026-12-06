@@ -10,12 +10,12 @@ import json
 from typing import Any, Final
 
 import httpx
-import httpx2
 import pytest
 import respx
 from langchain_anthropic import ChatAnthropic
 from langchain_anthropic.middleware import AnthropicPromptCachingMiddleware
 
+from tests.support.anthropic_api import messages_api, reply
 from trellis import Harness, ReAct, Settings, middleware, tool
 from trellis.contracts import RunStatus
 from trellis.harness.automatic import JournalBackend
@@ -29,19 +29,6 @@ ANSWERS: Final = ("7 units.", "You asked about a.")
 def stock(sku: str) -> int:
     """Units of a SKU in stock."""
     return {"a": 7}.get(sku, 0)
-
-
-def anthropic_reply(text: str) -> dict[str, Any]:
-    return {
-        "id": "msg_1",
-        "type": "message",
-        "role": "assistant",
-        "model": "claude-x",
-        "content": [{"type": "text", "text": text}],
-        "stop_reason": "end_turn",
-        "stop_sequence": None,
-        "usage": {"input_tokens": 10, "output_tokens": 3},
-    }
 
 
 def openai_reply(text: str) -> dict[str, Any]:
@@ -81,27 +68,8 @@ def breakpoints(body: dict[str, Any]) -> int:
 @pytest.fixture
 def anthropic(monkeypatch: pytest.MonkeyPatch) -> list[dict[str, Any]]:
     """Anthropic's Messages API in process: each request's body, answered in turn by
-    :data:`ANSWERS` (a ``ChatAnthropic``'s client is the SDK's httpx fork, which ``respx`` does
-    not reach: it is given a mock transport of that library)."""
-    from langchain_anthropic import _client_utils, chat_models
-
-    sent: list[dict[str, Any]] = []
-
-    def answer(request: httpx2.Request) -> httpx2.Response:
-        assert request.url.path == "/v1/messages"
-        assert request.headers["x-api-key"] == "test-key"
-        sent.append(json.loads(request.content))
-        return httpx2.Response(200, json=anthropic_reply(ANSWERS[len(sent) - 1]))
-
-    def client(**kwargs: Any) -> Any:
-        kwargs.pop("anthropic_proxy", None)
-        return _client_utils._AsyncHttpxClientWrapper(
-            transport=httpx2.MockTransport(answer), **kwargs
-        )
-
-    monkeypatch.setattr(chat_models, "_get_default_async_httpx_client", client)
-    monkeypatch.setenv("ANTHROPIC_API_KEY", "test-key")
-    return sent
+    :data:`ANSWERS`."""
+    return messages_api(monkeypatch, lambda sent: reply(ANSWERS[len(sent) - 1]))
 
 
 @pytest.mark.parametrize("deep", [False, True], ids=["langchain", "deepagents"])
@@ -296,3 +264,34 @@ async def test_deep_agents_memory_block_is_cached_on_a_routed_name_too(
     marked = [b for b in body["system"] if "cache_control" in b]
     assert any("Always answer in units." in b["text"] for b in marked), body["system"]
     assert breakpoints(body) <= 4
+
+
+@pytest.mark.parametrize("streamed", [False, True], ids=["invoked", "streamed"])
+@pytest.mark.parametrize("hour", [0, 900], ids=["five-minutes", "an-hour"])
+async def test_what_a_reply_wrote_to_the_cache_is_what_the_run_says_it_wrote(
+    memory_harness: Harness, monkeypatch: pytest.MonkeyPatch, hour: int, streamed: bool
+) -> None:
+    """Anthropic's API says how many prompt tokens a reply wrote to the cache, in all and by
+    how long the cache keeps them. Of a reply it sends whole, LangChain's ``ChatAnthropic``
+    gives them by that lifetime (``ephemeral_5m_input_tokens``, ``ephemeral_1h_input_tokens``)
+    with ``cache_creation`` 0; of a streamed one, in ``cache_creation`` (its last event says
+    no lifetime). The run counts them either way: read from ``cache_creation`` alone, a run
+    whose reply came whole and wrote 900 tokens said it wrote none, priced as plain input."""
+    usage = {
+        "input_tokens": 10,
+        "output_tokens": 3,
+        "cache_read_input_tokens": 0,
+        "cache_creation_input_tokens": 900,
+        "cache_creation": {
+            "ephemeral_5m_input_tokens": 900 - hour,
+            "ephemeral_1h_input_tokens": hour,
+        },
+    }
+    messages_api(monkeypatch, lambda sent: reply("7 units.", usage))
+    model = ChatAnthropic(model_name="claude-x", api_key="test-key", disable_streaming=not streamed)  # type: ignore[call-arg,arg-type]
+    agent = memory_harness.wrap(graph(model, deep=False), id=f"wrote-{hour}-{streamed}")
+    events = [e async for e in agent.stream("How many a?", user="u1")]
+    assert events[-1].data["result"] == "7 units."
+    spent = events[-1].data["spent"]
+    assert spent["cache_written_tokens"] == 900
+    assert spent["tokens"] == 10 + 900 + 3

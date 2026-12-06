@@ -1523,6 +1523,7 @@ def _spent(
         output_tokens=total("output_tokens"),
         cached=cached,
         written=written,
+        written_1h=sum(budget.written_for_an_hour(u) for u in usages),
         cost=cost,
         **({} if calls == 1 else {"calls": calls}),
     )
