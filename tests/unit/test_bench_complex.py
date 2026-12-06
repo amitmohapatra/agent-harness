@@ -634,12 +634,19 @@ async def test_kimi_on_anthropics_api_asks_for_the_effort_every_other_adapter_ru
         bodies.append(await request.json())
         usage = {"input_tokens": 10, "output_tokens": 1}
         start = {"id": "m1", "type": "message", "role": "assistant", "content": [], "usage": usage}
+        if len(bodies) == 1:  # the first turn's first step: a command of Kimi's own shell
+            block = {"type": "tool_use", "id": "toolu_1", "name": "Bash", "input": {}}
+            arguments = json.dumps({"command": "echo hi"})
+            delta, stop = {"type": "input_json_delta", "partial_json": arguments}, "tool_use"
+        else:
+            block = {"type": "text", "text": ""}
+            delta, stop = {"type": "text_delta", "text": "hi"}, "end_turn"
         said = [
             event("message_start", message={**start, "model": bodies[-1].get("model")}),
-            event("content_block_start", index=0, content_block={"type": "text", "text": ""}),
-            event("content_block_delta", index=0, delta={"type": "text_delta", "text": "hi"}),
+            event("content_block_start", index=0, content_block=block),
+            event("content_block_delta", index=0, delta=delta),
             event("content_block_stop", index=0),
-            event("message_delta", delta={"stop_reason": "end_turn"}, usage={"output_tokens": 2}),
+            event("message_delta", delta={"stop_reason": stop}, usage={"output_tokens": 2}),
             event("message_stop"),
         ]
         return StreamingResponse(iter(said), media_type="text/event-stream")
@@ -659,12 +666,17 @@ async def test_kimi_on_anthropics_api_asks_for_the_effort_every_other_adapter_ru
         here = {**agent.env, "KIMI_MODEL_BASE_URL": f"http://127.0.0.1:{port}"}
         object.__setattr__(agent, "env", here)  # a frozen dataclass: the host alone changes
         async with Harness(config=Settings(host_execution="allow")) as h:
-            done = await h.wrap(agent, id="kimi-effort").run("Say hi.", user="ada")
+            wrapped = h.wrap(agent, id="kimi-effort")
+            first = await wrapped.run("Say hi.", user="ada", thread="t")
+            second = await wrapped.run("Again.", user="ada", thread="t")  # the same session
     finally:
         server.should_exit = True
         await task
-    assert done.status.value == "SUCCESS", done.error
-    assert bodies and all(b.get("output_config") == {"effort": "medium"} for b in bodies)
+    assert first.status.value == "SUCCESS", first.error
+    assert second.status.value == "SUCCESS", second.error
+    # a tool step and its answer, and the next turn: every request of the conversation
+    assert len(bodies) == 3, [b.get("messages", [])[-1:] for b in bodies]
+    assert all(b.get("output_config") == {"effort": "medium"} for b in bodies)
     # with no record of the route's (no Models API here), what LangChain knows of the model:
     # the output limit the LangChain and OpenAI arms are built with
     assert all(b.get("max_tokens") == 128_000 for b in bodies)
