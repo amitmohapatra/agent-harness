@@ -2267,7 +2267,7 @@ TIGHT: Final[dict[str, tuple[dict[str, Any], str]]] = {
     "middleware": ({"recursion_limit": 3}, "Recursion limit of 3 reached"),
     "langgraph": ({"recursion_limit": 3}, "Recursion limit of 3 reached"),
     "deepagents": ({"recursion_limit": 3}, "Recursion limit of 3 reached"),
-    # the SDK's MaxTurnsExceeded outcome, said as the budget's warning (the run's turns)
+    # the SDK's MaxTurnsExceeded outcome, said as a step_limit warning and the budget's
     "openai_agents": ({"max_turns": 1}, "its turn limit (max_turns=1) was reached"),
     # Claude Code's own error_max_turns result, said as a step_limit warning and the budget's
     "claude": ({"max_turns": 1}, "the turn limit (1) was reached"),
@@ -2287,10 +2287,6 @@ PARTIAL_AT_LIMIT: Final = frozenset({"claude", "openai_agents", "kimi"})
 #: the planned Kimi answers ("Done. " and the last result it read); the scripted Claude CLI
 #: calls again and meets the limit, so it says nothing.
 ANSWERED_AT_LIMIT: Final = frozenset({"kimi"})
-#: Of those, the ones that also say a ``step_limit`` warning (docs/frameworks/claude-agent-sdk.md,
-#: kimi.md); the OpenAI SDK's limit is said as the budget's warning alone
-#: (docs/frameworks/openai-agents.md, "Limits").
-STEP_LIMIT_WARNED: Final = frozenset({"claude", "kimi"})
 ROOMY: Final[dict[str, dict[str, Any]]] = {
     "react": {"recursion_limit": 50},
     "middleware": {"recursion_limit": 50},
@@ -2320,8 +2316,9 @@ async def framework_options(w: World) -> None:
             assert o.answer is not None and o.answer.startswith("Done. "), o.answer
         else:
             assert o.answer is None, o.answer
-        codes = ("budget", "step_limit") if w.adapter in STEP_LIMIT_WARNED else ("budget",)
-        for code in codes:
+        # each says a step_limit warning and the budget's: a run its agent's own limit stopped
+        # reads alike on every adapter (docs/frameworks/*.md, "Limits")
+        for code in ("budget", "step_limit"):
             warned = [m.get("message", "") for m in o.custom(WARNING) if m.get("code") == code]
             assert any(said in m for m in warned), (code, o.custom(WARNING))
         return

@@ -1557,8 +1557,9 @@ async def test_at_its_turn_limit_a_run_ends_partial_with_the_sdks_outcome(
 ) -> None:
     """``max_turns`` reached: the SDK stops the run (``MaxTurnsExceeded``) and the harness
     ends it ``PARTIAL`` with what it did — no model call of the harness's, the last thing the
-    model said as its answer — its warning the budget's (the turn limit is the run's budget of
-    turns)."""
+    model said as its answer — its warnings a ``step_limit`` one, as Claude's and Kimi's limits
+    say theirs (an app or a bench tells a run its agent's own limit stopped alike on every
+    adapter), then the budget's (the turn limit is the run's budget of turns)."""
     turns: list[Any] = [
         [("look", {"topic": "t0"})],
         ("look", {"topic": "t1"}),
@@ -1571,7 +1572,8 @@ async def test_at_its_turn_limit_a_run_ends_partial_with_the_sdks_outcome(
     assert events[-1].type is RunEventType.RUN_FINISHED and events[-1].outcome is RunOutcome.PARTIAL
     assert len(model.inputs) == 3  # the SDK's three turns, none past them
     warned = [e.data for e in events if e.type is RunEventType.CUSTOM and e.data.get("code")]
-    assert warned[-1]["code"] == "budget" and "max_turns=3" in warned[-1]["message"]
+    assert [w["code"] for w in warned[-2:]] == ["step_limit", "budget"], warned
+    assert all("max_turns=3" in w["message"] for w in warned[-2:]), warned
     model.turns[:] = [("look", {"topic": "t3"})]
     result = await agent.run("x", user="u", framework_options={"max_turns": 1})
     assert result.status is RunStatus.PARTIAL and result.answer is None  # it said nothing

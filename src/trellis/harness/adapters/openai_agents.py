@@ -1362,15 +1362,18 @@ def _at_turn_limit(runtime: Runtime, error: Any, options: Mapping[str, Any]) -> 
     """The SDK's outcome of a run that reached its ``max_turns`` (``error``: its
     ``MaxTurnsExceeded``; an ``error_handlers`` entry of the run's own answers it before this),
     as the harness ends it: ``PARTIAL`` — the turn limit is the run's budget of turns, said as
-    the budget's warning — with no model call of the harness's, its answer the last message
-    the model wrote (``None`` when it wrote none)."""
+    a ``step_limit`` warning (as Claude's and Kimi's own limits are) and the budget's — with no
+    model call of the harness's, its answer the last message the model wrote (``None`` when it
+    wrote none)."""
     from agents.run_config import DEFAULT_MAX_TURNS
 
     limit = options.get("max_turns", DEFAULT_MAX_TURNS)
     items = list(error.run_data.new_items)  # the SDK's, set wherever it raises the error
     said = [s.content for s in said_in(items) if s.role is Speaker.ASSISTANT and s.content]
-    runtime.budget_spent = f"its turn limit (max_turns={limit}) was reached"
+    stopped = f"its turn limit (max_turns={limit}) was reached"
     log.warning("run %s stopped: the turn limit (%s) was reached", runtime.run_id, limit)
+    runtime.events.warning("step_limit", f"stopped: {stopped}")
+    runtime.budget_spent = stopped
     return TurnLimit(final_output=said[-1] if said else None, new_items=items)
 
 
