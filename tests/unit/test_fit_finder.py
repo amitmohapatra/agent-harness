@@ -9,7 +9,7 @@ from typing import Any
 
 import pytest
 from langchain.agents.middleware import ModelRequest, ModelResponse
-from langchain_core.messages import AIMessage
+from langchain_core.messages import AIMessage, HumanMessage
 from langchain_core.tools import StructuredTool
 
 from tests.unit.test_narrowing import Run, fitted, offered, situation
@@ -213,3 +213,26 @@ async def test_with_nothing_held_yet_it_finds_nothing() -> None:
     runtime.toolbox[TOOL_SEARCH] = window._finder
     said = await found(runtime, "send a parcel")
     assert said == {"tools": [], "said": FINDER_NONE} and runtime.fitting == ()
+
+
+async def test_a_question_in_another_language_is_searched_for_in_the_tools_own_words() -> None:
+    """Past the window a tool is found by the words of its name and description: a question in
+    Hindi shares none with an English catalog, so the tools it needs are held and, 2,000 of them
+    in 24,000 tokens, not even named (the order a request's words give is a head start, never
+    what decides a tool's reach). The model finds them with ``tool_search`` in the tools' own
+    words, which its argument says, and so does a search in the user's words that found none."""
+    request, runtime = with_courier(120)
+    hindi = request.override(messages=[HumanMessage("इस पते से पार्सल उठाने के लिए कूरियर बुक करो")])
+    window = FitWindow(2_000, finder=True)
+    first = await call(window, hindi, runtime)
+    assert SHIP not in offered(first) and TOOL_SEARCH in offered(first)
+    schema = FINDER.input_schema
+    assert schema is not None
+    task = schema["properties"]["task"]["description"]
+    assert "the words of the tools' own names and descriptions" in task
+    none = await found(runtime, "कूरियर बुक करो")
+    assert (
+        none["tools"] == [] and "the words of the tools' own names and descriptions" in none["said"]
+    )
+    said = await found(runtime, "book a courier to collect a parcel")
+    assert said["tools"][0]["name"] == SHIP and said["said"] == FINDER_FOUND

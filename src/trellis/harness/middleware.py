@@ -3083,8 +3083,9 @@ FINDER: Final = ToolSpec(
         "properties": {
             "task": {
                 "type": "string",
-                "description": "What a tool is to do, in a few words (count the units on "
-                "hand of an item).",
+                "description": "What a tool is to do, in a few words and in the words of the "
+                "tools' own names and descriptions (their language, whatever the user's): "
+                "count the units on hand of an item.",
             }
         },
         "required": ["task"],
@@ -3096,7 +3097,10 @@ FINDER: Final = ToolSpec(
 FIT_FINDS: Final = 5
 #: What it says beside the tools it found, and when it found none.
 FINDER_FOUND: Final = "offered from your next step: call one by its name"
-FINDER_NONE: Final = "no tool fits that task: say it in other words, or do without one"
+FINDER_NONE: Final = (
+    "no tool fits that task: say it in other words, in the words of the tools' own names and "
+    "descriptions (their language, whatever the user's), or do without one"
+)
 _HELD: Final = FIT_HELD.split("(", maxsplit=1)[0]
 #: The share of a request's budget the line naming held tools takes at most: past it, the
 #: rest are counted (:data:`FIT_HELD_MORE`) — 2,000 tools' names were more than a window.
@@ -3922,7 +3926,9 @@ def _about(tools: Sequence[BaseTool | dict[str, Any]], asked: str) -> dict[str, 
     little, and a long description no more for its length; 0: no term shared. Counting the
     words each shared, the everyday ones as much as the rarest, put 7 of the 23 tools the cost
     suite's tasks need past the first 8 of 2,000 (one 745th); this puts all 23 in the first
-    6."""
+    6. A head start, never what decides a tool's reach: a message in another language shares no
+    term with an English catalog and orders nothing, and the model finds a held tool itself with
+    ``tool_search`` in the tools' own words (:data:`FINDER`)."""
     if not asked.strip():
         return {}
     scores = relevance([_text(t) for t in tools], asked)
