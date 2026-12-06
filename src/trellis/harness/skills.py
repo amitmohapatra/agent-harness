@@ -107,13 +107,18 @@ LIST_SKILLS: Final = "list_skills"
 LOAD_SKILL: Final = "load_skill"
 SKILL_TOOLS: Final = (LIST_SKILLS, LOAD_SKILL)
 #: What a run offered those tools is told with its context (:func:`told`), before its skills
-#: (a line each); the most characters of those lines, and what is said of the rest.
+#: (a line each); the most characters of a page of ``list_skills``'s lines; the most of the
+#: lines a run is told; and what is said of the rest.
 NOTE: Final = (
     "## Skills\n"
     "Instructions kept for kinds of task, by name. Before you work on a task one of them "
     f"covers, read it with {LOAD_SKILL}(name) and follow it."
 )
 NOTE_CHARS: Final = 8_000
+#: The most characters of those lines a run is told with its context: as much as Claude Code's
+#: listing is raised to where the harness gives it skills (``adapters.claude.SKILLS_BUDGET``),
+#: as Deep Agents and Kimi Code list every skill with what it is for.
+LISTING_CHARS: Final = 100_000
 #: The skills past those lines, by name only (as Claude Code keeps every skill's name), so the
 #: model sees every one and picks for itself; ``names`` is them, comma-separated.
 MORE: Final = (
@@ -382,13 +387,13 @@ def name_list(chosen: Sequence[Chosen]) -> str:
     return ", ".join(c.name for c in chosen)
 
 
-def paged(lines: Sequence[str], page: int = 1) -> tuple[list[str], int]:
-    """Page ``page`` (from 1) of ``lines``, each page at most :data:`NOTE_CHARS` of them, and
-    how many lines come after it."""
+def paged(lines: Sequence[str], page: int = 1, size: int = NOTE_CHARS) -> tuple[list[str], int]:
+    """Page ``page`` (from 1) of ``lines``, each page at most ``size`` characters of them (a
+    page of ``list_skills``: :data:`NOTE_CHARS`), and how many lines come after it."""
     start, end, used, at = 0, 0, 0, 1
     for n, text in enumerate(lines):
         used += len(text)
-        if used > NOTE_CHARS:
+        if used > size:
             if at == page:
                 break
             start, used, at = n, len(text), at + 1
@@ -481,15 +486,14 @@ class SkillSet:
 
     async def listed(self) -> tuple[list[Chosen], list[Chosen]]:
         """What a listing of the run's skills shows with what each is for, and the others,
-        told by name only: every pinned skill, by name, when their lines fit
-        :data:`NOTE_CHARS`; else the ones the run's request is about first (:func:`ranked`)
-        that fit, then the rest in that order."""
+        told by name only: the pinned skills by name, as many as their lines fit
+        :data:`LISTING_CHARS`, then the rest. Never in the order of the words the run's
+        request shares with them: a request in another language, or in other words, shares
+        none, and the model reads the listing and picks for itself (the rest it finds with
+        ``list_skills(query)``, in its own words). The same listing call after call, so a
+        prompt cache keeps it."""
         chosen = list((await self.pinned()).values())
-        runtime = current()
-        task = runtime.task if runtime is not None else ""
-        if task and sum(len(line(c)) for c in chosen) > NOTE_CHARS:
-            chosen = ranked(chosen, task)
-        shown, _ = paged([line(c) for c in chosen])
+        shown, _ = paged([line(c) for c in chosen], size=LISTING_CHARS)
         return chosen[: len(shown)], chosen[len(shown) :]
 
     async def in_slot(self) -> dict[str, Chosen]:
@@ -1224,9 +1228,9 @@ async def told(runtime: Runtime) -> list[Tool]:
     listing call first. Where the harness moves the context into the user's message (a
     LangGraph agent with its middleware: ``ReAct``), the listing is said after the
     instructions instead (``Runtime.skills_said``, ``middleware._skills_after``): never beside
-    the question. At most :data:`NOTE_CHARS` of lines (:meth:`SkillSet.listed`: by
-    name when they all fit, else the ones the run's request is about first), then every other
-    one by name (:data:`MORE`), so the model sees each skill and picks for itself.
+    the question. At most :data:`LISTING_CHARS` of lines (:meth:`SkillSet.listed`: by name,
+    whatever the request's words), then every other one by name (:data:`MORE`), so the model
+    sees each skill and picks for itself.
 
     Where the skills given once for the agent are in its framework's slot and the slot lists
     only some (:meth:`SkillSet.in_slot`: an OpenAI sandbox agent's ``Skills``), the run is

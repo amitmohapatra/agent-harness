@@ -41,12 +41,14 @@ its files' relative paths.
 
 ## Many skills
 
-A run is told at most 8,000 characters of its skills, a line each. When every skill fits it is
-by name; when they do not (hundreds, thousands, across levels), the ones the run's request is
-about come first — ranked by BM25 over each skill's name and description, in-word character
-trigrams so another form of a word still matches, with no word lists or language rules — and
-the last line names every other one, by name only, as Claude Code keeps every skill's name:
-the model sees each skill and picks for itself, with no other model choosing for it.
+A run is told its skills by name, a line each with what the skill is for, up to 100,000
+characters (`skills.LISTING_CHARS`: what Claude Code's listing is raised to where the harness
+gives it skills; Deep Agents and Kimi Code list every one). Past that (thousands, across
+levels), the last line names every other one, by name only, as Claude Code keeps every skill's
+name. The listing never follows the words of the run's request: a request in another language,
+or put in other words, shares none with the skill it needs, so the model reads the listing and
+picks for itself, and finds the rest with `list_skills(query)` in its own words, with no other
+model choosing for it. It is the same listing call after call, so a prompt cache keeps it.
 `list_skills` takes `query` (the ones it is about first, with what each is for), `pattern` (a
 regular expression, Python's syntax in any case, searched in each skill's name and what it is
 for, as Claude's tool search has a regex variant beside its BM25 one: `^supplier-`,
@@ -101,7 +103,7 @@ Information, not setup: the harness does this from the source given once.
 | Kimi Code | Kimi's own skills folder (`$KIMI_CODE_HOME/skills`), written before each attempt beside Kimi's own skills, in a home of the skills a conversation's turn pinned (kept while the conversation's process that reads it lives) or, for a run with no `thread`, of the run's own; Kimi lists them, every one however many, and loads one with its `Skill` tool |
 | OpenAI Agents SDK, `SandboxAgent` | the SDK's `Skills` capability, added to a copy of the agent: listed in its instructions, a skill copied into the sandbox by its `load_skill` (a `SandboxAgent` that has a `Skills` capability of its own keeps it) |
 | Deep Agents built with `deep_agent()` | Deep Agents' own skills middleware: `create_deep_agent(model, **deep_agent())` (or `deep_agent(sandbox())`) gives the graph a `/skills/` route that serves the calling run's skills, listed in its system prompt, each `SKILL.md` read with `read_file`, its general-purpose `task` helper given them as Deep Agents gives them; a run given no skills has an empty route, which Deep Agents' own prompt says has no skills yet; a Deep Agent whose skills middleware reads only skills of its own (Deep Agents' `skills=[...]` without `deep_agent()`) is refused at `h.wrap(..., skills=)` and, given only the harness's, runs with its own, the log saying how to have both: `given = deep_agent(your_backend)`, then `create_deep_agent(model, backend=given["backend"], skills=[*given["skills"], "/your/skills/"])` |
-| `ReAct`, `create_agent` (with `middleware()`), a plain OpenAI `Agent` | `list_skills` and `load_skill(name, path=None)`, harness tools (governed, journaled, recorded), and the listing after the agent's instructions, before the day, on every model call — where Deep Agents, Claude Code and the OpenAI SDK's `Skills` capability put theirs (the same call after call while every skill fits; ranked by the question past 8,000 characters, so there it changes with the question). Never with the question: the rest of the run's context (memory's, where the turn stands in the conversation) goes in the user's message, marked off before it, and the listing is not part of it; `ReAct`'s helpers have the two tools too |
+| `ReAct`, `create_agent` (with `middleware()`), a plain OpenAI `Agent` | `list_skills` and `load_skill(name, path=None)`, harness tools (governed, journaled, recorded), and the listing after the agent's instructions, before the day, on every model call — where Deep Agents, Claude Code and the OpenAI SDK's `Skills` capability put theirs (the same call after call, whatever the question: every skill by name up to 100,000 characters, the rest by name only). Never with the question: the rest of the run's context (memory's, where the turn stands in the conversation) goes in the user's message, marked off before it, and the listing is not part of it; `ReAct`'s helpers have the two tools too |
 | a function | the two tools, and the listing at the end of the run's context (`agent.context`): your code places it |
 | a graph whose tools are fixed when it is built (`create_agent` without `middleware()`, a hand-built graph, a Deep Agent without `deep_agent()`) | the two tools where it binds them: `h.harness_tools()` has them when the `Harness` was given skills, and they read the calling run's. One that binds neither is refused at `h.wrap(..., skills=)` (its model would be told to call a tool it does not have); given the harness's source, it is given none, and the log says why |
 

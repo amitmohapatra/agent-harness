@@ -477,21 +477,26 @@ async def test_a_run_is_told_nothing_without_the_skill_tools_or_without_a_skill(
         assert not hasattr(run, "context")
 
 
-async def test_a_listing_of_8000_characters_exactly_is_told_whole() -> None:
+async def test_a_listing_of_its_cap_exactly_is_told_whole() -> None:
+    """:data:`LISTING_CHARS` of lines are told whole; one character more and the last skill is
+    told by name only."""
+    lines = module.LISTING_CHARS // 100
+
     async def told(longest: int) -> list[str]:
         store = SkillStore()
-        for n in range(80):  # "- skill-NNN: " and its description: 100 characters a line
-            store.put(f"skill-{n:03d}", "x", description="d" * (longest if n == 79 else 87))
+        for n in range(lines):  # "- skill-NNNN: " and its description: 100 characters a line
+            store.put(f"skill-{n:04d}", "x", description="d" * (longest if n == lines - 1 else 86))
         tools = {t.name: t for t in await module.SkillTools(combine(store)).resolve()}
         run = SimpleNamespace(toolbox=tools, pushed_context=None)
         await module.told(run)  # type: ignore[arg-type]
         return run.context.splitlines()
 
-    whole = await told(87)
-    assert whole[-1].startswith("- skill-079: ") and "more" not in whole[-1]
-    cut = await told(88)  # one character past 8,000: the last one by name only
+    last = f"skill-{lines - 1:04d}"
+    whole = await told(86)
+    assert whole[-1].startswith(f"- {last}: ") and "more" not in whole[-1]
+    cut = await told(87)  # one character past the cap: the last one by name only
     assert cut[-1] == (
-        "Other skills, by name only: skill-079. load_skill(name) reads one; list_skills(query) "
+        f"Other skills, by name only: {last}. load_skill(name) reads one; list_skills(query) "
         "finds them with what each is for."
     )
 
@@ -500,17 +505,19 @@ async def test_the_listing_a_run_is_told_is_cut_at_its_cap_naming_every_other_on
     """Past the cap, the rest are told by name only, as Claude Code keeps every skill's name:
     the model sees each one and picks for itself."""
     store = SkillStore()
-    for n in range(300):
-        store.put(f"skill-{n:03d}", "x", description="d" * 90)
+    many = module.LISTING_CHARS // 100 + 300
+    for n in range(many):
+        store.put(f"skill-{n:04d}", "x", description="d" * 90)
     tools = {t.name: t for t in await module.SkillTools(combine(store)).resolve()}
     run = SimpleNamespace(toolbox=tools, pushed_context=None)
     await module.told(run)  # type: ignore[arg-type]
     lines = run.context.splitlines()
     shown = [x for x in lines if x.startswith("- skill-")]
-    assert sum(map(len, shown)) <= 8_000 < sum(map(len, shown)) + len(shown[0])  # 8,000 at most
-    rest = ", ".join(f"skill-{n:03d}" for n in range(len(shown), 300))
+    cap = module.LISTING_CHARS
+    assert sum(map(len, shown)) <= cap < sum(map(len, shown)) + len(shown[0])  # the cap at most
+    rest = ", ".join(f"skill-{n:04d}" for n in range(len(shown), many))
     assert lines[-1] == module.MORE.format(names=rest)  # every other one, once, in order
-    assert shown[0].startswith("- skill-000:")  # by name, as every listing is
+    assert shown[0].startswith("- skill-0000:")  # by name, as every listing is
 
 
 def test_skill_info_defaults_and_the_scope_key() -> None:

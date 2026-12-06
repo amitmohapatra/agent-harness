@@ -23,7 +23,7 @@ from tests.support.skills import SkillStore
 from trellis import Harness, Runtime, skills
 from trellis.contracts import ConfigurationError, RunEventType, RunStatus
 from trellis.harness.adapters.claude import SKILLS_BUDGET, SKILLS_BUDGET_ENV, SKILLS_FRACTION
-from trellis.harness.skills import NOTE_CHARS, SkillSet, SkillTools, combine
+from trellis.harness.skills import LISTING_CHARS, NOTE_CHARS, SkillSet, SkillTools, combine
 
 #: Adapters with no skills slot the harness can fill at run time: the skill tools and the
 #: listing with the run's context.
@@ -225,7 +225,7 @@ def many(n: int = 300) -> SkillStore:
 
 
 @pytest.mark.parametrize("framework", ["function", "middleware", "openai_agents"])
-async def test_with_many_skills_the_ones_the_question_is_about_are_listed_and_the_rest_found(
+async def test_with_many_skills_every_one_is_listed_and_the_model_searches_in_its_own_words(
     harness: Harness, tmp_path: Path, framework: str
 ) -> None:
     plan = [("list_skills", {"query": "invoice dispute"})]
@@ -245,10 +245,9 @@ async def test_with_many_skills_the_ones_the_question_is_about_are_listed_and_th
     assert events[-1].error is None, events[-1].error
     told = contexts[0] if contexts else seen[0].said()
     assert "- wire-dispute: When a customer disputes an invoice charge." in told
-    assert "list_skills(query)" in told  # the rest: searched
-    listing = told[told.index("## Skills") : told.index("Other skills, by name only: ")]
-    assert len(listing) < NOTE_CHARS + 1_000  # what each is for: within the cap
-    assert all(f"skill-{i:03d}" in told for i in range(300))  # every one, by name
+    # every one with what it is for, within the cap: none by name only, nothing ranked
+    assert all(f"- skill-{i:03d}: Handles " in told for i in range(300))
+    assert "Other skills, by name only: " not in told
     found = results_of(events)[0] if framework != "function" else str(events[-1].data.get("result"))
     assert found.splitlines()[0].startswith("- wire-dispute:")
 
@@ -374,9 +373,13 @@ async def test_with_many_skills_kimis_folder_holds_every_one_and_kimi_loads_the_
 
 
 @pytest.mark.host_execution
-async def test_with_many_skills_an_openai_sandbox_agent_lists_the_relevant_ones(
-    harness: Harness,
+@pytest.mark.parametrize("store", ["many", "thousands"])
+async def test_with_many_skills_an_openai_sandbox_agent_lists_what_fits_and_finds_the_rest(
+    harness: Harness, store: str
 ) -> None:
+    """The SDK's own ``Skills`` lists every skill whose lines fit :data:`LISTING_CHARS`, by
+    name: 300 of them, each with what it is for, and no skill tool beside it. Past that, the
+    rest are named and the run gets ``list_skills``: the model searches in its own words."""
     from agents import RunConfig
     from agents.sandbox import SandboxAgent, SandboxRunConfig
     from agents.sandbox.capabilities import Shell
@@ -384,18 +387,23 @@ async def test_with_many_skills_an_openai_sandbox_agent_lists_the_relevant_ones(
 
     from tests.support.planned import PlannedModel
 
-    model = PlannedModel([("list_skills", {"query": "invoice dispute"})])
+    plan = [("list_skills", {"query": "invoice dispute"})] if store == "thousands" else []
+    model = PlannedModel(plan)
     target = SandboxAgent(name="box", instructions="Work.", model=model, capabilities=[Shell()])
     config = RunConfig(sandbox=SandboxRunConfig(client=UnixLocalSandboxClient()))
     governed = declaring(harness, exec_command="read")
+    skills = combine(many() if store == "many" else thousands())
     agent = governed.wrap(
-        target, id="oai-many", skills=combine(many()), framework_options={"run_config": config}
+        target, id=f"oai-{store}", skills=skills, framework_options={"run_config": config}
     )
     result = await agent.run(QUESTION, user="ada")
     assert result.status is RunStatus.SUCCESS, result.error
-    assert str(result.answer).count("- wire-dispute:") == 1  # the search found it first
     system = json.loads(model.said())[0][0]  # the instructions of its first call
-    assert "- wire-dispute:" in system and system.count("- skill-") < 150  # a line each
+    if store == "many":
+        assert "- wire-dispute:" in system and system.count("- skill-") == 300  # a line each
+        return
+    assert "- wire-dispute:" not in system and 0 < system.count("- skill-") < 5_000
+    assert str(result.answer).count("- wire-dispute:") == 1  # the model's search found it
 
 
 @pytest.mark.parametrize("framework", sorted(FIXED))
@@ -459,11 +467,13 @@ async def test_with_5000_skills_a_run_is_told_the_capped_listing_and_finds_the_r
     told, found, *pages = result.answer
     listing = told[told.index("## Skills") :]
     described, named = listing.split("\nOther skills, by name only: ")
-    assert len(described) < NOTE_CHARS + 1_000 and "- wire-dispute:" in described
+    lines = [x for x in described.splitlines() if x.startswith("- ")]
+    assert sum(map(len, lines)) <= LISTING_CHARS and lines[0].startswith("- skill-0000:")
     assert named.endswith("list_skills(query) finds them with what each is for.")
     by_name = named[: named.index(". load_skill(name)")].split(", ")
-    assert len(by_name) + described.count("\n- ") == 5_001  # every one, once
+    assert len(by_name) + len(lines) == 5_001  # every one, once
     assert "- skill-4321:" not in described and "skill-4321" in by_name  # by name only
+    assert "wire-dispute" in by_name  # sorts last: the model searches for it, in its words
     assert found.startswith("- skill-4321:")  # what it is for: found
     listed = [
         x

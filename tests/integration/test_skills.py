@@ -207,12 +207,12 @@ async def test_react_with_a_sandbox_and_skills_works_in_both(harness: Harness) -
     assert "Check every JOIN." in tool_said(model) and provider.commands == ["echo ran"]
 
 
-async def test_with_hundreds_of_skills_react_is_told_every_name_and_capped_descriptions(
+async def test_with_hundreds_of_skills_react_is_told_each_with_what_it_is_for(
     harness: Harness,
 ) -> None:
-    """On the one route ``ReAct`` is told every skill's name but descriptions only up to the
-    listing's cap: not every description in its instructions (44k characters for 301), nor a
-    load of each per run."""
+    """On the one route ``ReAct`` is told every skill by name with what it is for while their
+    lines fit the listing's cap (``skills.LISTING_CHARS``, Claude Code's raised budget; Deep
+    Agents and Kimi Code list every one), and loads none of them per run."""
     store = SkillStore()
     for n in range(300):
         store.put(f"skill-{n:03d}", "x", description=f"Handles case {n} of the ledger rules.")
@@ -220,8 +220,8 @@ async def test_with_hundreds_of_skills_react_is_told_every_name_and_capped_descr
     agent = harness.wrap(ReAct("You work.", model), id="many", skills=combine(store))
     assert (await agent.run("go", user="ada")).status is RunStatus.SUCCESS
     said = first_said(model)
-    assert len(said) < 12_000 and said.count("- skill-") < 300 and store.loads == []
-    assert all(f"skill-{n:03d}" in said for n in range(300))  # every one, by name
+    assert store.loads == [] and "Other skills, by name only: " not in said
+    assert all(f"- skill-{n:03d}: Handles case {n} " in said for n in range(300))
 
 
 # --------------------------------------------------------------------------- Deep Agents

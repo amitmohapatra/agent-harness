@@ -2264,7 +2264,7 @@ def _skills_after(request: ModelRequest[Any], skills: str | None) -> ModelReques
     middleware and Claude Code put theirs, not with the question (:func:`with_question` leaves
     it out of the context it moves there): the user's message is theirs alone, and a plain
     question is not read beside a list of skills. While every skill fits the listing it is the
-    same call after call, so a prompt cache keeps it; past that it is ranked by the question
+    same call after call, so a prompt cache keeps it, whatever the question
     (``SkillSet.listed``). Said once; outside a run, or with no skill, as it is."""
     if not skills:
         return request

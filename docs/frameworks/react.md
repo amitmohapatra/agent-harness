@@ -755,7 +755,7 @@ agent = h.wrap(ReAct("You help.", "provider/model", subagents=[optimizer]), id="
 | | Where |
 |---|---|
 | Sandbox | by default, with no `backend=`: Deep Agents' `execute` in the run's working folder on this machine, its files still the graph's state (`CodeBackend`, [sandbox.md](../sandbox.md#a-shell-by-default); `without=["code"]` turns it off); `ReAct(backend=sandbox())`: its file tools and `execute` all in the run's sandbox ([sandbox.md](../sandbox.md)) |
-| Skills | from `Harness(skills=)` / `h.wrap(skills=)`: `list_skills` and `load_skill` offered per model call, the listing after the instructions and before the day — never in the user's message with the question (at most 8,000 characters, the request's first), its helpers too ([skills.md](../skills.md#what-each-framework-does-with-them)) |
+| Skills | from `Harness(skills=)` / `h.wrap(skills=)`: `list_skills` and `load_skill` offered per model call, the listing after the instructions and before the day — never in the user's message with the question (by name up to 100,000 characters, the rest by name only, whatever the request's words), its helpers too ([skills.md](../skills.md#what-each-framework-does-with-them)) |
 | Hooks | `h.wrap(hooks=[...])`: the run and tool hooks ([hooks.md](../hooks.md)); a model call is LangChain middleware: `ReAct(middleware=[...])` |
 | Limits | `budget=Budget(...)` (`h.wrap` or `run`) is the one cross-engine cap: tokens, dollars and harness tool calls over the whole run, sub-agents included ([api.md](../api.md#budget)); the loop's own turn limit is `max_steps`, and LangGraph's `recursion_limit` goes in `framework_options` |
 

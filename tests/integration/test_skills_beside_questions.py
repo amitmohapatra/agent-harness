@@ -29,7 +29,7 @@ from trellis.contracts import RunStatus
 from trellis.harness.history import ASKED_WITH
 from trellis.harness.middleware import ModelHooks
 from trellis.harness.sandbox import default_files
-from trellis.harness.skills import MORE, NOTE, NOTE_CHARS, combine
+from trellis.harness.skills import LISTING_CHARS, MORE, NOTE, NOTE_CHARS, combine
 
 INSTRUCTIONS = "You are a helpful assistant."
 SKILLS = {
@@ -181,26 +181,65 @@ async def test_an_openai_agent_with_memory_is_told_its_skills_in_its_instruction
     assert any(service.context_text in t["text"] for t in told), told
 
 
-@pytest.mark.parametrize("build", BUILDS)
-async def test_a_crowd_past_the_listing_is_ranked_by_the_question_in_the_instructions(
-    build: str,
-) -> None:
-    """Past :data:`NOTE_CHARS` the listing describes the skills the question is about first and
-    names the rest (:data:`MORE`): still in the instructions, the question the user's alone."""
-    crowd = {f"skill-{n:03}": f"Handles routine chore number {n} for the team." for n in range(150)}
-    crowd["ledger-reconcile"] = "Reconciles the general ledger against bank statements."
-    assert sum(len(f"- {n}: {d}") for n, d in crowd.items()) > NOTE_CHARS
-    model = ScriptedChatModel(turns=["Done."])
-    async with Harness(config=Settings(), skills=combine(store_of(crowd))) as h:
-        agent = h.wrap(BUILDS[build](model, []), id=build)
-        asked = "Reconcile the ledger against the bank statements"
-        await agent.run(asked, user="ada")
-    call = model.seen[0]
-    only_in_instructions(call)
+#: one question in English and in Hindi: the listing is the same for both
+ASKED = (
+    "Reconcile the ledger against the bank statements",
+    "बैंक स्टेटमेंट से लेजर का मिलान करो",
+)
+
+
+def listing_of(call: list[BaseMessage]) -> str:
     system = system_of(call)
-    assert "- ledger-reconcile: Reconciles the general ledger" in system
-    assert MORE.split("{")[0] in system
-    assert asked_of(call).content == asked
+    return system[system.index(HEADING) : system.index("It is now")]
+
+
+async def listings(build: str, crowd: dict[str, str]) -> list[str]:
+    """The listing each of :data:`ASKED` is told with, the question the user's alone."""
+    out = []
+    for asked in ASKED:
+        model = ScriptedChatModel(turns=["Done."])
+        async with Harness(config=Settings(), skills=combine(store_of(crowd))) as h:
+            agent = h.wrap(BUILDS[build](model, []), id=build)
+            await agent.run(asked, user="ada")
+        call = model.seen[0]
+        only_in_instructions(call)
+        assert asked_of(call).content == asked
+        out.append(listing_of(call))
+    return out
+
+
+@pytest.mark.parametrize("build", BUILDS)
+async def test_the_listing_is_the_same_whatever_language_the_question_is_in(build: str) -> None:
+    """The listing does not follow the question's words: every skill, by name, with what each
+    is for, up to :data:`LISTING_CHARS` (what Claude Code's listing is raised to), so the model
+    reads them all and picks in whatever language it was asked. Ranked by the words a question
+    shares with each skill past 8,000 characters, a question in Hindi shared none, and the
+    skill it needed was told by name only."""
+    crowd = {f"skill-{n:03}": f"Handles routine chore number {n} for the team." for n in range(300)}
+    crowd["zz-ledger-reconcile"] = "Reconciles the general ledger against bank statements."
+    assert NOTE_CHARS < sum(len(f"- {n}: {d}") for n, d in crowd.items()) < LISTING_CHARS
+    english, hindi = await listings(build, crowd)
+    assert english == hindi
+    assert all(f"- {n}: {d}" in english for n, d in crowd.items())
+    assert MORE.split("{")[0] not in english  # nothing by name only: every one fits
+
+
+@pytest.mark.parametrize("build", BUILDS)
+async def test_past_the_listing_the_rest_are_named_whatever_the_question(build: str) -> None:
+    """Past :data:`LISTING_CHARS` the skills after the cap, by name, are named only
+    (:data:`MORE`) — the same listing whatever the question: the model finds what each is for
+    with ``list_skills(query)``, in its own words, as Claude Code's model searches its tools."""
+    crowd = {
+        f"skill-{n:04}": f"Handles routine chore number {n} for the team." for n in range(2_500)
+    }
+    crowd["zz-ledger-reconcile"] = "Reconciles the general ledger against bank statements."
+    assert sum(len(f"- {n}: {d}") for n, d in crowd.items()) > LISTING_CHARS
+    english, hindi = await listings(build, crowd)
+    assert english == hindi
+    described, named = english.split(MORE.split("{")[0])
+    lines = [x for x in described.splitlines() if x.startswith("- ")]
+    assert sum(map(len, lines)) <= LISTING_CHARS and lines[0].startswith("- skill-0000: Handles")
+    assert "zz-ledger-reconcile" in named and "- zz-ledger-reconcile:" not in described
 
 
 async def test_a_resumed_run_is_told_its_skills_in_the_instructions_too() -> None:
