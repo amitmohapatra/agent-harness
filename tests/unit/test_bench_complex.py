@@ -303,6 +303,7 @@ async def test_the_spend_cap_stops_the_run(tmp_path: Path, offline: None) -> Non
         _args(out, cases=PICK, price="claude-haiku-5-5", max_usd=0.0008), progress=lambda _: None
     )
     assert report["stopped"] and "spend cap" in report["stopped"]
+    assert report["long_calls"] == 0  # no prompt of the scripted model's is past 100,000
     sent = [json.loads(x) for x in out.with_suffix(".requests.jsonl").read_text().splitlines()]
     price = prices.PRICES["claude-haiku-5-5"]
     calls = [prices.dollars(price, input_tokens=q["input_tokens"], output_tokens=50) for q in sent]
@@ -1367,8 +1368,9 @@ def test_a_runs_spend_prices_cache_writes_at_the_cache_write_rate() -> None:
 
     haiku = prices.price_of("claude-haiku-5-5")
     assert haiku is not None and haiku.cache_write == 0.125
-    # 100,000 plain input tokens and 1,000,000 written to the cache
-    priced = (100_000 * 0.10 + 1_000_000 * 0.125) / 1_000_000
+    # 10,000 plain input tokens and 90,000 written to the cache: a prompt of 100,000 tokens,
+    # on the first of Haiku's two rate cards
+    priced = (10_000 * 0.10 + 90_000 * 0.125) / 1_000_000
     accounted = cx.Spend(haiku, None)
     top: Any = SimpleNamespace(
         called=None,
@@ -1379,13 +1381,43 @@ def test_a_runs_spend_prices_cache_writes_at_the_cache_write_rate() -> None:
         running_in=None,
     )
     with run.metered(cx.Accounted(accounted), adapter="claude"):
-        budget.account(top, model="m", input_tokens=1_100_000, output_tokens=0, written=1_000_000)
+        budget.account(top, model="m", input_tokens=100_000, output_tokens=0, written=90_000)
     assert accounted.usd == pytest.approx(priced)
     called = cx.Spend(haiku, None)
-    used = {"input_tokens": 1_100_000, "output_tokens": 0, "total_tokens": 1_100_000}
-    reply = AIMessage("", usage_metadata=used | {"input_token_details": {"cache_creation": 10**6}})
+    used = {"input_tokens": 100_000, "output_tokens": 0, "total_tokens": 100_000}
+    reply = AIMessage("", usage_metadata=used | {"input_token_details": {"cache_creation": 90_000}})
     cx.Captured(called).on_llm_end(LLMResult(generations=[[ChatGeneration(message=reply)]]))
     assert called.usd == pytest.approx(priced)
+
+
+def test_a_call_whose_prompt_passes_100k_tokens_is_priced_on_the_long_card() -> None:
+    """Haiku 5.5 has two rate cards, chosen by a call's prompt length: up to 100,000 tokens
+    $0.10 / $0.50 a million (input / output), past it $0.50 / $2.50, its cache reads and writes
+    on the same card. Each call is priced on its own card: the comparisons of November priced
+    every call on the first, and the OpenAI arm's five prompts of 100,000 to 126,198 tokens were
+    a fifth of their price. Calls the harness accounts together (a Claude Code query's) are
+    each taken as their mean; the run counts the calls priced on the long card."""
+    haiku = prices.price_of("claude-haiku-5-5")
+    assert haiku is not None
+    at_the_line = cx.Spend(haiku, None)
+    at_the_line.add(100_000, 1_000, 0, 0)
+    assert at_the_line.usd == pytest.approx((100_000 * 0.10 + 1_000 * 0.50) / 1e6)
+    assert at_the_line.long == 0
+    past = cx.Spend(haiku, None)
+    past.add(120_000, 1_000, 100_000, 10_000)  # 10,000 plain, 100,000 read, 10,000 written
+    long = (10_000 * 0.50 + 100_000 * 0.05 + 10_000 * 0.625 + 1_000 * 2.50) / 1e6
+    assert past.usd == pytest.approx(long) and past.long == 1
+    together = cx.Spend(haiku, None)
+    cx.Accounted(together).accounted(150_000, 2_000, 0, 0, 2)  # two calls of 75,000
+    assert together.usd == pytest.approx((150_000 * 0.10 + 2_000 * 0.50) / 1e6)
+    assert together.long == 0
+    cx.Accounted(together).accounted(300_000, 0, 0, 0, 2)  # two of 150,000
+    assert together.long == 2
+    # a model of one card is priced on it at any length
+    flat = prices.Price(1.0, 0.1, 2.0, None, "test")
+    one = cx.Spend(flat, None)
+    one.add(500_000, 0, 0, 0)
+    assert one.usd == pytest.approx(0.5) and one.long == 0
 
 
 def test_a_write_done_twice_or_a_call_repeated_fails_its_probe() -> None:

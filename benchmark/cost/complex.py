@@ -3867,23 +3867,33 @@ class SpendCapReached(RuntimeError):
 
 @dataclass
 class Spend:
-    """What the run has spent so far, priced from the usage each reply reported."""
+    """What the run has spent so far, priced from the usage each reply reported; ``long``: the
+    model calls priced on the price's long-prompt card (``prices.Price.card``)."""
 
     price: prices.Price | None
     cap: float | None
     usd: float = 0.0
+    long: int = 0
 
-    def add(self, input_tokens: int, output_tokens: int, cached: int, written: int) -> None:
-        """A reply's tokens, priced: ``cached`` of its input read from the prompt cache,
-        ``written`` written to it (at the price's cache-write rate)."""
-        if self.price is not None:
-            self.usd += prices.dollars(
-                self.price,
-                input_tokens=input_tokens,
-                output_tokens=output_tokens,
-                cached=cached,
-                written=written,
-            )
+    def add(
+        self, input_tokens: int, output_tokens: int, cached: int, written: int, calls: int = 1
+    ) -> None:
+        """A reply's tokens — or ``calls`` replies' together (a Claude Code query's, each
+        taken as their mean) — priced on the card its prompt's length picks: ``cached`` of its
+        input read from the prompt cache, ``written`` written to it (at the card's cache-write
+        rate)."""
+        if self.price is None:
+            return
+        card = self.price.card(input_tokens / max(calls, 1))
+        if card is not self.price:
+            self.long += max(calls, 1)
+        self.usd += prices.dollars(
+            card,
+            input_tokens=input_tokens,
+            output_tokens=output_tokens,
+            cached=cached,
+            written=written,
+        )
 
     @property
     def reached(self) -> bool:
@@ -4587,7 +4597,7 @@ class Accounted(runner.Meter):
         self, input_tokens: int, output_tokens: int, cached: int, written: int, calls: int
     ) -> None:
         super().accounted(input_tokens, output_tokens, cached, written, calls)
-        self.spend.add(input_tokens, output_tokens, cached, written)
+        self.spend.add(input_tokens, output_tokens, cached, written, calls)
 
 
 async def scripted_endpoint(model: Any, sent: list[dict[str, Any]]) -> Any:
@@ -5293,7 +5303,7 @@ async def bench(
             if spend.reached:
                 stopped = f"spend cap ${spend.cap} reached before {case.id}"
                 break
-            before = spend.usd
+            before, long_before = spend.usd, spend.long
             coding = variants.codes(adapter_of(args.history, args.adapter), args.variant)
             model = (
                 scripted_model(case, keyed=args.adapter in CLIS, coding=coding)
@@ -5305,7 +5315,11 @@ async def bench(
                 run_seconds=args.timeout, spend=spend, tag=tag, adapter=args.adapter,
                 variant=args.variant,
             )  # fmt: skip
-            found |= {"model": model_name, "usd": round(spend.usd - before, 6)}
+            # the case's model calls priced on the long-prompt card (Haiku 5.5's, past 100,000)
+            found |= {
+                "model": model_name, "usd": round(spend.usd - before, 6),
+                "long_calls": spend.long - long_before,
+            }  # fmt: skip
             if found["stopped"]:
                 stopped = found["stopped"]
                 break  # a case cut by the cap is not kept: a rerun runs it whole
@@ -5328,6 +5342,7 @@ async def bench(
         "window": args.window,
         "date": datetime.now(UTC).strftime("%Y-%m-%d"),
         "usd": round(spend.usd, 6),
+        "long_calls": sum(r.get("long_calls", 0) for r in rows),
         "max_usd": args.max_usd,
         "stopped": stopped,
         "cases_total": len(every),

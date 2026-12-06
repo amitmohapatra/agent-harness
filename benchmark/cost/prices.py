@@ -16,6 +16,12 @@ from dataclasses import dataclass
 from typing import Final
 
 ANTHROPIC: Final = "https://platform.claude.com/docs/en/about-claude/pricing (read 2026-10-21)"
+#: Haiku 5.5's second card ("for prompts over 100,000 tokens"; "Each request is priced on its
+#: own"), from the same page.
+ANTHROPIC_LONG: Final = (
+    "https://platform.claude.com/docs/en/about-claude/pricing, long context pricing "
+    "(read 2026-12-06)"
+)
 #: openai.com is not reachable from the machine the table was made on: the prices are
 #: LiteLLM's published price list (``model_prices_and_context_window_backup.json`` in the
 #: ``litellm`` 1.106.1 wheel on PyPI, dated 2026-10-20), a secondary source.
@@ -36,13 +42,32 @@ class Price:
     #: a 5-minute cache write, where the provider charges one (``None``: priced as input)
     cache_write: float | None
     source: str
+    #: a second rate card chosen by a request's prompt length: a request whose prompt (every
+    #: input token, cache reads and writes among them) is over ``long_from`` tokens is priced
+    #: on ``long``, all of its tokens, each request on its own (``None``: one card at any length)
+    long_from: int | None = None
+    long: Price | None = None
+
+    def card(self, prompt: float) -> Price:
+        """The card a request whose prompt is ``prompt`` tokens is priced on."""
+        if self.long is not None and self.long_from is not None and prompt > self.long_from:
+            return self.long
+        return self
 
 
 PRICES: Final[dict[str, Price]] = {
     # Anthropic: base input, 5m cache write, cache hit, output
     "claude-opus-5-5": Price(4.00, 0.20, 20.00, 5.00, ANTHROPIC),
     "claude-sonnet-5-5": Price(2.00, 0.10, 10.00, 2.50, ANTHROPIC),
-    "claude-haiku-5-5": Price(0.10, 0.01, 0.50, 0.125, ANTHROPIC),  # prompts up to 100k tokens
+    "claude-haiku-5-5": Price(  # prompts up to 100,000 tokens; past that, its long card
+        0.10,
+        0.01,
+        0.50,
+        0.125,
+        ANTHROPIC,
+        long_from=100_000,
+        long=Price(0.50, 0.05, 2.50, 0.625, ANTHROPIC_LONG),
+    ),
     # OpenAI: input, cached input, output (no cache-write charge)
     "gpt-6-sol": Price(2.00, 0.20, 10.00, None, OPENAI),
     "gpt-6-luna": Price(0.10, 0.01, 0.50, None, OPENAI),
@@ -66,8 +91,10 @@ def dollars(
     cached: float = 0,
     written: float = 0,
 ) -> float:
-    """What the tokens cost: ``input_tokens`` counts every prompt token, of which ``cached``
-    were read from the cache and ``written`` written to it."""
+    """What the tokens cost on ``price``'s card as given: ``input_tokens`` counts every prompt
+    token, of which ``cached`` were read from the cache and ``written`` written to it. A total
+    of many requests is priced on the first card (each request's own card is the caller's:
+    ``Price.card``, which needs each request's prompt)."""
     plain = max(input_tokens - cached - written, 0)
     write = price.input if price.cache_write is None else price.cache_write
     return (
