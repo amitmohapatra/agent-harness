@@ -476,7 +476,47 @@ def test_the_claude_agent_reads_no_settings_of_the_checkout_it_runs_in() -> None
     CLI runs in among them: run from this checkout, the agent under test read the repository's
     own instructions to coding agents (and tried a shell command they name)."""
     options, _ = cx.target_of("m", "memory", None, 6, adapter="claude")
-    assert options.setting_sources == [] and options.max_turns == 12
+    assert options.setting_sources == [] and options.max_turns == 6
+
+
+def test_every_adapter_gets_the_same_number_of_model_calls_in_its_own_slot(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The suite's step limit is ``max_steps`` model calls a turn on every adapter, in each
+    framework's own slot. OpenAI's ``max_turns`` and Claude Code's ``max_turns`` each count one
+    model call (an LLM invocation with the tool calls it makes), so the suite's limit is the
+    figure itself: given twice that, they made 24 and 25 model calls a turn in a Haiku round
+    where every other adapter stopped at 13 (``max_steps`` and the answer at the limit).
+    LangGraph's ``recursion_limit`` counts graph steps, a model call and a tool step each."""
+    monkeypatch.setenv("KIMI_RUN_ROOT", str(tmp_path))
+    _, openai = cx.target_of("m", "memory", None, 6, adapter="openai")
+    claude, _ = cx.target_of("m", "memory", None, 6, adapter="claude")
+    kimi, _ = cx.target_of("m", "memory", None, 6, adapter="kimi")
+    _, graph = cx.target_of("m", "memory", None, 6, adapter="graph", tools=r.TOOLS[:2])
+    assert openai["framework_options"]["max_turns"] == 6
+    assert claude.max_turns == 6
+    assert kimi.env["KIMI_LOOP_MAX_STEPS_PER_TURN"] == "6"
+    assert graph["framework_options"]["recursion_limit"] == 2 * 6 + 1
+
+
+def test_the_openai_agent_may_reply_as_long_as_the_langchain_adapters_model(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The LangChain adapters' model is built with the route's output limit
+    (``gateways.routed_chat_model``) and Kimi is told it too; an OpenAI ``Agent`` sends none
+    unless its ``ModelSettings`` say, and the endpoint's own default applies (Anthropic's says
+    none it documents). The bench gives it the same figure; none where the route has none."""
+    from trellis.harness import gateways
+
+    class Made:
+        max_tokens: int | None = 4321
+
+    monkeypatch.setattr(gateways, "routed_chat_model", lambda model, **_: Made())
+    agent, _ = cx.target_of("m", "memory", None, 6, adapter="openai")
+    assert agent.model_settings.max_tokens == 4321
+    Made.max_tokens = None
+    agent, _ = cx.target_of("m", "memory", None, 6, adapter="openai")
+    assert agent.model_settings.max_tokens is None
 
 
 def test_kimi_is_an_adapter_with_its_instructions_in_its_own_agents_md(

@@ -4253,6 +4253,19 @@ def kimi_limits(limits: tuple[int | None, int | None]) -> tuple[str, str]:
     return str(window or KIMI_WINDOW), str(output or KIMI_OUTPUT)
 
 
+def reply_limit(model: Any) -> int | None:
+    """The most one reply may be that the LangChain adapters' model of ``model`` is built with
+    (``gateways.routed_chat_model``: the route's output limit where LangChain names none), for
+    an adapter that sends none of its own (an OpenAI ``Agent``: the endpoint's default, which
+    Anthropic's does not document). None for the scripted model, or where the model has none."""
+    if not isinstance(model, str):
+        return None
+    from trellis.harness import gateways
+
+    limit = getattr(gateways.routed_chat_model(model), "max_tokens", None)
+    return limit if isinstance(limit, int) else None
+
+
 def adapter_of(history: str, adapter: str | None) -> str:
     """The adapter a run wraps: as given, else ``react`` with memory and ``langgraph`` without
     (what ``--history`` alone always meant)."""
@@ -4366,7 +4379,7 @@ def target_of(
         return graph, {"framework_options": {"recursion_limit": 2 * max_steps + 1}}
     if kind == "openai":
         import httpx
-        from agents import Agent, OpenAIChatCompletionsModel, set_tracing_disabled
+        from agents import Agent, ModelSettings, OpenAIChatCompletionsModel, set_tracing_disabled
         from openai import AsyncOpenAI, DefaultAsyncHttpxClient
 
         from trellis.harness.settings import Settings
@@ -4412,8 +4425,13 @@ def target_of(
             ),
         )
         served = OpenAIChatCompletionsModel(model=str(model), openai_client=client)
-        given: dict[str, Any] = {"max_turns": 2 * max_steps}
-        agent = Agent(name="complex", instructions=system, model=served)
+        # a turn of the SDK's is one model call (with the tool calls it makes): the suite's
+        # limit as it is, the model calls every other adapter is given
+        given: dict[str, Any] = {"max_turns": max_steps}
+        agent = Agent(
+            name="complex", instructions=system, model=served,
+            model_settings=ModelSettings(max_tokens=reply_limit(model)),
+        )  # fmt: skip
         setattr(agent, TOOLS_ATTRIBUTE, list(tools))
         return agent, {"framework_options": given}
     if kind == "claude":
@@ -4422,7 +4440,7 @@ def target_of(
         # no filesystem settings (the SDK's isolation mode): by default the CLI loads the
         # CLAUDE.md of the directory it runs in, which is this checkout
         options = ClaudeAgentOptions(
-            model=str(model), system_prompt=system, max_turns=2 * max_steps,
+            model=str(model), system_prompt=system, max_turns=max_steps,  # a model call a turn
             setting_sources=[], cwd=str(work_folder("claude")),
         )  # fmt: skip
         setattr(options, TOOLS_ATTRIBUTE, list(tools))
