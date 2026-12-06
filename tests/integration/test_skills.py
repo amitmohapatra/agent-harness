@@ -8,7 +8,9 @@ soft, two tenants and two users apart."""
 from __future__ import annotations
 
 import asyncio
+import dataclasses
 import json
+import re
 from pathlib import Path
 from typing import Any
 
@@ -389,6 +391,79 @@ async def test_claudes_plugin_holds_each_tenants_and_users_own_skills(
 
     await kept_apart(seen)
     await harness.aclose()
+
+
+@pytest.mark.parametrize(
+    ("closed", "said"),
+    [
+        ({"tools": ["Read"]}, "tools (Read) leave out 'Skill'"),
+        ({"tools": []}, "tools (none) leave out 'Skill'"),
+        ({"disallowed_tools": ["Skill"]}, "disallowed_tools name 'Skill'"),
+    ],
+    ids=["tools-without-it", "no-tools", "disallowed"],
+)
+async def test_claude_options_without_the_skills_slot_are_refused_the_runs_skills(
+    tmp_path: Path, caplog: pytest.LogCaptureFixture, closed: dict[str, Any], said: str
+) -> None:
+    """Claude Code lists and loads skills with its ``Skill`` tool alone: options that leave it
+    out (``tools``) or disallow it would have the run's skills reach nobody, unsaid. Given on
+    ``h.wrap`` they are refused; given to the harness for every agent, this one runs without
+    them (logged) — never the skill tools instead."""
+    from trellis.contracts import ConfigurationError
+
+    async with Harness(config=Settings(host_execution="allow")) as h:
+        options, _ = await BUILDERS["claude_agent_sdk"](h, [], tmp_path, [])
+        target = dataclasses.replace(options, **closed)
+        with pytest.raises(ConfigurationError, match=re.escape(said)):
+            h.wrap(target, id="closed", skills=combine(store_with()))
+    async with Harness(config=Settings(host_execution="allow"), skills=combine(store_with())) as h:
+        agent = h.wrap(target, id="closed")
+        assert agent.skills is None and agent.target.plugins == []
+        assert not any(isinstance(s, SkillTools) for s in agent.sources)
+    assert any(said in r.getMessage() and "no skills" in r.getMessage() for r in caplog.records)
+
+
+@pytest.mark.host_execution
+async def test_claude_options_that_name_skills_name_the_runs_each_turn_of_one_process(
+    harness: Harness, tmp_path: Path
+) -> None:
+    """Options that name the skills Claude may use name the run's too (``trellis:<name>``);
+    a conversation's turns with the same skills stay one process (the same options)."""
+    options, _ = await BUILDERS["claude_agent_sdk"](harness, [], tmp_path, [])
+    record = Path(options.env["FAKE_CLAUDE_RECORD"])
+    target = dataclasses.replace(options, skills=["mine"])
+    agent = harness.wrap(target, id="named", skills=combine(store_with()))
+    seen = []
+    for said in ("go", "again"):
+        done = await agent.run(said, user="ada", thread="chat")
+        assert done.status is RunStatus.SUCCESS, done.error
+        started = json.loads(await asyncio.to_thread(record.read_text))
+        seen.append((started["pid"], started["initialize"]["skills"]))
+    assert seen[0] == seen[1] and seen[0][1] == ["mine", "trellis:sql-review"], seen
+    assert agent.target.skills == ["mine"]  # yours, as you built it
+
+
+@pytest.mark.host_execution
+@pytest.mark.parametrize(
+    ("sources", "read"),
+    [(None, "user,project,local"), (["project"], "project")],
+    ids=["unset-every-source", "named"],
+)
+async def test_turning_claudes_skills_on_keeps_the_settings_it_reads(
+    harness: Harness, tmp_path: Path, sources: list[str] | None, read: str
+) -> None:
+    """``skills="all"`` (options that name no skills) makes the SDK narrow ``setting_sources``
+    left unset to user and project: the CLI is started reading every source it reads without
+    skills (the project's ``settings.local.json`` too); sources the options name stay theirs."""
+    options, _ = await BUILDERS["claude_agent_sdk"](harness, [], tmp_path, [])
+    record = Path(options.env["FAKE_CLAUDE_RECORD"])
+    target = dataclasses.replace(options, setting_sources=sources)
+    done = await harness.wrap(target, id="sources", skills=combine(store_with())).run(
+        "go", user="ada"
+    )
+    assert done.status is RunStatus.SUCCESS, done.error
+    argv = json.loads(await asyncio.to_thread(record.read_text))["argv"]
+    assert f"--setting-sources={read}" in argv, argv
 
 
 # --------------------------------------------------------------------------- OpenAI

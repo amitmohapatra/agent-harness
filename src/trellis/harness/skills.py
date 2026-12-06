@@ -656,6 +656,12 @@ class SlotOfItsOwn(ConfigurationError):
     it (``Adapter.give_skills``)."""
 
 
+class SlotClosed(ConfigurationError):
+    """A framework's own skills slot is turned off in the target's options (Claude's ``tools``
+    leaving out ``Skill``, or disallowing it): the run's skills would never reach its model
+    (``Adapter.give_skills``)."""
+
+
 def given_set(given: Any) -> SkillSet | None:
     """``given`` (a skill source, or several combined) as a :class:`SkillSet`; ``None`` for
     none; anything else refused."""
@@ -672,6 +678,12 @@ def give(agent: Any, given: Any) -> None:
     ``SandboxAgent``'s ``Skills``), else :data:`LIST_SKILLS` and :data:`LOAD_SKILL` among its
     tools and the listing with each run's context (:func:`told`).
 
+    A slot that cannot take the run's skills — one holding skills of its own only
+    (:class:`SlotOfItsOwn`), one the options turn off (:class:`SlotClosed`) — is refused given
+    on ``h.wrap``; given the harness's, the agent runs without them (logged): never the skill
+    tools instead, which would tell the listing beside each question of an agent whose own
+    slot is where it belongs.
+
     A graph whose tools are fixed when it is built has them only where it binds them
     (``h.harness_tools()`` of a harness given skills): one that binds neither, given skills on
     ``h.wrap``, is refused (:data:`UNBOUND`) — its model would be told to call a tool it does
@@ -681,10 +693,11 @@ def give(agent: Any, given: Any) -> None:
         return
     try:
         slotted = agent.adapter.give_skills(agent.target, found)
-    except SlotOfItsOwn as exc:  # asked on h.wrap: refused; the harness's: its own, said once
+    except (SlotOfItsOwn, SlotClosed) as exc:  # asked on h.wrap: refused; the harness's: said
         if given is not None:
             raise ConfigurationError(f"{agent.id}: {exc}") from None
-        log.warning("%s: %s; it runs with its own skills", agent.id, exc)
+        then = "it runs with its own skills" if isinstance(exc, SlotOfItsOwn) else "no skills"
+        log.warning("%s: %s; %s", agent.id, exc, then)
         agent.skills = None
         return
     if slotted is not None:

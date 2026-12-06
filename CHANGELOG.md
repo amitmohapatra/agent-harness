@@ -31,6 +31,29 @@ conversation keeps, what is kept here, and that a file another tool made is read
 tool's own tools. Every adapter whose large results the harness keeps (`ReAct`, a
 `create_agent` graph with `middleware()`, OpenAI Agents, Claude, Kimi).
 
+### Fixed: Claude's skills reach it whatever its options say of skills, settings and tools
+
+Skills given on `h.wrap(skills=)` or `Harness(skills=)` to a Claude agent go to Claude Code's
+own slot (a plugin the harness writes, loaded with its `Skill` tool). Four option combinations
+went wrong without a word, each checked with the real CLI:
+
+- **Options that name skills** (`ClaudeAgentOptions(skills=["dataviz"])`): Claude Code hides a
+  skill the list does not name, so the run's were listed nowhere and refused by `Skill`. The
+  run's are now named too (`trellis:<name>`), each query.
+- **Options that name none** (`skills=[]`): the harness turned the empty list into `"all"`,
+  bringing back every skill of Claude Code's own the team had turned off. The list is now
+  kept: only the run's are added.
+- **Options left unset** (`skills=None`, `setting_sources=None`): turning skills on
+  (`skills="all"`) makes the SDK narrow the settings Claude Code reads to user and project,
+  so the project's `.claude/settings.local.json` stopped applying in a run given skills — a
+  `deny` rule there among it (a denied `Write` was offered again). Such a run now reads every
+  source it reads without skills (`setting_sources=["user", "project", "local"]`).
+- **Options without the `Skill` tool** (`tools` leaving it out, or `disallowed_tools`
+  naming it): Claude Code lists and loads no skill, so the run's reached nobody. **Behaviour
+  change:** skills given on `h.wrap` to such options are now refused (a `ConfigurationError`
+  naming the fix: add `"Skill"` to `tools`, or give no skills); given on `Harness(skills=)`
+  for every agent, that agent runs without them, logged.
+
 ### Fixed: three schedule mistakes the Haiku rounds showed, on every adapter
 
 - **A daily schedule read as two dates.** `schedule_task` and `list_schedules` said a

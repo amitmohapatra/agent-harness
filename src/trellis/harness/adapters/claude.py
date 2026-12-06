@@ -94,7 +94,7 @@ import os
 import time
 from collections.abc import AsyncGenerator, AsyncIterator, Iterable, Mapping, Sequence
 from pathlib import Path
-from typing import TYPE_CHECKING, Any, ClassVar, Final, Literal, cast
+from typing import TYPE_CHECKING, Any, ClassVar, Final, Literal, cast, get_args
 
 from trellis.contracts import (
     ConfigurationError,
@@ -168,6 +168,7 @@ from trellis.harness.tools.mcp import data_of_listed, side_effects_of
 log = logging.getLogger("trellis.harness")
 
 if TYPE_CHECKING:
+    from claude_agent_sdk import ClaudeAgentOptions
     from claude_agent_sdk.types import PreToolUseHookSpecificOutput, SyncHookJSONOutput
 
 #: Claude Code's built-in tools — every one the bundled CLI (2.1.325) has, those its ``init``
@@ -521,12 +522,17 @@ class ClaudeAdapter(Keeps):
 
     def give_skills(self, target: Any, given: Any) -> Any | None:
         """Claude Code's skills slot: a local plugin of the run's pinned skills
-        (``skills.ClaudeSkills``, written for each query), its skills on (``skills="all"``
-        unless the options name some)."""
+        (``skills.ClaudeSkills``, written for each query). Options that name none turn skills
+        on (``skills="all"``) with the settings the CLI reads by default kept (:func:`_on`);
+        options that name the skills Claude may use (``skills=[...]``, ``[]`` for none of its
+        own) name the run's too, each query (:func:`_naming_the_runs`). Options without the
+        slot (:func:`_slot_closed`) are refused (``skills.SlotClosed``)."""
+        closed = _slot_closed(target)
+        if closed is not None:
+            raise skills.SlotClosed(closed)
         plugin = skills.ClaudeSkills(given)
-        return dataclasses.replace(
-            target, plugins=[*target.plugins, plugin], skills=target.skills or "all"
-        )
+        target = dataclasses.replace(target, plugins=[*target.plugins, plugin])
+        return target if target.skills is not None else _on(target)
 
     def asks(self, target: Any) -> bool:
         """Claude Code's own :data:`QUESTION_TOOL`, asked as the run's (:func:`_answered`)."""
@@ -824,8 +830,7 @@ class ClaudeAdapter(Keeps):
         # lives (the turns that pin the same skills are served by it; skills that changed are
         # options that changed); any other run's written for the run; each removed once
         # nothing holds it
-        plugins, written = await skills.for_query(target.plugins, conversation=key is not None)
-        target = dataclasses.replace(target, plugins=plugins) if written else target
+        target, written = await _written(target, conversation=key is not None)
         steps = Steps(runtime, self)
         # a session another worker's live session still holds (a background subagent of the
         # run at work there) is forked: the turn goes on here, in a process of its own
@@ -1051,6 +1056,64 @@ def _lists_its_own(found: LiveSession, shape: tuple[Any, ...]) -> bool:
     more answers that it has not (``bridges.claude_live``)."""
     fixed, hooks, _, journaled = shape
     return found.shape[:2] == (fixed, hooks) and found.shape[3] == journaled and found.at_work()
+
+
+def _slot_closed(target: ClaudeAgentOptions) -> str | None:
+    """Why ``target`` has no skills slot for the run's skills, or ``None``: its ``tools`` (the
+    built-ins Claude Code offers; ``None`` or a preset: every one) leave out
+    :data:`SKILLS_SLOT`, or its ``disallowed_tools`` name it. Claude Code then lists no skill
+    and loads none: the run's would reach nobody, and nothing would say so."""
+    tools = target.tools
+    if isinstance(tools, list) and SKILLS_SLOT not in tools:
+        offered = ", ".join(tools) or "none"
+        return (
+            f"the options' tools ({offered}) leave out {SKILLS_SLOT!r}, Claude Code's skills "
+            f"slot: the run's skills would never reach Claude; add {SKILLS_SLOT!r} to tools, "
+            "or give the agent no skills"
+        )
+    if SKILLS_SLOT in (target.disallowed_tools or ()):
+        return (
+            f"the options' disallowed_tools name {SKILLS_SLOT!r}, Claude Code's skills slot: "
+            "the run's skills would never reach Claude; allow it, or give the agent no skills"
+        )
+    return None
+
+
+def _on(target: ClaudeAgentOptions) -> ClaudeAgentOptions:
+    """``target`` with its skills on (``skills="all"``: the SDK allows ``Skill``) and the
+    settings it reads as without: the SDK turning skills on narrows ``setting_sources`` left
+    unset (every source the CLI has: user, project and local) to user and project, so a rule
+    of the project's ``.claude/settings.local.json`` — a ``deny`` among them — would stop
+    applying once the run has skills. Sources the options name are theirs."""
+    from claude_agent_sdk.types import SettingSource
+
+    sources = target.setting_sources
+    every = list(get_args(SettingSource)) if sources is None else sources
+    return dataclasses.replace(target, skills="all", setting_sources=every)
+
+
+async def _written(target: Any, *, conversation: bool) -> tuple[Any, list[Path]]:
+    """``target`` with its skills plugins written for the query (``skills.for_query``), the
+    run's skills named where the options name skills (:func:`_naming_the_runs`); and the
+    folders the query lets go of when it ends."""
+    given = [p for p in target.plugins if isinstance(p, skills.ClaudeSkills)]
+    plugins, written = await skills.for_query(target.plugins, conversation=conversation)
+    target = dataclasses.replace(target, plugins=plugins) if written else target
+    return _naming_the_runs(target, given), written
+
+
+def _naming_the_runs(
+    target: ClaudeAgentOptions, given: Sequence[skills.ClaudeSkills]
+) -> ClaudeAgentOptions:
+    """Options that name the skills Claude may use (``skills=[...]``; ``[]``: none of its own)
+    with the run's named too (``trellis:<name>``, each skill the ``given`` plugins were just
+    written with): Claude Code hides a skill its options do not name, so the run's would be
+    listed nowhere and refused by ``Skill``. Options that name none (``"all"``) list them."""
+    named = target.skills
+    if not isinstance(named, list) or not given:
+        return target
+    runs = [f"{skills.PLUGIN}:{name}" for plugin in given for name in plugin.skills.in_slot_now()]
+    return dataclasses.replace(target, skills=[*named, *(n for n in runs if n not in named)])
 
 
 def _plugins_of(shape: tuple[Any, ...]) -> Any:

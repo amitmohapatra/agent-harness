@@ -448,3 +448,95 @@ async def test_a_turn_of_claudes_own_calls_is_not_said_to_have_none(
     assert [d.status for d in done] == [RunStatus.SUCCESS, RunStatus.SUCCESS]
     assert results_of(endpoint.requests[-1])  # the Bash call ran, in Claude's own history
     assert [line for line in notes[-1].splitlines() if "no tool calls" in line] == []
+
+
+# --------------------------------------------------------------------------- skills
+def listed_skills(body: dict[str, Any]) -> list[str]:
+    """The skills Claude Code lists to its model in a request ("The following skills are
+    available ..."), by name."""
+    text = "\n".join(t for m in body.get("messages") or () for t in texts(m))
+    text += "\n".join(system_text(body))
+    at = text.find("The following skills are available")
+    return re.findall(r"^- ([\w:.-]+):", text[at:], flags=re.MULTILINE) if at >= 0 else []
+
+
+def skill_store() -> Any:
+    """The run's skills: ``sql-review``, and ``gone``, pinned but no longer loadable."""
+    from tests.support.skills import SkillStore
+    from trellis.skills import combine
+
+    store = SkillStore()
+    store.put("sql-review", "Check every JOIN.", description="Reviews SQL.")
+    store.put("gone", "x", description="Deleted once pinned.")
+    original = store.load
+
+    async def load(name: str, version: str, scope: Any) -> Any:
+        if name == "gone":
+            raise LookupError("deleted")
+        return await original(name, version, scope)
+
+    store.load = load  # type: ignore[method-assign]
+    return combine(store)
+
+
+@pytest.mark.parametrize("named", [["dataviz"], []], ids=["one-of-its-own", "none-of-its-own"])
+async def test_options_that_name_claudes_skills_list_and_load_the_runs_too(
+    harness: Harness, monkeypatch: pytest.MonkeyPatch, tmp_path: Path, named: list[str]
+) -> None:
+    """Claude Code hides a skill its options do not name (``skills=[...]``; ``[]``: none of its
+    own). The run's are named too, each query: listed and loaded, a pinned one that cannot be
+    read left out; Claude Code's own skills stay as the options say (its bundled ``init``
+    unlisted). Once ``[]`` was turned into ``"all"`` (every skill of Claude Code's own back)
+    and a named list hid the run's."""
+    with isolated(monkeypatch, tmp_path), ClaudeEndpoint() as endpoint:
+        endpoint.plan = [("Skill", {"skill": "trellis:sql-review"})]
+        cwd = tmp_path / "work"
+        cwd.mkdir()
+        target = ClaudeAgentOptions(
+            model=MODEL, system_prompt=SYSTEM, tools=["Skill"], max_turns=4, cwd=cwd,
+            env=endpoint.env(tmp_path / "config"), skills=named, cli_path=CLAUDE_BIN,
+        )  # fmt: skip
+        done = await harness.wrap(target, id="named", skills=skill_store()).run("go", user="ada")
+        assert done.status is RunStatus.SUCCESS, done.error
+        listed = listed_skills(endpoint.requests[0])
+        assert "trellis:sql-review" in listed and "trellis:gone" not in listed, listed
+        assert ("dataviz" in listed) == bool(named) and "init" not in listed, listed
+        assert "Check every JOIN." in json.dumps(endpoint.requests[-1]["messages"])
+
+
+async def test_a_deny_rule_of_the_projects_local_settings_holds_once_the_run_has_skills(
+    harness: Harness, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """The settings Claude Code reads are its own once the run has skills: the SDK turning
+    skills on (``skills="all"``) narrows ``setting_sources`` left unset to user and project, so
+    the project's ``.claude/settings.local.json`` — its ``deny`` of ``Write`` — once stopped
+    applying in a run given skills. Alone and wrapped with skills, ``Write`` is not offered."""
+
+    def project_denying_write(name: str) -> Path:
+        cwd = tmp_path / name
+        (cwd / ".claude").mkdir(parents=True)
+        local = {"permissions": {"deny": ["Write"]}}
+        (cwd / ".claude" / "settings.local.json").write_text(json.dumps(local))
+        return cwd
+
+    offered: dict[str, list[str]] = {}
+    with isolated(monkeypatch, tmp_path):
+        for kind in ("alone", "wrapped"):
+            with ClaudeEndpoint() as endpoint:
+                target = ClaudeAgentOptions(
+                    model=MODEL, system_prompt=SYSTEM, tools=["Skill", "Write", "Read"],
+                    max_turns=2, cwd=project_denying_write(kind),
+                    env=endpoint.env(tmp_path / f"config-{kind}"), cli_path=CLAUDE_BIN,
+                )  # fmt: skip
+                if kind == "alone":
+                    async with ClaudeSDKClient(options=target) as client:
+                        await client.query("hello")
+                        async for _ in client.receive_response():
+                            pass
+                else:
+                    agent = harness.wrap(target, id="local", skills=skill_store())
+                    done = await agent.run("hello", user="ada")
+                    assert done.status is RunStatus.SUCCESS, done.error
+                tools = endpoint.requests[0].get("tools") or []
+                offered[kind] = sorted(t["name"] for t in tools if t["name"] in {"Read", "Write"})
+    assert offered == {"alone": ["Read"], "wrapped": ["Read"]}, offered
