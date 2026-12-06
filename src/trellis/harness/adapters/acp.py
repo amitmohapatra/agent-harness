@@ -423,6 +423,10 @@ class Profile:
     #: a folder of its own the run's journal does not hold and ``query_result`` does not
     #: reach, so the harness keeps one that long first (``convert.mcp.Tools.most``)
     results: int | None = None
+    #: the most characters of a skill's description it lists, where it lists a skill's
+    #: ``when_to_use`` whole: a longer description is written with its rest there
+    #: (``skills.Chosen.skill_md``), so its model reads all of it
+    described: int | None = None
 
 
 def _kimi_routed(env: dict[str, str], runtime: Runtime, model: str | None) -> None:
@@ -759,6 +763,10 @@ UNASKED: Final = (
 #: its home (``tool-results``) and the model reads 4,096 + 1,024 characters of it (its
 #: ``ToolResultTruncationService``; only its own ``Read`` is exempt), not a setting.
 KIMI_RESULT_CHARS: Final = 50_000
+#: The most characters of a skill's description Kimi Code lists (``LISTING_DESC_MAX``, the rest
+#: cut to ``...``), where it lists a skill's ``when_to_use`` front matter whole (``When to
+#: use:``) and Claude Code and Deep Agents list a description of up to 1,024 characters.
+KIMI_DESCRIBED: Final = 250
 
 KIMI: Final = Profile(
     name="kimi-code",
@@ -777,6 +785,7 @@ KIMI: Final = Profile(
     label=KIMI_CODE,
     connects=True,
     results=KIMI_RESULT_CHARS,
+    described=KIMI_DESCRIBED,
     # its Glob: without it, Kimi Code downloads it from its own CDN at the first Glob, or fails
     needs={"rg": "ripgrep (apt-get install -y ripgrep, or brew install ripgrep)"},
 )
@@ -1483,6 +1492,11 @@ async def _harness_server(server: Any, relay: ACPSession) -> AsyncIterator[Any]:
         relay.reached = served.reached
         headers = [HttpHeader(name=k, value=v) for k, v in served.headers.items()]
         yield HttpMcpServer(type="http", name=SERVER, url=served.url, headers=headers)
+
+
+def _described(profile: Profile | None) -> int | None:
+    """The most characters of a skill's description ``profile``'s agent lists, if it says."""
+    return profile.described if profile is not None else None
 
 
 def _cut(tools: Any, profile: Profile | None) -> Any:
@@ -2325,7 +2339,8 @@ class RunHome:
         a home, so an environment, that changed. Any other: a home of the run's own."""
         given = skills_of(target, runtime)
         if target.sandbox is None and given is not None and shared.converses(runtime):
-            return cls(target, runtime, await harness_skills.plugin_files(given))
+            files = await harness_skills.plugin_files(given, _described(target.profile))
+            return cls(target, runtime, files)
         return cls(target, runtime) if target.sandbox is not None or given is not None else None
 
     @staticmethod
@@ -2390,7 +2405,7 @@ class RunHome:
             return
         folder = self.agent_home / "skills"
         shutil.rmtree(folder, ignore_errors=True)  # an earlier attempt's
-        await harness_skills.write_plugin(given, self.agent_home)
+        await harness_skills.write_plugin(given, self.agent_home, _described(self.target.profile))
         self._own_skills()
 
     def _of_skills(self, root: Path) -> None:

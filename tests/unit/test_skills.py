@@ -924,3 +924,25 @@ async def test_a_set_of_skills_let_go_of_while_written_and_not_held_again_is_rem
     assert given == {"type": "local", "path": str(root)}
     module.removed([root])
     assert not root.exists()
+
+
+def test_a_description_past_what_an_agent_lists_is_parted_at_a_space_counted_as_it_counts() -> None:
+    """``parted``: as much of a description as an agent lists (Kimi's 250 characters, counted
+    in UTF-16 units), cut at its last space, and the rest; at a character where there is no
+    space (Chinese); whole when it fits."""
+    assert module.parted("ab cd", 5) == ("ab cd", "")
+    assert module.parted("ab cd ef", 5) == ("ab cd", "ef")
+    assert module.parted("abc  def\nghi", 6) == ("abc", "def ghi")
+    assert module.parted("ab  \n cd", 5) == ("ab cd", "")  # over raw, within once on a line
+    assert module.parted("对账" * 10, 5) == ("对账对账对", "账" + "对账" * 7)
+    head, rest = module.parted("😀" * 4, 5)  # two units each: two fit
+    assert (head, rest) == ("😀" * 2, "😀" * 2)
+
+
+def test_a_skill_md_carries_the_rest_of_a_long_description_as_its_when_to_use() -> None:
+    import yaml
+
+    chosen = module.Chosen("ledger", "one two three four", "1", "store", "user")
+    assert "when_to_use" not in chosen.skill_md() and "when_to_use" not in chosen.skill_md(100)
+    front = yaml.safe_load(chosen.skill_md(9).strip().strip("-"))
+    assert front == {"name": "ledger", "description": "one two", "when_to_use": "three four"}

@@ -167,7 +167,9 @@ The run's user decides only the actions taken in their name; the rest is the dep
   pinned (and your Kimi home it links), shared by the turns that pin the same skills and kept while
   a process that reads it lives, so that process is kept as any conversation's is (skills edited
   since start a new one); a run with no `thread` in a home of the run's own; Kimi lists them to its model and loads one
-  with its `Skill` tool. Your Kimi configuration and login (`config.toml`, `credentials`), your
+  with its `Skill` tool. Kimi lists at most 250 characters of a description and a skill's
+  `when_to_use` whole, so the rest of a longer description is written as its `when_to_use`
+  (cut at a space): Kimi's model reads every word of it. Your Kimi configuration and login (`config.toml`, `credentials`), your
   instructions for every session (`AGENTS.md`) and your plugins are linked into that home, and
   so are its sessions, which stay in your Kimi home: the conversation's next turn resumes the
   session this run ends in. Your own skills of that home (`skills/`) are linked beside the

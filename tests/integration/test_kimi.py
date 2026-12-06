@@ -1749,6 +1749,46 @@ async def test_kimi_reads_the_runs_skills(
     assert "sql-review" in sent and "Reviews SQL queries for joins." in sent
 
 
+def texts(value: Any) -> list[str]:
+    """Every string in a request's JSON, wherever it is (the system prompt, a message)."""
+    if isinstance(value, str):
+        return [value]
+    if isinstance(value, dict):
+        return [t for v in value.values() for t in texts(v)]
+    if isinstance(value, list):
+        return [t for v in value for t in texts(v)]
+    return []
+
+
+async def test_kimi_is_told_a_long_skill_description_whole_in_its_own_when_to_use(
+    harness: Harness, endpoint: PlannedEndpoint, tmp_path: Path
+) -> None:
+    """Kimi Code lists at most 250 characters of a skill's description (``LISTING_DESC_MAX``:
+    the rest cut to ``...``) and its ``when_to_use`` whole (``When to use:``), where Claude
+    Code and Deep Agents list a description of up to 1,024 characters whole: the rest of a
+    longer one is written as its ``when_to_use`` (``Profile.described``), so Kimi's model
+    reads every word of it, in Kimi's own listing, as the others' read it."""
+    from tests.support.skills import SkillStore
+    from trellis.harness.adapters.acp import KIMI
+    from trellis.skills import combine
+
+    words = " ".join(f"rule{n} applies to ledger reconciliation" for n in range(20))
+    assert KIMI.described is not None and len(words) > 2 * KIMI.described
+    store = SkillStore()
+    store.put("ledger-reconcile", "Match every line.", description=words)
+    target = kimi_target(endpoint, tmp_path)
+    done = await harness.wrap(target, id="kimi-long-skill", skills=combine(store)).run(
+        "reconcile", user="ada"
+    )
+    assert done.status is RunStatus.SUCCESS, done.error
+    lines = [n for t in texts(endpoint.requests[0]) for n in t.splitlines()]
+    at = lines.index(next(n for n in lines if n.startswith("- ledger-reconcile: ")))
+    head = lines[at].removeprefix("- ledger-reconcile: ")
+    rest = lines[at + 1].removeprefix("  When to use: ")
+    assert lines[at + 1].startswith("  When to use: ") and len(head) <= KIMI.described
+    assert not head.endswith("...") and f"{head} {rest}" == words
+
+
 async def test_kimis_own_skills_and_instructions_stay_beside_the_runs_skills(
     harness: Harness, endpoint: PlannedEndpoint, tmp_path: Path
 ) -> None:

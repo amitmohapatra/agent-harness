@@ -76,7 +76,9 @@ more. A team's own budget stays: the variable in the options' `env` or the proce
 environment, or `skillListingBudgetFraction` in the options' `settings`. A fraction in a
 settings file Claude Code reads itself (the project's, the user's) does not, as the variable
 outranks it; give it in the options' `settings` instead. Kimi Code lists every
-one with what it is for, some 211,000 characters at 2,000 and 428,000 (about 110,000 tokens)
+one with what it is for (at most 250 characters of a description, and a skill's `when_to_use`
+whole: the harness writes the rest of a longer description there, so Kimi's model reads all of
+it, as Claude Code's and Deep Agents' read a description of up to 1,024 characters), some 211,000 characters at 2,000 and 428,000 (about 110,000 tokens)
 at 5,000, and scored as with the harness's split at 300 (52 and 54 of 57 cases). Either loads
 any of them with its `Skill` tool, the last one too. A Deep Agent built with `deep_agent()`
 lists every one too: its route serves each skill, Deep Agents' skills middleware lists each

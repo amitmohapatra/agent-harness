@@ -261,10 +261,34 @@ class Chosen:
     def of_record(cls, data: Mapping[str, Any]) -> Chosen:
         return cls(**data)
 
-    @property
-    def skill_md(self) -> str:
-        """The front matter of its ``SKILL.md`` (the description a JSON string, valid YAML)."""
-        return f"---\nname: {self.name}\ndescription: {json.dumps(self.description)}\n---\n"
+    def skill_md(self, listed: int | None = None) -> str:
+        """The front matter of its ``SKILL.md`` (the description a JSON string, valid YAML). For
+        an agent that lists at most ``listed`` characters of a description and a skill's
+        ``when_to_use`` whole (Kimi Code: ``Profile.described``), a longer description is
+        written as its first ``listed`` characters, cut at a space, and the rest as its
+        ``when_to_use``: the agent's model reads all of it, as Claude Code's and Deep Agents'
+        read a description of up to :data:`MAX_DESCRIPTION` characters."""
+        head, rest = parted(self.description, listed) if listed else (self.description, "")
+        when = f"when_to_use: {json.dumps(rest)}\n" if rest else ""
+        return f"---\nname: {self.name}\ndescription: {json.dumps(head)}\n{when}---\n"
+
+
+def parted(text: str, most: int) -> tuple[str, str]:
+    """``text`` as its first part of at most ``most`` characters, as a JavaScript agent counts
+    them (UTF-16 code units: a character past the Basic Multilingual Plane is two), cut at the
+    last space where there is one (a text of no spaces, Chinese, at a character), and the rest;
+    ``(text, "")`` when it fits, read on one line as a listing shows it."""
+    line = " ".join(text.split())
+    if len(line.encode("utf-16-le", "surrogatepass")) // 2 <= most:
+        return line, ""
+    size = cut = 0
+    for cut, char in enumerate(line):  # noqa: B007 - where the loop stops is the cut
+        size += 2 if ord(char) > 0xFFFF else 1
+        if size > most:
+            break
+    space = line.rfind(" ", 0, cut + 1)
+    cut = space if space > 0 else cut
+    return line[:cut].rstrip(), line[cut:].strip()
 
 
 def capped(text: str, most: int, *, between: str = "\n\n") -> str:
@@ -610,10 +634,13 @@ class SkillSet:
             raise self._gone(chosen, exc, path) from exc
         return capped(text, MAX_FILE)
 
-    async def full_text(self, name: str, scope: Scope | None = None) -> str:
-        """``SKILL.md`` as a framework reads it: its front matter, then its body."""
+    async def full_text(
+        self, name: str, scope: Scope | None = None, listed: int | None = None
+    ) -> str:
+        """``SKILL.md`` as a framework reads it: its front matter (for an agent that lists
+        ``listed`` characters of a description: :meth:`Chosen.skill_md`), then its body."""
         chosen, _ = await self._chosen(name, scope)
-        return f"{chosen.skill_md}\n{(await self.document(name, scope)).body}\n"
+        return f"{chosen.skill_md(listed)}\n{(await self.document(name, scope)).body}\n"
 
     async def _chosen(self, name: str, scope: Scope | None) -> tuple[Chosen, Scope]:
         runtime = current()
@@ -904,23 +931,25 @@ class ClaudeSkills(dict[str, str]):
         self.skills = skills
 
 
-async def write_plugin(skills: SkillSet, root: Path) -> None:
+async def write_plugin(skills: SkillSet, root: Path, listed: int | None = None) -> None:
     """``skills`` of the run, as its slot lists them (:meth:`SkillSet.in_slot`), as a Claude
     plugin at ``root`` (:func:`plugin_files`)."""
-    files = await plugin_files(skills)
+    files = await plugin_files(skills, listed)
     await asyncio.to_thread(write_files, root, files)
 
 
-async def plugin_files(skills: SkillSet) -> dict[str, str]:
+async def plugin_files(skills: SkillSet, listed: int | None = None) -> dict[str, str]:
     """``skills`` of the run, as its slot lists them (:meth:`SkillSet.in_slot`), as the files
     of a Claude plugin, by path: ``.claude-plugin/plugin.json`` and ``skills/<name>/SKILL.md``
-    with its files. A skill that cannot be read is left out (said as a warning)."""
+    with its files (for an agent that lists ``listed`` characters of a description, its front
+    matter as :meth:`Chosen.skill_md` writes it). A skill that cannot be read is left out
+    (said as a warning)."""
     pinned = await skills.in_slot()
     manifest = {"name": PLUGIN, "description": "Skills served by Trellis", "version": "1.0.0"}
     written = {".claude-plugin/plugin.json": json.dumps(manifest)}
     for name in pinned:
         try:
-            files = {SKILL_MD: await skills.full_text(name)}
+            files = {SKILL_MD: await skills.full_text(name, listed=listed)}
             for path in (await skills.document(name)).files:
                 files[path] = await skills.read_file(name, path)
         except ToolError:
