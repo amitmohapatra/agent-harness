@@ -135,7 +135,9 @@ graph = create_deep_agent(
     model=model,
     tools=tools,
     middleware=middleware(max_steps=20),
-    subagents=[{**GENERAL_PURPOSE_SUBAGENT, "model": model, "middleware": middleware(max_steps=20)}],
+    subagents=[
+        {**GENERAL_PURPOSE_SUBAGENT, "model": model, "middleware": middleware(max_steps=20)}
+    ],
 )
 ```
 
