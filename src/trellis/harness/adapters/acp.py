@@ -2287,7 +2287,8 @@ SANDBOXED_ENV: Final = ("PATH", "LANG", "LC_ALL", "TZ")
 #: stream: its reads are not in the sandbox.
 READS_NOT_ISOLATED: Final = (
     "the agent's shell commands and file writes run in the run's sandbox, but its own file "
-    "reads and searches (Kimi's Read, Glob, Grep) read this machine's files: reads are not "
+    "reads and searches look on this machine (Kimi's Read finds a file there first and reads "
+    "text that is not UTF-8 there; Glob, Grep and ReadMediaFile read there): reads are not "
     "isolated (run the harness itself in a container to isolate them)"
 )
 #: How a sandbox with no workspace of the isolation layer's makes the folder the agent works in
@@ -2481,8 +2482,9 @@ class Sandboxed:
     run's own, kept across attempts, deleted at the run's end).
 
     Its reads are not isolated: Kimi Code reads and searches the host's files itself
-    (``Read`` looks a file up on the host first, so it does not find one only the sandbox has;
-    ``Glob`` and ``Grep`` never ask the client).
+    (``Read`` looks a file up on the host first, so it does not find one only the sandbox has,
+    and reads text that is not UTF-8 there: Kimi Code's ACP file system gives the client its
+    UTF-8 text reads and writes alone; ``Glob`` and ``Grep`` never ask the client).
     What the harness can do it does: the agent's process gets a home and a working directory of
     the run's own, both empty, and an environment of :data:`SANDBOXED_ENV` and the agent's own
     ``env`` only (:class:`RunHome`) — and each run says that its reads are not isolated

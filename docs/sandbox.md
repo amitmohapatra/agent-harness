@@ -13,7 +13,7 @@ sandbox behind every way:
 | Deep Agents (your own graph) | `create_deep_agent(model, **sandbox().deep_agent())`: the same, as its `backend=` |
 | plain function, LangGraph | `sandbox().tools()`: three tools — run a shell command, read a file, write a file — `await agent.tools.use(sandbox().tools())` |
 | OpenAI Agents SDK, Claude Agent SDK | their own sandbox ([below](#native-sandboxes-theirs-or-ours)); `sandbox().tools()` only where every command must be the harness's (governed by the catalog, journaled) |
-| Kimi Code | `kimi(sandbox=sandbox())`: Kimi's `Bash` and file writes go to the run's sandbox through ACP's terminal and file capabilities. Its reads are **not** isolated: Kimi's `Read`, `Glob` and `Grep` read the host ([frameworks/kimi.md](frameworks/kimi.md#native-or-ours-sandbox-skills-hooks)) |
+| Kimi Code | `kimi(sandbox=sandbox())`: Kimi's `Bash` and file writes go to the run's sandbox through ACP's terminal and file capabilities. Its reads are **not** isolated: Kimi's `Read` finds a file on the host first (and reads text that is not UTF-8 there), its `Glob`, `Grep` and `ReadMediaFile` read the host ([frameworks/kimi.md](frameworks/kimi.md#native-or-ours-sandbox-skills-hooks)) |
 
 Every call is a harness tool call, so it is governed, journaled, recorded, redacted and bounded
 like any other. You choose only where sandboxes come from (Docker, or a provider object) and, if
@@ -262,7 +262,7 @@ Kept results are bound at `/large_tool_results` (an empty mount point the layer 
 |---|---|
 | `ReAct(backend=sandbox())`, `create_deep_agent(**sandbox().deep_agent())` | yes (`execute` and the file tools) |
 | a function or LangGraph agent with `sandbox().tools()`, any framework given those tools | yes |
-| Kimi Code, `kimi(sandbox=sandbox())` | its `Bash` and file writes: yes (its working folder is the sandbox's working directory); its own reads are not isolated (they look files up on the host) |
+| Kimi Code, `kimi(sandbox=sandbox())` | its `Bash` and file writes: yes (its working folder is the sandbox's working directory); its own reads are not isolated (they look on the host) |
 | Claude Agent SDK's own `Bash` (its `SandboxSettings`) | no: the CLI's own sandbox on the machine it runs on; give it `sandbox().tools()` for commands the layer runs |
 | OpenAI Agents SDK's `SandboxAgent` and its clients | no: the SDK's own sandbox (Docker, Unix-local, hosted); give it a hosted or Docker client, or `sandbox().tools()` |
 | Deep Agents with a backend of its own (`LocalShellBackend`) | no: the library's own shell on the host, run as it is (announced and recorded); `TRELLIS_HOST_EXECUTION=deny` switches it off; `sandbox()` isolates it |
@@ -384,8 +384,9 @@ Kimi run writes in its sandbox instead, and is told the same: the folder it work
 sandbox's working directory (a workspace of the isolation layer's takes that path; in another
 sandbox, a plain `DockerSandbox` among them, the path is a link to the directory its commands
 start in), whose `outputs/` is given to the user when the run succeeds, whichever of Kimi's
-tools wrote it. Kimi's own `Read` checks a file on this machine before it reads it from the
-sandbox, so it does not find one only the sandbox has (Kimi's model reads it with `Bash`).
+tools wrote it. Kimi's own `Read` finds a file on this machine before it reads it from the
+sandbox (text that is not UTF-8 it reads on this machine), so it does not find one only the
+sandbox has (Kimi's model reads it with `Bash`).
 
 An OpenAI `SandboxAgent` works in a sandbox the SDK makes itself (its client's: Docker,
 Unix-local, hosted), and its `outputs/` (in the run config's `cwd`, else the workspace's root) is

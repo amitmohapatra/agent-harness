@@ -156,7 +156,8 @@ The run's user decides only the actions taken in their name; the rest is the dep
   as the service's user, not through the harness's isolation (`TRELLIS_HOST_EXECUTION=deny`
   refuses that). **Its reads are not isolated:** Kimi Code reads and
   searches the host's files itself (`Read` looks a file up on the host first, so it does not
-  find one only the sandbox has, which its model reads with `Bash`; `Glob`, `Grep` and
+  find one only the sandbox has, which its model reads with `Bash`, and reads text that is not
+  UTF-8 on the host; `Glob`, `Grep` and
   `ReadMediaFile` never ask the client), and ACP cannot turn those tools off. What the
   harness can do it does: Kimi is configured to ask about `Glob`, `Grep` and `ReadMediaFile`,
   and one whose path is outside the run's folders (its working folder, `reads`, its skills) is
