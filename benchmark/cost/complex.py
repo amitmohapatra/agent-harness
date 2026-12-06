@@ -73,7 +73,7 @@ from benchmark.cost import retail as r
 from benchmark.cost import run as runner
 from trellis import Harness, Hooks, current
 from trellis.contracts import RunStatus, ToolCall, ToolOutcome
-from trellis.harness import figures
+from trellis.harness import figures, middleware, pipeline
 
 Call = tuple[str, dict[str, Any]]
 
@@ -4158,6 +4158,39 @@ class _Warnings:
 #: The most of a failed call's error a turn's record keeps.
 ERROR_CHARS: Final = 500
 
+#: How LangGraph's own recursion limit fails a run (``GraphRecursionError``): the step limit of
+#: the ``graph`` arm, a graph built by hand with no harness middleware to answer at it.
+RECURSION_LIMITED: Final = "Recursion limit of "
+#: The OpenAI SDK's own error for a reply its output limit cut before any text, call or
+#: refusal (``ModelBehaviorError``, on chat completions).
+OPENAI_CUT: Final = "finish_reason='length'"
+#: How a LangChain arm's run stops at its step limit when its model, asked to answer, does not
+#: (``middleware.STEP_STOPPED``, whatever the limit).
+STEP_STOPPED: Final = re.compile(
+    re.escape(middleware.STEP_STOPPED).replace(re.escape("{limit}"), r"\d+")
+)
+
+
+def limits_hit(error: str | None, warnings: Sequence[Mapping[str, Any]]) -> list[str]:
+    """The limits a turn's run reached, said alike for every arm (each given the same step
+    limit and reply limit in its own slot, :func:`target_of`): ``"steps"`` — its step limit
+    (a ``step_limit`` warning: the harness's on a LangChain agent that answered at it, Claude
+    Code's and the OpenAI SDK's ``max_turns``, Kimi's steps per turn; a LangChain agent that
+    did not answer, ``middleware.STEP_STOPPED``; LangGraph's recursion limit, which fails a
+    graph built by hand); ``"output"`` — a reply reached its output limit (LangChain's
+    ``output_limit`` warning, or ``middleware.CUT_STOPPED`` when it did not answer; a run that
+    ended with no answer for it, ``pipeline.UNANSWERED_CUT``; the OpenAI SDK's own error for a
+    reply cut before any text). A reply cut with text in it is said by the LangChain arms
+    alone: the OpenAI SDK keeps no finish reason, and Claude's and Kimi's runs end with what
+    they said."""
+    codes = {w.get("code") for w in warnings}
+    said = error or ""
+    steps = "step_limit" in codes or RECURSION_LIMITED in said or bool(STEP_STOPPED.search(said))
+    output = "output_limit" in codes or any(
+        cut in said for cut in (middleware.CUT_STOPPED, pipeline.UNANSWERED_CUT, OPENAI_CUT)
+    )
+    return [name for name, hit in (("steps", steps), ("output", output)) if hit]
+
 
 #: The words of an option that confirms (a schedule's "Confirm"), as a user picks it.
 CONFIRMS: Final = ("confirm", "yes", "approve", "allow", "ok", "create", "set up")
@@ -5054,6 +5087,8 @@ async def run_case(
                 # every warning the turn's run gave once its hooks started (the figure
                 # check's, ...), and memory's context calls themselves (asked before that)
                 "warnings": trace.warnings.get(run_id or "", []),
+                # the step limit or reply limit it reached, alike on every arm
+                "limits": limits_hit(error, trace.warnings.get(run_id or "", [])),
                 "memory_calls": MEMORY_CALLS.get(run_id or "", []),
                 # the framework's own tools the run used (its WebSearch, its Bash)
                 "native": sorted(trace.used.get(run_id or "", set()) - {c["tool"] for c in calls}),
@@ -5175,6 +5210,11 @@ def summary(rows: Sequence[dict[str, Any]]) -> dict[str, Any]:
             # computed where the case states no figure to check it by: counted neither way
             "unverified": sum(bool(t["score"].get("unverified")) for t in scored),
             "not_success": sum(t["status"] != "SUCCESS" for c in sel for t in c["turns"]),
+            # turns whose run reached its step limit, or a reply its output limit
+            "at_step_limit": sum("steps" in t.get("limits", ()) for c in sel for t in c["turns"]),
+            "at_output_limit": sum(
+                "output" in t.get("limits", ()) for c in sel for t in c["turns"]
+            ),
             # the harness's own checks (how a run ended, what the model was sent)
             "checks": sum(len(t.get("checks", [])) for c in sel for t in c["turns"]),
             "checks_failed": sum(
@@ -5213,8 +5253,8 @@ def markdown(report: dict[str, Any]) -> str:
         + (f" (cap ${report['max_usd']})" if report["max_usd"] else "")
         + (f" — STOPPED: {report['stopped']}" if report.get("stopped") else ""),
         "",
-        "| group | cases | scored turns | strict correct | judge-only | unverified | not success | harness checks failed |",
-        "|---|---|---|---|---|---|---|---|",
+        "| group | cases | scored turns | strict correct | judge-only | unverified | not success | at step limit | at output limit | harness checks failed |",
+        "|---|---|---|---|---|---|---|---|---|---|",
     ]
     groups = (
         [("all", s["all"])]
@@ -5225,6 +5265,7 @@ def markdown(report: dict[str, Any]) -> str:
         lines.append(
             f"| {name} | {c['cases']} | {c['scored_turns']} | {stats.shown(c['strict'], 2)} | {c['judge_only']} "
             f"| {c.get('unverified', 0)} | {c['not_success']} "
+            f"| {c.get('at_step_limit', 0)} | {c.get('at_output_limit', 0)} "
             f"| {c.get('checks_failed', 0)} of {c.get('checks', 0)} |"
         )
     return "\n".join(lines) + "\n"

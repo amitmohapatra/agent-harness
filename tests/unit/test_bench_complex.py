@@ -7,13 +7,16 @@ spend cap, the re-run of failures and the judge packets and report."""
 from __future__ import annotations
 
 import argparse
+import asyncio
 import collections
+import contextlib
 import csv
 import io
 import json
 import math
 import re
 import statistics
+from collections.abc import AsyncIterator, Callable
 from datetime import date, datetime, timedelta
 from pathlib import Path
 from typing import Any
@@ -232,6 +235,13 @@ async def test_a_scripted_run_scores_and_keeps_every_request(tmp_path: Path, off
     rows = [json.loads(x) for x in out.with_suffix(".jsonl").read_text().splitlines()]
     assert len(rows) == 7 and report["summary"]["all"]["strict"]["mean"] == 1.0
     assert out.with_suffix(".md").read_text().startswith("# complex: scripted")
+    # no turn reached its step limit or a reply its output limit, and the report says so
+    assert all(t["limits"] == [] for x in rows for t in x["turns"])
+    assert "| at step limit | at output limit |" in out.with_suffix(".md").read_text()
+    assert (
+        report["summary"]["all"]["at_step_limit"],
+        report["summary"]["all"]["at_output_limit"],
+    ) == (0, 0)
     by = {x["case"]: x for x in rows}
     assert [c["status"] for c in by["edge-03"]["turns"][0]["calls"]] == ["error"]
     fresh = by["freshness-03"]["turns"][1]
@@ -251,6 +261,45 @@ async def test_a_scripted_run_scores_and_keeps_every_request(tmp_path: Path, off
     # cross-chat: the other thread's request holds nothing of the first
     other = next(q for q in asked if q["case"] == "explain-07" and q["turn"] == 1)
     assert [m["role"] for m in other["messages"]] == ["system", "user"]
+
+
+@pytest.mark.parametrize("adapter", ["react", "langgraph", "deepagents", "graph"])
+async def test_a_turn_that_reached_its_step_limit_says_so_alike_on_every_arm(
+    tmp_path: Path, offline: None, adapter: str
+) -> None:
+    """One step for a question of two: a ``ReAct``, ``create_agent`` or Deep Agents run stops
+    at the harness's step limit (its model, asked to answer then, calls a tool again), a graph
+    built by hand at LangGraph's own recursion limit; each turn's record says ``steps``, and the
+    report counts it (the OpenAI, Claude and Kimi arms say a ``step_limit`` warning:
+    ``test_the_openai_arms_limits_are_said_as_every_arms``, the matrix's F70)."""
+    out = tmp_path / "cx"
+    report = await cx.bench(
+        _args(out, cases="multihop-01", adapter=adapter, max_steps=1), progress=lambda _: None
+    )
+    rows = [json.loads(x) for x in out.with_suffix(".jsonl").read_text().splitlines()]
+    assert [t["limits"] for t in rows[0]["turns"]] == [["steps"]], rows[0]["turns"]
+    assert report["summary"]["all"]["at_step_limit"] == 1
+    assert report["summary"]["all"]["at_output_limit"] == 0
+
+
+def test_a_reply_cut_at_its_output_limit_is_said_as_the_harness_and_the_sdks_say_it() -> None:
+    """``output``: LangChain's ``output_limit`` warning (an answer cut, or one asked again that
+    came), its stop when it did not come, a run that ended with no answer for it — each in the
+    harness's own words — and the OpenAI SDK's error (its run's error read from the run:
+    ``test_the_openai_arms_limits_are_said_as_every_arms``). Either limit, or both, or none."""
+    from trellis.harness import middleware, pipeline
+
+    assert cx.limits_hit(None, [{"code": "output_limit", "message": middleware.ANSWER_CUT}]) == [
+        "output"
+    ]
+    assert cx.limits_hit(middleware.CUT_STOPPED, []) == ["output"]
+    assert cx.limits_hit(f"the run ended with no answer: {pipeline.UNANSWERED_CUT}", []) == [
+        "output"
+    ]
+    stopped = middleware.STEP_STOPPED.format(limit=12)
+    assert cx.limits_hit(stopped, [{"code": "output_limit"}]) == ["steps", "output"]
+    assert cx.limits_hit("stopped: the step limit (twelve) was reached", []) == []
+    assert cx.limits_hit(None, [{"code": "budget"}, {"code": "stalled"}]) == []
 
 
 async def test_runs_puts_the_environments_run_store_under_the_run(
@@ -518,14 +567,13 @@ def test_the_openai_agent_may_reply_as_long_as_the_langchain_adapters_model(
     assert agent.model_settings.max_tokens is None
 
 
-async def test_the_openai_agents_reply_limit_is_sent_on_its_requests(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    """The limit reaches the wire: each chat completions request of the OpenAI arm, run under
-    the harness, carries it as ``max_tokens``."""
-    import asyncio
-    import contextlib
-
+@contextlib.asynccontextmanager
+async def _chat_completions(
+    monkeypatch: pytest.MonkeyPatch, reply: Callable[[dict[str, Any]], dict[str, Any]]
+) -> AsyncIterator[list[dict[str, Any]]]:
+    """A chat completions endpoint in this process, the OpenAI arm's (``LLM_BASE_URL``): the
+    bodies it was sent, each answered with the choice ``reply`` gives for it (its
+    ``finish_reason`` and ``message``)."""
     import uvicorn
     from starlette.applications import Starlette
     from starlette.requests import Request
@@ -536,10 +584,9 @@ async def test_the_openai_agents_reply_limit_is_sent_on_its_requests(
 
     async def chat(request: Request) -> JSONResponse:
         bodies.append(await request.json())
-        message = {"role": "assistant", "content": "hi"}
         return JSONResponse({
             "id": "c1", "object": "chat.completion", "created": 0, "model": "m",
-            "choices": [{"index": 0, "finish_reason": "stop", "message": message}],
+            "choices": [{"index": 0, **reply(bodies[-1])}],
             "usage": {"prompt_tokens": 1, "completion_tokens": 1, "total_tokens": 2},
         })  # fmt: skip
 
@@ -552,16 +599,60 @@ async def test_the_openai_agents_reply_limit_is_sent_on_its_requests(
     port = server.servers[0].sockets[0].getsockname()[1]
     monkeypatch.setenv("LLM_BASE_URL", f"http://127.0.0.1:{port}/v1/")
     monkeypatch.setenv("LLM_API_KEY", "k")
-    monkeypatch.setattr(cx, "reply_limit", lambda model: 4321)
     try:
-        agent, options = cx.target_of("m", "thread", None, 6, adapter="openai", wire=[])
-        async with Harness(config=Settings()) as h:
-            done = await h.wrap(agent, id="oa-limit", **options).run("Say hi.", user="ada")
+        yield bodies
     finally:
         server.should_exit = True
         await task
+
+
+async def test_the_openai_agents_reply_limit_is_sent_on_its_requests(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The limit reaches the wire: each chat completions request of the OpenAI arm, run under
+    the harness, carries it as ``max_tokens``."""
+    said = {"finish_reason": "stop", "message": {"role": "assistant", "content": "hi"}}
+    monkeypatch.setattr(cx, "reply_limit", lambda model: 4321)
+    async with _chat_completions(monkeypatch, lambda body: said) as bodies:
+        agent, options = cx.target_of("m", "thread", None, 6, adapter="openai", wire=[])
+        async with Harness(config=Settings()) as h:
+            done = await h.wrap(agent, id="oa-limit", **options).run("Say hi.", user="ada")
     assert done.status.value == "SUCCESS", done.error
     assert bodies and all(b.get("max_tokens") == 4321 for b in bodies)
+
+
+async def test_the_openai_arms_limits_are_said_as_every_arms(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The OpenAI arm, run as the bench runs it: at its one turn (the SDK's ``max_turns``, the
+    suite's step limit) it says a ``step_limit`` warning, as Claude's and Kimi's limits do, and
+    its turn's record says ``steps``; a reply its output limit cut before any text fails the
+    run with the SDK's own error, which says ``output``."""
+
+    def calling(body: dict[str, Any]) -> dict[str, Any]:
+        call = {"id": f"c{len(body['messages'])}", "type": "function",
+                "function": {"name": "sales_summary", "arguments": "{}"}}  # fmt: skip
+        return {"finish_reason": "tool_calls",
+                "message": {"role": "assistant", "content": None, "tool_calls": [call]}}  # fmt: skip
+
+    async def ran(reply: Callable[[dict[str, Any]], dict[str, Any]]) -> tuple[Any, list[Any]]:
+        """The run's error and its warnings, as the bench runs a turn and reads them."""
+        trace = cx.Trace()
+        async with _chat_completions(monkeypatch, reply):
+            agent, options = cx.target_of("m", "thread", None, 1, adapter="openai", wire=[])
+            async with Harness(config=Settings()) as h:
+                wrapped = h.wrap(agent, id="oa-limits", hooks=[trace], **options)
+                done = await wrapped.run("Top SKU?", user="ada")
+        error = done.error.message if done.error is not None else None
+        return error, trace.warnings.get(done.run_id, [])
+
+    error, warned = await ran(calling)
+    assert "step_limit" in {w["code"] for w in warned}, warned
+    assert cx.limits_hit(error, warned) == ["steps"], (error, warned)
+    cut = {"finish_reason": "length", "message": {"role": "assistant", "content": ""}}
+    error, warned = await ran(lambda body: cut)
+    assert error is not None and cx.OPENAI_CUT in error, error
+    assert cx.limits_hit(error, warned) == ["output"], (error, warned)
 
 
 def test_kimi_is_an_adapter_with_its_instructions_in_its_own_agents_md(

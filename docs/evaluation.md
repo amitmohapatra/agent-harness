@@ -479,6 +479,20 @@ cases; each row says its variant. `python -m benchmark.cost.judge` writes each s
 exact model input, the answer, the ground truth) and reports the judge's verdicts as harness
 gaps (the input lacked what the answer needs) and model gaps (it did not).
 
+Every adapter is given the same limits, each in its own slot (`complex.target_of`):
+`--max-steps` (12) model calls a turn — the harness's step limit on the LangChain adapters,
+LangGraph's recursion limit (twice the steps, and one) on a graph built by hand, `max_turns`
+for the OpenAI Agents SDK and Claude Code, Kimi's steps per turn
+(`KIMI_LOOP_MAX_STEPS_PER_TURN`) — and the route's reply limit (`complex.reply_limit`: the
+LangChain model's own, the OpenAI `Agent`'s `max_tokens`, Kimi's `KIMI_MODEL_MAX_OUTPUT_SIZE`).
+Claude Code keeps its own reply limit (32,000 tokens in the requests recorded here) and its own
+recovery past it. Each turn's row says which limit its run reached (`limits`: `steps`,
+`output`, both or neither; `complex.limits_hit`, from the run's `step_limit` or
+`output_limit` warning and from the error a run stopped with), and the report counts them per
+group: a difference between adapters that is only a limit shows as one. A reply cut with text
+in it is said by the LangChain adapters alone (the OpenAI SDK keeps no finish reason; Claude's
+and Kimi's runs end with what they said).
+
 **Break-and-fix rounds** (`benchmark/cost/breakfix.py`, `--cases breakfix`, `round:<n>`,
 `heldout`): long conversations that mix past chats (two or more earlier chats of the same
 user, a decision or a correction made there, a colleague's statement that must not count as

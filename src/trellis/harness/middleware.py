@@ -2666,7 +2666,7 @@ class AnswerAtLimit(ModelCallLimitMiddleware):
             request,
             handler,
             budget.LIMIT.format(limit=self.max_steps),
-            f"stopped: the step limit ({self.max_steps}) was reached",
+            STEP_STOPPED.format(limit=self.max_steps),
             warning="step_limit",
         )
 
@@ -2852,6 +2852,9 @@ def _results_of(history: Sequence[AnyMessage], key: str) -> list[ToolMessage | N
 ANSWER_CUT: Final = "the model's answer reached its output limit: it may stop before its end"
 #: Why a run whose model's reply reached its output limit with no answer, twice, stopped.
 CUT_STOPPED: Final = "stopped: the model's reply reached its output limit before it gave an answer"
+#: Why a run stopped at its step limit: its model, asked to answer then, did not (a
+#: ``step_limit`` warning says it when it does).
+STEP_STOPPED: Final = "stopped: the step limit ({limit}) was reached"
 
 
 async def answered_in_full(
