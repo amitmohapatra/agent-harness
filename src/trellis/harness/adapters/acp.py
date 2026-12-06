@@ -84,6 +84,7 @@ import html
 import json
 import logging
 import os
+import posixpath
 import re
 import shlex
 import shutil
@@ -1744,13 +1745,11 @@ class Attempt(_Records):
         blocks = [text_block(native_input.prompt)]
         if native_input.context:  # marked off: the question is the block after it
             blocks.insert(0, text_block(ASKED_WITH.format(context=native_input.context)))
-        if self.target.sandbox is None:  # its own folder's outputs/ are the user's (workdir)
-            blocks.insert(0, text_block(DELIVERS_HERE))
-        if len(blocks) == 1:
-            # the user's words would start the prompt, where ACP reads a ``/`` as a command of
-            # the agent's (Kimi's ``/compact``, ``/skill:<name>``: run with no model turn).
-            # They are words for the model, as in every run whose prompt has a block before
-            blocks = [text_block(f"\n{native_input.prompt}")]
+        # the folder it works in has outputs/ the user is given: its own (``workdir``), or its
+        # sandbox's, which the harness reads when the run ends (``sandbox.delivered``). First,
+        # so the user's words never start the prompt, where ACP reads a ``/`` as a command of
+        # the agent's (Kimi's ``/compact``, ``/skill:<name>``: run with no model turn)
+        blocks.insert(0, text_block(DELIVERS_HERE))
         return blocks
 
     def _resumed(self, native_input: ACPInput) -> str:
@@ -2291,6 +2290,14 @@ READS_NOT_ISOLATED: Final = (
     "reads and searches (Kimi's Read, Glob, Grep) read this machine's files: reads are not "
     "isolated (run the harness itself in a container to isolate them)"
 )
+#: How a sandbox with no workspace of the isolation layer's makes the folder the agent works in
+#: (``{work}``, named by its path on this machine) the directory its commands start in, whose
+#: ``outputs/`` the user is given: a link to it, unless the path is already there (the run's
+#: sandbox made again from its snapshot) — or, where no link can be made, a folder of its own.
+LINKED_WORK: Final = (
+    "mkdir -p {parent} && "
+    '{{ [ -e {work} ] || ln -s "$PWD" {work} 2>/dev/null || mkdir -p {work}; }}'
+)
 
 
 def skills_home(usual: Path, files: Mapping[str, str]) -> Path:
@@ -2474,7 +2481,8 @@ class Sandboxed:
     run's own, kept across attempts, deleted at the run's end).
 
     Its reads are not isolated: Kimi Code reads and searches the host's files itself
-    (``Read`` looks a file up on the host first; ``Glob`` and ``Grep`` never ask the client).
+    (``Read`` looks a file up on the host first, so it does not find one only the sandbox has;
+    ``Glob`` and ``Grep`` never ask the client).
     What the harness can do it does: the agent's process gets a home and a working directory of
     the run's own, both empty, and an environment of :data:`SANDBOXED_ENV` and the agent's own
     ``env`` only (:class:`RunHome`) — and each run says that its reads are not isolated
@@ -2503,17 +2511,21 @@ class Sandboxed:
         return {"fs": files, "terminal": True}
 
     async def box(self, *, changes: bool = False) -> Any:
-        """The run's sandbox, its copy of the agent's working directory made the first time
-        (the agent names its files by that path) — in a workspace of the isolation layer's
-        (``sandbox.isolation.Workspace.alias``), that path is the run's workspace, and where
-        its commands start."""
+        """The run's sandbox, the agent's working directory made there the first time (the
+        agent names its files by that path, and starts its commands there) as the sandbox's
+        own working directory, whose ``outputs/`` the user is given (``sandbox.delivered``):
+        in a workspace of the isolation layer's (``sandbox.isolation.Workspace.alias``), that
+        path is the run's workspace; in another sandbox, a link to the directory its commands
+        start in (:data:`LINKED_WORK`)."""
         box = await self.source.opened(self.runtime, changes=changes)
         if not self._made:
             alias = getattr(box, "alias", None)
             if alias is not None:  # a workspace of the isolation layer's: the agent's folder
                 alias(self.work)
             else:
-                await box.exec(f"mkdir -p {shlex.quote(self.work)}")
+                work = shlex.quote(self.work)
+                parent = shlex.quote(posixpath.dirname(self.work))
+                await box.exec(LINKED_WORK.format(work=work, parent=parent))
             self._made = True
         return box
 

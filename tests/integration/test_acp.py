@@ -1997,6 +1997,16 @@ async def test_a_sandboxed_run_works_in_the_sandbox_and_says_reads_are_not_isola
     assert [output for name, output in outputs if name == "Bash"] == [" FAKE=1", ""]
 
 
+async def test_a_sandboxed_agent_is_told_its_outputs_are_given_to_the_user(
+    harness: Harness, tmp_path: Path
+) -> None:
+    """The folder a sandboxed agent works in is its sandbox's own, whose ``outputs/`` the user
+    is given (and a bare name there kept) as an unsandboxed run's is: it is told so too."""
+    target = fake(tmp_path, [{"text": "ok"}], sandbox=sandbox(FakeSandboxes()))
+    await harness.wrap(target, id="boxed", without={"runs"}).run("tell me about tea", user="u1")
+    assert recorded(tmp_path)["prompts"] == [f"{DELIVERS_HERE}\ntell me about tea"]
+
+
 async def test_a_file_a_sandboxed_agent_writes_by_a_bare_name_is_kept_before_its_sandbox_goes(
     tmp_path: Path,
 ) -> None:

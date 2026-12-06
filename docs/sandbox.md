@@ -262,7 +262,7 @@ Kept results are bound at `/large_tool_results` (an empty mount point the layer 
 |---|---|
 | `ReAct(backend=sandbox())`, `create_deep_agent(**sandbox().deep_agent())` | yes (`execute` and the file tools) |
 | a function or LangGraph agent with `sandbox().tools()`, any framework given those tools | yes |
-| Kimi Code, `kimi(sandbox=sandbox())` | its `Bash` and file writes: yes (its working folder is the workspace); its own reads are not isolated (they read the host) |
+| Kimi Code, `kimi(sandbox=sandbox())` | its `Bash` and file writes: yes (its working folder is the sandbox's working directory); its own reads are not isolated (they look files up on the host) |
 | Claude Agent SDK's own `Bash` (its `SandboxSettings`) | no: the CLI's own sandbox on the machine it runs on; give it `sandbox().tools()` for commands the layer runs |
 | OpenAI Agents SDK's `SandboxAgent` and its clients | no: the SDK's own sandbox (Docker, Unix-local, hosted); give it a hosted or Docker client, or `sandbox().tools()` |
 | Deep Agents with a backend of its own (`LocalShellBackend`) | no: the library's own shell on the host, run as it is (announced and recorded); `TRELLIS_HOST_EXECUTION=deny` switches it off; `sandbox()` isolates it |
@@ -380,7 +380,12 @@ user names (`hello.txt`: the working folder) is written where they said, as the 
 directly in that `outputs/` is kept, announced and served as above, then removed from the folder
 (so a later run does not give it again); the rest of the folder is left alone. Runs that share a
 working folder share its `outputs/`: give each user's runs a folder of their own. A sandboxed
-Kimi run writes in its sandbox instead.
+Kimi run writes in its sandbox instead, and is told the same: the folder it works in is its
+sandbox's working directory (a workspace of the isolation layer's takes that path; in another
+sandbox, a plain `DockerSandbox` among them, the path is a link to the directory its commands
+start in), whose `outputs/` is given to the user when the run succeeds, whichever of Kimi's
+tools wrote it. Kimi's own `Read` checks a file on this machine before it reads it from the
+sandbox, so it does not find one only the sandbox has (Kimi's model reads it with `Bash`).
 
 An OpenAI `SandboxAgent` works in a sandbox the SDK makes itself (its client's: Docker,
 Unix-local, hosted), and its `outputs/` (in the run config's `cwd`, else the workspace's root) is

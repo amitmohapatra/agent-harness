@@ -150,11 +150,14 @@ The run's user decides only the actions taken in their name; the rest is the dep
 * **Sandbox:** `kimi(sandbox=sandbox())` gives Kimi ACP's file and terminal capabilities, served
   by the run's sandbox (made at its first use, kept across attempts, snapshotted while the run
   waits, deleted at its end — [sandbox.md](../sandbox.md)): Kimi's `Bash` runs there, its
-  `Write` and `Edit` write there. Without it, Kimi runs its commands in `cwd` on this machine,
+  `Write` and `Edit` write there, in the sandbox's working directory (the path Kimi works in
+  is that directory there), whose `outputs/` the user is given when the run succeeds — Kimi is
+  told so before its prompt, as an unsandboxed run is. Without it, Kimi runs its commands in `cwd` on this machine,
   as the service's user, not through the harness's isolation (`TRELLIS_HOST_EXECUTION=deny`
   refuses that). **Its reads are not isolated:** Kimi Code reads and
-  searches the host's files itself (`Read` looks a file up on the host first; `Glob`, `Grep`
-  and `ReadMediaFile` never ask the client), and ACP cannot turn those tools off. What the
+  searches the host's files itself (`Read` looks a file up on the host first, so it does not
+  find one only the sandbox has, which its model reads with `Bash`; `Glob`, `Grep` and
+  `ReadMediaFile` never ask the client), and ACP cannot turn those tools off. What the
   harness can do it does: Kimi is configured to ask about `Glob`, `Grep` and `ReadMediaFile`,
   and one whose path is outside the run's folders (its working folder, `reads`, its skills) is
   refused, Kimi told why — but for its session's own folder, where Kimi saves its own tools'
