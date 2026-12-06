@@ -5,6 +5,20 @@ tested with are in [docs/versioning.md](docs/versioning.md).
 
 ## 0.7.0 — any provider: one route strategy, an auth strategy, a model's profile (unreleased)
 
+### Changed: Claude Code and Kimi Code list every skill their own way, however many
+
+With many skills (past 8,000 characters of listing), the harness wrote only the ones the
+question was about into Claude's plugin or Kimi's skills folder, added `list_skills` and
+`load_skill` beside them and named the rest in the run's context. Neither CLI needs that:
+each lists every skill it is given itself (Claude Code keeps every name and drops the
+descriptions past a budget of its own; Kimi Code keeps every description) and loads any one
+with its `Skill` tool. The harness now writes every skill there and adds nothing: a run is
+what the CLI alone does with those skills, so the two can be compared with `ReAct`, where
+`list_skills` and `load_skill` are the harness's. A Deep Agent's route and an OpenAI
+`SandboxAgent`'s `Skills` still list the ranked subset and point to the rest. Adapters say
+which way theirs goes (`lists_every_skill`). The tests for 300 skills on Claude and Kimi fail
+without the change; the Kimi one has Kimi load the last skill.
+
 ### Fixed: a Claude or Kimi run resumed after a pause keeps the skill versions it started with
 
 A run pins the versions of its skills when it first lists them, so an edit made while it runs

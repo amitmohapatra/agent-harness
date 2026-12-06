@@ -124,8 +124,8 @@ MORE: Final = (
 NEXT_PAGE: Final = (
     f"- and {{more}} more: {LIST_SKILLS}(page={{page}}) lists them, {LIST_SKILLS}(query) finds them"
 )
-#: What a run is told whose framework's own slot lists only some of its skills: the others'
-#: names.
+#: What a run is told whose framework's own slot lists only some of its skills (a Deep
+#: Agent's route, an OpenAI sandbox agent's ``Skills``): the others' names.
 REST: Final = (
     "## Skills\n"
     "More skills than your skills listing shows, by name only: {names}. "
@@ -501,14 +501,19 @@ class SkillSet:
         return chosen[: len(shown)], chosen[len(shown) :]
 
     async def in_slot(self) -> dict[str, Chosen]:
-        """The skills a framework's own slot lists in the run (:meth:`listed`'s, by name): its
-        run takes the skill tools for the rest (:func:`told`). Outside a run, every one."""
+        """The skills a framework's own slot lists in the run, by name: every one where the
+        framework lists them its own way, however many (``Adapter.lists_every_skill``: Claude
+        Code, Kimi Code); else :meth:`listed`'s, and its run takes the skill tools for the
+        rest (:func:`told`). Outside a run, every one."""
         runtime = current()
         if runtime is None:  # outside a run: the default tenant's, every one
             return await self.pinned()
         found = self._shown.get(runtime)
         if found is None:
-            shown, _ = await self.listed()
+            if runtime.agent.adapter.lists_every_skill:
+                shown = list((await self.pinned()).values())
+            else:
+                shown, _ = await self.listed()
             found = self._shown[runtime] = {c.name: c for c in sorted(shown, key=lambda c: c.name)}
         return found
 
@@ -1232,8 +1237,11 @@ async def told(runtime: Runtime) -> list[Tool]:
     one by name (:data:`MORE`), so the model sees each skill and picks for itself.
 
     Where the skills given once for the agent are in its framework's slot and the slot lists
-    only some (:meth:`SkillSet.in_slot`), the run gets the two tools for the rest — returned,
-    to be added to the run's tools — and is told the others' names (:data:`REST`).
+    only some (:meth:`SkillSet.in_slot`: a Deep Agent's route, an OpenAI sandbox agent's
+    ``Skills``), the run gets the two tools for the rest — returned, to be added to the run's
+    tools — and is told the others' names (:data:`REST`). A slot that lists every skill its
+    own way (Claude Code's plugin, Kimi Code's skills folder) is left to do so: nothing is
+    added.
 
     The skills are those behind either tool (:func:`_behind`): an application that keeps the
     harness's ``list_skills`` and wraps ``load_skill`` in a tool of its own - to log the
@@ -1281,9 +1289,10 @@ async def _listing(tools: SkillTools) -> str | None:
 
 async def _rest(runtime: Runtime) -> tuple[str | None, list[Tool]]:
     """:data:`REST` and the skill tools, where the skills given once for the run's agent are
-    in its framework's slot and the slot lists only some (:meth:`SkillSet.in_slot`)."""
+    in its framework's slot and the slot lists only some (:meth:`SkillSet.in_slot`); nothing
+    where it lists every one its own way (``Adapter.lists_every_skill``)."""
     given = runtime.agent.skills
-    if given is None:
+    if given is None or runtime.agent.adapter.lists_every_skill:
         return None, []
     _, others = await given.listed()
     if not others:

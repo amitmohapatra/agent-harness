@@ -216,6 +216,10 @@ class Keeps:
     def give_skills(self, target: Any, given: Any) -> Any | None:
         return None  # no skills slot the harness fills: the skill tools instead
 
+    #: a skills slot that lists only some of many skills (``SkillSet.in_slot``): the
+    #: harness's tools find the rest
+    lists_every_skill: bool = False
+
     def binds(self, target: Any, names: Collection[str]) -> bool:
         return False  # no tools fixed in the target that the harness reads
 
@@ -226,6 +230,10 @@ class Adapter(Protocol):
     #: the target's tools are fixed when it is built (a compiled graph): ``tools=`` is refused
     #: at wrap time; the memory tools come from ``h.memory_tools()`` instead
     fixed_tools: bool
+    #: its framework's skills slot (``give_skills``) lists every skill of the run its own
+    #: way, however many — Claude Code's plugin, Kimi Code's skills folder: no cut, no
+    #: ranking, no skill tools of the harness's beside it (``SkillSet.in_slot``)
+    lists_every_skill: bool
 
     def binds(self, target: Any, names: Collection[str]) -> bool:
         """Whether one of ``names`` is among the tools fixed in ``target`` when it was built

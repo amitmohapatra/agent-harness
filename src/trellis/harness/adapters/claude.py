@@ -477,6 +477,8 @@ class ClaudeAdapter(Keeps):
     name: ClassVar[str] = "claude_agent_sdk"
     tool_format: ToolFormat = "claude"
     fixed_tools: bool = False
+    #: Claude Code lists every skill of its plugin itself, within a budget of its own
+    lists_every_skill: bool = True
     narrows: Narrowing = "run"
     #: a query takes one prompt, not a conversation: memory's window is in the context's text
     replays_history = False

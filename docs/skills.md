@@ -51,12 +51,20 @@ the model sees each skill and picks for itself, with no other model choosing for
 regular expression, Python's syntax in any case, searched in each skill's name and what it is
 for, as Claude's tool search has a regex variant beside its BM25 one: `^supplier-`,
 `refund|return`; at most 200 characters, stopped past half a second) and `page`;
-`load_skill` reads any of the run's skills. A framework's own skills mechanism lists the same
-subset, and the run is told the others' names (a Deep Agent reads one at
-`/skills/<name>/SKILL.md`), with the run's context as its framework takes it: Claude Code by
-its prompt hook's context, Kimi Code marked off before the question (ACP has no system
-message), a Deep Agent built with `deep_agent()` after its instructions. The names add to each request, about 16 characters a skill:
-some 4,000 characters for 300 skills, 16,000 for 1,000, 90,000 for 5,000.
+`load_skill` reads any of the run's skills. The names add to each request, about 16
+characters a skill: some 4,000 characters for 300 skills, 16,000 for 1,000, 90,000 for 5,000.
+
+Claude Code and Kimi Code list every skill their own way, however many: the harness writes
+each one into Claude's plugin or Kimi's skills folder and adds nothing beside them (no cut, no
+ranking, no `list_skills` or `load_skill`), so a run is what the CLI alone does with that many.
+Measured with a scripted model: Claude Code lists 300 with what each is for, and at 2,000 keeps
+every name and drops the descriptions (a budget of its own: some 75,000 characters at 2,000,
+159,000 at 5,000); Kimi Code lists every one with what it is for, some 211,000 characters at
+2,000 and 428,000 (about 110,000 tokens) at 5,000. Either loads any of them with its `Skill`
+tool, the last one too. A Deep Agent's route and an OpenAI `SandboxAgent`'s `Skills` list the
+listing's subset, and the run is told the others' names (a Deep Agent reads one at
+`/skills/<name>/SKILL.md`, a sandbox agent's run gets the two tools), with the run's context
+as its framework takes it (a Deep Agent built with `deep_agent()` after its instructions).
 
 With 5,000 skills in one source a run's listing, ranked, takes about 40 ms (an in-process
 store); a source with `changed_since` is listed again only when something changed, and
@@ -69,8 +77,8 @@ Information, not setup: the harness does this from the source given once.
 
 | Framework | How a run gets its skills |
 |---|---|
-| Claude Agent SDK | a local plugin (`trellis:<name>`) the harness writes with the run's skills before each query; Claude Code lists them and loads one with its `Skill` tool (options that name the skills Claude may use name the run's too; options without `Skill` are refused skills given on `h.wrap`: [claude-agent-sdk.md](frameworks/claude-agent-sdk.md)). A turn of a conversation gets it in a folder named by its skills, kept while the conversation's process started with it lives (a turn with the same skills is served by that process, and its background work outlives the turn; edited skills start a new process); a run with no `thread` in a folder of the run's own (the same path for each query of a run), removed after it |
-| Kimi Code | Kimi's own skills folder (`$KIMI_CODE_HOME/skills`), written before each attempt beside Kimi's own skills, in a home of the skills a conversation's turn pinned (kept while the conversation's process that reads it lives) or, for a run with no `thread`, of the run's own; Kimi lists them and loads one with its `Skill` tool |
+| Claude Agent SDK | a local plugin (`trellis:<name>`) the harness writes with the run's skills before each query; Claude Code lists them and loads one with its `Skill` tool, every skill however many (options that name the skills Claude may use name the run's too; options without `Skill` are refused skills given on `h.wrap`: [claude-agent-sdk.md](frameworks/claude-agent-sdk.md)). A turn of a conversation gets it in a folder named by its skills, kept while the conversation's process started with it lives (a turn with the same skills is served by that process, and its background work outlives the turn; edited skills start a new process); a run with no `thread` in a folder of the run's own (the same path for each query of a run), removed after it |
+| Kimi Code | Kimi's own skills folder (`$KIMI_CODE_HOME/skills`), written before each attempt beside Kimi's own skills, in a home of the skills a conversation's turn pinned (kept while the conversation's process that reads it lives) or, for a run with no `thread`, of the run's own; Kimi lists them, every one however many, and loads one with its `Skill` tool |
 | OpenAI Agents SDK, `SandboxAgent` | the SDK's `Skills` capability, added to a copy of the agent: listed in its instructions, a skill copied into the sandbox by its `load_skill` (a `SandboxAgent` that has a `Skills` capability of its own keeps it) |
 | Deep Agents built with `deep_agent()` | Deep Agents' own skills middleware: `create_deep_agent(model, **deep_agent())` (or `deep_agent(sandbox())`) gives the graph a `/skills/` route that serves the calling run's skills, listed in its system prompt, each `SKILL.md` read with `read_file`, its general-purpose `task` helper given them as Deep Agents gives them; a run given no skills has an empty route, which Deep Agents' own prompt says has no skills yet; a Deep Agent whose skills middleware reads only skills of its own (Deep Agents' `skills=[...]` without `deep_agent()`) is refused at `h.wrap(..., skills=)` and, given only the harness's, runs with its own, the log saying how to have both: `given = deep_agent(your_backend)`, then `create_deep_agent(model, backend=given["backend"], skills=[*given["skills"], "/your/skills/"])` |
 | `ReAct`, `create_agent` (with `middleware()`), a plain OpenAI `Agent` | `list_skills` and `load_skill(name, path=None)`, harness tools (governed, journaled, recorded), and the listing after the agent's instructions, before the day, on every model call — where Deep Agents, Claude Code and the OpenAI SDK's `Skills` capability put theirs (the same call after call while every skill fits; ranked by the question past 8,000 characters, so there it changes with the question). Never with the question: the rest of the run's context (memory's, where the turn stands in the conversation) goes in the user's message, marked off before it, and the listing is not part of it; `ReAct`'s helpers have the two tools too |

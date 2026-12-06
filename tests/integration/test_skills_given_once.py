@@ -3,8 +3,9 @@ agent — and every adapter tells its model which skills there are, lets it load
 loaded skill's body and files reach it, with no setup of the framework's own: its own skills
 slot where the harness can fill one at run time (Claude's plugin, Kimi's skills folder, an
 OpenAI ``SandboxAgent``'s ``Skills``), else ``list_skills``/``load_skill`` and the listing with
-the run's context. With many skills, the ones the question is about are listed first and the
-rest are found with ``list_skills(query=)``."""
+the run's context. With many skills, Claude Code and Kimi Code list every one their own way;
+elsewhere the ones the question is about are listed first and the rest are found with
+``list_skills(query=)``."""
 
 from __future__ import annotations
 
@@ -291,7 +292,7 @@ QUESTION = "A customer says the charge on their invoice is wrong and disputes it
 
 
 @pytest.mark.host_execution
-async def test_with_many_skills_claudes_plugin_holds_the_relevant_ones_and_the_tools_find_the_rest(
+async def test_with_many_skills_claudes_plugin_holds_every_one_and_the_harness_adds_nothing(
     harness: Harness, tmp_path: Path
 ) -> None:
     options, _ = await BUILDERS["claude_agent_sdk"](harness, [], tmp_path, [])
@@ -302,28 +303,29 @@ async def test_with_many_skills_claudes_plugin_holds_the_relevant_ones_and_the_t
     started = json.loads(await asyncio.to_thread(record.read_text))
     [files] = started["plugins"].values()
     written = {p.split("/")[1] for p in files if p.startswith("skills/")}
-    assert "wire-dispute" in written and len(written) < 150  # the relevant first, within the cap
+    assert written == {f"skill-{i:03d}" for i in range(300)} | {"wire-dispute"}  # Claude's way
+    assert "Steps 299." in files["skills/skill-299/SKILL.md"]  # the last one too, whole
     offered = json.dumps(started["tools"])
-    assert "list_skills" in offered and "load_skill" in offered  # the rest: found and read
-    said = json.dumps(started)
-    assert "More skills than your skills listing shows, by name only: " in said
-    rest = [f"skill-{i:03d}" for i in range(300) if f"skill-{i:03d}" not in written]
-    assert rest and all(name in said for name in rest)  # the others, by name
+    assert "list_skills" not in offered and "load_skill" not in offered  # none of the harness's
+    assert "More skills than" not in json.dumps(started)  # nor a word on them
 
 
-async def test_with_many_skills_kimis_folder_holds_the_relevant_ones_and_the_tools_find_the_rest(
+async def test_with_many_skills_kimis_folder_holds_every_one_and_kimi_loads_the_last(
     harness: Harness, tmp_path: Path
 ) -> None:
     seen: list[Any] = []
-    plan = [("mcp__trellis__list_skills", {"query": "invoice dispute"})]
+    plan = [("Skill", {"skill": "skill-299"})]
     target, _ = await BUILDERS["kimi"](harness, [], tmp_path, plan, seen=seen)
     agent = harness.wrap(target, id="kimi-many", skills=combine(many()))
     events = [e async for e in agent.stream(QUESTION, user="ada")]
     assert events[-1].error is None, events[-1].error
     said = seen[0].said()
-    assert "wire-dispute" in said and "skill-299" not in said.split("More skills than")[0][-200:]
-    assert all(f"skill-{i:03d}" in said for i in range(300))  # the others, by name
-    assert any("list_skills" in name for names in seen[0].offered() for name in names)
+    listed = said.split("Steps 299.")[0]  # what Kimi listed before it read the last one
+    assert all(f"requests for team {i}." in listed for i in range(300))  # every one
+    assert "When a customer disputes an invoice charge." in listed  # each with what it is for
+    assert "Steps 299." in said  # Kimi's own Skill read the last one
+    assert not any("list_skills" in n or "load_skill" in n for ns in seen[0].offered() for n in ns)
+    assert "More skills than" not in said
 
 
 @pytest.mark.host_execution

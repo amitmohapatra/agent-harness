@@ -917,6 +917,8 @@ class ACPAdapter(Keeps):
     name: ClassVar[str] = "acp"
     tool_format: ToolFormat = "mcp"
     fixed_tools: bool = False
+    #: an agent with a skills folder (Kimi Code) lists every skill in it itself
+    lists_every_skill: bool = True
     #: the agent lists a server's tools when its session starts: the tools offered then
     narrows: Narrowing = "run"
     #: a prompt takes one message, not a conversation: memory's window is in the context's text
