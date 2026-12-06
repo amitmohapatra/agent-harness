@@ -5,6 +5,24 @@ tested with are in [docs/versioning.md](docs/versioning.md).
 
 ## 0.7.0 — any provider: one route strategy, an auth strategy, a model's profile (unreleased)
 
+### Fixed: a graph's own tools keep their order; the harness's follow them by name
+
+`HarnessTools` (`middleware()`, `ReAct`) sorted a run's first model call's tools by name, the
+graph's own among the harness's: a `create_agent` or Deep Agents graph built with
+`middleware()` was sent its own tools in an order it never gave them (Deep Agents' `ls`,
+`read_file`, …, `task` mixed in among yours), and in another order than the same graph wrapped
+without `middleware()`, which was sent its own as it has them and the harness's in the order the
+run's sources loaded in. Every model call now sends the graph's own tools first, in the graph's
+order, and the harness's after them by name, with `middleware()` or without it. With
+`middleware()`, a tool offered later (a reader once a result is kept, a `tool_search` find, a
+long task's tools) still joins at the end, so within a run the set only grows at its end and a
+provider's prompt cache keeps its prefix; without it, the readers do. `ReAct`'s tools are the harness's but for the Deep Agents tools it offers (a sandbox's
+`execute`, planning, a long task's file tools and `task`): those offered from a run's first call
+now come first, in Deep Agents' order. The tests in `test_native_langgraph.py` fail without the
+fix; `test_middleware.py`, `test_fit_window.py`, `test_react.py`, `test_create_agent_library.py`,
+`test_graph_without_middleware.py` and `test_memory_pipeline.py` change with it where they pinned
+the old order.
+
 ### Fixed: a model step's calls are numbered together, in the model's order
 
 A LangGraph model step numbered some of its calls as they arrived, each with a number of its

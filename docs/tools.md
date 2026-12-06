@@ -522,10 +522,10 @@ How far what the run offers reaches the model is the adapter's `narrows` (`"turn
 
 | Framework | Offered |
 |---|---|
-| `ReAct`, a graph with `HarnessTools` | per model call (each request carries the tools offered at that moment, in the order first offered — the first call's by name, those offered later after them — so the set only grows at its end within a run and a provider's prompt cache keeps its prefix) |
+| `ReAct`, a graph with `HarnessTools` | per model call (each request carries the tools offered at that moment, in the order first offered — the first call's the graph's own first, in its order (Deep Agents' among them), the harness's after them by name; those offered later after them — so the set only grows at its end within a run and a provider's prompt cache keeps its prefix) |
 | OpenAI Agents | per turn (`FunctionTool.is_enabled`): every tool, but one withheld at its stall (`Runtime.withheld`); the harness's tools and the agent's own function tools (theirs is kept, and asked first); its hosted tools, handoffs and agent tools are the provider's |
 | Claude Agent SDK | per run (the CLI lists an MCP server's tools once per query): the harness's tools, and every built-in and MCP tool of Claude's own but those in the query's `disallowed_tools`: yours, and the few no run can serve ([Claude page](frameworks/claude-agent-sdk.md)); the hints disallow none |
-| `create_agent` / Deep Agents graph | per model call: the harness runs a copy of the graph whose model calls go through one more `awrap_model_call` handler, offering the tools the run offers — its own tools of the set too (your graph object is unchanged) |
+| `create_agent` / Deep Agents graph | per model call: the harness runs a copy of the graph whose model calls go through one more `awrap_model_call` handler, offering the tools the run offers — its own tools of the set too, in its order, and the harness's after them by name (your graph object is unchanged) |
 | hand-written LangGraph `StateGraph` | none: its own code binds the model's tools (`model.bind_tools(...)`) when it is built, out of the harness's reach |
 | function | n/a: it calls tools by name |
 

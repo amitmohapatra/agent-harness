@@ -579,7 +579,7 @@ async def test_a_create_agent_graph_is_offered_every_tool_with_the_hints(
     assert result.status is RunStatus.SUCCESS, result.error
 
     everything = sorted([*(f"t{i}" for i in range(6)), "own", *MEMORY_TOOLS])
-    runs = [*SCHEDULE_TOOLS, LIST_RUNS]
+    runs = sorted([*SCHEDULE_TOOLS, LIST_RUNS])  # the harness's after the graph's own, by name
     for request in model.requests:
         assert sorted(request["tools"][: -len(runs)]) == everything
         assert request["tools"][-len(runs) :] == runs

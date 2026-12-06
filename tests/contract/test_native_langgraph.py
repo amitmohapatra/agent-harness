@@ -5,20 +5,21 @@ the framework's own behaviour ([frameworks/capabilities.md](../../docs/framework
 Each graph runs alone — its own ``ainvoke``, its own checkpointer, a turn at a time — and
 wrapped (``h.wrap``), on a scripted chat-completions endpoint behind a real ``ChatOpenAI``
 (:class:`ScriptedChat`: the same replies by call order, so both runs take the same path) that
-keeps every request body as the provider gets it. Three graphs as a team builds them:
-LangChain's ``create_agent``, the same with ``middleware=trellis.middleware()``, and
-``create_deep_agent`` on its default backend; each with commands on this machine allowed and
-denied. Two turns: the team's tool called, then words; then words. Every model call is
-compared with the alone run's:
+keeps every request body as the provider gets it. Four graphs as a team builds them:
+LangChain's ``create_agent`` and ``create_deep_agent`` on its default backend, each alone and
+with ``middleware=trellis.middleware()``, the team's tools given out of their names' order; each
+with commands on this machine allowed and denied. Two turns: the team's tool called, then words;
+then words. Every model call is compared with the alone run's:
 
-* the graph's own tools word for word, in their order, and the harness's after them, with
-  ``middleware()`` or without it (the scheduling tools, ``list_runs``, and ``sandbox_exec`` where
+* the graph's own tools word for word, in their order, first — Deep Agents' own among them —
+  and the harness's after them by name, with ``middleware()`` or without it (the scheduling
+  tools, ``list_runs``, and ``sandbox_exec`` where
   commands may run). A Deep Agents graph where commands may run: Deep Agents' own ``execute`` on
   the harness's working folder in the shell's place, and what Deep Agents itself says with it
   (its ``grep``'s line on regex);
-* its system prompt the alone run's, then — each a part of its own after a blank line — what
-  ``middleware()`` says of a large result (``KEPT_SAID``), Deep Agents' own section on shell
-  paths where it has ``execute``, and the day;
+* its system prompt the alone run's, then — each a part of its own after a blank line — Deep
+  Agents' own section on shell paths where it has ``execute``, what ``middleware()`` says of a
+  large result (``KEPT_SAID``), and the day;
 * the conversation the alone run's but for the question, which has the per-turn note before
   it as a part of its own; a result of an earlier turn, marked as current when fetched; and the
   question of a later turn, followed by the note that such values may have changed (**decide**:
@@ -61,7 +62,7 @@ SYSTEM = "You run a shop. Answer in one line."
 TURNS = ["How many JEANS-32 are in stock?", "Should we reorder?"]
 REPLIES = [("stock", {"sku": "JEANS-32"}), "7 in stock.", "Yes, reorder."]
 DAY = r"It is now \w{3} \d{4}-\d{2}-\d{2} \(UTC; the user's zone is not known\)\."
-GRAPHS = ("langchain", "langchain-middleware", "deepagents")
+GRAPHS = ("langchain", "langchain-middleware", "deepagents", "deepagents-middleware")
 #: The per-turn note's part: ``<memory_context>`` ... ``</memory_context>``.
 NOTED = re.compile(r"<memory_context>\n.*\n</memory_context>", re.DOTALL)
 
@@ -75,16 +76,27 @@ def stock(sku: str) -> str:
 stock.metadata = {"side_effects": "read"}
 
 
+@tool
+def price(sku: str) -> str:
+    """The price of a SKU, by its SKU code (for example JEANS-32)."""
+    return f"{sku}: 40"
+
+
+price.metadata = {"side_effects": "read"}
+#: The team's tools, out of their names' order.
+OWN = [stock, price]
+
+
 def built(graph: str, model: ScriptedChat, *, wrapped: bool) -> Any:
     """The team's graph: ``middleware()`` only where it is wrapped (alone, the framework's)."""
     saver = InMemorySaver()
-    if graph == "deepagents":
+    given = middleware() if wrapped and graph.endswith("-middleware") else ()
+    if graph.startswith("deepagents"):
         return create_deep_agent(
-            model=model, tools=[stock], system_prompt=SYSTEM, checkpointer=saver
+            model=model, tools=OWN, system_prompt=SYSTEM, middleware=given, checkpointer=saver
         )
-    given = middleware() if wrapped and graph == "langchain-middleware" else ()
     return create_agent(
-        model, tools=[stock], system_prompt=SYSTEM, middleware=given, checkpointer=saver
+        model, tools=OWN, system_prompt=SYSTEM, middleware=given, checkpointer=saver
     )
 
 
@@ -129,7 +141,7 @@ def harness_tools(graph: str, *, commands: bool) -> set[str]:
     """What the harness offers a graph beside its own tools, per the doc's list: the same with
     ``middleware()`` or without it, where Deep Agents' own ``execute`` takes the shell's place."""
     runs = {t.spec.name for t in (*schedule_tools(), *runs_tools())}
-    if graph == "deepagents":
+    if graph.startswith("deepagents"):
         return runs | ({"execute"} if commands else set())
     return runs | {t.spec.name for t in given_code("allow" if commands else "deny")}
 
@@ -137,11 +149,11 @@ def harness_tools(graph: str, *, commands: bool) -> set[str]:
 def system_added(graph: str, *, commands: bool) -> str:
     """The pattern of what follows the team's system prompt, each a part after a blank line."""
     parts = []
-    if graph == "langchain-middleware":
-        parts.append(re.escape(KEPT_SAID))
-    if graph == "deepagents" and commands:  # Deep Agents' own, for a default it cannot map
+    if graph.startswith("deepagents") and commands:  # Deep Agents' own, for a default it cannot map
         shell = _route_host_path_prompt(CompositeBackend(StateBackend(), {"/": StateBackend()}))
         parts.append(re.escape(shell))
+    if graph.endswith("-middleware"):  # after the framework's own
+        parts.append(re.escape(KEPT_SAID))
     return "".join(f"\n\n{p}" for p in [*parts, DAY])
 
 
@@ -179,10 +191,18 @@ async def test_requests_are_the_frameworks_own_with_listed_additions(
         for key in (set(kept) | set(given)) - {"messages", "tools"}:
             assert given.get(key) == kept.get(key), key
         theirs, mine = tools_of(kept), tools_of(given)
-        assert [n for n in mine if n in theirs] == list(theirs)  # their order kept
-        assert set(mine) - set(theirs) == harness_tools(graph, commands=commands)
+        # theirs first, in their order: Deep Agents' own ``execute`` among them, where Deep
+        # Agents puts it, on the backend the harness gives it where commands may run
+        native = {"execute"} if graph.startswith("deepagents") and commands else set()
+        first = [n for n in mine if n in theirs or n in native]
+        assert list(mine)[: len(first)] == first
+        assert [n for n in first if n in theirs] == list(theirs)
+        added = list(mine)[len(first) :]  # the harness's after them, by name
+        assert added == sorted(harness_tools(graph, commands=commands) - native)
         for name, spec in theirs.items():
-            if graph == "deepagents" and commands and name == "grep":  # Deep Agents' own words
+            if (
+                graph.startswith("deepagents") and commands and name == "grep"
+            ):  # Deep Agents' own words
                 said = mine[name]["function"]["description"]
                 mine[name]["function"]["description"] = said.replace(
                     _GREP_REGEX_EXECUTE_FALLBACK, "", 1

@@ -1815,7 +1815,9 @@ class HarnessTools(AgentMiddleware):
         own = [t for t in request.tools if _named(t) not in runtime.toolbox]
         offered = [t for name, t in harness.items() if runtime.offers(name)]
         offered.extend(_readers(runtime, request.state, {_named(t) for t in own}))
-        tools = sorted([*own, *offered], key=_named)
+        # the graph's own first, in its order (Deep Agents' among them), as it has them alone;
+        # the harness's after them by name, whatever order the run's sources loaded in
+        tools = [*own, *sorted(offered, key=_named)]
         return await handler(_kept_said(request.override(tools=tools)))
 
     def offered(self, runtime: Runtime) -> dict[str, BaseTool]:
@@ -2125,17 +2127,19 @@ async def _harness(
     handler: Callable[[ModelRequest[Any]], Awaitable[ModelResponse[Any]]],
 ) -> ModelResponse[Any]:
     """A model call of a graph built without the harness's middleware offered the run's harness
-    tools after the graph's own (:func:`_given`: as ``HarnessTools`` offers them) — as schemas,
-    as the readers are (:func:`_with_readers`): ``create_agent`` refuses a tool it was not
-    built with, and the governed tool node answers their calls (``govern_tool_nodes``). The
-    graph's own middleware sees the request as it would alone."""
+    tools after the graph's own, by name (:func:`_given`: as ``HarnessTools`` offers them),
+    whatever order the run's sources loaded in — as schemas, as the readers are after them once
+    a result is held (:func:`_with_readers`: offered later, so at the end): ``create_agent``
+    refuses a tool it was not built with, and the governed tool node answers their calls
+    (``govern_tool_nodes``). The graph's own middleware sees the request as it would alone."""
     runtime = current()
     if runtime is not None:
         present = {_named(t) for t in request.tools}
         offered = [t for name, t in GIVEN.offered(runtime).items() if name not in present]
-        given = [convert_to_openai_tool(t) for t in offered if _given(runtime, t.name)]
+        given = sorted((t for t in offered if _given(runtime, t.name)), key=_named)
         if given:
-            request = request.override(tools=[*request.tools, *given])
+            tools = [convert_to_openai_tool(t) for t in given]
+            request = request.override(tools=[*request.tools, *tools])
     return await handler(request)
 
 
@@ -2298,15 +2302,17 @@ class ModelHooks(AgentMiddleware):
         return reply
 
     def _in_order(self, request: ModelRequest[Any], runtime: Runtime | None) -> ModelRequest[Any]:
-        """The tools in the order the run first offered them — the first call's by name, each
-        tool offered later (a ``tool_search`` find, a long task's tools) after them — so a
-        provider's prompt cache, whose prefix the tools open, keeps it while the set only
-        grows: a tool offered again returns to its place, never moving the others."""
+        """The tools in the order the run first offered them — the first call's as it gives
+        them (the graph's own first, in its order, the harness's after them by name:
+        ``HarnessTools``), each tool offered later (a ``tool_search`` find, a long task's tools)
+        after them, in the order given — so a provider's prompt cache, whose prefix the tools
+        open, keeps it while the set only grows: a tool offered again returns to its place,
+        never moving the others."""
         if runtime is None or len(request.tools) < 2:
             return request
         order = self._order.setdefault(runtime, {})
-        for name in sorted({_named(t) for t in request.tools} - order.keys()):
-            order[name] = len(order)
+        for name in (_named(t) for t in request.tools):
+            order.setdefault(name, len(order))
         tools = sorted(request.tools, key=lambda t: order[_named(t)])
         same = all(a is b for a, b in zip(tools, request.tools, strict=True))
         return request if same else request.override(tools=tools)

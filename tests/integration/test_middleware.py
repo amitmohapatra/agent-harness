@@ -101,7 +101,7 @@ async def test_a_graphs_own_tools_stay_beside_the_runs(harness: Harness) -> None
     target = graph(model, HarnessTools(), tools=[mine])
     agent = arm(harness.wrap(target, id="own", without={"runs"}), [look])
     assert (await agent.run("x", user="u")).answer == "done"
-    assert model.requests[0]["tools"] == ["look", "mine"]
+    assert model.requests[0]["tools"] == ["mine", "look"]  # the graph's own first, the run's after
     assert tool_messages(model, 1) == [("call_1_0", "mine 1")]
 
 

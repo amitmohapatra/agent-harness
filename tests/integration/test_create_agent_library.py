@@ -62,9 +62,9 @@ from trellis.harness.own_runs import LIST_RUNS
 from trellis.harness.schedules import SCHEDULE_TOOLS
 
 ran: list[str] = []
-#: The harness's tools a graph built without its middleware is offered after its own: the
-#: scheduling tools and ``list_runs`` (the suite's harness allows no command on this machine).
-RUNS = [*SCHEDULE_TOOLS, LIST_RUNS]
+#: The harness's tools a graph built without its middleware is offered after its own, by name:
+#: the scheduling tools and ``list_runs`` (the suite's harness allows no command on this machine).
+RUNS = sorted([*SCHEDULE_TOOLS, LIST_RUNS])
 
 
 @pytest.fixture(autouse=True)

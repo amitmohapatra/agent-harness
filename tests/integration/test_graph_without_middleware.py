@@ -78,7 +78,7 @@ async def test_its_model_is_offered_them_after_its_own(harness: Harness, kind: s
     assert not agent.adapter.fixed_tools
     assert (await agent.run("hi", user="ada")).status is RunStatus.SUCCESS
     [offered] = [request["tools"] for request in model.requests]
-    harness_own = [*SCHEDULE_TOOLS, LIST_RUNS]
+    harness_own = sorted([*SCHEDULE_TOOLS, LIST_RUNS])  # by name, whatever order they load in
     assert offered[-len(harness_own) :] == harness_own and "stock" in offered
 
 

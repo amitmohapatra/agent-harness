@@ -547,7 +547,7 @@ sequenceDiagram
   Note over G: once per invocation (before the agent): PatchToolCalls answers calls left unanswered
   G->>FS: wrap_model_call(request)
   FS->>HT: + the read_file tool's guidance
-  HT->>SG: tools = the run's offered tools (every tool but one held back), sorted
+  HT->>SG: tools = the run's offered tools (every tool but one held back): the graph's own, then the harness's by name
   SG->>SL: the last steps repeat a call max_repeats times, or 3 failed? → ModelError
   SL->>CE: before the model: call n of max_steps (past it: the run ends with LangChain's message)
   CE->>SU: over half the window: older tool results cleared (placeholder → read_file by the call's id)

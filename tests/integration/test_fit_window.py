@@ -432,10 +432,10 @@ def test_the_tools_keep_the_order_they_were_first_offered_in() -> None:
         out = hooks._in_order(request([HumanMessage("hi")], list(tools)), run)  # type: ignore[arg-type]
         return [ours._named(t) for t in out.tools]
 
-    assert order(c, a) == ["a", "c"]  # the first call's by name
-    assert order(d, a, c, b) == ["a", "c", "b", "d"]  # those offered later after them
+    assert order(c, a) == ["c", "a"]  # the first call's as given (HarnessTools orders them)
+    assert order(d, a, c, b) == ["c", "a", "d", "b"]  # those offered later after them, as given
     assert order(b, a) == ["a", "b"]  # narrowed (a request over the window), its order kept
-    assert order(c, b, a, d) == ["a", "c", "b", "d"]  # back in their places
+    assert order(c, b, a, d) == ["c", "a", "d", "b"]  # back in their places
     given = request([HumanMessage("hi")], [a])
     assert hooks._in_order(given, run) is given and hooks._in_order(given, None) is given  # type: ignore[arg-type]
 
