@@ -686,18 +686,11 @@ def offered_once_kept(w: World, *readers: str) -> None:
     model call after its first (the one the result came back to). Where the matrix's model log
     records what a model was offered (the LangChain and OpenAI Agents models, ``ReAct``'s
     gateway model); Claude's and Kimi's tools are their CLI's."""
-    offers = [[_offered_name(t) for t in names] for _, names in w.models.calls if names]
+    offers = [names for _, names in w.models.calls if names]
     if not offers:
         return
     for reader in readers:
         assert any(reader in names for names in offers[1:]), (reader, offers)
-
-
-def _offered_name(tool: str) -> str:
-    """A tool's name as the model log has it: its name, or a schema's (a reader offered as a
-    schema, ``middleware._with_readers``) as the dict it was given."""
-    found = re.search(r"'name': '([^']+)'", tool) if tool.startswith("{") else None
-    return found.group(1) if found is not None else tool
 
 
 async def large_result_read(w: World) -> None:
@@ -977,15 +970,16 @@ async def given_shell(w: World) -> None:
 async def recalled(w: World) -> None:
     """Memory's recall for the request comes with the context it pushes; without it
     (``without=["recall"]``) each context asks for none and the model searches memory itself
-    (``recall: false`` while ``memory_search`` is the run's). A graph built with its tools keeps
-    the recall: the harness does not see its search."""
+    (``recall: false`` while ``memory_search`` is the run's). A graph built with its tools is no
+    exception: it is offered the run's tools with each model call, ``memory_search`` among them,
+    and its calls are the harness's."""
     o = (await w.go([Desk().lookup()], [("lookup", {"topic": "contact"})])).succeeded()
     assert o.answer == "Done. facts about contact", o.answer
     if "memory" not in w.switched:
         return  # no memory to ask: World.verify checks no call was made
     asked = [c.body.get("recall", True) for c in w.memory_service.named("context")]
     assert asked, "no context was asked for"
-    searching = not w.on and not w.built_with_tools
+    searching = not w.on
     assert set(asked) == ({False} if searching else {True}), asked
     if searching and w.adapter != "function":
         assert "memory_search" in offered_names(w), offered_names(w)

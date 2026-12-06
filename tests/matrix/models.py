@@ -33,6 +33,15 @@ def grouped(plan: Sequence[Step], results: Sequence[str], final: str = FINAL) ->
     return final.replace("{last}", results[-1] if results else "")
 
 
+def _named(tool: Any) -> tuple[str, str]:
+    """A tool bound to a model, by its name and description: a LangChain tool's, or a
+    schema's (OpenAI's ``{"type": "function", "function": {...}}`` or a bare one)."""
+    if isinstance(tool, dict):
+        spec = tool.get("function", tool)
+        return str(spec.get("name", tool)), str(spec.get("description") or "")
+    return getattr(tool, "name", str(tool)), getattr(tool, "description", "") or ""
+
+
 class _Grouped(Script):
     def __init__(self, plan: Sequence[Step]) -> None:
         super().__init__([])
@@ -107,10 +116,11 @@ class ModelLog:
         bind = ScriptedChatModel.bind_tools
 
         def bind_tools(model: ScriptedChatModel, tools: Sequence[Any], **kw: Any) -> Any:
-            log._bound[id(model)] = [getattr(t, "name", str(t)) for t in tools]
-            for t in tools:
-                if hasattr(t, "name"):
-                    log.described[t.name] = getattr(t, "description", "") or ""
+            # a tool given as a schema (the harness's to a graph built without its middleware,
+            # a reader: ``middleware._harness``, ``_with_readers``) by the name in it
+            named = [_named(t) for t in tools]
+            log._bound[id(model)] = [name for name, _ in named]
+            log.described.update(named)
             # bound as the model binds them: a call's ``tool_choice`` reaches the model
             return bind(model, tools, **kw)
 

@@ -347,8 +347,6 @@ class World:
         self.others: list[Harness] = []
         self.overrides: dict[str, Any] = {}
         self._agents = 0
-        #: a graph built with its tools (``native_tools``): the harness sees none of them
-        self.built_with_tools = False
         self._run_options: dict[str, Any] = {}
         self._frontend: dict[str, Any] = {}
         self._current: _Handle | None = None
@@ -514,7 +512,6 @@ class World:
             serving.chat = PlannedChat(plan)
             return ReAct(system_prompt=SYSTEM, model=NAMED_MODEL), tools
         if adapter in FIXED and self.without:
-            self.built_with_tools = True
             # a graph's tools are bound when it is built: built without what the agent goes
             # without, and with the harness's middleware (it hides what a run turns off)
             native = await native_tools(h, *tools, framework=adapter, without=self.without)
@@ -876,8 +873,8 @@ class World:
         schedule tools and ``list_runs``; ``ask_user``, unless the cell's agent declares it; the
         shell the harness gives an agent, unless the agent brings its own. Memory on, every
         context asks for memory's recall as switched: with it off the model searches itself
-        (``recall: false``, sent while ``memory_search`` is the run's: not for a graph built
-        with its tools, whose search the harness does not see — it keeps the recall)."""
+        (``recall: false``, sent while ``memory_search`` is the run's — a graph built with its
+        tools too: it is offered the run's tools with each model call)."""
         offered = {n for names in [*self.models.offered(), *self.claude_offered] for n in names}
         agents = [a for h in [*self.harnesses, *self.others] for a in h.agents.values()]
         hidden = {
@@ -894,7 +891,7 @@ class World:
         asked = [c.body.get("recall", True) for c in self.memory_service.named("context")]
         if "recall" in self.switched:
             assert False not in asked, "recall on: a context was asked without it"
-        elif asked and "memory_search" in offered and not self.built_with_tools:
+        elif asked and "memory_search" in offered:
             assert set(asked) == {False}, f"recall off: contexts asked with recall {asked}"
 
     def _timeout_and_version(self, record: RunRecord) -> None:
