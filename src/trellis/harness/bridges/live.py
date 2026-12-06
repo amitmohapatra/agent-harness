@@ -69,7 +69,7 @@ from trellis.harness.bridges.helpers import ended
 
 if TYPE_CHECKING:
     from trellis.contracts import RunRecord
-    from trellis.harness.journal import Pending
+    from trellis.harness.journal import Journal, Pending
     from trellis.harness.runtime import Runtime
 
 log = logging.getLogger("trellis.harness")
@@ -636,7 +636,7 @@ class Keeper[K: Kept]:
         self._aside: set[asyncio.Task[Any]] = set()
         #: where the conversation's session is kept for a turn with no live one
         #: (``Agent.sessions``), once a turn was served
-        self.kept_in: LRU[str, Any] | None = None
+        self.kept_in: LRU[str, Journal] | None = None
 
     # ------------------------------------------------------------------ its turns
     def _attach(self, turn: Turn) -> None:

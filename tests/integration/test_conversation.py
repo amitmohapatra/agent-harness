@@ -465,10 +465,10 @@ async def test_the_conversations_session_is_continued_only_where_it_is_kept(
     agent = arm(harness.wrap(target, id=f"sess-{framework}"), tools)
     await agent.run("The locker code is 4242.", user="ada", thread=THREAD)
     key = conversation_key("default", "ada", THREAD)
-    session, *_ = agent.sessions[key]
+    session = agent.sessions[key].session
     forget(seen)
     await agent.run("What is the locker code?", user="ada", thread=THREAD)
-    assert agent.sessions[key][0] == session  # the same session, one turn on
+    assert agent.sessions[key].session == session  # the same session, one turn on
     assert "4242" in told(seen)
     # another process holds no session (its agent kept none). Claude's is in the run store,
     # where the last turn ended (``_history_kept``): resumed from there, its transcript and all.
@@ -482,7 +482,7 @@ async def test_the_conversations_session_is_continued_only_where_it_is_kept(
     if record is not None:
         assert record["resume"] == session, record
         assert "Earlier in this conversation" not in record["context"]
-        assert agent.sessions[key][0] == session  # and kept here for the turn after
+        assert agent.sessions[key].session == session  # and kept here for the turn after
     await agent.run("no thread", user="ada")  # a run of its own keeps no session for later
     assert list(agent.sessions) == [key]
 
@@ -514,14 +514,14 @@ async def test_a_session_whose_turn_failed_is_not_the_next_turns(
     agent = arm(harness.wrap(target, id="sess-failed", hooks=[Refused()]), tools)
     await agent.run("The locker code is 4242.", user="ada", thread=THREAD)
     key = conversation_key("default", "ada", THREAD)
-    session, *_ = agent.sessions[key]
+    session = agent.sessions[key].session
     journal = SimpleNamespace(session=session, transcripts={}, in_background=[], handed_on=[])
     failed = SimpleNamespace(status=RunStatus.ERROR)
     other = SimpleNamespace(
         parent=None, conversation=key, run_id="run_failed", session_refused=False
     )
     _kept_session(agent, other, journal, failed)  # type: ignore[arg-type]
-    assert agent.sessions[key][0] == session  # failed another way (its process died): resumed
+    assert agent.sessions[key].session == session  # failed another way (its process died): resumed
 
     refused = await agent.run("Never mind.", user="ada", thread=THREAD)
     assert key not in agent.sessions
@@ -532,7 +532,7 @@ async def test_a_session_whose_turn_failed_is_not_the_next_turns(
     assert again.status is RunStatus.SUCCESS, again.error
     record = json.loads(seen[-1].read_text())
     assert record["resume"] is None and "4242" in record["context"]
-    assert agent.sessions[key][0] != session  # the new session, kept for the turn after
+    assert agent.sessions[key].session != session  # the new session, kept for the turn after
 
 
 @pytest.mark.parametrize("framework", ["claude_agent_sdk", "kimi"])
@@ -964,8 +964,8 @@ async def test_a_turn_another_worker_served_is_resumed_from_the_run_store(
     agent = arm(harness.wrap(target, id="sess-elsewhere"), tools)
     first = await agent.run("The locker code is 4242.", user="ada", thread=THREAD)
     key = conversation_key("default", "ada", THREAD)
-    session, transcripts, _ = agent.sessions[key]
-    stale = (session, {name: list(entries) for name, entries in transcripts.items()}, [])
+    stale = agent.sessions[key].model_copy(deep=True)
+    session = stale.session
     await agent.run("The gate code is 1717.", user="ada", thread=THREAD)
     # as on the worker that served only the first turn: its session, its last turn
     agent.sessions[key], agent.turned[key] = stale, first.run_id

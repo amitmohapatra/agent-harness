@@ -563,10 +563,17 @@ async def _continued_session(
         kept = None
     if kept is None:
         return await _last_turns_session(agent, identity, record.created_at, journal)
-    journal.session, transcripts, in_background = kept
-    journal.transcripts = {name: list(entries) for name, entries in transcripts.items()}
-    journal.in_background = list(in_background)
+    _continue(journal, kept)
     return True
+
+
+def _continue(journal: Journal, kept: Journal) -> None:
+    """``journal`` set to continue the session ``kept`` holds (:func:`_session_only`, kept in
+    this process or in the run store): the session, a copy of its transcripts, and the
+    background runs at work in it it was not told the end of."""
+    journal.session = kept.session
+    journal.transcripts = {name: list(entries) for name, entries in kept.transcripts.items()}
+    journal.in_background = _in_background(kept)
 
 
 async def _last_turns_session(
@@ -598,8 +605,7 @@ async def _last_turns_session(
             kept = await Journal.read(turn.checkpoint, runs.artifacts, tenant=tenant)
             if kept.session is None or not kept.transcripts.get(kept.session):
                 return False
-            journal.session, journal.transcripts = kept.session, kept.transcripts
-            journal.in_background = _in_background(kept)  # a whole journal: its own too
+            _continue(journal, kept)
             return True
     except Exception as exc:
         log.warning("run %s: the last turn's session: %s", identity.run_id, exc)
@@ -723,11 +729,7 @@ def _kept_session(agent: Agent, runtime: Runtime, journal: Journal, result: Resu
     if runtime.session_refused:
         agent.sessions.discard(runtime.conversation)
     elif journal.session:
-        agent.sessions[runtime.conversation] = (
-            journal.session,
-            dict(journal.transcripts),
-            _in_background(journal),
-        )
+        agent.sessions[runtime.conversation] = _session_only(journal)
 
 
 async def _earlier_results(agent: Agent, runtime: Runtime, *, crashed: bool) -> None:

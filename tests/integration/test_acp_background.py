@@ -32,6 +32,7 @@ from trellis.harness.budget import Budget
 from trellis.harness.governance import Governance
 from trellis.harness.governance.catalog import Rule
 from trellis.harness.identity import conversation_key
+from trellis.harness.journal import Journal
 
 #: Claude Code and Kimi Code run their shells in a folder of this machine: the tests' deployment
 #: allows it (TRELLIS_HOST_EXECUTION=allow, the harness fixtures).
@@ -469,9 +470,9 @@ async def test_a_lapsing_session_leaves_a_newer_session_of_its_conversation_kept
     session = kept(agent)
     assert session is not None
     key = conversation_key("default", USER, THREAD)
-    agent.sessions[key] = ("session_newer", {}, [])
+    agent.sessions[key] = Journal(session="session_newer")
     await until(lambda: session.closed and not _session_left(agent, session))
-    assert agent.sessions.get(key) == ("session_newer", {}, [])
+    assert agent.sessions.get(key) == Journal(session="session_newer")
 
 
 async def test_a_session_kept_when_the_harness_closes_leaves_no_process_and_no_files(
@@ -506,8 +507,8 @@ def _files_of(session_id: str) -> list[Path]:
 def _kept_for(agent: Agent, thread: str = THREAD) -> str:
     """The session the agent keeps for ``thread``'s next turn (``Agent.sessions``)."""
     found = agent.sessions.get(conversation_key("default", USER, thread))
-    assert found is not None
-    return found[0]
+    assert found is not None and found.session is not None
+    return found.session
 
 
 async def test_a_session_that_ended_with_nothing_at_work_keeps_its_files_while_it_is_kept(
@@ -716,7 +717,7 @@ async def test_a_turn_that_continues_another_session_is_not_served_by_the_kept_p
     first = await say(agent, "look")
     [child] = await children(harness, first.run_id)
     key = conversation_key("default", USER, THREAD)
-    agent.sessions[key] = ("session_gone", {}, [])  # what this process kept for the conversation
+    agent.sessions[key] = Journal(session="session_gone")  # what this process kept for it
     second = await say(agent, "and?")
     assert second.status is RunStatus.SUCCESS, second.error
     done = await ended(harness, child.run_id)

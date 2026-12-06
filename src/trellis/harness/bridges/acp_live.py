@@ -1077,7 +1077,7 @@ class ACPSession(Keeper[Background]):
         closing meets."""
         assert self.kept_in is not None  # a session is kept once it served a turn
         kept = self.kept_in.get(self.key)
-        if kept is not None and kept[0] == self.session_id:
+        if kept is not None and kept.session == self.session_id:
             self.kept_in.pop(self.key)
         try:
             await self.close()

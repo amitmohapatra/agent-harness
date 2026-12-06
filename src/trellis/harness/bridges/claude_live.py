@@ -883,11 +883,10 @@ class LiveSession(Keeper[Background]):
         with it; the conversation's session kept, with all that was mirrored, for a turn that
         resumes it."""
         kept = None if self.kept_in is None else self.kept_in.get(self.key)
-        if self.mirror is not None and kept is not None and kept[0] == self.session_id:
-            assert self.kept_in is not None
+        if self.mirror is not None and kept is not None and kept.session == self.session_id:
+            kept.transcripts = dict(self.mirror.transcripts)
             # what it mirrored holds the ends Claude Code told it: not told the next turn again
-            told = [run_id for run_id in kept[2] if run_id not in self.told]
-            self.kept_in[self.key] = (kept[0], dict(self.mirror.transcripts), told)
+            kept.in_background = [r for r in kept.in_background if r not in self.told]
         if self._reader is not None and self._reader is not asyncio.current_task():
             self._reader.cancel()
         if self.client is not None:
