@@ -522,6 +522,103 @@ async def test_rerun_failed_runs_only_the_failures(tmp_path: Path, offline: None
         cx.picked("no-such-case", cx.cases())
 
 
+#: Each arm's error once its framework's retries were spent on a provider that answers every
+#: request with 529 overloaded_error: as each said it against a stand-in endpoint.
+PROVIDER_FAILED = {
+    "langchain": "Error code: 529 - {'type': 'error', 'error': {'type': 'overloaded_error', "
+    "'message': 'Overloaded'}}",
+    "openai": "Error code: 529 - {'type': 'error', 'error': {'type': 'overloaded_error', "
+    "'message': 'Overloaded'}}",
+    "claude": "Claude Code returned an error result: API Error: 529 Overloaded. This is a "
+    "server-side issue, usually temporary — try again in a moment. If it persists, check "
+    "your inference gateway (127.0.0.1:35173).",
+    "kimi": 'the agent could not finish its turn: {"code": "provider.overloaded", "message": '
+    '"Overloaded", "name": "APIProviderOverloadedError", "details": {"statusCode": 529, '
+    '"requestId": null, "traceId": null, "',
+    "harness": "the model call failed (503): Service Unavailable",
+}
+
+
+def test_a_turn_failed_on_the_providers_side_is_told_from_the_agents_own_failures() -> None:
+    """Each arm's own words for a provider's failure (its framework's retries spent) say one;
+    a refused request, a limit, an unanswered run or a wrong answer never does."""
+    from trellis.harness import middleware, pipeline
+
+    for arm, said in PROVIDER_FAILED.items():
+        assert cx.provider_failed({"status": "ERROR", "error": said}), arm
+    not_theirs = [
+        "Error code: 400 - {'type': 'error', 'error': {'type': 'invalid_request_error', "
+        "'message': 'messages: roles must alternate'}}",
+        "Error code: 401 - {'type': 'error', 'error': {'type': 'authentication_error', "
+        "'message': 'invalid x-api-key'}}",
+        'the agent could not finish its turn: {"code": "provider.bad_request", "details": '
+        '{"statusCode": 400}}',
+        middleware.STEP_STOPPED.format(limit=12),
+        middleware.CUT_STOPPED,
+        "the run ended with no answer: " + pipeline.UNANSWERED,
+        "",
+    ]
+    for said in not_theirs:
+        assert not cx.provider_failed({"status": "ERROR", "error": said}), said
+    assert not cx.provider_failed({"status": "SUCCESS", "error": None})  # a wrong answer
+    assert not cx.provider_failed({"status": "SUCCESS", "error": PROVIDER_FAILED["claude"]})
+    spent = {"input_tokens": 10, "output_tokens": 2, "model_calls": 1, "seconds": 0.5}
+    turns = [
+        {"status": "ERROR", "error": PROVIDER_FAILED["kimi"], **spent},
+        {"status": "SUCCESS", **spent},
+    ]
+    summed = cx.summary([{"category": "multihop", "tier": 1, "turns": turns}])
+    assert summed["all"]["provider_failed"] == 1
+
+
+async def test_rerun_provider_failed_reruns_only_those_and_keeps_what_they_cost(
+    tmp_path: Path, offline: None
+) -> None:
+    """A comparison reruns a case only for its provider's failure, on any arm alike: never a
+    wrong answer (``--rerun-failed`` would give those a second try), at most
+    ``MOST_ATTEMPTS`` runs, each replaced run kept and its spend counted."""
+    out = tmp_path / "busy"
+    await cx.bench(_args(out, cases="multihop-01,nodata-01"), progress=lambda _: None)
+    saves, kept = out.with_suffix(".jsonl"), out.parent / f"{out.name}.replaced.jsonl"
+    rows = [json.loads(x) for x in saves.read_text().splitlines()]
+    assert all(t["error_code"] is None and r_["attempt"] == 1 for r_ in rows for t in r_["turns"])
+    busy, wrong = rows[0]["case"], rows[1]["case"]
+
+    def failed_again(case: str) -> None:
+        """The saved run of ``case``: its first turn failed on the provider's side, at a cost."""
+        saved = [json.loads(x) for x in saves.read_text().splitlines()]
+        for row in saved:
+            if row["case"] == case:
+                row["turns"][0] |= {"status": "ERROR", "error": PROVIDER_FAILED["openai"]}
+                row["usd"] = 0.25
+            if row["case"] == wrong:
+                row["turns"][0]["score"]["correct"] = False  # a real model's wrong answer
+        saves.write_text("".join(json.dumps(x) + "\n" for x in saved))
+
+    attempts = []
+    for _ in range(cx.MOST_ATTEMPTS + 1):
+        failed_again(busy)
+        ran: list[str] = []
+        report = await cx.bench(
+            _args(out, cases="multihop-01,nodata-01", rerun_provider_failed=True),
+            progress=ran.append,
+        )
+        attempts.append([x.split()[0] for x in ran])
+    # run again twice (its third run the last), then no more; the wrong answer never
+    assert attempts == [[busy], [busy], [], []]
+    replaced = [json.loads(x) for x in kept.read_text().splitlines()]
+    assert [x["case"] for x in replaced] == [busy, busy]
+    assert [x["attempt"] for x in replaced] == [1, 2]
+    now = {x["case"]: x for x in map(json.loads, saves.read_text().splitlines())}
+    assert now[busy]["attempt"] == cx.MOST_ATTEMPTS and len(now) == 2
+    assert report["provider_reruns"] == 2
+    assert report["usd"] == pytest.approx(0.75)  # two replaced runs and the kept one
+    assert report["summary"]["all"]["provider_failed"] == 1
+    assert "2 case runs replaced after a provider failure" in out.with_suffix(".md").read_text()
+    with pytest.raises(SystemExit):
+        cx.arguments(["--scripted", "--rerun-failed", "--rerun-provider-failed"])
+
+
 async def test_judge_packets_and_the_gap_report(tmp_path: Path, offline: None) -> None:
     out = tmp_path / "j"
     await cx.bench(_args(out, cases=PICK), progress=lambda _: None)

@@ -66,6 +66,7 @@ from functools import cache
 from pathlib import Path
 from typing import Any, Final
 
+from bifrost_sdk import RETRYABLE
 from langchain_core.messages import convert_to_openai_messages
 
 from benchmark.cost import approvals, prices, stats, variants
@@ -4200,6 +4201,34 @@ def limits_hit(
     return [name for name, hit in (("steps", steps), ("output", output)) if hit]
 
 
+#: The statuses that say a model call failed on the provider's side, not the agent's:
+#: bifrost-sdk's ``RETRYABLE`` (what the harness's own model calls retry on: a timeout, a
+#: conflict, too many requests, a server error) and Anthropic's 529 (overloaded).
+PROVIDER_STATUSES: Final = frozenset(RETRYABLE) | {529}
+#: How each arm's error says the provider's status once its own retries are spent (each
+#: recorded against a stand-in endpoint that answers every request so): the Anthropic and
+#: OpenAI SDKs' ``Error code: 529``, Claude Code's ``API Error: 529``, Kimi Code's
+#: ``"statusCode": 529``, the harness's own ``the model call failed (503)``.
+PROVIDER_SAID: Final = re.compile(
+    r'(?:Error code: |API Error: |"statusCode": |model call failed \()(\d{3})\b'
+)
+#: The most times ``--rerun-provider-failed`` runs a case (its first run among them).
+MOST_ATTEMPTS: Final = 3
+
+
+def provider_failed(turn: Mapping[str, Any]) -> bool:
+    """Whether a turn's run failed on the model provider's side (a status among
+    :data:`PROVIDER_STATUSES`, as its arm's error says it: :data:`PROVIDER_SAID`), not the
+    agent's. Each framework retries such a failure its own way first (the Anthropic and OpenAI
+    SDKs twice within seconds, Claude Code and Kimi Code about ten times over minutes), so a
+    busy spell fails some arms' turns and not others': what ``--rerun-provider-failed`` runs
+    again, on any arm alike. A wrong answer, a limit or a refused request is never one."""
+    if turn.get("status") == "SUCCESS":
+        return False
+    found = PROVIDER_SAID.search(turn.get("error") or "")
+    return found is not None and int(found.group(1)) in PROVIDER_STATUSES
+
+
 #: The words of an option that confirms (a schedule's "Confirm"), as a user picks it.
 CONFIRMS: Final = ("confirm", "yes", "approve", "allow", "ok", "create", "set up")
 
@@ -5068,7 +5097,7 @@ async def run_case(
         captured: Captured | Accounted = Captured(spend) if on_langchain else Accounted(spend)
         began = time.monotonic()
         started = datetime.now(UTC).isoformat()
-        ended: list[tuple[str, str, str | None, str | None]] = []
+        ended: list[tuple[str, str, str | None, str | None, str | None]] = []
         try:
             if spend.reached:
                 raise SpendCapReached(f"spend cap ${spend.cap} reached (${spend.usd:.4f})")
@@ -5090,19 +5119,28 @@ async def run_case(
                 if isinstance(result, SpendCapReached):
                     raise result
                 if isinstance(result, BaseException):
-                    ended.append(("", "RAISED", f"{type(result).__name__}: {result}"[:300], None))
+                    ended.append(
+                        (
+                            "",
+                            "RAISED",
+                            f"{type(result).__name__}: {result}"[:300],
+                            None,
+                            type(result).__name__,
+                        )
+                    )
                     continue
                 answer = said_by(result)
                 error = result.error.message[:300] if result.error is not None else None
-                ended.append((answer or "", result.status.value, error, result.run_id))
+                code = result.error.code if result.error is not None else None
+                ended.append((answer or "", result.status.value, error, result.run_id, code))
         except SpendCapReached as exc:
-            ended = [("", "STOPPED", str(exc), None) for _ in together]
+            ended = [("", "STOPPED", str(exc), None, None) for _ in together]
         if spend.reached and any((e[2] or "").find("spend cap") >= 0 for e in ended):
             stopped = next(e[2] for e in ended if (e[2] or "").find("spend cap") >= 0)
         seconds = round(time.monotonic() - began, 3)
         # an OpenAI reply the output limit cut (its finish reason, on the turn's wire)
         cut_on_wire = any(line.get("finish_reason") == "length" for line in wire)
-        for n, (turn, (answer, status, error, run_id)) in enumerate(
+        for n, (turn, (answer, status, error, run_id, code)) in enumerate(
             zip(together, ended, strict=True)
         ):
             calls = [
@@ -5121,6 +5159,8 @@ async def run_case(
                 "answer": answer,
                 "status": status,
                 "error": error,
+                # the error's own code (the harness's, else the exception's): :func:`provider_failed`
+                "error_code": code,
                 "calls": calls,
                 # the harness's readers' calls (past the tool hooks: not in ``calls``)
                 "reads": reads_of(run_id),
@@ -5261,6 +5301,9 @@ def summary(rows: Sequence[dict[str, Any]]) -> dict[str, Any]:
             "at_output_limit": sum(
                 "output" in t.get("limits", ()) for c in sel for t in c["turns"]
             ),
+            # turns whose run failed on the provider's side once its framework's retries were
+            # spent (:func:`provider_failed`): a busy spell, not the arm
+            "provider_failed": sum(provider_failed(t) for c in sel for t in c["turns"]),
             # the harness's own checks (how a run ended, what the model was sent)
             "checks": sum(len(t.get("checks", [])) for c in sel for t in c["turns"]),
             "checks_failed": sum(
@@ -5297,10 +5340,16 @@ def markdown(report: dict[str, Any]) -> str:
         "",
         f"Spend: ${report['usd']:.4f}"
         + (f" (cap ${report['max_usd']})" if report["max_usd"] else "")
-        + (f" — STOPPED: {report['stopped']}" if report.get("stopped") else ""),
+        + (f" — STOPPED: {report['stopped']}" if report.get("stopped") else "")
+        + (
+            f" — {report['provider_reruns']} case runs replaced after a provider failure"
+            " (their spend counted)"
+            if report.get("provider_reruns")
+            else ""
+        ),
         "",
-        "| group | cases | scored turns | strict correct | judge-only | unverified | not success | at step limit | at output limit | harness checks failed |",
-        "|---|---|---|---|---|---|---|---|---|---|",
+        "| group | cases | scored turns | strict correct | judge-only | unverified | not success | at step limit | at output limit | provider failed | harness checks failed |",
+        "|---|---|---|---|---|---|---|---|---|---|---|",
     ]
     groups = (
         [("all", s["all"])]
@@ -5312,6 +5361,7 @@ def markdown(report: dict[str, Any]) -> str:
             f"| {name} | {c['cases']} | {c['scored_turns']} | {stats.shown(c['strict'], 2)} | {c['judge_only']} "
             f"| {c.get('unverified', 0)} | {c['not_success']} "
             f"| {c.get('at_step_limit', 0)} | {c.get('at_output_limit', 0)} "
+            f"| {c.get('provider_failed', 0)} "
             f"| {c.get('checks_failed', 0)} of {c.get('checks', 0)} |"
         )
     return "\n".join(lines) + "\n"
@@ -5368,16 +5418,36 @@ async def bench(
     out.parent.mkdir(parents=True, exist_ok=True)
     saves, asked = out.with_suffix(".jsonl"), Path(f"{out}.requests.jsonl")
     model_name = "scripted" if args.scripted else args.model
-    rows = [
-        x
-        for x in _saved(saves)
-        if x.get("model") == model_name
-        and x.get("history") == args.history
-        and adapter_of(x["history"], x.get("adapter")) == adapter_of(args.history, args.adapter)
-        and x.get("variant", "main") == args.variant
-    ]
-    if args.rerun_failed:
-        again = {x["case"] for x in rows if failed(x)}
+    replacing = Path(f"{out}.replaced.jsonl")
+
+    def this_run(x: Mapping[str, Any]) -> bool:
+        """Whether a saved row is of this run's model, history, adapter and variant."""
+        return (
+            x.get("model") == model_name
+            and x.get("history") == args.history
+            and adapter_of(x["history"], x.get("adapter")) == adapter_of(args.history, args.adapter)
+            and x.get("variant", "main") == args.variant
+        )
+
+    rows = [x for x in _saved(saves) if this_run(x)]
+    # the runs of a case a provider's failure replaced (``--rerun-provider-failed``): kept, and
+    # what they cost counted, as it was spent
+    replaced = [x for x in _saved(replacing) if this_run(x)]
+    attempts: dict[str, int] = {}
+    if args.rerun_failed or args.rerun_provider_failed:
+        if args.rerun_provider_failed:
+            again = {
+                x["case"]
+                for x in rows
+                if any(provider_failed(t) for t in x["turns"])
+                and x.get("attempt", 1) < MOST_ATTEMPTS
+            }
+            gone = [x for x in rows if x["case"] in again]
+            _write(replacing, gone)
+            replaced += gone
+            attempts = {x["case"]: x.get("attempt", 1) + 1 for x in gone}
+        else:
+            again = {x["case"] for x in rows if failed(x)}
         chosen = [c for c in chosen if c.id in again or c.id not in {x["case"] for x in rows}]
         keep = [
             x for x in _saved(saves) if not (x["case"] in again and x.get("model") == model_name)
@@ -5399,7 +5469,7 @@ async def bench(
         raise SystemExit(
             f"--max-usd needs a price: {model_name} is not in benchmark.cost.prices (use --price)"
         )
-    spend = Spend(price, args.max_usd, usd=sum(x.get("usd", 0.0) for x in rows))
+    spend = Spend(price, args.max_usd, usd=sum(x.get("usd", 0.0) for x in [*rows, *replaced]))
     h = harness or runner.harness(memory=args.history == "memory", runs=args.runs)
     tag = uuid.uuid4().hex[:6]
     stopped = None
@@ -5426,6 +5496,7 @@ async def bench(
             found |= {
                 "model": model_name, "usd": round(spend.usd - before, 6),
                 "long_calls": spend.long - long_before,
+                "attempt": attempts.get(case.id, 1),  # its runs, a provider's failure replacing
             }  # fmt: skip
             if found["stopped"]:
                 stopped = found["stopped"]
@@ -5450,6 +5521,8 @@ async def bench(
         "date": datetime.now(UTC).strftime("%Y-%m-%d"),
         "usd": round(spend.usd, 6),
         "long_calls": sum(r.get("long_calls", 0) for r in rows),
+        # case runs a provider's failure replaced (their spend is in ``usd``)
+        "provider_reruns": len(replaced),
         "max_usd": args.max_usd,
         "stopped": stopped,
         "cases_total": len(every),
@@ -5514,7 +5587,16 @@ def arguments(argv: Sequence[str] | None = None) -> argparse.Namespace:
     p.add_argument(
         "--rerun-failed",
         action="store_true",
-        help="only the cases <out>.jsonl holds as failed (and any not run)",
+        help="only the cases <out>.jsonl holds as failed (and any not run); wrong answers are "
+        "run again too, so never in a comparison of adapters",
+    )
+    p.add_argument(
+        "--rerun-provider-failed",
+        action="store_true",
+        help="only the cases a turn of which failed on the model provider's side (a 429, 5xx "
+        f"or 529 once its framework's retries were spent; and any not run), each run at most "
+        f"{MOST_ATTEMPTS} times, the replaced runs kept in <out>.replaced.jsonl and their spend "
+        "counted: what a comparison of adapters may rerun",
     )
     p.add_argument(
         "--max-usd", type=float, default=None, help="stop once the run spent this many US dollars"
@@ -5531,6 +5613,8 @@ def arguments(argv: Sequence[str] | None = None) -> argparse.Namespace:
         p.error("no model: --model (or TRELLIS_BENCH_MODEL), or --scripted")
     if args.scripted and args.adapter == "claude":
         p.error(NO_SCRIPTED_CLAUDE)
+    if args.rerun_failed and args.rerun_provider_failed:
+        p.error("--rerun-failed or --rerun-provider-failed, not both")
     return args
 
 

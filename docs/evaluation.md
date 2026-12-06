@@ -497,6 +497,20 @@ turn's row says which limit its run reached (`limits`: `steps`, `output`, both o
 last reply reached the limit, text in it or not (Claude Code's result and Kimi's turn,
 `Runtime.cut_off`; an OpenAI reply's `finish_reason` on the wire, the SDK keeping none). The
 report counts them per group: a difference between adapters that is only a limit shows as one.
+
+A provider's failure is counted apart too (`provider failed`, `complex.provider_failed`): a
+turn whose error says a 429, a 5xx or a 529 once its framework's own retries were spent, as
+each says it (the Anthropic and OpenAI SDKs' `Error code: 529`, Claude Code's `API Error:
+529`, Kimi's `"statusCode": 529`). The frameworks retry differently, each its own way, and
+the bench leaves them so. Against an endpoint that answered every request with 529, the
+LangChain and OpenAI arms made 3 requests and gave up within seconds; Claude Code made 11
+and Kimi 10, over about three minutes. A busy spell therefore fails some arms' turns and not
+others'. A comparison reruns such cases only, on every arm alike (`--rerun-provider-failed`:
+at most `complex.MOST_ATTEMPTS` runs of a case, each replaced run kept in
+`<out>.replaced.jsonl` and its spend counted). It never uses `--rerun-failed`, which reruns
+wrong answers too: a second try only the arms that failed would get. Run the arms over the
+same hours (each its own process, side by side), so a busy spell lands on all of them.
+
 `--scripted` serves the scripted model to the OpenAI arm as to Kimi (an endpoint in the
 process; the `LLM_*` endpoint is never called), and refuses the `claude` adapter: this suite
 has no stand-in for the Claude Code CLI, and the real one would call a real model.
