@@ -45,9 +45,12 @@ agent = h.wrap(graph, id="refunds")
 result = await agent.run("Refund order o-7.", user="ada", thread="ticket-7")
 ```
 
-Without `middleware()` the graph still runs governed, with its model calls offered the run's tools (said once at `h.wrap`):
-the gateway's MCP tools and the memory tools, the step limit, the stall guard, the hooks and
-`call_timeout` are what it adds ([react.md](react.md#middleware-on-your-own-graph)). Any
+Without `middleware()` the graph still runs governed, its model calls offered the run's harness
+tools after its own — the gateway's MCP tools, the memory tools, scheduling, `list_runs`,
+`ask_user`, the skill tools — and their calls answered as `middleware()` answers them (said once
+at `h.wrap`); a sub-agent's graph is its own and is offered none. The step limit, the stall
+guard, the model-call hooks and `call_timeout` are what `middleware()` adds
+([react.md](react.md#middleware-on-your-own-graph)). Any
 checkpointer of yours works too (`InMemorySaver`, Postgres); `RunCheckpointer()` keeps the
 run's checkpoints in the run's journal — Deep Agents' delta-kept `messages` and `files`
 included — so a resume on another worker continues it. A graph built with `middleware()` and

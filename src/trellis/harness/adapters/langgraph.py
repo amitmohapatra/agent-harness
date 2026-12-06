@@ -127,6 +127,9 @@ HARNESS_TOOLS: Final = "trellis_harness_tools"
 #: every turn; one a ``create_agent`` graph's older checkpoint kept is never sent
 #: (``middleware.noted``: such a graph is sent the note with each model call instead).
 CONTEXT_MESSAGE_ID: Final = "trellis-memory-context"
+#: The name of a ``create_agent`` graph's tool node (Deep Agents' too): a graph with no tool of
+#: its own has none.
+TOOL_NODE: Final = "tools"
 #: The qualified name of a ``create_agent`` graph's async model node (Deep Agents' too).
 MODEL_NODE: Final = "create_agent.<locals>.amodel_node"
 #: The graph's own run arguments a run's framework options may carry, beside its config.
@@ -191,16 +194,19 @@ class LangGraphAdapter(Keeps):
         # a Deep Agent's file tools on a disk, a store or a sandbox change real files: governed
         declare_files(target)
 
-        #: the graph takes the run's tools per model call (``middleware.HarnessTools``): it
-        #: converts them itself, so nothing is converted for it here
         per_call = HARNESS_TOOLS in (getattr(target, "channels", None) or {})
-        self.tool_format: ToolFormat = "none" if per_call else "langchain"
-        self.fixed_tools = not per_call
         #: the graph run in its place: a ``create_agent`` graph whose model calls narrow its
         #: bound tools to those the run offers (``None``: ``target`` itself is run)
         self.narrowed = None if per_call else _narrowed(target)
+        #: the graph takes the run's tools per model call: ``middleware.HarnessTools``, or the
+        #: copy run in its place where it has a tool node to run their calls
+        #: (``middleware._harness``) — each converts them itself, so nothing is converted for
+        #: it here; any other graph's tools are fixed when it is built
+        takes = per_call or (self.narrowed is not None and TOOL_NODE in target.nodes)
         if self.narrowed is not None:
-            _without_middleware(str(getattr(target, "name", None) or "LangGraph"))
+            _without_middleware(str(getattr(target, "name", None) or "LangGraph"), takes)
+        self.tool_format: ToolFormat = "none" if takes else "langchain"
+        self.fixed_tools = not takes
         #: a graph built by hand, binding its tools as it is built: what of the harness's own
         #: it lacks is said at its first run (:func:`_lacking`), where the harness is known
         self.binds_own = target is not None and not per_call and self.narrowed is None
@@ -728,19 +734,27 @@ def memory_store(target: Any, runtime: Runtime) -> Any | None:
 
 
 @functools.lru_cache(maxsize=SAID_ONCE)  # said once per graph name, of the most recent
-def _without_middleware(name: str) -> None:
+def _without_middleware(name: str, offered: bool) -> None:
     """Said when a ``create_agent`` or Deep Agents graph is wrapped without the harness's
-    middleware (``trellis.middleware()``): it still runs governed and narrowed, and stops at
+    middleware (``trellis.middleware()``): it still runs governed and narrowed, is offered the
+    run's harness tools where it has a tool node to run their calls (``offered``), and stops at
     its budget (its model calls are accounted, its tool calls refused past it), but without
-    what the middleware gives."""
+    the rest of what the middleware gives."""
+    tools = (
+        "the run's harness tools offered after its own (memory, gateway MCP, scheduling, "
+        "ask_user, skills)"
+        if offered
+        else "no harness tool offered (it has no tool node to run one)"
+    )
     log.warning(
         "the graph %s is wrapped without the harness's middleware: its tools are governed and "
-        "narrowed, and its results kept for read_file and query_result as ReAct's are, but it "
-        "has no memory or gateway MCP tools, no step limit or stall guard, no model spans or "
-        "call_timeout, no answer asked for once its budget is spent (its tool calls are "
-        "refused then and the run ends PARTIAL), and no checkpoint in the run — build it with "
-        "middleware=trellis.middleware() (its checkpoint is then kept in the run)",
+        "narrowed, %s, and its results kept for read_file and query_result as ReAct's are, but "
+        "it has no step limit or stall guard, no model spans or call_timeout, no answer asked "
+        "for once its budget is spent (its tool calls are refused then and the run ends "
+        "PARTIAL), and no checkpoint in the run — build it with middleware=trellis.middleware() "
+        "(its checkpoint is then kept in the run)",
         name,
+        tools,
     )
 
 

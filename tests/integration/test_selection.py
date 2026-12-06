@@ -10,6 +10,7 @@ from pathlib import Path
 from typing import Any, Final, cast
 
 import pytest
+from langchain_core.utils.function_calling import convert_to_openai_tool
 from pydantic import Field
 
 from tests.support.adapters import BUILDERS
@@ -25,6 +26,8 @@ from trellis.harness.clients.bifrost import Gateway
 from trellis.harness.evals import EvalCase, EvalScore
 from trellis.harness.features import features
 from trellis.harness.middleware import ModelHooks
+from trellis.harness.own_runs import LIST_RUNS
+from trellis.harness.schedules import SCHEDULE_TOOLS
 
 #: The calls through which a run reaches the memory service.
 MEMORY_CALLS: Final = {"context", "agent_tools", "messages", "record_tool", "feedback", "verify"}
@@ -221,7 +224,8 @@ class Offering(PlannedChatModel):
     offered: list[list[str]] = Field(default_factory=list)
 
     def bind_tools(self, tools: Sequence[Any], **kwargs: Any) -> Offering:  # type: ignore[override]
-        self.offered.append(sorted(getattr(t, "name", "") for t in tools))
+        named = (convert_to_openai_tool(t)["function"]["name"] for t in tools)  # as a provider
+        self.offered.append(sorted(named))
         return self
 
 
@@ -229,7 +233,9 @@ async def test_a_graph_with_the_middleware_is_offered_only_the_tools_its_run_use
     memory_service: FakeMemoryService,
 ) -> None:
     """A graph's tools are bound when it is built; the harness's middleware hides from its
-    model those of a part turned off afterwards — the agent's ``without=``, or a run's."""
+    model those of a part turned off afterwards — the agent's ``without=``, or a run's — and
+    offers it those of a part it was built without and the run uses (here the scheduling tools
+    and ``list_runs``), unless the run is without it too."""
     from langchain.agents import create_agent
 
     async with Harness(config=Settings(), memory=memory_service.client()) as h:
@@ -240,12 +246,15 @@ async def test_a_graph_with_the_middleware_is_offered_only_the_tools_its_run_use
         graph = create_agent(model, tools=tools, middleware=[ModelHooks()])
         everything = h.wrap(graph, id="everything")
         assert (await everything.run("A-1?", user="u")).answer == "Done. A-1: 7"
-        assert model.offered[-1] == bound
+        runs = [*SCHEDULE_TOOLS, LIST_RUNS]
+        assert model.offered[-1] == sorted([*bound, *runs])
         await everything.run("A-1?", user="u", without={"memory"})
+        assert model.offered[-1] == sorted(["stock", *runs])
+        await everything.run("A-1?", user="u", without={"memory", "runs"})
         assert model.offered[-1] == ["stock"]
         pulled = h.wrap(graph, id="unpulled", without={"memory"})
         assert (await pulled.run("A-1?", user="u")).answer == "Done. A-1: 7"
-        assert model.offered[-1] == ["stock"]
+        assert model.offered[-1] == sorted(["stock", *runs])
         request = cast("Any", Tools([]))
         assert middleware._offered(request, None) is request  # no run: as is
 

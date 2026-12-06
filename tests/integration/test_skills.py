@@ -837,23 +837,20 @@ async def test_with_hundreds_of_skills_a_deep_agent_with_the_middleware_reads_an
     assert "Steps 299." in tool_said(model)  # the last one, read through the route
 
 
-async def test_a_deep_agent_built_without_the_route_takes_the_skill_tools_or_is_refused(
-    harness: Harness,
-) -> None:
+@pytest.mark.parametrize("bound", [False, True], ids=["per-call", "harness-tools"])
+async def test_a_deep_agent_built_without_the_route_takes_the_skill_tools(bound: bool) -> None:
     """A Deep Agent built with none of the harness's build arguments has no skills slot to
-    fill: bound with ``h.harness_tools()`` it gets the skill tools, told once; bound with
-    neither, skills given on ``h.wrap`` are refused."""
-    from trellis.contracts import ConfigurationError
-
-    bare = create_deep_agent(model=ScriptedChatModel(turns=["ok"]))
-    with pytest.raises(ConfigurationError, match="deep_agent"):
-        harness.wrap(bare, id="deep-bare", skills=combine(store_with()))
+    fill: it gets the skill tools — bound with ``h.harness_tools()``, else offered with each
+    model call as ``middleware()`` offers them — the skills listed once, never as Deep
+    Agents' own section."""
     model = ScriptedChatModel(turns=[LOAD, "read"])
     async with Harness(skills=combine(store_with())) as h:
-        graph = create_deep_agent(model=model, tools=await h.harness_tools())
+        tools = await h.harness_tools() if bound else []
+        graph = create_deep_agent(model=model, tools=tools)
         assert (await h.wrap(graph, id="deep-tools").run("go", user="ada")).answer == "read"
     said = first_said(model)
     assert said.count("- sql-review: Reviews SQL.") == 1 and "Skills System" not in said
+    assert "load_skill" in model.requests[0]["tools"]
     assert "Check every JOIN." in tool_said(model)
 
 

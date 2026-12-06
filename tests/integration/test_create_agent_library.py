@@ -12,6 +12,7 @@ around it. (``ToolRetryMiddleware`` and ``ToolErrorMiddleware``: ``test_tool_err
 from __future__ import annotations
 
 import json
+from collections.abc import Sequence
 from pathlib import Path
 from typing import Any, NotRequired
 
@@ -45,6 +46,7 @@ from langchain_core.callbacks import BaseCallbackHandler
 from langchain_core.decisions import BaseDecisionModel, ClassifierResponse
 from langchain_core.messages import AIMessage, ToolMessage
 from langchain_core.tools import tool as lc_tool
+from langchain_core.utils.function_calling import convert_to_openai_tool
 from langgraph.checkpoint.memory import InMemorySaver
 from langgraph.prebuilt import ToolRuntime
 from langgraph.types import Command
@@ -56,8 +58,13 @@ from tests.support.runlog import LoggedRuns
 from trellis import Harness, Settings
 from trellis.contracts import ModelError, RunEventType, RunStatus
 from trellis.harness.middleware import ModelHooks
+from trellis.harness.own_runs import LIST_RUNS
+from trellis.harness.schedules import SCHEDULE_TOOLS
 
 ran: list[str] = []
+#: The harness's tools a graph built without its middleware is offered after its own: the
+#: scheduling tools and ``list_runs`` (the suite's harness allows no command on this machine).
+RUNS = [*SCHEDULE_TOOLS, LIST_RUNS]
 
 
 @pytest.fixture(autouse=True)
@@ -320,7 +327,7 @@ async def test_a_tool_a_middleware_adds_per_call_is_offered_run_and_governed(
     graph = create_agent(model, tools=[stock], middleware=[Adds()], checkpointer=InMemorySaver())
     agent = harness.wrap(graph, id="adds")
     paused = await agent.run("where is a?", user="u", thread="t")
-    assert model.requests[0]["tools"] == ["stock", "shelf"]
+    assert model.requests[0]["tools"] == ["stock", "shelf", *RUNS]
     assert paused.status is RunStatus.PAUSED and paused.interrupt is not None and ran == []
     done = await agent.resume(paused.interrupt.interrupt_id, "approve", reviewer="u")
     assert done.answer == "aisle 4" and ran == ["shelf a"]
@@ -427,7 +434,7 @@ async def test_a_large_result_of_a_graph_of_its_own_loop_is_kept_and_read_back(
     assert "/large_tool_results/" in read.content and len(read.content) < 20_000, len(
         read.content
     )  # a sample of 100,000
-    assert model.requests[-1]["tools"] == ["big", "read_file", "query_result"]
+    assert model.requests[-1]["tools"] == ["big", *RUNS, "read_file", "query_result"]
 
 
 # ------------------------------------------------------------------ a decision model's verdict
@@ -662,7 +669,7 @@ async def test_model_fallback_middleware_asks_the_next_model_with_the_same_tools
     events = [e async for e in harness.wrap(graph, id="fallback").stream("a?", user="u")]
     assert events[-1].data["result"] == "7 from the fallback"
     assert results(events) == [("stock", "ok")]
-    assert second.requests[0]["tools"] == ["stock"]
+    assert second.requests[0]["tools"] == ["stock", *RUNS]
 
 
 # ------------------------------------------------------------------------------ PII
@@ -786,14 +793,30 @@ async def test_summarization_middleware_replaces_older_messages_with_its_summary
 async def test_llm_tool_selector_offers_the_model_the_tools_its_selector_picked(
     harness: Harness,
 ) -> None:
-    selector = ScriptedChatModel(turns=[("ToolSelectionResponse", {"tools": ["stock"]})] * 2)
+    """The model is offered what the selector picked of the graph's tools, the harness's after
+    them; the selector chooses among the graph's tools only, as it does alone."""
+    selector = Choosing(turns=[("ToolSelectionResponse", {"tools": ["stock"]})] * 2)
     model = ScriptedChatModel(turns=[("stock", {"sku": "a"}), "7"])
     graph = create_agent(
         model, tools=[stock, order], middleware=[LLMToolSelectorMiddleware(model=selector)]
     )
     result = await harness.wrap(graph, id="select").run("how many a?", user="u")
     assert result.answer == "7"
-    assert [r["tools"] for r in model.requests] == [["stock"], ["stock"]]
+    assert [r["tools"] for r in model.requests] == [["stock", *RUNS]] * 2
+    among = selector.schemas[0]
+    assert '"stock"' in among and '"order"' in among
+    assert not any(f'"{name}"' in among for name in RUNS)
+
+
+class Choosing(ScriptedChatModel):
+    """A scripted tool selector that keeps the schema of each choice it is asked to make (the
+    tool names it may choose among are in it)."""
+
+    schemas: list[str] = Field(default_factory=list)
+
+    def bind_tools(self, tools: Sequence[Any], **kwargs: Any) -> Any:  # type: ignore[override]
+        self.schemas.extend(json.dumps(convert_to_openai_tool(t)) for t in tools)
+        return super().bind_tools(tools, **kwargs)
 
 
 async def test_llm_tool_emulator_answers_for_the_tool_which_does_not_run(harness: Harness) -> None:

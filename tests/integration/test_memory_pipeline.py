@@ -50,6 +50,8 @@ from trellis.harness.governance import catalog
 from trellis.harness.governance.decision import CHOICES, SAID
 from trellis.harness.history import ASKED_WITH
 from trellis.harness.identity import Identity, conversation_key
+from trellis.harness.own_runs import LIST_RUNS
+from trellis.harness.schedules import SCHEDULE_TOOLS
 from trellis.memory.models import ToolHints
 
 
@@ -552,8 +554,10 @@ async def test_a_create_agent_graph_is_offered_every_tool_with_the_hints(
 ) -> None:
     """A graph's tools are bound when it is built: the harness runs a copy of a
     ``create_agent`` graph whose model calls offer the tools the run offers — every one of
-    its tools, its own too, with the hints only said — and the graph itself, run outside the
-    harness, still offers every tool it was built with."""
+    its tools, its own too, with the hints only said, and the harness's it was not built with
+    after them (here the scheduling tools and ``list_runs``: bound without them, run with
+    them) — and the graph itself, run outside the harness, still offers every tool it was
+    built with."""
     from langchain_core.tools import tool as langchain_tool
 
     @langchain_tool
@@ -570,13 +574,15 @@ async def test_a_create_agent_graph_is_offered_every_tool_with_the_hints(
     tools = [*graph_tools(6), *memory_tools, own]
     graph = create_agent(model, tools=tools)
     agent = memory_harness.wrap(graph, id="graph-hinted")
-    assert (agent.adapter.fixed_tools, agent.adapter.narrows) == (True, "turn")
+    assert (agent.adapter.fixed_tools, agent.adapter.narrows) == (False, "turn")
     result = await agent.run("look up a", user="u")
     assert result.status is RunStatus.SUCCESS, result.error
 
     everything = sorted([*(f"t{i}" for i in range(6)), "own", *MEMORY_TOOLS])
+    runs = [*SCHEDULE_TOOLS, LIST_RUNS]
     for request in model.requests:
-        assert sorted(request["tools"]) == everything
+        assert sorted(request["tools"][: -len(runs)]) == everything
+        assert request["tools"][-len(runs) :] == runs
     [asked] = memory_service.named("context")[:1]
     assert "own" in asked.body["tools"]["available"]  # the graph's own is of the run's set
     await graph.ainvoke({"messages": [{"role": "user", "content": "x"}]})

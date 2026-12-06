@@ -86,10 +86,12 @@ thread="t-7")}})`.
 Every other target is offered, run by run, the tools the harness gives an agent by itself: the
 MCP tools the virtual key allows, the memory tools, the schedule tools (`schedule_task`,
 `list_schedules`, `update_schedule`, `cancel_schedule`: [runs.md](../runs.md#schedules-users-set-in-chat)),
-`list_runs` ([runs.md](../runs.md#the-users-runs-across-their-chats)) and `ask_user` ([interrupts.md](../interrupts.md#asking)). A graph whose model binds its tools
-when it is built (a hand-built `StateGraph`, a `create_agent` graph without `middleware()`)
-takes them then, with `await h.harness_tools()`: LangChain tools for its `ToolNode` and
-`model.bind_tools`.
+`list_runs` ([runs.md](../runs.md#the-users-runs-across-their-chats)) and `ask_user` ([interrupts.md](../interrupts.md#asking)). A `create_agent` or Deep Agents graph
+is offered them with each model call, after its own, with `middleware()` or without it — without
+it, where it has a tool node to run their calls (one with no tool of its own is offered none),
+the harness answering their calls in its tool node as `middleware()` does. A graph whose model
+binds its tools when it is built (a hand-built `StateGraph`) takes them then, with
+`await h.harness_tools()`: LangChain tools for its `ToolNode` and `model.bind_tools`.
 
 ```python
 tools = [stock, *await h.harness_tools()]
@@ -328,8 +330,8 @@ a2a(url)(message)`, as the run inside one.
 
 | | Where |
 |---|---|
-| Sandbox | by default: `sandbox_exec`, offered per call to a `middleware()` graph and among `h.harness_tools()` for one built by hand ([sandbox.md](../sandbox.md#a-shell-by-default); `without=["code"]` turns it off); a sandbox of yours: `sandbox().tools()`, from a node through the run: `await trellis.current().tools.use(box.tools())`, then `tools.call("sandbox_exec", command=...)` ([sandbox.md](../sandbox.md)); a `ReAct` or Deep Agent of yours takes it as its backend |
-| Skills | none of its own: from `Harness(skills=)` / `h.wrap(skills=)`, a `middleware()` graph gets `list_skills` and `load_skill` per model call, one built by hand binds them from `h.harness_tools()` (a graph with fixed tools that binds neither is refused at `h.wrap(skills=)`) ([skills.md](../skills.md#what-each-framework-does-with-them)) |
+| Sandbox | by default: `sandbox_exec`, offered per call to a `create_agent` graph (with `middleware()` or without it) and among `h.harness_tools()` for one built by hand ([sandbox.md](../sandbox.md#a-shell-by-default); `without=["code"]` turns it off); a sandbox of yours: `sandbox().tools()`, from a node through the run: `await trellis.current().tools.use(box.tools())`, then `tools.call("sandbox_exec", command=...)` ([sandbox.md](../sandbox.md)); a `ReAct` or Deep Agent of yours takes it as its backend |
+| Skills | none of its own: from `Harness(skills=)` / `h.wrap(skills=)`, a `create_agent` or Deep Agents graph gets `list_skills` and `load_skill` per model call (with `middleware()`, or without it where it has a tool node), one built by hand binds them from `h.harness_tools()` (a graph with fixed tools that binds neither — built by hand, or a `create_agent` graph with no tool of its own — is refused at `h.wrap(skills=)`) ([skills.md](../skills.md#what-each-framework-does-with-them)) |
 | Hooks | `h.wrap(hooks=[...])`: the run and tool hooks ([hooks.md](../hooks.md)); a model call is LangChain middleware: `create_agent(..., middleware=[...])` |
 | Limits | `budget=Budget(...)` (`h.wrap` or `run`) is the one cross-engine cap: tokens, dollars and harness tool calls over the whole run, sub-agents included ([api.md](../api.md#budget)); its native turn limit is `framework_options={"recursion_limit": n}` |
 

@@ -36,9 +36,11 @@ TOOLS_ROUTE = [
     "deepagents",
     "openai_agents",
 ]
-#: Graphs whose tools are fixed when they are built: they bind the harness's tools then
-#: (``h.harness_tools()``, which reads the calling run's skills).
-FIXED = {"langgraph", "graph", "deepagents"}
+#: Graphs whose tools are fixed when they are built — a graph built by hand, whose model node
+#: binds them itself: they bind the harness's tools then (``h.harness_tools()``, which reads
+#: the calling run's skills). A ``create_agent`` or Deep Agents graph is offered the skill
+#: tools with each model call, as with ``middleware()``.
+FIXED = {"graph"}
 LOAD = [
     ("load_skill", {"name": "sql-review"}),
     ("load_skill", {"name": "sql-review", "path": "rules.md"}),
@@ -419,11 +421,11 @@ async def test_a_graph_with_fixed_tools_and_no_skill_tool_bound_is_refused_at_wr
 async def test_a_harness_source_skips_a_fixed_graph_that_binds_no_skill_tool(
     tmp_path: Path,
 ) -> None:
-    """Given on the harness, for every agent: a graph built without the skill tools is told
-    none (never a tool it does not have), and runs."""
+    """Given on the harness, for every agent: a graph built by hand without the skill tools is
+    told none (never a tool it does not have), and runs."""
     seen: list[Any] = []
     async with Harness(skills=source()) as h:
-        target, _ = await BUILDERS["langgraph"](h, [], tmp_path, [], seen=seen)
+        target, _ = await BUILDERS["graph"](h, [], tmp_path, [], seen=seen)
         agent = h.wrap(target, id="harness-unbound")
         result = await agent.run("review my SQL", user="ada")
     assert result.status is RunStatus.SUCCESS, result.error

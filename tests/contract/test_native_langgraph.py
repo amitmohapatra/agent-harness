@@ -11,10 +11,11 @@ LangChain's ``create_agent``, the same with ``middleware=trellis.middleware()``,
 denied. Two turns: the team's tool called, then words; then words. Every model call is
 compared with the alone run's:
 
-* the graph's own tools word for word, in their order. With ``middleware()``: the harness's
-  after them (the scheduling tools, ``list_runs``, and ``sandbox_exec`` where commands may run).
-  A Deep Agents graph where commands may run: Deep Agents' own ``execute`` on the harness's
-  working folder, and what Deep Agents itself says with it (its ``grep``'s line on regex);
+* the graph's own tools word for word, in their order, and the harness's after them, with
+  ``middleware()`` or without it (the scheduling tools, ``list_runs``, and ``sandbox_exec`` where
+  commands may run). A Deep Agents graph where commands may run: Deep Agents' own ``execute`` on
+  the harness's working folder in the shell's place, and what Deep Agents itself says with it
+  (its ``grep``'s line on regex);
 * its system prompt the alone run's, then — each a part of its own after a blank line — what
   ``middleware()`` says of a large result (``KEPT_SAID``), Deep Agents' own section on shell
   paths where it has ``execute``, and the day;
@@ -25,8 +26,7 @@ compared with the alone run's:
 * everything else of the request the same.
 
 What the graph's checkpointer keeps is what it keeps alone: the per-turn note is sent with each
-model call, never stored. One expected failure, the doc's **fix** item: without
-``middleware()``, the graph is offered no harness tool.
+model call, never stored.
 """
 
 from __future__ import annotations
@@ -126,13 +126,12 @@ def text_of(content: Any) -> str:
 
 
 def harness_tools(graph: str, *, commands: bool) -> set[str]:
-    """What the harness offers a graph beside its own tools, per the doc's list."""
+    """What the harness offers a graph beside its own tools, per the doc's list: the same with
+    ``middleware()`` or without it, where Deep Agents' own ``execute`` takes the shell's place."""
+    runs = {t.spec.name for t in (*schedule_tools(), *runs_tools())}
     if graph == "deepagents":
-        return {"execute"} if commands else set()
-    if graph == "langchain":
-        return set()  # fix: no harness tool without middleware()
-    host = "allow" if commands else "deny"
-    return {t.spec.name for t in (*schedule_tools(), *runs_tools(), *given_code(host))}
+        return runs | ({"execute"} if commands else set())
+    return runs | {t.spec.name for t in given_code("allow" if commands else "deny")}
 
 
 def system_added(graph: str, *, commands: bool) -> str:
@@ -225,8 +224,8 @@ async def test_nothing_of_the_harness_is_stored(graph: str) -> None:
     assert plain(wrapped) == plain(alone)
 
 
-@pytest.mark.xfail(strict=True, reason="fix: without middleware(), no harness tool at all")
 async def test_a_graph_without_middleware_is_offered_the_harness_tools() -> None:
+    """A ``create_agent`` graph built without ``middleware()`` is offered what it is with it."""
     found = await both("langchain", commands=False)
     wanted = harness_tools("langchain-middleware", commands=False)
     assert all(set(tools_of(call)) >= wanted for call in found.wrapped)

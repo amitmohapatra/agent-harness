@@ -276,14 +276,19 @@ a sandbox agent.
 * A Deep Agents graph on its default backend, where commands may run: Deep Agents' own
   `execute` on the harness's working folder, and what Deep Agents itself says with it (its
   section on shell paths before the day, its `grep`'s line on regex).
-* Without `middleware()` — **fix**: no harness tool at all today.
+* Without `middleware()`: the same harness tools after yours, per model call, where the graph
+  has a tool node to run their calls (a graph with no tool of its own is offered none: it could
+  run no call), their calls answered as `middleware()` answers them; the readers once a result
+  is kept; not the line on large results. Your own middleware sees each request as it would
+  alone (a tool selector chooses among your tools only).
 
 Checked by [test_native_langgraph.py](../../tests/contract/test_native_langgraph.py): LangChain's
 `create_agent`, the same with `middleware()`, and `create_deep_agent` on its default backend,
 each alone (its own `ainvoke` and checkpointer) and wrapped, with commands on this machine
 allowed and denied, on a scripted endpoint behind a real `ChatOpenAI` that keeps every request
 body; every model call of a turn of a tool call and words and of one more compared, and what
-the graph's checkpointer keeps. Its expected failure is the **fix** item above.
+the graph's checkpointer keeps; a graph without `middleware()` by
+[test_graph_without_middleware.py](../../tests/integration/test_graph_without_middleware.py).
 
 ## Recorded for the per-turn note
 

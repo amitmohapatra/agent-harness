@@ -149,6 +149,7 @@ from trellis.harness.adapters.langgraph import (
     ASKED,
     CONTEXT_MESSAGE_ID,
     TASK_TOOL,
+    TOOL_NODE,
     carried_plain,
     files_backend,
     notified,
@@ -1522,6 +1523,10 @@ def govern_tool_nodes() -> None:
         async def handler(given: ToolCallRequest) -> Any:
             return await execute(self, given, input_type, config)
 
+        if request.tool is None and _given(runtime, str(request.tool_call["name"])):
+            # a harness tool offered to a graph built without the middleware (:func:`_harness`):
+            # run as ``HarnessTools`` runs it, through the bridge, which governs it
+            return await GIVEN.awrap_tool_call(request, handler)
         calling = _under_way()
         calling.entries += 1  # the graph running the call: again, its own retry
         if calling.entries > 1:
@@ -1781,9 +1786,7 @@ class HarnessTools(AgentMiddleware):
         runtime = current()
         if runtime is None:
             return await handler(request)
-        harness = self._tools.get(runtime)
-        if harness is None:
-            harness = self._tools[runtime] = self._converted(runtime)
+        harness = self.offered(runtime)
         _PAGED.add(runtime)
         # the run's note ahead of what the stack after it counts and fits (``FitWindow``)
         request = noted(request, runtime)
@@ -1796,6 +1799,14 @@ class HarnessTools(AgentMiddleware):
         offered.extend(_readers(runtime, request.state, {_named(t) for t in own}))
         tools = sorted([*own, *offered], key=_named)
         return await handler(_kept_said(request.override(tools=tools)))
+
+    def offered(self, runtime: Runtime) -> dict[str, BaseTool]:
+        """The run's harness tools as LangChain's, by name (:meth:`_converted`), kept for the
+        run: those its model calls may be offered (``runtime.offers`` says which are)."""
+        harness = self._tools.get(runtime)
+        if harness is None:
+            harness = self._tools[runtime] = self._converted(runtime)
+        return harness
 
     def _converted(self, runtime: Runtime) -> dict[str, BaseTool]:
         """The run's tools as LangChain's, by name: its tool set's, converted once."""
@@ -2071,6 +2082,44 @@ def _stubs_tabled(runtime: Runtime, request: ModelRequest[Any]) -> ModelRequest[
     return request.override(messages=messages)
 
 
+#: The harness's tools of a graph built without the harness's middleware (:func:`_harness`), as
+#: ``HarnessTools`` offers and runs them.
+GIVEN: Final = HarnessTools()
+
+
+async def _harness(
+    request: ModelRequest[Any],
+    handler: Callable[[ModelRequest[Any]], Awaitable[ModelResponse[Any]]],
+) -> ModelResponse[Any]:
+    """A model call of a graph built without the harness's middleware offered the run's harness
+    tools after the graph's own (:func:`_given`: as ``HarnessTools`` offers them) — as schemas,
+    as the readers are (:func:`_with_readers`): ``create_agent`` refuses a tool it was not
+    built with, and the governed tool node answers their calls (``govern_tool_nodes``). The
+    graph's own middleware sees the request as it would alone."""
+    runtime = current()
+    if runtime is not None:
+        present = {_named(t) for t in request.tools}
+        offered = [t for name, t in GIVEN.offered(runtime).items() if name not in present]
+        given = [convert_to_openai_tool(t) for t in offered if _given(runtime, t.name)]
+        if given:
+            request = request.override(tools=[*request.tools, *given])
+    return await handler(request)
+
+
+def _given(runtime: Runtime, name: str) -> bool:
+    """Whether the run's graph, built without the harness's middleware (a narrowing copy:
+    ``LangGraphAdapter.narrowed``), is given the harness tool ``name`` (:func:`_harness`): one
+    the run offers — not a shell beside the graph's own (:func:`_offers`) —, outside a helper's
+    work (a Deep Agents sub-agent's graph is its own)."""
+    adapter = getattr(getattr(runtime, "agent", None), "adapter", None)
+    if getattr(adapter, "narrowed", None) is None or getattr(adapter, "fixed_tools", True):
+        return False
+    if inside(runtime) is not None:
+        return False
+    tool = GIVEN.offered(runtime).get(name)
+    return tool is not None and _offers(runtime, tool)
+
+
 def narrowing(graph: Any, node: Callable[..., Any]) -> Any | None:
     """A copy of a ``create_agent`` graph (Deep Agents' too) — ``node`` is its model node's
     async function — whose every model call is offered only the tools the run offers
@@ -2081,16 +2130,22 @@ def narrowing(graph: Any, node: Callable[..., Any]) -> Any | None:
     ``create_agent`` composes its middleware's ``awrap_model_call`` into one handler when the
     graph is built; the copy's model node composes the same handlers with :func:`_narrow`
     innermost — what the model is finally offered — as a middleware given to ``create_agent``
-    would be. The graph itself is left as it is (run outside the harness, it offers every
-    tool); the harness runs graphs asynchronously, so only the async model node is changed."""
+    would be, and before it, where the graph has a tool node, the run's harness tools after the
+    graph's own (:func:`_harness`), after its own middleware (which sees the request as it
+    would alone), its calls of them answered as ``HarnessTools`` answers them. The graph itself
+    is left as it is (run outside the harness, it offers every tool); the harness runs graphs
+    asynchronously, so only the async model node is changed."""
     code = node.__code__
     if HANDLER not in code.co_freevars:
         _unnarrowed(node.__qualname__)
         return None
     cells = dict(zip(code.co_freevars, node.__closure__ or (), strict=True))
     given = cells[HANDLER].cell_contents
+    # the harness's tools where a tool node runs the model's calls: a graph with no tool of its
+    # own has none, and a call of a tool it offered would end the run unanswered
+    offering = [_harness] if TOOL_NODE in graph.nodes else []
     handler = _chain_async_model_call_handlers(
-        [*([given] if given else []), answered_in_full, _narrow]
+        [*([given] if given else []), answered_in_full, *offering, _narrow]
     )
     closure = tuple(
         types.CellType(handler) if name == HANDLER else cell for name, cell in cells.items()

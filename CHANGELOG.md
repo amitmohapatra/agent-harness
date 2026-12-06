@@ -5,6 +5,24 @@ tested with are in [docs/versioning.md](docs/versioning.md).
 
 ## 0.7.0 — any provider: one route strategy, an auth strategy, a model's profile (unreleased)
 
+### Changed: a `create_agent` or Deep Agents graph built without `middleware()` is offered the harness's tools
+
+A `create_agent` or Deep Agents graph wrapped without `trellis.middleware()` was offered none of
+the harness's tools: no scheduling tools, `list_runs`, `ask_user`, shell, memory or gateway MCP
+tools, no skill tools. The copy the harness runs in its place now offers them with each model
+call, after the graph's own tools and after its own middleware, which sees the request as it
+would alone (a tool selector chooses among the graph's tools only), and its tool node answers
+their calls as `HarnessTools` does: governed, journaled once, a question pausing the run until
+a person answers. Only where the graph has a tool node to run them: a graph with no tool of its
+own is offered none, and a Deep Agents sub-agent's graph is its own. What changes besides: a
+Deep Agent built without `deep_agent()` or `middleware()` and given skills on `h.wrap` was
+refused and now gets `list_skills` and `load_skill` with each model call; a graph built with
+`h.harness_tools(without={"runs"})` is offered the scheduling tools and `list_runs` unless the
+run says `without=`, as with `middleware()`; the warning at `h.wrap` says whether the graph is
+offered the harness's tools. Such a graph still has no step limit, stall guard, model spans or
+checkpoint in the run: build it with `middleware()` for those. The tests in
+`test_graph_without_middleware.py` fail without the change.
+
 ### Changed: Claude Code lists each of many skills with its description, as on claude.ai
 
 Claude Code keeps its skill listing within a budget, 1% of the model's context window counted
