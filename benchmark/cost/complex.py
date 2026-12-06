@@ -4243,6 +4243,11 @@ CLAUDE_ROOT: Final = "build/claude"
 #: (:func:`kimi_limits`).
 KIMI_OUTPUT: Final = "16000"
 KIMI_WINDOW: Final = "200000"
+#: The thinking effort Kimi Code is told on Anthropic's own API (its ``KIMI_MODEL_THINKING_EFFORT``):
+#: the model's own default (Haiku 5.5's, ``medium``), which every other adapter runs at — the
+#: LangChain and OpenAI arms send none, Claude Code sends ``medium`` — where Kimi Code asks for
+#: ``high`` by itself on a model whose efforts include it. One level on every adapter.
+KIMI_EFFORT: Final = "medium"
 
 
 def kimi_limits(limits: tuple[int | None, int | None]) -> tuple[str, str]:
@@ -4528,6 +4533,7 @@ def kimi_target(
         "KIMI_CODE_HOME": str(root / "home"),
         "KIMI_CODE_NO_AUTO_UPDATE": "1",
         **({"KIMI_LOOP_MAX_STEPS_PER_TURN": str(max_steps)} if max_steps else {}),
+        **({"KIMI_MODEL_THINKING_EFFORT": KIMI_EFFORT} if anthropic and not scripted else {}),
     }
     agent = kimi(
         model=name, cwd=str(cwd), env=env, command=os.environ.get("KIMI_BIN", "kimi"),

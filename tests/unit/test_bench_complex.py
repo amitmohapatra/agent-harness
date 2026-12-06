@@ -581,10 +581,13 @@ def test_kimi_is_an_adapter_with_its_instructions_in_its_own_agents_md(
     assert agent.env["KIMI_MODEL_BASE_URL"] == "https://api.anthropic.com"
     assert agent.env["KIMI_MODEL_NAME"] == "claude-haiku-5-5"
     assert agent.env["KIMI_CODE_HOME"] == str(tmp_path / "home")
+    # the model's own default effort, as every other adapter runs at, not Kimi's own "high"
+    assert agent.env["KIMI_MODEL_THINKING_EFFORT"] == "medium"
     monkeypatch.setenv("LLM_BASE_URL", "http://127.0.0.1:8080/v1")
     agent, _ = cx.target_of("granite", "memory", None, 6, adapter="kimi")
     assert agent.env["KIMI_MODEL_PROVIDER_TYPE"] == "openai"
     assert agent.env["KIMI_MODEL_BASE_URL"] == "http://127.0.0.1:8080/v1"
+    assert "KIMI_MODEL_THINKING_EFFORT" not in agent.env  # another provider's own default
 
 
 def test_a_cannot_do_answer_must_say_so_why_and_what_instead_with_nothing_made_up() -> None:
