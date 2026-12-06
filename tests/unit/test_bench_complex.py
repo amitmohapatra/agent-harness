@@ -502,21 +502,65 @@ def test_every_adapter_gets_the_same_number_of_model_calls_in_its_own_slot(
 def test_the_openai_agent_may_reply_as_long_as_the_langchain_adapters_model(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """The LangChain adapters' model is built with the route's output limit
-    (``gateways.routed_chat_model``) and Kimi is told it too; an OpenAI ``Agent`` sends none
-    unless its ``ModelSettings`` say, and the endpoint's own default applies (Anthropic's says
-    none it documents). The bench gives it the same figure; none where the route has none."""
-    from trellis.harness import gateways
-
-    class Made:
-        max_tokens: int | None = 4321
-
-    monkeypatch.setattr(gateways, "routed_chat_model", lambda model, **_: Made())
-    agent, _ = cx.target_of("m", "memory", None, 6, adapter="openai")
-    assert agent.model_settings.max_tokens == 4321
-    Made.max_tokens = None
-    agent, _ = cx.target_of("m", "memory", None, 6, adapter="openai")
+    """The LangChain adapters' model is the route's (``gateways.routed_chat_model``: a
+    ``RoutedChatModel`` resolving to the route's chat model, ChatAnthropic on Anthropic's API
+    with its 128,000-token output limit) and Kimi is told it too; an OpenAI ``Agent`` sends
+    none unless its ``ModelSettings`` say, and the endpoint's own default applies. The bench
+    gives it the same figure, read from the route's model itself; none where the route names
+    none (an OpenAI-compatible gateway's)."""
+    monkeypatch.setenv("LLM_API_KEY", "k")
+    monkeypatch.setenv("LLM_BASE_URL", "https://api.anthropic.com/v1/")
+    agent, _ = cx.target_of("claude-haiku-5-5", "memory", None, 6, adapter="openai")
+    assert agent.model_settings.max_tokens == 128_000
+    monkeypatch.setenv("LLM_BASE_URL", "http://127.0.0.1:9/v1/")
+    agent, _ = cx.target_of("claude-haiku-5-5", "memory", None, 6, adapter="openai")
     assert agent.model_settings.max_tokens is None
+
+
+async def test_the_openai_agents_reply_limit_is_sent_on_its_requests(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The limit reaches the wire: each chat completions request of the OpenAI arm, run under
+    the harness, carries it as ``max_tokens``."""
+    import asyncio
+    import contextlib
+
+    import uvicorn
+    from starlette.applications import Starlette
+    from starlette.requests import Request
+    from starlette.responses import JSONResponse
+    from starlette.routing import Route
+
+    bodies: list[dict[str, Any]] = []
+
+    async def chat(request: Request) -> JSONResponse:
+        bodies.append(await request.json())
+        message = {"role": "assistant", "content": "hi"}
+        return JSONResponse({
+            "id": "c1", "object": "chat.completion", "created": 0, "model": "m",
+            "choices": [{"index": 0, "finish_reason": "stop", "message": message}],
+            "usage": {"prompt_tokens": 1, "completion_tokens": 1, "total_tokens": 2},
+        })  # fmt: skip
+
+    app = Starlette(routes=[Route("/v1/chat/completions", chat, methods=["POST"])])
+    server = uvicorn.Server(uvicorn.Config(app, host="127.0.0.1", port=0, log_level="error"))
+    server.capture_signals = contextlib.nullcontext  # type: ignore[method-assign]
+    task = asyncio.create_task(server.serve())
+    while not server.started:  # noqa: ASYNC110 - uvicorn says so with a flag only
+        await asyncio.sleep(0.01)
+    port = server.servers[0].sockets[0].getsockname()[1]
+    monkeypatch.setenv("LLM_BASE_URL", f"http://127.0.0.1:{port}/v1/")
+    monkeypatch.setenv("LLM_API_KEY", "k")
+    monkeypatch.setattr(cx, "reply_limit", lambda model: 4321)
+    try:
+        agent, options = cx.target_of("m", "thread", None, 6, adapter="openai", wire=[])
+        async with Harness(config=Settings()) as h:
+            done = await h.wrap(agent, id="oa-limit", **options).run("Say hi.", user="ada")
+    finally:
+        server.should_exit = True
+        await task
+    assert done.status.value == "SUCCESS", done.error
+    assert bodies and all(b.get("max_tokens") == 4321 for b in bodies)
 
 
 def test_kimi_is_an_adapter_with_its_instructions_in_its_own_agents_md(

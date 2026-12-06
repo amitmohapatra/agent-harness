@@ -4255,14 +4255,23 @@ def kimi_limits(limits: tuple[int | None, int | None]) -> tuple[str, str]:
 
 def reply_limit(model: Any) -> int | None:
     """The most one reply may be that the LangChain adapters' model of ``model`` is built with
-    (``gateways.routed_chat_model``: the route's output limit where LangChain names none), for
-    an adapter that sends none of its own (an OpenAI ``Agent``: the endpoint's default, which
-    Anthropic's does not document). None for the scripted model, or where the model has none."""
+    (``gateways.routed_chat_model``, resolved to the route's chat model: the route's output
+    limit where LangChain names none), for an adapter that sends none of its own (an OpenAI
+    ``Agent``: the endpoint's default, which Anthropic's does not document). None for the
+    scripted model, where the model has none, or where no route is configured yet (the run's
+    first model call says so)."""
     if not isinstance(model, str):
         return None
+    from trellis.contracts import ConfigurationError
     from trellis.harness import gateways
 
-    limit = getattr(gateways.routed_chat_model(model), "max_tokens", None)
+    routed = gateways.routed_chat_model(model)
+    resolved = getattr(routed, "resolved", None)  # a RoutedChatModel: the route's chat model
+    try:
+        chat = resolved() if callable(resolved) else routed
+    except ConfigurationError:
+        return None
+    limit = getattr(chat, "max_tokens", None)
     return limit if isinstance(limit, int) else None
 
 
