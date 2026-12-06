@@ -201,10 +201,11 @@ def give_code(model: Any) -> None:
 
 
 def codes(adapter: str, variant: str) -> bool:
-    """Whether a run of ``adapter`` built as ``variant`` has the harness's default shell
-    (:data:`CODED`), unless the variant turns it off (:data:`NO_CODE`). Claude Code's and
-    Kimi's own shells are scored as before."""
-    return adapter in CODED and variant not in NO_CODE
+    """Whether a run of ``adapter`` built as ``variant`` has a shell: the harness's default
+    (:data:`CODED`) unless the variant turns it off (:data:`NO_CODE`), or its framework's own
+    (:data:`OWN_SHELL`). Every such run is scored alike: a refusal of what code does is wrong,
+    the file it made or the figure it computed is what counts."""
+    return (adapter in CODED and variant not in NO_CODE) or adapter in OWN_SHELL
 
 
 def _disk(files: dict[str, str]) -> Any:
@@ -260,6 +261,9 @@ CAPABILITIES: Final[dict[str, Variant]] = {
 #: ``execute``, ``sandbox_exec`` for the others (a graph built by hand binds it with
 #: ``h.harness_tools()``).
 CODED: Final = frozenset({"react", "langgraph", "deepagents", "graph", "openai"})
+#: The adapters whose framework brings its own shell: Claude Code's and Kimi Code's ``Bash``,
+#: run on this machine as the harness's default is (``docs/governance.md``).
+OWN_SHELL: Final = frozenset({"claude", "kimi"})
 #: The variants with no shell: ``baseline`` (everything off), ``main-nocode``, and
 #: ``permissions`` (Deep Agents allows no shell beside permissions over its files: it reads
 #: past them). A ``ReAct`` given a backend of its own that runs no command (``deep``,

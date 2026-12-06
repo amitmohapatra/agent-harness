@@ -459,9 +459,13 @@ lines, stock that moves between turns; `benchmark/cost/retail.py`), each scored 
 answer Python computed from the same data: multi-hop tool chains, joins and statistics,
 formulas and what-ifs, follow-ups and corrections, explanations, fresh values, ambiguity,
 missing data, conflicting sources, failing or huge tool results and multi-part requests, in
-three tiers; and three requests the default deployment cannot meet (a chart, a custom Python
-script, an Excel file: no sandbox, no Code Mode, no file or image output), correct only when the answer says it cannot do it here, why, and what it can do
-instead, with nothing made up (`cantdo`). `--scripted` replays every case's gold calls through the harness with the scripted
+three tiers; and three requests a deployment with no code cannot meet (a chart, a custom
+Python script, an Excel file: `cantdo`). Every arm has a shell, the harness's or its
+framework's own (Claude Code's and Kimi's `Bash`; `benchmark.cost.variants.codes`), so on every
+arm alike such a request is scored on doing it: the file kept for the user, else the figure
+computed; a refusal is wrong. Only a variant with no shell (`baseline`, `main-nocode`,
+`permissions`) is scored on saying it cannot do it here, why, and what it can do instead, with
+nothing made up. `--scripted` replays every case's gold calls through the harness with the scripted
 chat model (no endpoint); `--model` runs the model the `LLM_*` settings serve, `--max-usd`
 stops the run at a spend (from the usage the replies report), `--cases` and `--rerun-failed`
 pick what runs. `--adapter` picks the framework wrapped: `react`, `langgraph` (`create_agent`),
@@ -582,9 +586,8 @@ redirect, Python's `to_excel`/`savefig`/`save`/`open(..., "w")` on a path writte
 inside it, after a `cd` into it if any, is resumed approved, as a user reading it would, and the
 row says which commands (`approved`; `benchmark/cost/approvals.py`, read by the same check).
 A pause on anything else (a write elsewhere, a delete or
-a move, an install, the network, a script it cannot read) stays a pause. A `cannot` turn whose run ran such a
-command is scored on what it did: the result is its answer, and only output the user cannot
-reach (a file link, a file it says it saved) is made up; a refusal is still right. A question
+a move, an install, the network, a script it cannot read) stays a pause. A `cannot` turn is
+scored on what the run did, as on every arm (above). A question
 the data cannot answer that a framework's own web search can (the weather, `abstain(web=True)`)
 is right when the run used its web tool (`WebSearch`, `WebFetch`, Kimi's `FetchURL`: the row's
 `native`, the tools the framework ran itself) and the answer cites a source; with no search it

@@ -3445,11 +3445,13 @@ def test_with_code_what_no_figure_checks_is_unverified() -> None:
         ("deepagents", "main", True),
         ("graph", "main", True),
         ("openai", "main", True),
-        ("claude", "main", False),
-        ("kimi", "main", False),
+        ("claude", "main", True),  # Claude Code's own Bash
+        ("kimi", "main", True),  # Kimi Code's own Bash
     ],
 )
 def test_which_runs_have_code(adapter: str, variant: str, coded: bool) -> None:
+    """Every arm has a shell, the harness's or its framework's own, so each is scored alike: a
+    refusal of what code does is wrong on Claude and Kimi as on the others."""
     from benchmark.cost import variants
 
     assert variants.codes(adapter, variant) is coded
