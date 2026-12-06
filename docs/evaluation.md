@@ -486,9 +486,11 @@ for the OpenAI Agents SDK and Claude Code, Kimi's steps per turn
 (`KIMI_LOOP_MAX_STEPS_PER_TURN`) — and the route's reply limit (`complex.reply_limit`: the
 LangChain model's own, the OpenAI `Agent`'s `max_tokens`, Kimi's `KIMI_MODEL_MAX_OUTPUT_SIZE`,
 Claude Code's `CLAUDE_CODE_MAX_OUTPUT_TOKENS`, which it lowers to the model's cap). With none
-known (the scripted model, a route whose chat model names none) Claude Code keeps its own; a
-model LangChain has no profile for is given LangChain's own default on every arm (4,096 tokens
-on Anthropic's route), so run the bench on a model LangChain knows. Each
+known (the scripted model, a route whose chat model names none) Claude Code keeps its own. Kimi
+is told the window and reply limit in the same order (`complex.kimi_limits`): LangChain's
+profile first, the route's record where it names none. A model neither knows is given
+LangChain's own default on every arm (4,096 tokens on Anthropic's route), so run the bench on
+a model one of them knows. Each
 turn's row says which limit its run reached (`limits`: `steps`, `output`, both or neither;
 `complex.limits_hit`): from the run's `step_limit` or
 `output_limit` warning, the error a run stopped with, and the framework's own word that its

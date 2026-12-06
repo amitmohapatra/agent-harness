@@ -30,6 +30,7 @@ from benchmark.cost import retail as r
 from tests.support.claude_endpoint import CLAUDE_BIN, ClaudeEndpoint, isolated, needs_claude_cli
 from tests.support.kimi import needs_kimi
 from trellis import Harness, Settings
+from trellis.harness import gateways
 from trellis.harness.adapters.langgraph import graph_tools
 from trellis.harness.middleware import KEPT_BY_RUN
 from trellis.harness.own_runs import RUNS_TOOLS
@@ -900,6 +901,9 @@ async def test_kimi_on_anthropics_api_asks_for_the_effort_every_other_adapter_ru
     monkeypatch.setenv("KIMI_RUN_ROOT", str(tmp_path))
     monkeypatch.setenv("LLM_BASE_URL", "https://api.anthropic.com/v1/")
     monkeypatch.setenv("LLM_API_KEY", "k")
+    # the route's own record, asked here instead of Anthropic's Models API (no request leaves
+    # the machine), and other than LangChain's profile: the profile's figures are told
+    monkeypatch.setattr(gateways, "_limits_of", lambda model: (400_000, 64_000))
     try:
         agent, _ = cx.target_of("claude-haiku-5-5", "thread", None, 6, adapter="kimi")
         here = {**agent.env, "KIMI_MODEL_BASE_URL": f"http://127.0.0.1:{port}"}
@@ -916,8 +920,8 @@ async def test_kimi_on_anthropics_api_asks_for_the_effort_every_other_adapter_ru
     # a tool step and its answer, and the next turn: every request of the conversation
     assert len(bodies) == 3, [b.get("messages", [])[-1:] for b in bodies]
     assert all(b.get("output_config") == {"effort": "medium"} for b in bodies)
-    # with no record of the route's (no Models API here), what LangChain knows of the model:
-    # the output limit the LangChain and OpenAI arms are built with
+    # what LangChain knows of the model, over the route's record: the output limit the
+    # LangChain and OpenAI arms are built with
     assert all(b.get("max_tokens") == 128_000 for b in bodies)
 
 
@@ -3962,19 +3966,25 @@ async def test_another_conversation_waits_for_what_memory_was_still_working_on()
 
 
 def test_kimi_is_told_the_models_own_limits_as_every_other_adapter_is() -> None:
-    """Kimi Code is told the model's window and the most one reply may be: the route's own
-    record of the model, which every other adapter's model is built with — not a fixed 16,000
-    tokens, at which a reply writing a file's rows was cut mid-call (the other CLI wrote
-    50,000 and more on the same turns) and left a session its provider refused from then on.
-    Where the route says none, what LangChain knows of the model (its profile, which the
-    LangChain and OpenAI arms are built with); the fixed figures stay for a model neither knows
-    (the scripted model's)."""
+    """Kimi Code is told the model's window and the most one reply may be as every other arm's
+    model is built with them — not a fixed 16,000 tokens, at which a reply writing a file's rows
+    was cut mid-call (the other CLI wrote 50,000 and more on the same turns) and left a session
+    its provider refused from then on: what LangChain knows of the model first (its profile:
+    ``gateways.routed_chat_model``, :func:`complex.reply_limit`), the route's own record where
+    the profile names none (as ``routed_chat_model`` asks the route for a window), the fixed
+    figures for a model neither knows (the scripted model's). The route's record does not
+    outrank the profile: on Anthropic's API, with the real key, it answers, and Kimi alone would
+    be told its figures."""
     assert cx.kimi_limits((1_000_000, 128_000)) == ("1000000", "128000")
     assert cx.kimi_limits((None, None)) == (cx.KIMI_WINDOW, cx.KIMI_OUTPUT)
     assert cx.kimi_limits((400_000, None)) == ("400000", cx.KIMI_OUTPUT)
     known = {"max_input_tokens": 1_000_000, "max_output_tokens": 128_000}  # LangChain's profile
     assert cx.kimi_limits((None, None), known) == ("1000000", "128000")
-    assert cx.kimi_limits((400_000, 64_000), known) == ("400000", "64000")  # the route's first
+    assert cx.kimi_limits((400_000, 64_000), known) == ("1000000", "128000")  # the profile's first
+    assert cx.kimi_limits((400_000, 64_000), {"max_input_tokens": 1_000_000}) == (
+        "1000000",
+        "64000",
+    )  # the route's where the profile names none
 
 
 def test_items_listed_as_having_missed_are_not_presented_as_the_result() -> None:

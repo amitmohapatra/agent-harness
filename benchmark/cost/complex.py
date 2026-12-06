@@ -4331,14 +4331,15 @@ KIMI_EFFORT: Final = "medium"
 def kimi_limits(
     limits: tuple[int | None, int | None], profile: Mapping[str, Any] | None = None
 ) -> tuple[str, str]:
-    """The window and the most one reply may be that Kimi Code is told: the route's own record
-    of the model (``ModelGateway.limits``), else what LangChain knows of it (its ``profile``,
-    which the LangChain and OpenAI arms' model is built with: ``gateways.routed_chat_model``,
-    :func:`reply_limit`), else the fixed figure."""
+    """The window and the most one reply may be that Kimi Code is told, in the order every
+    other arm's model is built with them: what LangChain knows of the model (its ``profile``:
+    ``gateways.routed_chat_model``, :func:`reply_limit`), else the route's own record of it
+    (``ModelGateway.limits``, as ``routed_chat_model`` asks the route for a window the profile
+    does not name), else the fixed figure."""
     window, output = limits
     known = profile or {}
-    window = window or known.get("max_input_tokens")
-    output = output or known.get("max_output_tokens")
+    window = known.get("max_input_tokens") or window
+    output = known.get("max_output_tokens") or output
     return str(window or KIMI_WINDOW), str(output or KIMI_OUTPUT)
 
 
