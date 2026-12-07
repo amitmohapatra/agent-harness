@@ -62,27 +62,28 @@ own log (`UsageLog.dropped`: a compaction that did not keep the user's messages 
 — Kimi keeps them whole up to 20,000 tokens, past that their start and end, the middle elided,
 `keptHeadUserMessageCount` — a clear, an undo), counted when the turn's first prompt is built.
 An ACP agent with no log the harness reads is given the note whole every turn, as before. A
-turn resumed after a pause is given none: its session took the note when the turn was asked. A
-wait the session was told of that ended is said to have (`conversation.WAIT_ENDED`), once. Kimi
+Claude Code turn resumed after a pause is given the note whole and the conversation's earlier
+turns replayed, as before, its list numbered as the session holds it: the session may be the
+one the pause saved, which holds none of what turns served since were given (an ACP agent's
+resumed session is told only of the answer, as before). A wait the session was told of that ended is said to have
+(`conversation.WAIT_ENDED`), once. Kimi
 is told of `outputs/` with the session's first prompt and again on a prompt with no note, so
 the user's words never start a prompt (a `/` there is a command of Kimi's). With memory on,
-nothing changes — but where memory does not answer and the harness replays the conversation in
-its place, a resumed Claude Code turn is not replayed what its own session holds
-(`Agent.keeps_turns`), as with memory off. The strict xfails "a note line is stored once"
+nothing changes. The strict xfails "a note line is stored once"
 in `test_native_claude.py` and `test_native_kimi.py` pass; the Kimi one counts the lines that
 mark a note off (`history.NOTED_WITH`) once with each prompt that gives one,
 `test_what_kimi_is_told_is_listed` takes the marked note as a prompt's first block,
 `test_a_live_session_with_nothing_to_tell_adds_nothing_to_its_prompts` expects the second
 turn's list without its heading (given with the first), and the matrix reads Claude Code's
 records in the order its agents were built (`World.claude_records`: the first process's first —
-a run resumed in another process gives that session no note, so a record picked by its random
-name failed `F41t` in mode `elsewhere` one time in two). Kimi's own `/compact` is tested on the
+a run resumed in another process has a record of its own, so one picked by its random name was
+not the first one time in two, and failed `F41t` in mode `elsewhere`). Kimi's own `/compact` is tested on the
 real binary both ways: user messages kept whole (each line once still) and elided (the note
 whole next turn). Known limits: a Kimi compaction that elides in the middle of a turn leaves
 the rest of that turn without the elided lines (the next turn is given them whole; it needs
 over 20,000 tokens of user messages); a turn that ends after later ones (a paused one) takes
-the next number the session has, its time saying where it stands; a turn resumed on another
-worker gives nothing, and the next turn there may give lines again.
+the next number the session has, its time saying where it stands; a Claude Code turn resumed
+in a session that holds the note gives its lines and the replayed turns again, once, as before.
 
 ### Fixed: the turn after a resumed one goes on in the conversation's session
 

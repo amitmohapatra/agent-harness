@@ -22,12 +22,12 @@ the whole note; so is one that dropped what it held of its user's messages since
 it (Claude Code's compaction: :func:`compacted`), or did by its framework's own count (Kimi's
 log: a compaction that did not keep them whole, a clear, an undo) —, its list numbered as it
 holds it; and one whose framework keeps no such count the harness reads, every turn. A
-turn resumed after a pause goes on in its own session, which took the note when the turn was
-asked: it is given none (as an ACP agent's resumed session is told only of the answer), and an
-older note never stands for a later one. A wait the session was told of that no longer waits
-is said to have ended (``conversation.WAIT_ENDED``), once: a wait left unsaid would still wait
-there. With memory on nothing here applies: the note is memory's, new each question, and goes
-as it always did.
+Claude Code turn resumed after a pause (``resumed``) is given the note whole, as the run lists
+it then, its list numbered as the session holds it: the session may be the one the pause saved,
+which holds none of what turns served since were given. A wait the session was told of that no
+longer waits is said to have ended (``conversation.WAIT_ENDED``), once: a wait left unsaid would
+still wait there. With memory on nothing here applies: the note is memory's, new each question,
+and goes as it always did.
 """
 
 from __future__ import annotations
@@ -52,7 +52,7 @@ class Note:
     told of (``waited``) and how many times it had dropped what it held (``dropped``).
     ``held``: the parts the last note it took held, that it holds still; ``basis``: how many
     notes it had taken then. ``parts`` ``None``: nothing is recorded (memory on: the note as it
-    always was; a resumed turn's)."""
+    always was)."""
 
     context: str | None
     parts: tuple[str, ...] | None = None
@@ -84,16 +84,14 @@ def given(
     session holds it (:func:`_numbered`) — then each wait it was told of that no longer waits
     (:data:`conversation.WAIT_ENDED`). All of it with memory on, to a session that took no
     note, and to one that dropped what it held since: ``dropped``, how many times it had by its
-    framework's own count (``None``: not known — every turn). Nothing to a turn ``resumed`` in
-    its own session after a pause."""
+    framework's own count (``None``: not known — every turn), and to a turn ``resumed`` after a
+    pause."""
     if runtime.run_memory is not None:
         return Note(context)
-    if resumed:
-        return Note(None)
     last = session_note(runtime, session)
     recorded = last.parts if last is not None else []
     groups = _numbered(_parts(context), recorded)
-    holds = last is not None and last.holds and dropped == last.dropped
+    holds = last is not None and last.holds and dropped == last.dropped and not resumed
     held = frozenset(recorded) if holds else frozenset()
     said = ["\n".join(p for p in group if p not in held) for group in groups]
     ended, waited = _waits(runtime, last)

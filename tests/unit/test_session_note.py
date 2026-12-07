@@ -1,8 +1,8 @@
 """The run's note as a framework's own session takes it (``bridges.note``): with memory off,
 each part once a session — a paragraph whole, the conversation's list a line at a time — what
-the session last took recorded when it takes it (the later of two copies standing), nothing to
-a turn resumed in its own session, and a wait it was told of that ended said to have, once;
-with memory on, the note as it always was."""
+the session last took recorded when it takes it (the later of two copies standing), the note
+whole to a Claude Code turn resumed after a pause, and a wait it was told of that ended said to
+have, once; with memory on, the note as it always was."""
 
 from __future__ import annotations
 
@@ -202,14 +202,28 @@ def test_of_two_copies_of_a_sessions_record_the_later_stands() -> None:
     assert note.session_note(run, "s2") is None and note.session_note(run, None) is None
 
 
-def test_a_turn_resumed_in_its_own_session_is_given_none_of_the_note_and_records_nothing() -> None:
-    run = runtime(awaited=[])
-    took(run, f"{ASKING}\n\n{conversation.waits_said([WAIT])}")
-    kept = run.replay.journal.session_note
-    resumed = note.given(run, f"{ASKING}\n\n{LISTED}", "s1", resumed=True)
-    assert resumed == note.Note(None)
+def test_a_resumed_turn_is_given_the_note_whole_numbered_as_its_session_holds_it() -> None:
+    """A Claude Code turn resumed after a pause: its session may be the one the pause saved,
+    which holds none of what turns served since were given. It is given the note whole, as the
+    run lists it then — its list numbered as the session holds it —, a wait it was told of that
+    ended said to have, and what it takes is recorded as any turn's."""
+    run = runtime(awaited=[WAIT])
+    took(run, f"{ASKING}\n\n{conversation.waits_said([WAIT])}\n\n{MORE}")
+    run.awaited = []  # answered: the run waits no more
+    # the list moved on: its oldest turn left it, and the one the session holds as 2 is its 1
+    moved = f'{chats.HEADING}\nIts earlier turns, oldest first.\n1. Mon 09:05 UTC "b?"'
+    moved += '\n2. Mon 09:07 UTC "c?"'
+    resumed = note.given(run, f"{ASKING}\n\n{moved}", "s1", resumed=True)
+    numbered = f'{chats.HEADING}\nIts earlier turns, oldest first.\n2. Mon 09:05 UTC "b?"'
+    numbered += '\n3. Mon 09:07 UTC "c?"'
+    ended = conversation.WAIT_ENDED.format(ended=WAIT)
+    assert resumed.context == f"{ASKING}\n\n{numbered}\n\n{ended}"
+    assert resumed.held == frozenset() and resumed.waited == ()
     note.taken(run, "s1", resumed)
-    assert run.replay.journal.session_note is kept  # the next turn is told what ended
+    kept = run.replay.journal.session_note
+    assert kept.parts == [ASKING, *numbered.split("\n")] and kept.taken == 2 and kept.holds
+    # the turn after it is given what is new alone: here, nothing
+    assert took(run, f"{ASKING}\n\n{moved}").context is None
     memory = runtime(memory=True)
     assert note.given(memory, ASKING, "s1", resumed=True) == note.Note(ASKING)
 

@@ -1691,7 +1691,7 @@ def _options(
     """The options one query runs with. ``kept``: a conversation's turn, which a live session
     may serve — its context hook is there whether or not this turn has a context, so every
     turn's hooks have the same places. ``resumed``: the run's own session goes on after a
-    pause, told of the answer (it took the run's note when the turn was asked)."""
+    pause, told of the answer and given the run's note whole (``bridges.note``)."""
     from trellis.harness.tools.convert import claude as convert
 
     if options.permission_prompt_tool_name:

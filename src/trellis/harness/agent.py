@@ -1558,16 +1558,12 @@ class Agent:
     def keeps_turns(self, runtime: Runtime) -> bool:
         """Whether the run's framework keeps the conversation's earlier turns itself, whole:
         its own thread (a checkpointer, a session of the run's, a conversation on OpenAI's
-        servers), the session it kept for the conversation's last turn (``Runtime.continued``),
-        or the run's own session an earlier attempt kept, which a resume after a pause
-        continues — where the harness replays none (:meth:`recalled`)."""
+        servers) or the session it kept for the conversation's last turn
+        (``Runtime.continued``) — where the harness replays none (:meth:`recalled`). Not the
+        run's own session a resume after a pause goes on in: on another worker it is the
+        session as the pause saved it, which holds none of the turns served since."""
         store = self.adapter.thread_store(self.target, runtime.framework_options)
-        resumed = runtime.attempt > 1 and runtime.replay.journal.session is not None
-        return (
-            runtime.continued
-            or (resumed and self.adapter.sessions)
-            or (store is not None and store is not history.MEMORY_THREAD)
-        )
+        return runtime.continued or (store is not None and store is not history.MEMORY_THREAD)
 
     async def unused_context(self, runtime: Runtime) -> int:
         """The tokens of the pushed context's budget the run's context leaves unused, where the

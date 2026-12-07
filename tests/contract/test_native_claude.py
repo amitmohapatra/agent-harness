@@ -32,6 +32,7 @@ from __future__ import annotations
 import dataclasses
 import json
 import re
+from collections import Counter
 from collections.abc import Iterator
 from contextlib import contextmanager
 from pathlib import Path
@@ -64,7 +65,7 @@ from tests.support.claude_endpoint import (
 )
 from trellis import Harness
 from trellis.contracts import RunStatus
-from trellis.harness import conversation
+from trellis.harness import chats, conversation
 from trellis.harness.adapters import claude as claude_adapter
 from trellis.harness.sandbox import DELIVERS_HERE
 from trellis.harness.tools.convert import SERVER
@@ -75,6 +76,8 @@ SYSTEM = "You are the store assistant."
 #: the starts of the waiting line, and of the line that says a wait ended
 WAITS = conversation.WAITING.split("{", 1)[0]
 ENDED = conversation.WAIT_ENDED.split("{", 1)[0]
+#: the replay of the conversation's earlier turns a resumed turn is given before its note
+REPLAYED = conversation.rendered(())
 TURNS = ("What is the capital of France?", "And of Spain?", "And of Italy?")
 
 # The allow-list, written out here (not the adapter's own names for it, which a change to the
@@ -315,11 +318,17 @@ def notes_given(monkeypatch: pytest.MonkeyPatch) -> Iterator[list[str]]:
 
 
 def told(body: dict[str, Any], notes: list[str]) -> dict[str, int]:
-    """How many times each line of the per-turn notes the harness gave (``notes``) is in
-    ``body``'s stored conversation."""
-    stored = "\n".join(text for message in body.get("messages") or () for text in texts(message))
+    """How many times each line of the per-turn notes the harness gave (``notes``) is a line of
+    ``body``'s stored conversation — a whole line, one line not counted in a longer one; a
+    hook's context as Claude Code stores it, after its ``HOOK_CONTEXT`` mark."""
+    stored = Counter(
+        line.strip().removeprefix(HOOK_CONTEXT).strip()
+        for message in body.get("messages") or ()
+        for text in texts(message)
+        for line in text.splitlines()
+    )
     lines = {line.strip() for note in notes for line in note.splitlines() if line.strip()}
-    return {line: stored.count(line) for line in lines}
+    return {line: stored[line] for line in lines}
 
 
 def plain(value: Any, root: Path) -> str:
@@ -474,19 +483,30 @@ class Paying(ClaudeEndpoint):
         }
 
 
-async def test_a_note_line_is_stored_once_across_a_pause(
+async def test_a_note_line_is_stored_once_each_side_of_a_resume(
     harness: Harness, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """Across a turn paused on a write, a message while it waits, the answer that resumes it
-    and the turns after, each line of the note is in Claude Code's stored conversation once,
-    the wait too, and once that it ended (``bridges.note``)."""
+    and the turns after, each line of the note is in Claude Code's stored conversation as many
+    times as it was given: once up to the resume, and once from it on — the resume is given what
+    it always was, the conversation's earlier turns replayed and the note whole: its session
+    may be the one the pause saved —, the wait once, and once that it ended
+    (``bridges.note``)."""
     paying.PAID.clear()
     with isolated(monkeypatch, tmp_path), notes_given(monkeypatch) as notes, Paying() as endpoint:
         target = options(endpoint, project(tmp_path), None)
         agent = arm(harness.wrap(target, id="payer", without={"memory"}), [paying.pay])
         await paying.paused_and_answered(agent)
-    counted = told(endpoint.requests[-1], notes)
-    assert counted and {line: n for line, n in counted.items() if n != 1} == {}
+    [resume] = [n for n, note in enumerate(notes) if ENDED in note]
+    replay, _, whole = notes[resume].partition("\n\n")
+    assert replay.startswith(REPLAYED) and whole.startswith(chats.HEADING), notes
+
+    def given(part: list[str]) -> Counter[str]:
+        return Counter(line.strip() for n in part for line in n.splitlines() if line.strip())
+
+    before, after = given(notes[:resume]), given([whole, *notes[resume + 1 :]])
+    assert before and max(before.values()) == 1 and max(after.values()) == 1, notes
+    assert told(endpoint.requests[-1], notes) == dict(before + after + given([replay]))
     stored = "\n".join(t for message in endpoint.requests[-1]["messages"] for t in texts(message))
     assert stored.count(WAITS) == 1 and stored.count(ENDED) == 1
 

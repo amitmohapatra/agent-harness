@@ -1,7 +1,8 @@
 """With memory off, a framework's own session — Claude Code's, Kimi's — keeps each turn's note in
 its transcript (``bridges.note``): each part of it is given once a session — across a turn
-paused on a write, a new message while it waits, the answer that resumes it and the turns after
-— and a wait the session was told of that ended is said to have, once."""
+paused on a write, a new message while it waits, the answer that resumes it (Claude Code's
+given the note whole: its session may be the one the pause saved) and the turns after — and a
+wait the session was told of that ended is said to have, once."""
 
 from __future__ import annotations
 
@@ -28,6 +29,8 @@ WAITS: Final = conversation.WAITING.split("{", 1)[0]
 ENDED: Final = conversation.WAIT_ENDED.split("{", 1)[0]
 #: the conversation's list starts: a part a session holds once given
 HEADING: Final = f"{chats.HEADING}\n"
+#: the replay of the conversation's earlier turns a resumed Claude Code turn is given first
+REPLAYED: Final = conversation.rendered(())
 
 
 @pytest.fixture(autouse=True)
@@ -81,6 +84,11 @@ def _once(given: dict[str, list[str]]) -> list[str]:
     return notes
 
 
+def _unreplayed(note: str) -> str:
+    """``note`` without the replay of the conversation's earlier turns it starts with."""
+    return note.split("\n\n", 1)[1] if note.startswith(REPLAYED) else note
+
+
 def _given_once(given: dict[str, list[str]]) -> list[str]:
     """:func:`_once`, and the waiting line once, and once that it ended."""
     notes = _once(given)
@@ -88,14 +96,28 @@ def _given_once(given: dict[str, list[str]]) -> list[str]:
     return notes
 
 
-async def test_claude_codes_session_is_given_each_note_line_once_across_a_pause(
+async def test_claude_codes_session_is_given_each_note_line_once_and_the_note_whole_at_a_resume(
     harness: Harness, tmp_path: Path
 ) -> None:
+    """The resume (the fourth turn) is given what it always was: the conversation's earlier
+    turns replayed (``Agent.keeps_turns``) and the note whole — its session may be the one the
+    pause saved, which holds none of the turns served since. Each note line once up to it, and
+    once from it on."""
     agent, record = await paying.payer("claude_agent_sdk", harness, tmp_path)
     await paying.paused_and_answered(agent)
-    notes = _given_once(_claude_given(record))
-    # the resume is told of the answer alone: the session took the note when the turn was asked
-    assert notes[3] == ""
+    given = _claude_given(record)
+    assert len(given) == 1, json.dumps(given, indent=1)
+    [session] = given
+    notes = given[session]
+    _once({session: notes[:3]})
+    _once({session: [_unreplayed(n) for n in notes[3:]]})
+    assert sum(WAITS in n for n in notes) == 1 and sum(ENDED in n for n in notes) == 1, notes
+    resume = notes[3]
+    assert resume.startswith(f"{REPLAYED}user: hello\n") and "user: is it paid?" in resume, notes
+    before = {found.turn for found in map(chats.listed, _lines(notes[:3])) if found}
+    whole = {found.turn for found in map(chats.listed, _lines([resume])) if found}
+    assert _unreplayed(resume).startswith(HEADING) and before < whole and ENDED in resume, notes
+    assert any(turn.endswith('"is it paid?"') for turn in whole), whole
 
 
 @pytest.mark.host_execution

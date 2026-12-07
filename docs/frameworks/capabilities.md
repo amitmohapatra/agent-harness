@@ -333,15 +333,18 @@ the graph's checkpointer keeps; a graph without `middleware()` by
   forked or re-run session and one the framework no longer holds are given the note whole; so
   is one that dropped what it held of its user's messages, numbered as it holds them: Claude
   Code's compaction (one read before the turn's hook took its note too), Kimi's by its log
-  (below). An ACP agent with no log the harness reads is given it whole every turn. A turn
-  resumed after a pause is given none (its session took the note when the turn was asked). A
-  wait the session was told of that ended is said to have (`conversation.WAIT_ENDED`), once.
+  (below). An ACP agent with no log the harness reads is given it whole every turn. A Claude
+  Code turn resumed after a pause is given the note whole, numbered as its session holds it,
+  and the conversation's earlier turns replayed, as before (the session may be the one the
+  pause saved, which holds none of what turns served since were given); an ACP agent's
+  resumed session is told only of the answer, as before. A wait
+  the session was told of that ended is said to have (`conversation.WAIT_ENDED`), once.
   With memory on the note is memory's, new each question, and goes as it always did. Known
   limits: a Kimi compaction that elides in the middle of a turn leaves the rest of that turn
   without the elided lines (the next turn is given them whole); a turn that ends after later
   ones (a paused one) takes the next number the session has, its time saying where it stands;
-  a resumed attempt in a new session lists turns as a new session does; a turn resumed on
-  another worker gives nothing, and the next turn there may give lines again.
+  a resumed attempt in a new session lists turns as a new session does; a Claude Code turn
+  resumed in a session that holds the note gives its lines and the replayed turns again, once.
 * What Kimi's compaction keeps of a note told once (checked, Kimi Code's own code and a probe
   on the real binary): its `context.apply_compaction` line in the main agent's `wire.jsonl`
   says. It keeps the user's messages word for word (the note's blocks among them) while they
