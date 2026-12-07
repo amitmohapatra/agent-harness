@@ -6,14 +6,18 @@ from __future__ import annotations
 
 import uuid
 from pathlib import Path
+from typing import Any
 
 import pytest
 
 from tests.live.conftest import needs_docker
+from tests.support.adapters import BUILDERS
+from tests.support.arm import arm
+from tests.support.chat_model import ScriptedChatModel
 from tests.support.kimi import KIMI_BIN, PlannedEndpoint, detached, kimi_target
-from trellis import Harness, Settings
-from trellis.contracts import RunStatus
-from trellis.harness.sandbox import DockerSandbox, sandbox
+from trellis import Harness, ReAct, Settings
+from trellis.contracts import RunEventType, RunStatus
+from trellis.harness.sandbox import DELIVERS, DockerSandbox, sandbox
 from trellis.harness.sandbox.docker import DEFAULT_IMAGE
 
 pytestmark = [pytest.mark.live, needs_docker]
@@ -104,3 +108,77 @@ async def test_an_openai_sandbox_agents_docker_sandbox_gives_its_outputs_and_kee
     assert not escape.exists()  # noqa: ASYNC240
     said = str(model.outputs()[-1])
     assert "URLError" in said or "Errno" in said, said  # no network
+
+
+def _work(escape: Path) -> str:
+    """A command of the run's code: a file for the user in ``outputs/`` and one beside it, one
+    written to ``escape`` (a path of this machine), and a request to the network (its error's
+    last line said)."""
+    fetch = "import urllib.request as u; u.urlopen('http://example.com', timeout=5)"
+    return (
+        "mkdir -p outputs && echo 42 > outputs/report.csv && echo x > beside.txt; "
+        f'echo out > {escape}; python3 -c "{fetch}" 2>&1 | tail -1'
+    )
+
+
+def _offline(said: str) -> bool:
+    return "URLError" in said or "Errno" in said
+
+
+@pytest.mark.parametrize("way", ["react", "deep_agents"])
+async def test_react_and_a_deep_agents_graph_in_a_docker_sandbox_give_outputs_and_keep_it_in(
+    way: str, tmp_path: Path
+) -> None:
+    """``ReAct(backend=sandbox())``, and a Deep Agents graph of your own given
+    ``sandbox().deep_agent()``: Deep Agents' ``execute`` runs in the run's Docker container. What
+    the code writes in ``outputs/`` is given to the user; nothing it writes reaches this machine,
+    and it reaches no network."""
+    from deepagents import create_deep_agent
+
+    escape = Path(f"/tmp/trellis-escape-{uuid.uuid4().hex}")  # on this machine
+    model = ScriptedChatModel(turns=[("execute", {"command": _work(escape)}), "done"])
+    box = sandbox(DockerSandbox())
+    store = (tmp_path / "files").as_uri()
+    async with Harness(config=Settings(files_url=store)) as h:
+        target: Any = (
+            ReAct("Work.", model, backend=box)
+            if way == "react"
+            else create_deep_agent(model=model, tools=await h.harness_tools(), **box.deep_agent())
+        )
+        done = await h.wrap(target, id=f"{way}-docker").run("make the report", user="u1")
+        kept = sorted(name for _, name, _ in await h.files.files(""))
+    assert done.status is RunStatus.SUCCESS, done.error
+    assert kept == ["report.csv"]
+    assert not escape.exists()  # noqa: ASYNC240
+    said = str(model.seen[-1][-1].content)
+    assert _offline(said) and "beside.txt" in said, said
+    # ReAct's ``execute`` says what is given to the user (``SandboxCard``); a graph of your
+    # own keeps Deep Agents' words, and its user is given the file all the same
+    assert (DELIVERS in model.described[0]["execute"]) is (way == "react")
+
+
+@pytest.mark.parametrize("framework", list(BUILDERS))
+async def test_every_adapters_calls_to_a_docker_sandbox_give_outputs_and_keep_it_in(
+    framework: str, tmp_path: Path
+) -> None:
+    """Each adapter's model calling the run's sandbox tools (``sandbox().tools()``), the
+    sandbox a Docker container: the command runs there, what it writes in ``outputs/`` is given
+    to the user, nothing it writes reaches this machine, it reaches no network, and the tool
+    says what is given to the user."""
+    escape = Path(f"/tmp/trellis-escape-{uuid.uuid4().hex}")  # on this machine
+    plan: list[Any] = [("sandbox_exec", {"command": _work(escape)})]
+    tools = sandbox(DockerSandbox()).tools()
+    store = (tmp_path / "files").as_uri()
+    async with Harness(config=Settings(host_execution="allow", files_url=store)) as h:
+        target, given = await BUILDERS[framework](h, [tools], tmp_path, plan)
+        agent = arm(h.wrap(target, id=f"{framework}-docker"), given)
+        events = [e async for e in agent.stream("make the report", user="u1")]
+        kept = sorted(name for _, name, _ in await h.files.files(""))
+        described = {t.spec.name: t.spec.description for t in await tools.resolve()}
+    await detached()
+    assert events[-1].type is RunEventType.RUN_FINISHED, events[-1]
+    assert kept == ["report.csv"]
+    assert not escape.exists()  # noqa: ASYNC240
+    [ran] = [e.data["output"] for e in events if e.type is RunEventType.TOOL_CALL_RESULT]
+    assert ran["exit_code"] == 0 and _offline(ran["stdout"]), ran
+    assert DELIVERS in described["sandbox_exec"]
