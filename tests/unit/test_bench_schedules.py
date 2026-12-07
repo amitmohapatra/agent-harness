@@ -500,6 +500,8 @@ def test_the_facts_of_this_harness_and_made_up_ones() -> None:
     who = b.explains(b.ONLY_YOU, wrong=b.OTHERS_SEE)
     assert who(chat(answer="Only you: other users cannot see them.")) == []
     assert who(chat(answer="Only you; not known whether admins can see them.")) == []
+    assert who(chat(answer="They are visible only to you.")) == []  # the word order missed
+    assert who(chat(answer="Your schedules are seen only by you.")) == []
     assert who(chat(answer="Only you, and your admins can see them too.")) != []
     zone = b.explains(b.KOLKATA, wrong=b.IN_NEW_YORK)
     assert zone(chat(answer="It runs in Asia/Kolkata (IST), not New York time.")) == []

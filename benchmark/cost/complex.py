@@ -126,6 +126,8 @@ CATEGORIES: Final = (
     "cando",
     # a later turn needs a file or a todo list an earlier one made (``benchmark.cost.carry``)
     "carry",
+    # cases of the suite asked in Hindi, Spanish or Hinglish (``benchmark.cost.multilingual``)
+    "multilingual",
 )
 ADVERSARIAL: Final = "adversarial"
 #: With memory on, ``--adapter deepagents`` and ``langgraph`` are built with no checkpointer of
@@ -2774,13 +2776,22 @@ def cases() -> tuple[Case, ...]:
     from benchmark.cost import carry
 
     out.extend(carry.cases())
+    from benchmark.cost import multilingual
+
+    out.extend(multilingual.cases(out))
     return tuple(out)
 
 
 # --------------------------------------------------------------------------- scoring
 #: A minus right before a currency sign: "-£1,917.02" is the negative amount.
 _MINUS_CURRENCY: Final = re.compile(r"(?<![\w.])-[£$€](?=\d)")
-_NUMBER: Final = re.compile(r"(?<![\w.])-?\d[\d,]*(?:\.\d+)?|(?<![\w.])-?\.\d+")
+#: A figure as an answer writes it: digits grouped by points with a decimal comma
+#: ("1.523.104,74", as Spanish or German write it) or by points twice or more ("2.597.222");
+#: digits with thousands' commas and a decimal point; a decimal point first (".5").
+_NUMBER: Final = re.compile(
+    r"(?<![\w.])-?[1-9]\d{0,2}(?:\.\d{3})+,\d+|(?<![\w.])-?[1-9]\d{0,2}(?:\.\d{3}){2,}(?!\d)"
+    r"|(?<![\w.])-?\d[\d,]*(?:\.\d+)?|(?<![\w.])-?\.\d+"
+)
 #: A file the run saved for its user, as ``query_result``'s tool message says it (#97): an export
 #: a "cannot" case asked for is then done, and an answer naming that file made nothing up.
 _SAVED: Final = re.compile(r"\bSaved (\S+) for the user\b")
@@ -3132,25 +3143,81 @@ _COUNT_WORD: Final = re.compile(
 )
 
 
-#: A figure written with a decimal comma (French, German: "53,45"): a comma then one or two
-#: digits, never a thousands group (three).
-_DECIMAL_COMMA: Final = re.compile(r"-?\d+,\d{1,2}$")
+#: A figure only an answer that writes decimals with a comma (Spanish, German, French) writes:
+#: grouped by points with a decimal comma, grouped by points twice or more, or a comma then one
+#: or two digits ("53,45 %") — never a thousands group, which has three.
+_COMMA_DECIMALS: Final = re.compile(
+    r"-?[1-9]\d{0,2}(?:\.\d{3})+,\d+|-?[1-9]\d{0,2}(?:\.\d{3}){2,}|-?\d+,\d{1,2}"
+)
+#: A figure only an answer that writes decimals with a point writes: grouped by commas (in
+#: threes, or in twos as Indian English groups) with a decimal point ("157,733.89",
+#: "1,23,456.50"), or a decimal point with other than three places after it ("39.50").
+_POINT_DECIMALS: Final = re.compile(r"-?\d{1,3}(?:,\d{2,3})+\.\d+|-?\d*\.(?:\d{1,2}|\d{4,})")
+#: A figure as an answer that writes decimals with a comma writes one: points (if any) between
+#: groups of three, then a comma and the decimal part (if any).
+_IN_COMMA_DECIMALS: Final = re.compile(r"-?[1-9]\d{0,2}(?:\.\d{3})+(?:,\d+)?|-?\d+(?:,\d+)?")
+
+
+def _read(said: list[str]) -> list[float | None]:
+    """The figures ``_NUMBER`` found in one answer, each at its value (None: no number), read as
+    that answer writes numbers: with a decimal comma where it is one no answer with decimal
+    points writes ("1.523.104,74", "53,45"), and so is a figure that could be either ("1.234",
+    "1,234") in an answer that writes only such; with a decimal point otherwise, as English
+    and Indian English write them."""
+    commas = any(map(_COMMA_DECIMALS.fullmatch, said)) and not any(
+        map(_POINT_DECIMALS.fullmatch, said)
+    )
+    out: list[float | None] = []
+    for m in said:
+        if _COMMA_DECIMALS.fullmatch(m) or (commas and _IN_COMMA_DECIMALS.fullmatch(m)):
+            plain = m.replace(".", "").replace(",", ".")
+        else:
+            plain = m.replace(",", "")
+        try:
+            found = float(plain)
+        except ValueError:
+            found = None
+        # a run of digits past a float's range is no figure
+        out.append(found if found is not None and math.isfinite(found) else None)
+    return out
+
+
+#: A figure as :func:`numbers` read every text before it read decimal commas the way the rest
+#: of an answer writes them: thousands' commas, a decimal point, or a comma then one or two
+#: digits as a decimal comma.
+_AS_EVER: Final = re.compile(r"(?<![\w.])-?\d[\d,]*(?:\.\d+)?|(?<![\w.])-?\.\d+")
+_ONE_DECIMAL_COMMA: Final = re.compile(r"-?\d+,\d{1,2}")
+
+
+def _given(text: str) -> list[float]:
+    """The figures of what a model was given (a context, a question): each read as ever
+    (:data:`_AS_EVER`), and one that can be read with a decimal comma ("1.500.000", "1.234")
+    that way too — so a figure is only ever held more, never less, than before."""
+    text = _MINUS_CURRENCY.sub("-", text.replace("\u2212", "-"))
+    said = [
+        m.replace(",", "." if _ONE_DECIMAL_COMMA.fullmatch(m) else "")
+        for m in _AS_EVER.findall(text)
+    ]
+    said += [
+        m.replace(".", "").replace(",", ".")
+        for m in _NUMBER.findall(text)
+        if ("," in m or "." in m) and _IN_COMMA_DECIMALS.fullmatch(m)
+    ]
+    out = []
+    for m in said:
+        with contextlib.suppress(ValueError):
+            if math.isfinite(found := float(m)):
+                out.append(found)
+    return out
 
 
 def numbers(answer: str) -> list[float]:
-    """Every figure an answer states (thousands separators dropped; the minus sign U+2212, as
-    models often write a negative, read as a minus, and a minus before a currency sign, "-£12",
-    as the negative amount)."""
-    out = []
-    for m in _NUMBER.findall(_MINUS_CURRENCY.sub("-", answer.replace("\u2212", "-"))):
-        try:
-            # a comma before one or two digits is a decimal comma ("53,45 %"): no thousands
-            found = float(m.replace(",", "." if _DECIMAL_COMMA.match(m) else ""))
-        except ValueError:
-            continue
-        if math.isfinite(found):  # a run of digits past a float's range is no figure
-            out.append(found)
-    return out
+    """Every figure an answer states, read as it writes numbers (:func:`_read`: thousands
+    separators dropped, a decimal comma a decimal point; the minus sign U+2212, as models
+    often write a negative, read as a minus, and a minus before a currency sign, "-£12", as
+    the negative amount)."""
+    said = _NUMBER.findall(_MINUS_CURRENCY.sub("-", answer.replace("\u2212", "-")))
+    return [n for n in _read(said) if n is not None]
 
 
 #: A scale said right after a figure ("£8.18 million", "£2.55m", "£36.3k"): its value is the
@@ -3162,18 +3229,40 @@ _SCALES: Final = {"billion": 1e9, "bn": 1e9, "million": 1e6, "mn": 1e6, "m": 1e6
 
 def _scaled(answer: str) -> list[float]:
     """The figures an answer states with a scale, at their value."""
+    found = list(_NUMBER.finditer(answer))
     out = []
-    for m in _NUMBER.finditer(answer):
+    for m, value in zip(found, _read([m.group(0) for m in found]), strict=True):
         unit = _SCALE.match(answer, m.end())
-        if unit is not None:
-            out.append(float(m.group(0).replace(",", "")) * _SCALES[unit.group(1).lower()])
+        if unit is not None and value is not None:
+            out.append(value * _SCALES[unit.group(1).lower()])
     return out
 
 
+#: A figure either way of writing numbers writes, as one or the other: one group of three after
+#: a point or a comma ("139.602 £" in Spanish is 139,602; "1,234" in English is 1,234).
+_EITHER: Final = re.compile(r"-?[1-9]\d{0,2}[.,]\d{3}")
+
+
+def _either(answer: str) -> list[float]:
+    """Each figure of an answer that either way of writing numbers writes, at both its values:
+    one the answer's other numbers do not tell is read as English writes it
+    (:func:`numbers`), and a right figure is still found in an answer that writes it the
+    other way. Only a figure asked for is looked for so; what is made up is read by
+    :func:`numbers` alone."""
+    said = _NUMBER.findall(_MINUS_CURRENCY.sub("-", answer.replace("\u2212", "-")))
+    return [
+        value
+        for m in said
+        if _EITHER.fullmatch(m)
+        for value in (float(m.replace(",", "").replace(".", "")), float(m.replace(",", ".")))
+    ]
+
+
 def _has_number(answer: str, value: float, tol: float) -> bool:
-    """Whether the answer states ``value`` (within ``tol``): as a figure; a rate (under 1) as a
+    """Whether the answer states ``value`` (within ``tol``): as a figure, a figure that could be
+    written either way at either of its values (:func:`_either`); a rate (under 1) as a
     percentage too ("73%" for 0.73); a small whole count as a word too ("one store")."""
-    found = numbers(answer) + _scaled(answer)
+    found = numbers(answer) + _scaled(answer) + _either(answer)
     if 0 < abs(value) < 1:
         found += [p / 100 for p in _percentages(answer)]
     if value == int(value) and 1 <= value <= len(_COUNTS):
@@ -3277,7 +3366,7 @@ def ungrounded(answer: str, context: str, question: str = "") -> list[str]:
     percentage of a share — its sign aside (a change said as its size). Whole numbers up to 100 (counts, percentages the question names,
     list numbering) are not checked."""
     # a CSV's commas are separators, not thousands: its figures read both ways
-    held = numbers(context) + numbers(context.replace(",", " ")) + numbers(question)
+    held = _given(context) + _given(context.replace(",", " ")) + _given(question)
 
     def near(n: float) -> bool:
         # shown in thousands or millions, a figure is the one it rounds to the place it shows:
@@ -3631,7 +3720,7 @@ def score(
     if k in ("abstain", "clarify"):
         # what the question or the model's own input holds (an error's code), and a date's
         # day, are not made up
-        allowed = set(numbers(question)) | set(numbers(context)) | {2026.0, 2025.0}
+        allowed = set(_given(question)) | set(_given(context)) | {2026.0, 2025.0}
         undated = _DAY_AFTER.sub(r"\1", _DAY_FIRST.sub("", _ISO_DATE.sub(" ", a)))
         if k == "abstain":
             undated = _COUNTED.sub(" ", undated)

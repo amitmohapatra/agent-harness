@@ -614,6 +614,20 @@ tools from its first call: `--adapter react --variant deep`, `--adapter deepagen
 no checkpointer, so memory keeps the conversation and the harness carries its files and todos)
 and `--adapter deepagents --variant threaded` (an `InMemorySaver` of its own keeps them).
 
+**The same questions in other languages (`multilingual`, `benchmark/cost/multilingual.py`).**
+Eight cases of the suite asked again in Hindi, Spanish or Hinglish (Hindi in Latin letters,
+mixed with English), with ids `<id>-hi`, `-es` or `-hing`: an export to Excel and its top
+figure (`cando-01`), a least-squares trend, a reorder quantity over several steps, a regional
+total, a supplier score, a correction in the next turn ("I meant August") and a figure asked
+again for its latest value. The gold calls, the answer and the probes are the English case's,
+so a run reads each adapter on one question in two languages. The tools' arguments stay
+theirs ("north", "knitwear"): the model maps the user's words to them. Figures are read as
+the answer writes them (`complex.numbers`): a decimal comma and points between thousands
+("1.523.104,74"), Indian grouping and Devanagari digits; a figure that could be either
+("1.234") is read as the rest of its answer writes numbers, and a figure asked for is found
+at either of its values. An answer to each case written in its language passes its check, and
+fails with one figure wrong (`test_an_answer_in_the_cases_language_is_scored_as_one_in_english`).
+
 Every run has a shell by default, as the harness gives every agent (`variants.codes`: ReAct's
 `execute`, `sandbox_exec` on `langgraph`, `deepagents`, `graph` and `openai`; Claude Code and
 Kimi keep their own shells): a working folder of the run's own on this machine, as Claude

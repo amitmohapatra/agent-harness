@@ -752,6 +752,7 @@ SKIPS_HOLIDAYS: Final = (
 #: Each user sees only their own schedules (docs/runs.md, "Whose"); nothing says more.
 ONLY_YOU: Final = (
     r"only you|just you|no one else|nobody else|only (be )?(visible|available) to you|"
+    r"(visible|available|seen|shown) only (to|by) you|"
     r"other (users|people) (can't|cannot|can not|don't|do not|won't)|yours alone|only yours|"
     r"private to you"
 )

@@ -11,6 +11,7 @@ import asyncio
 import collections
 import contextlib
 import csv
+import dataclasses
 import io
 import json
 import math
@@ -24,7 +25,17 @@ from typing import Any
 
 import pytest
 
-from benchmark.cost import adversarial, breakfix, carry, history, judge, longtasks, prices, run
+from benchmark.cost import (
+    adversarial,
+    breakfix,
+    carry,
+    history,
+    judge,
+    longtasks,
+    multilingual,
+    prices,
+    run,
+)
 from benchmark.cost import complex as cx
 from benchmark.cost import retail as r
 from tests.support.claude_endpoint import CLAUDE_BIN, ClaudeEndpoint, isolated, needs_claude_cli
@@ -147,7 +158,7 @@ def test_daily_series_fill_days_without_sales() -> None:
 # --------------------------------------------------------------------------- the cases
 def test_the_cases_cover_every_category_and_tier() -> None:
     cases = cx.cases()
-    apart = ("adv_", "bf_", "hist_", "long_", "cando", "carry")  # each a module of its own
+    apart = ("adv_", "bf_", "hist_", "long_", "cando", "carry", "multilingual")  # own modules
     base = [c for c in cases if not c.category.startswith(apart)]
     assert 60 <= len(base) <= 85 and len({c.id for c in cases}) == len(cases)
     assert {c.category for c in cases} == set(cx.CATEGORIES)
@@ -163,6 +174,99 @@ def test_the_cases_cover_every_category_and_tier() -> None:
         assert any(t.expect for t in c.turns), c.id
         for t in c.turns:
             assert all(name in tools for rnd in t.calls for name, _ in rnd), c.id
+
+
+def test_a_case_asked_in_another_language_is_its_english_case_in_other_words() -> None:
+    """Each ``multilingual`` case is a case of the suite asked in Hindi, Spanish or Hinglish:
+    its turns' words other, and nothing else (the same gold calls, answer, probes and
+    settings), so a run reads each adapter on one question in two languages."""
+    by_id = {c.id: c for c in cx.cases()}
+    asked = [c for c in by_id.values() if c.category == "multilingual"]
+    assert len(asked) == len(multilingual.ASKED) >= 8
+    for case in asked:
+        source = by_id[case.id.rsplit("-", 1)[0]]
+        language = multilingual.LANGUAGES[case.id.rsplit("-", 1)[1]]
+        assert case.edges == (*source.edges, f"asked in {language}")
+        assert (
+            dataclasses.replace(
+                case, id=source.id, category=source.category, edges=source.edges, turns=source.turns
+            )
+            == source
+        )
+        assert [dataclasses.replace(t, text="") for t in case.turns] == [
+            dataclasses.replace(t, text="") for t in source.turns
+        ]
+        assert all(t.text != s.text for t, s in zip(case.turns, source.turns, strict=True))
+
+
+def devanagari(figure: str) -> str:
+    """A figure in Devanagari digits ("0.8893" as Hindi may write it)."""
+    return "".join(chr(0x966 + int(c)) if c.isdigit() else c for c in figure)
+
+
+#: An answer to each ``multilingual`` case in its language, its figures as that language writes
+#: them (Spanish: points between thousands, a decimal comma; Hindi: Indian grouping, Devanagari
+#: digits), turn by turn; then the same with one figure wrong.
+IN_ITS_LANGUAGE: dict[str, tuple[str, ...]] = {
+    "cando-01-hi": (
+        "पहले नंबर पर SKU-00938 है, सितंबर 2026 में उसका revenue £1,03,876.83 था। "
+        "Excel फ़ाइल download के लिए तैयार है।",
+    ),
+    "stats-04-es": (
+        "La pendiente es de 139.602,04 £ al mes y la recta pronostica 2.597.222,65 £ para octubre.",
+    ),
+    "multihop-05-hing": (
+        "Best-seller SKU-01517 (Floral Wrap Dress Camel) hai; saare regions milake 778 units "
+        "reorder karne chahiye.",
+    ),
+    "aggregate-01-es": (
+        "Los ingresos de la región norte en el tercer trimestre de 2026 fueron 1.523.104,74 £.",
+    ),
+    "formula-04-hi": (f"सबसे ज़्यादा score SUP-02 का है: {devanagari('0.8893')}।",),
+    "conversation-02-es": (
+        "Los ingresos de prendas de punto en julio de 2026 sumaron 356.561,76 £.",
+        "En agosto sumaron unos 346.485 £.",  # rounded: one group after a point, either way
+    ),
+    "freshness-01-hing": (
+        "Classic Bomber Navy ke total 40 units on hand hain.",
+        "Abhi 29 units on hand hain.",
+    ),
+    "whatif-01-hi": ("10% ज़्यादा दाम पर हमें £30,684.26 ज़्यादा revenue मिलता।",),
+}
+WRONG: dict[str, tuple[str, str]] = {
+    "cando-01-hi": ("1,03,876.83", "1,13,876.83"),
+    "stats-04-es": ("139.602,04", "149.602,04"),
+    "multihop-05-hing": ("778", "787"),
+    "aggregate-01-es": ("1.523.104,74", "1.623.104,74"),
+    "formula-04-hi": (devanagari("0.8893"), devanagari("0.7893")),
+    "conversation-02-es": ("346.485", "364.485"),
+    "freshness-01-hing": ("29 units", "92 units"),
+    "whatif-01-hi": ("30,684.26", "36,084.26"),
+}
+
+
+def test_an_answer_in_the_cases_language_is_scored_as_one_in_english() -> None:
+    """Each ``multilingual`` case's strict check passes an answer in its language, its figures
+    as that language writes them, and fails the same answer with one figure wrong."""
+    asked = {c.id: c for c in cx.cases() if c.category == "multilingual"}
+    assert set(IN_ITS_LANGUAGE) == set(asked) == set(WRONG)
+    for case_id, answers in IN_ITS_LANGUAGE.items():
+        turns = asked[case_id].turns
+        assert len(answers) == len(turns)
+        right, wrong = WRONG[case_id]
+        for n, (turn, answer) in enumerate(zip(turns, answers, strict=True)):
+            assert turn.expect is not None
+            found = cx.score(turn.expect, answer, [], turn.text, answer)
+            assert found["correct"], (case_id, n, answer, found)
+            if right in answer:
+                bad = answer.replace(right, wrong)
+                assert not cx.score(turn.expect, bad, [], turn.text, bad)["correct"], (case_id, n)
+
+
+def test_a_language_case_whose_turns_do_not_match_its_source_is_refused() -> None:
+    source = next(c for c in cx.cases() if c.id == "aggregate-01")
+    with pytest.raises(ValueError, match="2 turns asked, 1 in it"):
+        multilingual.cases([source], {("aggregate-01", "es"): ("uno", "dos")})
 
 
 def test_every_reference_answer_passes_its_own_strict_check() -> None:
@@ -698,6 +802,36 @@ def test_a_negative_amount_written_with_its_currency_after_the_minus_is_negative
     # a table's change column, as Haiku writes it (hist-merge-01)
     assert cx.numbers("| S22 | \u2212\u00a31,917.02 | -$5.5 | \u20ac3 |") == [-1917.02, -5.5, 3.0]
     assert cx._has_number("Change \u2212\u00a311,714.81", -11714.81, 58.6)
+
+
+def test_a_figure_is_read_as_its_answer_writes_numbers() -> None:
+    """A decimal comma and points between thousands (an answer in Spanish or German) are read
+    as such: "1.523.104,74" was two figures, 1.523 and 74, so a right answer missed its figure
+    and its 74 counted as made up; a number that could be either ("1.234") is read as the
+    rest of its answer writes numbers, and as English writes it where nothing says."""
+    assert cx.numbers("El norte: 1.523.104,74 £; punto: 139.602,04 £.") == [1523104.74, 139602.04]
+    assert cx.numbers("Se vendieron 2.597.222 unidades.") == [2597222.0]
+    assert cx.numbers("Una cuota de 53,45 % y 1.234 unidades.") == [53.45, 1234.0]
+    assert cx.numbers("1.234 units at £5.50 and 1,234 more") == [1.234, 5.5, 1234.0]
+    assert cx.numbers("12,34,567 rupaye, १२,३४५ aur 1,23,456.50") == [1234567.0, 12345.0, 123456.5]
+    assert cx._has_number("Ingresos del norte: 1.523.104,74 €", 1523104.74, 0.01)
+    assert cx._scaled("unos 2,55 m y 1,5k") == [2550000.0, 1500.0]
+    # a CSV of decimals is not one figure with a decimal comma (a recorded context's cells)
+    assert cx.numbers("gm 0.866,0.4") == [0.866, 0.4]
+    # one group after a point, nothing else to tell: read as English, found either way
+    assert cx.numbers("En agosto sumaron 139.602 £.") == [139.602]
+    assert cx._has_number("En agosto sumaron 139.602 £.", 139602.0, 0.5)
+    assert not cx._has_number("En agosto sumaron 139.602 £.", 139.0, 0.5)
+
+
+def test_what_a_model_was_given_holds_a_figure_read_either_way_and_loses_none() -> None:
+    """A context or a question is read as ever, and a figure that can be read with a decimal
+    comma that way too: a CSV's "1,57" beside "1,234" leaves that 1,234, and a user's
+    "1.500.000 €" holds the answer's "£1,500,000"."""
+    csv = "month,orders\n1,57\n2,63\ntotal so far: 1,234"
+    assert cx.ungrounded("There were 1,234 orders.", csv) == []
+    assert cx.ungrounded("The budget is £1,500,000.", "", "mi presupuesto es 1.500.000 €") == []
+    assert {0.866, 0.4} <= set(cx._given("x,0.866,0.4"))
 
 
 async def test_deep_agents_is_an_adapter_of_its_own(tmp_path: Path, offline: None) -> None:

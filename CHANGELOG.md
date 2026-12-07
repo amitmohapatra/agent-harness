@@ -41,6 +41,19 @@ tested with are in [docs/versioning.md](docs/versioning.md).
   multilingual case in its language passes, and fails with one figure wrong:
   `tests/unit/test_bench_complex.py`).
 
+### Added: eight cases of the benchmark asked again in Hindi, Spanish and Hinglish (`multilingual`)
+
+`benchmark/cost/multilingual.py` asks eight cases of the `complex` suite again (ids `<id>-hi`,
+`-es`, `-hing`): an export to Excel and its top figure, a least-squares trend, a reorder
+quantity over several steps, a regional total, a supplier score, a correction in the next
+turn and a figure asked again for its latest value. Only the words change: the gold calls,
+the answer and the probes are the English case's, so a run reads each adapter on one question
+in two languages (`--cases multilingual`; [docs/evaluation.md](docs/evaluation.md)). The tools'
+arguments stay theirs ("north", "knitwear"): the model maps the user's words to them. With
+`--scripted` all ten (with their two English sources) pass on ReAct, LangGraph, the graph
+adapter, Deep Agents, OpenAI Agents and Kimi. The schedules benchmark's who-sees check also
+accepts "visible only to you" and "seen only by you" (it took only "only visible to you").
+
 ### Fixed: "Cancel all?" and "Which one?" take the user's own words, and an approve or a reject as said
 
 Answered other than with a button, the schedule tools' questions misread the answer:
