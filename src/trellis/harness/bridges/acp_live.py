@@ -135,11 +135,11 @@ TASK_KILLED: Final = "killed"
 #: A request relayed to a background sub-agent's run that its run paused on
 #: (``adapters.acp.Deciding``): it waits for the attempt that follows the person's answer.
 WAITS: Final = object()
-#: The lines of an agent's log that tell of a call it runs itself, as Kimi 2.6.2 writes them:
-#: its word on the call's approval (``result.decision``: ``approved``, else it did not run the
-#: call), then its step's events (its wire writer's ``writeLoopEvent``), the call's start
-#: (``tool.call``: ``turnId``, ``toolCallId``, ``name``, ``args``) and its end (``tool.result``:
-#: ``toolCallId``, ``result.output``, ``result.isError``).
+#: The lines of an agent's log that tell of a call it runs itself, as Kimi 2.6.2 and 2.8.1
+#: write them: its word on the call's approval (``result.decision``: ``approved``, else it did
+#: not run the call), then its step's events (its wire writer's ``writeLoopEvent``), the call's
+#: start (``tool.call``: ``turnId``, ``toolCallId``, ``name``, ``args``) and its end
+#: (``tool.result``: ``toolCallId``, ``result.output``, ``result.isError``).
 APPROVAL_RESULT: Final = "permission.record_approval_result"
 APPROVED: Final = "approved"
 LOOP_EVENT: Final = "context.append_loop_event"
@@ -689,8 +689,8 @@ class ACPSession(Keeper[Background]):
     async def launches(self, calls: Mapping[str, Any]) -> list[str]:
         """The turn's calls (``calls``, by id) whose sub-agent Kimi launched in the background,
         as its log says (``task.started``, with the call it is the task of): ACP tells no end
-        of such an ``Agent`` call (Kimi 2.6.2 sends no update of its result). Each one's child
-        run is the task's from here (:meth:`_launched`); their ids."""
+        of such an ``Agent`` call (Kimi 2.6.2 and 2.8.1 send no update of its result). Each one's
+        child run is the task's from here (:meth:`_launched`); their ids."""
         await self.read()
         found = [c for c in calls if _raw(c) in self._launches]
         for call_id in found:

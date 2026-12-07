@@ -35,11 +35,11 @@ runs again with the prompt's arguments — what Kimi's model does, told so:
   {...}, "output": ...}``), ``"asks"`` (a call it asks permission for, its request in its log
   first: ``interaction.request``; ``{"tool": ...}`` a harness tool's, called once allowed —
   ``"call_after"`` seconds later) — each call it runs, and its result, in its own log as Kimi
-  2.6.2 writes them (``call_started``: after Kimi's word on its approval), ``"calls"`` (a
+  writes them (``call_started``: after Kimi's word on its approval), ``"calls"`` (a
   harness tool's call it asks nothing for), then it ends (``"result"``, or ``"fails": "why"``)
   in the main
   agent's log (``task.started``, ``subagent.completed``, ``task.terminated``) — and then Kimi
-  runs a turn of its own for the task's end, as Kimi 2.6.2 logs it: ``turn.prompt`` whose
+  runs a turn of its own for the task's end, as Kimi logs it: ``turn.prompt`` whose
   origin names the task (its ``taskId`` and ``status``), what that turn says (``"says"``: a
   text part, ``context.append_loop_event``), then ``turn.ended`` of that turn; ``"own_turn"``
   seconds long; ``"notified": {...builtin step}`` a call it asks permission for. A prompt that
@@ -75,7 +75,8 @@ answers ``Unknown ACP command`` with no step of its script (Kimi's ``/compact``,
 ``FAKE_ACP_RECORD`` names a file it writes what it was started and asked with to (its
 environment's ``KIMI_*`` and ``HOME``, its working directory, the client's capabilities, each
 session's MCP servers and how it began, the prompts, the permission answers).
-``FAKE_ACP_VERSION`` is the version it reports (``2.6.2``); ``FAKE_ACP_RESUME=0`` offers no
+``FAKE_ACP_VERSION`` is the version it reports (``2.8.1``; the log lines it writes are
+Kimi Code's, 2.6.2 and 2.8.1 alike); ``FAKE_ACP_RESUME=0`` offers no
 ``session/resume`` (only ``session/load``, which replays the session's text) and no
 ``session/fork`` (which copies a session into a new one, as Kimi's does).
 ``FAKE_ACP_STALE`` names a file holding a count: while it is above zero, a prompt is refused
@@ -139,7 +140,7 @@ from acp.schema import (
 
 SCRIPT: list[dict[str, Any]] = json.loads(os.environ.get("FAKE_ACP_SCRIPT", "[]"))
 RECORD = os.environ.get("FAKE_ACP_RECORD")
-VERSION = os.environ.get("FAKE_ACP_VERSION", "2.6.2")
+VERSION = os.environ.get("FAKE_ACP_VERSION", "2.8.1")
 HOME = Path(os.environ.get("KIMI_CODE_HOME") or Path.home() / ".kimi-code")
 CANONICAL = [
     PermissionOption(option_id="approve_once", name="Approve once", kind="allow_once"),
@@ -262,7 +263,8 @@ def refused_as_stale() -> bool:
 
 #: Kimi's word on a call's approval in its agent's log (``permission.record_approval_result``'s
 #: ``result.decision``), by the client's answer: written before the call's own lines (Kimi
-#: 2.6.2); a call not approved is not run, its result Kimi's words for why (``REFUSED``).
+#: 2.6.2 and 2.8.1); a call not approved is not run, its result Kimi's words for why
+#: (``REFUSED``).
 DECIDED = {"approve_once": "approved", "approve_always": "approved", "reject": "rejected"}
 REFUSED = {
     "rejected": 'Tool "{tool}" was not run because the user rejected the approval request.',
@@ -273,7 +275,7 @@ REFUSED = {
 def call_started(
     session_id: str, agent: str, call_id: str, name: str, args: dict[str, Any]
 ) -> None:
-    """A call ``agent`` makes, in its own log as Kimi 2.6.2 writes it: its wire writer
+    """A call ``agent`` makes, in its own log as Kimi writes it: its wire writer
     (``writeLoopEvent``, of ``tool.started``) logs a ``context.append_loop_event`` whose
     ``event`` is the ``tool.call`` — ``toolCallId`` the call's id less its turn (ACP's is
     ``<turn>:<id>``), its ``name`` (a harness tool's ``mcp__trellis__<tool>``) and ``args`` —
@@ -291,7 +293,7 @@ def _raw(call_id: str) -> str:
 
 def spawned(session_id: str, agent: str, call_id: str, *, background: bool) -> None:
     """The sub-agent ``agent`` the ``Agent`` call ``call_id`` (ACP's id) spawned, in the main
-    agent's log as Kimi 2.6.2 writes it before the sub-agent's first model request
+    agent's log as Kimi writes it before the sub-agent's first model request
     (``emitAgentRunSpawned``): its ``parentToolCallId`` the call's id less its turn, and
     whether it runs in the background (``runInBackground``)."""
     line = {"type": "subagent.spawned", "subagentId": agent, "parentAgentId": "main"}
@@ -309,7 +311,7 @@ def ran_unasked(session_id: str, agent: str, call_id: str, ran: dict[str, Any]) 
 def call_ended(
     session_id: str, agent: str, call_id: str, output: Any, *, failed: bool = False
 ) -> None:
-    """The end of a call :func:`call_started` logged, as Kimi 2.6.2 writes it (of
+    """The end of a call :func:`call_started` logged, as Kimi writes it (of
     ``tool.ended``): the loop event's ``tool.result``, its ``result`` the call's ``output`` and
     ``isError`` when it failed."""
     result = {"output": output, **({"isError": True} if failed else {})}
@@ -755,7 +757,7 @@ class FakeAgent:
     async def streamed(
         self, session_id: str, call_id: str, title: str, args: dict[str, Any]
     ) -> None:
-        """A call whose arguments the model streams, as Kimi 2.6.2 shows it: the call made of
+        """A call whose arguments the model streams, as Kimi shows it: the call made of
         the first ``tool.call.delta`` (no text yet), then an ``in_progress`` update of the text
         so far — half the arguments, which the client takes before the rest comes — then the
         rest; Kimi runs it with them whole (its ``rawInput``: the caller's next update)."""
@@ -921,7 +923,7 @@ class FakeAgent:
     async def asked(self, session_id: str, info: dict[str, Any], task: dict[str, Any]) -> None:
         """The call a background sub-agent asks permission for (its task's ``asks``), its
         request in its log first (:meth:`unseen`); the answer recorded (``background``), and
-        what comes of it in its log as Kimi 2.6.2 writes it: Kimi's word on its approval, then
+        what comes of it in its log as Kimi writes it: Kimi's word on its approval, then
         the call and its result — a harness tool's made once allowed (``call_after`` seconds
         later; what it read recorded); one not approved is not run, its result Kimi's words
         for why."""
@@ -944,7 +946,7 @@ class FakeAgent:
         step: dict[str, Any],
     ) -> Any:
         """What comes of the call a sub-agent asked permission for (``chosen``: the client's
-        answer), in its own log as Kimi 2.6.2 writes it: Kimi's word on its approval, then the
+        answer), in its own log as Kimi writes it: Kimi's word on its approval, then the
         call and its result — a harness tool's made once allowed (the step's ``call_after``
         seconds later); one not approved is not run, its result Kimi's words for why. What it
         returned (``None``: not run)."""

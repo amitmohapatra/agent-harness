@@ -34,7 +34,7 @@ import tomllib
 from collections.abc import Iterator
 from contextlib import contextmanager
 from pathlib import Path
-from typing import Any
+from typing import Any, Final
 
 import acp
 import pytest
@@ -102,11 +102,13 @@ REMINDER = re.compile(r"(<system-reminder>.*?</system-reminder>\s*)+", re.DOTALL
 ONE_REMINDER = re.compile(r"<system-reminder>.*?</system-reminder>", re.DOTALL)
 #: How Kimi's reminder of the session's project (its working folder's AGENTS.md) begins.
 PROJECT = "<system-reminder>\nThe active project context is now "
+#: What the team's Kimi home's AGENTS.md says, and the working folder's.
+TEAM_AGENTS: Final = "Always answer in British English."
+WORK_AGENTS: Final = "Give every amount in metric units."
 
 
 def notes(url: str) -> dict[str, Any]:
-    """The team's own MCP server (over HTTP: Kimi 2.6.2 leaves a stdio server's tools out of
-    its requests), as the harness's ``mcp_servers`` and ACP give it."""
+    """The team's own MCP server, over HTTP, as the harness's ``mcp_servers`` and ACP give it."""
     return {
         "type": "http",
         "name": "notes",
@@ -123,7 +125,7 @@ def team_home(tmp: Path) -> Path:
     (skill / "SKILL.md").write_text(
         "---\nname: sql-review\ndescription: Review a SQL query for mistakes.\n---\nJoins first.\n"
     )
-    (home / "AGENTS.md").write_text("Always answer in British English.\n")
+    (home / "AGENTS.md").write_text(f"{TEAM_AGENTS}\n")
     (home / "config.toml").write_text(TEAM_CONFIG)
     return home
 
@@ -132,6 +134,7 @@ def work_folder(tmp: Path) -> Path:
     work = tmp / "work"
     work.mkdir(parents=True, exist_ok=True)
     (work / "notes.txt").write_text("hello\n")
+    (work / "AGENTS.md").write_text(f"{WORK_AGENTS}\n")
     return work
 
 
@@ -227,9 +230,15 @@ def notes_of(said: Heard) -> list[str]:
     return [text_of([b.model_dump()]) for kw in of(said, "prompt") for b in kw["prompt"][:-1]]
 
 
+#: How long Kimi says a call took, at the head of its result.
+WALL_TIME: Final = re.compile(r"Wall time: [0-9.]+ seconds")
+
+
 def plain(value: Any, tmp: Path) -> str:
-    """``value`` as JSON with the test's folders, Kimi homes and sessions each made one."""
-    text = json.dumps(value, sort_keys=True)
+    """``value`` as JSON with the test's folders, Kimi homes and sessions each made one, and
+    the time Kimi says a call took (its ``Wall time``: 2.8 says it at the head of each result of
+    its shell's and of an MCP server's tools) made one."""
+    text = WALL_TIME.sub("Wall time: <seconds>", json.dumps(value, sort_keys=True))
     text = re.sub(re.escape(str(tmp)) + r"/data/trellis/kimi/u_[0-9a-f]+", "<home>", text)
     text = text.replace(f"{tmp}/alone-home", "<home>").replace(f"{tmp}/team-home", "<home>")
     text = text.replace(str(tmp), "<tmp>")
@@ -240,7 +249,8 @@ def theirs(body: dict[str, Any], notes: list[str]) -> dict[str, Any]:
     """``body``'s stored conversation with the harness's prompt blocks (``notes``) taken out (a
     user message left one text, as Kimi stores a prompt of one text block): its messages in
     order, but Kimi's own reminders (a user message of ``<system-reminder>`` alone) apart and
-    sorted, and its project's reminder apart again. Once the session's folder is bound, Kimi
+    sorted, and its project's reminder apart again. When Kimi binds the session to its folder
+    (2.6 does once the session is open; 2.8 opens it bound, and adds no reminder), it
     reads the folder's ``AGENTS.md`` files in the background (``probeProjectContext``, not
     awaited) and adds that reminder when the read ends: at once if its agent loop is idle,
     else at the loop's next quiet point (``flushReminders``) — before the first model request
@@ -377,13 +387,19 @@ async def test_requests_are_kimis_own_with_listed_additions(
         assert plain(told, tmp_path) == plain(own_told, tmp_path)
         for key in set(kimis) - {"messages", "tools"}:
             assert plain(ours[key], tmp_path) == plain(kimis[key], tmp_path), key
-    # Kimi's project reminder, wherever its own timing put it: said once, kept from then on,
-    # and the same alone and wrapped.
+    # Kimi's project reminder (a pointer to the AGENTS.md files it read: 2.6 adds one when it
+    # binds the session's folder, 2.8 opens the session bound to it and adds none), wherever
+    # its own timing put it: said at most once, kept from then on, and the same alone and
+    # wrapped. What the files say is in its system prompt, alone and wrapped, either way.
     for side in zip(*projects, strict=True):
-        assert len(side[-1]) == 1
+        assert len(side[-1]) <= 1
         assert all(not said or said == side[-1] for said in side)
         assert [bool(said) for said in side] == sorted(bool(said) for said in side)
     assert plain(projects[-1][0], tmp_path) == plain(projects[-1][1], tmp_path)
+    for body in [*alone_end.requests, *their_end.requests]:
+        system = body["messages"][0]
+        assert system["role"] == "system"
+        assert all(said in text_of(system["content"]) for said in (TEAM_AGENTS, WORK_AGENTS))
 
 
 def stored(body: dict[str, Any]) -> str:

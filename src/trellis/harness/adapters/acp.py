@@ -701,11 +701,13 @@ def kimi_allows(env: Mapping[str, str], cwd: str) -> list[str]:
 #: What of the team's Kimi home a user's own links to: its login, and what it set Kimi up
 #: with. Its sessions, its logs and what Kimi caches are the user's own.
 KIMI_SHARED: Final = ("credentials", "skills", "agents", "plugins", "AGENTS.md", "mcp.json")
-#: Kimi's own tools its default policy runs unasked (its ``default-tool-approve``) that a run's
-#: Kimi asks about all the same, so governance decides each call (a read, unless the catalog
-#: says more): a skill loaded (``Skill``) is a call of the run, as Claude's is. An ``ask`` rule
-#: of Kimi's config comes before that policy (its ``user-configured-ask``).
-KIMI_ASKED: Final = ("Skill", *sorted(KIMI_NETWORK), "Glob", "Grep", "ReadMediaFile")
+#: Kimi's own tools its default policy runs unasked (its ``default-tool-approve``; and, from
+#: Kimi Code 2.8, a ``Bash`` command it reads as read-only, ``ls`` or ``git log``: its
+#: ``bash-read-only-approve``) that a run's Kimi asks about all the same, so governance decides
+#: each call (a read, unless the catalog says more): a skill loaded (``Skill``) is a call of
+#: the run, as Claude's is, and every ``Bash`` call is decided alike. An ``ask`` rule of Kimi's
+#: config comes before that policy (its ``user-configured-ask``).
+KIMI_ASKED: Final = ("Skill", *sorted(KIMI_NETWORK), "Glob", "Grep", "ReadMediaFile", "Bash")
 #: Kimi Code's tools that read files on this machine in its own process, as the service's user
 #: (a sandboxed run's ``Read`` goes to its sandbox over ACP: ``Sandboxed``), and the argument
 #: naming the folder or file: one outside the folders the run may read is refused

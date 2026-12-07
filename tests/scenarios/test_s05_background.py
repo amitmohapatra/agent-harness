@@ -158,7 +158,7 @@ async def test_kimi_background_shell_result_reaches_a_later_turn(
     later = await agent.run(f"{token(uid, 3)} is it done?", user=user, thread=thread)
     assert later.status is RunStatus.SUCCESS, later.error
     # Kimi tells its model the job's end in a later turn: that it completed, and the file its
-    # output is in (Kimi 2.6.2: "Read the output file to retrieve the result")
+    # output is in (Kimi 2.6.2 and 2.8.1: "Read the output file to retrieve the result")
     ended = KIMI_TASK_ENDED.search(built.model.said())
     assert ended is not None, "the job's end never reached Kimi"
     output = await asyncio.to_thread(Path(ended[1]).read_text)

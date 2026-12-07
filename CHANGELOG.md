@@ -5,6 +5,50 @@ tested with are in [docs/versioning.md](docs/versioning.md).
 
 ## 0.7.0 — any provider: one route strategy, an auth strategy, a model's profile (unreleased)
 
+### Changed: Kimi Code 2.8.1 (was 2.6.2)
+
+The tested range of `kimi` is now `>=2.8.1,<2.9` (`compat.BINARIES`); 2.6.x and 2.8.0 are
+refused. Kimi 2.6.2 on its `anthropic` provider resent a call made with no arguments as `''`
+once its session was loaded again, and Anthropic's Messages API refuses a `tool_use` whose
+`input` is not an object (a 400, `Input should be an object`): a run that paused after such a
+call failed on its resume. 2.8.1 resends `{}`. What else changed between the two, and what the
+harness does with each:
+
+- **A read-only `Bash` command is approved by Kimi itself.** 2.8's `bash-read-only-approve`
+  policy runs a command it reads as read-only (`ls`, `cat`, `git log`) without asking the
+  client, so governance would not have decided it. A run's Kimi is now configured to ask about
+  `Bash` (`acp.KIMI_ASKED`: an `ask` rule, which its policy reads first), as about `Skill`,
+  `Glob` and `Grep`, so each `Bash` call is decided as before. A command allowed for the
+  conversation is answered for the person the next time Kimi asks: one question.
+- **A stdio MCP server's tools are offered.** 2.8 offers its model the tools of an MCP server
+  it starts over stdio in its first request, as those of one over HTTP; 2.6.2 left them out
+  ([kimi.md](docs/frameworks/kimi.md#models-swarms-and-limits)).
+- **Kimi says how long a call took.** 2.8 puts `Wall time: N seconds` at the head of each
+  result of its shell and of an MCP server's tools (the harness's too) in what it sends its
+  model: Kimi's own, a few tokens a call.
+- **A call whose arguments do not fit is Kimi's to refuse.** 2.8 checks a call's arguments
+  against the tool's schema before it runs it (the harness's tools too): one that does not fit
+  runs nothing, and Kimi asks its model again, telling it why in a system message; after ten
+  requests in all the turn ends with an error (`ACPRunError`). 2.6.2 passed it on, and the
+  harness's MCP server answered it with what was wrong. The tests' scripted Kimi model reads
+  that message as the call's answer (`tests/support/kimi.py`).
+- **No project reminder.** 2.6.2 added a reminder naming the session's folder's `AGENTS.md`
+  files once it bound the session to the folder; 2.8 opens the session bound to it and adds
+  none. What the files say is in its system prompt, in both.
+- **Unchanged, measured on a local Messages API with the benchmark's settings:** the model,
+  `max_tokens`, the effort from Kimi's `config.toml`, adaptive thinking, the system prompt
+  (its `AGENTS.md` texts too) and the tools, but for Kimi's own: its `Agent` tool lists
+  `ReadMediaFile` among its sub-agents' tools, and `AgentSwarm` takes a `model`.
+
+`test_kimi_anthropic.py` is new (a call made with no arguments resent as one after a resume,
+against a local Messages API that refuses what Anthropic's refuses), and so are
+`test_kimi_offers_its_model_a_stdio_mcp_server_in_its_first_request`,
+`test_a_command_allowed_for_the_conversation_asks_nobody_the_next_time` and
+`test_a_call_whose_arguments_do_not_fit_is_not_run_and_its_model_is_told_why`. `test_native_kimi.py`
+(the wall time made one; the project reminder said at most once; both `AGENTS.md` texts in the
+system prompt), `test_kimi.py`'s reopened-session test (the other process's turn told apart
+past Kimi's own reminder after it) and the version checks changed with it.
+
 ### Fixed: a figure written with a decimal comma ("1.523.104,74 €", "53,45 %") is the figure it is
 
 - The figures check (`figures.unbacked`: in a run that checks its answers and offers a tool

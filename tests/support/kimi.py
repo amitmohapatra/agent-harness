@@ -53,7 +53,7 @@ from trellis.harness.tools.convert.mcp import STOPPED
 KIMI_BIN: Final = shutil.which("kimi")
 needs_kimi = pytest.mark.skipif(
     KIMI_BIN is None and not os.environ.get("CI"),
-    reason="the kimi program is not installed (npm install -g @moonshot-ai/kimi-code@2.6.2)",
+    reason="the kimi program is not installed (npm install -g @moonshot-ai/kimi-code@2.8.1)",
 )
 #: The tokens every reply reports, as Kimi's usage log keeps them.
 REPLY_USAGE: Final = {"prompt_tokens": 10, "completion_tokens": 5, "total_tokens": 15}
@@ -87,6 +87,10 @@ _TOLD_TO_ANSWER = ("This turn has reached its limit", TURN_STALLED)
 _EDITED = re.compile(
     r"Call (?P<tool>\S+) again now with exactly these arguments: (?P<args>\{.*\})$"
 )
+#: Kimi's word, from Kimi Code 2.8, that it did not run the call its model just made: its
+#: arguments do not fit the tool's schema (its ``invalidToolArgumentsError``). It drops that
+#: reply and asks again with this system message last, until a reply fits (or its attempts end).
+_CORRECTED = "was not executed because its arguments were invalid"
 
 Turn = str | Call | list[Call] | dict[str, Any]
 
@@ -144,6 +148,9 @@ class PlannedEndpoint:
         self.url = ""
         #: the :data:`CUT` steps already answered with a reply cut at the output limit
         self.cut = 0
+        #: the plan's steps Kimi did not run, their arguments not fitting the tool's schema
+        #: (:data:`_CORRECTED`): its history keeps no trace of them, so the model remembers
+        self.corrected: set[int] = set()
 
     def said(self) -> str:
         """Everything the model was sent, as one text."""
@@ -177,33 +184,41 @@ class PlannedEndpoint:
                     results.append(said)
         if _told_to_answer(body):  # told its turn is stopped: it answers, calling nothing
             return self.final.replace("{last}", results[-1] if results else "")
-        return self._planned(results, edited)
+        step, turn = self._step(results, edited)
+        if step is not None and _corrected(body):  # that step, just made, was not run: told
+            self.corrected.add(step)  # why, the model goes on to the next
+            step, turn = self._step(results, edited)
+        return turn
 
-    def _planned(self, results: list[str], edited: Call | None) -> Turn:
-        """The plan's next step after ``results``: its call (``edited``: as a reviewer changed
-        it), a reply cut at the output limit, or — every call made — the answer."""
+    def _step(self, results: list[str], edited: Call | None) -> tuple[int | None, Turn]:
+        """The plan's next step after ``results`` (and the steps Kimi did not run,
+        :attr:`corrected`), with its place in the plan: its call (``edited``: as a reviewer
+        changed it), a reply cut at the output limit, or — every call made — the answer
+        (``None``, no step)."""
         done = cuts = 0
-        for step in self.plan:  # a step is a call, or several made in one message
+        for index, step in enumerate(self.plan):  # a step is a call, or several in one message
             if step == CUT:  # cut at the output limit once: Kimi asks again itself
                 cuts += 1
                 if self.cut < cuts:
                     self.cut += 1
-                    return CUT_REPLY
+                    return None, CUT_REPLY
+                continue
+            if index in self.corrected:
                 continue
             # a step of several calls part run (a later call of it held for a person): the
             # model makes again the calls of it that have no result, as a model would
             ran = len(results) - done
             if isinstance(step, list) and 0 < ran < len(step):
-                return [(kimi_name(n), a) for n, a in step[ran:]]
+                return index, [(kimi_name(n), a) for n, a in step[ran:]]
             if len(results) <= done:
                 if edited is not None:
-                    return edited
+                    return index, edited
                 if isinstance(step, list):
-                    return [(kimi_name(n), a) for n, a in step]
+                    return index, [(kimi_name(n), a) for n, a in step]
                 name, args = worded(step)
-                return (kimi_name(name), args)
+                return index, (kimi_name(name), args)
             done += len(step) if isinstance(step, list) else 1
-        return self.final.replace("{last}", results[-1] if results else "")
+        return None, self.final.replace("{last}", results[-1] if results else "")
 
     def reply(self, body: dict[str, Any]) -> dict[str, Any]:
         self.requests.append(body)
@@ -450,6 +465,13 @@ def _ran(messages: list[dict[str, Any]]) -> list[dict[str, Any]]:
             continue
         kept.append(m)
     return kept
+
+
+def _corrected(body: dict[str, Any]) -> bool:
+    """Whether Kimi asks again after a reply whose call it did not run (:data:`_CORRECTED`):
+    its last message, a system message, says so."""
+    last = body["messages"][-1]
+    return last.get("role") == "system" and _CORRECTED in text_of(last.get("content"))
 
 
 def _told_to_answer(body: dict[str, Any]) -> bool:

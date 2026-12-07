@@ -58,7 +58,7 @@ runs:
       uses: actions/cache@v4
       with:
         path: ~/.kimi-code-npm
-        key: kimi-code-2.6.2-node22-${{ runner.os }}
+        key: kimi-code-2.8.1-node22-${{ runner.os }}
     - name: Install Kimi Code
       if: inputs.kimi == 'true'
       shell: bash
@@ -66,6 +66,6 @@ runs:
       # its CDN on the first Glob, which fails when the download does
       run: |
         sudo apt-get update -q && sudo apt-get install -y -q ripgrep && rg --version
-        [ -x ~/.kimi-code-npm/bin/kimi ] || npm install -g --prefix ~/.kimi-code-npm @moonshot-ai/kimi-code@2.6.2
+        [ -x ~/.kimi-code-npm/bin/kimi ] || npm install -g --prefix ~/.kimi-code-npm @moonshot-ai/kimi-code@2.8.1
         echo "$HOME/.kimi-code-npm/bin" >> "$GITHUB_PATH"
         ~/.kimi-code-npm/bin/kimi --version

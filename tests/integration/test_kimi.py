@@ -13,6 +13,7 @@ import json
 import os
 import re
 import shutil
+import sys
 import threading
 from collections.abc import AsyncIterator
 from pathlib import Path
@@ -20,6 +21,7 @@ from typing import Any, ClassVar, Final
 
 import pytest
 
+from tests.integration.test_mcp_servers import SERVER as MCP_SERVER
 from tests.integration.test_mcp_servers import http_server  # noqa: F401 - a fixture
 from tests.support.arm import arm, with_governance
 from tests.support.catalog import FakeCatalog
@@ -129,12 +131,23 @@ async def test_kimi_offers_its_model_an_mcp_server_over_http_in_its_first_reques
     http_server: str,  # noqa: F811 - the fixture imported above
 ) -> None:
     """KIMI-MCP-FIRST (kimi.md, Limits): an MCP server over HTTP given in ``mcp_servers`` is in
-    the tools of Kimi's first model request — the way to give Kimi 2.6.2 an MCP server of your
-    own, whose stdio servers it lists but leaves out of its requests."""
+    the tools of Kimi's first model request."""
     server = {"type": "http", "name": "notes", "url": http_server}
     headers = [{"name": "Authorization", "value": "Bearer t0k"}]
     target = kimi_target(endpoint, tmp_path, mcp_servers=[{**server, "headers": headers}])
     assert (await harness.wrap(target, id="kimi-mcp").run("hi", user="u1")).answer is not None
+    assert "mcp__notes__read_note" in endpoint.offered()[0]
+
+
+async def test_kimi_offers_its_model_a_stdio_mcp_server_in_its_first_request(
+    harness: Harness, endpoint: PlannedEndpoint, tmp_path: Path
+) -> None:
+    """KIMI-MCP-STDIO (kimi.md, Limits): an MCP server Kimi starts itself (stdio) given in
+    ``mcp_servers`` is in the tools of its first model request too — Kimi 2.6.2 listed such a
+    server's tools and left them out of every request."""
+    server = {"name": "notes", "command": sys.executable, "args": [str(MCP_SERVER)], "env": []}
+    target = kimi_target(endpoint, tmp_path, mcp_servers=[server])
+    assert (await harness.wrap(target, id="kimi-stdio").run("hi", user="u1")).answer is not None
     assert "mcp__notes__read_note" in endpoint.offered()[0]
 
 
@@ -154,6 +167,26 @@ async def test_kimi_calls_a_harness_tool_and_answers(
     own = set(KIMI_BUILTINS) | set(KIMI_OUTLIVES_THE_TURN)  # listed by Kimi, turned off
     assert set(offered) - {t for t in offered if t.startswith("mcp__")} <= own
     assert "what about tea?" in endpoint.said()
+
+
+async def test_a_call_whose_arguments_do_not_fit_is_not_run_and_its_model_is_told_why(
+    harness: Harness, endpoint: PlannedEndpoint, tmp_path: Path
+) -> None:
+    """Kimi Code 2.8 checks a call's arguments against the tool's schema before it runs it: a
+    call that does not fit runs nothing (a harness tool's too), and Kimi asks its model again,
+    telling it why (a system message last); the model's next call runs and the run answers."""
+    lookups.clear()
+    endpoint.plan = [("lookup", {"topic": 5}), ("lookup", {"topic": "tea"})]
+    agent = arm(harness.wrap(kimi_target(endpoint, tmp_path), id="kimi-unfit"), [lookup])
+    result = await agent.run("what about tea?", user="u1")
+    assert result.status is RunStatus.SUCCESS, result.error
+    assert result.answer == "Done. facts about tea" and lookups == ["tea"]
+    told = [
+        text_of(body["messages"][-1].get("content"))
+        for body in endpoint.requests
+        if body["messages"][-1].get("role") == "system"
+    ]
+    assert len(told) == 1 and "/topic must be string" in told[0], told
 
 
 async def test_kimi_without_ripgrep_on_its_path_is_refused_before_it_starts(
@@ -753,6 +786,31 @@ async def test_a_team_that_wants_every_shell_command_approved_says_so_in_the_cat
         assert call is not None and (call.tool, call.args) == ("Bash", {"command": "ls"})
 
 
+async def test_a_command_allowed_for_the_conversation_asks_nobody_the_next_time(
+    endpoint: PlannedEndpoint, tmp_path: Path
+) -> None:
+    """APR-01 for ``Bash``, which a run's Kimi asks about every call (an ``ask`` rule, which
+    comes before its own "Approve for this session"): a command the catalog wants approved,
+    allowed for the conversation, is answered for the person the next time — one question."""
+    endpoint.plan = [("Bash", {"command": "ls"}), ("Bash", {"command": "echo ran-$((6*7))"})]
+    rule = Rule(risk="write", approve_when="true")
+    async with with_governance(
+        Harness(config=HOST_ALLOWED), Governance(FakeCatalog({"Bash": rule}))
+    ) as h:
+        agent = h.wrap(kimi_target(endpoint, tmp_path), id="kimi-strict-kept")
+        paused = await agent.run("look", user="u1", thread="chat")
+        assert paused.status is RunStatus.PAUSED and paused.interrupt is not None
+        assert "Allow for this conversation" in [
+            o.label for o in paused.interrupt.options if not isinstance(o, str)
+        ]
+        done = await agent.resume(
+            paused.interrupt.interrupt_id, "approve", reviewer="u1", remember="run"
+        )
+        # no second question: the second command ran, its output what Kimi's model read last
+        assert done.status is RunStatus.SUCCESS, done.error
+        assert "ran-42" in endpoint.said()
+
+
 async def test_a_file_kimi_writes_by_a_bare_name_is_kept_for_its_user_and_the_next_turn_is_told(
     endpoint: PlannedEndpoint, tmp_path: Path
 ) -> None:
@@ -925,7 +983,7 @@ async def test_kimis_usage_log_is_the_contract_the_budget_reads(
     assert records, "Kimi logs a usage.record per model request"
     for record in records:
         assert record["type"] == "usage.record" and record["agentId"] == "main"
-        # the counts the adapter reads; Kimi 2.6.2 leaves a cache count out when it is none
+        # the counts the adapter reads; Kimi leaves a cache count out when it is none (2.6.2 does)
         assert {"inputOther", "output"} <= set(record["usage"])
         assert set(record["usage"]) <= {
             "inputOther",
@@ -2080,9 +2138,12 @@ class _Quiet:
 
 
 def _from_elsewhere(body: dict[str, Any]) -> bool:
-    """Whether a model request is the other process's turn: its last user message is its."""
+    """Whether a model request is the other process's turn: its last user message that is not
+    Kimi's reminders alone is its (Kimi 2.8 adds one after it: the other process resumed the
+    session without the harness's tools, so its ``Agent`` tool, which lists them, changed)."""
     users = [m for m in body["messages"] if m.get("role") == "user"]
-    return bool(users) and ELSEWHERE in text_of(users[-1].get("content"))
+    said = [text for m in users if (text := unreminded(text_of(m.get("content"))))]
+    return bool(said) and ELSEWHERE in said[-1]
 
 
 async def _a_turn_elsewhere(started: Any, session_id: str) -> None:

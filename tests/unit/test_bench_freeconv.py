@@ -1037,7 +1037,7 @@ def test_claude_and_kimi_are_asked_for_their_own_background_subagents_in_a_users
 
 
 def test_kimis_own_notification_of_a_subagents_end_is_answered_with_what_it_found() -> None:
-    """Kimi Code (2.6.2) tells its model of a background subagent's end in a turn of its own,
+    """Kimi Code (2.6.2, 2.8.1) tells its model of a background subagent's end in a turn of its own,
     naming the subagent and the file its result is in, not the result. The scripted model
     answers it as a real one does once it read that file: with that subagent's result — not
     with the round of an earlier message of the chat ("I started three background

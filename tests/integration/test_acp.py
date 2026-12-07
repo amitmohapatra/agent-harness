@@ -1857,7 +1857,7 @@ async def test_an_agent_that_needs_a_login_fails_saying_so(
     assert "Authentication required" in result.error.message
 
 
-@pytest.mark.parametrize("version", ["2.3.3", "2.0.9", ""])
+@pytest.mark.parametrize("version", ["2.6.2", "2.3.3", "2.0.9", ""])
 async def test_a_kimi_outside_the_tested_range_is_refused(
     harness: Harness, tmp_path: Path, version: str
 ) -> None:
