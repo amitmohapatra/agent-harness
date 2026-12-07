@@ -22,8 +22,30 @@ from typing import Final
 
 #: Whole numbers up to this are not checked: counts, ranks, the numbering of a list.
 COUNTED: Final = 100
-#: A number as text writes it: a sign, digits with thousands' commas, a decimal part.
-_NUMBER: Final = re.compile(r"(?<![\w.])-?\d[\d,]*(?:\.\d+)?")
+#: A number as text writes it: a sign, digits with thousands' commas, a decimal part; or, as
+#: Spanish, German or Italian write it, digits grouped by points with a decimal comma
+#: ("1.523.104,74") or grouped by points twice or more ("2.597.222").
+_NUMBER: Final = re.compile(
+    r"(?<![\w.])-?[1-9]\d{0,2}(?:\.\d{3})+,\d+"
+    r"|(?<![\w.])-?[1-9]\d{0,2}(?:\.\d{3}){2,}(?!\d)"
+    r"|(?<![\w.])-?\d[\d,]*(?:\.\d+)?"
+)
+#: A number only a text that writes decimals with a comma writes: grouped by points with a
+#: decimal comma, grouped by points twice or more, or a single decimal comma ("53,45 %") —
+#: never a thousands group, which has three digits.
+_COMMA_DECIMALS: Final = re.compile(
+    r"-?[1-9]\d{0,2}(?:\.\d{3})+,\d+|-?[1-9]\d{0,2}(?:\.\d{3}){2,}|-?\d+,\d{1,2}"
+)
+#: A number only a text that writes decimals with a point writes: grouped by commas (as English
+#: or, in twos, Indian English groups) with a decimal point ("157,733.89", "1,23,456.50"), or a
+#: decimal point with other than three places after it ("39.50", "0.1234").
+_POINT_DECIMALS: Final = re.compile(r"-?\d{1,3}(?:,\d{2,3})+\.\d+|-?\d*\.(?:\d{1,2}|\d{4,})")
+#: What a number written with a decimal comma is: points (if any) between groups of three, then
+#: a comma and the decimal part (if any).
+_IN_COMMA_DECIMALS: Final = re.compile(r"-?[1-9]\d{0,2}(?:\.\d{3})+(?:,\d+)?|-?\d+(?:,\d+)?")
+#: A number as a text with decimal points writes it: what a model was given is read this way, as
+#: ever, whatever else it holds (a CSV's "1,57" beside it leaves "1,234" its 1,234).
+_IN_POINT_DECIMALS: Final = re.compile(r"(?<![\w.])-?\d[\d,]*(?:\.\d+)?")
 #: What holds digits that are no quantity, in an answer and in what its model was given: an ISO
 #: date or time, a clock time, an id written with a prefix, a version.
 _NOT_HELD: Final = re.compile(
@@ -52,20 +74,46 @@ RUN: Final = 40
 def _read(text: str, skipped: re.Pattern[str] = _NOT_FIGURES) -> list[tuple[float, int]]:
     """Each number ``text`` states past what ``skipped`` matches, with the decimal places it is
     written to — not a run of digits past what a float holds (an id, a hash, padding: read as
-    infinity, no figure)."""
+    infinity, no figure). A number is read as the text writes its numbers: with a decimal comma
+    where it is one no point-decimal text writes ("1.523.104,74", "53,45"), and so is a number
+    that could be either ("1.234", "1,234") in a text that writes only such numbers; with a
+    decimal point otherwise, as English and Indian English do."""
+    said = _NUMBER.findall(skipped.sub(" ", text))
+    commas = any(map(_COMMA_DECIMALS.fullmatch, said)) and not any(
+        map(_POINT_DECIMALS.fullmatch, said)
+    )
     found = []
-    for m in _NUMBER.finditer(skipped.sub(" ", text)):
-        said = m.group(0).replace(",", "")
-        if math.isfinite(value := float(said)):
-            found.append((value, len(said.partition(".")[2])))
+    for number in said:
+        if _COMMA_DECIMALS.fullmatch(number) or (commas and _IN_COMMA_DECIMALS.fullmatch(number)):
+            plain = number.replace(".", "").replace(",", ".")
+        else:
+            plain = number.replace(",", "")
+        if math.isfinite(value := float(plain)):
+            found.append((value, len(plain.partition(".")[2])))
     return found
+
+
+def _held(text: str) -> list[float]:
+    """The numbers ``text`` states past what :data:`_NOT_HELD` matches: each read with a decimal
+    point, as ever, and one that can be read with a decimal comma ("1.500.000", "53,45",
+    "1,234") that way too."""
+    text = _NOT_HELD.sub(" ", text)
+    said = [n.replace(",", "") for n in _IN_POINT_DECIMALS.findall(text)]
+    said += [
+        n.replace(".", "").replace(",", ".")
+        for n in _NUMBER.findall(text)
+        if ("," in n or "." in n) and _IN_COMMA_DECIMALS.fullmatch(n)
+    ]
+    return [value for n in said if math.isfinite(value := float(n))]
 
 
 def numbers(text: str) -> list[float]:
     """The numbers ``text`` — what a model was given — states, a year-like one among them (no
-    date, clock time, id or version) — read twice where commas may separate a CSV's cells
-    rather than a number's thousands."""
-    return [n for n, _ in (*_read(text, _NOT_HELD), *_read(text.replace(",", " "), _NOT_HELD))]
+    date, clock time, id or version), each read either way it can be (:func:`_held`) — read
+    twice where commas may separate a CSV's cells rather than a number's thousands. Only more
+    is held for a number that can be read with a decimal comma: none is read otherwise than
+    as a text with decimal points reads it."""
+    return [*_held(text), *_held(text.replace(",", " "))]
 
 
 def _near(value: float, other: float, step: float) -> bool:

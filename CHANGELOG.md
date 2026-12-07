@@ -5,6 +5,42 @@ tested with are in [docs/versioning.md](docs/versioning.md).
 
 ## 0.7.0 — any provider: one route strategy, an auth strategy, a model's profile (unreleased)
 
+### Fixed: a figure written with a decimal comma ("1.523.104,74 €", "53,45 %") is the figure it is
+
+- The figures check (`figures.unbacked`: in a run that checks its answers and offers a tool
+  that computes, an answer's figures that nothing the model was given holds are sent back
+  once to be computed) read "1.523.104,74" as 1.523 and 74, and "53,45 %" as 5,345. An answer
+  in Spanish, German, French or Italian that restated its tools' figures, or worked a
+  difference or a share out of them, was sent back, a model call more. A number is now read
+  as its text writes numbers: with a decimal comma where it is one that no text with decimal
+  points writes (points between groups of three, then a comma; points twice or more; a comma
+  then one or two digits), and a number that could be either ("1.234", "1,234") as the rest
+  of its text writes them; as English and Indian English write them otherwise, as before.
+  What the model was given is read as ever and, where a number can be read with a decimal
+  comma, that way too, so it never holds less than before (a CSV's "1,57" beside "1,234"
+  leaves that 1,234): a user's own "mi presupuesto es 1.500.000 €" backs the answer's
+  "£1,500,000". A number grouped by points starts with 1 to 9: a CSV of decimals ("0.866,0.4")
+  is two numbers, as before.
+- Behaviour change: "1,5" in an answer is the figure 1.5, checked as "1.5" is (it was read as
+  15, a count, which is never checked).
+- The benchmark's scorer reads them the same way (`complex.numbers`, and a figure with a scale,
+  "2,55 m"): an answer in Spanish states its figure, and its "74" is not counted as made up; a
+  context and a question are read as ever and the other way too (`complex._given`). A figure
+  asked for is also found at either value of a number either way of writing writes (one group
+  of three after a point or a comma: a Spanish "139.602 £" with nothing else to tell is
+  139,602 too); what is made up is read one way. Over the 5,383 answers, 5,432 questions and
+  1,444 contexts of the recorded runs, every answer is read as before, no context or question
+  holds a figure less, and none of 6,291 expected-figure checks changes its verdict.
+- Tests: `test_a_figure_written_as_its_language_writes_it_is_the_figure_it_was_given`,
+  `test_a_figure_written_with_a_decimal_comma_is_checked_as_one_with_a_point`,
+  `test_an_answers_number_either_way_is_read_as_the_rest_of_it_writes_numbers`,
+  `test_what_the_model_was_given_holds_each_reading_of_a_number_and_loses_none`
+  (`tests/unit/test_figures.py`); `test_a_figure_is_read_as_its_answer_writes_numbers`,
+  `test_what_a_model_was_given_holds_a_figure_read_either_way_and_loses_none` and
+  `test_an_answer_in_the_cases_language_is_scored_as_one_in_english` (an answer to each
+  multilingual case in its language passes, and fails with one figure wrong:
+  `tests/unit/test_bench_complex.py`).
+
 ### Fixed: "Cancel all?" and "Which one?" take the user's own words, and an approve or a reject as said
 
 Answered other than with a button, the schedule tools' questions misread the answer:

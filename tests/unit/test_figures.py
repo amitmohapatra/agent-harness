@@ -150,3 +150,61 @@ def test_a_date_a_clock_time_an_id_and_a_version_given_back_no_figure_of_the_ans
     assert unbacked("They took 3,000 orders.", stamp) == ["3000"]
     assert unbacked("SKU-6810 is on v2.6.2.", "SKU-6810 runs v2.6.2") == []
     assert unbacked("There are 6,810 units.", "SKU-6810 runs v2.6.2") == ["6810"]
+
+
+@pytest.mark.parametrize(
+    ("answer", "given"),
+    [
+        (
+            "El norte facturó 1.523.104,74 € y el sur 1.947.395,24 €.",
+            "north 1523104.74 south 1947395.24",
+        ),
+        ("Die Quote liegt bei 53,45 %.", "rate: 0.5345"),
+        ("Se vendieron 2.597.222 unidades.", '{"units": 2597222}'),
+        ("Le panier moyen est de 39,50 €.", "avg: 39.5"),
+        ("Quedan 1.141 unidades, a 39,50 € cada una.", GIVEN),  # "1.141" read as the text reads
+        ("Uttar ne 12,34,567 rupaye kamaye.", "north 1234567"),  # Indian grouping, as before
+        ("The total is £1,500,000.", "mi presupuesto es 1.500.000 €"),  # the user's own words
+    ],
+)
+def test_a_figure_written_as_its_language_writes_it_is_the_figure_it_was_given(
+    answer: str, given: str
+) -> None:
+    """A decimal comma and points between thousands (Spanish, German, Italian, French) are
+    read as such: "1.523.104,74" was read as 1.523 (a figure nothing held, so the model was
+    asked again for it) and "53,45 %" as 5,345."""
+    assert unbacked(answer, given) == []
+
+
+def test_a_figure_written_with_a_decimal_comma_is_checked_as_one_with_a_point() -> None:
+    """Named when nothing holds it, as the answer's figure; worked out from held figures, it
+    is checked here, as in an answer with points."""
+    assert unbacked("El norte facturó 1.623.104,74 €.", "north 1523104.74") == ["1623104.74"]
+    assert unbacked("Crece un 1,5 % al mes.", "") == ["1.5"]  # was 15, a count: unchecked
+    given = "east 653411.68 west 484723.88"
+    said = "El este facturó 653.411,68 € frente a 484.723,88 €: 168.687,80 € más, un 34,8 %."
+    assert unbacked(said, given) == []
+    assert unbacked(said.replace("168.687,80", "186.687,80"), given) == ["186687.80"]
+
+
+def test_an_answers_number_either_way_is_read_as_the_rest_of_it_writes_numbers() -> None:
+    given = "units 1234 and 1.234 kg"
+    assert unbacked("Quedan 1.234 unidades a 5,50 €.", "units 1234, price 5.5") == []
+    assert unbacked("Quedan 1.234 unidades a 5,50 €.", "price 5.5") == ["1234"]  # as Spanish
+    assert unbacked("1.234 units at £5.50", "price 5.5") == ["1.234"]  # as English
+    assert unbacked("Son 1,234 kg y 0,5 kg.", given + ", 0.5") == []  # 1,234 is 1.234 here
+    assert unbacked("There are 1,234 units and 0.5 kg.", given + ", 0.5") == []
+
+
+def test_what_the_model_was_given_holds_each_reading_of_a_number_and_loses_none() -> None:
+    """What a model was given is read with decimal points, as ever, and a number that can be
+    written with a decimal comma that way too: the user's "1.500.000 €" backs the answer's
+    "£1,500,000", and a CSV's "1,57" beside "1,234" does not make that 1.234 alone."""
+    assert {1234.0, 1.234} <= set(numbers("1.234 und 5,50 €"))
+    assert {1500000.0, 1.5} <= set(numbers("mi presupuesto es 1.500.000 €"))
+    assert {53.45, 5345.0, 53.0, 45.0} <= set(numbers("53,45 %"))
+    csv = "month,orders\n1,57\n2,63\ntotal so far: 1,234"
+    assert unbacked("There were 1,234 orders.", csv) == []
+    assert numbers("SKU-00012,1141,39.50") == [114139.5, 1141.0, 39.5]  # as ever: no comma read
+    # a CSV of decimals is no figure with a decimal comma (a recorded context's "0.866,0.4")
+    assert unbacked("A sell-through of 0.4 and 0.866 of margin.", "x,0.866,0.4") == []
