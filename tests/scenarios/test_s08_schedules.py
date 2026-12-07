@@ -84,8 +84,11 @@ async def test_a_schedule_made_in_chat_fires_into_its_thread(
             )
             for thread, task, cron in asks:
                 when = {"in_minutes": 1} if how == "ticker" else {"when": cron}
+                # read first: the user may have some already, as schedule_task asks
                 made = await say(
-                    thread, f"{token(uid, 1)} {command('schedule_task', task=task, **when)}"
+                    thread,
+                    f"{token(uid, 1)} {command('list_schedules')} "
+                    f"{command('schedule_task', task=task, **when)}",
                 )
                 assert made.get("outcome") == {"type": "success"}, made
             schedules = await _schedules(h, user, agent_id)
