@@ -53,7 +53,8 @@ a harness tool answered with: one more step before the turn's result, as the rea
 
 A query runs in a session (its id on every message), kept in ``FAKE_CLAUDE_SESSIONS`` (else
 the temporary directory): the steps done so far — a tool call the run paused at is not done
-(one denied or failed is: the "model" read why).
+(one denied or failed is: the "model" read why); told a person answered about the call a turn
+paused at, the session goes on at that call, whatever turns of its own came since.
 ``--resume=<id>`` goes on after them, as the real CLI continues a conversation; a session it
 does not hold is the real CLI's error result. Stdin closed (the SDK's process died) with no
 subagent at work in the background, the process ends; with one it goes on to that work's end
@@ -157,6 +158,8 @@ WAITING = "Waiting for a person's approval."
 SESSIONS = Path(os.environ.get("FAKE_CLAUDE_SESSIONS") or tempfile.gettempdir()) / "fake-claude"
 #: How the harness begins a paused task's resumed prompt (``bridges.resumed.RESUMED*``).
 PAUSED_PROMPT = "This task was paused"
+#: ... after a person answered about the call it paused at (``bridges.resumed.RESUMED_CALL``)
+ANSWERED_PROMPT = "This task was paused at your call to"
 #: The tool the "model" hands a structured answer to (``--json-schema``): the CLI runs it
 #: without asking, and the turn's result carries what it was given (``structured_output``).
 STRUCTURED = "StructuredOutput"
@@ -975,14 +978,22 @@ class Cli:
             done, turn = 0, turn + 1  # the conversation's next turn, in the same session
             kept.write_text(json.dumps({"done": 0, "turn": turn}))
             mirror(session, 0, turn, prompt=str(prompt))
+        scripted = turn  # the turn whose script it plays
+        paused = SESSIONS / f"{session}.paused"
+        if str(prompt).startswith(ANSWERED_PROMPT) and paused.exists():
+            # told a person answered the call it paused at: it goes on there, whatever turns
+            # of the session's own came since
+            at = json.loads(paused.read_text())
+            paused.unlink()
+            done, scripted = at["done"], at["turn"]
         by_turn = json.loads(os.environ.get("FAKE_CLAUDE_TURNS") or "[]")
         if by_turn:
-            script = by_turn[min(turn, len(by_turn) - 1)]
+            script = by_turn[min(scripted, len(by_turn) - 1)]
         script = keyed_script(session, str(prompt), script)
         script = made_again(script, done) if str(prompt).startswith(PAUSED_PROMPT) else script
         self.in_turn = True
         try:
-            self.played(session, script, done, turn, context)
+            self.played(session, script, done, turn, context, scripted=scripted)
         except Interrupted:
             send(self.ended(session, "Request interrupted by user"))
         finally:
@@ -1074,10 +1085,18 @@ class Cli:
         remember(str(prompt))
 
     def played(
-        self, session: str, script: list[dict[str, Any]], done: int, turn: int, context: str
+        self,
+        session: str,
+        script: list[dict[str, Any]],
+        done: int,
+        turn: int,
+        context: str,
+        *,
+        scripted: int,
     ) -> None:
         """The turn's script from step ``done``, then its result — or the result the real CLI
-        stops it with (its turn limit, its budget, a reply cut at the output limit)."""
+        stops it with (its turn limit, its budget, a reply cut at the output limit). ``turn``:
+        the session's latest; ``scripted``: the turn whose script it is (a paused one's)."""
         kept = SESSIONS / f"{session}.json"
         last = read = ""
         limit = argument("--max-turns")
@@ -1113,6 +1132,8 @@ class Cli:
                 raise Interrupted
             if not completed:
                 if interrupted:
+                    paused = SESSIONS / f"{session}.paused"
+                    paused.write_text(json.dumps({"done": step, "turn": scripted}))
                     self.answer_waiting(session, step, read, context)
                     break
                 if not self.denied:

@@ -545,12 +545,15 @@ async def _continued_session(
     first attempt starts with that session in its journal — the journal's own session path, as
     a resume after a pause takes it — unless another worker served a turn of the conversation
     since (:func:`_served_elsewhere`): the session kept here, which never saw that turn, is
-    dropped, and the turn starts a new one, as on a worker that kept none. Whether it does."""
+    dropped, and the turn starts a new one, as on a worker that kept none. Whether it does.
+    A turn resumed after a pause is no later than the turns served here since it paused: it
+    leaves the latest turn as it was (:func:`_kept_session` says whose session it keeps)."""
     identity = Identity.of(record)
     if not agent.adapter.sessions or parent is not None or identity.conversation == identity.run_id:
         return False
     conversation, mine = identity.conversation, agent.turned.get(identity.conversation)
-    agent.turned[conversation] = identity.run_id  # the latest turn this process served
+    if record.attempt == 1 or mine is None:
+        agent.turned[conversation] = identity.run_id  # the latest turn this process served
     if record.attempt != 1 or journal.session:
         return False
     kept = agent.sessions.get(conversation)
@@ -718,7 +721,10 @@ def _kept_session(agent: Agent, runtime: Runtime, journal: Journal, result: Resu
     refused the session's own request, for good) keeps none, and drops the one kept before it:
     it is refused again at every turn that continues it — the next turn starts a new session,
     given the conversation as a worker that kept none is (``Agent.window``). A turn that
-    failed any other way (its process died) leaves a session that is resumed."""
+    failed any other way (its process died) leaves a session that is resumed. A session other
+    than the one kept before (a resumed turn's own, which a turn served since never went on
+    in) saw no turn after this one: it is the latest turn (``Agent.turned``), so a turn served
+    since is one the session never saw (:func:`_served_elsewhere`)."""
     if (
         not agent.adapter.sessions
         or runtime.parent is not None
@@ -729,6 +735,9 @@ def _kept_session(agent: Agent, runtime: Runtime, journal: Journal, result: Resu
     if runtime.session_refused:
         agent.sessions.discard(runtime.conversation)
     elif journal.session:
+        kept = agent.sessions.get(runtime.conversation)
+        if kept is None or kept.session != journal.session:
+            agent.turned[runtime.conversation] = runtime.run_id
         agent.sessions[runtime.conversation] = _session_only(journal)
 
 

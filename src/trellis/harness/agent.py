@@ -573,8 +573,10 @@ class Agent:
         #: was not told the end of): the next turn continues it (``pipeline``, ADR 0005), the most
         #: recent kept; one let go of is the framework's to forget (:meth:`_session_gone`)
         self.sessions: LRU[str, Journal] = LRU(SESSIONS_KEPT, gone=self._session_gone)
-        #: the latest turn of each conversation this process served: a session kept here is
-        #: stale once another worker started a later one (``pipeline._served_elsewhere``)
+        #: the latest turn of each conversation this process served — a turn resumed after a
+        #: pause no later than those served since, unless it keeps a session of its own
+        #: (``pipeline._kept_session``): a session kept here is stale once another worker
+        #: started a later one (``pipeline._served_elsewhere``)
         self.turned: LRU[str, str] = LRU(SESSIONS_KEPT)
         #: the large results each conversation's turns saved in this process (``tools.results``):
         #: its later turns read and query them where its history names them (``pipeline``)

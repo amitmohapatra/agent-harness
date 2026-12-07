@@ -37,6 +37,17 @@ The context's line for a paused turn's question (`conversation.WAITING`) names t
 back and now when it was asked (`conversation.ASKED_AT`, in the user's zone as the conversation's
 other times are said): "when did I ask for that?" is answered from it.
 
+### Fixed: the turn after a resumed one goes on in the conversation's session
+
+A turn paused on a write, a message answered while it waited, then the answer that resumed it:
+the resumed turn set the conversation's latest turn back to itself, so the next turn took the
+session kept here for one another worker had served since (`pipeline._served_elsewhere`) and
+left it — Kimi began a new session given the whole conversation again, Claude Code read the
+session back from the run store. A resumed turn now leaves the latest turn as it was, unless it
+keeps a session other than the one kept before (then it is the latest:
+`pipeline._kept_session`). `test_the_turn_after_a_resumed_one_continues_the_session_kept_here`
+fails without the fix on both.
+
 ### Fixed: the per-turn note is sent with each model call, once, and never kept in a graph's checkpoint
 
 A `create_agent` or Deep Agents graph whose model calls the harness makes (`ReAct`,

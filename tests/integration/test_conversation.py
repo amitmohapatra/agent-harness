@@ -18,6 +18,7 @@ from typing import Any
 import pytest
 from langchain_core.messages import ToolMessage
 
+from tests.support import paying
 from tests.support.adapters import BUILDERS
 from tests.support.arm import arm
 from tests.support.memory import FakeMemoryService
@@ -976,3 +977,61 @@ async def test_a_turn_another_worker_served_is_resumed_from_the_run_store(
     assert json.loads(seen[-1].read_text())["resume"] == session
     # the session read from the run store: the other worker's turn in its transcript
     assert read == [(True, session, ["The locker code is 4242.", "The gate code is 1717."])]
+
+
+@pytest.mark.host_execution
+@pytest.mark.parametrize("framework", paying.SESSIONED)
+async def test_the_turn_after_a_resumed_one_continues_the_session_kept_here(
+    harness: Harness, tmp_path: Path, framework: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A turn paused on a write, a new message while it waits — served here, in the session
+    kept here — then the answer that resumes the paused turn: the resumed turn is no later than
+    that message, so the turn after it goes on in the session kept here. It was taken for a
+    turn another worker served (``_served_elsewhere``): the session was dropped, and Kimi was
+    given the whole conversation again in a new one."""
+    from trellis.harness import pipeline
+
+    paying.PAID.clear()
+    agent, _ = await paying.payer(framework, harness, tmp_path)
+    read: list[str] = []
+    real = pipeline._last_turns_session
+
+    async def reading(agent: Any, identity: Any, asked: Any, journal: Any) -> bool:
+        read.append(identity.run_id)
+        return await real(agent, identity, asked, journal)
+
+    monkeypatch.setattr(pipeline, "_last_turns_session", reading)
+    await paying.paused_and_answered(agent)
+    assert len(read) == 1  # the first turn's, which no session kept here could serve
+
+
+async def test_a_resumed_turn_that_keeps_a_session_of_its_own_is_its_latest_turn(
+    harness: Harness, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The message sent while a turn waited went on in another session than the one the
+    resumed turn keeps (another worker's): that session never saw the message, so the turn
+    after reads the conversation's session from the run store, as after any turn served
+    elsewhere."""
+    from trellis.harness import pipeline
+    from trellis.harness.journal import Journal
+
+    paying.PAID.clear()
+    agent, _ = await paying.payer("claude_agent_sdk", harness, tmp_path)
+    key = conversation_key("default", "ada", paying.THREAD)
+    read: list[str] = []
+    real = pipeline._last_turns_session
+
+    async def reading(agent: Any, identity: Any, asked: Any, journal: Any) -> bool:
+        read.append(identity.run_id)
+        return await real(agent, identity, asked, journal)
+
+    monkeypatch.setattr(pipeline, "_last_turns_session", reading)
+    await agent.run("hello", user="ada", thread=paying.THREAD)
+    paused = await agent.run(paying.PAY, user="ada", thread=paying.THREAD)
+    assert paused.interrupt is not None
+    await agent.run("is it paid?", user="ada", thread=paying.THREAD)
+    agent.sessions[key] = Journal(session="another-workers")  # where the message went on
+    done = await agent.resume(paused.interrupt.interrupt_id, "approve", reviewer="ada")
+    assert done.status is RunStatus.SUCCESS and agent.turned[key] == paused.run_id
+    after = await agent.run("thanks", user="ada", thread=paying.THREAD)
+    assert after.status is RunStatus.SUCCESS and read[-1] == after.run_id
