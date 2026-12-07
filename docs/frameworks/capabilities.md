@@ -163,8 +163,9 @@ is a failure. **Fix** marks an addition that changes the framework's own behavio
   user; `CLAUDE_CODE_DISABLE_AUTO_MEMORY=1` (Claude's own memory folder is one worker's: on
   only by your word); `MAX_MCP_OUTPUT_TOKENS=60000` — **fix**: Claude's own limit and file.
   Each only where your `env` says nothing of it.
-* `hooks`: `PreToolUse` and `PostToolUse` (governance, steering); `UserPromptSubmit` with the
-  per-turn note — **fix**: stored each turn, so it piles up.
+* `hooks`: `PreToolUse` and `PostToolUse` (governance, steering); `UserPromptSubmit` with what
+  of the per-turn note the session does not hold (`bridges.note`): Claude Code stores each
+  hook's context in its session, so each line goes once a session.
 * `system_prompt`: the `outputs/` note after yours (with the per-turn note where you gave none).
 * `can_use_tool`: the harness answers Claude's questions and approvals, yours asked first.
 * `settings`: other Claude sessions' messages refused; transcripts kept a bounded number of
@@ -189,7 +190,11 @@ options alone and wrapped against Claude Code itself (the CLI the SDK bundles), 
 with nothing of its own and one with its own of every option above; the options of every
 turn and every request of a turn of tool calls and two more compared, with the listed
 changes made to the alone run too. The team's own are kept, but `crossSessionInbound`, which
-the harness sets whatever yours say. Its two expected failures are what step 1 fixes.
+the harness sets whatever yours say. Step 1's tests pass: a line of the note is stored once,
+across three turns and across a turn paused on a write, a message while it waits, the answer
+that resumes it and two turns after; a turn of Claude's own calls is not said to have none.
+The stand-in's tests add a list that moves on (each turn once, numbered as the session holds
+it) and Claude Code's compaction (the note whole after it, its numbers kept).
 
 **Kimi** (`adapters/acp.py`):
 
@@ -206,9 +211,11 @@ the harness sets whatever yours say. Its two expected failures are what step 1 f
   too — names `ReadMediaFile` among its sub-agents' tools in its `Agent` tool.
 * ACP: the harness's MCP server after yours (Kimi's `Agent` tool then names its tools among
   its sub-agents'); the client says it shows forms.
-* Prompt blocks: the `outputs/` note (no sandbox of yours), the per-turn note, then the user's
-  words as they are — **fix**: each block is stored as the user's words, so the notes pile up
-  and outlast Kimi's summarizing.
+* Prompt blocks: the `outputs/` note (no sandbox of yours) with the session's first prompt, and
+  again on a prompt with no note; what of the per-turn note the session does not hold, marked
+  off (`bridges.note`: Kimi stores each block as the user's words, and keeps them through its
+  compaction up to 20,000 tokens of them); then the user's words as they are, never first (a
+  `/` there is a command of Kimi's).
 * Skills: the run's skills in its skills folder.
 
 Checked by [test_native_kimi.py](../../tests/contract/test_native_kimi.py): Kimi Code itself,
@@ -220,8 +227,11 @@ schedule tools off, resumed a turn at a time). Kimi's own reminders are compared
 its project's reminder apart: once the session's folder is bound, Kimi reads the folder's
 `AGENTS.md` files in the background (not awaited) and adds the reminder when that ends, at once
 if its agent loop is idle, else at the loop's next quiet point (after the first tool result).
-So the test checks it is said once, kept from then on, and the same alone and wrapped. Its
-two expected failures are what step 1 fixes.
+So the test checks it is said once, kept from then on, and the same alone and wrapped. Step
+1's tests pass: a line of the note is stored once (the lines that mark a note off, once with
+each prompt that gives one), and a turn of Kimi's own calls is not said to have none. Kimi's
+own `/compact` is tested on the real binary: the user's messages kept whole (each line once
+still) and elided (the note whole next turn).
 
 **OpenAI Agents** (`adapters/openai_agents.py`):
 
@@ -309,12 +319,44 @@ the graph's checkpointer keeps; a graph without `middleware()` by
   (`<memory_context>`) on every adapter that marks it, though memory held none of it. With
   memory off it is now `<context>` ("What is known for this message"); with memory on it is as
   it was, word for word. Claude's hook and a function's `agent.context` were never marked.
+* The note told again each turn on Claude and Kimi (fixed): each keeps what a turn is given in
+  its session (Claude Code a hook's context, Kimi a prompt's blocks), so a note said whole
+  every turn was in every later request as many times as it was said. With memory off a
+  session is now given what the last note it took did not hold (`bridges.note`): the note's
+  paragraphs, and the conversation's list a line at a time — each line matched to what the
+  session holds by its turn (`chats.listed`) and numbered as the session was given it, so a
+  list that holds a long conversation's latest turns, numbered from its oldest, gives each
+  turn once as it moves on. What the session took (`journal.SessionNote`) is recorded once it
+  takes it (Claude's hook ran, the ACP prompt was sent) and follows the session: the run's
+  journal, the session kept for the next turn (here, or for Claude in the run store), the
+  agent's latest copy; of two copies, the one that counts more notes taken stands. A new,
+  forked or re-run session and one the framework no longer holds are given the note whole; so
+  is one that dropped what it held of its user's messages, numbered as it holds them: Claude
+  Code's compaction (one read before the turn's hook took its note too), Kimi's by its log
+  (below). An ACP agent with no log the harness reads is given it whole every turn. A turn
+  resumed after a pause is given none (its session took the note when the turn was asked). A
+  wait the session was told of that ended is said to have (`conversation.WAIT_ENDED`), once.
+  With memory on the note is memory's, new each question, and goes as it always did. Known
+  limits: a Kimi compaction that elides in the middle of a turn leaves the rest of that turn
+  without the elided lines (the next turn is given them whole); a turn that ends after later
+  ones (a paused one) takes the next number the session has, its time saying where it stands;
+  a resumed attempt in a new session lists turns as a new session does; a turn resumed on
+  another worker gives nothing, and the next turn there may give lines again.
+* What Kimi's compaction keeps of a note told once (checked, Kimi Code's own code and a probe
+  on the real binary): its `context.apply_compaction` line in the main agent's `wire.jsonl`
+  says. It keeps the user's messages word for word (the note's blocks among them) while they
+  take up to 20,000 tokens (`keptUserMessageCount`); past that, the first 2,000 tokens' worth
+  and the last 18,000, the middle replaced by a reminder that it was left out
+  (`keptHeadUserMessageCount`: the probe's five turns of about 10,000 tokens kept three, the
+  list lines of the first three gone). Its `droppedCount` is what its summary was not made of,
+  not what it kept. A clear and an undo drop the messages too. `UsageLog.dropped` counts the
+  lines that dropped them, read whole when a turn's first prompt is built: a count that is not
+  the one the session took its last note at gives the note whole.
 
 ## Open checks
 
 Each is recorded before the code that rests on it changes:
 
-* What Claude's and Kimi's summarizing keep of a note told once.
 * Where Claude's and Kimi's saved result files live, and whether a conversation's later turn on
   another worker can read them.
 * Kimi's date and ours: which one the model reads.

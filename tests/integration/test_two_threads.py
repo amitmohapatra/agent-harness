@@ -125,7 +125,7 @@ async def test_two_threads_each_wait_on_their_own_paused_call(
 
 async def _waiting_line(agent: Any, thread: str) -> str | None:
     """What a new message in ``thread`` would be told it still waits on
-    (``conversation.waiting``), for the agent's user."""
+    (``conversation.waits_said``), for the agent's user."""
 
     class _Runtime:
         parent = None
@@ -140,4 +140,5 @@ async def _waiting_line(agent: Any, thread: str) -> str | None:
             self.conversation = conversation_key("acme", "ada", thread)
             self.frontend = None  # no app said the user's zone
 
-    return await conversation.waiting(_Runtime())  # type: ignore[arg-type]
+    found = await conversation.awaited(_Runtime())  # type: ignore[arg-type]
+    return conversation.waits_said(found)

@@ -1120,7 +1120,8 @@ async def test_a_live_session_with_nothing_to_tell_adds_nothing_to_its_prompts(
     """A turn a live session may serve keeps a prompt hook for the context its later turns
     bring; with no memory, no ``schedule_task`` and nobody known to read the run (no question
     tool, so no note on when to ask: ``Agent.push``) it adds only where the message stands
-    among the user's chats (``chats``): the first, then the turn before it."""
+    among the user's chats (``chats``): the first, then the turn before it — each line once, as
+    the session holds what it was given (``bridges.note``)."""
     scripts = [[{"text": "one: {context}"}], [{"text": "two: {context}"}]]
     target = options(tmp_path, scripts, system_prompt="You help.")  # told of outputs/ there
     agent = harness.wrap(target, id="quiet", without={"runs"})
@@ -1128,9 +1129,11 @@ async def test_a_live_session_with_nothing_to_tell_adds_nothing_to_its_prompts(
     second = await agent.run("again", user="u1", thread="t1")
     first_said = "\n".join((chats.HEADING, chats.FIRST, chats.UNREADABLE))
     assert first.answer == f"one: {first_said}"
-    # the continued session holds the turn before: its time is said, not its steps
-    assert second.answer.startswith(f"two: {chats.HEADING}\n{chats.TIMES.format(which='earlier')}")
+    # the continued session holds the turn before: its time is said, not its steps; and the
+    # list's heading, given with the first turn's note: the list's new lines alone
+    assert second.answer.startswith(f"two: {chats.TIMES.format(which='earlier')}\n")
     assert second.answer.endswith('"hello"') and chats.NO_CALLS not in second.answer
+    assert chats.HEADING not in second.answer
     one, two = served(tmp_path)
     assert two["pid"] == one["pid"]  # the same process, its hook asked each turn
     # what its hook gave each turn is what the turn's prompt said

@@ -43,6 +43,7 @@ from starlette.routing import Route
 from tests.support.planned import CUT, CUT_REPLY, FINAL, Call, worded
 from trellis.contracts import stable_id
 from trellis.harness.adapters.acp import KIMI_BUILTINS, KIMI_OUTLIVES_THE_TURN, ACPAgent, kimi
+from trellis.harness.bridges.acp_live import chosen
 from trellis.harness.bridges.resumed import RESUMED
 from trellis.harness.tools.bridge import STALLED, TURN_STALLED
 from trellis.harness.tools.convert import NOT_RUN as PAUSED_AT_ANOTHER
@@ -466,6 +467,44 @@ def kimi_home_of(user: str, tenant: str = "default") -> Path:
         / "kimi"
         / stable_id(tenant, user, prefix="u_")
     )
+
+
+class Client:
+    """A team's plainest ACP client: every permission allowed once, updates dropped."""
+
+    async def request_permission(
+        self, options: list[Any], session_id: str, tool_call: Any, **kwargs: Any
+    ) -> Any:
+        return chosen(options, "allow_once")
+
+    async def session_update(self, session_id: str, update: Any, **kwargs: Any) -> None:
+        return None
+
+
+def _session_folder(home: Path) -> Path:
+    """The one session Kimi keeps in its ``home``: its folder (``sessions/<workspace>/<id>``)."""
+    [folder] = [path for path in home.glob("sessions/*/*") if (path / "agents").is_dir()]
+    return folder
+
+
+async def compacted(target: ACPAgent, home: Path) -> None:
+    """Kimi's own ``/compact`` of the one session in its ``home``, sent as a client of the
+    team's own sends it (the harness never does: a user's ``/`` is words there) — Kimi
+    summarizes the session's history as it does when it nears its window."""
+    import acp
+    from acp import PROTOCOL_VERSION, text_block
+
+    assert KIMI_BIN is not None and target.cwd is not None
+    folder, work = _session_folder(home), target.cwd
+    environ = {**os.environ, **target.env, "KIMI_CODE_HOME": str(home)}
+    client: Any = Client()  # the SDK's protocol, by its methods
+    async with acp.spawn_agent_process(client, KIMI_BIN, "acp", env=environ, cwd=work) as (
+        conn,
+        _,
+    ):
+        await conn.initialize(protocol_version=PROTOCOL_VERSION)
+        await conn.resume_session(session_id=folder.name, cwd=work, mcp_servers=[])
+        await conn.prompt(session_id=folder.name, prompt=[text_block("/compact")])
 
 
 def kimi_target(endpoint: PlannedEndpoint, tmp: Path, **fields: Any) -> ACPAgent:

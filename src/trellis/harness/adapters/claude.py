@@ -123,6 +123,7 @@ from trellis.harness.adapters.base import (
 )
 from trellis.harness.bounded import LRU, SAID_ONCE, LRUSet
 from trellis.harness.bridges import live as shared
+from trellis.harness.bridges import note
 from trellis.harness.bridges.claude import (
     JournalSessions,
     SessionCost,
@@ -440,9 +441,11 @@ FAIL_IF_UNAVAILABLE: Final = "failIfUnavailable"
 #: shortened or a rerouted turn — the system frame's ``subtype`` — and the code of the run's
 #: warning that says it: a model call tried again, the session's context compacted, another
 #: model answering, a step the session store did not take.
+#: The frame Claude Code sends when it summarized its session (its compaction).
+COMPACTED: Final = "compact_boundary"
 NOTICES: Final = {
     "api_retry": "model_retry",
-    "compact_boundary": "compaction",
+    COMPACTED: "compaction",
     "model_fallback": "model_fallback",
     "mirror_error": "session_store",
 }
@@ -860,11 +863,12 @@ class ClaudeAdapter(Keeps):
         held = session is not None and await shared.held_elsewhere(runtime, self.live, carried=True)
         kept = key is not None and not _own_process(target) and not held
         context = _dated(native_input.context, run, kept=kept)
-        options = _options(_limited(target, turns, kept), context, run, session, steps, kept=kept)
-        options = dataclasses.replace(options, fork_session=options.fork_session or held)
         # a first attempt resumes only the conversation's session (``Runtime.continued``):
         # the turn's own prompt; a later one, the run's own session after a pause
         first = session is None or runtime.attempt == 1 or native_input.unsent or bool(turns)
+        limited = _limited(target, turns, kept)
+        options = _options(limited, context, run, session, steps, kept=kept, resumed=not first)
+        options = dataclasses.replace(options, fork_session=options.fork_session or held)
         prompt = native_input.prompt if first else _resumed(native_input, run)
         steps.waiting()
         spending = Spending(runtime, options, self.costs, None if held else session)
@@ -1352,6 +1356,11 @@ def _noticed(runtime: Runtime, message: Any) -> None:
         }
         said = f"Claude Code: {message.subtype} {json.dumps(carried, sort_keys=True)}"
         runtime.events.warning(NOTICES[message.subtype], said)
+        if message.subtype == COMPACTED:
+            # what the session held of the note is a summary now: the frame names the session
+            # (a new one's first turn compacts before the run is told its id), else the run's
+            session = message.data.get("session_id") or runtime.replay.journal.session
+            note.compacted(runtime, session)
     elif isinstance(message, AssistantMessage) and message.error:
         runtime.events.warning("model_error", f"Claude's reply failed: {message.error}")
 
@@ -1677,10 +1686,12 @@ def _options(
     steps: Steps,
     *,
     kept: bool = False,
+    resumed: bool = False,
 ) -> Any:
     """The options one query runs with. ``kept``: a conversation's turn, which a live session
     may serve — its context hook is there whether or not this turn has a context, so every
-    turn's hooks have the same places."""
+    turn's hooks have the same places. ``resumed``: the run's own session goes on after a
+    pause, told of the answer (it took the run's note when the turn was asked)."""
     from trellis.harness.tools.convert import claude as convert
 
     if options.permission_prompt_tool_name:
@@ -1700,8 +1711,17 @@ def _options(
     shell = _shell(options, env)
     hooks = _with_governance(options.hooks, steps, shell)
     prompt, context = _told(options.system_prompt, context)
+    # Claude Code keeps each turn's hook context in its session: the part of the note the
+    # session holds is not given again (``bridges.note``), and what it took is recorded as
+    # its hook runs
+    given = note.given(runtime, context, session, resumed=resumed)
+
+    def taken(session_id: str) -> None:
+        note.taken(runtime, session_id, given)
+
+    hooked = given.context or kept or given.parts
     changes: dict[str, Any] = {
-        "hooks": with_context(hooks, context or "") if context or kept else hooks,
+        "hooks": with_context(hooks, given.context or "", taken=taken) if hooked else hooks,
         "system_prompt": prompt,
         # what Claude Code asks its user about, the harness answers (the team's own first)
         "can_use_tool": _asked(options.can_use_tool, steps, shell, _deployed(runtime, options)),

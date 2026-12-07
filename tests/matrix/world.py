@@ -359,6 +359,8 @@ class World:
         #: the tools each Claude or Kimi run was given (its CLI lists them itself)
         self.claude_offered: list[list[str]] = []
         self.claude_described: dict[str, str] = {}
+        #: each Claude CLI's record, in the order its agent was built (:meth:`_built`)
+        self._claude_built: list[Path] = []
         converted = pipeline.convert
 
         def converting(tool_format: Any, tools: Any) -> Any:
@@ -522,7 +524,8 @@ class World:
             from deepagents import create_deep_agent
 
             return create_deep_agent(model=model, tools=native, middleware=middleware), tools
-        return await BUILDERS[adapter](h, tools, self.tmp, plan)
+        seen = self._claude_built if adapter == "claude_agent_sdk" else None
+        return await BUILDERS[adapter](h, tools, self.tmp, plan, seen=seen)
 
     # ------------------------------------------------------------------ driving a run
     async def go(
@@ -766,8 +769,12 @@ class World:
     # ------------------------------------------------------------------ what was seen
     def claude_records(self) -> list[dict[str, Any]]:
         """What the scripted Claude CLI was started with, each time (its system prompt, the
-        tools it may call, the prompt)."""
-        return [json.loads(p.read_text()) for p in sorted(self.tmp.glob("cli-*.json"))]
+        tools it may call, the prompt): those of the agents built here first, in the order they
+        were built — the first process's, then the one that went on with a run elsewhere —
+        then any other, by name."""
+        built = [path for path in self._claude_built if path.exists()]
+        others = sorted(set(self.tmp.glob("cli-*.json")) - set(built))
+        return [json.loads(p.read_text()) for p in [*built, *others]]
 
     def said(self) -> str:
         """Everything the models under test were sent (Kimi's: its endpoints')."""

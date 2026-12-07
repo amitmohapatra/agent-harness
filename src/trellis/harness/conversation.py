@@ -109,6 +109,10 @@ WAITING: Final = (
 #: When a waiting question was asked, after it (``snapshots.said_at``: as the conversation's
 #: other times are said): "when did I ask for that?" is answered from it.
 ASKED_AT: Final = "(asked {at})"
+#: Said once to a framework's own session told of a wait (:data:`WAITING`) that no longer
+#: waits — answered, or ended — (``bridges.note``): it keeps what it was told, and a wait
+#: that is merely not said again would still wait there.
+WAIT_ENDED: Final = "An earlier turn no longer waits for the user (answered or ended): {ended}."
 
 
 def a_turn(record: RunRecord) -> bool:
@@ -410,17 +414,27 @@ async def held(runtime: Runtime, runs: Set[str]) -> bool:
     return bool(found) and all(turn.run_id in runs for turn in found)
 
 
-async def waiting(runtime: Runtime) -> str | None:
+def waits_said(found: Sequence[str] | None) -> str | None:
     """The context's line (:data:`WAITING`) for what the conversation's earlier turns still
-    wait on a person for: each paused run of this agent, tenant, user and thread (not the
-    run's own, nor a child's: its parent's run asks it), by the question its record awaits
-    and the call it holds back — ``None`` when none waits. A paused run leaves the line, so a
-    new message is a new run, never the answer (that is ``agent.resume``'s): told nothing, its
-    model did the waiting action again. Listed only for a conversation a turn of which paused
-    in this process (``Agent.waiting_in``), so a turn with nothing waiting costs the run store
-    nothing more; a run paused in another process is not known here."""
+    wait on a person for (``found``: :func:`awaited`) — ``None`` when none waits, or none is
+    listed. A paused run leaves the line, so a new message is a new run, never the answer
+    (that is ``agent.resume``'s): told nothing, its model did the waiting action again."""
+    return WAITING.format(waiting="; ".join(found)) if found else None
+
+
+async def awaited(runtime: Runtime, *, told: Sequence[str] = ()) -> list[str] | None:
+    """What the conversation's earlier turns still wait on a person for: each paused run of
+    this agent, tenant, user and thread (not the run's own, nor a child's: its parent's run
+    asks it), by the question its record awaits, the call it holds back and when it was asked
+    (:func:`_awaited`) — ``[]`` when none waits. Listed only for a conversation a turn of which
+    paused in this process (``Agent.waiting_in``), or whose session was told of a wait
+    (``told``: on any worker, so a wait that ended is said to have, ``bridges.note``) — so a
+    turn with nothing waiting costs the run store nothing more; ``None``: not listed (a run
+    paused in another process is not known here)."""
     thread, waits = runtime.thread, runtime.agent.waiting_in
-    if runtime.parent is not None or thread is None or runtime.conversation not in waits:
+    if runtime.parent is not None or thread is None:
+        return None
+    if runtime.conversation not in waits and not told:
         return None
     runs, tenant = runtime.agent.harness.runs, runtime.tenant
     asked: list[str] = []
@@ -440,8 +454,7 @@ async def waiting(runtime: Runtime) -> str | None:
             asked.append(_awaited(summary.awaiting, snapshots.zone(runtime)))
     if not asked:
         waits.discard(runtime.conversation)  # answered or ended: nothing to list next turn
-        return None
-    return WAITING.format(waiting="; ".join(asked))
+    return asked
 
 
 def _awaited(interrupt: Interrupt, zone: str | None) -> str:
@@ -853,12 +866,14 @@ __all__ = [
     "INTERRUPTED",
     "STEERED_INTO",
     "WAITING",
+    "WAIT_ENDED",
     "Ended",
     "Live",
     "Mode",
     "Steer",
     "Turns",
     "answer_id",
+    "awaited",
     "earlier",
     "ended",
     "identified",
@@ -870,5 +885,5 @@ __all__ = [
     "steering",
     "steering_elsewhere",
     "text_of",
-    "waiting",
+    "waits_said",
 ]

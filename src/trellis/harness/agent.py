@@ -84,6 +84,7 @@ from trellis.harness.adapters.langgraph import (
 from trellis.harness.asking import DECIDED, asked_by, asked_by_model, picked
 from trellis.harness.bounded import LRU, LRUSet
 from trellis.harness.bridges import helpers, session
+from trellis.harness.bridges.note import session_note
 from trellis.harness.budget import BUDGET, Budget
 from trellis.harness.clients.memory import (
     CITED_MAX,
@@ -114,7 +115,7 @@ from trellis.harness.governance.decision import chosen as choice
 from trellis.harness.history import Said, from_window, recorded
 from trellis.harness.hooks import Chain, Hooks
 from trellis.harness.identity import AGENT_GROUP, Identity, conversation_key, queued_with
-from trellis.harness.journal import Journal, content_key
+from trellis.harness.journal import Journal, SessionNote, content_key
 from trellis.harness.line import INTERRUPTS, Line
 from trellis.harness.own_runs import runs_tools
 from trellis.harness.result import Result
@@ -564,7 +565,7 @@ class Agent:
         #: the conversations' ended turns ``conversation.earlier`` read (each ended run once)
         self.earlier_turns: LRU[str, Turn] = LRU()
         #: the conversations a turn of which paused here and may still wait for a person: only
-        #: their next turns list the thread's paused runs (``conversation.waiting``), which
+        #: their next turns list the thread's paused runs (``conversation.awaited``), which
         #: forgets one where none of them waits any more
         self.waiting_in: LRUSet[str] = LRUSet()
         #: the session its framework kept for each conversation's last turn in this process, as
@@ -578,6 +579,10 @@ class Agent:
         #: (``pipeline._kept_session``): a session kept here is stale once another worker
         #: started a later one (``pipeline._served_elsewhere``)
         self.turned: LRU[str, str] = LRU(SESSIONS_KEPT)
+        #: what each framework session last took of the run's note in this process, by session
+        #: (``bridges.note``): a turn paused in a session and one served in it since take
+        #: their notes in turn, whichever run's journal holds the later copy
+        self.session_notes: LRU[str, SessionNote] = LRU(SESSIONS_KEPT)
         #: the large results each conversation's turns saved in this process (``tools.results``):
         #: its later turns read and query them where its history names them (``pipeline``)
         self.results = Conversations()
@@ -1465,14 +1470,19 @@ class Agent:
 
     async def waiting_noted(self, runtime: Runtime) -> None:
         """The run's context names what an earlier turn of its conversation still waits on a
-        person for (``conversation.waiting``: a new message is a new run, not the answer), on
-        every adapter; once, and nothing when nothing waits or the store cannot say."""
+        person for (``conversation.waits_said``: a new message is a new run, not the answer), on
+        every adapter; once, and nothing when nothing waits or the store cannot say. The waits
+        are kept on the run (``Runtime.awaited``): a framework session told of one that ended
+        is told it has (``bridges.note``), and is listed for (``conversation.awaited``)."""
         if _WAITING_START in str(runtime.pushed_context):
             return
+        last = session_note(runtime, runtime.replay.journal.session)
+        told = last.waited if last is not None else ()
         try:
-            line = await conversation.waiting(runtime)
+            runtime.awaited = await conversation.awaited(runtime, told=told)
         except Exception:  # a store that cannot say: nothing is said, as before
             return
+        line = conversation.waits_said(runtime.awaited)
         if line is not None:
             runtime.context = "\n\n".join(p for p in (runtime.pushed_context, line) if p)
 
@@ -1548,10 +1558,16 @@ class Agent:
     def keeps_turns(self, runtime: Runtime) -> bool:
         """Whether the run's framework keeps the conversation's earlier turns itself, whole:
         its own thread (a checkpointer, a session of the run's, a conversation on OpenAI's
-        servers) or the session it kept for the conversation's last turn
-        (``Runtime.continued``) — where the harness replays none (:meth:`recalled`)."""
+        servers), the session it kept for the conversation's last turn (``Runtime.continued``),
+        or the run's own session an earlier attempt kept, which a resume after a pause
+        continues — where the harness replays none (:meth:`recalled`)."""
         store = self.adapter.thread_store(self.target, runtime.framework_options)
-        return runtime.continued or (store is not None and store is not history.MEMORY_THREAD)
+        resumed = runtime.attempt > 1 and runtime.replay.journal.session is not None
+        return (
+            runtime.continued
+            or (resumed and self.adapter.sessions)
+            or (store is not None and store is not history.MEMORY_THREAD)
+        )
 
     async def unused_context(self, runtime: Runtime) -> int:
         """The tokens of the pushed context's budget the run's context leaves unused, where the

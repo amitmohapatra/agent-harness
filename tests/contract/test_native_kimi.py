@@ -49,11 +49,11 @@ from acp.schema import (
 )
 
 from tests.integration.test_mcp_servers import http_server  # noqa: F401 - a fixture
-from tests.support.kimi import KIMI_BIN, PlannedEndpoint, kimi_env, needs_kimi, text_of
+from tests.support.kimi import KIMI_BIN, Client, PlannedEndpoint, kimi_env, needs_kimi, text_of
 from trellis import Harness
 from trellis.contracts import RunStatus
 from trellis.harness.adapters.acp import kimi
-from trellis.harness.bridges.acp_live import chosen
+from trellis.harness.history import MARKED_HEADS, NOTED_WITH
 from trellis.harness.sandbox import DELIVERS_HERE
 
 pytestmark = needs_kimi
@@ -133,18 +133,6 @@ def work_folder(tmp: Path) -> Path:
     work.mkdir(parents=True, exist_ok=True)
     (work / "notes.txt").write_text("hello\n")
     return work
-
-
-class Client:
-    """A team's plainest ACP client: every permission allowed once, updates dropped."""
-
-    async def request_permission(
-        self, options: list[Any], session_id: str, tool_call: Any, **kwargs: Any
-    ) -> Any:
-        return chosen(options, "allow_once")
-
-    async def session_update(self, session_id: str, update: Any, **kwargs: Any) -> None:
-        return None
 
 
 Heard = list[tuple[str, dict[str, Any]]]
@@ -342,11 +330,14 @@ async def test_what_kimi_is_told_is_listed(
         assert session["cwd"] == opened["cwd"]
         assert servers[: len(opened["mcp_servers"])] == opened["mcp_servers"]
         assert [s.name for s in servers[len(opened["mcp_servers"]) :]] == [SERVER]
-    for prompt, said_by_user in zip(of(sent, "prompt"), TURNS, strict=False):
-        blocks = [text_of([b.model_dump()]) for b in prompt["prompt"]]
+    prompts = [[text_of([b.model_dump()]) for b in p["prompt"]] for p in of(sent, "prompt")]
+    for blocks, said_by_user in zip(prompts, TURNS[:2], strict=True):
         assert blocks[-1] == said_by_user
-        assert blocks[0] == DELIVERS_HERE
+        # the user's words never start a prompt (a ``/`` there is a command of Kimi's)
+        assert blocks[0] == DELIVERS_HERE or blocks[0].startswith(MARKED_HEADS)
         assert len(blocks) <= 3  # the outputs/ note, the per-turn note, the user's words
+    # the outputs/ note told once, with the session's first prompt: each later one has a note
+    assert [DELIVERS_HERE in blocks for blocks in prompts] == [True, False]
 
 
 async def test_requests_are_kimis_own_with_listed_additions(
@@ -399,23 +390,26 @@ def stored(body: dict[str, Any]) -> str:
     return "\n".join(text_of(m.get("content")) for m in body.get("messages") or ())
 
 
-@pytest.mark.xfail(reason="step 1: a per-turn note is stored again each turn", strict=True)
 async def test_a_note_line_is_stored_once(
     harness: Harness, homes: tuple[Path, Path], monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """Kimi stores each prompt block as the user's words (and keeps them through its own
-    summarizing), so a line of the note told again is in every later request as many times as
-    it was told."""
+    """Kimi stores each prompt block as the user's words (and keeps them word for word through
+    its compaction up to 20,000 tokens of them), so a line of the note told again is in every
+    later request as many times as it was told: each line the note says is told once, and the
+    lines that mark a note off (``history.NOTED_WITH``) once with each prompt that gives one."""
     home, work = homes
     with heard(monkeypatch) as said:
         endpoint = PlannedEndpoint([])
         async with endpoint.serving():
             await wrapped(harness, endpoint, home, work, TURNS, own=None)
     text = stored(endpoint.requests[-1])
-    lines = {line.strip() for note in notes_of(said) for line in note.splitlines() if line.strip()}
+    notes = notes_of(said)
+    marks = {line for line in NOTED_WITH.format(context="").splitlines() if line.strip()}
+    noted = sum(note.startswith(MARKED_HEADS) for note in notes)
+    lines = {line.strip() for note in notes for line in note.splitlines() if line.strip()}
     counted = {line: text.count(line) for line in lines}
-    assert counted
-    assert {line: n for line, n in counted.items() if n != 1} == {}
+    assert noted == len(TURNS) and len(counted) > len(marks)
+    assert counted == {line: noted if line in marks else 1 for line in lines}
 
 
 async def test_a_turn_of_kimis_own_calls_is_not_said_to_have_none(

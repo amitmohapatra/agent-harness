@@ -3,6 +3,7 @@ the version check, and how it reads a call's arguments and output."""
 
 from __future__ import annotations
 
+import json
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
@@ -183,6 +184,35 @@ def test_a_usage_log_reads_from_where_the_attempt_began(tmp_path: Any) -> None:
     with log.open("a") as file:
         file.write('{"type": "usage.record", "usage": {"output": 2}}\n')
     assert [r["usage"]["output"] for r in usage.records()] == [2]
+
+
+def test_what_kimi_dropped_of_the_main_agents_messages_is_counted_from_its_whole_log(
+    tmp_path: Path,
+) -> None:
+    """Kimi keeps the user's messages word for word through a compaction up to its limit, past
+    it their start and end (``keptHeadUserMessageCount``, which may be 0): what it dropped of
+    them — such a compaction, one whose line does not say it kept them whole, a clear, an undo
+    — is counted from the main agent's log, a sub-agent's not read."""
+    agents = tmp_path / "sessions" / "wd" / "s1" / "agents"
+    for agent in ("agent-0", "main"):
+        (agents / agent).mkdir(parents=True)
+    compacted = {"type": acp.COMPACTED, "agentId": "main", "keptUserMessageCount": 3}
+    lines = [
+        compacted,  # kept whole: not counted
+        {**compacted, "keptHeadUserMessageCount": 0},  # their start and end: counted
+        {**compacted, "keptUserMessageCount": 0},  # none kept (its older shape)
+        {"type": acp.COMPACTED, "agentId": "main"},  # a shape it does not say of
+        {"type": "context.clear", "agentId": "main"},
+        {"type": "context.undone", "agentId": "main", "turns": 1},
+        {"type": "context.append_message", "agentId": "main", "content": "context.clear"},
+    ]
+    log = "\n".join(json.dumps(line) for line in lines)
+    (agents / "main" / "wire.jsonl").write_text(f'{log}\n{{"type": "context.clear" broken\n')
+    (agents / "agent-0" / "wire.jsonl").write_text(json.dumps({"type": "context.clear"}) + "\n")
+    usage = acp.UsageLog(tmp_path, "s1")
+    usage.start()  # whatever was read: the whole log is counted
+    assert usage.dropped() == 5
+    assert acp.UsageLog(tmp_path, "s2").dropped() == 0  # a session with no log yet
 
 
 def test_a_sub_agents_end_is_read_after_what_it_logged_before_it(

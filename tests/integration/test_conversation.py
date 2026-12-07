@@ -516,7 +516,9 @@ async def test_a_session_whose_turn_failed_is_not_the_next_turns(
     await agent.run("The locker code is 4242.", user="ada", thread=THREAD)
     key = conversation_key("default", "ada", THREAD)
     session = agent.sessions[key].session
-    journal = SimpleNamespace(session=session, transcripts={}, in_background=[], handed_on=[])
+    journal = SimpleNamespace(
+        session=session, transcripts={}, in_background=[], handed_on=[], session_note=None
+    )
     failed = SimpleNamespace(status=RunStatus.ERROR)
     other = SimpleNamespace(
         parent=None, conversation=key, run_id="run_failed", session_refused=False

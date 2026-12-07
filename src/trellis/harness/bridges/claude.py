@@ -27,7 +27,7 @@ import dataclasses
 import functools
 import logging
 import weakref
-from collections.abc import Mapping, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from typing import TYPE_CHECKING, Any, Final
 
 from trellis.harness.bounded import LRU, SAID_ONCE
@@ -251,14 +251,21 @@ def _refuses(answer: Mapping[str, Any]) -> bool:
     return decided == "deny" or answer.get("continue_") is False
 
 
-def with_context(hooks: Mapping[str, Sequence[Any]] | None, context: str) -> dict[str, Any]:
+def with_context(
+    hooks: Mapping[str, Sequence[Any]] | None,
+    context: str,
+    *,
+    taken: Callable[[str], None] | None = None,
+) -> dict[str, Any]:
     """The options' hooks with one more ``UserPromptSubmit`` matcher, whose hook adds
-    ``context`` to every prompt — nothing, when there is none — (the options' own hooks run
-    as they did)."""
+    ``context`` to every prompt — nothing, when there is none — and tells ``taken`` the
+    session that took it (the options' own hooks run as they did)."""
 
     async def add_context(
         given: HookInput, tool_use_id: str | None, hook: HookContext
     ) -> SyncHookJSONOutput:
+        if taken is not None:
+            taken(given["session_id"])
         if not context:
             return {}
         return {"hookSpecificOutput": {"hookEventName": PROMPT_EVENT, "additionalContext": context}}

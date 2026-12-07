@@ -4,6 +4,7 @@ read a page at a time, a list past its budget."""
 
 from __future__ import annotations
 
+import json
 from collections.abc import AsyncIterator, Sequence
 from datetime import UTC, datetime
 from types import SimpleNamespace
@@ -396,3 +397,32 @@ async def test_a_failed_turn_older_than_the_oldest_replayed_one_is_not_said(
     said = seen[-1]
     assert said is not None and chats.TURNS.format(which="latest") in said
     assert '"fail"' not in said and "question 4 " in said and "question 0 " not in said
+
+
+@pytest.mark.parametrize(
+    "turn",
+    [
+        chats.EarlierTurn("q1", AT, ()),
+        chats.EarlierTurn('he said "hi": — ok\nnext', AT, ("a(1): ok",), RunStatus.ERROR),
+        chats.EarlierTurn("「天気」は?", AT, None, RunStatus.TIMEOUT, held=True),
+    ],
+)
+def test_a_list_line_is_read_back_as_its_number_and_its_turn(turn: chats.EarlierTurn) -> None:
+    """A line of the list is read back (``chats.listed``) as the number it was said with, what
+    it says after it, and its turn: when it was asked and its question, as said — whatever
+    the question holds and whatever is said of the turn after it."""
+    line = chats._line(12, turn, "Asia/Kolkata")
+    found = chats.listed(line)
+    asked = json.dumps(turn.asked, ensure_ascii=False)
+    assert found is not None
+    assert found == chats.Listed(
+        12, line.removeprefix("12. "), f"{snapshots.said_at(AT, 'Asia/Kolkata')} {asked}"
+    )
+    assert chats.NUMBERED.format(n=found.number, said=found.said) == line
+
+
+@pytest.mark.parametrize(
+    "line", [chats.HEADING, chats.TIMES.format(which="earlier"), "12. no question", '3. x "cut']
+)
+def test_a_line_that_says_no_turn_is_not_read_as_one(line: str) -> None:
+    assert chats.listed(line) is None

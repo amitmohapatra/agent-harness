@@ -49,6 +49,8 @@ from claude_agent_sdk import (
 from claude_agent_sdk._internal.transport.subprocess_cli import SubprocessCLITransport
 from mcp.types import ToolAnnotations
 
+from tests.support import paying
+from tests.support.arm import arm
 from tests.support.claude_endpoint import (
     CLAUDE_BIN,
     HOOK_CONTEXT,
@@ -62,6 +64,7 @@ from tests.support.claude_endpoint import (
 )
 from trellis import Harness
 from trellis.contracts import RunStatus
+from trellis.harness import conversation
 from trellis.harness.adapters import claude as claude_adapter
 from trellis.harness.sandbox import DELIVERS_HERE
 from trellis.harness.tools.convert import SERVER
@@ -69,6 +72,9 @@ from trellis.harness.tools.convert import SERVER
 pytestmark = [needs_claude_cli, pytest.mark.host_execution]
 
 SYSTEM = "You are the store assistant."
+#: the starts of the waiting line, and of the line that says a wait ended
+WAITS = conversation.WAITING.split("{", 1)[0]
+ENDED = conversation.WAIT_ENDED.split("{", 1)[0]
 TURNS = ("What is the capital of France?", "And of Spain?", "And of Italy?")
 
 # The allow-list, written out here (not the adapter's own names for it, which a change to the
@@ -300,9 +306,9 @@ def notes_given(monkeypatch: pytest.MonkeyPatch) -> Iterator[list[str]]:
     given: list[str] = []
     hooked = claude_adapter.with_context
 
-    def recorded(hooks: Any, context: str) -> dict[str, Any]:
+    def recorded(hooks: Any, context: str, **taken: Any) -> dict[str, Any]:
         given.append(context)
-        return hooked(hooks, context)
+        return hooked(hooks, context, **taken)
 
     monkeypatch.setattr(claude_adapter, "with_context", recorded)
     yield given
@@ -413,12 +419,11 @@ async def test_requests_are_claudes_own_with_listed_additions(
             assert theirs[key] == mine[key], key
 
 
-@pytest.mark.xfail(reason="step 1: a per-turn note is stored again each turn", strict=True)
 async def test_a_note_line_is_stored_once(
     harness: Harness, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """Claude Code stores each turn's hook context in its transcript, so a line of the note
-    told again is in every later request as many times as it was told."""
+    told again is in every later request as many times as it was told: each is told once."""
     with (
         isolated(monkeypatch, tmp_path),
         notes_given(monkeypatch) as notes,
@@ -428,6 +433,62 @@ async def test_a_note_line_is_stored_once(
     counted = told(endpoint.requests[-1], notes)
     assert counted
     assert {line: n for line, n in counted.items() if n != 1} == {}
+
+
+class Paying(ClaudeEndpoint):
+    """The endpoint as a model that pays when asked (``tests.support.paying``): the latest
+    prompt "pay 11", or the resume of the call it paused at, loads the harness's ``pay``
+    (Claude Code defers MCP tools) and calls it, once; any other prompt is answered."""
+
+    PAY = f"mcp__{SERVER}__pay"
+
+    def reply(self, body: dict[str, Any]) -> dict[str, Any]:
+        messages = body.get("messages") or []
+        asked, said = 0, ""
+        for at, message in enumerate(messages):
+            words = [t for t in texts(message) if not t.startswith((HOOK_CONTEXT, "<"))]
+            if message["role"] == "user" and words:
+                asked, said = at, words[-1]
+        calls = [
+            block["name"]
+            for message in messages
+            for block in message.get("content") or ()
+            if isinstance(block, dict) and block.get("type") == "tool_use"
+        ]
+        later = [
+            block["name"]
+            for message in messages[asked:]
+            for block in message.get("content") or ()
+            if isinstance(block, dict) and block.get("type") == "tool_use"
+        ]
+        if not (said.endswith(paying.PAY) or paying.APPROVED in said) or self.PAY in later:
+            return {"type": "text", "text": "Paid." if self.PAY in later else "Done."}
+        if "ToolSearch" not in calls:
+            search = {"query": f"select:{self.PAY}"}
+            return {"type": "tool_use", "id": "toolu_search", "name": "ToolSearch", "input": search}
+        return {
+            "type": "tool_use",
+            "id": f"toolu_pay{len(calls)}",
+            "name": self.PAY,
+            "input": {"amount": 11},
+        }
+
+
+async def test_a_note_line_is_stored_once_across_a_pause(
+    harness: Harness, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Across a turn paused on a write, a message while it waits, the answer that resumes it
+    and the turns after, each line of the note is in Claude Code's stored conversation once,
+    the wait too, and once that it ended (``bridges.note``)."""
+    paying.PAID.clear()
+    with isolated(monkeypatch, tmp_path), notes_given(monkeypatch) as notes, Paying() as endpoint:
+        target = options(endpoint, project(tmp_path), None)
+        agent = arm(harness.wrap(target, id="payer", without={"memory"}), [paying.pay])
+        await paying.paused_and_answered(agent)
+    counted = told(endpoint.requests[-1], notes)
+    assert counted and {line: n for line, n in counted.items() if n != 1} == {}
+    stored = "\n".join(t for message in endpoint.requests[-1]["messages"] for t in texts(message))
+    assert stored.count(WAITS) == 1 and stored.count(ENDED) == 1
 
 
 async def test_a_turn_of_claudes_own_calls_is_not_said_to_have_none(

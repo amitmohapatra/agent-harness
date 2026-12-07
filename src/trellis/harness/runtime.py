@@ -184,6 +184,9 @@ class Runtime:
     #: the run continues the session its framework kept for the conversation's last turn
     #: (``Agent.sessions``: a Claude Agent SDK or ACP session), which holds the history
     continued: bool = False
+    #: what the conversation's earlier turns still wait on a person for, as the run's note
+    #: lists it (``conversation.awaited``, ``Agent.waiting_noted``); ``None``: not listed
+    awaited: list[str] | None = None
     #: the messages given to the run with ``mode="steer"`` that its framework took, in order
     steers: list[Steer] = field(default_factory=list)
     #: how far memory covered the question (its ``evidence_status``: ``COMPLETE``,

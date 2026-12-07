@@ -572,10 +572,11 @@ async def _continued_session(
 
 def _continue(journal: Journal, kept: Journal) -> None:
     """``journal`` set to continue the session ``kept`` holds (:func:`_session_only`, kept in
-    this process or in the run store): the session, a copy of its transcripts, and the
-    background runs at work in it it was not told the end of."""
+    this process or in the run store): the session, a copy of its transcripts, what it last
+    took of the run's note, and the background runs at work in it it was not told the end of."""
     journal.session = kept.session
     journal.transcripts = {name: list(entries) for name, entries in kept.transcripts.items()}
+    journal.session_note = kept.session_note.model_copy(deep=True) if kept.session_note else None
     journal.in_background = _in_background(kept)
 
 
@@ -1981,11 +1982,13 @@ def _resumable(agent: Agent, identity: Identity, journal: Journal) -> bool:
 
 def _session_only(journal: Journal) -> Journal:
     """``journal``'s session and the transcripts a resume restores with it (its own and its
-    subagents', ``JournalSessions``), and the background runs at work in it the session was
-    not told the end of (:func:`_in_background`): nothing of the run's calls, which are its
-    own."""
+    subagents', ``JournalSessions``), what it last took of the run's note — while that is this
+    session's (a forked, new or re-run session took none of it) —, and the background runs at
+    work in it the session was not told the end of (:func:`_in_background`): nothing of the
+    run's calls, which are its own."""
     session = journal.session
     assert session is not None
+    note = journal.session_note
     return Journal(
         session=session,
         transcripts={
@@ -1993,6 +1996,7 @@ def _session_only(journal: Journal) -> Journal:
             for name, entries in journal.transcripts.items()
             if name == session or name.startswith(f"{session}/")
         },
+        session_note=note.model_copy(deep=True) if note and note.session == session else None,
         in_background=_in_background(journal),
     )
 

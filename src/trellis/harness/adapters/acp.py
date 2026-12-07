@@ -124,6 +124,7 @@ from trellis.harness.adapters.base import (
 )
 from trellis.harness.bounded import LRU, SAID_ONCE, LRUSet
 from trellis.harness.bridges import live as shared
+from trellis.harness.bridges import note
 from trellis.harness.bridges.acp_live import (
     CANCEL_SECONDS,
     CODE,
@@ -369,6 +370,15 @@ PROFILE_BOUND: Final = "profile.bind"
 #: The ``stopReason`` of a turn Kimi's own repeat breaker ended (``KIMI_CODE_REPEAT_BREAKER``:
 #: the same call 12 times in a row, after reminders to answer): a finished turn with no answer.
 REPEAT_BREAKER: Final = "repeat_breaker"
+#: The line of the main agent's log Kimi writes when it compacts its history: the user's
+#: messages kept word for word up to its limit (20,000 tokens: ``keptUserMessageCount``), past
+#: it their start and end, the middle elided (``keptHeadUserMessageCount``: how many of the
+#: start's). Its ``droppedCount`` is what its summary was not made of: they are kept either way.
+COMPACTED: Final = "context.apply_compaction"
+#: ... and the lines it writes when a clear or an undo drops the history's messages.
+CLEARED: Final = frozenset({"context.clear", "context.undo", "context.undone"})
+#: What a line of either holds, looked for before the line is read.
+_DROPPING: Final = (b'"context.apply_compaction"', b'"context.clear"', b'"context.undo')
 
 
 #: What an ACP agent the harness has no profile of is called when a person is asked about a
@@ -549,6 +559,23 @@ class UsageLog:
             None if permission == KIMI_ASKS else permission
         )
 
+    def dropped(self) -> int:
+        """How many times Kimi dropped what the main agent's history held of the user's
+        messages — the note given with them among them (``bridges.note``): a compaction that
+        did not keep them whole (:data:`COMPACTED`; a line it does not say so of counted), a
+        clear, an undo (:data:`CLEARED`). Read whole, each time it is asked."""
+        count = 0
+        for path in self._files("main"):
+            with path.open("rb") as file:
+                for line in file:
+                    if not any(mark in line for mark in _DROPPING):
+                        continue
+                    entry = _json_line(line)
+                    kind = entry.get("type")
+                    if kind in CLEARED or (kind == COMPACTED and not _kept_whole(entry)):
+                        count += 1
+        return count
+
     def asking_in(self, mode: str | None) -> tuple[str, tuple[str, ...]]:
         """The mode the session is to ask in — ``mode``, else the one it is in — and the
         modes to set, in order, to get it there. Kimi's ACP server refuses to enter the plan
@@ -614,6 +641,14 @@ def _answers(item: Any, answered: bool) -> bool:
     if isinstance(item, AgentMessageChunk) and isinstance(item.content, TextContentBlock):
         return answered or bool(item.content.text)
     return answered
+
+
+def _kept_whole(compacted: dict[str, Any]) -> bool:
+    """Whether Kimi's compaction (:data:`COMPACTED`) kept the user's messages word for word:
+    some kept, none elided."""
+    kept = compacted.get("keptUserMessageCount")
+    elided = compacted.get("keptHeadUserMessageCount") is not None
+    return isinstance(kept, int) and kept > 0 and not elided
 
 
 def _json_line(line: bytes) -> dict[str, Any]:
@@ -1653,6 +1688,8 @@ class Attempt(_Records):
         self.handling: set[asyncio.Task[Any]] = set()
         #: the harness's tools as the run has them (``tools.convert.mcp.Tools``)
         self.served: Any = None
+        #: what the turn's first prompt gives of the run's note, the session's once it is sent
+        self.telling: note.Note | None = None
 
     def bind(self, session: ACPSession) -> None:
         """The attempt is served by ``session``: its connection, its session, its usage log."""
@@ -1742,15 +1779,25 @@ class Attempt(_Records):
             return [text_block(self._resumed(native_input))]
         from trellis.harness.sandbox import DELIVERS_HERE
 
+        runtime = self.runtime
+        # the agent keeps a prompt's blocks in its session: the part of the note the session
+        # holds is not given again (``bridges.note``), recorded once the prompt is sent — what
+        # it holds, by what its log says it dropped of them (an agent with no log: all of it)
+        usage = self.usage if runtime.run_memory is None else None
+        dropped = usage.dropped() if usage is not None else None
+        given = note.given(runtime, native_input.context, self.session_id, dropped=dropped)
         blocks = [text_block(native_input.prompt)]
-        if native_input.context:  # marked off: the question is the block after it
-            memory = self.runtime.run_memory is not None
-            blocks.insert(0, text_block(marked(native_input.context, memory=memory)))
+        if given.context:  # marked off: the question is the block after it
+            memory = runtime.run_memory is not None
+            blocks.insert(0, text_block(marked(given.context, memory=memory)))
         # the folder it works in has outputs/ the user is given: its own (``workdir``), or its
         # sandbox's, which the harness reads when the run ends (``sandbox.delivered``). First,
         # so the user's words never start the prompt, where ACP reads a ``/`` as a command of
-        # the agent's (Kimi's ``/compact``, ``/skill:<name>``: run with no model turn)
-        blocks.insert(0, text_block(DELIVERS_HERE))
+        # the agent's (Kimi's ``/compact``, ``/skill:<name>``: run with no model turn): said
+        # once a session, and again on a prompt with no note before the user's words
+        if not given.context or not given.keeps(DELIVERS_HERE):
+            blocks.insert(0, text_block(DELIVERS_HERE))
+        self.telling = given.with_part(DELIVERS_HERE)
         return blocks
 
     def _resumed(self, native_input: ACPInput) -> str:
@@ -1818,6 +1865,9 @@ class Attempt(_Records):
             self.usage.ended, self.usage.failed = False, None  # this turn's end is to come
         asking = asyncio.ensure_future(self.conn.prompt(session_id=self.session_id, prompt=prompt))
         asking.add_done_callback(self._ended)
+        if self.telling is not None:  # the turn's first prompt, with the note: the session's
+            note.taken(self.runtime, self.session_id, self.telling)
+            self.telling = None
         return asking
 
     async def _answer(self, ended: _Ended, own: int, seen: bool) -> Any:

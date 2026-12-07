@@ -304,6 +304,28 @@ class ResultRef(BaseModel):
     tool: str | None = None
 
 
+class SessionNote(BaseModel):
+    """The run's note as a framework's own session last took it (``bridges.note``: Claude
+    Code's, an ACP agent's, with memory off): the session, the note's parts whole as it was
+    given them (the conversation's list numbered as the session holds it) — what the next note
+    is compared with, each part it holds said again only once it is new — the waits on a
+    person it was told of (each as ``conversation.awaited`` says it), and how many notes the
+    session took: of two copies of its record (a paused turn's, a turn's served since), the
+    one with more is the later. ``dropped``: how many times the session had dropped what it
+    held of its user's messages when it took the note, by its framework's own count (Kimi's
+    log); ``holds``: ``False`` once it summarized them since (Claude Code's compaction) — its
+    parts given whole again, numbered as they were."""
+
+    model_config = ConfigDict(extra="allow")
+
+    session: str
+    parts: list[str] = Field(default_factory=list)
+    waited: list[str] = Field(default_factory=list)
+    taken: int = 0
+    dropped: int = 0
+    holds: bool = True
+
+
 class Journal(BaseModel):
     """Answers and tool outputs recorded so far, plus the pause currently open.
 
@@ -397,6 +419,9 @@ class Journal(BaseModel):
     #: the framework's own conversation, when it keeps one the next attempt continues (a
     #: Claude Agent SDK session): what it already did — its built-in tools — is not done again
     session: str | None = None
+    #: what that session last took of the run's note (``bridges.note``), while it is that
+    #: session's: a part it holds is not given again
+    session_note: SessionNote | None = None
     #: the reads a framework ran itself and reported (Claude Code's built-ins: ``bridge.observed``)
     #: journaled since the run's last write, by call key: the write drops their records — a
     #: read is not answered across a write with what it returned before it (``Replay.wrote``)

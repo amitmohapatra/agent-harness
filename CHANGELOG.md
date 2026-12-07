@@ -37,6 +37,53 @@ The context's line for a paused turn's question (`conversation.WAITING`) names t
 back and now when it was asked (`conversation.ASKED_AT`, in the user's zone as the conversation's
 other times are said): "when did I ask for that?" is answered from it.
 
+### Fixed: with memory off, Claude Code and Kimi are given each line of the note once a session
+
+Claude Code keeps each turn's hook context in its session, and Kimi each prompt block (as the
+user's words), so the run's note said whole every turn was in every later request as many
+times as it was said: the conversation's first list line nine times by its tenth turn. With
+memory off a session is now given what the last note it took did not hold (`bridges.note`):
+the note's paragraphs, and the conversation's list a line at a time. The list numbers its turns
+from its oldest and holds a long conversation's latest (past its 4,000 tokens, or past the
+replay's turns: about 50 turns of 300 tokens with no model window set), so each line is matched
+to what the session holds by its turn (`chats.listed`: its time and question) and numbered as
+the session was given it, a turn new to it the next number it has: a list that moves on gives
+each turn once, where it gave the whole list again each turn. What the session took
+(`journal.SessionNote`) is recorded once it takes it (Claude's hook ran, the ACP prompt was
+sent), never when it is built, and follows the session: the run's journal, the session kept
+for the next turn (here, or for Claude Code in the run store), and the agent's latest copy of
+each session (`Agent.session_notes`); of two copies, the one that counts more notes taken
+stands, so a turn paused in a session and one served in it since take their notes in turn. A
+new, forked or re-run session, and one the framework no longer holds, are given the note
+whole. So is one that dropped what it held of its user's messages, its list numbered as it
+holds it: Claude Code's compaction (its `compact_boundary`, by the session the frame names,
+else the run's; one read before the turn's hook took its note counts too), and Kimi's by its
+own log (`UsageLog.dropped`: a compaction that did not keep the user's messages word for word
+— Kimi keeps them whole up to 20,000 tokens, past that their start and end, the middle elided,
+`keptHeadUserMessageCount` — a clear, an undo), counted when the turn's first prompt is built.
+An ACP agent with no log the harness reads is given the note whole every turn, as before. A
+turn resumed after a pause is given none: its session took the note when the turn was asked. A
+wait the session was told of that ended is said to have (`conversation.WAIT_ENDED`), once. Kimi
+is told of `outputs/` with the session's first prompt and again on a prompt with no note, so
+the user's words never start a prompt (a `/` there is a command of Kimi's). With memory on,
+nothing changes — but where memory does not answer and the harness replays the conversation in
+its place, a resumed Claude Code turn is not replayed what its own session holds
+(`Agent.keeps_turns`), as with memory off. The strict xfails "a note line is stored once"
+in `test_native_claude.py` and `test_native_kimi.py` pass; the Kimi one counts the lines that
+mark a note off (`history.NOTED_WITH`) once with each prompt that gives one,
+`test_what_kimi_is_told_is_listed` takes the marked note as a prompt's first block,
+`test_a_live_session_with_nothing_to_tell_adds_nothing_to_its_prompts` expects the second
+turn's list without its heading (given with the first), and the matrix reads Claude Code's
+records in the order its agents were built (`World.claude_records`: the first process's first —
+a run resumed in another process gives that session no note, so a record picked by its random
+name failed `F41t` in mode `elsewhere` one time in two). Kimi's own `/compact` is tested on the
+real binary both ways: user messages kept whole (each line once still) and elided (the note
+whole next turn). Known limits: a Kimi compaction that elides in the middle of a turn leaves
+the rest of that turn without the elided lines (the next turn is given them whole; it needs
+over 20,000 tokens of user messages); a turn that ends after later ones (a paused one) takes
+the next number the session has, its time saying where it stands; a turn resumed on another
+worker gives nothing, and the next turn there may give lines again.
+
 ### Fixed: the turn after a resumed one goes on in the conversation's session
 
 A turn paused on a write, a message answered while it waited, then the answer that resumed it:

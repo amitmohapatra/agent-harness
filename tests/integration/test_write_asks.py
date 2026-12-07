@@ -265,11 +265,11 @@ async def test_the_waiting_line_is_said_once_and_a_store_that_cannot_say_says_no
     before, after = contexts[-1]
     assert before.count(WAITS) == 1 and after == before
 
-    async def cannot(runtime: Runtime) -> str | None:
+    async def cannot(runtime: Runtime, **told: Any) -> list[str] | None:
         raise OSError("the run store is away")
 
     with monkeypatch.context() as patched:
-        patched.setattr(conversation, "waiting", cannot)
+        patched.setattr(conversation, "awaited", cannot)
         done_ = await agent.run("is it done?", user="ada", thread=THREAD)
         assert done_.status is RunStatus.SUCCESS and WAITS not in contexts[-1][1]
 
@@ -345,13 +345,13 @@ async def test_a_turn_with_nothing_waiting_costs_the_run_store_nothing_more(
         return list(calls)
 
     told_it = await turn()
-    monkeypatch.setattr(conversation, "waiting", _nothing)
+    monkeypatch.setattr(conversation, "awaited", _nothing)
     untold = await turn()
     assert _shapes(told_it) == _shapes(untold)
     assert not any(c.get("status") is RunStatus.PAUSED and "thread_id" in c for c in told_it)
 
 
-async def _nothing(runtime: Runtime) -> None:
+async def _nothing(runtime: Runtime, **told: Any) -> None:
     return None
 
 

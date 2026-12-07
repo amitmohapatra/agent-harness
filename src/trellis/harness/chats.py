@@ -39,6 +39,7 @@ import contextlib
 import dataclasses
 import functools
 import json
+import re
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
 from datetime import datetime
@@ -365,10 +366,42 @@ def facts_budget(runtime: Runtime) -> int:
     return whole - int(whole * frontend.SHARE)
 
 
+#: An earlier turn's line in the list: its number, then what is said of it (:func:`_line`).
+NUMBERED: Final = "{n}. {said}"
+_NUMBER: Final = re.compile(r"(\d+)\. ")
+_JSON: Final = json.JSONDecoder()
+
+
+@dataclass(frozen=True, slots=True)
+class Listed:
+    """A line of the list (:func:`listed`): its number, what it says of its turn after the
+    number, and the turn it is of — when it was asked and its question, as said."""
+
+    number: int
+    said: str
+    turn: str
+
+
+def listed(line: str) -> Listed | None:
+    """``line`` read as :func:`_line` says an earlier turn — ``None`` for any other line."""
+    found = _NUMBER.match(line)
+    if found is None:
+        return None
+    said = line[found.end() :]
+    start = said.find('"')  # the question, after the time (which holds no quote)
+    if start < 0:
+        return None
+    try:
+        _, end = _JSON.raw_decode(said, start)
+    except ValueError:
+        return None
+    return Listed(int(found[1]), said, said[:end])
+
+
 def _line(n: int, turn: EarlierTurn, zone: str | None) -> str:
     """Earlier turn number ``n`` as said."""
     asked = json.dumps(turn.asked, ensure_ascii=False)
-    line = f"{n}. {snapshots.said_at(turn.at, zone)} {asked}"
+    line = NUMBERED.format(n=n, said=f"{snapshots.said_at(turn.at, zone)} {asked}")
     if not (turn.held and not turn.steps):  # (a turn held whole: no step of it but decided)
         done = UNRECORDED if turn.steps is None else _steps_said(turn.steps, turn.shown)
         line = f"{line}: {done}"

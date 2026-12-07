@@ -2069,6 +2069,31 @@ async def test_a_users_message_that_starts_with_a_slash_is_words_not_a_command_o
     assert recorded(tmp_path)["prompts"][0].endswith("/compact everything")
 
 
+async def test_a_slash_message_in_a_session_that_holds_the_whole_note_is_still_words(
+    harness: Harness, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """SEC. A later turn of the session whose note it holds whole is given none of it
+    (``bridges.note``): what the agent's ``outputs/`` is still comes first, so the user's
+    ``/compact`` is words the model answers, not the agent's command."""
+    from trellis.harness import chats, snapshots
+    from trellis.harness.sandbox import DELIVERS_HERE
+
+    async def unread(*_: Any) -> None:  # the store could not say: no list of the turns
+        return None
+
+    at = snapshots.now()
+    monkeypatch.setattr(snapshots, "now", lambda: at)  # the same hour, the same note
+    monkeypatch.setattr(chats, "facts", unread)
+    script = [{"text": "noted"}, {"stop": "end_turn"}, {"text": "answered"}]
+    agent = harness.wrap(fake(tmp_path, script), id="slash-held")
+    await agent.run("hello", user="u1", thread="t1")
+    done = await agent.run("/compact everything", user="u1", thread="t1")
+    assert done.status is RunStatus.SUCCESS and done.answer == "answered"
+    kept = recorded(tmp_path)
+    assert [s["how"] for s in kept["sessions"]] == ["new", "resume"]
+    assert kept["prompts"][1] == f"{DELIVERS_HERE}\n/compact everything"
+
+
 async def test_without_a_sandbox_the_agents_file_requests_are_refused(tmp_path: Path) -> None:
     from acp import RequestError
 
