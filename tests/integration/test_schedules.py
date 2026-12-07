@@ -230,7 +230,13 @@ def test_a_one_time_run_says_its_one_date_and_its_year_when_not_this_one() -> No
         ("*/15 * * * *", "repeating: next Wed 30 Dec, 12:15, then Wed 30 Dec, 12:30, and so on"),
         ("0 9 * 1 *", "repeating: next Fri 1 Jan 2027, 09:00, then Sat 2 Jan 2027, 09:00, and"),
         ("0 9-17 * * *", "repeating: next Wed 30 Dec, 13:00, then Wed 30 Dec, 14:00, and so on"),
-        ("0 9 * * 1#2", "repeating: next Mon 11 Jan 2027, 09:00"),
+        # a weekday of the month ('#'), one of them: said in words
+        ("0 9 * * 1#2", "on the second Monday of every month at 09:00 (UTC), next Mon 11 Jan 2027"),
+        (
+            "0 9 * * fri#3",
+            "on the third Friday of every month at 09:00 (UTC), next Fri 15 Jan 2027",
+        ),
+        ("0 9 * * 1#1,3#3", "repeating: "),  # several: not said in words
         ("0 9 * * 5-1", "repeating: "),  # a range across Sunday: not said in words
         ("0 9 1 * 1", "repeating: "),  # a day of the month or a weekday: croniter's either
         # six fields (seconds last, croniter's), as a schedule made elsewhere may hold
@@ -253,14 +259,35 @@ def test_a_repeating_schedule_is_said_by_how_it_repeats_in_words(when: str, said
         ("every monday", "is not a cron expression"),
         ("0 8 * * 1 2026", "is not a cron expression"),
         ("*/2 * * * *", "more often than every 1 hour"),
+        # both day fields: cron runs on either, so '1-7 * 1' is days 1 to 7 and every Monday
+        ("0 9 1-7 * 1", "cron reads the two day fields as either"),
+        ("0 9 1 * mon", "'0 9 * * 1#1' the first Monday"),
     ],
 )
 async def test_a_bad_or_too_frequent_time_is_said_back(when: str, said_: str) -> None:
+    """A time the store would refuse, or one that runs where the user did not ask (a day of
+    the month and a weekday given both, which cron reads as either), is said back to the
+    model, nothing made."""
     chat = Chat()
     async with Harness(config=Settings()) as h:
         agent = h.wrap(chat, id="desk")
         answer = await said(agent, chat, "ada", ("schedule_task", {"task": "x", "when": when}))
         assert said_ in answer and not local(h)._schedules
+
+
+async def test_a_weekday_of_the_month_is_made_and_said_in_words() -> None:
+    """'The first Monday of every month at 9': the weekday with '#', the day of the month
+    '*' — made, and said back as it repeats (the model writes it from the tool's own
+    example)."""
+    chat = Chat()
+    async with Harness(config=Settings()) as h:
+        agent = h.wrap(chat, id="desk")
+        made = ("schedule_task", {"task": "send revenue", "when": "0 9 ? * 1#1"})
+        answer = await said(agent, chat, "ada", READ, made)
+        assert "on the first Monday of every month at 09:00" in answer, answer
+        assert len(local(h)._schedules) == 1
+        made_with = next(t for t in h.schedule_tools() if t.name == "schedule_task")
+        assert "'0 9 * * 1#1' the first Monday" in str(made_with.args["when"])
 
 
 async def test_the_env_limit_and_the_per_user_hook() -> None:
@@ -455,6 +482,11 @@ async def test_refusals_a_threadless_run_and_a_long_list(monkeypatch: pytest.Mon
             agent, chat, "ada", ("update_schedule", {"id": sid, "when": "* * * * *"})
         )
         assert "more often" in too_often
+        either = await said(
+            agent, chat, "ada", ("update_schedule", {"id": sid, "when": "0 9 1-7 * 1"})
+        )
+        assert "cron reads the two day fields as either" in either
+        assert only(h).cadence == "0 9 * * *"  # an update refused changes nothing
         changed = await said(
             agent, chat, "ada", ("update_schedule", {"id": sid, "condition": "low"})
         )
@@ -844,6 +876,15 @@ async def test_a_vague_ask_is_choices_the_user_picks_one_of() -> None:
         many = await planned(h, ("schedule_task", {"task": "x", "choices": four}), name="many")
         offered = await asked(many)
         assert [o.value for o in offered.options] == ["0", "1", "2", NEITHER]  # 3 at most
+        # both day fields run on either: such a choice is not offered, and alone it is said why
+        either = [{"task": "a", "when": "0 9 1-7 * 1"}, {"task": "b", "when": "0 9 * * 1#1"}]
+        nth = await planned(h, ("schedule_task", {"task": "x", "choices": either}), name="nth")
+        first = await asked(nth)
+        assert [o.value for o in first.options] == ["0", NEITHER]
+        assert "first Monday of every month" in str(first.options[0].label)
+        alone = await planned(h, ("schedule_task", {"task": "x", "choices": either[:1]}), name="e")
+        refused = str((await alone.run("x", user="ada")).answer)
+        assert "cron reads the two day fields as either" in refused
 
 
 class Failing(Chat):

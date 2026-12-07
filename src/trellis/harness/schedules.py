@@ -625,7 +625,8 @@ _WHEN: Final = {
     "type": "string",
     "description": "5-field cron in the user's zone: '0 9 * * *' daily 9:00, '0 9,17 * * *' "
     "9:00 and 17:00, '0 9 * * 1-5' weekdays, '0 8 * * 1' Mondays, '0 9 1 * *' the 1st, "
-    "'0 18 L * *' the last day of the month; one day ('tomorrow at 9', 'next Monday at 10') "
+    "'0 18 L * *' the last day of the month, '0 9 * * 1#1' the first Monday; one day "
+    "('tomorrow at 9', 'next Monday at 10') "
     "counted from today: '0 9 4 11 *' with once.",
 }
 _CONDITION: Final = {"type": "string", "description": "Report only when this holds."}
@@ -1514,11 +1515,23 @@ async def _service_floor(runtime: Runtime) -> float:
 
 
 def _refused(when: str, min_interval: float) -> str | None:
-    """Why ``when`` cannot be a schedule's time, in a sentence; ``None`` when it can."""
+    """Why ``when`` cannot be a schedule's time, in a sentence; ``None`` when it can. A day of
+    the month and a day of the week given both: cron runs on either (``croniter``'s and
+    agent-runs' reading), so "the first Monday" written ``1-7 * 1`` would run on days 1 to 7
+    and on every Monday — the model is told the one way to write it (``1#1``)."""
     if len(when.split()) != CRON_FIELDS or not croniter.is_valid(when):
         return (
             f"'{when}' is not a cron expression: write 5 fields (minute hour day-of-month month "
             "day-of-week), e.g. '0 9 * * *' for daily at 9:00."
+        )
+    day, weekday = when.split()[2], when.split()[4]
+    if day not in ANY_DAY and weekday not in ANY_DAY:
+        return (
+            f"'{when}' runs on every day of the month it names and on every weekday it names "
+            "(cron reads the two day fields as either), not only on days that are both. For a "
+            "weekday of the month leave the day of the month '*' and write the weekday with "
+            "'#': '0 9 * * 1#1' the first Monday, '0 9 * * 5#3' the third Friday. For days of "
+            "the month alone leave the weekday '*'; for both, make two schedules."
         )
     cursor = croniter(when, _PROBE_FROM)
     times = [cursor.get_next(datetime) for _ in range(PROBES)]
@@ -1636,6 +1649,11 @@ WEEKDAYS: Final = frozenset(range(1, 6))
 WEEKEND: Final = frozenset({0, 6})
 #: The days every month has: a day of the month after it is not in every month.
 SHORTEST_MONTH: Final = 28
+#: How a cron's day field says "any day" ("?" is croniter's and Quartz's "any" too).
+ANY_DAY: Final = frozenset({"*", "?"})
+#: A weekday of the month as a cron's day-of-week field writes it: ``1#2``, the second Monday.
+_NTH: Final = re.compile(r"^(\w+)#([1-5])$")
+_ORDINALS: Final = ("first", "second", "third", "fourth", "fifth")
 
 
 def _and(words: list[str]) -> str:
@@ -1674,23 +1692,39 @@ def _days_said(field: str) -> str | None:
 def _repeats(when: str) -> str | None:
     """How a repeating cron repeats, in words, with its times: "every day at 09:00", "every
     weekday (Monday to Friday) at 08:30", "every Monday and Thursday at 09:00 and 17:00", "on
-    day 1 of every month at 07:00"; ``None`` for any other shape (a step, a month named), which
-    is said by its next runs alone."""
+    day 1 of every month at 07:00", "on the second Monday of every month at 09:00"; ``None`` for
+    any other shape (a step, a month named, several weekdays of the month), which is said by its
+    next runs alone."""
     fields = when.split()
     if len(fields) != CRON_FIELDS:
         return None
     # "?" is "any" in either day field, as "*"
     minute, hours, day, month, weekdays = (f if f != "?" else "*" for f in fields)
-    if not minute.isdigit() or month != "*" or not all(h.isdigit() for h in hours.split(",")):
+    times, days = _clock_said(minute, hours), _month_said(day, weekdays)
+    return None if month != "*" or times is None or days is None else f"{days} at {times}"
+
+
+def _clock_said(minute: str, hours: str) -> str | None:
+    """A cron's minute and hour fields as the times of day they give ("09:00 and 17:00");
+    ``None`` unless each is a number."""
+    if not minute.isdigit() or not all(h.isdigit() for h in hours.split(",")):
         return None
-    hour_list = sorted({int(h) for h in hours.split(",")})
-    times = _and([f"{h:02d}:{int(minute):02d}" for h in hour_list])
+    return _and([f"{h:02d}:{int(minute):02d}" for h in sorted({int(h) for h in hours.split(",")})])
+
+
+def _month_said(day: str, weekdays: str) -> str | None:
+    """The days a cron's two day fields give, in words: a weekday of the month ("on the second
+    Monday of every month"), days of the week (:func:`_days_said`), or a day of the month;
+    ``None`` for any other shape."""
+    nth = _NTH.match(weekdays)
+    if day == "*" and nth and (number := _day_number(nth[1])) is not None:
+        weekday = _DAYS[number % len(_DAYS)]  # 7 is Sunday too
+        return f"on the {_ORDINALS[int(nth[2]) - 1]} {weekday} of every month"
     if day == "*":
-        days = _days_said(weekdays)
-        return None if days is None else f"{days} at {times}"
+        return _days_said(weekdays)
     if weekdays == "*" and day.isdigit():
         some = " that has one" if int(day) > SHORTEST_MONTH else ""  # 29 to 31: not every month
-        return f"on day {int(day)} of every month{some} at {times}"
+        return f"on day {int(day)} of every month{some}"
     return None
 
 

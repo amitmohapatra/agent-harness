@@ -5,6 +5,21 @@ tested with are in [docs/versioning.md](docs/versioning.md).
 
 ## 0.7.0 — any provider: one route strategy, an auth strategy, a model's profile (unreleased)
 
+### Fixed: "the first Monday of every month" runs on the first Monday, not on days 1 to 7 and every Monday
+
+A model asked for a weekday of the month wrote it as a day of the month and a weekday both
+(`0 9 1-7 * 1`). Cron reads the two day fields as either (croniter's reading and agent-runs'),
+so the schedule ran on each of days 1 to 7 and on every Monday besides. `schedule_task` and
+`update_schedule` now refuse a time that gives both day fields, and a vague ask's choices do
+not offer one; each says the one way to write it: the weekday with `#` and the day of the
+month `*` (`0 9 * * 1#1`), or two schedules for both. The tool's description has that
+example, and such a schedule is said back as it repeats ("on the first Monday of every month
+at 09:00"), not by its next two runs. `test_a_weekday_of_the_month_is_made_and_said_in_words`
+is new; `test_a_bad_or_too_frequent_time_is_said_back`,
+`test_refusals_a_threadless_run_and_a_long_list`,
+`test_a_vague_ask_is_choices_the_user_picks_one_of` and the golden ReAct request (the tool's
+description) changed with it.
+
 ### Fixed: with memory off, the run's note is not called memory's
 
 The context sent before the user's words was always marked off as memory's
