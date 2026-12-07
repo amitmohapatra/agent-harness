@@ -200,6 +200,10 @@ WHEN_ANSWER: Final = {
 }  # fmt: skip
 #: What the model reads of an answer that is none of the suggestions.
 OWN_ANSWER: Final = "Nothing scheduled yet: the user answered in their own words: {answer}"
+#: What a question with buttons also takes: the user's reply in their own words, in any
+#: language (an option's value or label handed back is that option). Code never reads the
+#: words; the model does (:func:`_unpicked`).
+WORDS: Final = {"type": "string"}
 #: The confirmation's recommended answer: make the schedule with each open detail as offered.
 CONFIRM: Final = "confirm"
 #: The schedule metadata key of what its unattended runs do with a call nobody approved: skip it
@@ -1188,7 +1192,7 @@ async def _confirmed(
     if answer == NEITHER:
         return "Nothing scheduled: the user did not want it."
     if answer != CONFIRM and not isinstance(answer, dict):
-        return OWN_ANSWER.format(answer=json.dumps(answer))
+        return OWN_ANSWER.format(answer=json.dumps(answer, ensure_ascii=False))
     picked = {name: field.get("default") for name, field in fields.items()}
     picked |= answer if isinstance(answer, dict) else {}
     unapproved = picked["unapproved"]
@@ -1306,10 +1310,12 @@ async def _chosen(runtime: Runtime, args: dict[str, Any], choices: list[Any]) ->
         "Which should I set up?",
         options=[*options, Option(value=NEITHER, label="None of these")],
         # a suggestion's value, the user's own words, or the app's fields for any time
-        expects={"anyOf": [{"type": "string"}, WHEN_ANSWER]},
+        expects={"anyOf": [WORDS, WHEN_ANSWER]},
     )
-    if picked == NEITHER:
+    if picked == NEITHER or picked is False:  # a reject is "None of these"
         return "Nothing scheduled: the user wants none of these."
+    if picked is True:  # no choice is recommended: an approve picks none
+        return "Nothing scheduled yet: the user approved without saying which."
     if not isinstance(picked, str) or picked not in {o.value for o in options}:
         return OWN_ANSWER.format(answer=json.dumps(picked, ensure_ascii=False))
     return await _schedule_task({**args, "choices": None, **choices[int(picked)]})
@@ -1414,28 +1420,7 @@ async def _cancel_schedule(args: dict[str, Any]) -> Any:
     runtime = _runtime()
     store = runtime.agent.harness.runs.schedules
     if str(args.get("id")).strip().lower() == "all":
-        mine = await _mine(runtime)
-        if not mine:
-            return "You have no schedules."
-        sure = await runtime.ask(
-            f"Cancel all {len(mine)} of your schedules?",
-            options=[
-                Option(value=UPDATE, label=f"Cancel all {len(mine)}"),
-                Option(value=NEITHER, label="Keep them"),
-            ],
-        )
-        if sure != UPDATE:  # kept ("Keep them", or a no): the rest of the run cancels none
-            for schedule in mine:
-                if schedule.metadata.get(KEPT) != runtime.run_id:
-                    await store.update(
-                        schedule.schedule_id,
-                        ScheduleUpdate(metadata={KEPT: runtime.run_id}),
-                        tenant=runtime.tenant,
-                    )
-            return "Nothing cancelled: the user chose to keep them all."
-        for schedule in mine:
-            await store.delete(schedule.schedule_id, tenant=runtime.tenant)
-        return f"Cancelled all {len(mine)}: " + "; ".join(_label(s) for s in mine)
+        return await _cancel_all(runtime)
     schedule = await _which(runtime, args, "cancel")
     if isinstance(schedule, str):
         return schedule
@@ -1443,6 +1428,41 @@ async def _cancel_schedule(args: dict[str, Any]) -> Any:
         return KEPT_SAID.format(id=schedule.schedule_id)
     await store.delete(schedule.schedule_id, tenant=runtime.tenant)
     return f"Cancelled {schedule.schedule_id}: {schedule.metadata[TASK]['task']}."
+
+
+async def _cancel_all(runtime: Runtime) -> str:
+    """Every schedule of the user's, cancelled once they say yes. A yes or no question: an
+    approve is yes, a reject no (as :func:`_decided` reads one); a no keeps them, and the
+    rest of the run cancels none of them (:data:`KEPT`). Answered in their own words, in any
+    language, nothing is cancelled or kept: the model reads the words (:func:`_unpicked`)."""
+    store = runtime.agent.harness.runs.schedules
+    mine = await _mine(runtime)
+    if not mine:
+        return "You have no schedules."
+    question = f"Cancel all {len(mine)} of your schedules?"
+    sure = await runtime.ask(
+        question,
+        options=[
+            Option(value=UPDATE, label=f"Cancel all {len(mine)}"),
+            Option(value=NEITHER, label="Keep them"),
+        ],
+        expects=WORDS,
+    )
+    yes, no = sure == UPDATE or sure is True, sure == NEITHER or sure is False
+    if not (yes or no):
+        return _unpicked("Nothing cancelled", question, sure, mine)
+    if no:
+        for schedule in mine:
+            if schedule.metadata.get(KEPT) != runtime.run_id:
+                await store.update(
+                    schedule.schedule_id,
+                    ScheduleUpdate(metadata={KEPT: runtime.run_id}),
+                    tenant=runtime.tenant,
+                )
+        return "Nothing cancelled: the user chose to keep them all."
+    for schedule in mine:
+        await store.delete(schedule.schedule_id, tenant=runtime.tenant)
+    return f"Cancelled all {len(mine)}: " + "; ".join(_label(s) for s in mine)
 
 
 _RUN: Final = {
@@ -1588,22 +1608,61 @@ def _theirs(runtime: Runtime, schedule: Schedule) -> bool:
 
 async def _which(runtime: Runtime, args: dict[str, Any], verb: str) -> Schedule | str:
     """The schedule a call names (``id``), or — the user's words fitting several (``ids``) —
-    the one the user picks; a sentence when there is none. A run resuming with a pick whose
-    schedule went meanwhile never takes another for it: with several left it asks again (the
-    question changed), with one it says the pick is gone."""
+    the one the user picks; a sentence when there is none, or when the answer picks none (a
+    reject, an approve that names none, the user's own words: :func:`_unpicked`). A run
+    resuming with an answer whose schedule went meanwhile never takes another for it: a pick
+    gone is said to be gone when one is left; else, the question changed, what is left is
+    asked about again."""
     ids = list(dict.fromkeys(str(i) for i in args.get("ids") or [] if i))
     ids = ids or [str(args.get("id") or "")]
     found = [s for i in ids if (s := await _own(runtime, i)) is not None]
     if not found:
         return f"No schedule {', '.join(ids)} of yours."
-    if len(found) == 1:
-        gone = _picked(runtime, ids) or found[0].schedule_id
-        return found[0] if gone == found[0].schedule_id else f"No schedule {gone} of yours now."
+    if (taken := _unasked(runtime, ids, found)) is not None:
+        return taken
+    question = f"Which one should I {verb}?"
     picked = await runtime.ask(
-        f"Which one should I {verb}?",
+        question,
         options=[Option(value=s.schedule_id, label=_label(s)) for s in found],
+        expects=WORDS,
     )
-    return next(s for s in found if s.schedule_id == picked)  # the answer is one of them
+    chosen = next((s for s in found if s.schedule_id == picked), None)
+    return chosen or _unpicked(f"Nothing {_DONE[verb]}", question, picked, found)
+
+
+def _unasked(runtime: Runtime, ids: list[str], found: list[Schedule]) -> Schedule | str | None:
+    """What :func:`_which` takes without asking, when one of ``ids`` is ``found``: the one
+    picked, named alone, or the only one of them there is; a sentence when the pick a resumed
+    run was answered with went meanwhile. ``None``: the user is asked."""
+    if len(found) != 1:
+        return None
+    gone = _picked(runtime, ids)
+    if gone is not None and gone != found[0].schedule_id:
+        return f"No schedule {gone} of yours now."
+    if gone is not None or len(ids) == 1 or not runtime.replay.journal.answers:
+        return found[0]
+    return None
+
+
+#: What a verb of :func:`_which` did to a schedule, as its sentence says it.
+_DONE: Final = {"cancel": "cancelled", "change": "changed"}
+
+
+def _unpicked(nothing: str, question: str, answer: Any, asked: list[Schedule]) -> str:
+    """What the model reads when ``question`` was answered with none of its options: a reject
+    (no pick), an approve that says none, or the user's own words, in any language, as
+    written, with the ids of the schedules ``asked`` about, which the model acts on by id.
+    Code reads nothing of the words."""
+    if answer is False:
+        return f"{nothing}: the user picked none of them."
+    if answer is True:
+        return f"{nothing}: the user approved without saying which."
+    said = json.dumps(answer, ensure_ascii=False)
+    about = "; ".join(f"{s.schedule_id}: {_label(s)}" for s in asked)
+    return (
+        f"{nothing}: asked {question!r}, the user answered in their own words: {said}. "
+        f"Asked about: {about}."
+    )
 
 
 def _picked(runtime: Runtime, ids: list[str]) -> str | None:

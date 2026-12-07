@@ -333,6 +333,26 @@ async def test_a_pick_whose_schedule_went_meanwhile_is_never_taken_for_another()
         assert {b, c} <= set(local(h)._schedules)
 
 
+@pytest.mark.parametrize("name", ["update_schedule", "cancel_schedule"])
+@pytest.mark.parametrize(("decision", "answer"), [("reject", None), ("answer", "el de las 6")])
+async def test_an_answer_that_picks_none_is_never_taken_for_the_one_left(
+    name: str, decision: str, answer: str | None
+) -> None:
+    """The user's words fit two; asked which, they pick neither (a reject, or their own
+    words), and before the run resumes one of the two is gone. The one left is not what they
+    picked: it is not changed, and the question about what is left is asked again. The one
+    left was cancelled or changed, unpicked."""
+    async with Harness(config=Settings()) as h:
+        a, b = await seeded(h, "desk", WATCH, {"task": "check stock of SKU-2", "when": "0 6 * * *"})
+        agent = await planned(h, (name, {"id": a, "ids": [a, b], "enabled": False}))
+        interrupt = await asked(agent)
+        await local(h).schedules.delete(a)
+        again = await agent.resume(interrupt.interrupt_id, decision, answer=answer, reviewer="ada")
+        assert again.status is RunStatus.PAUSED and again.interrupt is not None, again.answer
+        assert [o.value for o in again.interrupt.options] == [b]
+        assert b in local(h)._schedules and local(h)._schedules[b].enabled is True
+
+
 async def test_runs_nobody_answered_count_as_failures_in_a_row_and_pause_the_schedule() -> None:
     """A "wait for me" schedule whose runs each wait a day for an answer nobody gives (the
     store ends them ``TIMEOUT``, never the harness): each counts as a failure in a row, found

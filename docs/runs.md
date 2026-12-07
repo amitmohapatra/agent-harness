@@ -600,7 +600,10 @@ with its tools bound takes them when it is built, with the harness's other tools
   Confirm takes every default; answered in words, the model reads it and decides. A schedule
   said in full, with nothing new to allow, is made with no question. The very same again
   (task, time, zone, once and the condition's figures) is "Already set". Cancel all, a
-  reference that fits several (`ids`) and a vague ask (`choices`) ask with buttons too.
+  reference that fits several (`ids`) and a vague ask (`choices`) ask with buttons too, and
+  each takes a reply in the user's own words, in any language: nothing is done, and the model
+  reads the words with the ids asked about. Cancel all is yes or no (an approve cancels them,
+  a reject keeps them); "Which one?" and a vague ask answered with a reject pick none.
 - **Read before one more is made.** While the user has schedules the turn did not make
   itself, `schedule_task` makes none until a `list_schedules` call of the turn has returned
   its listing (or the call names one of theirs as `alike`): it says so (`schedules.UNREAD`),

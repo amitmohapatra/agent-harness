@@ -5,6 +5,36 @@ tested with are in [docs/versioning.md](docs/versioning.md).
 
 ## 0.7.0 — any provider: one route strategy, an auth strategy, a model's profile (unreleased)
 
+### Fixed: "Cancel all?" and "Which one?" take the user's own words, and an approve or a reject as said
+
+Answered other than with a button, the schedule tools' questions misread the answer:
+
+- **Cancel all.** An approve was read as "Keep them": nothing was cancelled, every schedule
+  was marked kept, and the model was told the user chose to keep them all. It is a yes or no
+  question: an approve now cancels them (behaviour change), a reject keeps them, as the
+  schedule's own confirmation reads an approve and a reject.
+- **Which one.** A reject or an approve ended `cancel_schedule` and `update_schedule` with
+  "coroutine raised StopIteration". It now changes nothing and says so: the user picked none,
+  or approved without saying which.
+- **A pick gone meanwhile.** Asked which of two, the user picked neither. If one of the two
+  went before the run resumed, the one left was cancelled or changed, though nobody picked
+  it. What is left is now asked about again.
+- **A vague ask.** A reject and an approve reached the model as the user's own words "false"
+  and "true". A reject is now "None of these", and an approve picks none (no choice is
+  recommended).
+- **Typed replies.** A reply typed rather than picked was refused at resume for Cancel all and
+  Which one ("not one of the options"). Both now take a string beside their buttons
+  (`schedules.WORDS`), as the confirmation and a vague ask do. The words, in any language,
+  cancel and change nothing. The model reads them, as written, with the ids asked about.
+  Code never reads them. The confirmation's words were escaped (`ह…`) and are now given
+  as written.
+
+`test_cancel_all_is_answered_yes_no_or_in_the_users_own_words`,
+`test_which_one_answered_with_none_of_them_changes_nothing`,
+`test_a_vague_ask_answered_with_no_pick_makes_none`,
+`test_a_confirmation_answered_in_the_users_language_is_given_as_written` and
+`test_an_answer_that_picks_none_is_never_taken_for_the_one_left` are new; each was red first.
+
 ### Fixed: "the first Monday of every month" runs on the first Monday, not on days 1 to 7 and every Monday
 
 A model asked for a weekday of the month wrote it as a day of the month and a weekday both

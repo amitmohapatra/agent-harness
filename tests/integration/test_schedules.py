@@ -13,7 +13,7 @@ from collections import deque
 from collections.abc import Sequence
 from datetime import UTC, datetime, timedelta
 from types import SimpleNamespace
-from typing import Any
+from typing import Any, Final
 
 import pytest
 
@@ -698,6 +698,80 @@ async def test_cancel_all_is_confirmed_and_several_that_fit_are_picked_from() ->
         assert a in local(h)._schedules and b not in local(h)._schedules
 
 
+async def decided(agent: Any, interrupt: Any, decision: str, answer: Any = None) -> str:
+    """The run's answer once ``interrupt`` is decided so: an approve or a reject (with the
+    words the user wrote beside it, or none), or an answer typed rather than picked."""
+    done = await agent.resume(interrupt.interrupt_id, decision, answer=answer, reviewer="ada")
+    assert done.status is RunStatus.SUCCESS, done.error
+    return str(done.answer)
+
+
+#: A reply typed in the user's own language, never matched by code: the model reads it.
+HINDI: Final = "हाँ, सिर्फ़ sales वाला cancel करो"
+SPANISH: Final = "el de las 6, por favor"
+
+
+@pytest.mark.parametrize(
+    ("decision", "answer", "left", "kept"),
+    [
+        ("approve", None, 0, False),  # a yes to "Cancel all 2?": all are cancelled
+        ("reject", None, 2, True),  # a no: kept, and the turn cancels none of them
+        ("answer", HINDI, 2, False),  # their own words: the model's to read, nothing done
+        ("approve", SPANISH, 2, False),  # words beside an approve are what they said
+    ],
+)
+async def test_cancel_all_is_answered_yes_no_or_in_the_users_own_words(
+    decision: str, answer: str | None, left: int, kept: bool
+) -> None:
+    """Cancel all is a yes or no question: an approve is yes, a reject no (as the schedule's
+    own confirmation reads them). A reply in the user's words, in any language, cancels
+    nothing and keeps nothing: the model reads the words with each schedule's id, and acts
+    on them. An approve read as "Keep them" kept every schedule and bound the turn to cancel
+    none; a typed reply was refused."""
+    async with Harness(config=Settings()) as h:
+        agent = await planned(h, ("cancel_schedule", {"id": "all"}))
+        ids = await seeded(h, "desk", WATCH, {"task": "sales summary", "when": "0 8 * * 1"})
+        interrupt = await asked(agent)
+        assert interrupt.question == "Cancel all 2 of your schedules?"
+        reply = await decided(agent, interrupt, decision, answer)
+        assert len(local(h)._schedules) == left, reply
+        marks = [s.metadata.get(schedules.KEPT) for s in local(h)._schedules.values()]
+        assert all(marks) if kept else not any(marks), marks
+        if answer is not None:
+            assert "Nothing cancelled" in reply and answer in reply, reply
+            assert all(i in reply for i in ids), reply  # what the model acts on, by id
+
+
+@pytest.mark.parametrize("name", ["cancel_schedule", "update_schedule"])
+@pytest.mark.parametrize(
+    ("decision", "answer", "said_"),
+    [
+        ("reject", None, "the user picked none of them"),
+        ("approve", None, "the user approved without saying which"),
+        ("answer", SPANISH, SPANISH),
+        ("reject", HINDI, HINDI),
+    ],
+)
+async def test_which_one_answered_with_none_of_them_changes_nothing(
+    name: str, decision: str, answer: str | None, said_: str
+) -> None:
+    """ "Which one?" answered with no pick (a reject, an approve that names none, the user's
+    own words in any language) changes no schedule and fails no call: the model reads what
+    was said with the ids asked about. It ended the call with "coroutine raised
+    StopIteration"."""
+    async with Harness(config=Settings()) as h:
+        a, b = await seeded(h, "desk", WATCH, {"task": "check stock of SKU-2", "when": "0 6 * * *"})
+        agent = await planned(h, (name, {"id": a, "ids": [a, b], "enabled": False}))
+        interrupt = await asked(agent)
+        assert interrupt.question.startswith("Which one should I")
+        reply = await decided(agent, interrupt, decision, answer)
+        assert said_ in reply and "failed" not in reply, reply
+        assert reply.startswith("Done. Nothing " + ("cancelled" if "cancel" in name else "changed"))
+        assert [s.enabled for s in local(h)._schedules.values()] == [True, True]
+        if answer is not None:
+            assert a in reply and b in reply, reply
+
+
 async def test_a_fired_run_is_told_the_schedules_zone_not_utc() -> None:
     """A fired run has no app to say the user's zone: it is the schedule's own (handoff 2.2:
     never silently UTC), so "every Monday at 8" in Kolkata reads Monday there."""
@@ -885,6 +959,39 @@ async def test_a_vague_ask_is_choices_the_user_picks_one_of() -> None:
         alone = await planned(h, ("schedule_task", {"task": "x", "choices": either[:1]}), name="e")
         refused = str((await alone.run("x", user="ada")).answer)
         assert "cron reads the two day fields as either" in refused
+
+
+@pytest.mark.parametrize(
+    ("decision", "answer", "said_"),
+    [
+        ("reject", None, "Nothing scheduled: the user wants none of these."),
+        ("approve", None, "the user approved without saying which"),
+        ("answer", HINDI, HINDI),
+    ],
+)
+async def test_a_vague_ask_answered_with_no_pick_makes_none(
+    decision: str, answer: str | None, said_: str
+) -> None:
+    """A reject is "None of these"; an approve names none of them (no choice is
+    recommended); the user's own words, in their language, are given as written. A reject
+    and an approve were told to the model as the user's words "false" and "true"."""
+    choices = [
+        {"task": "revenue yesterday", "when": "0 9 * * *"},
+        {"task": "top 5 SKUs", "when": "0 9 * * 1"},
+    ]
+    async with Harness(config=Settings()) as h:
+        agent = await planned(h, ("schedule_task", {"task": "watch sales", "choices": choices}))
+        reply = await decided(agent, await asked(agent), decision, answer)
+        assert said_ in reply and "true" not in reply and "false" not in reply, reply
+        assert not local(h)._schedules
+
+
+async def test_a_confirmation_answered_in_the_users_language_is_given_as_written() -> None:
+    async with Harness(config=Settings()) as h:
+        args = {"task": "sales summary", "when": "0 9 * * 1", "inferred": ["time"]}
+        agent = await planned(h, ("schedule_task", args))
+        reply = await decided(agent, await asked(agent), "answer", HINDI)
+        assert HINDI in reply and not local(h)._schedules, reply
 
 
 class Failing(Chat):
