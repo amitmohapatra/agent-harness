@@ -3,10 +3,11 @@
 * memory down mid-chat: the turn still answers (a ``memory_unavailable`` warning), the chat's
   earlier turn comes from the run store, and the writes the outage refused are spooled and
   delivered — once — when memory is back;
-* a ``504`` (the service's own request deadline, ``api/deadline.py``, ``retryable: true``):
-  a read (``/v1/context``) is retried and the context still reaches the model; one that stays
-  ``504`` is a warning and the run answers; a write the service committed but answered ``504``
-  is sent again and stored once (transcript, tool record, decision feedback);
+* a context the service could not take (``503``) is asked again and still reaches the model;
+  a ``504`` on it (the service's own request deadline, ``api/deadline.py``) is final, since the
+  service answers a context by its deadline with what is ready: a warning, and the run
+  answers; a write the service committed but answered ``504`` is sent again and stored once
+  (transcript, tool record, decision feedback);
 * every route but the probes refuses a missing key; the platform's routes refuse a tenant's
   keys and the tenant administrator's routes refuse its service key.
 
@@ -105,21 +106,40 @@ async def test_a_process_started_while_memory_is_down_runs_nothing(
 
 
 @pytest.mark.plan("MEM-10")
-async def test_a_context_answered_504_once_is_retried_and_reaches_the_model(
-    memory_proxy: FaultProxy, tmp_path: Path, uid: str
+@pytest.mark.parametrize(
+    ("fault", "asked", "reaches"),
+    [("503", [503, 200], True), ("504", [504], False)],
+    ids=["503-retried", "504-final"],
+)
+async def test_a_context_answered_once_with_a_fault_is_retried_unless_its_deadline_passed(  # noqa: PLR0917
+    memory_proxy: FaultProxy,
+    tmp_path: Path,
+    uid: str,
+    fault: str,
+    asked: list[int],
+    reaches: bool,
 ) -> None:
+    """A context the service could not take (503) is asked again, once, and reaches the model;
+    one answered 504 is final (the service answers ``/v1/context`` by its deadline with what is
+    ready, so asking again would take as long: the memory SDK's ``ANSWERED_BY_DEADLINE``) — a
+    ``memory_unavailable`` warning, and the run answers without it."""
     user = f"np-{uid}"
     async with harness() as h:  # a fact to find
         ctx = h.memory.client.bind(tenant_id=await h._tenant(), user_id=user)  # type: ignore[union-attr]
         await ctx.remember(f"My forklift licence number is FL-{uid}.")
-    memory_proxy.rules[("POST", "/v1/context")] = ("504", 1)
+    memory_proxy.rules[("POST", "/v1/context")] = (fault, 1)
     async with harness(memory_url=memory_proxy.url) as h:
-        agent, built = await armed("react", h, tmp_path, [], id=f"ctx504-{uid}")
-        done = await agent.run("What is my forklift licence number?", user=user, thread="c")
-    assert done.status is RunStatus.SUCCESS
+        agent, built = await armed("react", h, tmp_path, [], id=f"ctx{fault}-{uid}")
+        question = "What is my forklift licence number?"
+        events = [e async for e in agent.stream(question, user=user, thread="c")]
+    finished = [e for e in events if e.type is RunEventType.RUN_FINISHED]
+    assert finished and finished[-1].data.get("result") == "Done. ", events
+    assert not [e for e in events if e.type is RunEventType.RUN_ERROR]
     statuses = [s for m, p, s in memory_proxy.hits if p == "/v1/context"]
-    assert statuses[:2] == [504, 200], statuses  # retried, once
-    assert f"FL-{uid}" in built.said()
+    assert statuses == asked, statuses
+    assert (f"FL-{uid}" in built.said()) is reaches
+    warned = "memory_unavailable" in json.dumps([e.data for e in events], default=str)
+    assert warned is not reaches, events
 
 
 @pytest.mark.plan("MEM-10")

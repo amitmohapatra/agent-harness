@@ -17,7 +17,8 @@ fixture reads it back. At teardown:
   processes had time to lapse (:attr:`Invariants.settle` seconds), none ``PAUSED`` undeclared.
 * **INV-2** every user turn is in the memory thread once (no message id twice; every successful
   run's question there); every tool call that ran (``TOOL_CALL_RESULT``) has its tool record
-  (``POST /v1/tools/invocations``) and no record is of a call that never ran.
+  (``POST /v1/tools/invocations``) and no record is of a call that never ran; a run without its
+  records (``without=["memory"]``) owes none and keeps none.
 * **INV-3** one question per call: no call asked about again after it was approved.
 * **INV-4** an approved call ran once, an edited one once with the edited arguments, a rejected
   one never.
@@ -499,14 +500,7 @@ class Invariants:
         out = []
         for root in {*ran, *recorded}:
             got, made = recorded.get(root, Counter()), ran.get(root, Counter())
-            missing = [k for k in made if k not in got and k.split(":", 1)[0] not in SERVICE_LOGGED]
-            ghost = [k for k in got if k not in made]
-            if missing:
-                out.append(f"INV-2 run {root}: calls that ran have no tool record: {missing[:3]}")
-            if ghost:
-                out.append(
-                    f"INV-2 run {root}: tool records of calls its events never show: {ghost[:3]}"
-                )
+            out += _records_owed(root, got, made, records.get(root) or {})
         return out
 
     async def _inv2_turns(
@@ -802,6 +796,30 @@ def _root(run_id: str, records: dict[str, dict[str, Any]]) -> str:
 
 def _call_key(tool: Any, args: Any) -> str:
     return f"{tool}:{json.dumps(args, sort_keys=True, default=str)}"
+
+
+def _records_owed(
+    root: str, got: Counter[str], made: Counter[str], record: dict[str, Any]
+) -> list[str]:
+    """INV-2 for one run's family: each call that ran has its tool record, and each record a
+    call that ran; a run without its records owes none, and keeps none."""
+    if _unrecorded(record):
+        return [f"INV-2 run {root}: run without records, recorded: {list(got)[:3]}"] if got else []
+    out = []
+    missing = [k for k in made if k not in got and k.split(":", 1)[0] not in SERVICE_LOGGED]
+    ghost = [k for k in got if k not in made]
+    if missing:
+        out.append(f"INV-2 run {root}: calls that ran have no tool record: {missing[:3]}")
+    if ghost:
+        out.append(f"INV-2 run {root}: tool records of calls its events never show: {ghost[:3]}")
+    return out
+
+
+def _unrecorded(record: dict[str, Any]) -> bool:
+    """Whether a run went without its records (``without=["memory"]``: no push, no pull, no
+    records), as its record in agent-runs says (``metadata.without``)."""
+    without = (record.get("metadata") or {}).get("without") or ()
+    return "records" in without
 
 
 #: what a tool's result says of a call that never ran (a person refused it, a hook denied it)

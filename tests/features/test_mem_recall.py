@@ -33,6 +33,7 @@ def facts_of(user: str) -> list[dict]:
 
 
 @pytest.mark.plan("MEM-02", "MEM-03", "INV-5")
+@pytest.mark.usefixtures("reading")  # a model reads the fact (none: recall-only, ADR 0056)
 @pytest.mark.parametrize("adapter", ADAPTERS)
 async def test_a_fact_told_in_one_chat_is_known_in_the_next_and_to_no_one_else(
     adapter: str, tmp_path: Path, uid: str
@@ -85,6 +86,7 @@ async def test_a_fact_told_in_one_chat_is_known_in_the_next_and_to_no_one_else(
 
 
 @pytest.mark.plan("MEM-03", "INV-5")
+@pytest.mark.usefixtures("reading")
 async def test_recall_and_the_inventory_never_cross_a_user_or_a_tenant(
     tmp_path: Path, uid: str
 ) -> None:

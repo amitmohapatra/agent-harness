@@ -87,6 +87,37 @@ def test_a_call_the_runs_end_cut_short_owes_no_tool_record(tmp_path: Path) -> No
     ]
 
 
+def test_a_run_without_its_records_owes_none_and_keeps_none(tmp_path: Path) -> None:
+    """INV-2: a run without its records (``without=["memory"]``: its record's
+    ``metadata.without`` holds ``records``) owes no tool record for a call that ran, beside a
+    run of the same test with memory that owes one; one that keeps a record anyway breaks it."""
+    inv = _with_memory(Invariants(tmp_path))
+    ran = _tool_events("query_result", {"sql": "SELECT 1"}, "ok", "n\n1")
+    off = {"metadata": {"without": ["memory_pull", "memory_push", "records"]}}
+    assert inv._inv2_tools({"run_a": ran}, {"run_a": off}) == []
+    assert inv._inv2_tools({"run_a": ran}, {"run_a": {"metadata": {"without": ["hints"]}}}) == [
+        'INV-2 run run_a: calls that ran have no tool record: [\'query_result:{"sql": "SELECT 1"}\']'
+    ]
+    inv.traffic.exchanges.append(
+        Exchange(
+            service="memory",
+            method="POST",
+            path="/v1/tools/invocations",
+            query={},
+            request={
+                "scope": {"agent_run_id": "run_a"},
+                "tool": "query_result",
+                "args": {"sql": "SELECT 1"},
+            },
+            status=201,
+            response={},
+        )
+    )
+    assert inv._inv2_tools({"run_a": ran}, {"run_a": off}) == [
+        'INV-2 run run_a: run without records, recorded: [\'query_result:{"sql": "SELECT 1"}\']'
+    ]
+
+
 def _tried(*statuses: str | None) -> list[dict[str, Any]]:
     """One attempt's events of the call ``run_a:k:0`` begun once per status — its result's
     status, or ``None``: begun with no result (cut short) — then the run's end."""

@@ -1,8 +1,10 @@
 """MEM-04, MEM-05, MEM-07, MEM-13 against the real memory service: what memory makes of what
 a user says over time.
 
-* extraction and consolidation: a fact said in three chats is one fact (reinforced, never a
-  duplicate), and a correction replaces it — the old value closed, the new one served;
+* extraction and consolidation: a fact said in three chats is one fact (never a duplicate),
+  and a correction replaces it — the old value closed, the new one served. What memory reads
+  from a message is a model's reading (with none it is recall-only, memory ADR 0056): these
+  tests register the scripted reader (``tests/features/reading.py``);
 * forget: the agent's ``memory_forget`` of the user's own words asks a person first, then the
   memory is gone from recall and marked deleted in the store; erasing a user (their memories
   and their conversations) leaves nothing any read returns;
@@ -40,6 +42,7 @@ from tests.features.kit import (
     recall_text,
     scope_of,
 )
+from tests.features.reading import ScriptedReading
 from tests.support.planned import PlannedChat
 from trellis import ReAct
 from trellis.contracts import RunStatus
@@ -51,19 +54,41 @@ pytestmark = pytest.mark.timeout(300)
 FACT = "My favourite warehouse is in Rotterdam."
 
 
-def live_facts(user: str, predicate: str | None = None) -> list[dict]:
+def live_facts(user: str) -> list[dict]:
     """The user's current memories (not deleted, not superseded), every scope."""
-    rows = memories_of(user)
-    return [r for r in rows if predicate is None or r["predicate"] == predicate]
+    return memories_of(user)
+
+
+def _readings(user: str, about: str) -> list[dict]:
+    """The user's live readings (what a model read from their words, not a turn as said)
+    whose words name ``about``."""
+    return [
+        r
+        for r in live_facts(user)
+        if r["memory_type"] != "OBSERVATION" and about in r["content"].lower()
+    ]
+
+
+def _all_read(user: str) -> bool:
+    """No message of the user's waits to be read."""
+    waiting = memory_sql(
+        "select count(*) as n from observations where user_id = :1 and status = 'PENDING'", user
+    )
+    return waiting[0]["n"] == 0
 
 
 def _no_duplicates(user: str) -> None:
-    """No two live memories of the user say the same, among the readings and among the
-    verbatim turns (a turn is kept beside its reading in the same words, by design: ADR 0036)."""
-    for turns in (True, False):
-        rows = [r for r in live_facts(user) if (r["memory_type"] == "OBSERVATION") is turns]
-        hashes = [r["normalized_hash"] for r in rows]
-        assert len(hashes) == len(set(hashes)), rows
+    """No two live readings of the user say the same, and no conversation keeps one turn twice.
+    A turn is kept beside its reading in the same words unless that reading is lasting (memory
+    ADR 0036), and the same words said in two conversations are each one's own turn, current in
+    it (memory's ``test_the_same_words_said_again_replace_nothing``)."""
+    rows = live_facts(user)
+    readings = [r["normalized_hash"] for r in rows if r["memory_type"] != "OBSERVATION"]
+    assert len(readings) == len(set(readings)), rows
+    turns = [
+        (r["thread_id"], r["normalized_hash"]) for r in rows if r["memory_type"] == "OBSERVATION"
+    ]
+    assert len(turns) == len(set(turns)), rows
 
 
 async def tell(  # noqa: PLR0917 - a chat turn: who says what, where
@@ -78,15 +103,15 @@ async def tell(  # noqa: PLR0917 - a chat turn: who says what, where
 
 @pytest.mark.plan("MEM-04")
 async def test_a_fact_said_in_three_chats_is_one_fact_and_a_correction_replaces_it(
-    tmp_path: Path, uid: str
+    reading: ScriptedReading, tmp_path: Path, uid: str
 ) -> None:
     user, agent_id = f"eve-{uid}", f"facts-{uid}"
     for n, text in enumerate([FACT, FACT, "my favourite warehouse is in Rotterdam"], 1):
         await tell("react", tmp_path, agent_id, user, f"chat-{n}", text)
 
-    async def settled() -> list[dict]:
-        rows = live_facts(user, "favourite_warehouse")
-        return rows if rows else []
+    async def settled() -> list[dict]:  # all three read: the correction follows them
+        rows = _readings(user, "favourite warehouse")
+        return rows if rows and _all_read(user) else []
 
     facts = await eventually(settled, within=90)
     assert len(facts) == 1, facts  # one fact, however often it was said
@@ -98,11 +123,12 @@ async def test_a_fact_said_in_three_chats_is_one_fact_and_a_correction_replaces_
     )
 
     async def corrected() -> list[dict]:
-        rows = live_facts(user, "favourite_warehouse")
-        return rows if rows and all("Hamburg" in r["content"] for r in rows) else []
+        rows = _readings(user, "favourite warehouse")
+        ready = rows and _all_read(user) and all("Hamburg" in r["content"] for r in rows)
+        return rows if ready else []
 
     now = await eventually(corrected, within=90)
-    assert now and len(now) == 1, live_facts(user, "favourite_warehouse")
+    assert now and len(now) == 1, live_facts(user)
     old = memory_sql(
         "select superseded_by, valid_to, temporal_status from memories where memory_id = :1",
         facts[0]["memory_id"],
@@ -137,8 +163,8 @@ async def _forget_by_the_agent(
     )
     rows = await eventually(lambda: _facts(user), within=90)
     assert rows, live_facts(user)
-    if pick == "turn":
-        rows = [r for r in live_facts(user) if r["predicate"] == "said"]
+    if pick == "turn":  # the turn as said (a reading's predicate is "said" too)
+        rows = [r for r in live_facts(user) if r["memory_type"] == "OBSERVATION"]
     memory_id = rows[0]["memory_id"]
     async with harness() as h:
         plan = [("memory_forget", {"id": memory_id})]
@@ -162,6 +188,7 @@ async def _forget_by_the_agent(
 
 
 @pytest.mark.plan("MEM-05", "INV-3", "INV-4")
+@pytest.mark.usefixtures("reading")
 @pytest.mark.parametrize("adapter", [a for a in ADAPTERS if a != "function"])
 async def test_forgetting_the_users_words_asks_then_they_are_gone(
     adapter: str, tmp_path: Path, uid: str, invariants: Any
@@ -175,6 +202,7 @@ async def test_forgetting_the_users_words_asks_then_they_are_gone(
 
 
 @pytest.mark.plan("MEM-05")
+@pytest.mark.usefixtures("reading")
 async def test_forgetting_a_fact_read_from_the_users_words_asks_first(
     tmp_path: Path, uid: str
 ) -> None:
@@ -182,6 +210,7 @@ async def test_forgetting_a_fact_read_from_the_users_words_asks_first(
 
 
 @pytest.mark.plan("MEM-05")
+@pytest.mark.usefixtures("reading")
 async def test_the_user_may_forget_what_an_agent_relayed_for_them(tmp_path: Path, uid: str) -> None:
     user, agent_id = f"gus-{uid}", f"own-{uid}"
     await tell("react", tmp_path, agent_id, user, "chat-1", FACT)

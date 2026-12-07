@@ -34,6 +34,7 @@ from urllib.parse import urlsplit
 import httpx
 import pytest
 
+from tests.features.reading import ScriptedReading, registered
 from tests.support.adapters import BUILDERS, SYSTEM
 from tests.support.invariants import invariants  # noqa: F401  (INV-1..10 at every teardown)
 from tests.support.planned import FINAL, Call, PlannedChat
@@ -126,6 +127,15 @@ def uid() -> str:
 async def h() -> AsyncIterator[Harness]:
     async with harness() as made:
         yield made
+
+
+@pytest.fixture
+async def reading() -> AsyncIterator[ScriptedReading]:
+    """A model reads the user's messages for memory, scripted (``tests/features/reading.py``),
+    registered as the stack's tenant's model for this test: with none, memory is recall-only
+    and learns nothing from a chat (memory ADR 0056)."""
+    async with registered(MEMORY_URL or "", ADMIN_KEY or "", "feat") as model:
+        yield model
 
 
 async def scope(
@@ -326,8 +336,9 @@ class FaultProxy:
     """A proxy in front of the memory service, on a port of its own, that injects what the
     network and an overloaded service do: ``rules[(method, path_prefix)]`` is ``"504"`` (the
     service's own deadline answer, the request never forwarded), ``"504-after"`` (forwarded
-    and committed, then answered 504: the deadline firing after the work), or a count
-    ``("504", n)`` for the first ``n`` matching requests. ``down()`` stops it (connections
+    and committed, then answered 504: the deadline firing after the work), ``"503"`` (a
+    service that could not take the call, never forwarded), or a count ``("504", n)`` for the
+    first ``n`` matching requests. ``down()`` stops it (connections
     refused), ``up()`` starts it again on the same port."""
 
     def __init__(self, target: str) -> None:
@@ -376,12 +387,27 @@ class FaultProxy:
             }
             return Response(json.dumps(body), 504, media_type="application/problem+json")
 
+        def unavailable(path: str) -> Response:
+            body = {
+                "type": "urn:trellis:problem:unavailable",
+                "title": "Service Unavailable",
+                "status": 503,
+                "detail": "The service could not take the request",
+                "instance": path,
+                "code": "UNAVAILABLE",
+                "retryable": True,
+            }
+            return Response(json.dumps(body), 503, media_type="application/problem+json")
+
         async def forward(request: Request) -> Response:
             path = request.url.path
             rule = proxy._rule(request.method, path)
             if rule == "504":
                 proxy.hits.append((request.method, path, 504))
                 return timeout(path)
+            if rule == "503":
+                proxy.hits.append((request.method, path, 503))
+                return unavailable(path)
             headers = {
                 k: v
                 for k, v in request.headers.items()
