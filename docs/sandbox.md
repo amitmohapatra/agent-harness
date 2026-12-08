@@ -313,8 +313,10 @@ explained by its hint (see [On failure](#on-failure)).
 The command tool tells the model that the files it writes in `outputs/` (in the working
 directory) are given to the user. When the run succeeds, each file directly in `outputs/` is kept
 in the file store (`TRELLIS_FILES_URL`, [configuration.md](configuration.md)) before the sandbox
-is deleted. The file is named in the run's journal and announced with the `file` event, and
-`serve_chat` serves it to the run's user ([surfaces.md](surfaces.md)). A file the store cannot
+is deleted. The file is named in the run's journal and announced with the `file` event, whose
+`url` is where `serve_chat` serves it to the run's user — a picture shown where it is, any other
+file a download ([surfaces.md](surfaces.md)). The shell the harness gives by itself (a folder on
+this machine, no sandbox) keeps its `outputs/` the same way. A file the store cannot
 take is left behind and reported in a warning: a name that is not one safe path part, or a file
 over 50 MiB. A run that fails keeps none. The sandbox is the run's, whichever attempt worked in
 it: a file written before the run paused for a person is kept when the run succeeds, though the
