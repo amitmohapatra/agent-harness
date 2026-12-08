@@ -12,9 +12,9 @@ from the run's record alone, and one user never reaches another's. Beside it is 
 results it was made from and when each was fetched, the run's tool calls — so a later run reads
 it back (``tools.stored``) without the run's journal, which a finished run does not keep. A
 store that signs URLs (GCS, S3, Azure) gives a link valid :data:`LINK_SECONDS`; any other is
-streamed by the harness
-(:meth:`FileStore.chunks`). How long a file is kept is the store's: a bucket's lifecycle rule;
-on local disk, until it is deleted.
+streamed by the harness (:meth:`FileStore.chunks`), and so is a cloud's whose credentials cannot
+sign one (a token with no private key: a GKE or Compute Engine workload identity). How long a
+file is kept is the store's: a bucket's lifecycle rule; on local disk, until it is deleted.
 """
 
 from __future__ import annotations
@@ -25,6 +25,7 @@ import errno
 import hashlib
 import io
 import json
+import logging
 import mimetypes
 import os
 import re
@@ -37,6 +38,8 @@ from typing import Any, Final
 from pydantic import BaseModel, ConfigDict
 
 from trellis.contracts import ToolError
+
+log = logging.getLogger("trellis.files")
 
 #: How long a signed download link is valid, in seconds.
 LINK_SECONDS: Final = 300
@@ -170,6 +173,8 @@ class FileStore:
         self.url = url
         self.fs, root = url_to_fs(url, **options)
         self.root = root.rstrip("/")
+        #: the store's credentials could not sign a link (:meth:`link`): said once
+        self.unsigned = False
 
     def path(self, folder: str, name: str) -> str:
         return f"{self.root}/{folder}/{file_name(name)}"
@@ -286,11 +291,17 @@ class FileStore:
 
     async def link(self, folder: str, name: str) -> str | None:
         """A signed URL valid :data:`LINK_SECONDS`, where the store signs them (GCS, S3, Azure);
-        ``None`` for one that does not (local disk): the harness streams it."""
+        ``None`` for one that does not (local disk), or whose credentials cannot sign (a token
+        with no private key: ``gcsfs``' ``AttributeError``): the harness streams it."""
         path = self.path(folder, name)
         try:
             return str(await asyncio.to_thread(self.fs.sign, path, expiration=LINK_SECONDS))
         except NotImplementedError:
+            return None
+        except AttributeError as exc:
+            if not self.unsigned:
+                log.warning("%s: no signed links (%s): files are streamed instead", self.url, exc)
+            self.unsigned = True
             return None
 
     async def chunks(self, folder: str, name: str) -> AsyncIterator[bytes]:

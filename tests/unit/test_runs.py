@@ -12,6 +12,7 @@ from pathlib import Path
 import pytest
 from pydantic import ValidationError
 
+from trellis import Harness, Settings
 from trellis.contracts import (
     AgentError,
     ErrorCategory,
@@ -715,10 +716,21 @@ async def test_the_folder_a_store_made_for_its_payloads_goes_with_the_store(
     await runs.aclose()
 
 
+async def test_the_store_a_harness_makes_for_itself_goes_with_the_harness(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """With no agent-runs (memory off: no ``RUNS_URL``) the harness makes its own store
+    (``LocalRuns``) and closes it with itself: no payload folder is left on the disk."""
+    monkeypatch.setattr(tempfile, "tempdir", str(tmp_path))
+    async with Harness(config=Settings(), memory=False) as h:
+        assert isinstance(h.runs, LocalRuns) and len(made(tmp_path)) == 1
+    assert made(tmp_path) == []
+
+
 async def test_the_folder_of_a_store_never_closed_goes_when_the_store_is_gone(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """A store nobody closes (a harness with no ``RUNS_URL`` leaves its store open) takes its
+    """A store nobody closes (one its caller gave a harness, and never closed) takes its
     folder with it when it is collected — or, at the latest, when the process exits — as
     ``tempfile.TemporaryDirectory`` does."""
     monkeypatch.setattr(tempfile, "tempdir", str(tmp_path))

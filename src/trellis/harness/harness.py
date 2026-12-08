@@ -86,7 +86,7 @@ from trellis.runs import RunsClient, RunsError, RunSummary
 
 log = logging.getLogger("trellis.harness")
 
-_Made = TypeVar("_Made", Gateway, MemoryClient, RunsClient)
+_Made = TypeVar("_Made", Gateway, MemoryClient, RunsClient, LocalRuns)
 
 #: The tenant of a deployment with no memory service (development: nothing to ask).
 LOCAL_TENANT: Final = "default"
@@ -202,7 +202,7 @@ class Harness:
         if builds_runs:
             runs = self._making(RunsClient(s.runs_url, api_key=s.api_key))
             streams = self._making(RunsClient(s.runs_url, api_key=s.api_key))
-        self.runs: RunStore = runs or LocalRuns()
+        self.runs: RunStore = runs or self._making(LocalRuns())
         #: the event logs followed of runs ahead in a conversation's line (``line``), on a
         #: client of their own: an open stream never takes a connection a heartbeat needs
         self.followers = Followers(lambda: event_log(streams or self.runs))

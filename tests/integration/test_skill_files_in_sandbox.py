@@ -445,6 +445,43 @@ async def test_a_sandboxed_kimis_command_naming_a_skill_has_it_in_the_sandbox(
     assert not any("/skills/other/" in p for p in written)
 
 
+async def test_a_kimi_whose_sandbox_sees_this_machine_runs_a_skill_where_it_is(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A sandbox that sees this machine's folders (``LocalFolders``) finds the skill a Kimi
+    command names where it is: nothing is written for it, and a name in the skills folder that
+    is no skill there is passed over."""
+    from trellis.harness.sandbox.local import Folder
+
+    written: list[str] = []
+    real_write = Folder.write
+
+    async def spied(self: Folder, path: str, data: bytes) -> None:
+        written.append(path)
+        await real_write(self, path, data)
+
+    monkeypatch.setattr(Folder, "write", spied)
+
+    def turns(body: dict[str, Any]) -> Any:
+        tools = [m for m in body["messages"] if m.get("role") == "tool"]
+        if len(tools) == 1:
+            folder = told(since_skill(body))
+            missing = f"{folder.rsplit('/', 1)[0]}/nosuch"
+            return ("Bash", {"command": f"{RUN.replace(SKILL, folder)}; ls {missing} || true"})
+        return _skill_then_script(body)
+
+    async with PlannedEndpoint(turns=turns).serving() as endpoint:
+        skills = sk.directory(skill_folder(tmp_path))
+        box = sandbox(LocalFolders(tmp_path / "box"))
+        target = kimi_target(endpoint, tmp_path, sandbox=box, skills=skills)
+        async with Harness(config=Settings(host_execution="allow"), memory=False) as h:
+            done = await h.wrap(target, id="kimi-seen-skill").run("total the sales", user="u1")
+        await detached()
+    assert done.status is RunStatus.SUCCESS, done.error
+    assert TOTAL in str(done.answer), done.answer
+    assert not any("/skills/" in p for p in written), written
+
+
 # --------------------------------------------------------------------------- binary, runnable
 async def test_reacts_shell_has_a_skills_binary_file_byte_for_byte_and_runs_its_script_by_path(
     folders: LocalFolders, tmp_path: Path

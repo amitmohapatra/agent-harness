@@ -1,12 +1,14 @@
 """``GET {path}/threads/{thread_id}/events``: every run of a chat's thread on one stream, the
 runs its schedules fire included, live and on reconnect (``Last-Event-ID``). One poller per
-process serves every open thread; a scheduled run with nothing to report is not delivered."""
+process serves every open thread; a scheduled run with nothing to report is not delivered; a
+file a scheduled run keeps is announced there, and its link gives it to the run's user alone."""
 
 from __future__ import annotations
 
 import asyncio
 from collections import deque
 from collections.abc import AsyncGenerator, AsyncIterator
+from pathlib import Path
 from typing import Any
 
 import httpx
@@ -14,6 +16,7 @@ import pytest
 from fastapi import FastAPI, Request
 from starlette.types import Message
 
+from tests.support.runlog import LoggedRuns
 from tests.support.unfiltered_runs import UnfilteredRuns
 from trellis import Harness, Runtime, Settings
 from trellis.harness.agui import threads as threads_module
@@ -394,3 +397,50 @@ async def test_the_route_streams_the_callers_thread_until_the_client_goes() -> N
         await chat.app(scope, receive, send)
     assert got[0] == 200 and '"TEXT_MESSAGE_START"' in got[1]
     await chat.harness.aclose()
+
+
+async def test_a_file_a_scheduled_run_keeps_is_announced_on_its_thread_and_given_to_its_user_alone(
+    tmp_path: Path,
+) -> None:
+    """A run a schedule fires acts for the schedule's user, whom its record names as
+    ``on_behalf_of`` (it has no ``user_id``, as agent-runs keeps one): the file it keeps is
+    announced on that user's thread stream (from the run's event log, as agent-runs keeps it),
+    and the link given there serves it to that user; another user's ask is a 404."""
+    data = b"sku,qty\nA-1,3\n"
+
+    async def desk(input: str, agent: Runtime) -> str:
+        if input.startswith("Scheduled task:"):
+            await agent.save_file("stock.csv", data, source="desk", content_type="text/csv")
+            return "Your stock file is ready."
+        await agent.tools.call("schedule_task", task="export the stock", when="0 8 * * 1")
+        return "scheduled"
+
+    runs = LoggedRuns()
+    config = Settings(files_url=(tmp_path / "files").as_uri())
+    try:
+        async with Harness(config=config, runs=runs) as h:
+            agent = h.wrap(desk, id="desk")
+            app = FastAPI()
+            agent.serve_chat(app, identity=user_of)
+            await agent.run("Export the stock weekly.", user="u1", thread=THREAD)
+            [schedule] = (await runs.schedules.list(on_behalf_of="u1")).items
+            fired = await runs.schedules.fire(schedule.schedule_id)
+            assert await h.worker([agent]).run_once() is True
+            record = await runs.get(fired.run_id)
+            assert record is not None and (record.user_id, record.on_behalf_of) == (None, "u1")
+            stream = Threads(agent, files="/agui").stream(LOCAL_TENANT, "u1", THREAD, None)
+            found = await events(stream, 4)  # the chat's own turn, replayed
+            while (
+                found[-1][1].get("runId") != fired.run_id or found[-1][1]["type"] != "RUN_FINISHED"
+            ):
+                found += await events(stream, 1)
+            await stream.aclose()
+            [url] = [e["value"]["url"] for _, e in found if e.get("name") == "file"]
+            transport = httpx.ASGITransport(app=app)
+            async with httpx.AsyncClient(transport=transport, base_url="http://ui") as client:
+                mine = await client.get(url, headers={"x-user": "u1"})
+                assert mine.status_code == 200 and mine.content == data, mine.text
+                theirs = await client.get(url, headers={"x-user": "u2"})
+                assert theirs.status_code == 404, theirs.text
+    finally:
+        await runs.aclose()

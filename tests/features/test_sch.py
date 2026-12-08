@@ -11,7 +11,10 @@ in chat is fired by the ticker into that user's conversation and executed by a w
   hold answers ``NO_REPORT`` and is not delivered to the conversation;
 * the breaker: three failed runs in a row pause the schedule, and the third run's error says
   so; expiry: a schedule untouched for 90 days asks "Still need this?" before it works;
-* a user who left: an ``on_run_start`` hook ends the fired run before any tool runs.
+* a user who left: an ``on_run_start`` hook ends the fired run before any tool runs;
+* a fired run with a sandbox: it works in a Docker container of its own, and the file it
+  leaves in ``outputs/`` is kept for the user the schedule acts for (the run's
+  ``on_behalf_of``: it has no ``user_id``), served to them alone; no container is left.
 
 A fire is triggered with ``POST /v1/schedules/{id}/fire`` or by moving the schedule's next fire
 time back in the database (the ticker then fires it); the run is executed by the harness's own
@@ -24,7 +27,9 @@ from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
 
+import httpx
 import pytest
+from fastapi import FastAPI
 
 from tests.features.conftest import (
     RUNS_DSN,
@@ -36,10 +41,14 @@ from tests.features.conftest import (
     runs_sql,
 )
 from tests.features.kit import approve_all, armed, ledger, lookup, record
+from tests.features.test_surf import identity
 from tests.support.arm import arm
-from trellis import Hooks, Runtime
+from trellis import Hooks, Runtime, sandbox
 from trellis.contracts import RunStatus
 from trellis.harness import schedules as chat_schedules
+from trellis.harness.sandbox import DockerSandbox
+from trellis.harness.sandbox.base import RUN
+from trellis.harness.tools.convert import text_of
 
 pytestmark = pytest.mark.timeout(300)
 
@@ -362,3 +371,51 @@ async def test_schedules_are_upserted_listed_patched_and_deleted(tmp_path: Path,
         assert off.json()["enabled"] is False
         assert (await c.delete(f"/v1/schedules/{first.schedule_id}")).status_code == 204
         assert (await c.get(f"/v1/schedules/{first.schedule_id}")).status_code == 404
+
+
+@pytest.mark.plan("SCH", "FS", "F73")
+async def test_a_fired_run_works_in_a_container_of_its_own_and_its_file_is_its_users(
+    tmp_path: Path, uid: str
+) -> None:
+    """A schedule a user set in chat fires; the run the worker executes works in a Docker
+    container of its own, and the file it leaves in ``outputs/`` is kept for the user the
+    schedule acts for (agent-runs names them as the run's ``on_behalf_of``; it has no
+    ``user_id``) and served to them alone; no container is left."""
+    store, agent_id, user, thread = tmp_path / "files", f"schbox-{uid}", f"ola-{uid}", "chat-1"
+    task = {"task": "export the stock", "when": "0 9 * * *", "timezone": "UTC"}
+    row = await schedule_in_chat(tmp_path, agent_id, user, thread, **task)
+    run_id = await fire(row["schedule_id"])
+    provider = DockerSandbox()
+    box = sandbox(provider)
+    name, data = f"stock-{uid}.csv", "sku,qty\nA-1,3\n"
+    working: list[int] = []
+
+    async def export(input: Any, agent: Runtime) -> str:
+        await agent.tools.use(box.tools())
+        write = f"mkdir -p outputs && printf 'sku,qty\\nA-1,3\\n' > outputs/{name}"
+        ran = await agent.tools.call("sandbox_exec", command=f"{write} && cat outputs/{name}")
+        working.append(len(await provider.labelled({RUN: agent.run_id})))
+        return text_of(ran)
+
+    async with harness(files_url=str(store)) as h:
+        agent = h.wrap(export, id=agent_id)
+        worker = h.worker([agent], concurrency=1)
+        while await worker.run_once():
+            pass
+        await h.writes.drain()
+        done = await record(run_id)
+        assert done.status is RunStatus.SUCCESS, done
+        assert (done.user_id, done.on_behalf_of) == (None, user), done
+        app = FastAPI()
+        agent.serve_chat(app)
+        transport = httpx.ASGITransport(app=app)
+        async with httpx.AsyncClient(transport=transport, base_url="http://ui") as c:
+            url = f"/agui/runs/{run_id}/files/{name}"
+            got = await c.get(url, headers=identity(user))
+            assert got.status_code == 200 and got.text == data, (got.status_code, got.text)
+            other = await c.get(url, headers=identity(f"lev-{uid}"))
+            assert other.status_code == 404, other.text
+    assert working == [1]
+    assert await provider.labelled({RUN: run_id}) == []
+    async with runs_http() as c:
+        await c.delete(f"/v1/schedules/{row['schedule_id']}")

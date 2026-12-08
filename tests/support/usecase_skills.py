@@ -13,6 +13,7 @@ scikit-learn), from the same rows: a least-squares line, the blobs' own means.
 
 from __future__ import annotations
 
+import io
 import json
 import re
 from pathlib import Path
@@ -23,7 +24,7 @@ import numpy as np
 from tests.support.images import png
 
 #: The data libraries the scripts import, in the Python the commands run.
-MODULES: Final = ("numpy", "sklearn", "matplotlib", "nltk")
+MODULES: Final = ("numpy", "sklearn", "matplotlib", "nltk", "openpyxl")
 
 #: Units sold each month of the year, a rising line with a little noise.
 UNITS: Final = [118 + 14 * m + ((m * 7) % 5) for m in range(1, 13)]
@@ -221,14 +222,15 @@ def _report(root: Path) -> None:
     _md(
         skill,
         "quarterly-report",
-        "Writes the quarter's sales report: a summary from the team's template and a PDF.",
+        "Writes the quarter's sales report: a summary from the team's template, a PDF and a "
+        "workbook.",
         "# Quarterly report\n\n"
         "## Workflow\n"
         "1. Read `references/style.md`; the table's rules are in "
         "`references/sections/totals.md`.\n"
         "2. Run `scripts/run.sh <folder for the user's files>` (this skill's folder's): it "
-        "fills `templates/summary.md.tmpl` from `data/sales.csv` and draws `report.pdf` with "
-        "`assets/logo.png`.\n"
+        "fills `templates/summary.md.tmpl` from `data/sales.csv`, draws `report.pdf` with "
+        "`assets/logo.png` and writes the table to `report.xlsx`.\n"
         "3. `examples/q3/` is a finished one: answer as `examples/q3/answer.md` does.\n",
     )
     _files(
@@ -238,7 +240,7 @@ def _report(root: Path) -> None:
             "references/sections/totals.md": "One row per region, then TOTAL.\n",
             "templates/summary.md.tmpl": "# Sales, quarter $quarter\n\n$rows\nTOTAL $total\n",
             "examples/q3/request.md": "Write up Q3.\n",
-            "examples/q3/answer.md": "REPORT regions=4 total=1100 (summary.md, report.pdf)\n",
+            "examples/q3/answer.md": "REPORT regions=4 total=1100 (summary.md, report.pdf, report.xlsx)\n",
             "data/sales.csv": "region,units\n" + "".join(f"{r},{u}\n" for r, u in REGIONS),
             "scripts/run.sh": ('#!/bin/sh\nexec python3 "$(dirname "$0")/build_report.py" "$@"\n'),
             "scripts/build_report.py": _PLOT_PRELUDE
@@ -246,6 +248,7 @@ def _report(root: Path) -> None:
 from string import Template
 
 from matplotlib.backends.backend_pdf import PdfPages
+from openpyxl import Workbook
 
 with (SKILL / "data" / "sales.csv").open() as f:
     rows = [(r["region"], int(r["units"])) for r in csv.DictReader(f)]
@@ -260,6 +263,14 @@ with PdfPages(OUT / "report.pdf") as pdf:
     side.imshow(logo)
     side.axis("off")
     pdf.savefig(fig)
+book = Workbook()
+sheet = book.active
+sheet.title = "Q4"
+sheet.append(["region", "units"])
+for row in rows:
+    sheet.append(list(row))
+sheet.append(["TOTAL", total])
+book.save(OUT / "report.xlsx")
 print(f"REPORT regions={len(rows)} total={total} logo={logo.shape[1]}x{logo.shape[0]}")
 """,
         },
@@ -277,7 +288,10 @@ SKILLS: Final = {
         ("segments.csv", "segments.png"),
     ),
     "review-keywords": ("python3 {skill}/scripts/keywords.py {out}", ("keywords.json",)),
-    "quarterly-report": ("{skill}/scripts/run.sh {out}", ("summary.md", "report.pdf")),
+    "quarterly-report": (
+        "{skill}/scripts/run.sh {out}",
+        ("summary.md", "report.pdf", "report.xlsx"),
+    ),
 }
 
 
@@ -370,7 +384,21 @@ def given(files: dict[str, bytes]) -> list[str]:
         wrong.append("segments.csv has not a row per customer")
     if "summary.md" in files and b"TOTAL 1200" not in files["summary.md"]:
         wrong.append(f"summary.md is {files['summary.md'][:200]!r}")
+    if "report.xlsx" in files:
+        wrong += _workbook(files["report.xlsx"])
     return wrong
+
+
+def _workbook(data: bytes) -> list[str]:
+    """What is wrong with the workbook the report gave: a row per region, then the total."""
+    from openpyxl import load_workbook
+
+    try:
+        rows = list(load_workbook(io.BytesIO(data), read_only=True)["Q4"].values)
+    except Exception as exc:  # not a workbook, or no Q4 sheet
+        return [f"report.xlsx is not the Q4 workbook: {exc!r}"]
+    want = [("region", "units"), *REGIONS, ("TOTAL", sum(u for _, u in REGIONS))]
+    return [] if rows == want else [f"report.xlsx holds {rows}, not {want}"]
 
 
 # --------------------------------------------------------------------------- helpers

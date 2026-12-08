@@ -236,9 +236,6 @@ class Keeps:
     def give_shell(self, target: Any, shell: Callable[[], Any], says: str) -> bool | None:
         return None  # no shell of the framework's own for the harness to turn on
 
-    def carried_skills(self, target: Any) -> tuple[Any, list[Any]]:
-        return target, []  # nothing of the framework's own carries skills to the harness
-
     def give_skills(self, target: Any, given: Any) -> Any | None:
         return None  # no skills slot the harness fills: the skill tools instead
 

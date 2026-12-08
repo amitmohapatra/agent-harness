@@ -37,6 +37,32 @@ own tools. `skills.claude(src)` is typed as the SDK's `SdkPluginConfig`, so it g
 `ClaudeAgentOptions(plugins=)` without a cast. The benchmark (`benchmark/cost`), the examples,
 the tests and every page give skills this way.
 
+### Fixed: a cloud file store whose credentials cannot sign a link streams the file
+
+A run's file in GCS, S3 or Azure is served as a link signed for 5 minutes. Where the
+deployment's credentials cannot sign one (a token with no private key: a GKE or Compute Engine
+workload identity, anonymous access), `gcsfs` raises instead of signing, and the AG-UI file
+route failed. The file's bytes are now streamed instead, as from local disk, and the log says
+once that the store gives no signed links.
+
+### Fixed: a file a scheduled run keeps is given to its user in the chat
+
+A run a schedule fires acts for the schedule's user, whom its record names as `on_behalf_of`;
+it has no `user_id` (agent-runs keeps one so, as does the in-process store). Its file was kept
+in that user's folder and announced on their thread stream, but the AG-UI file route checked
+`user_id` alone and answered the user's own ask with a 404: a weekly report a schedule wrote
+never reached the person it was for. The route now asks whom the run acts for
+(`identity.run_user`, as run listings and the chat's background already do); another user's ask
+is still a 404.
+
+### Fixed: the run store the harness makes for itself leaves no folder behind
+
+With no agent-runs (`RUNS_URL` unset, as with memory off) the harness keeps its runs in process
+(`LocalRuns`), whose checkpoints' segments go to a temporary folder (`trellis-runs-*`). The
+harness never closed the store it made, so the folder stayed on the machine's disk after
+`Harness.aclose()` until the process exited. The harness now closes it with its other clients;
+a store given to it (`Harness(runs=...)`) is still the caller's to close.
+
 ### Changed: Kimi Code 2.8.1 (was 2.6.2)
 
 The tested range of `kimi` is now `>=2.8.1,<2.9` (`compat.BINARIES`); 2.6.x and 2.8.0 are

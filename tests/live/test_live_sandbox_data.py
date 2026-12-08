@@ -4,7 +4,10 @@ with pandas, openpyxl, matplotlib and statsmodels; ``SANDBOX_DATA_IMAGE`` names 
 reads whole — through ``ReAct(backend=sandbox())`` and through ``sandbox().tools()`` on other
 adapters — and writes an Excel workbook and a PNG chart from; a module the image lacks is said,
 and cannot be installed without a network; two users' runs at once work in sandboxes of their
-own. Skipped without the daemon or the image."""
+own. With memory off (the runs the harness's own): a run paused for a person leaves its
+container paused and named in its journal, and another worker goes on in it; a run a schedule
+fires works in a container of its own, and its file is its user's. Skipped without the daemon
+or the image."""
 
 from __future__ import annotations
 
@@ -18,15 +21,19 @@ from typing import Any, Final
 
 import httpx
 import pytest
+from fastapi import FastAPI, Request
 
 from tests.support.adapters import BUILDERS
 from tests.support.arm import arm
 from tests.support.chat_model import ScriptedChatModel
-from trellis import Harness, ReAct, Runtime, sandbox, tool
+from tests.support.journals import journal_of
+from trellis import Harness, ReAct, Runtime, Settings, sandbox, tool
 from trellis.contracts import RunEvent, RunEventType, RunStatus
+from trellis.harness.harness import LOCAL_TENANT
+from trellis.harness.runs import LocalRuns
 from trellis.harness.sandbox import DockerSandbox
-from trellis.harness.sandbox.base import TENANT
-from trellis.harness.sandbox.docker import API_VERSION, docker_host
+from trellis.harness.sandbox.base import RUN, TENANT
+from trellis.harness.sandbox.docker import API_VERSION, SNAPSHOT, docker_host
 
 IMAGE: Final = os.environ.get("SANDBOX_DATA_IMAGE") or "trellis-sandbox-data"
 PROVIDER: Final = DockerSandbox(IMAGE)
@@ -34,16 +41,30 @@ ROWS: Final = 50_000
 REGIONS: Final = ("north", "south", "east", "west")
 
 
-def _image_here() -> bool:
-    """Whether the daemon ``DOCKER_HOST`` names answers and has the data image."""
+def _daemon() -> httpx.Client:
+    """A client of the daemon ``DOCKER_HOST`` names, at the API version the provider speaks."""
     host = docker_host()
     socket = host.removeprefix("unix://") if host.startswith("unix://") else None
     base = "http://docker" if socket else f"http://{host.split('://', 1)[-1]}"
+    transport = httpx.HTTPTransport(uds=socket)
+    return httpx.Client(transport=transport, base_url=f"{base}/{API_VERSION}", timeout=10)
+
+
+def _image_here() -> bool:
+    """Whether the daemon ``DOCKER_HOST`` names answers and has the data image."""
     try:
-        with httpx.Client(transport=httpx.HTTPTransport(uds=socket), base_url=base) as client:
-            return client.get(f"/{API_VERSION}/images/{IMAGE}/json", timeout=3).is_success
+        with _daemon() as client:
+            return client.get(f"/images/{IMAGE}/json", timeout=3).is_success
     except httpx.HTTPError:
         return False
+
+
+def _asked(path: str, **params: str) -> Any:
+    """What the daemon answers ``GET path`` (its JSON)."""
+    with _daemon() as client:
+        got = client.get(path, params=params)
+        got.raise_for_status()
+        return got.json()
 
 
 pytestmark = [
@@ -201,3 +222,107 @@ async def test_two_users_runs_at_once_work_in_sandboxes_of_their_own(harness: Ha
     assert sorted(ada.answer[1]) == sorted(bob.answer[1])  # two sandboxes, one per run
     assert sorted(ada.answer[1]) == sorted(f"trellis-{r.run_id}" for r in (ada, bob))
     assert await left() == []
+
+
+# --------------------------------------------------------------------------- memory off
+def _user(request: Request) -> str:
+    return request.headers.get("x-user", "")
+
+
+async def _served(agent: Any, run_id: str, files: dict[str, bytes]) -> None:
+    """Each of ``files`` the run kept, asked for as the chat UI asks: its user (``ada``) is
+    given it, another user (``bob``) is not (``404``)."""
+    app = FastAPI()
+    agent.serve_chat(app, path="/agui", identity=_user)
+    transport = httpx.ASGITransport(app=app)
+    async with httpx.AsyncClient(transport=transport, base_url="http://ui") as client:
+        for name, data in files.items():
+            url = f"/agui/runs/{run_id}/files/{name}"
+            mine = await client.get(url, headers={"x-user": "ada"})
+            assert mine.status_code == 200 and mine.content == data, (name, mine.status_code)
+            theirs = await client.get(url, headers={"x-user": "bob"})
+            assert theirs.status_code == 404, (name, theirs.text)
+
+
+async def test_memory_off_a_paused_runs_container_waits_and_another_worker_goes_on_in_it(
+    tmp_path: Path,
+) -> None:
+    """Memory off, so the runs are the harness's own (``LocalRuns``: its journal's segments in a
+    folder of this machine). A run writes in its container and pauses for a person: its journal
+    names the container and the snapshot taken of it, and the container waits paused. A second
+    harness on the same store (another worker of this process) resumes the run: the same
+    container, with what the first attempt wrote, goes on; the files both attempts left in
+    ``outputs/`` are the user's, served to them alone; neither the container nor its snapshot
+    is left."""
+    config = Settings(files_url=(tmp_path / "files").as_uri())
+    runs = LocalRuns(payload_root=tmp_path / "runs")
+    first = "mkdir -p outputs && echo one > outputs/before.txt && echo kept > state.txt"
+    then = "cat state.txt && echo two > outputs/after.txt"
+
+    async def work(input: str, agent: Runtime) -> Any:
+        await agent.tools.call("sandbox_exec", command=first)
+        await agent.ask("Go on?")
+        return await agent.tools.call("sandbox_exec", command=then)
+
+    try:
+        async with Harness(config=config, memory=False, runs=runs) as h:
+            agent = arm(h.wrap(work, id="pauser"), [sandbox(PROVIDER).tools()])
+            waiting = await agent.run("Work, then ask me.", user="ada", thread="t")
+        assert waiting.status is RunStatus.PAUSED and waiting.interrupt is not None, waiting
+        name = f"trellis-{waiting.run_id}"
+        ref = (await journal_of(runs, await runs.get(waiting.run_id, tenant=LOCAL_TENANT))).sandbox
+        assert ref is not None and (ref["provider"], ref["id"]) == ("docker", name), ref
+        assert ref["snapshot"] and ref["labels"][TENANT] == LOCAL_TENANT, ref
+        assert any(p.is_file() for p in (tmp_path / "runs").rglob("*"))  # the journal, kept here
+        assert _asked(f"/containers/{name}/json")["State"]["Paused"] is True
+        snapshots = {"filters": json.dumps({"label": [f"{SNAPSHOT}={name}"]})}
+        assert len(_asked("/images/json", **snapshots)) == 1
+        async with Harness(config=config, memory=False, runs=runs) as h:  # another worker
+            agent = arm(h.wrap(work, id="pauser"), [sandbox(PROVIDER).tools()])
+            interrupt = waiting.interrupt.interrupt_id
+            done = await agent.resume(interrupt, "answer", answer="yes", reviewer="ada")
+            assert done.status is RunStatus.SUCCESS, done.error
+            assert done.answer["stdout"] == "kept\n", done.answer
+            await _served(agent, done.run_id, {"before.txt": b"one\n", "after.txt": b"two\n"})
+    finally:
+        await runs.aclose()
+    assert await PROVIDER.labelled({RUN: waiting.run_id}) == []
+    assert _asked("/images/json", **snapshots) == []
+
+
+async def test_memory_off_a_fired_run_works_in_a_container_of_its_own_and_its_file_is_its_users(
+    tmp_path: Path,
+) -> None:
+    """Memory off: a schedule the user set in chat fires (into the harness's own run store, which
+    a worker of this process claims); the fired run works in a container of its own, and the
+    file it leaves in ``outputs/`` is kept for the user the schedule acts for, served to them
+    alone; no container is left."""
+    config = Settings(files_url=(tmp_path / "files").as_uri())
+    chats: list[str] = []
+    working: list[list[str]] = []
+    export = "mkdir -p outputs && printf 'sku,qty\\nA-1,3\\n' > outputs/stock.csv"
+
+    async def desk(input: str, agent: Runtime) -> Any:
+        chats.append(input)
+        if len(chats) == 1:
+            await agent.tools.call("schedule_task", task="export the stock", when="0 9 * * *")
+            return "I will export it every day at 9:00."
+        ran = await agent.tools.call("sandbox_exec", command=f"{export} && cat outputs/stock.csv")
+        working.append([ref.id for ref in await PROVIDER.labelled({RUN: agent.run_id})])
+        return ran
+
+    async with Harness(config=config, memory=False) as h:
+        agent = arm(h.wrap(desk, id="desk"), [sandbox(PROVIDER).tools()])
+        said = await agent.run("Export the stock every morning.", user="ada", thread="chat")
+        assert said.status is RunStatus.SUCCESS, said.error
+        runs = h.runs
+        assert isinstance(runs, LocalRuns)
+        [schedule] = runs._schedules.values()
+        fired = await runs.schedules.fire(schedule.schedule_id)
+        assert await h.worker([agent]).run_once() is True
+        record = await runs.get(fired.run_id)
+        assert record is not None and record.status is RunStatus.SUCCESS, record
+        assert (record.on_behalf_of, record.thread_id) == ("ada", "chat"), record
+        await _served(agent, fired.run_id, {"stock.csv": b"sku,qty\nA-1,3\n"})
+    assert working == [[f"trellis-{fired.run_id}"]]
+    assert await PROVIDER.labelled({RUN: fired.run_id}) == []

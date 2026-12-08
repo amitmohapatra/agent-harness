@@ -8,12 +8,17 @@
   a later run of the same user, in another process, is told of it and reads it back;
 * a run's sandbox on a real Docker daemon: a file written and a command run in a container of
   the run's own, labelled with it while it works and deleted at its end (in process:
-  tests/integration/test_sandbox*.py and the matrix F73).
+  tests/integration/test_sandbox*.py and the matrix F73);
+* a run paused for a person with its Docker container: the journal agent-runs keeps names the
+  container and its snapshot, the container waits paused, and another worker's resume goes on
+  in it; the files of both attempts are the user's, and neither is left at the end (memory off,
+  the runs are the harness's own: tests/live/test_live_sandbox_data.py).
 """
 
 from __future__ import annotations
 
 import json
+import subprocess
 from pathlib import Path
 from typing import Any
 
@@ -22,13 +27,15 @@ import pytest
 from fastapi import FastAPI
 
 from tests.features.conftest import harness
-from tests.features.kit import armed, big_report
+from tests.features.kit import armed, big_report, record
 from tests.features.test_surf import Served, identity
+from tests.support.journals import journal_of
 from trellis import Runtime, sandbox
 from trellis.contracts import RunEventType, RunStatus
 from trellis.harness.journal import content_key
 from trellis.harness.sandbox import DockerSandbox
 from trellis.harness.sandbox.base import RUN
+from trellis.harness.sandbox.docker import SNAPSHOT
 from trellis.harness.tools.convert import text_of
 
 pytestmark = pytest.mark.timeout(300)
@@ -161,3 +168,59 @@ async def test_a_runs_commands_run_in_a_container_of_its_own_deleted_at_its_end(
     assert json.loads(result.answer)["stdout"].strip() == "10", result.answer
     assert [len(found) for found in while_running] == [1], while_running
     assert await provider.labelled({RUN: result.run_id}) == []
+
+
+def docker(*args: str) -> str:
+    """What the ``docker`` command prints (this machine's daemon, as the provider's)."""
+    done = subprocess.run(["docker", *args], capture_output=True, text=True, check=True)
+    return done.stdout.strip()
+
+
+@pytest.mark.plan("FS", "F73", "APR")
+async def test_a_paused_runs_container_is_named_in_its_journal_and_another_worker_goes_on_in_it(
+    tmp_path: Path, uid: str
+) -> None:
+    """A real Docker daemon: a run writes in a container of its own and pauses for a person.
+    agent-runs keeps its journal, which names the container and the snapshot taken of it, and
+    the container waits paused. Another worker resumes the run: the same container, with what
+    the first attempt wrote, goes on; the files both attempts left in ``outputs/`` are the
+    user's, and neither the container nor its snapshot is left."""
+    store, user, agent_id = tmp_path / "files", f"pia-{uid}", f"pauser-{uid}"
+    provider = DockerSandbox()
+    box = sandbox(provider)
+    first = f"mkdir -p outputs && echo one > outputs/before.txt && echo kept-{uid} > state.txt"
+
+    async def work(input: Any, agent: Runtime) -> str:
+        await agent.tools.use(box.tools())
+        await agent.tools.call("sandbox_exec", command=first)
+        await agent.ask("Go on?")
+        ran = await agent.tools.call(
+            "sandbox_exec", command="cat state.txt && echo two > outputs/after.txt"
+        )
+        return text_of(ran)
+
+    async with harness(files_url=str(store)) as h:
+        waiting = await h.wrap(work, id=agent_id).run("Work, then ask.", user=user, thread="t")
+    assert waiting.status is RunStatus.PAUSED and waiting.interrupt is not None, waiting
+    kept = await record(waiting.run_id)
+    assert kept.status is RunStatus.PAUSED and kept.checkpoint is not None, kept
+    async with harness() as h:
+        ref = (await journal_of(h.runs, kept)).sandbox
+    assert ref is not None and ref["provider"] == "docker" and ref["snapshot"], ref
+    assert ref["labels"][RUN] == waiting.run_id, ref
+    assert [r.id for r in await provider.labelled({RUN: waiting.run_id})] == [ref["id"]]
+    assert docker("inspect", "-f", "{{.State.Paused}}", ref["id"]) == "true"
+    snapshots = ["images", "-q", "--filter", f"label={SNAPSHOT}={ref['id']}"]
+    assert docker(*snapshots) != ""
+    async with harness(files_url=str(store)) as h:  # another worker
+        done = await h.wrap(work, id=agent_id).resume(
+            waiting.interrupt.interrupt_id, "answer", answer="yes", reviewer=user
+        )
+    assert done.status is RunStatus.SUCCESS, done
+    assert json.loads(done.answer)["stdout"].strip() == f"kept-{uid}", done.answer
+    files = {p.name: p for p in store.rglob("*") if p.is_file() and not p.name.startswith(".")}
+    assert sorted(files) == ["after.txt", "before.txt"], files
+    assert all(user in str(p) for p in files.values()), files
+    assert files["before.txt"].read_text() == "one\n" and files["after.txt"].read_text() == "two\n"
+    assert await provider.labelled({RUN: waiting.run_id}) == []
+    assert docker(*snapshots) == ""

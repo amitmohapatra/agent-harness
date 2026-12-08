@@ -454,13 +454,7 @@ def ReAct(
         cache=cache,
         name="react",
     )
-    _declared(
-        graph,
-        backend=files_backend,
-        outside=outside,
-        helper_only=not native,
-        kept=not asked,
-    )
+    _declared(graph, backend=files_backend, outside=outside, helper_only=not native, kept=not asked)
     if tasks is not None:
         tasks.compiled(_compiled(graph))
     # where its summarization starts: its own tools are counted in what a request holds, so

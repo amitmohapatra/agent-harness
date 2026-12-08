@@ -88,7 +88,7 @@ from trellis.harness.conversation import Mode
 from trellis.harness.files import StoredFile, scope
 from trellis.harness.frontend import FRONTEND_TOOL, Frontend
 from trellis.harness.history import from_client
-from trellis.harness.identity import IDENTITY_HEADER, IdentityRefused, trusted_user
+from trellis.harness.identity import IDENTITY_HEADER, IdentityRefused, run_user, trusted_user
 from trellis.harness.identity import Identity as RunIdentity
 from trellis.harness.result import Result
 from trellis.harness.runlog import event_log
@@ -418,13 +418,15 @@ class _Surface:
         return Response(data, media_type=ref.mime_type or "application/octet-stream")
 
     async def file(self, request: Request, run_id: str, name: str) -> Response:
-        """A file the run kept (``Runtime.save_file``), for the run's own user only: its path is
-        rebuilt from the run's record (``files.scope``), so no other user's is reachable."""
+        """A file the run kept (``Runtime.save_file``), for the run's own user only — whom it
+        acts for (``identity.run_user``: a scheduled run's is its ``on_behalf_of``), the user
+        it kept the file for: its path is rebuilt from the run's record (``files.scope``), so
+        no other user's is reachable."""
         user = await self.user(request)
         agent = self.agent
         tenant = await agent.harness._tenant()
         record = await agent.harness.runs.get(run_id, tenant=tenant)
-        if record is None or record.agent_id != agent.id or record.user_id != user:
+        if record is None or record.agent_id != agent.id or run_user(record) != user:
             raise HTTPException(404, f"no run {run_id}")
         who = RunIdentity.of(record)
         folder = scope(who.tenant, who.user, who.conversation, run_id)

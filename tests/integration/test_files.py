@@ -43,6 +43,19 @@ class SigningMemory(MemoryFileSystem):
 fsspec.register_implementation("signedmem", SigningMemory, clobber=True)
 
 
+class KeylessMemory(MemoryFileSystem):
+    """A cloud store whose credentials cannot sign a link: as ``gcsfs`` answers with a token
+    but no private key (a GKE or Compute Engine workload identity; anonymous)."""
+
+    protocol = ("keylessmem",)
+
+    def sign(self, path: str, expiration: int = 100, **kwargs: Any) -> str:
+        raise AttributeError("you need a private key to sign credentials")
+
+
+fsspec.register_implementation("keylessmem", KeylessMemory, clobber=True)
+
+
 def kept_files(root: Path) -> list[Path]:
     """The ``sales.csv`` files kept below ``root`` (a test's look at the local store)."""
     return list(root.rglob("sales.csv"))
@@ -137,6 +150,27 @@ async def test_a_store_that_signs_links_is_a_short_lived_redirect() -> None:
     assert served.status_code == 307
     assert served.headers["location"].startswith("https://storage.example/")
     assert SigningMemory.signed[-1][1] == 300  # a link signed for 5 minutes
+
+
+async def test_a_store_whose_credentials_cannot_sign_streams_the_file(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    """A cloud store the deployment's credentials cannot sign links for (a token with no
+    private key) still gives the run's user the file: its bytes, streamed — said once."""
+    bucket = f"keylessmem://bucket-{uuid.uuid4().hex}/trellis"
+    harness = Harness(config=Settings(files_url=bucket))
+    app = FastAPI()
+    harness.wrap(report, id="files").serve_chat(app, identity=user_of)
+    async with httpx.AsyncClient(
+        transport=httpx.ASGITransport(app=app), base_url="http://agui", headers={"x-user": "u1"}
+    ) as client:
+        run_id, _ = await ran(client)
+        served = [await client.get(f"{PATH}/runs/{run_id}/files/sales.csv") for _ in range(2)]
+    await harness.aclose()
+    assert [s.status_code for s in served] == [200, 200], served[0].text
+    assert served[0].content == b"region,total\nnorth,43\n", served[0].content
+    said = [r for r in caplog.records if "no signed links" in r.getMessage()]
+    assert len(said) == 1, said
 
 
 async def test_a_kept_files_record_names_the_runs_last_20_tool_calls(tmp_path: Path) -> None:

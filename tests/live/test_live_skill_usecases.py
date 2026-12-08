@@ -17,6 +17,8 @@ image is skipped, saying which."""
 
 from __future__ import annotations
 
+import asyncio
+import json
 import os
 import re
 import shutil
@@ -24,7 +26,7 @@ import subprocess
 from collections.abc import Callable, Iterator
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Any, Final
+from typing import TYPE_CHECKING, Any, Final
 
 import httpx
 import pytest
@@ -40,7 +42,12 @@ from trellis import Harness, ReAct, Settings, deep_agent, sandbox
 from trellis import skills as sk
 from trellis.harness import sandbox as sandbox_module
 from trellis.harness.agui.sse import decode
+from trellis.harness.harness import LOCAL_TENANT
+from trellis.harness.sandbox.base import TENANT
 from trellis.harness.sandbox.local import LocalFolders
+
+if TYPE_CHECKING:
+    from claude_agent_sdk.types import SandboxSettings
 
 pytestmark = [pytest.mark.live, pytest.mark.timeout(600)]
 
@@ -62,6 +69,7 @@ KINDS: Final = {
     "keywords.json": "application/json",
     "summary.md": "text/markdown",
     "report.pdf": "application/pdf",
+    "report.xlsx": "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
 }
 
 
@@ -78,7 +86,8 @@ def _missing(python: str = "python3") -> list[str]:
 
 MISSING: Final = _missing()
 needs_libs = pytest.mark.skipif(
-    bool(MISSING), reason=f"python3 here lacks {MISSING} (pip install scikit-learn nltk matplotlib)"
+    bool(MISSING),
+    reason=f"python3 here lacks {MISSING} (pip install scikit-learn nltk matplotlib openpyxl)",
 )
 
 
@@ -139,8 +148,17 @@ def texts(value: Any) -> Iterator[str]:
 
 
 def chat_said(model: ScriptedChatModel) -> str:
-    """What the commands answered, as the model read them last."""
-    return "\n".join(str(m.content) for m in model.seen[-1] if isinstance(m, ToolMessage))
+    """What the commands answered, as the model read them last: a structured answer
+    (``sandbox_exec``'s exit code, stdout and stderr, as JSON) as the text it holds."""
+    return "\n".join(_answer(m.content) for m in model.seen[-1] if isinstance(m, ToolMessage))
+
+
+def _answer(content: Any) -> str:
+    try:
+        value = json.loads(str(content))
+    except ValueError:
+        return str(content)
+    return "\n".join(texts(value)) if isinstance(value, dict) else str(content)
 
 
 # --------------------------------------------------------------------------- serving
@@ -189,6 +207,8 @@ async def chatted(agent: Any, plan: Plan, said: Callable[[], str]) -> Chat:
                 assert got.headers["content-type"].startswith(kind), (value, got.headers)
                 shown = "inline" if kind.startswith("image/") else "attachment"
                 assert got.headers["content-disposition"].startswith(shown), got.headers
+                theirs = await client.get(value["url"], headers={"x-user": "u2"})
+                assert theirs.status_code == 404, (value, theirs.status_code)
                 chat.files[value["file"]] = got.content
     return chat
 
@@ -200,12 +220,22 @@ async def posted(client: httpx.AsyncClient, payload: dict[str, Any]) -> list[dic
     return [event for _, event in decode(response.text)]
 
 
+#: How to reach each sandbox provider the test's runs used (:func:`place`), anew: none may hold
+#: a sandbox of the tenant's once the runs are over.
+USED: Final[list[Callable[[], Any]]] = []
+
+
 @pytest.fixture
 def untouched() -> Iterator[None]:
-    """This machine's own ``/outputs`` and ``/skills`` as they were: a run's are its own."""
+    """This machine's own ``/outputs`` and ``/skills`` as they were: a run's are its own; and
+    no sandbox of the runs left in the place they ran."""
     before = {p: os.path.lexists(p) for p in ("/outputs", "/skills")}
+    USED.clear()
     yield
     assert {p: os.path.lexists(p) for p in before} == before
+    for provider in USED:
+        left = asyncio.run(provider().labelled({TENANT: LOCAL_TENANT}))
+        assert left == [], left
 
 
 def harness(tmp: Path) -> Harness:
@@ -228,7 +258,9 @@ def _isolation(tmp: Path) -> Any:
     from tests.support.isolation import root_helper
     from trellis.harness.sandbox.isolation import HostSandbox
 
-    return sandbox(HostSandbox(root=str(tmp / "iso"), helper=root_helper()))
+    helper = root_helper()
+    USED.append(lambda: HostSandbox(root=str(tmp / "iso"), helper=helper))
+    return sandbox(HostSandbox(root=str(tmp / "iso"), helper=helper))
 
 
 def _docker() -> Any:
@@ -237,6 +269,7 @@ def _docker() -> Any:
 
     if not _image_here():
         pytest.skip(f"no Docker daemon, or it has no {IMAGE} image (tests/live/sandbox-data)")
+    USED.append(lambda: DockerSandbox(IMAGE))
     return sandbox(DockerSandbox(IMAGE))
 
 
@@ -247,6 +280,7 @@ def place(where: str, tmp: Path, monkeypatch: pytest.MonkeyPatch) -> Any:
         if MISSING:
             pytest.skip(f"python3 here lacks {MISSING}")
         shell = sandbox(LocalFolders(tmp / "runs"))
+        USED.append(lambda: LocalFolders(tmp / "runs"))
         monkeypatch.setitem(sandbox_module._DEFAULT, "default", shell)
         return None
     if where == "isolation":
@@ -301,6 +335,31 @@ async def test_a_deep_agent_does_the_data_work_its_skills_describe(
     async with harness(tmp_path) as h:
         given = deep_agent(box, skills=sk.directory(usecase_folder(tmp_path)))
         agent = h.wrap(create_deep_agent(model=model, **given), id=f"deep-{where}")
+        chat = await chatted(agent, plan, lambda: chat_said(model))
+    judged(chat)
+
+
+async def test_a_create_agent_graph_with_the_harnesss_middleware_does_the_data_work(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, untouched: None
+) -> None:
+    """LangChain's ``create_agent`` with the harness's middleware (``middleware(skills=)``):
+    ``load_skill`` names the skill's folder, ``sandbox_exec`` — the shell the harness offers
+    a graph with none of its own (``docs/sandbox.md``: a sandbox of yours is a Deep Agent's or
+    ``ReAct``'s backend, above) — runs its script there."""
+    from langchain.agents import create_agent
+
+    from trellis import middleware
+
+    place("shell", tmp_path, monkeypatch)
+    plan = Plan(
+        load=lambda name, _: ("load_skill", {"name": name}),
+        run=lambda command, _: ("sandbox_exec", {"command": command}),
+    )
+    model = PlannedChat(turns=[], plan=plan)
+    async with harness(tmp_path) as h:
+        skills = sk.directory(usecase_folder(tmp_path))
+        graph = create_agent(model, tools=[], middleware=middleware(skills=skills))
+        agent = h.wrap(graph, id="graph-shell")
         chat = await chatted(agent, plan, lambda: chat_said(model))
     judged(chat)
 
@@ -435,18 +494,22 @@ async def test_kimi_does_the_data_work_its_skills_describe(
 
 # --------------------------------------------------------------------------- Claude Code
 @needs_libs
+@pytest.mark.parametrize("own_sandbox", [False, True], ids=["sandbox-off", "sandbox-on"])
 async def test_claude_code_does_the_data_work_its_skills_describe(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, untouched: None
+    own_sandbox: bool, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, untouched: None
 ) -> None:
     """Claude Code itself (the CLI the SDK bundles, against a stand-in endpoint: no model, no
     key): its ``Skill`` tool loads a skill of the harness's plugin and gives its base folder;
-    its ``Bash`` runs the script there, in its own working folder."""
+    its ``Bash`` runs the script there, in its own working folder — and in its own OS sandbox
+    when that is on (:data:`CLAUDE_SANDBOX`)."""
     from claude_agent_sdk import ClaudeAgentOptions
 
     from tests.support.claude_endpoint import CLAUDE_BIN, MODEL, ClaudeEndpoint, isolated
 
     if CLAUDE_BIN is None:
         pytest.skip("the Claude Agent SDK's bundled CLI is not installed")
+    if own_sandbox and not (shutil.which("bwrap") and shutil.which("socat")):
+        pytest.skip("Claude Code's sandbox needs bubblewrap and socat here")
     plan = Plan(
         load=lambda name, _: ("Skill", {"skill": f"trellis:{name}"}),
         run=lambda command, _: ("Bash", {"command": command}),
@@ -475,8 +538,160 @@ async def test_claude_code_does_the_data_work_its_skills_describe(
             model=MODEL, system_prompt="Do the data work the skills describe.", max_turns=20,
             cwd=cwd, env=endpoint.env(tmp_path / "config"), cli_path=CLAUDE_BIN,
             plugins=[sk.claude(sk.directory(usecase_folder(tmp_path)))],
+            sandbox=CLAUDE_SANDBOX if own_sandbox else None,
         )  # fmt: skip
         async with harness(tmp_path) as h:
             agent = h.wrap(target, id="claude-skills")
             chat = await chatted(agent, plan, lambda: "\n".join(said))
     judged(chat)
+
+
+#: Claude Code's own sandbox, keeping every command in it (the harness adds that Claude Code
+#: refuses to start where it cannot run one: ``failIfUnavailable``).
+CLAUDE_SANDBOX: Final[SandboxSettings] = {"enabled": True, "allowUnsandboxedCommands": False}
+
+
+@pytest.mark.parametrize("own_sandbox", [False, True], ids=["sandbox-off", "sandbox-on"])
+async def test_claude_codes_own_sandbox_keeps_its_commands_writes_in_its_folder(
+    own_sandbox: bool, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Claude Code with its own OS sandbox on (bubblewrap here): a command's write outside its
+    working folder fails, even one that asks to run unsandboxed (``dangerouslyDisableSandbox``,
+    which ``allowUnsandboxedCommands: False`` turns down); a write in it works. With the
+    sandbox off the same writes land, so the check sees the sandbox, not the command. Reads
+    are not what it confines: another folder's file is read either way."""
+    from claude_agent_sdk import ClaudeAgentOptions
+
+    from tests.support.claude_endpoint import (
+        CLAUDE_BIN,
+        MODEL,
+        ClaudeEndpoint,
+        isolated,
+        results_of,
+    )
+
+    if CLAUDE_BIN is None:
+        pytest.skip("the Claude Agent SDK's bundled CLI is not installed")
+    if own_sandbox and not (shutil.which("bwrap") and shutil.which("socat")):
+        pytest.skip("Claude Code's sandbox needs bubblewrap and socat here")
+    outside = tmp_path / "elsewhere"
+    outside.mkdir()
+    (outside / "note.txt").write_text("another folder's note\n")
+    calls = [
+        {"command": f"echo out > {outside}/plain.txt; echo plain=$?"},
+        {"command": f"echo out > {outside}/asked.txt; echo asked=$?", "dangerouslyDisableSandbox": True},
+        {"command": "echo in > inside.txt && cat inside.txt"},
+        {"command": f"cat {outside}/note.txt"},
+    ]  # fmt: skip
+    said: list[str] = []
+
+    class Escaping(ClaudeEndpoint):
+        def reply(self, body: dict[str, Any]) -> dict[str, Any]:
+            done = results_of(body)
+            said[:] = done
+            if not body.get("tools"):
+                return {"type": "text", "text": "Files"}
+            if len(done) < len(calls):
+                n = len(done)
+                return {"type": "tool_use", "id": f"toolu_{n}", "name": "Bash", "input": calls[n]}
+            return {"type": "text", "text": "Done."}
+
+    with isolated(monkeypatch, tmp_path), Escaping() as endpoint:
+        cwd = tmp_path / "work"
+        cwd.mkdir()
+        target = ClaudeAgentOptions(
+            model=MODEL, system_prompt="Write the files.", max_turns=10, cwd=cwd,
+            env=endpoint.env(tmp_path / "config"), cli_path=CLAUDE_BIN,
+            sandbox=CLAUDE_SANDBOX if own_sandbox else None,
+        )  # fmt: skip
+        async with harness(tmp_path) as h:
+            agent = h.wrap(target, id="claude-own-sandbox")
+            app = FastAPI()
+            agent.serve_chat(app, path=PATH, identity=user_of)
+            async with httpx.AsyncClient(
+                transport=httpx.ASGITransport(app=app), base_url="http://ui",
+                headers={"x-user": "u1"}, timeout=300,
+            ) as client:  # fmt: skip
+                asked = {"id": "m1", "role": "user", "content": "Write the files."}
+                events = await posted(client, {"threadId": "t1", "messages": [asked]})
+                for _ in range(8):
+                    outcome = events[-1].get("outcome") or {}
+                    if outcome.get("type") != "interrupt":
+                        break
+                    answer = {"interruptId": outcome["interrupts"][0]["id"], "decision": "approve"}
+                    events += await posted(client, {"threadId": "t1", "resume": [answer]})
+    assert events[-1]["type"] == "RUN_FINISHED", (events[-1], said)
+    bash = [
+        e for e in events if e.get("type") == "TOOL_CALL_START" and e.get("toolCallName") == "Bash"
+    ]
+    assert len(bash) == len(calls), (bash, said)
+    assert (cwd / "inside.txt").read_text() == "in\n", said
+    landed = sorted(p.name for p in outside.iterdir() if p.name != "note.txt")
+    assert landed == ([] if own_sandbox else ["asked.txt", "plain.txt"]), (landed, said)
+    # what it confines is writes (and the network): a read of another folder is not refused
+    # by it; a deployment that must keep reads apart runs the harness in a container per tenant
+    assert "another folder's note" in said[3], said
+
+
+# --------------------------------------------------------------------------- a cloud store
+#: Where a GCS emulator answers (``fsouza/fake-gcs-server``), for the cloud store's case: never
+#: a real bucket.
+EMULATOR: Final = os.environ.get("STORAGE_EMULATOR_HOST", "")
+
+
+def _emulated_bucket() -> str:
+    """A bucket of its own in the emulator, as ``gs://<bucket>/files``."""
+    if not EMULATOR.startswith(("http://127.0.0.1:", "http://localhost:")):
+        pytest.skip("no GCS emulator on this machine (STORAGE_EMULATOR_HOST=http://127.0.0.1:...)")
+    gcsfs = pytest.importorskip("gcsfs")
+    bucket = f"trellis-{os.urandom(4).hex()}"
+    gcsfs.GCSFileSystem(token="anon").mkdir(bucket)
+    return f"gs://{bucket}/files"
+
+
+def _local(*roots: Path) -> set[str]:
+    """Every path under ``roots`` (this machine's temporary, data and home folders)."""
+    return {str(p) for root in roots if root.exists() for p in root.rglob("*")}
+
+
+@pytest.mark.parametrize("where", ["shell", "isolation"])
+async def test_a_cloud_stores_files_reach_the_user_and_this_machine_keeps_none(
+    where: str, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, untouched: None
+) -> None:
+    """``TRELLIS_FILES_URL=gs://...`` (an emulator): the charts, table, workbook and PDF the
+    skills' scripts write are in the bucket, each fetched by its ``url`` (streamed: the
+    emulator's anonymous credentials sign no link), and the machine's temporary, data and
+    home folders hold nothing of the runs once they end."""
+    import tempfile
+
+    url = _emulated_bucket()
+    roots = [tmp_path / n for n in ("tmp", "data", "home")]
+    for root, name in zip(roots, ("TMPDIR", "XDG_DATA_HOME", "HOME"), strict=True):
+        root.mkdir()
+        monkeypatch.setenv(name, str(root))
+    monkeypatch.setattr(tempfile, "tempdir", None)
+    monkeypatch.setenv("NO_PROXY", "127.0.0.1,localhost")
+    monkeypatch.setenv("NO_GCE_CHECK", "True")  # no metadata server asked for credentials
+    box = place(where, tmp_path, monkeypatch)
+    plan = Plan(
+        load=lambda name, _: ("load_skill", {"name": name}),
+        run=lambda command, _: ("execute", {"command": command}),
+    )
+    model = PlannedChat(turns=[], plan=plan)
+    skills = sk.directory(usecase_folder(tmp_path))
+    before = _local(*roots)
+    async with Harness(config=Settings(host_execution="allow", files_url=url), memory=False) as h:
+        target = ReAct(
+            "Do the data work.", model, skills=skills, **({"backend": box} if box else {})
+        )
+        chat = await chatted(h.wrap(target, id=f"gcs-{where}"), plan, lambda: chat_said(model))
+        kept = {Path(p).name for p in h.files.fs.find(h.files.root)}
+    judged(chat)
+    given = {n for _, (_, names) in SKILLS.items() for n in names}
+    assert given <= kept, kept
+    left = sorted(_local(*roots) - before)
+    if where == "isolation":  # every command ran in the run's workspace, gone with it
+        assert left == [], left
+    else:  # the shell is this machine's: a script's own temporary folders are its own
+        ours = [p for p in left if Path(p).name.startswith("trellis") or Path(p).name in given]
+        assert ours == [], ours
