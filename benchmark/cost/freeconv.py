@@ -2815,11 +2815,10 @@ async def stage_agent(
         built = cx.target_of(
             given.model, "memory" if cell.memory else "thread", None, max_steps, adapter=kind,
             wire=wire, tools=tools, bound=await cx.bound_of(h, kind), skilled=skilled,
-            skills=folder, system=SYSTEM, variant=cell.variant,
+            skills=folder, system=SYSTEM, variant=cell.variant, stand_in=given.adapt is not None,
         )  # fmt: skip
     target, options = built[0], dict(built[1])
-    if given.adapt is not None:
-        target = given.adapt(target)
+    target = cx.adapted(target, given.adapt, given.model, kind)
     if cell.without():
         options["without"] = {*options.get("without", ()), *cell.without()}
     agent = h.wrap(target, id=agent_id, hooks=[trace], run_timeout=run_seconds, **options)

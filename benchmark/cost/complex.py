@@ -4551,6 +4551,7 @@ def target_of(
     skilled: bool = False,
     skills: Any = None,
     system: str = r.SYSTEM,
+    stand_in: bool = False,
 ) -> tuple[Any, dict[str, Any]]:
     """The agent under test, built as each framework's team builds it, with the retail tools
     declared for the harness to run (``TOOLS_ATTRIBUTE``): ``react`` — ``ReAct`` as built;
@@ -4577,7 +4578,9 @@ def target_of(
     ``skilled``: the agent is built as one given skills is (a Deep Agent with the route) though
     given none (a set's case with no skill); given ``skills``, it is. ``system``: the agent's
     instructions
-    (the retail suite's unless another benchmark gives its own: ``benchmark.locomo``)."""
+    (the retail suite's unless another benchmark gives its own: ``benchmark.locomo``).
+    ``stand_in``: a ``claude`` target on the scripted model is built only for a caller that puts
+    a scripted Claude CLI in the real one's place (:func:`adapted`); otherwise it is refused."""
     from trellis import skills as sk
     from trellis.harness.adapters.base import TOOLS_ATTRIBUTE
 
@@ -4728,13 +4731,15 @@ def target_of(
     if kind == "claude":
         from claude_agent_sdk import ClaudeAgentOptions
 
-        if not isinstance(model, str):  # the real CLI would call a real model with what it finds
+        scripted = not isinstance(model, str)
+        if scripted and not stand_in:  # the real CLI would call a real model with what it finds
             raise SystemExit(NO_SCRIPTED_CLAUDE)
         # no filesystem settings (the SDK's isolation mode): by default the CLI loads the
         # CLAUDE.md of the directory it runs in, which is this checkout
         limit = reply_limit(model)  # none known: Claude Code keeps its own
         options = ClaudeAgentOptions(
-            model=str(model), system_prompt=system, max_turns=max_steps,  # a model call a turn
+            # the scripted CLI is given no model: it plays its own script
+            model=None if scripted else str(model), system_prompt=system, max_turns=max_steps,
             setting_sources=[], cwd=str(work_folder("claude")),
             env={CLAUDE_OUTPUT_ENV: str(limit)} if limit else {},
             plugins=[sk.claude(skills)] if skills is not None else [],
@@ -4744,6 +4749,17 @@ def target_of(
     if kind == "kimi":
         return kimi_target(model, tools, max_steps=max_steps, system=system, skills=skills), {}
     raise SystemExit(f"no adapter {kind!r}: one of {', '.join(ADAPTERS)}")
+
+
+def adapted(target: Any, adapt: Callable[[Any], Any] | None, model: Any, kind: str) -> Any:
+    """``target`` changed by ``adapt`` before it is wrapped (a scripted CLI put in the real
+    one's place): a ``claude`` target on the scripted model with no CLI of its own put in is
+    refused, so the real Claude Code CLI never starts on a scripted run."""
+    if adapt is not None:
+        target = adapt(target)
+    if kind == "claude" and not isinstance(model, str) and not getattr(target, "cli_path", None):
+        raise SystemExit(NO_SCRIPTED_CLAUDE)
+    return target
 
 
 def work_folder(kind: str) -> Path | None:
@@ -5060,10 +5076,9 @@ async def run_case(
     target, options = target_of(
         model, history, case.window or window, max_steps, adapter=kind, wire=wire,
         tools=(*base_tools, *case.tools), bound=bound, variant=variant, skills=skills,
-        system=system,
+        system=system, stand_in=adapt is not None,
     )  # fmt: skip
-    if adapt is not None:
-        target = adapt(target)
+    target = adapted(target, adapt, model, kind)
     if without:
         options = {**options, "without": {*options.get("without", ()), *without}}
     if framework_options:  # the framework's own (an OpenAI Agents session, one per chat)

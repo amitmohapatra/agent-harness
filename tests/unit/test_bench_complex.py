@@ -470,6 +470,29 @@ async def test_claudes_turn_limit_reaches_the_turns_record_as_steps(
         cx.target_of(object(), "thread", None, 6, adapter="claude")
 
 
+def test_a_scripted_claude_target_is_built_only_with_the_scripted_cli_put_in(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """freeconv's scripted Claude cells: the Claude arm on the scripted model is built for a
+    caller that puts the scripted CLI in the real one's place, and refused once built if
+    nothing was put in, so the real CLI never starts on a scripted run."""
+    from benchmark.cost import freeconv as fc
+
+    monkeypatch.setenv("CLAUDE_RUN_ROOT", str(tmp_path / "claude"))
+    scripted = object()
+    options, _ = cx.target_of(scripted, "thread", None, 6, adapter="claude", stand_in=True)
+    assert options.model is None  # the scripted CLI plays its script: it is told no model
+    with pytest.raises(SystemExit, match="no Claude Code CLI"):
+        cx.adapted(options, None, scripted, "claude")
+    with pytest.raises(SystemExit, match="no Claude Code CLI"):  # an adapt that puts none in
+        cx.adapted(options, lambda target: target, scripted, "claude")
+    adapt = fc.fake_claude(tmp_path / "keyed.json", tmp_path / "sessions")
+    assert cx.adapted(options, adapt, scripted, "claude").cli_path == FAKE_CLAUDE_CLI
+    named, _ = cx.target_of("m", "thread", None, 6, adapter="claude")
+    assert named.model == "m"
+    assert cx.adapted(named, None, "m", "claude") is named  # a named model: the CLI it finds
+
+
 async def test_a_framework_that_says_its_reply_was_cut_reaches_the_turns_record_as_output(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:

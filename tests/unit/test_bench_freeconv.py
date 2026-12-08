@@ -239,6 +239,33 @@ def test_each_cells_verdicts_are_the_same_run_alone_and_side_by_side(tmp_path: P
     assert [p["exit"] for p in report["processes"]] == [0, 0]
 
 
+@pytest.mark.timeout(600)
+def test_a_scripted_claude_cell_plays_its_turns_on_the_scripted_cli(tmp_path: Path) -> None:
+    """The scripted Claude cell runs on the repo's scripted Claude CLI (no real CLI, no model):
+    it is not refused for want of a model's name, every chat turn has a verdict and none fails,
+    and the scripted CLI noted what it was started with."""
+    import os
+    import subprocess
+    import sys
+
+    env = {
+        k: v
+        for k, v in os.environ.items()
+        if not k.startswith(("LLM_", "MEMORY_", "ANTHROPIC_", "OPENAI_", "RUNS_URL"))
+    }
+    env["TMPDIR"] = str(tmp_path)
+    out, private = tmp_path / "out", tmp_path / "private"
+    argv = [sys.executable, "-m", "benchmark.cost.freeconv", "--scripted", "--chat-only",
+            "--memory", "off", "--adapters", "claude", "--parallel", "1",
+            "--root", str(tmp_path / "root"), "--private", str(private), "--out", str(out)]  # fmt: skip
+    subprocess.run(argv, env=env, check=True, capture_output=True, timeout=540)
+    report = json.loads(out.with_suffix(".json").read_text())
+    assert [p["exit"] for p in report["processes"]] == [0]
+    verdicts = _verdicts(out)
+    assert verdicts and all(v is not False for v in verdicts.values()), verdicts
+    assert list(private.glob("*/sessions/record.json"))  # the scripted CLI ran
+
+
 def test_each_cell_gets_its_own_job_on_the_proxy_and_its_share_of_the_cap() -> None:
     assert fc.job_url("http://127.0.0.1:18999/x/v1", "fc-03") == "http://127.0.0.1:18999/fc-03/v1"
     assert fc.job_of("http://127.0.0.1:18999/fc-pre/v1") == "fc-pre"
