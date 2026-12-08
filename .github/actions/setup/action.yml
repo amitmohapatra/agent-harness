@@ -10,7 +10,9 @@ inputs:
     description: "'true' sets up Node 22 (the Mermaid check, Kimi Code)"
     default: "false"
   kimi:
-    description: "'true' also installs Kimi Code and ripgrep (the tests and the matrix run them)"
+    description: >-
+      'true' also installs Kimi Code, ripgrep, and bubblewrap and socat (Claude Code's
+      sandbox): the tests and the matrix run them
     default: "false"
 runs:
   using: composite
@@ -63,9 +65,12 @@ runs:
       if: inputs.kimi == 'true'
       shell: bash
       # and ripgrep, which Kimi's Glob runs: the image has none, and Kimi downloads it from
-      # its CDN on the first Glob, which fails when the download does
+      # its CDN on the first Glob, which fails when the download does; and bubblewrap and
+      # socat, Claude Code's sandbox (tests/contract/test_claude_reads.py): without socat the
+      # bundled CLI refuses a sandboxed turn ("Sandbox required but unavailable")
       run: |
-        sudo apt-get update -q && sudo apt-get install -y -q ripgrep && rg --version
+        sudo apt-get update -q && sudo apt-get install -y -q ripgrep bubblewrap socat
+        rg --version && bwrap --version && command -v socat
         [ -x ~/.kimi-code-npm/bin/kimi ] || npm install -g --prefix ~/.kimi-code-npm @moonshot-ai/kimi-code@2.8.1
         echo "$HOME/.kimi-code-npm/bin" >> "$GITHUB_PATH"
         ~/.kimi-code-npm/bin/kimi --version
