@@ -37,6 +37,15 @@ own tools. `skills.claude(src)` is typed as the SDK's `SdkPluginConfig`, so it g
 `ClaudeAgentOptions(plugins=)` without a cast. The benchmark (`benchmark/cost`), the examples,
 the tests and every page give skills this way.
 
+### Fixed: a host service that is not root holds its maker, so what a dead process left is reaped
+
+A `HostSandbox` with a root helper (`helper=("sudo", "-n")`) made the folders above its root
+that were not there (`/var/lib/trellis` for the default `/var/lib/trellis/workspaces`) as
+root's alone (0700): the service, as its own uid, could not reach its maker's file under the
+root, held none (said in the log), and so no workspace it made was ever proven orphaned. The
+layer now makes each folder above the root that is not there 0711, as the root is; a folder
+that was there keeps its mode.
+
 ### Changed: the shell the harness gives an agent runs through its isolation layer, or the agent is refused
 
 The shell an agent with none of its own gets by default (`ReAct`'s and a Deep Agent's

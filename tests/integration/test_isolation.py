@@ -909,6 +909,23 @@ async def test_a_process_holds_one_maker_and_a_forked_one_its_own(
     assert (await layer.maker()) not in ("", second)
 
 
+async def test_a_service_that_is_not_root_holds_a_maker_under_a_root_whose_folders_it_made(
+    helper: tuple[str, ...], root: str
+) -> None:
+    """The layer makes its root and every folder above it that is not there, each 0711: the
+    service, as its own uid, reaches its maker's file under them (a service that is not root
+    held none: the folders above the root were root's alone). A folder that was there keeps
+    its mode."""
+    assert as_root(helper, "mkdir", "-p", "-m", "755", root).returncode == 0
+    layer = HostSandbox(f"{root}/made/here", helper=helper)
+    assert MAKER.fullmatch(await layer.maker())
+    assert [os.stat(p).st_mode & 0o7777 for p in (root, f"{root}/made", f"{root}/made/here")] == [
+        0o755,
+        0o711,
+        0o711,
+    ]
+
+
 @pytest.mark.parametrize("kept", ["nothing", "another file"])
 async def test_a_maker_that_cannot_be_held_is_never_named(
     layer: HostSandbox,

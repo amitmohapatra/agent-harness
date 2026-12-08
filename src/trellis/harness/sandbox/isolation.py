@@ -132,18 +132,30 @@ PRINTED_LIMITS: Final = (
 )
 
 # ----------------------------------------------------------------------------- the scripts
+#: Makes the root ``$1`` where it is not there, and each folder above it that is not there
+#: either, every folder it makes 0711: a service that is not root opens its maker's file under
+#: the root (:data:`MAKERS_FOLDER`) by the path, as its own uid. Made by ``mkdir -p`` under the
+#: scripts' ``umask 077``, a folder above the root was root's alone (0700) and no maker was held.
+#: A folder that was there keeps its mode.
+_ROOT = (
+    'mkroot() { [ -d "$1" ] || { mkroot "$(dirname -- "$1")" '
+    '&& { mkdir -- "$1" 2>/dev/null && chmod 711 -- "$1"; [ -d "$1" ]; }; }; }\n'
+)
 #: The trial a layer runs once before it says it can isolate here (``R w uid`` then a staged
 #: command: :meth:`Isolation.staged`): a throwaway workspace ``w`` made under the root ``R``
 #: as the first command's is, the command run in it as every command runs, and ``w`` removed.
-TRIAL: Final = r"""R=$1 w=$2 u=$3; shift 3
+TRIAL: Final = (
+    _ROOT
+    + r"""R=$1 w=$2 u=$3; shift 3
 umask 077
-mkdir -p "$R" && chmod 711 "$R" && rm -rf "$w" && mkdir -p "$w/.tmp" \
+mkroot "$R" && chmod 711 "$R" && rm -rf "$w" && mkdir -p "$w/.tmp" \
   && chown -R "$u:$u" "$w" && chmod 700 "$w" "$w/.tmp" \
   || { rm -rf "$w"; echo "no workspace can be made under $R" >&2; exit 70; }
 "$@"; s=$?
 rm -rf "$w"
 exit $s
 """
+)
 #: What the trial runs as the run's uid: exit 0 only as uid ``$1`` (read from ``/proc``, with
 #: no tool of the machine's).
 TRIAL_COMMAND: Final = (
@@ -188,14 +200,16 @@ _OLD = r"""old() {
 #: run's uid is the first free one in it, the workspace is made empty, the run's uid's; its
 #: maker (``maker``: the process's that asked, ``""`` for none) recorded.
 OPEN: Final = (
-    _KILLALL
+    _ROOT
+    + _KILLALL
     + _CLAIM
     + _OLD
     + r"""set -u
 R=$1 t=$2 n=$3 labels=$4 base=$5 per=$6 most=$7 maker=$8
 reg=$R/.trellis
 umask 077
-mkdir -p "$reg/ws" "$reg/uids" "$reg/blocks" "$reg/tenants" "$reg/stage" "$reg/pids" \
+mkroot "$R" \
+  && mkdir -p "$reg/ws" "$reg/uids" "$reg/blocks" "$reg/tenants" "$reg/stage" "$reg/pids" \
   && chmod 711 "$R" && chmod 700 "$reg" \
   || { echo "the workspace was not made: no registry under $R" >&2; exit 70; }
 old && exit 0
@@ -269,11 +283,14 @@ done
 """
 #: The folder of a service uid's maker files (``R uid``): ``<root>/.makers/<uid>``, that uid's
 #: own (0700), under the root's (0711).
-MAKERS_FOLDER: Final = r"""R=$1 u=$2
+MAKERS_FOLDER: Final = (
+    _ROOT
+    + r"""R=$1 u=$2
 umask 077
-mkdir -p "$R/.makers/$u" && chmod 711 "$R" "$R/.makers" \
+mkroot "$R" && mkdir -p "$R/.makers/$u" && chmod 711 "$R" "$R/.makers" \
   && chown "$u" "$R/.makers/$u" && chmod 700 "$R/.makers/$u"
 """
+)
 #: The workspaces named (``R name...``) whose maker is proven dead, released as :data:`RELEASE`
 #: does (what their uid still runs killed: a service killed leaves its commands running), each
 #: printed. Proven: the maker's file is there (``<root>/.makers/<uid>/<id>``) and its lock is
