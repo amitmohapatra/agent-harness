@@ -149,11 +149,44 @@ read or change them.
   letters, digits, single hyphens, at most 64) — any other is skipped; a file path that climbs
   out of its skill is never listed. Scripts run only where the engine runs commands (its
   sandbox).
+* **Scripts and references run where its commands do.** A skill's `scripts/`, `references/` and
+  data files are its files: `load_skill(name, path)` reads one, and a script runs in the shell
+  the run's commands run in, reading the files beside it:
+  - the harness's sandbox (`ReAct`'s shell, `ReAct(backend=sandbox())`, a Deep Agent built with
+    `deep_agent()` or `deep_agent(sandbox())`, `sandbox_exec` of a graph or a plain OpenAI
+    `Agent`): each skill the model read (`load_skill`, Deep Agents' `read_file` of one of its
+    files), or a command names by its folder, is written there at `/skills/<name>/`, each file
+    whole (a model reads at most 256 KiB of one; a script reads all of it), once per attempt,
+    before the command runs. That is the path Deep Agents' listing names, and `load_skill` adds
+    `For a command, these files are in /skills/<name>/.` where the run's commands run there. On a
+    folder of this machine with no isolation (`sandbox.local`) the path is the run's hidden
+    `.skills/`, read in the command's text as `/outputs` is ([sandbox.md](sandbox.md)); the
+    isolation layer binds it, Docker writes it at that path;
+  - Claude Code and Kimi Code: their own skills folder on this machine, the path their `Skill`
+    tool gives, each file whole there too. A sandboxed Kimi (`kimi(sandbox=sandbox())`) runs its commands in the run's
+    sandbox: a skill a command names by that path is written there first, at that path, where
+    the sandbox does not see this machine's folder (a container);
+  - the OpenAI SDK's `SandboxAgent`: the SDK's own `load_skill` copies the skill into its
+    sandbox, at the path it answers with.
+
+  Each file is written as its bytes: a binary file (an image, a font, a spreadsheet template a
+  script reads) arrives as it is in the skill's folder, line ends too. A source that holds such
+  files serves them with `read_bytes(name, version, path, scope)` (the folder source and the
+  gateway's do); one without it gives its `read_file` text. A file that starts with a `#!` line
+  is made runnable where it is written, so `scripts/run.sh` runs by its path as in the skill's
+  own folder (a source keeps no file modes). What a model reads of a file (`load_skill(name,
+  path)`) stays its text.
 
 **Example.** [`examples/05_features/skill_sources.py`](../examples/05_features/skill_sources.py): a
 folder and a store of the team's own, combined, given to the harness, read by `ReAct` and by a
-function. Tests: `tests/unit/test_skills.py`, `tests/integration/test_skills.py` and
-`tests/integration/test_skills_given_once.py`.
+function. Tests: `tests/unit/test_skills.py`, `tests/integration/test_skills.py`,
+`tests/integration/test_skills_given_once.py` and, for scripts and references in each
+framework's shell, `tests/integration/test_skill_files_in_sandbox.py` (in Docker:
+`tests/live/test_live_skill_files.py`). Skills laid out as Claude's are (references in folders
+of their own, examples, templates, a helper package, a shell entry point, a binary asset) whose
+scripts fit a regression and k-means clusters (scikit-learn), draw charts (matplotlib) and count
+keywords (nltk), run by every framework on the shell, the isolation layer and Docker, their
+charts fetched over AG-UI: `tests/live/test_live_skill_usecases.py`.
 
 ## Learned skills
 

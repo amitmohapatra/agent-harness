@@ -230,6 +230,9 @@ class Keeps:
     def code(self, target: Any, options: Mapping[str, Any]) -> Code:
         return "own"  # Claude Code's shell, an ACP agent's (Kimi Code's): theirs, as they are
 
+    def boxed(self, target: Any) -> bool:
+        return False  # a shell of the framework's own runs where the framework runs it
+
     def give_shell(self, target: Any, shell: Callable[[], Any], says: str) -> bool | None:
         return None  # no shell of the framework's own for the harness to turn on
 
@@ -384,6 +387,13 @@ class Adapter(Protocol):
     def code(self, target: Any, options: Mapping[str, Any]) -> Code:
         """What runs code in ``target`` run with ``options`` (:data:`Code`): the harness gives
         an agent with none its own code tool (``sandbox.code_for``)."""
+        ...
+
+    def boxed(self, target: Any) -> bool:
+        """Whether ``target``'s own shell runs in a sandbox of the harness's (``sandbox()``
+        given as the framework takes one: a Deep Agents backend, ``ReAct(backend=sandbox())``),
+        which holds what the harness writes there for its commands (the skills the run read:
+        ``sandbox.holds_skills``)."""
         ...
 
     def give_shell(self, target: Any, shell: Callable[[], Any], says: str) -> bool | None:

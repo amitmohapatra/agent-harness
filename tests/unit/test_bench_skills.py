@@ -10,7 +10,7 @@ import math
 import re
 from datetime import UTC, datetime
 from pathlib import Path
-from typing import Any
+from typing import Any, Final
 
 import pytest
 
@@ -413,6 +413,69 @@ async def test_an_adapter_with_no_slot_loads_it_with_the_harness_tools(offline: 
         row = await b.run_case(case, model, "t", adapter=adapter)
         assert row["passed"], (adapter, row["problems"])
         assert ["supplier-lead-time", "rules.md"] in row["read"][0], adapter
+
+
+#: The adapters whose model the suite scripts here, each as its team builds it: ReAct as built
+#: and given a backend (``variant="deep"``), LangGraph, a graph binding its own tools, Deep Agents.
+SCRIPTED: Final = (
+    ("react", "main"), ("react", "deep"), ("langgraph", "main"), ("graph", "main"),
+    ("deepagents", "main"),
+)  # fmt: skip
+
+
+def _script_turns(case_id: str, read_by_path: bool, shell: str) -> tuple[str, list[Any], str]:
+    """The skill a scripted model reads for ``case_id``, its calls (the skill read by its path
+    where Deep Agents' own mechanism lists it, else with ``load_skill``; the script run by the
+    folder it was told) and what the script prints."""
+    from tests.support.skill_files import SKILL
+
+    def read(name: str, *paths: str) -> list[Any]:
+        if read_by_path:
+            return [("read_file", {"file_path": f"{SKILL}/{p}"}) for p in ("SKILL.md", *paths)]
+        return [("load_skill", {"name": name}), *(
+            ("load_skill", {"name": name, "path": p}) for p in paths
+        )]  # fmt: skip
+
+    if case_id == "follow-script":
+        code = b.lot_code("SKU-00964")
+        run = (shell, {"command": f"python3 {SKILL}/scripts/lot_code.py SKU-00964"})
+        turns = [*read("lot-code", "references/label.md"), run, f"LABEL|SKU-00964|{code}"]
+        return "lot-code", turns, f"code={code}"
+    sku = "SKU-01517"
+    w = r.world()
+    category, units = w.skus[sku].category, sum(w.on_hand(sku, g) for g in r.REGIONS)
+    looked = [("sku_details", {"sku": sku}), ("stock_level", {"sku": sku})]
+    run = (shell, {"command": f"python3 {SKILL}/scripts/pallets.py {category} {units}"})
+    turns = [*read("pallet-plan"), looked, run, f"PALLETS {sku} {b.pallets(sku)}"]
+    return "pallet-plan", turns, f"pallets={b.pallets(sku)}"
+
+
+@pytest.mark.host_execution
+@pytest.mark.usefixtures("offline")
+@pytest.mark.parametrize("case_id", ["follow-script", "tools-script"])
+@pytest.mark.parametrize(("adapter", "variant"), SCRIPTED)
+async def test_a_skills_script_runs_by_the_folder_the_model_was_told(
+    adapter: str, variant: str, case_id: str, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """``follow-script``: the figure only the skill's script gives — run by the folder the
+    model was told (``load_skill``'s answer, Deep Agents' listing), reading the data file
+    beside it — and the line only its reference states; ``tools-script``: two tools' figures
+    the skill's script turns into the answer. In the shell the harness gives each agent by
+    itself (its working folder on this machine, as the suite runs)."""
+    from tests.support.skill_files import ToldChatModel
+    from trellis.harness import sandbox
+    from trellis.harness.sandbox.local import LocalFolders
+
+    monkeypatch.setitem(sandbox._DEFAULT, "default", sandbox.sandbox(LocalFolders(tmp_path)))
+    case = next(c for c in b.cases() if c.id == case_id)
+    # Deep Agents' own ``execute`` where the agent is built on it, else the harness's
+    shell = "execute" if adapter in ("react", "deepagents") else "sandbox_exec"
+    skill, turns, printed = _script_turns(case_id, adapter == "deepagents", shell)
+    model = ToldChatModel(turns=turns, spends=(1000, 50), skill=skill)
+    row = await b.run_case(case, model, "t", adapter=adapter, variant=variant)
+    assert row["passed"], (adapter, variant, row["problems"])
+    ran = [str(m.content) for m in model.seen[-1] if getattr(m, "type", "") == "tool"][-1]
+    assert printed in ran, ran
 
 
 async def test_a_change_the_skill_asks_for_waits_for_its_approval_and_an_edit_meanwhile_is_not_read(

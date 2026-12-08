@@ -90,6 +90,7 @@ async def test_a_file_is_kept_in_its_runs_scope_announced_and_streamed_to_its_us
         "size": 22,
         "content_type": "text/csv",
         "source": "export_table",
+        "url": f"{PATH}/runs/{run_id}/files/sales.csv",
     }
     record = await harness.runs.get(run_id, tenant="default")
     assert record is not None and record.output["size"] == 22

@@ -249,6 +249,17 @@ class LangGraphAdapter(Keeps):
         found = {_code_of(t) for t in graph_tools(target)}
         return "default" if "default" in found else ("own" if "own" in found else "none")
 
+    def boxed(self, target: Any) -> bool:
+        """Whether the graph's Deep Agents ``execute`` runs on the run's sandbox: its backend
+        (or a composite's default, where commands run) the sandbox's
+        (``sandbox.backend.SandboxBackend``, marked ``trellis_sandbox``; read with no import)."""
+        backends = (_execute_backend(t) for t in graph_tools(target))
+        return any(
+            getattr(getattr(b, "default", b), "trellis_sandbox", False)
+            for b in backends
+            if b is not None
+        )
+
     def give_skills(self, target: Any, given: Any) -> Any | None:
         """A graph with Deep Agents' own skills mechanism reading the calling run's skills
         (built with ``deep_agent()``: its skills middleware lists :data:`~.skills.SKILLS_ROOT`,

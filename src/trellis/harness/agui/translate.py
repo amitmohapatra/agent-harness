@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import json
 from typing import Any, Final
+from urllib.parse import quote
 
 from trellis.contracts.runs import RunEvent, RunEventType, RunOutcome
 from trellis.harness.agui.events import (
@@ -20,6 +21,7 @@ from trellis.harness.agui.events import (
     Outcome,
     OutcomeType,
 )
+from trellis.harness.files import EVENT as FILE_EVENT
 from trellis.harness.frontend import FRONTEND_TOOL
 from trellis.harness.tools.bridge import PAUSED
 
@@ -47,9 +49,11 @@ _TOOL_EVENTS: Final = frozenset(
 )
 
 
-def translate(event: RunEvent) -> AGUIEvent | None:
+def translate(event: RunEvent, *, files: str | None = None) -> AGUIEvent | None:
     """The AG-UI event for a harness event; None for events the transport does not carry
-    (the harness's own ``INTERRUPT``, which the finish event folds in)."""
+    (the harness's own ``INTERRUPT``, which the finish event folds in). ``files``: the path the
+    chat surface is mounted at; a ``file`` event then says where the file is fetched
+    (``url``)."""
     base: dict[str, Any] = {
         "timestamp": int(event.timestamp.timestamp() * 1000),
         "thread_id": event.thread_id,
@@ -67,7 +71,21 @@ def translate(event: RunEvent) -> AGUIEvent | None:
     if kind.value not in AGUIEventType.__members__:
         return None
     fields: dict[str, Any] = {"type": AGUIEventType(kind.value), **base, **_members(event)}
+    if files is not None and fields.get("name") == FILE_EVENT:
+        fields["value"] = _fetched_at(files, event.run_id, fields["value"])
     return AGUIEvent(**fields)
+
+
+def file_url(files: str, run_id: str, name: str) -> str:
+    """Where the surface mounted at ``files`` serves the file ``name`` run ``run_id`` kept."""
+    return f"{files}/runs/{quote(run_id, safe='')}/files/{quote(name, safe='')}"
+
+
+def _fetched_at(files: str, run_id: str, value: dict[str, Any]) -> dict[str, Any]:
+    """A ``file`` event's value with the link its file is fetched at, for a client to show it
+    (an image) or offer it to save."""
+    name = value.get("file")
+    return {**value, "url": file_url(files, run_id, name)} if isinstance(name, str) else value
 
 
 def _paused_result(event: RunEvent) -> bool:

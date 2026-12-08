@@ -31,8 +31,9 @@ The contract a provider keeps:
 from __future__ import annotations
 
 import re
+import shlex
 import time
-from collections.abc import Mapping
+from collections.abc import Mapping, Sequence
 from typing import Any, Final, Literal, Protocol, runtime_checkable
 
 from pydantic import (
@@ -56,6 +57,23 @@ OUTPUTS: Final = "outputs"
 #: A command finds the folder here (the provider's: the module's contract), and a file a tool
 #: writes or reads by its path is placed in it (:func:`in_workdir`).
 OUTPUTS_PATH: Final = f"/{OUTPUTS}"
+#: Where the skills a run loaded are in its sandbox, each in a folder of its name, its files as
+#: the skill has them (``SandboxSource.with_skills``): the path Deep Agents' listing names
+#: (``skills.SKILLS_ROOT``), and ``load_skill`` names for a command — a skill's script runs
+#: there. A command finds the folder here (the provider's: the module's contract).
+SKILLS_PATH: Final = "/skills"
+#: The folder of a run's own holding them, where a provider maps :data:`SKILLS_PATH` to one of
+#: its workspace's (a folder on this machine): hidden, never a file the run made for its user.
+SKILLS: Final = ".skills"
+#: How a skill's file that runs by its path alone starts (a script's ``#!`` line): written where
+#: a framework or sandbox holds it, it is made runnable there (:func:`runnable`).
+RUNNABLE: Final = b"#!"
+
+
+def runnable(data: bytes) -> bool:
+    """Whether a skill's file runs by its path alone (:data:`RUNNABLE`): made runnable where it
+    is written, as a script is in the skill's own folder — its source keeps no file modes."""
+    return data.startswith(RUNNABLE)
 
 
 def in_workdir(path: str) -> str:
@@ -227,6 +245,13 @@ class Sandbox(Protocol):
     async def write(self, path: str, data: bytes) -> None:
         """Write a file, its directories made as needed."""
         ...
+
+
+async def made_runnable(box: Sandbox, paths: Sequence[str]) -> None:
+    """``paths`` in ``box`` made runnable (``chmod +x``): a skill's scripts written there that
+    run by their path alone (:func:`runnable`). Nothing is run for none."""
+    if paths:
+        await box.exec("chmod +x " + " ".join(shlex.quote(p) for p in paths))
 
 
 class SandboxProvider(Protocol):

@@ -117,6 +117,9 @@ PROBLEM_CODES: Final = {
     429: "RATE_LIMIT",
 }
 PROBLEM_MEDIA_TYPE: Final = "application/problem+json"
+#: The kept files a browser is given to show where they are (a picture a run drew): any other
+#: is a download.
+SHOWN: Final = frozenset({"image/png", "image/jpeg", "image/gif", "image/webp"})
 #: What the surface tells an app's OpenAPI document about itself.
 TAG: Final = {
     "name": "agui",
@@ -180,7 +183,7 @@ def _refusals(*statuses: int) -> dict[int | str, dict[str, Any]]:
 
 
 def mount(app: FastAPI, agent: Agent, *, path: str, identity: Identity | None) -> None:
-    app.include_router(_router(_Surface(agent, identity), path))
+    app.include_router(_router(_Surface(agent, identity, path), path))
     _describe(app, agent)
 
 
@@ -201,11 +204,13 @@ def _describe(app: FastAPI, agent: Agent) -> None:
 
 
 class _Surface:
-    def __init__(self, agent: Agent, identity: Identity | None) -> None:
+    def __init__(self, agent: Agent, identity: Identity | None, path: str) -> None:
         self.agent = agent
         self.identity = identity
+        #: where the surface is mounted: a ``file`` event's ``url`` is below it
+        self.path = path
         self.hub = Hub()
-        self.threads = Threads(agent)
+        self.threads = Threads(agent, files=path)
         self._tasks: set[asyncio.Task[None]] = set()
         #: the client run ids being started now: taken before the first await, so a client's
         #: retry racing its first try is refused rather than started a second time
@@ -434,9 +439,13 @@ class _Surface:
         if link is not None:
             return RedirectResponse(link, status_code=307)
         kind = StoredFile.kind_of(name)
+        # an image the page shows where it is (``<img src=url>``); any other file is saved,
+        # never opened as a page of this origin (an svg or html file runs scripts)
+        shown = "inline" if kind in SHOWN else "attachment"
         headers = {
             "Content-Length": str(size),
-            "Content-Disposition": f'attachment; filename="{name}"',
+            "Content-Disposition": f'{shown}; filename="{name}"',
+            "X-Content-Type-Options": "nosniff",
         }
         return StreamingResponse(store.chunks(folder, name), media_type=kind, headers=headers)
 
@@ -458,7 +467,7 @@ class _Surface:
 
         async def read() -> AsyncIterator[str]:
             async for entry in entries:
-                translated = translate(entry.event)
+                translated = translate(entry.event, files=self.path)
                 grouped = activity.seen(entry.event)
                 number = number_of(entry.event)  # as the replica that served it numbered it
                 if number <= after:
@@ -491,7 +500,7 @@ class _Surface:
                 # end hooks', a write that failed after the answer) is not on its stream
                 return
             shown = self.agent.hooks.event(event)
-            translated = translate(shown)
+            translated = translate(shown, files=self.path)
             number = number_of(event)  # the same on every replica (``hub.number_of``)
             if translated is not None:
                 ended = ended or event.type is RunEventType.RUN_FINISHED
@@ -654,8 +663,9 @@ def _router(surface: _Surface, path: str) -> APIRouter:
         },
     )
     async def file(request: Request, run_id: str, name: str) -> Response:
-        """A file the run kept for its user, which its `file` event names: a redirect to a
-        short-lived signed link (GCS, S3, Azure), else its bytes. Only the run's own user."""
+        """A file the run kept for its user, at the `url` its `file` event gives: a redirect
+        to a short-lived signed link (GCS, S3, Azure), else its bytes (a PNG, JPEG, GIF or WebP
+        picture shown inline, any other file a download). Only the run's own user."""
         try:
             return await surface.file(request, run_id, name)
         except HTTPException as exc:

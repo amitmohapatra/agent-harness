@@ -29,7 +29,7 @@ import shutil
 import signal
 import tempfile
 import time
-from collections.abc import Mapping
+from collections.abc import Callable, Mapping
 from pathlib import Path
 from typing import Final
 
@@ -37,6 +37,8 @@ from trellis.contracts import ToolError
 from trellis.harness.sandbox.base import (
     OUTPUTS,
     OUTPUTS_PATH,
+    SKILLS,
+    SKILLS_PATH,
     ExecResult,
     SandboxLost,
     SandboxRef,
@@ -56,6 +58,8 @@ LABELS: Final = ".labels"
 #: ``OUTPUTS_PATH`` in a command's text, not the start of another name (``/outputs_v2``,
 #: ``/outputs.old``); :func:`starts_path` says whether it is a path of its own there.
 NAMED_OUTPUTS: Final = re.compile(rf"{re.escape(OUTPUTS_PATH)}(?![\w.-])")
+#: ``SKILLS_PATH`` in a command's text, so (``/skills_old`` is another name).
+NAMED_SKILLS: Final = re.compile(rf"{re.escape(SKILLS_PATH)}(?![\w.-])")
 #: What a path of its own follows in a command or the code it runs: a space, a shell's
 #: operator, an option's ``=``, a call's, list's or object's opening.
 OPENS: Final = frozenset(" \t\n=<>(;|&,[{")
@@ -64,9 +68,9 @@ PREFIXES: Final = "fFrRbBuU"
 
 
 def starts_path(text: str, at: int) -> bool:
-    """Whether the ``OUTPUTS_PATH`` at ``at`` in ``text`` is a path of its own: at the start,
-    after one of :data:`OPENS`, or opening a quoted string that follows one (``ls "/outputs"``,
-    ``open(f'/outputs/a.png')``). Not the end of another path (``/mnt/outputs``,
+    """Whether the ``OUTPUTS_PATH`` (or ``SKILLS_PATH``) at ``at`` in ``text`` is a path of its
+    own: at the start, after one of :data:`OPENS`, or opening a quoted string that follows one
+    (``ls "/outputs"``, ``open(f'/outputs/a.png')``). Not the end of another path (``/mnt/outputs``,
     ``$HOME/outputs``, ``~/outputs``, ``*/outputs``, ``$(pwd)/outputs``), of a closed string
     (``"$PWD"/outputs``) or of one joined to another (``os.getcwd() + '/outputs'``)."""
     if at == 0 or text[at - 1] in OPENS:
@@ -100,18 +104,24 @@ class Folder:
     def placed(self, text: str) -> str:
         """``text`` (a command, a path) with the run's own folders named where they are: its
         kept results (:data:`RESULTS`) in place of ``RESULTS_PATH``, its outputs folder in place
-        of ``OUTPUTS_PATH`` where that is a path of its own (:func:`starts_path`; the folder's
-        own path, should it start so, as it is). Named with ``/`` on every system: a shell
-        reads a ``\\`` as an escape (on Windows, Git for Windows' ``sh``)."""
+        of ``OUTPUTS_PATH`` and the skills it loaded (``SKILLS``) in place of ``SKILLS_PATH``
+        where each is a path of its own (:func:`starts_path`; the folder's own path, should it
+        start so, as it is). Named with ``/`` on every system: a shell reads a ``\\`` as an
+        escape (on Windows, Git for Windows' ``sh``)."""
         home = self.home.as_posix()
 
-        def outputs(found: re.Match[str]) -> str:
-            at = found.start()
-            if text.startswith(home, at) or not starts_path(text, at):
-                return found[0]
-            return f"{home}/{OUTPUTS}"
+        def own(folder: str, given: str) -> Callable[[re.Match[str]], str]:
+            def named(found: re.Match[str]) -> str:
+                at = found.start()
+                if given.startswith(home, at) or not starts_path(given, at):
+                    return found[0]
+                return f"{home}/{folder}"
 
-        return NAMED_OUTPUTS.sub(outputs, text).replace(RESULTS_PATH, f"{home}/{RESULTS}")
+            return named
+
+        outputs = NAMED_OUTPUTS.sub(own(OUTPUTS, text), text)
+        skills = NAMED_SKILLS.sub(own(SKILLS, outputs), outputs)
+        return skills.replace(RESULTS_PATH, f"{home}/{RESULTS}")
 
     async def exec(
         self,

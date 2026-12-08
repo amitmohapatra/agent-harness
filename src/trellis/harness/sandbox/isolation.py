@@ -58,6 +58,8 @@ from trellis.harness.sandbox.base import (
     OUTPUTS,
     OUTPUTS_PATH,
     RUN,
+    SKILLS,
+    SKILLS_PATH,
     TENANT,
     ExecResult,
     SandboxLost,
@@ -224,8 +226,9 @@ KILL_PID: Final = (
 #: Inside the command's own namespaces, as root: the service's paths hidden, the workspace (and
 #: its temporary folder, as /tmp, /var/tmp and /dev/shm) the only writable places — each other
 #: filesystem read-only — the run's aliases bound (each a folder of its workspace, made the
-#: run's when it has none: a workspace made before the alias was), the limits set, then the
-#: command run as the run's uid with no capability and an environment of its own (``env -i``).
+#: run's when it has none: a workspace made before the alias was; one marked ``?`` only while
+#: its folder is there, never made), the limits set, then the command run as the run's uid
+#: with no capability and an environment of its own (``env -i``).
 STAGE: Final = r"""w=$1 u=$2 hide=$3 alias=$4 cpu=$5 cpuhard=$6 mem=$7 nproc=$8 fsize=$9; shift 9
 nofile=$1 cwd=$2; shift 2
 fail() { echo "the command was not started: $1" >&2; exit 126; }
@@ -242,6 +245,7 @@ for d in /tmp /var/tmp /dev/shm; do
   keep="$keep$d "
 done
 for a in $alias; do
+  case $a in "?"*) a=${a#?}; [ -d "${a%%=*}" ] || continue ;; esac
   src=${a%%=*} dst=${a#*=}
   [ -d "$src" ] || { mkdir -p "$src" && chown "$u:$u" "$src" && chmod 700 "$src"; } \
     || fail "$dst has no folder"
@@ -447,7 +451,10 @@ class Isolation:
             "USER": "sandbox",
             **given,
         }
-        aliases = " ".join(f"{src}={dst}" for dst, src in box.aliases.items())
+        aliases = " ".join(
+            [f"{src}={dst}" for dst, src in box.aliases.items()]
+            + [f"?{src}={dst}" for dst, src in box.found.items() if dst not in box.aliases]
+        )
         pid_file = f"{self.registry}/pids/{uuid.uuid4().hex}"
         net = ["--net"] if box.network == "none" else []
         command = [
@@ -508,6 +515,11 @@ class Workspace:
             RESULTS_PATH: f"{home}/.results",
             OUTPUTS_PATH: f"{home}/{OUTPUTS}",
         }
+        #: paths a command finds a folder of the run's at only while it is there: the skills
+        #: the run loaded at theirs (``SKILLS_PATH``), its folder made by the first one written
+        #: (:meth:`write`) — a run given no skill has none, its workspace as it was, and every
+        #: later attempt's workspace of the run finds those an earlier one wrote
+        self.found: dict[str, str] = {SKILLS_PATH: f"{home}/{SKILLS}"}
         #: where a command starts
         self.cwd = home
 
@@ -563,6 +575,10 @@ class Workspace:
         raise ToolError(said, source="tools")
 
     async def write(self, path: str, data: bytes) -> None:
+        """``data`` at ``path``. A file of the run's skills (under ``SKILLS_PATH``) is written in
+        their own folder of the workspace (:attr:`found`), made by the first one."""
+        if _within(self._where(path), SKILLS_PATH):
+            self.aliases.setdefault(SKILLS_PATH, self.found[SKILLS_PATH])
         argv = ["sh", "-c", WRITE, "write", path]
         ran = await self.isolation.launch(self, argv, limits=self.limits, stdin=data)
         if ran.code != 0:

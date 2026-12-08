@@ -30,7 +30,7 @@ this: `a2a(url)(message, tenant=, user=)` works from any code ([blocks/a2a.md](b
 | `GET {path}/threads/{thread_id}/events` | The caller's chat thread on one stream: every run of it, the runs its schedules fire included ([runs.md](runs.md#schedules-users-set-in-chat)), so a scheduled reply shows while the chat is open. On connect it replays the thread's latest 20 runs after `Last-Event-ID` (or `?after=`; ids are `<runId>:<number>`), then follows each run that starts in the thread until the client goes. A scheduled run with nothing to report (`NO_REPORT`) is left out; its pause (a question, an approval) is delivered at once. One poller per process serves every open stream: one listing of the agent's newest runs per tenant per second, nothing while no stream is open. With agent-runs (`RUNS_URL`) a run's events come from its event log, so any replica resumes a stream; in process, a run's reply is said in full from its record when it ends. |
 | `POST {path}/runs/{run_id}/cancel` | Stop the run, whatever it is doing (`agent.cancel`): `200 {"runId", "status": "CANCELLED"}`, and its stream ends with `RUN_FINISHED` and a `cancelled` outcome. Only the run's own user (`404` for anyone else's); `409` once the run ended. |
 | `GET {path}/runs/{run_id}/artifacts/{artifact_id}` | Data the interrupt the run waits on carries by reference (`payload_ref`: a large `ask` table or diff), read from agent-runs. |
-| `GET {path}/runs/{run_id}/files/{name}` | A file the run kept for its user (`Runtime.save_file`; its `file` event names it), from the file store (`TRELLIS_FILES_URL`): a `307` to a link signed for 5 minutes where the store signs (GCS, S3, Azure), else the bytes streamed. Only the run's own user. |
+| `GET {path}/runs/{run_id}/files/{name}` | A file the run kept for its user (`Runtime.save_file`; its `file` event gives this path as its `url`), from the file store (`TRELLIS_FILES_URL`): a `307` to a link signed for 5 minutes where the store signs (GCS, S3, Azure), else the bytes streamed — a PNG, JPEG, GIF or WebP picture `inline` (a page shows it with `<img src=url>`), any other file (an SVG or HTML file runs scripts) an `attachment`, both `nosniff`. Only the run's own user. |
 
 What the agent is asked: the latest `user` message's text (its text parts, when its content is
 a list of AG-UI content parts), or the input's `state` when there is none. Its file parts are
@@ -150,6 +150,19 @@ text and tool-call events carry their message and call ids, `CONTEXT_LOADED` bec
 their name and carry the rest as `value`, `INTERRUPT` and `RUN_ERROR` are folded into the
 finishing event, and an `ERROR`/`REJECTED`/`TIMEOUT` ending is `RUN_ERROR` with the error's
 code and message.
+
+A file the run made for its user (a chart its code drew in `outputs/`, a workbook a query
+saved: [sandbox.md](sandbox.md#files-for-the-user-outputs)) arrives as the `CUSTOM` event
+`file`, whether its commands ran in a sandbox or in the shell the harness gives by itself:
+`value` is `{file, size, content_type, source, url}`, `url` the path below the app the surface
+serves it at (`{path}/runs/{run_id}/files/{name}`, escaped). A client shows a picture where it
+is and offers any other file to save:
+
+```json
+{"type": "CUSTOM", "name": "file", "value": {"file": "forecast.png", "size": 20431,
+ "content_type": "image/png", "source": "execute",
+ "url": "/agui/runs/run_8d62.../files/forecast.png"}}
+```
 
 Identity is read as A2A reads it: by default the trusted `x-trellis-identity` header — JSON
 `{"tenant_id": ..., "user_id": ...}`, set by the deployment's authenticating edge, at most 4096

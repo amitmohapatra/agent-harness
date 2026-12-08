@@ -12,7 +12,7 @@ import pytest
 
 from trellis.contracts import ToolError
 from trellis.harness.sandbox import SandboxLost, SandboxRef, SandboxSpec
-from trellis.harness.sandbox.base import RUN, TENANT
+from trellis.harness.sandbox.base import RUN, SKILLS, SKILLS_PATH, TENANT
 from trellis.harness.sandbox.isolation import READ_MAX_BYTES, RESULTS_PATH
 from trellis.harness.sandbox.local import RESULTS, ROOT, LocalFolders, default_root
 
@@ -134,6 +134,27 @@ async def test_a_command_naming_another_outputs_folder_is_left_as_it_is(
     box = await folders.create(ref())
     assert box.placed(command) == command
     assert box.placed(f"ls {box.home}/outputs") == f"ls {box.home}/outputs"  # its own: once
+
+
+async def test_a_skill_written_at_its_root_path_runs_there_and_is_no_file_of_the_user(
+    folders: LocalFolders,
+) -> None:
+    """A skill the run read is written at ``/skills/<name>/`` (``SKILLS_PATH``), the path Deep
+    Agents' listing and ``load_skill`` name: on a plain host it is the run's hidden ``.skills``
+    folder — a command naming that path runs the script there, and finds the file beside it;
+    another folder called ``skills`` is left as it is."""
+    box = await folders.create(ref())
+    await box.write(f"{SKILLS_PATH}/report/scripts/total.py", b"print(open('../data/n').read())")
+    await box.write(f"{SKILLS_PATH}/report/data/n", b"41")
+    ran = await box.exec(f"cd {SKILLS_PATH}/report/scripts && python3 total.py")
+    assert ran.stdout.strip() == "41", ran.stderr
+    assert (box.home / SKILLS / "report" / "data" / "n").read_bytes() == b"41"
+    assert box.placed("ls /skills /skills_v2 ./skills ~/skills /mnt/skills") == (
+        f"ls {box.home}/{SKILLS} /skills_v2 ./skills ~/skills /mnt/skills"
+    )
+    assert box.placed("ls /outputs/skills /skills/outputs") == (
+        f"ls {box.home}/outputs/skills {box.home}/{SKILLS}/outputs"
+    )
 
 
 def cleared(*names: str) -> list[str]:

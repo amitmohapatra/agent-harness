@@ -58,6 +58,7 @@ import hashlib
 import itertools
 import logging
 import posixpath
+import re
 import shlex
 import shutil
 import socket
@@ -76,6 +77,7 @@ from trellis.harness.sandbox.base import (
     AGENT,
     OUTPUTS,
     RUN,
+    SKILLS_PATH,
     TENANT,
     ExecResult,
     Sandbox,
@@ -88,6 +90,8 @@ from trellis.harness.sandbox.base import (
     audited,
     hint,
     in_workdir,
+    made_runnable,
+    runnable,
 )
 from trellis.harness.sandbox.docker import DockerSandbox, docker_host
 from trellis.harness.sandbox.isolation import (
@@ -309,6 +313,8 @@ class SandboxSource:
         self._reaped: LRU[str, float] = LRU()
         #: the kept results each attempt has written into its sandbox (:meth:`with_results`)
         self._written: weakref.WeakKeyDictionary[Runtime, set[str]] = weakref.WeakKeyDictionary()
+        #: the skills each attempt has written into its sandbox (:meth:`with_skills`)
+        self._skills: weakref.WeakKeyDictionary[Runtime, set[str]] = weakref.WeakKeyDictionary()
         #: each attempt's working directory and the files seen directly in it (:meth:`seen`)
         self._beside: weakref.WeakKeyDictionary[Runtime, tuple[str, set[str]]] = (
             weakref.WeakKeyDictionary()
@@ -427,6 +433,31 @@ class SandboxSource:
             await box.write(path, kept[path].encode())
             written.add(path)
 
+    async def with_skills(self, runtime: Runtime, box: Sandbox, named: str = "") -> None:
+        """The run's skills its model read (:func:`read_skill`: ``load_skill``, Deep Agents'
+        ``read_file`` of one's file) or ``named`` (a command, a path) names in their folder,
+        written into its sandbox at :data:`.base.SKILLS_PATH` ``/<name>/``, each file where the
+        skill has it (``SkillSet.files_of``) — before a command runs or a file is read there, so
+        a skill's script runs by the path Deep Agents' listing and ``load_skill`` name, and
+        finds the files beside it. Each once per attempt; a name the run has no skill of is
+        left (the command says what it finds)."""
+        skills = getattr(runtime.agent, "skills", None)
+        if skills is None:
+            return
+        written = self._skills.setdefault(runtime, set())
+        asked = _SKILLS_READ.get(runtime, set()) | set(NAMED_SKILL.findall(named))
+        pinned = await skills.pinned() if asked - written else {}
+        for name in sorted(n for n in asked - written if n in pinned):
+            try:
+                files = await skills.files_of(name)
+            except ToolError:
+                continue  # its source does not serve it now: said where it was read
+            folder = f"{SKILLS_PATH}/{name}"
+            for path, data in files.items():
+                await box.write(f"{folder}/{path}", data)
+            await made_runnable(box, [f"{folder}/{p}" for p, d in files.items() if runnable(d)])
+            written.add(name)
+
     async def _reaping(self, provider: SandboxProvider, runtime: Runtime) -> None:
         """At most every :data:`REAP_SECONDS` per tenant, in the background: the tenant's
         sandboxes whose runs ended without deleting them, deleted."""
@@ -457,6 +488,7 @@ class SandboxSource:
         box = await self.opened(runtime, changes=True)
         await self.with_results(runtime, box)
         command = str(args["command"])
+        await self.with_skills(runtime, box, command)
         await self.seen(runtime, box)
         result = await audited(box, command, timeout=runtime.remaining())
         why = hint(result.exit_code, result.stderr, self.spec, result.limit)
@@ -537,6 +569,7 @@ class SandboxSource:
         path = str(args["path"])
         box = await self.opened(runtime)
         await self.with_results(runtime, box)
+        await self.with_skills(runtime, box, path)
         data = await box.read(in_workdir(path))
         if len(data) > READ_BYTES:
             raise ToolError(
@@ -691,6 +724,37 @@ def code_of(runtime: Runtime | None) -> SandboxSource | None:
     if runtime is None or not runtime.uses("code"):
         return None
     return getattr(runtime.agent, "code", None)
+
+
+#: A skill's folder named in a command or a path (``SandboxSource.with_skills``): its name.
+NAMED_SKILL: Final = re.compile(rf"{re.escape(SKILLS_PATH)}/([a-z0-9][a-z0-9-]*)")
+#: The skills each attempt's model read (:func:`read_skill`).
+_SKILLS_READ: weakref.WeakKeyDictionary[Runtime, set[str]] = weakref.WeakKeyDictionary()
+
+
+def read_skill(runtime: Runtime | None, name: str) -> None:
+    """Noted: ``runtime``'s model read skill ``name`` (``load_skill``, a framework's read of one
+    of its files) — the run's sandbox holds it for a command from then on
+    (``SandboxSource.with_skills``), whatever the command names."""
+    if runtime is not None:
+        _SKILLS_READ.setdefault(runtime, set()).add(name)
+
+
+def holds_skills(runtime: Runtime | None) -> bool:
+    """Whether ``runtime``'s commands run in a sandbox of the harness's — the one the harness
+    gave its agent (:func:`code_of`), one of its own among its tools or its run's
+    (``sandbox()``), or the one its framework's own shell runs on (``Adapter.boxed``:
+    ``ReAct(backend=sandbox())``) — which holds the skills it read at
+    :data:`.base.SKILLS_PATH` (``SandboxSource.with_skills``): ``load_skill`` names that
+    folder. Not for one whose commands run in a shell of its framework's own."""
+    if runtime is None:
+        return False
+    agent = runtime.agent
+    given = getattr(agent, "code", None)
+    if code_of(runtime) is not None or any(s is not given for s in _sources(agent, runtime.added)):
+        return True
+    boxed = getattr(getattr(agent, "adapter", None), "boxed", None)
+    return bool(boxed is not None and boxed(agent.target))  # its framework's, on ours
 
 
 def gives_exec(runtime: Runtime) -> bool:
@@ -1153,9 +1217,11 @@ __all__ = [
     "delivered",
     "given_code",
     "gives_exec",
+    "holds_skills",
     "isolated_end",
     "isolated_run",
     "offered",
+    "read_skill",
     "reap",
     "sandbox",
 ]

@@ -369,6 +369,23 @@ def test_context_loaded_becomes_a_custom_event() -> None:
     )
 
 
+def test_a_file_event_says_where_its_file_is_fetched_below_the_surface() -> None:
+    """A ``file`` event gives the path the surface serves its file at (``url``), escaped; none
+    where no surface is named, and none for a ``file`` event that names no file (a hook's)."""
+    context = _context()
+    kept = {"name": "file", "file": "q3@v=2.png", "size": 3, "content_type": "image/png"}
+    event = RunEvent.of(context, RunEventType.CUSTOM, 0, data=kept)
+    found = translate(event, files="/chat")
+    assert found is not None and found.name == "file"
+    url = f"/chat/runs/{event.run_id}/files/q3%40v%3D2.png"
+    assert found.value == {"file": "q3@v=2.png", "size": 3, "content_type": "image/png", "url": url}
+    plain = translate(event)
+    assert plain is not None and "url" not in plain.value
+    own = RunEvent.of(context, RunEventType.CUSTOM, 0, data={"name": "file", "file": 7})
+    mine = translate(own, files="/chat")
+    assert mine is not None and mine.value == {"file": 7}
+
+
 def test_tool_events_carry_their_call() -> None:
     context = _context()
     start = translate(RunEvent.tool(context, RunEventType.TOOL_CALL_START, "c1", 0, tool="refund"))

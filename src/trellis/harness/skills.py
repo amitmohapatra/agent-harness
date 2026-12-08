@@ -79,7 +79,8 @@ from trellis.harness.repository import (
     journaled,
 )
 from trellis.harness.runtime import Runtime, current
-from trellis.harness.sandbox import SandboxSource
+from trellis.harness.sandbox import SandboxSource, holds_skills, read_skill
+from trellis.harness.sandbox.base import SKILLS_PATH, runnable
 from trellis.harness.tools.base import FRESHNESS, STATIC, Tool
 
 if TYPE_CHECKING:
@@ -93,7 +94,7 @@ Level = Literal["platform", "tenant", "workspace", "user", "agent"]
 #: The tenant of code that is not wrapped and names none.
 DEFAULT_TENANT: Final = "default"
 #: Where a Deep Agent finds the skills (its ``skills=`` source, a route of its backend).
-SKILLS_ROOT: Final = "/skills/"
+SKILLS_ROOT: Final = f"{SKILLS_PATH}/"
 SKILL_MD: Final = "SKILL.md"
 #: The Claude plugin the skills are a local plugin of (``trellis:<skill>``), and what the
 #: folder a plugin is written in is named with, before the run's own part (or its set's).
@@ -104,6 +105,9 @@ RUN_FOLDER: Final = "trellis-skills-"
 EVENT: Final = "skills"
 UNAVAILABLE: Final = "skills_unavailable"
 #: The tools of an engine with no skills slot (:meth:`SkillSet.tools`).
+#: What ``load_skill`` adds where the run's commands run in the harness's sandbox
+#: (``sandbox.holds_skills``), which holds the skill there for them (``with_skills``).
+IN_SANDBOX: Final = "\n\nFor a command, these files are in {folder}/."
 LIST_SKILLS: Final = "list_skills"
 LOAD_SKILL: Final = "load_skill"
 SKILL_TOOLS: Final = (LIST_SKILLS, LOAD_SKILL)
@@ -227,7 +231,10 @@ class SkillSource(Protocol):
     """Where skills come from. ``load`` and ``read_file`` raise a ``LookupError`` for a name,
     version or file the source does not have (now). Optional: ``async def
     changed_since(scope, cursor: datetime) -> bool`` — whether anything of ``scope`` changed
-    since ``cursor`` (``False`` keeps the last listing)."""
+    since ``cursor`` (``False`` keeps the last listing); ``async def read_bytes(name, version,
+    path, scope) -> bytes`` — a file as its bytes (an image, a font, a model a script reads),
+    for a source that holds files that are not text (without it, ``read_file``'s text is the
+    file)."""
 
     @property
     def label(self) -> str: ...
@@ -622,16 +629,46 @@ class SkillSet:
         return found
 
     async def read_file(self, name: str, path: str, scope: Scope | None = None) -> str:
-        """One file of the pinned version of ``name``, capped at :data:`MAX_FILE`."""
+        """One file of the pinned version of ``name``, capped at :data:`MAX_FILE`: what a
+        model reads of it."""
+        return capped(await self._whole(name, path, scope), MAX_FILE)
+
+    async def _whole(self, name: str, path: str, scope: Scope | None = None) -> str:
+        """One file of the pinned version of ``name``, whole."""
         chosen, given = await self._chosen(name, scope)
         doc = await self.document(name, scope)
         if path not in doc.files:
             raise ToolError(f"skill {name} has no file {path!r}", source="tools")
         try:
-            text = await self._by_label[chosen.source].read_file(name, chosen.version, path, given)
+            return await self._by_label[chosen.source].read_file(name, chosen.version, path, given)
         except Exception as exc:
             raise self._gone(chosen, exc, path) from exc
-        return capped(text, MAX_FILE)
+
+    async def files_of(self, name: str, listed: int | None = None) -> dict[str, bytes]:
+        """Every file of the pinned version of ``name`` by its path in the skill: its
+        :data:`SKILL_MD` (:meth:`full_text`, for an agent that lists ``listed`` characters of
+        a description) and each file it lists, whole and as its bytes (not cut at
+        :data:`MAX_FILE` as a model reads one, nor read as text: a script or its data cut, or
+        an image read as text, would run wrong) — what a framework's folder or sandbox holds of
+        it (Claude's and Kimi's plugin folder, the OpenAI sandbox agent's ``load_skill``, the
+        harness's sandbox: ``SandboxSource.with_skills``)."""
+        files = {SKILL_MD: (await self.full_text(name, listed=listed)).encode()}
+        for path in (await self.document(name)).files:
+            files[path] = await self._bytes(name, path)
+        return files
+
+    async def _bytes(self, name: str, path: str) -> bytes:
+        """One file the pinned version of ``name`` lists, whole, as its bytes: its source's
+        ``read_bytes`` where it has one, else its text."""
+        chosen, given = await self._chosen(name, None)
+        source = self._by_label[chosen.source]
+        read = getattr(source, "read_bytes", None)
+        if read is None:
+            return (await self._whole(name, path)).encode()
+        try:
+            return bytes(await read(name, chosen.version, path, given))
+        except Exception as exc:
+            raise self._gone(chosen, exc, path) from exc
 
     async def full_text(
         self, name: str, scope: Scope | None = None, listed: int | None = None
@@ -850,7 +887,11 @@ def _make_backend_class() -> type:
                 return self.ls(path)
 
         async def aread(self, file_path: str, offset: int = 0, limit: int = 2000) -> Any:
-            files = await self._files(_names_in(file_path) or [], contents=True)
+            names = _names_in(file_path) or []
+            files = await self._files(names, contents=True)
+            for name in names:  # the model's own read: the sandbox holds the skill from now
+                if f"/{name}/{SKILL_MD}" in files:
+                    read_skill(current(), name)
             with self._serving(files):
                 return self.read(file_path, offset, limit)
 
@@ -937,7 +978,7 @@ async def write_plugin(skills: SkillSet, root: Path, listed: int | None = None) 
     await asyncio.to_thread(write_files, root, files)
 
 
-async def plugin_files(skills: SkillSet, listed: int | None = None) -> dict[str, str]:
+async def plugin_files(skills: SkillSet, listed: int | None = None) -> dict[str, bytes]:
     """``skills`` of the run, as its slot lists them (:meth:`SkillSet.in_slot`), as the files
     of a Claude plugin, by path: ``.claude-plugin/plugin.json`` and ``skills/<name>/SKILL.md``
     with its files (for an agent that lists ``listed`` characters of a description, its front
@@ -945,24 +986,25 @@ async def plugin_files(skills: SkillSet, listed: int | None = None) -> dict[str,
     (said as a warning)."""
     pinned = await skills.in_slot()
     manifest = {"name": PLUGIN, "description": "Skills served by Trellis", "version": "1.0.0"}
-    written = {".claude-plugin/plugin.json": json.dumps(manifest)}
+    written = {".claude-plugin/plugin.json": json.dumps(manifest).encode()}
     for name in pinned:
         try:
-            files = {SKILL_MD: await skills.full_text(name, listed=listed)}
-            for path in (await skills.document(name)).files:
-                files[path] = await skills.read_file(name, path)
+            files = await skills.files_of(name, listed=listed)
         except ToolError:
             continue
-        written |= {f"skills/{name}/{path}": text for path, text in files.items()}
+        written |= {f"skills/{name}/{path}": data for path, data in files.items()}
     return written
 
 
-def write_files(root: Path, files: Mapping[str, str]) -> None:
-    """``files``, by path, written under ``root``."""
-    for path, text in files.items():
+def write_files(root: Path, files: Mapping[str, bytes]) -> None:
+    """``files``, by path, written under ``root`` as their bytes; one that runs by its path
+    (:func:`runnable`) made runnable."""
+    for path, data in files.items():
         target = root / path
         target.parent.mkdir(parents=True, exist_ok=True)
-        target.write_text(text, "utf-8")
+        target.write_bytes(data)
+        if runnable(data):
+            target.chmod(target.stat().st_mode | 0o111)
 
 
 async def for_query(plugins: Sequence[Any], *, conversation: bool) -> tuple[list[Any], list[Path]]:
@@ -1046,8 +1088,13 @@ def set_folder(prefix: str, *parts: object) -> Path:
     """The folder, in this process, of a set of skills (``parts``: what it holds and what else
     it is made of): named by them (the same skills, the same path) and by the process, which
     alone makes and removes it."""
-    content = json.dumps(parts, sort_keys=True, default=str)
+    content = json.dumps(parts, sort_keys=True, default=_part)
     return Path(tempfile.gettempdir()) / f"{prefix}{stable_id(os.getpid(), content)}"
+
+
+def _part(value: bytes) -> str:
+    """A file's bytes, as a folder is named by them: their digest (JSON writes no bytes)."""
+    return digest(value)
 
 
 async def hold(root: Path, make: Callable[[Path], None]) -> None:
@@ -1065,7 +1112,7 @@ async def hold(root: Path, make: Callable[[Path], None]) -> None:
         raise
 
 
-def _fresh(root: Path, *, files: Mapping[str, str]) -> None:
+def _fresh(root: Path, *, files: Mapping[str, bytes]) -> None:
     """``files`` written at ``root``, made empty and its owner's alone."""
     shutil.rmtree(root, ignore_errors=True)  # a process of this id's that a crash left
     root.mkdir(mode=0o700)
@@ -1201,12 +1248,18 @@ class SkillTools:
         # as Claude Code names a skill of the harness's plugin (``trellis:<name>``)
         name, path = str(args["name"]).removeprefix(f"{PLUGIN}:"), args.get("path")
         if path:
-            return await skills.read_file(name, str(path))
+            found = await skills.read_file(name, str(path))
+            read_skill(current(), name)
+            return found
         doc = await skills.document(name)
         listed = "".join(f"\n- {f}" for f in doc.files)
         files = f"\n\nFiles ({LOAD_SKILL}(name, path)):{listed}" if listed else ""
         text = await skills.full_text(name)
-        return f"{text}{files}"
+        runtime = current()
+        read_skill(runtime, name)
+        held = listed and holds_skills(runtime)
+        there = IN_SANDBOX.format(folder=f"{SKILLS_ROOT}{name}") if held else ""
+        return f"{text}{files}{there}"
 
 
 def _behind(run: Any) -> SkillTools | None:
@@ -1361,11 +1414,15 @@ class DirectorySource:
         return doc
 
     async def read_file(self, name: str, version: str, path: str, scope: Scope) -> str:
+        data = await self.read_bytes(name, version, path, scope)
+        return data.decode("utf-8", errors="replace")
+
+    async def read_bytes(self, name: str, version: str, path: str, scope: Scope) -> bytes:
         meta, doc = await asyncio.to_thread(self._read, name)
         file = inside(self.root / name, path)
         if meta["version"] != version or file is None or path not in doc.files:
             raise NotFound(f"{name} {version} has no file {path!r} on disk now")
-        return await asyncio.to_thread(file.read_text, "utf-8", "replace")
+        return await asyncio.to_thread(file.read_bytes)
 
     def _list(self, scope: Scope) -> list[SkillInfo]:
         found: list[SkillInfo] = []
@@ -1444,12 +1501,16 @@ class BifrostSource:
         return SkillDoc(found.body, tuple(f.path for f in found.files))
 
     async def read_file(self, name: str, version: str, path: str, scope: Scope) -> str:
+        data = await self.read_bytes(name, version, path, scope)
+        return data.decode("utf-8", errors="replace")
+
+    async def read_bytes(self, name: str, version: str, path: str, scope: Scope) -> bytes:
         admin = self._admin()
         served = [s.version for s in await admin.skills.list(search=name) if s.name == name]
         if served != [version]:
             now = served[0] if served else "none"
             raise NotFound(f"the gateway serves files of version {now} only")
-        return (await admin.skills.read_file(name, path)).decode("utf-8", errors="replace")
+        return await admin.skills.read_file(name, path)
 
 
 def bifrost(admin: Admin | None = None) -> SkillSet:

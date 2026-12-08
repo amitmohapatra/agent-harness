@@ -6,6 +6,7 @@ Claude plugin, ``deep_agent``)."""
 from __future__ import annotations
 
 import asyncio
+import os
 import time
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
@@ -274,7 +275,8 @@ class FakeRepo:
         return SimpleNamespace(body=body, files=[SimpleNamespace(path=p) for p in files])
 
     async def read_file(self, name: str, path: str) -> bytes:
-        return self.held[name]["versions"][self.served[name]][1][path].encode()
+        data = self.held[name]["versions"][self.served[name]][1][path]
+        return data if isinstance(data, bytes) else data.encode()
 
 
 async def test_the_gateways_repository_serves_one_version_and_files_of_it_only() -> None:
@@ -283,7 +285,7 @@ async def test_the_gateways_repository_serves_one_version_and_files_of_it_only()
             "sql-review": {
                 "description": "Reviews SQL.",
                 "versions": {
-                    "1.0.0": ("Old.", {"r.md": "old"}),
+                    "1.0.0": ("Old.", {"r.md": "old", "logo.png": b"\x89PNG\r\n\xff"}),
                     "1.1.0": ("New.", {"r.md": "new"}),
                 },
             },
@@ -301,6 +303,9 @@ async def test_the_gateways_repository_serves_one_version_and_files_of_it_only()
     assert (await src.document("sql-review", ADA)).body == "Old."
     assert await src.read_file("sql-review", "r.md", ADA) == "old"
     [source] = src.sources
+    # a file as its bytes: not read as text where a folder holds it
+    found = await source.read_bytes("sql-review", "1.0.0", "logo.png", ADA)  # type: ignore[attr-defined]
+    assert found == b"\x89PNG\r\n\xff"
     assert (await source.load("sql-review", "1.1.0", ADA)).body == "New."  # any version loads
     repo.served["sql-review"] = "1.1.0"
     with pytest.raises(NotFound, match=r"files of version 1\.1\.0 only"):
@@ -410,6 +415,66 @@ async def test_a_skill_never_lists_a_file_out_of_its_folder_and_claudes_plugin_i
     assert filled is not None and filled.skills == "all"
     [kept, plugin] = filled.plugins
     assert kept == other and plugin == {"type": "local", "path": ""} and plugin.skills is src
+
+
+async def test_claudes_and_kimis_plugin_folder_holds_a_skills_long_file_whole() -> None:
+    """A model reads at most ``MAX_FILE`` characters of a skill's file; the plugin folder
+    Claude's and Kimi's own skill tools read and run from holds it whole, as its script needs
+    its data (``plugin_files``: ``SkillSet.files_of``)."""
+    rows = "".join(f"r{i:07},1\n" for i in range(module.MAX_FILE // 10 + 100))
+    store = SkillStore()
+    store.put("report", "Run scripts/total.py.", files={"data/sales.csv": rows})
+    src = combine(store)
+    read = await src.read_file("report", "data/sales.csv")
+    assert read.startswith(rows[: module.MAX_FILE]) and "[cut: " in read and read != rows
+    files = await module.plugin_files(src, listed=40)
+    assert files["skills/report/data/sales.csv"] == rows.encode()
+    assert files["skills/report/SKILL.md"] == (await src.full_text("report", listed=40)).encode()
+
+
+async def test_a_skills_binary_file_is_written_as_its_bytes_and_its_script_made_runnable(
+    tmp_path: Path,
+) -> None:
+    """A skill's folder holds files that are not text (an image, a font, a model a script
+    reads) and scripts that run by their path alone (a ``#!`` line). Where a framework's
+    folder holds the skill (``plugin_files``, ``write_files``: Claude's and Kimi's), each is
+    its bytes — not read as text, its line ends as they are — and such a script is runnable;
+    what a model reads of a file is its text."""
+    folder = tmp_path / "skills" / "brand"
+    (folder / "assets").mkdir(parents=True)
+    (folder / "scripts").mkdir()
+    (folder / "SKILL.md").write_text("---\nname: brand\ndescription: Our look.\n---\nUse it.\n")
+    logo = b"\x89PNG\r\n\x1a\n" + bytes(range(256))
+    script = b"#!/bin/sh\r\necho on\n"
+    (folder / "assets" / "logo.png").write_bytes(logo)
+    (folder / "scripts" / "run.sh").write_bytes(script)
+    (folder / "notes.md").write_bytes(b"line\r\n")
+    src = skills.directory(tmp_path / "skills")
+    files = await src.files_of("brand")
+    assert files["assets/logo.png"] == logo and files["scripts/run.sh"] == script
+    assert files["notes.md"] == b"line\r\n"
+    assert await src.read_file("brand", "notes.md") == "line\r\n"  # the model's, as text
+    module.write_files(tmp_path / "plugin", await module.plugin_files(src))
+    written = tmp_path / "plugin" / "skills" / "brand"
+    assert (written / "assets" / "logo.png").read_bytes() == logo
+    assert (written / "scripts" / "run.sh").read_bytes() == script
+    if os.name == "posix":  # Windows keeps no such bit: a file runs by its name there
+        assert (written / "scripts" / "run.sh").stat().st_mode & 0o111 == 0o111
+        assert (written / "assets" / "logo.png").stat().st_mode & 0o111 == 0
+
+
+async def test_a_skills_file_its_source_cannot_serve_as_bytes_now_is_said_unreadable() -> None:
+    """A source's ``read_bytes`` failing (its store down) is a ``ToolError`` saying why, as
+    ``read_file``'s is: the skill is not written, the run goes on."""
+
+    class Down(SkillStore):
+        async def read_bytes(self, name: str, version: str, path: str, scope: Any) -> bytes:
+            raise ConnectionError("the store is down")
+
+    store = Down()
+    store.put("report", "Run it.", files={"assets/logo.png": "x"})
+    with pytest.raises(ToolError, match=r"assets/logo\.png of skill report cannot be read"):
+        await combine(store).files_of("report")
 
 
 @pytest.mark.parametrize(

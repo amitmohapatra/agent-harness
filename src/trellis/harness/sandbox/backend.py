@@ -107,6 +107,7 @@ class SandboxBackend(BaseSandbox):
         runtime = _running(self)
         box = await self.source.opened(runtime, changes=True)
         await self.source.with_results(runtime, box)  # the results the run keeps, there too
+        await self.source.with_skills(runtime, box, command)  # and the skills it read
         bounds = [s for s in (timeout, self.call_timeout, runtime.remaining()) if s is not None]
         result = await audited(box, command, timeout=min(bounds))
         why = hint(result.exit_code, result.stderr, self.source.spec, result.limit)
@@ -276,6 +277,7 @@ class CodeBackend(JournalBackend, SandboxBackendProtocol):
         await code.seen(runtime, box)
         if isinstance(box, Folder) and LIBRARY_SHELL:  # the harness's default: the library's
             await code.with_results(runtime, box)  # the results the run keeps, there too
+            await code.with_skills(runtime, box, command)  # and the skills it read
             bounds = [s for s in (timeout, code.call_timeout, runtime.remaining()) if s is not None]
             ran = await _own_shell(box, command, min(bounds))
         else:  # a sandbox given as the default (a test's, a deployment's later), or the run's

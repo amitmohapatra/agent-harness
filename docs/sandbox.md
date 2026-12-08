@@ -342,6 +342,13 @@ the same way.
   or one in a script the model wrote and then runs (`python3 plot.py` whose code names
   `/outputs`), is the machine's own `/outputs`, which every run shares.
 
+`/skills`, named from the root, holds the skills the run's model read, each at
+`/skills/<name>/` as the skill has its files ([skills.md](skills.md)): written by the harness
+before a command or a file read, so a skill's script runs by the path Deep Agents' listing and
+`load_skill` name. Docker writes it at that path; the isolation layer binds it over the run's
+hidden `.skills/`; a local folder with no isolation reads a `/skills` path in the command's text
+as that folder, as it reads `/outputs`. It is never the user's: the kept folder is `outputs/`.
+
 A file that is not the user's is known at once, with the call that wrote it, before the answer
 says it was saved:
 

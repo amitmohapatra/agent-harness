@@ -53,8 +53,10 @@ SEEN: Final = 10_000
 class Threads:
     """The open thread streams of one surface, and the one poller that feeds them."""
 
-    def __init__(self, agent: Agent) -> None:
+    def __init__(self, agent: Agent, *, files: str | None = None) -> None:
         self.agent = agent
+        #: the path its surface is mounted at, where a ``file`` event's file is fetched
+        self.files = files
         #: (tenant, thread) -> the queues of its open streams (``None``: a run gone meanwhile)
         self._open: dict[tuple[str, str], list[asyncio.Queue[RunRecord | None]]] = {}
         self._seen: LRU[str, None] = LRU(SEEN)
@@ -163,7 +165,7 @@ class Threads:
                 cast("AsyncGenerator[RunEventEntry]", logged)
             ) as entries:
                 async for entry in entries:
-                    translated = translate(agent.hooks.event(entry.event))
+                    translated = translate(agent.hooks.event(entry.event), files=self.files)
                     if translated is not None:
                         yield entry.position, translated
             return
@@ -175,7 +177,7 @@ class Threads:
                 async for event in live:
                     if event.type in _TEXT:  # said in full from the record at the end
                         continue
-                    translated = translate(agent.hooks.event(event))
+                    translated = translate(agent.hooks.event(event), files=self.files)
                     if translated is None:
                         continue
                     if _ends(translated):

@@ -316,6 +316,31 @@ async def test_the_outputs_folder_named_from_the_root_is_the_runs_own(
     assert made.stdout.split() == ["drwx", "d.txt"]  # the run's own folder, written as it
 
 
+async def test_the_skills_a_run_was_given_are_found_at_their_path_and_no_other_runs(
+    layer: HostSandbox, helper: tuple[str, ...]
+) -> None:
+    """A file of the run's skills written at ``/skills/<name>/`` is in a folder of its own
+    workspace, found at that path by its commands — a script there runs by it and reads the
+    file beside it — and by no other run, nor on the host. A run given no skill has no such
+    folder: its workspace is as it was. The run's workspace opened again (a later attempt's,
+    which writes nothing before its command) finds them all the same."""
+    ws = await layer.workspace("acme", "ada", "r1")
+    other = await layer.workspace("acme", "bob", "r2")
+    script = b"import pathlib\nprint(pathlib.Path(__file__).with_name('n.txt').read_text())\n"
+    await ws.write("/skills/report/scripts/n.txt", b"42")
+    await ws.write("/skills/report/scripts/total.py", script)
+    ran = await ws.exec("python3 /skills/report/scripts/total.py && ls -A")
+    assert ran.exit_code == 0, ran.stderr
+    assert ran.stdout.split() == ["42", ".results", ".skills", ".tmp", "outputs"]
+    assert await ws.read("/skills/report/scripts/n.txt") == b"42"
+    again = await layer.workspace("acme", "ada", "r1")
+    later = await again.exec("python3 /skills/report/scripts/total.py")
+    assert (later.exit_code, later.stdout.strip()) == (0, "42"), later.stderr
+    theirs = await other.exec("ls -A; test -e /skills/report || echo none")
+    assert theirs.stdout.split() == [".results", ".tmp", "outputs", "none"]
+    assert as_root(helper, "test", "-e", "/skills/report").returncode == 1  # nothing on the host
+
+
 async def test_reads_and_writes_are_the_runs_own_and_say_what_failed(layer: HostSandbox) -> None:
     ws = await layer.workspace("acme", "ada", "r1")
     await ws.write("a/b/c.txt", b"deep")

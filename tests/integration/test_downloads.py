@@ -1,7 +1,9 @@
 """What a user asks for and downloads, end to end over AG-UI, from a ``ReAct`` run: a result of
 250,000 rows (five times the break-and-fix world's 50,000) kept, queried exactly over every row
-and saved as an Excel workbook the user downloads; and a chart the run's code draws in its
-sandbox, kept from ``outputs/`` and downloaded as an image."""
+and saved as an Excel workbook the user downloads; a chart the run's code draws in its sandbox,
+kept from ``outputs/`` and downloaded as an image; and a picture a command draws in the shell
+the harness gives by itself (no sandbox: a folder on this machine), which the page shows where
+it is, from the link its ``file`` event gives."""
 
 from __future__ import annotations
 
@@ -18,11 +20,14 @@ from fastapi import FastAPI, Request
 from openpyxl import load_workbook
 
 from tests.support.arm import arm
+from tests.support.images import png
 from tests.support.models import ScriptedChat
 from tests.support.sandbox import FakeSandboxes
 from trellis import Harness, ReAct, Settings, sandbox, tool
+from trellis.harness import sandbox as sandbox_module
 from trellis.harness.agui.sse import decode
 from trellis.harness.journal import content_key
+from trellis.harness.sandbox.local import LocalFolders
 
 PATH = "/agui"
 #: 250,000 sales lines: a day, a region, units and revenue (about 7 MB of CSV)
@@ -125,7 +130,8 @@ async def test_a_250000_row_result_is_queried_exactly_and_downloaded_as_excel(
     assert [(r, int(u), Decimal(v), int(n)) for r, u, v, n in rows] == expected, shown
     [file] = announced(events)
     assert file["file"] == "by-region.xlsx" and file["source"] == "query_result", file
-    got = await client.get(f"{PATH}/runs/{run_id}/files/by-region.xlsx")
+    assert file["url"] == f"{PATH}/runs/{run_id}/files/by-region.xlsx", file
+    got = await client.get(file["url"])
     assert got.status_code == 200, got.text[:300]
     book = load_workbook(io.BytesIO(got.content), read_only=True)
     rows = [tuple(r) for r in book.worksheets[0].iter_rows(values_only=True)]
@@ -151,10 +157,53 @@ async def test_a_chart_the_runs_code_draws_is_downloaded_as_an_image(
         "size": len(CHART),
         "content_type": "image/svg+xml",
         "source": "sandbox_exec",
+        "url": f"{PATH}/runs/{run_id}/files/units.svg",
     }
-    got = await client.get(f"{PATH}/runs/{run_id}/files/units.svg")
+    got = await client.get(file["url"])
     assert got.status_code == 200 and got.text == CHART
     assert got.headers["content-type"].startswith("image/svg+xml")
+    # an svg runs scripts: saved, never opened as a page of the chat's origin
     assert got.headers["content-disposition"] == 'attachment; filename="units.svg"'
+    assert got.headers["x-content-type-options"] == "nosniff"
     other = await client.get(f"{PATH}/runs/{run_id}/files/units.svg", headers={"x-user": "u2"})
     assert other.status_code == 404  # the run's own user's only
+
+
+@pytest.mark.parametrize(
+    ("name", "at"), [("units.png", "units.png"), ("q3@v=2.png", "q3%40v%3D2.png")]
+)
+async def test_a_picture_a_command_draws_without_a_sandbox_is_shown_from_its_files_link(
+    served: tuple[Harness, FastAPI, httpx.AsyncClient],
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    name: str,
+    at: str,
+) -> None:
+    """No sandbox: ``ReAct``'s shell is the folder the harness makes for the run on this
+    machine. What the command writes to ``outputs/`` is kept and announced with the link it is
+    fetched at (a name's ``@`` and ``=`` escaped in it), and a PNG is given to be shown where it is."""
+    folders = LocalFolders(tmp_path / "runs")
+    monkeypatch.setitem(sandbox_module._DEFAULT, "default", sandbox(folders))
+    harness, app, client = served
+    picture = png(rgb=(20, 120, 220))
+    draw = f"open('outputs/{name}', 'wb').write(bytes.fromhex('{picture.hex()}'))"
+    model = ScriptedChat([("execute", {"command": f'python3 -c "{draw}"'}), "Here it is."])
+    agent = harness.wrap(ReAct("s", model), id="drawn")
+    agent.serve_chat(app, identity=user_of)
+    run_id, events = await asked(client, "Draw units by region")
+    assert events[-1]["outcome"] == {"type": "success"}, events[-1]
+    [file] = announced(events)
+    assert file == {
+        "file": name,
+        "size": len(picture),
+        "content_type": "image/png",
+        "source": "execute",
+        "url": f"{PATH}/runs/{run_id}/files/{at}",
+    }
+    got = await client.get(file["url"])
+    assert got.status_code == 200 and got.content == picture
+    assert got.headers["content-type"] == "image/png"
+    assert got.headers["content-disposition"] == f'inline; filename="{name}"'
+    assert got.headers["x-content-type-options"] == "nosniff"
+    other = await client.get(file["url"], headers={"x-user": "u2"})
+    assert other.status_code == 404

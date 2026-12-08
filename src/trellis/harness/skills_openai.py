@@ -22,7 +22,8 @@ from agents.sandbox.types import User
 from pydantic import ConfigDict, Field
 
 from trellis.contracts import ToolError
-from trellis.harness.skills import SKILL_MD, SkillSet
+from trellis.harness.sandbox.base import runnable
+from trellis.harness.skills import SkillSet
 
 #: The ``status`` of a skill ``load_skill`` could not load (``"loaded"`` is the SDK's own).
 UNAVAILABLE: Final = "unavailable"
@@ -61,16 +62,17 @@ class TrellisSkillSource(LazySkillSource):
         skills = self.skills
         loaded = {"skill_name": skill_name, "path": f"{skills_path}/{skill_name}"}
         try:
-            files = {SKILL_MD: await skills.full_text(skill_name)}
-            for path in (await skills.document(skill_name)).files:
-                files[path] = await skills.read_file(skill_name, path)
+            files = await skills.files_of(skill_name)
         except ToolError as exc:
             # answered, not raised: the SDK's ``load_skill`` tool has no error function, so an
             # error raised here ends its run; the model reads why and the run goes on
             return {"status": UNAVAILABLE, **loaded, "error": str(exc)}
         home = Path(session.state.manifest.root) / skills_path / skill_name
-        for path, text in files.items():
-            await session.write(home / path, io.BytesIO(text.encode()), user=user)
+        for path, data in files.items():
+            await session.write(home / path, io.BytesIO(data), user=user)
+        scripts = [home / path for path, data in files.items() if runnable(data)]
+        if scripts:  # its scripts run by their path, as in the skill's own folder
+            await session.exec("chmod", "+x", *scripts, shell=False, user=user)
         return {"status": "loaded", **loaded}
 
 

@@ -1,6 +1,6 @@
 """A sandbox provider in process, as the harness drives one: each sandbox a dict of files, its
-commands scripted — ``echo <text>`` prints it, ``cat <path>`` a file, ``sleep <seconds>`` waits (and is killed past its
-time), ``false`` exits 1, ``exits <code> <stderr>`` exits so, ``crash`` kills the worker (:attr:`FakeSandboxes.crash`) — and
+commands scripted — ``echo <text>`` prints it, ``cat <path>`` a file, ``[ -f <path> ]`` tests one, ``sleep <seconds>`` waits
+(and is killed past its time), ``false`` exits 1, ``exits <code> <stderr>`` exits so, ``crash`` kills the worker (:attr:`FakeSandboxes.crash`) — and
 everything the provider was asked to do, in order. :class:`FakeSandboxes` has the core only; :class:`PausingSandboxes` can also
 snapshot and pause."""
 
@@ -72,6 +72,10 @@ class FakeSandboxes:
         self.listed = 0
         #: how often a command naming outputs asked what the folder holds (``OUTPUTS_NOW``)
         self.asked = 0
+        #: every path a file was written at, in any of its sandboxes
+        self.written: set[str] = set()
+        #: what was written last at each of them (kept once its sandbox is deleted)
+        self.contents: dict[str, bytes] = {}
 
     async def create(self, ref: SandboxRef, spec: SandboxSpec) -> FakeBox:
         if PROBE_LABEL in ref.labels:
@@ -214,7 +218,8 @@ class FakeBox:
         if command.startswith("cat "):
             said = (await self.read(command.removeprefix("cat "))).decode()
         extra = "".join(f" {k}={v}" for k, v in (env or {}).items())
-        return ExecResult(exit_code=1 if command == "false" else 0, stdout=said + extra)
+        failed = command == "false" or not _holds(box, command)
+        return ExecResult(exit_code=1 if failed else 0, stdout=said + extra)
 
     async def read(self, path: str) -> bytes:
         found = self.provider.live(self.ref).files.get(path.removeprefix(f"{WORKDIR}/"))
@@ -224,3 +229,13 @@ class FakeBox:
 
     async def write(self, path: str, data: bytes) -> None:
         self.provider.live(self.ref).files[path.removeprefix(f"{WORKDIR}/")] = data
+        self.provider.written.add(path)
+        self.provider.contents[path] = data
+
+
+def _holds(box: Box, command: str) -> bool:
+    """Whether ``command`` — a test of a file (``[ -f <path> ]``) — finds it; any other: true."""
+    if not (command.startswith("[ -f ") and command.endswith(" ]")):
+        return True
+    [asked] = shlex.split(command.removeprefix("[ -f ").removesuffix(" ]"))
+    return asked.removeprefix(f"{WORKDIR}/") in box.files

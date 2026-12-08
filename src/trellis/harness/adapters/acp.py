@@ -156,6 +156,7 @@ from trellis.harness.journal import Pending, call_key
 from trellis.harness.prompts import GatewayHeaders
 from trellis.harness.removed import removed
 from trellis.harness.runtime import Paused, Runtime, reason_of
+from trellis.harness.sandbox.base import made_runnable, runnable
 from trellis.harness.skills import SKILLS_GIVEN
 from trellis.harness.tools import bridge, results
 from trellis.harness.tools.ask import Field, ask_fields, ask_own
@@ -2354,7 +2355,7 @@ LINKED_WORK: Final = (
 )
 
 
-def skills_home(usual: Path, files: Mapping[str, str]) -> Path:
+def skills_home(usual: Path, files: Mapping[str, bytes]) -> Path:
     """The home, in this process, of a set of skills' files and the usual home it links."""
     return harness_skills.set_folder(f"{SANDBOXED_ROOT}-skills-", str(usual), files)
 
@@ -2388,7 +2389,7 @@ class RunHome:
     SESSIONS: Final = "sessions"
 
     def __init__(
-        self, target: ACPAgent, runtime: Runtime, of_skills: Mapping[str, str] | None = None
+        self, target: ACPAgent, runtime: Runtime, of_skills: Mapping[str, bytes] | None = None
     ) -> None:
         self.target = target
         self.runtime = runtime
@@ -2547,12 +2548,16 @@ class Sandboxed:
         self.target = target
         self.runtime = runtime
         self.source = target.sandbox
+        self.home = home
         self.work = home.work
         self.terminals: dict[str, tuple[asyncio.Task[Any], int | None]] = {}
         #: what the latest terminals the agent released said (:data:`TERMINALS_KEPT`): a
         #: call's record reads it once the call ends, after its terminal went
         self.released: LRU[str, str] = LRU(TERMINALS_KEPT)
         self._made = False
+        #: the run's skills its commands named, checked (or written) in the sandbox
+        #: (:meth:`_skills_named`)
+        self.skills_copied: set[str] = set()
         runtime.added.append(self.source)  # its end (and its pause) find it
         _said_reads(runtime.agent_id)
         runtime.events.warning("acp_sandbox", READS_NOT_ISOLATED)
@@ -2584,6 +2589,33 @@ class Sandboxed:
             self._made = True
         return box
 
+    async def _skills_named(self, box: Any, line: str) -> None:
+        """The run's skills ``line`` (a command) names by their folder — the agent's skills
+        folder on this machine (``RunHome.skills``), the path its ``Skill`` tool gives — in a
+        sandbox that does not see that folder (a container; the isolation layer's workspace,
+        whose temporary folder is its own): each written there at that path before the command
+        runs, so a skill's script runs by it and finds the files beside it. Once per skill and
+        attempt; one that sandbox sees (a folder on this machine) as it is; the agent's own
+        skills of its usual home (links) left."""
+        folder = self.home.agent_home / "skills"
+        root = re.escape(f"{folder.as_posix()}/")
+        named = set(re.findall(rf"{root}([\w.-]+)", line)) - self.skills_copied
+        for name in sorted(named):
+            self.skills_copied.add(name)
+            skill = folder / name
+            if skill.is_symlink() or not skill.is_dir():
+                continue
+            marker = shlex.quote((skill / harness_skills.SKILL_MD).as_posix())
+            if (await box.exec(f"[ -f {marker} ]")).exit_code == 0:
+                continue  # the sandbox sees this machine's folder
+            scripts: list[str] = []
+            for path in sorted(p for p in skill.rglob("*") if p.is_file()):
+                data = await asyncio.to_thread(path.read_bytes)
+                await box.write(path.as_posix(), data)
+                if runnable(data):
+                    scripts.append(path.as_posix())
+            await made_runnable(box, scripts)
+
     async def read(self, path: str, line: int | None, limit: int | None) -> Any:
         from acp import RequestError
         from acp.schema import ReadTextFileResponse
@@ -2609,6 +2641,7 @@ class Sandboxed:
 
         box = await self.box(changes=True)
         line = shlex.join([command, *args]) if args else command
+        await self._skills_named(box, line)
         task = asyncio.ensure_future(box.exec(line, timeout=self.runtime.remaining(), env=env))
         ident = f"terminal-{len(self.terminals) + 1}"
         self.terminals[ident] = (task, limit)
