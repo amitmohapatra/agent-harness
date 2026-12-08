@@ -20,6 +20,10 @@ from trellis.harness.tools import base
 pytestmark = pytest.mark.usefixtures("writes_unasked")
 
 
+#: The module's own backoff, which one test reads (the others wait :func:`_no_backoff`'s).
+BACKOFF = base.RETRY_BACKOFF_SECONDS
+
+
 @pytest.fixture(autouse=True)
 def _no_backoff(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(base, "RETRY_BACKOFF_SECONDS", 0.001)
@@ -240,7 +244,9 @@ async def test_a_read_is_retried_after_an_error_that_may_pass(harness: Harness) 
 async def test_a_reads_retries_wait_at_random_under_half_a_second_then_doubled(
     harness: Harness, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    monkeypatch.undo()  # the module's own backoff, not this file's
+    # the module's own backoff, not this file's: only it (an undo() would undo every patch,
+    # conftest's too, and give the agent the default shell)
+    monkeypatch.setattr(base, "RETRY_BACKOFF_SECONDS", BACKOFF)
     ranges: list[tuple[float, float]] = []
 
     def uniform(low: float, high: float) -> float:
