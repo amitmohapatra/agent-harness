@@ -436,7 +436,9 @@ def declare_files(graph: Any) -> None:
     announced and recorded, never asked (:func:`confined`), as Claude Code's ``Bash`` is —,
     and its async sub-agents' task tools what each does
     and what its result is (``task_tools``), its :data:`COMPACT` a read — a tool that says so
-    itself keeps its word. Only the framework's own (:func:`framework_made`)."""
+    itself keeps its word. Only the framework's own (:func:`framework_made`). A graph that
+    bound the harness's reader beside its own file tools has its own ``read_file`` back
+    (:func:`_own_reader_back`)."""
     from trellis.harness.adapters.langgraph import (  # noqa: PLC0415 - the adapter's, circular
         TASK_TOOL,
         bound_tools,
@@ -450,6 +452,7 @@ def declare_files(graph: Any) -> None:
         if id(found) in seen:
             continue
         seen.add(id(found))
+        _own_reader_back(found)
         for tool in bound_tools(found):
             name = getattr(tool, "name", None)
             said = tool.metadata or {}
@@ -466,6 +469,68 @@ def declare_files(graph: Any) -> None:
                 tool.metadata = {**said, **given, "side_effects": risk}
             elif name == COMPACT and "side_effects" not in said:
                 tool.metadata = {**said, "side_effects": "read"}
+
+
+def _own_reader_back(graph: Any) -> None:
+    """``graph``'s own ``read_file`` back where the harness's reader took its name
+    (``Harness.harness_tools``, for a graph built by hand, which has none of its own):
+    ``create_agent`` puts a graph's tools after its middleware's and keeps the last tool of each
+    name, so a Deep Agents graph built with ``h.harness_tools()`` read every file of its own — of
+    its state, its sandbox, the run's skills — as not found, and its model was told the reader
+    reads only a large result. Its tool node runs its own again, and its model node offers it
+    (the tools ``create_agent`` binds every call, sub-agents' too): the graph reads as it does
+    alone, a result the run keeps still read first, as ``ReAct``'s is (:func:`_kept_read`). A
+    release whose tool node does not keep what it injects into each tool keeps the harness's."""
+    from langgraph.prebuilt.tool_node import _get_all_injected_args  # noqa: PLC0415
+
+    ours = READERS[READ_FILE]
+    for node in (getattr(graph, "nodes", None) or {}).values():
+        bound = getattr(node, "bound", None)
+        tools = getattr(bound, "tools_by_name", None)
+        # what the node injects into each tool's call (Deep Agents' reader takes its runtime),
+        # by name, worked out as it was built
+        injected = getattr(bound, "_injected_args", None)
+        if not (isinstance(tools, dict) and isinstance(injected, dict)):
+            continue
+        own = _own_reader(tools.values()) if tools.get(READ_FILE) is ours else None
+        if own is None:
+            continue
+        tools[READ_FILE] = own
+        injected[READ_FILE] = _get_all_injected_args(own)
+        for offered in _model_tools(graph):
+            offered[:] = [own if t is ours else t for t in offered]
+
+
+def _own_reader(tools: Iterable[Any]) -> BaseTool | None:
+    """The ``read_file`` of the Deep Agents ``FilesystemMiddleware`` that made one of ``tools``
+    (its file tools' code closes over it); ``None``: no tool of one, or one without a reader."""
+    from trellis.harness.adapters.langgraph import files_middleware  # noqa: PLC0415 - circular
+
+    for tool in tools:
+        made = files_middleware(tool)
+        for own in getattr(made, "tools", None) or ():
+            if getattr(own, "name", None) == READ_FILE:
+                return own
+    return None
+
+
+#: The tools a ``create_agent`` graph's model node binds at every call, as its functions hold
+#: them: the graph's tool node's, as it was built.
+MODEL_TOOLS: Final = "default_tools"
+
+
+def _model_tools(graph: Any) -> list[list[Any]]:
+    """The lists of tools ``graph``'s model node (``create_agent``'s) binds at every call, as its
+    functions close over them; none where it is not of that shape."""
+    model = getattr((getattr(graph, "nodes", None) or {}).get("model"), "bound", None)
+    found: dict[int, list[Any]] = {}
+    for code in (getattr(model, "func", None), getattr(model, "afunc", None)):
+        names = getattr(getattr(code, "__code__", None), "co_freevars", ())
+        for name, cell in zip(names, getattr(code, "__closure__", None) or (), strict=False):
+            held = cell.cell_contents if name == MODEL_TOOLS else None
+            if isinstance(held, list):
+                found[id(held)] = held
+    return list(found.values())
 
 
 #: The metadata key marking a tool of the graph's own machinery, not of the agent's tool set

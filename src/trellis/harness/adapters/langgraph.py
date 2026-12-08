@@ -1339,6 +1339,15 @@ def files_backend(tool: Any) -> Any | None:
     tool of another middleware, a release laid out otherwise, or a backend made per call (a
     factory)."""
     from deepagents.backends.protocol import BackendProtocol
+
+    backend = getattr(files_middleware(tool), "backend", None)
+    return backend if isinstance(backend, BackendProtocol) else None
+
+
+def files_middleware(tool: Any) -> Any | None:
+    """The Deep Agents ``FilesystemMiddleware`` that made ``tool``, one of its file tools: the
+    middleware its code closes over; ``None`` for any other tool, or a release laid out
+    otherwise."""
     from deepagents.middleware.filesystem import FilesystemMiddleware
 
     for code in (getattr(tool, "coroutine", None), getattr(tool, "func", None)):
@@ -1348,8 +1357,7 @@ def files_backend(tool: Any) -> Any | None:
             except ValueError:  # an empty cell
                 continue
             if isinstance(held, FilesystemMiddleware):
-                backend = held.backend
-                return backend if isinstance(backend, BackendProtocol) else None
+                return held
     return None
 
 

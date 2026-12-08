@@ -7,11 +7,14 @@ makes no schedule, and outside a run a call is refused."""
 
 from __future__ import annotations
 
+from pathlib import Path
 from typing import Any
 
 import pytest
+from deepagents import create_deep_agent
 from langchain.agents import create_agent
 from langchain_core.messages import ToolMessage
+from langchain_core.tools import tool as langchain_tool
 from langgraph.checkpoint.memory import InMemorySaver
 from langgraph.graph import START, MessagesState, StateGraph
 from langgraph.prebuilt import ToolNode, tools_condition
@@ -19,13 +22,16 @@ from langgraph.prebuilt import ToolNode, tools_condition
 from tests.support.chat_model import ScriptedChatModel
 from tests.support.gateway import URL, FakeGateway
 from tests.support.memory import MEMORY_TOOLS
-from trellis import Harness, Settings
+from tests.support.skills import SkillStore
+from trellis import Harness, Settings, deep_agent, sandbox
 from trellis.contracts import RunStatus, ToolError
 from trellis.harness import pipeline
 from trellis.harness.frontend import Frontend
 from trellis.harness.own_runs import RUNS_TOOLS
 from trellis.harness.runs import LocalRuns
+from trellis.harness.sandbox.local import LocalFolders
 from trellis.harness.schedules import SCHEDULE_TOOLS
+from trellis.harness.skills import combine
 from trellis.harness.tools.ask import APPS, ASK_USER
 from trellis.harness.tools.bridge import FIRED
 
@@ -166,3 +172,94 @@ async def test_a_create_agent_graph_is_offered_them_in_the_runs_words(harness: H
     said = model.described[-1]
     assert "(Asia/Kolkata, the user's zone)" in said["schedule_task"]
     assert said[ASK_USER].startswith(APPS.format(tools="pick_date"))
+
+
+# --------------------------------------------------------------------------- Deep Agents
+@langchain_tool
+def stock_report() -> str:
+    """The stock report: one line per SKU."""
+    return "\n".join(f"ROW-{n} SKU-{n} 7 units" for n in range(1, 9001))
+
+
+stock_report.metadata = {"side_effects": "read"}
+
+
+#: What each Deep Agents graph writes, then reads: a file of its state, of its sandbox, of the
+#: run's skills on the ``/skills/`` route (read only: nothing written), a large result saved.
+OWN_FILES = {
+    "state": ("/notes.md", "NOTE-42"),
+    "sandbox": ("/work/notes.md", "NOTE-42"),
+    "skills": ("/skills/report/references/format.md", "TOTAL <n> UNITS"),
+    "large": ("/large_tool_results/call_1_0", "ROW-1 SKU-1 7 units"),  # the first call's
+}
+
+
+def own_files_graph(kind: str, model: ScriptedChatModel, tools: list[Any], root: Path) -> Any:
+    backend = {"sandbox": sandbox(LocalFolders(root)).deep_agent(), "skills": deep_agent()}
+    return create_deep_agent(
+        model=model,
+        tools=[*tools, stock_report] if kind == "large" else tools,
+        **backend.get(kind, {}),
+    )
+
+
+@pytest.mark.usefixtures("writes_unasked")  # a sandbox's write asks: not this test's subject
+@pytest.mark.parametrize("kind", list(OWN_FILES))
+async def test_a_deep_agent_binding_them_reads_its_files_as_it_does_alone(
+    kind: str, tmp_path: Path
+) -> None:
+    """A Deep Agents graph built with ``h.harness_tools()`` keeps its own ``read_file``: the
+    harness's reader among them (for a graph built by hand, which has none) took its name in
+    the graph's tool node, and every file of the graph's own read as not found — a file of its
+    state, of its sandbox, a skill's file on the ``/skills/`` route. Bound or not, each reads
+    as the graph alone reads it, a large result saved too, and the model is offered the
+    graph's own ``read_file``."""
+    store = SkillStore()
+    store.put(
+        "report", "Read references/format.md.", files={"references/format.md": "TOTAL <n> UNITS"}
+    )
+    path, content = OWN_FILES[kind]
+    first = {
+        "skills": [],
+        "large": [("stock_report", {})],
+    }.get(kind, [("write_file", {"file_path": path, "content": content})])
+    said: dict[str, tuple[str, str]] = {}
+    for bound in (False, True):
+        model = ScriptedChatModel(turns=[*first, ("read_file", {"file_path": path}), "done"])
+        async with Harness(skills=combine(store)) as h:
+            tools = await h.harness_tools() if bound else []
+            graph = own_files_graph(kind, model, tools, tmp_path / str(bound))
+            done = await h.wrap(graph, id=f"own-{kind}-{bound}").run("go", user="ada")
+        assert done.status is RunStatus.SUCCESS, done.error
+        read = model.seen[-1][-1]
+        assert isinstance(read, ToolMessage) and read.name == "read_file"
+        said[str(bound)] = (str(read.content), model.described[0]["read_file"])
+    assert content in said["False"][0], said["False"][0]
+    assert said["True"] == said["False"]
+
+
+async def test_a_deep_agents_helper_binding_them_reads_its_files_as_it_does_alone() -> None:
+    """A Deep Agents sub-agent is built with its parent's tools, the harness's reader among
+    them: its own ``read_file`` is back too, run and offered to its model as the graph alone
+    has it — whose model calls the harness does not hook."""
+    said: dict[bool, tuple[str, list[str]]] = {}
+    for bound in (False, True):
+        model = ScriptedChatModel(
+            turns=[
+                ("task", {"description": "note it, read it", "subagent_type": "general-purpose"}),
+                ("write_file", {"file_path": "/sub.md", "content": "NOTE-SUB"}),
+                ("read_file", {"file_path": "/sub.md"}),
+                "noted",
+                "done",
+            ]
+        )
+        async with Harness() as h:
+            tools = await h.harness_tools() if bound else []
+            graph = create_deep_agent(model=model, tools=tools)
+            done = await h.wrap(graph, id=f"helper-{bound}").run("go", user="ada")
+        assert done.status is RunStatus.SUCCESS, done.error
+        read = model.seen[3][-1]
+        assert isinstance(read, ToolMessage) and read.name == "read_file"
+        said[bound] = (str(read.content), [d["read_file"] for d in model.described])
+    assert "NOTE-SUB" in said[False][0]
+    assert said[True] == said[False]
