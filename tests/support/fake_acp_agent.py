@@ -57,7 +57,8 @@ runs again with the prompt's arguments — what Kimi's model does, told so:
   ``KIMI_CODE_HOME`` (Kimi's ``usage.record`` line); ``{"bound": {"agent": "agent-0",
   "profile": "explore"}}`` the profile a sub-agent was started with, in its log (Kimi's
   ``profile.bind`` line);
-* ``{"stall": seconds}`` sends nothing for that long; ``{"crash": "why"}`` the process ends;
+* ``{"stall": seconds}`` sends nothing for that long; ``{"held": "<path>"}`` nothing until
+  that file is there; ``{"crash": "why"}`` the process ends;
   ``{"stale": true}`` fails the prompt as Kimi refuses one whose session another process
   changed on disk (an ``invalid_request`` whose data's ``code`` is ``session.stale``);
   ``{"stop": "refusal"}`` ends the turn so; ``{"step_limit": n}`` ends it at Kimi's step limit (no
@@ -619,8 +620,11 @@ class FakeAgent:
             logged(session_id, agent, {"type": "metadata", "protocol_version": "1.5"})
             logged(session_id, agent, {"type": "profile.bind", "profileName": profile})
             return None
-        if "stall" in step:
-            await asyncio.sleep(step["stall"])
+        if "stall" in step or "held" in step:
+            await asyncio.sleep(step.get("stall", 0))
+            held = Path(step.get("held") or ".")
+            while not await asyncio.to_thread(held.exists):  # noqa: ASYNC110 - the test's file
+                await asyncio.sleep(0.02)
             return None
         if "crash" in step:
             sys.stderr.write(step["crash"] + "\n")

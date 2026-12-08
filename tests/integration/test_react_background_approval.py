@@ -678,6 +678,15 @@ async def followed_up(chat: Agent, harness: Harness, task: Any, text: str, runs:
 HEARD: Final = [[{"text": "heard: {heard}"}]]
 
 
+def first_held(tmp_path: Path) -> tuple[list[list[dict[str, Any]]], Path]:
+    """:data:`HEARD`, its first turn answering once the test makes the file returned — after
+    the chat's turn that started the task ended (:func:`started_task`), as ``Held`` holds a
+    ``ReAct``'s: a task that ended first is told to that turn, whose model takes the turns the
+    script meant for the follow-ups."""
+    opened = tmp_path / "opened"
+    return [[{"held": str(opened)}, *HEARD[0]], *HEARD], opened
+
+
 async def test_a_a_claude_tasks_follow_up_on_another_server_resumes_the_tasks_session(
     servers: tuple[Harness, Harness], tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -685,14 +694,16 @@ async def test_a_a_claude_tasks_follow_up_on_another_server_resumes_the_tasks_se
     runs on the other, which kept no session of the task: it resumes the session the task's
     turn ended in, as the run store keeps it — that turn is the last of the task's
     conversation, though a child run of the chat's turn (``conversation.a_turn``)."""
+    turns, opened = first_held(tmp_path)
     here, there = on_both(
         servers,
-        lambda _: claude_stand_in(tmp_path, HEARD),
+        lambda _: claude_stand_in(tmp_path, turns),
         with_task("update_async_task", message=SHORTER),
         "Sent it on.",
         monkeypatch=monkeypatch,
     )
     task = await started_task(servers[0], here)
+    opened.touch()
     await until(lambda: _final(servers[0], task.run_id))
     await followed_up(there, servers[1], task, "make it shorter", 2)
     first, follow_up = served(tmp_path)
@@ -707,9 +718,10 @@ async def test_a_a_claude_tasks_follow_up_back_on_the_first_server_is_not_served
     """The task's first turn on one server, its first follow-up on the other; the second
     follow-up, back on the first, is not served the session that server kept, which never saw
     the first follow-up: it resumes the session as the run store keeps it, both turns in it."""
+    turns, opened = first_held(tmp_path)
     here, there = on_both(
         servers,
-        lambda _: claude_stand_in(tmp_path, HEARD),
+        lambda _: claude_stand_in(tmp_path, turns),
         with_task("update_async_task", message=SHORTER),
         "Sent it on.",
         with_task("update_async_task", message="shortest, please"),
@@ -717,6 +729,7 @@ async def test_a_a_claude_tasks_follow_up_back_on_the_first_server_is_not_served
         monkeypatch=monkeypatch,
     )
     task = await started_task(servers[0], here)
+    opened.touch()
     await until(lambda: _final(servers[0], task.run_id))
     await followed_up(there, servers[1], task, "make it shorter", 2)
     await followed_up(here, servers[0], task, "shorter still", 3)
@@ -732,12 +745,12 @@ async def test_a_a_kimi_tasks_follow_up_back_on_the_first_server_is_not_served_s
     one): the first follow-up, on the other server, starts a session there; the second, back
     on the first, does not resume the session that server kept, which never saw the first
     follow-up — it starts a new one, given the task's turns."""
-    homes = (tmp_path / "one", tmp_path / "two")
+    homes, opened = (tmp_path / "one", tmp_path / "two"), tmp_path / "opened"
     for home in homes:
         home.mkdir()
     here, there = on_both(
         servers,
-        lambda n: kimi_stand_in(homes[n], [{"text": "found"}]),
+        lambda n: kimi_stand_in(homes[n], [{"held": str(opened)}, {"text": "found"}]),
         with_task("update_async_task", message=SHORTER),
         "Sent it on.",
         with_task("update_async_task", message="shortest, please"),
@@ -745,6 +758,7 @@ async def test_a_a_kimi_tasks_follow_up_back_on_the_first_server_is_not_served_s
         monkeypatch=monkeypatch,
     )
     task = await started_task(servers[0], here)
+    opened.touch()  # the task's first turn answers once the chat's turn ended (first_held)
     await until(lambda: _final(servers[0], task.run_id))
     await followed_up(there, servers[1], task, "make it shorter", 2)
     await followed_up(here, servers[0], task, "shorter still", 3)

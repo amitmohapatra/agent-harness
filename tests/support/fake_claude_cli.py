@@ -26,7 +26,8 @@ error (``{"builtin": ..., "fails": "why"}`` scripts a built-in that fails). ``{"
 "<host>"}`` is a command in Claude Code's sandbox connecting to a host its settings do not
 name: ``can_use_tool`` is asked about ``SandboxNetworkAccess`` alone, no call or hook before
 it (:meth:`Cli.network`). ``{"stall":
-seconds}`` is a step on which the "model" sends nothing for that long (then goes on). A call's
+seconds}`` is a step on which the "model" sends nothing for that long (then goes on), and
+``{"held": "<path>"}`` one on which it sends nothing until that file is there. A call's
 ``"again": {...}`` is the arguments the "model" makes it with when a resumed session has it
 make that call again (a real model rarely repeats a call word for word). ``{"calls": [...]}``
 is a batch: one reply holding several tool calls, each then through the hooks, the permission
@@ -415,6 +416,13 @@ class Cli:
                     "uuid": str(uuid.uuid4()),
                 }
             )
+
+    def stalled(self, item: dict[str, Any]) -> None:
+        """A step of the "model"'s silence: ``stall`` seconds long, or until the file ``held``
+        names is there (the test lets it answer)."""
+        self.wait(float(item.get("stall", 0)))
+        while "held" in item and not Path(item["held"]).exists():
+            self.wait(0.02)
 
     def wait(self, seconds: float) -> None:
         """Nothing is sent for ``seconds``, unless the turn is interrupted; a running task's
@@ -1164,8 +1172,8 @@ class Cli:
         """One step of the script: a text, a subagent or a tool call. What it said (``None``:
         no text), the text of its result, whether it is done, whether a check stopped the
         turn, and how many steps of a subagent's own it took."""
-        if "stall" in item:  # the model says nothing for a while, then goes on
-            self.wait(float(item["stall"]))
+        if "stall" in item or "held" in item:  # the model says nothing for a while
+            self.stalled(item)
             return None, read, True, False, 0
         if "reset" in item or "frame" in item:
             # a frame the CLI sends beside the model's replies: the one given, or the
