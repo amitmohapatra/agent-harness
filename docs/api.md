@@ -502,7 +502,7 @@ deleted at its end ([sandbox.md](sandbox.md)). One entry, given where each engin
 command="kimi", skills=None)` — Kimi Code (`kimi acp`, `@moonshot-ai/kimi-code` 2.1.x) as a
 target, driven over the Agent Client Protocol: `model` the gateway's model name, `mode`
 `"default"` or `"plan"`, `sandbox=sandbox()` its commands and writes in the run's sandbox (reads
-not isolated), `skills` a skill source written into Kimi's own skills folder for each run — an
+not isolated; a read outside the run's folders refused), `skills` a skill source written into Kimi's own skills folder for each run — an
 `ACPAgent`
 ([frameworks/kimi.md](frameworks/kimi.md)).
 

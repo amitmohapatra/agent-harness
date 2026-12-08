@@ -174,8 +174,10 @@ jobs:
           python-version: ${{ matrix.python-version }}
       - name: Examples
         # every example and the README walkthrough, offline (scripted model, memory service
-        # and gateway), in parallel
-        run: make examples
+        # and gateway), in parallel — as root: the shell the harness gives an agent by itself
+        # runs through its isolation layer, which needs root (as a deployment's container
+        # has it); a runner's own user is refused at h.wrap (docs/sandbox.md)
+        run: sudo -E env "PATH=$PATH" make examples
 
   gates:
     # The check to merge on: every gate passed on this Python. `needs` waits for the jobs of

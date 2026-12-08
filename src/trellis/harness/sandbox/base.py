@@ -132,6 +132,8 @@ LIMIT_HINTS: Final = {
     "smaller files.",
     "files": "Stopped: the command opened more files at once than it may. Close each file once "
     "it is read.",
+    "disk": "Failed: the run's files now take more disk than the run may keep. Delete the files "
+    "it no longer needs (rm), then go on: each command fails until they fit.",
 }
 
 
@@ -192,7 +194,7 @@ class ExecResult(BaseModel):
     """What a command did: its ``exit_code`` and what it wrote to ``stdout`` and ``stderr``
     (a provider may keep only their end) — and, where the isolation layer ran it
     (``sandbox.isolation``), how long it took (``duration_ms``) and the limit it hit
-    (``limit``: ``cpu``, ``memory``, ``processes``, ``file``, ``files``)."""
+    (``limit``: ``cpu``, ``memory``, ``processes``, ``file``, ``files``, ``disk``)."""
 
     model_config = ConfigDict(frozen=True)
 
@@ -302,12 +304,27 @@ async def audited(
     (``telemetry.command``, ``where="sandbox"``)."""
     started = time.monotonic()
     try:
-        result = await box.exec(command, timeout=timeout)
+        result = await within_budget(box, await box.exec(command, timeout=timeout))
     except TimeoutError:
         recorded(box, command, None, started, "time")
         raise
-    recorded(box, command, result.exit_code, started, None)
+    recorded(box, command, result.exit_code, started, "disk" if result.limit == "disk" else None)
     return result
+
+
+async def within_budget(box: Sandbox, result: ExecResult) -> ExecResult:
+    """``result`` of a model's command in ``box`` — failed (``limit: "disk"``, said in its
+    ``stderr``, its exit code non-zero) where the run's workspace now takes more disk than its
+    budget (an isolation layer's: ``Workspace.over_budget``); as it is in any other sandbox,
+    which has no budget of the harness's."""
+    over_budget = getattr(box, "over_budget", None)
+    over = await over_budget() if over_budget is not None else None
+    if over is None:
+        return result
+    said = f"{result.stderr.rstrip()}\n{over}".lstrip()
+    return result.model_copy(
+        update={"exit_code": result.exit_code or 1, "stderr": said, "limit": "disk"}
+    )
 
 
 def recorded(

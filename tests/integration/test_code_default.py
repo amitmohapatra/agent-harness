@@ -1,9 +1,12 @@
 """A shell by default: an agent the harness wraps gets one with nothing to write
 (``sandbox.code_for``), as Claude Code and Kimi Code have their own — ``ReAct`` as Deep Agents'
 ``execute`` on its backend (``CodeBackend``), every other agent as ``sandbox_exec`` — in a
-working folder of the run's own on this machine, with no isolation (``LocalFolders``); none
-``without=["code"]``, under ``deny``, or for an agent that brings its own. The folder is made
-at the run's first command, never before."""
+workspace of the run's own on this machine, through its isolation layer (``HostSandbox``:
+``test_isolation.py`` runs it for real, ``test_host_default.py`` refuses it where it cannot
+isolate); none ``without=["code"]``, under ``deny``, or for an agent that brings its own. Most
+tests here give the default a plain folder of the test's (``LocalFolders``) or a fake: what
+they check is what the harness does with the shell, not its isolation. The folder is made at
+the run's first command, never before."""
 
 from __future__ import annotations
 
@@ -25,6 +28,7 @@ from trellis.harness.adapters.base import TOOLS_ATTRIBUTE
 from trellis.harness.sandbox import CODE, EXEC, NOT_GIVEN, SandboxSource
 from trellis.harness.sandbox import backend as backend_module
 from trellis.harness.sandbox.backend import NO_CODE, CodeBackend
+from trellis.harness.sandbox.isolation import HostSandbox, host_layer
 from trellis.harness.sandbox.local import LocalFolders
 
 
@@ -38,7 +42,8 @@ def boxes(monkeypatch: pytest.MonkeyPatch) -> FakeSandboxes:
 
 @pytest.fixture
 def folders(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> LocalFolders:
-    """The harness's own default, its runs' folders under the test's."""
+    """A plain folder of the test's as the default (what the harness does with its shell;
+    the isolation layer the default really is runs in ``test_isolation.py``)."""
     provider = LocalFolders(tmp_path / "runs")
     monkeypatch.setitem(sandbox_module._DEFAULT, "default", sandbox(provider))
     return provider
@@ -65,19 +70,24 @@ def results(model: ScriptedChatModel) -> list[str]:
 
 
 # --------------------------------------------------------------------------- the default
-def test_the_default_is_a_working_folder_on_this_machine_made_once(
+def test_the_default_is_this_machines_isolation_layer_made_once(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """No Docker daemon is asked and no isolation layer is needed: the harness's own shell runs
-    where Claude Code's and Kimi Code's do."""
+    """No Docker daemon is asked: the harness's own shell runs on this machine, as Claude
+    Code's and Kimi Code's do — through the host's isolation layer, never as the service's
+    own user. Making it runs nothing (the layer's trial runs when an agent is given it)."""
     monkeypatch.setattr(sandbox_module, "_DEFAULT", {})  # made again, here
 
     def asked() -> bool:
         raise AssertionError("the default asks no Docker daemon")
 
+    def tried(self: HostSandbox) -> str | None:
+        raise AssertionError("making the default runs no trial")
+
     monkeypatch.setattr(sandbox_module, "docker_answers", asked)
+    monkeypatch.setattr(HostSandbox, "cannot_isolate", tried)
     found = sandbox_module.default_sandbox()
-    assert isinstance(found, SandboxSource) and isinstance(found.provider, LocalFolders)
+    assert isinstance(found, SandboxSource) and found.provider is host_layer()
     assert sandbox_module.default_sandbox() is found  # one per process
     assert isinstance(sandbox_module.default_files(), CodeBackend)
 

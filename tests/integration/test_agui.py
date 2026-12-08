@@ -12,12 +12,15 @@ from fastapi import FastAPI, Request
 
 from tests.support.arm import arm
 from tests.support.memory import FakeMemoryService
+from tests.support.runlog import LoggedRuns
 from trellis import Ask, Harness, Hooks, Runtime, Settings, tool
 from trellis.contracts import (
     AgentError,
+    Interrupt,
     RunEvent,
     RunEventType,
     RunOutcome,
+    RunStatus,
     ToolCall,
     new_id,
 )
@@ -27,6 +30,7 @@ from trellis.harness.agui.sse import decode
 from trellis.harness.agui.translate import translate
 from trellis.harness.harness import LOCAL_TENANT
 from trellis.harness.identity import IDENTITY_HEADER, Identity, identity_headers
+from trellis.harness.tools.convert import text_of
 
 PATH = "/agui"
 RELEASE = asyncio.Event()
@@ -263,6 +267,195 @@ async def test_another_users_artifact_is_not_found(client: httpx.AsyncClient) ->
     stranger = await client.get(route, headers={"x-user": "u2"})
     assert stranger.status_code == 404 and "table" not in stranger.text
     assert (await client.get(route)).status_code == 200
+
+
+class Planner:
+    """Schedules a weekly check in chat; each run it fires asks its user to check a table too
+    large to travel inline (the question's data is an artifact)."""
+
+    async def __call__(self, input: Any, agent: Runtime) -> Any:
+        if isinstance(input, str) and input.startswith("Scheduled task:"):
+            rows = [{"n": i, "text": "x" * 400} for i in range(60)]
+            return f"checked: {await agent.ask('Check these rows', table=rows)}"
+        made = await agent.tools.call("schedule_task", task="check rows", when="0 8 * * 1")
+        return text_of(made)
+
+
+async def test_a_scheduled_runs_user_replays_reads_cancels_and_answers_it_from_the_chat() -> None:
+    """A run a schedule fired acts for the schedule's user (``on_behalf_of``; it has no
+    ``user_id``: nobody was there when it fired), and on the chat surface it is theirs as
+    any run of theirs is (``identity.run_user``): they replay its events, read the data its
+    question carries, cancel it and answer it. Another user of the tenant gets 404 for each."""
+    runs = LoggedRuns()
+    harness = Harness(config=Settings(), runs=runs)
+    app = FastAPI()
+    agent = harness.wrap(Planner(), id="planner")
+    agent.serve_chat(app, identity=user_of)
+    transport = httpx.ASGITransport(app=app)
+    stranger = {"x-user": "u2"}
+    try:
+        async with httpx.AsyncClient(
+            transport=transport, base_url="http://agui", headers={"x-user": "u1"}
+        ) as http:
+            await agent.run("check the rows weekly", user="u1", thread="t1")
+            [schedule] = (await runs.schedules.list(on_behalf_of="u1")).items
+
+            async def fired() -> tuple[str, Interrupt]:
+                run_id = (await runs.schedules.fire(schedule.schedule_id)).run_id
+                assert await harness.worker([agent]).run_once() is True
+                record = await runs.get(run_id)
+                assert record is not None and record.status is RunStatus.PAUSED
+                assert (record.user_id, record.on_behalf_of) == (None, "u1")
+                assert record.awaiting is not None
+                return run_id, record.awaiting
+
+            first, waits = await fired()
+            assert waits.payload_ref is not None
+            route = f"{PATH}/runs/{first}/artifacts/{waits.payload_ref.artifact_id}"
+            assert (await http.get(route, headers=stranger)).status_code == 404
+            assert len((await http.get(route)).json()["table"]) == 60
+            cancel = f"{PATH}/runs/{first}/cancel"
+            assert (await http.post(cancel, headers=stranger)).status_code == 404
+            assert (await http.post(cancel)).json() == {"runId": first, "status": "CANCELLED"}
+            # its events, from the run store's log: it ended, so the replay ends too
+            events = f"{PATH}/runs/{first}/events"
+            assert (await http.get(events, headers=stranger)).status_code == 404
+            replay = await http.get(events, params={"after": -1})
+            assert replay.status_code == 200 and "Check these rows" in replay.text
+
+            second, waits = await fired()
+            answer = body(resume=[{"interruptId": waits.interrupt_id, "payload": "fine"}])
+            refused = await http.post(f"{PATH}/run", json=answer, headers=stranger)
+            assert refused.status_code == 404
+            # answered, it goes back to the queue it came from: the answer's stream follows
+            # the attempt a worker runs (from the run store's log: any replica's worker)
+            streaming = asyncio.create_task(post(http, answer))
+            await status_is(harness, second, RunStatus.QUEUED)
+            assert await harness.worker([agent]).run_once() is True
+            said = await streaming
+            assert finished(said)["result"] == "checked: fine"
+            assert [e["type"] for _, e in said].count("RUN_STARTED") == 1  # its new attempt's
+            record = await runs.get(second)
+            assert record is not None and record.status is RunStatus.SUCCESS
+    finally:
+        await harness.aclose()
+        await runs.aclose()
+
+
+async def status_is(harness: Harness, run_id: str, status: RunStatus) -> None:
+    async def now() -> RunStatus | None:
+        record = await harness.runs.get(run_id)
+        return None if record is None else record.status
+
+    async with asyncio.timeout(10):
+        while await now() is not status:  # noqa: ASYNC110 - the run store's state, polled
+            await asyncio.sleep(0.01)
+
+
+async def test_an_answered_scheduled_run_streams_its_next_attempt_in_process_or_its_cancel() -> (
+    None
+):
+    """Without agent-runs the queue is this process's: the answer's stream follows the attempt
+    this process's worker runs; one cancelled while it waits for a worker ends cancelled."""
+    harness = Harness(config=Settings())
+    app = FastAPI()
+    agent = harness.wrap(Planner(), id="planner")
+    agent.serve_chat(app, identity=user_of)
+    try:
+        async with httpx.AsyncClient(
+            transport=httpx.ASGITransport(app=app), base_url="http://agui", headers={"x-user": "u1"}
+        ) as http:
+            await agent.run("check the rows weekly", user="u1", thread="t1")
+            [schedule] = (await harness.runs.schedules.list(on_behalf_of="u1")).items
+
+            async def answering() -> tuple[str, asyncio.Task[list[tuple[int, dict[str, Any]]]]]:
+                run_id = (await harness.runs.schedules.fire(schedule.schedule_id)).run_id
+                assert await harness.worker([agent]).run_once() is True
+                record = await harness.runs.get(run_id)
+                assert record is not None and record.awaiting is not None
+                said = {"interruptId": record.awaiting.interrupt_id, "payload": "fine"}
+                streaming = asyncio.create_task(post(http, body(resume=[said])))
+                await status_is(harness, run_id, RunStatus.QUEUED)
+                return run_id, streaming
+
+            run_id, streaming = await answering()
+            assert await harness.worker([agent]).run_once() is True
+            said = await streaming
+            assert finished(said)["result"] == "checked: fine"
+            assert said[0][1]["type"] == "RUN_STARTED"  # its attempt, heard as it ran
+            await status_is(harness, run_id, RunStatus.SUCCESS)
+
+            run_id, streaming = await answering()
+            await agent.cancel(run_id, reason="not needed")
+            ended = finished(await streaming)
+            assert (ended["type"], ended["outcome"]["type"]) == ("RUN_FINISHED", "cancelled")
+    finally:
+        await harness.aclose()
+
+
+class Twice:
+    """Schedules a check in chat; each run it fires asks its user twice."""
+
+    async def __call__(self, input: Any, agent: Runtime) -> Any:
+        if isinstance(input, str) and input.startswith("Scheduled task:"):
+            first = await agent.ask("First check?")
+            return f"checked: {first}, {await agent.ask('Second check?')}"
+        made = await agent.tools.call("schedule_task", task="check twice", when="0 8 * * 1")
+        return text_of(made)
+
+
+@pytest.mark.parametrize("logged", [True, False], ids=["agent-runs", "in-process"])
+async def test_an_answered_scheduled_run_that_asks_again_is_answered_again_at_once(
+    logged: bool, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The attempt a worker runs after the user's answer asks again: the answer's stream ends
+    with that question once the run store says the run waits on it (agent-runs' log takes an
+    attempt's end before the store does: here the store writes the pause late), so answering
+    it the moment the stream closes finds it; that answer's stream follows the next attempt
+    to its result."""
+    runs = LoggedRuns() if logged else None
+    harness = Harness(config=Settings(), runs=runs) if runs else Harness(config=Settings())
+    store = harness.runs
+    app = FastAPI()
+    agent = harness.wrap(Twice(), id="twice")
+    agent.serve_chat(app, identity=user_of)
+    try:
+        async with httpx.AsyncClient(
+            transport=httpx.ASGITransport(app=app), base_url="http://agui", headers={"x-user": "u1"}
+        ) as http:
+            await agent.run("check twice weekly", user="u1", thread="t1")
+            [schedule] = (await store.schedules.list(on_behalf_of="u1")).items
+            run_id = (await store.schedules.fire(schedule.schedule_id)).run_id
+            assert await harness.worker([agent]).run_once() is True
+            record = await store.get(run_id)
+            assert record is not None and record.awaiting is not None
+            paused = store.pause
+
+            async def late(*args: Any, **kwargs: Any) -> Any:
+                await asyncio.sleep(0.3)
+                return await paused(*args, **kwargs)
+
+            monkeypatch.setattr(store, "pause", late)
+
+            async def answering(interrupt_id: str) -> asyncio.Task[list[Any]]:
+                said = {"interruptId": interrupt_id, "payload": "fine"}
+                streaming = asyncio.create_task(post(http, body(resume=[said])))
+                await status_is(harness, run_id, RunStatus.QUEUED)
+                return streaming
+
+            streaming = await answering(record.awaiting.interrupt_id)
+            first = asyncio.create_task(harness.worker([agent]).run_once())
+            asked = finished(await streaming)
+            assert asked["type"] == "RUN_FINISHED" and asked["outcome"]["type"] == "interrupt"
+            [again] = asked["outcome"]["interrupts"]
+            streaming = await answering(again["id"])  # at once: the worker may not be done
+            assert await first is True
+            assert await harness.worker([agent]).run_once() is True
+            assert finished(await streaming)["result"] == "checked: fine, fine"
+    finally:
+        await harness.aclose()
+        if runs is not None:
+            await runs.aclose()
 
 
 async def test_a_run_id_another_replica_used_is_refused() -> None:

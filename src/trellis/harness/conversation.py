@@ -38,7 +38,7 @@ import hashlib
 import itertools
 import json
 import logging
-from collections.abc import AsyncIterator, Awaitable, Callable, Sequence, Set
+from collections.abc import AsyncIterator, Awaitable, Callable, Mapping, Sequence, Set
 from dataclasses import dataclass, field
 from datetime import datetime
 from enum import StrEnum
@@ -731,6 +731,11 @@ class Turns:
         self._accepting: dict[str, tuple[asyncio.Lock, int]] = {}
         #: what the lines of this process read of the runs in them (each run read once)
         self.seen: Cache = LRU()
+
+    @property
+    def here(self) -> Mapping[str, Here]:
+        """The runs in their conversation's line here, waiting their turn or holding it."""
+        return self._here
 
     @contextlib.asynccontextmanager
     async def accepting(self, key: str) -> AsyncIterator[None]:

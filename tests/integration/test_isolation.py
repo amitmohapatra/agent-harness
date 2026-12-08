@@ -4,18 +4,25 @@ of its own, inside its tenant's base directory and uid range; it cannot read, li
 another run's workspace, see or signal another run's processes, or read the service's files
 or environment; the network is off; each limit stops a runaway command and says which, while
 other runs keep working; a run's end kills its processes, deletes its workspace and frees its
-uid; the reaper removes what ended runs left; every command is audited; and a service that
-cannot switch uid refuses to run commands here at all. Run as root, or with a password-less
-sudo (``tests/support/isolation.py``)."""
+uid; the reaper removes what ended runs left, and what a dead process left once its death is
+proven (never while it lives, never where nothing proves it); a run's commands fail past its
+disk budget until it deletes files, the model told why; every command is audited; and a
+service that cannot switch uid refuses to run commands here at all. Run as root, or with a
+password-less sudo (``tests/support/isolation.py``)."""
 
 from __future__ import annotations
 
 import asyncio
+import contextlib
+import dataclasses
 import json
 import logging
 import os
 import re
-from collections.abc import AsyncIterator, Iterator, Sequence
+import subprocess
+import sys
+import time
+from collections.abc import AsyncIterator, Callable, Iterator, Sequence
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any, Final
@@ -25,11 +32,14 @@ import pytest
 from tests.support.isolation import as_root, fresh_root, processes_of, root_helper
 from trellis import Harness, Runtime, Settings
 from trellis.contracts import ConfigurationError, RunEventType, RunStatus, ToolError
-from trellis.harness.sandbox import ExecResult, SandboxLost, SandboxRef, SandboxSpec, reap
-from trellis.harness.sandbox.base import RUN, TENANT
+from trellis.harness.sandbox import ExecResult, SandboxLost, SandboxRef, SandboxSpec, base, reap
+from trellis.harness.sandbox.base import LIMIT_HINTS, RUN, TENANT
 from trellis.harness.sandbox.isolation import (
     AUDIT,
+    MAKER,
+    MAKERS,
     OUTPUT_BYTES,
+    PATH,
     REGISTRY,
     HostSandbox,
     Limits,
@@ -520,8 +530,181 @@ def test_the_host_layer_is_one_given_or_one_with_every_default(
     assert "cannot run a command as root" in (
         HostSandbox(root, helper=("/nonexistent/helper",)).cannot_isolate() or ""
     )
+    # a root service needs no helper (its trial is faked here: this process may not be root;
+    # the trial runs for real below)
     monkeypatch.setattr(isolation.os, "geteuid", lambda: 0)
+    monkeypatch.setattr(HostSandbox, "_trial", lambda self: None)
     assert HostSandbox(root).cannot_isolate() is None
+
+
+# ------------------------------------------------------------------------------- the trial
+def trials(ran: list[list[str]]) -> list[list[str]]:
+    from trellis.harness.sandbox.isolation import TRIAL
+
+    return [argv for argv in ran if TRIAL in argv]
+
+
+@pytest.fixture
+def ran(monkeypatch: pytest.MonkeyPatch) -> list[list[str]]:
+    """Every command the layer starts with ``subprocess.run`` (its checks), run as ever."""
+    import subprocess
+
+    from trellis.harness.sandbox import isolation
+
+    started: list[list[str]] = []
+    real = subprocess.run
+
+    def run(argv: Sequence[str], **kw: Any) -> Any:
+        started.append(list(argv))
+        return real(argv, **kw)
+
+    monkeypatch.setattr(isolation.subprocess, "run", run)
+    return started
+
+
+def test_a_layer_isolates_once_a_trial_command_ran_as_commands_run(
+    helper: tuple[str, ...], root: str, ran: list[list[str]]
+) -> None:
+    """Before a layer says it can isolate here, one command runs as every command does (its
+    own namespaces, no network, the paths hidden, read-only filesystems, limits) as a uid no
+    run gets (one past the runs' range: a run's start, which kills what its uid runs, never
+    ends it), in a workspace made and removed for it. Once: what it found is kept."""
+    layer = HostSandbox(root, helper=helper)
+    assert layer.cannot_isolate() is None and layer.cannot_isolate() is None
+    [trial] = trials(ran)
+    isolation = layer.isolation
+    past = isolation.uid_base + isolation.tenants * isolation.tenant_uids
+    assert trial[trial.index("unshare") :][:7] == [
+        *("unshare", "--pid", "--fork", "--mount-proc", "--kill-child", "--net", "--")
+    ]
+    assert str(past) in trial and str(isolation.uid_base) not in trial
+    assert as_root(helper, "ls", "-A", root).stdout.split() == []  # its workspace removed
+
+
+async def test_a_trial_that_fails_says_why_and_is_kept(
+    helper: tuple[str, ...], root: str, ran: list[list[str]]
+) -> None:
+    """Root without ``SYS_ADMIN`` (a container not given it): the trial's own namespaces are
+    refused, said in the tool's own words; the answer is kept (not tried again) and every
+    command refused; its workspace is removed all the same."""
+    bare = (*helper, "setpriv", "--bounding-set=-sys_admin", "--inh-caps=-sys_admin", "--")
+    layer = HostSandbox(root, helper=bare)
+    why = layer.cannot_isolate()
+    assert why is not None and why.startswith("a trial command could not run isolated: ")
+    assert "unshare" in why and "Operation not permitted" in why
+    assert layer.cannot_isolate() == why and len(trials(ran)) == 1
+    with pytest.raises(ConfigurationError, match="Operation not permitted"):
+        await run(layer, "r1", "true")
+    assert as_root(helper, "ls", "-A", root).stdout.split() == []
+
+
+@pytest.mark.parametrize("kept", [False, True], ids=["out of time", "not started"])
+def test_a_trial_out_of_time_is_tried_again_and_one_never_started_is_kept(
+    helper: tuple[str, ...], root: str, monkeypatch: pytest.MonkeyPatch, kept: bool
+) -> None:
+    """A trial past :data:`TRIAL_SECONDS` (a machine slow for a moment) says so, its workspace
+    removed, and is tried again on the next check; one whose command could not even start
+    (``sh`` missing) is kept."""
+    import subprocess
+
+    from trellis.harness.sandbox import isolation
+
+    real = subprocess.run
+
+    def failing(argv: Sequence[str], **kw: Any) -> Any:
+        if isolation.TRIAL in argv:
+            if kept:
+                raise FileNotFoundError(2, "No such file or directory", "sh")
+            work = argv[argv.index(isolation.TRIAL) + 3]  # made, then stopped before its end
+            assert as_root(helper, "mkdir", "-p", f"{work}/.tmp").returncode == 0
+            raise subprocess.TimeoutExpired(list(argv), kw["timeout"])
+        return real(argv, **kw)
+
+    monkeypatch.setattr(isolation.subprocess, "run", failing)
+    layer = HostSandbox(root, helper=helper)
+    said = "No such file or directory" if kept else f"within {isolation.TRIAL_SECONDS} s"
+    assert said in (layer.cannot_isolate() or "")
+    assert as_root(helper, "ls", "-A", root).stdout.split() == []  # no trial's workspace left
+    monkeypatch.setattr(isolation.subprocess, "run", real)
+    assert (layer.cannot_isolate() is None) is not kept
+
+
+# ----------------------------------------------------------- the harness's own shell, by default
+@pytest.fixture
+def installed(
+    helper: tuple[str, ...], root: str, monkeypatch: pytest.MonkeyPatch
+) -> Iterator[HostSandbox]:
+    """The shell the harness gives agents by itself, as a deployment gets it: the host's
+    isolation layer (``host.install``: here a root of the test's and its helper), the default
+    made again from it (``tests/conftest.py`` gives none)."""
+    from trellis.harness import host
+    from trellis.harness import sandbox as sandbox_module
+
+    monkeypatch.setattr(sandbox_module, "_DEFAULT", {})
+    layer = HostSandbox(root, helper=helper)
+    before = host.install(layer)
+    yield layer
+    host.install(before)
+
+
+def outputs_of(model: Any) -> list[str]:
+    from langchain_core.messages import ToolMessage
+
+    return [str(m.content) for m in model.seen[-1] if isinstance(m, ToolMessage)]
+
+
+async def test_reacts_execute_runs_in_the_isolation_layer_by_default(
+    installed: HostSandbox,
+) -> None:
+    """``ReAct``'s ``execute``, given by the harness: the command runs as an unprivileged uid of
+    the run's, in its workspace, the service's folder hidden; what it wrote in ``outputs/`` is
+    the user's; the run's end removes the workspace."""
+    from tests.support.chat_model import ScriptedChatModel
+    from trellis import ReAct
+
+    service = os.getcwd()
+    command = f"id -u; pwd; ls {service} 2>&1 | head -1; echo 6,7 > outputs/pair.csv"
+    model = ScriptedChatModel(turns=[("execute", {"command": command}), "done"])
+    async with Harness(config=Settings()) as harness:
+        agent = harness.wrap(ReAct("You analyse data.", model), id="analyst")
+        assert agent.code is not None and agent.code.provider is installed
+        done = await agent.run("pair", user="ada")
+    assert done.status is RunStatus.SUCCESS, done.error
+    [result] = outputs_of(model)
+    uid, folder, hidden = result.splitlines()[:3]
+    assert int(uid) >= installed.isolation.uid_base, result
+    assert folder.startswith(f"{installed.isolation.root}/"), result
+    assert "Permission denied" in hidden or "No such file" in hidden, result
+    assert "for the user: pair.csv" in result
+    assert await installed.labelled({}) == []
+
+
+async def test_a_functions_and_a_deep_agents_shell_run_in_the_isolation_layer_by_default(
+    installed: HostSandbox,
+) -> None:
+    """A function's ``sandbox_exec`` and a Deep Agent's own ``execute`` (turned on by the
+    harness) run there too, and a graph built by hand is handed the same shell
+    (``harness_tools()``)."""
+    from deepagents import create_deep_agent
+
+    from tests.support.chat_model import ScriptedChatModel
+    from trellis.harness.sandbox import EXEC
+
+    async def work(input: str, agent: Runtime) -> str:
+        ran = await agent.tools.call(EXEC, command="id -u")
+        return str(ran["stdout"]).strip()
+
+    model = ScriptedChatModel(turns=[("execute", {"command": "id -u"}), "done"])
+    async with Harness(config=Settings()) as harness:
+        done = await harness.wrap(work, id="fn").run("go", user="ada")
+        deep = harness.wrap(create_deep_agent(model=model, tools=[]), id="deep")
+        ran = await deep.run("go", user="ada")
+        handed = [t.name for t in await harness.harness_tools()]
+    assert done.status is RunStatus.SUCCESS and int(done.answer) >= installed.isolation.uid_base
+    assert ran.status is RunStatus.SUCCESS, ran.error
+    assert int(outputs_of(model)[0].split()[0]) >= installed.isolation.uid_base
+    assert EXEC in handed
+    assert await installed.labelled({}) == []
 
 
 async def test_names_and_paths_a_shell_would_split_are_refused(layer: HostSandbox) -> None:
@@ -534,3 +717,402 @@ async def test_names_and_paths_a_shell_would_split_are_refused(layer: HostSandbo
     ws = await layer.workspace("acme", "ada", "r1")
     with pytest.raises(ConfigurationError, match="characters a shell would split"):
         ws.alias("/a folder")
+
+
+# ------------------------------------------------- what a dead process left, and the disk a run keeps
+def ws_file(root: str, run_id: str, name: str) -> str:
+    """A file of the registry's about the run ``run_id``'s workspace (root's alone)."""
+    return f"{root}/{REGISTRY}/ws/{name_of(run_id)}/{name}"
+
+
+def cat(helper: tuple[str, ...], path: str) -> str:
+    return as_root(helper, "cat", path).stdout
+
+
+def there(helper: tuple[str, ...], path: str) -> bool:
+    return as_root(helper, "test", "-e", path).returncode == 0
+
+
+async def reaped(layer: HostSandbox, runs: Runs, tenant: str | None) -> list[str]:
+    """What the reaper removed: the ids of the workspaces."""
+    return [r.id for r in await reap(layer, runs, tenant=tenant)]  # type: ignore[arg-type]
+
+
+async def until(done: Callable[[], Any], seconds: float = 10) -> None:
+    deadline = time.monotonic() + seconds
+    while not done():
+        assert time.monotonic() < deadline, "not in time"
+        await asyncio.sleep(0.05)
+
+
+@contextlib.contextmanager
+def maker(
+    helper: tuple[str, ...], root: str, tenant: str, *runs: str
+) -> Iterator[subprocess.Popen[str]]:
+    """Another service process (``tests/support/workspace_maker.py``) that made ``runs``'
+    workspaces, a command running in the first, and holds its maker until it is killed."""
+    proc = subprocess.Popen(
+        [
+            *(sys.executable, "-m", "tests.support.workspace_maker", root),
+            *(" ".join(helper) or "-", tenant, *runs),
+        ],
+        stdin=subprocess.PIPE,
+        stdout=subprocess.PIPE,
+        text=True,
+    )
+    try:
+        assert proc.stdout is not None
+        assert proc.stdout.readline().strip() == "ready"
+        yield proc
+    finally:
+        proc.kill()
+        proc.wait()
+
+
+def killed(proc: subprocess.Popen[str]) -> None:
+    """SIGKILL, as a crash or an evicted pod ends a service: nothing of its own runs."""
+    proc.kill()
+    proc.wait()
+
+
+class Rewritten:
+    """Root commands with one program answered by a script of the test's (``argv[0]`` →
+    ``sh -c script``), or found first on a ``PATH`` of the test's (``bin``)."""
+
+    def __init__(
+        self, runner: Runner, *, program: str = "", script: str = "", bin: str = ""
+    ) -> None:
+        self.runner, self.program, self.script, self.bin = runner, program, script, bin
+
+    async def run(
+        self, argv: Sequence[str], *, stdin: bytes | None = None, keep: int | None = OUTPUT_BYTES
+    ) -> Ran:
+        if self.program and argv[:1] == [self.program]:
+            argv = ["sh", "-c", self.script]
+        if self.bin:
+            argv = ["env", f"PATH={self.bin}:{PATH}", *argv]
+        return await self.runner.run(argv, stdin=stdin, keep=keep)
+
+
+async def test_what_a_killed_process_left_is_reaped_and_nothing_while_it_lives(
+    helper: tuple[str, ...], root: str, layer: HostSandbox
+) -> None:
+    """A service killed (a crash) leaves its runs' workspaces and a command still running in
+    one, and no store knows those runs (it kept them in its own memory). While it lives the
+    reaper leaves them: its lock is held. Once it is dead they are released — the command
+    killed, the folder deleted, the uid freed — but a run the store knows and has not ended is
+    left for its next attempt; the dead maker's file goes once no workspace names it."""
+    runs = Runs({"r2": False})
+    with maker(helper, root, "acme", "r1", "r2") as proc:
+        uid, home = (
+            int(cat(helper, ws_file(root, "r1", "uid"))),
+            cat(helper, ws_file(root, "r1", "home")),
+        )
+        made = cat(helper, ws_file(root, "r1", "maker"))
+        assert MAKER.fullmatch(made) and cat(helper, ws_file(root, "r2", "maker")) == made
+        await until(lambda: processes_of(uid))
+        assert await reaped(layer, runs, None) == []  # its maker lives
+        assert there(helper, home) and processes_of(uid)
+        killed(proc)
+    assert await reaped(layer, runs, None) == [name_of("r1")]
+    assert not there(helper, home) and processes_of(uid) == []
+    assert [r.id for r in await layer.labelled({})] == [name_of("r2")]
+    assert there(helper, f"{root}/{MAKERS}/{made}")  # r2 names it: kept, its proof
+    runs.ended["r2"] = True
+    assert await reaped(layer, runs, "acme") == [name_of("r2")]
+    assert not there(helper, f"{root}/{MAKERS}/{made}")
+    assert (await layer.workspace("acme", "ada", "r3")).uid == uid  # freed: the next run's
+
+
+async def test_a_workspace_is_left_where_nothing_proves_its_maker_dead(
+    helper: tuple[str, ...], root: str, layer: HostSandbox, tmp_path: Path
+) -> None:
+    """Its maker dead, a workspace no store knows is still left where nothing proves it: no
+    maker named (one made before makers were), a name that is not a maker's, its lock not
+    tried (no ``flock``), its maker's file gone. Each proven again, it goes."""
+    runs = Runs({})
+    with maker(helper, root, "acme", "r1", "r2", "r3") as proc:
+        made = cat(helper, ws_file(root, "r3", "maker"))
+        killed(proc)
+    assert as_root(helper, "rm", ws_file(root, "r1", "maker")).returncode == 0
+    bad = f"printf %s 0/../../x > {ws_file(root, 'r2', 'maker')}"
+    assert as_root(helper, "sh", "-c", bad).returncode == 0
+    fake = tmp_path / "bin"
+    fake.mkdir()
+    (fake / "flock").write_text("#!/bin/sh\nexit 1\n")
+    (fake / "flock").chmod(0o755)
+    real = layer.isolation.runner
+    layer.isolation.runner = Rewritten(real, bin=str(fake))
+    assert await reaped(layer, runs, None) == []  # no lock can be tried
+    layer.isolation.runner = real
+    assert as_root(helper, "mv", f"{root}/{MAKERS}/{made}", f"{root}/aside").returncode == 0
+    assert await reaped(layer, runs, None) == []  # its maker's file gone
+    assert as_root(helper, "mv", f"{root}/aside", f"{root}/{MAKERS}/{made}").returncode == 0
+    assert await reaped(layer, runs, None) == [name_of("r3")]
+    left = sorted(r.id for r in await layer.labelled({}))
+    assert left == sorted(name_of(r) for r in ("r1", "r2"))
+
+
+async def test_a_workspace_found_again_is_its_finders_from_then_on(
+    helper: tuple[str, ...], root: str, layer: HostSandbox
+) -> None:
+    """A later attempt in another process that makes (``create``: found) or attaches the
+    workspace a dead process made is its maker from then on: the reaper leaves it. One that is
+    not a run's is never reaped, whatever its maker; a maker's name that is not one is
+    refused."""
+    with maker(helper, root, "acme", "r1", "r2") as proc:
+        dead = cat(helper, ws_file(root, "r1", "maker"))
+        killed(proc)
+    labels = {TENANT: "acme", RUN: "r1"}
+    found = await layer.create(SandboxRef(provider="host", id=name_of("r1"), labels=labels))
+    labels = {TENANT: "acme", RUN: "r2"}
+    await layer.attach(SandboxRef(provider="host", id=name_of("r2"), labels=labels))
+    mine = await layer.maker()
+    assert mine and await layer.maker() == mine  # one a process
+    assert (
+        cat(helper, ws_file(root, "r1", "maker"))
+        == mine
+        == cat(helper, ws_file(root, "r2", "maker"))
+    )
+    plain = await layer.create(SandboxRef(provider="host", id="plain", labels={TENANT: "acme"}))
+    named = f"printf %s {dead} > {root}/{REGISTRY}/ws/plain/maker"
+    assert as_root(helper, "sh", "-c", named).returncode == 0
+    assert await reaped(layer, Runs({}), None) == []
+    assert found.uid != plain.uid and len(await layer.labelled({})) == 3
+    with pytest.raises(ConfigurationError, match="is not a maker's name"):
+        await layer.isolation.open("acme", "x", {}, maker="../x")
+
+
+async def test_a_process_holds_one_maker_and_a_forked_one_its_own(
+    layer: HostSandbox, root: str
+) -> None:
+    """The maker's file is held locked (another open of it is kept out); a forked process
+    lets go of its parent's (``_forget_makers``, on every fork) and takes its own, as a
+    process whose id is not the holder's does."""
+    import fcntl
+
+    from trellis.harness.sandbox import isolation
+
+    first = await layer.maker()
+    probe = os.open(f"{root}/{MAKERS}/{first}", os.O_RDONLY)
+    try:
+        with pytest.raises(BlockingIOError):
+            fcntl.flock(probe, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        isolation._forget_makers()  # as in a forked child: the only holder here
+        fcntl.flock(probe, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    finally:
+        os.close(probe)
+    second = await layer.maker()
+    assert second not in ("", first)
+    held = isolation._MAKERS[layer.isolation.root]
+    isolation._MAKERS[layer.isolation.root] = dataclasses.replace(held, pid=held.pid + 1)
+    assert (await layer.maker()) not in ("", second)
+
+
+@pytest.mark.parametrize("kept", ["nothing", "another file"])
+async def test_a_maker_that_cannot_be_held_is_never_named(
+    layer: HostSandbox,
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+    kept: str,
+) -> None:
+    """A lock that keeps no other open of the file out (a file system that ignores it), or a
+    file removed as it was locked: no maker (said in the log), so no workspace of the
+    process's is ever taken for an orphan. A process forked from it has no file of it to let
+    go of (``_forget_makers``): it tries for its own."""
+    import fcntl
+
+    from trellis.harness.sandbox import isolation
+
+    real, calls = fcntl.flock, []
+
+    def flock(fd: int, op: int) -> None:
+        calls.append(fd)
+        if kept == "nothing":
+            return  # a lock that holds nothing
+        if len(calls) == 2:  # the second open's (the probe's): another file put in its place
+            path = os.readlink(f"/proc/self/fd/{fd}")
+            os.replace(path, f"{path}.old")
+            Path(path).touch()
+        real(fd, op)
+
+    monkeypatch.setattr(fcntl, "flock", flock)
+    with caplog.at_level(logging.WARNING, logger="trellis.sandbox"):
+        assert await layer.maker() == ""
+    said = "does not keep another open of it out" if kept == "nothing" else "removed as it"
+    assert said in caplog.text
+    await layer.workspace("acme", "ada", "r1")
+    assert not there(layer.helper, ws_file(layer.isolation.root, "r1", "maker"))
+    assert isolation._MAKERS[layer.isolation.root].fd is None
+    isolation._forget_makers()  # as in a forked child
+    assert layer.isolation.root not in isolation._MAKERS
+
+
+async def test_a_processs_first_reap_takes_what_a_dead_process_left_of_every_tenant(
+    helper: tuple[str, ...], root: str, layer: HostSandbox
+) -> None:
+    """The first time a run uses the host's layer in a process (``isolated_run``), the reaper
+    goes over every tenant's workspaces, not only the run's tenant's: what the process before
+    it left of another tenant goes too."""
+    with maker(helper, root, "globex", "g1") as proc:
+        killed(proc)
+
+    async def work(input: str, agent: Runtime) -> Any:
+        ran = await isolated_run(agent.tenant, agent.user, agent.run_id, "true", layer=layer)
+        return ran.exit_code
+
+    async with Harness(config=Settings()) as harness:
+        done = await harness.wrap(work, id="host-shell").run("go", user="ada")
+        await harness.writes.drain()
+    assert done.status is RunStatus.SUCCESS and done.answer == 0, done.error
+    assert await layer.labelled({}) == []
+
+
+async def test_the_default_shells_first_reap_takes_what_a_dead_process_left_of_every_tenant(
+    helper: tuple[str, ...], root: str, installed: HostSandbox
+) -> None:
+    """The same through the shell the harness gives agents by itself (``sandbox_exec``)."""
+    from trellis.harness.sandbox import EXEC
+
+    with maker(helper, root, "globex", "g1") as proc:
+        killed(proc)
+
+    async def work(input: str, agent: Runtime) -> Any:
+        ran = await agent.tools.call(EXEC, command="true")
+        return ran["exit_code"]
+
+    async with Harness(config=Settings()) as harness:
+        done = await harness.wrap(work, id="fn").run("go", user="ada")
+        await harness.writes.drain()
+    assert done.status is RunStatus.SUCCESS and done.answer == 0, done.error
+    assert await installed.labelled({}) == []
+
+
+# ---------------------------------------------------------------------------- the disk budget
+@pytest.fixture
+def small(helper: tuple[str, ...], root: str) -> HostSandbox:
+    """A layer whose runs may keep 1 MiB of disk."""
+    return HostSandbox(root, helper=helper, limits=Limits(workspace_mib=1))
+
+
+FILL: Final = "head -c 2097152 /dev/zero > big"
+
+
+async def test_a_runs_commands_fail_past_its_disk_budget_until_it_deletes_files(
+    small: HostSandbox,
+) -> None:
+    """Past the run's budget, the model's command that took it there fails, said in its
+    output — its own exit code kept when it failed itself — and so does each later one, the
+    budget its workspace's (a call's own limits do not raise it); a command is never refused
+    before it runs, so one that deletes files goes on. The harness's own commands are never
+    failed by it."""
+    ws = await small.workspace("acme", "ada", "r1")
+    filled = await base.audited(ws, f"{FILL}; echo wrote", timeout=None)
+    assert filled.exit_code == 1 and filled.limit == "disk" and filled.stdout == "wrote\n"
+    assert "past the 1 MiB the run may keep" in filled.stderr
+    own = await base.audited(ws, "exit 3", timeout=None)
+    assert own.exit_code == 3 and own.limit == "disk"
+    raised = await base.within_budget(ws, await ws.exec("true", limits=Limits(workspace_mib=99)))
+    assert raised.limit == "disk" and raised.exit_code == 1
+    assert (await ws.exec("true")).exit_code == 0  # the harness's own: as it ran
+    freed = await base.audited(ws, "rm big", timeout=None)
+    assert freed.exit_code == 0 and freed.limit is None and freed.stderr == ""
+
+
+@pytest.mark.parametrize(
+    "du",
+    [
+        "echo \"du: cannot access 'x': No such file or directory\" >&2; echo 99999 /w; exit 1",
+        "echo many",
+        "sleep 5",
+    ],
+    ids=["failed", "unread", "out of time"],
+)
+async def test_a_workspace_not_measured_is_never_taken_for_one_past_its_budget(
+    small: HostSandbox,
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+    du: str,
+) -> None:
+    """``du`` failing (a file gone as it counted), answering what is not a size, or taking
+    too long: the command's result is as it ran, and the log says the workspace was not
+    measured."""
+    from trellis.harness.sandbox import isolation
+
+    monkeypatch.setattr(isolation, "DU_SECONDS", 0.5)
+    ws = await small.workspace("acme", "ada", "r1")
+    small.isolation.runner = Rewritten(small.isolation.runner, program="du", script=du)
+    with caplog.at_level(logging.WARNING, logger="trellis.sandbox"):
+        ran = await base.audited(ws, FILL, timeout=None)
+    assert ran.exit_code == 0 and ran.limit is None, ran
+    assert f"the workspace {ws.home} was not measured" in caplog.text
+
+
+@pytest.fixture
+def installed_small(small: HostSandbox, monkeypatch: pytest.MonkeyPatch) -> Iterator[HostSandbox]:
+    """:func:`installed`, its runs' budget 1 MiB."""
+    from trellis.harness import host
+    from trellis.harness import sandbox as sandbox_module
+
+    monkeypatch.setattr(sandbox_module, "_DEFAULT", {})
+    before = host.install(small)
+    yield small
+    host.install(before)
+
+
+async def test_every_model_is_told_its_run_is_past_its_disk_budget(
+    installed_small: HostSandbox,
+) -> None:
+    """What the model reads of a command that took its run past its budget: ``sandbox_exec``'s
+    answer (its ``limit`` and ``hint``), ``ReAct``'s and a Deep Agent's ``execute``."""
+    from deepagents import create_deep_agent
+
+    from tests.support.chat_model import ScriptedChatModel
+    from trellis import ReAct
+    from trellis.harness.sandbox import EXEC
+
+    async def work(input: str, agent: Runtime) -> Any:
+        return await agent.tools.call(EXEC, command=FILL)
+
+    react = ScriptedChatModel(turns=[("execute", {"command": FILL}), "done"])
+    deep = ScriptedChatModel(turns=[("execute", {"command": FILL}), "done"])
+    async with Harness(config=Settings()) as harness:
+        done = await harness.wrap(work, id="fn").run("go", user="ada")
+        reacted = await harness.wrap(ReAct("You analyse data.", react), id="analyst").run(
+            "go", user="ada"
+        )
+        deeper = await harness.wrap(create_deep_agent(model=deep, tools=[]), id="deep").run(
+            "go", user="ada"
+        )
+    assert done.status is RunStatus.SUCCESS, done.error
+    answer = done.answer
+    assert answer["exit_code"] == 1 and answer["limit"] == "disk", answer
+    assert answer["hint"] == LIMIT_HINTS["disk"]
+    assert "past the 1 MiB the run may keep" in answer["stderr"]
+    for model, ran in ((react, reacted), (deep, deeper)):
+        assert ran.status is RunStatus.SUCCESS, ran.error
+        [said] = outputs_of(model)
+        assert "past the 1 MiB the run may keep" in said and LIMIT_HINTS["disk"] in said, said
+
+
+async def test_a_sandboxed_kimi_is_told_its_run_is_past_its_disk_budget(
+    small: HostSandbox, tmp_path: Path
+) -> None:
+    """Kimi Code's ``Bash`` in the run's sandbox (its terminal, served by the harness): the
+    command's output tells it the run is past its budget."""
+    from tests.support.kimi import PlannedEndpoint, detached, kimi_target, text_of
+    from trellis import sandbox
+
+    def turns(body: dict[str, Any]) -> Any:
+        tools = [m for m in body["messages"] if m.get("role") == "tool"]
+        if not tools:
+            return ("Bash", {"command": FILL})
+        return f"said: {text_of(tools[-1].get('content'))}"
+
+    async with PlannedEndpoint(turns=turns).serving() as endpoint:
+        target = kimi_target(endpoint, tmp_path, sandbox=sandbox(small))
+        async with Harness(config=Settings(host_execution="allow"), memory=False) as h:
+            done = await h.wrap(target, id="kimi-disk").run("fill it", user="u1")
+        await detached()
+    assert done.status is RunStatus.SUCCESS, done.error
+    assert "past the 1 MiB the run may keep" in str(done.answer), done.answer

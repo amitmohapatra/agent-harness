@@ -1071,7 +1071,18 @@ class Runtime:
         (``GET .../runs/{run_id}/files/{name}``). ``source``: what made it (a tool's name);
         ``made``: how (``query_result``'s query, the results it read). Beside it is kept its
         record (``FileStore.record``): the run, when, ``source``, ``made`` and the run's last
-        :data:`RECORDED_CALLS` tool calls, so a later run reads how it was made."""
+        :data:`RECORDED_CALLS` tool calls, so a later run reads how it was made. A sub-agent's
+        run, working in its parent's tool call (:attr:`parent`), keeps it for the run its user
+        watches: with that run, on its stream, served by its agent — its own run named in the
+        record (``by_run``)."""
+        if self.parent is not None:
+            return await self.parent.save_file(
+                name,
+                data,
+                source=source,
+                content_type=content_type,
+                made={"by_run": self.run_id, **(made or {})},
+            )
         files, folder = self.agent.harness.files, self.files_folder()
         stored = await files.put(folder, name, data, source=source, content_type=content_type)
         calls = self.replay.journal.trajectory[-RECORDED_CALLS:]

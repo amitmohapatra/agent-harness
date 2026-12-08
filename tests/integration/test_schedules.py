@@ -392,6 +392,102 @@ async def test_a_fired_run_is_the_same_user_and_thread_and_no_report_is_not_deli
         assert written.scope["thread_id"] == turn.scope["thread_id"]
 
 
+class Desk:
+    """A chat agent whose turns and fired runs say when they start and wait to be let go."""
+
+    def __init__(self) -> None:
+        self.went: list[str] = []
+        self.turn_started, self.release = asyncio.Event(), asyncio.Event()
+        self.fired_works, self.fired_done = asyncio.Event(), asyncio.Event()
+
+    async def __call__(self, input: str, agent: Runtime) -> str:
+        if input.startswith("Scheduled task:"):
+            self.went.append("fired")
+            self.fired_works.set()
+            await self.fired_done.wait()
+            return "Only 3 left."
+        if input == "watch":
+            made = await agent.tools.call("schedule_task", task="check stock", when="0 8 * * 1")
+            return text_of(made)
+        if input == "and now?":
+            self.went.append("asked")
+            return "now"
+        self.went.append("turn starts")
+        self.turn_started.set()
+        await self.release.wait()
+        self.went.append("turn ends")
+        return "done"
+
+
+async def taken(h: Harness, run_id: str) -> None:
+    """Until a worker took the queued run ``run_id``."""
+
+    async def queued() -> bool:
+        record = await h.runs.get(run_id)
+        return record is None or record.status is RunStatus.QUEUED
+
+    async with asyncio.timeout(10):
+        while await queued():  # noqa: ASYNC110 - the run store's state, polled
+            await asyncio.sleep(0.01)
+
+
+async def test_a_run_a_chats_schedule_fires_waits_for_the_turn_at_work_in_that_chat() -> None:
+    """A schedule set in a chat fires while a turn the user's message started still works
+    there: the worker that takes the fired run waits for that turn to end before the run works
+    (``Line.after_work``), so its reply follows the turn's. It holds no place in the chat's
+    line: a message sent while it works is answered alongside it, not after it."""
+    desk = Desk()
+    async with Harness(config=Settings()) as h:
+        agent = h.wrap(desk, id="desk")
+        await agent.run("watch", user="ada", thread=THREAD)
+        sid = only(h).schedule_id
+        turn = asyncio.create_task(agent.run("a long job", user="ada", thread=THREAD))
+        await desk.turn_started.wait()
+        fired = await h.runs.schedules.fire(sid)
+        working = asyncio.create_task(h.worker([agent]).run_once())
+        await taken(h, fired.run_id)
+        await asyncio.sleep(0.2)
+        assert desk.went == ["turn starts"]  # taken, it waits for the chat's turn at work
+        desk.release.set()
+        assert (await turn).status is RunStatus.SUCCESS
+        await desk.fired_works.wait()
+        asked = await agent.run("and now?", user="ada", thread=THREAD)
+        assert asked.status is RunStatus.SUCCESS and asked.answer == "now"
+        desk.fired_done.set()
+        assert await working is True
+        assert desk.went == ["turn starts", "turn ends", "fired", "asked"]
+        record = await h.runs.get(fired.run_id)
+        assert record is not None and record.status is RunStatus.SUCCESS
+
+
+async def test_a_worker_elsewhere_waits_for_the_chats_turn_at_work_in_another_process() -> None:
+    """The chat's turn works in one process, the worker that takes the run its schedule fired
+    in another (one run store): it reads the turn's end from the store (from its event log
+    with agent-runs) and works only then."""
+    desk = Desk()
+    chat, replica = Harness(config=Settings()), Harness(config=Settings())
+    replica.runs = chat.runs  # two processes, one run store
+    try:
+        agent = chat.wrap(desk, id="desk")
+        await agent.run("watch", user="ada", thread=THREAD)
+        sid = only(chat).schedule_id
+        turn = asyncio.create_task(agent.run("a long job", user="ada", thread=THREAD))
+        await desk.turn_started.wait()
+        fired = await chat.runs.schedules.fire(sid)
+        desk.fired_done.set()
+        working = asyncio.create_task(replica.worker([replica.wrap(desk, id="desk")]).run_once())
+        await taken(chat, fired.run_id)
+        await asyncio.sleep(0.2)
+        assert desk.went == ["turn starts"]
+        desk.release.set()
+        assert (await turn).status is RunStatus.SUCCESS
+        assert await working is True
+        assert desk.went == ["turn starts", "turn ends", "fired"]
+    finally:
+        await replica.aclose()
+        await chat.aclose()
+
+
 async def test_a_condition_that_still_holds_is_reported_once() -> None:
     chat = Chat()
     async with Harness(config=Settings()) as h:

@@ -38,6 +38,7 @@ from mcp.types import ToolAnnotations
 
 from tests.support.arm import arm, with_governance
 from tests.support.catalog import FakeCatalog
+from tests.support.claude_reads import read_fence, read_rules, run_folders
 from tests.support.memory import FakeMemoryService
 from trellis import Ask, Harness, Hooks, Rewrite, Settings, current, tool
 from trellis.contracts import RunEventType, RunStatus, ToolCall
@@ -179,9 +180,16 @@ async def test_the_options_reach_the_cli_as_the_sdk_sends_them(
         "--tools": "Read,Bash,Agent",
         "--allowedTools": "Read",
         "--add-dir": str(tmp_path / "shared"),
-        # the team's, and other Claude sessions' messages refused
-        "--settings": '{"includeCoAuthoredBy": false, "crossSessionInbound": "refuse", '
-        '"cleanupPeriodDays": 7}',
+        # the team's, other Claude sessions' messages refused, and its reads kept to the run's
+        # folders (its working folder, then those it adds)
+        "--settings": json.dumps(
+            {
+                "includeCoAuthoredBy": False,
+                "crossSessionInbound": "refuse",
+                "cleanupPeriodDays": 7,
+                "permissions": read_rules(run_folders(work, tmp_path / "shared")),
+            }
+        ),
         "--setting-sources": "user,project",
         "--team-flag": "on",
         "--max-thinking-tokens": "2048",
@@ -279,11 +287,15 @@ async def test_a_sandbox_of_the_options_is_merged_into_the_settings_the_cli_gets
     )
     assert (await harness.wrap(target, id="boxed").run("hi", user="u1")).answer == "ok"
     settings = json.loads(str(flag(started_with(tmp_path)["argv"], "--settings")))
+    folders = run_folders(os.getcwd())  # no cwd given: the service's own working folder
+    box = {"enabled": True, "autoAllowBashIfSandboxed": False}
+    fence = read_fence(folders)  # its commands' reads kept to the run's folders too
     assert settings == {
         "includeCoAuthoredBy": False,
         "crossSessionInbound": "refuse",
         "cleanupPeriodDays": 7,
-        "sandbox": {"enabled": True, "autoAllowBashIfSandboxed": False},
+        "permissions": read_rules(folders),
+        "sandbox": {**box, "filesystem": fence} if fence else box,
     }
 
 
@@ -309,7 +321,8 @@ async def test_a_sandbox_that_keeps_every_command_in_it_is_required_to_start(
     target = options(tmp_path, [{"text": "ok"}], sandbox=given)
     assert (await harness.wrap(target, id="boxed").run("hi", user="u1")).answer == "ok"
     settings = json.loads(str(flag(started_with(tmp_path)["argv"], "--settings")))
-    assert settings["sandbox"] == sent
+    fence = read_fence(run_folders(os.getcwd()))  # and its reads kept to the run's folders
+    assert settings["sandbox"] == ({**sent, "filesystem": fence} if fence else sent)
 
 
 # --------------------------------------------------------------------------- hooks

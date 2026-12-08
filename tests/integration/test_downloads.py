@@ -207,3 +207,118 @@ async def test_a_picture_a_command_draws_without_a_sandbox_is_shown_from_its_fil
     assert got.headers["x-content-type-options"] == "nosniff"
     other = await client.get(file["url"], headers={"x-user": "u2"})
     assert other.status_code == 404
+
+
+#: what a sub-agent writes in its ``outputs/``: one version a call
+VERSIONS: Final = ("sku,qty\nA-1,3\n", "sku,qty\nA-1,4\n")
+
+
+def _maker(harness: Harness, where: str, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Any:
+    """A sub-agent that writes ``outputs/stock.csv`` (each call the next of :data:`VERSIONS`):
+    in a sandbox of its own run's, or in the folder the harness gives its run (no sandbox)."""
+    if where == "shell":
+        folders = LocalFolders(tmp_path / "runs")
+        monkeypatch.setitem(sandbox_module._DEFAULT, "default", sandbox(folders))
+        script: list[Any] = []
+        for text in VERSIONS:
+            data = text.encode().hex()
+            write = f"open('outputs/stock.csv', 'wb').write(bytes.fromhex('{data}'))"
+            script += [("execute", {"command": f'python3 -c "{write}"'}), "Written."]
+        return harness.wrap(ReAct("m", ScriptedChat(script)), id="maker", description="Writes.")
+    script = []
+    for text in VERSIONS:
+        script += [("sandbox_write", {"path": "outputs/stock.csv", "content": text}), "Written."]
+    maker = harness.wrap(ReAct("m", ScriptedChat(script)), id="maker", description="Writes.")
+    return arm(maker, [sandbox(FakeSandboxes()).tools()])
+
+
+@pytest.mark.parametrize(("where", "source"), [("sandbox", "sandbox_exec"), ("shell", "execute")])
+async def test_a_file_a_sub_agent_writes_is_given_on_the_chat_its_user_watches(
+    served: tuple[Harness, FastAPI, httpx.AsyncClient],
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    where: str,
+    source: str,
+) -> None:
+    """A sub-agent's run works in a sandbox (or a folder) of its own; what it writes in
+    ``outputs/`` is for the user of the run they watch: kept with that run, announced on its
+    stream with that run's link, and served by the agent the chat is with — only to its user."""
+    harness, app, client = served
+    maker = _maker(harness, where, tmp_path, monkeypatch)
+    model = ScriptedChat([("maker", {"message": "Write the stock file"}), "It is ready."])
+    planner = harness.wrap(ReAct("p", model, subagents=[maker]), id="planner")
+    planner.serve_chat(app, identity=user_of)
+    run_id, events = await asked(client, "Stock file, please")
+    assert events[-1]["outcome"] == {"type": "success"}, events[-1]
+    [file] = announced(events)
+    assert file == {
+        "file": "stock.csv",
+        "size": len(VERSIONS[0]),
+        "content_type": "text/csv",
+        "source": source,
+        "url": f"{PATH}/runs/{run_id}/files/stock.csv",
+    }
+    got = await client.get(file["url"])
+    assert got.status_code == 200 and got.text == VERSIONS[0]
+    assert got.headers["content-disposition"] == 'attachment; filename="stock.csv"'
+    other = await client.get(file["url"], headers={"x-user": "u2"})
+    assert other.status_code == 404
+    # its record: kept with the user's run, naming the sub-agent's run that made it
+    [(folder, _, _)] = await harness.files.files("")
+    record = await harness.files.record(folder, "stock.csv")
+    assert record is not None and record["run"] == run_id and record["source"] == source
+    assert record["by_run"] not in ("", run_id)
+
+
+async def test_a_sub_agents_later_file_of_the_same_name_replaces_the_earlier(
+    served: tuple[Harness, FastAPI, httpx.AsyncClient],
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+) -> None:
+    """Two calls of a sub-agent, each a run of its own, write the same name: the user's run
+    keeps one file by that name, the later one, each announced as it is kept."""
+    harness, app, client = served
+    maker = _maker(harness, "sandbox", tmp_path, monkeypatch)
+    model = ScriptedChat(
+        [("maker", {"message": "first"}), ("maker", {"message": "again"}), "It is ready."]
+    )
+    planner = harness.wrap(ReAct("p", model, subagents=[maker]), id="planner")
+    planner.serve_chat(app, identity=user_of)
+    run_id, events = await asked(client, "Stock file, twice")
+    assert events[-1]["outcome"] == {"type": "success"}, events[-1]
+    files = announced(events)
+    assert [f["size"] for f in files] == [len(v) for v in VERSIONS]
+    assert {f["url"] for f in files} == {f"{PATH}/runs/{run_id}/files/stock.csv"}
+    got = await client.get(files[-1]["url"])
+    assert got.status_code == 200 and got.text == VERSIONS[1]
+
+
+@pytest.mark.parametrize(
+    ("name", "kind", "shown"),
+    [
+        ("units.jpg", "image/jpeg", "inline"),
+        ("units.gif", "image/gif", "inline"),
+        ("units.webp", "image/webp", "inline"),
+        ("page.html", "text/html", "attachment"),
+        ("report.pdf", "application/pdf", "attachment"),
+    ],
+)
+async def test_a_picture_is_shown_where_it_is_and_any_other_file_is_saved(
+    served: tuple[Harness, FastAPI, httpx.AsyncClient], name: str, kind: str, shown: str
+) -> None:
+    """The browser is given a picture of the run's (PNG, JPEG, GIF, WebP) to show in the chat;
+    every other file to save — a page or a PDF too, which would otherwise open as a page of the
+    chat's own origin — and never to guess a type of its own."""
+    harness, app, client = served
+    model = ScriptedChat([("sandbox_write", {"path": f"outputs/{name}", "content": "x"}), "Done."])
+    agent = arm(harness.wrap(ReAct("s", model), id="kinds"), [sandbox(FakeSandboxes()).tools()])
+    agent.serve_chat(app, identity=user_of)
+    _, events = await asked(client, "Make it")
+    assert events[-1]["outcome"] == {"type": "success"}, events[-1]
+    [file] = announced(events)
+    assert file["content_type"] == kind
+    got = await client.get(file["url"])
+    assert got.status_code == 200 and got.text == "x"
+    assert got.headers["content-type"].startswith(kind)
+    assert got.headers["content-disposition"] == f'{shown}; filename="{name}"'
+    assert got.headers["x-content-type-options"] == "nosniff"

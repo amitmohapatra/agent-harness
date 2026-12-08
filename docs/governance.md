@@ -73,8 +73,10 @@ Shell commands are allowed by default (`TRELLIS_HOST_EXECUTION=allow`). What run
   machine, as the service's own user, **without the harness's isolation**, each call the run's
   own: governed, announced and recorded, never asked of the run's user.
 * **An agent with no shell of its own is given the harness's**
-  ([sandbox.md](sandbox.md#a-shell-by-default)): the same way — a working folder of the run's
-  own on this machine, as the service's user, with no isolation.
+  ([sandbox.md](sandbox.md#a-shell-by-default)): a workspace of the run's own on this machine,
+  through its isolation layer (an unprivileged uid of the run's, the service's paths hidden, no
+  network); where this machine cannot isolate a command, such an agent is refused at `h.wrap`,
+  never given a shell as the service's user.
 * **`sandbox()` is the isolated one.** With no provider it is the tenant's shared Docker
   container when the daemon answers, else this machine's isolation layer (`HostSandbox`: a
   per-tenant base, a per-run uid and 0700 workspace, limits, an environment with no secret,
@@ -107,7 +109,7 @@ Shell commands are allowed by default (`TRELLIS_HOST_EXECUTION=allow`). What run
 | The way to a shell | Default (`allow`) | `deny` |
 |---|---|---|
 | `sandbox()` (ReAct, Deep Agents, `sandbox().tools()`), sandboxed Kimi | runs in Docker, else this machine's isolation layer, else refused with the reason | Docker or another provider runs; the isolation layer on this machine is refused |
-| the shell an agent with none gets by default (ReAct's `execute`, else `sandbox_exec`) | runs in a working folder of the run's own on this machine, as the service's user, unisolated, announced | none given |
+| the shell an agent with none gets by default (ReAct's `execute`, else `sandbox_exec`) | runs in a workspace of the run's own through this machine's isolation layer, announced; where it cannot isolate, the agent is refused at `h.wrap` | none given |
 | Deep Agents `LocalShellBackend` | runs as the library runs it, unisolated, announced | refused |
 | LangChain host `ShellToolMiddleware`, OpenAI `UnixLocalSandboxClient` | runs as the framework runs it, unisolated (an OpenAI `SandboxAgent`'s shell: unasked, announced) | refused |
 | Claude Code's shell (no sandbox, or one that lets a command out) | runs as the service's user, unisolated, announced | refused |

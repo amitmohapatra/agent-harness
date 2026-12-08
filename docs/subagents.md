@@ -180,6 +180,17 @@ that asks pauses the run, and the approval's `payload["native_helper"]` names th
 (`run_id`, `name`): the person's decision is fed back on the helper's run, where the call was
 recorded, so the memory service counts it.
 
+## Files for the user
+
+A child works in a sandbox (or, without one, a folder) of its own run's. What it writes in
+`outputs/` ([sandbox.md](sandbox.md#files-for-the-user-outputs)) is for the user of the run
+they watch: kept with that run when the child succeeds, announced on that run's stream with
+that run's link and served by its agent, as the parent's own files are; the file's record names
+the child's run (`by_run`). A later file of the same name replaces the earlier one. A wrapped
+agent your own code runs inside a tool (`await other.run(...)`, not a sub-agent) keeps its files
+with its own run: announced on that run's stream and served by that agent's `serve_chat`, not
+on the chat of the run that called it.
+
 ## On failure
 
 * A child that fails (an error, its time out) is an error the parent's model reads

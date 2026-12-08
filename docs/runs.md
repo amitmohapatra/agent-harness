@@ -636,8 +636,14 @@ with its tools bound takes them when it is built, with the harness's other tools
   names the thread (`thread_id`), and agent-runs fires the run into it. Its reply is saved into
   that conversation like any turn (memory's transcript, or this process's history with memory
   off), so it is there when the user opens the chat; an open chat hears it at once on the AG-UI
-  thread stream ([surfaces.md](surfaces.md)). It takes the agent's own `run_timeout` and budget,
-  and a write it makes goes through the same governance and approvals (an `ask` in the chat).
+  thread stream ([surfaces.md](surfaces.md)). A worker that takes it waits first for the chat's
+  turns at work then (a message the user sent before it was taken is answered before it works);
+  it holds no place in the chat's line, so a message never waits for it, queued for a worker or
+  at work, and one sent while it works is answered alongside it. Its user cancels it, answers
+  its question, reads the data the question carries and replays its events from the chat, as
+  for any run of theirs (the run acts for them: `on_behalf_of`). It takes the agent's own
+  `run_timeout` and budget, and a write it makes goes through the same governance and
+  approvals (an `ask` in the chat).
 - **Only when it matters.** With a `condition`, the run is told to reply exactly `NO_REPORT`
   when it does not hold. Such a run is not delivered: its output is `NO_REPORT`, it is not
   written to the conversation, not grounded or judged, and the thread stream leaves it out. A

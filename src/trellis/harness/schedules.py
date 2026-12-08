@@ -10,8 +10,11 @@ built-in tools every adapter gets while the run store can schedule (off: ``witho
   foreground, is theirs in the chat too, and its fires still run the sub-agent (:func:`_agents`).
 * A fired run is the same agent, the same user and the same thread: the schedule's metadata
   names the thread (agent-runs fires the run into it), so its reply is in that chat's history.
-  It takes the agent's own ``run_timeout`` and budget, and its writes go through the same
-  governance and approvals as any run's.
+  It waits for the chat's turns at work when a worker takes it (``Line.after_work``): a turn
+  the user's message started is answered before it works. It holds no place in the chat's
+  line, so a message never waits for it — queued for a worker, or at work. It takes the
+  agent's own ``run_timeout`` and budget, and its writes go through the same governance and
+  approvals as any run's.
 * With a ``condition``, the run is told to answer exactly :data:`NO_REPORT` when it does not
   hold. Such a run is not delivered: its output is ``NO_REPORT``, it is not written to the
   conversation, and the thread stream leaves it out. A condition that still holds is reported

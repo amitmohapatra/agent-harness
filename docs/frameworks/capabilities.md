@@ -40,7 +40,7 @@ What "ours" means in the tables:
 | `ask_user` | A question to the person; the run pauses until it is answered. |
 | `read_file` | Pages a result too large to read, kept whole in the run's journal. |
 | `query_result` | Read-only SQL over a result's rows: exact counts, sums and rankings. |
-| `sandbox_exec` | A shell in a working folder of the run's own. |
+| `sandbox_exec` | A shell in a workspace of the run's own (this machine's isolation layer). |
 | Memory tools | The memory service's tools, with memory on (memory work is parked; not changed here). |
 | The per-turn note | The run's context: the date, "This conversation", the asking rule, the `outputs/` note, the `query_result` line, and memory's context with memory on. Where it goes before the user's words it is marked off (`history.marked`): `<memory_context>` with memory on, `<context>` with memory off, which never calls it memory's. |
 
@@ -194,7 +194,9 @@ options alone and wrapped against Claude Code itself (the CLI the SDK bundles), 
 with nothing of its own and one with its own of every option above; the options of every
 turn and every request of a turn of tool calls and two more compared, with the listed
 changes made to the alone run too. The team's own are kept, but `crossSessionInbound`, which
-the harness sets whatever yours say. Step 1's tests pass: a line of the note is stored once,
+the harness sets whatever yours say, and two `permissions` the harness adds where yours name
+neither (`blockReadsOutsideWorkingDirectories`, `blockReadsExemptPaths`: its file tools read
+the run's folders only, [sandbox.md](../sandbox.md#what-claude-code-and-kimi-code-read)). Step 1's tests pass: a line of the note is stored once,
 across three turns and across a turn paused on a write, a message while it waits, the answer
 that resumes it and two turns after; a turn of Claude's own calls is not said to have none.
 The stand-in's tests add a list that moves on (each turn once, numbered as the session holds

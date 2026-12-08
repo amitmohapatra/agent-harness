@@ -232,6 +232,23 @@ the user Claude Code would ask:
   so they are kept a week after their last write (Claude Code's `cleanupPeriodDays`, sent as
   7: the CLI deletes older ones as it starts; its own default is 30), unless your
   `settings` name a period of their own.
+* **Its file tools read the run's folders only.** Claude Code's `Read`, `Glob`, `Grep`, `LSP`,
+  `NotebookRead` and a `Workflow`'s script read in its own process, as the service's user, and its default is to
+  ask about a file outside its working directories, which the harness would answer with a
+  yes (a read runs). So a read outside `cwd` (none given: the service's own working folder),
+  `add_dirs`, the run's skills, its Claude folder, the kept results and its session's own
+  temporary folder (where Claude Code keeps a background command's output) is refused by the
+  harness's `PreToolUse` hook, a sub-agent's too, Claude told why; and Claude Code is told to
+  refuse it itself (`permissions.blockReadsOutsideWorkingDirectories`, those folders as its
+  `blockReadsExemptPaths`, added to your `settings` unless their `permissions` name either). A
+  `..` or a link that leads out is out, and no permission mode or allow rule of yours lets one
+  through. An enabled `sandbox` (on Linux) has its commands' reads fenced the same way unless
+  its `filesystem` names reads of yours (`/etc` stays readable); a command it lets out
+  (`dangerouslyDisableSandbox`, unless `allowUnsandboxedCommands` is `false`) and a `Bash` or
+  `Monitor` command on the host are not fenced
+  ([sandbox.md](../sandbox.md#what-claude-code-and-kimi-code-read)). Give an agent that reads a
+  folder beside its own that folder in `add_dirs`; give it a `cwd` of its own: one working in
+  `/` reads anywhere (the harness warns).
 * **One call, one question.** A call whose approval a person answered before it ran
   (governance's question, whatever made it ask: a catalog rule, a hook's `Ask`) is not asked
   about again when Claude Code asks too: it runs. Another question answered while the call

@@ -15,12 +15,17 @@ command through :class:`Isolation`, the same scripts, so the same boundaries hol
 * **limits** per command (:class:`Limits`): CPU time, memory (address space), processes (per
   uid: per run), the largest file and the open files, and the call's wall-clock timeout —
   a runaway command is stopped, said in its result (``ExecResult.limit``), and the others go on;
+  and per run, the disk its workspace takes (``Limits.workspace_mib``), measured after each of
+  the model's commands: past it, the command fails (``limit: "disk"``) until files are
+  deleted;
 * **no secret** — a command gets an environment of its own (:data:`PATH`, its ``HOME`` and
   ``TMPDIR`` in its workspace, ``LANG``, and what its caller passes), never the service's;
   the network is off (a network namespace of its own) unless the administrator opens it;
 * **clean-up** — a command's processes end with it (its process namespace goes); a run's end
   (:meth:`Isolation.release`) kills whatever of its uid is left, deletes its workspace and frees
-  its uid; the reaper (``sandbox.reap``) does so for runs that ended without it;
+  its uid; the reaper (``sandbox.reap``) does so for runs that ended without it, and, on the
+  host, for a workspace whose run no store knows once the process that made it is proven dead
+  (:data:`ORPHANS`: the lock that process held for its life is free);
 * **audit** — every command is logged (:data:`AUDIT`) and, in a run, on its stream (the
   ``sandbox_command`` event): who, tenant, run, the command, its exit code, its duration and the
   limit it hit.
@@ -42,6 +47,7 @@ import re
 import shutil
 import subprocess
 import sys
+import threading
 import time
 import uuid
 import weakref
@@ -83,6 +89,15 @@ TENANT_UIDS: Final = 1_000
 TENANTS: Final = 1_000_000
 #: The layer's own folder under its root: root's alone (the runs' uids, labels, pid files).
 REGISTRY: Final = ".trellis"
+#: The folder under the root of the files the host's service processes each hold locked for
+#: their life (``<uid>/<id>``, a folder each service uid's own): a workspace names its
+#: maker's, so a reaper can prove that process dead (:data:`ORPHANS`).
+MAKERS: Final = ".makers"
+#: What a workspace's maker is called: the service's uid and an id of the process's own.
+MAKER: Final = re.compile(r"[0-9]+/[0-9a-f]{32}")
+#: How long measuring a workspace's disk (:meth:`Isolation.used`) may take.
+DU_SECONDS: Final = 30
+MIB: Final = 1024 * 1024
 #: Where the host's workspaces are, unless another root is given.
 HOST_ROOT: Final = "/var/lib/trellis/workspaces"
 #: The labels a host workspace adds: whose run it is, and the layer that keeps it (a digest).
@@ -117,6 +132,26 @@ PRINTED_LIMITS: Final = (
 )
 
 # ----------------------------------------------------------------------------- the scripts
+#: The trial a layer runs once before it says it can isolate here (``R w uid`` then a staged
+#: command: :meth:`Isolation.staged`): a throwaway workspace ``w`` made under the root ``R``
+#: as the first command's is, the command run in it as every command runs, and ``w`` removed.
+TRIAL: Final = r"""R=$1 w=$2 u=$3; shift 3
+umask 077
+mkdir -p "$R" && chmod 711 "$R" && rm -rf "$w" && mkdir -p "$w/.tmp" \
+  && chown -R "$u:$u" "$w" && chmod 700 "$w" "$w/.tmp" \
+  || { rm -rf "$w"; echo "no workspace can be made under $R" >&2; exit 70; }
+"$@"; s=$?
+rm -rf "$w"
+exit $s
+"""
+#: What the trial runs as the run's uid: exit 0 only as uid ``$1`` (read from ``/proc``, with
+#: no tool of the machine's).
+TRIAL_COMMAND: Final = (
+    'while read -r k r _; do [ "$k" = Uid: ] && [ "$r" = "$1" ] && exit 0; '
+    'done < /proc/self/status; echo "the command did not run as uid $1" >&2; exit 1'
+)
+#: The most the trial may take, in seconds.
+TRIAL_SECONDS: Final = 30
 #: Kills every process of the uid it runs as but itself, until none is left (as that uid: a
 #: signal reaches its own processes only).
 _KILL_OWN = (
@@ -135,22 +170,35 @@ _KILLALL = (
 #: 26.04's) checks that the folder is not there, then takes the EEXIST of a call that made it
 #: first for success, so two calls at once both had it (one uid for two runs).
 _CLAIM = 'claim() { mkdir "$1" 2>/dev/null && (set -C; : > "$1/.claim") 2>/dev/null; }\n'
-#: Makes (or finds) a run's workspace: ``R tenant name labels base per most`` → ``uid home
-#: new|old``. The tenant's uid range is taken the first time (a block of its own), the run's
-#: uid is the first free one in it, the workspace is made empty, the run's uid's.
+#: The workspace ``$n`` found made: ``uid home old`` printed, and ``$maker`` (when there is
+#: one) its maker from now on — under the workspace's lock (its ``.claim``), which the reaper
+#: takes before it proves a maker dead (:data:`ORPHANS`); fails when it is not there (or no
+#: longer). Without ``flock`` it is found all the same, unlocked, as before there was a lock.
+_OLD = r"""old() {
+  d=$reg/ws/$n
+  [ -s "$d/uid" ] || return 1
+  { flock -x 8 2>/dev/null
+    [ -s "$d/uid" ] || return 1
+    [ -z "$maker" ] || printf '%s' "$maker" > "$d/maker"
+    echo "$(cat "$d/uid") $(cat "$d/home") old"; } 8<>"$d/.claim"
+}
+"""
+#: Makes (or finds) a run's workspace: ``R tenant name labels base per most maker`` → ``uid
+#: home new|old``. The tenant's uid range is taken the first time (a block of its own), the
+#: run's uid is the first free one in it, the workspace is made empty, the run's uid's; its
+#: maker (``maker``: the process's that asked, ``""`` for none) recorded.
 OPEN: Final = (
     _KILLALL
     + _CLAIM
+    + _OLD
     + r"""set -u
-R=$1 t=$2 n=$3 labels=$4 base=$5 per=$6 most=$7
+R=$1 t=$2 n=$3 labels=$4 base=$5 per=$6 most=$7 maker=$8
 reg=$R/.trellis
 umask 077
 mkdir -p "$reg/ws" "$reg/uids" "$reg/blocks" "$reg/tenants" "$reg/stage" "$reg/pids" \
   && chmod 711 "$R" && chmod 700 "$reg" \
   || { echo "the workspace was not made: no registry under $R" >&2; exit 70; }
-if [ -s "$reg/ws/$n/uid" ]; then
-  echo "$(cat "$reg/ws/$n/uid") $(cat "$reg/ws/$n/home") old"; exit 0
-fi
+old && exit 0
 if claim "$reg/tenants/$t"; then
   b=0
   while [ "$b" -lt "$most" ] && ! claim "$reg/blocks/$b"; do b=$((b + 1)); done
@@ -166,9 +214,7 @@ done
 if ! claim "$reg/ws/$n"; then  # another call is making it: its workspace
   i=0
   while [ ! -s "$reg/ws/$n/uid" ] && [ "$i" -lt 200 ]; do i=$((i + 1)); sleep 0.05; done
-  if [ -s "$reg/ws/$n/uid" ]; then
-    echo "$(cat "$reg/ws/$n/uid") $(cat "$reg/ws/$n/home") old"; exit 0
-  fi  # else what a call that died left: made again
+  old && exit 0  # else what a call that died left: made again
 fi
 b=$(cat "$reg/tenants/$t/block"); lo=$((base + b * per)); hi=$((lo + per)); u=$lo
 while [ "$u" -lt "$hi" ] && ! claim "$reg/uids/$u"; do u=$((u + 1)); done
@@ -182,18 +228,24 @@ killall "$u" \
   && mkdir -p "$w/.tmp" "$w/.results" "$w/outputs" \
   && chown -R "$u:$u" "$w" && chmod 700 "$w" "$w/.tmp" "$w/.results" "$w/outputs" \
   || { rm -rf "$reg/ws/$n" "$reg/uids/$u"; echo "the workspace was not made: $w" >&2; exit 70; }
-printf '%s' "$w" > "$reg/ws/$n/home"; printf '%s' "$u" > "$reg/ws/$n/uid"
+printf '%s' "$w" > "$reg/ws/$n/home"
+[ -z "$maker" ] || printf '%s' "$maker" > "$reg/ws/$n/maker"
+printf '%s' "$u" > "$reg/ws/$n/uid"
 echo "$u $w new"
 """
 )
-#: A run's workspace, found again by a later attempt (``R name`` → ``uid home``; exit 3: none),
-#: whatever an earlier attempt's commands left running killed (a crash's).
+#: A run's workspace, found again by a later attempt (``R name maker`` → ``uid home``; exit 3:
+#: none), whatever an earlier attempt's commands left running killed (a crash's), and ``maker``
+#: (when there is one) its maker from now on, under its lock (as :data:`_OLD`).
 ATTACH: Final = (
     _KILLALL
-    + r"""reg=$1/.trellis n=$2
-[ -s "$reg/ws/$n/uid" ] || exit 3
-u=$(cat "$reg/ws/$n/uid"); killall "$u" || exit 70
-echo "$u $(cat "$reg/ws/$n/home")"
+    + r"""d=$1/.trellis/ws/$2 maker=$3
+[ -s "$d/uid" ] || exit 3
+{ flock -x 8 2>/dev/null
+  [ -s "$d/uid" ] || exit 3
+  u=$(cat "$d/uid"); killall "$u" || exit 70
+  [ -z "$maker" ] || printf '%s' "$maker" > "$d/maker"
+  echo "$u $(cat "$d/home")"; } 8<>"$d/.claim" || exit 3
 """
 )
 #: A run's end (``R name``): its uid's processes killed, its workspace deleted, its uid freed.
@@ -215,6 +267,50 @@ for d in "$reg"/ws/*/; do
   n=${d%/}; printf '%s\t%s\n' "${n##*/}" "$(cat "${d}labels")"
 done
 """
+#: The folder of a service uid's maker files (``R uid``): ``<root>/.makers/<uid>``, that uid's
+#: own (0700), under the root's (0711).
+MAKERS_FOLDER: Final = r"""R=$1 u=$2
+umask 077
+mkdir -p "$R/.makers/$u" && chmod 711 "$R" "$R/.makers" \
+  && chown "$u" "$R/.makers/$u" && chmod 700 "$R/.makers/$u"
+"""
+#: The workspaces named (``R name...``) whose maker is proven dead, released as :data:`RELEASE`
+#: does (what their uid still runs killed: a service killed leaves its commands running), each
+#: printed. Proven: the maker's file is there (``<root>/.makers/<uid>/<id>``) and its lock is
+#: free — the kernel's, which goes with the process that held it however it ended. A workspace
+#: that names no maker, whose maker's file is gone, or whose lock cannot be tried (no
+#: ``flock``, an error) is left alone: nothing proves its maker dead. Then the files of dead
+#: makers that no workspace names are removed.
+ORPHANS: Final = (
+    _KILLALL
+    + r"""R=$1; shift
+reg=$R/.trellis
+for n in "$@"; do
+  d=$reg/ws/$n
+  [ -s "$d/uid" ] && [ -s "$d/maker" ] || continue
+  { flock -xn 8 2>/dev/null || continue
+    [ -s "$d/uid" ] || continue
+    m=$(cat "$d/maker")
+    case $m in [0-9]*/[0-9a-f]*) ;; *) continue ;; esac
+    case $m in */*/* | *[!0-9a-f/]*) continue ;; esac
+    { flock -xn 9; } 9<"$R/.makers/$m" 2>/dev/null || continue
+    u=$(cat "$d/uid")
+    killall "$u" && rm -rf "$(cat "$d/home")" || continue
+    rm -rf "$reg/uids/$u" "$d"
+    printf '%s\n' "$n"
+  } 8<"$d/.claim"
+done
+named=" "
+for x in "$reg"/ws/*/maker; do [ -f "$x" ] && named="$named$(cat "$x") "; done
+for f in "$R"/.makers/*/*; do
+  [ -f "$f" ] || continue
+  m=${f#"$R/.makers/"}
+  case $named in *" $m "*) continue ;; esac
+  { flock -xn 9 && rm -f "$f"; } 9<"$f" 2>/dev/null
+done
+exit 0
+"""
+)
 #: Runs ``$@`` (the launcher) in the background so its process id is known, written to the pid
 #: file ``$0`` (root's: a run cannot change it), which :data:`KILL_PID` kills by; its input the
 #: wrapper's (by way of fd 3: a job in the background reads /dev/null otherwise).
@@ -278,7 +374,13 @@ class Limits(BaseModel):
     """What one command may use: ``cpu_seconds`` of CPU time (each process), ``memory_mib`` of
     address space (each process), ``processes`` at once (the run's uid's, every command of the
     run together), a file of at most ``file_mib``, ``open_files`` at once; its wall-clock time
-    is the call's timeout."""
+    is the call's timeout. And what a run's workspace may keep: ``workspace_mib`` of disk,
+    every file of the run's together, measured after each of the model's commands (the
+    workspace's own limits', never a call's): past it, the command fails (``limit: "disk"``),
+    and so does each later one until files are deleted — a command is never refused before it
+    runs, so one that deletes them goes on. One command can go past it while it runs: the
+    workspaces' own volume, of a size of its own, keeps the service's disk
+    (``docs/sandbox.md``)."""
 
     model_config = ConfigDict(frozen=True, extra="forbid")
 
@@ -287,6 +389,7 @@ class Limits(BaseModel):
     processes: int = Field(default=256, gt=0)
     file_mib: int = Field(default=1_024, gt=0)
     open_files: int = Field(default=1_024, gt=0)
+    workspace_mib: int = Field(default=2_048, gt=0)
 
 
 @dataclass(frozen=True, slots=True)
@@ -389,10 +492,11 @@ class Isolation:
         return f"{self.root}/{REGISTRY}"
 
     async def open(
-        self, tenant: str, name: str, labels: Mapping[str, str]
+        self, tenant: str, name: str, labels: Mapping[str, str], *, maker: str = ""
     ) -> tuple[int, str, bool]:
         """The workspace ``name`` of ``tenant``'s, made unless it is: its uid, its folder, and
-        whether it was made now."""
+        whether it was made now; ``maker`` (:data:`MAKER`, ``""`` for none) its maker from now
+        on."""
         ran = await self._root(
             OPEN,
             self.root,
@@ -402,14 +506,16 @@ class Isolation:
             str(self.uid_base),
             str(self.tenant_uids),
             str(self.tenants),
+            _maker(maker),
         )
         uid, home, made = ran.out.text().split()
         return int(uid), home, made == "new"
 
-    async def attach(self, name: str) -> tuple[int, str]:
+    async def attach(self, name: str, *, maker: str = "") -> tuple[int, str]:
         """The workspace ``name`` again (a later attempt's), with what an earlier attempt left
-        running killed; :class:`SandboxLost` when it is gone."""
-        ran = await self._root(ATTACH, self.root, _name(name), missing=3)
+        running killed, ``maker`` its maker from now on; :class:`SandboxLost` when it is
+        gone."""
+        ran = await self._root(ATTACH, self.root, _name(name), _maker(maker), missing=3)
         if ran.code == 3:
             raise SandboxLost(f"the sandbox {name} is gone", source="tools")
         uid, home = ran.out.text().split()
@@ -424,6 +530,34 @@ class Isolation:
         ran = await self._root(LIST, self.root)
         found = [line.partition("\t") for line in ran.out.text().splitlines() if line]
         return [(name, json.loads(labels)) for name, _, labels in found]
+
+    async def orphans(self, names: Sequence[str]) -> list[str]:
+        """Of the workspaces ``names``, those whose maker is proven dead, released
+        (:data:`ORPHANS`)."""
+        ran = await self._root(ORPHANS, self.root, *(_name(n) for n in names))
+        return ran.out.text().split()
+
+    async def makers(self, uid: int) -> str:
+        """The folder of the maker files of the service uid ``uid``, made its own."""
+        await self._root(MAKERS_FOLDER, self.root, str(uid))
+        return f"{self.root}/{MAKERS}/{uid}"
+
+    async def used(self, home: str) -> int | None:
+        """The bytes of disk the workspace ``home`` takes (``du``), else ``None`` — not
+        measured within :data:`DU_SECONDS`, or ``du`` failed (a file gone as it counted),
+        said in the log: never taken for a workspace past its budget."""
+        try:
+            async with asyncio.timeout(DU_SECONDS):
+                ran = await self.runner.run(["du", "-skx", "--", home])
+        except TimeoutError:
+            log.warning("the workspace %s was not measured within %s s", home, DU_SECONDS)
+            return None
+        kib = ran.out.text().split()[:1]
+        if ran.code != 0 or not kib or not kib[0].isdigit():
+            said = " ".join(ran.err.text().split())[-300:] or f"exit {ran.code}"
+            log.warning("the workspace %s was not measured: %s", home, said)
+            return None
+        return int(kib[0]) * 1024
 
     async def launch(
         self,
@@ -456,21 +590,18 @@ class Isolation:
             + [f"?{src}={dst}" for dst, src in box.found.items() if dst not in box.aliases]
         )
         pid_file = f"{self.registry}/pids/{uuid.uuid4().hex}"
-        net = ["--net"] if box.network == "none" else []
         command = [
             *("sh", "-c", PIDWRAP, pid_file),
-            *("unshare", "--pid", "--fork", "--mount-proc", "--kill-child", *net, "--"),
-            *("sh", "-c", STAGE, "trellis", box.home, str(box.uid), " ".join(self.hidden)),
-            aliases,
-            str(limits.cpu_seconds),
-            str(limits.cpu_seconds + 1),
-            str(limits.memory_mib * 1024 * 1024),
-            str(limits.processes),
-            str(limits.file_mib * 1024 * 1024),
-            str(limits.open_files),
-            box.cwd,
-            *(f"{k}={v}" for k, v in variables.items()),
-            *argv,
+            *self.staged(
+                box.home,
+                box.uid,
+                argv,
+                cwd=box.cwd,
+                network=box.network,
+                limits=limits,
+                variables=variables,
+                aliases=aliases,
+            ),
         ]
         try:
             async with asyncio.timeout(timeout):
@@ -478,6 +609,38 @@ class Isolation:
         except BaseException:  # out of time, cancelled, cut off: stopped, not left running
             await asyncio.shield(self.runner.run(["sh", "-c", KILL_PID, pid_file]))
             raise
+
+    def staged(
+        self,
+        home: str,
+        uid: int,
+        argv: Sequence[str],
+        *,
+        cwd: str,
+        network: Any,
+        limits: Limits,
+        variables: Mapping[str, str],
+        aliases: str = "",
+    ) -> list[str]:
+        """How ``argv`` runs as ``uid`` in the workspace ``home`` (from ``cwd``): in namespaces
+        of its own (processes, mounts, and the network unless ``network`` is open), staged
+        (:data:`STAGE`) within ``limits``, with ``variables`` its whole environment — what a
+        command runs as (:meth:`launch`), and the trial (:meth:`HostSandbox.cannot_isolate`)."""
+        net = ["--net"] if network == "none" else []
+        return [
+            *("unshare", "--pid", "--fork", "--mount-proc", "--kill-child", *net, "--"),
+            *("sh", "-c", STAGE, "trellis", home, str(uid), " ".join(self.hidden)),
+            aliases,
+            str(limits.cpu_seconds),
+            str(limits.cpu_seconds + 1),
+            str(limits.memory_mib * 1024 * 1024),
+            str(limits.processes),
+            str(limits.file_mib * 1024 * 1024),
+            str(limits.open_files),
+            cwd,
+            *(f"{k}={v}" for k, v in variables.items()),
+            *argv,
+        ]
 
     async def _root(self, script: str, *args: str, missing: int | None = None) -> Ran:
         ran = await self.runner.run(["sh", "-c", script, "trellis", *args])
@@ -558,6 +721,20 @@ class Workspace:
             stderr=stderr,
             duration_ms=_since(started),
             limit=limit,
+        )
+
+    async def over_budget(self) -> str | None:
+        """What says the run's workspace takes more disk than its budget
+        (``Limits.workspace_mib``: the workspace's own limits, never a call's), else ``None`` —
+        also when it could not be measured (:meth:`Isolation.used`). Asked after each of the
+        model's commands (``base.within_budget``), not the harness's own."""
+        used = await self.isolation.used(self.home)
+        budget = self.limits.workspace_mib
+        if used is None or used <= budget * MIB:
+            return None
+        return (
+            f"the run's files take {used // MIB} MiB of disk, past the {budget} MiB the run "
+            "may keep"
         )
 
     async def read(self, path: str) -> bytes:
@@ -652,21 +829,26 @@ class HostSandbox:
         )
         self.key = stable_id("host", self.isolation.root)
         self._isolated = False
+        #: why the trial failed here (:meth:`_trial`), once it has
+        self._failed: str | None = None
         #: when this process last reaped each tenant's workspaces (``time.monotonic``)
         self._reaped: dict[str, float] = {}
+        #: whether this process reaped every tenant's workspaces once (:meth:`first_sweep`)
+        self._swept = False
         _LAYERS[self.key] = self
 
     def cannot_isolate(self) -> str | None:
         """Why commands cannot be isolated on this machine (no Linux, a tool missing, no way to
-        switch uid), else ``None``."""
+        switch uid, a trial command that failed: :meth:`_trial`), else ``None``. The trial
+        runs once: what it found is kept (unless it ran out of time)."""
         if not sys.platform.startswith("linux"):
             return f"commands are isolated on Linux only, and this is {sys.platform}"
         missing = [t for t in TOOLS if shutil.which(t) is None]
         if missing:
             needed = ", ".join(TOOLS)
             return f"{needed} (util-linux) are needed, and {', '.join(missing)} are missing"
-        if self._isolated:
-            return None
+        if self._isolated or self._failed is not None:
+            return self._failed
         if self.helper:
             try:
                 said = subprocess.run(
@@ -685,8 +867,57 @@ class HostSandbox:
                 f"the service runs as uid {os.geteuid()}, not root, and no helper is given "
                 "(HostSandbox(helper=...)): it cannot switch a command to a run's own uid"
             )
-        self._isolated = True
-        return None
+        why = self._trial()
+        self._isolated = why is None
+        return why
+
+    def _trial(self) -> str | None:
+        """Why a trial command, run as every command runs (:data:`TRIAL`: namespaces of its
+        own, the paths hidden, every filesystem but its workspace read-only, limits, an
+        unprivileged uid with no capability), failed here, else ``None``: kept, unless it ran
+        out of time. Its uid is the one past the runs' range: never a run's, so no run's start
+        (which kills what its uid runs) ends it, and it counts against no run's processes."""
+        layer = self.isolation
+        uid = layer.uid_base + layer.tenants * layer.tenant_uids
+        work = f"{layer.root}/.trial-{uuid.uuid4().hex[:12]}"
+        variables = {"PATH": PATH, "HOME": work, "TMPDIR": f"{work}/.tmp", "LANG": "C.UTF-8"}
+        command = ["sh", "-c", TRIAL_COMMAND, "trellis", str(uid)]
+        staged = layer.staged(
+            work,
+            uid,
+            command,
+            cwd=work,
+            network=layer.network,
+            limits=self.limits,
+            variables=variables,
+        )
+        argv = [*self.helper, "sh", "-c", TRIAL, "trellis", layer.root, work, str(uid)]
+        try:
+            ran = subprocess.run(
+                [*argv, *staged],
+                capture_output=True,
+                text=True,
+                env=ROOT_ENV,
+                timeout=TRIAL_SECONDS,
+                check=False,
+            )
+        except subprocess.TimeoutExpired:  # stopped before it removed its workspace: removed
+            with contextlib.suppress(OSError, subprocess.SubprocessError):
+                subprocess.run(
+                    [*self.helper, "rm", "-rf", "--", work],
+                    capture_output=True,
+                    env=ROOT_ENV,
+                    timeout=TRIAL_SECONDS,
+                    check=False,
+                )
+            return f"a trial command did not end within {TRIAL_SECONDS} s"
+        except OSError as exc:
+            ran = subprocess.CompletedProcess(argv, 127, "", str(exc))
+        if ran.returncode == 0:
+            return None
+        said = " ".join(ran.stderr.split())[-300:] or f"exit {ran.returncode}"
+        self._failed = f"a trial command could not run isolated: {said}"
+        return self._failed
 
     async def workspace(self, tenant: str, user: str | None, run: str) -> Workspace:
         """The workspace of ``tenant``'s run ``run`` for ``user``, made the first time; inside
@@ -714,18 +945,54 @@ class HostSandbox:
         if tenant is None:
             raise ConfigurationError(f"a host workspace is a tenant's: {ref.id} names none")
         labels = {**ref.labels, LAYER: self.key}
-        uid, home, made = await self.isolation.open(tenant, ref.id, labels)
+        maker = await self.maker()
+        uid, home, made = await self.isolation.open(tenant, ref.id, labels, maker=maker)
         box = self._box(ref.model_copy(update={"labels": labels}), uid, home, given.network)
         for path, content in given.files.items() if made else ():
             await box.write(path, content.encode() if isinstance(content, str) else content)
         return box
 
     async def attach(self, ref: SandboxRef) -> Workspace:
-        uid, home = await self.isolation.attach(ref.id)
+        uid, home = await self.isolation.attach(ref.id, maker=await self.maker())
         return self._box(ref, uid, home, self.isolation.network)
 
     async def delete(self, ref: SandboxRef) -> None:
         await self.isolation.release(ref.id)
+
+    async def orphaned(self, refs: Sequence[SandboxRef]) -> list[SandboxRef]:
+        """Of ``refs`` (workspaces whose run no store knows), those whose maker is proven dead,
+        released (:data:`ORPHANS`): what a process that died (a crash, a restart) left. The
+        files of dead makers no workspace names go too."""
+        gone = set(await self.isolation.orphans([r.id for r in refs]))
+        return [r for r in refs if r.id in gone]
+
+    def first_sweep(self) -> bool:
+        """Whether this is the layer's first reap in this process — then every tenant's
+        workspaces are reaped, not only the run's tenant's: what the process before this one
+        left, whoever's it was."""
+        first, self._swept = not self._swept, True
+        return first
+
+    async def maker(self) -> str:
+        """This process's maker's name under the root (:data:`MAKER`): a file of the
+        service's uid's (:data:`MAKERS`) the process holds locked for its life (a forked one
+        takes its own: :func:`_forget_makers`). What a workspace it makes or attaches names, so
+        a reaper can prove it dead (:data:`ORPHANS`). ``""`` where none can be held (said in
+        the log): its workspaces are never taken for orphans."""
+        root = self.isolation.root
+        held = _MAKERS.get(root)
+        if held is not None and held.pid == os.getpid():
+            return held.name
+        try:
+            folder = await self.isolation.makers(os.geteuid())
+            held = await asyncio.to_thread(_hold, root, folder)
+        except (ToolError, OSError, ImportError) as exc:
+            log.warning(
+                "no maker is held under %s: its workspaces stay until a run ends: %s", root, exc
+            )
+            held = _Held(os.getpid(), "", None)
+            _MAKERS[root] = held
+        return held.name
 
     async def labelled(self, labels: Mapping[str, str]) -> list[SandboxRef]:
         return [
@@ -748,17 +1015,81 @@ class HostSandbox:
             journal.sandbox = ref.model_dump(mode="json", exclude_none=True)
             await runtime.progress(now=True)
         tenant, now = runtime.tenant, time.monotonic()
+        every = self.first_sweep()
         last = self._reaped.get(tenant)
-        if last is not None and now - last < REAP_SECONDS:
+        if not every and last is not None and now - last < REAP_SECONDS:
             return
         self._reaped[tenant] = now
         harness = runtime.agent.harness
 
         async def work() -> None:
-            await reap(self, harness.runs, tenant=tenant)
+            await reap(self, harness.runs, tenant=None if every else tenant)
 
         await harness.writes.submit("sandbox.reap", work, events=runtime.events)
 
+
+@dataclass(frozen=True, slots=True)
+class _Held:
+    """A maker this process holds: its pid's, its name (``""``: none), the locked file's fd."""
+
+    pid: int
+    name: str
+    fd: int | None
+
+
+#: The maker this process holds under each root (:meth:`HostSandbox.maker`): never closed but
+#: with the process, so its lock never ends while it lives.
+_MAKERS: dict[str, _Held] = {}
+_HOLDING = threading.Lock()
+
+
+def _hold(root: str, folder: str) -> _Held:
+    """A maker under ``root`` made and held: a file of its own in ``folder``, locked (``flock``:
+    the lock goes with the process however it ends). Held only when the lock is seen to keep
+    another open of the file out and the file is the one locked; else :class:`OSError`."""
+    import fcntl  # noqa: PLC0415 - Unix's (the host layer is Linux's alone)
+
+    with _HOLDING:
+        held = _MAKERS.get(root)
+        if held is not None and held.pid == os.getpid():
+            return held
+        name = f"{os.geteuid()}/{uuid.uuid4().hex}"
+        path = f"{folder}/{name.partition('/')[2]}"
+        fd = os.open(path, os.O_RDWR | os.O_CREAT | os.O_EXCL | os.O_CLOEXEC, 0o600)
+        try:
+            fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            probe = os.open(path, os.O_RDONLY | os.O_CLOEXEC)
+            try:
+                fcntl.flock(probe, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            except BlockingIOError:
+                pass  # kept out: held
+            else:
+                raise OSError(f"a lock on {path} does not keep another open of it out")
+            finally:
+                os.close(probe)
+            if os.stat(path).st_ino != os.fstat(fd).st_ino:
+                raise OSError(f"{path} was removed as it was locked")
+        except BaseException:
+            os.close(fd)
+            raise
+        held = _Held(os.getpid(), name, fd)
+        _MAKERS[root] = held
+        return held
+
+
+def _forget_makers() -> None:
+    """In a forked process: its parent's makers are not its own — their files closed here, so
+    the parent's end frees them, and its own taken when it first needs one."""
+    global _HOLDING  # noqa: PLW0603 - held at the fork by another thread: never released here
+    _HOLDING = threading.Lock()
+    for held in _MAKERS.values():
+        if held.fd is not None:
+            with contextlib.suppress(OSError):
+                os.close(held.fd)
+    _MAKERS.clear()
+
+
+getattr(os, "register_at_fork", lambda **_: None)(after_in_child=_forget_makers)
 
 #: The host layers made in this process, by their key (``LAYER``): a run's end finds its own.
 _LAYERS: weakref.WeakValueDictionary[str, HostSandbox] = weakref.WeakValueDictionary()
@@ -859,6 +1190,13 @@ def _safe(path: str, what: str) -> str:
 def _within(path: str, above: str) -> bool:
     """Whether ``above`` is ``path`` or a folder above it."""
     return above in ("/", path) or path.startswith(f"{above}/")
+
+
+def _maker(maker: str) -> str:
+    """``maker`` checked: a maker's name (:data:`MAKER`), or ``""`` for none."""
+    if maker and not MAKER.fullmatch(maker):
+        raise ConfigurationError(f"{maker!r} is not a maker's name")
+    return maker
 
 
 def _name(name: str) -> str:

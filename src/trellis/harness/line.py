@@ -166,6 +166,22 @@ class Line:
             return None
         return [run for at, run in sorted(standing) if (at, run) < mine]
 
+    async def after_work(self, here: Mapping[str, Here]) -> None:
+        """Until the runs at work in the line now (``RUNNING``) have left it: what a run outside
+        the line waits for before it works (a run a schedule set in a chat fired, as a worker
+        takes it: ``pipeline``). Runs that join the line later are not waited for, so a stream
+        of messages cannot keep it waiting; nor are queued ones (none waits for a worker it
+        holds). ``here``: the line's runs in this process, whose leaving it waits for; one
+        elsewhere by its event log (:meth:`_left`)."""
+        for _, run_id in sorted(await self._standing(RunStatus.RUNNING)):
+            while await self._at_work(run_id):
+                before = here.get(run_id)
+                await (asyncio.shield(before.left) if before is not None else self._left(run_id))
+
+    async def _at_work(self, run_id: str) -> bool:
+        found = await self.runs.get(run_id, tenant=self.record.tenant_id)
+        return found is not None and found.status is RunStatus.RUNNING
+
     async def holder(self) -> str | None:
         """The run holding the conversation's turn now — the first in its line — before this
         one is started; ``None`` when the line is empty."""

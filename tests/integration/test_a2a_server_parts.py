@@ -464,6 +464,16 @@ def test_each_progress_event_keeps_the_task_working_and_says_itself(kind: RunEve
     assert values(update.parts) == [{"event": kind.value, "tool_call_id": "c1", "n": 1}]
 
 
+def test_a_file_the_run_keeps_is_named_in_a_working_update_never_sent_or_linked() -> None:
+    """A2A has no route that serves a run's file: its ``file`` event names it (what a client
+    shows), with no bytes and no link — ``serve_chat`` serves it (docs/surfaces.md)."""
+    kept = {"name": "file", "file": "chart.png", "size": 2048, "content_type": "image/png"}
+    update = update_for(event(RunEventType.CUSTOM, data={**kept, "source": "execute"}))
+    assert update is not None and update.state == TaskState.TASK_STATE_WORKING
+    assert values(update.parts) == [{"event": "CUSTOM", **kept, "source": "execute"}]
+    assert [p.WhichOneof("content") for p in update.parts] == ["data"]
+
+
 def test_values_and_parts_convert_both_ways() -> None:
     assert value_part(object()).WhichOneof("content") == "text"  # not JSON: its text
     assert value_part({"a": 1}).WhichOneof("content") == "data"

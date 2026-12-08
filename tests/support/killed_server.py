@@ -172,4 +172,8 @@ async def main(store_path: Path, folder: Path, scenario: str) -> None:
 
 
 if __name__ == "__main__":
+    from trellis.harness import sandbox as sandbox_module
+
+    # as every test's agents (tests/conftest.py): no shell given by itself here
+    sandbox_module._DEFAULT["default"] = None
     asyncio.run(main(Path(sys.argv[1]), Path(sys.argv[2]), sys.argv[3]))

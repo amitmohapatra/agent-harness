@@ -136,8 +136,9 @@ first; then the day, the memory context and steered messages are added) and, on 
 `model_provider` for the names you leave to the default provider (above). Its hooks are
 `Runner.run`'s `hooks=`, which call yours.
 
-By default the agent is given a shell: a command in a working folder of the run's own on this
-machine (with no isolation, as Claude Code's shell runs), made at its first call
+By default the agent is given a shell: a command in a workspace of the run's own on this
+machine, through its isolation layer (refused at `h.wrap` where it cannot isolate), made at its
+first call
 ([sandbox.md](../sandbox.md#a-shell-by-default)) — not when it brings code of its own (a
 `SandboxAgent`, a run config's sandbox, a code interpreter or shell tool), nor
 `without=["code"]`. Where the run's model takes the SDK's hosted tools (an OpenAI model on the
@@ -206,7 +207,7 @@ agent = h.wrap(
 | Agent tools | an `Agent.as_tool` call is governed by the catalog by its tool name and is a child run (its record names the run, its turns go to memory); what its run spends counts toward the run's budget. The tool runs a governed copy of its agent: that agent's own tools and MCP servers are governed as the run's (an agent tool of a shape this SDK release does not build runs its agent as it is, said once) |
 | Repeated calls | a harness tool's call a model reply repeats (the same tool, the same arguments) runs once: each repeat reads that its result is the first one's ([reliability.md](../reliability.md#calls-made-at-once)). Your own `FunctionTool`s and MCP servers' tools run every call the reply makes, as the SDK runs them |
 | MCP servers | the agent's own `mcp_servers` (and its handed-off agents'): their tools are of the run's tool set as each server lists them (its own `tool_filter` applied), and each call goes through governance (the tool's annotations for its risk — none at all: it says nothing, so it asks with every choice — the catalog's word over them), the journal and the record, on a copy of the server; a call that pauses the run stops the SDK's run. A server that retries itself (`max_retry_attempts`) owns its tries: the harness's read retries apply only where it does not |
-| Hosted tools | file search, web search, the code interpreter, image generation, a hosted MCP server's tools: recorded as the run's tool calls with what they were asked, what they found and the step's duration; of the tool set and the catalog; run by the provider inside the model's step, so not approvable |
+| Hosted tools | file search, web search, the code interpreter, image generation, a hosted MCP server's tools: recorded as the run's tool calls with what they were asked, what they found and the step's duration; of the tool set and the catalog; run by the provider inside the model's step, so not approvable. What the code interpreter or image generation makes stays with the provider: recorded as the call's output, never kept as a file for the user (`outputs/` files of a shell or sandbox are) |
 | Tools the SDK runs here | a `ShellTool` with a local executor, a `LocalShellTool`, an `ApplyPatchTool`'s editor, a `ComputerTool`'s computer, a `CustomTool`: each call goes through governance where the SDK hands it to the tool's code — the catalog's risk (one that declares nothing asks), a person shown the call as the model made it (`{"action": {"commands": [...]}}`), reject and edit, the journal, the record and the run's count; a call the tool's own `needs_approval` held is asked about once |
 | Records | the transcript (the question and every assistant message), every harness tool call, the `system` outcome; approvals as `TOOL_CALL` feedback |
 | Tool hints | every tool is offered every turn; `FunctionTool.is_enabled` only holds back a tool withheld at its stall (`Runtime.withheld`), your own function tools as the harness's (their own `is_enabled` asked first); handoffs and agent tools are offered as ever; the hints name the tools that fit beside the context |

@@ -37,6 +37,107 @@ own tools. `skills.claude(src)` is typed as the SDK's `SdkPluginConfig`, so it g
 `ClaudeAgentOptions(plugins=)` without a cast. The benchmark (`benchmark/cost`), the examples,
 the tests and every page give skills this way.
 
+### Changed: the shell the harness gives an agent runs through its isolation layer, or the agent is refused
+
+The shell an agent with none of its own gets by default (`ReAct`'s and a Deep Agent's
+`execute`, `sandbox_exec`, the one in `h.harness_tools()`) ran in a plain folder of the run's
+on this machine, as the service's own user: it read what the service can read, with its
+environment and network. Under `TRELLIS_HOST_EXECUTION=allow` (the default) it now runs through
+this machine's isolation layer (`HostSandbox`, the one `host.install` gives, else one with
+every default): each command in namespaces of its own, as an unprivileged uid of the run's, in
+a 0700 workspace, the service's working folder and home, `/root` and `/home` hidden, every other
+filesystem read-only, limits per command, an environment with no secret, no network unless the
+deployment opens it ([sandbox.md](docs/sandbox.md#a-shell-by-default),
+[ADR 0010](docs/adr/0010-host-shell-isolated-or-refused.md)).
+
+Before the first agent is given it, the layer runs one trial command the way commands run, as a
+uid no run gets, once per process (`HostSandbox.cannot_isolate`): it says it can isolate only
+once a command really ran so. **Where this machine cannot isolate a command** — not Linux
+(macOS, Windows), not root and no helper, root without `SYS_ADMIN`, a trial that failed — an
+agent that would get the harness's shell is refused at `h.wrap`, as is `h.harness_tools()`
+(`sandbox.NOT_ISOLATED`), naming why and the fixes: run the service as root (a container with
+`SYS_ADMIN`) or install a layer with a root helper; give the agent a `sandbox()`;
+`without=["code"]`; or `TRELLIS_HOST_EXECUTION=deny`. Nothing falls back to the plain folder. A
+Deep Agent refused is left as it was. Claude Code's and Kimi Code's own shells, an agent that
+brings its own, and a sandbox given as the default are not affected. CI runs the examples as
+root.
+
+### Added: a run's workspace has a disk budget; what a dead process left on the host is removed
+
+**Disk budget.** A run's commands were bounded file by file (`file_mib`), not together: one
+run could fill the service's disk for every tenant. The isolation layer now holds each run to
+`Limits.workspace_mib` (2048 MiB by default, on every `HostSandbox` and shared sandbox),
+measured after each of the model's commands — `sandbox_exec`, `ReAct`'s and a Deep Agent's
+`execute`, Kimi Code's `Bash` in the run's sandbox. Past it the command fails (exit code
+non-zero, `limit: "disk"`, its output saying how much the run's files take and its hint telling
+the model to delete what it no longer needs), and so does each later one until the files fit;
+none is refused before it runs. A workspace `du` could not measure is never taken for one past
+its budget (said in the log); the harness's own commands are not measured. One command can still
+go past it while it runs: give the workspaces' root a volume of its own of a fixed size
+([sandbox.md](docs/sandbox.md#the-shared-sandbox-one-per-tenant-isolated-per-run)).
+
+**Orphaned workspaces.** A run kept in the process's own memory (no `RUNS_URL`) is known to no
+store once that process dies, so the reaper never removed its workspace on the host. Each
+service process now holds a file under the root locked for its life (`flock`), and each
+workspace names the process that made or last found it. The reaper removes a workspace whose run
+no store knows only once that lock is free — the process proven dead — killing what its uid
+still runs and freeing its uid; never while the process lives, and never where nothing proves it
+(no maker named, its file gone, no `flock`). A process's first reap goes over every tenant's
+workspaces. The workspaces' root must be node-local: a lock proves nothing across machines. A
+trial command stopped for its time no longer leaves its folder.
+
+### Changed: Claude Code's and Kimi Code's file tools read the run's folders only
+
+Claude Code and Kimi Code read files in their own process, as the service's user, so one run's
+agent could read any file the service can: another tenant's, the service's own. Claude Code
+asked about a read outside its working directories, and the harness answered yes (a read
+runs); Kimi Code's `Read` ran unasked. Now a file tool's read outside the run's folders is
+refused, the agent told why ([sandbox.md](docs/sandbox.md#what-claude-code-and-kimi-code-read)):
+
+* **Claude Code:** the run's folders are its `cwd` (none given: the service's working folder),
+  `add_dirs`, its skills, its Claude folder, the kept results, and its session's own folder in
+  Claude Code's temporary folder (a background command's output, which it tells its model to
+  read). The harness's `PreToolUse`
+  hook refuses `Read`, `Glob`, `Grep`, `LSP`, `NotebookRead` and a `Workflow`'s `scriptPath`
+  outside them, a sub-agent's too, and a `Glob` pattern that may climb out (a `..` after a
+  wildcard, a brace group holding a `/`); Claude Code refuses them itself: the harness adds
+  `permissions.blockReadsOutsideWorkingDirectories` and `blockReadsExemptPaths` to your
+  `settings` unless their `permissions` name either. No permission mode and no allow rule of
+  yours lets one through. An enabled `sandbox`, on Linux, fences its commands' reads to those
+  folders and the machine's software (`filesystem.denyRead` `["/"]` and an `allowRead` of
+  `/usr`, `/bin`, `/sbin`, `/lib*`, `/etc`, `/dev`) unless its `filesystem` names reads of
+  yours: a program installed elsewhere (`/opt`, a home folder) is not found there; name it in
+  `allowRead`. `/etc` stays readable, its secrets too for a service running as root. A sandbox
+  that lets commands out (`allowUnsandboxedCommands` not `false`) runs one asking
+  `dangerouslyDisableSandbox` on the host, unfenced. A run working in `/` reads anywhere: the
+  harness logs a warning once.
+* **Kimi Code:** configured to ask about `Read` too (with `Glob`, `Grep`, `ReadMediaFile`): one
+  outside its working folder, `reads`, its skills and its session's folder is refused. Each
+  read costs one permission round trip.
+
+A `..` or a link that leads out is out. **An agent that reads a folder beside its own needs it
+in `add_dirs` (Claude) or `reads` (Kimi).** A command on the host (`Bash`, Claude's `Monitor`)
+is not fenced: it is decided as any command is; `TRELLIS_HOST_EXECUTION=deny` switches it off, a sandbox fences it. This
+checks reads; it does not isolate them: a deployment that must isolate them runs the harness
+in a container per tenant ([ADR 0011](docs/adr/0011-framework-file-tools-read-the-runs-folders.md)).
+
+### Fixed: a Kimi sub-agent in the background is held to what the main agent is
+
+Kimi asks about a background sub-agent's calls outside a turn, and the harness decided them
+without the two checks a foreground call gets first: a file tool's read outside the run's
+folders ran, and `FetchURL` or `WebSearch` reached the network without the tool catalog's
+word (`bridge.outbound`). Both are now checked for every call Kimi asks about, in the
+foreground or the background.
+
+### Fixed: a file a sub-agent writes for the user is given on the chat they watch
+
+A sub-agent's run works in a sandbox (or a folder) of its own, and what it wrote in `outputs/`
+was kept with that run: announced on its own stream, which the chat never shows, and refused
+by the chat's file route, which serves the runs of the agent it is served for. It is now kept
+for the run its user watches: announced on that run's stream with that run's link, served by
+its agent, and named in that run's journal; its record names the sub-agent's run (`by_run`).
+A later file of the same name replaces the earlier one, as a run's own does.
+
 ### Fixed: a cloud file store whose credentials cannot sign a link streams the file
 
 A run's file in GCS, S3 or Azure is served as a link signed for 5 minutes. Where the
@@ -54,6 +155,27 @@ in that user's folder and announced on their thread stream, but the AG-UI file r
 never reached the person it was for. The route now asks whom the run acts for
 (`identity.run_user`, as run listings and the chat's background already do); another user's ask
 is still a 404.
+
+### Fixed: a scheduled run waits for the chat's turn at work, and never holds the chat up
+
+A run a schedule set in a chat fired into that chat while the user's own turn there still
+worked, and the two answered at once, each written to the conversation as it ended. A worker
+that takes a fired run now waits first for the chat's turns at work then
+(`Line.after_work`: the same reading of the conversation's line a message's turn makes, by the
+run store, so a turn in another process counts too). The fired run takes no place in the line:
+a message sent while it waits for a worker, or works, is answered at once, never after it (a
+chat is never held up by a worker that is slow or down).
+
+### Fixed: a scheduled run's user cancels it, answers it and replays it from the chat
+
+The chat surface's cancel, resume, interrupt-data and event-replay routes checked `user_id`
+alone; a scheduled run has none (it acts for `on_behalf_of`), so its own user got a 404 for
+each. They now ask whom the run acts for (`identity.run_user`), as the file route does; anyone
+else still gets a 404. A run that came from the queue goes back to it once answered: the
+answer's stream used to end at once with `RUN_ERROR` ("the run ended without a result"). It
+now follows the attempt a worker runs, here or on another replica (the run's event log with
+agent-runs), until it ends or asks again, and closes once the run store says so, so a client
+that answers again at once finds the question.
 
 ### Fixed: the run store the harness makes for itself leaves no folder behind
 

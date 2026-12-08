@@ -647,7 +647,10 @@ Memory (parked by the owner until this phase)
   none is coded until the owner decides:
   1. **Disk per run.** Only one file's size is capped (`Limits.file_mib`): eight 1 MiB files
      went through with `file_mib=1`, so one run can fill the server's disk for every tenant.
-     A total cap per run's workspace (tmpfs `size=` or project quotas) [2 GB].
+     A total cap per run's workspace (tmpfs `size=` or project quotas) [2 GB]. **Done
+     (2026-12-08, the owner's go):** `Limits.workspace_mib` (2048), measured after each of the
+     model's commands; the during-command case is the workspaces' own sized volume
+     (`docs/sandbox.md`).
   2. **Background tasks per user.** The cap is 16 per chat but 1,024 for the whole process, so
      one user with about 64 chats takes every slot; each task also gets a full budget. A
      per-user cap [32].

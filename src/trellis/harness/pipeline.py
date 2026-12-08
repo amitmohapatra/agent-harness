@@ -109,7 +109,7 @@ from trellis.harness.features import run_without
 from trellis.harness.files import part
 from trellis.harness.frontend import Frontend
 from trellis.harness.history import SCHEDULE, Called, Said, Speaker, notification_in
-from trellis.harness.identity import Identity
+from trellis.harness.identity import Identity, queued_with
 from trellis.harness.journal import (
     Journal,
     Pending,
@@ -301,10 +301,15 @@ async def _turned(
         observe=observe,
         parent=parent,
     )
-    if job is not None or parent is not None:
-        return await work()
     key = Identity.of(record).conversation
     h = agent.harness
+    if job is not None and record.thread_id is not None and Fired.of(record.metadata) is not None:
+        # a run a schedule set in a chat fired holds no place in the chat's line (a message
+        # never waits for it): taken by a worker, it waits for the chat's turns at work
+        chat = record.model_copy(update={"concurrency_key": queued_with(key)})
+        await Line(h.runs, chat, agent.turns.seen, h.followers).after_work(agent.turns.here)
+    if job is not None or parent is not None:
+        return await work()
     line = (
         None
         if record.concurrency_key is None

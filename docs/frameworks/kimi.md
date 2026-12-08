@@ -137,12 +137,12 @@ The run's user decides only the actions taken in their name; the rest is the dep
 
 | Kimi's | Decided by | What happens |
 |---|---|---|
-| `Read`, `Glob`, `Grep` in the workspace | nobody | they run, recorded |
+| `Read`, `Glob`, `Grep` in the workspace | nobody | they run, recorded; outside the run's folders they are refused ([below](#native-or-ours-sandbox-skills-hooks)) |
 | `Write`, `Edit` of a file in the folder Kimi works in (the run's sandbox, or `cwd`) | the deployment | runs unasked, announced (`tool_notice`) and recorded, as `Bash` there does: Kimi's question is answered by the harness; the catalog can have it asked (`irreversible`, an `approve_when`), except inside a git working tree, where Kimi approves it itself (below) |
 | `Write`, `Edit` of any other file (a path that leaves the folder, its `..` and links followed) | the user, under the one rule | asked: allow once, for this conversation, always (with memory), deny |
 | `Bash` in the run's sandbox (`kimi(sandbox=sandbox())`) | the deployment | runs unasked, announced (`tool_notice`) and recorded |
 | `Bash` on the host (no sandbox) | the deployment | runs as the service's user, **without the harness's isolation**, unasked and announced; `TRELLIS_HOST_EXECUTION=deny` refuses it at `h.wrap`. To isolate it: `kimi(sandbox=sandbox())` |
-| `FetchURL`, `WebSearch` | the administrator, in the tool catalog | Kimi's own policy runs them unasked, so a run's Kimi is configured to ask about them (an `ask` rule in its `config.toml`, as for `Skill`) and the catalog decides: refused (Kimi is told why) until it gives the tool a risk or an `approve_when`. A sandboxed run's Kimi has no config of the team's: its own holds the same `ask` rules, so the catalog decides there too (Kimi fetches from this machine's network either way) |
+| `FetchURL`, `WebSearch` | the administrator, in the tool catalog | Kimi's own policy runs them unasked, so a run's Kimi is configured to ask about them (an `ask` rule in its `config.toml`, as for `Skill`) and the catalog decides: refused (Kimi is told why) until it gives the tool a risk or an `approve_when`. A sandboxed run's Kimi has no config of the team's: its own holds the same `ask` rules, so the catalog decides there too (Kimi fetches from this machine's network either way). A sub-agent's, in the foreground or the background, is decided as the main agent's |
 | MCP servers, the session mode | the deployment | `kimi(mcp_servers=)` or `h.wrap(framework_options=)`; a run's own `mcp_servers` that change them are refused, and `auto` and `yolo` are refused everywhere |
 
 ## Native or ours: sandbox, skills, hooks
@@ -154,16 +154,23 @@ The run's user decides only the actions taken in their name; the rest is the dep
   is that directory there), whose `outputs/` the user is given when the run succeeds — Kimi is
   told so before its prompt, as an unsandboxed run is. Without it, Kimi runs its commands in `cwd` on this machine,
   as the service's user, not through the harness's isolation (`TRELLIS_HOST_EXECUTION=deny`
-  refuses that). **Its reads are not isolated:** Kimi Code reads and
+  refuses that). **Its reads are checked, not isolated:** Kimi Code reads and
   searches the host's files itself (`Read` looks a file up on the host first, so it does not
   find one only the sandbox has, which its model reads with `Bash`, and reads text that is not
   UTF-8 on the host; `Glob`, `Grep` and
   `ReadMediaFile` never ask the client), and ACP cannot turn those tools off. What the
-  harness can do it does: Kimi is configured to ask about `Glob`, `Grep` and `ReadMediaFile`,
-  and one whose path is outside the run's folders (its working folder, `reads`, its skills) is
+  harness can do it does: Kimi is configured to ask about `Read`, `Glob`, `Grep` and
+  `ReadMediaFile` (a sub-agent's too, in the foreground or the background: each read is one
+  permission round trip more), and one whose path is outside the run's folders (its
+  working folder, `reads`, its skills; a `..` or a link that leads out counts as out) is
   refused, Kimi told why — but for its session's own folder, where Kimi saves its own tools'
   long outputs (a `Bash` call's over 50,000 characters) and tells its model to search them with
-  `Grep`; a sandboxed Kimi gets a home and a working directory of the run's own, both empty, and an
+  `Grep`. A relative path out of its folder, and a `Glob` pattern that is absolute or climbs
+  out with `..`, Kimi refuses itself. A command still reads what the service's user can read:
+  an unsandboxed Kimi's `Bash` runs on this machine, and a `cat` of a file outside is not a
+  read-only call, so it is decided as the catalog decides any other command, not refused by
+  this check (`TRELLIS_HOST_EXECUTION=deny` switches it off; `kimi(sandbox=sandbox())` moves it
+  into the sandbox); a sandboxed Kimi gets a home and a working directory of the run's own, both empty, and an
   environment of `PATH`, `LANG`, `LC_ALL`, `TZ` and your `env` only — no secret of this machine's
   — and each sandboxed run says on its stream that reads are not isolated (`acp_sandbox`). To
   isolate reads, run the harness itself in a container.

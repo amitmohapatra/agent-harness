@@ -414,6 +414,29 @@ async def test_kimi_runs_a_skills_script_by_the_folder_its_skill_tool_gives(
     assert FORMAT in str(done.answer) and TOTAL in str(done.answer), done.answer
 
 
+def _skill_then_read(body: dict[str, Any]) -> Any:
+    """Kimi's model: load the skill with its ``Skill`` tool, then ``Read`` its reference by the
+    folder Kimi gave with it, then answer with what it read."""
+    tools = [m for m in body["messages"] if m.get("role") == "tool"]
+    if not tools:
+        return ("Skill", {"skill": "report"})
+    if len(tools) == 1:
+        return ("Read", {"path": f"{told(since_skill(body))}/references/format.md"})
+    return f"said: {text_of(tools[-1].get('content'))}"
+
+
+async def test_kimis_read_of_its_skills_reference_runs(tmp_path: Path) -> None:
+    """Kimi's ``Read`` is checked against the run's folders (ADR 0011): a file of the run's
+    skill, in Kimi's own skills folder, is one of them — it reads it, unrefused."""
+    async with PlannedEndpoint(turns=_skill_then_read).serving() as endpoint:
+        target = kimi_target(endpoint, tmp_path, skills=sk.directory(skill_folder(tmp_path)))
+        async with Harness(config=Settings(host_execution="allow"), memory=False) as h:
+            done = await h.wrap(target, id="kimi-reads-skill").run("format it", user="u1")
+        await detached()
+    assert done.status is RunStatus.SUCCESS, done.error
+    assert FORMAT in str(done.answer), done.answer
+
+
 async def test_a_sandboxed_kimis_command_naming_a_skill_has_it_in_the_sandbox(
     tmp_path: Path,
 ) -> None:

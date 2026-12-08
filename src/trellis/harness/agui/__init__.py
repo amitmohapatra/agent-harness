@@ -45,12 +45,13 @@ A start or resume agent-runs refuses for the tenant's rate limit, after its SDK'
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import inspect
 import logging
 import math
-from collections.abc import AsyncIterator, Awaitable, Callable, Mapping
+from collections.abc import AsyncGenerator, AsyncIterator, Awaitable, Callable, Mapping
 from importlib import metadata
-from typing import TYPE_CHECKING, Any, Final
+from typing import TYPE_CHECKING, Any, Final, cast
 
 from fastapi import APIRouter, FastAPI, Header, HTTPException, Request
 from fastapi.responses import JSONResponse, RedirectResponse, Response, StreamingResponse
@@ -63,6 +64,7 @@ from trellis.contracts import (
     InterruptReason,
     RunEvent,
     RunEventType,
+    RunRecord,
     RunStatus,
     ToolError,
     safe_id,
@@ -82,7 +84,7 @@ from trellis.harness.agui.events import (
 )
 from trellis.harness.agui.hub import Hub, RunBuffer, number_of
 from trellis.harness.agui.sse import MEDIA_TYPE, encode
-from trellis.harness.agui.threads import Threads
+from trellis.harness.agui.threads import Threads, _reply
 from trellis.harness.agui.translate import translate
 from trellis.harness.conversation import Mode
 from trellis.harness.files import StoredFile, scope
@@ -99,6 +101,7 @@ from trellis.runs import ConflictError
 
 if TYPE_CHECKING:
     from trellis.harness.agent import Agent
+    from trellis.harness.runs import RunStore
 
 log = logging.getLogger("trellis.agui")
 
@@ -106,6 +109,12 @@ Identity = Callable[[Request], str | Awaitable[str]]
 #: ``RUN_ERROR`` codes the surface itself emits.
 BAD_RESUME: Final = "BAD_RESUME"
 RUN_ABORTED: Final = "RUN_ABORTED"
+#: The longest a followed run's stream (``_launch``) waits, once the run's event log said its
+#: attempt ended, for the run store to say so too: agent-runs' log takes an attempt's last
+#: events before the store its pause or end, and a client answers what the stream says at once.
+SETTLE_SECONDS: Final = 5.0
+#: How often the run store is read meanwhile.
+SETTLE_PAUSE: Final = 0.02
 #: The reason a run cancelled through the surface keeps.
 CANCELLED_BY_USER: Final = "cancelled by the user"
 #: The platform's problem code of each refusal the surface answers.
@@ -350,7 +359,7 @@ class _Surface:
         if (
             record is None
             or record.thread_id != body.thread_id
-            or record.user_id != user  # a thread id is the user's own name for the chat
+            or run_user(record) != user  # a thread id is its user's own name for the chat
             or record.awaiting is None
         ):
             raise HTTPException(404, "no such interrupt for this thread")
@@ -378,16 +387,18 @@ class _Surface:
             body.thread_id,
             record.run_id,
             lambda listen: agent._continue(record, resolution, listen, app=app),
+            answered=record,
         )
         return buffer, after
 
     async def cancel(self, request: Request, run_id: str) -> RunStatus:
-        """Cancel the user's own run of this agent: 404 for anyone else's, 409 once it ended."""
+        """Cancel the user's own run of this agent — one it acts for (``identity.run_user``: a
+        scheduled run's is its ``on_behalf_of``): 404 for anyone else's, 409 once it ended."""
         user = await self.user(request)
         agent = self.agent
         tenant = await agent.harness._tenant()
         record = await agent.harness.runs.get(run_id, tenant=tenant)
-        if record is None or record.agent_id != agent.id or record.user_id != user:
+        if record is None or record.agent_id != agent.id or run_user(record) != user:
             raise HTTPException(404, f"no run {run_id}")
         try:
             record = await agent.cancel(run_id, reason=CANCELLED_BY_USER, tenant=tenant)
@@ -396,8 +407,8 @@ class _Surface:
         return record.status
 
     async def artifact(self, request: Request, run_id: str, artifact_id: str) -> Response:
-        """The data the interrupt the user's own run waits on carries by reference: 404 for
-        anyone else's run."""
+        """The data the interrupt the user's own run waits on carries by reference — a run it
+        acts for (``identity.run_user``) —: 404 for anyone else's run."""
         user = await self.user(request)
         agent = self.agent
         tenant = await agent.harness._tenant()
@@ -407,7 +418,7 @@ class _Surface:
         if (
             record is None
             or record.agent_id != agent.id
-            or record.user_id != user
+            or run_user(record) != user
             or ref is None
             or ref.artifact_id != artifact_id
         ):
@@ -454,14 +465,15 @@ class _Surface:
     async def logged(self, run_id: str, user: str, after: int) -> AsyncIterator[str]:
         """A run this process did not serve, from agent-runs' event log: its events numbered
         past ``after`` as AG-UI events (``hub.number_of``), live until it ends. Only the
-        run's own user; 404 without agent-runs, or for anyone else's run."""
+        run's own user (whom it acts for: ``identity.run_user``); 404 without agent-runs, or
+        for anyone else's run."""
         agent = self.agent
         store = event_log(agent.harness.runs)
         if store is None:
             raise HTTPException(404, f"no run {run_id} here")
         tenant = await agent.harness._tenant()
         record = await agent.harness.runs.get(run_id, tenant=tenant)
-        if record is None or record.agent_id != agent.id or record.user_id != user:
+        if record is None or record.agent_id != agent.id or run_user(record) != user:
             raise HTTPException(404, f"no run {run_id}")
         # from the start: the activity lines count the calls before ``after`` too
         entries = store.stream_events(run_id, after=0, tenant=tenant)
@@ -487,48 +499,120 @@ class _Surface:
         thread_id: str,
         run_id: str,
         execute: Callable[[Callable[[RunEvent], None]], Awaitable[Result]],
+        *,
+        answered: RunRecord | None = None,
     ) -> None:
-        # this attempt's own end. Its stream ends when the attempt returns, not at the event
-        # that announces the end: the attempt still writes its turn to memory (the next turn's
-        # window reads it) and runs its end hooks after it — a client that sends the next
-        # message, or a resume, once the stream closed finds them done
-        ended = False
-        activity = buffer.activity  # the run's calls, its earlier attempts' here included
-
-        def listen(event: RunEvent) -> None:
-            nonlocal ended
-            if ended:
-                # the protocol has no event of a run after its end: one it emits later (its
-                # end hooks', a write that failed after the answer) is not on its stream
-                return
-            shown = self.agent.hooks.event(event)
-            translated = translate(shown, files=self.path)
-            number = number_of(event)  # the same on every replica (``hub.number_of``)
-            if translated is not None:
-                ended = ended or event.type is RunEventType.RUN_FINISHED
-                buffer.publish(translated, number)
-            grouped = activity.seen(shown)
-            if grouped is not None:
-                buffer.publish(grouped, number)
-
-        async def guarded() -> None:
-            try:
-                result = await execute(listen)
-            except Exception as exc:
-                log.exception("chat run %s failed", run_id)
-                result = None
-                message = str(exc)
-            else:
-                message = "the run ended without a result"
-            if ended:
-                buffer.finish()
-            else:
-                ending = _ending(result, thread_id, run_id, message)
-                buffer.publish(ending, buffer.last + 1, final=True)
-
-        task = asyncio.create_task(guarded(), name=f"agui:{run_id}")
+        stream = _Stream(self, buffer, thread_id, run_id, answered)
+        task = asyncio.create_task(stream.guarded(execute), name=f"agui:{run_id}")
         self._tasks.add(task)
         task.add_done_callback(self._tasks.discard)
+
+
+class _Stream:
+    """A run's stream that ``_Surface._launch`` starts. ``answered``: the paused run a resume
+    answers. One that came from the queue (a schedule's) goes back to it: its stream follows
+    the next attempt, which a worker runs here or on another replica (:meth:`followed`), until
+    that one ends or asks again. Otherwise this attempt's own end. Its stream ends when the
+    attempt returns, not at the event that announces the end: the attempt still writes its turn
+    to memory (the next turn's window reads it) and runs its end hooks after it — a client that
+    sends the next message, or a resume, once the stream closed finds them done."""
+
+    def __init__(
+        self,
+        surface: _Surface,
+        buffer: RunBuffer,
+        thread_id: str,
+        run_id: str,
+        answered: RunRecord | None,
+    ) -> None:
+        self.surface = surface
+        self.buffer = buffer
+        self.thread_id = thread_id
+        self.run_id = run_id
+        self.answered = answered
+        #: the run's end is on the stream: nothing after it is
+        self.ended = False
+        self.activity = buffer.activity  # the run's calls, its earlier attempts' here included
+
+    def listen(self, event: RunEvent) -> None:
+        self.heard(event, self.surface.agent.hooks.event(event))
+
+    def heard(self, event: RunEvent, shown: RunEvent) -> None:
+        if self.ended:
+            # the protocol has no event of a run after its end: one it emits later (its
+            # end hooks', a write that failed after the answer) is not on its stream
+            return
+        translated = translate(shown, files=self.surface.path)
+        number = number_of(event)  # the same on every replica (``hub.number_of``)
+        if translated is not None:
+            self.ended = self.ended or event.type is RunEventType.RUN_FINISHED
+            self.buffer.publish(translated, number)
+        grouped = self.activity.seen(shown)
+        if grouped is not None:
+            self.buffer.publish(grouped, number)
+
+    async def followed(self, paused: RunRecord) -> bool:
+        """The attempts after the one that paused, as the run's events carry them (with the
+        agent's ``on_output`` hooks applied); whether its end is on the stream after them."""
+        agent, run_id, buffer = self.surface.agent, self.run_id, self.buffer
+        heard_any = False
+        live = cast("AsyncGenerator[RunEvent]", agent.events(run_id, tenant=paused.tenant_id))
+        async with contextlib.aclosing(live) as events:
+            async for shown in events:
+                if shown.attempt > paused.attempt:
+                    heard_any = True
+                    self.heard(shown, shown)
+                if self.ended:
+                    await _settled(agent.harness.runs, run_id, paused.tenant_id, shown.attempt)
+                    return False
+        # an end not heard (cancelled while it waited, or over before this process followed
+        # it): said from its record, its reply's text unless some of the attempt was heard
+        record = await agent.harness.runs.get(run_id, tenant=paused.tenant_id)
+        replied = _reply(record, None) if record is not None and record.final else []
+        for said in replied[-1:] if heard_any else replied:
+            buffer.publish(said, buffer.last + 1, final=said is replied[-1])
+        return bool(replied)
+
+    async def guarded(
+        self, execute: Callable[[Callable[[RunEvent], None]], Awaitable[Result]]
+    ) -> None:
+        try:
+            result = await execute(self.listen)
+            if (
+                self.answered is not None
+                and result.status is RunStatus.QUEUED
+                and not self.ended
+                and await self.followed(self.answered)
+            ):
+                return
+        except Exception as exc:
+            log.exception("chat run %s failed", self.run_id)
+            result = None
+            message = str(exc)
+        else:
+            message = "the run ended without a result"
+        if self.ended:
+            self.buffer.finish()
+        else:
+            ending = _ending(result, self.thread_id, self.run_id, message)
+            self.buffer.publish(ending, self.buffer.last + 1, final=True)
+
+
+async def _settled(runs: RunStore, run_id: str, tenant: str, attempt: int) -> None:
+    """Until the run store has the end of the run's ``attempt`` its event log told (at most
+    :data:`SETTLE_SECONDS`): a client that answers or reads the run as its stream closes finds
+    it paused or ended, not still at work."""
+
+    async def working() -> bool:
+        record = await runs.get(run_id, tenant=tenant)
+        return (
+            record is not None and record.status is RunStatus.RUNNING and record.attempt == attempt
+        )
+
+    with contextlib.suppress(TimeoutError):
+        async with asyncio.timeout(SETTLE_SECONDS):
+            while await working():  # noqa: ASYNC110 - the run store's state: it sends no event
+                await asyncio.sleep(SETTLE_PAUSE)
 
 
 def _version() -> str:

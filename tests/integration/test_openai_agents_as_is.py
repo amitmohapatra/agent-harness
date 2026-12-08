@@ -716,6 +716,25 @@ async def test_a_kept_sandbox_sessions_output_that_cannot_be_taken_is_said(
     assert warned == ["outputs/report.csv was kept but left in the sandbox: read-only"]
 
 
+async def test_a_sandbox_agents_run_that_fails_keeps_none_of_its_outputs(tmp_path: Path) -> None:
+    """What the SDK's pre-stop hook read of ``outputs/`` is kept only when the run succeeds: a
+    run that fails after writing there keeps nothing, announces nothing, and the next run of
+    the agent (a sandbox the SDK makes of its own) gives only what it wrote."""
+    model = ScriptedModel([("exec_command", {"cmd": WRITES_OUTPUTS})])  # then the model fails
+    target, config = boxed(model)
+    async with storing(tmp_path) as h:
+        agent = h.wrap(target, id="fails", framework_options={"run_config": config})
+        events = [e async for e in agent.stream("go", user="u")]
+        assert events[-1].outcome is not RunOutcome.SUCCESS
+        assert not [e for e in events if e.data.get("name") == "file"]
+        assert await kept_names(h) == []
+        again = "mkdir -p outputs && echo 7 > outputs/again.csv"
+        model.turns += [("exec_command", {"cmd": again}), "done"]
+        result = await agent.run("again", user="u")
+        assert result.status is RunStatus.SUCCESS, result.error
+        assert await kept_names(h) == ["again.csv"]
+
+
 async def test_a_paused_sandbox_agent_gives_its_outputs_once_it_succeeds(tmp_path: Path) -> None:
     """The SDK stops the sandbox it made at a pause, and runs its pre-stop hooks then too: what
     its ``outputs/`` held is not the user's until the run succeeds — then once, with what was
