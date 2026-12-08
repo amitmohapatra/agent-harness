@@ -184,7 +184,8 @@ def stock_report() -> str:
 stock_report.metadata = {"side_effects": "read"}
 
 
-#: What each Deep Agents graph writes, then reads: a file of its state, of its sandbox, of the
+#: What each Deep Agents graph writes, then reads: a file of its state, of its sandbox (under
+#: the test's own folder: a local folder's absolute path is this machine's, as it is), of the
 #: run's skills on the ``/skills/`` route (read only: nothing written), a large result saved.
 OWN_FILES = {
     "state": ("/notes.md", "NOTE-42"),
@@ -225,6 +226,7 @@ async def test_a_deep_agent_binding_them_reads_its_files_as_it_does_alone(
         "report", "Read references/format.md.", files={"references/format.md": "TOTAL <n> UNITS"}
     )
     path, content = OWN_FILES[kind]
+    path = f"{tmp_path}{path}" if kind == "sandbox" else path
     first = {
         "skills": [],
         "large": [("stock_report", {})],
