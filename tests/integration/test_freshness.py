@@ -644,12 +644,13 @@ def counting(h: Harness, target: str, model: Any, tools: list[Any], *, memory: b
     store.put("count", "Count every bin.", description="Counting.", owner=TENANT[memory])
     skills = combine(store)
     if target == "graph":
-        graph = create_agent(model, tools=[], middleware=middleware(), checkpointer=InMemorySaver())
+        hooks = middleware(skills=skills)
+        graph = create_agent(model, tools=[], middleware=hooks, checkpointer=InMemorySaver())
         setattr(graph, TOOLS_ATTRIBUTE, tools)
-        return h.wrap(graph, id=f"count-{target}", skills=skills)
+        return h.wrap(graph, id=f"count-{target}")
     deep: dict[str, Any] = {"backend": StateBackend()} if target == "react-deep" else {}
-    react = ReAct("s", model, tools=tools, context_window=128_000, **deep)
-    return h.wrap(react, id=f"count-{target}", skills=skills)
+    react = ReAct("s", model, tools=tools, context_window=128_000, skills=skills, **deep)
+    return h.wrap(react, id=f"count-{target}")
 
 
 #: The tenant a skill is kept under: the memory service's key names ``acme``.

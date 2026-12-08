@@ -696,10 +696,11 @@ Writes `<out>.jsonl` (each case's calls, answers, tokens) and `<out>.json` (per 
 chats whether a real model uses skills as [skills.md](skills.md) says
 (`benchmark/cost/skills.py`). Each case has a skill store of its own — ten skills alike in name
 and description (three about stock, three about suppliers, two about reorders), each with a
-rule only it states — given once, on `h.wrap(skills=)`: the harness puts them in the
-framework's own skills mechanism (a Deep Agent built with `deep_agent()`, Claude's plugin,
-Kimi's skills folder) or gives the run `list_skills`/`load_skill` (`react`, `langgraph`,
-`graph` binding the harness's tools, a plain OpenAI `Agent`). The tools are the retail world's,
+rule only it states — given once, where the agent's framework takes them
+([skills.md](skills.md#give-them-to-the-agent)): its own skills mechanism (a Deep Agent's
+`deep_agent(skills=)`, Claude's `skills.claude` plugin, `kimi(skills=)`) or `list_skills`/
+`load_skill` (`react`'s `ReAct(skills=)`, `langgraph`'s `middleware(skills=)`, `graph` binding
+`skills.tools`, a plain OpenAI `Agent`'s `skills.function_tools`). The tools are the retail world's,
 the asking set's writes, two changes that wait for a person (`issue_refund`, `set_price`) and
 `ask_user`; memory is off (the skill store is the harness's local one). `--adapter` is any
 framework the complex suite wraps, `--variant deep` gives `ReAct` a backend, and `--crowd N`

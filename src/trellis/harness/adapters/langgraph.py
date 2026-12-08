@@ -109,7 +109,15 @@ from trellis.harness.events import STREAMED
 from trellis.harness.history import Called, Said, Speaker
 from trellis.harness.journal import Journal, Pending
 from trellis.harness.runtime import DEFERRED, MARKER, Runtime, reason_of
-from trellis.harness.skills import SKILLS_ROOT, SLOT_OF_ITS_OWN, SlotOfItsOwn, serves_skills
+from trellis.harness.skills import (
+    SKILLS_ROOT,
+    SLOT_OF_ITS_OWN,
+    SlotOfItsOwn,
+    carried,
+    carried_by_route,
+    carried_by_tool,
+    serves_skills,
+)
 
 log = logging.getLogger("trellis.harness")
 
@@ -259,6 +267,17 @@ class LangGraphAdapter(Keeps):
             for b in backends
             if b is not None
         )
+
+    def carried_skills(self, target: Any) -> tuple[Any, list[Any]]:
+        """The skills the graph itself carries — not a sub-agent graph's, whose own they are:
+        the harness's middleware's (``ReAct(skills=)``, ``middleware(skills=)``: a node of the
+        graph runs it), a Deep Agents skills route's (``deep_agent(skills=)``: the backend of
+        its file tools) and the skill tools' it binds (``skills.tools``)."""
+        found = [s for o in _node_owners(target) if (s := carried(o)) is not None]
+        for tool in bound_tools(target):
+            run = getattr(tool, "coroutine", None) or getattr(tool, "func", None)
+            found.extend(s for s in (carried_by_route(tool), carried_by_tool(run)) if s)
+        return target, found
 
     def give_skills(self, target: Any, given: Any) -> Any | None:
         """A graph with Deep Agents' own skills mechanism reading the calling run's skills
@@ -1370,6 +1389,17 @@ def files_middleware(tool: Any) -> Any | None:
             if isinstance(held, FilesystemMiddleware):
                 return held
     return None
+
+
+def _node_owners(target: Any) -> list[Any]:
+    """What a compiled graph's nodes are methods of: each middleware with a hook (LangGraph's
+    ``RunnableCallable`` keeps the node's function as ``func``)."""
+    found: dict[int, Any] = {}
+    for node in (getattr(target, "nodes", None) or {}).values():
+        owner = getattr(getattr(getattr(node, "bound", None), "func", None), "__self__", None)
+        if owner is not None:
+            found[id(owner)] = owner
+    return list(found.values())
 
 
 def skills_middlewares(target: Any) -> list[Any]:

@@ -1,26 +1,40 @@
-# Skills: from your stores, given to the harness once; and what the agent learned
+# Skills: from your stores, given where each framework takes them; and what the agent learned
 
 Two kinds of skill reach an agent. The ones you write — Agent Skills (`SKILL.md` and its files)
 kept in a folder, the gateway's repository, Langfuse or a store of your own, edited at any
 time, per tenant, workspace, user and agent — come from **skill sources** (`trellis.skills`),
-given to the harness once. The ones the agent learns on its own come with its memory context,
-with nothing to configure.
+given to each agent where its framework takes them. The ones the agent learns on its own come
+with its memory context, with nothing to configure.
 
-## Give them to the harness
+## Give them to the agent
 
 ```python
-from trellis import Harness, skills
+from trellis import ReAct, skills
 
 src = skills.combine(skills.directory("skills"), skills.bifrost(), my_store)
-h = Harness(skills=src)  # every agent it wraps
-agent = h.wrap(target, id="reviewer")  # any framework: src
-writer = h.wrap(target2, id="writer", skills=team_src)  # this agent: another set instead
+reviewer = h.wrap(ReAct("You review SQL.", model, skills=src), id="reviewer")
 ```
 
-That is the one way: `Harness(skills=)` for every agent, the same parameter on `h.wrap` for an
-agent that needs another set (it replaces the harness's for that agent). No skill source is
-passed to a framework. Each run is told the skills of its scope, loads the one a task needs and
-reads its body and files.
+Each framework takes them in its own setup; the harness finds them there when it wraps the
+agent:
+
+| Framework | Where the skills go |
+|---|---|
+| `ReAct` | `ReAct(..., skills=src)` |
+| `create_agent` with the harness's middleware | `create_agent(model, tools, middleware=middleware(skills=src))` |
+| Deep Agents | `create_deep_agent(model, **deep_agent(backend, skills=src))` |
+| a graph that binds its tools (built by hand; `create_agent` or `create_deep_agent` without the harness's middleware) | `tools=[*yours, *await h.harness_tools(), *skills.tools(src)]` |
+| OpenAI Agents SDK, `Agent` | `Agent(..., tools=[*yours, *skills.function_tools(src)])` |
+| OpenAI Agents SDK, `SandboxAgent` | `SandboxAgent(..., capabilities=[*Capabilities.default(), skills.openai(src)])` |
+| Claude Agent SDK | `ClaudeAgentOptions(..., plugins=[skills.claude(src)])` |
+| Kimi Code | `kimi(..., skills=src)` (an `ACPAgent(..., skills=src)` too) |
+| a function | `@skills.given(src)` on `async def work(input, agent)` |
+
+An agent takes one set: build the source once (`skills.combine(...)` makes one of several) and
+give that object; two different sets on one agent are refused at `h.wrap`. An agent given none
+is told none, whatever another agent of the harness carries. Each run is told the skills of its
+scope, loads the one a task needs and reads its body and files. `Harness(skills=)` and
+`h.wrap(skills=)` are removed: either raises a `TypeError` naming the place for each framework.
 
 ## Sources
 
@@ -80,7 +94,7 @@ one with what it is for (at most 250 characters of a description, and a skill's 
 whole: the harness writes the rest of a longer description there, so Kimi's model reads all of
 it, as Claude Code's and Deep Agents' read a description of up to 1,024 characters), some 211,000 characters at 2,000 and 428,000 (about 110,000 tokens)
 at 5,000, and scored as with the harness's split at 300 (52 and 54 of 57 cases). Either loads
-any of them with its `Skill` tool, the last one too. A Deep Agent built with `deep_agent()`
+any of them with its `Skill` tool, the last one too. A Deep Agent built with `deep_agent(skills=src)`
 lists every one too: its route serves each skill, Deep Agents' skills middleware lists each
 with what it is for (no cut, no ranking), and it reads one at `/skills/<name>/SKILL.md` with
 its own `read_file`, given no skill tool of the harness's. At 300 skills on Haiku (50 cases,
@@ -97,17 +111,17 @@ store); a source with `changed_since` is listed again only when something change
 
 ## What each framework does with them
 
-Information, not setup: the harness does this from the source given once.
+Information, not setup: the harness does this with the source the agent carries.
 
 | Framework | How a run gets its skills |
 |---|---|
-| Claude Agent SDK | a local plugin (`trellis:<name>`) the harness writes with the run's skills before each query; Claude Code lists them and loads one with its `Skill` tool, every skill however many (options that name the skills Claude may use name the run's too; options without `Skill` are refused skills given on `h.wrap`: [claude-agent-sdk.md](frameworks/claude-agent-sdk.md)). A turn of a conversation gets it in a folder named by its skills, kept while the conversation's process started with it lives (a turn with the same skills is served by that process, and its background work outlives the turn; edited skills start a new process); a run with no `thread` in a folder of the run's own (the same path for each query of a run), removed after it |
+| Claude Agent SDK | a local plugin (`trellis:<name>`) the harness writes with the run's skills before each query; Claude Code lists them and loads one with its `Skill` tool, every skill however many (options that name the skills Claude may use name the run's too; options without `Skill` that carry `skills.claude(src)` are refused at `h.wrap`: [claude-agent-sdk.md](frameworks/claude-agent-sdk.md)). A turn of a conversation gets it in a folder named by its skills, kept while the conversation's process started with it lives (a turn with the same skills is served by that process, and its background work outlives the turn; edited skills start a new process); a run with no `thread` in a folder of the run's own (the same path for each query of a run), removed after it |
 | Kimi Code | Kimi's own skills folder (`$KIMI_CODE_HOME/skills`), written before each attempt beside Kimi's own skills, in a home of the skills a conversation's turn pinned (kept while the conversation's process that reads it lives) or, for a run with no `thread`, of the run's own; Kimi lists them, every one however many, and loads one with its `Skill` tool |
-| OpenAI Agents SDK, `SandboxAgent` | the SDK's `Skills` capability, added to a copy of the agent: listed in its instructions, a skill copied into the sandbox by its `load_skill` (a `SandboxAgent` that has a `Skills` capability of its own keeps it) |
-| Deep Agents built with `deep_agent()` | Deep Agents' own skills middleware: `create_deep_agent(model, **deep_agent())` (or `deep_agent(sandbox())`) gives the graph a `/skills/` route that serves the calling run's skills, listed in its system prompt, each `SKILL.md` read with `read_file`, its general-purpose `task` helper given them as Deep Agents gives them; a run given no skills has an empty route, which Deep Agents' own prompt says has no skills yet; a Deep Agent whose skills middleware reads only skills of its own (Deep Agents' `skills=[...]` without `deep_agent()`) is refused at `h.wrap(..., skills=)` and, given only the harness's, runs with its own, the log saying how to have both: `given = deep_agent(your_backend)`, then `create_deep_agent(model, backend=given["backend"], skills=[*given["skills"], "/your/skills/"])` |
-| `ReAct`, `create_agent` (with `middleware()`, or without it where it has a tool node), a Deep Agent without `deep_agent()` or skills of its own, a plain OpenAI `Agent` | `list_skills` and `load_skill(name, path=None)`, harness tools (governed, journaled, recorded), and the listing after the agent's instructions, before the day, on every model call — where Deep Agents, Claude Code and the OpenAI SDK's `Skills` capability put theirs (the same call after call, whatever the question: every skill by name up to 100,000 characters, the rest by name only). Never with the question: the rest of the run's context (memory's, where the turn stands in the conversation) goes in the user's message, marked off before it, and the listing is not part of it; `ReAct`'s helpers have the two tools too |
-| a function | the two tools, and the listing at the end of the run's context (`agent.context`): your code places it |
-| a graph whose tools are fixed when it is built (a hand-built graph; a `create_agent` graph with no tool of its own, which has no tool node to run a call) | the two tools where it binds them: `h.harness_tools()` has them when the `Harness` was given skills, and they read the calling run's. One that binds neither is refused at `h.wrap(..., skills=)` (its model would be told to call a tool it does not have); given the harness's source, it is given none, and the log says why |
+| OpenAI Agents SDK, `SandboxAgent` | the SDK's `Skills` capability (`skills.openai(src)`), kept where it is among the agent's: listed in its instructions, a skill copied into the sandbox by its `load_skill`, each run reading its pinned skills (a `SandboxAgent` with a `Skills` capability of its own keeps it as it is) |
+| Deep Agents built with `deep_agent(skills=src)` | Deep Agents' own skills middleware: `create_deep_agent(model, **deep_agent(skills=src))` (or `deep_agent(sandbox(), skills=src)`) gives the graph a `/skills/` route that serves the calling run's skills, listed in its system prompt, each `SKILL.md` read with `read_file`, its general-purpose `task` helper given them as Deep Agents gives them; `deep_agent()` with no skills gives an empty route, which Deep Agents' own prompt says has no skills yet. A Deep Agent whose skills middleware reads only skills of its own (Deep Agents' `skills=[...]` without `deep_agent()`) and is bound `skills.tools(src)` is refused at `h.wrap`, the error saying how to have both: `given = deep_agent(your_backend, skills=src)`, then `create_deep_agent(model, backend=given["backend"], skills=[*given["skills"], "/your/skills/"])` |
+| `ReAct(skills=)`, `create_agent` with `middleware(skills=)`, a plain OpenAI `Agent` with `skills.function_tools(src)` | `list_skills` and `load_skill(name, path=None)`, harness tools (governed, journaled, recorded), and the listing after the agent's instructions, before the day, on every model call — where Deep Agents, Claude Code and the OpenAI SDK's `Skills` capability put theirs (the same call after call, whatever the question: every skill by name up to 100,000 characters, the rest by name only). Never with the question: the rest of the run's context (memory's, where the turn stands in the conversation) goes in the user's message, marked off before it, and the listing is not part of it; `ReAct`'s helpers have the two tools too |
+| a function (`@skills.given(src)`) | the two tools, and the listing at the end of the run's context (`agent.context`): your code places it |
+| a graph that binds its tools as it is built (a hand-built graph; `create_agent` or `create_deep_agent` without the harness's middleware) | the two tools where it binds them (`skills.tools(src)`), reading the calling run's, each offered once. A hand-built graph, whose tools are fixed when it is built, that carries skills some other way (a `deep_agent(skills=)` route among its file tools) but binds neither tool is refused at `h.wrap` (its model would be told to call a tool it does not have) |
 
 The listing reads:
 
@@ -153,7 +167,7 @@ read or change them.
   data files are its files: `load_skill(name, path)` reads one, and a script runs in the shell
   the run's commands run in, reading the files beside it:
   - the harness's sandbox (`ReAct`'s shell, `ReAct(backend=sandbox())`, a Deep Agent built with
-    `deep_agent()` or `deep_agent(sandbox())`, `sandbox_exec` of a graph or a plain OpenAI
+    `deep_agent(skills=src)` or `deep_agent(sandbox(), skills=src)`, `sandbox_exec` of a graph or a plain OpenAI
     `Agent`): each skill the model read (`load_skill`, Deep Agents' `read_file` of one of its
     files), or a command names by its folder, is written there at `/skills/<name>/`, each file
     whole (a model reads at most 256 KiB of one; a script reads all of it), once per attempt,
@@ -178,8 +192,8 @@ read or change them.
   path)`) stays its text.
 
 **Example.** [`examples/05_features/skill_sources.py`](../examples/05_features/skill_sources.py): a
-folder and a store of the team's own, combined, given to the harness, read by `ReAct` and by a
-function. Tests: `tests/unit/test_skills.py`, `tests/integration/test_skills.py`,
+folder and a store of the team's own, combined, given to `ReAct` (`ReAct(skills=)`) and to a
+function (`@skills.given`), read by both. Tests: `tests/unit/test_skills.py`, `tests/integration/test_skills.py`,
 `tests/integration/test_skills_given_once.py` and, for scripts and references in each
 framework's shell, `tests/integration/test_skill_files_in_sandbox.py` (in Docker:
 `tests/live/test_live_skill_files.py`). Skills laid out as Claude's are (references in folders

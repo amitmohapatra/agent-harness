@@ -68,6 +68,7 @@ from trellis.harness.governance.catalog import Rule
 from trellis.harness.identity import conversation_key
 from trellis.harness.runs import LocalRuns
 from trellis.harness.tools.bridge import MAX_REPEATS, STALLED
+from trellis.skills import claude as skills_plugin
 from trellis.skills import combine
 
 #: Claude Code and Kimi Code run their shells in a folder of this machine: the tests' deployment
@@ -3094,10 +3095,15 @@ async def test_a_workflow_that_does_not_finish_ends_its_run_as_it_was_ended(
 
 # --------------------------------------------------------------------------- skills given
 def sql_skills() -> SkillStore:
-    """A skill store with one skill: what ``Harness(skills=...)`` gives the agent."""
+    """A skill store with one skill: what the agent's options are given (``skills.claude``)."""
     store = SkillStore()
     store.put("sql-review", "Check every JOIN.", description="Reviews SQL.")
     return store
+
+
+def skills_given(skills: Any) -> list[Any]:
+    """The options' plugins of ``skills`` (``skills.claude``): none without skills."""
+    return [skills_plugin(skills)] if skills is not None else []
 
 
 def on_disk(folder: str) -> bool:
@@ -3120,7 +3126,7 @@ async def test_a_background_task_outlives_its_turn_in_the_conversations_process_
     its notification — as for an agent given none."""
     scripts = [[BACKGROUND, {"text": "started it"}], [{"text": "you asked: {heard}"}]]
     skills = combine(sql_skills()) if given else None
-    agent = harness.wrap(options(tmp_path, scripts), id="chat", skills=skills)
+    agent = harness.wrap(options(tmp_path, scripts, plugins=skills_given(skills)), id="chat")
     first = asyncio.create_task(agent.run("research the market", user="u1", thread="t1"))
     try:
         await until(lambda: served(tmp_path))
@@ -3158,7 +3164,8 @@ async def test_skills_edited_between_two_turns_are_read_by_the_next_in_a_process
     removed once it ended."""
     store = sql_skills()
     scripts = [[BACKGROUND, {"text": "started it"}], [{"text": "ok"}]]
-    agent = harness.wrap(options(tmp_path, scripts), id="edited", skills=combine(store))
+    target = options(tmp_path, scripts, plugins=skills_given(combine(store)))
+    agent = harness.wrap(target, id="edited")
     first = await agent.run("research the market", user="u1", thread="t1")
     child = await child_of(harness, first.run_id)
     [one] = served(tmp_path)
@@ -3185,7 +3192,7 @@ async def test_two_chats_with_the_same_skills_have_a_process_each_and_share_thei
     """Two chats of one agent pin the same skills: each has its own process, both started with
     the one plugin of those skills, which stays while either process reads it."""
     agent = harness.wrap(
-        options(tmp_path, [[{"text": "ok"}]]), id="two", skills=combine(sql_skills())
+        options(tmp_path, [[{"text": "ok"}]], plugins=skills_given(combine(sql_skills()))), id="two"
     )
     await agent.run("one", user="u1", thread="t1")
     await agent.run("two", user="u1", thread="t2")
@@ -3204,8 +3211,9 @@ async def test_two_chats_with_the_same_skills_have_a_process_each_and_share_thei
 async def test_closing_the_agent_removes_the_skills_plugin_its_chats_processes_read(
     tmp_path: Path,
 ) -> None:
-    h = Harness(config=HOST_ALLOWED, skills=combine(sql_skills()))
-    agent = h.wrap(options(tmp_path, [[{"text": "ok"}]]), id="closed")
+    h = Harness(config=HOST_ALLOWED)
+    target = options(tmp_path, [[{"text": "ok"}]], plugins=skills_given(combine(sql_skills())))
+    agent = h.wrap(target, id="closed")
     await agent.run("one", user="u1", thread="t1")
     [one] = served(tmp_path)
     folder, _ = plugin_of(one)
@@ -3223,13 +3231,13 @@ async def test_a_chats_turn_on_another_worker_with_skills_is_served_as_one_witho
     there as a turn of an agent given no skills is."""
     runs = LocalRuns()
     skills = combine(sql_skills()) if given else None
-    one = Harness(config=HOST_ALLOWED, runs=runs, skills=skills)
-    two = Harness(config=HOST_ALLOWED, runs=runs, skills=skills)
+    one = Harness(config=HOST_ALLOWED, runs=runs)
+    two = Harness(config=HOST_ALLOWED, runs=runs)
     scripts = [[{"text": "hi"}], [{"text": "you asked: {heard}"}]]
     try:
         first, second = (
-            one.wrap(options(tmp_path, scripts), id="chat"),
-            two.wrap(options(tmp_path, scripts), id="chat"),
+            one.wrap(options(tmp_path, scripts, plugins=skills_given(skills)), id="chat"),
+            two.wrap(options(tmp_path, scripts, plugins=skills_given(skills)), id="chat"),
         )
         await first.run("hi", user="u1", thread="t1")
         done = await second.run("again", user="u1", thread="t1")
@@ -3255,9 +3263,10 @@ async def test_a_chats_own_local_plugin_reaches_its_process_unchanged_and_is_nev
     own = tmp_path / "own-plugin"
     (own / "skills" / "deploy").mkdir(parents=True)
     (own / "skills" / "deploy" / "SKILL.md").write_text("Deploy on Fridays.")
-    target = options(tmp_path, [[{"text": "ok"}]], plugins=[{"type": "local", "path": str(own)}])
     skills = combine(sql_skills()) if given else None
-    agent = harness.wrap(target, id="own-plugin", skills=skills)
+    plugins = [{"type": "local", "path": str(own)}, *skills_given(skills)]
+    target = options(tmp_path, [[{"text": "ok"}]], plugins=plugins)
+    agent = harness.wrap(target, id="own-plugin")
     done = await agent.run("hi", user="u1", thread="t1")
     assert done.status is RunStatus.SUCCESS and done.answer == "ok", done.error
     assert live_of(agent) is not None  # the conversation's process took the turn

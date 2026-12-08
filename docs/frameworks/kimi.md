@@ -167,7 +167,7 @@ The run's user decides only the actions taken in their name; the rest is the dep
   environment of `PATH`, `LANG`, `LC_ALL`, `TZ` and your `env` only — no secret of this machine's
   — and each sandboxed run says on its stream that reads are not isolated (`acp_sandbox`). To
   isolate reads, run the harness itself in a container.
-* **Skills:** from `Harness(skills=)` / `h.wrap(skills=)` — the run's pinned skills ([skills.md](../skills.md)) are
+* **Skills:** given as `kimi(..., skills=src)` — the run's pinned skills ([skills.md](../skills.md)) are
   written into Kimi's own skills folder (`$KIMI_CODE_HOME/skills/<name>/SKILL.md` and its files)
   in a home of its own, before each attempt — a conversation's turn in the home of the skills it
   pinned (and your Kimi home it links), shared by the turns that pin the same skills and kept while

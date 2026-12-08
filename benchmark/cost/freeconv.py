@@ -2364,11 +2364,16 @@ def helper_agent(h: Harness) -> Any:
 
 
 def with_helper(
-    cell: Cell, adapt: Callable[[Any], Any] | None, model: Any, helper: Any, max_steps: int
+    cell: Cell,
+    adapt: Callable[[Any], Any] | None,
+    model: Any,
+    helper: Any,
+    max_steps: int,
+    given: Any = None,
 ) -> Callable[[Any], Any] | None:
     """``adapt`` for the long chat: ``ReAct`` takes the helper as a sub-agent of its own
-    (``ReAct(subagents=)``, built as the cell's variant builds it); every other adapter has it
-    among its tools already."""
+    (``ReAct(subagents=)``, built as the cell's variant builds it) and the chat's skills
+    (``given``: ``ReAct(skills=)``); every other adapter has it among its tools already."""
     if cell.adapter != "react":
         return adapt
 
@@ -2378,7 +2383,7 @@ def with_helper(
 
         return ReAct(
             SYSTEM, model, max_steps=max_steps, tools=LONG_TOOLS, subagents=[helper],
-            backend=default_files() if cell.variant == "deep" else None,
+            backend=default_files() if cell.variant == "deep" else None, skills=given,
         )  # fmt: skip
 
     return built
@@ -2413,14 +2418,16 @@ async def run_long(
             keyed.write_text(json.dumps(claude_script(keyed_script(steps, cell.memory))))
             adapt = fake_claude(keyed, private / "sessions")
     await told_memory(h, cell, f"desk-{tag}-long", None if scripted else model)
+    playbooks = skills.directory(str(folders["playbooks"]))  # one source: the agent's
     found, requests = await cx.run_case(
         h, case, model=the_model, history="memory" if cell.memory else "thread", window=None,
         max_steps=max_steps, run_seconds=run_seconds, spend=spend, tag=tag, adapter=cell.adapter,
         variant=cell.variant,
         agent_id=f"desk-{tag}-long", system=SYSTEM,
         base_tools=LONG_TOOLS if cell.adapter == "react" else (*LONG_TOOLS, helper),
-        skills=skills.directory(str(folders["playbooks"])),
-        without=cell.without(), adapt=with_helper(cell, adapt, the_model, helper, max_steps),
+        skills=playbooks,
+        without=cell.without(),
+        adapt=with_helper(cell, adapt, the_model, helper, max_steps, playbooks),
         conversations=RUN["id"],
         framework_options=sdk_session(cell, private),
     )  # fmt: skip
@@ -2799,20 +2806,20 @@ async def stage_agent(
     built: tuple[Any, dict[str, Any]] | None = None,
 ) -> Any:
     """A stage's agent, wrapped and memory told its model: ``built`` (a target and its
-    options) or the cell's adapter built as ``complex`` builds it on ``given``'s model, the
-    scripted Claude CLI put in, the stage's skills and the cell's left-out features given."""
+    options: its skills its own) or the cell's adapter built as ``complex`` builds it on
+    ``given``'s model with the stage's skills (``skills_folder``, where its framework takes
+    them), the scripted Claude CLI put in and the cell's left-out features given."""
     kind = cell.adapter
     if built is None:
+        folder = skills.directory(str(skills_folder)) if skills_folder is not None else None
         built = cx.target_of(
             given.model, "memory" if cell.memory else "thread", None, max_steps, adapter=kind,
             wire=wire, tools=tools, bound=await cx.bound_of(h, kind), skilled=skilled,
-            system=SYSTEM, variant=cell.variant,
+            skills=folder, system=SYSTEM, variant=cell.variant,
         )  # fmt: skip
     target, options = built[0], dict(built[1])
     if given.adapt is not None:
         target = given.adapt(target)
-    if skills_folder is not None:
-        options["skills"] = skills.directory(str(skills_folder))
     if cell.without():
         options["without"] = {*options.get("without", ()), *cell.without()}
     agent = h.wrap(target, id=agent_id, hooks=[trace], run_timeout=run_seconds, **options)
@@ -4690,8 +4697,8 @@ async def run_background(
     # the harness's background tasks: ReAct with a sub-agent (the only adapter left here)
     runner_agent: Any = h.agents.get(f"{RUNNER}-{tag}") or h.wrap(
         ReAct("You run the workflow you are given, following its skill exactly.", given.model,
-              max_steps=max_steps, tools=FLOW_TOOLS),
-        id=f"{RUNNER}-{tag}", hooks=[trace], skills=runbooks, without=cell.without(),
+              max_steps=max_steps, tools=FLOW_TOOLS, skills=runbooks),
+        id=f"{RUNNER}-{tag}", hooks=[trace], without=cell.without(),
     )  # fmt: skip
     deep = default_files() if cell.variant == "deep" else None
     target = ReAct(

@@ -546,8 +546,12 @@ class ClaudeAdapter(Keeps):
         calls no tool takes none."""
         return True
 
+    def carried_skills(self, target: Any) -> tuple[Any, list[Any]]:
+        """The skills of the options' plugin of them (``skills.claude(src)``)."""
+        return target, [p.skills for p in target.plugins if isinstance(p, skills.ClaudeSkills)]
+
     def give_skills(self, target: Any, given: Any) -> Any | None:
-        """Claude Code's skills slot: a local plugin of the run's pinned skills
+        """Claude Code's skills slot: the options' local plugin of the run's pinned skills
         (``skills.ClaudeSkills``, written for each query). Options that name none turn skills
         on (``skills="all"``) with the settings the CLI reads by default kept (:func:`_on`);
         options that name the skills Claude may use (``skills=[...]``, ``[]`` for none of its
@@ -556,8 +560,6 @@ class ClaudeAdapter(Keeps):
         closed = _slot_closed(target)
         if closed is not None:
             raise skills.SlotClosed(closed)
-        plugin = skills.ClaudeSkills(given)
-        target = dataclasses.replace(target, plugins=[*target.plugins, plugin])
         return target if target.skills is not None else _on(target)
 
     def asks(self, target: Any) -> bool:

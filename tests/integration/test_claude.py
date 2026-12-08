@@ -1438,7 +1438,7 @@ async def test_a_skill_claude_loads_is_a_call_of_the_run_and_asks_where_the_cata
     recorded, a read that runs unasked; where the catalog says more, a person approves it
     before it runs, and it runs once."""
     from tests.support.skills import SkillStore
-    from trellis.skills import combine
+    from trellis import skills
 
     store = SkillStore()
     store.put("sql-review", "Check every JOIN.", description="Reviews SQL.")
@@ -1447,17 +1447,16 @@ async def test_a_skill_claude_loads_is_a_call_of_the_run_and_asks_where_the_cata
 
     def target(folder: Path) -> ClaudeAgentOptions:
         folder.mkdir()
-        return options(folder, [load, {"text": "said: {last}"}])
+        plugins = [skills.claude(skills.combine(store))]
+        return options(folder, [load, {"text": "said: {last}"}], plugins=plugins)
 
-    async with with_governance(
-        Harness(config=HOST_ALLOWED, skills=combine(store)), Governance(FakeCatalog({}))
-    ) as h:
+    async with with_governance(Harness(config=HOST_ALLOWED), Governance(FakeCatalog({}))) as h:
         events = [e async for e in h.wrap(target(tmp_path / "a"), id="a").stream("go", user="u")]
         assert events[-1].error is None and built_ins(tmp_path / "a") == ran
         ended = [e.data for e in events if e.type is RunEventType.TOOL_CALL_RESULT]
         assert [(e["tool"], e["status"]) for e in ended] == [("Skill", "ok")]
     strict = Governance(FakeCatalog({"Skill": Rule(risk="irreversible")}))
-    async with with_governance(Harness(config=HOST_ALLOWED, skills=combine(store)), strict) as h:
+    async with with_governance(Harness(config=HOST_ALLOWED), strict) as h:
         agent = h.wrap(target(tmp_path / "b"), id="b")
         asked = await agent.run("go", user="u")
         assert asked.interrupt is not None and asked.interrupt.tool_call is not None

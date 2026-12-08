@@ -102,7 +102,7 @@ from trellis.harness.gateways import Capability, per_loop
 from trellis.harness.history import MEMORY_THREAD, Called, Said, Speaker, answered, marked
 from trellis.harness.journal import Pending, governance_held
 from trellis.harness.runtime import Runtime, current, reason_of
-from trellis.harness.skills import apart
+from trellis.harness.skills import apart, carried, carried_by_tool
 from trellis.harness.tools import bridge
 from trellis.harness.tools.mcp import data_of_listed, side_effects_of
 
@@ -250,6 +250,18 @@ class OpenAIAgentsAdapter(Keeps):
         (a ``SandboxAgent``'s capabilities), a hosted code interpreter or a shell tool."""
         boxed = _sandbox_of(options.get("run_config")) is not None
         return "own" if boxed or any(map(_codes, reachable(target))) else "none"
+
+    def carried_skills(self, target: Any) -> tuple[Any, list[Any]]:
+        """A ``SandboxAgent``'s ``Skills`` capability's (``skills.openai``), then the skill
+        tools' (``skills.function_tools``): taken off a copy of the agent, the harness giving
+        each run the two as its own tools are given (``give``)."""
+        capabilities = getattr(target, "capabilities", None) or ()
+        found = [s for c in capabilities if (s := carried(getattr(c, "lazy_from", None)))]
+        bound = [(t, carried_by_tool(getattr(t, "on_invoke_tool", None))) for t in target.tools]
+        found.extend(s for _, s in bound if s is not None)
+        if any(s is not None for _, s in bound):
+            target = target.clone(tools=[t for t, s in bound if s is None])
+        return target, found
 
     def give_skills(self, target: Any, given: Any) -> Any | None:
         """A ``SandboxAgent``'s slot, the SDK's ``Skills`` capability (``skills_openai``, added

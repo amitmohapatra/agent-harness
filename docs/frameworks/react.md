@@ -105,9 +105,9 @@ The names are Deep Agents' where both have one. In four tiers:
   (`graph_id`, `url`) runs a task on a server of yours instead.
 * `memory_files`, `permissions` — Deep Agents' `memory` (`AGENTS.md`-style files loaded into
   the instructions; named so it is not taken for the memory service) and its file permission
-  rules, as they are; memory files are read through the `backend`. Skills are the harness's
-  (`Harness(skills=)`, `h.wrap(skills=)`): a run gets `list_skills` and `load_skill`, its
-  helpers too ([skills.md](../skills.md#what-each-framework-does-with-them)).
+  rules, as they are; memory files are read through the `backend`. Skills are
+  `ReAct(skills=src)` (a skill source, `trellis.skills`): a run gets `list_skills` and
+  `load_skill`, its helpers too ([skills.md](../skills.md#what-each-framework-does-with-them)).
 * `backend` — where the file tools work: by default the graph's state (a `JournalBackend`: the
   run's journal keeps it across a pause, a crash and a move to another worker, a file at most
   100,000 characters and a run's files at most 1,000,000); or a Deep Agents backend of yours —
@@ -480,7 +480,7 @@ default, and the harness has no fallback to it; a team adds it through `middlewa
 | Several calls in one step | the read-only calls run at once; the others one at a time, in the model's order; a call that pauses lets the others finish (journaled) before the run pauses, and the pauses of one step come one by one; a call the step repeats (same tool, same arguments) runs once, each repeat told to read the first one's result ([reliability.md](../reliability.md#calls-made-at-once)) |
 | Sub-agents | each call a child run, Deep Agents' through `task` and the wrapped and A2A agents as tools ([above](#sub-agents-and-child-runs)) |
 | Figures of an answer | an answer that states a figure nothing the model was sent holds, and that is not plain arithmetic on figures it does hold (a difference, a share, a total: checked by doing the sum), is sent back once a run: the model is told which figures and computes them with a tool (`query_result`, the shell) or answers without them. Only where a tool that computes is offered; `without=["grounding"]` turns it off. A `figures` warning says when it happened. On the hard set it took ReAct on Deep Agents from 94.2% to 95.7% (three runs each), for about a tenth more spent |
-| Learned skills | the ones the agent learned, with its memory context ([skills.md](../skills.md#learned-skills)); the skills given to the harness beside them |
+| Learned skills | the ones the agent learned, with its memory context ([skills.md](../skills.md#learned-skills)); the skills it is given (`ReAct(skills=)`) beside them |
 | Store | a `StoreBackend` (and `runtime.store`) is the memory service's, wrapped |
 | Records, grounding, judges, tracing, trajectory | as for every target |
 
@@ -755,7 +755,7 @@ agent = h.wrap(ReAct("You help.", "provider/model", subagents=[optimizer]), id="
 | | Where |
 |---|---|
 | Sandbox | by default, with no `backend=`: Deep Agents' `execute` in the run's working folder on this machine, its files still the graph's state (`CodeBackend`, [sandbox.md](../sandbox.md#a-shell-by-default); `without=["code"]` turns it off); `ReAct(backend=sandbox())`: its file tools and `execute` all in the run's sandbox ([sandbox.md](../sandbox.md)) |
-| Skills | from `Harness(skills=)` / `h.wrap(skills=)`: `list_skills` and `load_skill` offered per model call, the listing after the instructions and before the day — never in the user's message with the question (by name up to 100,000 characters, the rest by name only, whatever the request's words), its helpers too ([skills.md](../skills.md#what-each-framework-does-with-them)) |
+| Skills | `ReAct(skills=src)`: `list_skills` and `load_skill` offered per model call, the listing after the instructions and before the day — never in the user's message with the question (by name up to 100,000 characters, the rest by name only, whatever the request's words), its helpers too ([skills.md](../skills.md#what-each-framework-does-with-them)) |
 | Hooks | `h.wrap(hooks=[...])`: the run and tool hooks ([hooks.md](../hooks.md)); a model call is LangChain middleware: `ReAct(middleware=[...])` |
 | Limits | `budget=Budget(...)` (`h.wrap` or `run`) is the one cross-engine cap: tokens, dollars and harness tool calls over the whole run, sub-agents included ([api.md](../api.md#budget)); the loop's own turn limit is `max_steps`, and LangGraph's `recursion_limit` goes in `framework_options` |
 
@@ -1139,7 +1139,7 @@ row is the library's own class or tool and, for `ReAct`, the code and its test.
 | Handoffs | no | no | `handoffs=` | `langgraph-swarm` | yes: `create_handoff_tool` | `middleware._hands_off`, `adapters.langgraph.ACTIVE_AGENT`; `test_react_handoffs.py` |
 | Planning (a todo list) | `TodoWrite` | `TodoList` | no | `TodoListMiddleware` | yes: on a long task | `automatic.Planning`; `test_react_long_tasks.py` |
 | Plan mode | `permission_mode="plan"`, on request, held by the harness's hook ([claude-agent-sdk.md](claude-agent-sdk.md)) | `mode=plan`, on request | no | no | yes: `PlanMode()`, on request | `plan_mode.py`; `test_react_plan_mode.py` |
-| Skills | yes | yes | sandbox | the harness's `list_skills`/`load_skill` | yes: `Harness(skills=)`, the helper too | `skills.py`; `test_skills.py` |
+| Skills | yes | yes | sandbox | the harness's `list_skills`/`load_skill` | yes: `ReAct(skills=)`, the helper too | `skills.py`; `test_skills.py` |
 | Memory files (`AGENTS.md`) | `CLAUDE.md` | `AGENTS.md` | no | Deep Agents `MemoryMiddleware` | yes: `memory_files=` | `react.ReAct`; `test_react_deep_agents.py` |
 | Long-term memory | auto memory | no | sandbox memory | store | yes: the memory service | [memory.md](../memory.md); `test_memory_pipeline.py` |
 | Summarization near the window's end | yes | yes | Responses compaction | `SummarizationMiddleware` | yes: Deep Agents', with a capability; `FitWindow` alone | `react._middleware`; `test_react_context.py`, `test_fit_window.py` |

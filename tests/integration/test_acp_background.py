@@ -1025,7 +1025,7 @@ async def test_with_no_log_of_the_agent_a_background_sub_agent_is_cut_off_with_i
 
 # --------------------------------------------------------------------------- skills given
 def sql_skills() -> Any:
-    """A skill store with one skill (``Harness(skills=...)``'s), and the skills of it."""
+    """A skill store with one skill (``kimi(skills=...)``'s), and the skills of it."""
     from tests.support.skills import SkillStore
 
     store = SkillStore()
@@ -1060,7 +1060,7 @@ async def test_a_background_sub_agent_works_on_after_its_turn_with_skills_too(
         {"text": "anything else?"},
     ]
     skills = combine(sql_skills()) if given else None
-    agent = harness.wrap(fake(tmp_path, script), id="bg-skills", skills=skills)
+    agent = harness.wrap(fake(tmp_path, script, skills=skills), id="bg-skills")
     first = await say(agent, "look for tea in the background")
     assert first.status is RunStatus.SUCCESS and first.answer == "started it", first.error
     [child] = await children(harness, first.run_id)
@@ -1096,7 +1096,7 @@ async def test_skills_edited_between_two_turns_start_a_new_process_and_end_the_o
         {"skills": True},
         {"text": "ok"},
     ]
-    agent = harness.wrap(fake(tmp_path, script), id="bg-edited", skills=combine(store))
+    agent = harness.wrap(fake(tmp_path, script, skills=combine(store)), id="bg-edited")
     first = await say(agent, "look for tea in the background")
     [child] = await children(harness, first.run_id)
     assert kept(agent) is not None
@@ -1119,7 +1119,7 @@ async def test_two_chats_with_the_same_skills_share_their_home_while_either_proc
     from trellis.skills import combine
 
     script = [{"agent": LOOK, "background": {"after": 30.0, "result": "never"}}, {"text": "go"}]
-    agent = harness.wrap(fake(tmp_path, script), id="bg-two", skills=combine(sql_skills()))
+    agent = harness.wrap(fake(tmp_path, script, skills=combine(sql_skills())), id="bg-two")
     await agent.run("look", user=USER, thread="one")
     await agent.run("look", user=USER, thread="two")
     one, two = homes(tmp_path)
@@ -1137,9 +1137,9 @@ async def test_closing_the_harness_removes_the_skills_home_of_a_kept_process(
 ) -> None:
     from trellis.skills import combine
 
-    h = Harness(config=KIMI_HERE, skills=combine(sql_skills()))
+    h = Harness(config=KIMI_HERE)
     script = [{"agent": LOOK, "background": {"after": 30.0, "result": "never"}}, {"text": "go"}]
-    agent = h.wrap(fake(tmp_path, script), id="bg-closed")
+    agent = h.wrap(fake(tmp_path, script, skills=combine(sql_skills())), id="bg-closed")
     await say(agent, "look")
     [home] = homes(tmp_path)
     assert kept(agent) is not None and on_disk(home)
@@ -1170,7 +1170,8 @@ async def test_a_chat_cancelled_while_its_skills_home_is_made_leaves_it_to_a_cha
 
     monkeypatch.setattr(RunHome, "_of_skills", slow)
     script = [{"agent": LOOK, "background": {"after": 30.0, "result": "never"}}, {"text": "go"}]
-    agent = harness.wrap(fake(tmp_path, script), id="bg-making", skills=combine(sql_skills()))
+    target = fake(tmp_path, script, skills=combine(sql_skills()))
+    agent = harness.wrap(target, id="bg-making")
     first = asyncio.create_task(agent.run("look", user=USER, thread="one"))
     await until(lambda: makings)
     [root] = makings

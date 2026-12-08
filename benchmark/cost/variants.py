@@ -67,6 +67,9 @@ class Setup:
     max_steps: int
     #: the harness tools every variant runs (a ``ReAct``'s ``tools=``)
     tools: tuple[Any, ...] = ()
+    #: the skills the agent is given (``ReAct(skills=)``, the harness's middleware's): none
+    #: unless a set gives them
+    skills: Any = None
 
 
 @dataclass(frozen=True)
@@ -83,13 +86,14 @@ def baseline(setup: Setup) -> tuple[Any, dict[str, Any]]:
     from trellis.harness import middleware as ours
     from trellis.harness.adapters.base import TOOLS_ATTRIBUTE
     from trellis.harness.gateways import routed_chat_model
+    from trellis.harness.skills import given_set
 
     graph = create_agent(
         routed_chat_model(setup.model) if isinstance(setup.model, str) else setup.model,
         tools=[],
         system_prompt=setup.system,
         middleware=[
-            ours.HarnessTools(),
+            ours.HarnessTools(skills=given_set(setup.skills)),
             ours.StallGuard(ours.MAX_REPEATS),
             ours.step_limit(setup.max_steps, scoped=True),
             PatchToolCallsMiddleware(),
@@ -122,6 +126,7 @@ def main(
             context_window=window or setup.window,
             tools=setup.tools,
             backend=default_files() if deep else None,
+            skills=setup.skills,
         )
     return target, {}
 
@@ -144,6 +149,7 @@ def pieces(setup: Setup) -> tuple[Any, dict[str, Any]]:
     from trellis.harness import middleware as ours
     from trellis.harness.adapters.base import TOOLS_ATTRIBUTE
     from trellis.harness.gateways import routed_chat_model
+    from trellis.harness.skills import given_set
 
     chat = routed_chat_model(setup.model) if isinstance(setup.model, str) else setup.model
     model = react._profiled(chat, setup.window)
@@ -157,6 +163,7 @@ def pieces(setup: Setup) -> tuple[Any, dict[str, Any]]:
         held=automatic.SCRATCH,
         files=False,
         summarization=react._placed(create_summarization_middleware(model, backend), react.PLACED),
+        skills=given_set(setup.skills),
     )
     graph = create_agent(
         model,
@@ -180,6 +187,7 @@ def capable(setup: Setup, **given: Any) -> tuple[Any, dict[str, Any]]:
         max_steps=setup.max_steps,
         context_window=setup.window,
         tools=setup.tools,
+        skills=setup.skills,
         **given,
     )
     return target, {}

@@ -8,7 +8,11 @@ makes the plan's calls in order and answers ``FINAL`` with the last result it re
 instructions the framework's agent is built with (a function has none), and ``seen`` gets the
 model built — for the Claude Agent SDK, the file its CLI records what it was started with in.
 ``stall`` makes every model call take that long before it answers (a function target asks a
-LangChain chat model first, so it has one): a stalled provider."""
+LangChain chat model first, so it has one): a stalled provider. ``skills`` (a skill source) is
+given where each framework takes them (``trellis.skills``): ``ReAct(skills=)``,
+``middleware(skills=)``, the skill tools a graph binds (``skills.tools``), an ``Agent``'s
+``skills.function_tools``, Claude's ``skills.claude`` plugin, ``kimi(skills=)``, a function's
+``@skills.given``."""
 
 from __future__ import annotations
 
@@ -35,6 +39,7 @@ from tests.support.planned import (
     Reworded,
 )
 from trellis import Harness, ReAct, Runtime, middleware
+from trellis import skills as sk
 from trellis.harness.middleware import RunCheckpointer
 from trellis.harness.tools.convert import text_of
 
@@ -56,6 +61,7 @@ class Builder(Protocol):
         system: str = ...,
         seen: list[Any] | None = ...,
         stall: float = ...,
+        skills: Any = ...,
     ) -> Awaitable[Built]: ...
 
 
@@ -68,6 +74,7 @@ async def _function(
     system: str = SYSTEM,
     seen: list[Any] | None = None,
     stall: float = 0.0,
+    skills: Any = None,
 ) -> Built:
     model = PlannedChatModel(plan=[], stall=stall)
 
@@ -77,7 +84,7 @@ async def _function(
         results = [text_of(await agent.tools.call(name, **args)) for name, args in plan]
         return FINAL.replace("{last}", results[-1] if results else "")
 
-    return follow, tools
+    return (follow if skills is None else sk.given(skills)(follow)), tools
 
 
 async def _react(
@@ -89,10 +96,11 @@ async def _react(
     system: str = SYSTEM,
     seen: list[Any] | None = None,
     stall: float = 0.0,
+    skills: Any = None,
 ) -> Built:
     model = PlannedChat(plan, stall=stall)
     _saw(seen, model)
-    return ReAct(system_prompt=system, model=model), tools
+    return ReAct(system_prompt=system, model=model, skills=skills), tools
 
 
 async def _langgraph(
@@ -104,11 +112,12 @@ async def _langgraph(
     system: str = SYSTEM,
     seen: list[Any] | None = None,
     stall: float = 0.0,
+    skills: Any = None,
 ) -> Built:
     model = PlannedChatModel(plan=plan, stall=stall)
     _saw(seen, model)
     built = await native_tools(h, *tools, framework="langgraph")
-    return create_agent(model, tools=built, system_prompt=system), tools
+    return create_agent(model, tools=[*built, *bound_skills(skills)], system_prompt=system), tools
 
 
 async def _middleware(
@@ -120,13 +129,17 @@ async def _middleware(
     system: str = SYSTEM,
     seen: list[Any] | None = None,
     stall: float = 0.0,
+    skills: Any = None,
 ) -> Built:
     """``create_agent`` given the harness's part of ``ReAct`` (``trellis.middleware()``) and the
     run's checkpointer: the run's tools come per model call, as ``ReAct``'s do."""
     model = PlannedChatModel(plan=plan, stall=stall)
     _saw(seen, model)
     graph = create_agent(
-        model, system_prompt=system, middleware=middleware(), checkpointer=RunCheckpointer()
+        model,
+        system_prompt=system,
+        middleware=middleware(skills=skills),
+        checkpointer=RunCheckpointer(),
     )
     return graph, tools
 
@@ -140,6 +153,7 @@ async def _graph(
     system: str = SYSTEM,
     seen: list[Any] | None = None,
     stall: float = 0.0,
+    skills: Any = None,
 ) -> Built:
     """A graph built by hand: a model node binding its tools, a ``ToolNode``, the loop
     between them (``tools_condition``) — no ``create_agent``, no middleware."""
@@ -149,7 +163,7 @@ async def _graph(
 
     model = PlannedChatModel(plan=plan, stall=stall)
     _saw(seen, model)
-    built = await native_tools(h, *tools, framework="langgraph")
+    built = [*bound_skills(skills), *await native_tools(h, *tools, framework="langgraph")]
     bound = model.bind_tools(built)
 
     async def think(state: MessagesState) -> dict[str, Any]:
@@ -173,11 +187,13 @@ async def _deepagents(
     system: str = SYSTEM,
     seen: list[Any] | None = None,
     stall: float = 0.0,
+    skills: Any = None,
 ) -> Built:
     model = PlannedChatModel(plan=plan, stall=stall)
     _saw(seen, model)
     built = await native_tools(h, *tools, framework="deepagents")
-    return create_deep_agent(model=model, tools=built, system_prompt=system), tools
+    given = [*built, *bound_skills(skills)]
+    return create_deep_agent(model=model, tools=given, system_prompt=system), tools
 
 
 async def _openai_agents(
@@ -189,10 +205,12 @@ async def _openai_agents(
     system: str = SYSTEM,
     seen: list[Any] | None = None,
     stall: float = 0.0,
+    skills: Any = None,
 ) -> Built:
     model = PlannedModel(plan, stall=stall)
     _saw(seen, model)
-    return OpenAIAgent(name="worker", instructions=system, model=model), tools
+    given = sk.function_tools(skills) if skills is not None else []
+    return OpenAIAgent(name="worker", instructions=system, model=model, tools=given), tools
 
 
 async def _claude(
@@ -204,6 +222,7 @@ async def _claude(
     system: str = SYSTEM,
     seen: list[Any] | None = None,
     stall: float = 0.0,
+    skills: Any = None,
 ) -> Built:
     script = [
         {"cut": True}
@@ -222,6 +241,7 @@ async def _claude(
         env={"FAKE_CLAUDE_SCRIPT": json.dumps(script), "FAKE_CLAUDE_RECORD": str(record)},
         # Claude Code in its sandbox, nothing let out: no command on the host to allow
         sandbox={"enabled": True, "allowUnsandboxedCommands": False},
+        plugins=[sk.claude(skills)] if skills is not None else [],
     )
     return options, tools
 
@@ -235,6 +255,7 @@ async def _kimi(
     system: str = SYSTEM,
     seen: list[Any] | None = None,
     stall: float = 0.0,
+    skills: Any = None,
 ) -> Built:
     """Kimi Code itself (``kimi acp``), its model a planned endpoint (``tests.support.kimi``).
     Kimi keeps its own system prompt: ``system`` is not Kimi's to take."""
@@ -245,7 +266,13 @@ async def _kimi(
     endpoint = await PlannedEndpoint(plan, stall=stall).attached()
     _saw(seen, endpoint)
     allow_host(h)
-    return kimi_target(endpoint, tmp / f"kimi-{uuid.uuid4().hex[:6]}"), tools
+    return kimi_target(endpoint, tmp / f"kimi-{uuid.uuid4().hex[:6]}", skills=skills), tools
+
+
+def bound_skills(skills: Any) -> list[Any]:
+    """The skill tools a graph that binds its tools is given ``skills`` with
+    (``skills.tools``); none without skills."""
+    return sk.tools(skills) if skills is not None else []
 
 
 def allow_host(h: Harness) -> None:

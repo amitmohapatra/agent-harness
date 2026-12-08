@@ -15,9 +15,9 @@ from langchain_core.messages import ToolMessage
 from tests.live.conftest import needs_docker
 from tests.support.kimi import KIMI_BIN, PlannedEndpoint, detached, kimi_target, text_of
 from tests.support.skill_files import FORMAT, RUN, SKILL, TOTAL, ToldChatModel, skill_folder, told
-from trellis import Harness, ReAct, Settings
+from trellis import Harness, ReAct, Settings, deep_agent
+from trellis import skills as sk
 from trellis.contracts import RunStatus
-from trellis.harness import skills as sk
 from trellis.harness.sandbox import DockerSandbox, sandbox
 
 pytestmark = [pytest.mark.live, needs_docker]
@@ -36,8 +36,9 @@ async def test_react_runs_a_skills_script_in_a_docker_sandbox(tmp_path: Path) ->
         ]
     )
     async with Harness(config=Settings(files_url=(tmp_path / "f").as_uri()), memory=False) as h:
-        target = ReAct("Work.", model, backend=sandbox(DockerSandbox()))
-        agent = h.wrap(target, id="react-docker-skill", skills=sk.directory(skill_folder(tmp_path)))
+        skills = sk.directory(skill_folder(tmp_path))
+        target = ReAct("Work.", model, backend=sandbox(DockerSandbox()), skills=skills)
+        agent = h.wrap(target, id="react-docker-skill")
         done = await agent.run("total the sales", user="u1")
     assert done.status is RunStatus.SUCCESS, done.error
     ran = results(model)[-1]
@@ -55,8 +56,11 @@ async def test_a_deep_agent_runs_a_skills_script_in_a_docker_sandbox(tmp_path: P
         ]
     )
     async with Harness(config=Settings(files_url=(tmp_path / "f").as_uri()), memory=False) as h:
-        graph = create_deep_agent(model=model, **sk.deep_agent(sandbox(DockerSandbox())))
-        agent = h.wrap(graph, id="deep-docker-skill", skills=sk.directory(skill_folder(tmp_path)))
+        skills = sk.directory(skill_folder(tmp_path))
+        graph = create_deep_agent(
+            model=model, **deep_agent(sandbox(DockerSandbox()), skills=skills)
+        )
+        agent = h.wrap(graph, id="deep-docker-skill")
         done = await agent.run("total the sales", user="u1")
     assert done.status is RunStatus.SUCCESS, done.error
     ran = results(model)[-1]
@@ -78,12 +82,11 @@ async def test_a_sandboxed_kimi_runs_a_skills_script_in_a_docker_sandbox(tmp_pat
         return f"said: {text_of(tools[-1].get('content'))}"
 
     async with PlannedEndpoint(turns=turns).serving() as endpoint:
-        target = kimi_target(endpoint, tmp_path, sandbox=sandbox(DockerSandbox()))
+        skills = sk.directory(skill_folder(tmp_path))
+        target = kimi_target(endpoint, tmp_path, sandbox=sandbox(DockerSandbox()), skills=skills)
         settings = Settings(host_execution="allow", files_url=(tmp_path / "f").as_uri())
         async with Harness(config=settings, memory=False) as h:
-            agent = h.wrap(
-                target, id="kimi-docker-skill", skills=sk.directory(skill_folder(tmp_path))
-            )
+            agent = h.wrap(target, id="kimi-docker-skill")
             done = await agent.run("total the sales", user="u1")
         await detached()
     assert done.status is RunStatus.SUCCESS, done.error

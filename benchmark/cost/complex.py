@@ -4549,6 +4549,7 @@ def target_of(
     bound: Sequence[Any] = (),
     variant: str = "main",
     skilled: bool = False,
+    skills: Any = None,
     system: str = r.SYSTEM,
 ) -> tuple[Any, dict[str, Any]]:
     """The agent under test, built as each framework's team builds it, with the retail tools
@@ -4568,19 +4569,26 @@ def target_of(
     ``deepagents`` or ``langgraph`` given a checkpointer of its own (:data:`THREADED`; as built,
     none: memory keeps the conversation), or ``deepagents`` given ``TodoListMiddleware``
     (:data:`PLANNED`, :data:`PLANNED_THREADED`).
-    ``skilled``: the agent is given skills by the harness (``h.wrap(skills=)``): a Deep Agent is
-    built with ``deep_agent()``, Deep Agents' own skills mechanism over the run's skills (the
-    harness fills Claude's, Kimi's; the others take the skill tools, ``graph`` among
-    ``bound``). ``system``: the agent's instructions
+    ``skills``: the skills the agent is given (one source, built once by the caller), where
+    its framework takes them (``docs/skills.md``): ``ReAct(skills=)`` (:class:`Setup`),
+    ``middleware(skills=)``, a Deep Agent's ``deep_agent(skills=)`` route (Deep Agents' own
+    skills mechanism), the skill tools ``graph`` binds after its own (``skills.tools``), an
+    ``Agent``'s ``skills.function_tools``, Claude's ``skills.claude`` plugin, ``kimi(skills=)``.
+    ``skilled``: the agent is built as one given skills is (a Deep Agent with the route) though
+    given none (a set's case with no skill); given ``skills``, it is. ``system``: the agent's
+    instructions
     (the retail suite's unless another benchmark gives its own: ``benchmark.locomo``)."""
+    from trellis import skills as sk
     from trellis.harness.adapters.base import TOOLS_ATTRIBUTE
 
     kind = adapter_of(history, adapter)
+    skilled = skilled or skills is not None
     if kind == "react":
         from benchmark.cost.variants import VARIANTS, Setup
 
         setup = Setup(
             system=system, model=model, window=window, max_steps=max_steps, tools=tuple(tools),
+            skills=skills,
         )  # fmt: skip
         return VARIANTS[variant].build(setup)
     if kind in ("langgraph", "deepagents"):
@@ -4590,7 +4598,10 @@ def target_of(
         from trellis.harness.gateways import routed_chat_model
 
         chat = routed_chat_model(model) if isinstance(model, str) else model
-        stack = middleware(max_steps=max_steps, context_window=window)
+        # a Deep Agent's skills are its route's (``deep_agent(skills=)``), a graph's the
+        # middleware's
+        carried = skills if kind == "langgraph" else None
+        stack = middleware(max_steps=max_steps, context_window=window, skills=carried)
         # memory keeps the conversation where it is on; with it off, nothing but the framework
         # keeps the turns whole (the run store's are their questions and answers)
         threaded = variant in (THREADED, PLANNED_THREADED) or history != "memory"
@@ -4612,7 +4623,7 @@ def target_of(
             # with memory on, no checkpointer of its own unless threaded: memory keeps its turns,
             # and the harness carries its files and todos
             saver = InMemorySaver() if threaded else None
-            skills = deep_agent() if skilled else {}
+            route = deep_agent(skills=skills) if skilled else {}
             # Deep Agents' general-purpose helper named, as docs/frameworks/deepagents.md says a
             # team gives it the run's tools and a step limit: its default one has neither (and
             # the skills Deep Agents gives its default one)
@@ -4621,12 +4632,12 @@ def target_of(
                 "middleware": middleware(max_steps=max_steps, context_window=window),
             }  # fmt: skip
             if skilled:
-                general["skills"] = skills["skills"]
+                general["skills"] = route["skills"]
             if variant in (PLANNED, PLANNED_THREADED):
                 stack = [TodoListMiddleware(), *stack]  # Deep Agents' planning, as a team adds it
             graph = create_deep_agent(
                 model=chat, tools=[], system_prompt=system, middleware=stack,
-                subagents=[general], checkpointer=saver, name="complex", **skills,
+                subagents=[general], checkpointer=saver, name="complex", **route,
             )  # fmt: skip
         setattr(graph, TOOLS_ATTRIBUTE, list(tools))
         return graph, {}
@@ -4640,9 +4651,11 @@ def target_of(
         chat = routed_chat_model(model) if isinstance(model, str) else model
         own = convert("langchain", [t.tool for t in tools]) or []
         named = {t.name for t in own}
+        # the skill tools right after its own, then the harness's (``bound``)
+        skill_tools = sk.tools(skills) if skills is not None else []
         graph = create_agent(
-            chat, tools=[*own, *(t for t in bound if t.name not in named)], system_prompt=system,
-            checkpointer=InMemorySaver(), name="complex",
+            chat, tools=[*own, *skill_tools, *(t for t in bound if t.name not in named)],
+            system_prompt=system, checkpointer=InMemorySaver(), name="complex",
         )  # fmt: skip
         return graph, {"framework_options": {"recursion_limit": 2 * max_steps + 1}}
     if kind == "openai":
@@ -4708,6 +4721,7 @@ def target_of(
         agent = Agent(
             name="complex", instructions=system, model=served,
             model_settings=ModelSettings(max_tokens=reply_limit(model)),
+            tools=sk.function_tools(skills) if skills is not None else [],
         )  # fmt: skip
         setattr(agent, TOOLS_ATTRIBUTE, list(tools))
         return agent, {"framework_options": given}
@@ -4723,11 +4737,12 @@ def target_of(
             model=str(model), system_prompt=system, max_turns=max_steps,  # a model call a turn
             setting_sources=[], cwd=str(work_folder("claude")),
             env={CLAUDE_OUTPUT_ENV: str(limit)} if limit else {},
+            plugins=[sk.claude(skills)] if skills is not None else [],
         )  # fmt: skip
         setattr(options, TOOLS_ATTRIBUTE, list(tools))
         return options, {}
     if kind == "kimi":
-        return kimi_target(model, tools, max_steps=max_steps, system=system), {}
+        return kimi_target(model, tools, max_steps=max_steps, system=system, skills=skills), {}
     raise SystemExit(f"no adapter {kind!r}: one of {', '.join(ADAPTERS)}")
 
 
@@ -4752,6 +4767,7 @@ def kimi_target(
     *,
     max_steps: int | None = None,
     system: str = r.SYSTEM,
+    skills: Any = None,
 ) -> Any:
     """Kimi Code (``kimi()``) on the ``LLM_*`` endpoint's model: Anthropic's own API through
     Kimi's ``anthropic`` provider, any other endpoint through its ``openai`` one; or the scripted
@@ -4759,7 +4775,8 @@ def kimi_target(
     prompt crosses ACP: the suite's instructions are the AGENTS.md of a working directory of its
     own. ``max_steps``: Kimi's own step limit per turn (``KIMI_LOOP_MAX_STEPS_PER_TURN``), the
     suite's step limit as every other adapter is given it in its own slot. ``system``: the
-    instructions that AGENTS.md holds (the retail suite's unless given)."""
+    instructions that AGENTS.md holds (the retail suite's unless given). ``skills``: its
+    skills (``kimi(skills=)``)."""
     import os
     from urllib.parse import urlsplit
 
@@ -4795,6 +4812,7 @@ def kimi_target(
     }
     agent = kimi(
         model=name, cwd=str(cwd), env=env, command=os.environ.get("KIMI_BIN", "kimi"),
+        skills=skills,
     )  # fmt: skip
     object.__setattr__(agent, TOOLS_ATTRIBUTE, list(tools))  # a frozen dataclass
     return agent
@@ -4995,7 +5013,8 @@ async def run_case(
     turn sent while the one before it works (``Turn.mode``) runs beside it: the two share
     their requests (the model is one), and each keeps its own run's calls. Another set may
     give its own instructions (``system``) and tools (``base_tools``, the retail ones unless
-    given), skills on ``h.wrap(skills=)``, the features the agent is ``without`` (memory off:
+    given), its ``skills`` (given where its framework takes them: :func:`target_of`), the
+    features the agent is ``without`` (memory off:
     ``{"memory"}``) and ``adapt``: the built target changed before it is wrapped (the
     scripted Claude CLI in the real one's place). ``conversations``: a run's own mark in its
     conversations' names (never in a user's or agent's id), so a run on an earlier run's tag
@@ -5038,20 +5057,13 @@ async def run_case(
     #: a CLI calling a real model itself: what it sends is not seen (only what it was given)
     unseen = kind in CLIS and isinstance(model, str)
     bound = await bound_of(h, kind)
-    if skills is not None and kind == "graph":  # a graph's skill tools are bound with the rest
-        from trellis.harness.adapters import convert
-        from trellis.harness.skills import SkillTools
-
-        bound = [*convert("langchain", await SkillTools().resolve()), *bound]
     target, options = target_of(
         model, history, case.window or window, max_steps, adapter=kind, wire=wire,
-        tools=(*base_tools, *case.tools), bound=bound, variant=variant,
-        skilled=skills is not None, system=system,
+        tools=(*base_tools, *case.tools), bound=bound, variant=variant, skills=skills,
+        system=system,
     )  # fmt: skip
     if adapt is not None:
         target = adapt(target)
-    if skills is not None:
-        options = {**options, "skills": skills}
     if without:
         options = {**options, "without": {*options.get("without", ()), *without}}
     if framework_options:  # the framework's own (an OpenAI Agents session, one per chat)

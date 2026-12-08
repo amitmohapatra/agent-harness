@@ -167,7 +167,7 @@ async def test_a_skill_read_by_runs_at_once(h: Harness, uid: str, tmp_path: Path
         f"---\nname: refunds\ndescription: How we refund.\n---\nAlways refund within 47 days ({uid}).\n"
     )
     src = skills.directory(str(tmp_path / "skills"))
-    react = h.wrap(ReAct(SYSTEM, BrainChat(), tools=TOOLS), id=f"s9k-react-{uid}", skills=src)
+    react = h.wrap(ReAct(SYSTEM, BrainChat(), tools=TOOLS, skills=src), id=f"s9k-react-{uid}")
     read = command("load_skill", name="refunds")
     results = await asyncio.gather(
         *(

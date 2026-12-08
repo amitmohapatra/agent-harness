@@ -67,7 +67,7 @@ from trellis.harness.runs import LocalRuns, RunStore
 from trellis.harness.runtime import Runtime, current, reason_of
 from trellis.harness.schedules import LimitsHook, schedule_tools
 from trellis.harness.settings import Settings, default_files_url, deployment_spool
-from trellis.harness.skills import SkillSet, SkillSource, SkillTools, given_set
+from trellis.harness.skills import SKILLS_GIVEN
 from trellis.harness.tools import ask
 from trellis.harness.tools.base import Source, Tool
 from trellis.harness.tools.mcp import MCPSource
@@ -135,10 +135,10 @@ class Harness:
     makes to an ``mcp(...)`` server over HTTP, an ``openapi(...)`` operation or an ``a2a(...)``
     agent, over their fixed ``headers=`` (``trellis.harness.credentials``); none: those.
 
-    ``skills``: a skill source (``trellis.skills``) for every agent it wraps that names none
-    of its own (``h.wrap(skills=)``), in each framework's own slot or as the skill tools;
-    ``h.harness_tools()`` then has ``list_skills`` and ``load_skill`` too."""
+    Skills are given where each agent's framework takes them (``trellis.skills``,
+    ``docs/skills.md``), not to the harness."""
 
+    @removed(skills=SKILLS_GIVEN)
     def __init__(
         self,
         config: Settings | None = None,
@@ -150,10 +150,8 @@ class Harness:
         credentials: CredentialsHook | None = None,
         channels: Sequence[Channel] | None = None,
         user_channels: ChannelsHook | None = None,
-        skills: SkillSet | SkillSource | None = None,
     ) -> None:
         self.settings = config or Settings.from_env()
-        self.skills = given_set(skills)
         #: where :meth:`notify` tells users what happened (the chat's by default), and the
         #: (channel, tenant, key) each was given already
         self.channels: tuple[Channel, ...] = (
@@ -256,6 +254,7 @@ class Harness:
         )
 
     # ------------------------------------------------------------------ attaching
+    @removed(skills=SKILLS_GIVEN)
     def wrap(
         self,
         agent: Any,
@@ -270,7 +269,6 @@ class Harness:
         without: Collection[str] = (),
         framework_options: Mapping[str, Any] | None = None,
         rewindable: bool = False,
-        skills: SkillSet | SkillSource | None = None,
     ) -> Agent:
         """Attach the harness to ``agent`` — a compiled LangGraph graph (Deep Agents and
         ``ReAct`` included), an OpenAI Agents ``Agent``, ``ClaudeAgentOptions``, or
@@ -300,11 +298,13 @@ class Harness:
         ``rewindable`` keeps an ended run's checkpoint history (the run store keeps it past the
         end, for its artifacts' retention), so ``agent.rewind`` takes ended runs too — for an
         agent whose runs keep their graph's checkpoints (``ReAct``, a ``middleware()`` graph);
-        off, a run is rewound while it is paused. ``skills`` is a skill source (``trellis.skills``),
-        given once (else the harness's): each run is told the skills of its scope and loads the
-        one a task needs — through the framework's own skills slot where the harness fills one
-        (Claude's plugin, Kimi's skills folder, an OpenAI ``SandboxAgent``'s ``Skills``), else
-        ``list_skills`` and ``load_skill`` with the listing in its context (``docs/skills.md``)."""
+        off, a run is rewound while it is paused. The skills the agent carries where its
+        framework takes them (``trellis.skills``: ``ReAct(skills=)``, ``skills.claude(src)``,
+        ...) are found here: each run is told the skills of its scope and loads the one a task
+        needs — through the framework's own skills slot where the harness fills one (Claude's
+        plugin, Kimi's skills folder, an OpenAI ``SandboxAgent``'s ``Skills``, a Deep Agent's
+        route), else ``list_skills`` and ``load_skill`` with the listing in its context
+        (``docs/skills.md``)."""
         wrapped = Agent(
             self,
             agent,
@@ -318,7 +318,6 @@ class Harness:
             without=without,
             framework_options=framework_options,
             rewindable=rewindable,
-            skills_given=skills,
         )
         if wrapped.id in self.agents:
             raise ConfigurationError(f"an agent {wrapped.id!r} is already wrapped by this harness")
@@ -718,9 +717,8 @@ class Harness:
         (``tools/ask.py``), the readers of a result too large to read (``read_file``,
         ``query_result``: ``tools.results.READERS``), the shell the harness gives an agent by
         itself (``sandbox_exec``, in a working folder of the run's own: ``sandbox.given_code``; none
-        where the deployment says ``deny``), and with the harness given skills
-        (``Harness(skills=)``) ``list_skills`` and ``load_skill``, which read the calling
-        run's skills. Each call is the harness's own tool, run as the
+        where the deployment says ``deny``); a graph given skills binds ``skills.tools(src)``
+        beside them. Each call is the harness's own tool, run as the
         run making it: governed, journaled and recorded; ``ask_user`` pauses the run and its
         answer is the call's result; a part the run is without (``without=["mcp"]``,
         ``["memory"]``, ``["runs"]``, ``["ask"]``, ``["code"]``) answers that it is off in
@@ -729,9 +727,7 @@ class Harness:
         :meth:`memory_tools`'s."""
         tools = [t for part in (await self.handed_out(tenant)).values() for t in part]
         code = sandbox.given_code(self.settings.host_execution)
-        # the calling run's skills (``skills.SkillTools``): a graph's tools are bound before it
-        given = await SkillTools().resolve() if self.skills is not None else []
-        made = convert("langchain", [*tools, ask.offered(), *code, *given])
+        made = convert("langchain", [*tools, ask.offered(), *code])
         # the readers of a result too large to read (``read_file``, ``query_result``), as the
         # middleware offers them: each call answered over the calling run's kept results
         from trellis.harness.middleware import READERS  # noqa: PLC0415 - it imports langchain

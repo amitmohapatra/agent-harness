@@ -154,10 +154,9 @@ from trellis.harness.governance.shell import SHELLS, Shell
 from trellis.harness.history import Called, Said, Speaker, marked
 from trellis.harness.journal import Pending, call_key
 from trellis.harness.prompts import GatewayHeaders
-from trellis.harness.removed import removed
 from trellis.harness.runtime import Paused, Runtime, reason_of
 from trellis.harness.sandbox.base import made_runnable, runnable
-from trellis.harness.skills import SKILLS_GIVEN
+from trellis.harness.skills import given_set
 from trellis.harness.tools import bridge, results
 from trellis.harness.tools.ask import Field, ask_fields, ask_own
 from trellis.harness.tools.base import UNDECLARED, SideEffects
@@ -888,8 +887,9 @@ class ACPAgent:
     name the gateway serves, where the agent's profile routes it), ``sandbox`` (``sandbox()``:
     the agent's shell commands and file writes go to the run's sandbox, :class:`Sandboxed`),
     ``profile`` (what the harness knows of it:
-    :data:`KIMI`) and ``reads`` (folders besides ``cwd`` its shell may read without asking a
-    person: ``governance.shell``)."""
+    :data:`KIMI`), ``reads`` (folders besides ``cwd`` its shell may read without asking a
+    person: ``governance.shell``) and ``skills`` (a skill source, or several combined: in the
+    agent's own skills folder where its profile names its home, else the skill tools)."""
 
     command: tuple[str, ...]
     env: Mapping[str, str] = field(default_factory=dict)
@@ -900,15 +900,17 @@ class ACPAgent:
     sandbox: Any = None
     profile: Profile | None = None
     reads: tuple[str, ...] = ()
+    skills: Any = field(default=None, compare=False, repr=False)
 
     def __post_init__(self) -> None:
         if not self.command:
             raise ConfigurationError("an ACP agent needs the command that starts it")
         _check_mode(self.mode)
         _check_servers(self.mcp_servers)
+        # one set, made once (it pins each run's versions): kept as given when it is one
+        object.__setattr__(self, "skills", given_set(self.skills))
 
 
-@removed(skills=SKILLS_GIVEN)
 def kimi(
     *,
     model: str | None = None,
@@ -919,6 +921,7 @@ def kimi(
     sandbox: Any = None,
     command: str = "kimi",
     reads: Sequence[str] = (),
+    skills: Any = None,
 ) -> ACPAgent:
     """Kimi Code (``@moonshot-ai/kimi-code``, its ``kimi acp`` server) as a target: ``model``
     the gateway's model name (with Bifrost; without, Kimi's own configuration — its login, or
@@ -926,7 +929,8 @@ def kimi(
     ``mcp_servers`` of its own beside the harness's, ``mode`` its session mode (``"default"``
     or ``"plan"``), ``sandbox`` a ``sandbox()`` its ``Bash`` commands and file writes go to
     (its reads do not: :class:`Sandboxed`), ``command`` the ``kimi`` executable, ``reads``
-    folders besides ``cwd`` a shell command may read without asking a person."""
+    folders besides ``cwd`` a shell command may read without asking a person, ``skills`` a
+    skill source (``trellis.skills``), each run's pinned skills in Kimi's own skills folder."""
     return ACPAgent(
         command=(command, "acp"),
         env=dict(env or {}),
@@ -937,6 +941,7 @@ def kimi(
         sandbox=sandbox,
         profile=KIMI,
         reads=tuple(reads),
+        skills=skills,
     )
 
 
@@ -1043,6 +1048,10 @@ class ACPAdapter(Keeps):
         turn under way (``session/prompt`` takes a turn's messages as it starts), so a
         steered message waits its turn."""
         return False
+
+    def carried_skills(self, target: Any) -> tuple[Any, list[Any]]:
+        """The agent's own (``kimi(skills=)``, ``ACPAgent(skills=)``)."""
+        return target, [target.skills] if target.skills is not None else []
 
     def give_skills(self, target: Any, given: Any) -> Any | None:
         """An agent whose profile names its home (Kimi's ``KIMI_CODE_HOME``): the run's pinned
@@ -2366,7 +2375,7 @@ class RunHome:
     its sessions and its skills) and a working directory, both kept across the run's attempts
     on this machine and removed with the run.
 
-    * **skills** (the agent's: ``Harness(skills=)``, ``h.wrap(skills=)``): the run's skills are
+    * **skills** (the agent's: ``kimi(skills=)``, ``ACPAgent(skills=)``): the run's skills are
       written into the agent's own skills folder (``<home>/skills/<name>/SKILL.md`` and its
       files: ``skills.write_plugin``) before each attempt — the versions the run pinned, so a
       resume reads the same ones — beside the agent's own skills of its usual home, each linked

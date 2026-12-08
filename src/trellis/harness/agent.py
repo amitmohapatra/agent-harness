@@ -463,7 +463,6 @@ class Agent:
         without: Collection[str] = (),
         framework_options: Mapping[str, Any] | None = None,
         rewindable: bool = False,
-        skills_given: Any = None,
     ):
         if run_timeout is not None and run_timeout <= 0:
             raise ConfigurationError(f"{id}: run_timeout is a number of seconds over 0")
@@ -536,10 +535,10 @@ class Agent:
         #: (``background.startable``: a ``ReAct``'s own sub-agents), which ``list_runs`` lists,
         #: and whose schedules the user's chat lists with its own (``schedules._agents``)
         self.background_agents = background.startable(target, self.id)
-        #: the skills given once for it (``h.wrap(skills=)``, else ``Harness(skills=)``), in
-        #: its framework's own slot or as the skill tools (``skills.give``)
+        #: the skills it carries where its framework takes them (``trellis.skills``), in its
+        #: framework's own slot or as the skill tools (``skills.give``)
         self.skills: skills.SkillSet | None = None
-        skills.give(self, skills_given)
+        skills.give(self)
         #: what runs code in the agent (``Adapter.code``), and the sandbox the harness gives it
         #: by itself (``sandbox.code_for``; ``None``: none) with the tool source added to its
         #: tools for it (``sandbox_exec``; none where its own ``execute`` runs there: ReAct's)

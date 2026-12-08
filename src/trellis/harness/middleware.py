@@ -442,6 +442,7 @@ def declare_files(graph: Any) -> None:
     from trellis.harness.adapters.langgraph import (  # noqa: PLC0415 - the adapter's, circular
         TASK_TOOL,
         bound_tools,
+        files_middleware,
         subagent_graphs,
     )
 
@@ -452,7 +453,7 @@ def declare_files(graph: Any) -> None:
         if id(found) in seen:
             continue
         seen.add(id(found))
-        _own_reader_back(found)
+        _own_reader_back(found, files_middleware)
         for tool in bound_tools(found):
             name = getattr(tool, "name", None)
             said = tool.metadata or {}
@@ -471,7 +472,7 @@ def declare_files(graph: Any) -> None:
                 tool.metadata = {**said, "side_effects": "read"}
 
 
-def _own_reader_back(graph: Any) -> None:
+def _own_reader_back(graph: Any, made_by: Callable[[Any], Any]) -> None:
     """``graph``'s own ``read_file`` back where the harness's reader took its name
     (``Harness.harness_tools``, for a graph built by hand, which has none of its own):
     ``create_agent`` puts a graph's tools after its middleware's and keeps the last tool of each
@@ -480,7 +481,8 @@ def _own_reader_back(graph: Any) -> None:
     reads only a large result. Its tool node runs its own again, and its model node offers it
     (the tools ``create_agent`` binds every call, sub-agents' too): the graph reads as it does
     alone, a result the run keeps still read first, as ``ReAct``'s is (:func:`_kept_read`). A
-    release whose tool node does not keep what it injects into each tool keeps the harness's."""
+    release whose tool node does not keep what it injects into each tool keeps the harness's.
+    ``made_by``: the Deep Agents middleware that made a tool (``langgraph.files_middleware``)."""
     from langgraph.prebuilt.tool_node import _get_all_injected_args  # noqa: PLC0415
 
     ours = READERS[READ_FILE]
@@ -492,7 +494,7 @@ def _own_reader_back(graph: Any) -> None:
         injected = getattr(bound, "_injected_args", None)
         if not (isinstance(tools, dict) and isinstance(injected, dict)):
             continue
-        own = _own_reader(tools.values()) if tools.get(READ_FILE) is ours else None
+        own = _own_reader(tools.values(), made_by) if tools.get(READ_FILE) is ours else None
         if own is None:
             continue
         tools[READ_FILE] = own
@@ -501,13 +503,12 @@ def _own_reader_back(graph: Any) -> None:
             offered[:] = [own if t is ours else t for t in offered]
 
 
-def _own_reader(tools: Iterable[Any]) -> BaseTool | None:
+def _own_reader(tools: Iterable[Any], made_by: Callable[[Any], Any]) -> BaseTool | None:
     """The ``read_file`` of the Deep Agents ``FilesystemMiddleware`` that made one of ``tools``
-    (its file tools' code closes over it); ``None``: no tool of one, or one without a reader."""
-    from trellis.harness.adapters.langgraph import files_middleware  # noqa: PLC0415 - circular
-
+    (``made_by`` finds it: its file tools' code closes over it); ``None``: no tool of one, or
+    one without a reader."""
     for tool in tools:
-        made = files_middleware(tool)
+        made = made_by(tool)
         for own in getattr(made, "tools", None) or ():
             if getattr(own, "name", None) == READ_FILE:
                 return own
@@ -1828,11 +1829,14 @@ class HarnessTools(AgentMiddleware):
 
     state_schema = _HarnessToolsState
 
-    def __init__(self, *, context_window: int | None = None) -> None:
+    def __init__(self, *, context_window: int | None = None, skills: Any = None) -> None:
         super().__init__()
         #: the model's context window the stack was given (``middleware(context_window=)``):
         #: what the harness reads of a graph of your own, as of ``ReAct``'s (``base.WINDOW_KEPT``)
         self.trellis_context_window = context_window
+        #: the skills the graph is given (``ReAct(skills=)``, ``middleware(skills=)``): where
+        #: the harness finds them when it wraps the graph (``skills.CARRIED``)
+        self.trellis_skills = skills
         self._tools: weakref.WeakKeyDictionary[Runtime, dict[str, BaseTool]] = (
             weakref.WeakKeyDictionary()
         )

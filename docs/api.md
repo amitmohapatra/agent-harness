@@ -45,7 +45,7 @@ run of it goes; `agent.run` says what this call is
 ## Harness
 
 ```text
-Harness(config=None, *, memory=None, runs=None, gateway=None, skills=None)
+Harness(config=None, *, memory=None, runs=None, gateway=None)
 ```
 
 The connections to the deployment's services: the ones given, the rest built from the
@@ -58,7 +58,6 @@ exports the queued spans and closes the clients it built; a client you give is y
 | `memory` | a `MemoryClient` with `MEMORY_URL`, else none | `trellis.memory.MemoryClient`; `False`: no memory whatever `MEMORY_URL` says — for the whole deployment: no client, the local tenant, no `h.add_document` (and `RUNS_URL` refused, agent-runs needing the key's tenant). To leave memory out for one agent or one run while the rest keep it, use `without={"memory"}` ([memory.md](memory.md)) |
 | `runs` | agent-runs' `RunsClient` with `RUNS_URL`, else the in-process `LocalRuns` | the run store: `trellis.runs.RunsClient`, `trellis.harness.runs.LocalRuns(keep_finished=1000, keep_finished_seconds=3600)` (the finished runs it keeps, and how long), or yours with the same calls; `False`: in process whatever `RUNS_URL` says ([runs.md](runs.md)) |
 | `gateway` | a `Gateway` with `LLM_GATEWAY=bifrost`, else none | `trellis.harness.clients.bifrost.Gateway(url, virtual_key)`; `False`: no gateway ([gateway.md](gateway.md)) |
-| `skills` | none | a skill source (`trellis.skills`) for every agent it wraps: the one way to give skills (`h.wrap(skills=)` replaces it for one agent); `h.harness_tools()` then has `list_skills` and `load_skill` ([skills.md](skills.md)) |
 
 Governance is the memory service's tool catalog, per tenant (with memory), else each tool's own
 risk ([governance.md](governance.md)). `h.agents` is every agent it wraps, by id; `h.runs` the
@@ -69,8 +68,7 @@ h.writes.drain()`).
 
 ```text
 h.wrap(agent, *, id, version=None, description=None, hooks=(), judges=(), budget=None,
-       run_timeout=None, without=(), framework_options=None, rewindable=False,
-       skills=None) -> Agent
+       run_timeout=None, without=(), framework_options=None, rewindable=False) -> Agent
 ```
 
 Attach the harness to `agent`: a `ReAct`, a compiled LangGraph graph (Deep Agents included),
@@ -90,7 +88,11 @@ them ([tools.md](tools.md)).
 | `run_timeout` | no limit | the most working time of each run, in seconds, however it starts ([reliability.md](reliability.md#run-time-limit-and-deadline)) |
 | `without` | `()` | what the harness does not do for any of its runs: `memory`, `recall`, `tool_search`, `mcp`, `code_mode`, `grounding`, `judges`, `runs`, `ask`, `code` ([configuration.md](configuration.md#what-is-on-and-how-to-turn-it-off)) |
 | `framework_options` | none | the framework's own options for every run's call, passed through ([configuration.md](configuration.md#the-frameworks-own-run-options)) |
-| `skills` | the harness's | another skill source for this agent, instead of the harness's: each run is told its skills and loads the one a task needs ([skills.md](skills.md#what-each-framework-does-with-them)) |
+
+The skills the agent carries where its framework takes them (`ReAct(skills=)`,
+`skills.claude(src)`, ...: [skills.md](skills.md#give-them-to-the-agent)) are found here; two
+different sets on one agent are refused. `Harness(skills=)` and `h.wrap(skills=)` are removed (a
+`TypeError` naming the place for each framework).
 
 A framework installed outside the range this release was tested with is said once in the log
 when its first target is wrapped ([versioning.md](versioning.md)).
@@ -328,7 +330,7 @@ a function target.
 ReAct(system_prompt, model, *, tools=(), subagents=(), memory_files=None,
       permissions=None, backend=None, response_format=None, state_schema=None,
       context_schema=None, cache=None, max_steps=12, max_repeats=3, call_timeout=None,
-      context_window=None, effort=None, middleware=())
+      context_window=None, effort=None, middleware=(), skills=None)
 ```
 
 A tool-calling agent for teams with no framework: LangChain's `create_agent` with the harness's
@@ -367,6 +369,7 @@ can and cannot do beyond its tools ("you cannot accept an image upload") goes in
 | `max_steps` | 12 | model calls a run makes (1 or more): LangChain's `ModelCallLimitMiddleware`, which ends the run with its own message at the limit; counted over the run (a resume included) in `ReAct`, per invocation in `middleware()`. For a spending cap over the whole run (its attempts and sub-agents included) use [`Budget(max_tool_calls=)`](#budget) |
 | `call_timeout` | none | the most one model call may take, in seconds (a tool's own `call_timeout` bounds a tool call) |
 | `effort` | none | the reasoning effort sent with every call of a model name (`reasoning_effort`) |
+| `skills` | none | a skill source (`trellis.skills`, several with `skills.combine`): each run gets `list_skills` and `load_skill`, its helpers too, and is told the listing ([skills.md](skills.md)) |
 
 **Advanced**
 
@@ -385,7 +388,7 @@ Not exposed: Deep Agents' `interrupt_on` (approvals are the [catalog](governance
 
 ```text
 middleware(*, max_steps=12, max_repeats=3, call_timeout=None, context_window=None,
-           system_prompt=None)
+           system_prompt=None, skills=None)
 ```
 
 The harness's part of `ReAct` for a LangChain `create_agent` or a Deep Agents
@@ -396,8 +399,9 @@ MCP tools), the graph's own tools governed, `max_repeats`, `max_steps` (LangChai
 run's budget, planning on a long task (in `create_agent`: a Deep Agents graph keeps its own
 `TodoListMiddleware`, offered at every window), older results cleared and read back (with a
 `context_window`), the request fitted to the window, and `ModelHooks` (the span, a failed
-call's `on_error`, `call_timeout`, a `stored(...)` `system_prompt` pinned per run). A graph
-compiled without a checkpointer is run with `RunCheckpointer()` (`trellis.harness.middleware`):
+call's `on_error`, `call_timeout`, a `stored(...)` `system_prompt` pinned per run), and
+`skills` (a skill source: `list_skills` and `load_skill` per model call, the listing told). A
+graph compiled without a checkpointer is run with `RunCheckpointer()` (`trellis.harness.middleware`):
 its checkpoint lives in the run; one of its own (or `checkpointer=False`) stays
 ([runs.md](runs.md#continuing-where-a-run-stopped)). A `create_agent` or Deep Agents graph wrapped without it still runs governed, with its model calls offered the run's tools,
 said once ([frameworks/react.md](frameworks/react.md#middleware-on-your-own-graph)).
@@ -495,20 +499,21 @@ deleted at its end ([sandbox.md](sandbox.md)). One entry, given where each engin
 ### kimi
 
 `kimi(*, model=None, cwd=None, env=None, mcp_servers=(), mode=None, sandbox=None,
-command="kimi")` — Kimi Code (`kimi acp`, `@moonshot-ai/kimi-code` 2.1.x) as a target, driven
-over the Agent Client Protocol: `model` the gateway's model name, `mode` `"default"` or
-`"plan"`, `sandbox=sandbox()` its commands and writes in the run's sandbox (reads not
-isolated) — an `ACPAgent`
+command="kimi", skills=None)` — Kimi Code (`kimi acp`, `@moonshot-ai/kimi-code` 2.1.x) as a
+target, driven over the Agent Client Protocol: `model` the gateway's model name, `mode`
+`"default"` or `"plan"`, `sandbox=sandbox()` its commands and writes in the run's sandbox (reads
+not isolated), `skills` a skill source written into Kimi's own skills folder for each run — an
+`ACPAgent`
 ([frameworks/kimi.md](frameworks/kimi.md)).
 
 ### deep_agent
 
-`deep_agent(backend=None) -> dict` — `create_deep_agent`'s arguments for a Deep Agent the
-harness gives skills to through Deep Agents' own skills mechanism:
-`create_deep_agent(model, **deep_agent(sandbox()))`. A `CompositeBackend` whose `/skills/`
-route serves the calling run's skills (`skills=["/skills/"]`), its default `backend` (a Deep
-Agents backend, or `sandbox()`) else the graph's state. It takes no skills: they are the
-harness's ([skills.md](skills.md#what-each-framework-does-with-them)).
+`deep_agent(backend=None, *, skills=None) -> dict` — `create_deep_agent`'s arguments for a
+Deep Agent given `skills` (a skill source) through Deep Agents' own skills mechanism:
+`create_deep_agent(model, **deep_agent(sandbox(), skills=src))`. A `CompositeBackend` whose
+`/skills/` route serves the calling run's skills, pinned for the run (`skills=["/skills/"]`),
+its default `backend` (a Deep Agents backend, or `sandbox()`) else the graph's state; with no
+`skills`, the route is empty ([skills.md](skills.md#what-each-framework-does-with-them)).
 
 ### skills
 
@@ -517,8 +522,13 @@ harness's ([skills.md](skills.md#what-each-framework-does-with-them)).
 `skills.langfuse(client=None, *, tag="skill", label="production")`, `skills.combine(*sources)`,
 each a `SkillSet`; the protocol `SkillSource` (`label`, `list(scope)`, `load(name, version,
 scope)`, `read_file(name, version, path, scope)`, optional `changed_since(scope, cursor)`) and
-`SkillInfo`, `SkillDoc`, `Scope`. A set is given to the harness once — `Harness(skills=src)`,
-or `h.wrap(..., skills=src)` for one agent — never to a framework.
+`SkillInfo`, `SkillDoc`, `Scope`. A set is given to each agent where its framework takes it
+([skills.md](skills.md#give-them-to-the-agent)): `ReAct(skills=src)`, `middleware(skills=src)`,
+`deep_agent(backend, skills=src)`, `kimi(skills=src)`, or one of these builders —
+`skills.tools(src)` (LangChain tools for a graph that binds its own), `skills.function_tools(src)`
+(an OpenAI `Agent`'s), `skills.openai(src)` (a `SandboxAgent`'s `Skills` capability),
+`skills.claude(src)` (a Claude Agent SDK plugin, in `ClaudeAgentOptions(plugins=)`) and
+`@skills.given(src)` (a function).
 
 ### stored
 

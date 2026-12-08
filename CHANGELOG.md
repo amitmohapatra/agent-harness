@@ -5,6 +5,38 @@ tested with are in [docs/versioning.md](docs/versioning.md).
 
 ## 0.7.0 — any provider: one route strategy, an auth strategy, a model's profile (unreleased)
 
+### Changed: skills are given where each framework takes them; `Harness(skills=)` and `h.wrap(skills=)` removed
+
+A skill source (`trellis.skills`) is given to the agent in its framework's own setup, and the
+harness finds it there when it wraps the agent ([skills.md](docs/skills.md#give-them-to-the-agent)):
+
+| Framework | Was | Now |
+|---|---|---|
+| `ReAct` | `h.wrap(ReAct(...), skills=src)` | `ReAct(..., skills=src)` |
+| `create_agent` with the harness's middleware | `h.wrap(graph, skills=src)` | `middleware(skills=src)` |
+| Deep Agents | `**deep_agent(backend)`, `h.wrap(graph, skills=src)` | `**deep_agent(backend, skills=src)` |
+| a graph that binds its tools | `tools=[*await h.harness_tools()]`, `Harness(skills=src)` | `tools=[*await h.harness_tools(), *skills.tools(src)]` |
+| OpenAI `Agent` | `h.wrap(agent, skills=src)` | `Agent(tools=[*skills.function_tools(src)])` |
+| OpenAI `SandboxAgent` | `h.wrap(agent, skills=src)` (a `Skills` added to a copy) | `capabilities=[..., skills.openai(src)]` |
+| Claude Agent SDK | `h.wrap(options, skills=src)` (a plugin appended) | `ClaudeAgentOptions(plugins=[skills.claude(src)])` |
+| Kimi Code | `h.wrap(kimi(...), skills=src)` | `kimi(..., skills=src)` |
+| a function | `h.wrap(work, skills=src)` | `@skills.given(src)` |
+
+What a run is given and told is unchanged except in two ways: a graph that binds its tools
+has the two skill tools where it puts `skills.tools(src)` in its tool list, no longer among
+`h.harness_tools()`; and an agent has the skills its own setup gives it, never ones given to
+the harness for every agent. Otherwise it is the same listing, the same tools (their
+descriptions and schemas too), the same framework slot and the same pinning per run (kept in
+its journal). `Harness(skills=)` and
+`h.wrap(skills=)` raise a `TypeError` naming the place for each framework (no deprecation
+period). An agent takes one set: two different ones on one agent are refused at `h.wrap`
+(`skills.combine(...)` makes one of several), and an agent given none is told none, whatever
+another agent of the harness carries. `h.harness_tools()` no longer has `list_skills` and
+`load_skill`: a graph that binds its tools takes them from `skills.tools(src)`, placed after its
+own tools. `skills.claude(src)` is typed as the SDK's `SdkPluginConfig`, so it goes in
+`ClaudeAgentOptions(plugins=)` without a cast. The benchmark (`benchmark/cost`), the examples,
+the tests and every page give skills this way.
+
 ### Changed: Kimi Code 2.8.1 (was 2.6.2)
 
 The tested range of `kimi` is now `>=2.8.1,<2.9` (`compat.BINARIES`); 2.6.x and 2.8.0 are

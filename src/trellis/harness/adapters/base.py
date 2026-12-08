@@ -236,6 +236,9 @@ class Keeps:
     def give_shell(self, target: Any, shell: Callable[[], Any], says: str) -> bool | None:
         return None  # no shell of the framework's own for the harness to turn on
 
+    def carried_skills(self, target: Any) -> tuple[Any, list[Any]]:
+        return target, []  # nothing of the framework's own carries skills to the harness
+
     def give_skills(self, target: Any, given: Any) -> Any | None:
         return None  # no skills slot the harness fills: the skill tools instead
 
@@ -268,6 +271,13 @@ class Adapter(Protocol):
         tools are fixed (``fixed_tools``), before it is given what needs one of them."""
         ...
 
+    def boxed(self, target: Any) -> bool:
+        """Whether ``target``'s own shell runs in a sandbox of the harness's (``sandbox()``
+        given as the framework takes one: a Deep Agents backend, ``ReAct(backend=sandbox())``),
+        which holds what the harness writes there for its commands (the skills the run read:
+        ``sandbox.holds_skills``)."""
+        ...
+
     narrows: Narrowing
     #: the framework takes a conversation's history as its own messages (``prepare_input``'s
     #: ``history``); else memory's window comes in the context's text
@@ -280,9 +290,17 @@ class Adapter(Protocol):
     #: conversation's next turn continues (``Agent.sessions``, ADR 0005)
     sessions: bool
 
+    def carried_skills(self, target: Any) -> tuple[Any, list[Any]]:
+        """The skill sets (``SkillSet``) ``target`` carries where its framework takes them
+        (``trellis.skills``: ``ReAct(skills=)``, ``deep_agent(skills=)``, ``skills.tools``,
+        ``skills.openai``, ``skills.claude``, ``kimi(skills=)``, ``skills.given``), its slot's
+        first, and ``target`` as the harness runs it: without what only carried them (an
+        ``Agent``'s skill tools, which the harness gives each run as its own)."""
+        ...
+
     def give_skills(self, target: Any, given: Any) -> Any | None:
-        """``target`` with ``given`` (a ``SkillSet``, given once: ``h.wrap(skills=)``) in its
-        framework's own skills slot, filled with each run's pinned skills — ``target`` as it
+        """``target`` with ``given`` (a ``SkillSet``, the one it carries: ``carried_skills``) in
+        its framework's own skills slot, filled with each run's pinned skills — ``target`` as it
         is where a slot of its own holds skills already — or ``None`` where the framework has
         no slot the harness fills: its runs get ``list_skills`` and ``load_skill`` and are
         told the listing (``skills.give``)."""
@@ -387,13 +405,6 @@ class Adapter(Protocol):
     def code(self, target: Any, options: Mapping[str, Any]) -> Code:
         """What runs code in ``target`` run with ``options`` (:data:`Code`): the harness gives
         an agent with none its own code tool (``sandbox.code_for``)."""
-        ...
-
-    def boxed(self, target: Any) -> bool:
-        """Whether ``target``'s own shell runs in a sandbox of the harness's (``sandbox()``
-        given as the framework takes one: a Deep Agents backend, ``ReAct(backend=sandbox())``),
-        which holds what the harness writes there for its commands (the skills the run read:
-        ``sandbox.holds_skills``)."""
         ...
 
     def give_shell(self, target: Any, shell: Callable[[], Any], says: str) -> bool | None:

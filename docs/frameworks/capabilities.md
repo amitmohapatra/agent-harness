@@ -97,14 +97,18 @@ Columns: **Claude** (Agent SDK with Claude Code), **Kimi** (Kimi Code over ACP),
   dozen rows by hand gets it wrong (the measured cases are in `results.TABLE_ROWS`). No
   framework has this; Claude, Kimi and Deep Agents can compute with their shell, but none
   offers a query. Ours stays everywhere.
-* **Skills.** Your source (a folder, Bifrost's repository, Langfuse) fills each framework's own
-  place: Claude's plugin, Kimi's skills folder, a `SandboxAgent`'s `Skills` capability, Deep
-  Agents' skills middleware (`ReAct(skills=src)`, `create_deep_agent(**deep_agent(...))`).
-  A plain OpenAI `Agent` and `create_agent` have no skills mechanism. Today they get
+* **Skills.** Your source (a folder, Bifrost's repository, Langfuse) is given where each
+  framework takes it ([skills.md](../skills.md#give-them-to-the-agent)) and fills its own
+  place: Claude's plugin (`skills.claude(src)`), Kimi's skills folder (`kimi(skills=src)`), a
+  `SandboxAgent`'s `Skills` capability (`skills.openai(src)`), Deep Agents' skills middleware
+  (`create_deep_agent(**deep_agent(..., skills=src))`). `Harness(skills=)` and
+  `h.wrap(skills=)` are removed. `ReAct(skills=)`, a plain OpenAI `Agent`
+  (`skills.function_tools(src)`) and `create_agent` (`middleware(skills=src)`) have no skills
+  mechanism of their own. Today they get
   `list_skills` and `load_skill` and the skills listed in the per-turn note beside every
   question, seen to pull ordinary questions toward skills (not yet measured). **Planned:** the skills listed once
   in the agent's instructions (never stored) and one tool that reads a skill; `ReAct` on Deep
-  Agents' skills middleware; `Harness(skills=)` and `h.wrap(skills=)` removed. A graph you
+  Agents' skills middleware. A graph you
   build calls `await src.instructions()` in its model node. Deep Agents' own listing ends
   "When in doubt, check if a skill exists for the task!": on `ReAct` (ours) its text can be
   replaced through Deep Agents' own `SkillsMiddleware(system_prompt=...)` if ordinary questions

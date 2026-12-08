@@ -1,6 +1,7 @@
-"""Skills from where a team keeps them (``trellis.skills``), given once to the harness: a folder
-of ``SKILL.md`` skills on this machine combined with a store of the team's own — a user's
-version of a skill wins over the tenant's — read by ``ReAct`` and by a plain function through
+"""Skills from where a team keeps them (``trellis.skills``), given to each agent where its
+framework takes them: a folder of ``SKILL.md`` skills on this machine combined with a store of
+the team's own — a user's version of a skill wins over the tenant's — read by ``ReAct``
+(``ReAct(skills=)``) and by a plain function (``@skills.given``) through
 ``list_skills``/``load_skill``, each run told the skills of its scope.
 
 Each run uses the skills of its own tenant, user and agent, at the versions it saw first (kept
@@ -62,11 +63,12 @@ async def main() -> None:
             "Name the columns instead of SELECT *.",
         ]
     )
-    async with Harness(skills=src) as h:
-        reviewer = h.wrap(ReAct("You review SQL.", model), id="reviewer")
+    async with Harness() as h:
+        reviewer = h.wrap(ReAct("You review SQL.", model, skills=src), id="reviewer")
         result = await reviewer.run("Review: SELECT * FROM orders", user="ada")
         print("ReAct:", result.answer)
 
+        @skills.given(src)
         async def writer(input: str, agent: Runtime) -> str:
             print(await agent.tools.call("list_skills"))
             return str(await agent.tools.call("load_skill", name="tone"))

@@ -69,6 +69,7 @@ from trellis.harness import chats, conversation
 from trellis.harness.adapters import claude as claude_adapter
 from trellis.harness.sandbox import DELIVERS_HERE
 from trellis.harness.tools.convert import SERVER
+from trellis.skills import claude as skills_plugin
 
 pytestmark = [needs_claude_cli, pytest.mark.host_execution]
 
@@ -575,8 +576,9 @@ async def test_options_that_name_claudes_skills_list_and_load_the_runs_too(
         target = ClaudeAgentOptions(
             model=MODEL, system_prompt=SYSTEM, tools=["Skill"], max_turns=4, cwd=cwd,
             env=endpoint.env(tmp_path / "config"), skills=named, cli_path=CLAUDE_BIN,
+            plugins=[skills_plugin(skill_store())],
         )  # fmt: skip
-        done = await harness.wrap(target, id="named", skills=skill_store()).run("go", user="ada")
+        done = await harness.wrap(target, id="named").run("go", user="ada")
         assert done.status is RunStatus.SUCCESS, done.error
         listed = listed_skills(endpoint.requests[0])
         assert "trellis:sql-review" in listed and "trellis:gone" not in listed, listed
@@ -614,7 +616,8 @@ async def test_a_deny_rule_of_the_projects_local_settings_holds_once_the_run_has
                         async for _ in client.receive_response():
                             pass
                 else:
-                    agent = harness.wrap(target, id="local", skills=skill_store())
+                    given = [skills_plugin(skill_store())]  # the run's skills, Claude's way
+                    agent = harness.wrap(dataclasses.replace(target, plugins=given), id="local")
                     done = await agent.run("hello", user="ada")
                     assert done.status is RunStatus.SUCCESS, done.error
                 tools = endpoint.requests[0].get("tools") or []

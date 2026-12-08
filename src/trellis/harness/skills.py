@@ -1,14 +1,18 @@
 """Skills from the stores teams keep them in — edited at any time, per tenant, workspace, user
-and agent — given once, for every agent of a harness or for one:
+and agent — given to an agent where its framework takes them (``trellis.skills``):
 
-    src = skills.combine(skills.directory("skills"), my_store)   # trellis.skills
-    h = Harness(skills=src)                                      # every agent it wraps
-    h.wrap(agent, id="writer", skills=team_src)                  # this agent: another set
+    src = skills.combine(skills.directory("skills"), my_store)
+    ReAct("...", model, skills=src)                          # create_agent: middleware(skills=src)
+    create_deep_agent(model, **deep_agent(sandbox(), skills=src))
+    ClaudeAgentOptions(plugins=[skills.claude(src)])         # kimi(..., skills=src)
+    SandboxAgent(..., capabilities=[*Capabilities.default(), skills.openai(src)])
+    Agent(..., tools=[*skills.function_tools(src)])          # a graph bound by hand: skills.tools
 
-Each run of an agent gets them where its framework reads skills (:func:`give`): Claude's
-plugin, Kimi's skills folder, an OpenAI ``SandboxAgent``'s ``Skills`` capability, filled by the
-harness; anywhere else :data:`LIST_SKILLS` and :data:`LOAD_SKILL` and the listing with its
-context (:func:`told`).
+The harness finds them when it wraps the agent (``Adapter.carried_skills``) and each run gets
+them where its framework reads skills (:func:`give`): Claude's plugin, Kimi's skills folder, an
+OpenAI ``SandboxAgent``'s ``Skills`` capability, a Deep Agent's route, filled by the harness;
+anywhere else :data:`LIST_SKILLS` and :data:`LOAD_SKILL` and the listing with its context
+(:func:`told`).
 
 A source (:class:`SkillSource`, a customer's store implements it) answers three questions for a
 :class:`Scope`: ``list`` — the skills it has there (:class:`SkillInfo`: name, description,
@@ -66,7 +70,6 @@ from trellis.contracts import ConfigurationError, ToolError, ToolSpec, stable_id
 from trellis.harness import telemetry
 from trellis.harness.bounded import LRU
 from trellis.harness.journal import content_key
-from trellis.harness.removed import removed as refused  # skills.removed: a run's folders
 from trellis.harness.repository import (
     BIFROST,
     RETRY_SECONDS,
@@ -144,21 +147,32 @@ REST: Final = (
 )
 #: Why a graph whose tools are fixed, bound without the skill tools, takes no skills.
 UNBOUND: Final = (
-    f"its tools are fixed when it is built and none is {LOAD_SKILL} or {LIST_SKILLS}: give "
-    "the skills on the harness (Harness(skills=...)) and bind h.harness_tools() into the graph, "
-    "or build a Deep Agent with deep_agent() (Deep Agents' own skills)"
+    f"its tools are fixed when it is built and none is {LOAD_SKILL} or {LIST_SKILLS}: bind "
+    "skills.tools(src) into the graph, or build a Deep Agent with "
+    "create_deep_agent(model, **deep_agent(skills=src)) (Deep Agents' own skills)"
 )
 #: Why a Deep Agent whose skills middleware reads skills of its own only takes none of the
 #: run's (:class:`SlotOfItsOwn`): how to build it so it reads both.
 SLOT_OF_ITS_OWN: Final = (
     "its Deep Agents skills middleware reads skills of its own, never the run's: build it with "
-    "create_deep_agent(model, **deep_agent()), or keep your own skill paths beside the run's "
-    "with given = deep_agent(your_backend) and create_deep_agent(model, "
+    "create_deep_agent(model, **deep_agent(skills=src)), or keep your own skill paths beside "
+    "the run's with given = deep_agent(your_backend, skills=src) and create_deep_agent(model, "
     "backend=given['backend'], skills=[*given['skills'], '/your/skills/'])"
 )
-#: What a framework's removed ``skills=`` says to do instead (``removed``).
+#: What the harness's removed ``skills=`` (``Harness``, ``h.wrap``) says to do instead
+#: (``removed``): the skills are given where the agent's framework takes them.
 SKILLS_GIVEN: Final = (
-    "give the skills on the harness: Harness(skills=...), or h.wrap(..., skills=...) for one agent"
+    "give the skills where the agent's framework takes them (docs/skills.md): "
+    "ReAct(..., skills=src); create_agent(..., middleware=middleware(skills=src)); "
+    "create_deep_agent(model, **deep_agent(backend, skills=src)); a graph that binds its tools: "
+    "tools=[..., *skills.tools(src)]; an OpenAI Agent: tools=[..., *skills.function_tools(src)]; "
+    "a SandboxAgent: capabilities=[..., skills.openai(src)]; "
+    "ClaudeAgentOptions(plugins=[..., skills.claude(src)]); kimi(..., skills=src); "
+    "a function: @skills.given(src)"
+)
+#: Why one agent cannot take two sets of skills.
+TWO_SETS: Final = (
+    "it is given two different sets of skills: give one (skills.combine(...) makes one of several)"
 )
 #: What a skill tool says in a run given no skills (``h.harness_tools()`` bound to a graph).
 NO_SKILLS: Final = "this run has no skills"
@@ -735,65 +749,103 @@ def given_set(given: Any) -> SkillSet | None:
     return found
 
 
-def give(agent: Any, given: Any) -> None:
-    """The skills given once for ``agent`` (``h.wrap(skills=)``, else ``Harness(skills=)``),
-    where its framework reads them: its own skills slot where the harness fills one
+#: The attribute what carries an agent's skills to the harness keeps them in: the harness's
+#: middleware (``ReAct(skills=)``, ``middleware(skills=)``), a Deep Agent's skills route
+#: (``deep_agent(skills=)``), a function (``trellis.skills.given``).
+CARRIED: Final = "trellis_skills"
+
+
+def carried(value: Any) -> SkillSet | None:
+    """The skills ``value`` carries (:data:`CARRIED`), else ``None``."""
+    found = getattr(value, CARRIED, None)
+    return found if isinstance(found, SkillSet) else None
+
+
+def carried_by_tool(run: Any) -> SkillSet | None:
+    """The skills the harness's skill tools behind ``run`` (a tool's function: :func:`_behind`)
+    carry (``trellis.skills.tools``, ``trellis.skills.function_tools``), else ``None``."""
+    behind = _behind(run)
+    return behind.carried if behind is not None else None
+
+
+def carried_by_route(tool: Any) -> SkillSet | None:
+    """The skills a Deep Agents file tool's :data:`SKILLS_ROOT` route carries
+    (``deep_agent(skills=)``: the backend of the middleware its code closes over), else
+    ``None``."""
+    for code in (getattr(tool, "coroutine", None), getattr(tool, "func", None)):
+        for held in _closed_over(code):
+            routes = getattr(getattr(held, "backend", None), "routes", None)
+            found = carried(routes.get(SKILLS_ROOT)) if isinstance(routes, dict) else None
+            if found is not None:
+                return found
+    return None
+
+
+def one(sets: Sequence[SkillSet]) -> SkillSet | None:
+    """The one set of skills an agent carries (the first, where it carries the same skills
+    twice: one object, which pins each run's versions); ``None`` for none. Two that hold
+    other sources are refused (:data:`TWO_SETS`)."""
+    if not sets:
+        return None
+    first = sets[0]
+    if any([*map(id, s.sources)] != [*map(id, first.sources)] for s in sets[1:]):
+        raise ConfigurationError(TWO_SETS)
+    return first
+
+
+def give(agent: Any) -> None:
+    """The skills ``agent`` carries where its framework takes them (``trellis.skills``:
+    ``ReAct(skills=)``, ``deep_agent(skills=)``, ``skills.tools``, ``skills.openai``,
+    ``skills.claude``, ``kimi(skills=)``, ``skills.given``; ``Adapter.carried_skills`` finds
+    them), given once: in its framework's own skills slot where the harness fills one
     (``Adapter.give_skills``: Claude's plugin, Kimi's skills folder, an OpenAI
-    ``SandboxAgent``'s ``Skills``), else :data:`LIST_SKILLS` and :data:`LOAD_SKILL` among its
-    tools and the listing with each run's context (:func:`told`).
+    ``SandboxAgent``'s ``Skills``, a Deep Agent's route), else :data:`LIST_SKILLS` and
+    :data:`LOAD_SKILL` among its tools and the listing with each run's context (:func:`told`).
 
     A slot that cannot take the run's skills — one holding skills of its own only
-    (:class:`SlotOfItsOwn`), one the options turn off (:class:`SlotClosed`) — is refused given
-    on ``h.wrap``; given the harness's, the agent runs without them (logged): never the skill
-    tools instead, which would tell the listing beside each question of an agent whose own
-    slot is where it belongs.
-
-    A graph whose tools are fixed when it is built has them only where it binds them
-    (``h.harness_tools()`` of a harness given skills): one that binds neither, given skills on
-    ``h.wrap``, is refused (:data:`UNBOUND`) — its model would be told to call a tool it does
-    not have; given the harness's, it has none and is told none (logged)."""
-    found = agent.skills = given_set(given) or agent.harness.skills
+    (:class:`SlotOfItsOwn`), one the options turn off (:class:`SlotClosed`) — is refused: never
+    the skill tools instead, which would tell the listing beside each question of an agent
+    whose own slot is where it belongs. So is a graph whose tools are fixed when it is built
+    that binds neither skill tool (:data:`UNBOUND`): its model would be told to call a tool it
+    does not have."""
+    target, sets = agent.adapter.carried_skills(agent.target)
+    try:
+        found = agent.skills = one(sets)
+    except ConfigurationError as exc:
+        raise ConfigurationError(f"{agent.id}: {exc}") from None
+    agent.target = target
     if found is None:
         return
     try:
         slotted = agent.adapter.give_skills(agent.target, found)
-    except (SlotOfItsOwn, SlotClosed) as exc:  # asked on h.wrap: refused; the harness's: said
-        if given is not None:
-            raise ConfigurationError(f"{agent.id}: {exc}") from None
-        then = "it runs with its own skills" if isinstance(exc, SlotOfItsOwn) else "no skills"
-        log.warning("%s: %s; %s", agent.id, exc, then)
-        agent.skills = None
-        return
+    except (SlotOfItsOwn, SlotClosed) as exc:
+        raise ConfigurationError(f"{agent.id}: {exc}") from None
     if slotted is not None:
         agent.target = slotted
         return
     if agent.adapter.fixed_tools and not agent.adapter.binds(agent.target, SKILL_TOOLS):
-        if given is not None:
-            raise ConfigurationError(f"{agent.id}: {UNBOUND}")
-        log.warning("%s: %s; it is given no skills", agent.id, UNBOUND)
-        agent.skills = None
-        return
+        raise ConfigurationError(f"{agent.id}: {UNBOUND}")
     agent.sources.append(SkillTools())
 
 
-@refused(
-    skills="the skills come from the harness (Harness(skills=...), h.wrap(..., skills=...)); "
-    "deep_agent(backend) only adds the route Deep Agents reads them through"
-)
-def deep_agent(backend: Any = None) -> dict[str, Any]:
-    """``create_deep_agent``'s arguments for a graph the harness gives skills to, through
-    Deep Agents' own skills mechanism: ``skills=[SKILLS_ROOT]`` and a ``CompositeBackend``
-    whose :data:`SKILLS_ROOT` route serves the calling run's skills (:func:`SkillsBackend`) and
-    whose default is ``backend`` — a Deep Agents backend, or ``sandbox()`` — else the graph's
-    state: ``create_deep_agent(model, **deep_agent(sandbox()))``. The skills themselves are
-    the harness's (``Harness(skills=)``, ``h.wrap(skills=)``); a run given none has an empty
-    route, which Deep Agents' own prompt says has no skills yet."""
+def deep_agent(backend: Any = None, *, skills: Any = None) -> dict[str, Any]:
+    """``create_deep_agent``'s arguments for a graph given ``skills`` (a skill source, or
+    several combined) through Deep Agents' own skills mechanism: ``skills=[SKILLS_ROOT]`` and a
+    ``CompositeBackend`` whose :data:`SKILLS_ROOT` route serves the calling run's skills,
+    pinned for it (:func:`SkillsBackend`), and whose default is ``backend`` — a Deep Agents
+    backend, or ``sandbox()`` — else the graph's state:
+    ``create_deep_agent(model, **deep_agent(sandbox(), skills=src))``. Given none, the route
+    is empty: Deep Agents' own prompt says it has no skills yet."""
     from deepagents.backends import CompositeBackend, StateBackend  # noqa: PLC0415 - extra
 
+    found = given_set(skills)
     if isinstance(backend, SandboxSource):
         backend = backend.deep_agent()["backend"]
     default = backend if backend is not None else StateBackend()
-    routes = {SKILLS_ROOT: SkillsBackend()}
+    route = SkillsBackend()
+    if found is not None:
+        setattr(route, CARRIED, found)
+    routes = {SKILLS_ROOT: route}
     return {"backend": CompositeBackend(default=default, routes=routes), "skills": [SKILLS_ROOT]}
 
 
@@ -940,7 +992,7 @@ _BACKEND: type | None = None
 
 
 def _of_run() -> SkillSet | None:
-    """The calling run's skills: its agent's (``Harness(skills=)``, ``h.wrap(skills=)``)."""
+    """The calling run's skills: its agent's (``deep_agent(skills=)``, :func:`give`)."""
     runtime = current()
     return runtime.agent.skills if runtime is not None else None
 
@@ -1161,13 +1213,21 @@ REFERENCE: Final[dict[str, Any]] = {FRESHNESS: STATIC}
 class SkillTools:
     """:data:`LIST_SKILLS` and :data:`LOAD_SKILL` as a tool source: ``skills``' (a run whose
     framework's slot lists only some, :func:`told`), else the calling run's (its agent's): the
-    tools a run with no skills slot is given, and those ``h.harness_tools()`` binds to a graph
-    before any run."""
+    tools a run with no skills slot is given, and those bound to a graph or an agent before any
+    run (``trellis.skills.tools``, ``trellis.skills.function_tools``), which carry the agent's
+    skills to the harness (``carried``) and read the run's."""
 
-    def __init__(self, skills: SkillSet | None = None) -> None:
+    def __init__(self, skills: SkillSet | None = None, *, carried: SkillSet | None = None) -> None:
         self.skills = skills
+        #: the skills of the agent these tools are bound to (:func:`tools`): how the harness
+        #: finds them when it wraps the agent (:func:`carried_by_tool`)
+        self.carried = carried
 
     async def resolve(self) -> list[Tool]:
+        return self.tools()
+
+    def tools(self) -> list[Tool]:
+        """The two tools."""
         listing = ToolSpec(
             name=LIST_SKILLS,
             description=(

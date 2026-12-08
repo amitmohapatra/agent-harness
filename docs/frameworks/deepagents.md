@@ -144,7 +144,7 @@ graph = create_deep_agent(
 )
 ```
 
-Built with `**deep_agent()`, give it the skills too (`"skills": deep_agent()["skills"]`), as
+Built with `**given` (`given = deep_agent(skills=src)`), give it the skills too (`"skills": given["skills"]`), as
 Deep Agents gives its default one the main agent's. `ReAct` gives its helper so
 ([react.md](react.md)).
 
@@ -158,15 +158,15 @@ A Deep Agent compiled without a `store` gets the memory service as its store, so
 | | Where |
 |---|---|
 | Sandbox | by default, with a backend that runs no command (its own default): Deep Agents' own `execute`, in the run's working folder on this machine — the harness gives the graph's files backend Deep Agents' own `CompositeBackend`, its files where they were ([sandbox.md](../sandbox.md#a-shell-by-default); none beside permissions over its files); `create_deep_agent(model, **sandbox().deep_agent())`: its `backend=`, the run's own sandbox (its file writes there the run's scratch, unasked); or a backend of Deep Agents' own (below) |
-| Skills | from `Harness(skills=)` / `h.wrap(skills=)`, through Deep Agents' own `SkillsMiddleware` when the graph is built with `create_deep_agent(model, **deep_agent())` (or `deep_agent(sandbox())`): a `/skills/` route of its backend serving the calling run's skills (every one listed, however many, as Deep Agents lists the skills it finds, each read with its own `read_file`: no cut, no ranking, no `list_skills`/`load_skill` beside it); built without it, the graph takes `list_skills`/`load_skill` from `h.harness_tools()` ([skills.md](../skills.md#what-each-framework-does-with-them)) |
+| Skills | through Deep Agents' own `SkillsMiddleware`: `create_deep_agent(model, **deep_agent(skills=src))` (or `deep_agent(sandbox(), skills=src)`) gives a `/skills/` route of its backend serving the calling run's skills (every one listed, however many, as Deep Agents lists the skills it finds, each read with its own `read_file`: no cut, no ranking, no `list_skills`/`load_skill` beside it); built without it, the graph takes `list_skills`/`load_skill`: `middleware(skills=src)`, or `tools=[..., *skills.tools(src)]` ([skills.md](../skills.md#what-each-framework-does-with-them)) |
 | Hooks | `h.wrap(hooks=[...])`: the run and tool hooks ([hooks.md](../hooks.md)); a model call is LangChain middleware: `create_deep_agent(..., middleware=[...])` |
 | Limits | `budget=Budget(...)` (`h.wrap` or `run`) is the one cross-engine cap: tokens, dollars and harness tool calls over the whole run, sub-agents included ([api.md](../api.md#budget)); its native turn limit is LangGraph's: `framework_options={"recursion_limit": n}` |
 
 ## Native or ours: skills, prompts, sandbox
 
 * **Skills:** Deep Agents' own `create_deep_agent(skills=[...])` over your own backend is yours;
-  skills kept in a store, given to the harness, go through the same middleware with
-  `deep_agent()` ([skills.md](../skills.md#what-each-framework-does-with-them)).
+  skills kept in a store go through the same middleware with `deep_agent(skills=src)`
+  ([skills.md](../skills.md#what-each-framework-does-with-them)).
 * **Prompts:** Deep Agents takes text: `system_prompt=(await h.prompt("triage")).text` for a
   stored prompt of the gateway ([prompts.md](../prompts.md#native-or-ours)).
 * **Sandbox:** prefer its own backend for `execute` (`BaseSandbox`, `LangSmithSandbox`),

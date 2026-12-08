@@ -38,6 +38,11 @@ class TrellisSkillSource(LazySkillSource):
     #: to name the agent)
     skills: SkillSet = Field(exclude=True)
 
+    @property
+    def trellis_skills(self) -> SkillSet:
+        """The set, as what carries an agent's skills keeps it (``skills.CARRIED``)."""
+        return self.skills
+
     async def prepare(self) -> None:
         """Pin the skills (the run's: its journal's on a resume) and choose those the slot lists
         (``SkillSet.in_slot``) before they are listed."""
@@ -88,6 +93,7 @@ class TrellisSkills(Skills):
 
 
 def capability(skills: SkillSet) -> TrellisSkills:
-    """``skills`` as the SDK's ``Skills`` capability, loaded lazily: what the harness adds to a
-    ``SandboxAgent`` given skills (``Adapter.give_skills``)."""
+    """``skills`` as the SDK's ``Skills`` capability, loaded lazily: a ``SandboxAgent``'s
+    (``skills.openai(src)``), what the harness adds to one carrying skills otherwise
+    (``Adapter.give_skills``)."""
     return TrellisSkills(lazy_from=TrellisSkillSource(skills=skills))

@@ -27,6 +27,7 @@ from trellis.harness.adapters.base import (
 )
 from trellis.harness.history import Said
 from trellis.harness.journal import Pending
+from trellis.harness.skills import carried
 
 
 class FunctionAdapter(Keeps):
@@ -55,6 +56,11 @@ class FunctionAdapter(Keeps):
 
     def own_tools(self, target: Any, sources: Sequence[Any]) -> bool:
         return not sources  # its code calls what it calls (``agent.tools.call``)
+
+    def carried_skills(self, target: Any) -> tuple[Any, list[Any]]:
+        """The skills the function is given (``@skills.given(src)``)."""
+        found = carried(target)
+        return target, [found] if found is not None else []
 
     def code(self, target: Any, options: Mapping[str, Any]) -> Code:
         return "none"  # ``agent.tools.call("sandbox_exec", ...)``: the harness's, by default

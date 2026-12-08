@@ -331,7 +331,7 @@ a2a(url)(message)`, as the run inside one.
 | | Where |
 |---|---|
 | Sandbox | by default: `sandbox_exec`, offered per call to a `create_agent` graph (with `middleware()` or without it) and among `h.harness_tools()` for one built by hand ([sandbox.md](../sandbox.md#a-shell-by-default); `without=["code"]` turns it off); a sandbox of yours: `sandbox().tools()`, from a node through the run: `await trellis.current().tools.use(box.tools())`, then `tools.call("sandbox_exec", command=...)` ([sandbox.md](../sandbox.md)); a `ReAct` or Deep Agent of yours takes it as its backend |
-| Skills | none of its own: from `Harness(skills=)` / `h.wrap(skills=)`, a `create_agent` or Deep Agents graph gets `list_skills` and `load_skill` per model call (with `middleware()`, or without it where it has a tool node), one built by hand binds them from `h.harness_tools()` (a graph with fixed tools that binds neither — built by hand, or a `create_agent` graph with no tool of its own — is refused at `h.wrap(skills=)`) ([skills.md](../skills.md#what-each-framework-does-with-them)) |
+| Skills | none of its own: a `create_agent` or Deep Agents graph built with `middleware(skills=src)` gets `list_skills` and `load_skill` per model call; one that binds its tools (built by hand, or without the harness's middleware) binds them, `tools=[*yours, *await h.harness_tools(), *skills.tools(src)]`; a graph that binds neither is told no skills ([skills.md](../skills.md#what-each-framework-does-with-them)) |
 | Hooks | `h.wrap(hooks=[...])`: the run and tool hooks ([hooks.md](../hooks.md)); a model call is LangChain middleware: `create_agent(..., middleware=[...])` |
 | Limits | `budget=Budget(...)` (`h.wrap` or `run`) is the one cross-engine cap: tokens, dollars and harness tool calls over the whole run, sub-agents included ([api.md](../api.md#budget)); its native turn limit is `framework_options={"recursion_limit": n}` |
 
@@ -340,8 +340,8 @@ a2a(url)(message)`, as the run inside one.
 A `StateGraph` of your own has no prompt store or sandbox: `await h.prompt(...)` reads the
 gateway's stored prompts; a `ReAct` takes the run's sandbox as its `backend=sandbox()`,
 and a graph of yours its tools, `sandbox().tools()`, which govern and journal every command
-([sandbox.md](../sandbox.md#native-sandboxes-theirs-or-ours)). Skills come from the harness
-([skills.md](../skills.md#what-each-framework-does-with-them)).
+([sandbox.md](../sandbox.md#native-sandboxes-theirs-or-ours)). Skills are given where the graph
+takes them: `middleware(skills=src)`, or `skills.tools(src)` among its tools ([skills.md](../skills.md#what-each-framework-does-with-them)).
 
 ## Conversations
 

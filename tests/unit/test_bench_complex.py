@@ -1714,9 +1714,10 @@ async def test_the_skilled_deep_agents_helper_reads_the_skills_one_way_only() ->
             "done",
         ]
     )
-    graph, _ = cx.target_of(model, "thread", None, 4, adapter="deepagents", skilled=True)
+    given = combine(store)
+    graph, _ = cx.target_of(model, "thread", None, 4, adapter="deepagents", skills=given)
     async with Harness(config=Settings()) as h:
-        agent = h.wrap(graph, id="deep", skills=combine(store))
+        agent = h.wrap(graph, id="deep")
         done = await agent.run("review my SQL", user="u", thread="t")
     assert done.answer == "done", done.error
     assert "Reviews SQL." in str(model.seen[1][0].content)  # Deep Agents' listing, the helper's

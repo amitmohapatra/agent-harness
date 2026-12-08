@@ -18,8 +18,10 @@ at ``LLM_BASE_URL`` — by each framework's own means:
 * the **Claude Agent SDK** runs the real Claude Code CLI (``claude_cli_env``) and **Kimi Code**
   the real ``kimi acp``, each in a folder of the test's own.
 
-Skills go where each engine reads them (``docs/skills.md``): its own slot, else the harness's
-two tools. What a test asserts is what a model cannot fake: its tools' own ledger, the calls
+Skills go where each engine takes them (``docs/skills.md``): ``ReAct(skills=)``,
+``middleware(skills=)``, the skill tools a graph binds (``skills.tools``), an ``Agent``'s
+``skills.function_tools``, Claude's ``skills.claude`` plugin, ``kimi(skills=)``, a function's
+``@skills.given``. What a test asserts is what a model cannot fake: its tools' own ledger, the calls
 the harness ran (:class:`Seen`), and figures computed from seeded data (:func:`says`)."""
 
 from __future__ import annotations
@@ -54,6 +56,7 @@ from tests.live.proof import RUN_SECONDS
 from tests.support.arm import arm, native_tools
 from tests.support.kimi import needs_kimi
 from trellis import Agent, Harness, Hooks, ReAct, Result, Runtime, kimi, middleware
+from trellis import skills as sk
 from trellis.contracts import ToolCall, ToolOutcome
 from trellis.harness.adapters.claude import PLAN_TOOL, SKILLS_SLOT
 from trellis.harness.gateways import routed_chat_model
@@ -88,16 +91,18 @@ class Kit:
     plan: bool = False
     system: str = SYSTEM
 
-    def sources(self, *, slot: bool, shell: bool = False) -> list[Any]:
-        """The tool sources of an engine: the kit's, the two skill tools where the engine has
-        no skills ``slot`` (the run's, as ``h.harness_tools()`` binds them), and the sandbox's
-        where it has no ``shell`` of its own."""
+    def sources(self, *, shell: bool = False) -> list[Any]:
+        """The tool sources of an engine: the kit's, and the sandbox's where it has no
+        ``shell`` of its own."""
         found = list(self.tools)
-        if self.skills is not None and not slot:
-            found.append(SkillTools())
         if self.box is not None and not shell:
             found.append(self.box.tools())
         return found
+
+    def bound(self) -> list[Any]:
+        """The skill tools a graph that binds its tools is given (``skills.tools``): none
+        without skills."""
+        return sk.tools(self.skills) if self.skills is not None else []
 
 
 @dataclass
@@ -113,8 +118,11 @@ Build = Callable[[Harness, Kit, Path], Awaitable[Built]]
 
 
 async def _function(h: Harness, kit: Kit, tmp: Path) -> Built:
-    sources = kit.sources(slot=False)
-    native = {t.name: t for t in await native_tools(h, *sources, framework="langgraph")}
+    sources = kit.sources()
+    # its loop calls the skill tools the harness gives its runs (``@skills.given``) itself
+    readers = [SkillTools()] if kit.skills is not None else []
+    made = await native_tools(h, *sources, *readers, framework="langgraph")
+    native = {t.name: t for t in made}
 
     async def loop(input: str, agent: Runtime) -> str:
         """The team's own loop: the model asked, its calls run, until it answers."""
@@ -142,7 +150,7 @@ async def _function(h: Harness, kit: Kit, tmp: Path) -> Built:
                 )
         return ""
 
-    return Built(loop, sources)
+    return Built(loop if kit.skills is None else sk.given(kit.skills)(loop), sources)
 
 
 async def _react(h: Harness, kit: Kit, tmp: Path) -> Built:
@@ -152,17 +160,18 @@ async def _react(h: Harness, kit: Kit, tmp: Path) -> Built:
         backend=kit.box,
         max_steps=MAX_TURNS,
         middleware=[PlanMode()] if kit.plan else [],
+        skills=kit.skills,
     )
     plan = {"configurable": {"plan_mode": True}} if kit.plan else {}
-    return Built(target, kit.sources(slot=False, shell=True), plan)
+    return Built(target, kit.sources(shell=True), plan)
 
 
 async def _langgraph(h: Harness, kit: Kit, tmp: Path) -> Built:
-    sources = kit.sources(slot=False)
+    sources = kit.sources()
     tools = await native_tools(h, *sources, framework="langgraph")
     graph = create_agent(
         routed_chat_model(MODEL),
-        tools=tools,
+        tools=[*tools, *kit.bound()],
         system_prompt=kit.system,
         checkpointer=RunCheckpointer(),
     )
@@ -173,17 +182,17 @@ async def _middleware(h: Harness, kit: Kit, tmp: Path) -> Built:
     graph = create_agent(
         routed_chat_model(MODEL),
         system_prompt=kit.system,
-        middleware=middleware(max_steps=MAX_TURNS),
+        middleware=middleware(max_steps=MAX_TURNS, skills=kit.skills),
         checkpointer=RunCheckpointer(),
     )
-    return Built(graph, kit.sources(slot=False))
+    return Built(graph, kit.sources())
 
 
 async def _deepagents(h: Harness, kit: Kit, tmp: Path) -> Built:
-    sources = kit.sources(slot=False, shell=True)
+    sources = kit.sources(shell=True)
     graph = create_deep_agent(
         model=routed_chat_model(MODEL),
-        tools=await native_tools(h, *sources, framework="deepagents"),
+        tools=[*await native_tools(h, *sources, framework="deepagents"), *kit.bound()],
         system_prompt=kit.system,
         checkpointer=RunCheckpointer(),
         **(kit.box.deep_agent() if kit.box is not None else {}),
@@ -199,8 +208,9 @@ async def _openai_agents(h: Harness, kit: Kit, tmp: Path) -> Built:
         timeout=RUN_SECONDS,
     )
     model = OpenAIChatCompletionsModel(model=MODEL, openai_client=client)
-    agent = OpenAIAgent(name="operations", instructions=kit.system, model=model)
-    return Built(agent, kit.sources(slot=False), {"max_turns": MAX_TURNS})
+    given = sk.function_tools(kit.skills) if kit.skills is not None else []
+    agent = OpenAIAgent(name="operations", instructions=kit.system, model=model, tools=given)
+    return Built(agent, kit.sources(), {"max_turns": MAX_TURNS})
 
 
 async def _claude(h: Harness, kit: Kit, tmp: Path) -> Built:
@@ -218,9 +228,10 @@ async def _claude(h: Harness, kit: Kit, tmp: Path) -> Built:
         max_turns=MAX_TURNS,
         cwd=home,
         env=claude_cli_env(),
+        plugins=[sk.claude(kit.skills)] if kit.skills is not None else [],
         **planning,
     )
-    return Built(options, kit.sources(slot=True))
+    return Built(options, kit.sources())
 
 
 async def _kimi(h: Harness, kit: Kit, tmp: Path) -> Built:
@@ -239,7 +250,8 @@ async def _kimi(h: Harness, kit: Kit, tmp: Path) -> Built:
         }
     # plan mode: Kimi Code's own (its plan presented for review, a question with its options)
     planning: dict[str, Any] = {"mode": "plan"} if kit.plan else {}
-    return Built(kimi(model=MODEL, cwd=str(work), env=env, **planning), kit.sources(slot=True))
+    target = kimi(model=MODEL, cwd=str(work), env=env, skills=kit.skills, **planning)
+    return Built(target, kit.sources())
 
 
 BUILDS: Final[dict[str, Build]] = {
@@ -353,7 +365,6 @@ async def made(
         hooks=[seen],
         run_timeout=RUN_SECONDS,
         without=without,
-        skills=kit.skills,
     )
     return Made(arm(wrapped, built.sources), seen, built.options)
 

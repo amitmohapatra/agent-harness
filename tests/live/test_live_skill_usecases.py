@@ -36,9 +36,9 @@ from tests.support.chat_model import ScriptedChatModel
 from tests.support.openai_model import Items, ScriptedModel
 from tests.support.skill_files import told
 from tests.support.usecase_skills import MODULES, SKILLS, checked, given, usecase_folder
-from trellis import Harness, ReAct, Settings, sandbox
+from trellis import Harness, ReAct, Settings, deep_agent, sandbox
+from trellis import skills as sk
 from trellis.harness import sandbox as sandbox_module
-from trellis.harness import skills as sk
 from trellis.harness.agui.sse import decode
 from trellis.harness.sandbox.local import LocalFolders
 
@@ -274,9 +274,12 @@ async def test_react_does_the_data_work_its_skills_describe(
     model = PlannedChat(turns=[], plan=plan)
     async with harness(tmp_path) as h:
         target = ReAct(
-            "Do the data work the skills describe.", model, **({"backend": box} if box else {})
+            "Do the data work the skills describe.",
+            model,
+            skills=sk.directory(usecase_folder(tmp_path)),
+            **({"backend": box} if box else {}),
         )
-        agent = h.wrap(target, id=f"react-{where}", skills=sk.directory(usecase_folder(tmp_path)))
+        agent = h.wrap(target, id=f"react-{where}")
         chat = await chatted(agent, plan, lambda: chat_said(model))
     judged(chat)
 
@@ -296,8 +299,8 @@ async def test_a_deep_agent_does_the_data_work_its_skills_describe(
     )
     model = PlannedChat(turns=[], plan=plan)
     async with harness(tmp_path) as h:
-        graph = create_deep_agent(model=model, **sk.deep_agent(box))
-        agent = h.wrap(graph, id=f"deep-{where}", skills=sk.directory(usecase_folder(tmp_path)))
+        given = deep_agent(box, skills=sk.directory(usecase_folder(tmp_path)))
+        agent = h.wrap(create_deep_agent(model=model, **given), id=f"deep-{where}")
         chat = await chatted(agent, plan, lambda: chat_said(model))
     judged(chat)
 
@@ -347,9 +350,12 @@ async def test_an_openai_agent_does_the_data_work_in_the_harnesss_shell(
     model = PlannedModel(plan)
     async with harness(tmp_path) as h:
         target = Agent(
-            name="analyst", instructions="Do the data work the skills describe.", model=model
+            name="analyst",
+            instructions="Do the data work the skills describe.",
+            model=model,
+            tools=sk.function_tools(sk.directory(usecase_folder(tmp_path))),
         )
-        agent = h.wrap(target, id="openai-shell", skills=sk.directory(usecase_folder(tmp_path)))
+        agent = h.wrap(target, id="openai-shell")
         chat = await chatted(agent, plan, lambda: openai_said(model))
     judged(chat)
 
@@ -379,14 +385,11 @@ async def test_an_openai_sandbox_agent_does_the_data_work_in_its_own_sandbox(
     config = RunConfig(sandbox=SandboxRunConfig(client=UnixLocalSandboxClient()))
     target = SandboxAgent(
         name="box", instructions="Do the data work the skills describe.", model=model,
-        capabilities=[Shell()],
+        capabilities=[Shell(), sk.openai(sk.directory(usecase_folder(tmp_path)))],
     )  # fmt: skip
     # the SDK's own tools say nothing of what they do: the deployment's catalog does
     async with declaring(harness(tmp_path), load_skill="read", exec_command="read") as h:
-        agent = h.wrap(
-            target, id="oa-box", framework_options={"run_config": config},
-            skills=sk.directory(usecase_folder(tmp_path)),
-        )  # fmt: skip
+        agent = h.wrap(target, id="oa-box", framework_options={"run_config": config})
         chat = await chatted(agent, plan, lambda: openai_said(model))
     judged(chat)
 
@@ -421,11 +424,10 @@ async def test_kimi_does_the_data_work_its_skills_describe(
         return plan.next("\n".join(text_of(m.get("content")) for m in messages))
 
     async with PlannedEndpoint(turns=turns).serving() as endpoint:
-        target = kimi_target(endpoint, tmp_path, **({"sandbox": box} if box else {}))
+        skills = sk.directory(usecase_folder(tmp_path))
+        target = kimi_target(endpoint, tmp_path, skills=skills, **({"sandbox": box} if box else {}))
         async with harness(tmp_path) as h:
-            agent = h.wrap(
-                target, id=f"kimi-{where}", skills=sk.directory(usecase_folder(tmp_path))
-            )
+            agent = h.wrap(target, id=f"kimi-{where}")
             chat = await chatted(agent, plan, lambda: "\n".join(said))
         await detached()
     judged(chat)
@@ -472,10 +474,9 @@ async def test_claude_code_does_the_data_work_its_skills_describe(
         target = ClaudeAgentOptions(
             model=MODEL, system_prompt="Do the data work the skills describe.", max_turns=20,
             cwd=cwd, env=endpoint.env(tmp_path / "config"), cli_path=CLAUDE_BIN,
+            plugins=[sk.claude(sk.directory(usecase_folder(tmp_path)))],
         )  # fmt: skip
         async with harness(tmp_path) as h:
-            agent = h.wrap(
-                target, id="claude-skills", skills=sk.directory(usecase_folder(tmp_path))
-            )
+            agent = h.wrap(target, id="claude-skills")
             chat = await chatted(agent, plan, lambda: "\n".join(said))
     judged(chat)

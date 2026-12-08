@@ -25,6 +25,7 @@ from tests.support.memory import FakeMemoryService
 from tests.support.openai_model import ScriptedModel
 from tests.support.skills import SkillStore
 from trellis import Harness, ReAct, Settings, middleware, tool
+from trellis import skills as sk
 from trellis.contracts import RunStatus
 from trellis.harness.history import ASKED_WITH, NOTED_WITH
 from trellis.harness.middleware import ModelHooks
@@ -39,14 +40,17 @@ SKILLS = {
 }
 HEADING = NOTE.splitlines()[0]  # "## Skills"
 
-#: each agent the harness tells its skills where it moves the context into the question
-BUILDS: dict[str, Callable[[ScriptedChatModel, list[Any]], Any]] = {
-    "react": lambda model, tools: ReAct(INSTRUCTIONS, model, tools=tools),
-    "react-deep": lambda model, tools: ReAct(
-        INSTRUCTIONS, model, tools=tools, backend=default_files()
+#: each agent the harness tells its skills where it moves the context into the question,
+#: given ``skills`` where it takes them
+BUILDS: dict[str, Callable[..., Any]] = {
+    "react": lambda model, tools, skills=None: ReAct(
+        INSTRUCTIONS, model, tools=tools, skills=skills
     ),
-    "create_agent": lambda model, tools: create_agent(
-        model, tools=tools, system_prompt=INSTRUCTIONS, middleware=middleware()
+    "react-deep": lambda model, tools, skills=None: ReAct(
+        INSTRUCTIONS, model, tools=tools, backend=default_files(), skills=skills
+    ),
+    "create_agent": lambda model, tools, skills=None: create_agent(
+        model, tools=tools, system_prompt=INSTRUCTIONS, middleware=middleware(skills=skills)
     ),
 }
 
@@ -93,8 +97,8 @@ async def test_a_plain_question_is_asked_as_it_is_and_the_skills_are_in_the_inst
     build: str,
 ) -> None:
     model = ScriptedChatModel(turns=["Paris.", "Berlin."])
-    async with Harness(config=Settings(), skills=combine(store_of(SKILLS))) as h:
-        agent = h.wrap(BUILDS[build](model, []), id=build)
+    async with Harness(config=Settings()) as h:
+        agent = h.wrap(BUILDS[build](model, [], combine(store_of(SKILLS))), id=build)
         first = await agent.run("What is the capital of France?", user="ada", thread="t")
         second = await agent.run("And of Germany?", user="ada", thread="t")
     assert first.status is RunStatus.SUCCESS and second.status is RunStatus.SUCCESS, first.error
@@ -117,10 +121,10 @@ async def test_a_graph_given_model_hooks_alone_is_told_the_listing_once() -> Non
     # its own middleware places the listing, and the harness's narrowing copy of the graph
     # (``middleware._narrow``, innermost) places it again on the same request: said once
     model = ScriptedChatModel(turns=["Paris."])
-    async with Harness(config=Settings(), skills=combine(store_of(SKILLS))) as h:
+    async with Harness(config=Settings()) as h:
         graph = create_agent(
             model,
-            tools=await h.harness_tools(),
+            tools=[*await h.harness_tools(), *sk.tools(combine(store_of(SKILLS)))],
             system_prompt=INSTRUCTIONS,
             middleware=[ModelHooks()],
         )
@@ -152,8 +156,8 @@ async def test_memorys_context_stays_with_the_question_and_the_skills_go_to_the_
     service = FakeMemoryService()
     model = ScriptedChatModel(turns=["Email."])
     skills = combine(store_of(SKILLS, tenant=str(service.tenant)))  # the tenant its key names
-    async with Harness(config=Settings(), memory=service.client(), skills=skills) as h:
-        agent = h.wrap(BUILDS[build](model, []), id="remembers")
+    async with Harness(config=Settings(), memory=service.client()) as h:
+        agent = h.wrap(BUILDS[build](model, [], skills), id="remembers")
         done = await agent.run("How should I reach them?", user="ada")
     assert done.status is RunStatus.SUCCESS, done.error
     only_in_instructions(model.seen[0])
@@ -168,9 +172,10 @@ async def test_an_openai_agent_with_memory_is_told_its_skills_in_its_instruction
     before the question, the listing after the instructions and in no item of the input."""
     service = FakeMemoryService()
     model = ScriptedModel(["Email."])
-    agent = Agent(name="desk", instructions=INSTRUCTIONS, model=model)
     skills = combine(store_of(SKILLS, tenant=str(service.tenant)))
-    async with Harness(config=Settings(), memory=service.client(), skills=skills) as h:
+    given = sk.function_tools(skills)
+    agent = Agent(name="desk", instructions=INSTRUCTIONS, model=model, tools=given)
+    async with Harness(config=Settings(), memory=service.client()) as h:
         done = await h.wrap(agent, id="desk").run("How should I reach them?", user="ada")
     assert done.status is RunStatus.SUCCESS, done.error
     [system] = model.system
@@ -198,8 +203,8 @@ async def listings(build: str, crowd: dict[str, str]) -> list[str]:
     out = []
     for asked in ASKED:
         model = ScriptedChatModel(turns=["Done."])
-        async with Harness(config=Settings(), skills=combine(store_of(crowd))) as h:
-            agent = h.wrap(BUILDS[build](model, []), id=build)
+        async with Harness(config=Settings()) as h:
+            agent = h.wrap(BUILDS[build](model, [], combine(store_of(crowd))), id=build)
             await agent.run(asked, user="ada")
         call = model.seen[0]
         only_in_instructions(call)
@@ -249,8 +254,9 @@ async def test_a_resumed_run_is_told_its_skills_in_the_instructions_too() -> Non
         return f"published {text}"
 
     model = ScriptedChatModel(turns=[("publish", {"text": "x"}), "Published."])
-    async with Harness(config=Settings(), skills=combine(store_of(SKILLS))) as h:
-        agent = h.wrap(ReAct(INSTRUCTIONS, model, tools=[publish]), id="paused")
+    async with Harness(config=Settings()) as h:
+        skills = combine(store_of(SKILLS))
+        agent = h.wrap(ReAct(INSTRUCTIONS, model, tools=[publish], skills=skills), id="paused")
         paused = await agent.run("Publish x", user="ada")
         assert paused.status is RunStatus.PAUSED and paused.interrupt is not None, paused.error
         done = await agent.resume(paused.interrupt.interrupt_id, "approve", reviewer="lead")
@@ -273,8 +279,9 @@ async def test_a_plain_openai_agent_is_told_its_skills_in_its_instructions() -> 
     ``SandboxAgent`` gets the SDK's own ``Skills`` capability): after its instructions on every
     model call, as that capability lists them — never in the user's turn with the question."""
     model = ScriptedModel(["Paris.", "Berlin.", "Rome."])
-    agent = Agent(name="desk", instructions=INSTRUCTIONS, model=model)
-    async with Harness(config=Settings(), skills=combine(store_of(SKILLS))) as h:
+    given = sk.function_tools(combine(store_of(SKILLS)))
+    agent = Agent(name="desk", instructions=INSTRUCTIONS, model=model, tools=given)
+    async with Harness(config=Settings()) as h:
         wrapped = h.wrap(agent, id="desk")
         alone = await wrapped.run("What is the capital of France?", user="ada")
         await wrapped.run("What is the capital of Germany?", user="ada", thread="t")
@@ -298,8 +305,9 @@ async def test_an_openai_agent_with_a_session_of_its_own_is_told_its_skills_once
     the rest of the context after it; nothing of it in the session."""
     model = ScriptedModel(["Paris."])
     own = SQLiteSession("own", tmp_path / "s.db")
-    agent = Agent(name="desk", instructions=INSTRUCTIONS, model=model)
-    async with Harness(config=Settings(), skills=combine(store_of(SKILLS))) as h:
+    given = sk.function_tools(combine(store_of(SKILLS)))
+    agent = Agent(name="desk", instructions=INSTRUCTIONS, model=model, tools=given)
+    async with Harness(config=Settings()) as h:
         done = await h.wrap(agent, id="desk").run(
             "What is the capital of France?",
             user="ada",

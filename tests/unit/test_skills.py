@@ -411,9 +411,13 @@ async def test_a_skill_never_lists_a_file_out_of_its_folder_and_claudes_plugin_i
     other: Any = {"type": "local", "path": "/mine"}
     plugins, made = await module.for_run([other])
     assert plugins == [other] and made == []
-    filled = ClaudeAdapter().give_skills(ClaudeAgentOptions(plugins=[other]), src)
-    assert filled is not None and filled.skills == "all"
-    [kept, plugin] = filled.plugins
+    adapter = ClaudeAdapter()
+    target, [found] = adapter.carried_skills(
+        ClaudeAgentOptions(plugins=[other, skills.claude(src)])
+    )
+    filled = adapter.give_skills(target, found)
+    assert found is src and filled is not None and filled.skills == "all"
+    [kept, plugin] = filled.plugins  # the plugin given, where it was: no second one
     assert kept == other and plugin == {"type": "local", "path": ""} and plugin.skills is src
 
 
@@ -898,21 +902,23 @@ async def test_a_folder_is_read_again_only_when_something_in_it_changed(
     assert list(await src.pinned()) == ["terse", "tone"]
 
 
-def test_the_skills_arguments_of_a_framework_are_refused_by_name_saying_what_instead() -> None:
+def test_the_skills_argument_of_a_framework_carries_the_source_it_is_given() -> None:
+    """``ReAct(skills=)``, ``kimi(skills=)`` and ``deep_agent(skills=)`` each carry the one set
+    given, where the harness finds it when it wraps the agent; given none, none."""
     from tests.support.chat_model import ScriptedChatModel
     from trellis import ReAct, deep_agent, kimi
+    from trellis.harness.adapters.acp import ACPAdapter
+    from trellis.harness.adapters.langgraph import LangGraphAdapter
 
     src = combine(SkillStore())
-    with pytest.raises(
-        TypeError, match=r"ReAct\(skills=\) was removed: give the skills on the harness"
-    ):
-        ReAct("s", ScriptedChatModel(turns=[]), skills=src)  # type: ignore[call-arg]
-    with pytest.raises(
-        TypeError, match=r"kimi\(skills=\) was removed: give the skills on the harness"
-    ):
-        kimi(skills=src)  # type: ignore[call-arg]
-    with pytest.raises(TypeError, match=r"deep_agent\(skills=\) was removed: .*the harness"):
-        deep_agent(skills=src)  # type: ignore[call-arg]
+    graph = ReAct("s", ScriptedChatModel(turns=[]), skills=src)
+    assert LangGraphAdapter().carried_skills(graph) == (graph, [src])
+    agent = kimi(skills=src)
+    assert ACPAdapter().carried_skills(agent) == (agent, [src])
+    assert deep_agent(skills=src)["backend"].routes[module.SKILLS_ROOT].trellis_skills is src
+    plain = ReAct("s", ScriptedChatModel(turns=[]))
+    assert LangGraphAdapter().carried_skills(plain) == (plain, [])
+    assert kimi().skills is None
 
 
 async def test_a_query_for_a_set_of_skills_that_comes_while_a_left_ones_writing_runs_waits_for_it(

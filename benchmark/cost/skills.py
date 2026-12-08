@@ -5,12 +5,13 @@ nobody asked?
 Each case is one chat with the retail tools (``retail.py``), the asking set's write tools, two
 changes that need a person's approval (``issue_refund``, ``set_price``) and ``ask_user``, and a
 skill store of its own (``tests.support.skills``: every version kept, per tenant, user and
-agent, edited and deleted while runs go on) given once, on ``h.wrap(skills=)``, as
-docs/skills.md says: the harness puts them in the framework's own skills mechanism (a Deep
-Agent built with ``deep_agent()``, Claude's plugin, Kimi's skills folder) or gives the run
-``list_skills``/``load_skill`` (``ReAct``, ``create_agent``, a graph binding the harness's
-tools, a plain OpenAI ``Agent``). ``--crowd N`` adds N other teams' skills. Memory is off:
-nothing of memory reaches the model, and the skill store's tenant is the harness's local one.
+agent, edited and deleted while runs go on) given once, where the agent's framework takes
+them, as docs/skills.md says (``complex.target_of``): its own skills mechanism (a Deep Agent's
+``deep_agent(skills=)``, Claude's ``skills.claude`` plugin, ``kimi(skills=)``) or
+``list_skills``/``load_skill`` (``ReAct(skills=)``, ``middleware(skills=)``, a graph binding
+``skills.tools``, a plain OpenAI ``Agent``'s ``skills.function_tools``). ``--crowd N`` adds
+N other teams' skills. Memory is off: nothing of memory reaches the model, and the skill
+store's tenant is the harness's local one.
 Categories:
 
 * ``pick`` — the right skill among ten alike (three about stock, three about suppliers, two
@@ -1228,19 +1229,23 @@ async def run_case(
         # a case given no skill (``bare``) is given no crowd either: an agent with no skill
         for skill in (*case.skills, *(crowd(crowd_of) if case.skills else ())):
             shelf.add(skill)
-        source = skills.combine(shelf)
-        # a graph that binds its own tools has no slot: the two skill tools bound with the rest
-        # (the ones ``h.harness_tools()`` binds, reading the run's skills)
-        shelved = convert("langchain", await SkillTools().resolve()) if adapter == "graph" else []
+        given = skills.combine(shelf) if case.skills else None
+        # a graph that binds its own tools takes the skill tools among them (``skills.tools``,
+        # where ``complex`` builds it); given none (``bare``), the two unbound ones, reading
+        # the run's skills: none
+        shelved = (
+            convert("langchain", await SkillTools().resolve())
+            if adapter == "graph" and given is None
+            else []
+        )
         bound = [*shelved, *await cx.bound_of(h, adapter)]
         target, options = cx.target_of(
             model, "thread", None, max_steps, adapter=adapter, wire=wire, tools=TOOLS,
-            bound=bound or (), variant=variant, skilled=True,
+            bound=bound or (), variant=variant, skilled=True, skills=given,
         )  # fmt: skip
         seen = Seen()
         agent = h.wrap(target, id=agent_id, hooks=[seen], run_timeout=300,
-                       without=["tool_search"], skills=source if case.skills else None,
-                       **options)  # fmt: skip
+                       without=["tool_search"], **options)  # fmt: skip
         with runner.metered(meter, adapter=adapter):
             await _chatted(
                 agent, case, chat, shelf=shelf, seen=seen, users=users, tag=tag, adapter=adapter,

@@ -24,8 +24,8 @@ from tests.support.memory import MEMORY_TOOLS, FakeMemoryService
 from tests.support.skills import SkillStore
 from tests.unit.test_toolbox import Def
 from tests.unit.test_toolbox import Gateway as StubGateway
-from trellis import Harness, Hooks, Runtime, Settings, middleware
-from trellis.contracts import ConfigurationError, RunStatus
+from trellis import Harness, Hooks, ReAct, Runtime, Settings, middleware
+from trellis.contracts import RunStatus
 from trellis.harness.clients.bifrost import Gateway
 from trellis.harness.own_runs import LIST_RUNS
 from trellis.harness.schedules import SCHEDULE_TOOLS
@@ -218,18 +218,15 @@ def skills() -> SkillSet:
     return combine(store)
 
 
-async def test_skills_for_a_graph_with_no_tool_of_its_own_are_refused_or_told_none(
-    harness: Harness,
-) -> None:
-    """A graph with no tool node can run no tool call: skills given on ``h.wrap`` are refused
-    (its model would be told to call ``load_skill``), and skills given on the harness, for
-    every agent, are told it none."""
-    with pytest.raises(ConfigurationError, match=r"Harness\(skills=.*h\.harness_tools\(\)"):
-        harness.wrap(create_agent(ScriptedChatModel(turns=[]), tools=[]), id="p", skills=skills())
+async def test_a_graph_with_no_tool_of_its_own_is_told_no_skills(harness: Harness) -> None:
+    """A graph with no tool node can run no tool call and carries no skills (``skills.tools``
+    would give it a tool node, ``middleware(skills=)`` the run's tools per call): its model is
+    told none — the skills of another agent of the harness never reach it."""
+    given = harness.wrap(ReAct("s", ScriptedChatModel(turns=["ok"]), skills=skills()), id="r")
+    assert given.skills is not None
     model = ScriptedChatModel(turns=["ok"])
-    async with Harness(skills=skills()) as h:
-        agent = h.wrap(create_agent(model, tools=[]), id="plain")
-        assert (await agent.run("review my SQL", user="ada")).answer == "ok"
+    agent = harness.wrap(create_agent(model, tools=[]), id="plain")
+    assert (await agent.run("review my SQL", user="ada")).answer == "ok"
     assert agent.skills is None and "sql-review" not in str(model.seen[0])
 
 

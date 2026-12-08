@@ -76,7 +76,7 @@ from trellis.harness.conversation import Mode
 from trellis.harness.gateways import routed_chat_model
 from trellis.harness.prompts import Stored
 from trellis.harness.removed import removed
-from trellis.harness.skills import SKILLS_GIVEN
+from trellis.harness.skills import SkillSet, given_set
 
 log = logging.getLogger("trellis.models")
 
@@ -138,6 +138,7 @@ def middleware(
     call_timeout: float | None = None,
     context_window: int | None = None,
     system_prompt: Stored | None = None,
+    skills: Any = None,
 ) -> list[Any]:
     """The harness's middleware for a ``create_agent`` or ``create_deep_agent`` graph — what
     ``ReAct`` adds to Deep Agents, the same settings meaning the same:
@@ -165,7 +166,8 @@ def middleware(
     headers on a routed model); last, the prompt cache (:class:`~.middleware.PromptCache`:
     LangChain's ``AnthropicPromptCachingMiddleware`` for an Anthropic model, a routed name too,
     in Deep Agents' own one's place, as ``ReAct`` has it). Outside a harness run each steps
-    aside."""
+    aside. ``skills`` (a skill source, or several combined: ``trellis.skills``) gives each run
+    ``list_skills`` and ``load_skill`` and tells it the listing, as ``ReAct(skills=)``."""
     from trellis.harness.middleware import PromptCache
 
     return [
@@ -176,6 +178,7 @@ def middleware(
             context_window=context_window,
             system_prompt=system_prompt,
             yields=True,
+            skills=given_set(skills),
         ),
         PromptCache(),
     ]
@@ -195,6 +198,7 @@ def _middleware(
     card: Any = None,
     scoped: bool = False,
     yields: bool = False,
+    skills: SkillSet | None = None,
 ) -> list[Any]:
     """:func:`middleware`, and what only ``ReAct`` knows: the Deep Agents tools held until a
     long task (``held``: with no Deep Agents capability asked for, the scratch file tools and
@@ -204,7 +208,8 @@ def _middleware(
     sent; and whether its thread is the run (``scoped``: ``max_steps`` counts the run, a
     resume included — :func:`~.middleware.step_limit`). ``yields`` (:func:`middleware`'s, never
     ``ReAct``'s): planning steps aside in a ``create_deep_agent`` graph, whose planning is the
-    ``TodoListMiddleware`` a team adds (:class:`~.automatic.Planning`)."""
+    ``TodoListMiddleware`` a team adds (:class:`~.automatic.Planning`). ``skills``: carried by
+    its :class:`~.middleware.HarnessTools`, where the harness finds them (``skills.give``)."""
     _checked(
         max_steps=max_steps,
         max_repeats=max_repeats,
@@ -244,7 +249,7 @@ def _middleware(
         # what a long task is offered, decided before anything reads the request's tools
         automatic.Planning(window=window, always=planned, yields=yields),
         *([automatic.LongTaskTools(window=window, tools=held)] if held else []),
-        ours.HarnessTools(context_window=window),
+        ours.HarnessTools(context_window=window, skills=skills),
         ours.GovernTools(),
         ours.StallGuard(max_repeats),
         ours.step_limit(max_steps, scoped=scoped),
@@ -269,7 +274,6 @@ def _middleware(
     capabilities="say what the agent can and cannot do in system_prompt",
     tool_guidance=_NO_GUIDANCE,
     answer_check=_NO_CHECK,
-    skills=SKILLS_GIVEN,
 )
 def ReAct(
     system_prompt: str | Stored,
@@ -290,6 +294,7 @@ def ReAct(
     context_window: int | None = None,
     effort: str | None = None,
     middleware: Sequence[Any] = (),
+    skills: Any = None,
 ) -> Any:
     """A Deep Agents graph (``create_deep_agent``) — lean alone, its Deep Agents machinery
     offered once the run shows a long task; Deep Agents from the first step when a Deep Agents
@@ -312,9 +317,9 @@ def ReAct(
     ``backend=sandbox()``, the run's own sandbox. Every run also has the MCP tools the virtual
     key allows and the memory tools.
 
-    Skills are the harness's to give (``Harness(skills=)``, ``h.wrap(skills=)``): its runs
-    get ``list_skills`` and ``load_skill``, its helpers too. Deep Agents' own, passed as they
-    are, any of them making it Deep Agents from its first step:
+    ``skills`` (a skill source, or several combined: ``trellis.skills``) gives its runs
+    ``list_skills`` and ``load_skill``, its helpers too, and tells each the listing. Deep
+    Agents' own, passed as they are, any of them making it Deep Agents from its first step:
     ``memory_files`` (its ``memory``: ``AGENTS.md``-style files loaded into the instructions),
     ``permissions``, ``backend`` (``JournalBackend()``: the graph's state, kept in the run's
     journal); LangChain's: ``state_schema``, ``context_schema``, ``cache``. Its checkpoint is kept
@@ -346,6 +351,7 @@ def ReAct(
         context_window=context_window,
         system_prompt=None,
     )
+    given = given_set(skills)
     backend, files_backend = _backend(backend)
     if effort is not None and not isinstance(model, str):
         raise ConfigurationError("effort is for a model name: set it on your own chat model")
@@ -421,6 +427,7 @@ def ReAct(
         ),
         card=card,
         scoped=True,
+        skills=given,
     )
     graph = create_deep_agent(
         profiled,

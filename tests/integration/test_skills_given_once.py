@@ -1,9 +1,10 @@
-"""A skill source given once — ``h.wrap(..., skills=src)``, or ``Harness(skills=src)`` for every
-agent — and every adapter tells its model which skills there are, lets it load one, and the
-loaded skill's body and files reach it, with no setup of the framework's own: its own skills
-slot where the harness can fill one at run time (Claude's plugin, Kimi's skills folder, an
-OpenAI ``SandboxAgent``'s ``Skills``), else ``list_skills``/``load_skill`` and the listing with
-the run's context. With many skills, Claude Code and Kimi Code list every one their own way;
+"""A skill source given once, where each framework takes it (``trellis.skills``:
+``ReAct(skills=)``, ``middleware(skills=)``, the skill tools a graph binds, an ``Agent``'s
+function tools, ``skills.openai``, ``skills.claude``, ``kimi(skills=)``, ``@skills.given``) —
+and every adapter tells its model which skills there are, lets it load one, and the loaded
+skill's body and files reach it: its own skills slot where the harness can fill one at run time
+(Claude's plugin, Kimi's skills folder, an OpenAI ``SandboxAgent``'s ``Skills``), else
+``list_skills``/``load_skill`` and the listing with the run's context. With many skills, Claude Code and Kimi Code list every one their own way;
 elsewhere the ones the question is about are listed first and the rest are found with
 ``list_skills(query=)``."""
 
@@ -37,9 +38,8 @@ TOOLS_ROUTE = [
     "openai_agents",
 ]
 #: Graphs whose tools are fixed when they are built — a graph built by hand, whose model node
-#: binds them itself: they bind the harness's tools then (``h.harness_tools()``, which reads
-#: the calling run's skills). A ``create_agent`` or Deep Agents graph is offered the skill
-#: tools with each model call, as with ``middleware()``.
+#: binds them itself: they bind the skill tools then (``skills.tools(src)``, which read the
+#: calling run's skills).
 FIXED = {"graph"}
 LOAD = [
     ("load_skill", {"name": "sql-review"}),
@@ -59,18 +59,27 @@ def source() -> SkillSet:
     return combine(store)
 
 
+def tool_name(tool: Any) -> str:
+    """A tool as a model is offered it: its name, a spec (``{"name"}``, OpenAI's
+    ``{"function": {"name"}}``) or a tool object."""
+    if isinstance(tool, str):
+        return tool
+    if isinstance(tool, dict):
+        return str(tool.get("name") or tool["function"]["name"])
+    return str(tool.name)
+
+
 def results_of(events: list[Any]) -> list[str]:
     return [str(e.data["output"]) for e in events if e.type is RunEventType.TOOL_CALL_RESULT]
 
 
 @pytest.mark.parametrize("framework", TOOLS_ROUTE)
-async def test_a_source_given_on_wrap_is_told_loaded_and_read_on_every_adapter(
+async def test_a_source_given_to_the_framework_is_told_loaded_and_read_on_every_adapter(
     harness: Harness, tmp_path: Path, framework: str
 ) -> None:
     seen: list[Any] = []
-    bound = [SkillTools()] if framework in FIXED else []
-    target, _ = await BUILDERS[framework](harness, bound, tmp_path, LOAD, seen=seen)
-    agent = harness.wrap(target, id=f"once-{framework}", skills=source())
+    target, _ = await BUILDERS[framework](harness, [], tmp_path, LOAD, seen=seen, skills=source())
+    agent = harness.wrap(target, id=f"once-{framework}")
     events = [e async for e in agent.stream("review my SQL", user="ada")]
     assert events[-1].error is None, events[-1].error
     loaded, file = results_of(events)
@@ -79,25 +88,36 @@ async def test_a_source_given_on_wrap_is_told_loaded_and_read_on_every_adapter(
         said = seen[0].said()
         assert "- sql-review: Reviews SQL." in said and "load_skill(name)" in said
         assert "How we write." not in said  # a disabled skill stays hidden
+        # each skill tool offered once on every call, wherever the framework has them (a
+        # graph binding them that the harness also narrows per call among them)
+        model = seen[0]
+        offers = (
+            model.tools
+            if framework == "openai_agents"
+            else [request.get("tools") or [] for request in model.requests]
+        )
+        assert offers, framework
+        for offer in offers:
+            names = [tool_name(t) for t in offer]
+            assert names.count("list_skills") == names.count("load_skill") == 1, names
 
 
-async def test_a_function_is_told_the_skills_given_on_the_harness(tmp_path: Path) -> None:
+async def test_a_function_given_skills_is_told_them(tmp_path: Path) -> None:
+    @skills.given(source())
     async def work(input: str, agent: Runtime) -> str:
         return str(agent.context)
 
-    async with Harness(skills=source()) as h:
+    async with Harness() as h:
         result = await h.wrap(work, id="fn-told").run("review my SQL", user="ada")
     assert result.status is RunStatus.SUCCESS, result.error
     assert "- sql-review: Reviews SQL." in str(result.answer)
 
 
 @pytest.mark.host_execution
-async def test_claude_gets_the_source_given_on_wrap_as_its_own_plugin(
-    harness: Harness, tmp_path: Path
-) -> None:
-    options, _ = await BUILDERS["claude_agent_sdk"](harness, [], tmp_path, [])
+async def test_claude_gets_the_source_as_its_own_plugin(harness: Harness, tmp_path: Path) -> None:
+    options, _ = await BUILDERS["claude_agent_sdk"](harness, [], tmp_path, [], skills=source())
     record = Path(options.env["FAKE_CLAUDE_RECORD"])
-    result = await harness.wrap(options, id="claude-once", skills=source()).run("go", user="ada")
+    result = await harness.wrap(options, id="claude-once").run("go", user="ada")
     assert result.status is RunStatus.SUCCESS, result.error
     started = json.loads(await asyncio.to_thread(record.read_text))
     [files] = started["plugins"].values()
@@ -107,19 +127,13 @@ async def test_claude_gets_the_source_given_on_wrap_as_its_own_plugin(
     assert "list_skills" not in json.dumps(started["tools"])  # its own slot, no second one
 
 
-async def test_kimi_gets_the_source_given_on_wrap_in_its_own_skills_folder(
+async def test_kimi_gets_the_source_in_its_own_skills_folder(
     harness: Harness, tmp_path: Path
 ) -> None:
     seen: list[Any] = []
-    target, _ = await BUILDERS["kimi"](
-        harness, [], tmp_path, [("Skill", {"skill": "sql-review"})], seen=seen
-    )
-    events = [
-        e
-        async for e in harness.wrap(target, id="kimi-once", skills=source()).stream(
-            "go", user="ada"
-        )
-    ]
+    plan = [("Skill", {"skill": "sql-review"})]
+    target, _ = await BUILDERS["kimi"](harness, [], tmp_path, plan, seen=seen, skills=source())
+    events = [e async for e in harness.wrap(target, id="kimi-once").stream("go", user="ada")]
     assert events[-1].error is None, events[-1].error
     said = seen[0].said()
     assert "sql-review" in said and "Reviews SQL." in said and "Check every JOIN." in said
@@ -127,7 +141,7 @@ async def test_kimi_gets_the_source_given_on_wrap_in_its_own_skills_folder(
 
 
 @pytest.mark.host_execution
-async def test_an_openai_sandbox_agent_gets_the_source_given_on_wrap_as_its_skills_capability(
+async def test_an_openai_sandbox_agent_gets_the_source_as_its_skills_capability(
     harness: Harness,
 ) -> None:
     from agents import RunConfig
@@ -146,12 +160,15 @@ async def test_an_openai_sandbox_agent_gets_the_source_given_on_wrap_as_its_skil
             ),
         ]
     )
-    target = SandboxAgent(name="box", instructions="Work.", model=model, capabilities=[Shell()])
+    target = SandboxAgent(
+        name="box",
+        instructions="Work.",
+        model=model,
+        capabilities=[Shell(), skills.openai(source())],
+    )
     config = RunConfig(sandbox=SandboxRunConfig(client=UnixLocalSandboxClient()))
     governed = declaring(harness, load_skill="read", exec_command="read")
-    agent = governed.wrap(
-        target, id="oai-once", skills=source(), framework_options={"run_config": config}
-    )
+    agent = governed.wrap(target, id="oai-once", framework_options={"run_config": config})
     result = await agent.run("review", user="ada")
     assert result.status is RunStatus.SUCCESS, result.error
     assert "Check every JOIN." in str(result.answer) and "No SELECT *." in str(result.answer)
@@ -233,15 +250,17 @@ async def test_with_many_skills_every_one_is_listed_and_the_model_searches_in_it
     plan = [("list_skills", {"query": "invoice dispute"})]
     seen: list[Any] = []
     contexts: list[str] = []
+    src = combine(many())
     if framework == "function":
 
+        @skills.given(src)
         async def target(input: str, agent: Runtime) -> str:
             contexts.append(str(agent.context))
             return str(await agent.tools.call(*plan[0][0:1], **plan[0][1]))
 
     else:
-        target, _ = await BUILDERS[framework](harness, [], tmp_path, plan, seen=seen)
-    agent = harness.wrap(target, id=f"many-{framework}", skills=combine(many()))
+        target, _ = await BUILDERS[framework](harness, [], tmp_path, plan, seen=seen, skills=src)
+    agent = harness.wrap(target, id=f"many-{framework}")
     question = "A customer says the charge on their invoice is wrong and disputes it. What now?"
     events = [e async for e in agent.stream(question, user="ada")]
     assert events[-1].error is None, events[-1].error
@@ -257,22 +276,25 @@ async def test_with_many_skills_every_one_is_listed_and_the_model_searches_in_it
 async def test_list_skills_pages_and_searches(harness: Harness) -> None:
     src = combine(many())
 
+    @skills.given(src)
     async def work(input: str, agent: Runtime) -> list[str]:
         return [
             str(await agent.tools.call("list_skills")),
             str(await agent.tools.call("list_skills", query="disputes invoice")),
         ]
 
-    result = await harness.wrap(work, id="pages", skills=src).run("go", user="ada")
+    result = await harness.wrap(work, id="pages").run("go", user="ada")
     whole, searched = result.answer
     assert len(whole) < NOTE_CHARS + 1_000 and "list_skills(query)" in whole
     assert searched.splitlines()[0].startswith("- wire-dispute:")
 
 
-async def test_the_harness_tools_a_graph_binds_have_the_skill_tools_with_a_harness_source() -> None:
-    async with Harness(skills=source()) as given, Harness() as none:
-        assert {"list_skills", "load_skill"} <= {t.name for t in await given.harness_tools()}
-        assert not {"list_skills", "load_skill"} & {t.name for t in await none.harness_tools()}
+async def test_a_graph_binds_the_skill_tools_beside_the_harness_tools() -> None:
+    """``skills.tools(src)`` are the two, as LangChain tools; ``h.harness_tools()`` has
+    neither."""
+    async with Harness() as h:
+        assert [t.name for t in skills.tools(source())] == ["list_skills", "load_skill"]
+        assert not {"list_skills", "load_skill"} & {t.name for t in await h.harness_tools()}
 
 
 async def test_a_run_given_no_skills_reads_so_from_the_bound_skill_tools(harness: Harness) -> None:
@@ -286,9 +308,47 @@ async def test_a_run_given_no_skills_reads_so_from_the_bound_skill_tools(harness
 
 
 def test_something_that_is_no_skills_is_refused() -> None:
-    with pytest.raises(Exception, match="not skills"):
-        Harness(skills=object())  # type: ignore[arg-type]
+    """Wherever skills are given; and a builder of them given none."""
+    from deepagents.backends import StateBackend
+
+    from tests.support.chat_model import ScriptedChatModel
+    from trellis import ReAct, deep_agent, kimi, middleware
+
+    model = ScriptedChatModel(turns=[])
+    entries = [
+        lambda: ReAct("s", model, skills=object()),
+        lambda: middleware(skills=object()),
+        lambda: deep_agent(StateBackend(), skills=object()),
+        lambda: kimi(skills=object()),
+        lambda: skills.tools(object()),
+        lambda: skills.function_tools(object()),
+        lambda: skills.openai(object()),
+        lambda: skills.claude(object()),
+        lambda: skills.given(object()),
+    ]
+    for entry in entries:
+        with pytest.raises(ConfigurationError, match="not skills"):
+            entry()
+    with pytest.raises(ConfigurationError, match="no skills given"):
+        skills.claude(None)
     assert skills.combine is combine
+
+
+async def test_skills_given_to_the_harness_or_on_wrap_are_refused_saying_where_they_go(
+    harness: Harness,
+) -> None:
+    async def work(input: str, agent: Runtime) -> str:
+        return "x"
+
+    calls = (
+        lambda: Harness(skills=source()),  # type: ignore[call-arg]
+        lambda: harness.wrap(work, id="w", skills=1),  # type: ignore[call-arg]
+    )
+    for call in calls:
+        with pytest.raises(
+            TypeError, match=r"\(skills=\) was removed: .*ReAct\(\.\.\., skills=src\)"
+        ):
+            call()
 
 
 QUESTION = "A customer says the charge on their invoice is wrong and disputes it. What now?"
@@ -298,9 +358,11 @@ QUESTION = "A customer says the charge on their invoice is wrong and disputes it
 async def test_with_many_skills_claudes_plugin_holds_every_one_and_the_harness_adds_nothing(
     harness: Harness, tmp_path: Path
 ) -> None:
-    options, _ = await BUILDERS["claude_agent_sdk"](harness, [], tmp_path, [])
+    options, _ = await BUILDERS["claude_agent_sdk"](
+        harness, [], tmp_path, [], skills=combine(many())
+    )
     record = Path(options.env["FAKE_CLAUDE_RECORD"])
-    agent = harness.wrap(options, id="claude-many", skills=combine(many()))
+    agent = harness.wrap(options, id="claude-many")
     result = await agent.run(QUESTION, user="ada")
     assert result.status is RunStatus.SUCCESS, result.error
     started = json.loads(await asyncio.to_thread(record.read_text))
@@ -334,10 +396,12 @@ async def test_a_teams_own_skill_listing_budget_stands(
     env, settings, process, budget = own
     if process is not None:
         monkeypatch.setenv(SKILLS_BUDGET_ENV, process)
-    options, _ = await BUILDERS["claude_agent_sdk"](harness, [], tmp_path, [])
+    options, _ = await BUILDERS["claude_agent_sdk"](
+        harness, [], tmp_path, [], skills=combine(many())
+    )
     record = Path(options.env["FAKE_CLAUDE_RECORD"])
     options = dataclasses.replace(options, env={**options.env, **env}, settings=settings)
-    agent = harness.wrap(options, id="claude-budget", skills=combine(many()))
+    agent = harness.wrap(options, id="claude-budget")
     result = await agent.run(QUESTION, user="ada")
     assert result.status is RunStatus.SUCCESS, result.error
     started = json.loads(await asyncio.to_thread(record.read_text))
@@ -361,8 +425,10 @@ async def test_with_many_skills_kimis_folder_holds_every_one_and_kimi_loads_the_
 ) -> None:
     seen: list[Any] = []
     plan = [("Skill", {"skill": "skill-299"})]
-    target, _ = await BUILDERS["kimi"](harness, [], tmp_path, plan, seen=seen)
-    agent = harness.wrap(target, id="kimi-many", skills=combine(many()))
+    target, _ = await BUILDERS["kimi"](
+        harness, [], tmp_path, plan, seen=seen, skills=combine(many())
+    )
+    agent = harness.wrap(target, id="kimi-many")
     events = [e async for e in agent.stream(QUESTION, user="ada")]
     assert events[-1].error is None, events[-1].error
     said = seen[0].said()
@@ -391,13 +457,13 @@ async def test_with_many_skills_an_openai_sandbox_agent_lists_what_fits_and_find
 
     plan = [("list_skills", {"query": "invoice dispute"})] if store == "thousands" else []
     model = PlannedModel(plan)
-    target = SandboxAgent(name="box", instructions="Work.", model=model, capabilities=[Shell()])
+    src = combine(many() if store == "many" else thousands())
+    target = SandboxAgent(
+        name="box", instructions="Work.", model=model, capabilities=[Shell(), skills.openai(src)]
+    )
     config = RunConfig(sandbox=SandboxRunConfig(client=UnixLocalSandboxClient()))
     governed = declaring(harness, exec_command="read")
-    skills = combine(many() if store == "many" else thousands())
-    agent = governed.wrap(
-        target, id=f"oai-{store}", skills=skills, framework_options={"run_config": config}
-    )
+    agent = governed.wrap(target, id=f"oai-{store}", framework_options={"run_config": config})
     result = await agent.run(QUESTION, user="ada")
     assert result.status is RunStatus.SUCCESS, result.error
     system = json.loads(model.said())[0][0]  # the instructions of its first call
@@ -408,28 +474,116 @@ async def test_with_many_skills_an_openai_sandbox_agent_lists_what_fits_and_find
     assert str(result.answer).count("- wire-dispute:") == 1  # the model's search found it
 
 
-@pytest.mark.parametrize("framework", sorted(FIXED))
-async def test_a_graph_with_fixed_tools_and_no_skill_tool_bound_is_refused_at_wrap(
-    harness: Harness, tmp_path: Path, framework: str
+async def test_a_graph_with_fixed_tools_carrying_skills_and_no_skill_tool_is_refused_at_wrap(
+    harness: Harness,
 ) -> None:
-    """Its model would be told to call load_skill, which it does not have."""
-    target, _ = await BUILDERS[framework](harness, [], tmp_path, [])
-    with pytest.raises(ConfigurationError, match=r"Harness\(skills=.*h\.harness_tools\(\)"):
-        harness.wrap(target, id=f"unbound-{framework}", skills=source())
+    """A graph built by hand that binds Deep Agents' file tools on the skills route
+    (``deep_agent(skills=)``) and neither skill tool: its model would be told to call
+    load_skill, which it does not have."""
+    from deepagents.middleware.filesystem import FilesystemMiddleware
+    from langgraph.graph import START, MessagesState, StateGraph
+    from langgraph.prebuilt import ToolNode
+
+    from trellis import deep_agent
+
+    files = FilesystemMiddleware(backend=deep_agent(skills=source())["backend"]).tools
+
+    async def think(state: MessagesState) -> dict[str, Any]:
+        return {"messages": []}
+
+    graph = StateGraph(MessagesState)
+    graph.add_node("model", think)
+    graph.add_node("tools", ToolNode(files))
+    graph.add_edge(START, "model")
+    with pytest.raises(ConfigurationError, match=r"bind skills\.tools\(src\)"):
+        harness.wrap(graph.compile(), id="unbound-graph")
 
 
-async def test_a_harness_source_skips_a_fixed_graph_that_binds_no_skill_tool(
-    tmp_path: Path,
-) -> None:
-    """Given on the harness, for every agent: a graph built by hand without the skill tools is
-    told none (never a tool it does not have), and runs."""
+async def test_a_fixed_graph_given_no_skills_is_told_none(harness: Harness, tmp_path: Path) -> None:
+    """A graph built by hand without skills is told none (never a tool it does not have), and
+    runs."""
     seen: list[Any] = []
-    async with Harness(skills=source()) as h:
-        target, _ = await BUILDERS["graph"](h, [], tmp_path, [], seen=seen)
-        agent = h.wrap(target, id="harness-unbound")
-        result = await agent.run("review my SQL", user="ada")
+    target, _ = await BUILDERS["graph"](harness, [], tmp_path, [], seen=seen)
+    agent = harness.wrap(target, id="harness-unbound")
+    result = await agent.run("review my SQL", user="ada")
     assert result.status is RunStatus.SUCCESS, result.error
     assert agent.skills is None and "load_skill" not in seen[0].said()
+
+
+async def test_two_different_sets_on_one_agent_are_refused_one_given_twice_is_one(
+    harness: Harness,
+) -> None:
+    """An agent takes one set: two built apart (two sources) are refused at ``h.wrap``, saying
+    to combine them; the same one given in two places is that one, each skill tool offered
+    once."""
+    from langchain.agents import create_agent
+
+    from tests.support.chat_model import ScriptedChatModel
+    from trellis import middleware
+
+    def graph(bound: Any, carried: Any, model: Any) -> Any:
+        return create_agent(model, tools=skills.tools(bound), middleware=middleware(skills=carried))
+
+    two = graph(source(), source(), ScriptedChatModel(turns=[]))
+    with pytest.raises(ConfigurationError, match=r"two different sets of skills.*combine"):
+        harness.wrap(two, id="two-sets")
+    src, model = source(), ScriptedChatModel(turns=["ok"])
+    agent = harness.wrap(graph(src, src, model), id="one-set")
+    assert agent.skills is src
+    result = await agent.run("review my SQL", user="ada")
+    assert result.status is RunStatus.SUCCESS, result.error
+    offered = list(model.requests[0]["tools"])
+    assert offered.count("list_skills") == offered.count("load_skill") == 1, offered
+
+
+async def test_a_sub_agents_skills_are_its_own_not_its_parents(harness: Harness) -> None:
+    """Skills a helper carries (``ReAct(skills=)``, given as a sub-agent) stay the helper's:
+    its parent, given none, carries none and is told none."""
+    from tests.support.chat_model import ScriptedChatModel
+    from trellis import ReAct
+
+    helper = ReAct("You review SQL.", ScriptedChatModel(turns=[]), skills=source())
+    model = ScriptedChatModel(turns=["ok"])
+    parent = ReAct(
+        "You help.",
+        model,
+        subagents=[{"name": "reviewer", "description": "Checks queries.", "runnable": helper}],
+    )
+    agent = harness.wrap(parent, id="parent")
+    assert agent.skills is None
+    result = await agent.run("hello", user="ada")
+    assert result.status is RunStatus.SUCCESS, result.error
+    offered = list(model.requests[0]["tools"])
+    assert not {"list_skills", "load_skill"} & set(offered), offered
+    assert "Reviews SQL." not in str(model.seen[0][0].content)  # no listing of the helper's
+
+
+async def test_an_openai_agents_skill_tools_are_offered_once_after_its_own(
+    harness: Harness,
+) -> None:
+    """``skills.function_tools(src)`` among an ``Agent``'s tools: the harness takes them off a
+    copy and gives each run the two as its own, once each, after the agent's own; the
+    ``Agent`` given keeps its tools."""
+    from agents import Agent, function_tool
+
+    from tests.support.openai_model import ScriptedModel
+
+    @function_tool
+    def find_order(order: str) -> str:
+        """Find an order by its number."""
+        return order
+
+    given = skills.function_tools(source())
+    model = ScriptedModel([("load_skill", '{"name": "sql-review"}'), "done"])
+    agent = Agent(name="desk", instructions="s", model=model, tools=[find_order, *given])
+    wrapped = harness.wrap(agent, id="desk")
+    assert agent.tools == [find_order, *given] and wrapped.skills is not None
+    result = await wrapped.run("review my SQL", user="ada")
+    assert result.status is RunStatus.SUCCESS, result.error
+    [first, *_] = model.tools
+    assert first.count("list_skills") == first.count("load_skill") == 1, first
+    assert first.index("find_order") < first.index("list_skills") < first.index("load_skill")
+    assert "Check every JOIN." in json.dumps(model.inputs[-1])
 
 
 def thousands(n: int = 5_000) -> SkillStore:
@@ -452,6 +606,7 @@ async def test_with_5000_skills_a_run_is_told_the_capped_listing_and_finds_the_r
 ) -> None:
     store = thousands()
 
+    @skills.given(combine(store))
     async def work(input: str, agent: Runtime) -> list[str]:
         pages, page = [], 1
         while True:
@@ -463,7 +618,7 @@ async def test_with_5000_skills_a_run_is_told_the_capped_listing_and_finds_the_r
         found = str(await agent.tools.call("list_skills", query="team 4321 skill-4321"))
         return [str(agent.context), found, *pages]
 
-    agent = harness.wrap(work, id="thousands", skills=combine(store))
+    agent = harness.wrap(work, id="thousands")
     result = await agent.run(QUESTION, user="ada")
     assert result.status is RunStatus.SUCCESS, result.error
     told, found, *pages = result.answer

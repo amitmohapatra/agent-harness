@@ -23,7 +23,7 @@ from tests.support.chat_model import ScriptedChatModel
 from tests.support.gateway import URL, FakeGateway
 from tests.support.memory import MEMORY_TOOLS
 from tests.support.skills import SkillStore
-from trellis import Harness, Settings, deep_agent, sandbox
+from trellis import Harness, Settings, deep_agent, sandbox, skills
 from trellis.contracts import RunStatus, ToolError
 from trellis.harness import pipeline
 from trellis.harness.frontend import Frontend
@@ -194,8 +194,13 @@ OWN_FILES = {
 }
 
 
-def own_files_graph(kind: str, model: ScriptedChatModel, tools: list[Any], root: Path) -> Any:
-    backend = {"sandbox": sandbox(LocalFolders(root)).deep_agent(), "skills": deep_agent()}
+def own_files_graph(
+    kind: str, model: ScriptedChatModel, tools: list[Any], root: Path, src: Any = None
+) -> Any:
+    backend = {
+        "sandbox": sandbox(LocalFolders(root)).deep_agent(),
+        "skills": deep_agent(skills=src),
+    }
     return create_deep_agent(
         model=model,
         tools=[*tools, stock_report] if kind == "large" else tools,
@@ -208,12 +213,13 @@ def own_files_graph(kind: str, model: ScriptedChatModel, tools: list[Any], root:
 async def test_a_deep_agent_binding_them_reads_its_files_as_it_does_alone(
     kind: str, tmp_path: Path
 ) -> None:
-    """A Deep Agents graph built with ``h.harness_tools()`` keeps its own ``read_file``: the
-    harness's reader among them (for a graph built by hand, which has none) took its name in
-    the graph's tool node, and every file of the graph's own read as not found — a file of its
-    state, of its sandbox, a skill's file on the ``/skills/`` route. Bound or not, each reads
-    as the graph alone reads it, a large result saved too, and the model is offered the
-    graph's own ``read_file``."""
+    """A Deep Agents graph built with ``h.harness_tools()`` (and the skill tools,
+    ``skills.tools``) keeps its own ``read_file``: the harness's reader among them (for a graph
+    built by hand, which has none) took its name in the graph's tool node, and every file of
+    the graph's own read as not found — a file of its state, of its sandbox, a skill's file on
+    the ``/skills/`` route (``deep_agent(skills=)``). Bound or not, each reads as the graph
+    alone reads it, a large result saved too, and the model is offered the graph's own
+    ``read_file``."""
     store = SkillStore()
     store.put(
         "report", "Read references/format.md.", files={"references/format.md": "TOTAL <n> UNITS"}
@@ -226,9 +232,10 @@ async def test_a_deep_agent_binding_them_reads_its_files_as_it_does_alone(
     said: dict[str, tuple[str, str]] = {}
     for bound in (False, True):
         model = ScriptedChatModel(turns=[*first, ("read_file", {"file_path": path}), "done"])
-        async with Harness(skills=combine(store)) as h:
-            tools = await h.harness_tools() if bound else []
-            graph = own_files_graph(kind, model, tools, tmp_path / str(bound))
+        src = combine(store)
+        async with Harness() as h:
+            tools = [*await h.harness_tools(), *skills.tools(src)] if bound else []
+            graph = own_files_graph(kind, model, tools, tmp_path / str(bound), src)
             done = await h.wrap(graph, id=f"own-{kind}-{bound}").run("go", user="ada")
         assert done.status is RunStatus.SUCCESS, done.error
         read = model.seen[-1][-1]
