@@ -37,6 +37,15 @@ own tools. `skills.claude(src)` is typed as the SDK's `SdkPluginConfig`, so it g
 `ClaudeAgentOptions(plugins=)` without a cast. The benchmark (`benchmark/cost`), the examples,
 the tests and every page give skills this way.
 
+### Fixed: on Python 3.12, a local folder's command past its time ends the call where the system has no process groups
+
+`LocalFolders` kills a command past its time with its process group; where there is none
+(Windows) it kills the shell alone, and a process the shell started goes on holding its
+output. On Python 3.12 the call then waited for that process to end (`sleep 30` held it 30 s),
+because `asyncio`'s `Process.wait()` there returns only once the pipes are closed too. The
+call now ends once the shell has exited, as on Python 3.13. The process the shell started
+still runs to its end there, as before.
+
 ### Fixed: a host service that is not root holds its maker, so what a dead process left is reaped
 
 A `HostSandbox` with a root helper (`helper=("sudo", "-n")`) made the folders above its root

@@ -154,7 +154,7 @@ class Folder:
             code = await asyncio.wait_for(ran(), timeout)
         except BaseException:  # past its time, or its call cancelled: every process of it
             _killed(proc)
-            await proc.wait()
+            await _exited(proc)
             raise
         return ExecResult(
             exit_code=128 - code if code < 0 else code,
@@ -206,6 +206,15 @@ def _killed(proc: asyncio.subprocess.Process) -> None:
             killpg(proc.pid, signal.SIGKILL)
         else:
             proc.kill()
+
+
+async def _exited(proc: asyncio.subprocess.Process) -> None:
+    """Once ``proc`` killed has exited. Not ``proc.wait()``: on Python 3.12, called before the
+    exit is seen, it returns only once the process's pipes are closed too, which a process it
+    started still holds where the kill could not reach it (no process groups: Windows), for as
+    long as that one runs."""
+    while proc.returncode is None:  # noqa: ASYNC110 - the event loop's child watcher sets it
+        await asyncio.sleep(0.01)
 
 
 class LocalFolders:
