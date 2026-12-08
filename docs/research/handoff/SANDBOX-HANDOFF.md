@@ -677,7 +677,7 @@ async def my_agent(input, agent):  # a plain function or a LangGraph node
 other = h.wrap(my_agent, id="other")
 
 box = sandbox(image="registry.example.com/special:2")  # code overrides the environment
-box = sandbox(DockerSandbox())                         # a container of the run's own
+box = sandbox(DockerSandbox())  # a container of the run's own
 ```
 
 The OpenAI Agents SDK and the Claude Agent SDK use their own sandbox (`docs/sandbox.md:592`). That is unchanged by this work.
