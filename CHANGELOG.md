@@ -53,7 +53,11 @@ that were not there (`/var/lib/trellis` for the default `/var/lib/trellis/worksp
 root's alone (0700): the service, as its own uid, could not reach its maker's file under the
 root, held none (said in the log), and so no workspace it made was ever proven orphaned. The
 layer now makes each folder above the root that is not there 0711, as the root is; a folder
-that was there keeps its mode.
+that was there keeps its mode. So on a host an older build set up, run `chmod 711` once on
+each folder above the root that build made (for the default root, `/var/lib/trellis`), then
+restart the service: a process that held no maker keeps none for its life, and holds one once
+restarted (the layer sets the root and its `.makers` folder to 0711 itself each time a
+process takes its maker).
 
 ### Changed: the shell the harness gives an agent runs through its isolation layer, or the agent is refused
 
