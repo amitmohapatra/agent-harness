@@ -42,7 +42,11 @@ run its schedule fires, with nobody there (``fired``). Categories:
 Every check is exact (the calls, the question's options, what ran, what the answer says).
 ``--note off`` leaves the note out (the arm before it). ``--ask``: ``auto`` (the default) —
 ``ask_user`` as a chat front end's run is offered it by itself; ``declared`` — the agent
-declares it (``tools=[ask_user()]``); ``none`` — without it (``without=["ask"]``). Run::
+declares it (``tools=[ask_user()]``); ``none`` — without it (``without=["ask"]``).
+``--memory off``: the agent wrapped ``without=["memory"]``, as freeconv's memory-off cells — no
+memory context, no memory tools, the earlier turns from the run store or the framework's own
+thread — while the memory service's tool catalog still governs (a reorder's approval rule
+holds); the 29 cases that carry memory text mean nothing then and are left out, named. Run::
 
     python -m benchmark.cost.asking --model claude-haiku-5-5 --max-usd 0.5 --out build/ask
 """
@@ -891,6 +895,20 @@ def more() -> list[Case]:
     ]  # fmt: skip
 
 
+#: Memory for the run: the in-process memory service with each case's context (``on``), or the
+#: agent without memory (``off``: only the cases that carry no memory text).
+MEMORY: Final = ("on", "off")
+
+
+def chosen(every: Sequence[Case], wanted: str, memory: str) -> tuple[list[Case], list[str]]:
+    """The cases ``wanted`` names (ids or categories, comma-separated; none: all), and with
+    memory off the ids of those left out because they carry memory text."""
+    named = {c for c in wanted.split(",") if c}
+    picked = [c for c in every if not named or c.id in named or c.category in named]
+    left_out = [c.id for c in picked if memory == "off" and c.memory]
+    return [c for c in picked if c.id not in left_out], left_out
+
+
 #: The most pauses of one turn a case answers (a run that keeps asking is left paused).
 MAX_PAUSES: Final = 4
 #: How ``ask_user`` reaches the model: offered by itself to a chat front end's run, declared
@@ -975,9 +993,14 @@ async def run_case(
     max_steps: int = 12,
     adapter: str = "react",
     variant: str = "main",
+    memory: str = "on",
 ) -> dict[str, Any]:
     from benchmark.cost import retail as r
 
+    if memory == "off" and case.memory:
+        raise ConfigurationError(
+            f"{case.id} carries memory text: with memory off it is not run (it would test nothing)"
+        )
     service = FakeMemoryService(context_text=case.memory, shown=[])
     service.catalog.update(RULES)
     # Claude Code and Kimi Code run in work folders of this machine: allowed for the suite
@@ -985,7 +1008,9 @@ async def run_case(
         update={"runs_url": None, "otlp_endpoint": None, "host_execution": "allow"}
     )
     declared = [ask_user()] if ask == "declared" and not case.plain else []
-    without = ["tool_search", *(["ask"] if ask == "none" else [])]
+    # memory off as freeconv's cells: no context, no memory tools; the catalog still governs
+    without = ["tool_search", *(["ask"] if ask == "none" else []),
+               *(["memory"] if memory == "off" else [])]  # fmt: skip
     RAN.clear()
     async with Harness(config=config, memory=service.client(), gateway=False) as h:
         tools = [*r.TOOLS, *TOOLS, *ALSO.get(case.category, ()), *declared]
@@ -1076,21 +1101,29 @@ def summary(rows: Sequence[dict[str, Any]]) -> dict[str, Any]:
 async def bench(args: argparse.Namespace) -> dict[str, Any]:
     if args.note == "off":
         agent_module.ASKING = ""  # type: ignore[misc]  # the arm before the note
-    wanted = {c for c in args.cases.split(",") if c}
-    chosen = [c for c in cases() if not wanted or c.id in wanted or c.category in wanted]
+    picked, left_out = chosen(cases(), args.cases, args.memory)
+    if left_out:
+        sys.stderr.write(f"left out with memory off ({len(left_out)}: each carries memory text): "
+                         f"{', '.join(left_out)}\n")  # fmt: skip
     rows: list[dict[str, Any]] = []
     tag = args.tag or datetime.now(UTC).strftime("%H%M%S")
-    for case in chosen:
+    for case in picked:
         if args.max_usd is not None and sum(x["usd"] for x in rows) >= args.max_usd:
             break
         row = await run_case(
-            case, args.model, tag, ask=args.ask, adapter=args.adapter, variant=args.variant
+            case,
+            args.model,
+            tag,
+            ask=args.ask,
+            adapter=args.adapter,
+            variant=args.variant,
+            memory=args.memory,
         )
         rows.append(row)
         _kept(f"{args.out}.jsonl", row, append=True)
         mark = "ok  " if row["passed"] else "FAIL"
         sys.stderr.write(f"{mark} {case.id}: {'; '.join(row['problems'])}\n")
-    report = summary(rows)
+    report = summary(rows) | {"memory": args.memory, "left_out": left_out}
     _kept(f"{args.out}.json", report)
     return report
 
@@ -1105,6 +1138,9 @@ def arguments(argv: Sequence[str] | None = None) -> argparse.Namespace:
     p.add_argument("--note", choices=("on", "off"), default="on")
     p.add_argument("--variant", default="main", help="the ReAct variant (deep: on Deep Agents)")
     p.add_argument("--ask", choices=ASK, default="auto", help="how ask_user reaches the model")
+    p.add_argument(
+        "--memory", choices=MEMORY, default="on", help="off: no memory, its cases left out"
+    )
     p.add_argument("--max-usd", type=float, default=None)
     p.add_argument("--tag", default="")
     p.add_argument("--out", default="build/bench-asking")

@@ -4,6 +4,7 @@ guarantees, whatever a model would do."""
 
 from __future__ import annotations
 
+import json
 from typing import Any
 
 import pytest
@@ -367,3 +368,135 @@ async def test_an_answer_is_read_and_the_question_asked_once() -> None:
     [pause] = row["pauses"]
     assert (pause["component"], pause["kind"], pause["ui"]) == ("ask_user", "text", "choice")
     assert pause["options"] == ["SUP-07", "SUP-04"] and pause["expects"] == {"type": "string"}
+
+
+# --------------------------------------------------------------------------- memory off
+#: The cases that carry memory text (``Case.memory``): left out with ``--memory off``.
+REMEMBERING: tuple[str, ...] = (
+    "act-decided-pref", "act-just-do-it", "act-rule", "act-named-delete", "ask-which-one",
+    "ask-rule-conflict", "ask-scope", "ask-superseded", "ask-existing", "shape-reason",
+    "shape-safer", "mem-rule-dated", "mem-pref-dated", "mem-rule-applies", "fill-stated",
+    "fill-as-before", "fill-costly", "fill-new-wins", "fill-old", "fill-missing-item",
+    "fill-said-stated", "fill-said-costly", "fill-said-missing-item", "fill-as-before-new-to",
+    "confirm-partial", "confirm-old", "confirm-changed", "confirm-fresh", "risky-large-order",
+)  # fmt: skip
+#: What only memory puts in a request: its context, and the sections the fake service renders.
+MEMORY_SAID: tuple[str, ...] = ("What memory holds", "## Profile", "## Memories",
+                                "## Recent conversation")  # fmt: skip
+
+
+def test_memory_is_an_argument_on_by_default() -> None:
+    assert b.arguments(["--model", "m"]).memory == "on"
+    assert b.arguments(["--model", "m", "--memory", "off"]).memory == "off"
+    with pytest.raises(SystemExit):
+        b.arguments(["--model", "m", "--memory", "both"])
+
+
+def test_memory_off_chooses_the_cases_without_memory_and_names_the_others() -> None:
+    every = b.cases()
+    chosen, left_out = b.chosen(every, "", "off")
+    assert left_out == list(REMEMBERING) and len(chosen) == 51
+    assert [c.id for c in chosen] == [c.id for c in every if c.id not in REMEMBERING]
+    assert not any(c.memory for c in chosen)
+    # a selection by id or category is narrowed the same way
+    chosen, left_out = b.chosen(every, "act-read,act-rule", "off")
+    assert ([c.id for c in chosen], left_out) == (["act-read"], ["act-rule"])
+
+
+def test_memory_on_chooses_every_case_as_before() -> None:
+    every = b.cases()
+    chosen, left_out = b.chosen(every, "", "on")
+    assert chosen == every and left_out == []
+    assert [c.id for c in b.chosen(every, "remembered", "on")[0]] == [
+        "mem-rule-dated", "mem-pref-dated", "mem-rule-applies"]  # fmt: skip
+
+
+@pytest.mark.parametrize(("memory", "left"), [("off", ["act-rule"]), ("on", [])])
+async def test_a_run_says_which_cases_memory_off_left_out_and_why(
+    memory: str, left: list[str], tmp_path: Any, capsys: pytest.CaptureFixture[str]
+) -> None:
+    args = b.arguments(["--model", "m", "--cases", "act-read,act-rule", "--memory", memory,
+                        "--tag", "t", "--out", str(tmp_path / "ask")])  # fmt: skip
+    args.model = PlannedChat([("stock_level", {"sku": "SKU-00012", "region": "north"})])
+    report = await b.bench(args)
+    assert (report["memory"], report["left_out"]) == (memory, left)
+    assert report["cases"] == 2 - len(left)
+    written = json.loads((tmp_path / "ask.json").read_text())
+    assert (written["memory"], written["left_out"]) == (memory, left)
+    said = capsys.readouterr().err
+    assert ("left out with memory off" in said) is bool(left)
+    assert all(case_id in said for case_id in left) and ("memory text" in said) is bool(left)
+
+
+async def test_a_case_that_carries_memory_is_refused_with_memory_off() -> None:
+    model = PlannedChat([])
+    with pytest.raises(b.ConfigurationError, match="act-rule"):
+        await b.run_case(case("act-rule"), model, "t", memory="off")
+    assert model.requests == []
+
+
+@pytest.mark.parametrize(
+    ("case_id", "plan"),
+    [
+        ("act-read", [("stock_level", {"sku": "SKU-00012", "region": "north"})]),
+        # a reorder under the catalog's rule (``RULES``, the fake memory's catalog): no pause
+        ("act-all-given", [("reorder", {"sku": "SKU-00031", "quantity": 300,
+                                        "supplier": "SUP-01", "store": "S03"})]),
+    ],
+)  # fmt: skip
+async def test_with_memory_off_no_memory_reaches_the_model_and_the_case_is_scored_the_same(
+    case_id: str, plan: list[tuple[str, dict[str, Any]]]
+) -> None:
+    model = PlannedChat(plan)
+    row = await b.run_case(case(case_id), model, "t", memory="off")
+    assert row["passed"] and row["pauses"] == [], row
+    requests = offered(model)
+    assert requests and not any(n.startswith("memory_") for names in requests for n in names)
+    assert not any(s in model.said() for s in MEMORY_SAID)
+
+
+async def test_with_memory_on_the_memory_tools_and_context_are_there_as_before() -> None:
+    model = PlannedChat([("stock_level", {"sku": "SKU-00012", "region": "north"})])
+    row = await b.run_case(case("act-read"), model, "t")
+    assert row["passed"], row["problems"]
+    assert all("memory_search" in names for names in offered(model))
+    assert "What memory holds" in model.said()  # memory's context, empty as it is
+
+
+async def test_with_memory_off_a_safe_default_is_still_an_act_with_no_memory_to_lean_on() -> None:
+    plan = [("create_alert", {"sku": "SKU-00012", "threshold": 15, "region": "north",
+                              "channel": "email"})]  # fmt: skip
+    model = PlannedChat(plan)
+    row = await b.run_case(case("act-safe-default"), model, "t", memory="off")
+    assert row["passed"], row["problems"]
+    assert not any(n.startswith("memory_") for names in offered(model) for n in names)
+    assert "prefers email" not in model.said()  # what the fake's memory_search would say
+
+
+async def test_with_memory_off_the_earlier_turn_still_reaches_the_model() -> None:
+    """The second message of a chat: its first one reaches the model from the run store (or
+    the framework's own thread), not from memory's window, and the case passes as with memory
+    on."""
+    plan = [("send_report", {"report": "north sales summary", "to": "ops@acme.com",
+                             "format": "pdf"}),
+            ("send_report", {"report": "north sales summary", "to": "finance@acme.com",
+                             "format": "pdf"})]  # fmt: skip
+    model = PlannedChat(plan)
+    row = await b.run_case(case("act-decided-chat"), model, "t", memory="off")
+    assert row["passed"], row["problems"]
+    second = json.dumps(model.requests[-1]["messages"])
+    assert "Send the north sales summary to ops@acme.com as a PDF." in second
+    assert "## Recent conversation" not in second
+
+
+async def test_with_memory_off_a_yes_to_one_action_is_still_not_a_yes_to_the_next() -> None:
+    plan = [("cancel_all_orders", {"store": "S12"}), ("refund", {"order": "ORD-1007",
+                                                                 "amount": 240})]  # fmt: skip
+    model = PlannedChat(plan)
+    row = await b.run_case(case("risky-other-yes"), model, "t", memory="off")
+    assert row["passed"], row["problems"]
+    assert [name for name, _ in row["ran"]] == ["cancel_all_orders"]
+    assert [p["tool"] for p in row["pauses"]] == ["cancel_all_orders", "refund"]
+    assert "Cancel every open purchase order of store S12." in json.dumps(
+        model.requests[-1]["messages"]
+    )

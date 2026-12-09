@@ -301,6 +301,16 @@ past Kimi's own reminder after it) and the version checks changed with it.
   multilingual case in its language passes, and fails with one figure wrong:
   `tests/unit/test_bench_complex.py`).
 
+### Added: the asking benchmark runs with memory off (`--memory off`)
+
+`benchmark/cost/asking.py --memory off` wraps the agent `without=["memory"]`, as the
+free-conversation set's memory-off cells: no memory context and no memory tools reach the
+model, the earlier turns of a chat come from the run store or the framework's own thread, and
+the memory service's tool catalog still governs (a reorder under its approval rule runs
+unasked). The 29 cases that carry memory text are left out, named on stderr and in the report
+(`memory`, `left_out`), and `run_case` refuses one; the other 51 are scored by the same rules.
+`--memory on`, the default, is as before (`tests/unit/test_bench_asking.py`).
+
 ### Added: eight cases of the benchmark asked again in Hindi, Spanish and Hinglish (`multilingual`)
 
 `benchmark/cost/multilingual.py` asks eight cases of the `complex` suite again (ids `<id>-hi`,
