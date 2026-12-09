@@ -51,6 +51,15 @@ provider is unchanged. `TRELLIS_HOST_EXECUTION=deny` refuses the run's own folde
 as it refuses the isolation layer, Kimi's `Bash` in `kimi(sandbox=sandbox())` too: its command
 fails, saying why, and nothing runs.
 
+### Fixed: a result Deep Agents saves is in the shell at the path the model is told
+
+A tool result over 80,000 characters that Deep Agents saves in the graph's state
+(`/large_tool_results/<call id>`) could not be read by a command: the shell did not have it,
+and the model was told that path. It is now given to the shell while Deep Agents' `execute`
+runs, as the run's own kept results are, and the stub says a command can read it. On `ReAct`
+with Deep Agents, a `create_deep_agent` graph with the harness's middleware, and a `task`
+helper given that middleware.
+
 ### Fixed: a Deep Agent whose shell has its skills is no longer told the shell cannot reach them
 
 A Deep Agents graph given the run's skills (`deep_agent(skills=src)`) whose commands run on the

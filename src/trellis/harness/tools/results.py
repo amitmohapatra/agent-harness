@@ -209,11 +209,13 @@ def shortened(mark: str, room: int) -> str:
     return f"{mark[:keep]}{SHORTENED.format(left=len(mark) - keep)}"
 
 
-def stub_tabled(stub: str, table: str) -> str:
+def stub_tabled(stub: str, table: str, code: str | None = None) -> str:
     """Deep Agents' own ``stub`` of a result it saved, saying ``table`` (:func:`table_said`)
-    before its preview, as the harness's stubs do (:func:`_stub`)."""
+    and, for a run with a shell, ``code`` (:data:`CODE`) before its preview, as the
+    harness's stubs do (:func:`_stub`)."""
+    said = f"{table}\n\n{code}" if code else table
     head, found, preview = stub.partition(f"\n\n{PREVIEW}")
-    return f"{head}\n\n{table}{found}{preview}" if found else f"{stub.rstrip()}\n\n{table}"
+    return f"{head}\n\n{said}{found}{preview}" if found else f"{stub.rstrip()}\n\n{said}"
 
 
 def fits(text: str, most: int) -> bool:
