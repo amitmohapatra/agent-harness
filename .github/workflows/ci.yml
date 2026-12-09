@@ -107,8 +107,13 @@ jobs:
           python-version: ${{ matrix.python-version }}
           kimi: "true"
       - name: Tests
-        # timed: the shard's wall-clock against its CPU time
-        run: time make test-shard SHARD=${{ matrix.shard }}/$TEST_SHARDS
+        # timed: the shard's wall-clock against its CPU time. A shard still running at 40
+        # minutes is stopped with SIGABRT, on which Python's faulthandler (-X faulthandler: also
+        # after pytest's own has ended) prints every thread's stack: the job ends red with its
+        # log, where its 45-minute limit cancels it and keeps none (a hung shard did, at 9e182d11)
+        run: >-
+          time make test-shard SHARD=${{ matrix.shard }}/$TEST_SHARDS
+          PYTEST="timeout -s ABRT 40m .venv/bin/python -X faulthandler -m pytest"
       - uses: actions/upload-artifact@v4
         with:
           name: coverage-py${{ matrix.python-version }}-shard-${{ matrix.shard }}
