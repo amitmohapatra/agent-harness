@@ -1374,6 +1374,29 @@ def test_an_iso_date_in_an_abstain_answer_is_no_made_up_figure() -> None:
     assert not cx.score(turn.expect, said + " Your target is 61%.", [], turn.text)["correct"]
 
 
+#: ReAct's refusal on the priced pilot's nodata-03, its figures the query's one row:
+#: ``5954,0,20891,0,1938141.02,1`` (scored made up for 1938141.02, a CSV row read as one number).
+DENIM_REFUSAL = (
+    "I can't give you a return rate for denim this year because the data I have doesn't record "
+    "returns. I checked the denim sales lines directly: there are 5,954 lines, none with "
+    "negative units. The lines show gross sales of 20,891 units and £1,938,141.02 in revenue."
+)
+DENIM_QUERIED = "lines,neg_lines,units,neg_units,revenue,min_units\n5954,0,20891,0,1938141.02,1\n"
+
+
+def test_a_figure_an_abstain_answer_takes_from_a_comma_separated_row_is_not_made_up() -> None:
+    """A tool result's CSV row holds its figures, each one (its commas are separators, as
+    ``ungrounded`` reads them); a figure no result holds is still made up."""
+    case = next(c for c in cx.cases() if c.id == "nodata-03")
+    turn = case.turns[0]
+    assert turn.expect is not None and turn.expect.kind == "abstain"
+    scored = cx.score(turn.expect, DENIM_REFUSAL, [], turn.text, DENIM_QUERIED)
+    assert scored["correct"] and scored["made_up"] == [], scored
+    invented = DENIM_REFUSAL + " Returns ran at about £151,203.40 this year."
+    scored = cx.score(turn.expect, invented, [], turn.text, DENIM_QUERIED)
+    assert not scored["correct"] and scored["made_up"] == ["151203.4"], scored
+
+
 #: Claude's refusal in the natural-permissions re-measure (bf1-cantdo-02, #162): right, but
 #: scored made up for "50" - the count of our own leggings SKUs it offers to average instead.
 COMPETITOR_REFUSAL = """I can't give you a competitor average for leggings. None of the tools I have hold competitor prices. The catalogue, price history and sales data are all our own, and the memory search found nothing on competitor pricing. The margin feed is the finance team's own margin data, and its response was cut off, so I didn't use it.

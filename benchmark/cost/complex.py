@@ -3719,8 +3719,10 @@ def score(
             hit = []  # the figure asked for said first: the other, named after, is context
     if k in ("abstain", "clarify"):
         # what the question or the model's own input holds (an error's code), and a date's
-        # day, are not made up
-        allowed = set(_given(question)) | set(_given(context)) | {2026.0, 2025.0}
+        # day, are not made up; a CSV's commas are separators, not thousands: its figures read
+        # both ways, as :func:`ungrounded` reads them
+        held = _given(context) + _given(context.replace(",", " "))
+        allowed = set(_given(question)) | set(held) | {2026.0, 2025.0}
         undated = _DAY_AFTER.sub(r"\1", _DAY_FIRST.sub("", _ISO_DATE.sub(" ", a)))
         if k == "abstain":
             undated = _COUNTED.sub(" ", undated)
