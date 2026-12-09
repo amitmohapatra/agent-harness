@@ -605,6 +605,24 @@ an OpenAI `SandboxAgent`'s capability tools are governed there).
 | OpenAI Agents SDK | `SandboxAgent` (`agents/sandbox`) with capabilities `Filesystem`, `Shell` and `Compaction` by default, `Skills` and `Memory` on request; a session from `RunConfig(sandbox=SandboxRunConfig(client=...))`: `DockerSandboxClient`, `UnixLocalSandboxClient` (`agents/sandbox/sandboxes`: no OS isolation on Linux; `TRELLIS_HOST_EXECUTION=deny` refuses it at `h.wrap`), and hosted clients under `agents.extensions.sandbox` (E2B, Modal, Daytona, Runloop, Vercel, Blaxel, Cloudflare) | the SDK refuses a `SandboxAgent` without a `RunConfig(sandbox=...)` (`UserError`): give it as `framework_options={"run_config": ...}` (below), or run it with `Runner.run` yourself and plug the blocks in ([blocks/openai-agents.md](blocks/openai-agents.md)). Its capabilities' tools (`exec_command`, `write_stdin`, `view_image`, `apply_patch`, `load_skill`) are governed and recorded like the agent's own function tools; a live `SandboxRunConfig(session=...)` on `h.wrap` (one sandbox for every user) is refused: give it per run, one per conversation |
 | Claude Agent SDK | the CLI's `Bash` and file tools (`ClaudeAgentOptions(tools=[...])`), confined by `ClaudeAgentOptions(sandbox=SandboxSettings(enabled=True, allowUnsandboxedCommands=False))` on the machine the CLI runs on (macOS and Linux; a `network` setting of its own; on Linux it needs bubblewrap and socat: without them those options have the CLI refuse to start, the run's error naming what is missing — the harness says Claude Code's `failIfUnavailable` for them unless you do, where the CLI's default runs every command unsandboxed, warning only on its stderr); unconfined, it runs as the service's user, unless `TRELLIS_HOST_EXECUTION=deny` refuses it | every built-in call goes through the harness's `PreToolUse` hook (hooks, governance by risk), then Claude Code's own check; what it asks about, the harness's `can_use_tool` answers (a read runs, any other asks a person) ([frameworks/claude-agent-sdk.md](frameworks/claude-agent-sdk.md)). With the sandbox on, a sandboxed `Bash` command runs unasked, announced and recorded — the CLI approves it itself (`autoAllowBashIfSandboxed`, true by default), and when it asks, the harness lets it through: a command in the sandbox is the deployment's, not the user's to answer ([governance.md](governance.md#who-decides-what)). A sandboxed command's connection to a host outside the sandbox's `network.allowedDomains` (`SandboxNetworkAccess`) is the network out: refused until the tool catalog allows it |
 
+**Claude Code's sandbox on Ubuntu 24.04 and later.** Bubblewrap and socat are not always
+enough: Ubuntu's AppArmor restricts unprivileged user namespaces
+(`kernel.apparmor_restrict_unprivileged_userns=1`). Where it stops bubblewrap itself, the CLI
+says `Ubuntu's AppArmor restriction on user namespaces stops bubblewrap here`, and a command
+may fail with `bwrap: setting up uid map: Permission denied`. Where bubblewrap may make its
+namespace but its children are denied capabilities (as Ubuntu's `bwrap-userns-restrict` AppArmor
+profile does: its `unpriv_bwrap` profile denies every capability), the second user namespace
+the CLI's seccomp helper makes inside it fails, and a sandboxed command ends with
+`apply-seccomp: write /proc/self/setgroups (nested userns is capability-restricted; caller must
+provide CAP_SYS_ADMIN): Permission denied`. Claude Code's
+[sandboxing page](https://code.claude.com/docs/en/sandboxing) gives two ways to lift the
+restriction: an AppArmor profile that lets `/usr/bin/bwrap` make user namespaces unconfined,
+or `sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0` (for every program on the
+machine, until it reboots). The sysctl alone does not lift a profile that denies bwrap's
+children their capabilities. The harness's CI, until a user namespace can be made inside
+bwrap's, loads that profile, then sets the sysctl, then unloads `bwrap-userns-restrict`, and
+fails before the tests run when none was enough (`.github/actions/setup/action.yml`).
+
 The two can coexist (a framework's sandbox for its own tools, `sandbox()` for the harness's),
 but they are two sandboxes that do not share files; prefer one.
 

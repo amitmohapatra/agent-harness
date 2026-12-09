@@ -67,10 +67,38 @@ runs:
       # and ripgrep, which Kimi's Glob runs: the image has none, and Kimi downloads it from
       # its CDN on the first Glob, which fails when the download does; and bubblewrap and
       # socat, Claude Code's sandbox (tests/contract/test_claude_reads.py): without socat the
-      # bundled CLI refuses a sandboxed turn ("Sandbox required but unavailable")
+      # bundled CLI refuses a sandboxed turn ("Sandbox required but unavailable"). A sandboxed
+      # command runs in bwrap's user namespace, where Claude Code's seccomp helper makes a second
+      # one; Ubuntu's AppArmor (24.04 on) can deny it the capabilities that needs ("apply-seccomp:
+      # write /proc/self/setgroups (nested userns is capability-restricted ...)"). Lifted in
+      # turn until one can be made (docs/sandbox.md): the bwrap profile Claude Code's sandboxing
+      # page gives, the sysctl, then Ubuntu's bwrap-userns-restrict profile unloaded; checked.
       run: |
         sudo apt-get update -q && sudo apt-get install -y -q ripgrep bubblewrap socat
         rg --version && bwrap --version && command -v socat
+        sw=/proc/sys/kernel/apparmor_restrict_unprivileged_userns
+        nested() { bwrap --unshare-user --dev-bind / / unshare --user --map-root-user true 2>&1; }
+        echo "apparmor_restrict_unprivileged_userns: $(cat "$sw" 2>/dev/null || echo absent)"
+        echo "AppArmor profiles of bwrap: $(sudo cat /sys/kernel/security/apparmor/profiles \
+          2>/dev/null | grep -E '^(unpriv_bwrap|bwrap|unprivileged_userns) ' | tr '\n' ' ')"
+        if ! said=$(nested); then
+          echo "a user namespace inside bwrap's: $said"
+          if command -v apparmor_parser >/dev/null && [ "$(command -v bwrap)" = /usr/bin/bwrap ]
+          then
+            printf '%s\n' 'abi <abi/4.0>,' 'include <tunables/global>' \
+              'profile bwrap /usr/bin/bwrap flags=(unconfined) {' '  userns,' \
+              '  include if exists <local/bwrap>' '}' | sudo tee /etc/apparmor.d/bwrap >/dev/null
+            sudo apparmor_parser -r /etc/apparmor.d/bwrap && echo "bwrap profile loaded"
+          fi
+          if ! nested >/dev/null && [ "$(cat "$sw" 2>/dev/null)" = 1 ]; then
+            sudo sysctl -q -w kernel.apparmor_restrict_unprivileged_userns=0 && echo "sysctl at 0"
+          fi
+          r=/etc/apparmor.d/bwrap-userns-restrict
+          if ! nested >/dev/null && [ -f "$r" ] && command -v apparmor_parser >/dev/null; then
+            sudo apparmor_parser -R "$r" && echo "bwrap-userns-restrict unloaded"
+          fi
+        fi
+        nested || { echo "::error::Claude Code's sandbox cannot make a user namespace inside bwrap's"; exit 1; }
         [ -x ~/.kimi-code-npm/bin/kimi ] || npm install -g --prefix ~/.kimi-code-npm @moonshot-ai/kimi-code@2.8.1
         echo "$HOME/.kimi-code-npm/bin" >> "$GITHUB_PATH"
         ~/.kimi-code-npm/bin/kimi --version
