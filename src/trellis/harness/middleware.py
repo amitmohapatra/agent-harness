@@ -144,7 +144,7 @@ from trellis.harness import (
     snapshots,
     task_tools,
 )
-from trellis.harness.adapters.base import FIT_SHARE, helper
+from trellis.harness.adapters.base import DEFAULT_CODE, FIT_SHARE, helper
 from trellis.harness.adapters.langgraph import (
     ASKED,
     CONTEXT_MESSAGE_ID,
@@ -170,7 +170,7 @@ from trellis.harness.removed import removed
 from trellis.harness.runtime import DEFERRED, ModelTimeout, Runtime, current
 from trellis.harness.sandbox import gives_exec
 from trellis.harness.schedules import schedule_tools
-from trellis.harness.skills import apart, relevance, serves_skills
+from trellis.harness.skills import FOR_COMMANDS, SKILLS_ROOT, apart, relevance, serves_skills
 from trellis.harness.telemetry import failed, gateway_headers, model_span, tool_span, usage
 from trellis.harness.telemetry import output as span_output
 from trellis.harness.tools import ask, bridge, export, query, results, stored
@@ -2146,7 +2146,7 @@ async def _narrow(
     asked = history_marked(
         with_question(_offered(request, runtime), skills, memory=_remembers(runtime))
     )
-    return await handler(_dated(_skills_after(asked, skills), runtime))
+    return await handler(_skills_in_shell(_dated(_skills_after(asked, skills), runtime), runtime))
 
 
 #: What the stub of each result Deep Agents saved says of its table (``results.table_said``),
@@ -2345,6 +2345,7 @@ class ModelHooks(AgentMiddleware):
         if prompt is not None:
             request = self._prompted(request, prompt)
         request = _held_named(runtime, _dated(_skills_after(request, skills), runtime))
+        request = _skills_in_shell(request, runtime)
         name = _model_name(request.model)
         extra = prompt.attributes() if prompt is not None else None
         with model_span(name or "model", lambda: _said(request), extra=extra) as span:
@@ -2458,6 +2459,84 @@ def _dated(request: ModelRequest[Any], runtime: Runtime | None) -> ModelRequest[
         return request
     given = system.content if system is not None else ""
     return request.override(system_message=SystemMessage(content=after(given, day)))
+
+
+#: Deep Agents' heading, in the instructions of a graph whose ``execute`` is active, of the
+#: routes of its ``CompositeBackend`` it says the shell cannot reach, one ``- `<prefix>``` line
+#: each after it (its ``FilesystemMiddleware``: every route, unless the shell is its own
+#: ``LocalShellBackend`` and the route a ``FilesystemBackend``); and the line naming the run's
+#: skills route there (:func:`_skills_in_shell`).
+UNREACHABLE: Final = "Virtual mounts without a host path mapping (not accessible from the shell):"
+SKILLS_UNREACHABLE: Final = f"- `{SKILLS_ROOT}`"
+
+
+def _skills_in_shell(request: ModelRequest[Any], runtime: Runtime | None) -> ModelRequest[Any]:
+    """The request of a Deep Agents graph whose ``execute`` runs on the harness's shell
+    (``CodeBackend``, the run's sandbox) and whose backend routes :data:`SKILLS_ROOT` to the
+    run's skills (``deep_agent(skills=)``): the harness writes a skill there, where the command
+    runs, before it runs (``SandboxSource.with_skills``), so Deep Agents' list of the routes the
+    shell cannot reach (:data:`UNREACHABLE`) is sent without that route's line — the rest of
+    what it says as it says it (the graph's state, ``/``, is out of reach) — and ``execute``
+    says where a skill's files are for a command (``skills.FOR_COMMANDS``). Said once (a graph
+    given ``ModelHooks`` alone is run through :func:`_narrow` too). Outside a run, or on any
+    other backend, as it is."""
+    tool = next((t for t in request.tools if isinstance(t, BaseTool) and t.name == EXECUTE), None)
+    if runtime is None or tool is None or not _shell_has_skills(files_backend(tool)):
+        return request
+    system = request.system_message
+    content = _reachable(system.content) if system is not None else None
+    if system is not None and content is not system.content:
+        request = request.override(system_message=system.model_copy(update={"content": content}))
+    if FOR_COMMANDS in tool.description:
+        return request
+    said = tool.model_copy(update={"description": f"{tool.description}\n\n{FOR_COMMANDS}"})
+    return request.override(tools=[said if t is tool else t for t in request.tools])
+
+
+def _shell_has_skills(backend: Any) -> bool:
+    """Whether ``backend`` is a ``CompositeBackend`` whose commands run on the harness's shell
+    (its default ``CodeBackend``, or the run's ``SandboxBackend``) and whose :data:`SKILLS_ROOT`
+    route serves the run's skills (``skills.serves_skills``)."""
+    from deepagents.backends import CompositeBackend  # noqa: PLC0415 - an extra
+
+    if not isinstance(backend, CompositeBackend):
+        return False
+    shell = backend.default
+    ours = getattr(shell, DEFAULT_CODE, False) or getattr(shell, "trellis_sandbox", False)
+    return bool(ours) and serves_skills(backend.routes.get(SKILLS_ROOT))
+
+
+def _reachable(content: Any) -> Any:
+    """``content`` (a text, or content blocks: each text block's text) without
+    :data:`SKILLS_UNREACHABLE` in Deep Agents' list (:func:`_unlisted`); ``content`` itself where
+    nothing is taken out."""
+    if isinstance(content, str):
+        return _unlisted(content)
+    blocks = [
+        {**b, "text": _unlisted(b["text"])}
+        if isinstance(b, dict) and b.get("type") == "text"
+        else b
+        for b in content
+    ]
+    return content if blocks == content else blocks
+
+
+def _unlisted(text: str) -> str:
+    """``text`` with the skills route's line taken out of the list after :data:`UNREACHABLE`,
+    and the heading with the blank line before it where it was the only route listed."""
+    lines = text.split("\n")
+    if UNREACHABLE not in lines:
+        return text
+    head = lines.index(UNREACHABLE)
+    end = head + 1
+    while end < len(lines) and lines[end].startswith("- `"):
+        end += 1
+    listed = [line for line in lines[head + 1 : end] if line != SKILLS_UNREACHABLE]
+    if len(listed) == end - head - 1:
+        return text
+    # Deep Agents puts a blank line before its heading: it goes with a heading left with none
+    kept = [*lines[:head], UNREACHABLE, *listed] if listed else lines[: head - 1]
+    return "\n".join([*kept, *lines[end:]])
 
 
 def _with_task(request: ModelRequest[Any], runtime: Runtime | None) -> ModelRequest[Any]:

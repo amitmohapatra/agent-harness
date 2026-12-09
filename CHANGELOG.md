@@ -37,6 +37,20 @@ own tools. `skills.claude(src)` is typed as the SDK's `SdkPluginConfig`, so it g
 `ClaudeAgentOptions(plugins=)` without a cast. The benchmark (`benchmark/cost`), the examples,
 the tests and every page give skills this way.
 
+### Fixed: a Deep Agent whose shell has its skills is no longer told the shell cannot reach them
+
+A Deep Agents graph given the run's skills (`deep_agent(skills=src)`) whose commands run on the
+harness's shell (the one the harness turns on for it, or `deep_agent(sandbox(), skills=src)`)
+was told by Deep Agents, on every model call, that `/skills/` is "not accessible from the
+shell", though the harness writes a skill at `/skills/<name>/` where the command runs before it
+runs. On a priced pilot such a graph read a skill, never ran its script, and answered that the
+script lives where its shell cannot reach. Its model is now sent Deep Agents' list without
+`/skills/` (the graph's state, `/`, stays listed: it is out of reach), and `execute` says
+`For a command, a skill's files are in /skills/<name>/: run its scripts by that path.` A graph
+with no skills route, or whose shell is its own, is told what Deep Agents tells it. A Deep
+Agents sub-agent with none of the harness's middleware is still told what Deep Agents tells it:
+build it with `middleware()` for the same words.
+
 ### Fixed: on Python 3.12, a local folder's command past its time ends the call where the system has no process groups
 
 `LocalFolders` kills a command past its time with its process group; where there is none

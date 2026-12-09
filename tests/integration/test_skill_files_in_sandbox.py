@@ -374,6 +374,148 @@ async def test_load_skill_names_no_folder_where_the_run_has_no_shell_or_the_skil
     read_skill(None, "report")  # outside a run: nothing to note
 
 
+# --------------------------------------------------------------------------- what a Deep Agent is told
+#: Deep Agents' own heading, in the instructions of a graph whose ``execute`` is active, of the
+#: routes it says its shell cannot reach (``filesystem._route_host_path_prompt``), one
+#: ``- `<prefix>``` line each after it; and the title of the section it is in.
+UNREACHABLE = "Virtual mounts without a host path mapping (not accessible from the shell):"
+SHELL_PATHS = "## Shell paths vs. virtual paths"
+#: What ``execute`` says where its shell has the run's skills at ``/skills/<name>/``.
+FOR_COMMANDS = (
+    "For a command, a skill's files are in /skills/<name>/: run its scripts by that path."
+)
+
+
+def first_told(model: ScriptedChatModel) -> tuple[str, str]:
+    """The instructions the run's first model call was sent, and ``execute``'s description."""
+    from langchain_core.messages import SystemMessage
+
+    system = next(m for m in model.seen[0] if isinstance(m, SystemMessage))
+    return system.text, model.described[0]["execute"]
+
+
+def unreachable(text: str) -> list[str] | None:
+    """The routes ``text`` lists under :data:`UNREACHABLE`; ``None`` where it has no such list."""
+    lines = text.split("\n")
+    if UNREACHABLE not in lines:
+        return None
+    after = lines[lines.index(UNREACHABLE) + 1 :]
+    end = next((n for n, line in enumerate(after) if not line.startswith("- `")), len(after))
+    return [line.removeprefix("- `").removesuffix("`") for line in after[:end]]
+
+
+@pytest.mark.parametrize(
+    "given", ["the harness's shell", "the harness's shell and middleware()", "sandbox()"]
+)
+async def test_a_deep_agent_whose_shell_has_its_skills_is_told_they_are_there(
+    given: str, folders: LocalFolders, tmp_path: Path
+) -> None:
+    """Deep Agents tells the model of a graph whose shell is not its own ``LocalShellBackend``
+    that every route is out of the shell's reach. The run's skills are not: the harness writes
+    a skill at ``/skills/<name>/`` where its commands run before one runs. So the first model
+    call is sent Deep Agents' section without ``/skills/`` among those routes — the graph's
+    state (``/``), which is out of reach, still listed: the framework's section is there, read
+    as this test reads it — and ``execute`` says where a skill's files are for a command: on
+    the shell the harness turns on (with no middleware of the harness's, or with it) and on
+    ``deep_agent(sandbox())``, whose only route is the skills' (the list goes with it)."""
+    from deepagents import create_deep_agent
+
+    model = ScriptedChatModel(turns=["done"])
+    src = sk.directory(skill_folder(tmp_path))
+    box = sandbox(LocalFolders(tmp_path / "box")) if given == "sandbox()" else None
+    stack = middleware() if "middleware()" in given else []
+    async with harness(tmp_path) as h:
+        graph = create_deep_agent(model=model, middleware=stack, **deep_agent(box, skills=src))
+        done = await h.wrap(graph, id="deep-told").run("total the sales", user="u1")
+    assert done.status is RunStatus.SUCCESS, done.error
+    text, execute = first_told(model)
+    assert SHELL_PATHS in text
+    assert unreachable(text) == (None if box is not None else ["/"])
+    assert execute.count(FOR_COMMANDS) == 1
+
+
+@pytest.mark.parametrize("given", ["no skills route", "a shell of its own"])
+async def test_a_deep_agent_is_told_of_its_shell_as_deep_agents_tells_it_elsewhere(
+    given: str, folders: LocalFolders, tmp_path: Path
+) -> None:
+    """Where the harness puts no skill in the shell, what Deep Agents says of it is left as it
+    is: a graph with no skills route is told its state (``/``) is out of the shell's reach, and
+    one whose shell is its own ``LocalShellBackend`` that its skills route is (the harness
+    writes nothing there) — and ``execute`` says nothing of skills."""
+    from deepagents import create_deep_agent
+    from deepagents.backends import LocalShellBackend
+
+    model = ScriptedChatModel(turns=["done"])
+    if given == "no skills route":
+        built: dict[str, Any] = {}
+    else:
+        shell = LocalShellBackend(root_dir=str(tmp_path), virtual_mode=True)
+        built = deep_agent(shell, skills=sk.directory(skill_folder(tmp_path)))
+    async with harness(tmp_path) as h:
+        graph = create_deep_agent(model=model, **built)
+        done = await h.wrap(graph, id="deep-as-is").run("go", user="u1")
+    assert done.status is RunStatus.SUCCESS, done.error
+    text, execute = first_told(model)
+    assert unreachable(text) == (["/"] if given == "no skills route" else ["/skills/"])
+    assert "/skills/<name>/" not in execute
+
+
+def skills_request(system: Any) -> Any:
+    """A model request of a Deep Agents graph on the harness's shell with the run's skills
+    routed (as :func:`~trellis.deep_agent` and ``give_shell`` build it), instructed ``system``."""
+    from deepagents.backends import CompositeBackend, StateBackend
+    from deepagents.middleware.filesystem import FilesystemMiddleware
+    from langchain.agents.middleware import ModelRequest
+
+    from trellis.harness.sandbox.backend import CodeBackend
+    from trellis.harness.skills import SKILLS_ROOT, SkillsBackend
+
+    routes = {SKILLS_ROOT: SkillsBackend(), "/": StateBackend()}
+    files = FilesystemMiddleware(backend=CompositeBackend(CodeBackend(), routes))
+    tools = [{"type": "web_search"}, *files.tools]
+    return ModelRequest(
+        model=ScriptedChatModel(turns=[]), messages=[], system_message=system, tools=tools
+    )
+
+
+def test_what_a_deep_agent_on_the_harnesss_shell_is_told_of_its_skills_is_said_once() -> None:
+    """The request's instructions as a text or as content blocks (only text blocks read, the
+    others kept), or none: the skills route's line taken out of Deep Agents' list (the list at
+    the end of the text too), ``execute`` told once though the request is read again (a graph
+    given ``ModelHooks`` alone runs through ``_narrow`` as well); outside a run, as it is."""
+    from langchain_core.messages import SystemMessage
+
+    from trellis.harness.middleware import _skills_in_shell
+
+    run: Any = object()  # in a run: only whether there is one is read
+    listed = f"Work.\n\n{SHELL_PATHS}\n\n{UNREACHABLE}\n- `/skills/`\n- `/`"
+    given = skills_request(SystemMessage(content=listed))
+    assert _skills_in_shell(given, None) is given
+    once = _skills_in_shell(given, run)
+    twice: Any = _skills_in_shell(once, run)
+    assert twice.system_message.text == f"Work.\n\n{SHELL_PATHS}\n\n{UNREACHABLE}\n- `/`"
+    [execute] = [t for t in twice.tools if getattr(t, "name", None) == "execute"]
+    assert execute.description.count(FOR_COMMANDS) == 1 and twice.tools[0] == {"type": "web_search"}
+    blocks: Any = [{"type": "text", "text": "Work."}, {"type": "image", "url": "u"}]
+    kept: Any = _skills_in_shell(skills_request(SystemMessage(content=blocks)), run)
+    assert kept.system_message.content == blocks
+    bare = _skills_in_shell(skills_request(None), run)
+    assert bare.system_message is None and any(
+        FOR_COMMANDS in getattr(t, "description", "") for t in bare.tools
+    )
+
+
+def test_a_request_with_no_deep_agents_shell_is_told_nothing_of_skills() -> None:
+    """A model request with no Deep Agents ``execute`` among its tools is sent as it is."""
+    from langchain.agents.middleware import ModelRequest
+
+    from trellis.harness.middleware import _skills_in_shell
+
+    run: Any = object()
+    given = ModelRequest(model=ScriptedChatModel(turns=[]), messages=[], tools=[])
+    assert _skills_in_shell(given, run) is given
+
+
 # --------------------------------------------------------------------------- Kimi Code
 def since_skill(body: dict[str, Any]) -> str:
     """What Kimi's model read once its ``Skill`` tool ran: the tool's answer and the skill

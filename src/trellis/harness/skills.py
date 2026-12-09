@@ -111,6 +111,12 @@ UNAVAILABLE: Final = "skills_unavailable"
 #: What ``load_skill`` adds where the run's commands run in the harness's sandbox
 #: (``sandbox.holds_skills``), which holds the skill there for them (``with_skills``).
 IN_SANDBOX: Final = "\n\nFor a command, these files are in {folder}/."
+#: What Deep Agents' ``execute`` says where its shell is the harness's and a route of its
+#: backend serves the run's skills (``deep_agent(skills=)``): the harness writes a skill there,
+#: at this path, before a command runs (``with_skills``; ``middleware._skills_in_shell``).
+FOR_COMMANDS: Final = (
+    f"For a command, a skill's files are in {SKILLS_ROOT}<name>/: run its scripts by that path."
+)
 LIST_SKILLS: Final = "list_skills"
 LOAD_SKILL: Final = "load_skill"
 SKILL_TOOLS: Final = (LIST_SKILLS, LOAD_SKILL)

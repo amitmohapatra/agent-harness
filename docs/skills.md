@@ -172,7 +172,10 @@ read or change them.
     files), or a command names by its folder, is written there at `/skills/<name>/`, each file
     whole (a model reads at most 256 KiB of one; a script reads all of it), once per attempt,
     before the command runs. That is the path Deep Agents' listing names, and `load_skill` adds
-    `For a command, these files are in /skills/<name>/.` where the run's commands run there. On a
+    `For a command, these files are in /skills/<name>/.` where the run's commands run there. A
+    Deep Agent's `execute` says `For a command, a skill's files are in /skills/<name>/: run its
+    scripts by that path.`, and Deep Agents' list of the paths its shell cannot reach is sent
+    without `/skills/` (the graph's state, `/`, stays listed: it is out of reach). On a
     folder of this machine with no isolation (`sandbox.local`) the path is the run's hidden
     `.skills/`, read in the command's text as `/outputs` is ([sandbox.md](sandbox.md)); the
     isolation layer binds it, Docker writes it at that path;
