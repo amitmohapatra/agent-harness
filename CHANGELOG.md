@@ -37,6 +37,20 @@ own tools. `skills.claude(src)` is typed as the SDK's `SdkPluginConfig`, so it g
 `ClaudeAgentOptions(plugins=)` without a cast. The benchmark (`benchmark/cost`), the examples,
 the tests and every page give skills this way.
 
+### Fixed: `sandbox()` with no Docker daemon works in the run's own folder
+
+A `sandbox()` given no provider, where no Docker daemon answered, worked in this machine's
+isolation layer (`HostSandbox`) when it could isolate. There the run's folder could sit under a
+parent the run's uid cannot enter, and the model's file writes were refused. Where it could not
+isolate, the agent had no shell. It now works in the run's own folder on this machine, with no
+isolation, as the harness's own shell does, and the log says so once
+([sandbox.md](docs/sandbox.md#the-shared-sandbox-one-per-tenant-isolated-per-run)). Docker,
+when its daemon answers, is used as before. A layer the deployment installed
+(`trellis.harness.host.install`) is still used while it can isolate. `HostSandbox` given as the
+provider is unchanged. `TRELLIS_HOST_EXECUTION=deny` refuses the run's own folder at the call,
+as it refuses the isolation layer, Kimi's `Bash` in `kimi(sandbox=sandbox())` too: its command
+fails, saying why, and nothing runs.
+
 ### Fixed: a Deep Agent whose shell has its skills is no longer told the shell cannot reach them
 
 A Deep Agents graph given the run's skills (`deep_agent(skills=src)`) whose commands run on the

@@ -62,7 +62,7 @@ Read these before you build. Each row is working code.
 
 | Capability | Where | Proving test |
 |---|---|---|
-| `sandbox()` gives a `SandboxSource`. With no provider it uses a pool when Docker answers, else the host layer, else no shell. | `S/__init__.py:621` `sandbox`, `:640` `default_provider`, `:382` `provider_for` | `T/integration/test_shared_sandbox.py:254` |
+| `sandbox()` gives a `SandboxSource`. With no provider it uses a pool when Docker answers, else the host layer the deployment installed, else the run's own folder with no isolation. | `S/__init__.py:621` `sandbox`, `:640` `default_provider`, `:382` `provider_for` | `T/integration/test_shared_sandbox.py:254` |
 | One pool **per tenant** (plus image, network, CPU, memory). | `S/shared.py:139` `pool_of`, `:157` `create` | `test_shared_sandbox.py:63` |
 | The layer keeps tenants apart inside one root: a base folder and a block of 1,000 uids per tenant, claimed in the registry, never two tenants the same block. It keeps runs apart: a uid and a 0700 workspace per run, a process and mount namespace per command, every filesystem read-only except the workspace. | `S/isolation.py:1-40` (module docstring), `:495` `Isolation.open(tenant, name, labels, *, maker="")`, `:186-233` `OPEN` (the script that claims a tenant's block and a run's uid) | `T/integration/test_isolation.py:108`, `:121`, `:139`, `:203` |
 | Limits per command: 120 s CPU, 2,048 MiB of address space per process, 256 processes per run, 1,024 MiB per file, 2,048 MiB of disk per workspace. | `S/isolation.py:373` `Limits`; the disk check is `base.within_budget` (`S/base.py:315`) calling `Workspace.over_budget` | `test_isolation.py:253`, `:1001` |
@@ -635,7 +635,7 @@ Optional: `docs/api.md` `## Settings` (line 561). Its list is already behind and
 
 - **A virtual machine or server with Docker:** nothing else.
 - **The harness itself in a container:** give it the daemon's socket or address. Sandbox containers are then siblings of the harness's container. Nothing is mounted between them: the wheel folder and requirements file are read from the harness's own filesystem and sent through the API.
-- **Kubernetes:** a node usually has no Docker daemon. Give the pod one (for example a Docker-in-Docker sidecar and `DOCKER_HOST=tcp://localhost:2375`). With `TRELLIS_HOST_EXECUTION=deny` and no daemon, `sandbox()` refuses. With `allow` and no daemon, `sandbox()` uses the isolation layer in the harness's own pod (root and `SYS_ADMIN`): the same walls, but the packages are the pod image's and the image settings are refused.
+- **Kubernetes:** a node usually has no Docker daemon. Give the pod one (for example a Docker-in-Docker sidecar and `DOCKER_HOST=tcp://localhost:2375`). With `TRELLIS_HOST_EXECUTION=deny` and no daemon, `sandbox()` refuses. With `allow` and no daemon, `sandbox()` uses the isolation layer the deployment installed in the harness's own pod (root and `SYS_ADMIN`): the same walls, but the packages are the pod image's and the image settings are refused. With no layer installed, it runs in the run's own folder in the pod, with no isolation.
 
 **Three ways to give the sandbox its packages. A deployment picks one.**
 

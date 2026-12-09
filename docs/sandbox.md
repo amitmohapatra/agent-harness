@@ -32,7 +32,7 @@ result = await agent.run("How many units did we sell?", user="ada")
 | You write | Automatic |
 |---|---|
 | `ReAct(backend=sandbox())`, `create_deep_agent(**sandbox().deep_agent())`, or a function target's `agent.tools.use(sandbox().tools())` | one sandbox per run: made at its first call, named and labelled after the run, recorded in its journal before any call uses it, attached again after a pause or a crash, snapshotted and paused while a person answers, deleted at the end; orphans reaped |
-| optionally `sandbox(provider, image=, spec=SandboxSpec(...), call_timeout=)` | the provider (else Docker), the image, CPU, memory, network and starting files (else the provider's image, its limits, no network), the most one call may take (else 120 s) |
+| optionally `sandbox(provider, image=, spec=SandboxSpec(...), call_timeout=)` | the provider (else Docker, or the run's own folder where no daemon answers), the image, CPU, memory, network and starting files (else the provider's image, its limits, no network), the most one call may take (else 120 s) |
 
 ## A shell by default
 
@@ -52,10 +52,11 @@ have their own:
 The harness's shell runs where Claude Code's and Kimi Code's do: **on this machine, as the
 service's own user, with no isolation** — in a working folder made for the run under the
 system's temporary folder at its first command, and removed with the run (a run that never
-calls it makes none). `sandbox()` given to an agent is the isolated one. The tool is one
-command, described in a few words (`sandbox.CODE`: 93 tokens for `sandbox_exec` with its
-schema, 139 for ReAct's `execute`). The files a command writes in `outputs/` are given to the
-user, and the run's kept results are files it reads there, as in any sandbox. Each command is
+calls it makes none). `sandbox()` given to an agent is the isolated one where a Docker daemon
+answers. The tool is one command, described in a few words (`sandbox.CODE`: 93 tokens for
+`sandbox_exec` with its schema, 139 for ReAct's `execute`). The files a command writes in
+`outputs/` are given to the user, and the run's kept results are files it reads there, as in
+any sandbox. Each command is
 the run's own call — governed, journaled and recorded, never a person's approval
 ([governance.md](governance.md)).
 
@@ -155,10 +156,14 @@ Commands run in a **shared** sandbox, not a container per user: one container pe
 run boundaries itself, through one isolation layer
 ([`isolation.py`](../src/trellis/harness/sandbox/isolation.py)) — the same layer commands on the
 host itself go through ([`isolated_run`](#commands-on-the-host-the-same-boundaries)). A `sandbox()`
-given no provider works in the tenant's shared container when the Docker daemon answers, else
-in this machine's isolation layer (`HostSandbox`) when it can isolate here, else it has no
-shell: each command is refused with the reason, said once in the log (`NoShell`). The model
-sees the same command tool either way.
+given no provider works in the tenant's shared container when the Docker daemon answers. Else
+it works in the isolation layer the deployment installed (`trellis.harness.host.install`), while
+that layer can isolate. Else it works in the run's own folder on this machine, with no
+isolation, as the harness's own shell does: the log says so once. The isolation layer is never
+chosen by itself. Where this machine has no POSIX `sh`, there is no shell: each command is
+refused with the reason (`NoShell`). `TRELLIS_HOST_EXECUTION=deny` refuses the run's own folder
+at the call, as it refuses the isolation layer. The model sees the same command tool either
+way.
 
 **One container per tenant, never shared across tenants.** Its name is a digest of the tenant
 and of what it is made of (image, network, CPU, memory: `trellis-pool-<digest>`), and it is
@@ -547,8 +552,9 @@ ref travel in checkpoints and snapshots).
   killed (exit 137) or Python's `MemoryError` — the sandbox's memory limit it went past; Python's
   `ModuleNotFoundError` — whether the module can be installed there (no network: it cannot). Any
   other failure has no hint: its output says all there is.
-* No Docker daemon reachable (`sandbox()` without a provider): each call is an error the model
-  reads, saying so.
+* No Docker daemon reachable (`sandbox()` without a provider): the commands run in the run's
+  own folder on this machine, with no isolation, said once in the log. Under
+  `TRELLIS_HOST_EXECUTION=deny` each call is an error the model reads, saying so.
 * A spec the provider cannot enforce — a list of hosts for Docker — is refused when the sandbox
   is made (`ConfigurationError`, the model reads it), never weakened.
 * An image that cannot be pulled, a daemon that refuses: the call's error (`"Docker answered

@@ -2472,7 +2472,8 @@ FEATURES.extend(
             "F73",
             "sandbox: write, exec across a pause, one sandbox per run, deleted at its end",
             "F73 (W7)",
-            "sandbox(provider).tools() (ReAct: backend=sandbox()); sandbox() alone: Docker",
+            "sandbox(provider).tools() (ReAct: backend=sandbox()); sandbox() alone: Docker, "
+            "else the run's own folder",
             sandboxed,
             way2=NA(
                 "sandbox tools are harness tools: they run in a harness run (Way 1, with blocks)"

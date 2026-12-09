@@ -34,19 +34,21 @@ The sandbox lives as long as its run, with nothing to call:
   :func:`reap`, which runs in the background when a process makes a sandbox for a tenant (at
   most every :data:`REAP_SECONDS`).
 
-The provider is the one given (``sandbox(provider)``), else Docker (:class:`DockerSandbox`, of
-``sandbox(image=)``): the daemon ``DOCKER_HOST`` names.
+The provider is the one given (``sandbox(provider)``), else :func:`default_provider`'s: the
+tenant's shared Docker container (of ``sandbox(image=)``) when the daemon ``DOCKER_HOST`` names
+answers; else the isolation layer the deployment installed (``host.install``); else the run's
+own folder on this machine, with no isolation, as the harness's own shell, said once in the log.
 
 **A shell by default**: an agent the harness wraps gets one with nothing to write
 (:func:`code_for`, at ``h.wrap``), as Claude Code and Kimi Code have their own — ``ReAct`` as
 Deep Agents' ``execute`` on its backend (``backend.CodeBackend``), every other agent as
 ``sandbox_exec`` (:data:`CODE`: one tool, a few words) — in a working folder of the run's own on
 this machine, with no isolation (:func:`default_sandbox`: ``local.LocalFolders``; ``sandbox()``
-given to the agent is the isolated one). The folder is made at the run's first command, as any
-sandbox. None is given ``without=["code"]`` (the agent's own switch), where the deployment
-says ``TRELLIS_HOST_EXECUTION=deny``, or to an
-agent that brings its own (``Adapter.code``: Claude Code's and Kimi Code's shells, Deep Agents'
-or LangChain's or OpenAI's own shell, a sandbox backend, ``sandbox()`` among its tools).
+given to the agent is isolated where a Docker daemon answers). The folder is made at the run's
+first command, as any sandbox. None is given ``without=["code"]`` (the agent's own switch),
+where the deployment says ``TRELLIS_HOST_EXECUTION=deny``, or to an agent that brings its own
+(``Adapter.code``: Claude Code's and Kimi Code's shells, Deep Agents' or LangChain's or
+OpenAI's own shell, a sandbox backend, ``sandbox()`` among its tools).
 """
 
 from __future__ import annotations
@@ -70,6 +72,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Any, Final
 
 from trellis.contracts import ConfigurationError, ToolError, ToolSpec
+from trellis.harness import host
 from trellis.harness.bounded import LRU
 from trellis.harness.files import unfollowed
 from trellis.harness.runtime import Runtime, current
@@ -97,7 +100,6 @@ from trellis.harness.sandbox.docker import DockerSandbox, docker_host
 from trellis.harness.sandbox.isolation import (
     HostSandbox,
     Limits,
-    host_layer,
     isolated_end,
     isolated_run,
     layer_of,
@@ -376,8 +378,8 @@ class SandboxSource:
 
     def provider_for(self) -> SandboxProvider:
         """The provider given, else :func:`default_provider`'s: the tenant's shared container
-        on Docker when its daemon answers, else this machine's isolation layer, else no shell
-        (each command refused with the reason). Chosen once."""
+        on Docker when its daemon answers, else the isolation layer the deployment installed,
+        else the run's own folder on this machine. Chosen once."""
         if self.provider is None:
             self.provider = default_provider(self.spec.image)
         return self.provider
@@ -620,8 +622,9 @@ def sandbox(
 ) -> SandboxSource:
     """A sandbox of the run's own for an agent — granting code execution is this explicit entry:
     ``ReAct(backend=sandbox())``, ``create_deep_agent(**sandbox().deep_agent())``,
-    ``agent.tools.use(sandbox().tools())``. ``provider`` makes the sandboxes (else Docker: the
-    daemon ``DOCKER_HOST`` names); ``image`` is what each is made of (else the provider's), and
+    ``agent.tools.use(sandbox().tools())``. ``provider`` makes the sandboxes (else
+    :func:`default_provider`'s: Docker where its daemon answers, else the run's own folder on
+    this machine); ``image`` is what each is made of (else the provider's), and
     ``spec`` the rest — limits, network (none by default), files; ``call_timeout`` is the most one
     call may take, in seconds (a command past it is killed)."""
     given = spec or SandboxSpec()
@@ -631,17 +634,41 @@ def sandbox(
 
 
 def default_provider(image: str | None = None) -> SandboxProvider:
-    """Where a ``sandbox()`` given no provider works: the tenant's shared container
-    (:class:`~trellis.harness.sandbox.shared.SharedDockerSandbox`, of ``image``) when the
-    Docker daemon ``DOCKER_HOST`` names answers (:func:`docker_answers`); else this machine,
-    through the isolation layer (:class:`~trellis.harness.sandbox.isolation.HostSandbox`), when
-    it can isolate here; else :class:`NoShell`, its reason said once. The model sees the same
-    command tool either way."""
+    """Where a ``sandbox()`` given no provider works. Nothing fails for want of a sandbox:
+
+    * the tenant's shared container
+      (:class:`~trellis.harness.sandbox.shared.SharedDockerSandbox`, of ``image``) when the
+      Docker daemon ``DOCKER_HOST`` names answers (:func:`docker_answers`);
+    * else the isolation layer the deployment installed (``host.install``), while it can
+      isolate here. The layer is never chosen by itself: a run's folder may sit under a parent
+      its uid cannot enter;
+    * else the run's own folder on this machine, with no isolation: the harness's own shell's
+      (:func:`default_sandbox`), said once in the log (:data:`PLAIN`). Where this machine has
+      no POSIX ``sh``, :class:`NoShell`: each command refused, saying why.
+
+    The model sees the same command tool either way. ``deny`` refuses the run's own folder as
+    it refuses the isolation layer (:data:`HOST_DENIED`)."""
     if docker_answers():
         return SharedDockerSandbox(image)
-    layer = host_layer()
-    why = layer.cannot_isolate()
-    return layer if why is None else NoShell(why)
+    layer = host.installed()
+    if layer is not None and layer.cannot_isolate() is None:
+        return layer
+    shell = default_sandbox()
+    if shell is None:
+        return NoShell(NO_POSIX_SHELL)
+    _said_once(PLAIN)
+    _PLAIN.add(shell.provider_for())
+    return shell.provider_for()
+
+
+#: What a ``sandbox()`` given no provider says, once a process, where it works in the run's own
+#: folder (:func:`default_provider`).
+PLAIN: Final = (
+    "no Docker daemon answers: a sandbox() given no provider runs its commands on this machine, "
+    "in the run's own folder, with no isolation"
+)
+#: The providers :func:`default_provider` fell back to: the run's own folder on this machine.
+_PLAIN: weakref.WeakSet[SandboxProvider] = weakref.WeakSet()
 
 
 #: Why no agent gets the harness's own shell where this machine has no POSIX shell, said once.
@@ -775,18 +802,22 @@ def default_files() -> Any:
     return CodeBackend() if default_sandbox() is not None else JournalBackend()
 
 
-#: What a command in this machine's isolation layer is refused with where the deployment
-#: switched host commands off.
+#: What a sandbox's command on this machine is refused with where the deployment switched host
+#: commands off: the isolation layer's, and the run's own folder a ``sandbox()`` given no
+#: provider works in when no Docker daemon answers.
 HOST_DENIED: Final = (
     "commands on this machine are switched off in this deployment (TRELLIS_HOST_EXECUTION="
-    "deny), the isolation layer's too: give the sandbox a Docker daemon, or another provider"
+    "deny), in the isolation layer and in the run's own folder too: give the sandbox a Docker "
+    "daemon, or another provider"
 )
 
 
 def _host_denied(provider: SandboxProvider, runtime: Runtime | None) -> bool:
     """Whether ``provider`` runs commands on this machine (the isolation layer,
-    ``HostSandbox``) in a run whose deployment says ``deny``."""
-    if not isinstance(provider, HostSandbox) or runtime is None:
+    ``HostSandbox``; the run's own folder :func:`default_provider` fell back to) in a run whose
+    deployment says ``deny``."""
+    here = isinstance(provider, HostSandbox) or any(provider is p for p in _PLAIN)
+    if runtime is None or not here:
         return False
     return runtime.agent.harness.settings.host_execution == "deny"
 
@@ -817,19 +848,16 @@ def docker_answers() -> bool:
 
 
 class NoShell:
-    """``sandbox()`` where no Docker daemon answers and this machine cannot isolate a command
-    (``why``): each command refused with the reason (a ``ConfigurationError`` the model reads),
-    said once in the log; never run unisolated."""
+    """``sandbox()`` where no Docker daemon answers and this machine has no POSIX shell for the
+    run's own folder (``why``: :data:`NO_POSIX_SHELL`, said once in the log by
+    :func:`default_sandbox`): each command refused with the reason (a ``ConfigurationError``
+    the model reads)."""
 
     name = "none"
 
     def __init__(self, why: str) -> None:
         self.why = why
-        self.said = (
-            "no shell for this run: no Docker daemon answers, and commands cannot be isolated "
-            f"on this machine: {why}"
-        )
-        _said_once(self.said)
+        self.said = f"no shell for this run: no Docker daemon answers, and {why}"
 
     async def create(self, ref: SandboxRef, spec: SandboxSpec | None = None) -> Sandbox:
         raise ConfigurationError(self.said)

@@ -25,11 +25,12 @@ An agent with none of these gets the harness's own, with nothing to write
 
 ``deny`` refuses an agent with a shell of its own at ``h.wrap``, and a run whose own
 ``framework_options`` would make one, naming the setting; the harness's own is not given
-there. Isolated sandboxes are never refused: ``sandbox()``, a Deep Agents sandbox backend, a
-hosted client, LangChain's Docker or Codex policy, Kimi with a sandbox. The deployment may
+there. Sandboxes are not refused at ``h.wrap``: ``sandbox()``, a Deep Agents sandbox backend,
+a hosted client, LangChain's Docker or Codex policy, Kimi with a sandbox. The deployment may
 install the isolation layer it configured (:func:`install`: a ``HostSandbox`` with a root
-helper, limits, network), refused at start when it cannot isolate; ``sandbox()`` and
-``isolated_run`` then use it."""
+helper, limits, network), refused at start when it cannot isolate; ``sandbox()`` with no Docker
+daemon and ``isolated_run`` then use it. ``sandbox()`` with neither works in the run's own folder
+here, with no isolation: ``deny`` refuses its commands at the call, as the isolation layer's."""
 
 from __future__ import annotations
 
@@ -84,8 +85,9 @@ _isolation: HostSandbox | None = None
 
 
 def install(layer: HostSandbox | None) -> HostSandbox | None:
-    """Make ``layer`` this machine's isolation layer — ``sandbox()``'s and ``isolated_run``'s
-    (``sandbox.isolation.use_host``; ``None``: the default one) — refused at start
+    """Make ``layer`` this machine's isolation layer — ``isolated_run``'s, and ``sandbox()``'s
+    where no Docker daemon answers (``sandbox.isolation.use_host``; ``None``: the default one,
+    and ``sandbox()`` the run's own folder) — refused at start
     (:data:`UNISOLATED`) when it says it cannot isolate here. The layer it replaces is
     returned."""
     from trellis.harness.sandbox.isolation import use_host
@@ -97,6 +99,12 @@ def install(layer: HostSandbox | None) -> HostSandbox | None:
     use_host(layer)
     replaced, _isolation = _isolation, layer
     return replaced
+
+
+def installed() -> HostSandbox | None:
+    """The isolation layer the deployment installed (:func:`install`), if any: ``sandbox()``'s
+    where no Docker daemon answers."""
+    return _isolation
 
 
 def refuse(agent: Agent, options: Mapping[str, Any]) -> None:

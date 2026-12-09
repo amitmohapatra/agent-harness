@@ -2645,10 +2645,14 @@ class Sandboxed:
     ) -> Any:
         from acp.schema import CreateTerminalResponse
 
-        box = await self.box(changes=True)
         line = shlex.join([command, *args]) if args else command
-        await self._skills_named(box, line)
-        task = asyncio.ensure_future(self._ran(box, line, env))
+        try:
+            box = await self.box(changes=True)
+        except ConfigurationError as exc:  # refused (deny: ``sandbox.HOST_DENIED``): said
+            task = asyncio.ensure_future(_refused(exc))
+        else:
+            await self._skills_named(box, line)
+            task = asyncio.ensure_future(self._ran(box, line, env))
         ident = f"terminal-{len(self.terminals) + 1}"
         self.terminals[ident] = (task, limit)
         return CreateTerminalResponse(terminal_id=ident)
@@ -2700,6 +2704,12 @@ class Sandboxed:
         for task in running:
             task.cancel()
         await asyncio.gather(*running, return_exceptions=True)
+
+
+async def _refused(exc: ConfigurationError) -> Any:
+    """A command the run's sandbox refused before it ran (``deny`` refuses one on this
+    machine): its terminal fails, its output saying why, and nothing runs."""
+    raise exc
 
 
 def _ran(task: asyncio.Task[Any]) -> tuple[str, int | None, str | None]:

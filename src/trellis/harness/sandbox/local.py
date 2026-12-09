@@ -1,9 +1,10 @@
 """A run's working folder on this machine, with no isolation: what the harness gives an agent
 that has no shell of its own (``sandbox.code_for``), as Claude Code's ``Bash`` and Kimi Code's
 shell run — a command with ``sh -c`` as the service's own user, with its environment, in a
-folder made for the run. Nothing confines it: ``sandbox()`` (Docker, this machine's isolation
-layer, a provider of yours) is the isolated one, and ``TRELLIS_HOST_EXECUTION=deny`` the
-switch that turns this one off (``host``).
+folder made for the run. Nothing confines it: ``sandbox()`` (Docker, the isolation layer the
+deployment installed, a provider of yours) is the isolated one, and works in this folder where
+there is none of them; ``TRELLIS_HOST_EXECUTION=deny`` is the switch that turns this one off
+(``host``).
 
 :class:`LocalFolders` is the provider (``name`` ``"local"``): each run's folder is made under
 ``root`` (else :func:`default_root`: the system's temporary folder) at its first command, and

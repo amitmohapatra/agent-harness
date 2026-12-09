@@ -5,9 +5,10 @@ with none) — then the same provider without a harness (Way 2): ``governed`` ar
 ``exec``.
 
 ``sandbox()`` alone is a Docker container with no network (the daemon ``DOCKER_HOST`` names), of
-``sandbox(image=)`` (else ``python:3.12-slim``). Without ``DOCKER_HOST`` this
-example plugs in a provider of its own — temporary directories of this machine (no isolation: an
-example of the interface only). Either way the sandbox lives as its run does: made at the first
+``sandbox(image=)`` (else ``python:3.12-slim``); where no daemon answers, the run's own folder
+on this machine, with no isolation. Without ``DOCKER_HOST`` this example plugs in a provider of
+its own — temporary directories of this machine (no isolation: an example of the interface
+only). Either way the sandbox lives as its run does: made at the first
 command, named in the run's journal, deleted at its end; ``execute`` is governed and recorded as
 any tool.
 

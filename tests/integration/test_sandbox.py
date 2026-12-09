@@ -647,7 +647,7 @@ def test_without_a_provider_a_sandbox_is_dockers_of_the_image_given(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """Docker's, in the tenant's shared container (``SharedDockerSandbox``), where its daemon
-    answers (else this machine's isolation layer: ``test_host_default``)."""
+    answers (else the run's own folder on this machine: ``test_host_default``)."""
     from trellis.harness import sandbox as sandbox_module
 
     monkeypatch.setattr(sandbox_module, "docker_answers", lambda: True)

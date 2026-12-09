@@ -75,15 +75,15 @@ Shell commands are allowed by default (`TRELLIS_HOST_EXECUTION=allow`). What run
 * **An agent with no shell of its own is given the harness's**
   ([sandbox.md](sandbox.md#a-shell-by-default)): the same way — a working folder of the run's
   own on this machine, as the service's user, with no isolation.
-* **`sandbox()` is the isolated one.** With no provider it is the tenant's shared Docker
-  container when the daemon answers, else this machine's isolation layer (`HostSandbox`: a
-  per-tenant base, a per-run uid and 0700 workspace, limits, an environment with no secret,
-  the network off, clean-up, a reaper, audit —
-  [sandbox.md](sandbox.md#commands-on-the-host-the-same-boundaries)) when it can isolate
-  here, else no shell: each command is refused with the reason, said once in the log. A
-  deployment that configured its own layer (a root helper, limits, a network) installs it at
-  start with `trellis.harness.host.install(HostSandbox(...))`, refused at once when it cannot
-  isolate.
+* **`sandbox()` is the isolated one when it can be.** With no provider it is the tenant's
+  shared Docker container when the daemon answers. Else it is the isolation layer the
+  deployment installed (`HostSandbox`: a per-tenant base, a per-run uid and 0700 workspace,
+  limits, an environment with no secret, the network off, clean-up, a reaper, audit —
+  [sandbox.md](sandbox.md#commands-on-the-host-the-same-boundaries)), while it can isolate. A
+  deployment installs it at start with `trellis.harness.host.install(HostSandbox(...))`,
+  refused at once when it cannot isolate. Else it is the run's own folder on this machine, as
+  the service's user, with no isolation, as the harness's own shell: the log says so once.
+  Nothing fails for want of a sandbox.
 * **To isolate a framework's own shell, run it in a sandbox.** A team's own Claude
   `SandboxSettings` is honoured as given. To isolate them, run them in a sandbox: Claude Code's own
   (`ClaudeAgentOptions(sandbox={"enabled": True, "allowUnsandboxedCommands": False})`, which
@@ -99,14 +99,15 @@ Shell commands are allowed by default (`TRELLIS_HOST_EXECUTION=allow`). What run
   sandbox off: Claude Code's (`Bash`, `PowerShell`, `REPL`, `Monitor`) and Kimi's `Bash` on the
   host, Deep Agents' `LocalShellBackend`, an OpenAI local shell tool or Unix-local sandbox,
   LangChain's host shell — refused at `h.wrap`, and a run whose own `framework_options` would
-  make one, naming the setting —, the harness's own shell, not given, and the isolation
-  layer's own commands, refused at the call. Commands in a sandbox are not affected.
+  make one, naming the setting —, the harness's own shell, not given, and the commands of the
+  isolation layer and of a `sandbox()` that works in the run's own folder, refused at the call.
+  Commands in a sandbox are not affected.
 
 `trellis.harness.host` is the one place this is decided.
 
 | The way to a shell | Default (`allow`) | `deny` |
 |---|---|---|
-| `sandbox()` (ReAct, Deep Agents, `sandbox().tools()`), sandboxed Kimi | runs in Docker, else this machine's isolation layer, else refused with the reason | Docker or another provider runs; the isolation layer on this machine is refused |
+| `sandbox()` (ReAct, Deep Agents, `sandbox().tools()`), sandboxed Kimi | runs in Docker, else the isolation layer the deployment installed, else the run's own folder on this machine, unisolated (said once) | Docker or another provider runs; the isolation layer and the run's own folder on this machine are refused |
 | the shell an agent with none gets by default (ReAct's `execute`, else `sandbox_exec`) | runs in a working folder of the run's own on this machine, as the service's user, unisolated, announced | none given |
 | Deep Agents `LocalShellBackend` | runs as the library runs it, unisolated, announced | refused |
 | LangChain host `ShellToolMiddleware`, OpenAI `UnixLocalSandboxClient` | runs as the framework runs it, unisolated (an OpenAI `SandboxAgent`'s shell: unasked, announced) | refused |

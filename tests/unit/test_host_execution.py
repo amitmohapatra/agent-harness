@@ -337,8 +337,9 @@ def test_a_layer_that_cannot_isolate_refuses_host_execution_at_start() -> None:
 
 
 def test_an_installed_layer_is_the_hosts_and_returns_the_one_it_replaced(layer: Layer) -> None:
-    """The layer the deployment installs is ``sandbox()``'s and ``isolated_run``'s
-    (``use_host``); installing another returns it."""
+    """The layer the deployment installs is ``isolated_run``'s (``use_host``), and
+    ``sandbox()``'s with no Docker daemon (``test_host_default``); installing another returns
+    it."""
     from trellis.harness.sandbox.isolation import host_layer
 
     assert host_layer() is cast(Any, layer)
