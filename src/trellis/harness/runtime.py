@@ -311,6 +311,9 @@ class Runtime:
     #: let go of as this run read them (``tools.query.load``), by path: the tool that returned
     #: each (``None``: not said), so a read of one says it is gone and what returned it
     results_gone: dict[str, str | None] = field(default_factory=dict)
+    #: the agent's own shell, where a CLI runs its commands (``tools.on_disk.OwnShell``): the
+    #: folder its kept results are files in on this machine — ``None``: no CLI's shell
+    own_shell: Any = None
     #: the graph state the run's conversation carries from turn to turn
     #: (``adapters.langgraph.CARRIED``): what its last turn ended with (``Agent.results`` in
     #: this process, the file store anywhere: ``pipeline``), then what the attempt's graph

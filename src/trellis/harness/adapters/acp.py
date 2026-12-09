@@ -157,7 +157,7 @@ from trellis.harness.prompts import GatewayHeaders
 from trellis.harness.runtime import Paused, Runtime, reason_of
 from trellis.harness.sandbox.base import made_runnable, runnable, within_budget
 from trellis.harness.skills import given_set
-from trellis.harness.tools import bridge, results
+from trellis.harness.tools import bridge, on_disk, results
 from trellis.harness.tools.ask import Field, ask_fields, ask_own
 from trellis.harness.tools.base import UNDECLARED, SideEffects
 from trellis.harness.tools.convert import SERVER
@@ -821,6 +821,9 @@ UNASKED: Final = (
 #: its home (``tool-results``) and the model reads 4,096 + 1,024 characters of it (its
 #: ``ToolResultTruncationService``; only its own ``Read`` is exempt), not a setting.
 KIMI_RESULT_CHARS: Final = 50_000
+#: The agent's shell (Kimi Code's ``Bash``): the tool a kept result's note says opens its file
+#: (``tools.on_disk``).
+ACP_BASH: Final = "Bash"
 #: The most characters of a skill's description Kimi Code lists (``LISTING_DESC_MAX``, the rest
 #: cut to ``...``), where it lists a skill's ``when_to_use`` front matter whole (``When to
 #: use:``) and Claude Code and Deep Agents list a description of up to 1,024 characters.
@@ -847,6 +850,16 @@ KIMI: Final = Profile(
     # its Glob: without it, Kimi Code downloads it from its own CDN at the first Glob, or fails
     needs={"rg": "ripgrep (apt-get install -y ripgrep, or brew install ripgrep)"},
 )
+
+
+def _kept_reads(runtime: Runtime, boxed: Sandboxed | None) -> list[str]:
+    """Where the agent's own shell reads the run's kept results: by their name (the one the
+    model is told in a sandbox, and tries in its shell), and as files in a folder of the
+    harness's own on this machine — its sandbox, when it runs there, holds them at their names
+    (``tools.on_disk``)."""
+    where = on_disk.folder_for(runtime.tenant, runtime.user, runtime.conversation)
+    on_disk.own_shell(runtime, ACP_BASH, None if boxed is not None else where)
+    return [results.PREFIX, *on_disk.reads(runtime)]
 
 
 def agent_path(env: Mapping[str, str]) -> str:
@@ -1251,7 +1264,7 @@ class ACPAdapter(Keeps):
         # where its shell works, the folders the target names, the run's own skills, where a
         # kept result is read (the name the model is told): what a command may read unasked
         reads = [str(home.agent_home / "skills")] if home is not None else []
-        attempt.shell = Shell(cwd, [*target.reads, *reads, results.PREFIX], env)
+        attempt.shell = Shell(cwd, [*target.reads, *reads, *_kept_reads(runtime, boxed)], env)
         attempt.served = _cut(run.native_tools, profile)
         # a form of the agent's for its user is answered (Kimi asks every question of an
         # ``AskUserQuestion`` call in one form; over a permission request, only the first)
@@ -2190,6 +2203,8 @@ class Attempt(_Records):
         runtime.model_ended(STEP)
         asks_as = self.profile.label if self.profile is not None else THE_AGENT
         refused = await _refusal(spec, args, self.shell, self.usage)
+        await on_disk.materialised(runtime)  # the kept results its command or read opens
+        refused = refused or on_disk.refused(runtime, args)
         if refused is not None:
             self._refused(known)
             self.followup = REJECTED.format(tool=name, why=refused)
@@ -2593,6 +2608,9 @@ class Sandboxed:
                 parent = shlex.quote(posixpath.dirname(self.work))
                 await box.exec(LINKED_WORK.format(work=work, parent=parent))
             self._made = True
+        # the run's kept results, at the names the agent is told (``tools.on_disk``): its
+        # commands and reads run here, as Deep Agents' do (``SandboxSource.with_results``)
+        await self.source.with_results(self.runtime, box)
         return box
 
     async def _skills_named(self, box: Any, line: str) -> None:

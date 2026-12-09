@@ -36,7 +36,7 @@ from trellis.harness.history import Said
 from trellis.harness.journal import ResultRef, call_key, content_key
 from trellis.harness.runtime import current
 from trellis.harness.task_tools import UNFINISHED, outdated
-from trellis.harness.tools import bridge, query
+from trellis.harness.tools import bridge, on_disk, query
 from trellis.harness.tools.base import arguments_problem, not_run
 from trellis.harness.tools.convert import text_of
 
@@ -162,8 +162,9 @@ def readable(output: Any, tool: str | None = None, most: int = MAX_CHARS) -> str
         return text
     rows = query.document(text) in (None, query.MARKUP)  # else: no code over rows either
     table = table_said(path, text, query.tables(runtime)[path])
-    code = coding_tool() if rows else None
-    return _stub(path.rsplit("/", 1)[1], path, _lines(text), code=code, table=table)
+    code = on_disk.note(path, CODE, coding_tool()) if rows else None
+    told = on_disk.told(path, runtime)  # its file, for an agent's own shell (``tools.on_disk``)
+    return _stub(path.rsplit("/", 1)[1], told, _lines(text), code=code, table=table)
 
 
 def private() -> str:
@@ -177,6 +178,7 @@ def table_said(path: str, text: str, name: str) -> str:
     its columns (:data:`QUERY`); or, when ``text`` holds none (a PDF, an image, binary data),
     where to compute instead."""
     what = query.document(text)
+    path = on_disk.told(path)  # its file, for an agent's own shell (``tools.on_disk``)
     if what is not None and what != query.MARKUP:  # no rows: where to compute instead
         return f"{query.not_rows(path, what)} {private()}"
     parts = query.parts_of(text)
@@ -240,15 +242,18 @@ def tabled(text: str, tool: str | None = None, most: int = MAX_CHARS) -> str:
     path = keep(text, tool=tool)
     assert path is not None  # in a run
     name = query.tables(runtime)[path]
+    told = on_disk.told(path, runtime)  # its file, for an agent's own shell
     table = QUERY.format(
         table=name,
         columns=", ".join(query.column_names(columns)),
-        path=path,
+        path=told,
         private=private(),
     ) + query.also(query.parts_of(text), name)
-    code = coding_tool()  # a sandbox holds the kept file too (``SandboxSource.with_results``)
-    there = "" if code is None else f" {CODE.format(path=path, tool=code)}"
-    return f"{text}\n\n{TABLED.format(rows=len(rows), path=path)}{table}{there}"
+    # a sandbox holds the kept file too (``SandboxSource.with_results``), and so does the
+    # folder of an agent's own shell on this machine (``tools.on_disk``)
+    code = on_disk.note(path, CODE, coding_tool())
+    there = "" if code is None else f" {code}"
+    return f"{text}\n\n{TABLED.format(rows=len(rows), path=told)}{table}{there}"
 
 
 def noted(text: str) -> tuple[str, str]:
@@ -508,12 +513,13 @@ def read_file(
     graph's state keeps: ``middleware.HarnessTools``) — numbered, then where the next page
     starts. The one paging every read-back uses."""
     runtime = current()
-    path = "/" + file_path.lstrip("/")
+    asked = "/" + file_path.lstrip("/")
+    path = on_disk.virtual(asked, runtime)  # also at the file it was told (``tools.on_disk``)
     if text is None and runtime is not None:
         text = query.saved(runtime).get(path)
     if text is None:
         return query.not_found(path, runtime)
-    return page(text, path, offset, limit)
+    return page(text, asked, offset, limit)
 
 
 def page(text: str, path: str, offset: int = 0, limit: int = READ_LINES) -> str:
@@ -554,7 +560,8 @@ def _stub(ident: str, path: str, lines: list[str], *, code: str | None, table: s
     :data:`PREVIEW_LINE` characters (a kept result has more lines than :data:`HEAD` and
     :data:`TAIL`: none is longer than :data:`MAX_LINE`) — and, before the preview, its rows as
     the table ``query_result`` computes over (``table``: :data:`QUERY`) and, for a run with a
-    sandbox (``code``: its tool), that the file is there to run code over (:data:`CODE`)."""
+    sandbox or an agent's own shell (``code``: ``tools.on_disk.note``), that the file is there to
+    run code over (:data:`CODE`)."""
     head, tail = lines[:HEAD], lines[-TAIL:]
     marker = MARKER.format(omitted_lines=len(lines) - HEAD - TAIL)
     sample = f"{_numbered(head, 1)}\n{marker}\n{_numbered(tail, len(lines) - TAIL + 1)}"
@@ -562,7 +569,7 @@ def _stub(ident: str, path: str, lines: list[str], *, code: str | None, table: s
     caveats = "; ".join([OMITTED, CLIPPED] if clipped else [OMITTED])
     note = f"{PREVIEW} ({caveats}):"
     if code is not None:
-        note = f"{CODE.format(path=path, tool=code)}\n\n{note}"
+        note = f"{code}\n\n{note}"
     note = f"{table}\n\n{note}"
     return STUB.format(tool_call_id=ident, file_path=path, preview_note=note, content_sample=sample)
 

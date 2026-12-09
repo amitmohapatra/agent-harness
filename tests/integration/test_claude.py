@@ -47,6 +47,7 @@ from trellis.harness.sandbox import DELIVERS_HERE
 from trellis.harness.tools.base import Tool
 from trellis.harness.tools.convert import NOT_RUN, WAITING
 from trellis.harness.tools.convert.claude import _schema
+from trellis.harness.tools.on_disk import user_folder
 
 #: These tests are about what a write does once it runs, not whether it asks.
 #: Claude Code runs its shell in a folder of this machine: the tests' deployment allows it
@@ -250,7 +251,9 @@ async def test_a_tool_result_over_a_mebibyte_reaches_claude_as_a_preview(
     script = [{"tool": "export", "args": {"rows": 3}}, {"text": "{last}"}]
     own = options(tmp_path, script, max_buffer_size=1024 * 1024)
     result = await arm(harness.wrap(own, id="small"), [export]).run("export", user="u")
-    assert result.status is RunStatus.SUCCESS and "/large_tool_results/" in result.answer
+    # the file its Bash opens (``tools.on_disk``), named as the run keeps it
+    kept = content_key("result", "x" * (1024 * 1024 + 1))
+    assert result.status is RunStatus.SUCCESS and f"/{kept}\n" in result.answer
     assert len(result.answer) < 25_000
 
 
@@ -1799,7 +1802,10 @@ async def test_a_large_result_is_previewed_naming_where_the_run_keeps_it(
     script = [{"tool": "dump", "args": {}}, {"text": "{last}"}]
     agent = arm(harness.wrap(options(tmp_path, script), id="d"), [dump])
     preview = (await agent.run("dump it", user="u1")).answer
-    assert f"saved in the filesystem at this path: {KEPT}" in preview and len(preview) < 25_000
+    # the file its Bash and Read open, in the harness's folder of the user's (``tools.on_disk``)
+    file = Path(preview.split("at this path: ", 1)[1].split("\n", 1)[0])
+    assert file.name == KEPT.rsplit("/", 1)[1] and len(preview) < 25_000
+    assert file.parent.parent == user_folder("default", "u1")
     assert "row 30000" in preview and "row 100" not in preview
 
 

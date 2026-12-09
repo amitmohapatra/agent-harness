@@ -163,7 +163,7 @@ from trellis.harness.journal import Journal, Pending, approvals_read, call_key, 
 from trellis.harness.prompts import CUSTOM_HEADERS, NO_GATEWAY_TOOLS
 from trellis.harness.runtime import Paused, Runtime, current
 from trellis.harness.telemetry import gateway_headers, lasting_headers
-from trellis.harness.tools import bridge
+from trellis.harness.tools import bridge, on_disk
 from trellis.harness.tools.ask import ask_own
 from trellis.harness.tools.base import UNDECLARED, SideEffects
 from trellis.harness.tools.convert import NOT_RUN, WAITING
@@ -287,6 +287,8 @@ CLAUDE_ASKS: Final = frozenset({"ExitPlanMode", "Skill"})
 #: its calls as ever.
 PLAN_MODE: Final = "plan"
 PLAN_TOOL: Final = "ExitPlanMode"
+#: Claude Code's shell: the tool a kept result's note says opens its file (``tools.on_disk``).
+CLAUDE_BASH: Final = "Bash"
 PLANS: Final = "plans"
 PLAN_WAITS: Final = (
     f"plan mode is on: present your plan with {PLAN_TOOL} and wait for its approval; until "
@@ -1755,7 +1757,10 @@ def _options(
     env = _env(options, runtime, headers, settings)
     if options.permission_mode == PLAN_MODE:
         steps.plans = Path(env[CONFIG_ENV]) / PLANS
-    shell = _shell(options, env)
+    # its Bash and Read open the run's kept results in a folder of the harness's own
+    where = on_disk.folder_for(runtime.tenant, runtime.user, runtime.conversation)
+    on_disk.own_shell(runtime, CLAUDE_BASH, where)
+    shell = _shell(options, env, on_disk.reads(runtime))
     hooks = _with_governance(options.hooks, steps, shell)
     prompt, context = _told(options.system_prompt, context)
     # Claude Code keeps each turn's hook context in its session: the part of the note the
@@ -2018,6 +2023,9 @@ def _governance(steps: Steps, shell: Shell) -> Any:
             # the network the catalog does not allow; a file of no folder the run may read
             name, args = given["tool_name"], given.get("tool_input") or {}
             refused = await _offline(name) or _outside(shell, name, args, given.get("session_id"))
+            if not name.startswith("mcp__"):  # Claude Code's own: the kept results are files
+                await on_disk.materialised(steps.runtime)
+                refused = refused or on_disk.refused(steps.runtime, args)
             if refused is not None:
                 return _decided("deny", refused)
             held = await _unplanned(steps, shell, given, tool_use_id, bare(given["tool_name"]))
@@ -2242,13 +2250,14 @@ async def _decide(steps: Steps, given: Any, tool_use_id: str | None) -> SyncHook
     return {}  # Claude Code's own permission check decides
 
 
-def _shell(options: Any, env: Mapping[str, str]) -> Shell:
+def _shell(options: Any, env: Mapping[str, str], kept: Sequence[str] = ()) -> Shell:
     """The CLI's shell (``governance.shell.Shell``): where it works (its ``cwd``, else this
     process's); what else the run may read there - the folders the options add to Claude
     Code's own (``add_dirs``: it reads and works there itself, and a team names a folder of
     its own there, such as the tool results the CLI saves), the plugins it is given by a
     folder (the skills written for the run: ``skills.for_run``), where a kept result is read
-    (``results.PREFIX``: the name the model is told, which it also tries in its shell); and
+    (``results.PREFIX``: the name the model is told, which it also tries in its shell), and
+    the folder those results are files in on this machine (``kept``: ``tools.on_disk``); and
     the environment the SDK starts it with (this process's, under the options' ``env``)."""
     from trellis.harness.tools import results
 
@@ -2256,7 +2265,7 @@ def _shell(options: Any, env: Mapping[str, str]) -> Shell:
     given = [str(p["path"]) for p in plugins if p.get("path")]
     added = [str(d) for d in options.add_dirs or ()]
     own = [env[CONFIG_ENV]] if env.get(CONFIG_ENV) else []
-    reads = [*added, *given, results.PREFIX, *own]
+    reads = [*added, *given, results.PREFIX, *kept, *own]
     cwd = str(options.cwd or os.getcwd())
     if Path(cwd).resolve() == Path("/"):
         _at_the_root()

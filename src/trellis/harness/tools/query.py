@@ -75,7 +75,7 @@ from trellis.contracts import ToolError
 from trellis.harness.conversation import of_this
 from trellis.harness.files import file_name
 from trellis.harness.runtime import current
-from trellis.harness.tools import export
+from trellis.harness.tools import export, on_disk
 from trellis.harness.tools.base import arguments_problem, not_run
 
 if TYPE_CHECKING:
@@ -364,7 +364,7 @@ def not_rows(path: str, what: str) -> str:
     tables or text are computed instead — code in the run's sandbox, when it has one."""
     from trellis.harness.tools.results import coding_tool  # noqa: PLC0415 - it imports this
 
-    tool = coding_tool()
+    tool = coding_tool() or on_disk.tool(current())  # or the agent's own shell's
     how = (
         f"; to extract its tables or figures, run code over the file {path} with {tool}."
         if tool is not None
@@ -597,6 +597,7 @@ async def query(args: dict[str, Any], text: str | None = None) -> str:
     if isinstance(past, str):
         return past
     path = None if args.get("file_path") is None else "/" + str(args["file_path"]).lstrip("/")
+    path = None if path is None else on_disk.virtual(path, runtime)  # a file it was told
     if path is not None and path.rsplit("/", 1)[-1] in refs and path not in saved(runtime):
         path = None  # a path guessed for a past result it also names: that result is the table
     record: dict[str, Any] | None = None
@@ -611,14 +612,16 @@ async def query(args: dict[str, Any], text: str | None = None) -> str:
     from trellis.harness.tools import results  # noqa: PLC0415 - it imports this module
 
     code = results.coding_tool()  # a sandbox: the query's rows are a file there too
-    found = await run(path, sql, (), given, past=past[0], whole=code is not None)
+    # ... as they are in the folder of an agent's own shell (``tools.on_disk``)
+    whole = code is not None or on_disk.tool(runtime) is not None
+    found = await run(path, sql, (), given, past=past[0], whole=whole)
     answer, rows = found if isinstance(found, tuple) else (found, None)
     if answer.startswith("Error"):
         return answer
-    if rows is not None and code is not None and (kept := results.keep(rows, tool=QUERY_RESULT)):
-        answer += f"\n\n{results.CODE.format(path=kept, tool=code)}"
+    if rows is not None and whole and (kept := results.keep(rows, tool=QUERY_RESULT)):
+        answer += f"\n\n{on_disk.note(kept, results.CODE, code)}"
     if path is not None and _markup(runtime, path, given):
-        answer = f"{MARKED.format(path=path)}\n{answer}"
+        answer = f"{MARKED.format(path=on_disk.told(path, runtime))}\n{answer}"
     told = [_told(runtime, path, record, sql, given)] if record is not None and path else []
     told += past[1]
     return "; ".join(told) + f".\n{answer}" if told else answer

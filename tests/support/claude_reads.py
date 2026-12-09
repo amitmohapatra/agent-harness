@@ -10,14 +10,15 @@ from pathlib import Path
 from typing import Any
 
 from trellis.harness.adapters.claude import READ_BLOCK, READ_EXEMPT, SYSTEM_READS, config_folder
+from trellis.harness.tools.on_disk import user_folder
 from trellis.harness.tools.results import PREFIX
 
 
 def run_folders(cwd: str | Path, *beside: str | Path, user: str = "u1") -> list[str]:
     """The folders a Claude run of the default tenant's ``user`` may read, in the order the
     harness names them: its working folder, ``beside`` (``add_dirs``, then its skills), the kept
-    results, its Claude Code folder."""
-    named = [cwd, *beside, PREFIX, config_folder("default", user)]
+    results (by their name, and their files' folder: ``tools.on_disk``), its Claude Code folder."""
+    named = [cwd, *beside, PREFIX, user_folder("default", user), config_folder("default", user)]
     return [str(Path(n).resolve()) for n in named]
 
 
