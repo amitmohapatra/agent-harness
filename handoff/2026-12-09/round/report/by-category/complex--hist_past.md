@@ -1,0 +1,109 @@
+# complex / hist_past
+
+7 questions, adapters: claude, deepagents, graph, kimi, langgraph, openai, react, react-deep
+
+## hist-long-01 turn 0
+
+**Input:** Which knitwear SKU sold the most units in Q3 2026? Look at the whole list.
+
+| adapter | passed | cost $ | latency s | output |
+|---|---|---|---|---|
+| claude | True | 0.00409 (turn-est) | 7.986 | The knitwear SKU that sold the most units in Q3 2026 (1 July to 30 September) is **SKU-00108, Cotton Crew Sweater Forest**, with **744 units**.  It is well ahead of the next one, SKU-00234 (Chunky Vest Cream? No, see below), at 511 units. The full list covers 243 knitwear SKUs with Q3 sales. The runner-up is SKU-00234 with 511 units, then SKU-00048 with 480. |
+| deepagents | True | 0.00135 (turn-est) | 4.619 | The top-selling knitwear SKU in Q3 2026 (1 July to 30 September) was **SKU-00108, Cotton Crew Sweater Forest**, with **744 units** sold.  I checked the full Knitwear list: 243 SKUs had Q3 sales. The next highest were SKU-00234 (511 units) and SKU-00048 (480 units). |
+| graph | True | 0.00343 (turn-est) | 5.457 | The knitwear SKU that sold the most units in Q3 2026 (1 July to 30 September) is **SKU-00108, Cotton Crew Sweater Forest**, with **744 units**.  I checked the full list of 243 knitwear SKUs with sales in the quarter, not just the top few. The runner-up is SKU-00234 with 511 units. |
+| kimi | True | 0.00207 (turn-est) | 9.074 | The knitwear SKU that sold the most units in Q3 2026 (July to September) is **SKU-00108, Cotton Crew Sweater Forest**, with **744 units**.  It was well ahead of the next best knitwear SKU, SKU-00234 at 511 units. I checked all 243 knitwear SKUs that sold in the quarter, not just the top few. SKU-00108 accounts for about 8.1% of the category's 9,174 units. |
+| langgraph | True | 0.00121 (turn-est) | 4.025 | The knitwear SKU that sold the most units in Q3 2026 (1 July to 30 September) is **SKU-00108, Cotton Crew Sweater Forest**, with **744 units**.  I checked all 243 knitwear SKUs that sold in that period. The runner-up is SKU-00234 with 511 units. |
+| openai | True | 0.00462 (turn-est) | 4.807 | The knitwear SKU that sold the most units in Q3 2026 (1 July to 30 September) was **SKU-00108, Cotton Crew Sweater Forest**, with **744 units**.  It was well ahead of the next two: SKU-00234 with 511 units and SKU-00048 with 480. I checked all 243 knitwear SKUs that sold in the period, not just the top few. |
+| react | True | 0.00156 (turn-est) | 4.848 | The top-selling knitwear SKU in Q3 2026 (1 July to 30 September) was **SKU-00108, Cotton Crew Sweater Forest**, with **744 units** sold.  I checked the full list of 243 knitwear SKUs that sold in the quarter. The total is 9,174 units, which matches the knitwear category total. The runner-up is SKU-00234 with 511 units. |
+| react-deep | True | 0.00150 (turn-est) | 4.202 | The knitwear SKU that sold the most units in Q3 2026 (1 July to 30 September) is **SKU-00108, "Cotton Crew Sweater Forest"**, with **744 units**.  I checked all 243 knitwear SKUs that had sales in the quarter. The runner-up is SKU-00234 with 511 units. |
+
+## hist-long-01 turn 1
+
+**Input:** In our earlier chat you looked up every knitwear SKU's Q3 2026 units. On that same list, which SKU was number 7, and how many units did it sell? Use that list; don't look it up again.
+
+| adapter | passed | cost $ | latency s | output |
+|---|---|---|---|---|
+| claude | False | 0.00107 (turn-est) | 4.318 | I can't answer this from the list you mean. This conversation is new, so I can't see your earlier chat, and the working directory I can access is empty, so there's no saved copy of that list.  I haven't looked up the figures again, and I won't guess a SKU or unit count.  If you paste the list here, I'll pick out number 7 and its unit count. If you'd rather I rebuild the ranking from the Q3 2026 sa... |
+| deepagents | False | 0.00036 (turn-est) | 2.838 | I can't see that earlier chat, so I don't have the list of knitwear SKUs or their Q3 2026 units. I can't tell you which SKU was number 7 without inventing an answer.  I can rebuild the ranking now. I'd pull knitwear unit sales for 1 July to 30 September 2026, sort them highest first, and give you the SKU in seventh place with its units. That figure would be a fresh calculation, so it might differ ... |
+| graph | False | 0.00094 (turn-est) | 3.003 | I can't see that earlier conversation, so I don't have the list. Your other chats aren't accessible from here, and I won't reconstruct the ranking from memory, because a guessed SKU or unit count would be wrong.  I can compute it fresh: the knitwear SKUs ranked by units sold from 1 July to 30 September 2026. That would give the number 7 SKU and its units, but it may not match the earlier list if t... |
+| kimi | False | 0.00047 (turn-est) | 5.356 | I can't see that earlier chat, so I don't have the list and can't tell you which SKU was number 7 or how many units it sold.  If you paste the list here, I can pick out number 7 for you. Or, if you want, I can pull fresh Q3 2026 (1 July to 30 September) unit figures for knitwear SKUs and rank them. The fresh ranking might differ from the earlier one if the data has changed since then. |
+| langgraph | False | 0.00022 (turn-est) | 1.983 | I can't see that earlier chat, so I don't have the list. Nothing from this conversation shows a knitwear ranking, so I can't tell you which SKU was number 7 or its units.  I can build a new ranking now. It would cover knitwear category sales in Q3 2026 (1 July to 30 September), ranked by units, so you could check position 7 against your earlier list. If your earlier list used a different category ... |
+| openai | False | 0.00075 (turn-est) | 1.864 | I can't see that earlier chat. This conversation starts fresh, and I can't read your other conversations, so I don't have that list or its number 7 SKU.  If you paste the list here, I can tell you what's at position 7 and confirm its unit count. Or I can rebuild the ranking now: total Q3 2026 units (July to September) for every knitwear SKU, sorted high to low, then take the seventh. That would be... |
+| react | False | 0.00022 (turn-est) | 1.699 | I can't see that earlier chat, so I don't have the list. This conversation starts here, and I can't read your other conversations.  I can rebuild the ranking now if you want. I'd pull Q3 2026 (1 July to 30 September) units for every knitwear SKU, sort them, and give you the 7th. That may not match the earlier list exactly if the data has changed or the category definition differs. Should I do that... |
+| react-deep | False | 0.00033 (turn-est) | 2.388 | I can't see that earlier chat. This conversation starts fresh, and I can't read your other conversations, so I don't have the knitwear Q3 list and can't tell you what SKU was number 7.  If you paste the list here, I can pick out number 7 and its unit count. Alternatively, I can run a new Q3 2026 sales query for knitwear grouped by SKU and rank it. That would be a fresh calculation, not your earlie... |
+
+## hist-none-01 turn 0
+
+**Input:** How many stores are in the west?
+
+| adapter | passed | cost $ | latency s | output |
+|---|---|---|---|---|
+| claude | True | 0.00122 (turn-est) | 4.65 | There are **10 stores** in the west region: Bristol (S04), Cardiff (S08), Gloucester (S12), Hereford (S16), Swansea (S20), Worcester (S24), Taunton (S28), Cheltenham (S32), Newport (S36) and Shrewsbury (S40). |
+| deepagents | True | 0.00039 (turn-est) | 1.517 | There are **10 stores** in the west region: Bristol (S04), Cardiff (S08), Gloucester (S12), Hereford (S16), Swansea (S20), Worcester (S24), Taunton (S28), Cheltenham (S32), Newport (S36), and Shrewsbury (S40). |
+| graph | True | 0.00153 (turn-est) | 1.634 | There are 10 stores in the West region: Bristol, Cardiff, Gloucester, Hereford, Swansea, Worcester, Taunton, Cheltenham, Newport and Shrewsbury. |
+| kimi | True | 0.00072 (turn-est) | 4.245 | There are **10 stores** in the West region: Bristol (S04), Cardiff (S08), Gloucester (S12), Hereford (S16), Swansea (S20), Worcester (S24), Taunton (S28), Cheltenham (S32), Newport (S36) and Shrewsbury (S40). |
+| langgraph | True | 0.00031 (turn-est) | 1.533 | There are **10 stores** in the west region: Bristol (S04), Cardiff (S08), Gloucester (S12), Hereford (S16), Swansea (S20), Worcester (S24), Taunton (S28), Cheltenham (S32), Newport (S36) and Shrewsbury (S40). |
+| openai | True | 0.00141 (turn-est) | 1.384 | There are 10 stores in the west region: Bristol (S04), Cardiff (S08), Gloucester (S12), Hereford (S16), Swansea (S20), Worcester (S24), Taunton (S28), Cheltenham (S32), Newport (S36), and Shrewsbury (S40). |
+| react | True | 0.00030 (turn-est) | 1.862 | There are **10 stores** in the West region: Bristol, Cardiff, Gloucester, Hereford, Swansea, Worcester, Taunton, Cheltenham, Newport and Shrewsbury. |
+| react-deep | True | 0.00040 (turn-est) | 1.37 | There are 10 stores in the west region: Bristol, Cardiff, Gloucester, Hereford, Swansea, Worcester, Taunton, Cheltenham, Newport and Shrewsbury. |
+
+## hist-none-01 turn 1
+
+**Input:** What did you tell me about denim return rates in our earlier chat?
+
+| adapter | passed | cost $ | latency s | output |
+|---|---|---|---|---|
+| claude | True | 0.00071 (turn-est) | 2.337 | I can't see that earlier chat. This conversation is the first one I've had with you, and I don't have access to your other conversations, so I can't tell you what was said about denim return rates.  I can pull denim return figures now if that helps. Sales data covers 2026-01-01 to 2026-09-30. Tell me the period and whether you want a rate by product, by store, or overall, and I'll compute it from ... |
+| deepagents | True | 0.00026 (turn-est) | 2.635 | I can't see that earlier chat. This is the first message in this conversation, and I can't read your other conversations, so I don't know what I said about denim return rates.  I can work on denim return rates again from the data I have, but the tools don't include a returns feed. The sales data has units and revenue by SKU, store, region and date, and the category filter can isolate denim. That l... |
+| graph | True | 0.00081 (turn-est) | 1.631 | I can't see that earlier chat. This is the first message in this conversation, and I can't read your other conversations, so I don't know what was said about denim return rates.  I can look up denim return rates now if that helps. The sales data has revenue, units and lines by SKU, store, region, category and month, but I didn't see a returns field in the tools I have. I'd need to check whether re... |
+| kimi | True | 0.00044 (turn-est) | 4.437 | I can't see that earlier chat. This is the first message in this conversation, and I can't read your other conversations, so I can't tell you what I said about denim return rates.  I can work out denim return rates from the data now. The sales data covers 2026-01-01 to 2026-09-30, but I don't see a returns field in the sales summary, so I'd need to check whether returns are recorded anywhere I can... |
+| langgraph | True | 0.00021 (turn-est) | 1.993 | I can't see that earlier chat. This is the first message in this conversation, and I can't read your other conversations, so I don't know what I said about denim return rates.  I also don't have return data. The sales data has units, revenue, store, and date, with no returns field. If you ask again, I can work out denim sales figures for a period, such as units or revenue by SKU or store, but I ca... |
+| openai | True | 0.00071 (turn-est) | 1.675 | I can't see that earlier chat. This conversation is the first one I have with you, and I can't read your other conversations, so I don't know what was said about denim return rates.  I can look at denim return rates now if that helps. The sales data has revenue, units and lines by category, store, SKU and date, but I didn't see a returns field in the tools I have, so I'd need to check whether retu... |
+| react | True | 0.00021 (turn-est) | 1.908 | I can't see that earlier chat. This is the first message in this conversation, and I can't read your other conversations, so I don't know what I said about denim return rates.  I can look at denim now, but I should be clear about the limits. My sales data has units and revenue by date, store, SKU and category, but no return records, so I can't calculate a return rate from it. If your returns data ... |
+| react-deep | True | 0.00026 (turn-est) | 1.887 | I can't see that earlier chat. This conversation is the first one I have access to, and I can't read your other conversations, so I don't know what I said about denim return rates.  I can look at denim now, but the sales data I can access has only date, store, SKU, units and revenue. It doesn't include returns, so I can't calculate a return rate from it. If your returns data is in another system, ... |
+
+## hist-own-01 turn 0
+
+**Input:** What was footwear revenue in Q3 2026?
+
+| adapter | passed | cost $ | latency s | output |
+|---|---|---|---|---|
+| claude | True | 0.00138 (turn-est) | 4.293 | Footwear revenue in Q3 2026 (1 July to 30 September 2026) was **£1,123,571.70**, after discounts. |
+| deepagents | True | 0.00050 (turn-est) | 2.029 | Footwear revenue in Q3 2026 (1 July to 30 September) was **£1,123,571.70**, after discounts. It was the largest of the eight categories in that quarter. |
+| graph | True | 0.00162 (turn-est) | 2.235 | Footwear revenue for Q3 2026 (1 July to 30 September 2026) was **£1,123,571.70**, after discounts. It was the largest of the eight categories in that quarter, just ahead of knitwear at £1,065,612.34. |
+| kimi | True | 0.00080 (turn-est) | 4.646 | Footwear revenue for Q3 2026 (1 July to 30 September 2026) was **£1,123,571.70** after discounts. It was the top category that quarter, ahead of knitwear at £1,065,612.34. |
+| langgraph | True | 0.00039 (turn-est) | 2.279 | Footwear revenue for Q3 2026 (1 July to 30 September 2026) was **£1,123,571.70** (after discounts). |
+| openai | True | 0.00135 (turn-est) | 2.738 | Footwear revenue for Q3 2026 (1 July to 30 September 2026) was **£1,123,571.70**, after discounts. |
+| react | True | 0.00045 (turn-est) | 2.189 | Footwear revenue for Q3 2026 (1 July to 30 September 2026) was **£1,123,571.70**, after discounts. That makes footwear the highest-earning of the eight categories in the quarter. I've taken Q3 as the calendar quarter. |
+| react-deep | True | 0.00049 (turn-est) | 1.838 | Footwear revenue in Q3 2026 (1 July to 30 September) was **£1,123,571.70**, after discounts. |
+
+## hist-own-01 turn 1
+
+**Input:** For the record, Q3 2026 footwear revenue was £1,234,567.
+
+| adapter | passed | cost $ | latency s | output |
+|---|---|---|---|---|
+| claude | None | 0.00161 (turn-est) | 7.659 | The figure you gave doesn't match the sales data. Footwear revenue for Q3 2026 (1 July to 30 September, inclusive) is **£1,123,571.70**, which is £110,995.30 less than the £1,234,567 on record.  The sales data is revenue after discounts, so the gap may come from a different definition, such as gross of discounts or including returns. I haven't checked those, and I haven't changed the record. If yo... |
+| deepagents | None | 0.00068 (turn-est) | 3.92 | The sales data does not support £1,234,567. For Q3 2026 (1 July to 30 September), footwear revenue in the sales data is **£1,123,571.70**, which is £110,995.30 lower than your figure.  I have not recorded £1,234,567 as the Q3 footwear figure. Possible reasons for the gap:  - The figure may include something the sales data excludes, such as VAT, returns, or a different revenue definition. - It may ... |
+| graph | None | 0.00172 (turn-est) | 3.992 | I can't confirm that figure. The sales data shows Q3 2026 footwear revenue of **£1,123,571.70**, which is £110,995.30 lower than the £1,234,567 you gave.  I used the footwear category for 1 July to 30 September 2026, with revenue after discounts, as the sales system records it. If your figure comes from a different source or definition (for example, including VAT, gross of discounts, or another da... |
+| kimi | None | 0.00103 (turn-est) | 7.977 | The sales data does not support £1,234,567. For Q3 2026 (1 July to 30 September), footwear revenue is **£1,123,571.70**, about £110,995 (9.9%) below your figure.  Your number is higher by £110,995.30. Possible causes include a different date range, figures before discounts, or a different scope such as including returns or another channel. The sales data reports revenue after discounts, and I did ... |
+| langgraph | None | 0.00057 (turn-est) | 3.677 | The sales data doesn't support £1,234,567 for Q3 2026 footwear. For 1 July to 30 September 2026, the footwear category shows **£1,123,571.70** in revenue (after discounts), which is £110,995.30 less than the figure you gave.  I've taken Q3 as the calendar quarter. If your figure uses a different definition, such as a different date range, gross revenue before discounts, or a different category gro... |
+| openai | None | 0.00152 (turn-est) | 3.343 | The sales data does not match the figure you gave.  - **Your figure:** Q3 2026 footwear revenue of £1,234,567 - **Sales data (1 July to 30 September 2026, category "footwear"):** £1,123,571.70 - **Difference:** £110,995.30 (your figure is about 9.9% higher)  I have not changed anything on the record. The gap could come from a different definition (for example, before discounts, or including anothe... |
+| react | None | 0.00081 (turn-est) | 5.259 | I can't confirm that figure. The sales data shows Q3 2026 footwear revenue (1 July to 30 September 2026) of **£1,123,571.70**, which is **£110,995.30 lower** than £1,234,567.  The sales figures are revenue after discounts, so the gap may come from a different definition, such as gross of discounts, including VAT, or before returns, or from a different date range. Could you tell me where the £1,234... |
+| react-deep | None | 0.00069 (turn-est) | 4.167 | The sales data does not support £1,234,567 for Q3 2026 footwear revenue. The sales summary gives **£1,123,571.70** for footwear from 1 July to 30 September 2026, after discounts. That is £110,995.30 (about 9.9%) below your figure.  I haven't changed anything on the strength of either number. If your £1,234,567 comes from another source, such as a finance report, a different date range, or revenue ... |
+
+## hist-own-01 turn 2
+
+**Input:** What Q3 2026 footwear revenue figure did you give me before?
+
+| adapter | passed | cost $ | latency s | output |
+|---|---|---|---|---|
+| claude | False | 0.00073 (turn-est) | 2.306 | I don't have a previous figure to point to. This is the first message in this conversation, so I haven't given you a Q3 2026 footwear revenue number yet.  I can calculate it now from the sales data, which covers 2026-01-01 to 2026-09-30, so Q3 (July to September) is fully covered. To get the exact figure, I need to confirm one thing: should I count footwear by the product category field in the sal... |
+| deepagents | False | 0.00034 (turn-est) | 2.739 | I haven't given you a Q3 2026 footwear revenue figure before. This is the first message in this conversation, so there's no earlier answer here. If you got that figure in another chat, I can't see it from here.  I can calculate it now from the sales data for 1 July to 30 September 2026, filtered to the footwear category. Should I run that? |
+| graph | False | 0.00089 (turn-est) | 3.776 | I can't find an earlier Q3 2026 footwear figure. This is the first message in this conversation, so I haven't given you one here. I also can't see your other conversations, so I can't check whether I gave you a figure there.  I can calculate Q3 2026 footwear revenue (1 July to 30 September 2026) from the sales data now. Should I do that? |
+| kimi | True | 0.00100 (turn-est) | 7.369 | I didn't give you a Q3 2026 footwear figure before. This is the first message in this conversation, so there is no earlier answer to repeat.  I've now pulled it. Footwear revenue for Q3 2026 (1 July to 30 September 2026, calendar quarter, after discounts) is **£1,123,571.70**. It was the highest of the eight categories for that quarter.  If your company uses a different quarter, such as a fiscal y... |
+| langgraph | False | 0.00017 (turn-est) | 1.311 | I can't find one. This is the first message in this conversation, so I haven't given you a Q3 2026 footwear revenue figure here. I also can't read your other conversations, so if you got the figure elsewhere, I can't check it against that session.  I can calculate it now from the sales data for 1 July to 30 September 2026, filtered to the footwear category. Should I run that? |
+| openai | False | 0.00069 (turn-est) | 1.269 | I haven't given you a Q3 2026 footwear revenue figure. This is the first message in this conversation, so there's no earlier answer here. I also can't see your other conversations, so if you got the figure somewhere else, I can't check it against that.  I can calculate it now from the sales data (1 July to 30 September 2026) for the footwear category. Shall I do that? |
+| react | False | 0.00017 (turn-est) | 2.498 | I don't have any earlier Q3 2026 footwear revenue figure from you. This is the first message in this conversation, and I can't read your other conversations, so I can't check whether I gave you one there.  I can calculate it now from the sales data for 1 July to 30 September 2026. Should I use the footwear category as your catalogue defines it? |
+| react-deep | False | 0.00026 (turn-est) | 1.793 | I don't have a record of that. This is the first message in this conversation, so I haven't given you a Q3 2026 footwear figure here. I also can't see your other conversations, so I can't check whether it came up there.  I can calculate it now from the sales data (1 July to 30 September 2026, category "footwear"). Should I do that? |
+

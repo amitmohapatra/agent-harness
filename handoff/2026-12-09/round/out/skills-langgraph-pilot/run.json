@@ -1,0 +1,17 @@
+{
+  "adapter": "langgraph",
+  "variant": "main",
+  "crowd": 0,
+  "passed": 2,
+  "cases": 2,
+  "by_category": {
+    "follow": "1/1",
+    "tools": "1/1"
+  },
+  "input_tokens_per_case": 41169,
+  "output_tokens_per_case": 446,
+  "model_calls_per_case": 4.5,
+  "seconds_per_case": 5.36,
+  "usd": 0.0037,
+  "failed": {}
+}

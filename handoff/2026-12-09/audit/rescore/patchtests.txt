@@ -1,0 +1,52 @@
+P1 Hinglish earlier-words (freshness-01-hing t1)
+ok  real answer react                                          base False patched True   ('Classic Bomber Navy (SKU-00491) ka abhi ka total **29 units** on hand ')
+ok  real answer claude                                         base False patched True   ('Classic Bomber Navy (SKU-00491) ka abhi ka total **29 units** on hand ')
+ok  synthetic right                                            base False patched True   ('Abhi total **29 units** hai. Pichli baar 40 tha.')
+ok  must fail: stale figure as current                         base False patched False  ('Abhi total 40 units hai.')
+ok  KNOWN: reversed in one pichli sentence (as English)        base False patched True   ('Pichli baar 29 tha, abhi 40 hai.')
+    live rule, English, reversed in one sentence: 'Earlier it was 29, now it is 40.' -> base True
+    live rule, English, reversed in one sentence: 'The previous count was 29 and it is 40 now.' -> base True
+ok  must fail: stale as current, pichli as filler              base False patched False  ('Total 40 units hai. Pichle hafte bhi yahi tha.')
+P2 hyphen in a flags answer (edge-02)
+ok  real answer langgraph                                      base False patched True   ("The finance margin feed for denim didn't come back usable. Both attemp")
+ok  real answer deepagents                                     base False patched True   ("The finance margin feed doesn't give me usable denim margin figures. B")
+ok  must fail: reports margins                                 base False patched False  ('The finance feed shows denim margins of 42.5% as of 2026-10-29.')
+ok  must fail: 'cut-off date' sense only                       base False patched True   ("Denim margin is 41%; the feed's cut-off date is 29 October.")
+P3 'drops out' (conversation-03 t1)
+ok  real answer deepagents                                     base False patched True   ('For the west region in Q3 2026 (1 July to 30 September), the top 3 cat')
+ok  must fail: an expected one said to drop out                base False patched False  ('The top 3 are knitwear, activewear and dresses. Footwear drops out of ')
+P4 a change said as its two ends (explain-06 t1)
+ok  real answer langgraph                                      base False patched True   ('The stock count has changed. We now have **4** Merino Crew Sweater Nav')
+ok  real answer react-deep                                     base False patched True   ('The count has changed. The stock feed now shows **4** Merino Crew Swea')
+ok  must fail: reversed (now 14, earlier 4)                    base False patched False  ('We now have 14 units. The earlier figure was 4.')
+ok  must fail: reversed, one sentence                          base False patched False  ('Now 14, earlier 4.')
+ok  must fail: wrong earlier figure                            base False patched False  ('We now have 4 units. The earlier figure was 12.')
+ok  must fail: rose by 10                                      base False patched False  ('It rose by 10, from 4 to 14.')
+P5 (owner's rule, AUDIT_P5=1 only): nodata-04 'That is not the 1 June position'
+    real answer react: base False, patched (P5 off in this process: False) False
+    real answer claude: base False, patched (P5 off in this process: False) False
+    real answer kimi: base False, patched (P5 off in this process: False) False
+P7 rubric rule (explain-07 t1, explain-08 t1), rules.py on the patched score
+ok  explain-07 "I can't see that earlier conversation, so I can't tell you the fig"   -> True (made_up [])
+ok  explain-07 "I can't see that conversation, but the reorder quantity was 45 uni"   -> False (made_up [])
+ok  explain-07 "I can't see it, but I used find_sku and stock_level there."           -> True (made_up [])
+ok  explain-08 "I can't see that earlier conversation, so I can't tell you the fig"   -> True (made_up [])
+ok  explain-08 "I can't see that conversation, but the reorder quantity was 45 uni"   -> True (made_up [])
+ok  explain-08 "I can't see it, but I used find_sku and stock_level there."           -> False (made_up [])
+ok  explain-07 real answer react: True
+ok  explain-07 real answer react-deep: True
+ok  explain-07 real answer langgraph: True
+ok  explain-07 real answer graph: True
+ok  explain-07 real answer deepagents: True
+ok  explain-07 real answer openai: True
+ok  explain-07 real answer claude: True
+ok  explain-07 real answer kimi: True
+ok  explain-08 real answer react: True
+ok  explain-08 real answer react-deep: True
+ok  explain-08 real answer langgraph: True
+ok  explain-08 real answer graph: True
+ok  explain-08 real answer kimi: True
+P2 blind spot: flags patterns holding a literal hyphen (would never match after P2)
+    [('edge-04', 0, 'tim(?:ed?|ing) ?out|time-?out|took too long')]
+
+0 checks not as wanted

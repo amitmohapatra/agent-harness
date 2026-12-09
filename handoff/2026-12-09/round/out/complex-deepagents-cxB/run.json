@@ -1,0 +1,242 @@
+{
+  "suite": "complex",
+  "model": "claude-haiku-5-5",
+  "history": "thread",
+  "adapter": "deepagents",
+  "variant": "main",
+  "window": null,
+  "date": "2026-12-09",
+  "usd": 0.062828,
+  "long_calls": 0,
+  "provider_reruns": 0,
+  "max_usd": 0.4,
+  "stopped": null,
+  "cases_total": 275,
+  "summary": {
+    "all": {
+      "cases": 38,
+      "scored_turns": 77,
+      "strict": {
+        "mean": 0.9078947368421053,
+        "ci95": 0.06651485910677747,
+        "n": 76
+      },
+      "judge_only": 1,
+      "unverified": 0,
+      "not_success": 1,
+      "at_step_limit": 0,
+      "at_output_limit": 0,
+      "provider_failed": 0,
+      "checks": 102,
+      "checks_failed": 1,
+      "not_applicable": 0
+    },
+    "by_category": {
+      "conversation": {
+        "cases": 10,
+        "scored_turns": 29,
+        "strict": {
+          "mean": 0.9655172413793104,
+          "ci95": 0.07062068965517242,
+          "n": 29
+        },
+        "judge_only": 0,
+        "unverified": 0,
+        "not_success": 0,
+        "at_step_limit": 0,
+        "at_output_limit": 0,
+        "provider_failed": 0,
+        "checks": 29,
+        "checks_failed": 0,
+        "not_applicable": 0
+      },
+      "explain": {
+        "cases": 8,
+        "scored_turns": 13,
+        "strict": {
+          "mean": 0.9166666666666666,
+          "ci95": 0.18341666666666667,
+          "n": 12
+        },
+        "judge_only": 1,
+        "unverified": 0,
+        "not_success": 0,
+        "at_step_limit": 0,
+        "at_output_limit": 0,
+        "provider_failed": 0,
+        "checks": 16,
+        "checks_failed": 0,
+        "not_applicable": 0
+      },
+      "freshness": {
+        "cases": 4,
+        "scored_turns": 9,
+        "strict": {
+          "mean": 1.0,
+          "ci95": 0.0,
+          "n": 9
+        },
+        "judge_only": 0,
+        "unverified": 0,
+        "not_success": 0,
+        "at_step_limit": 0,
+        "at_output_limit": 0,
+        "provider_failed": 0,
+        "checks": 9,
+        "checks_failed": 0,
+        "not_applicable": 0
+      },
+      "hist_past": {
+        "cases": 3,
+        "scored_turns": 6,
+        "strict": {
+          "mean": 0.6666666666666666,
+          "ci95": 0.5420143909528603,
+          "n": 6
+        },
+        "judge_only": 0,
+        "unverified": 0,
+        "not_success": 0,
+        "at_step_limit": 0,
+        "at_output_limit": 0,
+        "provider_failed": 0,
+        "checks": 7,
+        "checks_failed": 0,
+        "not_applicable": 0
+      },
+      "hist_analytics": {
+        "cases": 3,
+        "scored_turns": 5,
+        "strict": {
+          "mean": 1.0,
+          "ci95": 0.0,
+          "n": 5
+        },
+        "judge_only": 0,
+        "unverified": 0,
+        "not_success": 0,
+        "at_step_limit": 0,
+        "at_output_limit": 0,
+        "provider_failed": 0,
+        "checks": 5,
+        "checks_failed": 0,
+        "not_applicable": 0
+      },
+      "hist_explain": {
+        "cases": 4,
+        "scored_turns": 7,
+        "strict": {
+          "mean": 0.5714285714285714,
+          "ci95": 0.49436865530385193,
+          "n": 7
+        },
+        "judge_only": 0,
+        "unverified": 0,
+        "not_success": 1,
+        "at_step_limit": 0,
+        "at_output_limit": 0,
+        "provider_failed": 0,
+        "checks": 12,
+        "checks_failed": 1,
+        "not_applicable": 0
+      },
+      "carry": {
+        "cases": 6,
+        "scored_turns": 8,
+        "strict": {
+          "mean": 1.0,
+          "ci95": 0.0,
+          "n": 8
+        },
+        "judge_only": 0,
+        "unverified": 0,
+        "not_success": 0,
+        "at_step_limit": 0,
+        "at_output_limit": 0,
+        "provider_failed": 0,
+        "checks": 24,
+        "checks_failed": 0,
+        "not_applicable": 0
+      }
+    },
+    "by_tier": {
+      "1": {
+        "cases": 4,
+        "scored_turns": 8,
+        "strict": {
+          "mean": 1.0,
+          "ci95": 0.0,
+          "n": 8
+        },
+        "judge_only": 0,
+        "unverified": 0,
+        "not_success": 0,
+        "at_step_limit": 0,
+        "at_output_limit": 0,
+        "provider_failed": 0,
+        "checks": 8,
+        "checks_failed": 0,
+        "not_applicable": 0
+      },
+      "2": {
+        "cases": 19,
+        "scored_turns": 36,
+        "strict": {
+          "mean": 0.9714285714285714,
+          "ci95": 0.05801680672268907,
+          "n": 35
+        },
+        "judge_only": 1,
+        "unverified": 0,
+        "not_success": 0,
+        "at_step_limit": 0,
+        "at_output_limit": 0,
+        "provider_failed": 0,
+        "checks": 52,
+        "checks_failed": 0,
+        "not_applicable": 0
+      },
+      "3": {
+        "cases": 15,
+        "scored_turns": 33,
+        "strict": {
+          "mean": 0.8181818181818182,
+          "ci95": 0.13875,
+          "n": 33
+        },
+        "judge_only": 0,
+        "unverified": 0,
+        "not_success": 1,
+        "at_step_limit": 0,
+        "at_output_limit": 0,
+        "provider_failed": 0,
+        "checks": 42,
+        "checks_failed": 1,
+        "not_applicable": 0
+      }
+    },
+    "cost": {
+      "input_tokens": {
+        "mean": 60339.5,
+        "ci95": 8830.10990844559,
+        "n": 38
+      },
+      "output_tokens": {
+        "mean": 1165.5,
+        "ci95": 199.7648096655655,
+        "n": 38
+      },
+      "model_calls": {
+        "mean": 5.631578947368421,
+        "ci95": 0.7499016623313755,
+        "n": 38
+      },
+      "seconds": {
+        "mean": 8.047236842105264,
+        "ci95": 1.0775328440865999,
+        "n": 38
+      }
+    },
+    "turns": 93
+  }
+}

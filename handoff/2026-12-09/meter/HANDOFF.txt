@@ -1,0 +1,221 @@
+HANDOFF: freeconv's Claude cell (memory off) through the local metering stand-in
+==============================================================================
+
+What this is
+------------
+meter.py (this folder) stands in for the metering proxy that freeconv's Claude cell
+demands (freeconv.claude_route refuses to run the Claude CLI without a /<job>/v1 route).
+Only the Claude cell goes through it. Every other cell runs direct on Anthropic's API.
+
+It passes /<job>/v1/* to the upstream and streams the answer back unbuffered. It puts the
+real key on the upstream request (the client sends "dummy"), allows one model, keeps a
+dollar ledger per job, refuses a job at its cap, and serves GET /_ledger in the shape
+freeconv's ledger_of reads.
+
+It was proven free against a stub upstream (test_meter.py here: 27 tests, about 5 seconds).
+Your run is the first one that spends money.
+
+Folder: /tmp/claude-0/-home-user/c85e600a-b36a-58dc-a771-cec79b61f83b/scratchpad/meter
+Checkout used by both runs: /home/user/wt-skills (commit 9e182d11)
+
+
+1. Start the stand-in
+---------------------
+Run it in its own terminal or background job and keep it running for the whole Claude
+run. Replace <...> with your values. It needs no environment variables of its own.
+
+PYTHONDONTWRITEBYTECODE=1 /home/user/wt-skills/.venv/bin/python \
+  /tmp/claude-0/-home-user/c85e600a-b36a-58dc-a771-cec79b61f83b/scratchpad/meter/meter.py \
+  --upstream https://api.anthropic.com \
+  --allow-anthropic \
+  --key-file <path of the file holding the real Anthropic key> \
+  --model claude-haiku-5-5 \
+  --cap <C> \
+  --checkout /home/user/wt-skills \
+  --port 18999 \
+  --ledger-file /tmp/claude-0/-home-user/c85e600a-b36a-58dc-a771-cec79b61f83b/scratchpad/meter/<run name>-ledger.json \
+  --log /tmp/claude-0/-home-user/c85e600a-b36a-58dc-a771-cec79b61f83b/scratchpad/meter/<run name>-access.log
+
+Each argument:
+  --upstream         Where requests go: the API's origin, without /v1.
+  --allow-anthropic  Required with an anthropic.com upstream. Without it the stand-in
+                     refuses to start, so that no test can spend by accident.
+  --key-file         A file holding only the real key. It is read once at start.
+                     Keep the file at mode 600. The key is never written anywhere.
+  --model            The one model allowed. Any other model name is refused before it
+                     is forwarded.
+  --cap              US dollars per job. Once a job's ledger reaches it, its next request
+                     is refused before it is forwarded. 0 forwards nothing.
+  --checkout         The repo whose benchmark/cost/prices.py prices the ledger, so the
+                     figures are comparable with the harness's own.
+  --port             The local port it listens on (127.0.0.1). If 18999 is taken, pick
+                     another and use the same port in run 2's LLM_BASE_URL.
+  --ledger-file      The ledger as JSON, rewritten after every change. If the file
+                     already exists it is READ AT START, so a restart keeps each job's
+                     spend and cap. A new run needs a new file or a new job name.
+  --log              The access log: one line per request (method, job, path, status,
+                     bytes, seconds), plus one start line.
+
+Check that it is up:
+  curl -s http://127.0.0.1:18999/_ledger
+It answers {} before any call.
+
+Stop it cleanly when the Claude run has ended: Ctrl-C in its terminal, or kill <pid> to
+send SIGTERM. The ledger file is already up to date, because it is written after every
+request. Do not stop it while the cell is running: the CLI would get connection errors.
+
+
+2. The two freeconv runs
+------------------------
+Neither run uses --jobs. Give both runs the SAME stage switches (for example --pilot or
+--chat-only) and the same values for --max-steps, --flow-max-steps, --timeout, --root,
+--delay-scale, --job-seconds and --price, if you set any of them.
+
+Run 1: the direct cells, through the launcher.
+The launcher rewords the users' messages once, on the direct route, and writes them to
+<private>/messages.json.
+
+cd /home/user/wt-skills && PYTHONDONTWRITEBYTECODE=1 \
+  LLM_BASE_URL=https://api.anthropic.com/v1 LLM_API_KEY=<the key, as the round provides it> \
+  .venv/bin/python -m benchmark.cost.freeconv --model claude-haiku-5-5 --memory off \
+  --adapters react,react-deep,deepagents,openai,kimi,openai-session \
+  --max-usd <T> --parallel <P> [stage switches] \
+  --private build/fc-off-private --out build/fc-off
+
+  Substitute:
+    T       the total for these 6 cells. Each cell gets T/6.
+    P       how many cells run side by side.
+  Writes:
+    /home/user/wt-skills/build/fc-off-private/messages.json   the reworded messages
+    build/fc-off.json, build/fc-off.jsonl, build/fc-off.md   the merged report
+    build/fc-off.cells/<nn>.*                                 each cell's own files
+
+Run 2: the Claude cell alone, not through the launcher.
+Started this way nothing is reworded, and only the CLI's traffic goes through the
+stand-in.
+
+cd /home/user/wt-skills && PYTHONDONTWRITEBYTECODE=1 \
+  LLM_BASE_URL=http://127.0.0.1:18999/<job>/v1 LLM_API_KEY=dummy \
+  .venv/bin/python -m benchmark.cost.freeconv --only claude:off --index 9 \
+  --model claude-haiku-5-5 --max-usd <S> \
+  --messages /home/user/wt-skills/build/fc-off-private/messages.json \
+  --out build/fc-off.cells/09 --private build/fc-off-private/09 [same stage switches]
+
+  Substitute:
+    <job>   a fresh job name used by no earlier run, e.g. fcoff-pilot1-10. It must be a
+            single path segment: no slash.
+    S       the cell's cap: T/6 (see section 3).
+  Notes:
+    - Index 9 is claude:off's fixed index (freeconv.cell_index). It gives the cell its own
+      folder, which run 1 does not use.
+    - If the round gives each cell its own key (FREECONV_KEY_<nn>), give this process
+      FREECONV_KEY_10 as its TRELLIS_API_KEY. Otherwise use the launcher's own key.
+    - With --pilot, the launcher runs workflows on only 3 cells. Add --no-flows to run 2
+      if Claude should not run them. Without --pilot every cell runs flows, so leave
+      --no-flows out.
+    - This cell's rows are NOT in run 1's merged report. They are in
+      build/fc-off.cells/09.jsonl and build/fc-off.cells/09.json.
+
+
+3. Caps
+-------
+  Cell cap S = T/6
+      The same per-cell share and stop rule as the direct cells. This is run 2's
+      --max-usd. The harness counts Claude's spend only when a CLI query ends, so it can
+      go over S by up to one query.
+  Stand-in cap C = about 1.25 x S
+      The hard backstop. It is checked before every model call. Do not set it below S,
+      or the Claude cell would stop earlier than a direct cell would.
+  Each run gets a fresh job name or a fresh --ledger-file. The ledger survives restarts:
+  reuse one and the job starts already spent, or already capped.
+  A request already in flight when the cap is reached still completes, so the job can
+  end a little above C. One long-prompt Haiku request can cost about $0.30.
+
+
+4. Same-messages check
+----------------------
+  Before run 2:
+    sha256sum /home/user/wt-skills/build/fc-off-private/messages.json
+  Keep the sum. The file must not change between run 1 and run 2.
+
+  After run 2:
+    Each results row has "conversation", "turn", "message" and "style".
+    For the chat turns, compare (conversation, turn, message, style) in
+    build/fc-off.cells/09.jsonl with the same fields in any direct cell's
+    build/fc-off.cells/<nn>.jsonl. They must be identical.
+
+  Silent failure:
+    If --messages points at a missing file, freeconv does not complain. It sends the
+    fixed, un-reworded text.
+    It shows as follows: in 09.jsonl every chat row has "style": null and the fixed
+    wording, while the direct cells' rows have styles such as "short" or "typo".
+    If you see this, run 2 is not paired with run 1: fix the path and rerun on a new job.
+
+
+5. What to watch in the access log during the pilot
+---------------------------------------------------
+Follow it with:
+  tail -f <run name>-access.log
+A line reads: METHOD JOB PATH STATUS BYTES SECONDS.
+
+  POST <job> /v1/messages 200 ...
+      Normal.
+  POST <job> /v1/messages/count_tokens 200 ...
+      Normal, and free.
+  400 on /v1/messages
+      A refusal. Check its reason with: curl -s http://127.0.0.1:18999/_ledger
+      ("refused" counts them).
+      If the first calls of the cell are refused, the CLI is probably naming a model id
+      that differs from --model (for example a dated or suffixed id). Stop the cell.
+      The refusal message names the model it refused ("model '<id>' is not allowed
+      here"). The CLI reports that message as the turn's error, so look for it in the
+      "error" or "answer" of the rows in build/fc-off.cells/09.jsonl.
+      If it is the same Haiku model under another id, restart the stand-in with that
+      --model and rerun on a new job. If it is a different model, stop and report.
+  404 with job "-", or a path not under /v1/
+      The CLI called something outside /<job>/v1/. It was not forwarded. One or two
+      stray calls are harmless. If the cell fails because of them, stop and report the
+      paths.
+  429 / 529 / 5xx
+      Passed through from Anthropic as they came. The CLI retries them by itself. They
+      cost nothing and are counted as "errors".
+  "unmetered": 1 in /_ledger
+      A whole 200 answer came back whose usage could not be read. The job is then
+      blocked: every later request is refused, because its cap cannot be trusted. Stop
+      and report. Do not just rerun.
+
+The ledger at any time:
+  curl -s http://127.0.0.1:18999/_ledger
+Or read the --ledger-file.
+Per job it holds: usd, requests, refused, errors, input_tokens, output_tokens,
+cache_read_tokens, cache_write_tokens, cache_write_1h_tokens, long_card_requests,
+unmetered.
+
+
+6. Which cost figure goes where
+-------------------------------
+  The rows' "usd" (build/fc-off.cells/09.jsonl, and the cell's report)
+      This is the CLI's own usage, priced by the harness: the same method as every
+      direct cell. Use it in the comparison tables beside the other cells.
+  The stand-in's ledger "usd" for <job>
+      What the key was billed for this cell, counted independently from every model
+      call. Use it, or the larger of the two figures, for spend against the owner's
+      limit.
+  Report both, and their difference.
+      The difference is model calls the harness did not see: the CLI's side calls on its
+      small/fast slot, which are pinned to Haiku, and the last part of a stream that was
+      cut off. Flag a difference above about 10%.
+  Known undercount: when a stream is cut off mid-answer, the output it had produced
+  before the cut is not reported, so it is not counted. Its input is counted.
+
+
+7. What is not yet proven (the pilot proves it)
+-----------------------------------------------
+  - The exact model id and the paths the real CLI sends.
+  - How the CLI reacts at run time to the stand-in's 400 refusals (x-should-retry:
+    false). From reading the CLI's code it does not retry them. Even if it did, a
+    refusal is never forwarded and costs nothing.
+  - Real upstream authentication through this machine's outbound proxy.
+  - The latency the extra local hop adds.
+
+Never start the claude or kimi CLI outside these runs. Never paste the key anywhere.

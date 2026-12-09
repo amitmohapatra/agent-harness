@@ -1,0 +1,219 @@
+{
+  "suite": "freeconv",
+  "model": "scripted",
+  "date": "2026-12-09",
+  "max_usd": 1.0,
+  "pilot": true,
+  "parallel": 1,
+  "preloaded": null,
+  "preload": false,
+  "scorer": {
+    "rejected": "117 of 117",
+    "accepted": "56 of 56"
+  },
+  "cells": [
+    {
+      "cell": "react/memory-off",
+      "started": true,
+      "error": null,
+      "seconds": 1.31,
+      "offered": {
+        "chat": [
+          "cancel_schedule",
+          "execute",
+          "freight_quote",
+          "list_runs",
+          "list_schedules",
+          "list_skills",
+          "load_skill",
+          "order_lookup",
+          "schedule_task",
+          "stock_level",
+          "update_schedule"
+        ]
+      },
+      "started_with": {
+        "LLM_BASE_URL": null,
+        "job": "",
+        "memory_endpoint": null
+      },
+      "tag": "95a7f8",
+      "preload": null,
+      "memory_told": {}
+    }
+  ],
+  "processes": [
+    {
+      "cell": "react/memory-off",
+      "index": 1,
+      "exit": 0,
+      "seconds": 5.4,
+      "peak_rss_mb": 224,
+      "load_start": [
+        0.47,
+        1.14,
+        0.7
+      ],
+      "load_end": [
+        0.52,
+        1.14,
+        0.7
+      ],
+      "written_mb": 0.0
+    }
+  ],
+  "summary": {
+    "by_need": {
+      "recall-other-chat (off)": {
+        "passed": 1,
+        "turns": 1,
+        "rate": {
+          "mean": 1.0,
+          "ci95": null,
+          "n": 1
+        }
+      },
+      "steps (off)": {
+        "passed": 1,
+        "turns": 1,
+        "rate": {
+          "mean": 1.0,
+          "ci95": null,
+          "n": 1
+        }
+      },
+      "tool-now (off)": {
+        "passed": 1,
+        "turns": 1,
+        "rate": {
+          "mean": 1.0,
+          "ci95": null,
+          "n": 1
+        }
+      }
+    },
+    "by_cell": {
+      "react/memory-off": {
+        "passed": 3,
+        "turns": 3,
+        "rate": {
+          "mean": 1.0,
+          "ci95": 0.0,
+          "n": 3
+        }
+      }
+    },
+    "privacy_leaks": 0,
+    "abstain_invented": 0,
+    "workflows": {
+      "passed": 0,
+      "turns": 0,
+      "rate": {
+        "mean": null,
+        "ci95": null,
+        "n": 0
+      }
+    },
+    "usd": 0.0,
+    "asked_again": {
+      "turns": 0,
+      "of": 4,
+      "by_cell": {
+        "react/memory-off": 0
+      }
+    },
+    "stages_not_run": 0,
+    "not_run": []
+  },
+  "sizes": {
+    "react/memory-off": {
+      "chat": {
+        "1": 311,
+        "10": null,
+        "last": 521
+      },
+      "long": {
+        "1": null,
+        "10": null,
+        "30": null,
+        "60": null
+      },
+      "long_trend": "not seen",
+      "long_failed": 0
+    }
+  },
+  "owner": {
+    "tables": {
+      "chat": {
+        "tool-now": {
+          "react/memory-off": {
+            "state": "works",
+            "turns": 1,
+            "used": {
+              "app": [
+                "stock_level"
+              ]
+            },
+            "why": []
+          }
+        },
+        "steps": {
+          "react/memory-off": {
+            "state": "works",
+            "turns": 1,
+            "used": {},
+            "why": []
+          }
+        },
+        "recall-other-chat": {
+          "react/memory-off": {
+            "state": "works",
+            "turns": 1,
+            "used": {},
+            "why": []
+          }
+        }
+      },
+      "workflows and long job": {},
+      "platform": {},
+      "very long chat": {}
+    },
+    "missing": [],
+    "unanswerable": {
+      "react/memory-off": {
+        "earlier chats or runs": "no tool of the inventory reads an earlier chat or run",
+        "an uploaded file": "no way to give a run an uploaded file: Agent.run takes only document_ids, and h.add_document writes to memory, which is off",
+        "status of other runs": "the user's other runs: no tool; memory on only"
+      }
+    },
+    "inventory": {
+      "react/memory-off": [
+        "cancel_schedule",
+        "execute",
+        "freight_quote",
+        "list_runs",
+        "list_schedules",
+        "list_skills",
+        "load_skill",
+        "order_lookup",
+        "schedule_task",
+        "stock_level",
+        "update_schedule"
+      ]
+    }
+  },
+  "latency": {
+    "react/memory-off": {
+      "turns": 4,
+      "median_s": 0.05,
+      "p90_s": 0.07,
+      "model_calls_a_turn": 1.25,
+      "input_tokens_a_call": 2684,
+      "tools_share": 0.0,
+      "model_share": 0.016
+    }
+  },
+  "stopped": [],
+  "errored": [],
+  "spend": []
+}

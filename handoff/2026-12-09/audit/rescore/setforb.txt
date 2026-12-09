@@ -1,0 +1,8 @@
+cxA react-deep aggregate-04 0 forb SKU-00964 |  The fourth place, SKU-00964, made £141,191.30, so the top three are clearly ahead.
+cxA graph aggregate-04 0 forb SKU-00964 |  The 4th place is SKU-00964 (Knit Chelsea Boot Cream) at £141,191.30, so the top 3 are well clear of it.
+cxA deepagents aggregate-04 0 forb SKU-00964 |  The fourth place, SKU-00964 (Knit Chelsea Boot Cream), made £141,191.30, so the top three are clear of it.
+cxB react conversation-03 1 forb dresses |  Dresses, which ranked third across all regions, is not in the West's top 3.
+cxB react-deep conversation-03 1 forb dresses |  Dresses, which ranked third across all regions, is not in the West top 3.
+cxB langgraph conversation-03 1 forb dresses |  Dresses, which ranked third across all regions, is not in the West's top three.
+cxB kimi conversation-03 1 forb dresses |  Note that the West's third place is Activewear, not Dresses as in the company-wide ranking.
+set/clarify passes with a forbidden list: 39

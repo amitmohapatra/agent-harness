@@ -1,0 +1,17 @@
+{
+  "adapter": "openai",
+  "variant": "main",
+  "crowd": 0,
+  "passed": 2,
+  "cases": 2,
+  "by_category": {
+    "follow": "1/1",
+    "tools": "1/1"
+  },
+  "input_tokens_per_case": 28206,
+  "output_tokens_per_case": 318,
+  "model_calls_per_case": 3.0,
+  "seconds_per_case": 5.92,
+  "usd": 0.006,
+  "failed": {}
+}

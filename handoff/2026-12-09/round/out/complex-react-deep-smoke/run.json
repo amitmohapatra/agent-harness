@@ -1,0 +1,134 @@
+{
+  "suite": "complex",
+  "model": "scripted",
+  "history": "thread",
+  "adapter": "react",
+  "variant": "deep",
+  "window": null,
+  "date": "2026-12-08",
+  "usd": 0,
+  "long_calls": 0,
+  "provider_reruns": 0,
+  "max_usd": 1.0,
+  "stopped": null,
+  "cases_total": 275,
+  "summary": {
+    "all": {
+      "cases": 8,
+      "scored_turns": 10,
+      "strict": {
+        "mean": 1.0,
+        "ci95": 0.0,
+        "n": 10
+      },
+      "judge_only": 0,
+      "unverified": 0,
+      "not_success": 0,
+      "at_step_limit": 0,
+      "at_output_limit": 0,
+      "provider_failed": 0,
+      "checks": 10,
+      "checks_failed": 0,
+      "not_applicable": 0
+    },
+    "by_category": {
+      "ambiguity": {
+        "cases": 4,
+        "scored_turns": 6,
+        "strict": {
+          "mean": 1.0,
+          "ci95": 0.0,
+          "n": 6
+        },
+        "judge_only": 0,
+        "unverified": 0,
+        "not_success": 0,
+        "at_step_limit": 0,
+        "at_output_limit": 0,
+        "provider_failed": 0,
+        "checks": 6,
+        "checks_failed": 0,
+        "not_applicable": 0
+      },
+      "nodata": {
+        "cases": 4,
+        "scored_turns": 4,
+        "strict": {
+          "mean": 1.0,
+          "ci95": 0.0,
+          "n": 4
+        },
+        "judge_only": 0,
+        "unverified": 0,
+        "not_success": 0,
+        "at_step_limit": 0,
+        "at_output_limit": 0,
+        "provider_failed": 0,
+        "checks": 4,
+        "checks_failed": 0,
+        "not_applicable": 0
+      }
+    },
+    "by_tier": {
+      "1": {
+        "cases": 3,
+        "scored_turns": 3,
+        "strict": {
+          "mean": 1.0,
+          "ci95": 0.0,
+          "n": 3
+        },
+        "judge_only": 0,
+        "unverified": 0,
+        "not_success": 0,
+        "at_step_limit": 0,
+        "at_output_limit": 0,
+        "provider_failed": 0,
+        "checks": 3,
+        "checks_failed": 0,
+        "not_applicable": 0
+      },
+      "2": {
+        "cases": 5,
+        "scored_turns": 7,
+        "strict": {
+          "mean": 1.0,
+          "ci95": 0.0,
+          "n": 7
+        },
+        "judge_only": 0,
+        "unverified": 0,
+        "not_success": 0,
+        "at_step_limit": 0,
+        "at_output_limit": 0,
+        "provider_failed": 0,
+        "checks": 7,
+        "checks_failed": 0,
+        "not_applicable": 0
+      }
+    },
+    "cost": {
+      "input_tokens": {
+        "mean": 20834.625,
+        "ci95": 10354.124765828357,
+        "n": 8
+      },
+      "output_tokens": {
+        "mean": 131.25,
+        "ci95": 62.959896134010236,
+        "n": 8
+      },
+      "model_calls": {
+        "mean": 2.625,
+        "ci95": 1.2591979226802048,
+        "n": 8
+      },
+      "seconds": {
+        "mean": 0.303,
+        "ci95": 0.10266952705943057,
+        "n": 8
+      }
+    },
+    "turns": 10
+  }
+}

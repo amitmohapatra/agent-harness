@@ -1,0 +1,17 @@
+{
+  "adapter": "kimi",
+  "variant": "main",
+  "crowd": 0,
+  "passed": 2,
+  "cases": 2,
+  "by_category": {
+    "follow": "1/1",
+    "tools": "1/1"
+  },
+  "input_tokens_per_case": 104184,
+  "output_tokens_per_case": 516,
+  "model_calls_per_case": 3.5,
+  "seconds_per_case": 8.34,
+  "usd": 0.0067,
+  "failed": {}
+}

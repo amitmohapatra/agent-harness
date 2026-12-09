@@ -1,0 +1,16 @@
+{
+  "passed": 3,
+  "cases": 3,
+  "confirmed": 0,
+  "by_category": {
+    "schedule": "1/1",
+    "manage": "1/1",
+    "fired": "1/1"
+  },
+  "pending": {},
+  "input_tokens_per_request": 6497,
+  "model_calls_per_case": 2.67,
+  "seconds_per_case": 4.11,
+  "usd": 0.0059,
+  "failed": {}
+}

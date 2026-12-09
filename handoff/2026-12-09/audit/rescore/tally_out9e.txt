@@ -1,0 +1,27 @@
+arm         batch turns     recorded     rescored judge unver excl
+react       cxA      80   77/80  0.963   77/80  0.963     0     0    0
+react-deep  cxA      80   76/80  0.950   76/80  0.950     0     0    0
+langgraph   cxA      80   78/80  0.975   78/80  0.975     0     0    0
+graph       cxA      80   79/80  0.988   79/80  0.988     0     0    0
+deepagents  cxA      80   78/80  0.975   78/80  0.975     0     0    0
+openai      cxA      80   78/80  0.975   78/80  0.975     0     0    0
+claude      cxA      80   76/80  0.950   76/80  0.950     0     0    0
+kimi        cxA      80   78/80  0.975   78/80  0.975     0     0    0
+react       cxB      69   61/68  0.897   61/68  0.897     1     0    0
+react-deep  cxB      77   69/76  0.908   69/76  0.908     1     0    0
+langgraph   cxB      69   60/68  0.882   60/68  0.882     1     0    0
+graph       cxB      69   62/68  0.912   62/68  0.912     1     0    0
+deepagents  cxB      77   69/76  0.908   69/76  0.908     1     0    0
+openai      cxB      69   62/68  0.912   62/68  0.912     1     0    0
+claude      cxB      69   61/68  0.897   61/68  0.897     1     0    0
+kimi        cxB      69   62/68  0.912   62/68  0.912     1     0    0
+react       A+B   rec 138/148 0.932  new 138/148 0.932
+react-deep  A+B   rec 145/156 0.929  new 145/156 0.929
+langgraph   A+B   rec 138/148 0.932  new 138/148 0.932
+graph       A+B   rec 141/148 0.953  new 141/148 0.953
+deepagents  A+B   rec 147/156 0.942  new 147/156 0.942
+openai      A+B   rec 140/148 0.946  new 140/148 0.946
+claude      A+B   rec 137/148 0.926  new 137/148 0.926
+kimi        A+B   rec 140/148 0.946  new 140/148 0.946
+
+flips: 0

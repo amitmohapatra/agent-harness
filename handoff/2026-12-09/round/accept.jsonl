@@ -1,0 +1,26 @@
+{"process": "complex-kimi-pilot", "verdict": "ACCEPT", "rows": 8, "expected": 8, "missing": [], "errors": {}, "models": {"claude-haiku-5-5": 10, "(usage.record requests)": 31}, "cache": {"first_turn_cached": 91001, "first_turn_input": 129373, "first_turn_calls": 4}}
+{"process": "skills-kimi-pilot", "verdict": "ACCEPT", "rows": 2, "expected": 2, "missing": [], "errors": {}, "models": {"claude-haiku-5-5": 2, "(usage.record requests)": 7}, "cache": {}}
+{"process": "complex-react-cxA", "verdict": "ACCEPT", "rows": 76, "expected": 76, "missing": [], "errors": {}, "models": null, "cache": {"first_call_cached": 0, "first_call_input": 5703}}
+{"process": "complex-langgraph-cxA", "verdict": "ACCEPT", "rows": 76, "expected": 76, "missing": [], "errors": {}, "models": null, "cache": {"first_call_cached": 0, "first_call_input": 5627}}
+{"process": "complex-claude-cxA", "verdict": "ACCEPT", "rows": 76, "expected": 76, "missing": [], "errors": {}, "models": {"claude-haiku-5-5": 348}, "cache": {"first_turn_cached": 39842, "first_turn_input": 53609, "first_turn_calls": 4}}
+{"process": "complex-graph-cxA", "verdict": "ACCEPT", "rows": 76, "expected": 76, "missing": [], "errors": {}, "models": null, "cache": {"first_call_cached": 0, "first_call_input": 7079}}
+{"process": "complex-react-deep-cxA", "verdict": "ACCEPT", "rows": 76, "expected": 76, "missing": [], "errors": {}, "models": null, "cache": {"first_call_cached": 0, "first_call_input": 10761}}
+{"process": "complex-kimi-cxA", "verdict": "ACCEPT", "rows": 76, "expected": 76, "missing": [], "errors": {}, "models": {"claude-haiku-5-5": 81, "(usage.record requests)": 270}, "cache": {"first_turn_cached": 52736, "first_turn_input": 79353, "first_turn_calls": 3}}
+{"process": "complex-deepagents-cxA", "verdict": "ACCEPT", "rows": 76, "expected": 76, "missing": [], "errors": {}, "models": null, "cache": {"first_call_cached": 0, "first_call_input": 9811}}
+{"process": "complex-openai-cxA", "verdict": "ACCEPT", "rows": 76, "expected": 76, "missing": [], "errors": {}, "models": null, "cache": {"first_call_cached": 0, "first_call_input": 6000}}
+{"process": "schedules-react-pilot", "verdict": "ACCEPT", "rows": 3, "expected": 3, "missing": [], "errors": {}, "models": null, "cache": {}}
+{"process": "schedules-langgraph-pilot", "verdict": "ACCEPT", "rows": 3, "expected": 3, "missing": [], "errors": {}, "models": null, "cache": {}}
+{"process": "schedules-claude-pilot", "verdict": "ACCEPT", "rows": 3, "expected": 3, "missing": [], "errors": {}, "models": {"claude-haiku-5-5": 11}, "cache": {}}
+{"process": "schedules-graph-pilot", "verdict": "ACCEPT", "rows": 3, "expected": 3, "missing": [], "errors": {}, "models": null, "cache": {}}
+{"process": "schedules-react-deep-pilot", "verdict": "ACCEPT", "rows": 3, "expected": 3, "missing": [], "errors": {}, "models": null, "cache": {}}
+{"process": "schedules-kimi-pilot", "verdict": "ACCEPT", "rows": 3, "expected": 3, "missing": [], "errors": {}, "models": {"claude-haiku-5-5": 1, "(usage.record requests)": 6}, "cache": {}}
+{"process": "schedules-deepagents-pilot", "verdict": "ACCEPT", "rows": 3, "expected": 3, "missing": [], "errors": {}, "models": null, "cache": {}}
+{"process": "schedules-openai-pilot", "verdict": "ACCEPT", "rows": 3, "expected": 3, "missing": [], "errors": {}, "models": null, "cache": {}}
+{"process": "complex-react-cxB", "verdict": "ACCEPT", "rows": 32, "expected": 32, "missing": [], "errors": {}, "models": null, "cache": {"first_call_cached": 0, "first_call_input": 5696}}
+{"process": "complex-langgraph-cxB", "verdict": "ACCEPT", "rows": 32, "expected": 32, "missing": [], "errors": {}, "models": null, "cache": {"first_call_cached": 0, "first_call_input": 5620}}
+{"process": "complex-claude-cxB", "verdict": "ACCEPT", "rows": 32, "expected": 32, "missing": [], "errors": {}, "models": {"claude-haiku-5-5": 219}, "cache": {"first_turn_cached": 36180, "first_turn_input": 42916, "first_turn_calls": 3}}
+{"process": "complex-graph-cxB", "verdict": "ACCEPT", "rows": 32, "expected": 32, "missing": [], "errors": {}, "models": null, "cache": {"first_call_cached": 0, "first_call_input": 7072}}
+{"process": "complex-react-deep-cxB", "verdict": "ACCEPT", "rows": 38, "expected": 38, "missing": [], "errors": {}, "models": null, "cache": {"first_call_cached": 0, "first_call_input": 10754}}
+{"process": "complex-kimi-cxB", "verdict": "ACCEPT", "rows": 32, "expected": 32, "missing": [], "errors": {}, "models": {"claude-haiku-5-5": 76, "(usage.record requests)": 175}, "cache": {"first_turn_cached": 53194, "first_turn_input": 80304, "first_turn_calls": 3}}
+{"process": "complex-deepagents-cxB", "verdict": "REJECT", "rows": 38, "expected": 38, "missing": [], "errors": {"other": ["histx-01#2 ERROR: Model refused to produce the requested output (category='reasoning_extraction'): This request was blocked as it seems to violate Anthropic's Terms of Service re"]}, "models": null, "cache": {"first_call_cached": 0, "first_call_input": 9804}}
+{"process": "complex-openai-cxB", "verdict": "ACCEPT", "rows": 32, "expected": 32, "missing": [], "errors": {}, "models": null, "cache": {"first_call_cached": 0, "first_call_input": 5993}}

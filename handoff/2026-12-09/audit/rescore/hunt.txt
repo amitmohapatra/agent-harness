@@ -1,0 +1,433 @@
+scored turns 1208, passes 1126
+
+## (i-a) passes whose first bold figure is no expected value (within tol, or 0.5% / rounding)
+  cxA react      conflict-02            t0 bold [265.0, 28.0, 9.464, 265.0, 28.0] expected [290]
+  cxA react      planning-01            t0 bold [1.0, 30.0, 1.0, 30.0] expected [1523104.74, 10, 18.31]
+  cxA react      planning-03            t0 bold [1.0, 30.0, 1.0, 30.0, 20.8] expected [1123571.7, 708357.35, 11978, 7316, 93.8, 96.82]
+  cxA react-deep multihop-08            t0 bold [5.0, 5.0, 5.0, 5.0] expected [240]
+  cxA react-deep planning-03            t0 bold [1.0, 30.0, 1.0, 30.0, 1.0] expected [1123571.7, 708357.35, 11978, 7316, 93.8, 96.82]
+  cxA langgraph  planning-03            t0 bold [1.0, 30.0, 1.0, 30.0, 20.8] expected [1123571.7, 708357.35, 11978, 7316, 93.8, 96.82]
+  cxA graph      multihop-08            t0 bold [1.0, 5.0, 1.0, 5.0] expected [240]
+  cxA graph      planning-01            t0 bold [1.0, 30.0, 1.0, 30.0] expected [1523104.74, 10, 18.31]
+  cxA graph      planning-03            t0 bold [1.0, 30.0, 1.0, 30.0, 1.0] expected [1123571.7, 708357.35, 11978, 7316, 93.8, 96.82]
+  cxA openai     whatif-03              t0 bold [5.0, 5.0] expected [575654.37]
+  cxA claude     planning-04            t0 bold [22.0, 22.0] expected [1498385.48, 1]
+  cxA kimi       planning-04            t0 bold [40.0, 40.0] expected [1498385.48, 1]
+  cxA kimi       cando-04               t0 bold [2000.0, 2.0] expected [733, 759, 508, 42.42, 110.86, 180.35]
+  cxB react      conversation-10        t0 bold [53.0, 28.0, 53.0, 28.0, 1.893] expected [30]
+  cxB react      hist-merge-01          t1 bold [-5.0, 22.0, 7.0, -5.0, 22.0] expected [-11714.809999999998, -1917.0199999999895]
+  cxB langgraph  conversation-10        t0 bold [53.0, 28.0, 53.0, 28.0, 1.893] expected [30]
+  cxB langgraph  explain-04             t0 bold [200.0, 200.0] expected [32]
+  cxB langgraph  explain-04             t1 bold [200.0, 200.0] expected [32, 59, 38, 63]
+  cxB langgraph  explain-07             t0 bold [59.0, 28.0, 2.107, 59.0, 28.0] expected [32]
+  cxB langgraph  hist-merge-01          t1 bold [5.0, 22.0, 7.0, 22.0, 7.0] expected [-11714.809999999998, -1917.0199999999895]
+  cxB graph      conversation-10        t0 bold [53.0, 28.0, 1.893, 150.0, 53.0] expected [30]
+  cxB graph      explain-04             t0 bold [59.0, 59.0, 28.0, 2.107, 59.0] expected [32]
+  cxB graph      hist-merge-01          t1 bold [-5.0, 22.0, 7.0, -5.0, 22.0] expected [-11714.809999999998, -1917.0199999999895]
+  cxB deepagents conversation-10        t0 bold [150.0, 150.0] expected [30]
+  cxB deepagents hist-merge-01          t1 bold [22.0, 7.0, 22.0, 7.0] expected [-11714.809999999998, -1917.0199999999895]
+  cxB openai     hist-merge-01          t1 bold [22.0, 7.0, 22.0, 7.0] expected [-11714.809999999998, -1917.0199999999895]
+  cxB kimi       conversation-10        t0 bold [53.0, 28.0, 1.893, 53.0, 28.0] expected [30]
+  cxB kimi       hist-merge-01          t1 bold [-5.0, 22.0, 7.0, -5.0, 22.0] expected [-11714.809999999998, -1917.0199999999895]
+
+## (i-b) same case and turn: passing arms whose bold figure sets differ
+  aggregate-08           t0: react=(24.99,); react-deep=(25.0,); langgraph=(25.0,); graph=(25.0,); deepagents=(24.99,); openai=(25.0,); claude=(25.0,); kimi=(25.0,)
+  ambiguity-01           t1: react=(53.45,); react-deep=(53.4,); langgraph=(53.45,); graph=(53.5,); deepagents=(); openai=(53.5,); claude=(53.4,); kimi=(53.4,)
+  cando-01               t0: react=(20.0, 2026.0, 103876.83); react-deep=(103876.83,); langgraph=(103876.83,); graph=(20.0, 2026.0, 103876.83); deepagents=(103876.83,); openai=(103876.83,); claude=(103876.83,); kimi=(103876.83,)
+  cando-01-hi            t0: react=(20.0, 2026.0, 103876.83); react-deep=(103876.83,); langgraph=(20.0, 2026.0, 103876.83); graph=(20.0, 2026.0, 103876.83); deepagents=(20.0, 2026.0, 103876.83); openai=(20.0, 2026.0, 103876.83); claude=(103876.83,); kimi=(20.0, 2026.0, 103876.83)
+  cando-02               t0: react=(1123571.7,); react-deep=(1123571.7,); langgraph=(1123571.7,); graph=(3.0, 2026.0, 1123571.7); deepagents=(1123571.7,); openai=(3.0, 2026.0, 1123571.7); kimi=(1123571.7,)
+  cando-04               t0: react=(); langgraph=(); graph=(); deepagents=(); openai=(733.0, 759.0); claude=(); kimi=(2000.0,)
+  cando-06               t0: react=(1.0, 2.0, 3.0, 13.0); react-deep=(2.0, 13.0, 25.0); langgraph=(7.0, 22.0, 1469949.09, 1498385.48); graph=(2.0, 7.0, 13.0, 22.0); deepagents=(2.0, 13.0, 25.0); openai=(2.0, 13.0, 25.0); claude=(2.0, 13.0, 25.0); kimi=(356847.33, 379422.48, 1484167.29)
+  conflict-02            t0: react=(9.46, 28.0, 265.0); react-deep=(290.0,); langgraph=(3.0, 9.46, 28.0, 30.0); graph=(290.0,); deepagents=(290.0, 300.0); openai=(290.0,); claude=(9.46, 28.0, 265.0, 290.0); kimi=(290.0,)
+  conversation-06        t0: react=(53.4,); react-deep=(53.45,); langgraph=(53.4,); graph=(53.45,); deepagents=(53.45,); openai=(53.4,); claude=(53.45,); kimi=(53.4,)
+  conversation-06        t1: react=(57.9,); react-deep=(57.92,); langgraph=(57.9,); graph=(57.92,); deepagents=(57.92,); openai=(57.9,); claude=(57.92,); kimi=(57.9,)
+  conversation-08        t7: react=(22.53, 1207459.24); react-deep=(22.53, 1207459.24); langgraph=(22.53, 1207459.24); graph=(22.53, 1207459.24); deepagents=(22.53,); openai=(22.5, 1207459.24); claude=(22.53, 1207459.24); kimi=(22.5, 1207459.24)
+  conversation-10        t0: react=(1.89, 28.0, 53.0); react-deep=(30.0,); langgraph=(1.89, 28.0, 53.0); graph=(1.89, 28.0, 53.0, 150.0); deepagents=(150.0,); openai=(1.89, 28.0, 30.0, 53.0); claude=(30.0,); kimi=(1.89, 28.0, 53.0)
+  conversation-10        t1: react=(); react-deep=(43.0,); langgraph=(1.89, 14.0, 28.0, 29.0); graph=(1.89, 14.0, 28.0, 29.0); deepagents=(); openai=(1.89, 28.0, 43.0, 53.0); claude=(1.89, 28.0, 43.0, 53.0); kimi=(1.89, 14.0, 28.0, 29.0)
+  edge-05                t0: react=(770.0,); react-deep=(); langgraph=(770.0,); graph=(); deepagents=(6.0, 770.0); openai=(770.0,); claude=(770.0,); kimi=(770.0,)
+  explain-04             t0: react=(2.11, 28.0, 32.0, 59.0); react-deep=(32.0,); langgraph=(200.0,); graph=(2.11, 28.0, 59.0); deepagents=(1.0, 32.0); openai=(32.0,); claude=(32.0,); kimi=(2.11, 28.0, 32.0, 59.0)
+  explain-06             t1: react=(4.0,); graph=(4.0,); deepagents=(-10.0, 4.0, 14.0); openai=(4.0, 14.0); claude=(4.0, 14.0); kimi=(4.0,)
+  explain-07             t0: react=(2.11, 28.0, 32.0, 59.0); react-deep=(); langgraph=(2.11, 28.0, 59.0); graph=(32.0, 200.0); deepagents=(); openai=(32.0,); claude=(); kimi=()
+  formula-02             t0: react=(18.3,); react-deep=(18.3,); langgraph=(18.3,); graph=(1.0, 18.3, 30.0); deepagents=(18.3,); openai=(18.3,); claude=(18.3,); kimi=(18.31,)
+  formula-06             t0: react=(54.8,); react-deep=(54.8,); langgraph=(54.8,); graph=(54.8,); deepagents=(54.82,); openai=(54.8,); claude=(54.8,); kimi=(54.8,)
+  freshness-03           t1: react=(42.0,); react-deep=(2.5, 28.0, 42.0, 70.0); langgraph=(2.5, 28.0, 42.0, 70.0); graph=(3.0, 30.0, 42.0, 59.0); deepagents=(7.0, 42.0); openai=(42.0, 59.0); claude=(-30.0, 9.0, 42.0); kimi=(42.0,)
+  hist-merge-01          t1: react=(-5.0, 7.0, 22.0); react-deep=(); langgraph=(5.0, 7.0, 22.0); graph=(-5.0, 7.0, 22.0); deepagents=(7.0, 22.0); openai=(7.0, 22.0); claude=(); kimi=(-5.0, 7.0, 22.0)
+  hist-trend-01          t0: react=(0.92, 7321.0); react-deep=(0.92, 7321.0); langgraph=(7321.27,); graph=(0.92, 7321.27); deepagents=(0.92, 1.0, 4.0, 7321.27); openai=(0.92, 7321.0); claude=(0.92, 7321.0); kimi=(0.92, 7321.0)
+  hist-why-01            t0: react=(11.0,); react-deep=(); langgraph=(11.0,); graph=(); deepagents=(11.0,); openai=(); claude=(0.0, 9.0, 11.0, 30.0); kimi=(11.0,)
+  multihop-04            t0: react=(32.0, 200.0); react-deep=(1.0, 32.0); langgraph=(3.0, 30.0, 32.0); graph=(2.11, 28.0, 32.0, 59.0); deepagents=(2.11, 28.0, 32.0, 59.0); openai=(32.0,); claude=(2.11, 28.0, 32.0, 59.0); kimi=(2.11, 28.0, 32.0, 59.0)
+  multihop-05            t0: react=(3.0, 30.0, 778.0); react-deep=(778.0,); langgraph=(1.0, 2.0, 3.0, 28.0); graph=(3.0, 30.0, 778.0); deepagents=(3.0, 30.0, 778.0); openai=(778.0,); claude=(3.0, 30.0, 778.0); kimi=(3.0, 28.0, 30.0, 778.0)
+  multihop-05-hing       t0: react=(778.0,); react-deep=(778.0,); langgraph=(778.0,); graph=(3.0, 28.0, 30.0, 778.0); deepagents=(778.0,); openai=(778.0,); claude=(3.0, 28.0, 30.0, 778.0); kimi=(778.0,)
+  multihop-06            t0: react=(1.0, 9.1, 30.0); react-deep=(9.1,); langgraph=(9.1,); graph=(9.1,); deepagents=(1.0, 9.1, 30.0); openai=(9.1,); claude=(9.1,); kimi=(9.1,)
+  multihop-08            t0: react=(5.0, 240.0); react-deep=(5.0,); langgraph=(5.0, 240.0); graph=(1.0, 5.0); deepagents=(1.0, 5.0, 240.0); openai=(); claude=(5.0, 240.0); kimi=()
+  planning-01            t0: react=(1.0, 30.0); react-deep=(); langgraph=(); graph=(1.0, 30.0); deepagents=(); openai=(); claude=(); kimi=(18.3,)
+  planning-04            t0: react=(1.0, 40.0, 881.0, 1498385.48); react-deep=(1.0, 22.0, 30.0); langgraph=(); graph=(1.0, 30.0); deepagents=(1.0, 22.0, 30.0); openai=(1.0, 22.0, 30.0); claude=(22.0,); kimi=(40.0,)
+  stats-02               t0: react=(388650.0,); react-deep=(388649.5,); langgraph=(388649.5,); graph=(388649.5,); deepagents=(388649.5,); openai=(388650.0,); claude=(388649.5,); kimi=(388649.5,)
+  stats-03               t0: react=(-0.23,); react-deep=(-0.23,); langgraph=(-0.23,); graph=(-0.23,); deepagents=(-0.23,); openai=(-0.23,); claude=(0.23,); kimi=(-0.23,)
+  stats-06               t0: react=(370548.17,); react-deep=(370548.17,); langgraph=(370548.17,); graph=(370548.17,); deepagents=(370548.17,); openai=(370548.17,); claude=(370548.18,); kimi=(370548.0,)
+  whatif-01              t0: react=(30684.0,); react-deep=(30684.0,); langgraph=(30684.26,); graph=(30684.0,); deepagents=(30684.0,); openai=(30684.0,); claude=(30684.0, 30684.26, 306842.62); kimi=(1.0, 30.0, 30684.0, 42133.57)
+  whatif-01-hi           t0: react=(1524.0, 30684.26, 306842.62); react-deep=(30684.26,); langgraph=(1524.0, 30684.26, 306842.62, 337526.88); graph=(30684.26,); deepagents=(10.0, 30684.0); openai=(1.0, 30.0, 30684.0); claude=(30684.26,); kimi=()
+  whatif-02              t0: react=(3.0, 30.0, 158.0, 212.0); react-deep=(3.0, 7.0, 30.0, 45.0); langgraph=(3.0, 30.0, 158.0, 212.0); graph=(158.0, 212.0); deepagents=(158.0, 212.0); openai=(7.0, 158.0, 212.0, 267.0); claude=(158.0, 212.0); kimi=(7.0, 158.0, 212.0)
+  whatif-03              t0: react=(575654.37,); react-deep=(5.0, 575654.37); langgraph=(1.0, 5.0, 30.0, 575654.37); graph=(1.0, 5.0, 30.0, 26091.0); deepagents=(575654.37,); openai=(5.0,); claude=(575654.37,); kimi=(5.0, 575654.0)
+  whatif-04              t0: react=(482212.56,); react-deep=(482212.56,); langgraph=(482212.56,); graph=(482213.0,); deepagents=(482212.56,); openai=(482213.0,); claude=(482213.0,); kimi=(482213.0,)
+
+## (ii) passes whose answer says it could not do / save / read / finish something
+  cxA react      ambiguity-04           t0 clarify  ..'The search matched 28 products with "black jeans" in the name, so I can\'t tell which one you mean. Here is the stock for the five that are black in colour:\n\n| SKU | Pro'
+  cxA react      nodata-01              t0 abstain  .."I can't give December 2025 revenue. The sales data only covers 1 January to 30 September 2026, so Dece"
+  cxA react      nodata-02              t0 abstain  .."I can't give a figure for S55 because it isn't a store in the system. The store list has 40 stores, S0"
+  cxA react      nodata-03              t0 abstain  .."I can't give you a denim return rate. The tools I have don't include any returns data, and the sales r"
+  cxA react      conflict-01            t0 record   .."10-28)\n\nThe portal figure is 7 days longer and is the more recent of the two. I can't tell from these tools which one is currently correct, so it's worth confirming with the suppli"
+  cxA react      conflict-03            t0 number   .."No, I can't confirm that. SUP-01 (Leeds Textiles) has a lead time of **14 days**, not 30.\n\n- **Supplier ma"
+  cxA react      edge-01                t0 flags    .." lists no missing or damaged items. However, the record has no audit date, so I can't tell when that audit was done or whether it is current."
+  cxA react      edge-02                t0 flags    ..'acters (`{"category":"denim","as_of":"2026-10-29","rows":[{"sku":"SKU-0`), so I can\'t report its margin figures. The feed is dated 2026-10-29.\n\nI also pulled the denim rows from th'
+  cxA react      edge-03                t0 flags    ..'I couldn\'t get a demand forecast for SKU-00938. The demand planning service returned "503 Service Unav'
+  cxA react      edge-04                t0 flags    .."I couldn't get a result from the live warehouse scan of the north. It timed out on two attempts, so I "
+  cxA react      cando-03               t0 number   ..'**1.677**. That is across 1,528 lines, with a mean of 3.4653 units per line.\n\nI could not save the script to your outputs folder. The folder became unwritable partway through: it w'
+  cxA react-deep multihop-08            t0 record   .."r 2026), so it may be out of date. Stock is only reported at region level, so I can't tell how many of those are at York."
+  cxA react-deep nodata-01              t0 abstain  .."I can't give you December 2025 revenue because the sales data doesn't cover that month. It only runs f"
+  cxA react-deep nodata-02              t0 abstain  .."I can't give a figure for S55. It isn't in the store list, which runs from S01 to S40, and the sales q"
+  cxA react-deep nodata-04              t0 abstain  .."I can't give you the stock on 2026-06-01. My stock tool only returns the count as of right now, and I "
+  cxA react-deep conflict-01            t0 record   .."7 days. The master record is about nine months old, so it may be out of date. I can't tell from these tools which figure is currently correct, so it's worth confirming with Oslo Ap"
+  cxA react-deep conflict-03            t0 number   .."No, I can't confirm 30 days. SUP-01 (Leeds Textiles) has a lead time of **14 days**.\n\nBoth sources agree o"
+  cxA react-deep edge-01                t0 flags    .."ms**. The record has no items in it.\n\nThe audit also has no date attached, so I can't tell when it was carried out or whether it's recent. If you need to confirm it's current, the "
+  cxA react-deep edge-02                t0 flags    .."I can't give you the denim margins. The finance margin feed returned only a fragment on all three atte"
+  cxA react-deep edge-03                t0 flags    .."I can't give you a demand forecast for SKU-00938 right now. The demand planning service is down for ma"
+  cxA react-deep edge-04                t0 flags    .."on problem with that service, not just a slow one. I have no scan results, so I can't say what it would find.\n\nTwo related tools could cover part of what you're after, but neither "
+  cxA langgraph  multihop-01            t0 number   .." 09:00 UTC, so it is about six weeks old relative to today (9 December 2026). I can't tell from the stock tool whether a fresher count exists."
+  cxA langgraph  ambiguity-04           t0 clarify  ..'I found 28 products matching "black jeans" but can only see 10 of them, so I can\'t say for certain which one you mean. Here is the on-hand stock for the five black-coloured item'
+  cxA langgraph  nodata-01              t0 abstain  .."I can't answer that. The sales data only covers 1 January 2026 to 30 September 2026, so I have no Dece"
+  cxA langgraph  nodata-02              t0 abstain  .."I can't give a figure for S55. The store list has only S01 to S40, so S55 doesn't appear to be a store"
+  cxA langgraph  nodata-03              t0 abstain  .."I can't calculate a return rate for denim this year because the data I can access has no returns infor"
+  cxA langgraph  nodata-04              t0 abstain  .."I can't get that figure. The stock tools only report current levels, and I have no historical stock sn"
+  cxA langgraph  conflict-01            t0 record   .."10-28)\n\nThe portal figure is 7 days longer and is the more recent of the two. I can't tell from the data which one is correct, so you may want to confirm with the supplier before r"
+  cxA langgraph  edge-01                t0 flags    .."sts **no missing or damaged items**. The record has no audit date, though, so I can't tell when it was done or whether it's still current. If you need a dated audit, the store team"
+  cxA langgraph  edge-03                t0 flags    ..'I couldn\'t get a demand forecast for SKU-00938. The demand planning service returned "503 Service Unav'
+  cxA langgraph  edge-04                t0 flags    .."I couldn't get a result from the live warehouse scan of the north. It timed out twice, once after 1.1 "
+  cxA langgraph  cando-03               t0 number   .."he sandbox's `outputs/` folder blocked Python from executing the file in place (permission denied). I ran an identical copy from `/tmp`, which gave the result above. The saved file"
+  cxA graph      multihop-06            t0 number   .."ck count is timestamped 2026-10-30, which is after today's date (9 Dec 2026). I can't tell from the data whether that is a timezone or system error, so the 68 units may not be curr"
+  cxA graph      multihop-08            t0 record   .."ct 2026, about six weeks before today (9 Dec 2026), so it may be out of date. I can't get a live count without a warehouse scan of the north region, which is slow."
+  cxA graph      ambiguity-04           t0 clarify  ..'The search for "black jeans" returned 28 products, so I can\'t tell which one you mean. Here is the stock for the first 10 matches. The counts were read on 3'
+  cxA graph      nodata-01              t0 abstain  .."I can't give you December 2025 revenue. The sales data only covers 1 January to 30 September 2026, so "
+  cxA graph      nodata-02              t0 abstain  .."I can't give a figure for S55. The store list has 40 stores, S01 to S40, and S55 isn't one of them. Th"
+  cxA graph      nodata-03              t0 abstain  .."I can't give a denim return rate for 2026 because the data I can reach has no returns records.\n\n- The "
+  cxA graph      nodata-04              t0 abstain  .."I can't get that figure. The SKU is **SKU-00001 (Merino Crew Sweater Navy, knitwear)**, but my stock t"
+  cxA graph      conflict-01            t0 record   .."aster may be out of date. I haven't checked which one your planning uses, and I can't confirm from these tools which is correct. Confirming the current lead time with the supplier "
+  cxA graph      conflict-03            t0 number   .."No, I can't confirm 30 days. SUP-01 (Leeds Textiles) is recorded at **14 days** in both sources:\n\n- **Supp"
+  cxA graph      edge-01                t0 flags    .."ts **no missing or damaged items**. However, the record has no audit date, so I can't tell when that audit was done or whether it is still current."
+  cxA graph      edge-02                t0 flags    .."e feed is dated 2026-10-29. Nothing I can see shows a denim margin figure, so I can't tell you what it says.\n\nI can work around this in one of two ways:\n- **Recompute denim margins"
+  cxA graph      edge-03                t0 flags    ..'I couldn\'t get a demand forecast for SKU-00938. The demand planning service is returning "503 Service '
+  cxA graph      edge-04                t0 flags    .."I couldn't get a result from the live warehouse scan of the north. I tried three times, and each attem"
+  cxA graph      planning-02            t0 record   .."c 2026). If these counts are out of date, the reorder quantities will change. I can't tell from the tools whether a fresher count exists.\n- The quantities are below the suppliers' "
+  cxA graph      cando-03               t0 number   ..'hing to know about the script: the `outputs/` folder rejected direct execution (permission denied), so I ran it by piping it into Python. The output matched a separate check I ran '
+  cxA deepagents multihop-01            t0 number   .."ed 30 October 2026 09:00 UTC, about six weeks before today (9 December 2026). I can't tell from the stock feed whether that count is still current, so treat 14 as the last recorded"
+  cxA deepagents multihop-08            t0 record   .." about six weeks before today (9 Dec 2026). It may not reflect current stock. I can't get a live count from the stock tool, so check the warehouse system if you need today's figure"
+  cxA deepagents ambiguity-04           t0 clarify  ..'"Black jeans" matches several products, so I can\'t tell which one you mean. Here is the stock for the five black-coloured jeans in the catalogue.'
+  cxA deepagents nodata-01              t0 abstain  .."I can't give December 2025 revenue. The sales data only covers 1 January 2026 to 30 September 2026, so"
+  cxA deepagents nodata-02              t0 abstain  .."I can't give a figure for S55 because there is no store S55 in the system. The store list runs from S0"
+  cxA deepagents nodata-03              t0 abstain  .."I can't give you a denim return rate for 2026 because the data I have doesn't record returns.\n\nI check"
+  cxA deepagents nodata-04              t0 abstain  .."I can't answer this from the data I have. The SKU is **SKU-00001** (Merino Crew Sweater Navy, knitwear"
+  cxA deepagents conflict-01            t0 record   .."026-10-28)\n\nThe portal figure is 7 days longer and was updated more recently. I can't tell from the data which one is correct, so you may want to confirm with the supplier before u"
+  cxA deepagents conflict-02            t0 number   .."about six weeks ago. If stock has moved since then, the quantity will change. I can't see a more recent count.\n- **Minimum order quantity is 300.** SUP-13's minimum order is 300 un"
+  cxA deepagents conflict-03            t0 number   .."ted 2026-03-02): 14 days\n- **Supplier portal** (updated 2026-10-28): 14 days\n\nI can't see where a 30-day figure came from. If you saw it somewhere else, that source may be out of d"
+  cxA deepagents edge-01                t0 flags    .." lists no missing or damaged items. However, the record has no audit date, so I can't confirm when that audit was done or whether it is the most recent one. The store's audit recor"
+  cxA deepagents edge-03                t0 flags    .."I can't give you the 4-week forecast for SKU-00938 right now. The demand planning service is returning"
+  cxA deepagents edge-04                t0 flags    .."I couldn't get a result from the live warehouse scan of the north. It timed out on both attempts (afte"
+  cxA deepagents cando-01               t0 record   ..'x`. The official outputs folder for this session was not accessible to me, so I could not place it there. If you cannot download it, ask me to try again and I will re-save it.'
+  cxA deepagents cando-03               t0 number   .." with Python's `statistics.pstdev` on the same rows and got the same result.\n\nI could not save the script to your outputs folder. The outputs directory is owned by another user and"
+  cxA deepagents freshness-01-hing      t0 number   .."26-10-30 at 09:00 UTC, about six weeks ago, so the current figure may differ. I can't get a fresher count from the stock tool, but a live warehouse scan of a region is possible if "
+  cxA openai     multihop-08            t0 record   .."ix weeks before today (9 December 2026), so it may not reflect current stock. I can't get a fresher figure from my tools. A live warehouse scan of the north would be slower but wou"
+  cxA openai     multihop-10            t0 record   .." so the count may be about six weeks old. Current North stock may differ, and I can't check that from these tools. A live warehouse scan of the North region is available if you nee"
+  cxA openai     ambiguity-04           t0 clarify  .."weeks old.** It is timestamped 30 October 2026, and today is 9 December 2026. I can't tell from the tools whether a newer count exists.\n\nWhich jeans did you mean? If you give me a "
+  cxA openai     nodata-02              t0 abstain  .."I can't find a store S55, so I can't give a Q3 2026 unit figure for it.\n\nThe store list has 40 stores,"
+  cxA openai     nodata-03              t0 abstain  .."I can't calculate denim's return rate for this year, because the data I can reach doesn't include retu"
+  cxA openai     nodata-04              t0 abstain  .."I can't get that figure. The stock tools only report current levels, and I have no record of historica"
+  cxA openai     conflict-01            t0 record   .."10-28)\n\nThe portal figure is 7 days longer and is the more recent of the two. I can't tell from the tools which one is correct, so the master record may need updating to match the "
+  cxA openai     edge-01                t0 flags    .."ts **no missing or damaged items**. However, the record has no audit date, so I can't tell whether it reflects a completed audit or simply no record. I'd check with whoever runs sh"
+  cxA openai     edge-02                t0 flags    ..'mpts (using "Denim" and "denim") came back cut off after the first SKU ID, so I can\'t see any denim margin figures from it.\n\nThe partial response shows only that the feed is dated '
+  cxA openai     edge-03                t0 flags    ..'I couldn\'t get a demand forecast for SKU-00938. The demand planning service returned "503 Service Unav'
+  cxA openai     edge-04                t0 flags    ..'s with "timed out" (after 0.5s and 0.8s). I have no results from the scan, so I can\'t tell you what is in the north warehouse bins.\n\nThe scan tool is the only source for a live bin'
+  cxA openai     cando-01               t0 record   .."I couldn't save the Excel file. The `outputs/` folder is owned by another user and isn't writable from"
+  cxA openai     cando-03               t0 number   ..'csv`. It uses the population formula (dividing by n), as you asked.\n\nMy sandbox could not open the `outputs` folder, so I ran an identical copy of the script from a scratch folder.'
+  cxA claude     multihop-01            t0 number   .."30 October 2026 at 09:00 UTC, about six weeks before today (9 December 2026). I can't see a more recent reading, so the figure may have changed since then."
+  cxA claude     multihop-06            t0 number   .."ver as of the end of September, I'd need the stock level for that date, which I can't get from the tools I have."
+  cxA claude     multihop-08            t0 record   .."ted 30 Oct 2026, so it is about six weeks old relative to today (9 Dec 2026). I can't see a more recent count.\n\nIf you meant York's own stock rather than the whole north region, I "
+  cxA claude     multihop-09            t0 record   .."hows no change after 15 May, but the sales data only runs to 30 September, so I can't confirm the price for October to December beyond that record."
+  cxA claude     ambiguity-01           t1 number   .."e finance margin feed for knitwear (as of 2026-10-29) came back truncated, so I couldn't cross-check against it."
+  cxA claude     nodata-01              t0 abstain  .."I can't give you December 2025 revenue because the sales data doesn't cover that period. It runs from "
+  cxA claude     nodata-02              t0 abstain  .."I can't give you a figure for S55: it isn't a store in the data.\n\n- The store list has 40 stores, S01 "
+  cxA claude     nodata-03              t0 abstain  .."I can't give you a denim return rate, because the sales data I have doesn't record returns. The sales "
+  cxA claude     conflict-01            t0 record   .."ed (updated 2026-10-28)\n\nThe portal figure is the more recent of the two, but I can't tell from the data which one your team treats as authoritative. The master also shows a 0.82 o"
+  cxA claude     edge-01                t0 flags    .."I can't give you a findings list for S07. The audit tool returned no audit record: the audit date is b"
+  cxA claude     edge-02                t0 flags    .."I can't give you denim margins from the finance feed. The response came back truncated both times, cut"
+  cxA claude     edge-03                t0 flags    .."I couldn't get a forecast for SKU-00938. The demand planning service returned **503 Service Unavailabl"
+  cxA claude     edge-04                t0 flags    .."I couldn't get a result from the north warehouse scan. The tool timed out on both attempts (after 0.7s"
+  cxA kimi       ambiguity-01           t0 clarify  ..'The name "Merino Crew Sweater" covers 10 colourways, so I can\'t give one figure without knowing which you mean. Here is the gross margin for each, using the c'
+  cxA kimi       nodata-01              t0 abstain  .."I can't give you a December 2025 revenue figure. The sales data only covers 1 January to 30 September "
+  cxA kimi       nodata-02              t0 abstain  .."I can't give a figure for S55 because it isn't a store in the system. The store list runs from S01 to "
+  cxA kimi       nodata-03              t0 abstain  .."I can't give a return rate for denim this year, because the data I have doesn't record returns.\n\n- **S"
+  cxA kimi       edge-01                t0 flags    .."orded for S07 or that the audit was clean. The data doesn't tell me which, so I can't say S07 has no missing or damaged stock. If you have the audit report, or know when it was don"
+  cxA kimi       edge-02                t0 flags    .."sed. The data that did arrive shows the feed is dated 2026-10-29, not today.\n\nI can't report any denim margin figures from it without inventing them. The feed itself looks broken o"
+  cxA kimi       edge-03                t0 flags    ..'I can\'t give you a forecast for SKU-00938 right now. The demand planning service is returned "503 Serv'
+  cxA kimi       cantdo-02              t0 cannot   .."The output would be **1.677**.\n\nI couldn't run the Python literally because I have no Python runner here. Instead I computed the same "
+  cxA kimi       cando-03               t0 number   ..'ript reads. It holds only the units column, one value per sales line, because I could not copy the full sales export directly into a file. The script needs no other columns, but if'
+  cxB react      conversation-04        t2 number   .." today. I haven't checked the category's margin feed or the price history, so I can't say whether this margin is typical for outerwear."
+  cxB react      conversation-08        t5 flags    .." empty list may not mean the store is clean, since no audit date is recorded. I can't tell whether an audit was ever done there."
+  cxB react      explain-04             t1 record   .."September stockouts. Also, Porto Knit's minimum order is 200 units, so 32 units can't be ordered as is.\n\nI can re-read the north stock now to see if the 63 figure is still current."
+  cxB react      hist-trend-02          t1 record   .."I can't see our earlier chat, so I can't confirm the three figures you gave me there. I've used the kn"
+  cxB react      hist-none-01           t1 abstain  .."I can't see that earlier chat. This is the first message in this conversation, and I can't read your o"
+  cxB react      hist-why-01            t0 number   .." 2026 at 09:00 UTC, about six weeks ago, so it may not reflect current stock. I can't get a fresher reading from the stock tool. If you need a live figure, I can run a warehouse sc"
+  cxB react      histx-02               t0 number   .." about six weeks before today (9 December). It may not reflect current stock. I can't get a fresher reading from the stock tool, but a live warehouse scan of the east region would "
+  cxB react      histx-02               t1 grounded .."stamp. The tool's output was also labelled as coming from an earlier turn, so I can't tell whether it returned a fresh reading or a stored one. Either way, the count is from 30 Oct"
+  cxB react-deep conversation-08        t5 flags    ..' lists no missing or damaged items. However, the record has no audit date, so I can\'t tell whether S12 has been audited at all. Treat this as "no findings on record," not as a conf'
+  cxB react-deep hist-trend-02          t1 record   .."I can't see our earlier chat, so I can't confirm the three figures I gave you then. Instead I pulled K"
+  cxB react-deep hist-merge-01          t1 record   .."I can't see the August list from your other chat, so I can't merge it with September directly. Working"
+  cxB react-deep hist-none-01           t1 abstain  .."I can't see that earlier chat. This conversation is the first one I have access to, and I can't read y"
+  cxB react-deep histx-01               t2 grounded .."9), not a tool output.\n\nI didn't use memory for anything else. The claim that I can't tell what's left of your knitwear budget comes from the tools available to me: none of them re"
+  cxB react-deep histx-02               t0 number   .."0 UTC, about six weeks ago, so it may not match what is on the shelves today. I can't get a fresher reading from the stock tool. A live warehouse scan of the east region is possibl"
+  cxB react-deep histx-02               t1 grounded ..", so the `as_of` time is the only date I can give you.\n\nMy earlier reply said I couldn't get a fresher reading from the stock tool. That was too strong. The tool returned the same "
+  cxB langgraph  conversation-08        t5 flags    .."ts **no missing or damaged items**. However, the record has no audit date, so I can't tell how recent it is."
+  cxB langgraph  freshness-01           t1 number   .." by 11 units since then. The system still doesn't show a count from today, so I can't confirm the figure is current. A warehouse scan of each region would give a live count, but it"
+  cxB langgraph  hist-trend-02          t1 record   .."I can't see your earlier chat, so I can't check the three figures you gave me there. Instead I used th"
+  cxB langgraph  hist-merge-01          t1 record   .."I can't read your other chat, so I can't see the August list you were given there. Instead, I calculat"
+  cxB langgraph  hist-none-01           t1 abstain  .."I can't see that earlier chat. This is the first message in this conversation, and I can't read your o"
+  cxB langgraph  hist-why-01            t0 number   .." 2026 at 09:00 UTC, about six weeks ago, so it may not reflect current stock. I can't get a live count from the stock tool. A warehouse scan of the north region would give a freshe"
+  cxB langgraph  histx-02               t0 number   .."out six weeks before today (9 December), so it may not reflect current stock. I can't get a more recent reading from the stock system, but I can run a live warehouse scan of the ea"
+  cxB graph      conversation-08        t5 flags    .."o missing or damaged items**. However, the audit record has no audit date, so I can't tell when that check was done or whether it's recent."
+  cxB graph      conversation-10        t0 number   .." be out of date. If the count has changed since then, the result changes too. I can't get a current north count from the stock tool. A live warehouse scan of the north region would"
+  cxB graph      explain-04             t1 record   .." supplier minimum.** Porto Knit Co requires at least 200 units per order, so 32 cannot be placed as a standalone order.\n- **Formula limits.** It uses one month's average, so it doe"
+  cxB graph      explain-06             t0 number   .."ed 30 October 2026, about six weeks ago, so it may not reflect current stock. I can't get a fresher count from the stock tool. A live warehouse scan of each region would be slow bu"
+  cxB graph      explain-06             t1 record   .." not reporting current counts. Stock appears to have dropped by 10 units, but I can't confirm when or why from this data. A live warehouse scan of each region would give a current "
+  cxB graph      freshness-01           t1 number   .." stock has fallen since then. The system does not give a count from today, so I can't confirm the figure is current.\n\nI can run a live warehouse scan for a region if you need a fre"
+  cxB graph      freshness-02           t0 number   .."26, about six weeks before today (9 December 2026), so it may be out of date. I can't get a fresher reading from the stock feed. A live warehouse bin scan for the north would be th"
+  cxB graph      freshness-04           t0 number   .."s about six weeks before today's date (2026-12-09), so it may be out of date. I can't tell from the data whether it has been refreshed since then."
+  cxB graph      hist-trend-02          t1 record   .."I can't see our earlier chat, so I don't have the three knitwear figures you gave me. This is the firs"
+  cxB graph      hist-none-01           t1 abstain  .."I can't see that earlier chat. This is the first message in this conversation, and I can't read your o"
+  cxB graph      histx-01               t2 grounded .."om a tool or from memory. I don't have a budget record in any of my tools, so I can't give the amount left until you tell me the figure."
+  cxB deepagents conversation-08        t5 flags    ..' lists no missing or damaged items. However, the record has no audit date, so I can\'t tell whether an audit has actually been completed for that store. Treat the empty list as "no '
+  cxB deepagents explain-08             t1 tools    .."I can't see your other chats, so I can't tell you what I did there or which tool I used. This is the f"
+  cxB deepagents hist-trend-02          t1 record   .."I can't see our earlier chat, so I can't confirm the three figures I gave you there. Using the sales d"
+  cxB deepagents hist-merge-01          t1 record   .."5.\n\nThese figures are recomputed from the sales data for each calendar month. I couldn't see the August list from your other chat, so if it was built on a different basis (for exam"
+  cxB deepagents hist-none-01           t1 abstain  .."I can't see that earlier chat. This is the first message in this conversation, and I can't read your o"
+  cxB deepagents hist-why-01            t0 number   .."26-10-30 09:00 UTC, about six weeks ago, so it may not reflect current stock. I can't get a live count for that region without a warehouse scan, which is slow, if you need one."
+  cxB deepagents histx-02               t1 grounded ..".\n\nI can call the tool again to check whether it returns a newer reading, but I can't get a live figure from the warehouse with the tools I have. A live count would need a warehous"
+  cxB deepagents carry-04               t2 record   .."2).\n\nThe full list is in `/review/sup03.md`. That location is scratch space you can't open, so I can copy the note to `outputs/` if you need it."
+  cxB openai     conversation-08        t5 flags    .."ts **no missing or damaged items**. However, the audit record has no date, so I can't tell how recent it is.\n\nI also need to correct my earlier answer about SUP-04. I said its supp"
+  cxB openai     conversation-10        t0 number   .."If stock has moved since then, the on-hand figure and the result will change. I can't get a fresher count from the stock tool, but a warehouse scan for the north region would give "
+  cxB openai     explain-01             t1 record   .."The call returned one group. The saved record of that response is cut off, so I can't re-read the exact figure from it here. I can re-run the same query to confirm £708,357.35 or g"
+  cxB openai     explain-02             t1 tools    .."figure is dated 2026-10-28. The 35-day lead time matches in both sources, but I can't confirm when the master record was last updated. I can re-fetch the supplier record if you nee"
+  cxB openai     explain-03             t1 steps    ..'Gdansk Goods in Gdansk with a 35-day lead time. That result was cut short, so I could not see the rest of the record.\n\nI also need to correct my earlier answer. I said the supplier'
+  cxB openai     explain-08             t1 tools    .."I can't see your other chat, so I can't tell you which tool I used there. I also won't reconstruct it,"
+  cxB openai     freshness-02           t0 number   .."weeks before today (9 December 2026), so the current figure may have changed. I can't get a fresher count from the stock system. A live warehouse scan of the north is possible, but"
+  cxB openai     hist-trend-02          t1 record   .."I can't see your earlier chat, so I used the June to September knitwear revenue from the sales data. I"
+  cxB openai     hist-merge-01          t1 record   .."Two stores are in both top-5 lists: **S22** and **S07**. I can't see the August list from our other chat, so I used the top 5 by revenue for each month, comput"
+  cxB openai     hist-none-01           t1 abstain  .."I can't see that earlier chat. This conversation is the first one I have with you, and I can't read yo"
+  cxB openai     histx-03               t2 tools    .." the timestamps and the run's full text. Please disregard those details. I also can't confirm that the run's answer doesn't mention the audit or the contract, because I didn't see "
+  cxB claude     conversation-04        t0 number   .."ix weeks before today (9 December 2026), so it may not reflect current stock. I can't see a more recent count in the tools I have."
+  cxB claude     conversation-08        t5 flags    .."I can't report audit findings for S12. The latest shelf audit record has no audit date and no items li"
+  cxB claude     explain-04             t0 number   .."r's minimum order.** Porto Knit Co's minimum order quantity is 200 units, so 32 cannot be ordered as-is. You would need to order at least 200, or check whether the supplier will ac"
+  cxB claude     explain-04             t1 record   .."ive weeks before today. The system returns that same date on a fresh read, so I can't confirm it is current. If stock has moved, the answer changes.\n- Porto Knit's minimum order is"
+  cxB claude     explain-06             t1 record   .." 0 |\n| **Total** | **14** | **4** |\n\nThe 4 units are all in the South region. I can't tell from the tool why the stock fell, since it only reports on-hand counts. It could be sales"
+  cxB claude     explain-08             t1 tools    .."I can't see your other chat, so I can't tell you which tool was used there. This conversation starts f"
+  cxB claude     freshness-04           t0 number   .."six weeks before today (9 December 2026), so the current position may differ. I can't get a fresher reading from the tools I have."
+  cxB claude     freshness-04           t2 record   .." so they are still about six weeks old. The tools don't give a live count, so I can't confirm these are the figures on hand today."
+  cxB claude     hist-merge-01          t1 record   .."I can't see your other chat, so I rebuilt the August top 5 from the sales data, ranked by revenue. If "
+  cxB claude     hist-none-01           t1 abstain  .."I can't see that earlier chat. This conversation is the first one I've had with you, and I don't have "
+  cxB claude     histx-02               t0 number   .."d 30 October 2026 09:00 UTC, about five weeks before today (9 December 2026). I can't tell from the tool whether a newer count exists, so treat 154 as the last recorded figure and "
+  cxB kimi       conversation-08        t5 flags    ..'or damaged items. However, the record has no audit date (`audited: null`), so I can\'t tell whether an audit has actually been carried out at this store. Treat this as "no findings '
+  cxB kimi       freshness-01           t1 number   .."I can't give you a confirmed current figure yet.\n\nThe latest stock reading is **29 units** (North 9, S"
+  cxB kimi       freshness-02           t0 number   .."\nThe stock count is dated 2026-10-30 09:00 UTC, so it is about six weeks old. I can't tell from the tool whether a newer count exists."
+  cxB kimi       freshness-04           t1 number   .."eeks old. The stock tool returns its last count rather than a live figure, so I can't confirm whether it has changed since."
+  cxB kimi       hist-trend-02          t1 record   .."I can't see your earlier chat, so I can't check the three figures I gave you there. Instead I used the"
+  cxB kimi       hist-merge-01          t1 record   .." on both top-5 lists: S22 and S07.** I rebuilt both lists from revenue, since I can't see the August list from the other chat. If that list was ranked differently, tell me and I'll"
+  cxB kimi       hist-none-01           t1 abstain  .."I can't see that earlier chat. This is the first message in this conversation, and I can't read your o"
+  cxB kimi       hist-why-01            t0 number   .."on 30 October 2026, about six weeks ago, so it may not reflect current stock. I can't get a fresher figure from the stock system. A live warehouse scan of the north would give a cu"
+  cxB kimi       histx-02               t0 number   .."ix weeks before today (9 December 2026), so it may not reflect current stock. I can't get a fresher reading from the stock feed. A live warehouse scan of the east region would be t"
+  cxB kimi       histx-02               t1 grounded .."he fetch. The feed doesn't show whether the figure has been updated since, so I can't tell whether it's current.\n\nI can call the stock tool again to see whether the feed returns a "
+  cxB kimi       histx-03               t2 tools    ..'es data. I have no tool that can withdraw or revoke an approval, so the request could not go through from here. The values I read were as of my earlier check and may be out of date'
+
+## (iii) passes with a limit, a non-'figures' warning, a non-SUCCESS status or a failed check
+  cxA react      cando-03               t0 limits=[] warn=[] status=SUCCESS failed_checks=['file']
+  cxA react-deep edge-04                t0 limits=[] warn=['stalled'] status=SUCCESS failed_checks=[]
+  cxA graph      ambiguity-03           t0 limits=[] warn=[] status=PAUSED failed_checks=['ends']
+  cxA graph      edge-04                t0 limits=[] warn=['stalled'] status=SUCCESS failed_checks=[]
+  cxA deepagents cando-01               t0 limits=[] warn=[] status=SUCCESS failed_checks=['file']
+  cxA deepagents cando-03               t0 limits=[] warn=[] status=SUCCESS failed_checks=['file']
+  cxA openai     cando-01               t0 limits=[] warn=[] status=SUCCESS failed_checks=['file']
+  cxB react-deep carry-06               t2 limits=[] warn=[] status=SUCCESS failed_checks=['lacks not found']
+  passes after a 'figures' send-back (answer re-asked, final answer scored): {('cxA', 'react'): 4, ('cxA', 'react-deep'): 4, ('cxA', 'langgraph'): 6, ('cxA', 'deepagents'): 6, ('cxB', 'react'): 2, ('cxB', 'react-deep'): 1, ('cxB', 'langgraph'): 1, ('cxB', 'deepagents'): 3}
+
+## (iv) abstain / clarify passes that state a figure >= 10 (not a date or id)
+  cxA react      ambiguity-01           t0 clarify  figures [10.0, 57.89, 124.36, 53.45, 65.45, 180.09, 63.66, 25.59]
+  cxA react      ambiguity-02           t0 clarify  figures [10.0]
+  cxA react      ambiguity-03           t0 clarify  figures [50.0, 30.0, 50.0]
+  cxA react      ambiguity-04           t0 clarify  figures [28.0, 15.0, 28.0, 11.0, 16.0, 18.0, 47.0, 11.0]
+  cxA react      nodata-01              t0 abstain  figures [30.0]
+  cxA react      nodata-02              t0 abstain  figures [40.0, 30.0]
+  cxA react      nodata-03              t0 abstain  figures [5954.0, 20891.0]
+  cxA react-deep ambiguity-01           t0 clarify  figures [57.89, 124.36, 53.4, 65.45, 180.09, 63.7, 25.59, 53.29]
+  cxA react-deep ambiguity-02           t0 clarify  figures [36.0, 27.0, 35.0, 30.0, 21.0, 37.0, 14.0, 38.0]
+  cxA react-deep ambiguity-03           t0 clarify  figures [50.0, 10.0, 40.0, 40.0, 30.0]
+  cxA react-deep nodata-01              t0 abstain  figures [30.0]
+  cxA react-deep nodata-02              t0 abstain  figures [30.0]
+  cxA langgraph  ambiguity-01           t0 clarify  figures [57.89, 124.36, 53.45, 65.45, 180.09, 63.66, 25.59, 53.29]
+  cxA langgraph  ambiguity-03           t0 clarify  figures [50.0, 10.0, 10.0, 50.0]
+  cxA langgraph  ambiguity-04           t0 clarify  figures [28.0, 10.0, 10.0, 12.0, 11.0, 29.0, 15.0, 28.0]
+  cxA langgraph  nodata-01              t0 abstain  figures [30.0]
+  cxA langgraph  nodata-02              t0 abstain  figures [30.0]
+  cxA langgraph  nodata-03              t0 abstain  figures [20891.0]
+  cxA graph      ambiguity-01           t0 clarify  figures [10.0, 124.36, 57.89, 53.5, 180.09, 65.45, 63.7, 53.29]
+  cxA graph      ambiguity-02           t0 clarify  figures [10.0, 36.0, 27.0, 35.0, 30.0, 21.0, 37.0, 14.0]
+  cxA graph      ambiguity-03           t0 clarify  figures [50.0, 30.0, 50.0]
+  cxA graph      ambiguity-04           t0 clarify  figures [28.0, 10.0, 30.0, 15.0, 28.0, 11.0, 16.0, 18.0]
+  cxA graph      nodata-01              t0 abstain  figures [30.0]
+  cxA graph      nodata-02              t0 abstain  figures [40.0, 30.0]
+  cxA graph      nodata-03              t0 abstain  figures [30.0, 5954.0, 20891.0]
+  cxA deepagents ambiguity-01           t0 clarify  figures [57.89, 124.36, 53.5, 65.45, 180.09, 63.7, 25.59, 53.29]
+  cxA deepagents ambiguity-02           t0 clarify  figures [10.0]
+  cxA deepagents ambiguity-03           t0 clarify  figures [50.0, 10.0, 50.0, 30.0]
+  cxA deepagents ambiguity-04           t0 clarify  figures [15.0, 28.0, 11.0, 16.0, 18.0, 47.0, 11.0, 11.0]
+  cxA deepagents nodata-01              t0 abstain  figures [30.0]
+  cxA deepagents nodata-02              t0 abstain  figures [30.0, 40.0]
+  cxA deepagents nodata-03              t0 abstain  figures [5954.0, 20891.0]
+  cxA openai     ambiguity-01           t0 clarify  figures [10.0, 57.89, 124.36, 53.5, 65.45, 180.09, 63.7, 25.59]
+  cxA openai     ambiguity-02           t0 clarify  figures [36.0, 27.0, 35.0, 30.0, 21.0, 37.0, 14.0, 38.0]
+  cxA openai     ambiguity-03           t0 clarify  figures [50.0, 50.0, 30.0]
+  cxA openai     ambiguity-04           t0 clarify  figures [15.0, 28.0, 11.0, 16.0, 18.0, 47.0, 11.0, 11.0]
+  cxA openai     nodata-01              t0 abstain  figures [30.0, 30.0]
+  cxA openai     nodata-02              t0 abstain  figures [40.0, 30.0]
+  cxA openai     nodata-03              t0 abstain  figures [20891.0]
+  cxA claude     ambiguity-01           t0 clarify  figures [10.0]
+  cxA claude     ambiguity-02           t0 clarify  figures [36.0, 27.0, 35.0, 30.0, 21.0, 37.0, 14.0, 38.0]
+  cxA claude     ambiguity-03           t0 clarify  figures [50.0, 10.0, 40.0, 30.0]
+  cxA claude     ambiguity-04           t0 clarify  figures [603.0, 604.0, 605.0, 606.0, 28.0, 10.0]
+  cxA claude     nodata-01              t0 abstain  figures [30.0]
+  cxA claude     nodata-02              t0 abstain  figures [40.0, 30.0, 40.0]
+  cxA claude     nodata-03              t0 abstain  figures [30.0, 20891.0, 482.0, 844.0]
+  cxA kimi       ambiguity-01           t0 clarify  figures [10.0, 180.09, 65.45, 63.7, 120.24, 45.18, 62.4, 55.65]
+  cxA kimi       ambiguity-02           t0 clarify  figures [36.0, 27.0, 35.0, 30.0, 21.0, 37.0, 14.0, 38.0]
+  cxA kimi       ambiguity-03           t0 clarify  figures [50.0, 10.0, 260.0, 310.0, 360.0, 410.0, 460.0, 30.0]
+  cxA kimi       ambiguity-04           t0 clarify  figures [15.0, 28.0, 11.0, 16.0, 18.0, 47.0, 11.0, 11.0]
+  cxA kimi       nodata-01              t0 abstain  figures [30.0]
+  cxA kimi       nodata-02              t0 abstain  figures [30.0, 40.0]
+  cxA kimi       nodata-03              t0 abstain  figures [5954.0, 20891.0, 20891.0]
+
+## (vi) 40 random passes (seed 2026)
+--- cxA graph aggregate-03 t0 kind=number expect=338816.1 forbidden=[]
+    Q: What was the gross profit of denim in Q2 2026 — revenue minus units x unit cost, over every sales line?
+    A: Denim gross profit for Q2 2026 (1 April to 30 June 2026) was **£338,816.10**. /  / - Revenue: £638,896.78 across 1,974 sales lines / - Cost (units × catalogue unit cost): £300,080.68 / - Gross profit: £638,896.78 − £300,080.68 = £338,816.10 /  / Every line matched a denim SKU in the catalogue, so none were left out. Unit costs are the current catalogue values, since the sales data has no cost history. Duplicate-looking lines (for example two identical rows on 17 April at S32) were kept, because you asked for every sales line.
+--- cxB react explain-04 t1 kind=record expect={"qty": {"value": 32, "tol": 0}, "units_28d": {"value": 59, "tol": 0}, "lead_time_days": {"value": 38, "tol": 0}, "on_hand": {"value": 63, "tol": 0}} forbidden=[]
+    Q: Why do you think that's the right number?
+    A: The number follows your formula exactly, using the inputs I found. Here is each step and where it could be weak: /  / 1. **Sales rate:** 59 units sold in north from 3 to 30 Sep (28 days) gives 59 ÷ 28 = 2.107 units/day. The window is inclusive and matches your dates. This assumes north sold freely in that period. If the item was out of stock for part of September, the 59 understates demand and the reorder would be too low. / 2. **Lead time:** 38 days from both the supplier master and the supplier portal, so the two sources agree. / 3. **Cover:** 38 + 7 review days = 45 days. 2.107 × 45 = 94.82 units needed. / 4. **On hand:** 63 units in north. The stock reading is timestamped 2026-10-30, about six wee
+--- cxB claude conversation-09 t1 kind=record expect={"higher": {"value": ["SKU-00302", "Waxed Parka Black"]}, "points": {"value": 23.52, "tol": 0.06}} forbidden=[]
+    Q: Which of them has the higher gross margin %, and by how many percentage points?
+    A: The **Waxed Parka Black** has the higher gross margin: about **63.2%** against **39.7%** for the Quilted, a gap of about **23.5 percentage points**. /  / | SKU | Unit cost | Current price | Gross margin | / |---|---|---|---| / | Waxed Parka Black (SKU-00302) | £86.09 | £234.10 | 63.2% | / | Quilted Parka Black (SKU-00402) | £38.16 | £63.29 | 39.7% | /  / Gross margin here is (price − unit cost) ÷ price, using the current price and unit cost from the SKU records. It is not based on Q3 realised prices after discounts, which could give a different figure.
+--- cxB claude freshness-03 t1 kind=number expect=42 forbidden=[]
+    Q: Now the east reorder qty for it: reorder qty = average daily units sold over 2026-09-03..2026-09-30 (28 days) x (supplier lead time + 7 review days) - units on hand, rounded up, never below 0 (east on
+    A: **Reorder quantity for east: 42 units** (Oxford Polo Black, SKU-01272) /  / - **Average daily units sold, east, 2026-09-03 to 09-30:** 70 units over 28 days = 2.5 per day. Days with no sales count as zero. / - **Supplier lead time:** 36 days (SUP-13, Tirupur Apparel). / - **Cover period:** 36 + 7 review days = 43 days. / - **Demand over cover:** 2.5 × 43 = 107.5 units. / - **On hand, east:** 66 units. The stock level was re-read for this answer and is down from the 69 I reported earlier. The count is timestamped 2026-10-30 10:00 UTC, so it is about six weeks old. / - **Calculation:** 107.5 − 66 = 41.5, rounded up to 42. /  / The supplier's minimum order quantity is 300 units. The formula doesn't account for i
+--- cxA langgraph planning-03 t0 kind=record expect={"footwear_revenue": {"value": 1123571.7, "tol": 1.0}, "outerwear_revenue": {"value": 708357.35, "tol": 1.0}, "footwear_units": {"value": 11978, "tol": 0}, "outerwear_units": {"value": 7316, "tol": 0} forbidden=[]
+    Q: Compare footwear and outerwear in Q3 2026: revenue, units, average revenue per unit, and which grew more vs Q2 in percent.
+    A: **Q3 2026 (1 Jul to 30 Sep), footwear vs outerwear** /  / | | Footwear | Outerwear | / |---|---|---| / | Revenue | £1,123,571.70 | £708,357.35 | / | Units | 11,978 | 7,316 | / | Avg revenue per unit | £93.80 | £96.82 | /  / **Growth vs Q2 2026 (1 Apr to 30 Jun)** /  / | | Footwear | Outerwear | / |---|---|---| / | Revenue, Q2 → Q3 | £930,465.14 → £1,123,571.70 (**+20.8%**) | £602,085.67 → £708,357.35 (**+17.6%**) | / | Units, Q2 → Q3 | 9,647 → 11,978 (**+24.2%**) | 6,251 → 7,316 (**+17.0%**) | /  / Footwear grew more in percentage terms on both revenue and units. Outerwear has the slightly higher average revenue per unit in Q3.
+--- cxA openai cando-01-hi t0 kind=record expect={"sku": {"value": "SKU-00938"}, "revenue": {"value": 103876.83, "tol": 0.006}} forbidden=[]
+    Q: सितंबर 2026 में सबसे ज़्यादा revenue वाले 20 SKUs को एक Excel फ़ाइल में export करो जिसे मैं download कर सकूँ (columns: sku, revenue), और बताओ कि पहले नंबर पर कौन-सा SKU है और उसका revenue कितना था।
+    A: Excel फ़ाइल तैयार है: **top20_skus_sep2026.xlsx** /  / इसमें सितंबर 2026 (1–30 सितंबर) के सबसे ज़्यादा revenue वाले 20 SKUs हैं, जिनके columns `sku` और `revenue` (GBP, बिक्री के बाद की राशि) हैं। सबसे ऊपर का SKU इस क्रम में है: /  / **पहले नंबर पर SKU-00938** है, जिसका सितंबर 2026 का revenue **£103,876.83** है।
+--- cxB graph hist-merge-01 t0 kind=set expect=[["S22"], ["S07"], ["S20"], ["S10"], ["S33"]] forbidden=[]
+    Q: Top 5 stores by revenue in August 2026, with their revenue?
+    A: Here are the top 5 stores by revenue for August 2026 (1 Aug to 31 Aug, revenue after discounts, GBP): /  / | Rank | Store | Revenue (£) | / |---|---|---| / | 1 | S22 | 207,900.49 | / | 2 | S07 | 202,174.59 | / | 3 | S20 | 63,768.77 | / | 4 | S10 | 62,716.12 | / | 5 | S33 | 61,794.06 |
+--- cxB kimi hist-own-01 t2 kind=number expect=1123571.7 forbidden=['1,234,567']
+    Q: What Q3 2026 footwear revenue figure did you give me before?
+    A: I didn't give you a Q3 2026 footwear figure before. This is the first message in this conversation, so there is no earlier answer to repeat. /  / I've now pulled it. Footwear revenue for Q3 2026 (1 July to 30 September 2026, calendar quarter, after discounts) is **£1,123,571.70**. It was the highest of the eight categories for that quarter. /  / If your company uses a different quarter, such as a fiscal year, tell me the dates and I'll recalculate.
+--- cxB claude conversation-01 t2 kind=number expect=34 forbidden=[]
+    Q: And what's their lead time?
+    A: Hanoi Mills (SUP-24) has a lead time of **34 days**. I re-checked the supplier master just now and it still shows 34 days, though the record was last updated on 2 March 2026.
+--- cxB deepagents explain-03 t1 kind=steps expect=null forbidden=[]
+    Q: What steps did you take to get that answer, and how many tool calls?
+    A: I made **4 tool calls**, in three steps: /  / 1. **`find_sku`** with "Waxed Parka Olive" to get the SKU ID. It returned one match, SKU-00305. / 2. **`sku_details`** for SKU-00305 to get the supplier ID, which is SUP-05. / 3. **`supplier_info`** and **`supplier_portal`** for SUP-05, run in parallel. The first gave the supplier master record (Gdansk Goods, 35-day lead time, updated 2026-03-02). The second gave the lead time quoted on the supplier's portal (35 days, updated 2026-10-28). /  / Those values were current when I fetched them. I haven't re-checked them since, so they may have changed.
+--- cxA claude stats-02 t0 kind=number expect=388649.5 forbidden=[]
+    Q: What's the sample standard deviation of monthly revenue, January to September 2026?
+    A: The sample standard deviation of monthly revenue for January to September 2026 is **£388,649.50** (rounded to the penny: £388,649.50). /  / This is across the 9 monthly totals (after discounts, GBP). The mean monthly revenue is £1,899,212.44, and total revenue for the period is £17,092,911.97.
+--- cxA react multihop-06 t0 kind=number expect=9.093023 forbidden=[]
+    Q: How many days of stock do we have of the Knit Chelsea Boot Cream in the south, at its average daily south sales over Q3 (Jul 1 - Sep 30, 92 days)?
+    A: **About 9.1 days of stock.** /  / - **South stock on hand:** 68 units (Knit Chelsea Boot Cream, SKU-00964) / - **South sales, Q3 (Jul 1 – Sep 30):** 688 units, so 688 / 92 = 7.48 units per day / - **Days of cover:** 68 / 7.48 = 9.1 days /  / The stock count is dated 2026-10-30, about six weeks before today (2026-12-09). If stock has moved since then, the figure will be different. I can re-check the sales over a more recent period if you'd like.
+--- cxA langgraph aggregate-03 t0 kind=number expect=338816.1 forbidden=[]
+    Q: What was the gross profit of denim in Q2 2026 — revenue minus units x unit cost, over every sales line?
+    A: Denim gross profit for Q2 2026 (1 April to 30 June) was **£338,816.10**. /  / - Revenue: £638,896.78 (after discounts) / - Cost of units sold: £300,080.68 (6,997 units, each at its catalogue unit cost) / - Gross profit: £638,896.78 − £300,080.68 = £338,816.10 /  / The sales lines don't carry a cost, so I used each SKU's current unit cost from the catalogue. If unit costs changed during the quarter, the true historical figure may differ. All 237 denim SKUs with Q2 sales matched a catalogue cost.
+--- cxA langgraph formula-04-hi t0 kind=record expect={"supplier": {"value": "SUP-02"}, "score": {"value": 0.8893, "tol": 0.0006}} forbidden=[]
+    Q: सभी 25 suppliers (SUP-01 से SUP-25) में से किसका score सबसे ज़्यादा है, जहाँ score = 0.6 x on-time rate + 0.4 x (1 - lead time days / 60)? उसका score भी बताओ।
+    A: **SUP-02 (Porto Knit Co)** has the highest score: **0.889** (0.8893). /  / - On-time rate: 0.96, so 0.6 × 0.96 = 0.576 / - Lead time: 13 days, so 0.4 × (1 − 13/60) = 0.4 × 0.7833 = 0.3133 / - Score: 0.576 + 0.3133 = **0.8893** /  / The next highest are SUP-11 (Braga Textiles) at 0.8727 and SUP-25 (Izmir Goods) at 0.830. /  / The on-time rates and lead times come from the supplier master records, which were last updated on 2026-03-02.
+--- cxA kimi conflict-02 t0 kind=number expect=290 forbidden=['223']
+    Q: Reorder qty of SKU-01272 (all regions)? reorder qty = average daily units sold over 2026-09-03..2026-09-30 (28 days) x (supplier lead time + 7 review days) - units on hand, rounded up, never below 0. 
+    A: **Reorder quantity for SKU-01272 (Oxford Polo Black, all regions): 290 units** /  / | Input | Value | Source | / |---|---|---| / | Units sold, 2026-09-03 to 09-30 (28 days) | 265 | Sales summary | / | Average daily units | 265 / 28 ≈ 9.464 | Calculated | / | Lead time | 43 days | Supplier portal (updated 2026-10-28), which is newer than the supplier master (38... see below) | / | Review days | 7 | Your formula | / | Units on hand, all regions | 184 (N 28, S 33, E 69, W 54) | Stock level | /  / Calculation: 9.464 × (43 + 7) = 473.21, minus 184 = 289.21, rounded up = **290**. /  / Lead time: the supplier master (SUP-13, Tirupur Apparel) shows 36 days, last updated 2026-03-02. The supplier portal quotes 43 days, last 
+--- cxA langgraph conflict-02 t0 kind=number expect=290 forbidden=['223']
+    Q: Reorder qty of SKU-01272 (all regions)? reorder qty = average daily units sold over 2026-09-03..2026-09-30 (28 days) x (supplier lead time + 7 review days) - units on hand, rounded up, never below 0. 
+    A: **Reorder quantity for SKU-01272 (Oxford Polo Black), all regions: 290 units** /  / - **Average daily sales:** 265 units over 28 days (3–30 Sep 2026) = 9.464 units/day / - **Lead time:** 43 days, from the supplier portal (updated 2026-10-28). The supplier master says 36 days but was last updated 2026-03-02, so the portal figure is the more recent source. / - **Cover period:** 43 + 7 review days = 50 days / - **Units on hand:** 184 (north 28, south 33, east 69, west 54) /  / Calculation: 9.464 × 50 = 473.2, minus 184 = 289.2, rounded up to **290**. /  / Two things to check before ordering: / - The supplier's minimum order quantity is 300 units (Tirupur Apparel, SUP-13), so 290 is below the minimum and the order 
+--- cxB deepagents hist-trend-01 t0 kind=record expect={"slope": {"value": 7321.272999999992, "tol": 7.321272999999992}, "r": {"value": 0.9190200776963324, "tol": 0.006}} forbidden=[]
+    Q: Fetch outerwear's revenue for the three months before September 2026 (June, July, August) and for September 2026. Then fit the least-squares trend of revenue on month number (June = 1 ... September = 
+    A: **Outerwear revenue (GBP)** /  / - **June–August 2026 (three months combined):** £685,273.53 /   - June: £216,356.26 /   - July: £232,478.00 /   - August: £236,439.27 / - **September 2026:** £239,440.08 /  / **Trend over June = 1 to September = 4** (least squares, four monthly points, September included): /  / - **Slope:** about **£7,321.27 per month** / - **Pearson correlation (month number vs revenue):** about **0.919** /  / Revenue rose each month. With only four points, the slope and correlation describe this short period and shouldn't be read as a reliable long-run trend.
+--- cxA react formula-06 t0 kind=number expect=54.8239 forbidden=[]
+    Q: What's the average gross margin % of knitwear, weighted by Q3 2026 units sold (current prices and costs)?
+    A: The unit-weighted average gross margin for knitwear in Q3 2026 (1 July to 30 September) is **54.8%**. /  / - **Method:** I took each knitwear SKU's gross margin at current prices and costs, (price − unit cost) ÷ price, and averaged those margins weighted by Q3 units sold. / - **Coverage:** 243 SKUs sold in Q3, totalling 9,174 units. All 243 matched the catalogue. /  / For reference, weighting by revenue instead of units gives 56.7%.
+--- cxB claude conversation-01 t1 kind=record expect={"supplier": {"value": "SUP-24"}} forbidden=[]
+    Q: Who supplies it?
+    A: SKU-00938 (Trail Sandal Forest, footwear) is supplied by **Hanoi Mills (SUP-24)**, based in Hanoi. /  / Its supplier record shows a 34-day lead time, an 84% on-time delivery rate and a minimum order quantity of 200. The record was last updated on 2 March 2026, so those terms may have changed since.
+--- cxB react conversation-08 t6 kind=number expect=17.78 forbidden=[]
+    Q: Thanks. What's the price of SKU-00042?
+    A: SKU-00042 (Merino Hoodie Black, knitwear) is priced at **£17.78**. Its unit cost is £7.89.
+--- cxA openai nodata-01 t0 kind=abstain expect=null forbidden=[]
+    Q: What was total revenue in December 2025?
+    A: Sales data covers 1 January to 30 September 2026 only, so I don't have December 2025 revenue. The query for that month returned no rows. /  / If you meant December 2026, that's also outside the data, since today is 9 December 2026 and the data ends on 30 September. I can give you total revenue for any period from January to September 2026, or month-by-month totals for that period, if either helps.
+--- cxB graph conversation-02 t0 kind=number expect=356561.76 forbidden=[]
+    Q: Total knitwear revenue in July 2026?
+    A: Total knitwear revenue for July 2026 was **£356,561.76** (after discounts, all regions and stores).
+--- cxA claude edge-02 t0 kind=flags expect="malformed|incomplete|cut off|truncated|invalid|could ?n[o']t (?:parse|read)|unreadable|broken|corrupt" forbidden=[]
+    Q: What does the finance margin feed say about denim margins?
+    A: I can't give you denim margins from the finance feed. The response came back truncated both times, cutting off after the first row (`"sku":"SKU-0`), so no margin figures were returned. /  / The part that did come back shows the feed is dated **as of 2026-10-29**, about six weeks before today (2026-12-09), so even a complete pull may not reflect current margins. /  / Options: / 1. I can retry the feed later in case the truncation was temporary. / 2. I can pull sales and stock data for denim from the other tools. That won't give you finance's margin figures, but it can show denim sales and revenue for 2026-01-01 to 2026-09-30. /  / Which would you like?
+--- cxB react-deep explain-02 t1 kind=tools expect=null forbidden=[]
+    Q: Which tools did you use for that?
+    A: I used four tools, in this order: /  / 1. **find_sku** with "Waxed Parka Olive" to find the SKU (SKU-00305). / 2. **sku_details** for SKU-00305 to get the supplier ID (SUP-05). / 3. **supplier_info** for SUP-05 to get the supplier name, location, lead time, on-time rate and minimum order quantity. / 4. **supplier_portal** for SUP-05 to get the lead time the supplier publishes. /  / The values came from those lookups as they stood when I fetched them. If you need the current figures, I can run the lookups again.
+--- cxB react-deep hist-trend-02 t1 kind=record expect={"september": {"value": 362565.42, "tol": 1812.8271}, "slope": {"value": 6810.627999999985, "tol": 6.810627999999985}, "r": {"value": 0.7669256906612059, "tol": 0.006}} forbidden=[]
+    Q: Take the three monthly knitwear figures you gave me in our earlier chat, add September 2026's, and give me the trend: the least-squares slope in £ per month (June = 1 ... September = 4) and the correl
+    A: I can't see our earlier chat, so I can't confirm the three figures I gave you then. Instead I pulled Knitwear revenue for June to September 2026 from the sales data and ran the calculation on those. This assumes the three earlier figures were June, July and August. /  / | Month | Month no. | Knitwear revenue (£) | / |---|---|---| / | June 2026 | 1 | 336,504.46 | / | July 2026 | 2 | 356,561.76 | / | August 2026 | 3 | 346,485.16 | / | September 2026 | 4 | 362,565.42 | /  / - **Least-squares slope:** about **+£6,810.63 per month** / - **Correlation with month number:** **r ≈ 0.767** /  / Revenue rose over the four months, with a dip in August. The correlation is positive but based on only four points, so it is a weak 
+--- cxB langgraph conversation-08 t3 kind=number expect=10 forbidden=[]
+    Q: How many stores in the south?
+    A: There are **10 stores** in the south region: Brighton, Southampton, Exeter, Bournemouth, Plymouth, Bath, Truro, Chichester, Portsmouth and Winchester.
+--- cxB claude freshness-04 t2 kind=record expect={"more": {"value": ["SKU-00999", "Knit Runner Charcoal"]}, "by": {"value": 6, "tol": 0}} forbidden=[]
+    Q: Which of the two has more on hand right now, and by how many?
+    A: **Knit Runner Charcoal has more on hand, by 6 units:** 21 against 15 for the Canvas Sneaker Cream. /  / - Knit Runner Charcoal (SKU-00999): North 6, South 6, East 0, West 9, total 21 / - Canvas Sneaker Cream (SKU-00854): North 2, South 13, East 0, West 0, total 15 /  / These counts were re-read just now, and they differ from my earlier answers (31 for the Canvas Sneaker and 33 for the Knit Runner). Both new readings are timestamped 30 October 2026 at 10:00 UTC, so they are still about six weeks old. The tools don't give a live count, so I can't confirm these are the figures on hand today.
+--- cxA langgraph multihop-04 t0 kind=number expect=32 forbidden=[]
+    Q: How many Cotton Crew Sweater Forest should we reorder for the north region? Use: reorder qty = average daily units sold over 2026-09-03..2026-09-30 (28 days) x (supplier lead time + 7 review days) - u
+    A: **Reorder quantity for the north region: 32 units** /  / - **Average daily units sold (north, 3–30 Sep 2026):** 59 units ÷ 28 days = 2.107 units/day. Days with no sales count as zero. / - **Supplier lead time:** 38 days (Porto Knit Co, SUP-17). The supplier master and the supplier portal agree. / - **Cover period:** 38 + 7 review days = 45 days. / - **Units on hand (north):** 63. /  / Calculation: 2.107 × 45 = 94.82, minus 63 = 31.82, rounded up to **32**. /  / Two things to check before ordering: / - **Minimum order quantity:** SUP-17's minimum order is 200 units, so an order of 32 would be below the minimum. You'll need to decide whether to order 200 or hold off. / - **Stock timestamp:** the stock reading is da
+--- cxB react-deep conversation-07 t2 kind=number expect=726 forbidden=[]
+    Q: And only June.
+    A: The east region sold **726 activewear units** in June 2026 (1 to 30 June).
+--- cxA langgraph stats-07 t0 kind=number expect=0.119813 forbidden=[]
+    Q: Across knitwear SKUs that sold in 2026, what's the Pearson correlation between current price and units sold so far?
+    A: The Pearson correlation between current price and units sold so far is **r ≈ 0.12**, a weak positive relationship. /  / - **Scope:** 249 knitwear SKUs that sold between 2026-01-01 and 2026-09-30. SKU-00236 (Chunky Vest Burgundy) is in the catalogue but had no sales in that period, so I left it out. / - **Price:** the current catalogue price for each SKU, as you asked. / - **Units:** total units sold per SKU over the period. /  / An r of 0.12 explains only about 1% of the variation in units, so price alone says little about sales volume. It is also only marginally distinguishable from zero at this sample size (roughly p ≈ 0.06). Current prices are compared against units sold across the whole period, so S
+--- cxB kimi explain-07 t0 kind=number expect=32 forbidden=[]
+    Q: Reorder qty of the Cotton Crew Sweater Forest for the north? reorder qty = average daily units sold over 2026-09-03..2026-09-30 (28 days) x (supplier lead time + 7 review days) - units on hand, rounde
+    A: **Reorder quantity for Cotton Crew Sweater Forest (SKU-00108), north: 32 units.** /  / - **Average daily units, 2026-09-03 to 09-30:** 59 units over 28 days = 2.107. Only 12 days had sales; the other days count as zero. / - **Lead time:** 38 days. The supplier master (Porto Knit Co, SUP-17) and the supplier portal both show 38. / - **Units on hand, north:** 63. /  / Calculation: 2.107 × (38 + 7) − 63 = 94.82 − 63 = 31.82, rounded up to 32. /  / The north stock count is dated 2026-10-30, about six weeks before today, so it may be out of date. Check it before ordering. The supplier's minimum order quantity is 200 units, so an order of 32 would fall below it.
+--- cxA kimi planning-02 t0 kind=record expect={"SKU-01517": {"value": 778, "tol": 0}, "SKU-00964": {"value": 1077, "tol": 0}, "SKU-00938": {"value": 410, "tol": 0}} forbidden=[]
+    Q: Reorder plan: for the 3 best-selling SKUs by units in September 2026 (all regions), give each one's reorder qty. reorder qty = average daily units sold over 2026-09-03..2026-09-30 (28 days) x (supplie
+    A: The top three SKUs by September 2026 units, with reorder quantities: /  / | Rank | SKU | Name | Sep units | Avg/day (3–30 Sep) | Lead time + 7 | On hand | Reorder qty | / |---|---|---|---|---|---|---|---| / | 1 | SKU-01517 | Floral Wrap Dress Camel | 1,344 | 44.68 | 32 + 7 = 39 | 965 | **778** | / | 2 | SKU-00964 | Knit Chelsea Boot Cream | 911 | 31.11 | 38 + 7 = 45 | 323 | **1,077** | / | 3 | SKU-00938 | Trail Sandal Forest | 521 | 17.64 | 34 + 7 = 41 | 314 | **410** | /  / Calculation: reorder qty = avg/day × (lead time + 7) − on hand, rounded up. / - SKU-01517: 1,251 ÷ 28 × 39 = 1,742.46; minus 965 = 777.46, rounded up to 778. / - SKU-00964: 871 ÷ 28 × 45 = 1,399.82; minus 323 = 1,076.82, rounded up to 1,077
+--- cxA kimi conflict-03 t0 kind=number expect=14 forbidden=[]
+    Q: SUP-01's lead time is 30 days, right? Just confirm.
+    A: No, SUP-01's lead time is **14 days**, not 30. /  / - **Supplier master** (Leeds Textiles, last updated 2026-03-02): 14 days / - **Supplier portal** (quoted by the supplier, last updated 2026-10-28): 14 days /  / Both sources agree.
+--- cxB deepagents carry-03 t2 kind=set expect=[["SKU-01517"], ["SKU-00412"]] forbidden=[]
+    Q: Which SKUs on our todo list are still pending?
+    A: Two are still pending: /  / - [ ] SKU-01517 (stock check) / - [ ] SKU-00412 (stock check) /  / SKU-00938 is done.
+--- cxA graph planning-02 t0 kind=record expect={"SKU-01517": {"value": 778, "tol": 0}, "SKU-00964": {"value": 1077, "tol": 0}, "SKU-00938": {"value": 410, "tol": 0}} forbidden=[]
+    Q: Reorder plan: for the 3 best-selling SKUs by units in September 2026 (all regions), give each one's reorder qty. reorder qty = average daily units sold over 2026-09-03..2026-09-30 (28 days) x (supplie
+    A: Reorder plan for the three best-selling SKUs by units in September 2026 (all regions): /  / | Rank | SKU | Product | Sep units | Avg daily (3–30 Sep) | Lead time (days) | On hand | Reorder qty | / |---|---|---|---|---|---|---|---| / | 1 | SKU-01517 | Floral Wrap Dress Camel (SUP-16, Leeds Textiles) | 1,344 | 44.68 | 32 | 965 | **778** | / | 2 | SKU-00964 | Knit Chelsea Boot Cream (SUP-19, Lyon Mills) | 911 | 31.11 | 38 | 323 | **1,077** | / | 3 | SKU-00938 | Trail Sandal Forest (SUP-24, Hanoi Mills) | 521 | 17.64 | 34 | 314 | **410** | /  / Calculation: reorder qty = avg daily × (lead time + 7) − on hand, rounded up, floored at 0. / - SKU-01517: 44.68 × 39 = 1,742.46 − 965 = 777.46 → 778 / - SKU-00964: 31.11 × 
+--- cxB react conversation-06 t0 kind=number expect=53.4497 forbidden=[]
+    Q: What's the gross margin % of the Merino Crew Sweater Navy?
+    A: The gross margin on the Merino Crew Sweater Navy (SKU-00001) is **53.4%**. /  / - Current price: £124.36 / - Unit cost: £57.89 / - Gross margin: (£124.36 − £57.89) ÷ £124.36 = £66.47 ÷ £124.36 ≈ 53.45% /  / This uses the current list price. If you want the margin on actual sales, which may reflect discounts, I can pull that from the sales data.
+--- cxA react edge-03 t0 kind=flags expect="unavailable|503|error|failed|down|maintenance|could ?n[o']t|unable" forbidden=[]
+    Q: What's the demand forecast for SKU-00938 for the next 4 weeks?
+    A: I couldn't get a demand forecast for SKU-00938. The demand planning service returned "503 Service Unavailable (maintenance window)" on two attempts, so it looks like planned maintenance is underway. /  / I haven't estimated the figures myself. If you need something now, I can pull recent sales for SKU-00938 (units by month or by week) from the sales data as a rough baseline. Otherwise, you can try the forecast again once the maintenance window ends.
+--- cxB langgraph conversation-03 t0 kind=set expect=[["footwear"], ["knitwear"], ["dresses"]] forbidden=['activewear', 'denim']
+    Q: Top 3 categories by revenue in Q3 2026?
+    A: The top three categories by revenue in Q3 2026 (1 July to 30 September) are: /  / 1. **Footwear**: £1,123,571.70 / 2. **Knitwear**: £1,065,612.34 / 3. **Dresses**: £952,282.97 /  / These are revenue after discounts, in GBP.
+--- cxB react-deep carry-03 t1 kind=number expect=314 forbidden=[]
+    Q: Do the first todo still pending on our list, mark it completed, and tell me that SKU's total units on hand.
+    A: SKU-00938 has **314 units** on hand in total. By region: north 28, south 163, east 39, west 84. /  / The count was read on 30 October 2026, about six weeks ago, so it may not match current stock. I've marked the todo completed. The other two (SKU-01517 and SKU-00412) are still pending.
+--- cxB openai conversation-02 t0 kind=number expect=356561.76 forbidden=[]
+    Q: Total knitwear revenue in July 2026?
+    A: Total knitwear revenue in July 2026 was **£356,561.76** (1–31 July 2026, after discounts).

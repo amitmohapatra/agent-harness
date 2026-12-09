@@ -1,0 +1,39 @@
+complex pilot wave [kimi ] start 2026-12-09T01:48:00Z load1 0.54 sha 9e182d11 free 1396MB
+complex pilot wave [kimi ] end 2026-12-09T01:49:51Z load1 0.54 sha 9e182d11 free 1394MB
+skills pilot wave [kimi ] start 2026-12-09T01:50:05Z load1 0.56 sha 9e182d11 free 1375MB
+skills pilot wave [kimi ] end 2026-12-09T01:50:25Z load1 0.71 sha 9e182d11 free 1374MB
+batch complex cxA caps 4.10 spent 0.2041 room 47.7959 2026-12-09T01:51:06Z
+complex cxA wave [react langgraph claude ] start 2026-12-09T01:51:06Z load1 0.43 sha 9e182d11 free 1373MB
+complex cxA wave [react langgraph claude ] end 2026-12-09T02:04:59Z load1 4.55 sha 9e182d11 free 1345MB
+wave [react:0.30 langgraph:0.36 claude:0.53] exit 0
+complex cxA wave [graph react-deep kimi ] start 2026-12-09T02:05:19Z load1 5.61 sha 9e182d11 free 1339MB
+complex cxA wave [graph react-deep kimi ] end 2026-12-09T02:20:12Z load1 1.36 sha 9e182d11 free 1224MB
+wave [graph:0.86 react-deep:0.30 kimi:0.53] exit 0
+complex cxA wave [deepagents openai ] start 2026-12-09T02:20:31Z load1 1.50 sha 9e182d11 free 1219MB
+complex cxA wave [deepagents openai ] end 2026-12-09T02:30:19Z load1 0.45 sha 9e182d11 free 1238MB
+wave [deepagents:0.33 openai:0.89] exit 0
+batch complex cxA end exit 0 2026-12-09T02:30:35Z
+batch schedules pilot caps .40 spent 1.905658 room 46.094342 2026-12-09T02:31:20Z
+schedules pilot wave [react langgraph claude ] start 2026-12-09T02:31:20Z load1 0.27 sha 9e182d11 free 1231MB
+schedules pilot wave [react langgraph claude ] end 2026-12-09T02:31:41Z load1 0.45 sha 9e182d11 free 1230MB
+wave [react:0.05 langgraph:0.05 claude:0.05] exit 0
+schedules pilot wave [graph react-deep kimi ] start 2026-12-09T02:31:49Z load1 0.54 sha 9e182d11 free 1230MB
+schedules pilot wave [graph react-deep kimi ] end 2026-12-09T02:32:18Z load1 0.59 sha 9e182d11 free 1229MB
+wave [graph:0.05 react-deep:0.05 kimi:0.05] exit 0
+schedules pilot wave [deepagents openai ] start 2026-12-09T02:32:25Z load1 0.62 sha 9e182d11 free 1229MB
+schedules pilot wave [deepagents openai ] end 2026-12-09T02:32:42Z load1 0.70 sha 9e182d11 free 1229MB
+wave [deepagents:0.05 openai:0.05] exit 0
+batch schedules pilot end exit 0 2026-12-09T02:32:49Z
+NOTE complex cxA waves 1-2 OUTSIDE-LOAD (pytest burst by another agent ~02:05)
+batch complex cxB caps 3.76 spent 1.947109 room 46.052891 2026-12-09T02:33:32Z
+complex cxB wave [react langgraph claude ] start 2026-12-09T02:33:32Z load1 1.21 sha 9e182d11 free 1229MB
+complex cxB wave [react langgraph claude ] end 2026-12-09T02:39:48Z load1 0.73 sha 9e182d11 free 1216MB
+wave [react:0.40 langgraph:0.40 claude:0.42] exit 0
+complex cxB wave [graph react-deep kimi ] start 2026-12-09T02:40:08Z load1 0.81 sha 9e182d11 free 1214MB
+complex cxB wave [graph react-deep kimi ] end 2026-12-09T02:48:19Z load1 0.55 sha 9e182d11 free 1202MB
+wave [graph:0.65 react-deep:0.40 kimi:0.40] exit 0
+complex cxB wave [deepagents openai ] start 2026-12-09T02:48:41Z load1 0.75 sha 9e182d11 free 1200MB
+complex cxB wave [deepagents openai ] end 2026-12-09T02:53:57Z load1 0.59 sha 9e182d11 free 1196MB
+wave [deepagents:0.40 openai:0.69] exit 5
+STOPPED after wave: exit 5
+batch complex cxB end exit 5 2026-12-09T02:54:13Z

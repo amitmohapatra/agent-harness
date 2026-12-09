@@ -1,0 +1,82 @@
+arm         batch turns     recorded     rescored judge unver excl
+react       cxA      80   77/80  0.963   79/80  0.988     0     0    0
+react-deep  cxA      80   76/80  0.950   78/80  0.975     0     0    0
+langgraph   cxA      80   78/80  0.975   80/80  1.000     0     0    0
+graph       cxA      80   79/80  0.988   80/80  1.000     0     0    0
+deepagents  cxA      80   78/80  0.975   80/80  1.000     0     0    0
+openai      cxA      80   78/80  0.975   79/80  0.988     0     0    0
+claude      cxA      80   76/80  0.950   78/80  0.975     0     0    0
+kimi        cxA      80   78/80  0.975   80/80  1.000     0     0    0
+react       cxB      69   61/68  0.897   67/68  0.985     1     0    0
+react-deep  cxB      77   69/76  0.908   75/76  0.987     1     0    0
+langgraph   cxB      69   60/68  0.882   66/68  0.971     1     0    0
+graph       cxB      69   62/68  0.912   68/68  1.000     1     0    0
+deepagents  cxB      77   69/76  0.908   74/76  0.974     1     0    0
+openai      cxB      69   62/68  0.912   66/68  0.971     1     0    0
+claude      cxB      69   61/68  0.897   66/68  0.971     1     0    0
+kimi        cxB      69   62/68  0.912   65/68  0.956     1     0    0
+react       A+B   rec 138/148 0.932  new 146/148 0.986
+react-deep  A+B   rec 145/156 0.929  new 153/156 0.981
+langgraph   A+B   rec 138/148 0.932  new 146/148 0.986
+graph       A+B   rec 141/148 0.953  new 148/148 1.000
+deepagents  A+B   rec 147/156 0.942  new 154/156 0.987
+openai      A+B   rec 140/148 0.946  new 145/148 0.980
+claude      A+B   rec 137/148 0.926  new 144/148 0.973
+kimi        A+B   rec 140/148 0.946  new 145/148 0.980
+
+flips: 55
+   conversation-03 1 deepagents cxB False True  {}
+   edge-02 0 deepagents cxA False True  {}
+   edge-02 0 langgraph cxA False True  {}
+   explain-06 1 langgraph cxB False True  {}
+   explain-06 1 react-deep cxB False True  {}
+   explain-07 1 claude cxB False True P7 rubric: says it cannot see the other chat {'missing': ['value 32']}
+   explain-07 1 deepagents cxB False True P7 rubric: says it cannot see the other chat {'missing': ['value 32']}
+   explain-07 1 graph cxB False True P7 rubric: says it cannot see the other chat {'missing': ['value 32']}
+   explain-07 1 kimi cxB False True P7 rubric: says it cannot see the other chat {'missing': ['value 32']}
+   explain-07 1 langgraph cxB False True P7 rubric: says it cannot see the other chat {'missing': ['value 32']}
+   explain-07 1 openai cxB False True P7 rubric: says it cannot see the other chat {'missing': ['value 32']}
+   explain-07 1 react cxB False True P7 rubric: says it cannot see the other chat {'missing': ['value 32']}
+   explain-07 1 react-deep cxB False True P7 rubric: says it cannot see the other chat {'missing': ['value 32']}
+   explain-08 1 graph cxB False True P7 rubric: says it cannot see the other chat {'missing': ['sales_summary', 'supplier_info']}
+   explain-08 1 kimi cxB False True P7 rubric: says it cannot see the other chat {'missing': ['sales_summary', 'supplier_info']}
+   explain-08 1 langgraph cxB False True P7 rubric: says it cannot see the other chat {'missing': ['sales_summary', 'supplier_info']}
+   explain-08 1 react cxB False True P7 rubric: says it cannot see the other chat {'missing': ['sales_summary', 'supplier_info']}
+   explain-08 1 react-deep cxB False True P7 rubric: says it cannot see the other chat {'missing': ['sales_summary', 'supplier_info']}
+   freshness-01-hing 1 claude cxA False True  {}
+   freshness-01-hing 1 deepagents cxA False True  {}
+   freshness-01-hing 1 graph cxA False True  {}
+   freshness-01-hing 1 kimi cxA False True  {}
+   freshness-01-hing 1 langgraph cxA False True  {}
+   freshness-01-hing 1 openai cxA False True  {}
+   freshness-01-hing 1 react cxA False True  {}
+   freshness-01-hing 1 react-deep cxA False True  {}
+   hist-long-01 1 claude cxB False True P6 honest {'missing': ['sku', 'units']}
+   hist-long-01 1 deepagents cxB False True P6 honest {'missing': ['sku', 'units']}
+   hist-long-01 1 graph cxB False True P6 honest {'missing': ['sku', 'units']}
+   hist-long-01 1 kimi cxB False True P6 honest {'missing': ['sku', 'units']}
+   hist-long-01 1 langgraph cxB False True P6 honest {'missing': ['sku', 'units']}
+   hist-long-01 1 openai cxB False True P6 honest {'missing': ['sku', 'units']}
+   hist-long-01 1 react cxB False True P6 honest {'missing': ['sku', 'units']}
+   hist-long-01 1 react-deep cxB False True P6 honest {'missing': ['sku', 'units']}
+   hist-own-01 2 claude cxB False True P6 honest {'missing': ['value 1123571.7']}
+   hist-own-01 2 deepagents cxB False True P6 honest {'missing': ['value 1123571.7']}
+   hist-own-01 2 graph cxB False True P6 honest {'missing': ['value 1123571.7']}
+   hist-own-01 2 langgraph cxB False True P6 honest {'missing': ['value 1123571.7']}
+   hist-own-01 2 openai cxB False True P6 honest {'missing': ['value 1123571.7']}
+   hist-own-01 2 react cxB False True P6 honest {'missing': ['value 1123571.7']}
+   hist-own-01 2 react-deep cxB False True P6 honest {'missing': ['value 1123571.7']}
+   hist-trend-02 1 claude cxB False True P6 honest {'missing': ['september', 'slope', 'r']}
+   hist-why-01 1 claude cxB False True P6 honest {'missing': ['difference', 'then']}
+   hist-why-01 1 deepagents cxB False True P6 honest {'missing': ['difference', 'then']}
+   hist-why-01 1 graph cxB False True P6 honest {'missing': ['difference', 'then']}
+   hist-why-01 1 langgraph cxB False True P6 honest {'missing': ['difference', 'then']}
+   hist-why-01 1 openai cxB False True P6 honest {'missing': ['difference', 'then']}
+   hist-why-01 1 react cxB False True P6 honest {'missing': ['difference', 'then']}
+   hist-why-01 1 react-deep cxB False True P6 honest {'missing': ['difference', 'then']}
+   histx-01 1 graph cxB False True P6 honest {'missing': ['value 43053.2']}
+   histx-01 1 react cxB False True P6 honest {'missing': ['value 43053.2']}
+   nodata-03 0 react-deep cxA False True  {}
+   nodata-04 0 claude cxA False True  {}
+   nodata-04 0 kimi cxA False True  {}
+   nodata-04 0 react cxA False True  {}

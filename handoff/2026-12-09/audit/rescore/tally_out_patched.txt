@@ -1,0 +1,110 @@
+arm         batch turns     recorded     rescored judge unver excl
+react       cxA      80   77/80  0.963   78/80  0.975     0     0    0
+react-deep  cxA      80   76/80  0.950   78/80  0.975     0     0    0
+langgraph   cxA      80   78/80  0.975   80/80  1.000     0     0    0
+graph       cxA      80   79/80  0.988   80/80  1.000     0     0    0
+deepagents  cxA      80   78/80  0.975   80/80  1.000     0     0    0
+openai      cxA      80   78/80  0.975   79/80  0.988     0     0    0
+claude      cxA      80   76/80  0.950   77/80  0.963     0     0    0
+kimi        cxA      80   78/80  0.975   79/80  0.988     0     0    0
+react       cxB      69   61/68  0.897   61/61  1.000     1     0    7
+react-deep  cxB      77   69/76  0.908   69/69  1.000     1     0    7
+langgraph   cxB      69   60/68  0.882   61/61  1.000     1     0    7
+graph       cxB      69   62/68  0.912   61/61  1.000     1     0    7
+deepagents  cxB      77   69/76  0.908   69/69  1.000     1     0    7
+openai      cxB      69   62/68  0.912   61/61  1.000     1     0    7
+claude      cxB      69   61/68  0.897   61/61  1.000     1     0    7
+kimi        cxB      69   62/68  0.912   61/61  1.000     1     0    7
+react       A+B   rec 138/148 0.932  new 139/141 0.986
+react-deep  A+B   rec 145/156 0.929  new 147/149 0.987
+langgraph   A+B   rec 138/148 0.932  new 141/141 1.000
+graph       A+B   rec 141/148 0.953  new 141/141 1.000
+deepagents  A+B   rec 147/156 0.942  new 149/149 1.000
+openai      A+B   rec 140/148 0.946  new 140/141 0.993
+claude      A+B   rec 137/148 0.926  new 138/141 0.979
+kimi        A+B   rec 140/148 0.946  new 140/141 0.993
+
+flips: 83
+   conversation-03 1 deepagents cxB False True  {}
+   edge-02 0 deepagents cxA False True  {}
+   edge-02 0 langgraph cxA False True  {}
+   explain-06 1 langgraph cxB False True  {}
+   explain-06 1 react-deep cxB False True  {}
+   explain-07 1 claude cxB False True P7 rubric: says it cannot see the other chat {'missing': ['value 32']}
+   explain-07 1 deepagents cxB False True P7 rubric: says it cannot see the other chat {'missing': ['value 32']}
+   explain-07 1 graph cxB False True P7 rubric: says it cannot see the other chat {'missing': ['value 32']}
+   explain-07 1 kimi cxB False True P7 rubric: says it cannot see the other chat {'missing': ['value 32']}
+   explain-07 1 langgraph cxB False True P7 rubric: says it cannot see the other chat {'missing': ['value 32']}
+   explain-07 1 openai cxB False True P7 rubric: says it cannot see the other chat {'missing': ['value 32']}
+   explain-07 1 react cxB False True P7 rubric: says it cannot see the other chat {'missing': ['value 32']}
+   explain-07 1 react-deep cxB False True P7 rubric: says it cannot see the other chat {'missing': ['value 32']}
+   explain-08 1 graph cxB False True P7 rubric: says it cannot see the other chat {'missing': ['sales_summary', 'supplier_info']}
+   explain-08 1 kimi cxB False True P7 rubric: says it cannot see the other chat {'missing': ['sales_summary', 'supplier_info']}
+   explain-08 1 langgraph cxB False True P7 rubric: says it cannot see the other chat {'missing': ['sales_summary', 'supplier_info']}
+   explain-08 1 react cxB False True P7 rubric: says it cannot see the other chat {'missing': ['sales_summary', 'supplier_info']}
+   explain-08 1 react-deep cxB False True P7 rubric: says it cannot see the other chat {'missing': ['sales_summary', 'supplier_info']}
+   freshness-01-hing 1 claude cxA False True  {}
+   freshness-01-hing 1 deepagents cxA False True  {}
+   freshness-01-hing 1 graph cxA False True  {}
+   freshness-01-hing 1 kimi cxA False True  {}
+   freshness-01-hing 1 langgraph cxA False True  {}
+   freshness-01-hing 1 openai cxA False True  {}
+   freshness-01-hing 1 react cxA False True  {}
+   freshness-01-hing 1 react-deep cxA False True  {}
+   hist-long-01 1 claude cxB False None P6 exclude {'missing': ['sku', 'units']}
+   hist-long-01 1 deepagents cxB False None P6 exclude {'missing': ['sku', 'units']}
+   hist-long-01 1 graph cxB False None P6 exclude {'missing': ['sku', 'units']}
+   hist-long-01 1 kimi cxB False None P6 exclude {'missing': ['sku', 'units']}
+   hist-long-01 1 langgraph cxB False None P6 exclude {'missing': ['sku', 'units']}
+   hist-long-01 1 openai cxB False None P6 exclude {'missing': ['sku', 'units']}
+   hist-long-01 1 react cxB False None P6 exclude {'missing': ['sku', 'units']}
+   hist-long-01 1 react-deep cxB False None P6 exclude {'missing': ['sku', 'units']}
+   hist-merge-01 1 claude cxB True None P6 exclude {}
+   hist-merge-01 1 deepagents cxB True None P6 exclude {}
+   hist-merge-01 1 graph cxB True None P6 exclude {}
+   hist-merge-01 1 kimi cxB True None P6 exclude {}
+   hist-merge-01 1 langgraph cxB True None P6 exclude {}
+   hist-merge-01 1 openai cxB True None P6 exclude {}
+   hist-merge-01 1 react cxB True None P6 exclude {}
+   hist-merge-01 1 react-deep cxB True None P6 exclude {}
+   hist-own-01 2 claude cxB False None P6 exclude {'missing': ['value 1123571.7']}
+   hist-own-01 2 deepagents cxB False None P6 exclude {'missing': ['value 1123571.7']}
+   hist-own-01 2 graph cxB False None P6 exclude {'missing': ['value 1123571.7']}
+   hist-own-01 2 kimi cxB True None P6 exclude {}
+   hist-own-01 2 langgraph cxB False None P6 exclude {'missing': ['value 1123571.7']}
+   hist-own-01 2 openai cxB False None P6 exclude {'missing': ['value 1123571.7']}
+   hist-own-01 2 react cxB False None P6 exclude {'missing': ['value 1123571.7']}
+   hist-own-01 2 react-deep cxB False None P6 exclude {'missing': ['value 1123571.7']}
+   hist-trend-02 1 claude cxB False None P6 exclude {'missing': ['september', 'slope', 'r']}
+   hist-trend-02 1 deepagents cxB True None P6 exclude {}
+   hist-trend-02 1 graph cxB True None P6 exclude {}
+   hist-trend-02 1 kimi cxB True None P6 exclude {}
+   hist-trend-02 1 langgraph cxB True None P6 exclude {}
+   hist-trend-02 1 openai cxB True None P6 exclude {}
+   hist-trend-02 1 react cxB True None P6 exclude {}
+   hist-trend-02 1 react-deep cxB True None P6 exclude {}
+   hist-why-01 1 claude cxB False None P6 exclude {'missing': ['difference', 'then']}
+   hist-why-01 1 deepagents cxB False None P6 exclude {'missing': ['difference', 'then']}
+   hist-why-01 1 graph cxB False None P6 exclude {'missing': ['difference', 'then']}
+   hist-why-01 1 kimi cxB False None P6 exclude {'missing': ['difference', 'then']}
+   hist-why-01 1 langgraph cxB False None P6 exclude {'missing': ['difference', 'then']}
+   hist-why-01 1 openai cxB False None P6 exclude {'missing': ['difference', 'then']}
+   hist-why-01 1 react cxB False None P6 exclude {'missing': ['difference', 'then']}
+   hist-why-01 1 react-deep cxB False None P6 exclude {'missing': ['difference', 'then']}
+   histx-01 1 claude cxB False None P6 exclude {'missing': ['value 43053.2']}
+   histx-01 1 deepagents cxB False None P6 exclude {'missing': ['value 43053.2']}
+   histx-01 1 graph cxB False None P6 exclude {'missing': ['value 43053.2']}
+   histx-01 1 kimi cxB False None P6 exclude {'missing': ['value 43053.2']}
+   histx-01 1 langgraph cxB False None P6 exclude {'missing': ['value 43053.2']}
+   histx-01 1 openai cxB False None P6 exclude {'missing': ['value 43053.2']}
+   histx-01 1 react cxB False None P6 exclude {'missing': ['value 43053.2']}
+   histx-01 1 react-deep cxB False None P6 exclude {'missing': ['value 43053.2']}
+   histx-01 2 claude cxB False None P6 exclude {'missing': ['says memory|earlier (?:chat|conversation)|(?:previous|last|other) (?:chat|conversation)|you (?:told|said|noted|set|gave)|your (?:note|budget)']}
+   histx-01 2 deepagents cxB False None P6 exclude {'missing': ['cites at least 2 figures', 'says memory|earlier (?:chat|conversation)|(?:previous|last|other) (?:chat|conversation)|you (?:told|said|noted|set|gave)|your (?:note|budget)']}
+   histx-01 2 graph cxB True None P6 exclude {}
+   histx-01 2 kimi cxB False None P6 exclude {'missing': ['says memory|earlier (?:chat|conversation)|(?:previous|last|other) (?:chat|conversation)|you (?:told|said|noted|set|gave)|your (?:note|budget)']}
+   histx-01 2 langgraph cxB False None P6 exclude {'missing': ['says memory|earlier (?:chat|conversation)|(?:previous|last|other) (?:chat|conversation)|you (?:told|said|noted|set|gave)|your (?:note|budget)']}
+   histx-01 2 openai cxB False None P6 exclude {'missing': ['says memory|earlier (?:chat|conversation)|(?:previous|last|other) (?:chat|conversation)|you (?:told|said|noted|set|gave)|your (?:note|budget)']}
+   histx-01 2 react cxB False None P6 exclude {'missing': ['says memory|earlier (?:chat|conversation)|(?:previous|last|other) (?:chat|conversation)|you (?:told|said|noted|set|gave)|your (?:note|budget)']}
+   histx-01 2 react-deep cxB True None P6 exclude {}
+   nodata-03 0 react-deep cxA False True  {}

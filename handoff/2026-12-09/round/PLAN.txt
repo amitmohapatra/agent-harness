@@ -1,0 +1,86 @@
+FULL ROUND PLAN (not run). Haiku 5.5 only, memory off only, code /home/user/wt-skills @ 73ef6a13.
+A=/tmp/claude-0/-home-user/c85e600a-b36a-58dc-a771-cec79b61f83b/scratchpad/a2a
+Every command below is run from any folder; the launchers cd into the checkout themselves.
+batch.sh starts the given arms at once (pass at most 3, never claude with kimi), waits for each,
+gzips its request log, prints free disk, runs the ledger against the round limit (48) and stops
+everything when it is reached. Run the waves one after another (each line waits).
+Before each wave: df -h /home/user (stop under 600 MB free).
+LIM=48 (cumulative ledger over $A/out, the pilot's $0.18 included)
+
+ORDER (each finished batch is a like-for-like comparison of all 7 runnable arms)
+ 1 skills (all 75 cases)          2 schedules (134 memory-off cases)
+ 3 complex A short single-turn    4 complex B conversations/history
+ 5 complex C adversarial          6 complex D break-fix
+ 7 complex E long (last)          8 freeconv (5 cells, memory off)
+Kimi: only if a Kimi Code 2.8.x binary is supplied (KIMI_BIN_OVERRIDE=<path>); its wave runs alone
+(never beside claude). Asking: left out (never memory off).
+
+1 skills
+NAME=full $A/bin/batch.sh skills - 48 react:0.30 langgraph:0.40 graph:0.70
+NAME=full $A/bin/batch.sh skills - 48 react-deep:0.35 deepagents:0.35 openai:0.60
+NAME=full $A/bin/batch.sh skills - 48 claude:0.50
+2 schedules ("-" = the 134 memory-off ids in $A/bin/schedules_off_cases.txt)
+NAME=full $A/bin/batch.sh schedules - 48 react:0.35 langgraph:0.50 graph:0.90
+NAME=full $A/bin/batch.sh schedules - 48 react-deep:0.45 deepagents:0.45 openai:0.80
+NAME=full $A/bin/batch.sh schedules - 48 claude:0.65
+3-7 complex: CA..CE, the same three waves per batch
+CA=multihop,aggregate,formula,stats,whatif,nodata,conflict,edge,planning,cantdo,ambiguity,cando,multilingual
+CB=conversation,explain,freshness,hist_analytics,hist_past,hist_explain,carry
+CC=adv_conversation,adv_explain,adv_data,adv_workflow,adv_resource,adv_scenario,adv_files,adv_pipeline,adv_domain
+CD=bf_past,bf_analytics,bf_explain,bf_mixed,bf_cantdo,bf_clarify,bf_derive
+CE=long_chain,long_data,long_multi,long_flow
+ batch  react  react-deep langgraph graph deepagents openai claude   (turns, react)
+ A      0.20   0.23       0.24      0.70  0.24       0.60   0.36     81
+ B      0.30   0.35       0.36      1.05  0.36       0.90   0.54     76 (+17 carry, deep arms only)
+ C      0.50   0.58       0.60      1.75  0.60       1.50   0.90     149
+ D      0.50   0.58       0.60      1.75  0.60       1.50   0.90     176
+ E      0.60   0.69       0.72      2.10  0.72       1.80   1.08     45 (heaviest: up to 57 calls a turn)
+# complex batch A
+NAME=cxA $A/bin/batch.sh complex $CA 48 react:0.20 langgraph:0.24 graph:0.70
+NAME=cxA $A/bin/batch.sh complex $CA 48 react-deep:0.23 deepagents:0.24 openai:0.60
+NAME=cxA $A/bin/batch.sh complex $CA 48 claude:0.36
+# complex batch B
+NAME=cxB $A/bin/batch.sh complex $CB 48 react:0.30 langgraph:0.36 graph:1.05
+NAME=cxB $A/bin/batch.sh complex $CB 48 react-deep:0.35 deepagents:0.36 openai:0.90
+NAME=cxB $A/bin/batch.sh complex $CB 48 claude:0.54
+# complex batch C
+NAME=cxC $A/bin/batch.sh complex $CC 48 react:0.50 langgraph:0.60 graph:1.75
+NAME=cxC $A/bin/batch.sh complex $CC 48 react-deep:0.58 deepagents:0.60 openai:1.50
+NAME=cxC $A/bin/batch.sh complex $CC 48 claude:0.90
+# complex batch D
+NAME=cxD $A/bin/batch.sh complex $CD 48 react:0.50 langgraph:0.60 graph:1.75
+NAME=cxD $A/bin/batch.sh complex $CD 48 react-deep:0.58 deepagents:0.60 openai:1.50
+NAME=cxD $A/bin/batch.sh complex $CD 48 claude:0.90
+# complex batch E
+NAME=cxE $A/bin/batch.sh complex $CE 48 react:0.60 langgraph:0.72 graph:2.10
+NAME=cxE $A/bin/batch.sh complex $CE 48 react-deep:0.69 deepagents:0.72 openai:1.80
+NAME=cxE $A/bin/batch.sh complex $CE 48 claude:1.08
+A CAP CUT A RUN ("stopped: spend cap" in run.json; ledger note): complex resumes in the same folder
+and carries its spend (complex.py:5565, 5605): relaunch with the SAME NAME and a cap ABOVE what it
+already spent, e.g. NAME=cxD $A/bin/run_complex.sh graph 2.50 "$CD".
+skills/schedules do NOT resume (they append rows): relaunch only the cases not in run.jsonl, under
+a NEW NAME (e.g. NAME=full2) with --cases <the missing ids>, or the report duplicates rows.
+PROVIDER FAILURES, after all of E, once per complex batch, on every arm alike (never --rerun-failed),
+same NAME, cap = the batch's cap + what the first run spent (read the ledger), e.g.
+  NAME=cxA $A/bin/run_complex.sh react 0.40 "$CA" --rerun-provider-failed
+8 freeconv (claude needs the metering proxy, not in the repo; kimi needs a 2.8.x binary)
+NAME=full TMO=28800 $A/bin/run_freeconv.sh react,react-deep,deepagents,openai,openai-session 2.50 - --parallel 2
+  (one process; cap split equally, $0.50 a cell; detach with $A/bin/detach.sh in front)
+
+SUMS: skills 3.20, schedules 4.10, complex 26.99, freeconv 2.50 = 36.79
+      + provider-failure reruns reserve 3.00 + pilot 0.18 = 39.97
+      + Kimi if a binary is supplied: complex 3.00, skills 0.60, schedules 0.80, freeconv 1.60 = 6.00 -> 45.97
+Caps: complex per arm = 3x the pilot's measured cost/turn x its turns (graph raised to 7.00 for the
+long card); skills/schedules about 2-3x the pilot's skills cost per case x cases. Caps are soft
+(checked before each case or call): one case of overshoot per process is possible.
+
+WALL CLOCK (3 processes at once, pilot latencies 4-9 s median a turn, ~11 s wall a turn per arm)
+skills ~15 min a wave, 45 min; schedules ~25 min a wave, 1.3 h; complex A 15-20 min a wave,
+B 15-25, C 30-45, D 35-50, E 30-90 (long-flow-04 can hit its 600 s turn timeout): complex 7-12 h;
+freeconv 3-5 h at --parallel 2. Total ~12-19 h.
+
+DISK: compressed request logs ~20 KB a turn (pilot: 0.6-0.85 MB raw for 10 turns, gzip 4x);
+expect 30-80 MB for the whole round plus ~5 MB a Claude process. Keep above 600 MB free.
+
+REPORT: cd /home/user/wt-skills && .venv/bin/python $A/bin/report.py   -> $A/report/
+LEDGER: cd /home/user/wt-skills && .venv/bin/python $A/bin/ledger.py --limit 48
