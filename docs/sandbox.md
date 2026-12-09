@@ -388,6 +388,12 @@ the same way.
   or one in a script the model wrote and then runs (`python3 plot.py` whose code names
   `/outputs`), is the machine's own `/outputs`, which every run shares.
 
+A Deep Agents graph on the harness's shell keeps its files in the graph's state, apart from
+the shell: its `write_file` into `/outputs/<name>` is written into the shell's `outputs/` before
+a command runs and given to the user when the run succeeds, and the results Deep Agents saves
+are written at `/large_tool_results/` — every other file stays on its side
+([deepagents.md](frameworks/deepagents.md#its-files-and-the-harnesss-shell)).
+
 `/skills`, named from the root, holds the skills the run's model read, each at
 `/skills/<name>/` as the skill has its files ([skills.md](skills.md)): written by the harness
 before a command or a file read, so a skill's script runs by the path Deep Agents' listing and

@@ -245,7 +245,7 @@ async def test_a_scratch_write_of_a_run_with_code_says_a_file_for_the_user_is_a_
     )
     assert (await agent.run(STEPS + "chart it", user="u")).answer == "done"
     said = result_of(model.seen[1])
-    assert SCRATCH_NOTE in said and said.endswith(SCRATCH_TO_USER["code"]), said
+    assert SCRATCH_NOTE in said and said.endswith(SCRATCH_TO_USER["command"]), said
     assert "outputs/" in said and "commands" in said
 
 

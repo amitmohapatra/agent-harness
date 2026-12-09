@@ -37,6 +37,50 @@ own tools. `skills.claude(src)` is typed as the SDK's `SdkPluginConfig`, so it g
 `ClaudeAgentOptions(plugins=)` without a cast. The benchmark (`benchmark/cost`), the examples,
 the tests and every page give skills this way.
 
+### Fixed: a Deep Agent's saved result is in its shell at the path its stub names
+
+A result over 80,000 characters that Deep Agents saves in the graph's state
+(`/large_tool_results/<call id>`) was named to the model as a file, but a command on the
+harness's shell could not open it (`wc -l` failed: no such file), while the harness's own saved
+results were there. It is now written into the shell before `execute` runs, at that path, and
+its stub says what the harness's own stubs say: the file is there for code, read with
+`execute`. On `ReAct` with Deep Agents, a `create_deep_agent` graph on the harness's shell, and
+a `task` helper given `middleware()`.
+
+### Fixed: a Deep Agent's `write_file` into `/outputs/` reaches its commands and its user
+
+On the harness's shell, a file Deep Agents' `write_file` or `edit_file` made at
+`/outputs/<name>` stayed in the graph's state: a command did not find it and the user was not
+given it, while the model was told files in `outputs/` are the user's. It is now written into
+the shell's `outputs/` before `execute` runs, and given when the run succeeds, as the state the
+run ended with holds it (a file written before a pause, or by a `task` helper, too); its write
+says `This file is in /outputs/: the user is given it when the run succeeds, and your commands
+find it there too.` A file past 50 MiB is neither (a warning says so). See
+[deepagents.md](docs/frameworks/deepagents.md#its-files-and-the-harnesss-shell) for what stays
+apart.
+
+### Fixed: a scratch file's note no longer says a file cannot be made for the user
+
+A Deep Agent's first write to its scratch space was told `Nor can your commands: a file for
+them is one a command writes in outputs/.`, and models answered that they could not put a file
+in `outputs/`. On the harness's shell it now says ` Your commands cannot read it either: to
+give the user a file, write it directly in /outputs/ (with write_file or a command).`; on a
+shell of the agent's own, that a command writes it in `outputs/`.
+
+### Fixed: a Deep Agent on the harness's shell is told which files its commands see
+
+Deep Agents told the model to read files with `read_file` rather than `cat`, and to search with
+`grep` and `glob` rather than commands — tools that do not see a file a command wrote — and
+listed `/` as "not accessible from the shell", though saved results and `/outputs/` are.
+`execute`'s description now leaves those lines out and says, once: `Your file tools
+(read_file, write_file, edit_file, ls, glob, grep) and your commands see separate files: read a
+file a command wrote with a command, and write a file a command must read with a command.
+Except: both see the saved results in /large_tool_results/, and a file you write directly in
+/outputs/ with either is given to the user, where your commands find it too.` (87 tokens a call;
+72 fewer on a graph of your own, whose lines are taken out), and Deep Agents' list is followed by
+the two folders the shell has (33 tokens). Other arms are sent what they were. A Deep Agents
+sub-agent with none of the harness's middleware is still told what Deep Agents tells it.
+
 ### Fixed: a Deep Agent whose shell has its skills is no longer told the shell cannot reach them
 
 A Deep Agents graph given the run's skills (`deep_agent(skills=src)`) whose commands run on the

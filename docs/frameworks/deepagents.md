@@ -204,6 +204,39 @@ As for [LangGraph](langgraph.md#conversations): a Deep Agent built with `Harness
 middleware (`ReAct`'s, or `middleware()`) takes a `mode="steer"` message before its next model
 call; one without waits as `"queue"`, said once ([runs.md](../runs.md#a-message-to-a-busy-conversation-mode)).
 
+## Its files and the harness's shell
+
+On the harness's shell (`ReAct` on Deep Agents, a `create_deep_agent` graph on the shell the
+harness gives it, and their `task` helpers given `middleware()`), Deep Agents' file tools work
+on the graph's state and `execute` on the run's working folder: two sets of files. What
+crosses, and what the model is told:
+
+* A result Deep Agents saves in the state (over 80,000 characters, at
+  `/large_tool_results/<call id>`) is written into the shell before `execute` runs, at that
+  path; its stub says so, with the command to use, as the harness's own saved results' stubs do.
+* A file the model writes directly in `/outputs/` with `write_file` or `edit_file` is written
+  into the shell's `outputs/` before `execute` runs (once for each content: a command's later
+  change is not undone), and is given to the user when the run succeeds, read from the state
+  the run ended with — a file written before a pause, or by a `task` helper, too. Its write
+  says so. A file past 50 MiB is not written there nor given (a warning says so).
+* Everything else stays on its side: a file `write_file` makes elsewhere is not a command's,
+  and a file a command makes is not `read_file`'s, `ls`'s, `glob`'s or `grep`'s. `execute`'s
+  description says this once, with the route for each (a command writes the file a command
+  reads, and reads the file a command wrote): 87 tokens a call (`cl100k`). Deep Agents' own
+  lines sending a command's reading and search to the file tools are taken out of it (72
+  tokens fewer on a graph of your own), and its list of the routes the shell cannot reach (`/`)
+  is followed by the two folders it can (33 tokens). A scratch file's note names the route to
+  the user: `/outputs/`, with `write_file` or a command.
+
+Not done, and why: a file at any other path is not made a command's at the same path, since
+the shell maps only `/outputs`, `/large_tool_results` and `/skills` (any other absolute path
+is the machine's own); and a command's file is not made visible to the file tools (it would
+route `/outputs/` to the shell's folder, a change to where the graph's files live). A file
+`delete`d from `/outputs/` after a command ran is still in the shell's `outputs/`, and given.
+After a pause, the attempt that resumes does not know what an earlier one wrote into the
+shell: a file a command changed after that write is written over at the next command, and
+the state's copy is the one given.
+
 ## Limits
 
 * Tools are bound when the graph is built, as for `create_agent`: give it the harness's

@@ -72,12 +72,15 @@
 from __future__ import annotations
 
 import asyncio
+import base64
 import dataclasses
 import functools
+import hashlib
 import inspect
 import json
 import logging
 import warnings
+import weakref
 from collections.abc import AsyncIterator, Callable, Collection, Mapping, Sequence
 from pathlib import Path
 from typing import Any, ClassVar, Final
@@ -93,6 +96,7 @@ from trellis.harness.adapters.base import (
     HistoryIn,
     Invocation,
     Keeps,
+    Left,
     Narrowing,
     NativePause,
     Output,
@@ -322,6 +326,22 @@ class LangGraphAdapter(Keeps):
             tool.description = f"{tool.description.rstrip()}\n\n{says}"
         self._native = None  # ``execute`` is a tool of the run's now: read again
         return True
+
+    async def outputs(self, runtime: Runtime) -> list[Left]:
+        """The files a Deep Agents graph on the harness's shell wrote directly in ``/outputs/``
+        of its state with its file tools (``write_file``, ``edit_file``) and that the shell's
+        ``outputs/`` does not hold as they are now (:func:`outputs_to_shell`): the user's, as a
+        command's there are — as the state the run ended with holds them, so a resume, and a
+        helper's write, are given too."""
+        ended = _ENDED_OUTPUTS.pop(runtime, {})
+        if not bridges_outputs(runtime):
+            return []
+        given = _GIVEN_TO_SHELL.get(runtime, {})
+        return [
+            Left(name, len(data), functools.partial(_as_is, data))
+            for name, data in ended.items()
+            if given.get(name) != _digest(data)
+        ]
 
     def steers(self, target: Any) -> bool:
         """A graph with the harness's middleware (``ReAct``, ``middleware()``): its
@@ -915,9 +935,82 @@ def _ended_with(target: Any, runtime: Any, values: Any) -> None:
     """What the run's conversation carries to its next turn (:data:`CARRIED`), read from the
     state the graph ended its turn with (``values``, whole: a checkpoint holds a channel kept
     as deltas — Deep Agents' ``files`` — only now and then), over what the turn began with
-    (:func:`carried_of`)."""
+    (:func:`carried_of`); and the files it holds directly in ``/outputs/``
+    (``LangGraphAdapter.outputs``)."""
+    if isinstance(values, Mapping) and runtime is not None:
+        _ENDED_OUTPUTS[runtime] = state_outputs(values)
     if carries(target) and isinstance(values, Mapping):
         runtime.carried = carried_of(values, getattr(runtime, "carried", None) or {})
+
+
+#: The files directly in ``/outputs/`` of the state each run's graph ended with, by name
+#: (:func:`_ended_with`), until they are given (``LangGraphAdapter.outputs``).
+_ENDED_OUTPUTS: weakref.WeakKeyDictionary[Any, dict[str, bytes]] = weakref.WeakKeyDictionary()
+#: The files of the state each run's attempt wrote into the shell's ``outputs/``, by name, and
+#: the digest of what each held (:func:`outputs_to_shell`).
+_GIVEN_TO_SHELL: weakref.WeakKeyDictionary[Any, dict[str, str]] = weakref.WeakKeyDictionary()
+
+
+def bridges_outputs(runtime: Any) -> bool:
+    """Whether ``runtime``'s Deep Agents files in ``/outputs/`` are the shell's ``outputs/``
+    too: its ``execute`` is on the shell the harness gives it (``Agent.codes``
+    ``"default"``: ``CodeBackend``, alone or as a composite's default), in a run with code."""
+    from trellis.harness.sandbox import code_of
+
+    return getattr(runtime.agent, "codes", None) == "default" and code_of(runtime) is not None
+
+
+def state_outputs(state: Mapping[str, Any]) -> dict[str, bytes]:
+    """The files Deep Agents keeps in ``state`` directly in ``/outputs/`` (``OUTPUTS_PATH``,
+    the folder the user is given), by name: each as its bytes (text as UTF-8; a file kept
+    ``base64``, decoded)."""
+    from trellis.harness.sandbox.base import OUTPUTS_PATH
+
+    found: dict[str, bytes] = {}
+    for path, data in (state.get("files") or {}).items():
+        name = str(path).removeprefix(f"{OUTPUTS_PATH}/")
+        if name == str(path) or not name or "/" in name or not isinstance(data, Mapping):
+            continue
+        content = data.get("content")
+        text = "\n".join(content) if isinstance(content, list) else str(content or "")
+        found[name] = base64.b64decode(text) if data.get("encoding") == "base64" else text.encode()
+    return found
+
+
+async def outputs_to_shell(runtime: Any, state: Any) -> None:
+    """Before Deep Agents' ``execute`` runs on the harness's shell (:func:`bridges_outputs`):
+    each file of ``state`` directly in ``/outputs/`` that the shell's ``outputs/`` does not
+    hold as it is now, written there — so a command reads the file at the path the model
+    wrote it, and what it then does to it is the user's. Once for each content: a command's
+    later change is not undone. One past what the user may be given
+    (``sandbox.OUTPUT_MAX_BYTES``) is not written, said in a warning."""
+    from trellis.harness.sandbox import EVENT, OUTPUT_MAX_BYTES, code_of
+    from trellis.harness.sandbox.base import OUTPUTS
+
+    if not isinstance(state, Mapping) or not bridges_outputs(runtime):
+        return
+    given = _GIVEN_TO_SHELL.setdefault(runtime, {})
+    new = {n: d for n, d in state_outputs(state).items() if given.get(n) != _digest(d)}
+    if not new:
+        return
+    code = code_of(runtime)
+    assert code is not None  # bridges_outputs
+    box = await code.opened(runtime, changes=True)
+    for name, data in new.items():
+        if len(data) > OUTPUT_MAX_BYTES:
+            said = f"{name} in /outputs/ is past the {OUTPUT_MAX_BYTES} bytes given: not written"
+            runtime.events.warning(EVENT, said)
+            continue
+        await box.write(f"{OUTPUTS}/{name}", data)
+        given[name] = _digest(data)
+
+
+def _digest(data: bytes) -> str:
+    return hashlib.sha256(data).hexdigest()
+
+
+async def _as_is(data: bytes) -> bytes:
+    return data
 
 
 def carried_of(values: Mapping[str, Any], before: Mapping[str, Any]) -> dict[str, Any]:

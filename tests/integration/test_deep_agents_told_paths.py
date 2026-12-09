@@ -42,6 +42,12 @@ def catalog() -> str:
     return ROWS
 
 
+@tool
+def approve() -> str:
+    """Sends the order (a person approves it first)."""
+    return "sent"
+
+
 Step = Callable[[list[BaseMessage], dict[str, str]], Any]
 
 
@@ -86,7 +92,7 @@ def shell(request: pytest.FixtureRequest, monkeypatch: pytest.MonkeyPatch,
 def built(shape: str, model: Told) -> Any:
     """The agent of ``shape`` on ``model``; a helper's turns follow the parent's ``task``."""
     if shape == "react-deep":
-        return ReAct("Work.", model, tools=[catalog], context_window=200_000,
+        return ReAct("Work.", model, tools=[catalog, approve], context_window=200_000,
                      max_steps=12, backend=default_files())  # fmt: skip
     from deepagents import create_deep_agent
     from langgraph.checkpoint.memory import InMemorySaver
@@ -100,7 +106,7 @@ def built(shape: str, model: Told) -> Any:
         model=model, tools=[], system_prompt="Work.", subagents=helpers, checkpointer=InMemorySaver(),
         middleware=middleware(max_steps=12, context_window=200_000), name="deep",
     )  # fmt: skip
-    setattr(graph, TOOLS_ATTRIBUTE, [catalog])
+    setattr(graph, TOOLS_ATTRIBUTE, [catalog, approve])
     return graph
 
 
@@ -118,6 +124,16 @@ async def ran(harness: Harness, shape: str, turns: list[Any]) -> Told:
     done = await harness.wrap(built(shape, model), id=shape.replace("-", "")).run("go", user="ada")
     assert done.status is RunStatus.SUCCESS, done.error
     return model
+
+
+async def delivered(harness: Harness) -> dict[str, bytes]:
+    found = await harness.files.files("")
+    return {name: await harness.files.read(folder, name) or b"" for folder, name, _ in found}
+
+
+def note(described: dict[str, str]) -> str:
+    """The files note the model is told beside its commands (``execute``'s description)."""
+    return described["execute"]
 
 
 # --------------------------------------------------------------------------- saved results
@@ -144,3 +160,143 @@ async def test_a_saved_result_is_read_by_a_command_at_every_path_it_is_told(
     assert counted.split()[: len(paths)] == ["9000"] * len(paths), counted
     assert "in your sandbox, for what a query cannot make" in stub  # the code sentence
     assert "Read that file in code with execute" in stub
+
+
+# --------------------------------------------------------------------------- the files note
+@pytest.mark.parametrize("shape", SHAPES)
+async def test_no_false_line_reaches_the_model_and_the_note_is_said_once(
+    harness: Harness, shell: int, shape: str
+) -> None:
+    """Deep Agents' lines that are false beside the harness's shell never reach the model as
+    they are: ``read_file`` rather than ``cat`` is taken out, and its list of what the shell
+    cannot reach (the graph's files, ``/``) is followed by the folders it can; the note that
+    says what is true is in ``execute``'s description, once."""
+    model = await ran(harness, shape, ["done"])
+    for sent, described in zip(model.seen, model.described, strict=True):
+        text = "\n".join([*(str(m.content) for m in sent), *described.values()])
+        assert "Use read_file rather than cat" not in text  # nor search with the file tools
+        if "not accessible from the shell" in text:  # Deep Agents' list: corrected after it
+            assert "are there for the shell too" in text
+        said_note = note(described)
+        assert said_note.count("/outputs/") >= 1
+        assert said_note.count("Your file tools") == 1
+
+
+@pytest.mark.parametrize("shape", SHAPES)
+async def test_a_file_written_in_outputs_is_the_users_and_a_commands(
+    harness: Harness, shell: int, shape: str
+) -> None:
+    """A file ``write_file`` puts directly in ``/outputs/`` is said to be the user's and a
+    command's: a command reads it at the folder the write's result names, and the user is
+    given it as the model last left it (edited after the command)."""
+    folder: list[str] = []
+
+    def read(messages: list[BaseMessage], _: dict[str, str]) -> Any:
+        said = last(messages)
+        [named] = re.findall(r"This file is in (/\S+/): the user is given it", said) or ["?"]
+        assert "your commands find it there too" in said, said
+        folder.append(named)
+        return ("execute", {"command": f"cat {named}made.txt"})
+
+    def edit(_: list[BaseMessage], __: dict[str, str]) -> Any:
+        return ("edit_file", {"file_path": f"{folder[0]}made.txt", "old_string": "made",
+                              "new_string": "remade"})  # fmt: skip
+
+    write = ("write_file", {"file_path": "/outputs/made.txt", "content": "made\n"})
+    model = await ran(harness, shape, [write, read, edit, "done"])
+    assert said(model)[1].startswith("made"), said(model)
+    assert (await delivered(harness)).get("made.txt") == b"remade\n"
+
+
+@pytest.mark.parametrize("shape", SHAPES)
+async def test_a_file_written_in_outputs_with_no_command_after_is_the_users(
+    harness: Harness, shell: int, shape: str
+) -> None:
+    """Written by ``write_file`` with no command run in the run at all: given all the same."""
+    await ran(harness, shape, [("write_file", {"file_path": "/outputs/only.txt",
+                                               "content": "only\n"}), "done"])  # fmt: skip
+    assert (await delivered(harness)).get("only.txt") == b"only\n"
+
+
+@pytest.mark.parametrize("shape", SHAPES)
+async def test_a_file_written_in_outputs_before_a_pause_is_the_users_after_it(
+    harness: Harness, shell: int, shape: str
+) -> None:
+    """Written before the run waits for a person, and given once the run, resumed in an
+    attempt of its own, succeeds: what the user is given is read from the state the run
+    ended with, not from the attempt that wrote it."""
+    turns = [("write_file", {"file_path": "/outputs/kept.txt", "content": "kept\n"}),
+             ("approve", {}), "done"]  # fmt: skip
+    model = Told(turns=script(shape, turns))
+    agent = harness.wrap(built(shape, model), id=shape.replace("-", ""))
+    paused = await agent.run("go", user="ada")
+    assert paused.status is RunStatus.PAUSED and paused.interrupt is not None, paused.error
+    assert "kept.txt" not in await delivered(harness)
+    done = await agent.resume(paused.interrupt.interrupt_id, "approve", reviewer="ada")
+    assert done.status is RunStatus.SUCCESS, done.error
+    assert (await delivered(harness)).get("kept.txt") == b"kept\n"
+
+
+async def test_a_file_in_outputs_past_what_the_user_may_be_given_is_not_written(
+    harness: Harness, shell: int, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """One past ``sandbox.OUTPUT_MAX_BYTES`` is not written in the shell (a warning says
+    so), nor given."""
+    monkeypatch.setattr(sandbox_module, "OUTPUT_MAX_BYTES", 4)
+    turns = [("write_file", {"file_path": "/outputs/big.txt", "content": "too long"}),
+             ("execute", {"command": "ls outputs/; echo listed"}), "done"]  # fmt: skip
+    model = await ran(harness, "react-deep", turns)
+    assert said(model)[-1].startswith("listed") and "big.txt" not in said(model)[-1]
+    assert "big.txt" not in await delivered(harness)
+
+
+@pytest.mark.parametrize("shape", SHAPES)
+async def test_what_the_note_says_each_side_cannot_see_is_true(
+    harness: Harness, shell: int, shape: str
+) -> None:
+    """The note says the file tools and the commands see separate files elsewhere: a file
+    ``write_file`` made outside ``/outputs/`` is not a command's, and a file a command made is
+    not ``read_file``'s — and the route it gives for each works: a command writes the file a
+    command reads, a command reads the file a command wrote."""
+    noted: list[str] = []
+
+    def write(_: list[BaseMessage], described: dict[str, str]) -> Any:
+        noted.append(note(described))
+        return ("write_file", {"file_path": "/notes.txt", "content": "tides\n"})
+
+    turns = [
+        write,
+        ("execute", {"command": "cat /notes.txt notes.txt; echo exit=$?"}),
+        ("execute", {"command": "printf 'swell\\n' > made.txt; cat made.txt"}),
+        ("read_file", {"file_path": "/made.txt"}),
+        "done",
+    ]
+    model = await ran(harness, shape, turns)
+    [told] = noted
+    assert "see separate files" in told and "with a command" in told
+    cat, made, read = said(model)[-3:]
+    assert "tides" not in cat and "exit=1" in cat, cat  # the command does not see it
+    assert "swell" in made  # the route: a command reads what a command wrote
+    assert "swell" not in read, read  # read_file does not see it
+
+
+# --------------------------------------------------------------------------- the scratch note
+@pytest.mark.parametrize("shape", SHAPES)
+async def test_the_scratch_note_names_the_route_to_the_user_and_it_works(
+    harness: Harness, shell: int, shape: str
+) -> None:
+    """A file written where the user cannot open it is said to be so, with the route that
+    gives it to them — never that no file can be made for them; that route, as told, works."""
+    told: list[str] = []
+
+    def again(messages: list[BaseMessage], _: dict[str, str]) -> Any:
+        told.append(last(messages))
+        [route] = re.findall(r"write it directly in (/outputs/)", told[0]) or ["?"]
+        return ("write_file", {"file_path": f"{route}chart.txt", "content": "bars\n"})
+
+    await ran(harness, shape, [("write_file", {"file_path": "/notes.txt", "content": "x"}),
+                               again, "done"])  # fmt: skip
+    [scratch] = told
+    assert "the user cannot open or download it" in scratch
+    assert "Nor can your commands" not in scratch and "No tool of this run" not in scratch
+    assert (await delivered(harness)).get("chart.txt") == b"bars\n"

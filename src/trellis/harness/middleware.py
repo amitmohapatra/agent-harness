@@ -151,9 +151,11 @@ from trellis.harness.adapters.langgraph import (
     CONTEXT_MESSAGE_ID,
     TASK_TOOL,
     TOOL_NODE,
+    bridges_outputs,
     carried_plain,
     files_backend,
     notified,
+    outputs_to_shell,
     screened,
 )
 from trellis.harness.bounded import LRU, SAID_ONCE, LRUSet
@@ -169,7 +171,8 @@ from trellis.harness.outbound import TargetRefused
 from trellis.harness.prompts import ResolvedPrompt, Stored, message_text
 from trellis.harness.removed import removed
 from trellis.harness.runtime import DEFERRED, ModelTimeout, Runtime, current
-from trellis.harness.sandbox import gives_exec
+from trellis.harness.sandbox import DELIVERED, gives_exec
+from trellis.harness.sandbox.base import OUTPUTS_PATH
 from trellis.harness.schedules import schedule_tools
 from trellis.harness.skills import FOR_COMMANDS, SKILLS_ROOT, apart, relevance, serves_skills
 from trellis.harness.telemetry import failed, gateway_headers, model_span, tool_span, usage
@@ -267,14 +270,25 @@ SCRATCH_NOTE: Final = (
     "This file is in this run's own scratch space: the user cannot open or download it."
 )
 #: What :data:`SCRATCH_NOTE` goes on to say, by what the run has to give the user a file
-#: (:func:`_scratch_to_user`): ``query_result``'s ``save_as`` over a result it keeps; code of
-#: its own; or nothing — said, so the model tells the user why (told only "give them its
-#: content", a Deep Agents model answered "I can't produce a native Excel file" with no reason).
+#: (:func:`_scratch_to_user`): ``query_result``'s ``save_as`` over a result it keeps; the
+#: harness's shell, where a file tool's write in ``/outputs/`` is given too
+#: (:func:`_outputs_given`); another shell of its own; or nothing — said, so the model tells
+#: the user why (told only "give them its content", a Deep Agents model answered "I can't
+#: produce a native Excel file" with no reason).
 SCRATCH_TO_USER: Final = {
     "save": " query_result's save_as saves a file they can.",
-    "code": " Nor can your commands: a file for them is one a command writes in outputs/.",
+    "code": " Your commands cannot read it either: to give the user a file, write it directly in "
+    "/outputs/ (with write_file or a command).",
+    "command": " Your commands cannot read it either: to give the user a file, have a command "
+    "write it directly in outputs/.",
     "none": " No tool of this run makes a file they can: give them its content, and say so.",
 }
+#: What a write of a file directly in ``/outputs/`` says on the harness's shell
+#: (:func:`_outputs_given`): the user is given it, and the shell's commands find it there.
+OUTPUTS_GIVEN: Final = (
+    "This file is in /outputs/: the user is given it when the run succeeds, and your commands "
+    "find it there too."
+)
 #: The metadata key marking a file tool whose backend is outside the graph's state (a disk, a
 #: store, a sandbox: ``ReAct(backend=)``): governed as any other tool, its risk as declared.
 OUTSIDE_STATE: Final = "trellis_outside_state"
@@ -571,12 +585,21 @@ _GOVERNING: ContextVar[tuple[str, str] | None] = ContextVar("trellis_governing",
 
 
 def _scratch_said(
-    runtime: Runtime, tool: str, done: ToolMessage | Command[Any], state: Any = None
+    runtime: Runtime,
+    tool: str,
+    done: ToolMessage | Command[Any],
+    state: Any = None,
+    path: Any = None,
 ) -> ToolMessage | Command[Any]:
     """A state tool's result: the run's first scratch write that worked says
     :data:`SCRATCH_NOTE` and what gives the user a file (:func:`_scratch_to_user`) — once a
-    run: its history keeps saying it."""
-    if tool not in SCRATCH_WRITES or runtime.run_id in _SCRATCH_SAID:
+    run: its history keeps saying it. A write of a file the user is given
+    (:func:`_outputs_given`) says so instead (:data:`OUTPUTS_GIVEN`), each time."""
+    if tool not in SCRATCH_WRITES:
+        return done
+    if _outputs_given(runtime, path):
+        return _scratch_noted(done, OUTPUTS_GIVEN)
+    if runtime.run_id in _SCRATCH_SAID:
         return done
     noted = _scratch_noted(done, SCRATCH_NOTE + _scratch_to_user(runtime, state))
     if noted is not done:
@@ -584,12 +607,19 @@ def _scratch_said(
     return noted
 
 
+def _outputs_given(runtime: Runtime, path: Any) -> bool:
+    """Whether a file the model writes at ``path`` with Deep Agents' file tools is given to
+    the user: directly in ``/outputs/``, on the harness's shell (``langgraph.bridges_outputs``)."""
+    folder, _, name = str(path or "").rpartition("/")
+    return folder == OUTPUTS_PATH and bool(name) and bridges_outputs(runtime)
+
+
 def _scratch_to_user(runtime: Runtime, state: Any) -> str:
     """What gives the run's user a file (:data:`SCRATCH_TO_USER`), from what the run has: code
     of its own (``tools.export.runs_code``), else ``query_result``'s ``save_as`` once a result
     is held for it to save (:func:`_saved`: it is offered then), else nothing."""
     if export.runs_code(runtime) is not None:
-        return SCRATCH_TO_USER["code"]
+        return SCRATCH_TO_USER["code" if bridges_outputs(runtime) else "command"]
     return SCRATCH_TO_USER["save" if _saved(state) else "none"]
 
 
@@ -716,7 +746,7 @@ async def governed_call(
         raised.clear()
         reported.clear()
         try:
-            with _for_commands(runtime, request):
+            async with _for_commands(runtime, request):
                 return await handler(request.override(tool_call={**call, "args": args}))
         except Exception as exc:
             raised.append(exc)
@@ -1326,15 +1356,18 @@ def _graph_results(
     return files, tools
 
 
-@contextlib.contextmanager
-def _for_commands(runtime: Runtime, request: ToolCallRequest) -> Iterator[None]:
+@contextlib.asynccontextmanager
+async def _for_commands(runtime: Runtime, request: ToolCallRequest) -> AsyncIterator[None]:
     """While Deep Agents' ``execute`` runs, the results Deep Agents saved in the graph's state
     (:func:`_graph_results`) are results of the run's (``query.graph_results``), so the shell
     is given each at the path its stub names (``SandboxSource.with_results``), as the run's
-    own are: a command reads the file the model was told of. Any other call as it is."""
+    own are: a command reads the file the model was told of. And, before it, the files the
+    model wrote directly in ``/outputs/`` with its file tools are written in the shell's
+    (``langgraph.outputs_to_shell``). Any other call as it is."""
     if request.tool_call["name"] != EXECUTE:
         yield
         return
+    await outputs_to_shell(runtime, request.state)
     with query.graph_results(*_graph_results(request.state, runtime)):
         yield
 
@@ -1516,7 +1549,8 @@ async def _scratch_call(
     finally:
         _GOVERNING.reset(token)
     await _scratch_recorded(runtime, call, traced, started)
-    return _scratch_said(runtime, call["name"], traced, request.state)
+    path = (call.get("args") or {}).get("file_path")
+    return _scratch_said(runtime, call["name"], traced, request.state, path)
 
 
 async def _scratch_recorded(
@@ -2162,7 +2196,8 @@ async def _narrow(
     asked = history_marked(
         with_question(_offered(request, runtime), skills, memory=_remembers(runtime))
     )
-    return await handler(_skills_in_shell(_dated(_skills_after(asked, skills), runtime), runtime))
+    told = _skills_in_shell(_dated(_skills_after(asked, skills), runtime), runtime)
+    return await handler(_files_and_shell(told, runtime))
 
 
 #: What the stub of each result Deep Agents saved says of its table (``results.table_said``),
@@ -2376,7 +2411,7 @@ class ModelHooks(AgentMiddleware):
         if prompt is not None:
             request = self._prompted(request, prompt)
         request = _held_named(runtime, _dated(_skills_after(request, skills), runtime))
-        request = _skills_in_shell(request, runtime)
+        request = _files_and_shell(_skills_in_shell(request, runtime), runtime)
         name = _model_name(request.model)
         extra = prompt.attributes() if prompt is not None else None
         with model_span(name or "model", lambda: _said(request), extra=extra) as span:
@@ -2522,6 +2557,83 @@ def _skills_in_shell(request: ModelRequest[Any], runtime: Runtime | None) -> Mod
         return request
     said = tool.model_copy(update={"description": f"{tool.description}\n\n{FOR_COMMANDS}"})
     return request.override(tools=[said if t is tool else t for t in request.tools])
+
+
+#: What a Deep Agents graph on the harness's shell (``langgraph.bridges_outputs``) is told
+#: beside ``execute``, once, where its file tools are offered too: which files each side sees,
+#: and the route for a file a command must read and one the user must receive — said before
+#: what the user is given (``sandbox.DELIVERED``).
+FILES_AND_SHELL: Final = (
+    "Your file tools (read_file, write_file, edit_file, ls, glob, grep) and your commands see "
+    "separate files: read a file a command wrote with a command, and write a file a command "
+    "must read with a command. Except: both see the saved results in /large_tool_results/, and "
+    "a file you write directly in /outputs/ with either is given to the user, where your "
+    "commands find it too."
+)
+#: What follows Deep Agents' list of the routes its shell cannot reach (:data:`UNREACHABLE`)
+#: there: the two folders of the graph's files the harness's shell has too.
+REACHABLE_TOO: Final = (
+    "Except, as `execute` says: the saved results in /large_tool_results/, and a file written "
+    "directly in /outputs/, are there for the shell too."
+)
+#: Deep Agents' file tools that write or find the graph's files: offered beside ``execute``,
+#: the model is told what each side sees (:data:`FILES_AND_SHELL`) — not for ``read_file``
+#: alone, which a lean ``ReAct`` offers to read the results the run keeps, its commands' too.
+SEES_STATE: Final = frozenset({"write_file", "edit_file", "ls", "glob", "grep"})
+#: The lines of Deep Agents' ``execute`` description that send a command's search and reading
+#: to the file tools, which do not see what a command wrote (:data:`FILES_AND_SHELL`).
+_FILE_TOOLS_INSTEAD: Final = re.compile(
+    r"\n- You MUST avoid using search commands[^\n]*(?:\n    - execute\([^\n]*)*"
+)
+
+
+def _files_and_shell(request: ModelRequest[Any], runtime: Runtime | None) -> ModelRequest[Any]:
+    """The request of a Deep Agents graph on the harness's shell (``langgraph.bridges_outputs``)
+    that offers its file tools beside ``execute`` (:data:`SEES_STATE`): ``execute`` says what
+    each side sees and the route for each (:data:`FILES_AND_SHELL`), without Deep Agents' lines
+    that send a command's reading to the file tools; and Deep Agents' list of the routes its
+    shell cannot reach is followed by the folders it can (:data:`REACHABLE_TOO`). Said once (a
+    request read again is left as it is). Outside a run, or on any other shell, as it is."""
+    tool = next((t for t in request.tools if isinstance(t, BaseTool) and t.name == EXECUTE), None)
+    named = {getattr(t, "name", None) for t in request.tools}
+    if tool is None or runtime is None or not named & SEES_STATE or not bridges_outputs(runtime):
+        return request
+    system = request.system_message
+    content = _corrected(system.content) if system is not None else None
+    if system is not None and content is not system.content:
+        request = request.override(system_message=system.model_copy(update={"content": content}))
+    if FILES_AND_SHELL in tool.description:
+        return request
+    head, delivered, _ = tool.description.rpartition(DELIVERED)
+    said = _FILE_TOOLS_INSTEAD.sub("", head if delivered else tool.description).rstrip()
+    said = f"{said}\n\n{FILES_AND_SHELL} {DELIVERED}"
+    told = tool.model_copy(update={"description": said})
+    return request.override(tools=[told if t is tool else t for t in request.tools])
+
+
+def _corrected(content: Any) -> Any:
+    """``content`` (a text, or content blocks: each text block's) with :data:`REACHABLE_TOO`
+    after Deep Agents' list of the routes its shell cannot reach; ``content`` itself where it
+    has none, or says it already."""
+    if isinstance(content, str):
+        return _reachable_too(content)
+    blocks, changed = [], False
+    for block in content:
+        text = block.get("text") if isinstance(block, dict) else None
+        said = _reachable_too(text) if isinstance(text, str) else text
+        changed |= said is not text
+        blocks.append({**block, "text": said} if said is not text else block)
+    return blocks if changed else content
+
+
+def _reachable_too(text: str) -> str:
+    lines = text.split("\n")
+    if UNREACHABLE not in lines or REACHABLE_TOO in lines:
+        return text
+    end = lines.index(UNREACHABLE) + 1
+    while end < len(lines) and lines[end].startswith("- `"):
+        end += 1
+    return "\n".join([*lines[:end], REACHABLE_TOO, *lines[end:]])
 
 
 def _shell_has_skills(backend: Any) -> bool:
