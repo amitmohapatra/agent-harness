@@ -2534,8 +2534,10 @@ def _unlisted(text: str) -> str:
     listed = [line for line in lines[head + 1 : end] if line != SKILLS_UNREACHABLE]
     if len(listed) == end - head - 1:
         return text
-    # Deep Agents puts a blank line before its heading: it goes with a heading left with none
-    kept = [*lines[:head], UNREACHABLE, *listed] if listed else lines[: head - 1]
+    # a heading left with no route goes, and the blank line Deep Agents puts before it where
+    # there is one — never a line of text
+    blank = head > 0 and not lines[head - 1]
+    kept = [*lines[:head], UNREACHABLE, *listed] if listed else lines[: head - blank]
     return "\n".join([*kept, *lines[end:]])
 
 

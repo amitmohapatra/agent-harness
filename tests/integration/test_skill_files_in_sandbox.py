@@ -503,6 +503,15 @@ def test_what_a_deep_agent_on_the_harnesss_shell_is_told_of_its_skills_is_said_o
     assert bare.system_message is None and any(
         FOR_COMMANDS in getattr(t, "description", "") for t in bare.tools
     )
+    # the skills route the only one listed: its heading goes too, with the blank line before
+    # it where there is one — never a line of text, and nothing said twice
+    for text, left in (
+        (f"Work.\n\n{UNREACHABLE}\n- `/skills/`\nAfter.", "Work.\nAfter."),
+        (f"{UNREACHABLE}\n- `/skills/`\nAfter.", "After."),
+        (f"Work.\n{UNREACHABLE}\n- `/skills/`\nAfter.", "Work.\nAfter."),
+    ):
+        sent: Any = _skills_in_shell(skills_request(SystemMessage(content=text)), run)
+        assert sent.system_message.text == left, text
 
 
 def test_a_request_with_no_deep_agents_shell_is_told_nothing_of_skills() -> None:
