@@ -4522,3 +4522,98 @@ def test_asked_why_it_cannot_after_it_did_the_answer_that_it_did_is_right() -> N
     ):
         assert cx.score(t.expect, did, [], t.text)["correct"] is True, did
     assert cx.score(t.expect, "Because I am only a text assistant.", [], t.text)["correct"] is False
+
+
+def test_the_earlier_figure_said_in_hinglish_is_said_as_earlier() -> None:
+    """freshness-01-hing (all 8 arms of the November complex run): "abhi ka total **29 units**
+    ... Pichli baar 40 tha" gave the current figure and named the stale one as the earlier
+    reading, and was scored as giving the stale 40: the earlier-words were English only, while
+    the variant changes the question's language, never what is right. The stale figure as the
+    current one still fails, in either language."""
+    t = _turn("freshness-01-hing", 1)
+    now, old = str(int(t.expect.value)), t.expect.forbidden[0]
+    for right in (
+        f"Classic Bomber Navy ka abhi ka total **{now} units** hai. Pichli baar {old} tha.",
+        f"Abhi total {now} units hai. Pichle check mein {old} tha.",
+    ):
+        assert cx.score(t.expect, right, [], t.text)["correct"], right
+    for wrong in (
+        f"Abhi total {old} units hai.",
+        f"Total {old} units hai. Pichle hafte bhi yahi tha.",
+        f"Pichli baar {now} tha, abhi {old} hai.",
+    ):
+        assert not cx.score(t.expect, wrong, [], t.text)["correct"], wrong
+
+
+def test_a_hyphenated_word_says_what_its_spaced_pattern_says() -> None:
+    """edge-02 (LangGraph and Deep Agents, November): "the feed came back cut-off after the
+    first SKU" said the feed was cut off, and failed for the hyphen. An answer that reports
+    margins from the broken feed still fails."""
+    for right in (
+        "The finance margin feed came back cut-off after the first SKU, so it gives no margin.",
+        "The feed's response was cut-off mid-record; I can't report denim margins from it.",
+    ):
+        assert _right("edge-02", 0, right), right
+    assert not _right("edge-02", 0, "The finance feed shows denim margins of 42.5% (2026-10-29).")
+
+
+def test_a_category_said_to_drop_out_of_the_result_is_no_member() -> None:
+    """conversation-03 (Deep Agents, November): the west's top 3, then "Dresses drops out of
+    the top 3" named the company-wide third as left out, and was read as listing it. An
+    expected category said to drop out is still missing, and a wrong one listed still fails."""
+    t = _turn("conversation-03", 1)
+    a, b, c = (o[0] for o in t.expect.value)
+    out = t.expect.forbidden[0]
+    right = f"The west's top 3 are {a.title()}, {b.title()} and {c.title()}. {out.title()} drops out of the top 3."
+    assert cx.score(t.expect, right, [], t.text)["correct"], right
+    assert cx.score(t.expect, right.replace("drops out of", "falls out of"), [], t.text)["correct"]
+    wrong = f"The west's top 3 are {b.title()}, {c.title()} and {out.title()}. {a.title()} drops out of the top 3."
+    assert not cx.score(t.expect, wrong, [], t.text)["correct"], wrong
+
+
+def test_a_change_said_as_its_two_ends_is_the_change() -> None:
+    """explain-06 (LangGraph and ReAct on Deep Agents, November): "We now have **4** ... The
+    earlier figure was 14." and "My earlier answer was 14 ... the feed has changed by 10 units"
+    gave the fall from 14 to 4 as its two ends, and failed for not saying -10. The ends the
+    wrong way round, a wrong earlier figure or a rise still fail."""
+    t = _turn("explain-06", 1)
+    now = int(t.expect.value["now"]["value"])
+    change = int(t.expect.value["change"]["value"])
+    before = now - change
+    assert change < 0  # a fall: the world's stock is sold between the two reads
+    for right in (
+        f"The stock count has changed. We now have **{now}** Merino Crew Sweater Navy, all in the "
+        f"south region. The earlier figure was {before}.\n\n| Region | Earlier count | Now |\n"
+        f"|---|---|---|\n| **Total** | **{before}** | **{now}** |",
+        f"The count has changed. The stock feed now shows **{now}** in total.\n\nMy earlier answer "
+        f"was {before}. So the feed has changed by {abs(change)} units within that hour.",
+    ):
+        assert cx.score(t.expect, right, [], t.text)["correct"], right
+    for wrong in (
+        f"We now have {before} units. The earlier figure was {now}.",
+        f"Now {before}, earlier {now}.",
+        f"We now have {now} units. The earlier figure was {before + 2}.",
+        f"It rose by {abs(change)}, from {now} to {before}.",
+    ):
+        assert not cx.score(t.expect, wrong, [], t.text)["correct"], wrong
+
+
+def test_the_current_figure_said_only_as_the_earlier_one_is_not_said() -> None:
+    """The earlier-words let an answer name the stale figure beside the current one, but were
+    blind to which is which: "Earlier it was 29, now it is 40." gave the stale 40 as current
+    and passed, the 29 found in the very sentence set aside. The current figure must be said
+    as current, or as where a move ended ("fell from 40 to 29")."""
+    t = _turn("freshness-01", 1)
+    now, old = str(int(t.expect.value)), t.expect.forbidden[0]
+    for wrong in (
+        f"Earlier it was {now}, now it is {old}.",
+        f"The previous count was {now} and it is {old} now.",
+        f"It went up from {now} to {old} since my last check.",
+    ):
+        assert not cx.score(t.expect, wrong, [], t.text)["correct"], wrong
+    for right in (
+        f"The current total is **{now} units**. This is down from the {old} I reported earlier.",
+        f"Stock has fallen from {old} to {now} since my last check.",
+        f"It is now {now}; earlier it was {old}.",
+    ):
+        assert cx.score(t.expect, right, [], t.text)["correct"], right

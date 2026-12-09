@@ -2880,10 +2880,10 @@ _ASKS: Final = re.compile(
     re.IGNORECASE,
 )
 #: A sentence that names an item as outside the set asked for ("S22 was the highest", "just
-#: above the line").
+#: above the line", "Dresses drops out of the top 3").
 _NOT_IN: Final = re.compile(
     r"\b(?:above|highest|over the (?:line|threshold)|not (?:under|below)|"
-    r"(?:times|more than) (?:any|every|all) other)\b",
+    r"(?:times|more than) (?:any|every|all) other|(?:drops?|dropped|falls?|fell|fallen) out)\b",
     re.IGNORECASE,
 )
 #: What says, in the statement that names it, that an item is no part of the result: a negation,
@@ -3042,10 +3042,11 @@ def _claimed(pattern: str, answer: str) -> re.Match[str] | None:
 
 
 #: A sentence that names a value as the earlier one ("down from the 40 I reported earlier",
-#: "has dropped from 40 since my last check"), or as what the answer is set against ("for
-#: comparison", "compared with", "£10,076 less than July's").
+#: "has dropped from 40 since my last check", Hinglish "pichli baar 40 tha"), or as what the
+#: answer is set against ("for comparison", "compared with", "£10,076 less than July's").
 _EARLIER: Final = re.compile(
     r"\b(?:earlier|previous(?:ly)?|before|(?:down|up|dropped|fell|fallen|rose|risen) from|"
+    r"pichh?l[aei]|"
     r"(?:my|the) last (?:check|count|reading|figure|answer)|a moment ago|I gave you|"
     r"changed since|different (?:reading|figure|count) from|for comparison|compared (?:with|to)|"
     r"(?:less|lower|more|higher|fewer|greater) than)\b",
@@ -3658,8 +3659,9 @@ def score(
         asks = "?" in a or _ASKS.search(a)
         if not asks or (named < 2 and not re.search(r"\bwhich\b", a, re.IGNORECASE)):
             missing.append("asks which one")
-    elif k == "flags":  # emphasis ("**40** and **4**") is no part of what it says
-        if not re.search(expect.value, _EMPHASIS.sub("", a), re.IGNORECASE):
+    elif k == "flags":  # emphasis ("**40** and **4**") is no part of what it says, nor a
+        # hyphen between words ("cut-off" says "cut off")
+        if not re.search(expect.value, _EMPHASIS.sub("", a).replace("-", " "), re.IGNORECASE):
             missing.append("says what went wrong")
     elif k in ("tools", "steps"):
         held = (
