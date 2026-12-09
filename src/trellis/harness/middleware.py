@@ -57,6 +57,7 @@ import itertools
 import json
 import logging
 import operator
+import posixpath
 import re
 import sys
 import time
@@ -715,7 +716,8 @@ async def governed_call(
         raised.clear()
         reported.clear()
         try:
-            return await handler(request.override(tool_call={**call, "args": args}))
+            with _for_commands(runtime, request):
+                return await handler(request.override(tool_call={**call, "args": args}))
         except Exception as exc:
             raised.append(exc)
             raise
@@ -1310,6 +1312,7 @@ def _graph_results(
         str(p): text
         for p in held.get("files") or {}
         if str(p).startswith(prefix)
+        and posixpath.normpath(str(p)) == str(p)  # a path as it is: none that leaves it
         and (text := _state_file(held, str(p))) is not None
         and (runtime is None or _kept_copy(runtime, text) is None)
     }
@@ -1321,6 +1324,19 @@ def _graph_results(
     }
     tools = {p: calls[p[len(prefix) :]] for p in files if p[len(prefix) :] in calls}
     return files, tools
+
+
+@contextlib.contextmanager
+def _for_commands(runtime: Runtime, request: ToolCallRequest) -> Iterator[None]:
+    """While Deep Agents' ``execute`` runs, the results Deep Agents saved in the graph's state
+    (:func:`_graph_results`) are results of the run's (``query.graph_results``), so the shell
+    is given each at the path its stub names (``SandboxSource.with_results``), as the run's
+    own are: a command reads the file the model was told of. Any other call as it is."""
+    if request.tool_call["name"] != EXECUTE:
+        yield
+        return
+    with query.graph_results(*_graph_results(request.state, runtime)):
+        yield
 
 
 def _saved(state: Any) -> bool:
@@ -2183,9 +2199,24 @@ def _stubs_tabled(runtime: Runtime, request: ModelRequest[Any]) -> ModelRequest[
             (runtime.run_id, path, table),
             lambda path=path, text=text, table=table: results.table_said(path, text, table),
         )
+        coded = _coded(copies.get(path, path), text, m.content)
         if said not in m.content:
-            messages[n] = m.model_copy(update={"content": results.stub_tabled(m.content, said)})
+            messages[n] = m.model_copy(
+                update={"content": results.stub_tabled(m.content, said, coded)}
+            )
     return request.override(messages=messages)
+
+
+def _coded(path: str, text: str, stub: str) -> str | None:
+    """What a saved result's ``stub`` says of the file for a run with a shell, as the
+    harness's own stubs say it (``results.CODE``: ``path`` there too, :func:`_for_commands`);
+    ``None`` for a run without one, a document's text (none of it a table to run code over),
+    or a stub that says it already."""
+    tool = results.coding_tool()
+    if tool is None or query.document(text) not in (None, query.MARKUP):
+        return None
+    said = results.CODE.format(path=path, tool=tool)
+    return None if said in stub else said
 
 
 #: The harness's tools of a graph built without the harness's middleware (:func:`_harness`), as
