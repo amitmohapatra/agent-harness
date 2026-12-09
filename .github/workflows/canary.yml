@@ -30,33 +30,19 @@ jobs:
       - uses: actions/checkout@v4
         with:
           path: agent-harness
-      - uses: actions/checkout@v4
-        with:
-          repository: amitmohapatra/agent-contracts
-          path: agent-contracts
-      - uses: actions/checkout@v4
-        with:
-          repository: amitmohapatra/bifrost-sdk
-          path: bifrost-sdk
-      - uses: actions/checkout@v4
-        with:
-          repository: amitmohapatra/agent-memory-service
-          path: agent-memory-service
-      - uses: actions/checkout@v4
-        with:
-          repository: amitmohapatra/agent-runs
-          path: agent-runs
-      - uses: astral-sh/setup-uv@v6
+      # what the ci workflow's tests jobs start from (the siblings, the venv with every extra,
+      # Kimi Code, and Claude Code's sandbox ready): make test runs the same tests here
+      - uses: ./agent-harness/.github/actions/setup
         with:
           python-version: ${{ matrix.python-version }}
+          kimi: "true"
       - name: Install, then the latest frameworks over the lock
-        # one resolution of the harness with every extra and the latest frameworks (the
-        # overrides lift its own caps on them), so each package is one the others accept, as a
-        # fresh install would have it; then checked. Upgrading the frameworks alone left
+        # over the setup's `uv sync --all-extras`, one resolution of the harness with every
+        # extra and the latest frameworks (the overrides lift its own caps on them), so each
+        # package is one the others accept, as a fresh install would have it; then checked. Upgrading the frameworks alone left
         # packages of the harness's own extras behind (opentelemetry-sdk on an older
         # opentelemetry-api) and the tests failed to import.
         run: |
-          uv sync --all-extras
           mkdir -p build
           printf '%s\n' langgraph langchain langchain-core langchain-openai deepagents \
             openai-agents claude-agent-sdk agent-client-protocol 'a2a-sdk[http-server]' \
