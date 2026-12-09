@@ -60,45 +60,7 @@ because `asyncio`'s `Process.wait()` there returns only once the pipes are close
 call now ends once the shell has exited, as on Python 3.13. The process the shell started
 still runs to its end there, as before.
 
-### Fixed: a host service that is not root holds its maker, so what a dead process left is reaped
-
-A `HostSandbox` with a root helper (`helper=("sudo", "-n")`) made the folders above its root
-that were not there (`/var/lib/trellis` for the default `/var/lib/trellis/workspaces`) as
-root's alone (0700): the service, as its own uid, could not reach its maker's file under the
-root, held none (said in the log), and so no workspace it made was ever proven orphaned. The
-layer now makes each folder above the root that is not there 0711, as the root is; a folder
-that was there keeps its mode. So on a host an older build set up, run `chmod 711` once on
-each folder above the root that build made (for the default root, `/var/lib/trellis`), then
-restart the service: a process that held no maker keeps none for its life, and holds one once
-restarted (the layer sets the root and its `.makers` folder to 0711 itself each time a
-process takes its maker).
-
-### Changed: the shell the harness gives an agent runs through its isolation layer, or the agent is refused
-
-The shell an agent with none of its own gets by default (`ReAct`'s and a Deep Agent's
-`execute`, `sandbox_exec`, the one in `h.harness_tools()`) ran in a plain folder of the run's
-on this machine, as the service's own user: it read what the service can read, with its
-environment and network. Under `TRELLIS_HOST_EXECUTION=allow` (the default) it now runs through
-this machine's isolation layer (`HostSandbox`, the one `host.install` gives, else one with
-every default): each command in namespaces of its own, as an unprivileged uid of the run's, in
-a 0700 workspace, the service's working folder and home, `/root` and `/home` hidden, every other
-filesystem read-only, limits per command, an environment with no secret, no network unless the
-deployment opens it ([sandbox.md](docs/sandbox.md#a-shell-by-default),
-[ADR 0010](docs/adr/0010-host-shell-isolated-or-refused.md)).
-
-Before the first agent is given it, the layer runs one trial command the way commands run, as a
-uid no run gets, once per process (`HostSandbox.cannot_isolate`): it says it can isolate only
-once a command really ran so. **Where this machine cannot isolate a command** — not Linux
-(macOS, Windows), not root and no helper, root without `SYS_ADMIN`, a trial that failed — an
-agent that would get the harness's shell is refused at `h.wrap`, as is `h.harness_tools()`
-(`sandbox.NOT_ISOLATED`), naming why and the fixes: run the service as root (a container with
-`SYS_ADMIN`) or install a layer with a root helper; give the agent a `sandbox()`;
-`without=["code"]`; or `TRELLIS_HOST_EXECUTION=deny`. Nothing falls back to the plain folder. A
-Deep Agent refused is left as it was. Claude Code's and Kimi Code's own shells, an agent that
-brings its own, and a sandbox given as the default are not affected. CI runs the examples as
-root.
-
-### Added: a run's workspace has a disk budget; what a dead process left on the host is removed
+### Added: a run's workspace has a disk budget
 
 **Disk budget.** A run's commands were bounded file by file (`file_mib`), not together: one
 run could fill the service's disk for every tenant. The isolation layer now holds each run to
@@ -111,16 +73,6 @@ none is refused before it runs. A workspace `du` could not measure is never take
 its budget (said in the log); the harness's own commands are not measured. One command can still
 go past it while it runs: give the workspaces' root a volume of its own of a fixed size
 ([sandbox.md](docs/sandbox.md#the-shared-sandbox-one-per-tenant-isolated-per-run)).
-
-**Orphaned workspaces.** A run kept in the process's own memory (no `RUNS_URL`) is known to no
-store once that process dies, so the reaper never removed its workspace on the host. Each
-service process now holds a file under the root locked for its life (`flock`), and each
-workspace names the process that made or last found it. The reaper removes a workspace whose run
-no store knows only once that lock is free — the process proven dead — killing what its uid
-still runs and freeing its uid; never while the process lives, and never where nothing proves it
-(no maker named, its file gone, no `flock`). A process's first reap goes over every tenant's
-workspaces. The workspaces' root must be node-local: a lock proves nothing across machines. A
-trial command stopped for its time no longer leaves its folder.
 
 ### Changed: Claude Code's and Kimi Code's file tools read the run's folders only
 

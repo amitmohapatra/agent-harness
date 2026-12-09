@@ -136,9 +136,8 @@ first; then the day, the memory context and steered messages are added) and, on 
 `model_provider` for the names you leave to the default provider (above). Its hooks are
 `Runner.run`'s `hooks=`, which call yours.
 
-By default the agent is given a shell: a command in a workspace of the run's own on this
-machine, through its isolation layer (refused at `h.wrap` where it cannot isolate), made at its
-first call
+By default the agent is given a shell: a command in a working folder of the run's own on this
+machine (with no isolation, as Claude Code's shell runs), made at its first call
 ([sandbox.md](../sandbox.md#a-shell-by-default)) — not when it brings code of its own (a
 `SandboxAgent`, a run config's sandbox, a code interpreter or shell tool), nor
 `without=["code"]`. Where the run's model takes the SDK's hosted tools (an OpenAI model on the

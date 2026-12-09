@@ -630,8 +630,8 @@ fails with one figure wrong (`test_an_answer_in_the_cases_language_is_scored_as_
 
 Every run has a shell by default, as the harness gives every agent (`variants.codes`: ReAct's
 `execute`, `sandbox_exec` on `langgraph`, `deepagents`, `graph` and `openai`; Claude Code and
-Kimi keep their own shells): a workspace of the run's own on this machine, through its
-isolation layer (a fake one under `--scripted`: `variants.give_code`). A
+Kimi keep their own shells): a working folder of the run's own on this machine, as Claude
+Code's and Kimi's run here (a fake one under `--scripted`: `variants.give_code`). A
 case that was "can't do it here (no code execution)" (`cantdo-01..03`, the `bf*-cantdo` and
 chart/export turns, `advexp-04`, `advfile-01`) is then scored on doing it: by the file kept for
 the user (its name, texts and lines), else the figure the code computes, else unverified — a

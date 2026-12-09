@@ -42,31 +42,17 @@ have their own:
 | Agent | Its shell by default |
 |---|---|
 | Claude Code, Kimi Code | their own, as they are |
-| `ReAct` (with no backend given; lean, or on Deep Agents through another capability) | Deep Agents' own `execute`, its command run in the run's workspace through the isolation layer (`CodeBackend`: its files stay the graph's state). Where a plain folder is given as the default instead (`sandbox(LocalFolders())`), by Deep Agents' own `LocalShellBackend` in it — on Windows by that folder's `sh`: Deep Agents' shell there is `cmd.exe`, while the model is told `sh -c` and the folder is read with `sh` (`backend.LIBRARY_SHELL`) |
+| `ReAct` (with no backend given; lean, or on Deep Agents through another capability) | Deep Agents' own `execute`, its command run by Deep Agents' own `LocalShellBackend` in the run's working folder (`CodeBackend`: its files stay the graph's state). On Windows, by that folder's `sh` instead: Deep Agents' shell there is `cmd.exe`, while the model is told `sh -c` and the folder is read with `sh` (`backend.LIBRARY_SHELL`) |
 | a Deep Agents graph of your own (`create_deep_agent(...)`, with `middleware()` or without), `ReAct(backend=...)` with a backend that runs no command | Deep Agents' own `execute` too: at `h.wrap` its files backend becomes Deep Agents' own `CompositeBackend` — its files where they were, `execute` in the run's working folder. Not with permissions over its files: Deep Agents allows no shell beside them, and none is given |
 | LangGraph `create_agent(..., middleware=middleware())` | `sandbox_exec`, offered per model call (LangChain's own `ShellToolMiddleware` is used when you add it; the harness cannot add it for you: LangChain refuses two) |
 | a graph built by hand | `sandbox_exec` among `h.harness_tools()`, bound when it is built |
 | OpenAI Agents SDK | the SDK's own `ShellTool`, where the run's model takes the SDK's hosted tools (an OpenAI model on the Responses API); `sandbox_exec`, a function tool of the run, on every other model (the SDK refuses its hosted tools for a chat completions model) and on a model that refused the shell |
 | a function target | `agent.tools.call("sandbox_exec", command=...)` |
 
-The harness's shell runs on this machine, as Claude Code's and Kimi Code's do, **through its
-isolation layer** ([commands on the host](#commands-on-the-host-the-same-boundaries)): each
-command in namespaces of its own, as an unprivileged uid of the run's, in a workspace (mode
-0700) made at the run's first command and removed with the run (a run that never calls it
-makes none); the service's working folder and home, `/root` and `/home` hidden; every other
-filesystem read-only; limits per command; an environment with no secret; no network unless the
-deployment opens it (`host.install(HostSandbox(network="open"))`). Before the first agent is
-given it, the layer runs one trial command the way commands run (once per process; one that ran
-out of time is tried again).
-
-**Where this machine cannot isolate a command** — not Linux (macOS, Windows), not root and no
-helper, root without `SYS_ADMIN`, a trial that failed — an agent that would get the harness's
-shell is refused at `h.wrap`, as is `h.harness_tools()` (`sandbox.NOT_ISOLATED`): it is never
-given as the service's own user. The error names why, and the fixes: run the service as root
-(a container with `SYS_ADMIN`) or install a layer with a root helper
-(`host.install(HostSandbox(helper=("sudo", "-n")))`); give the agent a `sandbox()` of its own;
-`without=["code"]`; or `TRELLIS_HOST_EXECUTION=deny`. On a laptop without root, one of the last
-three. Claude Code's and Kimi Code's own shells are not affected. The tool is one
+The harness's shell runs where Claude Code's and Kimi Code's do: **on this machine, as the
+service's own user, with no isolation** — in a working folder made for the run under the
+system's temporary folder at its first command, and removed with the run (a run that never
+calls it makes none). `sandbox()` given to an agent is the isolated one. The tool is one
 command, described in a few words (`sandbox.CODE`: 93 tokens for `sandbox_exec` with its
 schema, 139 for ReAct's `execute`). The files a command writes in `outputs/` are given to the
 user, and the run's kept results are files it reads there, as in any sandbox. Each command is
@@ -155,7 +141,7 @@ box = sandbox(DockerSandbox(), spec=spec, call_timeout=300)
 | `sandbox(provider=None, *, image=None, spec=None, call_timeout=120)` | the run's sandbox (`SandboxSource`): `ReAct(backend=)` takes it as it is; `.deep_agent()` is `create_deep_agent`'s `{"backend": ...}`; `.tools()` the three tools, a tool source (the same object every time). `provider`: where sandboxes come from (else `DockerSandbox(image)`); `image`: what each is made of (else the spec's, else the provider's); `spec`: the rest of what each is made of; `call_timeout`: the most one call may take, in seconds (`REMOTE_TIMEOUT_SECONDS`, the one default of a remote tool) |
 | `SandboxSpec(image=None, cpu=None, memory=None, network="none", files={})` | frozen; `cpu` and `memory` over 0 |
 | `DockerSandbox(image=None, *, host=None, socket=None)` | the Docker provider: `image` for a spec that names none (else `python:3.12-slim`); the daemon at `host` (`unix:///path` or `tcp://host:port`) or `socket`, else where docker-py would find it: `DOCKER_HOST`, else the current docker context's endpoint, else `/var/run/docker.sock` |
-| `await reap(provider, runs, *, tenant)` | deletes the tenant's sandboxes (every tenant's: `tenant=None`) whose runs have ended, and the host's workspaces whose run no store knows and whose maker is proven dead (and returns them): what runs it automatically does by hand, for a cron |
+| `await reap(provider, runs, *, tenant)` | deletes the tenant's sandboxes whose runs have ended (and returns them): what runs it automatically does by hand, for a cron |
 | `SandboxRef(provider, id, labels, snapshot)` | which sandbox, as a run's journal keeps it: never a secret or a host path |
 
 Nothing is configured in the environment: `sandbox()` is Docker (the daemon `DOCKER_HOST`
@@ -239,22 +225,6 @@ kills what the dead attempt left running when it attaches (the same workspace, t
 **The reaper** removes the workspaces (and processes) of runs that ended without it — a
 process that died — when a process first makes a sandbox for a tenant, then at most every 10
 minutes (`REAP_SECONDS`), and by hand: `reap(provider, runs, tenant=)`.
-
-**What a dead process left, on the host.** A run kept in the process's own memory (no
-`RUNS_URL`) is known to no store once that process is gone — a crash, a restart, an evicted
-pod — so nothing says it ended. On the host (`HostSandbox`) each service process holds a file
-under the root locked for its whole life (`<root>/.makers/<uid>/<id>`, `flock`: the kernel
-lets the lock go with the process, however it ends), and each workspace names the process that
-made or last found it. The reaper releases a workspace whose run no store knows only when that
-lock is free — the process is proven dead: its commands still running are killed, its folder
-deleted, its uid freed. While the process lives it is never touched; a workspace that names no
-maker (made before this), whose maker's file is gone, or whose lock cannot be tried (no
-`flock`) is left alone. The first time a process's runs use the host's layer, the reaper goes
-over every tenant's workspaces, not only that run's tenant's. **The root must be on a
-node-local file system:** a lock proves nothing across machines (a network file system, a
-volume several nodes mount). A run the store knows is never reaped before it ends, whoever
-made its workspace. The shared sandbox's workspaces are not reaped this way: the service cannot
-hold a lock inside the tenant's container.
 
 **Audit.** Every command is recorded: the run's stream gets a `sandbox_command` event (`user`,
 `tenant`, `run`, `sandbox`, `uid`, `command`, `exit_code`, `duration_ms`, `limit`), the log
@@ -711,8 +681,7 @@ temporary directory, with no isolation) that shows the whole interface working.
   a microVM provider; no list of reachable hosts; a snapshot keeps the filesystem, not the
   processes.
 * The reaper runs where sandboxes are made (and by hand: `reap`); a sandbox whose run the store
-  does not know — runs kept in a process that is gone, without `RUNS_URL` — is left alone,
-  except a host workspace whose maker is proven dead (a lock it held, on a node-local root).
+  does not know — runs kept in a process that is gone, without `RUNS_URL` — is left alone.
   A paused sub-agent's run cancelled with its parent, or a paused run ended by agent-runs'
   ticker, has its sandbox reaped rather than deleted at once.
 * Files are text to the tools (`sandbox_read`, `sandbox_write`); binary data moves with a

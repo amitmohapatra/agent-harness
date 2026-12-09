@@ -4,11 +4,6 @@ administrator's switch that turns off every shell outside a sandbox (``trellis.h
 * The harness's own commands on this machine go through its isolation layer: ``sandbox()``
   with no provider is Docker when its daemon answers, else ``HostSandbox`` when it can isolate,
   else no shell, each command refused with the reason (said once).
-* The shell the harness gives an agent by itself is the isolation layer's: where this machine
-  cannot isolate a command, an agent that would get it is refused at ``h.wrap`` (as is
-  ``harness_tools()``), naming why and the fixes, and left as it was; one that would not
-  (``without=["code"]``, ``deny``, Claude Code's and Kimi Code's own shells, a Deep Agent the
-  framework allows none, a sandbox given as the default) is not.
 * The frameworks' own shells (Claude Code's, Kimi Code's, an OpenAI local shell or Unix-local
   sandbox, LangChain's host shell) run as they do; a team's own Claude ``SandboxSettings`` is
   honoured as given.
@@ -28,7 +23,6 @@ import socket
 import threading
 from collections.abc import Iterator
 from pathlib import Path
-from types import SimpleNamespace
 from typing import Any
 
 import pytest
@@ -110,125 +104,6 @@ async def test_a_teams_own_claude_sandbox_is_honoured_as_given(tmp_path: Path) -
     assert "--settings" not in argv or "sandbox" not in json.loads(
         argv[argv.index("--settings") + 1]
     )
-
-
-# ------------------------------------------------------- where this machine cannot isolate
-@pytest.fixture
-def cannot(monkeypatch: pytest.MonkeyPatch) -> None:
-    """A machine that cannot isolate a command (here: the layer says so), the harness's own
-    shell made again (``tests/conftest.py`` gives none)."""
-    monkeypatch.setattr(sandbox_module, "_DEFAULT", {})
-    monkeypatch.setattr(HostSandbox, "cannot_isolate", lambda self: "no root here")
-
-
-async def test_where_it_cannot_isolate_an_agent_given_the_harnesss_shell_is_refused(
-    cannot: None,
-) -> None:
-    """Never a shell as the service's own user: ``ReAct``, a function and a graph built by hand
-    (``harness_tools()``) are refused at the start, naming why and each fix."""
-
-    async def work(input: str, agent: Any) -> str:
-        return "ran"
-
-    h = Harness(config=Settings(), memory=False)
-    fixes = (
-        r"Run the service as root \(a container with SYS_ADMIN\).*helper=\(\"sudo\", \"-n\"\).*"
-        r"sandbox\(\) of its own.*without=\[\"code\"\].*TRELLIS_HOST_EXECUTION=deny"
-    )
-    for target, name in ((ReAct("s", ScriptedChatModel(turns=["hi"])), "r"), (work, "fn")):
-        with pytest.raises(ConfigurationError, match=fixes) as refused:
-            h.wrap(target, id=name)
-        said = str(refused.value)
-        assert said.startswith(f"agent {name!r} would get the harness's own shell")
-        assert "cannot be isolated here: no root here" in said and name not in h.agents
-    with pytest.raises(ConfigurationError, match=r"a graph given the harness's tools.*no root"):
-        await h.harness_tools()
-
-
-async def test_where_it_cannot_isolate_an_agent_without_the_harnesss_shell_runs(
-    cannot: None, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    """Refused only where the harness's own shell would be given: not ``without=["code"]``,
-    not under ``deny``, not Claude Code's or Kimi Code's own shell, not a Deep Agent its
-    framework allows none (permissions over its files), not a sandbox given as the default."""
-    from deepagents import create_deep_agent
-    from deepagents.backends import FilesystemBackend
-    from deepagents.middleware.permissions import FilesystemPermission
-
-    h = Harness(config=Settings(), memory=False)
-    model = ScriptedChatModel(turns=["hi"])
-    done = await h.wrap(ReAct("s", model), id="off", without=["code"]).run("hi", user="ada")
-    assert done.status is RunStatus.SUCCESS and done.answer == "hi", done.error
-    deny().wrap(ReAct("s", ScriptedChatModel(turns=[])), id="denied")
-    h.wrap(claude(tmp_path), id="claude")
-    h.wrap(kimi(), id="kimi")
-    rule = FilesystemPermission(operations=["write"], paths=["/reference/**"], mode="deny")
-    disk = FilesystemBackend(root_dir=tmp_path, virtual_mode=True)
-    ruled = create_deep_agent(
-        model=ScriptedChatModel(turns=[]), tools=[], backend=disk, permissions=[rule]
-    )
-    assert h.wrap(ruled, id="deep-rules").code is None
-    given = sandbox(FakeSandboxes())
-    monkeypatch.setitem(sandbox_module._DEFAULT, "default", given)
-    assert h.wrap(ReAct("s", ScriptedChatModel(turns=[])), id="given").code is given
-
-
-def test_a_deep_agent_refused_is_left_as_it_was(cannot: None) -> None:
-    """The refusal comes before the harness turns its framework's own shell on: its
-    ``execute`` keeps its description and its backend, and the same graph wraps once the
-    shell is off."""
-    from deepagents import create_deep_agent
-
-    from trellis.harness.adapters.langgraph import _idle_owner, graph_tools
-
-    built = create_deep_agent(model=ScriptedChatModel(turns=[]), tools=[])
-    owners = [o for t in graph_tools(built) if (o := _idle_owner(t)) is not None]
-    before = [(t.name, t.description) for t in graph_tools(built)]
-    backends = [o.backend for o in owners]
-    h = Harness(config=Settings(), memory=False)
-    with pytest.raises(ConfigurationError, match="would get the harness's own shell"):
-        h.wrap(built, id="deep")
-    assert [(t.name, t.description) for t in graph_tools(built)] == before
-    assert [o.backend for o in owners] == backends and owners
-    assert h.wrap(built, id="deep", without=["code"]).code is None
-
-
-def test_off_linux_the_refusal_offers_no_root_and_the_agent_is_built_as_ever(
-    cannot: None, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    """On macOS or Windows (with Git for Windows' ``sh``) the isolation layer cannot run: a
-    ``ReAct`` is built and the default made as anywhere, and the refusal offers no root."""
-    monkeypatch.setattr(sandbox_module, "sys", SimpleNamespace(platform="darwin"))
-    react = ReAct("s", ScriptedChatModel(turns=[]))
-    assert isinstance(sandbox_module.default_sandbox(), sandbox_module.SandboxSource)
-    with pytest.raises(ConfigurationError, match="no root here") as refused:
-        Harness(config=Settings(), memory=False).wrap(react, id="mac")
-    assert "as root" not in str(refused.value) and "without=" in str(refused.value)
-
-
-def test_an_installed_layer_is_the_harnesss_own_shell_from_then_on(
-    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
-) -> None:
-    """``host.install`` makes its layer the one the harness gives agents by itself: the default
-    made before it is made again; one a test gave (or none) is kept."""
-    from trellis.harness import host
-    from trellis.harness.sandbox.isolation import host_layer
-
-    monkeypatch.setattr(HostSandbox, "cannot_isolate", lambda self: None)
-    monkeypatch.setattr(sandbox_module, "_DEFAULT", {})
-    first = sandbox_module.default_sandbox()
-    assert first is not None and first.provider is host_layer()
-    layer = HostSandbox(str(tmp_path / "workspaces"))
-    before = host.install(layer)
-    try:
-        now = sandbox_module.default_sandbox()
-        assert now is not None and now is not first and now.provider is layer
-        given = sandbox(FakeSandboxes())
-        monkeypatch.setitem(sandbox_module._DEFAULT, "default", given)
-        host.install(layer)
-        assert sandbox_module.default_sandbox() is given  # a test's own: kept
-    finally:
-        host.install(before)
 
 
 # --------------------------------------------------------------------------- sandbox()

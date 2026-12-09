@@ -40,14 +40,11 @@ The provider is the one given (``sandbox(provider)``), else Docker (:class:`Dock
 **A shell by default**: an agent the harness wraps gets one with nothing to write
 (:func:`code_for`, at ``h.wrap``), as Claude Code and Kimi Code have their own — ``ReAct`` as
 Deep Agents' ``execute`` on its backend (``backend.CodeBackend``), every other agent as
-``sandbox_exec`` (:data:`CODE`: one tool, a few words) — in a workspace of the run's own on
-this machine, through its isolation layer (:func:`default_sandbox`: ``isolation.HostSandbox``,
-the one ``host.install`` gave, else one with every default). The workspace is made at the run's
-first command, as any sandbox. Where this machine cannot isolate a command (no Linux, not
-root and no helper, a trial command that failed: ``HostSandbox.cannot_isolate``), an agent that
-would get it is refused at ``h.wrap`` (:data:`NOT_ISOLATED`), never given a shell as the
-service's own user. None is given ``without=["code"]`` (the agent's own switch), where the
-deployment says ``TRELLIS_HOST_EXECUTION=deny``, or to an
+``sandbox_exec`` (:data:`CODE`: one tool, a few words) — in a working folder of the run's own on
+this machine, with no isolation (:func:`default_sandbox`: ``local.LocalFolders``; ``sandbox()``
+given to the agent is the isolated one). The folder is made at the run's first command, as any
+sandbox. None is given ``without=["code"]`` (the agent's own switch), where the deployment
+says ``TRELLIS_HOST_EXECUTION=deny``, or to an
 agent that brings its own (``Adapter.code``: Claude Code's and Kimi Code's shells, Deep Agents'
 or LangChain's or OpenAI's own shell, a sandbox backend, ``sandbox()`` among its tools).
 """
@@ -65,7 +62,6 @@ import re
 import shlex
 import shutil
 import socket
-import sys
 import time
 import uuid
 import weakref
@@ -106,7 +102,6 @@ from trellis.harness.sandbox.isolation import (
     isolated_run,
     layer_of,
     name_of,
-    use_host,
 )
 from trellis.harness.sandbox.shared import SharedDockerSandbox
 from trellis.harness.tools import query
@@ -465,18 +460,16 @@ class SandboxSource:
 
     async def _reaping(self, provider: SandboxProvider, runtime: Runtime) -> None:
         """At most every :data:`REAP_SECONDS` per tenant, in the background: the tenant's
-        sandboxes whose runs ended without deleting them, deleted — every tenant's the first
-        time a host layer reaps in this process (``HostSandbox.first_sweep``)."""
+        sandboxes whose runs ended without deleting them, deleted."""
         tenant, now = runtime.tenant, time.monotonic()
-        every = isinstance(provider, HostSandbox) and provider.first_sweep()
         last = self._reaped.get(tenant)
-        if not every and last is not None and now - last < REAP_SECONDS:
+        if last is not None and now - last < REAP_SECONDS:
             return
         self._reaped[tenant] = now
         harness = runtime.agent.harness
 
         async def work() -> None:
-            await reap(provider, harness.runs, tenant=None if every else tenant)
+            await reap(provider, harness.runs, tenant=tenant)
 
         await harness.writes.submit("sandbox.reap", work, events=runtime.events)
 
@@ -661,62 +654,22 @@ NO_POSIX_SHELL: Final = (
 
 def default_sandbox() -> SandboxSource | None:
     """The sandbox the harness gives an agent by itself (:func:`code_for`), one per process: a
-    workspace of the run's own on this machine, through its isolation layer (the host's:
-    ``isolation.host_layer``) — each command in namespaces of its own, as an unprivileged uid
-    of the run's, the service's paths hidden, no network unless the layer opens it. An agent
-    is given it only where the layer can isolate here (:func:`_isolating`). Where there is no
-    POSIX ``sh`` (Windows, unless Git for Windows' is on ``PATH``), no shell is given, said
-    once (:data:`NO_POSIX_SHELL`), rather than one whose every command fails."""
+    working folder of the run's own on this machine, with no isolation
+    (``local.LocalFolders``) — as Claude Code's and Kimi Code's own shells run. The harness
+    reads that folder with POSIX ``sh`` commands (what it holds, what the user gets of it,
+    before and after each of the model's commands, ``ReAct``'s ``execute`` too) and runs
+    ``sandbox_exec`` there: where there is no ``sh`` (Windows, unless Git for Windows' is on
+    ``PATH``), no shell is given, said once (:data:`NO_POSIX_SHELL`), rather than one whose
+    every command fails."""
     if "default" not in _DEFAULT:
-        from trellis.harness.sandbox.local import SHELL  # noqa: PLC0415
+        from trellis.harness.sandbox.local import SHELL, LocalFolders  # noqa: PLC0415
 
         if shutil.which(SHELL) is None:
             log.warning(NO_POSIX_SHELL)
             _DEFAULT["default"] = None
         else:
-            _DEFAULT["default"] = sandbox(host_layer())
+            _DEFAULT["default"] = sandbox(LocalFolders())
     return _DEFAULT["default"]
-
-
-def use_layer(layer: HostSandbox | None) -> None:
-    """Make ``layer`` this machine's isolation layer (``isolation.use_host``; ``None``: the
-    default one) — the deployment's (``host.install``) — and :func:`default_sandbox`'s: the
-    next one is made on it when the one held was the host's layer; one a test gave (or none)
-    is kept."""
-    use_host(layer)
-    held = _DEFAULT.get("default")
-    if held is not None and isinstance(held.provider, HostSandbox):
-        del _DEFAULT["default"]
-
-
-#: What an agent that would get the harness's own shell is refused with at ``h.wrap`` where
-#: this machine cannot isolate a command (:func:`_isolating`): never a shell as the service's
-#: own user. ``{fixes}``: :data:`ROOT_FIX` too on Linux.
-NOT_ISOLATED: Final = (
-    "{who} would get the harness's own shell (sandbox_exec, ReAct's execute), and commands on "
-    "this machine cannot be isolated here: {why}. The harness never runs them as the service's "
-    "own user. {fixes}give the agent a sandbox() of its own (a Docker daemon, another "
-    'provider); turn its shell off (without=["code"]); or switch commands on this machine '
-    "off (TRELLIS_HOST_EXECUTION=deny)"
-)
-#: The fix only Linux has (:data:`NOT_ISOLATED`).
-ROOT_FIX: Final = (
-    "Run the service as root (a container with SYS_ADMIN), or install a layer with a root "
-    'helper (trellis.harness.host.install(HostSandbox(helper=("sudo", "-n")))); '
-)
-
-
-def _isolating(source: SandboxSource, who: str) -> None:
-    """Refuse (:data:`NOT_ISOLATED`) ``who`` the harness's own shell on ``source`` when it is
-    this machine's isolation layer and that layer cannot isolate here; any other provider (a
-    ``sandbox()`` given as the default) is as it is given."""
-    layer = source.provider
-    if not isinstance(layer, HostSandbox):
-        return
-    why = layer.cannot_isolate()
-    if why is not None:
-        fixes = ROOT_FIX if sys.platform.startswith("linux") else ""
-        raise ConfigurationError(NOT_ISOLATED.format(who=who, why=why, fixes=fixes))
 
 
 def code_for(agent: Agent) -> tuple[SandboxSource | None, list[SandboxTools]]:
@@ -729,27 +682,18 @@ def code_for(agent: Agent) -> tuple[SandboxSource | None, list[SandboxTools]]:
     (:meth:`SandboxSource.code`). Neither ``without=["code"]``, where the deployment says
     ``deny`` (:func:`_given`), for an agent that brings its own (``Adapter.code`` says
     ``"own"``; a ``sandbox()`` among its tools), nor for one the framework's own rule gives no
-    shell (``give_shell`` says ``False``). Where this machine cannot isolate the agent's
-    commands, an agent that would get one is refused (:func:`_isolating`), before its
-    framework's shell is turned on."""
+    shell (``give_shell`` says ``False``)."""
     if "code" in agent.without or agent.codes == "own" or _source(agent) is not None:
         return None, []
     source = _given(agent.harness.settings.host_execution)
     if source is None:
         return None, []
-    who = f"agent {agent.id!r}"
-
-    def shell() -> Any:
-        _isolating(source, who)
-        return default_files()
-
     if agent.codes == "none":
-        turned_on = agent.adapter.give_shell(agent.target, shell, DELIVERED)
+        turned_on = agent.adapter.give_shell(agent.target, default_files, DELIVERED)
         if turned_on is False:
             return None, []
         if turned_on:
             agent.codes = "default"
-    _isolating(source, who)
     return source, [source.code()] if agent.codes == "none" else []
 
 
@@ -769,13 +713,9 @@ def offered(runtime: Runtime, specs: list[ToolSpec]) -> list[ToolSpec]:
 
 def given_code(host_execution: str) -> list[Tool]:
     """The shell for a graph built by hand (``Harness.harness_tools``): the one
-    :func:`default_sandbox` gives, unless the deployment says ``deny`` — refused where this
-    machine cannot isolate it (:func:`_isolating`)."""
+    :func:`default_sandbox` gives, unless the deployment says ``deny``."""
     source = _given(host_execution)
-    if source is None:
-        return []
-    _isolating(source, "a graph given the harness's tools (harness_tools)")
-    return [source._code]
+    return [source._code] if source is not None else []
 
 
 def code_of(runtime: Runtime | None) -> SandboxSource | None:
@@ -1171,30 +1111,19 @@ async def ended(
     log.info("the sandbox %s of run %s was deleted", ref.id, run_id)
 
 
-async def reap(
-    provider: SandboxProvider, runs: RunStore, *, tenant: str | None
-) -> list[SandboxRef]:
-    """Delete ``tenant``'s sandboxes (every tenant's: ``None``) whose runs have ended — what a
-    run left when its process died before deleting its own — and return them. A sandbox whose
-    run the store does not know (kept in a process that is gone, without ``RUNS_URL``) is
-    deleted only where the provider proves the process that made it dead (a host workspace:
-    ``HostSandbox.orphaned``); else it is left alone: no store says it ended."""
+async def reap(provider: SandboxProvider, runs: RunStore, *, tenant: str) -> list[SandboxRef]:
+    """Delete ``tenant``'s sandboxes whose runs have ended — what a run left when its process
+    died before deleting its own — and return them. A sandbox whose run the store does not
+    know (kept in a process that is gone, without ``RUNS_URL``) is left alone: no store says
+    it ended."""
     deleted: list[SandboxRef] = []
-    unknown: list[SandboxRef] = []
     since = next(_STEPS)
-    for ref in await provider.labelled({} if tenant is None else {TENANT: tenant}):
-        run, owner = ref.labels.get(RUN), ref.labels.get(TENANT)
-        if run is None or owner is None:
-            continue  # not a run's: nothing says when it ends
-        record = await runs.get(run, tenant=owner)
-        if record is None:
-            unknown.append(ref)
+    for ref in await provider.labelled({TENANT: tenant}):
+        record = await runs.get(ref.labels[RUN], tenant=tenant)
         # not one its run's end (in this process) is deleting meanwhile
-        elif record.final and _claimed(ref, since=since):
+        if record is not None and record.final and _claimed(ref, since=since):
             await provider.delete(ref)
             deleted.append(ref)
-    if isinstance(provider, HostSandbox):
-        deleted += await provider.orphaned(unknown)
     return deleted
 
 

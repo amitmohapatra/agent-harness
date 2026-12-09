@@ -20,19 +20,16 @@ by each framework's own word for it:
   on this machine), **the SDK's ``UnixLocalSandboxClient``**.
 
 An agent with none of these gets the harness's own, with nothing to write
-(``sandbox.code_for``: a workspace of the run's own on this machine, through its isolation
-layer — ``ReAct`` through Deep Agents' ``execute``, any other as ``sandbox_exec``). Where this
-machine cannot isolate a command (not Linux, not root and no helper, a trial command that
-failed), such an agent is refused at ``h.wrap`` (``sandbox.NOT_ISOLATED``): never a shell as
-the service's own user.
+(``sandbox.code_for``: a working folder of the run's own on this machine, with no isolation —
+``ReAct`` through Deep Agents' ``execute``, any other as ``sandbox_exec``).
 
 ``deny`` refuses an agent with a shell of its own at ``h.wrap``, and a run whose own
 ``framework_options`` would make one, naming the setting; the harness's own is not given
 there. Isolated sandboxes are never refused: ``sandbox()``, a Deep Agents sandbox backend, a
 hosted client, LangChain's Docker or Codex policy, Kimi with a sandbox. The deployment may
 install the isolation layer it configured (:func:`install`: a ``HostSandbox`` with a root
-helper, limits, network), refused at start when it cannot isolate; the harness's own shell,
-``sandbox()`` and ``isolated_run`` then use it."""
+helper, limits, network), refused at start when it cannot isolate; ``sandbox()`` and
+``isolated_run`` then use it."""
 
 from __future__ import annotations
 
@@ -87,18 +84,17 @@ _isolation: HostSandbox | None = None
 
 
 def install(layer: HostSandbox | None) -> HostSandbox | None:
-    """Make ``layer`` this machine's isolation layer — the harness's own shell's
-    (``sandbox.default_sandbox``, for the agents wrapped from then on), ``sandbox()``'s and
-    ``isolated_run``'s (``sandbox.use_layer``; ``None``: the default one) — refused at
-    start (:data:`UNISOLATED`) when it says it cannot isolate here. The layer it replaces is
+    """Make ``layer`` this machine's isolation layer — ``sandbox()``'s and ``isolated_run``'s
+    (``sandbox.isolation.use_host``; ``None``: the default one) — refused at start
+    (:data:`UNISOLATED`) when it says it cannot isolate here. The layer it replaces is
     returned."""
-    from trellis.harness.sandbox import use_layer
+    from trellis.harness.sandbox.isolation import use_host
 
     why = None if layer is None else layer.cannot_isolate()
     if why is not None:
         raise ConfigurationError(UNISOLATED.format(why=why))
     global _isolation
-    use_layer(layer)
+    use_host(layer)
     replaced, _isolation = _isolation, layer
     return replaced
 

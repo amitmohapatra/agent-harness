@@ -325,10 +325,8 @@ class World:
             if sw.without and sw.requires <= self.switched and sw.id not in self.switched
         )
         if feature.id in GIVEN_A_SHELL:
-            # the harness's own shell on a plain folder under the cell's: what a cell checks is
-            # what the harness does with the shell, not its isolation (a deployment's runs
-            # through the isolation layer: tests/integration/test_isolation.py); none elsewhere
-            # (tests/conftest.py)
+            # the harness's own shell, as a deployment that allows commands here gives it,
+            # its runs' folders under the cell's (tests/conftest.py gives none elsewhere)
             given = sandbox(LocalFolders(tmp / "runs"))
             monkeypatch.setitem(sandbox_module._DEFAULT, "default", given)
         self.recorder = Recorder()

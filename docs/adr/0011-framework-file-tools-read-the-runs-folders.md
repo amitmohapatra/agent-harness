@@ -5,7 +5,7 @@
 ## Context
 
 Claude Code and Kimi Code read files in their own process, as the service's user. Nothing of
-the harness's isolation layer ([0010](0010-host-shell-isolated-or-refused.md)) stands between
+the harness's isolation layer ([sandbox.md](../sandbox.md#commands-on-the-host-the-same-boundaries)) stands between
 their file tools and the disk: on a shared worker one run's agent could read another tenant's
 files, or the service's own. Claude Code (2.1.325, bundled with the SDK floor 0.2.182) asks
 about a `Read` outside its working directories, and the harness answered it as it answers any

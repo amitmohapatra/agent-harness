@@ -1,5 +1,13 @@
 # Handoff: the Docker sandbox for many tenants
 
+> **Changed on 2026-12-09, after this was written.** The host isolation layer is back to what
+> `main` had before: the default shell is a plain folder of the run's own (`LocalFolders`), and
+> the start-up trial, the refusal to start, the per-workspace maker locks, the orphan sweep
+> (`ORPHANS`, `first_sweep`, `orphaned`), `tests/support/workspace_maker.py` and ADR 0010 were
+> removed. Where a task below names one of these, it no longer exists: build that part for the
+> Docker providers from scratch, or ask the owner first. The Docker sandbox, the per-run disk
+> budget and `/outputs` in every provider are unchanged.
+
 **One shared container by default, packages from a requirements file or wheel folder, cleanup, and files kept for later turns.**
 
 You are building new sandbox behaviour in the harness (Python package `trellis.harness`). This document is everything you need. Read sections 1 to 6 fully before you write code. Then build the tasks in section 7 one at a time, in the order given.

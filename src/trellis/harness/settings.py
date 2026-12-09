@@ -154,9 +154,7 @@ class Settings(BaseModel):
     schedule_expire_days: int = Field(default=90, gt=0)
     #: Whether agents may run shell commands on this machine outside a sandbox
     #: (``trellis.harness.host``): ``allow`` (the default) — the harness's own through its
-    #: isolation layer (an agent that would get it is refused at ``h.wrap`` where this machine
-    #: cannot isolate a command: ``sandbox.NOT_ISOLATED``), Claude Code's and Kimi Code's own
-    #: shells as they run; ``deny`` — the
+    #: isolation layer, Claude Code's and Kimi Code's own shells as they run; ``deny`` — the
     #: administrator's switch: every such shell refused where the agent is wrapped (and the
     #: isolation layer's commands at the call), naming this setting. Commands in a sandbox are
     #: not affected. Never a run's user's to approve.

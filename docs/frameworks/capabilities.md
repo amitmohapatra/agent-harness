@@ -40,7 +40,7 @@ What "ours" means in the tables:
 | `ask_user` | A question to the person; the run pauses until it is answered. |
 | `read_file` | Pages a result too large to read, kept whole in the run's journal. |
 | `query_result` | Read-only SQL over a result's rows: exact counts, sums and rankings. |
-| `sandbox_exec` | A shell in a workspace of the run's own (this machine's isolation layer). |
+| `sandbox_exec` | A shell in a working folder of the run's own. |
 | Memory tools | The memory service's tools, with memory on (memory work is parked; not changed here). |
 | The per-turn note | The run's context: the date, "This conversation", the asking rule, the `outputs/` note, the `query_result` line, and memory's context with memory on. Where it goes before the user's words it is marked off (`history.marked`): `<memory_context>` with memory on, `<context>` with memory off, which never calls it memory's. |
 
