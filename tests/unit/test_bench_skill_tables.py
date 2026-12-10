@@ -203,9 +203,13 @@ def tool(content: str) -> dict[str, Any]:
 
 
 def side(
-    requests: list[dict[str, Any]], answer: str = "x", calls: Sequence[Any] = ()
+    requests: list[dict[str, Any]],
+    answer: str = "x",
+    calls: Sequence[Any] = (),
+    native: Sequence[str] = (),
 ) -> dict[str, Any]:
-    return t.harness_side(PAGED, {"calls": list(calls), "answer": answer}, requests)
+    row = {"calls": list(calls), "answer": answer, "native": list(native)}
+    return t.harness_side(PAGED, row, requests)
 
 
 LOADED: Final = [{"tool": "load_skill", "args": {"name": "stock-table"}, "status": "ok"}]
@@ -216,6 +220,24 @@ def test_the_skill_delivered_whole_holds_a_readers_line_numbers_aside() -> None:
     got = side([{"messages": [tool(numbered)], "tools": ["read_file"], "reply": "x"}],
                calls=[{"tool": "read_file", "args": {"file_path": "/skills/stock-table/SKILL.md"}}])  # fmt: skip
     assert got["skill_read"] is True and got["skill_delivered"] == "held"
+
+
+def test_a_skill_the_cli_loaded_itself_is_read_and_delivered_in_its_own_message() -> None:
+    """Claude Code's and Kimi Code's own ``Skill`` (a native call, not in the row's calls)
+    reads the case's one skill; Kimi 2.8.1 answers the call with a stub and sends the skill
+    whole in a user message of its own (``<skill-loaded name=...>``)."""
+    stub = tool('Skill "stock-table" loaded inline. Follow its instructions.')
+    loaded = {
+        "role": "user",
+        "content": f'<skill-loaded name="stock-table" trigger="model-tool">\n{SKILL}\n</skill-loaded>',
+    }
+    got = side([{"messages": [stub, loaded], "tools": ["Skill"], "reply": "x"}], native=["Skill"])
+    assert got["skill_read"] is True and got["skill_delivered"] == "held"
+    other = {"role": "user", "content": f'<skill-loaded name="other">\n{SKILL}\n</skill-loaded>'}
+    got = side([{"messages": [stub, other], "tools": ["Skill"], "reply": "x"}], native=["Skill"])
+    assert got["skill_delivered"] == "failed"  # read, and its own text not delivered
+    unseen = side([], native=["Skill"])  # a live CLI: no request seen, the read still counts
+    assert unseen["skill_read"] is True and unseen["skill_delivered"] == t.NOT_SEEN
 
 
 def test_the_skill_read_and_cut_fails_and_unread_is_the_models() -> None:

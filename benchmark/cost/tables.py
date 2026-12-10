@@ -654,6 +654,8 @@ def scored(want: Want, answer: str, files: Mapping[str, bytes] | None = None) ->
 
 
 # --------------------------------------------------------------------------- harness side
+#: Claude Code's and Kimi Code's own skill loader (a native call: its arguments are not kept).
+NATIVE_LOADER: Final = "Skill"
 #: A line number a file reader puts before each line (``cat -n``, Deep Agents' ``read_file``).
 _NUMBERED: Final = re.compile(r"^\s*\d+(?:\t|→|\s{2,}|:\s)", re.MULTILINE)
 #: What says a tool result was cut (the harness's markers).
@@ -698,10 +700,12 @@ def harness_side(
 
     * ``tool_calls`` — the calls the run made, beside ``least_calls`` (the gold workflow's, for
       the whole case);
-    * ``skill_read`` — whether the model read the skill (a loader's call, a read of its file);
+    * ``skill_read`` — whether the model read the skill (a loader's call, a read of its file,
+      the CLI's own ``Skill``: :data:`NATIVE_LOADER`);
     * ``skill_delivered`` — ``held``: its text is in a request whole and unaltered (a reader's
-      line numbers aside); ``failed``: read, and not whole; ``not read``: the model never read
-      it (the model's doing);
+      line numbers aside), in a tool result or in Kimi's own ``<skill-loaded>`` message;
+      ``failed``: read, and not whole; ``not read``: the model never read it (the model's
+      doing);
     * ``results`` — ``held``: no tool result was cut; ``kept``: the large ones were kept and
       named, with a reader offered (``query_result``, ``read_file``); ``failed``: one was cut,
       or kept with no reader; ``cleared``: how many results the harness cleared from the
@@ -721,6 +725,8 @@ def harness_side(
 
     calls = row.get("calls") or []
     read = bool(sk.skills_read([(c["tool"], c.get("args") or {}) for c in calls], {want.skill}))
+    # the CLI's own Skill (native: no arguments kept) reads the case's one skill
+    read = read or NATIVE_LOADER in (row.get("native") or ())
     asked = [w["message"] for w in row.get("warnings") or () if w.get("code") == "figures"]
     found: dict[str, Any] = {"tool_calls": len(calls), "least_calls": want.least_calls,
                              "skill_read": read, "re_asked": asked}  # fmt: skip
@@ -738,7 +744,9 @@ def _delivered(want: Want, requests: Sequence[Mapping[str, Any]], read: bool) ->
     messages = [m for q in requests for m in q.get("messages") or ()]
     results = [cx._texts(m) for m in messages if cx._role(m) == "tool"]
     skill = _squeezed(want.skill_text)
-    if any(skill in _squeezed(t) for t in results):
+    loaded = f'<skill-loaded name="{want.skill}"'
+    own = [t for m in messages if cx._role(m) == "user" and loaded in (t := cx._texts(m))]
+    if any(skill in _squeezed(t) for t in [*results, *own]):
         delivered = "held"
     else:
         delivered = "failed" if read else "not read"

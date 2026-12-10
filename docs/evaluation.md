@@ -647,8 +647,9 @@ each cell's style and nested tables) and checks each instruction apart: the scor
 only", "flattened, no table in the cell", "a file or export in its place"). Beside it,
 `score.harness` (`tables.harness_side`) says what the harness did, from the row and requests
 alone, so a failure reads as the harness's or the model's without the recording:
-`tool_calls` (beside the gold `least_calls`), `skill_read`, `skill_delivered` (`held`: the
-skill's text in a request whole, a reader's line numbers aside; `failed`: read and not whole;
+`tool_calls` (beside the gold `least_calls`), `skill_read` (a CLI's own `Skill` counts),
+`skill_delivered` (`held`: the skill's text in a request whole, a reader's line numbers aside,
+in a tool result or Kimi's own `<skill-loaded>` message; `failed`: read and not whole;
 `not read`: the model's doing), `results` (`held`, `kept` with a reader offered, by the harness
 or by Kimi Code itself in its working folder, or `failed`: a result cut, or kept with none) and
 `cleared` (results the harness cleared from the context),
