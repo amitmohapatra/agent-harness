@@ -621,6 +621,11 @@ its folder, on its machine: such options keep their session there, not in the ru
 * In a run with no conversation, what Claude says in the turn its session runs after a
   background task ended is on the stream and in the transcript, not the run's answer (its
   own turn's result is).
+* A harness tool's arguments are checked by the SDK's in-process MCP server, against the
+  tool's schema, before its handler: a call that does not fit is refused there, and the model
+  reads the SDK's `Input validation error`. Its `PostToolUseFailure` brings the call to the
+  decision point (`bridge.call`), which refuses it as on every arm: on the run's stream with
+  `InvalidArguments`, nothing run, not journaled (a call that did not run is not).
 * A model call is the CLI's: its own hooks (`ClaudeAgentOptions(hooks=...)`) have no model-call
   event ([hooks.md](../hooks.md)).
 * A session resumes on the machine whose CLI holds it (or a shared `session_store`);

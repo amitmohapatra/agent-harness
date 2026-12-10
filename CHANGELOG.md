@@ -5,6 +5,15 @@ tested with are in [docs/versioning.md](docs/versioning.md).
 
 ## 0.7.0 — any provider: one route strategy, an auth strategy, a model's profile (unreleased)
 
+### Fixed: Claude's call refused by its SDK for its arguments is on the run's record
+
+Claude's SDK checks a harness tool's arguments against the schema its in-process MCP server was
+given, before the tool's handler, so a call that did not fit never reached the decision point:
+no tool-call event, no decision, nothing on the run's record (finding B4). Its
+`PostToolUseFailure` hook now brings such a call to `bridge.call`, which refuses it as on every
+arm: on the stream with `InvalidArguments`, nothing run, one log line with the run id. The
+schema the SDK is given is not loosened.
+
 ### Fixed: a call is decided by its tool as the run lists it now, on every arm
 
 A graph built with the harness's tools (`h.harness_tools()`, `native_tools`: a LangGraph,

@@ -163,7 +163,7 @@ from trellis.harness.runtime import Paused, Runtime, current
 from trellis.harness.telemetry import gateway_headers, lasting_headers
 from trellis.harness.tools import bridge
 from trellis.harness.tools.ask import ask_own
-from trellis.harness.tools.base import UNDECLARED, SideEffects
+from trellis.harness.tools.base import UNDECLARED, SideEffects, arguments_problem
 from trellis.harness.tools.convert import NOT_RUN, WAITING
 from trellis.harness.tools.mcp import data_of_listed, side_effects_of
 from trellis.harness.tools.query import KEPT_FOLDER, all_on_disk
@@ -2338,7 +2338,10 @@ def _recorded(steps: Steps, shell: Shell) -> Any:
         call_id = tool_use_id or str(given.get("tool_use_id") or given.get("tool_name"))
         found = steps.ended(call_id)
         name = str(given.get("tool_name") or "")
-        if bare(name) is not None:
+        own = bare(name)
+        if own is not None:  # a harness tool's call is the bridge's, but one it never saw
+            if given.get("hook_event_name") == FAILED_EVENT:
+                await _unfit(steps.runtime, own, dict(given.get("tool_input") or {}), call_id)
             return {}
         steps.adapter.observed(name)
         _, args, started = found or (name, dict(given.get("tool_input") or {}), time.time())
@@ -2370,6 +2373,20 @@ def _recorded(steps: Steps, shell: Shell) -> Any:
         return {}
 
     return harness_matcher(post_tool_use)
+
+
+async def _unfit(runtime: Runtime, name: str, args: dict[str, Any], call_id: str) -> None:
+    """A harness tool's call that failed before its handler: Claude's SDK checks a call's
+    arguments against the schema its in-process server was given (the tool's) and refuses one
+    that does not fit, so the call never reached the decision point. Made there now
+    (``bridge.call``), which refuses it as on every arm (``InvalidArguments``, on the run's
+    stream; nothing runs): only a call whose arguments do not fit the tool's schema, which the
+    bridge refuses before anything runs — a failure the tool's handler gave was the bridge's."""
+    tool = runtime.toolbox.get(name)
+    if tool is None or arguments_problem(tool.spec.input_schema or {}, args) is None:
+        return
+    log.info("run %s: %s: Claude's SDK refused its arguments", runtime.run_id, name)
+    await bridge.call(tool, args, call_id=call_id)
 
 
 async def _declared(target: Any) -> list[ToolSpec]:

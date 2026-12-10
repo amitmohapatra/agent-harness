@@ -16,7 +16,7 @@ from tests.integration.test_every_call_decided import target_of
 from tests.support.arm import arm
 from tests.support.planned import Call
 from trellis import Harness, Hooks
-from trellis.contracts import RunStatus, ToolSpec
+from trellis.contracts import RunEventType, RunStatus, ToolSpec, ToolStatus
 from trellis.harness import fresh
 from trellis.harness.tools import toolbox
 from trellis.harness.tools.base import Tool
@@ -127,4 +127,23 @@ async def test_a_tool_its_source_no_longer_lists_is_an_error_the_model_reads(
     done = await agent.run("look it up", user="u", thread="t", run_timeout=30)
     assert done.status is RunStatus.SUCCESS, done.error
     assert f"no tool named {NAMED!r}" in str(done.answer), done.answer
+    assert shelf.ran == []
+
+
+async def test_claudes_call_its_sdk_refused_for_its_arguments_is_on_the_runs_record(
+    harness: Harness, tmp_path: Path
+) -> None:
+    """Claude's SDK checks a harness tool's arguments against the schema its in-process server
+    was given before the tool's handler, so a call that does not fit never reached the decision
+    point (finding B4). Its ``PostToolUseFailure`` brings it there: on the stream as every
+    arm's refused call is (``InvalidArguments``), nothing run, the schema not loosened."""
+    shelf = Shelf()
+    shelf.set(lookup=True, q="integer")
+    agent = await built(harness, "claude", tmp_path, shelf)
+    events = [e async for e in agent.stream("look it up", user="u", thread="t")]
+    started = [e.data.get("tool") for e in events if e.type is RunEventType.TOOL_CALL_START]
+    said = [e.data for e in events if e.type is RunEventType.TOOL_CALL_RESULT]
+    assert started == [NAMED], started
+    assert [e.get("status") for e in said] == [ToolStatus.ERROR.value], said
+    assert "integer" in str(said[0].get("output")), said
     assert shelf.ran == []
