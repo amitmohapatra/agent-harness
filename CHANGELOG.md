@@ -5,6 +5,14 @@ tested with are in [docs/versioning.md](docs/versioning.md).
 
 ## 0.7.0 — any provider: one route strategy, an auth strategy, a model's profile (unreleased)
 
+### Fixed: one sandbox the reaper cannot delete no longer stops it
+
+`reap` stopped at the first ended run's sandbox whose delete failed (a daemon that did not
+answer), leaving the tenant's other leftovers, and raised into the background write that ran
+it; on this machine (`LocalFolders`) one label file cut short by a crash (not JSON) stopped
+every pass. A delete that fails is now logged (the sandbox and run, the error's type) and left
+for the next pass, and an unreadable label is passed over, said in the log.
+
 ### Fixed: a file store that does not answer fails the run and keeps its outputs
 
 A run that succeeded while the file store (`TRELLIS_FILES_URL`) did not answer raised the

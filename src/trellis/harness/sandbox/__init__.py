@@ -1170,14 +1170,23 @@ async def reap(provider: SandboxProvider, runs: RunStore, *, tenant: str) -> lis
     """Delete ``tenant``'s sandboxes whose runs have ended — what a run left when its process
     died before deleting its own — and return them. A sandbox whose run the store does not
     know (kept in a process that is gone, without ``RUNS_URL``) is left alone: no store says
-    it ended."""
+    it ended. One whose delete fails is logged and left for the next pass."""
     deleted: list[SandboxRef] = []
     since = next(_STEPS)
     for ref in await provider.labelled({TENANT: tenant}):
         record = await runs.get(ref.labels[RUN], tenant=tenant)
         # not one its run's end (in this process) is deleting meanwhile
         if record is not None and record.final and _claimed(ref, since=since):
-            await provider.delete(ref)
+            try:
+                await provider.delete(ref)
+            except Exception as exc:  # left for the next pass; the others go on
+                log.warning(
+                    "the sandbox %s of run %s was not reaped: %s",
+                    ref.id,
+                    ref.labels[RUN],
+                    type(exc).__name__,
+                )
+                continue
             deleted.append(ref)
     return deleted
 

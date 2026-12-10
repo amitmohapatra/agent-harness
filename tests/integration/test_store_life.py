@@ -5,6 +5,8 @@ the reaper removes what a dead process left, only on proof its owner is gone."""
 
 from __future__ import annotations
 
+import logging
+from pathlib import Path
 from typing import Any
 
 import pytest
@@ -15,7 +17,9 @@ from tests.support.sandbox import FakeSandboxes
 from trellis import Harness, Runtime, Settings, sandbox
 from trellis.contracts import RunStatus
 from trellis.harness.files import scope
-from trellis.harness.sandbox import OutputsNotKept
+from trellis.harness.sandbox import OutputsNotKept, SandboxRef, SandboxSpec, reap
+from trellis.harness.sandbox.base import RUN, TENANT
+from trellis.harness.sandbox.local import LABELS, LocalFolders
 
 
 def _store_down(harness: Harness, monkeypatch: pytest.MonkeyPatch) -> list[Any]:
@@ -80,3 +84,66 @@ async def test_a_store_that_does_not_answer_leaves_the_outputs_for_the_attempt_t
         folder = scope("default", "u", record.thread_id or handle.id, handle.id)
         assert await h.files.read(folder, "report.csv") == b"n\n1\n"
     assert [call for call, _ in provider.calls] == ["create", "attach", "delete"]
+
+
+class _FirstUndeletable(FakeSandboxes):
+    """Its first delete fails (the daemon did not answer); the others pass."""
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.failed = False
+
+    async def delete(self, ref: SandboxRef) -> None:
+        if not self.failed:
+            self.failed = True
+            raise ConnectionError("the daemon did not answer")
+        await super().delete(ref)
+
+
+async def _ended_runs(harness: Harness, count: int) -> list[str]:
+    async def work(input: str, agent: Runtime) -> Any:
+        return await agent.tools.call("sandbox_exec", command="echo hi")
+
+    agent = arm(harness.wrap(work, id="ended"), [sandbox(FakeSandboxes()).tools()])
+    return [(await agent.run("x", user="u")).run_id for _ in range(count)]
+
+
+async def test_a_sandbox_the_reaper_cannot_delete_does_not_stop_it_deleting_the_others(
+    harness: Harness, caplog: pytest.LogCaptureFixture
+) -> None:
+    """One ended run's sandbox whose delete fails is logged and left for the next pass; the
+    reaper goes on to the tenant's other ended runs' — never raising into the run whose
+    sandbox started it."""
+    one, two = await _ended_runs(harness, 2)
+    provider = _FirstUndeletable()
+    for run_id in (one, two):
+        await provider.create(_left(run_id), SandboxSpec())
+    with caplog.at_level(logging.WARNING, logger="trellis.sandbox"):
+        deleted = await reap(provider, harness.runs, tenant="default")
+    assert len(deleted) == 1 and len(provider.boxes) == 1
+    assert "was not reaped: ConnectionError" in caplog.text
+    assert len(await reap(provider, harness.runs, tenant="default")) == 1  # the next pass
+    assert provider.boxes == {}
+
+
+async def test_a_label_the_local_reaper_cannot_read_is_passed_over(
+    harness: Harness, tmp_path: Path, caplog: pytest.LogCaptureFixture
+) -> None:
+    """A run's folder on this machine whose label file is not JSON (a write a crash cut short)
+    is passed over, said in the log; the tenant's other ended runs' folders are reaped."""
+    [ended] = await _ended_runs(harness, 1)
+    folders = LocalFolders(tmp_path / "runs")
+    await folders.create(_left(ended), SandboxSpec())
+    cut = folders.root / LABELS / "trellis-cut.json"
+    cut.write_text('{"trellis.run_id": "r', encoding="utf-8")
+    with caplog.at_level(logging.WARNING, logger="trellis.sandbox"):
+        deleted = await reap(folders, harness.runs, tenant="default")
+    assert [r.id for r in deleted] == [f"trellis-{ended}"]
+    assert not (folders.root / f"trellis-{ended}").exists() and cut.exists()
+    assert "trellis-cut" in caplog.text
+
+
+def _left(run_id: str) -> SandboxRef:
+    return SandboxRef(
+        provider="fake", id=f"trellis-{run_id}", labels={RUN: run_id, TENANT: "default"}
+    )

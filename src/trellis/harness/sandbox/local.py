@@ -24,6 +24,7 @@ from __future__ import annotations
 import asyncio
 import contextlib
 import json
+import logging
 import os
 import re
 import shutil
@@ -47,6 +48,8 @@ from trellis.harness.sandbox.base import (
 )
 from trellis.harness.sandbox.docker import OUTPUT_BYTES, _Tail
 from trellis.harness.sandbox.isolation import READ_MAX_BYTES, RESULTS_PATH, _drain
+
+log = logging.getLogger("trellis.sandbox")
 
 #: The shell a run's commands run in (``sh -c``): POSIX's, on every system that has one.
 SHELL: Final = "sh"
@@ -253,7 +256,11 @@ class LocalFolders:
     async def labelled(self, labels: Mapping[str, str]) -> list[SandboxRef]:
         found = []
         for kept in sorted((self.root / LABELS).glob("*.json")):
-            held = json.loads(kept.read_text(encoding="utf-8"))
+            try:
+                held = json.loads(kept.read_text(encoding="utf-8"))
+            except (OSError, ValueError) as exc:  # cut short by a crash: passed over
+                log.warning("the label of %s was not read: %s", kept.stem, type(exc).__name__)
+                continue
             if all(held.get(k) == v for k, v in labels.items()):
                 found.append(SandboxRef(provider=self.name, id=kept.stem, labels=held))
         return found
