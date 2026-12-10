@@ -753,13 +753,18 @@ async def test_an_openapi_apps_new_key_fails_each_call_plainly_and_keeps_the_las
     assert app.served == []
 
 
-async def test_two_apps_gaining_one_name_stop_every_run_of_the_agent(
-    harness: Harness, app: App, box: Box, tmp_path: Path
+async def test_two_apps_gaining_one_name_keep_the_last_listing_said_once(
+    harness: Harness,
+    app: App,
+    box: Box,
+    tmp_path: Path,
+    caplog: pytest.LogCaptureFixture,
 ) -> None:
-    """Measured: an OpenAPI tool's name is its operationId, unprefixed. A second app gaining
-    an operation of the first's name makes every listing a ``ConfigurationError`` (fatal: no
-    stale listing hides it, ``toolbox.py:188``): the agent runs no more until one is renamed.
-    Two MCP servers gaining one name do not clash: each tool is ``<server>-<name>``."""
+    """An OpenAPI tool's name is its operationId, unprefixed. A second app gaining an operation
+    of the first's name after the agent started: the last listing stands, one warning names
+    the name and both apps (their hosts, no paths), and the runs go on, the first app's
+    ``findThing`` answering. Two MCP servers gaining one name do not clash: each tool is
+    ``<server>-<name>``."""
     other = App({"/other": operation("otherThing")})
     thread = threading.Thread(target=other.serve_forever, daemon=True)
     thread.start()
@@ -768,14 +773,34 @@ async def test_two_apps_gaining_one_name_stop_every_run_of_the_agent(
         agent = await built(harness, "react", tmp_path, [("findThing", {"q": "a"})], sources)
         assert {"findThing", "otherThing"} <= set(await listed(agent))
         other.set({"/other": operation("otherThing"), "/find": operation("findThing")})
-        box.later(TTL + 1)
-        with pytest.raises(ConfigurationError, match="two tools are named findThing"):
-            await listed(agent)
+        for _ in range(3):
+            box.later(TTL + 1)
+            assert {"findThing", "otherThing"} <= set(await listed(agent))
+        said = [r.getMessage() for r in caplog.records if "two tools are named" in r.message]
+        host = app.url.removeprefix("http://")
+        assert len(said) == 1, said
+        assert (
+            f"findThing (openapi({host}) and openapi({other.url.removeprefix('http://')}))"
+            in said[0]
+        )
+        assert "openapi.json" not in said[0]
         done = await agent.run("find a", user="u", thread="t1", run_timeout=30)
-        assert done.status is not RunStatus.SUCCESS
+        assert done.status is RunStatus.SUCCESS, done.error
+        assert app.served == ["/find?q=a"] and other.served == []
     finally:
         other.shutdown()
         other.server_close()
+
+
+async def test_two_apps_with_one_name_at_the_first_listing_do_not_start(
+    harness: Harness, app: App, tmp_path: Path
+) -> None:
+    """A clash the agent's first listing finds stays a configuration error: nothing to fall
+    back on, the run fails naming the name."""
+    sources = [openapi(f"{app.url}/openapi.json"), openapi(f"{app.url}/openapi.json")]
+    agent = await built(harness, "react", tmp_path, [("findThing", {"q": "a"})], sources)
+    with pytest.raises(ConfigurationError, match="two tools are named findThing"):
+        await listed(agent)
 
 
 async def test_two_mcp_servers_gaining_one_name_keep_both_apart(

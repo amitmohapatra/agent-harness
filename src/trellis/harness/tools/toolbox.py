@@ -54,6 +54,7 @@ from trellis.harness.tools.base import Source, Tool, data_of
 from trellis.harness.tools.links import chained, links
 from trellis.harness.tools.lint import lint
 from trellis.harness.tools.mcp import MCPSource, side_effects_of
+from trellis.harness.tools.sources import OpenAPISource
 
 if TYPE_CHECKING:
     from bifrost_sdk import ToolDef
@@ -91,6 +92,12 @@ INDEX_WAIT_SECONDS: Final = 5.0
 INDEX_POLL_SECONDS: Final = 0.25
 
 
+class NameClash(ConfigurationError):
+    """Two of an agent's sources list a tool of one name. At the first listing it is a
+    configuration error (the agent does not start); a clash a later listing finds keeps the
+    last listing, said once (:class:`Toolbox`)."""
+
+
 @dataclass(frozen=True, slots=True)
 class Listing:
     """What the toolbox holds: the local tools and the MCP definitions the key allows."""
@@ -111,8 +118,13 @@ async def listed(sources: Sequence[Source], *, gateway: Gateway | None) -> Listi
     local: list[Tool] = []
     hints: dict[str, dict[str, Any]] = {}
     servers: Counter[str] = Counter()
+    #: the sources that list each name
+    whose: defaultdict[str, list[str]] = defaultdict(list)
     for source in sources:
-        local.extend(await source.resolve())
+        resolved = await source.resolve()
+        local.extend(resolved)
+        for tool in resolved:
+            whose[tool.name].append(_named(source))
         if isinstance(source, MCPSource):
             hints.update(source.annotations)
             servers[source.server or ""] += 1
@@ -132,10 +144,22 @@ async def listed(sources: Sequence[Source], *, gateway: Gateway | None) -> Listi
         raise ConfigurationError(
             f"two mcp(...) entries are the server {', '.join(twice)}: give one a name="
         )
+    for d in defs:
+        whose[d.name].append("the gateway")
     twice = sorted(name for name, n in Counter(listing.names).items() if n > 1)
     if twice:
-        raise ConfigurationError(f"two tools are named {', '.join(twice)}")
+        said = "; ".join(f"{name} ({' and '.join(whose[name])})" for name in twice)
+        raise NameClash(f"two tools are named {said}")
     return listing
+
+
+def _named(source: Source) -> str:
+    """A source as a clash names it: never a URL's credentials or a command's environment."""
+    if isinstance(source, MCPSource):
+        return f"mcp({source.server})"
+    if isinstance(source, OpenAPISource):
+        return f"openapi({source.named})"
+    return type(source).__name__
 
 
 async def _not_auto_executed(gateway: Gateway, defs: list[ToolDef]) -> list[ToolDef]:
@@ -192,8 +216,10 @@ class Toolbox:
         self._gateway = gateway
         self._governance = governance
         self._lock = asyncio.Lock()
+        #: the clash a listing found that the last listing stands over, said once
+        self._clash: str | None = None
         self._listings = Fresh(
-            functools.partial(listed, self._sources, gateway=gateway),
+            self._listed,
             what="the tools (the local sources and the gateway's MCP listing)",
             ttl=TOOLS_TTL_SECONDS,
             retry=TOOLS_RETRY_SECONDS,
@@ -230,6 +256,20 @@ class Toolbox:
             if code_mode not in self._tools:
                 self._tools[code_mode] = self._built(listing, rules, code_mode=code_mode)
             return list(self._tools[code_mode])
+
+    async def _listed(self) -> Listing:
+        """The sources listed; where two of them now list one name (an app gained another's
+        operation), the last listing stands, the clash said once: the runs go on."""
+        try:
+            return await listed(self._sources, gateway=self._gateway)
+        except NameClash as exc:
+            last = self._listings.value
+            if last is None:
+                raise
+            if str(exc) != self._clash:
+                self._clash = str(exc)
+                log.warning("%s: the last listing stands until one is renamed", exc)
+            return last
 
     def _timed(self) -> None:
         """How long the listing is kept: as the running harness's settings say

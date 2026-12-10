@@ -5,6 +5,14 @@ tested with are in [docs/versioning.md](docs/versioning.md).
 
 ## 0.7.0 — any provider: one route strategy, an auth strategy, a model's profile (unreleased)
 
+### Fixed: two apps gaining one tool name no longer stop the agent
+
+An OpenAPI app that gained an operation another source of the agent already had (tool names
+are operationIds, unprefixed) made every later listing a `ConfigurationError`: every run of
+the agent failed until one was renamed. The last listing now stands, one warning names the
+tool and both sources (an app by its host and port), and the runs go on. A clash at the
+agent's first listing is still a `ConfigurationError`.
+
 ### Added: a tool change a source says, or a call suggests, is seen at the next run
 
 An agent's tools were listed again only every 300 s (a constant). Now:

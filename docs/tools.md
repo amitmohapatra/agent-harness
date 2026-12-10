@@ -20,7 +20,10 @@ Sooner, at the next run, where a source says its tools changed or a call suggest
 A source that does neither is seen to change within the TTL, not at once: within it, a tool it
 removed is still offered (its call is the server's error), a tool it made destructive is
 governed by its old side effects, and arguments are checked against its old schema. A
-deployment that needs a change seen at once sets a short `TRELLIS_TOOLS_TTL`. Whether a call runs, is announced or asks is not the tools':
+deployment that needs a change seen at once sets a short `TRELLIS_TOOLS_TTL`. Two sources
+listing one tool name (an OpenAPI tool is named by its unprefixed `operationId`) stop the agent
+at its first listing (a `ConfigurationError`); found by a later listing, the last listing stands
+and one warning names the tool and both sources, until one is renamed. Whether a call runs, is announced or asks is not the tools':
 [governance](governance.md) decides it at each call, from the side effects below and the tool
 catalog.
 

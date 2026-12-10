@@ -411,6 +411,15 @@ class OpenAPISource:
         self.changed = Changed()
         self._client: httpx.AsyncClient | None = None
 
+    @property
+    def named(self) -> str:
+        """The app as a warning names it: the host (and port) of its base URL or document URL,
+        never their credentials or path."""
+        url = self.base_url or (self.spec if isinstance(self.spec, str) else "")
+        parts = urlsplit(url)
+        host = parts.hostname or "an inline document"
+        return f"{host}:{parts.port}" if parts.port else host
+
     async def resolve(self) -> list[Tool]:
         document = await self._document()
         base = self.base_url or _server_url(document)
