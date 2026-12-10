@@ -5,6 +5,14 @@ tested with are in [docs/versioning.md](docs/versioning.md).
 
 ## 0.7.0 — any provider: one route strategy, an auth strategy, a model's profile (unreleased)
 
+### Fixed: a released shared workspace is a lost sandbox, never a host path
+
+On a handle still held after its workspace was released (the run ended, the reaper took
+it), a command in `SharedDockerSandbox` exited 126 with the host's path of the workspace in
+its stderr, which reached the model, and a read was a plain tool error. Every command, read
+and write on it is now `SandboxLost`, as for any gone sandbox, and the layer's mount says
+no host path.
+
 ### Fixed: a stopped container of a tenant's pool no longer hides the others' sandboxes
 
 `SharedDockerSandbox.labelled` (the reaper's listing) read each pool container's registry

@@ -236,6 +236,8 @@ KILL_PID: Final = (
 #: run's when it has none: a workspace made before the alias was; one marked ``?`` only while
 #: its folder is there, never made), the limits set, then the command run as the run's uid
 #: with no capability and an environment of its own (``env -i``).
+#: What :data:`STAGE` says, alone, of a workspace released while a handle of it is held.
+GONE: Final = "the command was not started: its workspace is gone"
 STAGE: Final = r"""w=$1 u=$2 hide=$3 alias=$4 cpu=$5 cpuhard=$6 mem=$7 nproc=$8 fsize=$9; shift 9
 nofile=$1 cwd=$2; shift 2
 fail() { echo "the command was not started: $1" >&2; exit 126; }
@@ -243,7 +245,8 @@ for p in $hide; do
   [ -e "$p" ] || continue
   mount -t tmpfs -o size=4k,mode=000 trellis-hidden "$p" || fail "$p is not hidden"
 done
-mount --bind "$w" "$w" || fail "its workspace cannot be mounted"
+[ -d "$w" ] || fail "its workspace is gone"
+mount --bind "$w" "$w" 2>/dev/null || fail "its workspace cannot be mounted"
 keep=" $w "
 for d in /tmp /var/tmp /dev/shm; do
   [ -d "$d" ] || continue
@@ -505,10 +508,13 @@ class Isolation:
         ]
         try:
             async with asyncio.timeout(timeout):
-                return await self.runner.run(command, stdin=stdin, keep=keep)
+                ran = await self.runner.run(command, stdin=stdin, keep=keep)
         except BaseException:  # out of time, cancelled, cut off: stopped, not left running
             await asyncio.shield(self.runner.run(["sh", "-c", KILL_PID, pid_file]))
             raise
+        if ran.code == 126 and ran.err.text() == f"{GONE}\n":  # released: on every call
+            raise SandboxLost(f"the sandbox {box.ref.id} is gone", source="tools")
+        return ran
 
     async def _root(self, script: str, *args: str, missing: int | None = None) -> Ran:
         ran = await self.runner.run(["sh", "-c", script, "trellis", *args])
