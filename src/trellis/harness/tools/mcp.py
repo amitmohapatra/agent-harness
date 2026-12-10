@@ -324,10 +324,10 @@ class MCPSource:
         from mcp.types import CONNECTION_CLOSED  # noqa: PLC0415
 
         connection = await self._session()
-        client = await connection.client()
         call = _Call()
         self._calls.add(call)
         try:
+            client = await connection.client()  # opened again here: a server down fails it
             return await call.answering(made(client))
         except Exception as exc:
             if is_pause_signal(exc) or isinstance(exc, RunCancelled):
@@ -336,7 +336,7 @@ class MCPSource:
                 raise ToolError(f"{self._named}: {exc}") from exc  # the server's answer
             connection.broken()  # opened again at the next call
             raise ToolError(
-                f"the MCP server {self._named} cannot be reached: {exc}", retryable=True
+                f"the MCP server {self._named} cannot be reached: {_said(exc)}", retryable=True
             ) from exc
         finally:
             self._calls.discard(call)
@@ -475,6 +475,14 @@ TRANSPORTS: Final[tuple[Transport, ...]] = (
 )
 #: A server that gives no name, at an address with none to take.
 UNNAMED: Final = "mcp"
+
+
+def _said(exc: BaseException) -> str:
+    """What an error says: the first error a task group's holds (the SDK's transports raise
+    them, saying only "unhandled errors in a TaskGroup"), with its kind."""
+    while isinstance(exc, BaseExceptionGroup) and exc.exceptions:
+        exc = exc.exceptions[0]
+    return f"{type(exc).__name__}: {exc}"
 
 
 def answer_of(result: Any) -> Any:

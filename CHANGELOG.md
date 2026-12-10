@@ -5,6 +5,14 @@ tested with are in [docs/versioning.md](docs/versioning.md).
 
 ## 0.7.0 — any provider: one route strategy, an auth strategy, a model's profile (unreleased)
 
+### Fixed: an HTTP MCP server that is down is an error the model can read
+
+A call to an `mcp("https://...")` server that had gone away reached the model as
+"`<tool>` failed: unhandled errors in a TaskGroup (1 sub-exception)": opening the connection
+again was outside the call's error handling. It is now "the MCP server `<name>` cannot be
+reached: ConnectError: All connection attempts failed" (retryable), and the connection is
+opened again at the next call or listing.
+
 ### Fixed: an OpenAPI app whose document moves it is called where it moved
 
 `openapi(url)` made its HTTP client once, for the server its document named first: a document

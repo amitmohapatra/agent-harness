@@ -21,8 +21,11 @@ import gc
 import http.server
 import json
 import os
+import socket
+import subprocess
 import sys
 import threading
+import time
 from collections.abc import Callable, Iterator
 from pathlib import Path
 from typing import Any, Final
@@ -34,6 +37,7 @@ from langchain.agents import create_agent
 from tests.integration.test_acp_background import until
 from tests.integration.test_custom_sandbox_arms import own_cli
 from tests.integration.test_every_call_decided import ADAPTERS, target_of
+from tests.integration.test_mcp_servers import SERVER, free_port
 from tests.support.arm import Governed, arm
 from tests.support.invariants import descendants
 from tests.support.journals import journal_of
@@ -848,3 +852,88 @@ async def test_two_mcp_servers_gaining_one_name_keep_both_apart(
     second.set([LOOKUP, changed("same")])
     box.later(TTL + 1)
     assert {"a-same", "b-same"} <= set(await listed(agent))
+
+
+# --------------------------------------------------------------------------- an HTTP server
+class Served:
+    """``tests/support/mcp_server.py`` over streamable HTTP on one port, its accepted keys
+    ``tokens``: started, stopped and started again by the test."""
+
+    def __init__(self) -> None:
+        self.port = free_port()
+        self.url = f"http://127.0.0.1:{self.port}/mcp"
+        self.process: subprocess.Popen[bytes] | None = None
+
+    def start(self, tokens: str) -> None:
+        self.process = subprocess.Popen(
+            [sys.executable, str(SERVER), "http", str(self.port)],
+            env={**os.environ, "TOKEN": tokens},
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+        )
+        deadline = time.monotonic() + 20
+        while time.monotonic() < deadline:
+            with socket.socket() as s:
+                if s.connect_ex(("127.0.0.1", self.port)) == 0:
+                    return
+            time.sleep(0.1)
+        raise AssertionError("the HTTP MCP server did not start")
+
+    def stop(self) -> None:
+        """The server gone at once, as one that crashed (its process, which the test started,
+        killed)."""
+        if self.process is not None:
+            self.process.kill()
+            self.process.wait(timeout=10)
+            self.process = None
+
+
+@pytest.fixture
+def served() -> Iterator[Served]:
+    made = Served()
+    try:
+        yield made
+    finally:
+        made.stop()
+
+
+async def whoami(_input: str, agent: Any) -> str:
+    """The server's ``whoami`` (the key the call carried), or the error the model would read."""
+    return str(await agent.tools.call("box-whoami"))
+
+
+async def test_an_http_servers_new_key_and_restart_are_followed(
+    served: Served, box: Box, caplog: pytest.LogCaptureFixture
+) -> None:
+    """With a credentials hook: the key the hook gives changes — the next call carries the new
+    one (a connection per key); the server goes down — a call is an error the run reads, the
+    last listing stands; it comes back accepting only a newer key — a call with the old one is
+    an error the run reads, with the new one it answers, and the server is listed again after
+    the retry interval with no call needed."""
+    key = {"now": "k1"}
+
+    async def hook(_run: Any, _target: Any) -> dict[str, str]:
+        return {"Authorization": f"Bearer {key['now']}"}
+
+    served.start("k1,k2")
+    async with Harness(config=Settings(), credentials=hook) as h:
+        agent = arm(h.wrap(whoami, id="http"), [mcp(served.url, name="box")])
+        assert (await agent.run("go", user="u")).answer == "k1"
+        key["now"] = "k2"
+        assert (await agent.run("go", user="u")).answer == "k2"
+        served.stop()
+        down = await agent.run("go", user="u")
+        assert "the MCP server box cannot be reached: Connect" in str(down.answer), down.answer
+        box.later(TTL + 1)
+        assert "cannot be reached" in str((await agent.run("go", user="u")).answer)
+        said = [r for r in caplog.records if "could not be read again" in r.message]
+        assert len(said) == 1  # the last listing stood
+        served.start("k3")
+        refused = str((await agent.run("go", user="u")).answer)  # k2: no longer accepted
+        # the SDK says a 401 only as "Server returned an error response": no status, no "auth"
+        assert "Server returned an error response" in refused, refused
+        key["now"] = "k3"
+        assert (await agent.run("go", user="u")).answer == "k3"
+        box.later(RETRY + 1)
+        assert (await agent.run("go", user="u")).answer == "k3"
+        assert len([r for r in caplog.records if "could not be read again" in r.message]) == 1
