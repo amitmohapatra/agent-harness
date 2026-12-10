@@ -12,7 +12,8 @@ Kimi's model made the call again in other words after resuming (#203): the form 
 the call as made again, not from the call the pause came from (`Runtime.asking_within`'s
 `made`). It is now the question the person answered; Kimi's model reads the answer under its
 own words. The call the pause cut short is not run (it is made again), so its `after_tool`
-hooks do not see Kimi's "dismissed" note: a question's hooks see it once.
+hooks do not see Kimi's "dismissed" note. Its `before_tool` hooks still see the call made
+again in other words (on Claude Code too): open.
 
 ### Fixed: a file of another chat is told with the tools that read and query it
 

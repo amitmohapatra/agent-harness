@@ -27,7 +27,9 @@ later turns are told), in memory's record and in metrics.
 **A framework's own question.** Claude's and Kimi's `AskUserQuestion` is a call as any:
 `before_tool` sees it once, before the person is asked — a `Deny` asks nobody and the model
 reads why, a `Rewrite` asks the rewritten questions — and not again when the session resumed
-after the answer makes the call again; `after_tool` sees it once it ran.
+after the answer makes the same call again; `after_tool` sees it once it ran. A call the
+model makes again in other words is the question the person answered (asked once), but its
+`before_tool` hooks see it again, in its new words.
 
 **When.** For custom logic a rule cannot express. **When a call needs a person is never a
 hook's**: approval rules live in one place, the tool catalog — a tool's `risk` and its
