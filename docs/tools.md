@@ -281,7 +281,9 @@ found: it is not a result this conversation keeps any more …`, naming the tool
 and that, called again, it runs again; any other path (a guess, a file another tool made,
 another conversation's result) reads that it is not a result this conversation keeps, what is
 kept here, and that another tool's file is read with that tool's own tools — never to call a
-tool again.
+tool again. Code that reads a kept result itself, not the model,
+calls `trellis.harness.tools.query.kept_result(runtime, path)`: the text, or `ResultGone`
+(code `RESULT_GONE`) naming the tool that returned it.
 
 ### Counting, summing, ranking over a large result
 

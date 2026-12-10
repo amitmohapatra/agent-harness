@@ -476,6 +476,37 @@ async def test_a_key_in_a_tool_result_is_not_kept_in_clear_past_the_run(tmp_path
     assert KEY not in journal.model_dump_json()
 
 
+async def test_an_expired_result_is_a_typed_error_for_a_reader_and_plain_words_for_the_model(
+    tmp_path: Path,
+) -> None:
+    """E3: a large result a conversation kept by reference whose run the store let go of is,
+    for a reader that is not the model (``query.kept_result``), ``ResultGone`` naming the tool
+    that returned it; the model reads the same as before, in words (``query.GONE``). One kept
+    reads back."""
+    from trellis.contracts import ArtifactRef
+    from trellis.harness.journal import Journal, ResultRef
+    from trellis.harness.runs import LocalRuns
+    from trellis.harness.tools.query import GONE, ResultGone, kept_result, not_found
+
+    runs = LocalRuns()
+    gone = ArtifactRef(artifact_id="a1", type="text/plain")
+    refs = {"/r/gone": ResultRef(run_id="run_forgotten", artifact=gone, tool="stock_list")}
+    runtime = SimpleNamespace(
+        replay=SimpleNamespace(journal=Journal(result_refs=refs, results={"/r/own": "rows"})),
+        results_gone={},
+        earlier_results={},
+        agent=SimpleNamespace(harness=SimpleNamespace(runs=runs)),
+        tenant="default",
+    )
+    assert await kept_result(runtime, "/r/own") == "rows"
+    with pytest.raises(ResultGone) as said:
+        await kept_result(runtime, "/r/gone")
+    assert said.value.code == "RESULT_GONE" and "stock_list" in str(said.value)
+    assert not_found("/r/gone", runtime) == GONE.format(path="/r/gone", tool="stock_list")
+    with pytest.raises(ResultGone, match="not kept here"):
+        await kept_result(runtime, "/r/never")
+
+
 @pytest.mark.usefixtures("writes_unasked")
 async def test_a_kept_result_is_read_by_its_told_path_after_its_folder_was_reaped(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch

@@ -73,7 +73,7 @@ from functools import cached_property
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Final
 
-from trellis.contracts import ToolError
+from trellis.contracts import ErrorCategory, HarnessError, ToolError
 from trellis.harness.conversation import of_this
 from trellis.harness.files import file_name
 from trellis.harness.runtime import current
@@ -550,6 +550,32 @@ async def load(runtime: Any, path: str | None = None) -> None:
             runtime.results_gone[kept] = refs.pop(kept).tool
         else:
             runtime.earlier_results[kept] = text
+
+
+class ResultGone(HarnessError):
+    """A large result a conversation kept by reference that the run store let go of (its run
+    or its artifact gone: the store's retention), or never kept: what a reader that is not the
+    model is given (:func:`kept_result`); the model reads :data:`GONE`."""
+
+    code = "RESULT_GONE"
+    category = ErrorCategory.DEPENDENCY
+    retryable = False
+
+
+async def kept_result(runtime: Any, path: str) -> str:
+    """The large result ``runtime``'s run reads at ``path`` (its own, or one its conversation's
+    earlier turns kept, read from the run store by reference: :func:`load`), for a reader that
+    is not the model; :class:`ResultGone` when it is not kept (any more), naming the tool that
+    returned it."""
+    await load(runtime, path)
+    text = saved(runtime).get(path)
+    if text is not None:
+        return text
+    gone: Mapping[str, str | None] = getattr(runtime, "results_gone", None) or {}
+    if path in gone:
+        tool = gone[path] or GONE_TOOL
+        raise ResultGone(f"the result {path} is not kept any more ({tool} returned it)")
+    raise ResultGone(f"the result {path} is not kept here")
 
 
 async def _read_back(runtime: Any, ref: ResultRef) -> str | None:

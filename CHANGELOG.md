@@ -5,6 +5,13 @@ tested with are in [docs/versioning.md](docs/versioning.md).
 
 ## 0.7.0 — any provider: one route strategy, an auth strategy, a model's profile (unreleased)
 
+### Added: an expired kept result is a typed error for code that reads it
+
+A large result a conversation kept by reference whose run the store let go of was only ever
+said to the model, in words. `query.kept_result(runtime, path)` gives code that reads one
+the text, or `ResultGone` (`RESULT_GONE`) naming the tool that returned it; the model reads
+the same words as before.
+
 ### Added: every run keeps what it did past its end
 
 A run's journal went with its end unless its agent was wrapped `rewindable=`, so "what did
