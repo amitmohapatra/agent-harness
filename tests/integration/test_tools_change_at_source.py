@@ -16,10 +16,12 @@ source removed is measured per arm."""
 from __future__ import annotations
 
 import gc
+import http.server
 import json
 import os
 import sys
-from collections.abc import Callable
+import threading
+from collections.abc import Callable, Iterator
 from pathlib import Path
 from typing import Any, Final
 
@@ -31,8 +33,8 @@ from tests.support.arm import Governed, arm
 from tests.support.invariants import descendants
 from tests.support.journals import journal_of
 from tests.support.planned import Call
-from trellis import Harness, mcp, stdio
-from trellis.contracts import RunStatus
+from trellis import Harness, mcp, openapi, stdio
+from trellis.contracts import ConfigurationError, RunStatus
 from trellis.harness import fresh
 from trellis.harness.agent import Agent
 from trellis.harness.tools import toolbox
@@ -77,11 +79,11 @@ class Box:
     def ran(self) -> list[dict[str, Any]]:
         return [c for c in self.tried() if not c.get("refused")]
 
-    def source(self) -> Any:
+    def source(self, name: str = "box") -> Any:
         env = {"TOOLS": str(self.tools_file), "RAN": str(self.ran_file)}
         env |= {k: os.environ[k] for k in ("PATH", "PYTHONPATH") if k in os.environ}
         server = stdio(sys.executable, "-m", "tests.support.mcp_changing_server", env=env)
-        return mcp(server, name="box")
+        return mcp(server, name=name)
 
 
 @pytest.fixture
@@ -443,3 +445,157 @@ async def test_a_journaled_call_names_the_shape_of_the_tool_it_used(
     assert call is not None
     held = call.model_dump()
     assert any(k in held for k in ("schema", "spec", "spec_digest", "tool_version")), held
+
+
+# --------------------------------------------------------------------------- an OpenAPI app
+class App(http.server.ThreadingHTTPServer):
+    """A local OpenAPI app on 127.0.0.1: ``document`` is what ``/openapi.json`` serves now,
+    ``key`` the ``X-Key`` every request must carry (``None``: any), ``served`` the operations
+    it answered."""
+
+    def __init__(self, operations: dict[str, dict[str, Any]]) -> None:
+        super().__init__(("127.0.0.1", 0), _Answer)
+        self.key: str | None = None
+        self.served: list[str] = []
+        self.set(operations)
+
+    @property
+    def url(self) -> str:
+        return f"http://127.0.0.1:{self.server_address[1]}"
+
+    def set(self, operations: dict[str, dict[str, Any]]) -> None:
+        """The app's operations now: ``{path: {method: operation}}``."""
+        self.document = {
+            "openapi": "3.1.0",
+            "info": {"title": "app", "version": "1"},
+            "servers": [{"url": self.url}],
+            "paths": operations,
+        }
+
+
+class _Answer(http.server.BaseHTTPRequestHandler):
+    def do_GET(self) -> None:
+        app = self.server
+        assert isinstance(app, App)
+        if app.key is not None and self.headers.get("X-Key") != app.key:
+            self._send(401, {"error": "unauthorized"})
+        elif self.path == "/openapi.json":
+            self._send(200, app.document)
+        else:
+            app.served.append(self.path)
+            self._send(200, {"path": self.path})
+
+    def _send(self, status: int, body: Any) -> None:
+        data = json.dumps(body).encode()
+        self.send_response(status)
+        self.send_header("Content-Type", "application/json")
+        self.send_header("Content-Length", str(len(data)))
+        self.end_headers()
+        self.wfile.write(data)
+
+    def log_message(self, format: str, *args: Any) -> None:
+        pass
+
+
+def operation(name: str, kind: str = "string") -> dict[str, Any]:
+    """A GET operation ``name`` taking one query parameter ``q`` of ``kind``."""
+    param = {"name": "q", "in": "query", "required": True, "schema": {"type": kind}}
+    return {"get": {"operationId": name, "summary": f"{name} a thing.", "parameters": [param]}}
+
+
+@pytest.fixture
+def app() -> Iterator[App]:
+    served = App({"/find": operation("findThing")})
+    thread = threading.Thread(target=served.serve_forever, daemon=True)
+    thread.start()
+    try:
+        yield served
+    finally:
+        served.shutdown()
+        served.server_close()
+
+
+#: each change of the app's document, and what the harness must then offer
+APP_CHANGES: Final[dict[str, tuple[dict[str, Any], Callable[[dict[str, Tool]], bool]]]] = {
+    "added": (
+        {"/find": operation("findThing"), "/count": operation("countThings")},
+        lambda t: {"findThing", "countThings"} <= set(t),
+    ),
+    "removed": ({}, lambda t: "findThing" not in t),
+    "type changed": (
+        {"/find": operation("findThing", "integer")},
+        lambda t: (t["findThing"].spec.input_schema or {})["properties"]["q"]["type"] == "integer",
+    ),
+}
+
+
+@pytest.mark.parametrize("change", APP_CHANGES)
+async def test_an_openapi_apps_change_is_seen_once_the_listing_is_stale(
+    harness: Harness, app: App, box: Box, change: str
+) -> None:
+    """The document named by URL is fetched again at each listing: a change is seen at the
+    first run past the TTL, as an MCP server's."""
+    agent = arm(harness.wrap(answer, id="app"), [openapi(f"{app.url}/openapi.json")])
+    assert "findThing" in await listed(agent)
+    after, holds = APP_CHANGES[change]
+    app.set(after)
+    box.later(TTL - 1)
+    assert not holds(await listed(agent))
+    box.later(2)
+    assert holds(await listed(agent))
+
+
+async def test_an_openapi_apps_new_key_fails_each_call_plainly_and_keeps_the_last_listing(
+    harness: Harness, app: App, box: Box, tmp_path: Path
+) -> None:
+    """The app's key changes: each call is an error the model reads (``401``), the run goes on;
+    its listing fails too, so the last one stands, its tools still offered."""
+    app.key = "k1"
+    source = openapi(f"{app.url}/openapi.json", headers={"X-Key": "k1"})
+    agent = await built(harness, "react", tmp_path, [("findThing", {"q": "a"})], [source])
+    assert "findThing" in await listed(agent)
+    app.key = "k2"
+    done = await agent.run("find a", user="u", thread="t1", run_timeout=30)
+    assert done.status is RunStatus.SUCCESS, done.error
+    assert "401" in str(done.answer), done.answer
+    box.later(TTL + 1)
+    assert "findThing" in await listed(agent)  # the listing failed: the last one stands
+    assert app.served == []
+
+
+async def test_two_apps_gaining_one_name_stop_every_run_of_the_agent(
+    harness: Harness, app: App, box: Box, tmp_path: Path
+) -> None:
+    """Measured: an OpenAPI tool's name is its operationId, unprefixed. A second app gaining
+    an operation of the first's name makes every listing a ``ConfigurationError`` (fatal: no
+    stale listing hides it, ``toolbox.py:188``): the agent runs no more until one is renamed.
+    Two MCP servers gaining one name do not clash: each tool is ``<server>-<name>``."""
+    other = App({"/other": operation("otherThing")})
+    thread = threading.Thread(target=other.serve_forever, daemon=True)
+    thread.start()
+    try:
+        sources = [openapi(f"{app.url}/openapi.json"), openapi(f"{other.url}/openapi.json")]
+        agent = await built(harness, "react", tmp_path, [("findThing", {"q": "a"})], sources)
+        assert {"findThing", "otherThing"} <= set(await listed(agent))
+        other.set({"/other": operation("otherThing"), "/find": operation("findThing")})
+        box.later(TTL + 1)
+        with pytest.raises(ConfigurationError, match="two tools are named findThing"):
+            await listed(agent)
+        done = await agent.run("find a", user="u", thread="t1", run_timeout=30)
+        assert done.status is not RunStatus.SUCCESS
+    finally:
+        other.shutdown()
+        other.server_close()
+
+
+async def test_two_mcp_servers_gaining_one_name_keep_both_apart(
+    harness: Harness, box: Box, tmp_path: Path
+) -> None:
+    (tmp_path / "second").mkdir()
+    second = Box(tmp_path / "second")
+    agent = arm(harness.wrap(answer, id="two"), [box.source("a"), second.source("b")])
+    assert {"a-lookup", "b-lookup"} <= set(await listed(agent))
+    box.set([LOOKUP, changed("same")])
+    second.set([LOOKUP, changed("same")])
+    box.later(TTL + 1)
+    assert {"a-same", "b-same"} <= set(await listed(agent))
