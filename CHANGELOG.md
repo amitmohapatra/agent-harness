@@ -5,6 +5,20 @@ tested with are in [docs/versioning.md](docs/versioning.md).
 
 ## 0.7.0 — any provider: one route strategy, an auth strategy, a model's profile (unreleased)
 
+### Fixed: a per-call approval gate after the harness's middleware is asked, once
+
+A `HumanInTheLoopMiddleware(interrupt_mode="per_call")` asks as a call starts, inside the
+tool-call wrappers. Placed after `middleware()` — or given to `ReAct(middleware=)`, which
+stands after the harness's part — it was never asked about a harness tool (`HarnessTools` ran
+the call itself), and a graph tool governance asked about first failed with a validation error
+after the approval (the gate's pause was handed governance's answer). The harness now decides
+every call where it runs: `HarnessTools` and `GovernTools` hand the call down the graph's
+wrappers and the governed tool node decides and runs it, so a gate is asked once, before or
+after the harness's middleware, its approval the one governance counts and its edit the call
+the hooks and governance see. What changes: every wrapper after the harness's middleware now
+sees the harness's tools' calls too, and a graph tool's call is decided after those wrappers
+(as it already was in a graph without `middleware()`).
+
 ### Changed: skills are given where each framework takes them; `Harness(skills=)` and `h.wrap(skills=)` removed
 
 A skill source (`trellis.skills`) is given to the agent in its framework's own setup, and the

@@ -548,19 +548,21 @@ KEPT_BY_RUN: Final = "trellis_kept_by_run"
 class GovernTools(AgentMiddleware):
     """The framework's own tools of a ``create_agent`` or Deep Agents graph run as the
     harness's are (:func:`~trellis.harness.react.middleware` and ``ReAct`` have it):
-    :func:`governed_call`.
-    Inside a harness run every tool node is governed so already (:func:`govern_tool_nodes`);
-    a call is governed once, whichever comes first."""
+    :func:`governed_call`, where the call runs — every tool node of a harness run is governed
+    (:func:`govern_tool_nodes`), after every wrapper of the graph's, so a wrapper's place
+    among the middleware never changes what is decided. Here, the harness's rule for the
+    call's error: nothing of the graph handles it, the model reads it."""
 
     async def awrap_tool_call(
         self,
         request: ToolCallRequest,
         handler: Callable[[ToolCallRequest], Awaitable[ToolMessage | Command[Any]]],
     ) -> ToolMessage | Command[Any]:
-        # the harness's rule for the call's error: nothing of the graph's handles it, the model
-        # reads it (:func:`govern_tool_nodes`)
-        _under_way().owned = True
-        return await governed_call(request, handler)
+        _under_way().owned = True  # the harness's rule for its error (:func:`govern_tool_nodes`)
+        # decided where it runs, after every wrapper of the graph's — a per-call approval gate
+        # after this one asks first, an edit there is the call decided: the tool node governs
+        # it (``govern_tool_nodes``, installed by the adapter that wrapped the graph)
+        return await handler(request)
 
 
 #: Where LangChain's ``HumanInTheLoopMiddleware`` (Deep Agents' ``interrupt_on``) keeps a
@@ -960,6 +962,9 @@ class _Calling:
         self.failed, self.said, self.owed, self.entries = None, None, None, 0
 
 
+#: The ``HarnessTools`` that handed the harness tool's call under way down its graph's
+#: tool-call wrappers, for the tool node to answer (:meth:`HarnessTools.answer`).
+_HANDED: ContextVar[HarnessTools | None] = ContextVar("trellis_handed", default=None)
 #: The tool node's call under way (:func:`govern_tool_nodes`), where its tries meet.
 _CALLING: ContextVar[_Calling | None] = ContextVar("trellis_calling", default=None)
 
@@ -1640,10 +1645,13 @@ def govern_tool_nodes() -> None:
         async def handler(given: ToolCallRequest) -> Any:
             return await execute(self, given, input_type, config)
 
-        if request.tool is None and _given(runtime, str(request.tool_call["name"])):
-            # a harness tool offered to a graph built without the middleware (:func:`_harness`):
-            # run as ``HarnessTools`` runs it, through the bridge, which governs it
-            return await GIVEN.awrap_tool_call(request, handler)
+        name = str(request.tool_call["name"])
+        # a harness tool's call ``HarnessTools`` handed down its graph's wrappers, decided and
+        # run here as they left it (a gate's edit); or one offered to a graph built without
+        # the middleware (:func:`_harness`): run as ``HarnessTools`` runs it, through the bridge
+        handed = _HANDED.get() or (GIVEN if _given(runtime, name) else None)
+        if request.tool is None and handed is not None and name in runtime.toolbox:
+            return await handed.answer(runtime, runtime.toolbox[name], request)
         calling = _under_way()
         calling.entries += 1  # the graph running the call: again, its own retry
         if calling.entries > 1:
@@ -1974,6 +1982,22 @@ class HarnessTools(AgentMiddleware):
         tool = runtime.toolbox.get(call["name"]) if runtime is not None else None
         if runtime is None or tool is None:
             return await handler(request)
+        # decided where it runs, after every wrapper of the graph's — a per-call approval gate
+        # after this one asks first, an edit there is the call decided: the tool node answers
+        # it with :meth:`answer` (``govern_tool_nodes``, installed by the adapter that wrapped
+        # the graph)
+        token = _HANDED.set(self)
+        try:
+            return await handler(request)
+        finally:
+            _HANDED.reset(token)
+
+    async def answer(
+        self, runtime: Runtime, tool: Tool, request: ToolCallRequest
+    ) -> ToolMessage | Command[Any]:
+        """A harness tool's call, run through the bridge, which decides it: a repeat of an
+        earlier call of its model step points to that one's result, a write waits its turn."""
+        call = request.tool_call
         step, n = self._step(runtime, request)
         call_id = str(call["id"])
         first = step.repeats.get(call_id)
