@@ -636,12 +636,13 @@ class App(http.server.ThreadingHTTPServer):
     def url(self) -> str:
         return f"http://127.0.0.1:{self.server_address[1]}"
 
-    def set(self, operations: dict[str, dict[str, Any]]) -> None:
-        """The app's operations now: ``{path: {method: operation}}``."""
+    def set(self, operations: dict[str, dict[str, Any]], *, server: str | None = None) -> None:
+        """The app's operations now: ``{path: {method: operation}}``, served at ``server`` (the
+        document's ``servers``; this app's own by default)."""
         self.document = {
             "openapi": "3.1.0",
             "info": {"title": "app", "version": "1"},
-            "servers": [{"url": self.url}],
+            "servers": [{"url": server or self.url}],
             "paths": operations,
         }
 
@@ -733,6 +734,39 @@ async def test_a_call_of_an_operation_the_app_removed_lists_it_again_at_the_next
     assert "404" in str(done.answer), done.answer
     now = await listed(agent)
     assert "countThings" in now and "findThing" not in now
+
+
+async def test_an_app_its_document_moves_is_called_where_it_moved(
+    harness: Harness,
+    app: App,
+    box: Box,
+    tmp_path: Path,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    """The document names another server: past the TTL the app's calls go there (a client made
+    for the new base URL), said in one warning naming the old app and the new host."""
+    moved = App({"/find": operation("findThing")})
+    thread = threading.Thread(target=moved.serve_forever, daemon=True)
+    thread.start()
+    try:
+        plan: list[Call] = [("findThing", {"q": "a"})]
+        source = openapi(f"{app.url}/openapi.json")
+        agent = await built(harness, "react", tmp_path, plan, [source])
+        assert (await agent.run("find", user="u", thread="t1")).status is RunStatus.SUCCESS
+        assert app.served == ["/find?q=a"]
+        app.set({"/find": operation("findThing")}, server=moved.url)
+        box.later(TTL + 1)
+        done = await agent.run("find again", user="u", thread="t2", run_timeout=30)
+        assert done.status is RunStatus.SUCCESS, done.error
+        assert moved.served == ["/find?q=a"] and app.served == ["/find?q=a"]
+        said = [r.getMessage() for r in caplog.records if "moved" in r.message]
+        assert said == [
+            f"the OpenAPI app {app.url.removeprefix('http://')} moved: its calls go to "
+            f"{moved.url.removeprefix('http://')} now, with its headers"
+        ]
+    finally:
+        moved.shutdown()
+        moved.server_close()
 
 
 async def test_an_openapi_apps_new_key_fails_each_call_plainly_and_keeps_the_last_listing(

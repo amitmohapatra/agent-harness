@@ -23,7 +23,9 @@ governed by its old side effects, and arguments are checked against its old sche
 deployment that needs a change seen at once sets a short `TRELLIS_TOOLS_TTL`. Two sources
 listing one tool name (an OpenAPI tool is named by its unprefixed `operationId`) stop the agent
 at its first listing (a `ConfigurationError`); found by a later listing, the last listing stands
-and one warning names the tool and both sources, until one is renamed. Whether a call runs, is announced or asks is not the tools':
+and one warning names the tool and both sources, until one is renamed. An OpenAPI document
+that names another server is followed at its next listing: the app's calls, and its
+`headers=`, go there, said in a warning. Whether a call runs, is announced or asks is not the tools':
 [governance](governance.md) decides it at each call, from the side effects below and the tool
 catalog.
 

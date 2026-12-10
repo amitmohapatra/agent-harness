@@ -17,6 +17,7 @@ from __future__ import annotations
 
 import functools
 import inspect
+import logging
 import re
 import typing
 from collections.abc import Awaitable, Callable, Iterable, Mapping, Sequence
@@ -42,6 +43,8 @@ from trellis.harness.tools.base import (
     data_of,
     invoked,
 )
+
+log = logging.getLogger("trellis.tools")
 
 #: How a function tool returns its result (LangChain's ``response_format``): the content the
 #: model reads, or that and an artifact — the result's sources (``tools.base.Citation``).
@@ -410,6 +413,8 @@ class OpenAPISource:
         #: the app's word that its operations changed: a call's answer that suggests it
         self.changed = Changed()
         self._client: httpx.AsyncClient | None = None
+        #: the base URL the client was made for
+        self._base: str | None = None
 
     @property
     def named(self) -> str:
@@ -425,11 +430,17 @@ class OpenAPISource:
         base = self.base_url or _server_url(document)
         if not base:
             raise ValueError("the OpenAPI document names no server; pass base_url=")
-        if self._client is None:
+        if base != self._base:  # the first listing, or the document moved the app
+            if self._base is not None:
+                log.warning(
+                    "the OpenAPI app %s moved: its calls go to %s now, with its headers",
+                    self.named,
+                    urlsplit(base).netloc.rpartition("@")[2],
+                )
             self._client = httpx.AsyncClient(
                 base_url=base, headers=self.headers, timeout=self.timeout
             )
-        client = self._client
+            self._base = base
         target = Target(urlsplit(base).hostname or base, base, "openapi")
         tools: list[Tool] = []
         for path, item in (document.get("paths") or {}).items():
@@ -439,7 +450,7 @@ class OpenAPISource:
                 name = operation.get("operationId")
                 if not name or (self.only is not None and name not in self.only):
                     continue
-                tools.append(_operation_tool(self, client, path, method, operation, target=target))
+                tools.append(_operation_tool(self, path, method, operation, target=target))
         return tools
 
     async def _document(self) -> Mapping[str, Any]:
@@ -477,7 +488,6 @@ def _server_url(document: Mapping[str, Any]) -> str | None:
 
 def _operation_tool(
     source: OpenAPISource,
-    client: httpx.AsyncClient,
     path: str,
     method: str,
     operation: Mapping[str, Any],
@@ -513,6 +523,8 @@ def _operation_tool(
         headers = await headers_for(target, {})
         if key and side_effects != "read":
             headers["Idempotency-Key"] = key
+        client = source._client
+        assert client is not None, "made by the listing the tool is from"
         response = await client.request(
             method.upper(), url, params=query, json=args.get("body"), headers=headers
         )

@@ -5,6 +5,14 @@ tested with are in [docs/versioning.md](docs/versioning.md).
 
 ## 0.7.0 — any provider: one route strategy, an auth strategy, a model's profile (unreleased)
 
+### Fixed: an OpenAPI app whose document moves it is called where it moved
+
+`openapi(url)` made its HTTP client once, for the server its document named first: a document
+that later named another server (the app moved) was listed, but its calls still went to the
+old address. A listing that names another base URL now makes a client for it; each call takes
+the app's current client, and the move is said in one warning (the old app and the new host:
+its `headers=` go there now).
+
 ### Fixed: two apps gaining one tool name no longer stop the agent
 
 An OpenAPI app that gained an operation another source of the agent already had (tool names
