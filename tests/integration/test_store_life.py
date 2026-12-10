@@ -6,6 +6,7 @@ the reaper removes what a dead process left, only on proof its owner is gone."""
 from __future__ import annotations
 
 import logging
+from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
@@ -13,11 +14,14 @@ import pytest
 
 from tests.integration.test_sandbox import Retrying
 from tests.support.arm import arm
+from tests.support.journals import journal_of
 from tests.support.sandbox import FakeSandboxes
-from trellis import Harness, Runtime, Settings, sandbox
+from tests.support.shared_runs import FileRuns
+from trellis import Harness, Runtime, Settings, sandbox, tool
 from trellis.contracts import RunEventType, RunStatus
 from trellis.harness import sandbox as sandbox_module
 from trellis.harness.files import scope
+from trellis.harness.journal import content_key
 from trellis.harness.sandbox import (
     ExecResult,
     Limits,
@@ -377,3 +381,163 @@ async def test_a_kept_results_file_in_a_given_folder_goes_once_its_runs_ended(
 
 def _files_in(folder: Path) -> list[str]:
     return sorted(p.name for p in folder.iterdir()) if folder.is_dir() else []
+
+
+# ------------------------------------- E: what happened, from the stores alone after a restart
+#: A key-shaped value a tool's result carries (``redaction``: never kept in clear).
+KEY = "sk-live-0123456789abcdef0123456789abcdef"
+
+
+@tool(side_effects="read")
+def lookup(q: str) -> str:
+    """Look a thing up."""
+    return f"found {q}; api_key={KEY}"
+
+
+def _rewindable(model: Any) -> Any:
+    from langchain.agents import create_agent
+
+    from trellis import middleware
+    from trellis.harness.middleware import RunCheckpointer
+
+    return create_agent(model, tools=[], middleware=middleware(), checkpointer=RunCheckpointer())
+
+
+async def _asked_and_failed(runs: Any) -> tuple[str, str, datetime, datetime]:
+    """One process: ada's answered turn (a graph kept ``rewindable``) and her failed one, in
+    thread t1, and bob's turn; the window around them."""
+    from tests.support.chat_model import ScriptedChatModel
+
+    async def broken(input: str, agent: Runtime) -> Any:
+        raise ValueError("the ledger is closed")
+
+    started = datetime.now(UTC)
+    async with Harness(config=Settings(), runs=runs) as h:
+        model = ScriptedChatModel(turns=[("lookup", {"q": "tea"}), "tea is green", "hello bob"])
+        graph = arm(h.wrap(_rewindable(model), id="asker", rewindable=True), [lookup])
+        answered = await graph.run("what is tea?", user="ada", thread="t1")
+        assert answered.status is RunStatus.SUCCESS, answered.error
+        failed = await h.wrap(broken, id="ledger").run("close the books", user="ada", thread="t1")
+        assert failed.status is RunStatus.ERROR
+        await graph.run("hi", user="bob", thread="t1")
+    return answered.run_id, failed.run_id, started, datetime.now(UTC)
+
+
+async def test_after_a_restart_a_users_runs_on_a_date_say_what_was_asked_and_how_each_ended(
+    tmp_path: Path,
+) -> None:
+    """E1, E6, E7: the run store alone (``RUNS_URL``; ``FileRuns`` stands in, read by another
+    process after the first is gone, its workspace and sandbox with it): a user's runs in a
+    thread over a date range (listed by user and thread, the range read from each record),
+    each with its question, its answer or what stopped it (a typed error, its source), its
+    status and times — never another tenant's or user's."""
+    answered, failed, since, until = await _asked_and_failed(FileRuns(tmp_path / "runs"))
+    runs = FileRuns(tmp_path / "runs")  # the service restarted: only the store is left
+    with runs.synced():  # (the double reads its file per call it shares: a listing too)
+        listed = [s async for s in runs.iterate(user="ada", thread_id="t1", tenant="default")]
+        bobs = [s.run_id async for s in runs.iterate(user="bob", tenant="default")]
+    records = [await runs.get(s.run_id, tenant="default") for s in listed]
+    on_the_day = [r for r in records if r is not None and since <= r.created_at <= until]
+    assert {r.run_id for r in on_the_day} == {answered, failed}
+    found = {r.run_id: r for r in on_the_day}
+    ok, broke = found[answered], found[failed]
+    assert (ok.input, ok.output, ok.status) == ("what is tea?", "tea is green", RunStatus.SUCCESS)
+    assert ok.created_at <= ok.updated_at and ok.worked_seconds > 0
+    assert broke.status is RunStatus.ERROR and broke.error is not None
+    assert "the ledger is closed" in broke.error.message and broke.error.source == "function"
+    assert await runs.get(answered, tenant="globex") is None  # another tenant's: none
+    assert answered not in bobs and failed not in bobs and len(bobs) == 1
+
+
+async def test_after_a_restart_an_agent_kept_rewindable_says_each_tool_call_in_order(
+    tmp_path: Path,
+) -> None:
+    """E2: an agent wrapped ``rewindable`` keeps its journal past the run's end: each tool
+    call in order, its arguments, its outcome and result."""
+    answered, _, _, _ = await _asked_and_failed(FileRuns(tmp_path / "runs"))
+    runs = FileRuns(tmp_path / "runs")
+    journal = await journal_of(runs, await runs.get(answered, tenant="default"))
+    calls = [(c.tool, c.args, o.status.value) for c, o in journal.trajectory]
+    assert calls == [("lookup", {"q": "tea"}, "ok")]
+    [(_, outcome)] = journal.trajectory
+    assert str(outcome.output).startswith("found tea")
+
+
+@pytest.mark.xfail(
+    strict=True,
+    reason="product decision: the journal keeps a tool's result as the model read it, a "
+    "key-shaped value in clear, because a resumed or rewound run replays it (docs/sandbox.md: "
+    "recorded 'as they are'; spans are redacted, the journal is not). Options: redact the "
+    "kept copy past the run's end only (replay of a finished run then differs); encrypt "
+    "checkpoints at rest (agent-runs); redact at the tool's after_tool hook (the model reads "
+    "it redacted too)",
+)
+async def test_a_key_in_a_tool_result_is_not_kept_in_clear_past_the_run(tmp_path: Path) -> None:
+    answered, _, _, _ = await _asked_and_failed(FileRuns(tmp_path / "runs"))
+    runs = FileRuns(tmp_path / "runs")
+    journal = await journal_of(runs, await runs.get(answered, tenant="default"))
+    assert KEY not in journal.model_dump_json()
+
+
+@pytest.mark.usefixtures("writes_unasked")
+async def test_a_kept_result_is_read_by_its_told_path_after_its_folder_was_reaped(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """E3 after clean-up: the conversation's folder reaped (its ``.results/`` with it), the next
+    turn reads the large result by the path its model was told: the run store's reference
+    writes the file again, and ``read_file`` reads it."""
+    from tests.integration.test_claude import options, started_with
+    from tests.integration.test_cli_told_paths import ROWS, stock_list
+
+    folders = _folders(monkeypatch, tmp_path)
+    key = content_key("result", ROWS)
+    script = [{"tool": "stock_list", "args": {}}, {"text": "saved"}]
+    async with Harness(config=Settings(host_execution="allow")) as h:
+        agent = arm(h.wrap(options(tmp_path, script), id="reread"), [stock_list])
+        assert (await agent.run("stock?", user="ada", thread="t1")).status is RunStatus.SUCCESS
+        told = f"{started_with(tmp_path)['cwd']}/{KEPT_FOLDER}/{key}"
+        assert _is_dir(told.rsplit("/", 1)[0])
+        assert len(await reap(folders, h.runs, tenant="default")) == 1
+        assert not _is_dir(told.rsplit("/", 1)[0])
+        again = [{"tool": "read_file", "args": {"file_path": told}}, {"text": "{last}"}]
+        agent.target = options(tmp_path, again)
+        done = await agent.run("show it", user="ada", thread="t1")
+    assert done.status is RunStatus.SUCCESS, done.error
+    assert "S0021,0" in str(done.answer), done.answer
+
+
+@pytest.mark.xfail(
+    strict=True,
+    reason="product decision: what a run spent (tokens, model calls, cost: budget.spent) is "
+    "on its RUN_FINISHED event (agent-runs' event log, kept as that service keeps events) and "
+    "its span, not on its record. Options: keep `spent` in the record's metadata at finish "
+    "(agent-runs takes metadata as it is); a run-store field (contracts change); answer it "
+    "from the event log, documented",
+)
+async def test_after_a_restart_a_runs_record_says_what_it_spent(tmp_path: Path) -> None:
+    answered, _, _, _ = await _asked_and_failed(FileRuns(tmp_path / "runs"))
+    record = await FileRuns(tmp_path / "runs").get(answered, tenant="default")
+    assert record is not None and "spent" in record.metadata
+
+
+@pytest.mark.xfail(
+    strict=True,
+    reason="product decision: past a run's end its journal (tool calls, approvals) is kept "
+    "only for an agent wrapped rewindable, a resumable Claude session, or its large results' "
+    "references (pipeline._history_kept); which rule or hook decided a call and who "
+    "approved it are on the run's stream (decision events), not in the journal. Options: keep "
+    "the trajectory and decisions (redacted, bounded) in every finished run's checkpoint; "
+    "keep them in a run artifact past the end; rely on agent-runs' event log, documented",
+)
+async def test_after_a_restart_any_agents_tool_calls_and_their_decisions_are_kept(
+    tmp_path: Path,
+) -> None:
+    from tests.support.chat_model import ScriptedChatModel
+
+    async with Harness(config=Settings(), runs=FileRuns(tmp_path / "runs")) as h:
+        model = ScriptedChatModel(turns=[("lookup", {"q": "tea"}), "tea is green"])
+        agent = arm(h.wrap(_rewindable(model), id="plain"), [lookup])
+        done = await agent.run("what is tea?", user="ada", thread="t1")
+    runs = FileRuns(tmp_path / "runs")
+    journal = await journal_of(runs, await runs.get(done.run_id, tenant="default"))
+    assert [c.tool for c, _ in journal.trajectory] == ["lookup"]
