@@ -1559,12 +1559,12 @@ async def _scratch_call(
         traced = await _scratch_traced(runtime, own, request, handler)
     finally:
         _GOVERNING.reset(token)
-    await _scratch_recorded(runtime, call, traced, started)
+    await _scratch_recorded(runtime, call, traced, started, after=True)
     return _scratch_said(runtime, call["name"], traced, request.state)
 
 
 async def _scratch_recorded(
-    runtime: Runtime, call: Mapping[str, Any], done: Any, started: float
+    runtime: Runtime, call: Mapping[str, Any], done: Any, started: float, *, after: bool = False
 ) -> None:
     """A state tool's call, run its own way, recorded as the run's call as every framework's
     own tool is (``bridge.answered``: on the stream, a step, counted, in memory's record),
@@ -1572,7 +1572,10 @@ async def _scratch_recorded(
     it answered: ``results.failed``). It only observes: nothing is governed, and no result is
     journaled for a resume to replay — the tool always runs (the graph's checkpoint keeps the
     state; a graph with none makes its calls again from its input). The journal keeps only
-    that the call was recorded, so a call made again in a later attempt is not recorded twice."""
+    that the call was recorded, so a call made again in a later attempt is not recorded twice.
+    ``after``: it ran, and the run's ``after_tool`` hooks see it as they see a built-in its
+    framework ran (``bridge.answered``): what they return is recorded; the graph has its own
+    result."""
     name, told = str(call["name"]), text_of(_told(done))
     key = f"state:{call_key(name, dict(call['args']))}"
     if runtime.replay.call(key)[0]:
@@ -1586,7 +1589,7 @@ async def _scratch_recorded(
         latency_ms=round(max(0.0, time.time() - started) * 1000, 3),
     )
     called = ToolCall(tool=name, args=dict(call["args"]), step=bridge.next_number(runtime))
-    await bridge.answered(runtime, str(call["id"]), called, outcome)
+    await bridge.answered(runtime, str(call["id"]), called, outcome, after=after)
 
 
 def _errored(done: Any) -> bool:

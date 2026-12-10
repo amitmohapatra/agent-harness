@@ -544,11 +544,13 @@ async def _after_it_ran(runtime: Runtime, call: ToolCall, outcome: ToolOutcome) 
     harness answered a reader) as the run's ``after_tool`` hooks leave it. One that raises
     fails the call, as at a call the harness runs: kept as failed with the hook's error (the
     ``on_error`` hooks told) — what a reader's model reads; a framework already has its own
-    call's result —, and the run goes on."""
+    call's result —, and the run goes on. A cancellation or a pause it raises propagates."""
     hooks = runtime.agent.hooks
     try:
         return await hooks.done(call, outcome)
     except Exception as exc:
+        if isinstance(exc, RunCancelled) or is_pause_signal(exc):
+            raise  # the run is cancelled, or pauses: not the call's failure
         log.warning(
             "run %s: an after_tool hook raised %s on %s, which ran: kept as failed",
             runtime.run_id,

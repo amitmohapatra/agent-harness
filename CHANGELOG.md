@@ -21,7 +21,11 @@ say so only where the provider confines the network (`Sandbox.offline`); `hint()
 `before_tool` hooks (a `Deny` is what the model reads, a `Rewrite` the arguments it runs with,
 an `Ask` a person's question) and their `after_tool` hooks (what they return is what the model
 reads; one that raises fails that call, `on_error` told, logged once with the run id and
-tool). Before, these calls passed no hook. A run with no hooks does no more per call.
+tool). Before, these calls passed no hook. A run with no hooks does no more per call. Deep
+Agents' state tools (`write_todos`, its files in the graph's state), which `before_tool` already
+decided, now have their `after_tool` hooks too, as a built-in its framework runs does (what the
+hooks return is recorded; the graph has its own result). A cancellation or a pause an
+`after_tool` hook raises on any of these propagates; it is not recorded as a failed call.
 
 ### Fixed: a built-in its framework runs has its `after_tool` hooks as it had its `before_tool`
 

@@ -8,6 +8,8 @@ from pathlib import Path
 from typing import Any
 
 import pytest
+from deepagents import create_deep_agent
+from deepagents.backends import StateBackend
 from langchain.agents import create_agent
 
 from tests.integration.test_cli_told_paths import TOOLS, claude, kimi, opening, script
@@ -15,8 +17,9 @@ from tests.integration.test_hooks_seen_once import Broken, Recorder, paired
 from tests.integration.test_large_data import KEPT, QUESTIONS, inventory
 from tests.support.arm import arm
 from tests.support.chat_model import ScriptedChatModel
-from trellis import Harness, ReAct, middleware
+from trellis import Harness, ReAct, Rewrite, middleware
 from trellis.contracts import RunStatus
+from trellis.harness.asking import RunCancelled
 
 pytestmark = [pytest.mark.usefixtures("writes_unasked")]
 
@@ -30,10 +33,14 @@ READERS = {
 def readers_graph(builder: str, model: Any) -> Any:
     if builder == "react":
         return ReAct("s", model)
+    if builder == "react-deep":
+        return ReAct("s", model, backend=StateBackend())
+    if builder == "deepagents":
+        return create_deep_agent(model=model, middleware=middleware())
     return create_agent(model, middleware=middleware())
 
 
-@pytest.mark.parametrize("builder", ["react", "create_agent"])
+@pytest.mark.parametrize("builder", ["react", "react-deep", "create_agent", "deepagents"])
 @pytest.mark.parametrize("reader", READERS)
 async def test_a_reader_of_a_kept_result_has_both_hooks(
     harness: Harness, builder: str, reader: str
@@ -83,3 +90,53 @@ async def test_an_after_tool_that_raises_on_a_reader_fails_that_call(harness: Ha
     said = str(model.seen[-1][-1].content)
     assert said == "read_file failed: hook broke", said  # what the model read of the call
     assert [(stage, str(error)) for stage, error in hooks.errors] == [("tool", "hook broke")]
+
+
+class Cancelling(Recorder):
+    async def after_tool(self, call: Any, outcome: Any) -> Any:
+        if call.tool == "read_file":
+            raise RunCancelled("stop here")
+        return outcome
+
+
+async def test_a_cancel_an_after_tool_raises_on_a_reader_cancels_the_run(harness: Harness) -> None:
+    model = ScriptedChatModel(turns=[("inventory", {}), ("read_file", READERS["read_file"]), "ok"])
+    agent = arm(harness.wrap(ReAct("s", model), id="r", hooks=[Cancelling()]), [inventory])
+    done = await agent.run("count", user="u", thread="t")
+    assert done.status is RunStatus.CANCELLED, done  # not a failed call the model reads
+
+
+class Narrowing(Recorder):
+    """A ``before_tool`` hook that rewrites a ``read_file`` call to read one line."""
+
+    async def before_tool(self, call: Any) -> Any:
+        await super().before_tool(call)
+        if call.tool == "read_file":
+            return Rewrite({**call.args, "limit": 1})
+        return None
+
+
+async def test_a_hooks_rewrite_is_the_readers_call(harness: Harness) -> None:
+    hooks = Narrowing()
+    model = ScriptedChatModel(turns=[("inventory", {}), ("read_file", READERS["read_file"]), "ok"])
+    agent = arm(harness.wrap(ReAct("s", model), id="r", hooks=[hooks]), [inventory])
+    done = await agent.run("count", user="u", thread="t")
+    assert done.status is RunStatus.SUCCESS, done.error
+    said = str(model.seen[-1][-1].content)
+    assert said.startswith("1  ") and "\n2  " not in said, said  # one line, as rewritten
+    assert paired(hooks.seen, "read_file") == ["before", "after"]
+
+
+async def test_an_openai_agents_call_of_a_reader_has_both_hooks(harness: Harness) -> None:
+    from agents import Agent as OpenAIAgent
+
+    from tests.support.planned import PlannedModel
+
+    hooks = Recorder()
+    model = PlannedModel([("inventory", {}), ("read_file", READERS["read_file"])])
+    target = OpenAIAgent(name="r", instructions="s", model=model)
+    done = await arm(harness.wrap(target, id="r", hooks=[hooks]), [inventory]).run(
+        "count", user="u"
+    )
+    assert done.status is RunStatus.SUCCESS, done.error
+    assert paired(hooks.seen, "read_file") == ["before", "after"]
