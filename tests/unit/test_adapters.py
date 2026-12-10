@@ -221,6 +221,7 @@ async def test_the_stream_yields_only_the_assistant_text(monkeypatch: pytest.Mon
         raise_stopped=lambda: None,  # no call stopped by the process's end
         offered=None,
         attended=False,
+        may_ask=False,  # nobody reads it, its agent declares no ask_user (Runtime.may_ask)
         tenant="default",
         user="u1",
         run_memory=None,  # memory off

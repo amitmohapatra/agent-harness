@@ -63,11 +63,14 @@ def _without(case: Any) -> Any:
 
 def _step_name(step: dict[str, Any]) -> str | None:
     """The tool a scripted CLI's step calls: a sub-agent is Claude's ``Agent``, a plan put up
-    for review Kimi's ``ExitPlanMode`` (a usage line names its agent: no call)."""
+    for review Kimi's ``ExitPlanMode``, a question Kimi's ``AskUserQuestion`` (a usage line
+    names its agent: no call)."""
     if "agent" in step and ("prompt" in step or not isinstance(step["agent"], str)):
         return "Agent"
     if "review" in step:
         return "ExitPlanMode"
+    if "question" in step:  # the scripted ACP agent's question: Kimi's AskUserQuestion's form
+        return "AskUserQuestion"
     return step.get("builtin") or step.get("tool")
 
 
