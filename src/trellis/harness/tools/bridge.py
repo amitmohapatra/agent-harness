@@ -305,9 +305,10 @@ async def permitted(
     harness runs — once, for this conversation, always (with a memory service), deny — and one
     allowed for the conversation is (:func:`remembered`). A call that makes again the one an
     answered pause came from within (``Replay.paused_call``: a framework's own question its
-    model asks again after the resume, in other words perhaps) is that call, decided once: the
-    hooks' verdict read from the journal, its decision said with the first — and let through
-    in its framework's words, unless the decision changed it."""
+    model asks again after the resume, in other words perhaps) is that call, decided once: its
+    hooks decided it before it paused (its arguments as they decided), not asked again; its
+    decision said with the first — and let through in its framework's words, the call it maps
+    onto being the paused one (``Runtime.asking_within``)."""
     runtime, key, call = _framework_call(spec, args)
     paused = runtime.replay.paused_call(spec.name, args)
     if paused is not None:
@@ -323,7 +324,9 @@ async def permitted(
                 output=RAN_BEFORE.format(tool=spec.name, output=said),
                 cached=True,
             )
-        call, verdict = await _hooked(runtime, call, key)
+        verdict = None
+        if paused is None:  # a paused call's hooks decided it before it paused
+            call, verdict = await _hooked(runtime, call, key)
         if isinstance(verdict, Deny):
             return denied(call, verdict)
         # a hook's question is asked as a hook's, whatever the framework can keep

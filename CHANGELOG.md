@@ -19,10 +19,12 @@ hooks do not see Kimi's "dismissed" note.
 On Claude Code and Kimi Code, the call the model made again after a pause on its own
 `AskUserQuestion` was decided a second time: its `before_tool` hooks ran again in the words it
 was made again with, and the run's stream had a second `decision` entry for it (measured: two,
-also when the words were the same). The decision point (`bridge.permitted`) now finds the
-paused call first (`Replay.paused_call`) and decides on it: the hooks' journaled verdict is
-read, not asked again, and its `decision` is said once, with the first. The call is let
-through in its framework's own words unless a hook or an approver changed it.
+also when the words were the same; a hook's `Rewrite` was not found again either, so the
+hook saw the rewritten question too). The decision point (`bridge.permitted`) now finds the
+paused call first (`Replay.paused_call`): its hooks decided it before it paused and are not
+asked again, governance decides it in the words the person saw, and nothing of that decision
+is said on the stream a second time (its `decision`, a rule's warning: said with the first).
+The call is let through in its framework's own words; the question asked is the paused one.
 
 ### Fixed: a file of another chat is told with the tools that read and query it
 

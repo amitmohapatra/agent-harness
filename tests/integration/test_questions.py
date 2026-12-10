@@ -18,7 +18,7 @@ import trellis
 from tests.support.adapters import BUILDERS
 from tests.support.arm import arm
 from tests.support.planned import Call, Reworded
-from trellis import Harness, Hooks, Runtime, Settings, ask_user, tool
+from trellis import Harness, Hooks, Rewrite, Runtime, Settings, ask_user, tool
 from trellis.contracts import (
     ConfigurationError,
     InterruptReason,
@@ -182,10 +182,12 @@ async def test_a_question_is_asked_once_though_the_model_words_its_call_anew(
 
 class Decided(Answers):
     """A framework's own question as the decision point saw it: the words each ``before_tool``
-    hook was asked about, and each ``decision`` entry on the run's stream."""
+    hook was asked about, and each ``decision`` entry on the run's stream; ``rewrite``: the
+    hook asks this instead."""
 
-    def __init__(self) -> None:
+    def __init__(self, rewrite: str | None = None) -> None:
         super().__init__()
+        self.rewrite = rewrite
         self.before: list[str] = []
         self.decisions: list[dict[str, Any]] = []
 
@@ -197,24 +199,33 @@ class Decided(Answers):
         if data.get("name") == DECISION and str(data.get("tool", "")).endswith(QUESTION_TOOL):
             self.decisions.append(data)
 
-    async def before_tool(self, call: ToolCall) -> None:
-        if call.tool.endswith(QUESTION_TOOL):
-            self.before.append(call.args["questions"][0]["question"])
+    async def before_tool(self, call: ToolCall) -> Rewrite | None:
+        if not call.tool.endswith(QUESTION_TOOL):
+            return None
+        [question] = call.args["questions"]
+        self.before.append(question["question"])
+        if self.rewrite is None:
+            return None
+        return Rewrite({**call.args, "questions": [{**question, "question": self.rewrite}]})
 
 
+@pytest.mark.parametrize("rewrite", [None, "Which weekday?"], ids=["as made", "rewritten"])
+@pytest.mark.parametrize("again", ["Which day?", "What day should it be?"], ids=["same", "other"])
 @pytest.mark.parametrize("framework", OWN_QUESTION)
-async def test_a_question_made_again_in_other_words_is_decided_once(
-    harness: Harness, framework: str, tmp_path: Path
+async def test_a_question_made_again_is_decided_once(
+    harness: Harness, framework: str, again: str, rewrite: str | None, tmp_path: Path
 ) -> None:
-    """The model makes its framework's own question again in other words after the resume: it
-    is the call the person answered, decided once — its ``before_tool`` hooks see it once, in
-    the words the person saw, and the run's stream has one ``decision`` entry for it."""
-    plan = [asking(framework, "Which day?", "What day should it be?", ("Friday", "Monday"))]
+    """The model makes its framework's own question again after the resume, in the same words
+    or in others: it is the call the person answered, decided once — its ``before_tool`` hooks
+    see it once, in the words the model first made it with, the person sees it as decided (a
+    hook's ``Rewrite``), and the run's stream has one ``decision`` entry for it."""
+    plan = [asking(framework, "Which day?", again, ("Friday", "Monday"))]
     target, tools = await BUILDERS[framework](harness, [ask_user()], tmp_path, plan)
-    hooked = Decided()
+    hooked = Decided(rewrite)
     agent = arm(harness.wrap(target, id=f"decided-{framework}", hooks=[hooked]), tools)
     paused = await agent.run("book the room", user="ada")
     assert paused.interrupt is not None, paused
+    assert paused.interrupt.question.startswith(rewrite or "Which day?"), paused.interrupt
     done = await agent.resume(
         paused.interrupt.interrupt_id, "answer", answer="Friday", reviewer="ada"
     )
