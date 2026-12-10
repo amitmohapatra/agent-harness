@@ -522,7 +522,10 @@ async def ask_once(w: World) -> None:
                                           again=day("What day should it be?")))).succeeded()  # fmt: skip
         [asked] = o.pauses  # the call made again is the one the person answered: asked once
         assert asked.question.startswith("Which day?"), asked
-        assert _read(w, 0, o, "Which day?") == "Friday", o.answer
+        # Kimi's model reads the answer under its question as it worded it again (its form's
+        # own keys); Claude's AskUserQuestion runs with the answers of the question asked
+        worded = "What day should it be?" if w.adapter == "kimi" else "Which day?"
+        assert _read(w, 0, o, worded) == "Friday", o.answer
         return
     # a model asked for the step again words its call anew (a framework not resumed in place)
     asking = Reworded({"question": "Which day?"}, again={"question": "What day should it be?"})

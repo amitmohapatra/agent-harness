@@ -2306,10 +2306,13 @@ class Attempt(_Records):
                 if isinstance(decided, ToolOutcome):  # a hook denied it: the agent reads why
                     raise RequestError.invalid_params({"why": str(decided.output)})
                 known = dataclasses.replace(known, args=decided.args)
-            async with self.runtime.asking_within(known.name, known.args):
-                asking = _own_form(known, mode) if own else _filled(self.runtime, message, mode)
+            async with self.runtime.asking_within(known.name, known.args) as made:
+                # made again after its pause, in other words: the question the person answered
+                asked = dataclasses.replace(known, args=made.args)
+                asking = _own_form(asked, mode) if own else _filled(self.runtime, message, mode)
                 filled, answer = await asking
-        except Paused:
+        except Paused:  # the call is cut short by the pause, not run: made again on resuming
+            self.calls[mode.tool_call_id].refused = True
             await self._stop()
             return unfilled()
         except ToolError as exc:  # a call that cannot be asked (no question): the agent reads why

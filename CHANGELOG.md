@@ -5,6 +5,15 @@ tested with are in [docs/versioning.md](docs/versioning.md).
 
 ## 0.7.0 — any provider: one route strategy, an auth strategy, a model's profile (unreleased)
 
+### Fixed: Kimi's question made again in other words is the one the person answered
+
+On Kimi Code, a run that paused on Kimi's own `AskUserQuestion` asked the person again when
+Kimi's model made the call again in other words after resuming (#203): the form was built from
+the call as made again, not from the call the pause came from (`Runtime.asking_within`'s
+`made`). It is now the question the person answered; Kimi's model reads the answer under its
+own words. The call the pause cut short is not run (it is made again), so its `after_tool`
+hooks do not see Kimi's "dismissed" note: a question's hooks see it once.
+
 ### Fixed: a file of another chat is told with the tools that read and query it
 
 The note a run is told of the user's files in other chats, and `read_file("/files")`'s listing,
