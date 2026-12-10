@@ -229,7 +229,11 @@ worker, another replica behind AG-UI, after a restart — a pause of the harness
 approval, an `ask`) is answered from the run's journal instead: the graph runs again from its
 input, as without a checkpointer (the model is asked again; the calls already made replay, the
 approved one runs once). A graph's own `interrupt()` and the middleware's pause can only be
-answered by the checkpointer: resumed where it does not hold them, the run fails saying so. When
+answered by the checkpointer: resumed where it does not hold them, the run fails with
+`PauseNotHeld` (`trellis.harness.adapters.langgraph`, error code `PAUSE_NOT_HELD`), saying the
+framework's pending approval or question was held in memory by its checkpointer and how to make
+it durable — the harness keeps the decision in the run, but not the graph's state the pause
+needs (with Deep Agents, its delta-kept messages and files need the saver's whole history). When
 those may be resumed in another process, give every process a shared, durable checkpointer
 (`langgraph-checkpoint-postgres`'s `AsyncPostgresSaver`). A worker that dies leaves such a
 checkpointer the run's latest checkpoint (marked `trellis_run_id`), and the next worker
@@ -412,7 +416,8 @@ the graph's messages and in the run's transcript); any other graph waits as `"qu
   (`{}`, or what it could parse), and the tool's schema check answers the call instead.
 * A custom state without `messages` gets no context message: read `trellis.current().context`.
 * An `InMemorySaver` pause resumes in place only in the process that paused; elsewhere a
-  harness pause is a re-run from the journal and a graph's own pause fails (above).
+  harness pause is a re-run from the journal and a graph's own pause fails with
+  `PauseNotHeld` (above).
 * The run's stream is the harness's events, read from the graph's `messages`, `values` and
   `custom` stream modes as `graph.astream` gives them (a sub-graph's model text included; a
   sub-graph's `custom` writes, as LangGraph has them without `subgraphs=True`, are not): the

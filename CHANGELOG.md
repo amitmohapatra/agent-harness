@@ -37,6 +37,17 @@ own tools. `skills.claude(src)` is typed as the SDK's `SdkPluginConfig`, so it g
 `ClaudeAgentOptions(plugins=)` without a cast. The benchmark (`benchmark/cost`), the examples,
 the tests and every page give skills this way.
 
+### Changed: a framework's pause its in-memory checkpointer lost fails with `PauseNotHeld`
+
+A graph's own pause — its `interrupt()`, LangChain's approval middleware, Deep Agents'
+`interrupt_on` — on an `InMemorySaver`, resumed by another process (a worker, a replica, after
+a restart), failed the run with a plain `ConfigurationError`. It now fails with `PauseNotHeld`
+(`trellis.harness.adapters.langgraph`, a `ConfigurationError`, code `PAUSE_NOT_HELD`), whose
+message says the framework's pending approval was held in memory by its checkpointer and how to
+make it durable (resume in the process that paused, or a shared durable checkpointer). A pause
+of the harness's own is still answered from the journal
+([langgraph.md](docs/frameworks/langgraph.md#approvals-and-pauses)).
+
 ### Fixed: a team's own `TodoListMiddleware` beside `middleware()` on `create_agent`
 
 `create_agent(..., middleware=[TodoListMiddleware(), *middleware()])` failed when the graph was

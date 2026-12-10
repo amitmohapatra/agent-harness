@@ -861,6 +861,15 @@ def thread_of(target: Any, runtime: Any) -> str:
     return runtime.run_id if run_scoped(target) else runtime.conversation
 
 
+class PauseNotHeld(ConfigurationError):
+    """A graph's own pause — its ``interrupt()``, LangChain's approval middleware, Deep Agents'
+    ``interrupt_on`` — resumed where its checkpointer does not hold it: an ``InMemorySaver``
+    holds it in the process that paused, and only the checkpointer can answer it. The resume
+    fails saying so, and how to make such a pause durable."""
+
+    code = "PAUSE_NOT_HELD"
+
+
 async def holds(target: Any, thread: str, native_id: str, journal: Journal) -> bool:
     """Whether the graph's checkpointer still holds the pause ``native_id`` on ``thread`` —
     what a resume in place needs. An ``InMemorySaver`` holds it in the process that paused,

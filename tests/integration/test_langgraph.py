@@ -17,7 +17,7 @@ from tests.support.chat_model import ScriptedChatModel, StreamingChatModel
 from tests.support.memory import MEMORY_TOOLS, FakeMemoryService, pushed
 from trellis import Harness, current, middleware, tool
 from trellis.contracts import ConfigurationError, Option, RunEventType, RunStatus
-from trellis.harness.adapters.langgraph import CONTEXT_MESSAGE_ID
+from trellis.harness.adapters.langgraph import CONTEXT_MESSAGE_ID, PauseNotHeld
 from trellis.harness.harness import LOCAL_TENANT
 from trellis.harness.history import ASKED_WITH
 from trellis.harness.identity import conversation_key
@@ -395,7 +395,7 @@ async def test_a_lost_checkpoint_answers_a_harness_approval_from_the_journal(
         id="buyer",
     )
     done = await second.resume(paused.interrupt.interrupt_id, "approve", reviewer="lead")
-    assert done.status is RunStatus.SUCCESS and done.answer == "ordered", done
+    assert done.status is RunStatus.SUCCESS and done.answer == "ordered", done.interrupt
     assert executed == ["order:A:2"]
 
 
@@ -415,6 +415,39 @@ async def test_a_lost_checkpoint_fails_a_graphs_own_pause(harness: Harness) -> N
     )
     assert failed.status is RunStatus.ERROR and failed.error is not None
     assert "no longer holds the pause" in failed.error.message
+
+
+@pytest.mark.parametrize("deep", [False, True], ids=["create_agent", "deep_agent"])
+async def test_a_frameworks_approval_held_in_memory_fails_its_resume_elsewhere_saying_how(
+    harness: Harness, deep: bool
+) -> None:
+    """LangChain's approval middleware (Deep Agents' ``interrupt_on``) on an ``InMemorySaver``:
+    its pending approval is the saver's, in the process that paused. Resumed by another
+    process, the run fails with a typed error (``PauseNotHeld``) saying the framework held it
+    in memory and how to make it durable."""
+    from deepagents import create_deep_agent
+    from langchain.agents.middleware import HumanInTheLoopMiddleware
+
+    async def gated(h: Harness) -> Any:
+        model = ScriptedChatModel(turns=[("order", {"sku": "A", "qty": 2}), "ordered"])
+        tools = await native_tools(h, order, framework="deepagents" if deep else "langgraph")
+        if deep:
+            return create_deep_agent(
+                model=model, tools=tools, interrupt_on={"order": True}, checkpointer=InMemorySaver()
+            )
+        gate = HumanInTheLoopMiddleware(interrupt_on={"order": True})
+        return create_agent(model, tools=tools, middleware=[gate], checkpointer=InMemorySaver())
+
+    paused = await harness.wrap(await gated(harness), id="buyer").run("order", user="u", thread="t")
+    assert paused.interrupt is not None
+    other = elsewhere(harness)
+    failed = await other.wrap(await gated(other), id="buyer").resume(
+        paused.interrupt.interrupt_id, "approve", reviewer="lead"
+    )
+    assert failed.status is RunStatus.ERROR and failed.error is not None
+    assert failed.error.code == PauseNotHeld.code
+    said = failed.error.message
+    assert "held in memory" in said and "shared durable checkpointer" in said, said
 
 
 # --------------------------------------------------------------------------- a graph's own interrupt
