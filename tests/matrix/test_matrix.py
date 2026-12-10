@@ -13,9 +13,22 @@ from tests.matrix.model import Bug, Gap
 from tests.matrix.world import MemoryContract, World
 from trellis.harness import pipeline
 
+#: The cells that start many agent processes at once (``X03``: a burst of twenty Kimi Code
+#: runs, a process each), marked ``alone``: ``make matrix`` runs them after its shards, on their
+#: own. Beside the other shards' Kimi cells they starved the runner: the cells beside the burst
+#: took twice as long, past their time limits, and a Kimi of the burst did not take the
+#: harness's tools in time.
+ALONE: Final = frozenset({("X03", "kimi")})
+
+
+def alone(cell: Cell) -> bool:
+    return (cell.feature.id, cell.adapter) in ALONE
+
 
 def _param(cell: Cell) -> object:
     marks: list[pytest.MarkDecorator] = [pytest.mark.matrix]
+    if alone(cell):
+        marks.append(pytest.mark.alone)
     if isinstance(cell.note, Gap):
         marks.append(pytest.mark.xfail(strict=True, reason=f"{cell.note.id}: {cell.note.why}"))
     elif isinstance(cell.note, Bug):

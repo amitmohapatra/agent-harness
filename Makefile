@@ -96,10 +96,13 @@ matrix:  ## The generated feature matrix (feature x adapter x way x mode x selec
 	@mkdir -p build && rm -f build/matrix-*.xml build/matrix-*.log
 	@pids=""; for i in $$(seq 1 $(MATRIX_SHARDS)); do \
 	  env -u LLM_BASE_URL -u LLM_API_KEY -u LLM_GATEWAY -u LLM_AUTH -u MEMORY_URL -u RUNS_URL -u TRELLIS_API_KEY -u OTEL_EXPORTER_OTLP_ENDPOINT \
-	    TEST_SHARD=$$i/$(MATRIX_SHARDS) $(PYTEST) -q -m matrix tests/matrix -p no:cacheprovider \
+	    TEST_SHARD=$$i/$(MATRIX_SHARDS) $(PYTEST) -q -m "matrix and not alone" tests/matrix -p no:cacheprovider \
 	    --junitxml=build/matrix-$$i.xml > build/matrix-$$i.log 2>&1 & pids="$$pids $$!"; \
 	done; status=0; for p in $$pids; do wait $$p || status=1; done; \
-	for i in $$(seq 1 $(MATRIX_SHARDS)); do tail -n 1 build/matrix-$$i.log; done; \
+	env -u LLM_BASE_URL -u LLM_API_KEY -u LLM_GATEWAY -u LLM_AUTH -u MEMORY_URL -u RUNS_URL -u TRELLIS_API_KEY -u OTEL_EXPORTER_OTLP_ENDPOINT \
+	  $(PYTEST) -q -m "matrix and alone" tests/matrix -p no:cacheprovider \
+	  --junitxml=build/matrix-alone.xml > build/matrix-alone.log 2>&1 || status=1; \
+	for i in $$(seq 1 $(MATRIX_SHARDS)) alone; do tail -n 1 build/matrix-$$i.log; done; \
 	$(PY) -m tests.matrix.report build/matrix-*.xml --out build/matrix.md; \
 	if [ $$status -ne 0 ]; then grep -h "^FAILED\|^ERROR" build/matrix-*.log; fi; exit $$status
 

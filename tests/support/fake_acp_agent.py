@@ -1067,9 +1067,12 @@ class FakeAgent:
 
     async def connected(self, session_id: str) -> None:
         """The harness's MCP server reached as the session opens and its tools listed, as Kimi
-        Code connects to its servers before answering (nothing recorded); never with
-        ``FAKE_ACP_CONNECT=never``, a Kimi whose connection failed; connected but its tools
-        never listed with ``FAKE_ACP_CONNECT=partial``, a Kimi whose listing failed."""
+        Code connects to its servers before answering (its log saying it took them, as Kimi's
+        ``mcp.tools_discovered``); never with ``FAKE_ACP_CONNECT=never``, a Kimi whose
+        connection failed; connected but its tools never listed with
+        ``FAKE_ACP_CONNECT=partial``, a Kimi whose listing failed; listed but not taken with
+        ``FAKE_ACP_CONNECT=dropped``, a Kimi that gave up on a listing the server answered
+        late (its log says nothing of the tools)."""
         from mcp import Client
         from mcp.client.streamable_http import streamable_http_client
         from mcp.shared._httpx_utils import create_mcp_http_client
@@ -1081,7 +1084,12 @@ class FakeAgent:
         http = create_mcp_http_client(headers={h.name: h.value for h in server.headers})
         async with http, Client(streamable_http_client(server.url, http_client=http)) as client:
             if how != "partial":
-                await client.list_tools()
+                found = await client.list_tools()
+                if how != "dropped":
+                    names = sorted(t.name for t in found.tools)
+                    line = {"type": "mcp.tools_discovered", "agentId": "main"}
+                    line |= {"serverName": "trellis", "enabledNames": names}
+                    logged(session_id, "main", line)
 
     async def called(
         self, session_id: str, tool: str, args: dict[str, Any], *, listed: bool = False

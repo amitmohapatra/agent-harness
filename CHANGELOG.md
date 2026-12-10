@@ -60,6 +60,16 @@ runs, as the run's own kept results are, and the stub says a command can read it
 with Deep Agents, a `create_deep_agent` graph with the harness's middleware, and a `task`
 helper given that middleware.
 
+### Fixed: a Kimi turn does not start before Kimi has taken the harness's tools
+
+The harness waited only for its own tool server to answer a listing. A Kimi Code that gave up
+on a late listing opened the session without the tools, its model answered with none of them
+(`Tool "mcp__trellis__..." not found`) and the run still ended as a success. The harness now
+also waits for Kimi's own record that it took the tools (`mcp.tools_discovered`); one that
+never does is restarted and then fails the turn, as one whose server never answered does.
+`make matrix` runs the burst-of-twenty Kimi cells (`X03`) after its shards, on their own:
+beside the other shards' Kimi cells they starved a 4-CPU runner past the cells' time limits.
+
 ### Fixed: a result Claude or Kimi is told of is a file on the CLI's disk at that path
 
 A kept tool result (a table's note, a large result's stub) named `/large_tool_results/<id>`,

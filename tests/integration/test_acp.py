@@ -2362,3 +2362,41 @@ async def test_a_call_governance_and_the_agent_both_ask_about_is_asked_once(
     assert done.status is RunStatus.SUCCESS and done.answer == "done: sent"
     answers = [p["answer"] for p in recorded(tmp_path)["permissions"]]
     assert answers == ["cancelled", "approve_once"]  # stopped to ask, then let through
+
+
+async def test_a_kimi_that_did_not_take_the_harness_tools_it_listed_is_not_prompted(
+    harness: Harness, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A Kimi whose listing of the harness's tools the server answered, but which did not take
+    them (it gave up on the listing first, on a loaded machine: the matrix's burst of twenty
+    Kimi runs, whose model was offered no ``mcp__trellis__`` tool and was told
+    ``Tool "mcp__trellis__whoami" not found``), says nothing of them in its log: it is not
+    prompted as if it had them. Its process is started again, said on the run, and when the
+    next one has not taken them either the run fails, rather than answering without them."""
+    monkeypatch.setattr(acp, "CONNECT_SECONDS", 0.5)
+    script = [{"text": 'Tool "mcp__trellis__lookup" not found'}]
+    target = fake(tmp_path, script, env={"FAKE_ACP_CONNECT": "dropped"})
+    agent = arm(harness.wrap(target, id="dropped"), [lookup])
+    events = [e async for e in agent.stream("how many sold?", user="u1")]
+    warnings = [e.data["message"] for e in events if e.data.get("code") == "acp_tools"]
+    assert warnings == ["Kimi Code did not connect to the harness's tools: started again"]
+    assert "prompts" not in recorded(tmp_path)
+    result = await agent.run("how many sold?", user="u1")
+    assert result.status is RunStatus.ERROR and result.error is not None
+    assert "did not connect to the harness's tools (2 tries)" in result.error.message
+
+
+def test_kimis_log_says_which_servers_tools_it_took(tmp_path: Path) -> None:
+    """Kimi Code 2.8.1's own record of a server's tools (its ``mcp.tools_discovered``, as a real
+    session's log holds it) is what says it took them; another server's is not."""
+    folder = tmp_path / "sessions" / "wd_work" / "session_1" / "agents" / "main"
+    folder.mkdir(parents=True)
+    line = {"type": "mcp.tools_discovered", "agentId": "main", "serverName": "other"}
+    lines = [json.dumps({"type": "metadata", "protocol_version": "1.5"}), json.dumps(line)]
+    (folder / "wire.jsonl").write_text("\n".join(lines) + "\n")
+    log = acp.UsageLog(tmp_path, "session_1")
+    assert not log.took("trellis") and log.took("other")
+    trellis = {**line, "serverName": "trellis", "hash": "h", "enabledNames": ["whoami"]}
+    with (folder / "wire.jsonl").open("a") as file:
+        file.write(json.dumps(trellis) + "\n")
+    assert log.took("trellis")

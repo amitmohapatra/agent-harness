@@ -143,6 +143,7 @@ markers = [
   "live: needs running services (LLM_BASE_URL / MEMORY_URL / RUNS_URL); skipped otherwise",
   "performance: harness overhead benchmark (writes build/benchmark-results.json)",
   "matrix: the generated feature matrix (make matrix): run apart from make test",
+  "alone: a matrix cell that starts many agent processes at once: make matrix runs it after its shards, on its own",
   "features: purpose-level feature proofs against the real memory service and agent-runs (make test-features); skipped without them",
   "plan(*ids): the test plan's case ids a test covers (docs/testing/TEST_PLAN.md, docs/research/FEATURE_COVERAGE.md)",
   "scenario: user scenarios against the real memory service and agent-runs (make test-scenarios); skipped without them",

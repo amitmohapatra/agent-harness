@@ -176,8 +176,10 @@ SETTLE_SECONDS: Final = 2.0
 SETTLE_STEP: Final = 0.1
 #: How long, once its session opened, an agent that connects to its MCP servers as a session
 #: opens (``Profile.connects``) has to have listed the harness's tools (a connection alone is
-#: not enough: one whose listing failed answers without them); and how many processes are
-#: started for a turn before one that never does fails it.
+#: not enough: one whose listing failed answers without them) and, where its log says so, taken
+#: them (:data:`DISCOVERED`: a listing the server answered after the agent gave up on it is
+#: one it does not have); and how many processes are started for a turn before one that never
+#: does fails it.
 CONNECT_SECONDS: Final = 10.0
 CONNECT_TRIES: Final = 2
 #: The most MCP tools the agent was seen calling that join its tool set (the most recent).
@@ -376,6 +378,11 @@ REPEAT_BREAKER: Final = "repeat_breaker"
 #: it their start and end, the middle elided (``keptHeadUserMessageCount``: how many of the
 #: start's). Its ``droppedCount`` is what its summary was not made of: they are kept either way.
 COMPACTED: Final = "context.apply_compaction"
+#: The line of the main agent's log Kimi writes as it takes an MCP server's tools into its tool
+#: set (its ``serverName``: the server's), the tools its model is offered from then on: once for
+#: each set of tools a session is given (a session resumed with the same tools holds the line
+#: written before).
+DISCOVERED: Final = "mcp.tools_discovered"
 #: ... and the lines it writes when a clear or an undo drops the history's messages.
 CLEARED: Final = frozenset({"context.clear", "context.undo", "context.undone"})
 #: What a line of either holds, looked for before the line is read.
@@ -518,6 +525,14 @@ class UsageLog:
         except ValueError:
             return False
         return len(inside.parts) >= 2 and inside.parts[1] == self.session_id
+
+    def took(self, server: str) -> bool:
+        """Whether the main agent's log says Kimi took ``server``'s tools (:data:`DISCOVERED`)."""
+        return any(
+            entry.get("type") == DISCOVERED and entry.get("serverName") == server
+            for path in self._files("main")
+            for entry in map(_json_line, path.read_bytes().splitlines())
+        )
 
     def removed(self) -> None:
         """The session's own files removed from Kimi's home: its folder
@@ -1341,7 +1356,9 @@ class ACPAdapter(Keeps):
         connected and its listing failed — would answer without them, as if the run had no
         tools: its process ends, said on the run, and another starts; at :data:`CONNECT_TRIES`
         the attempt fails instead. Every new process is held to it (a session new, resumed,
-        loaded or forked); one that listed them as its session opened is not waited for."""
+        loaded or forked); one that listed them as its session opened is not waited for. The
+        server answering a listing is not the agent having the tools: an agent whose log says
+        which tools it took (Kimi's, :data:`DISCOVERED`) is held to its log too."""
         profile = started.target.profile
         label = profile.label if profile is not None else THE_AGENT
         for tried in range(CONNECT_TRIES):
@@ -1355,6 +1372,7 @@ class ACPAdapter(Keeps):
             with contextlib.suppress(TimeoutError):
                 async with asyncio.timeout(CONNECT_SECONDS):
                     await session.reached.wait()
+                    await _took(session)
                 return session
             await session.close()
         raise ACPRunError(f"{label} did not connect to the harness's tools ({CONNECT_TRIES} tries)")
@@ -1453,6 +1471,18 @@ class ACPAdapter(Keeps):
         """A tool the agent ran itself: an MCP server's joins the tool set."""
         if name.startswith("mcp__") and not name.startswith(HARNESS_PREFIX):
             self.seen.add(name)
+
+
+async def _took(session: ACPSession) -> None:
+    """Once the agent's log says it took the harness's tools (:meth:`UsageLog.took`), for an
+    agent that keeps that log: Kimi may give up on a listing the server answers late (its own
+    deadline, on a loaded machine) and open the session without the tools, its model offered
+    none of them."""
+    log = session.usage
+    if not isinstance(log, UsageLog):
+        return
+    while not log.took(SERVER):  # noqa: ASYNC110 - a file, polled
+        await asyncio.sleep(SETTLE_STEP)
 
 
 @contextlib.asynccontextmanager

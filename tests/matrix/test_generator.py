@@ -73,3 +73,20 @@ def test_the_report_says_what_ran(tmp_path: Path) -> None:
     na = [c.note for c in CELLS if isinstance(c.note, NA)]
     assert na and len(RUNNABLE) + len(na) == len(CELLS)
     assert f"- {na[0].reason}: " in text  # its reason, from the table
+
+
+def test_the_cells_that_start_many_agents_at_once_run_alone() -> None:
+    """The burst of twenty Kimi Code runs is marked ``alone``, and ``make matrix`` runs the
+    marked cells after its shards, on their own, and the shards every other cell."""
+    from typing import cast
+
+    from _pytest.mark.structures import ParameterSet
+
+    from tests.matrix.test_matrix import ALONE, _param
+
+    params = [cast("ParameterSet", _param(c)) for c in RUNNABLE]
+    marked = {p.id for p in params if any(m.name == "alone" for m in p.marks)}
+    assert marked == {c.id for c in RUNNABLE if (c.feature.id, c.adapter) in ALONE} != set()
+    recipe = (Path(__file__).parents[2] / "Makefile").read_text().split("\nmatrix:")[1]
+    recipe = recipe.split("\n.PHONY")[0]
+    assert '-m "matrix and not alone"' in recipe and '-m "matrix and alone"' in recipe
