@@ -650,12 +650,18 @@ alone, so a failure reads as the harness's or the model's without the recording:
 `tool_calls` (beside the gold `least_calls`), `skill_read`, `skill_delivered` (`held`: the
 skill's text in a request whole, a reader's line numbers aside; `failed`: read and not whole;
 `not read`: the model's doing), `results` (`held`, `kept` with a reader offered, or `failed`:
-a result cut, or kept with none), `reply_unaltered` (the model's last reply, which the
-LangChain arms' requests now keep, against the run's answer) and `file_suggested` (a sentence
-of the harness's own text that points at a file or an export). Each is `not seen` where no
-request was recorded (the CLI arms). The cases apply to every arm and variant, need no memory
-(`--history thread`) and run free with `--scripted` (the scripted runs replay no skill read,
-so their `skill_read` is false).
+a result cut, or kept with none) and `cleared` (results the harness cleared from the context),
+`reply_unaltered` (the model's last reply, which the LangChain arms' requests now keep,
+against the run's answer, whitespace aside), `re_asked` (the harness's figure check asked the
+model again) with `replaced_reply_correct` (how the reply it asked about scores: a right one
+replaced is the harness's doing), and `file_suggested` (a sentence of the harness's own text
+that points at a file or an export; the tools' descriptions only where a request kept them,
+else `tool_descriptions` is `not seen`). Each is `not seen` where no request was recorded (the
+CLI arms). Each column a skill computes says what it holds and which way round (`Column.means`,
+in the skill's text). The cases apply to every arm and variant, need no memory (`--history
+thread`) and run free with `--scripted` (the scripted runs replay no skill read, so their
+`skill_read` is false; their gold rounds call in parallel, within the default `--max-steps
+12`). A live model may call one tool a step: run them with `--max-steps 60`.
 
 Every run has a shell by default, as the harness gives every agent (`variants.codes`: ReAct's
 `execute`, `sandbox_exec` on `langgraph`, `deepagents`, `graph` and `openai`; Claude Code and
