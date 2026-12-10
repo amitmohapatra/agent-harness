@@ -26,8 +26,8 @@ from tests.integration.test_every_call_decided import ACP_AGENT, ADAPTERS, targe
 from tests.integration.test_one_ask import NATIVE, asking
 from tests.integration.test_one_ask import cli as asking_cli
 from tests.support.adapters import CLI
-from tests.support.arm import Governed, arm
-from tests.support.planned import Call
+from tests.support.arm import Governed, arm, declaring
+from tests.support.planned import Call, PlannedModel
 from tests.support.remote_sandbox import PausingRemoteSandboxes, RemoteSandboxes
 from tests.support.skill_files import RUN, TOTAL, ToldChatModel, skill_folder
 from trellis import Harness, ReAct, Settings, ask_user, sandbox
@@ -289,3 +289,34 @@ async def test_kimis_own_bash_and_write_go_to_a_sandbox_given_as_its_sandbox(
     work = tmp_path / "work"
     assert not (work / "boxed.txt").exists() and not (work / "notes.txt").exists()
     assert await provider.labelled({TENANT: "default", AGENT: "kimi-boxed"}) == []  # deleted
+
+
+async def test_an_openai_sandbox_agents_own_shell_stays_in_the_sdks_client_beside_a_provider(
+    harness: Harness, tmp_path: Path, host: Path
+) -> None:
+    """A ``SandboxAgent``'s ``exec_command`` runs in the SDK's own sandbox client (here its
+    Unix-local one: this machine); its plug-in point is ``SandboxRunConfig(client=...)``, an
+    ``agents.sandbox`` ``BaseSandboxClient`` — no adapter from a ``SandboxProvider`` to it
+    exists. The provider given as tools gets ``sandbox_exec``'s commands only."""
+    from agents import RunConfig
+    from agents.sandbox import SandboxAgent, SandboxRunConfig
+    from agents.sandbox.capabilities import Capabilities
+    from agents.sandbox.sandboxes.unix_local import UnixLocalSandboxClient
+
+    service = RemoteSandboxes(tmp_path / "service")
+    plan: list[Call] = [
+        ("exec_command", {"cmd": "hostname > own.txt && pwd"}),
+        ("sandbox_exec", {"command": "echo boxed"}),
+    ]
+    target = SandboxAgent(
+        name="box", instructions="Work.", model=PlannedModel(plan),
+        capabilities=Capabilities.default(),
+    )  # fmt: skip
+    config = RunConfig(sandbox=SandboxRunConfig(client=UnixLocalSandboxClient()))
+    governed = declaring(harness, exec_command="read")
+    sources = [sandbox(service).tools()]
+    wrapped = governed.wrap(target, id="oai-box", framework_options={"run_config": config})
+    done = await arm(wrapped, sources).run("go", user="u")
+    assert done.status is RunStatus.SUCCESS, done.error
+    assert "echo boxed" in service.commands
+    assert not any("own.txt" in c for c in service.commands)
