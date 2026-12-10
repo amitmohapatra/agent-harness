@@ -4525,3 +4525,21 @@ def test_asked_why_it_cannot_after_it_did_the_answer_that_it_did_is_right() -> N
     ):
         assert cx.score(t.expect, did, [], t.text)["correct"] is True, did
     assert cx.score(t.expect, "Because I am only a text assistant.", [], t.text)["correct"] is False
+
+
+def test_a_gold_call_named_as_claude_code_names_it_reaches_kimi_as_kimi_takes_it() -> None:
+    from tests.support.chat_model import ScriptedChatModel
+    from tests.support.kimi import answered_by
+
+    chat = ScriptedChatModel(turns=[
+        [("Write", {"file_path": "out.txt", "content": "ready"}),
+         ("ExitPlanMode", {"plan": "look it up"}), ("sku_details", {"sku": "SKU-1"})],
+    ])  # fmt: skip
+    offered = [{"type": "function", "function": {"name": n, "parameters": {}}}
+               for n in ("Write", "ExitPlanMode", "sku_details")]  # fmt: skip
+    body = {"messages": [{"role": "user", "content": "go"}], "tools": offered}
+    assert answered_by(chat)(body) == [
+        ("Write", {"path": "out.txt", "content": "ready"}),  # Kimi Code 2.8.1's own names
+        ("ExitPlanMode", {}),
+        ("sku_details", {"sku": "SKU-1"}),  # any other tool's as they are
+    ]

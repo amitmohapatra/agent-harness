@@ -428,10 +428,24 @@ def answered_by(chat: BaseChatModel) -> Callable[[dict[str, Any]], Turn]:
         tools = [t["function"]["name"] for t in offered]
         reply = chat.invoke(convert_to_messages(_ran(body["messages"])), tools=tools)
         if reply.tool_calls:
-            return [(c["name"], c["args"]) for c in reply.tool_calls]
+            return [(c["name"], kimi_args(c["name"], c["args"])) for c in reply.tool_calls]
         return text_of(reply.content)
 
     return turn
+
+
+#: The arguments of Kimi Code 2.8.1's own tools where a case's gold call names them as Claude
+#: Code does: ``Write`` takes ``path``, not ``file_path``; ``ExitPlanMode`` takes no ``plan``.
+_KIMI_ARGS: Final[dict[str, Callable[[dict[str, Any]], dict[str, Any]]]] = {
+    "Write": lambda a: {("path" if k == "file_path" else k): v for k, v in a.items()},
+    "ExitPlanMode": lambda a: {k: v for k, v in a.items() if k != "plan"},
+}
+
+
+def kimi_args(name: str, args: dict[str, Any]) -> dict[str, Any]:
+    """``args`` of a call to ``name`` as Kimi Code's own tool takes them (:data:`_KIMI_ARGS`)."""
+    named = _KIMI_ARGS.get(name)
+    return named(args) if named is not None else args
 
 
 #: The harness's words to a model whose call it stopped repeating (``bridge.STALLED``).
