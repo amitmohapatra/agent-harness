@@ -92,6 +92,22 @@ def test_requests_gzipped_are_read_as_written(scripted_run: Path, tmp_path: Path
     assert all(not x.flipped for x in recorded.rescored(tmp_path))
 
 
+def test_rows_gzipped_are_a_run_named_as_written(scripted_run: Path, tmp_path: Path) -> None:
+    stem = tmp_path / "complex-react-r2" / "run"
+    stem.parent.mkdir()
+    rows = scripted_run.read_bytes()
+    Path(f"{stem}.jsonl.gz").write_bytes(gzip.compress(rows))
+    stem.with_suffix(".json").write_bytes(scripted_run.with_suffix(".json").read_bytes())
+    plain = Path(f"{scripted_run.with_suffix('')}.requests.jsonl").read_bytes()
+    Path(f"{stem}.requests.jsonl.gz").write_bytes(gzip.compress(plain))
+    (found,) = recorded.runs(tmp_path)
+    assert found.name == "complex-react-r2" and found.requests is not None
+    assert all(not x.flipped for x in recorded.rescored(tmp_path))
+    Path(f"{stem}.jsonl").write_bytes(rows)  # the same rows twice: which is the run's is unsaid
+    with pytest.raises(recorded.RecordingError, match="both"):
+        recorded.runs(tmp_path)
+
+
 # --------------------------------------------------------------------------- schedules
 NOW = datetime(2026, 11, 3, 8, 30, tzinfo=UTC)
 

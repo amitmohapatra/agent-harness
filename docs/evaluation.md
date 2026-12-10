@@ -688,7 +688,7 @@ before it (`happened`) and `scored_with` (whether code ran, whether its files we
 row and report keeps its checkout's commit (`sha`), the report the world's seed. A
 `schedules` row keeps its chat (`chat`: the clock, the zone, the answers, the calls, the store
 before and after). So `python -m benchmark.cost.recorded rescore ROUND` scores every turn of a
-round (a folder of runs, at any depth; requests plain or gzipped) again with this checkout's
+round (a folder of runs, at any depth; rows and requests plain or gzipped, not both) again with this checkout's
 cases and scorer, the same `turn_score` the live run calls, and prints each changed score with
 its file and line, then each arm's passes recorded and now. A row recorded before the runs
 kept these inputs, a line that is no JSON object, a request out of order or a case not in the

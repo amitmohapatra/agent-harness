@@ -2,8 +2,9 @@
 
 A run is the files ``python -m benchmark.cost.complex --out <stem>`` (or ``.schedules``)
 writes: ``<stem>.jsonl`` (a row per case), ``<stem>.json`` (the report: its suite) and, for the
-``complex`` suite, ``<stem>.requests.jsonl`` (every captured request; gzipped as
-``<stem>.requests.jsonl.gz`` will do). A round is a folder of runs, at any depth.
+``complex`` suite, ``<stem>.requests.jsonl`` (every captured request). Either JSON-lines file
+gzipped (``<stem>.jsonl.gz``, ``<stem>.requests.jsonl.gz``) will do. A round is a folder of
+runs, at any depth.
 
 Each ``complex`` row keeps every input its turns were scored on besides its requests: what each
 conversation was told (``told``), each kept file's bytes (``kept``) and ``scored_with`` — so
@@ -96,7 +97,8 @@ class Run:
 
     @property
     def name(self) -> str:
-        return self.rows.parent.name if self.rows.stem == "run" else self.rows.stem
+        stem = _stem(self.rows)
+        return stem.parent.name if stem.name == "run" else stem.name
 
 
 @dataclass
@@ -137,22 +139,31 @@ def lines(path: Path) -> Iterator[tuple[int, dict[str, Any]]]:
             yield n, value
 
 
+def _stem(rows: Path) -> Path:
+    """A rows file's ``<stem>``: ``<stem>.jsonl``, or ``<stem>.jsonl.gz`` gzipped."""
+    return Path(str(rows).removesuffix(".gz")).with_suffix("")
+
+
 def runs(root: Path) -> list[Run]:
     """The runs under ``root`` (a run's rows file, or a folder of them at any depth), in path
-    order: each rows file with its report beside it; a report that is unreadable or of a
-    suite not read back is a :class:`RecordingError`."""
+    order: each rows file (gzipped or not) with its report beside it; a report that is
+    unreadable or of a suite not read back, or a run's rows both plain and gzipped, is a
+    :class:`RecordingError`."""
     if root.is_file():
         found = [root]
     else:
         found = sorted(
-            p for p in root.rglob("*.jsonl") if not p.name.endswith((".requests.jsonl",
-                                                                      ".replaced.jsonl"))
+            p for z in ("", ".gz") for p in root.rglob(f"*.jsonl{z}")
+            if not p.name.endswith(tuple(f"{s}.jsonl{z}" for s in (".requests", ".replaced")))
         )  # fmt: skip
     if not found:
         raise RecordingError(root, 0, "no run's rows (<stem>.jsonl) here")
     out = []
     for rows in found:
-        report_path = rows.with_suffix(".json")
+        stem = _stem(rows)
+        if rows.suffix == ".gz" and stem.with_suffix(".jsonl") in found:
+            raise RecordingError(rows, 0, f"both {stem}.jsonl and this: which is the run's?")
+        report_path = stem.with_suffix(".json")
         try:
             report = json.loads(report_path.read_text())
         except FileNotFoundError as exc:
@@ -161,7 +172,7 @@ def runs(root: Path) -> list[Run]:
             raise RecordingError(report_path, exc.lineno, f"not JSON: {exc.msg}") from exc
         if report.get("suite") not in SUITES:
             raise RecordingError(report_path, 0, f"suite {report.get('suite')!r}, not {SUITES}")
-        asked = [Path(f"{rows.with_suffix('')}.requests.jsonl{z}") for z in ("", ".gz")]
+        asked = [Path(f"{stem}.requests.jsonl{z}") for z in ("", ".gz")]
         out.append(Run(rows, report, next((p for p in asked if p.exists()), None)))
     return out
 
