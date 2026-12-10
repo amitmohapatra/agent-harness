@@ -13,7 +13,7 @@ from typing import Any
 import pytest
 from deepagents import create_deep_agent
 from langchain.agents import create_agent
-from langchain.agents.middleware import HumanInTheLoopMiddleware
+from langchain.agents.middleware import AgentMiddleware, HumanInTheLoopMiddleware
 from langchain_core.tools import tool as lc_tool
 
 from tests.support.arm import arm
@@ -163,3 +163,31 @@ async def test_a_per_call_gates_edit_is_the_call_the_hooks_and_governance_decide
     # one question: the edit is governance's approval of the edited call, the one hooks see
     assert done.status is RunStatus.SUCCESS and done.interrupt is None, done
     assert done_calls == ([] if sku == "C" else [(name, "B")])
+
+
+class Seen(AgentMiddleware):
+    """A team's own tool-call wrapper: the calls it saw."""
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.calls: list[str] = []
+
+    async def awrap_tool_call(self, request: Any, handler: Any) -> Any:
+        self.calls.append(str(request.tool_call["name"]))
+        return await handler(request)
+
+
+@pytest.mark.parametrize("builder", ["create_agent", "deep_agent", "react", "react-deep"])
+async def test_a_teams_wrapper_after_the_harness_sees_the_harness_tools_calls(
+    harness: Harness, builder: str
+) -> None:
+    """A team's tool-call middleware inside the harness's (``[*middleware(), theirs]``, or any
+    in ``ReAct(middleware=)``) sees every call the model makes, the harness's tools' too: the
+    harness decides a call where it runs, after the team's wrappers."""
+    seen = Seen()
+    model = ScriptedChatModel(turns=[("look", {"sku": "A"}), "done"])
+    agent = harness.wrap(built(builder, model, seen, "after", own=False), id="x")
+    arm(agent, [look])
+    done = await agent.run("look A up", user="u", thread="t")
+    assert done.status is RunStatus.SUCCESS and done.answer == "done", done
+    assert seen.calls == ["look"] and done_calls == [("look", "A")]  # seen once, run once
