@@ -4714,6 +4714,20 @@ CLAUDE_OUTPUT_ENV: Final = "CLAUDE_CODE_MAX_OUTPUT_TOKENS"
 #: Where a ``kimi`` run keeps its working directory and Kimi's home (``KIMI_RUN_ROOT``), and the
 #: ``kimi`` program it starts (``KIMI_BIN``).
 KIMI_ROOT: Final = "build/kimi"
+#: The OpenAI arm built as the SDK's ``SandboxAgent`` (:func:`sandbox_agent`): its own sandbox,
+#: shell, file tools and ``Skills`` capability (``sandbox`` is ``ReAct``'s alias of ``main``,
+#: ``variants.CAPABILITIES``: so not that name).
+SANDBOX_AGENT: Final = "sandbox-agent"
+#: The SDK's default sandbox capabilities its Chat Completions model refuses (agents 0.x):
+#: ``Filesystem``'s ``apply_patch`` is a hosted tool ("Hosted tools are not supported with the
+#: ChatCompletions API"), ``Compaction`` sends the Responses API's ``context_management``
+#: (``AsyncCompletions.create() got an unexpected keyword argument 'context_management'``).
+RESPONSES_ONLY: Final = frozenset({"filesystem", "compaction"})
+#: Which client the ``SandboxAgent`` gets its sandbox from (:func:`sandbox_client`), and the
+#: Docker image it runs.
+SANDBOX_CLIENT_ENV: Final = "TRELLIS_BENCH_SANDBOX_CLIENT"
+SANDBOX_IMAGE_ENV: Final = "TRELLIS_BENCH_SANDBOX_IMAGE"
+SANDBOX_IMAGE: Final = "python:3.12-slim"
 #: Where a ``claude`` run works (``CLAUDE_RUN_ROOT``): its own folder, not this checkout.
 CLAUDE_ROOT: Final = "build/claude"
 #: The most a Kimi model reply may be (Kimi asks for the model's whole window by default, which
@@ -4859,6 +4873,8 @@ def target_of(
 
     kind = adapter_of(history, adapter)
     skilled = skilled or skills is not None
+    if variant == SANDBOX_AGENT and kind != "openai":
+        raise SystemExit(f"the {SANDBOX_AGENT} variant is the openai adapter's")
     if kind == "react":
         from benchmark.cost.variants import VARIANTS, Setup
 
@@ -4994,11 +5010,16 @@ def target_of(
         # a turn of the SDK's is one model call (with the tool calls it makes): the suite's
         # limit as it is, the model calls every other adapter is given
         given: dict[str, Any] = {"max_turns": max_steps}
-        agent = Agent(**built({
-            "name": "complex", "instructions": system, "model": served,
-            "model_settings": ModelSettings(max_tokens=reply_limit(model)),
-            "tools": sk.function_tools(skills) if skills is not None else [],
-        }))  # fmt: skip
+        if variant == SANDBOX_AGENT:
+            agent, given["run_config"] = sandbox_agent(
+                served, system, reply_limit(model), skills, scripted=scripted
+            )
+        else:
+            agent = Agent(**built({
+                "name": "complex", "instructions": system, "model": served,
+                "model_settings": ModelSettings(max_tokens=reply_limit(model)),
+                "tools": sk.function_tools(skills) if skills is not None else [],
+            }))  # fmt: skip
         setattr(agent, TOOLS_ATTRIBUTE, list(tools))
         return agent, {"framework_options": given}
     if kind == "claude":
@@ -5022,6 +5043,65 @@ def target_of(
     if kind == "kimi":
         return kimi_target(model, tools, max_steps=max_steps, system=system, skills=skills), {}
     raise SystemExit(f"no adapter {kind!r}: one of {', '.join(ADAPTERS)}")
+
+
+def sandbox_agent(
+    served: Any, system: str, limit: int | None, skills: Any, *, scripted: bool
+) -> tuple[Any, Any]:
+    """The OpenAI arm's :data:`SANDBOX_AGENT` variant: a ``SandboxAgent`` with the SDK's default
+    capabilities (``Filesystem``, ``Shell``, ``Compaction``) that run on the Chat Completions
+    API, the only one the arm's route serves (Anthropic's OpenAI-compatible endpoint has no
+    Responses API): :data:`RESPONSES_ONLY` are left out, so the shell is its tool and files are
+    written with it; and, where the run has skills, the SDK's own ``Skills`` capability
+    (``skills.openai(src)``, as docs/skills.md prescribes); with the ``RunConfig`` its sandbox
+    is made with (:func:`sandbox_client`)."""
+    from agents import ModelSettings, RunConfig
+    from agents.sandbox import SandboxAgent, SandboxRunConfig
+    from agents.sandbox.capabilities import Capabilities
+
+    from trellis import skills as sk
+
+    capabilities = [
+        *(c for c in Capabilities.default() if c.type not in RESPONSES_ONLY),
+        *([sk.openai(skills)] if skills is not None else []),
+    ]
+    agent = SandboxAgent(
+        name="complex", instructions=system, model=served,
+        model_settings=ModelSettings(max_tokens=limit), capabilities=capabilities,
+    )  # fmt: skip
+    client, options = sandbox_client(scripted=scripted)
+    return agent, RunConfig(sandbox=SandboxRunConfig(client=client, options=options))
+
+
+def sandbox_client(*, scripted: bool) -> tuple[Any, Any]:
+    """The ``SandboxAgent``'s client and its options: the SDK's Docker client on the local
+    daemon (``docker.from_env()``), its image :data:`SANDBOX_IMAGE_ENV`'s (default
+    :data:`SANDBOX_IMAGE`), the paid round's; ``SANDBOX_CLIENT_ENV=unix-local`` the SDK's
+    ``UnixLocalSandboxClient`` instead (no isolation: this machine), which a scripted run may
+    take where no Docker daemon runs. A live run on the unisolated client is refused: what it
+    measures is the Docker one's."""
+    import os
+
+    chosen = os.environ.get(SANDBOX_CLIENT_ENV) or "docker"
+    if chosen == "unix-local":
+        if not scripted:
+            raise SystemExit(f"{SANDBOX_CLIENT_ENV}=unix-local is for a scripted run only")
+        from agents.sandbox.sandboxes.unix_local import UnixLocalSandboxClient
+
+        return UnixLocalSandboxClient(), None
+    if chosen != "docker":
+        raise SystemExit(f"{SANDBOX_CLIENT_ENV}={chosen!r}: docker or unix-local")
+    import docker
+    from agents.sandbox.sandboxes.docker import DockerSandboxClient, DockerSandboxClientOptions
+    from docker.errors import DockerException
+
+    image = os.environ.get(SANDBOX_IMAGE_ENV) or SANDBOX_IMAGE
+    try:
+        daemon = docker.from_env()
+        daemon.ping()
+    except DockerException as exc:
+        raise SystemExit(f"the {SANDBOX_AGENT} variant needs a Docker daemon: {exc}") from exc
+    return DockerSandboxClient(daemon), DockerSandboxClientOptions(image=image)
 
 
 def adapted(target: Any, adapt: Callable[[Any], Any] | None, model: Any, kind: str) -> Any:
@@ -6116,6 +6196,7 @@ def arguments(argv: Sequence[str] | None = None) -> argparse.Namespace:
             THREADED,
             PLANNED,
             PLANNED_THREADED,
+            SANDBOX_AGENT,
             *variants.CAPABILITIES,
         ),
         default="main",

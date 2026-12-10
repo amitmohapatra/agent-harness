@@ -313,6 +313,14 @@ and whether the harness's own text suggested a file
 ([docs/evaluation.md](docs/evaluation.md#complex-questions-suite)). Every arm and variant, memory
 off, free with `--scripted`.
 
+### Added: an OpenAI arm built as the SDK's `SandboxAgent`
+
+`--adapter openai --variant sandbox-agent` runs the `complex` suite on the OpenAI Agents SDK's
+`SandboxAgent` in a container of its Docker client: the SDK's default capabilities its Chat
+Completions route serves (`Shell`; `Filesystem` and `Compaction` need the Responses API) and
+its own `Skills` where a case has skills. A missing Docker daemon is refused, not worked around;
+`TRELLIS_BENCH_SANDBOX_CLIENT=unix-local` runs it free under `--scripted`.
+
 ### Changed: the owner's scoring rules for the paid round
 
 Each its own commit, so any one can be dropped:

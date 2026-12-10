@@ -675,7 +675,15 @@ the user (its name, texts and lines), else the figure the code computes, else un
 refusal there is wrong, and a wrong file or figure is never accepted. `--variant main-nocode`
 (`without={"code"}`) and `baseline` have none and score those turns as refusals, as before.
 `--variant` builds `ReAct` given one Deep Agents capability (`benchmark.cost.variants.CAPABILITIES`):
-`subagents`, `memory-files`, `permissions`; `sandbox` is now `main` (an alias). Every case
+`subagents`, `memory-files`, `permissions`; `sandbox` is now `main` (an alias).
+`--adapter openai --variant sandbox-agent` builds the OpenAI Agents SDK's `SandboxAgent`
+instead of its `Agent`: the SDK's default capabilities its Chat Completions route serves
+(`Shell`; `Filesystem`'s `apply_patch` is a hosted tool and `Compaction` sends
+`context_management`, both Responses-only, so they are left out) plus the SDK's own `Skills`
+(`skills.openai`) where the case has skills, in a container of the SDK's Docker client
+(`TRELLIS_BENCH_SANDBOX_IMAGE`, default `python:3.12-slim`); no Docker daemon is a refusal,
+not a fallback. `TRELLIS_BENCH_SANDBOX_CLIENT=unix-local` runs it in the SDK's Unix-local
+sandbox instead, for `--scripted` only. Every case
 runs on each, at any `--window`. `python -m benchmark.cost.parity one.jsonl other.jsonl` compares
 two runs turn by turn (with and without code, two windows): a turn right one way only, or a
 check failed one way only, is a difference. `--scripted` replays the gold calls on any variant;
