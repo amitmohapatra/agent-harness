@@ -65,7 +65,7 @@ hints disallow none: the query's `disallowed_tools` are the options' own, then o
 built-ins no run can serve (those whose work outlives the query, `OUTLIVES_THE_QUERY`:
 `CronCreate`, `CronDelete`, `CronList`, `ScheduleWakeup`, ...; the agents no run holds,
 `UNHELD_AGENTS`: `SendMessage`, `ListAgents`, `TeamCreate`, `TeamDelete`; and `AskUserQuestion`
-in a run that may not ask: nobody reads it and its agent declares no `ask_user`). `Skill` is
+where it is not the run's one ask: nobody reads the run, or its agent declares `ask_user`). `Skill` is
 never disallowed by the hints: it is how the run's skills
 (a skill source's plugin, your own skill folders) reach Claude.
 
@@ -136,11 +136,10 @@ the user Claude Code would ask:
   chat front end's, or fired by a schedule) whose agent does not declare `ask_user` is
   started with `AskUserQuestion` in the SDK's own `disallowed_tools`, and gets no note on when
   to ask: it never waits on nobody. A conversation's kept process an attended turn started is
-  started anew for such a one. An agent that declares `ask_user` (`tools=[ask_user()]`) may
-  ask in any run, with `AskUserQuestion` (`Runtime.may_ask`; the declared `ask_user` is not
-  offered beside it, the run's one ask): its question pauses durably,
-  resumed by any `Harness` on the same run store, and a run its schedule fired waits until its
-  deadline.
+  started anew for such a one. An agent that declares `ask_user` (`tools=[ask_user()]`) asks
+  with it in any run, the run's one ask (`AskUserQuestion` disallowed: one UI shape on every
+  adapter, `kind` and `fields` typed): its question pauses durably, resumed by any `Harness`
+  on the same run store, and a run its schedule fired waits until its deadline.
 * **Claude Code's permission prompt** is what the person reads when Claude Code asks about a
   call: its own `title` and `description` (`"Approve Edit? Claude wants to edit build.txt.
   Bumps the build number. Allow once, …"`); a CLI that sends neither is said as "Claude Code

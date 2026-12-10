@@ -72,7 +72,7 @@ EXPECTED: Final[dict[tuple[str, str], tuple[list[str], int]]] = {
     ("claude", "layers-large"): (["sales_rows", "query_result"], 1),
     ("claude", "native-plan-mode"): (["ExitPlanMode", "stock_level"], 2),
     ("claude", "hitl-cli-approve"): (["Write"], 2),
-    ("claude", "hitl-ask"): (["AskUserQuestion", "stock_level"], 2),  # its own: the one ask
+    ("claude", "hitl-ask"): (["ask_user", "stock_level"], 2),  # the declared ask: the one ask
     ("kimi", "native-plan"): (["stock_level"] * 2, 1),
     ("kimi", "native-subagent"): ([], 1),
     ("kimi", "native-files"): (["stock_level"], 1),
@@ -80,7 +80,7 @@ EXPECTED: Final[dict[tuple[str, str], tuple[list[str], int]]] = {
     ("kimi", "layers-large"): (["sales_rows", "query_result"], 1),
     ("kimi", "native-plan-mode"): (["stock_level"], 2),
     ("kimi", "hitl-cli-approve"): (["Write"], 2),
-    ("kimi", "hitl-ask"): (["AskUserQuestion", "stock_level"], 2),  # its own: the one ask
+    ("kimi", "hitl-ask"): (["ask_user", "stock_level"], 2),  # the declared ask: the one ask
 }  # fmt: skip
 
 

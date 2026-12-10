@@ -321,6 +321,11 @@ class Runtime:
     #: the run's agent declares ``ask_user`` (``ReAct(tools=[ask_user()])``): its model may ask
     #: though nobody is known to read the run (:attr:`may_ask`) — set by ``Agent.tools_for``
     asks_declared: bool = False
+    #: the run's one ask is its framework's own question tool (``Adapter.asks``: Claude's and
+    #: Kimi's ``AskUserQuestion``): its agent declares no ``ask_user`` and the run may ask
+    #: (:attr:`may_ask`) — set by ``Agent.tools_for`` (``Agent._one_ask``); where it is not,
+    #: the framework's own is not offered (disallowed, or not listed and declined)
+    asks_natively: bool = False
     #: the graph state the run's conversation carries from turn to turn
     #: (``adapters.langgraph.CARRIED``): what its last turn ended with (``Agent.results`` in
     #: this process, the file store anywhere: ``pipeline``), then what the attempt's graph

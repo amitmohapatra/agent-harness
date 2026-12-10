@@ -63,14 +63,17 @@ as the graph's own tools and published to the tenant's catalog as native. The ha
 readers are now known by identity (`middleware.own_reader`, as the tool node already knew
 them), so Deep Agents' own `read_file` stays the graph's.
 
-### Changed: on Claude Code and Kimi Code, a declared `ask_user` asks with their own question
+### Changed: an agent has one ask tool; a declared `ask_user` is it on every adapter
 
-An agent that declares `ask_user` on Claude Code or Kimi Code asks with the framework's own
-`AskUserQuestion`, in any run (`Runtime.may_ask`); `ask_user` is no longer offered beside it, so
-the model has one ask and the person gets one question. It is said once per agent (an info
-log), never an error. `AskUserQuestion` has no `kind` or typed form fields: a date or number is
-asked and answered in words. Before, Claude Code offered both in an attended run, and in an
-unattended one only `ask_user`.
+An agent's model is offered exactly one ask tool, decided in one place (`Agent._one_ask`,
+`Runtime.asks_natively`). Where the agent declares `ask_user`, it is the one ask on every
+adapter, typed answers kept (`kind`, a form's `fields`: one UI shape everywhere): on Claude Code
+`AskUserQuestion` is disallowed, on Kimi Code it is taken off the model's list (`[tools]
+disabled` of the run's config, where the team's has no `[tools]`) and a call of it declined.
+Said once per agent (an info log), never an error. Where nothing is declared, the framework's
+own question tool asks in a run that may ask (Claude's and Kimi's `AskUserQuestion`), else
+`ask_user` by itself in a run a person reads. Before, Claude Code offered both in an attended
+run, and in an unattended one only `ask_user`.
 
 ### Fixed: a framework's own question is decided once, by the run's hooks
 
@@ -82,14 +85,13 @@ and no governance decision: it is now decided as any call is (`bridge.permitted`
 read), before the form is asked — a hook's `Deny` asks nobody, Kimi's model reading why — and
 its `after_tool` runs once it ran.
 
-### Changed: on Kimi Code, an agent that declares `ask_user` may ask with Kimi's own in any run
+### Changed: an agent that declares `ask_user` may ask in any run
 
 `Runtime.may_ask` (a person is known to read the run, or its agent declares `ask_user`) is the
-rule a framework's own question tool follows. On Kimi Code, `AskUserQuestion`'s form is
-declined only in a run that may not ask; before, it was declined in every run nobody is known
-to read, though the agent declared asking. Its question pauses durably, resumable by any
-`Harness` on the same run store, and in a run its schedule fired waits until its deadline
-(then `TIMEOUT`).
+rule every ask follows: the declared `ask_user` (the run's one ask, above) pauses durably in a
+run nobody is known to read, resumable by any `Harness` on the same run store, and in a run its
+schedule fired waits until its deadline (then `TIMEOUT`). Kimi's `AskUserQuestion` form is
+declined wherever it is not the run's one ask.
 
 ### Fixed: the run's own folder is never said to have no network
 

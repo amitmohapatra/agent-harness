@@ -39,30 +39,6 @@ pytestmark = pytest.mark.timeout(300)
 #: the adapters that keep a large result and page it, and query it (matrix F26r, F26q)
 PAGED = ("react", "middleware", "openai_agents", "claude_agent_sdk", "kimi")
 SECRET = "sk-live-0123456789abcdef0123456789abcdef"
-#: the adapters whose model asks with its framework's own question tool, a declared ``ask_user``
-#: asking with it: a choice in words, no typed ``kind`` (docs/interrupts.md)
-OWN_QUESTION = ("claude_agent_sdk", "kimi")
-DAYS = ("2026-11-20", "2026-11-27")
-
-
-def day_asked(adapter: str) -> list[Any]:
-    """The model's one question, "Which day?", with the ask tool it is offered."""
-    if adapter in OWN_QUESTION:
-        options = [{"label": d, "description": ""} for d in DAYS]
-        return [
-            ("AskUserQuestion", {"questions": [{"question": "Which day?", "options": options}]})
-        ]
-    return [("ask_user", {"question": "Which day?", "kind": "date"})]
-
-
-def day_read(adapter: str, tmp: Path, done: Any) -> str:
-    """What the model read of the answer: Claude's ``AskUserQuestion``'s from what it ran with
-    (the scripted CLI's log), any other's from its last word."""
-    if adapter == "claude_agent_sdk":
-        ran = [json.loads(line) for log in sorted(tmp.rglob("*.builtins.jsonl"))
-               for line in log.read_text().splitlines()]  # fmt: skip
-        return json.dumps([r["args"].get("answers") for r in ran])
-    return str(done.answer)
 
 
 @pytest.mark.plan("HAR-ASK", "F36u", "RUN-07")
@@ -71,17 +47,15 @@ async def test_ask_user_pauses_in_agent_runs_and_the_answer_resumes_elsewhere(
     adapter: str, tmp_path: Path, uid: str
 ) -> None:
     user, agent_id = f"aki-{uid}", f"ask-{adapter}-{uid}"
-    plan = day_asked(adapter)
+    plan = [("ask_user", {"question": "Which day?", "kind": "date"})]
     async with harness() as h:
         agent, _ = await armed(adapter, h, tmp_path, plan, id=agent_id, tools=[ask_user()])
         paused = await agent.run("Book the delivery.", user=user, thread="c")
         assert paused.status is RunStatus.PAUSED and paused.interrupt is not None, paused
         assert paused.interrupt.component == "ask_user"
-        assert paused.interrupt.expects == (
-            {"type": "string"}
-            if adapter in OWN_QUESTION  # its own: words, no kind
-            else {"anyOf": [{"type": "string", "format": "date"}, {"type": "string"}]}
-        )
+        assert paused.interrupt.expects == {
+            "anyOf": [{"type": "string", "format": "date"}, {"type": "string"}]
+        }
         inbox = await h.inbox(f"user:{user}")
         assert [s.run_id for s in inbox] == [paused.run_id]  # waits on the run's user
     stored = await record(paused.run_id)
@@ -94,11 +68,7 @@ async def test_ask_user_pauses_in_agent_runs_and_the_answer_resumes_elsewhere(
         done = await agent.resume(
             paused.interrupt.interrupt_id, "answer", answer="2026-11-20", reviewer=user
         )
-    assert done.status is RunStatus.SUCCESS, done
-    if adapter in OWN_QUESTION:
-        assert "2026-11-20" in day_read(adapter, tmp_path, done), done
-    else:
-        assert done.answer == "Done. 2026-11-20", done
+    assert done.status is RunStatus.SUCCESS and done.answer == "Done. 2026-11-20", done
     resolved = (await record(done.run_id)).last_resolution
     assert resolved and resolved.answer == "2026-11-20", resolved
 

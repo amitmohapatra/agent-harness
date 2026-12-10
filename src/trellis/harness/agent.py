@@ -448,9 +448,9 @@ def conversation_budget(window: int | None, *, holds: int, context: int) -> int 
 class Agent:
     """Run it, stream it, queue it, resume it, cancel it, schedule it, serve it."""
 
-    #: whether its declared ``ask_user`` asking through its framework's own question tool was
-    #: said (``_one_ask``: once, then set on the agent)
-    _asks_natively_said: bool = False
+    #: whether its declared ``ask_user`` taking the place of its framework's own question tool
+    #: was said (``_one_ask``: once, then set on the agent)
+    _one_ask_said: bool = False
 
     def __init__(
         self,
@@ -604,21 +604,23 @@ class Agent:
         self._unreached_said = False
 
     def _one_ask(self, runtime: Runtime, tools: list[Tool]) -> list[Tool]:
-        """``tools``, the run marked as one that may ask where they declare ``ask_user``
-        (``Runtime.asks_declared``), without it where the framework asks with a question tool
-        of its own (``Adapter.asks``): the run's one ask. Said once per agent."""
+        """The run's one ask, decided here alone: where ``tools`` declare ``ask_user``
+        (``Runtime.asks_declared``) it is the run's ask on every adapter, the framework's own
+        question tool (``Adapter.asks``) not offered beside it — said once per agent; else
+        the framework's own where it has one and the run may ask (``Runtime.asks_natively``),
+        else ``ask_user`` in a run a person is known to read (:meth:`tools_for`)."""
         runtime.asks_declared = any(t.name == ASK_USER for t in tools)
-        if not (runtime.asks_declared and self.adapter.asks(self.target)):
-            return tools
-        if not self._asks_natively_said:
-            self._asks_natively_said = True
+        own = self.adapter.asks(self.target)
+        runtime.asks_natively = own and runtime.may_ask and not runtime.asks_declared
+        if own and runtime.asks_declared and not self._one_ask_said:
+            self._one_ask_said = True
             log.info(
-                "%s: its declared ask_user asks with %s's own question tool, the run's one "
-                "ask: it is not offered beside it",
+                "%s: its declared ask_user is the run's one ask: %s's own question tool is "
+                "not offered beside it",
                 self.id,
                 self.adapter.name,
             )
-        return [t for t in tools if t.name != ASK_USER]
+        return tools
 
     async def aclose(self) -> None:
         """End what the agent's framework keeps running between runs in this process (the
@@ -1359,11 +1361,10 @@ class Agent:
         """The toolbox (kept fresh per tenant: ``tools/toolbox.py``), the memory pull
         tools — none, with a warning, when the memory service cannot list them —, the
         schedule tools (``schedules.py``) with ``list_runs`` (``own_runs.py``) and, in a run a
-        person is known to read (``Runtime.attended``) whose framework has no question tool of
-        its own (``Adapter.asks``), ``ask_user`` (``tools/ask.py``; a target whose tools are
-        fixed gets none of these; one its agent declares marks the run as one that may ask,
-        ``Runtime.asks_declared``, and where its framework has a question tool of its own it
-        asks with that one, the run's one ask, never with a second beside it), less the tools
+        person is known to read (``Runtime.attended``) whose framework's own question tool is
+        not its ask (``Runtime.asks_natively``), ``ask_user`` (``tools/ask.py``; a target whose
+        tools are fixed gets none of these; one its agent declares is the run's one ask on
+        every adapter, the framework's own not offered beside it: :meth:`_one_ask`), less the tools
         of what the run is without (``without=``: its MCP tools...); and the tools the run's
         front end declared (``frontend.py``), but one named as one of those, which is said in
         a warning."""
@@ -1384,7 +1385,7 @@ class Agent:
             named = {t.name for t in tools}
             built_in = [*schedule_tools(runtime), *runs_tools()]
             tools.extend(t for t in built_in if t.name not in named)
-            if runtime.attended and ASK_USER not in named and not self.adapter.asks(self.target):
+            if runtime.attended and ASK_USER not in named and not runtime.asks_natively:
                 tools.append(ask.for_run(runtime))
         tools = [t for t in tools if t.feature is None or runtime.uses(t.feature)]
         if runtime.frontend is not None and runtime.frontend.tools:
@@ -1540,10 +1541,9 @@ class Agent:
 
     def offers_a_question(self, runtime: Runtime) -> bool:
         """Whether the run's model has a question tool: ``ask_user`` among the run's tools, or
-        — in a run that may ask (``Runtime.may_ask``) — its framework's own (``Adapter.asks``:
-        Claude's and Kimi's ``AskUserQuestion``, which any other run does not offer or
-        declines)."""
-        return ASK_USER in runtime.toolbox or (runtime.may_ask and self.adapter.asks(self.target))
+        its framework's own where that is the run's ask (``Runtime.asks_natively``: Claude's
+        and Kimi's ``AskUserQuestion``, which any other run does not offer or declines)."""
+        return ASK_USER in runtime.toolbox or runtime.asks_natively
 
     async def recalled(self, runtime: Runtime) -> None:
         """With memory off (or unreachable where it replays the conversation), the

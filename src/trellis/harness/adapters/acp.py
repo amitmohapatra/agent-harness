@@ -430,8 +430,9 @@ class Profile:
     allows: Callable[[Mapping[str, str], str], list[str]] | None = None
     #: the agent's home of a tenant's user (its ``home`` variable's value), for an
     #: environment, a working folder and whose it is: every run that is not sandboxed gets its
-    #: user's own, never one shared with another user's (sessions, caches)
-    homed: Callable[[Mapping[str, str], str, tuple[str, str]], str] | None = None
+    #: user's own, never one shared with another user's (sessions, caches); the last, its own
+    #: tools the run's configuration takes off its model's list (:func:`hidden_for`)
+    homed: Callable[[Mapping[str, str], str, tuple[str, str], Sequence[str]], str] | None = None
     label: str = THE_AGENT
     #: it connects to the MCP servers a session is given while it opens the session (Kimi Code
     #: waits for them before its first model request): one that did not list the harness's tools
@@ -751,7 +752,9 @@ KIMI_ASK_FORMS: Final = (
 )
 
 
-def kimi_home(env: Mapping[str, str], cwd: str, owner: tuple[str, str]) -> str:
+def kimi_home(
+    env: Mapping[str, str], cwd: str, owner: tuple[str, str], hidden: Sequence[str] = ()
+) -> str:
     """The Kimi home of a tenant's user (``owner``) on this worker, made for them alone under
     the XDG data folder (``$XDG_DATA_HOME/trellis/kimi``, else ``~/.local/share/trellis/kimi``;
     as Claude Code's config folder is): its sessions and what Kimi caches are theirs, never
@@ -762,7 +765,11 @@ def kimi_home(env: Mapping[str, str], cwd: str, owner: tuple[str, str]) -> str:
     ``ask`` rules first) and for each tool of :data:`KIMI_ASKED` — so Kimi asks, and governance
     decides. The rules take the first of :data:`KIMI_ASK_FORMS` the team's config takes after
     it; a config that takes none (its whole ``permission`` an inline table) is copied as it is:
-    a run whose config would then let a call run unasked is not started (:data:`UNASKED`)."""
+    a run whose config would then let a call run unasked is not started (:data:`UNASKED`).
+    Its own tools ``hidden`` (the run's: :func:`hidden_for`) are off its model's list with its
+    schedule tools (:func:`cron_hidden`). The home is the user's, its config written for each
+    run as it starts: two runs of one user started at once with different ones may each start
+    Kimi on the other's (what is hidden is declined all the same: ``Deciding._unasked``)."""
     team = Path(env.get("KIMI_CODE_HOME") or KIMI_HOME).expanduser()
     base = os.environ.get("XDG_DATA_HOME") or str(Path.home() / ".local" / "share")
     home = Path(base) / "trellis" / "kimi" / stable_id(*owner, prefix="u_")
@@ -772,7 +779,8 @@ def kimi_home(env: Mapping[str, str], cwd: str, owner: tuple[str, str]) -> str:
             (home / name).symlink_to(team / name)
     config = team / "config.toml"
     given = config.read_text(encoding="utf-8") if config.exists() else ""
-    asked_config(home, mcp_held(cron_hidden(given)), [*kimi_allows(env, cwd), *KIMI_ASKED])
+    given = mcp_held(cron_hidden(given, hidden))
+    asked_config(home, given, [*kimi_allows(env, cwd), *KIMI_ASKED])
     return str(home)
 
 
@@ -797,18 +805,27 @@ def mcp_held(given: str) -> str:
     return f"{given}\n[mcp]\ntoolTimeoutMs = {KIMI_HELD_MS}\n"
 
 
-def cron_hidden(given: str) -> str:
+def cron_hidden(given: str, also: Sequence[str] = ()) -> str:
     """``given`` (a Kimi configuration) with Kimi's own ``[tools] disabled`` taking its schedule
-    tools (:data:`KIMI_OUTLIVES_THE_TURN`) off its model's list, where it says nothing of
-    ``[tools]``: the model is offered the harness's ``schedule_task`` alone. A team's own
-    ``[tools]``, or a config that does not parse, is left as it is (its schedule tools are then
-    listed and refused: ``KIMI_DISABLE_CRON``)."""
+    tools (:data:`KIMI_OUTLIVES_THE_TURN`) and ``also`` off its model's list, where it says
+    nothing of ``[tools]``: the model is offered the harness's ``schedule_task`` alone (and
+    ``ask_user`` alone where the run's: :func:`hidden_for`). A team's own ``[tools]``, or a
+    config that does not parse, is left as it is (its schedule tools are then listed and
+    refused: ``KIMI_DISABLE_CRON``; its question tool listed and declined)."""
     try:
         if "tools" in tomllib.loads(given):
             return given
     except tomllib.TOMLDecodeError:
         return given
-    return f"{given}\n[tools]\ndisabled = {json.dumps(list(KIMI_OUTLIVES_THE_TURN))}\n"
+    hidden = [*KIMI_OUTLIVES_THE_TURN, *also]
+    return f"{given}\n[tools]\ndisabled = {json.dumps(hidden)}\n"
+
+
+def hidden_for(runtime: Runtime, profile: Profile) -> list[str]:
+    """The agent's own tools a run's configuration takes off its model's list: its question
+    tool where that is not the run's one ask (``Runtime.asks_natively``: ``Agent._one_ask``),
+    which a call of is declined all the same (``Deciding._unasked``)."""
+    return [] if runtime.asks_natively else sorted(profile.questions)
 
 
 def asked_config(home: Path, given: str, patterns: list[str]) -> None:
@@ -1260,7 +1277,10 @@ class ACPAdapter(Keeps):
         if profile is not None and profile.homed and profile.home and target.sandbox is None:
             # its user's own home of the agent's, an overlay of the team's (``kimi_home``)
             team, owner = {**os.environ, **target.env}, (runtime.tenant, runtime.user)
-            homed = profile.homed(team, target.cwd or os.getcwd(), owner)
+            # its own tools the run does not offer off its model's list (``hidden_for``)
+            homed = profile.homed(
+                team, target.cwd or os.getcwd(), owner, hidden_for(runtime, profile)
+            )
             target = dataclasses.replace(target, env={**target.env, profile.home: homed})
         # a home of the run's own (a sandboxed run's, one given skills); a conversation's turn
         # given skills, not sandboxed, the home of the skills it pinned (``RunHome.of``)
@@ -2377,10 +2397,10 @@ class Attempt(_Records):
         return self.profile is not None and name in self.profile.questions
 
     def _unasked(self, name: str) -> bool:
-        """Whether a call of ``name`` is the agent's question in a run that may not ask
-        (``Runtime.may_ask``: nobody is known to read it, and its agent declares no
-        ``ask_user``): declined, it never waits on nobody."""
-        return self._questions(name) and not self.runtime.may_ask
+        """Whether a call of ``name`` is the agent's question where it is not the run's one
+        ask (``Runtime.asks_natively``: nobody is known to read the run, or its agent declares
+        ``ask_user``, which is): declined, it never waits on nobody, nor is a second ask."""
+        return self._questions(name) and not self.runtime.asks_natively
 
     def _refused(self, call: _Call | None) -> None:
         if call is not None:
@@ -2516,7 +2536,8 @@ class RunHome:
             env = {**env, **self.target.env, "HOME": str(self.home)}
             # a configuration of its own, none of the team's: asking about the network, skills
             # and the searches Kimi runs in its process on this machine (:data:`KIMI_ASKED`)
-            asked_config(self.agent_home, "", list(KIMI_ASKED))
+            hidden = hidden_for(self.runtime, profile) if profile is not None else []
+            asked_config(self.agent_home, cron_hidden("", hidden), list(KIMI_ASKED))
         else:
             env = {**os.environ, **self.target.env}
             if variable is not None and self.shared:

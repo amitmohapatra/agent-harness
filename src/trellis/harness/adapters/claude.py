@@ -304,9 +304,10 @@ CLAUDE_NETWORK: Final = frozenset({"WebFetch", "WebSearch"})
 #: before it and no hook, so each decision is recorded on the run's stream (a ``decision`` event
 #: naming the host).
 SANDBOX_NETWORK: Final = "SandboxNetworkAccess"
-#: Claude Code's question to its user, asked as the run's (:func:`_answered`); disallowed in a
-#: run that may not ask (``Runtime.may_ask``: :func:`_disallowed`), which never waits on a
-#: question.
+#: Claude Code's question to its user, asked as the run's (:func:`_answered`); disallowed
+#: where it is not the run's one ask (``Runtime.asks_natively``: :func:`_disallowed`): a run
+#: that may not ask never waits on a question, and one whose agent declares ``ask_user`` asks
+#: with that one.
 QUESTION_TOOL: Final = "AskUserQuestion"
 #: What Claude Code is called when a person is asked about a call it asks about.
 CLAUDE_CODE: Final = "Claude Code"
@@ -1894,12 +1895,12 @@ def routed_env(
 def _disallowed(runtime: Runtime, denied: Sequence[str] | None) -> list[str]:
     """The options' ``disallowed_tools`` with the framework's own tools the run does not offer:
     those whose work outlives the query (:data:`OUTLIVES_THE_QUERY`), those that start agents
-    no run holds (:data:`UNHELD_AGENTS`), its question to its user in a run that may not ask
-    (``Runtime.may_ask``; :data:`QUESTION_TOOL`: a process kept for the conversation is started
-    anew, its options differing). Memory's tool hints take none away: they are context
-    (``Runtime.fitting``)."""
+    no run holds (:data:`UNHELD_AGENTS`), its question to its user where it is not the run's
+    one ask (``Runtime.asks_natively``; :data:`QUESTION_TOOL`: a process kept for the
+    conversation is started anew, its options differing). Memory's tool hints take none away:
+    they are context (``Runtime.fitting``)."""
     given = list(denied or ())
-    unasked = () if runtime.may_ask else (QUESTION_TOOL,)
+    unasked = () if runtime.asks_natively else (QUESTION_TOOL,)
     hidden = [n for n in (*OUTLIVES_THE_QUERY, *UNHELD_AGENTS, *unasked) if n not in given]
     return [*given, *dict.fromkeys(hidden)]
 

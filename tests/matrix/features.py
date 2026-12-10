@@ -233,20 +233,6 @@ async def ask_user_choice(w: World) -> None:
             return "answer", ["north", "east"]
         return approve_all(interrupt)
 
-    if w.adapter in OWN_ASK:  # the declared ask_user asks with its own AskUserQuestion
-        regions = [{"question": "Which regions?", "multiSelect": True, "options": [
-            {"label": "north (Recommended)", "description": "your last choice"},
-            {"label": "east", "description": ""}]}]  # fmt: skip
-        north = "north (Recommended)"  # an option is its label, as the model wrote it
-        o = (await w.go([ask_user()], [], answer=_any([north, "east"]),
-                        target=_own_asker(w, 0, regions))).succeeded()  # fmt: skip
-        [asked] = o.pauses
-        assert asked.multiple and asked.options == [
-            Option(value=north, description="your last choice", recommended=True),
-            "east",
-        ], asked
-        assert _read(w, 0, o, "Which regions?") == f"{north}, east", o.answer
-        return
     args = {"question": "Which regions?", "options": ["north", "east"], "multiple": True,
             "recommended": "north", "why": "your last choice"}  # fmt: skip
     o = (await w.go([ask_user()], [("ask_user", args)], answer=answer)).succeeded()
@@ -256,6 +242,20 @@ async def ask_user_choice(w: World) -> None:
         "east",
     ], asked
     assert o.answer == 'Done. ["north", "east"]', o.answer
+    if w.adapter in OWN_ASK:  # nothing declared, a run a person reads: its own AskUserQuestion
+        _attended(w)
+        regions = [{"question": "Which regions?", "multiSelect": True, "options": [
+            {"label": "north (Recommended)", "description": "your last choice"},
+            {"label": "east", "description": ""}]}]  # fmt: skip
+        north = "north (Recommended)"  # an option is its label, as the model wrote it
+        o = (await w.go([], [], answer=_any([north, "east"]),
+                        target=_own_asker(w, 1, regions))).succeeded()  # fmt: skip
+        [asked] = o.pauses
+        assert asked.multiple and asked.options == [
+            Option(value=north, description="your last choice", recommended=True),
+            "east",
+        ], asked
+        assert _read(w, 1, o, "Which regions?") == f"{north}, east", o.answer
 
 
 async def ask_user_tool(w: World) -> None:
@@ -266,15 +266,6 @@ async def ask_user_tool(w: World) -> None:
             return "answer", "2026-11-05"
         return approve_all(interrupt)
 
-    if w.adapter in OWN_ASK:  # its own AskUserQuestion: options and words, no typed answer
-        days = [{"question": "Which day?", "options": [
-            {"label": d, "description": ""} for d in ("2026-11-05", "2026-11-06")]}]  # fmt: skip
-        o = (await w.go([ask_user()], [], answer=_any("2026-11-05"),
-                        target=_own_asker(w, 0, days))).succeeded()  # fmt: skip
-        [asked] = o.pauses
-        assert asked.question.startswith("Which day?"), asked
-        assert _read(w, 0, o, "Which day?") == "2026-11-05", o.answer
-        return
     plan: list[Call] = [("ask_user", {"question": "Which day?", "kind": "date"})]
     o = (await w.go([ask_user()], plan, answer=answer)).succeeded()
     [asked] = o.pauses
@@ -294,22 +285,6 @@ async def ask_user_form(w: World) -> None:
             return "answer", {"supplier": "SUP-07"}
         return approve_all(interrupt)
 
-    if w.adapter in OWN_ASK:  # its own AskUserQuestion: its questions, one form
-        both = [{"question": "units", "options": [
-                    {"label": "200 (Recommended)", "description": "your last order"},
-                    {"label": "400", "description": ""}]},
-                {"question": "supplier", "options": [
-                    {"label": "SUP-04 (Recommended)", "description": ""},
-                    {"label": "SUP-07", "description": ""}]}]  # fmt: skip
-        kept = "200 (Recommended)"  # the remembered value, recommended: the form's default
-        o = (await w.go([ask_user()], [], answer=_any({"units": kept, "supplier": "SUP-07"}),
-                        target=_own_asker(w, 0, both))).succeeded()  # fmt: skip
-        [asked] = o.pauses  # several values asked at once: one question, a form
-        assert asked.expects is not None and list(asked.expects["properties"]) == [
-            "units", "supplier"], asked.expects  # fmt: skip
-        assert asked.expects["properties"]["units"]["default"] == kept, asked.expects
-        assert _read(w, 0, o, "units") == kept and _read(w, 0, o, "supplier") == "SUP-07"
-        return
     fields = [{"name": "units", "kind": "number", "default": 200, "why": "your last order"},
               {"name": "supplier", "options": ["SUP-04", "SUP-07"], "default": "SUP-04"}]  # fmt: skip
     plan: list[Call] = [("ask_user", {"question": "Confirm the order.", "fields": fields})]
@@ -319,6 +294,22 @@ async def ask_user_form(w: World) -> None:
     assert [f["name"] for f in asked.props["fields"]] == ["units", "supplier"]
     assert asked.expects is not None and asked.expects["properties"]["units"]["default"] == 200
     assert o.answer == 'Done. {"units": 200, "supplier": "SUP-07"}', o.answer
+    if w.adapter in OWN_ASK:  # nothing declared, a run a person reads: its own, one form
+        _attended(w)
+        both = [{"question": "units", "options": [
+                    {"label": "200 (Recommended)", "description": "your last order"},
+                    {"label": "400", "description": ""}]},
+                {"question": "supplier", "options": [
+                    {"label": "SUP-04 (Recommended)", "description": ""},
+                    {"label": "SUP-07", "description": ""}]}]  # fmt: skip
+        kept = "200 (Recommended)"  # the remembered value, recommended: the form's default
+        o = (await w.go([], [], answer=_any({"units": kept, "supplier": "SUP-07"}),
+                        target=_own_asker(w, 1, both))).succeeded()  # fmt: skip
+        [asked] = o.pauses  # several values asked at once: one question, a form
+        assert asked.expects is not None and list(asked.expects["properties"]) == [
+            "units", "supplier"], asked.expects  # fmt: skip
+        assert asked.expects["properties"]["units"]["default"] == kept, asked.expects
+        assert _read(w, 1, o, "units") == kept and _read(w, 1, o, "supplier") == "SUP-07"
 
 
 #: An agent's question with two options, as each asks it: ``ask_user``'s arguments, and its
@@ -336,9 +327,18 @@ IN_WORDS: Final = [
 ]
 
 
-#: The adapters whose model asks with its framework's own question tool (``AskUserQuestion``):
-#: an agent's declared ``ask_user`` asks with it, never offered beside it.
+#: The adapters whose framework has a question tool of its own (``AskUserQuestion``): the run's
+#: one ask where its agent declares no ``ask_user`` and a person reads the run (a declared
+#: ``ask_user`` is the one ask on every adapter, theirs not offered beside it).
 OWN_ASK: Final = ("claude", "kimi")
+
+
+def _attended(w: World) -> None:
+    """Every run of the cell from here on is one a person reads (``Runtime.attended``): the
+    framework's own question is asked there."""
+    from trellis.harness.runtime import Runtime
+
+    w.monkeypatch.setattr(Runtime, "attended", property(lambda run: run.scheduled is None))
 
 
 def _any(given: Any) -> Answering:
@@ -459,10 +459,8 @@ async def answered_in_words(w: World) -> None:
     # each answer is a run of its own: Kimi's (a process each) takes two of them within the
     # cell's time, an option handed back and words that name one (every answer: test_acp.py)
     answers = [IN_WORDS[0], IN_WORDS[2]] if w.adapter == "kimi" else IN_WORDS
-    if w.adapter in ("claude", "kimi"):  # their own question is asked in a run a person reads
-        from trellis.harness.runtime import Runtime
-
-        w.monkeypatch.setattr(Runtime, "attended", property(lambda run: run.scheduled is None))
+    if w.adapter in OWN_ASK:  # their own question is asked in a run a person reads
+        _attended(w)
     for n, (given, read) in enumerate(answers):
 
         def answer(interrupt: Any, given: str = given) -> tuple[str, Any]:
@@ -511,28 +509,28 @@ async def ask_once(w: World) -> None:
             return "answer", "Friday"
         return approve_all(interrupt)
 
-    if w.adapter in OWN_ASK:  # its own AskUserQuestion, worded anew when made again
-
-        def day(said: str) -> list[Own]:
-            return [{"question": said, "options": [
-                {"label": d, "description": ""} for d in ("Friday", "Monday")]}]  # fmt: skip
-
-        o = (await w.go([ask_user()], [], answer=_any("Friday"),
-                        target=_own_asker(w, 0, day("Which day?"),
-                                          again=day("What day should it be?")))).succeeded()  # fmt: skip
-        [asked] = o.pauses  # the call made again is the one the person answered: asked once
-        assert asked.question.startswith("Which day?"), asked
-        # Kimi's model reads the answer under its question as it worded it again (its form's
-        # own keys); Claude's AskUserQuestion runs with the answers of the question asked
-        worded = "What day should it be?" if w.adapter == "kimi" else "Which day?"
-        assert _read(w, 0, o, worded) == "Friday", o.answer
-        return
     # a model asked for the step again words its call anew (a framework not resumed in place)
     asking = Reworded({"question": "Which day?"}, again={"question": "What day should it be?"})
     o = (await w.go([ask_user()], [("ask_user", asking)], answer=answer)).succeeded()
     [asked] = o.pauses  # the call made again is the one the person answered: asked once
     assert asked.question == "Which day?", asked
     assert o.answer == "Done. Friday", o.answer
+    if w.adapter in OWN_ASK:  # nothing declared, a person reads: its own, worded anew
+        _attended(w)
+
+        def day(said: str) -> list[Own]:
+            return [{"question": said, "options": [
+                {"label": d, "description": ""} for d in ("Friday", "Monday")]}]  # fmt: skip
+
+        o = (await w.go([], [], answer=_any("Friday"),
+                        target=_own_asker(w, 1, day("Which day?"),
+                                          again=day("What day should it be?")))).succeeded()  # fmt: skip
+        [asked] = o.pauses  # the call made again is the one the person answered: asked once
+        assert asked.question.startswith("Which day?"), asked
+        # Kimi's model reads the answer under its question as it worded it again (its form's
+        # own keys); Claude's AskUserQuestion runs with the answers of the question asked
+        worded = "What day should it be?" if w.adapter == "kimi" else "Which day?"
+        assert _read(w, 1, o, worded) == "Friday", o.answer
 
 
 async def reject(w: World) -> None:

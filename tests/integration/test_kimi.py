@@ -170,6 +170,29 @@ async def test_kimi_calls_a_harness_tool_and_answers(
     assert "what about tea?" in endpoint.said()
 
 
+@pytest.mark.parametrize("declared", [True, False], ids=["declared", "attended"])
+async def test_kimi_is_offered_one_ask(
+    harness: Harness,
+    endpoint: PlannedEndpoint,
+    tmp_path: Path,
+    declared: bool,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The one ask, as Kimi's model is offered it: the declared ``ask_user`` (over the
+    harness's MCP server), Kimi's own ``AskUserQuestion`` off its list (the run's config's
+    ``[tools] disabled``); nothing declared, in a run a person reads, Kimi's own alone."""
+    from trellis import ask_user
+    from trellis.harness.runtime import Runtime
+
+    monkeypatch.setattr(Runtime, "attended", property(lambda run: run.scheduled is None))
+    sources = [ask_user()] if declared else []
+    agent = arm(harness.wrap(kimi_target(endpoint, tmp_path), id=f"kimi-ask-{declared}"), sources)
+    assert (await agent.run("hi", user="u1")).status is RunStatus.SUCCESS
+    offered = set(endpoint.offered()[0])
+    asks = offered & {"mcp__trellis__ask_user", "AskUserQuestion"}
+    assert asks == ({"mcp__trellis__ask_user"} if declared else {"AskUserQuestion"}), offered
+
+
 async def test_a_call_whose_arguments_do_not_fit_is_not_run_and_its_model_is_told_why(
     harness: Harness, endpoint: PlannedEndpoint, tmp_path: Path
 ) -> None:

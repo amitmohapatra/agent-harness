@@ -101,9 +101,15 @@ def read(framework: str, tmp: Path, hooked: Answers, *expected: tuple[str, str])
     )
 
 
-#: The adapters whose model asks with its framework's own question tool: an agent's declared
-#: ``ask_user`` asks with it (``AskUserQuestion``: Claude Code's scripted, Kimi Code's itself).
+#: The adapters whose framework has a question tool of its own (``AskUserQuestion``: Claude
+#: Code's scripted, Kimi Code's itself): the run's one ask where its agent declares no
+#: ``ask_user`` and a person reads the run (``asks``), as these tests' runs are.
 OWN_QUESTION: Final = ("claude_agent_sdk", "kimi")
+
+
+def asks(framework: str) -> list[Any]:
+    """The agent's declared ask: ``ask_user``, but none where its framework's own asks."""
+    return [] if framework in OWN_QUESTION else [ask_user()]
 
 
 def asked_of(framework: str, result: Result) -> str | None:
@@ -159,6 +165,7 @@ async def test_a_choice_of_labelled_options_with_several_picks_on_every_adapter(
     assert done.status is RunStatus.SUCCESS and done.answer == "Done. a,c", done
 
 
+@pytest.mark.usefixtures("attended")
 @pytest.mark.parametrize("framework", list(BUILDERS))
 async def test_a_question_is_asked_once_though_the_model_words_its_call_anew(
     harness: Harness, framework: str, tmp_path: Path
@@ -167,7 +174,7 @@ async def test_a_question_is_asked_once_though_the_model_words_its_call_anew(
     tells its model to repeat the paused call (Claude, Kimi), has the model make ``ask_user``
     again — with other words. It is the call the person answered: not asked again."""
     plan = [asking(framework, "Which day?", "What day should it be?", ("Friday", "Monday"))]
-    target, tools = await BUILDERS[framework](harness, [ask_user()], tmp_path, plan)
+    target, tools = await BUILDERS[framework](harness, asks(framework), tmp_path, plan)
     hooked = Answers()
     agent = arm(harness.wrap(target, id=f"once-{framework}", hooks=[hooked]), tools)
     paused = await agent.run("book the room", user="ada")
@@ -209,6 +216,7 @@ class Decided(Answers):
         return Rewrite({**call.args, "questions": [{**question, "question": self.rewrite}]})
 
 
+@pytest.mark.usefixtures("attended")
 @pytest.mark.parametrize("rewrite", [None, "Which weekday?"], ids=["as made", "rewritten"])
 @pytest.mark.parametrize("again", ["Which day?", "What day should it be?"], ids=["same", "other"])
 @pytest.mark.parametrize("framework", OWN_QUESTION)
@@ -220,7 +228,7 @@ async def test_a_question_made_again_is_decided_once(
     see it once, in the words the model first made it with, the person sees it as decided (a
     hook's ``Rewrite``), and the run's stream has one ``decision`` entry for it."""
     plan = [asking(framework, "Which day?", again, ("Friday", "Monday"))]
-    target, tools = await BUILDERS[framework](harness, [ask_user()], tmp_path, plan)
+    target, tools = await BUILDERS[framework](harness, asks(framework), tmp_path, plan)
     hooked = Decided(rewrite)
     agent = arm(harness.wrap(target, id=f"decided-{framework}", hooks=[hooked]), tools)
     paused = await agent.run("book the room", user="ada")
@@ -254,6 +262,7 @@ async def test_an_answer_is_for_the_call_the_person_saw(
     assert done.answer == "Done. coffee"
 
 
+@pytest.mark.usefixtures("attended")
 @pytest.mark.parametrize("framework", list(BUILDERS))
 async def test_two_questions_are_each_asked_once_though_both_calls_are_worded_anew(
     harness: Harness, framework: str, tmp_path: Path
@@ -262,7 +271,7 @@ async def test_two_questions_are_each_asked_once_though_both_calls_are_worded_an
     and one that goes on in its session only the second: each reads its own answer."""
     plan = [asking(framework, "Which day?", "What day?", ("Friday", "Monday")),
             asking(framework, "Which room?", "What room?", ("Blue", "Green"))]  # fmt: skip
-    target, tools = await BUILDERS[framework](harness, [ask_user()], tmp_path, plan)
+    target, tools = await BUILDERS[framework](harness, asks(framework), tmp_path, plan)
     hooked = Answers()
     agent = arm(harness.wrap(target, id=f"twice-{framework}", hooks=[hooked]), tools)
     first = await agent.run("book the room", user="ada")
