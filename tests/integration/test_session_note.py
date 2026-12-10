@@ -288,6 +288,7 @@ async def test_kimis_own_compaction_keeps_the_note_given_once_or_it_is_given_who
     from tests.support.adapters import BUILDERS
     from tests.support.arm import arm
     from tests.support.kimi import compacted, kimi_home_of
+    from trellis.harness.adapters.acp import _kept_whole
 
     with _kimi_given(monkeypatch) as given:
         seen: list[Any] = []
@@ -299,7 +300,9 @@ async def test_kimis_own_compaction_keeps_the_note_given_once_or_it_is_given_who
         long = " ".join(f"word{i}" for i in range(words))
         for n in range(7):
             if n == 5:
-                await compacted(target, kimi_home_of("ada"))
+                entry = await compacted(target, kimi_home_of("ada"))
+                # what Kimi logged of it, which the next turn reads: elided, or kept whole
+                assert _kept_whole(entry) is (words == 10), entry
             done = await agent.run(f"turn {n} {long}", user="ada", thread=paying.THREAD)
             assert done.status is RunStatus.SUCCESS, done.error
     [notes] = given.values()

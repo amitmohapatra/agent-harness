@@ -42,7 +42,15 @@ from starlette.routing import Route
 
 from tests.support.planned import CUT, CUT_REPLY, FINAL, Call, worded
 from trellis.contracts import stable_id
-from trellis.harness.adapters.acp import KIMI_BUILTINS, KIMI_OUTLIVES_THE_TURN, ACPAgent, kimi
+from trellis.harness.adapters.acp import (
+    COMPACTED,
+    KIMI_BUILTINS,
+    KIMI_OUTLIVES_THE_TURN,
+    ACPAgent,
+    UsageLog,
+    _json_line,
+    kimi,
+)
 from trellis.harness.bridges.acp_live import chosen
 from trellis.harness.bridges.resumed import RESUMED
 from trellis.harness.tools.bridge import STALLED, TURN_STALLED
@@ -509,15 +517,42 @@ def _session_folder(home: Path) -> Path:
     return folder
 
 
-async def compacted(target: ACPAgent, home: Path) -> None:
+def _compactions(log: UsageLog) -> list[dict[str, Any]]:
+    """Kimi's compaction records (:data:`COMPACTED`) in the main agent's log, in order (a line
+    still being written is not one yet)."""
+    lines = [line for path in log._files("main") for line in path.read_bytes().splitlines()]
+    return [entry for line in lines if (entry := _json_line(line)).get("type") == COMPACTED]
+
+
+async def compaction_after(log: UsageLog, before: int, seconds: float) -> dict[str, Any] | None:
+    """The first compaction record past the ``before`` the main agent's log held, read until
+    it is there or ``seconds`` pass; ``None`` when none is by then."""
+    deadline = time.monotonic() + seconds
+    while True:
+        found = _compactions(log)[before:]
+        if found or time.monotonic() >= deadline:
+            return found[0] if found else None
+        await asyncio.sleep(0.05)
+
+
+def no_compaction(folder: Path) -> str:
+    """Why :func:`compacted` fails when Kimi's log has no new compaction record."""
+    return f"Kimi's log in {folder} holds no compaction record ({COMPACTED}) after /compact"
+
+
+async def compacted(target: ACPAgent, home: Path) -> dict[str, Any]:
     """Kimi's own ``/compact`` of the one session in its ``home``, sent as a client of the
     team's own sends it (the harness never does: a user's ``/`` is words there) — Kimi
-    summarizes the session's history as it does when it nears its window."""
+    summarizes the session's history as it does when it nears its window. Returns the
+    compaction record Kimi logged for it (:data:`COMPACTED`), waited for while Kimi runs and
+    after it stops (it may write it as it does): the next turn reads that log."""
     import acp
     from acp import PROTOCOL_VERSION, text_block
 
     assert KIMI_BIN is not None and target.cwd is not None
     folder, work = _session_folder(home), target.cwd
+    log = UsageLog(home, folder.name)
+    before = len(_compactions(log))
     environ = {**os.environ, **target.env, "KIMI_CODE_HOME": str(home)}
     client: Any = Client()  # the SDK's protocol, by its methods
     async with acp.spawn_agent_process(client, KIMI_BIN, "acp", env=environ, cwd=work) as (
@@ -527,6 +562,11 @@ async def compacted(target: ACPAgent, home: Path) -> None:
         await conn.initialize(protocol_version=PROTOCOL_VERSION)
         await conn.resume_session(session_id=folder.name, cwd=work, mcp_servers=[])
         await conn.prompt(session_id=folder.name, prompt=[text_block("/compact")])
+        entry = await compaction_after(log, before, 10)
+    entry = entry or await compaction_after(log, before, 10)
+    if entry is None:
+        pytest.fail(no_compaction(folder))
+    return entry
 
 
 def kimi_target(endpoint: PlannedEndpoint, tmp: Path, **fields: Any) -> ACPAgent:
