@@ -8,6 +8,7 @@ from __future__ import annotations
 import asyncio
 import json
 import logging
+import time
 from datetime import UTC, datetime
 from pathlib import Path
 from types import SimpleNamespace
@@ -34,7 +35,14 @@ from trellis.harness.sandbox import (
     SandboxSpec,
     reap,
 )
-from trellis.harness.sandbox.base import LIMIT_HINTS, RUN, TENANT, hint, within_budget
+from trellis.harness.sandbox.base import (
+    IDLE_DAYS,
+    LIMIT_HINTS,
+    RUN,
+    TENANT,
+    hint,
+    within_budget,
+)
 from trellis.harness.sandbox.isolation import limit_of
 from trellis.harness.sandbox.local import LABELS, LocalFolders
 from trellis.harness.tools.query import KEPT_FOLDER
@@ -228,6 +236,12 @@ def _folders(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> LocalFolders:
     return folders
 
 
+def _idle(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The clock past the days a conversation's folder outlives its last turn."""
+    later = time.time() + (IDLE_DAYS + 1) * 86_400
+    monkeypatch.setattr(sandbox_module, "_clock", lambda: later)
+
+
 def _cli(kind: str, tmp_path: Path) -> Any:
     """Claude Code (the fake CLI) or Kimi Code (the fake ACP agent), given no ``cwd``."""
     from tests.integration.test_acp import fake
@@ -293,13 +307,13 @@ async def test_a_cli_given_a_folder_works_there_untouched(
     assert started_with(tmp_path)["cwd"] == str(work) and not folders.root.exists()
 
 
-async def test_a_conversations_folder_is_reaped_once_its_turn_ended_and_its_next_turn_goes_on(
+async def test_a_conversations_folder_is_reaped_once_idle_and_its_next_turn_goes_on(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """The conversation's folder is reaped by the one rule: its latest run ended (the run
-    store says so). Its next turn makes it again at the same path and continues the same
-    Claude session (resumed by its id: the session is the journal's and the CLI's config
-    folder's, not the working folder's)."""
+    """The conversation's folder is reaped once its latest run ended (the run store says so)
+    and it has been idle the days it outlives its last turn. Its next turn makes it again at
+    the same path and continues the same Claude session (resumed by its id: the session is
+    the journal's and the CLI's config folder's, not the working folder's)."""
     from tests.integration.test_claude import options, started_with
 
     folders = _folders(monkeypatch, tmp_path)
@@ -307,6 +321,7 @@ async def test_a_conversations_folder_is_reaped_once_its_turn_ended_and_its_next
         agent = h.wrap(options(tmp_path, [{"text": "ok"}]), id="reaped")
         assert (await agent.run("hi", user="ada", thread="t1")).status is RunStatus.SUCCESS
         first = started_with(tmp_path)
+        _idle(monkeypatch)
         reaped = await reap(folders, h.runs, tenant="default")
         assert [r.id for r in reaped] == [Path(first["cwd"]).name]
         assert not _is_dir(first["cwd"])
@@ -315,6 +330,32 @@ async def test_a_conversations_folder_is_reaped_once_its_turn_ended_and_its_next
         second = started_with(tmp_path)
     assert second["cwd"] == first["cwd"] and _is_dir(second["cwd"])
     assert second["session"] == first["session"]
+
+
+async def test_a_conversations_files_outside_its_outputs_outlive_the_reaper_between_turns(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """D (5a): a file the first turn left in its conversation's folder (not an output, not
+    named) is there for its second turn, the reaper having run between them; once the
+    conversation was idle the days its folder outlives its last turn, the reaper takes it."""
+    folders = _folders(monkeypatch, tmp_path)
+
+    async def work(input: str, agent: Runtime) -> Any:
+        notes = Path(agent.framework_options["cwd"]) / "notes.txt"
+        if input == "write":
+            notes.write_text("step one done")
+            return "written"
+        return notes.read_text() if notes.exists() else "gone"
+
+    work.cwd = None  # type: ignore[attr-defined] - a target that names a working folder
+    async with Harness(config=Settings()) as h:
+        agent = h.wrap(work, id="notes")
+        assert (await agent.run("write", user="ada", thread="t1")).answer == "written"
+        assert await reap(folders, h.runs, tenant="default") == []
+        assert (await agent.run("read", user="ada", thread="t1")).answer == "step one done"
+        _idle(monkeypatch)
+        assert len(await reap(folders, h.runs, tenant="default")) == 1
+        assert (await agent.run("read", user="ada", thread="t1")).answer == "gone"
 
 
 async def test_a_target_naming_no_folder_with_no_sessions_kept_gets_its_chats_folder_again(
@@ -331,6 +372,7 @@ async def test_a_target_naming_no_folder_with_no_sessions_kept_gets_its_chats_fo
     async with Harness(config=Settings()) as h:
         agent = h.wrap(work, id="named")
         first = (await agent.run("x", user="ada", thread="t1")).answer
+        _idle(monkeypatch)
         assert [r.id for r in await reap(folders, h.runs, tenant="default")] == [Path(first).name]
         again = (await agent.run("x", user="ada", thread="t1")).answer
     assert again == first and _is_dir(again)
@@ -525,6 +567,7 @@ async def test_a_kept_result_is_read_by_its_told_path_after_its_folder_was_reape
         assert (await agent.run("stock?", user="ada", thread="t1")).status is RunStatus.SUCCESS
         told = f"{started_with(tmp_path)['cwd']}/{KEPT_FOLDER}/{key}"
         assert _is_dir(told.rsplit("/", 1)[0])
+        _idle(monkeypatch)
         assert len(await reap(folders, h.runs, tenant="default")) == 1
         assert not _is_dir(told.rsplit("/", 1)[0])
         again = [{"tool": "read_file", "args": {"file_path": told}}, {"text": "{last}"}]

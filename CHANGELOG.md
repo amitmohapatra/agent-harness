@@ -5,6 +5,14 @@ tested with are in [docs/versioning.md](docs/versioning.md).
 
 ## 0.7.0 — any provider: one route strategy, an auth strategy, a model's profile (unreleased)
 
+### Changed: a conversation's own folder outlives the turns of a live conversation
+
+The reaper removed a CLI's conversation folder as soon as its latest run had ended, so a
+file a turn left there outside `outputs/` was gone by the next turn. Each turn now dates
+the folder's label (`trellis.touched`, read by every worker), and the reaper removes it
+only once its latest run has ended and it has been idle `IDLE_DAYS` (7, the days Claude
+Code keeps a transcript on the worker, now that same constant).
+
 ### Added: an expired kept result is a typed error for code that reads it
 
 A large result a conversation kept by reference whose run the store let go of was only ever

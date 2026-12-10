@@ -85,10 +85,12 @@ from trellis.harness.files import unfollowed
 from trellis.harness.runtime import Runtime, current
 from trellis.harness.sandbox.base import (
     AGENT,
+    IDLE_DAYS,
     OUTPUTS,
     RUN,
     SKILLS_PATH,
     TENANT,
+    TOUCHED,
     ExecResult,
     Sandbox,
     SandboxLost,
@@ -719,6 +721,8 @@ def default_sandbox() -> SandboxSource | None:
 CONVERSATION: Final = "trellis-c-"
 #: Why a conversation's live session is closed before its turn: its folder was reaped.
 FOLDER_REAPED: Final = "its working folder was reaped since its last turn"
+#: The clock a conversation's folder's idle time is read by (a test's to move).
+_clock = time.time
 
 
 async def conversation_folder(runtime: Runtime) -> None:
@@ -727,11 +731,14 @@ async def conversation_folder(runtime: Runtime) -> None:
     one per tenant, user and thread, among the runs' folders of :func:`default_sandbox`
     (``local.LocalFolders``) — never this process's working directory, which every user's runs
     would share. Both CLIs key a session by its folder, so a conversation's turns share one.
-    Its label names the conversation's latest run, so the reaper (:func:`reap`) removes it, its
-    kept results' files with it, once that run has ended — and its next turn makes it again at
-    the same path, closing first the conversation's session a process of this one kept (it
-    worked in the folder that went: ``Adapter.live``), so the turn goes on in a new process,
-    resuming the same session. A ``cwd`` the developer gave is left as it is."""
+    Its label names the conversation's latest run and when that turn began (:data:`TOUCHED`,
+    in the label every worker reads), so the reaper (:func:`reap`) removes it, its kept
+    results' files with it, once that run has ended and the conversation has been idle
+    :data:`IDLE_DAYS` — never between the turns of a live conversation, whose files outside
+    ``outputs/`` its next turn works on. A turn after that makes it again at the same path,
+    closing first the conversation's session a process of this one kept (it worked in the
+    folder that went: ``Adapter.live``), so the turn goes on in a new process, resuming the
+    same session. A ``cwd`` the developer gave is left as it is."""
     target, options = runtime.agent.target, runtime.framework_options
     if getattr(target, "cwd", "") is not None or options.get("cwd"):
         return  # no such folder (no ``cwd`` field), or the developer's own
@@ -741,6 +748,7 @@ async def conversation_folder(runtime: Runtime) -> None:
     provider = source.provider_for()
     tenant, owner = runtime.tenant, (runtime.tenant, runtime.user, runtime.conversation)
     labels = {RUN: runtime.run_id, TENANT: tenant, AGENT: runtime.agent_id}
+    labels[TOUCHED] = str(int(_clock()))
     ref = SandboxRef(provider=provider.name, id=CONVERSATION + stable_id(*owner), labels=labels)
     _DELETING[(ref.provider, ref.id)] = next(_STEPS)  # a reaper's pass begun before: not its
     await source._reaping(provider, runtime)
@@ -1223,7 +1231,9 @@ async def reap(provider: SandboxProvider, runs: RunStore, *, tenant: str) -> lis
     """Delete ``tenant``'s sandboxes whose runs have ended — what a run left when its process
     died before deleting its own — and return them. A sandbox whose run the store does not
     know (kept in a process that is gone, without ``RUNS_URL``) is left alone: no store says
-    it ended. One whose delete fails is logged and left for the next pass."""
+    it ended. A conversation's own folder (:func:`conversation_folder`) goes only once the
+    conversation has been idle :data:`IDLE_DAYS` too. One whose delete fails is logged and left
+    for the next pass."""
     deleted: list[SandboxRef] = []
     since = next(_STEPS)
     for ref in await provider.labelled({TENANT: tenant}):
@@ -1232,6 +1242,8 @@ async def reap(provider: SandboxProvider, runs: RunStore, *, tenant: str) -> lis
             continue
         record = await runs.get(ref.labels[RUN], tenant=tenant)
         # not one its run's end (in this process) is deleting meanwhile
+        if _active(ref):  # a conversation's folder its next turn works in
+            continue
         if record is not None and record.final and _claimed(ref, since=since):
             try:
                 await provider.delete(ref)
@@ -1245,6 +1257,13 @@ async def reap(provider: SandboxProvider, runs: RunStore, *, tenant: str) -> lis
                 continue
             deleted.append(ref)
     return deleted
+
+
+def _active(ref: SandboxRef) -> bool:
+    """Whether ``ref`` is a conversation's folder whose latest turn began less than
+    :data:`IDLE_DAYS` ago (one labelled before turns were dated goes as any run's does)."""
+    touched = ref.labels.get(TOUCHED)
+    return touched is not None and _clock() - float(touched) < IDLE_DAYS * 86_400
 
 
 def _spec(

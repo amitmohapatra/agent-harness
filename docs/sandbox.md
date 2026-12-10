@@ -408,9 +408,12 @@ The same question gives the same figure with or without a sandbox.
 Claude Code and Kimi Code work in a folder of their own on this machine (their `cwd`; given
 none, their conversation's own: one per tenant, user and thread, among the runs' folders
 (`LocalFolders`, under the system's temporary folder), labelled with the conversation's latest
-run and reaped by the one rule once that run has ended — its next turn makes it again at the
-same path, in a new process that resumes the same session; never this process's working
-directory, which every user's runs shared) — their
+run and when its turn began, and reaped once that run has ended and the conversation has been
+idle 7 days (`IDLE_DAYS`, the days Claude Code keeps a transcript here) — never between the
+turns of a live conversation, whose files outside `outputs/` its next turn works on; a turn
+after that makes it again at the same path, in a new process that resumes the same session.
+Nothing deletes a conversation's folder sooner: the harness has no call that deletes a
+conversation. Never this process's working directory, which every user's runs shared) — their
 own shells, unsandboxed, as the service's user, unless the deployment says
 `TRELLIS_HOST_EXECUTION=deny` ([governance.md](governance.md#commands-on-the-host)). Its
 `outputs/` is the user's the same way (`sandbox.delivered`, one implementation): Claude is told

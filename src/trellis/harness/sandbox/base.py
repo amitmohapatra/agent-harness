@@ -90,6 +90,13 @@ PREFIX: Final = "trellis."
 RUN: Final = "trellis.run_id"
 TENANT: Final = "trellis.tenant"
 AGENT: Final = "trellis.agent_id"
+#: The label of a conversation's own working state on this machine (its folder: the
+#: harness's ``conversation_folder``): when its latest turn began, in seconds since the epoch.
+TOUCHED: Final = "trellis.touched"
+#: The days a conversation's working state on this machine (its folder, a CLI's sessions and
+#: transcripts) outlives its last turn: the run store keeps what the conversation is, so this
+#: is only a later turn's head start.
+IDLE_DAYS: Final = 7
 
 
 class SandboxSpec(BaseModel):
