@@ -52,8 +52,7 @@ NOTE: Final = (
     + ' read_file(file_path="/files") lists the user\'s files of every chat.'
 )
 ELSEWHERE: Final = (
-    'The user has files kept in other chats: read_file(file_path="/files") lists them. '
-    + READS
+    'The user has files kept in other chats: read_file(file_path="/files") lists them. ' + READS
 )
 MISSING: Final = (
     "Error: no file is kept at {path}: it was deleted, or never kept. "
