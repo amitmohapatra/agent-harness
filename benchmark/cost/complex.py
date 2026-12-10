@@ -4220,9 +4220,9 @@ def record_memory_calls() -> None:
         RunMemory.context = recorded_context(RunMemory.context)  # type: ignore[method-assign]
 
 
-#: Each run's calls of the harness's readers (``read_file``, ``query_result``), by run id: the
-#: harness answers them past the tool hooks (``tools.results.recorded``), so no ``after_tool``
-#: sees them — each with its tool, arguments, status and what it answered (the run's thread
+#: Each run's calls of the harness's readers (``read_file``, ``query_result``), by run id, as
+#: the harness records them (``tools.results.recorded``) — each with its tool, arguments,
+#: status and what it answered before the run's ``after_tool`` hooks (the run's thread
 #: was told it: :class:`Trace` adds it to ``told``, as a captured request holds it). Without
 #: them a CLI's reads were in no record: Claude's two failed ``read_file`` calls in
 #: advfile-02 read as a claim it made up, and what Claude or Kimi computed with
@@ -4235,14 +4235,18 @@ def recorded_reads(recorded: Callable[..., Any]) -> Callable[..., Any]:
     current run."""
     from trellis.harness.tools.results import failed
 
-    async def noted(name: str, args: dict[str, Any], said: str, **given: Any) -> None:
+    async def noted(name: str, args: dict[str, Any], said: Any, **given: Any) -> Any:
         runtime = current()
         if runtime is not None:
-            status = "error" if failed(name, said) else "ok"
+            # one not answered (its ``before_tool`` hooks said why: ``results.decided``): failed
+            unanswered = isinstance(said, ToolOutcome)
+            text = str(said.output) if unanswered else said
+            status = "error" if unanswered or failed(name, text) else "ok"
             READS.setdefault(runtime.run_id, []).append(
-                {"tool": name, "args": dict(args), "status": status, "output": said}
+                {"tool": name, "args": dict(args), "status": status, "output": text}
             )
-        await recorded(name, args, said, **given)
+        # what the model reads: the answer as the run's ``after_tool`` hooks leave it
+        return await recorded(name, args, said, **given)
 
     noted.__wrapped__ = recorded  # type: ignore[attr-defined]
     return noted
