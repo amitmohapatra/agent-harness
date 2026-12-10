@@ -183,31 +183,12 @@ async def down_and_back(agent: Agent, box: Box) -> None:
     box.later(2)
 
 
-async def test_a_server_back_is_listed_again_once_a_call_reached_it(
-    harness: Harness, box: Box
-) -> None:
-    """Measured: back after it went down, the server's tools are listed again only once a call
-    of one of them reopened the connection (``MCPSource._request``: ``broken()``)."""
-    source = box.source()
-    agent = arm(harness.wrap(answer, id="down"), [source])
-    await down_and_back(agent, box)
-    assert "box-find" not in await listed(agent)  # every listing: "Connection closed"
-    with pytest.raises(Exception, match="cannot be reached"):
-        await source._call("lookup", {"q": "a"})  # a call: the connection marked broken
-    box.later(RETRY + 1)
-    assert "box-find" in await listed(agent)
-
-
-@pytest.mark.xfail(
-    strict=True,
-    reason="MCPSource.resolve lists through the connection without marking it broken when the "
-    "server went away (tools/mcp.py:196-207; only _request calls _Connection.broken, :311): "
-    "every later listing fails 'Connection closed' and the stale listing stands for good "
-    "(fresh.py:52-59) until some call of one of its tools reopens it",
-)
 async def test_a_server_back_after_it_went_down_is_listed_again_after_the_retry(
     harness: Harness, box: Box
 ) -> None:
+    """Down, the server's last listing stands; back, it is listed again once the retry interval
+    passed — no call of one of its tools needed (the failed listing marked the connection
+    broken: ``MCPSource.resolve`` lists through ``_request``)."""
     agent = arm(harness.wrap(answer, id="down"), [box.source()])
     await down_and_back(agent, box)
     assert "box-find" in await listed(agent)

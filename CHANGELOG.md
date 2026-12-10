@@ -5,6 +5,13 @@ tested with are in [docs/versioning.md](docs/versioning.md).
 
 ## 0.7.0 — any provider: one route strategy, an auth strategy, a model's profile (unreleased)
 
+### Fixed: an MCP server back after it went down is listed again
+
+A server reached with `mcp(...)` that went away kept failing every listing ("Connection
+closed") once it was back, its stale listing standing until some call of one of its tools
+reopened the connection. A listing now goes through the connection as a call does: one that
+fails marks it broken, and the server is listed again after the retry interval.
+
 ### Fixed: `TRELLIS_REQUIRE_SANDBOX` still set refuses the start
 
 The retired variable was silently not read, so a deployment that still set it to require a

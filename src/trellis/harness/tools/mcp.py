@@ -194,8 +194,11 @@ class MCPSource:
         return self.transport.kind
 
     async def resolve(self) -> list[Tool]:
-        """The server's tools, listed through the connection (every page)."""
-        client = await (await self._session()).client()
+        """The server's tools, listed through the connection (every page) as any request is
+        (:meth:`_request`): a connection that broke is opened again at the next listing."""
+        return await self._request(self._listed)
+
+    async def _listed(self, client: Client) -> list[Tool]:
         server = self.server or self._own_name(client)
         listed: list[Any] = []
         cursor = None
@@ -307,10 +310,10 @@ class MCPSource:
             if is_pause_signal(exc) or isinstance(exc, RunCancelled):
                 raise  # the server asked, and the person answers later
             if isinstance(exc, MCPError) and exc.code != CONNECTION_CLOSED:
-                raise ToolError(f"{self.server}: {exc}") from exc  # the server's answer
+                raise ToolError(f"{self._named}: {exc}") from exc  # the server's answer
             connection.broken()  # opened again at the next call
             raise ToolError(
-                f"the MCP server {self.server} cannot be reached: {exc}", retryable=True
+                f"the MCP server {self._named} cannot be reached: {exc}", retryable=True
             ) from exc
         finally:
             self._calls.discard(call)
@@ -325,8 +328,7 @@ class MCPSource:
             or not runtime.agent.harness.credentials
         ):
             return self._connection
-        name = self.server or self.transport.fallback_name(self.target) or UNNAMED
-        headers = await headers_for(Target(name, str(self.target), "mcp"), self.headers)
+        headers = await headers_for(Target(self._named, str(self.target), "mcp"), self.headers)
         digest = hashlib.sha256(json.dumps(headers, sort_keys=True).encode()).hexdigest()
         key, now = (runtime.tenant, runtime.user, digest), time.monotonic()
         for other, idle in list(self._sessions.items()):
@@ -336,6 +338,11 @@ class MCPSource:
         session = self._sessions.setdefault(key, _Connection(self._client, headers=headers))
         session.used = now
         return session
+
+    @property
+    def _named(self) -> str:
+        """The server's name as its tools carry it, before its first listing too."""
+        return self.server or self.transport.fallback_name(self.target) or UNNAMED
 
     def _own_name(self, client: Client) -> str:
         info = client.server_info
