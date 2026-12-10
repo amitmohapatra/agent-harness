@@ -2910,7 +2910,9 @@ _ASKS: Final = re.compile(
 #: above the line").
 _NOT_IN: Final = re.compile(
     r"\b(?:above|highest|over the (?:line|threshold)|not (?:under|below)|"
-    r"(?:times|more than) (?:any|every|all) other)\b",
+    r"(?:times|more than) (?:any|every|all) other|"
+    # said to leave the result ("Dresses drops out of the top 3")
+    r"(?:drops?|dropped|falls?|fell|fallen) out(?: of)?)\b",
     re.IGNORECASE,
 )
 #: What says, in the statement that names it, that an item is no part of the result: a negation,

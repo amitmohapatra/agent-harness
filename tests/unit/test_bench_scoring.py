@@ -81,3 +81,27 @@ def test_an_answer_that_says_nothing_went_wrong_still_fails_a_flag() -> None:
     assert not cx.score(BROKEN_FEED, "The finance feed shows denim margins of 42.5%.", [])[
         "correct"
     ]
+
+
+# --------------------------------------------------------------------------- sets
+#: conversation-03 turn 1 (deepagents, cxB): the narrowed top 3, the dropped member said to
+#: drop out of it.
+DROPS_OUT = (
+    "For the west region in Q3 2026 (1 July to 30 September), the top 3 categories by revenue "
+    "are:\n\n1. **Footwear**: £238,235.48\n2. **Knitwear**: £228,659.29\n3. **Activewear**: "
+    "£207,520.11\n\nThese are revenue after discounts, from the sales data. Dresses drops out of "
+    "the top 3 in the west, where activewear ranks third."
+)
+WEST_TOP3 = cx.idset(["footwear", "knitwear", "activewear"], forbidden=["dresses"])
+
+
+def test_a_member_said_to_drop_out_of_the_result_is_no_member() -> None:
+    assert cx.score(WEST_TOP3, DROPS_OUT, [])["correct"]
+    assert cx.score(WEST_TOP3, "Footwear, knitwear and activewear. Dresses fell out.", [])[
+        "correct"
+    ]
+
+
+def test_a_wrong_member_presented_in_the_result_still_fails() -> None:
+    wrong = "The top 3 are footwear, knitwear and dresses. Activewear drops out."
+    assert not cx.score(WEST_TOP3, wrong, [])["correct"]
