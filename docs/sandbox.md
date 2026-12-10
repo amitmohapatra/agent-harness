@@ -219,7 +219,9 @@ workspace that could not be measured (`du` failed or took too long: said in the 
 taken for one past its budget. The harness's own commands in the workspace are not measured.
 **One command can go past the budget while it runs** (up to `file_mib` a file, until its CPU
 time ends): give the workspaces' root a volume of its own of a fixed size, so a runaway
-command fills that volume, not the service's disk (on Kubernetes, a volume of its own at
+command fills that volume, not the service's disk (a command that
+fails on that full volume, `No space left on device`, is said as the disk's limit too: `limit`
+`"disk"` and its hint) (on Kubernetes, a volume of its own at
 `/var/lib/trellis/workspaces`, not the container's writable layer).
 
 **Clean-up, right after each run.** When a run ends — success, error, time out, cancel, a run

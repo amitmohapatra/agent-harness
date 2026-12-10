@@ -120,6 +120,7 @@ PRINTED_LIMITS: Final = (
     ("Cannot allocate memory", "memory"),
     ("bad_alloc", "memory"),
     ("out of memory", "memory"),
+    ("No space left on device", "disk"),  # the workspaces' volume full (ENOSPC)
 )
 
 # ----------------------------------------------------------------------------- the scripts
@@ -879,7 +880,8 @@ def tenant_key(tenant: str) -> str:
 
 def limit_of(code: int, stderr: str) -> str | None:
     """The limit a command that failed hit (``cpu``, ``memory``, ``processes``, ``file``,
-    ``files``), by its exit or by what it printed; ``None`` for any other end."""
+    ``files``, ``disk``: the workspaces' volume full), by its exit or by what it printed;
+    ``None`` for any other end."""
     if code == 0:
         return None
     if code in EXIT_LIMITS:

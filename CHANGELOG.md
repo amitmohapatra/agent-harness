@@ -5,6 +5,16 @@ tested with are in [docs/versioning.md](docs/versioning.md).
 
 ## 0.7.0 — any provider: one route strategy, an auth strategy, a model's profile (unreleased)
 
+### Fixed: a full workspaces' volume is said as the disk's limit
+
+A command that failed because the volume holding the workspaces was full (`No space left on
+device`) had no `limit` and no hint: the model read a bare failure. It is now `limit: "disk"`
+with the disk's hint (delete what the run no longer needs), as a run past its budget is.
+Measured against the real daemon (`tests/live/test_live_store_life.py`): a tenant's container
+on an 8 MiB workspaces volume is back at its 4 KiB after each of five runs writing 2 MiB, a
+run past a 3 MiB budget fails as the disk's, a run that fills the volume is told so, and the
+next run works.
+
 ### Fixed: one sandbox the reaper cannot delete no longer stops it
 
 `reap` stopped at the first ended run's sandbox whose delete failed (a daemon that did not

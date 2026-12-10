@@ -18,7 +18,8 @@ from trellis import Harness, Runtime, Settings, sandbox
 from trellis.contracts import RunStatus
 from trellis.harness.files import scope
 from trellis.harness.sandbox import OutputsNotKept, SandboxRef, SandboxSpec, reap
-from trellis.harness.sandbox.base import RUN, TENANT
+from trellis.harness.sandbox.base import LIMIT_HINTS, RUN, TENANT, hint
+from trellis.harness.sandbox.isolation import limit_of
 from trellis.harness.sandbox.local import LABELS, LocalFolders
 
 
@@ -147,3 +148,13 @@ def _left(run_id: str) -> SandboxRef:
     return SandboxRef(
         provider="fake", id=f"trellis-{run_id}", labels={RUN: run_id, TENANT: "default"}
     )
+
+
+def test_a_full_disk_is_said_as_the_disks_limit() -> None:
+    """A command that failed because the workspaces' volume is full (``ENOSPC``) is told so as
+    the disk's limit, with its hint to delete what the run no longer needs — not a bare
+    failure (the real daemon: ``tests/live/test_live_store_life.py``)."""
+    said = "head: error writing 'standard output': No space left on device\n"
+    assert limit_of(1, said) == "disk"
+    assert hint(1, said, SandboxSpec(), "disk", offline=True) == LIMIT_HINTS["disk"]
+    assert limit_of(0, said) is None
