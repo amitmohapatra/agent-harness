@@ -21,7 +21,7 @@ import uuid
 from collections.abc import AsyncIterator, Awaitable, Callable, Iterator
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any
+from typing import Any, Final
 
 import pytest
 
@@ -88,7 +88,12 @@ async def _rm_container(ref: SandboxRef) -> None:
     await asyncio.to_thread(_docker, "rm", "-f", ref.id)
 
 
-@pytest.fixture(params=["remote", "remote-pausing", "local", "host", *DOCKER])
+#: a real Docker daemon is a live test's (``tests/live``'s gate: ``-m live``), never ``make test``'s:
+#: its image may have to be pulled
+ON_DOCKER: Final = [pytest.param(kind, marks=pytest.mark.live) for kind in DOCKER]
+
+
+@pytest.fixture(params=["remote", "remote-pausing", "local", "host", *ON_DOCKER])
 async def under(request: pytest.FixtureRequest, tmp_path: Path) -> AsyncIterator[Under]:
     kind = request.param
     if kind in DOCKER:
@@ -285,6 +290,7 @@ async def test_a_provider_keeps_the_contract(
     await check(under)
 
 
+@pytest.mark.live
 @pytest.mark.xfail(
     strict=True,
     reason="SharedDockerSandbox.labelled execs in every pool container the filter finds; a "

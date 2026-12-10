@@ -275,6 +275,7 @@ async def test_claudes_own_bash_stays_on_this_machine_beside_a_users_provider(
     assert not any("own.txt" in c for c in service.commands)
 
 
+@pytest.mark.live  # a real Docker daemon: never make test's (it may pull an image)
 @pytest.mark.skipif(not docker_answers(), reason="no Docker daemon answers")
 async def test_kimis_own_bash_and_write_go_to_a_sandbox_given_as_its_sandbox(
     harness: Harness, tmp_path: Path, host: Path
