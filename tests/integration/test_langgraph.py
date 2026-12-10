@@ -865,3 +865,51 @@ async def test_a_graphs_own_tool_named_execute_is_its_tool_not_deep_agents_idle_
     done = await agent.resume(paused.interrupt.interrupt_id, "approve", reviewer="u1")
     assert done.status is RunStatus.SUCCESS and done.answer == "listed", done.error
     assert executed == ["execute:ls"]
+
+
+#: A fresh interpreter, as a worker that resumes an old checkpoint is: the graph it runs is
+#: built there by the app's code, never read back from the checkpoint.
+FRESH_PROCESS = """
+import sys
+from langchain.agents import create_agent
+from langchain.agents.middleware import TodoListMiddleware
+from tests.support.chat_model import ScriptedChatModel
+from trellis.harness.adapters.langgraph import checkpointing
+
+AUTOMATIC = "trellis.harness.automatic"
+model = ScriptedChatModel(turns=["hi"])
+# a team's own planning alone: no planning of the harness's, nothing to step aside
+theirs = create_agent(model, middleware=[TodoListMiddleware()])
+print("plain", AUTOMATIC in sys.modules, checkpointing(theirs) is theirs)
+
+from trellis import middleware
+
+team = TodoListMiddleware()
+harness = middleware()
+ours = [m for m in harness if type(m).__name__ == "Planning"]
+both = create_agent(model, middleware=[*harness, team])
+print("built", AUTOMATIC in sys.modules, [m.aside for m in ours])
+checkpointing(both)
+print("aside", [m.aside for m in ours])
+"""
+
+
+def test_a_fresh_process_steps_the_harness_planning_aside_beside_a_teams_own() -> None:
+    """``checkpointing`` reads ``trellis.harness.automatic`` from ``sys.modules`` only: a graph
+    with the harness's planning (``middleware()``) holds a ``Planning``, whose class is that
+    module's, so building it loaded the module — in a fresh process too. A graph without it
+    has nothing to step aside, the module loaded or not."""
+    import subprocess
+    import sys
+
+    done = subprocess.run(
+        [sys.executable, "-c", FRESH_PROCESS], capture_output=True, text=True, timeout=120,
+        check=False,
+    )  # fmt: skip
+    assert done.returncode == 0, done.stderr[-2000:]
+    lines = dict(line.split(" ", 1) for line in done.stdout.splitlines())
+    # the module never imported (a fresh worker, a graph of no planning of ours): read as
+    # absent, and the graph runs as it is
+    assert lines["plain"] == "False True", lines
+    assert lines["built"] == "True [False]", lines  # middleware() loaded the module
+    assert lines["aside"] == "[True]", lines  # and its planning stepped aside for the team's
