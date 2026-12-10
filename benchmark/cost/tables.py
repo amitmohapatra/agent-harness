@@ -34,6 +34,7 @@ from html.parser import HTMLParser
 from typing import Any, Final
 
 from benchmark.cost import retail as r
+from trellis.harness.react import CLEARED
 from trellis.harness.skills import Scope, SkillDoc, SkillInfo
 
 log = logging.getLogger("benchmark.cost.tables")
@@ -59,12 +60,13 @@ class TableError(ValueError):
 @dataclass(frozen=True)
 class Column:
     """One column a skill prescribes: its header, how its figures are written (``text``;
-    ``int`` 1,234; ``money`` £1,234.56; ``pct`` 12.3%; ``days`` a whole number), and whether
-    the totals row sums it."""
+    ``int`` 1,234; ``money`` £1,234.56; ``pct`` 12.3%), whether the totals row sums it, and
+    what it holds where its name alone does not say (a computed figure: which way round)."""
 
     name: str
     kind: str = "text"
     summed: bool = False
+    means: str = ""
 
 
 @dataclass(frozen=True)
@@ -136,6 +138,9 @@ def skill_text(title: str, topic: str, fmt: Format) -> str:
         "with thousands separators (1,234); percentages with one decimal and a % sign (12.3%); "
         "n/a where a figure cannot be computed.",
     ]
+    meant = [f"{c.name}: {c.means}" for c in (*fmt.columns, *fmt.inner) if c.means]
+    if meant:
+        lines.append("What each column holds: " + "; ".join(meant) + ".")
     if fmt.total:
         summed = ", ".join(c.name for c in fmt.columns if c.summed)
         lines.append(
@@ -654,6 +659,8 @@ _NUMBERED: Final = re.compile(r"^\s*\d+(?:\t|→|\s{2,}|:\s)", re.MULTILINE)
 #: What says a tool result was cut (the harness's markers).
 _CUT: Final = re.compile(r"lines truncated\]|\[truncated \d+ chars\]|\(cut short\)")
 _KEPT: Final = "/large_tool_results/"
+#: How a result the harness cleared from the context begins (``trellis.harness.react``).
+_CLEARED: Final = CLEARED.split("{path}", 1)[0].split("(", 1)[0]
 #: A result given whole and kept besides ("These 8 rows are also saved at ..."): not a stub.
 _ALSO: Final = re.compile(r"\balso saved at /large_tool_results/")
 #: Words of a harness's own text that point the model at a file or an export.
@@ -687,29 +694,45 @@ def harness_side(
 ) -> dict[str, Any]:
     """What the harness did on the turn, from its row and requests alone (a recording's too):
 
-    * ``tool_calls`` — the calls the run made, beside ``least_calls`` (the gold workflow's);
+    * ``tool_calls`` — the calls the run made, beside ``least_calls`` (the gold workflow's, for
+      the whole case);
     * ``skill_read`` — whether the model read the skill (a loader's call, a read of its file);
     * ``skill_delivered`` — ``held``: its text is in a request whole and unaltered (a reader's
       line numbers aside); ``failed``: read, and not whole; ``not read``: the model never read
-      it (the model's doing); :data:`NOT_SEEN`: no request was recorded (a CLI's);
+      it (the model's doing);
     * ``results`` — ``held``: no tool result was cut; ``kept``: the large ones were kept and
       named, with a reader offered (``query_result``, ``read_file``); ``failed``: one was cut,
-      or kept with no reader;
-    * ``reply_unaltered`` — the run's answer is the model's last reply (``held`` / ``failed``),
-      :data:`NOT_SEEN` where the reply was not recorded;
-    * ``file_suggested`` — where the harness's own text (its system messages, its tools'
-      descriptions, its notes in a result) named a file or an export: empty, none did.
+      or kept with no reader; ``cleared``: how many results the harness cleared from the
+      context to keep it small (each readable again at its path);
+    * ``reply_unaltered`` — the run's answer is the model's last reply (``held`` / ``failed``,
+      whitespace aside); ``re_asked``: the harness's warnings that it asked the model again
+      (its figure check), and ``replaced_reply_correct``: how the reply it asked again about
+      scores — a right one replaced by a wrong one is the harness's doing;
+    * ``file_suggested`` — each sentence of the harness's own text (its system messages, its
+      notes in a result, its tools' descriptions where a request kept them) that points at a
+      file or an export and does not say not to: empty, none did; ``tool_descriptions`` is
+      :data:`NOT_SEEN` where the requests kept the tools' names only (the suite's do).
+
+    Each is :data:`NOT_SEEN` where no request was recorded (a CLI's) or no reply was.
     """
-    from benchmark.cost import complex as cx
     from benchmark.cost import skills as sk
 
     calls = row.get("calls") or []
     read = bool(sk.skills_read([(c["tool"], c.get("args") or {}) for c in calls], {want.skill}))
+    asked = [w["message"] for w in row.get("warnings") or () if w.get("code") == "figures"]
     found: dict[str, Any] = {"tool_calls": len(calls), "least_calls": want.least_calls,
-                             "skill_read": read}  # fmt: skip
+                             "skill_read": read, "re_asked": asked}  # fmt: skip
     if not requests:
-        return found | {"skill_delivered": NOT_SEEN, "results": NOT_SEEN,
-                        "reply_unaltered": NOT_SEEN, "file_suggested": NOT_SEEN}  # fmt: skip
+        return found | dict.fromkeys(
+            ("skill_delivered", "results", "reply_unaltered", "file_suggested"), NOT_SEEN
+        )
+    return found | _delivered(want, requests, read) | _reply(want, row, requests, asked)
+
+
+def _delivered(want: Want, requests: Sequence[Mapping[str, Any]], read: bool) -> dict[str, Any]:
+    """:func:`harness_side`'s skill, results and file signals, from the requests."""
+    from benchmark.cost import complex as cx
+
     messages = [m for q in requests for m in q.get("messages") or ()]
     results = [cx._texts(m) for m in messages if cx._role(m) == "tool"]
     skill = _squeezed(want.skill_text)
@@ -717,30 +740,45 @@ def harness_side(
         delivered = "held"
     else:
         delivered = "failed" if read else "not read"
-    offered = {name for q in requests for name, _ in _tool_specs(q)}
+    specs = [spec for q in requests for spec in _tool_specs(q)]
     # a kept result's message previews it cut: it is kept whole, not cut
     cut = [t[:80] for t in results if _CUT.search(t) and _KEPT not in t]
-    kept = [t for t in results if _KEPT in t and not _ALSO.search(t)]
-    readers = offered & {cx.QUERY_TOOL, "read_file", "Read"}
+    kept = [t for t in results if _KEPT in t and not _ALSO.search(t) and not t.startswith(_CLEARED)]
+    readers = {name for name, _ in specs} & {cx.QUERY_TOOL, "read_file", "Read"}
     held = "failed" if cut or (kept and not readers) else "kept" if kept else "held"
+    cleared = {t for t in results if t.startswith(_CLEARED)}
     own = {t.spec.name for t in r.TOOLS}
     system = (cx._texts(x) for x in messages if cx._role(x) == "system")
-    described = (text for q in requests for name, text in _tool_specs(q) if name not in own)
+    described = [text for name, text in specs if name not in own and text]
     hints = list(dict.fromkeys(
         [*(f"system: {m}" for m in _matches(system)),
          *(f"tool description: {m}" for m in _matches(described)),
          *(f"tool result: {m}" for m in _matches(results))]
     ))  # fmt: skip
+    unseen = {} if any(text for _, text in specs) else {"tool_descriptions": NOT_SEEN}
+    return {"skill_delivered": delivered, "results": held, "cleared": len(cleared),
+            **({"results_cut": cut} if cut else {}), "file_suggested": hints, **unseen}  # fmt: skip
+
+
+def _reply(
+    want: Want, row: Mapping[str, Any], requests: Sequence[Mapping[str, Any]], asked: list[str]
+) -> dict[str, Any]:
+    """:func:`harness_side`'s reply signals: the last reply against the run's answer, and the
+    reply the harness asked the model again about, scored."""
+    from benchmark.cost import complex as cx
+
     replies = [q["reply"] for q in requests if isinstance(q.get("reply"), str)]
     if not replies:
         unaltered = NOT_SEEN
     else:
-        unaltered = (
-            "held" if replies[-1].strip() == str(row.get("answer") or "").strip() else "failed"
-        )
-    return found | {"skill_delivered": delivered, "results": held,
-                    **({"results_cut": cut} if cut else {}),
-                    "reply_unaltered": unaltered, "file_suggested": hints}  # fmt: skip
+        same = "".join(replies[-1].split()) == "".join(str(row.get("answer") or "").split())
+        unaltered = "held" if same else "failed"
+    out: dict[str, Any] = {"reply_unaltered": unaltered}
+    if asked:  # the last request: the reply asked about, then the harness's question
+        messages = list(requests[-1].get("messages") or ())
+        if len(messages) >= 2 and cx._role(messages[-2]) == "assistant":
+            out["replaced_reply_correct"] = scored(want, cx._texts(messages[-2]))["correct"]
+    return out
 
 
 #: A sentence that says not to (offer a file, a download): no suggestion of one.
@@ -970,10 +1008,13 @@ def _reorder(w: r.World) -> list[dict[str, Any]]:
 
 
 def _cols(
-    *names: str, kinds: Mapping[str, str] | None = None, summed: Sequence[str] = ()
+    *names: str,
+    kinds: Mapping[str, str] | None = None,
+    summed: Sequence[str] = (),
+    means: Mapping[str, str] | None = None,
 ) -> tuple[Column, ...]:
-    kinds = kinds or {}
-    return tuple(Column(n, kinds.get(n, "text"), n in summed) for n in names)
+    kinds, means = kinds or {}, means or {}
+    return tuple(Column(n, kinds.get(n, "text"), n in summed, means.get(n, "")) for n in names)
 
 
 REGION_COLUMNS: Final = tuple(g.title() for g in r.REGIONS)
@@ -1001,38 +1042,56 @@ _TOP_SQL: Final = (
 STOCK_FMT: Final = Format(
     "markdown", _cols("SKU", "Name", *REGION_COLUMNS, "Total units",
                       kinds=dict.fromkeys((*REGION_COLUMNS, "Total units"), _INT),
-                      summed=(*REGION_COLUMNS, "Total units")),
+                      summed=(*REGION_COLUMNS, "Total units"),
+                      means={**dict.fromkeys(REGION_COLUMNS, "units on hand there now"),
+                             "Total units": "the four regions' sum"}),
     "by Total units, largest first, then by SKU", total=True,
 )  # fmt: skip
 PRICE_FMT: Final = Format(
     "html", _cols("SKU", "Name", "Price before", "Price now", "Change",
                   kinds=dict.fromkeys(("Price before", "Price now", "Change"), _MONEY),
-                  summed=("Price before", "Price now", "Change")),
+                  summed=("Price before", "Price now", "Change"),
+                  means={"Price before": "the price before the May cut (the current price "
+                                         "where there was none)",
+                         "Change": "Price now minus Price before"}),
     "by Change, most negative first, then by SKU", total=True,
     rules=(Rule("Change", "negative", RED), Rule("Price now", "top", GREEN)),
 )  # fmt: skip
 SCORE_FMT: Final = Format(
     "markdown", _cols("Supplier", "Name", "Lead time (days)", "Portal lead time (days)",
-                      "Gap (days)", "On-time", kinds={"On-time": _PCT}),
+                      "Gap (days)", "On-time", kinds={"On-time": _PCT},
+                      means={"Lead time (days)": "the supplier master's",
+                             "Portal lead time (days)": "what the supplier quotes on its portal",
+                             "Gap (days)": "Portal lead time minus Lead time",
+                             "On-time": "the master's on-time rate as a percentage"}),
     "by Gap (days), largest first, then by Supplier",
 )  # fmt: skip
 NEST_FMT: Final = Format(
     "html", _cols("Category", "Revenue", "Units", "Lines", "Top SKUs",
                   kinds={"Revenue": _MONEY, "Units": _INT, "Lines": _INT},
-                  summed=("Revenue", "Units", "Lines")),
+                  summed=("Revenue", "Units", "Lines"),
+                  means={"Revenue": "the period's revenue", "Units": "units sold",
+                         "Lines": "sales lines", "Top SKUs": "the category's three SKUs with "
+                         "the most units sold, most first (then by SKU)"}),
     "by Revenue, largest first", total=True, nested="Top SKUs",
     inner=_cols("SKU", "Units", kinds={"Units": _INT}),
 )  # fmt: skip
 PAGED_FMT: Final = Format(
     "markdown", _cols("SKU", "Name", "Supplier", "Lead time (days)", "Price", "Margin",
-                      kinds={"Price": _MONEY, "Margin": _PCT}, summed=("Price",)),
+                      kinds={"Price": _MONEY, "Margin": _PCT}, summed=("Price",),
+                      means={"Lead time (days)": "the supplier master's lead time",
+                             "Price": "the current price",
+                             "Margin": "(Price minus unit cost) over Price"}),
     "by Margin (price less unit cost, over price), largest first, then by SKU", total=True,
     page_size=50,
 )  # fmt: skip
 COMBINED_FMT: Final = Format(
     "html", _cols("SKU", "Name", "Price", "Q3 units", "Change vs Q2", "Stock",
                   kinds={"Price": _MONEY, "Q3 units": _INT, "Change vs Q2": _PCT},
-                  summed=("Q3 units",)),
+                  summed=("Q3 units",),
+                  means={"Price": "the current price", "Q3 units": "units sold in Q3 2026",
+                         "Change vs Q2": "(Q3 units minus Q2 units) over Q2 units; n/a with "
+                         "none in Q2", "Stock": "units on hand now in each region"}),
     "by Q3 units, largest first, then by SKU", total=True,
     rules=(Rule("Change vs Q2", "negative", RED), Rule("Q3 units", "top", GREEN)),
     nested="Stock", inner=_cols(*REGION_COLUMNS, kinds=dict.fromkeys(REGION_COLUMNS, _INT)),
@@ -1040,7 +1099,8 @@ COMBINED_FMT: Final = Format(
 )  # fmt: skip
 STORE_FMT: Final = Format(
     "markdown", _cols("Rank", "Store", "City", "Region", "Q3 revenue", "Share",
-                      kinds={"Q3 revenue": _MONEY, "Share": _PCT}, summed=("Q3 revenue", "Share")),
+                      kinds={"Q3 revenue": _MONEY, "Share": _PCT}, summed=("Q3 revenue",),
+                      means={"Share": "the store's Q3 revenue over every store's"}),
     "by Q3 revenue, largest first (Rank 1 the largest)", total=True,
 )  # fmt: skip
 SUPPLIER_FMT: Final = Format(
@@ -1058,7 +1118,9 @@ CATEGORY_UNITS_FMT: Final = Format(
 )  # fmt: skip
 REORDER_FMT: Final = Format(
     "markdown", _cols("SKU", "Name", "Supplier", "Lead time (days)", "On hand",
-                      kinds={"On hand": _INT}, summed=("On hand",)),
+                      kinds={"On hand": _INT}, summed=("On hand",),
+                      means={"Lead time (days)": "the supplier master's lead time",
+                             "On hand": "units on hand now, every region"}),
     "by On hand, fewest first, then by SKU", total=True,
 )  # fmt: skip
 
@@ -1159,8 +1221,8 @@ SPECS: Final[tuple[Spec, ...]] = (
              ((_summary("supplier", "revenue"),),
               _each("supplier_info", "supplier", [f"SUP-{n:02d}" for n in range(1, 13)]))),
          Ask("Which of those suppliers is in Leeds?", page=None),
-         Ask("Now the same kind of table for the categories: Q3 2026 units and revenue, most "
-             "units first.",
+         Ask("Now the same kind of table for the categories, with the columns Category, Q3 "
+             "units and Q3 revenue, most units first.",
              ((_summary("category", "units"), _summary("category", "revenue")),),
              fmt=CATEGORY_UNITS_FMT, rows=_category_units)),
         ("a format given once in turn 1, still followed in turn 3",),

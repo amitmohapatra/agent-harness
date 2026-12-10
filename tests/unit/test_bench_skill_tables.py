@@ -259,10 +259,38 @@ def test_a_harness_text_that_suggests_a_file_is_named_and_one_that_forbids_it_is
 
 def test_with_no_request_recorded_each_signal_is_not_seen() -> None:
     got = side([], calls=LOADED)
-    assert got["skill_read"] is True
+    assert got["skill_read"] is True and got["re_asked"] == []
     assert {
         got[k] for k in ("skill_delivered", "results", "reply_unaltered", "file_suggested")
     } == {t.NOT_SEEN}
+
+
+def test_a_reply_written_in_parts_is_the_answer_whitespace_aside() -> None:
+    sent = [{"messages": [], "tools": [], "reply": "| A | 40 |\n| B | 30 |"}]
+    assert side(sent, answer="| A | 40 |\n\n| B | 30 |\n")["reply_unaltered"] == "held"
+
+
+def test_a_reply_the_harness_asked_again_about_is_scored() -> None:
+    asked = [{"code": "figures", "message": "asked again: 1 figure(s) of the answer had no source"}]
+    last = {"messages": [{"role": "assistant", "content": PAGE_1},
+                         {"role": "user", "content": "Check where each figure came from."}],
+            "tools": [], "reply": "No table."}  # fmt: skip
+    got = t.harness_side(PAGED, {"calls": [], "answer": "No table.", "warnings": asked}, [last])
+    assert got["re_asked"] == [asked[0]["message"]]
+    assert got["replaced_reply_correct"] is True  # a right reply replaced: the harness's doing
+    assert got["reply_unaltered"] == "held"
+
+
+def test_results_the_harness_cleared_are_counted() -> None:
+    cleared = '[result cleared to keep the context small: read_file(file_path="/large_tool_results/a") reads it again]'
+    got = side([{"messages": [tool(cleared), tool(cleared), tool("{}")], "tools": ["read_file"]}])
+    assert got["cleared"] == 1 and got["results"] == "held"
+
+
+def test_tool_descriptions_kept_as_names_only_are_not_seen() -> None:
+    assert side([{"messages": [], "tools": ["query_result"]}])["tool_descriptions"] == t.NOT_SEEN
+    described = [{"messages": [], "tools": [{"name": "q", "description": "Query rows."}]}]
+    assert "tool_descriptions" not in side(described)
 
 
 # --------------------------------------------------------------------------- the cases
@@ -331,7 +359,10 @@ ARMS: Final = {
     "langgraph": ("langgraph", "main", "load_skill"),
     "graph": ("graph", "main", "load_skill"),
     "deepagents": ("deepagents", "main", "read_file"),
+    "openai": ("openai", "main", "load_skill"),
 }
+#: The arms whose requests the suite keeps from the agent's own client: no reply in them.
+NO_REPLY: Final = {"openai"}
 
 
 @pytest.fixture
@@ -371,7 +402,10 @@ async def test_the_styled_case_runs_free_its_skill_delivered_whole(arm: str, off
     assert harness["tool_calls"] == harness["least_calls"] + 1 > t.LONG  # the read besides
     assert harness | {"tool_calls": 0, "least_calls": 0} == {
         "tool_calls": 0, "least_calls": 0, "skill_read": True, "skill_delivered": "held",
-        "results": "held", "reply_unaltered": "held", "file_suggested": [],
+        "results": "held", "cleared": 0, "re_asked": [], "file_suggested": [],
+        "reply_unaltered": t.NOT_SEEN if arm in NO_REPLY else "held",
+        # the OpenAI arm's requests are its client's own: the tools' descriptions in them
+        **({} if arm in NO_REPLY else {"tool_descriptions": t.NOT_SEEN}),
     }  # fmt: skip
 
 
@@ -410,3 +444,15 @@ def test_the_cli_arms_are_built_with_the_cases_skill(
         assert [type(p).__name__ for p in target.plugins] == ["ClaudeSkills"]
     else:
         assert target is not None
+
+
+@pytest.mark.parametrize("case", CASES, ids=lambda c: c.id)
+async def test_every_case_runs_free_on_react_its_gold_calls_made(case: Any, offline: None) -> None:
+    row = await run(case, "react", "main")
+    scored = [x for x in row["turns"] if x.get("score")]
+    assert [x["status"] for x in row["turns"]] == ["SUCCESS"] * len(case.turns)
+    assert all(x["score"]["correct"] is True for x in scored), [
+        x["score"]["missing"] for x in scored
+    ]
+    made = sum(len(x["calls"]) for x in row["turns"])
+    assert made == scored[0]["score"]["harness"]["least_calls"] > t.LONG
