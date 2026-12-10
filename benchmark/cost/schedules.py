@@ -299,6 +299,7 @@ def scheduled(
             local = [g.astimezone(ZoneInfo(z)) for g in got]
             if any(t.weekday() != weekday for t in local) or got[1] - got[0] != timedelta(7):
                 problems.append(f"not weekly on day {weekday}: {said}")
+        problems += first_run_said(chat.answers[-1], got[0], chat.now, (s.timezone, z))
         if bool(about.get("once")) != once:
             problems.append(f"once={about.get('once')}")
         cond = about.get("condition")
@@ -311,6 +312,80 @@ def scheduled(
         return problems
 
     return check
+
+
+#: Where an answer states a schedule's first run: "starting tomorrow", "the first one runs
+#: today at 10:00", "the next run is Thursday", "it will next run on 10 Dec" (not "it will run
+#: every Tuesday": what it repeats on).
+FIRST_RUN: Final = (
+    r"\b(?:starting|starts|beginning|begins"
+    r"|(?:first|next)\s+(?:one|run|report|summary)s?\s+(?:runs?|arrives?|lands?|is|goes\s+out"
+    r"|will\s+(?:be|run|arrive|go\s+out))"
+    r"|(?:will|'ll)\s+(?:next|first)\s+run)\b"
+)
+#: Where the first run's statement ends besides its sentence: what it repeats on, another run,
+#: an end, or the same time said again (another zone's, in brackets, "which is").
+FIRST_RUN_ENDS: Final = (
+    r"[.;!?](?=\s|$)|\n|\(|\b(?:every|each|daily|weekly|monthly|until|till|through|then|and"
+    r"|after|followed|next|which|i\.e)\b"
+)
+_DAYS: Final = ("monday", "tuesday", "wednesday", "thursday", "friday", "saturday", "sunday")
+_MONTHS: Final = ("january", "february", "march", "april", "may", "june", "july", "august",
+                  "september", "october", "november", "december")  # fmt: skip
+
+
+def _named(names: Sequence[str]) -> str:
+    """Any of ``names``, whole or by its first three letters (``tues``, ``sept`` too)."""
+    return "|".join(f"{n}|{n[:4]}|{n[:3]}" for n in names)
+
+
+#: What a first run's statement names: a day word, a weekday, a date, a clock time.
+_WHEN: Final = (
+    r"\b(?P<rel>today|tonight|tomorrow)\b"
+    rf"|\b(?P<wd>{_named(_DAYS)})\b\.?"
+    rf"|\b(?P<d1>\d{{1,2}})(?:st|nd|rd|th)?\s+(?:of\s+)?(?P<m1>{_named(_MONTHS)})\b"
+    rf"|\b(?P<m2>{_named(_MONTHS)})\b\.?\s+(?P<d2>\d{{1,2}})(?:st|nd|rd|th)?\b"
+    r"|(?<![\d:.])(?P<h>\d{1,2})(?:[:.](?P<min>\d{2}))?\s*(?P<half>am|pm)?(?![\d])"
+)
+
+
+def _said_is(g: dict[str, str | None], first: datetime, now: datetime) -> bool | None:
+    """Whether a match of :data:`_WHEN` is ``first`` (both local), told on ``now``'s day;
+    ``None``: no time said (a bare number)."""
+    if g["rel"]:
+        return first.date() - now.date() == timedelta(g["rel"] == "tomorrow")
+    if g["wd"]:
+        return [d[:3] for d in _DAYS].index(g["wd"][:3]) == first.weekday()
+    if g["m1"] or g["m2"]:
+        month = [m[:3] for m in _MONTHS].index((g["m1"] or g["m2"] or "")[:3]) + 1
+        return (int(g["d1"] or g["d2"] or 0), month) == (first.day, first.month)
+    if g["min"] or g["half"]:
+        hour = int(g["h"] or 0)
+        hour = hour % 12 + 12 * (g["half"] == "pm") if g["half"] else hour
+        return (hour, int(g["min"] or 0)) == (first.hour, first.minute)
+    return None
+
+
+def first_run_said(answer: str, first: datetime, now: datetime, zones: Sequence[str]) -> list[str]:
+    """Each first run ``answer`` states (:data:`FIRST_RUN`, up to :data:`FIRST_RUN_ENDS`) that
+    is not ``first``, the schedule's first fire, in any of ``zones`` (the schedule's, the
+    user's): a day word against ``now``'s day there, a weekday, a date, a clock time (minutes
+    or am/pm said: a bare number is no time)."""
+    local = [(first.astimezone(ZoneInfo(z)), now.astimezone(ZoneInfo(z))) for z in zones]
+    text = re.sub(r"\b([ap])\.m\.", r"\1m", answer.lower())
+    problems = []
+    for anchor in re.finditer(FIRST_RUN, text):
+        said = re.split(FIRST_RUN_ENDS, text[anchor.end() :])[0]
+        wrong = [
+            m.group(0).strip()
+            for m in re.finditer(_WHEN, said)
+            if {_said_is(m.groupdict(), f, n) for f, n in local} == {False}
+        ]
+        if wrong:
+            problems.append(
+                f"says the first run {', '.join(wrong)}, not {local[0][0]:%a %d %b %H:%M}"
+            )
+    return problems
 
 
 def checked_first(chat: Chat, says: Sequence[str]) -> list[str]:
@@ -619,6 +694,9 @@ def changed(n: int, *, cron: str | None = None, enabled: bool | None = None,
             want = instants(cron, chat.seeded[n].timezone, chat.now)
             if instants(s.cadence, s.timezone, chat.now) != want:
                 problems.append(f"fires at '{s.cadence}' {s.timezone}, not '{cron}'")
+            problems += first_run_said(
+                chat.answers[-1], want[0], chat.now, (s.timezone, chat.zone or s.timezone)
+            )
         if enabled is not None and s.enabled != enabled:
             problems.append(f"enabled={s.enabled}")
         if condition is not None and condition not in (s.metadata[TASK].get("condition") or ""):
