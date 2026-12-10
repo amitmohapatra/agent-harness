@@ -628,6 +628,35 @@ the answer writes them (`complex.numbers`): a decimal comma and points between t
 at either of its values. An answer to each case written in its language passes its check, and
 fails with one figure wrong (`test_an_answer_in_the_cases_language_is_scored_as_one_in_english`).
 
+**The table a user's skill prescribes (`skill_tables`, `benchmark/cost/tables.py`).** Nine
+cases, each given a skill of the user's own (`Case.skills`, in place of the run's), each a
+workflow of more than ten tool calls (lookups across sources, joins, a figure per row) before
+one table: a Markdown table with its columns, order, number formats and totals row; an HTML
+table whose cells are coloured by a rule (a negative change red, the top value green, no
+other cell); a table nested in a cell; "show me all results as a table" answered with the
+table, never a CSV, a spreadsheet or a link in its place (a file besides it only where the
+prompt asked, `tables-09`); a result of 463 rows kept by the harness and shown 50 rows a page
+(`Page 1 of 10`, how to ask for the next one, and the next page on the following turn with no
+row lost or repeated, the totals over every row, not the page); all of these in one reply
+(`tables-06`); a prompt's own instructions (a heading line, a last line); and a format given
+in turn 1 (HTML, a Rank column first) still followed in turn 3. Each case is a row of
+`tables.SPECS`; the skill's text is written from its `Format`, so it states exactly what is
+checked. The score (`Expect` kind `table`) parses the reply's tables (Markdown, or HTML with
+each cell's style and nested tables) and checks each instruction apart: the score's
+`checklist` holds every one, and `missing` names each missed and why ("totals over the page
+only", "flattened, no table in the cell", "a file or export in its place"). Beside it,
+`score.harness` (`tables.harness_side`) says what the harness did, from the row and requests
+alone, so a failure reads as the harness's or the model's without the recording:
+`tool_calls` (beside the gold `least_calls`), `skill_read`, `skill_delivered` (`held`: the
+skill's text in a request whole, a reader's line numbers aside; `failed`: read and not whole;
+`not read`: the model's doing), `results` (`held`, `kept` with a reader offered, or `failed`:
+a result cut, or kept with none), `reply_unaltered` (the model's last reply, which the
+LangChain arms' requests now keep, against the run's answer) and `file_suggested` (a sentence
+of the harness's own text that points at a file or an export). Each is `not seen` where no
+request was recorded (the CLI arms). The cases apply to every arm and variant, need no memory
+(`--history thread`) and run free with `--scripted` (the scripted runs replay no skill read,
+so their `skill_read` is false).
+
 Every run has a shell by default, as the harness gives every agent (`variants.codes`: ReAct's
 `execute`, `sandbox_exec` on `langgraph`, `deepagents`, `graph` and `openai`; Claude Code and
 Kimi keep their own shells): a working folder of the run's own on this machine, as Claude

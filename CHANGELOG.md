@@ -298,6 +298,21 @@ lines) and a summary per arm and category into `benchmark/cost/results/NAME/`
 ([docs/evaluation.md](docs/evaluation.md#a-round-read-back-rescore-and-report)). A recording
 that cannot be read back is refused with its file and line.
 
+### Added: the `skill_tables` cases: the table a user's skill prescribes, after a long workflow
+
+Nine `complex` cases (`--cases skill_tables`, `benchmark/cost/tables.py`), each given a skill
+of the user's own (`Case.skills`) and more than ten tool calls long before its table: the
+format, columns, number formats and totals the skill fixes, cells coloured by a rule, a table
+nested in a cell, a kept result of hundreds of rows shown a page at a time and its next page on
+a later turn, the table itself in place of any file or CSV, a prompt's own instructions, and a
+format given in turn 1 still followed in turn 3. The score (`Expect` kind `table`) is
+mechanical, each instruction checked apart and each one missed named; `score.harness` says
+whether the skill reached the model whole, whether the results came back whole or kept with a
+reader, whether the run's answer is the model's last reply (now kept on each LangChain request)
+and whether the harness's own text suggested a file
+([docs/evaluation.md](docs/evaluation.md#complex-questions-suite)). Every arm and variant, memory
+off, free with `--scripted`.
+
 ### Changed: the owner's scoring rules for the paid round
 
 Each its own commit, so any one can be dropped:
