@@ -26,6 +26,7 @@ from trellis.contracts import RunStatus
 from trellis.harness.adapters.langgraph import is_hitl
 from trellis.harness.agent import gated_tools
 from trellis.harness.events import DECISION
+from trellis.harness.middleware import RunCheckpointer
 
 sent: list[dict[str, Any]] = []
 
@@ -126,6 +127,45 @@ async def test_a_resume_in_another_process_still_asks_once() -> None:
             agent = second.wrap(graph, id="payer")
             done = await agent.resume(paused.interrupt.interrupt_id, "approve", reviewer="l")
     assert done.answer == "wired" and sent == [{"to": "ada", "amount": 5}]
+
+
+RESUMED_SHAPES = ["gate", "governance_harness_tool", "deep_agent", "per_call_gate_after"]
+
+
+async def held_on_the_run(h: Harness, shape: str, model: Any) -> Any:
+    """An agent whose approval of ``wire`` is held on the harness's own ``RunCheckpointer``."""
+    if shape == "gate":
+        return h.wrap(await gated(h, model, wire, saver=RunCheckpointer()), id="payer")
+    if shape == "deep_agent":
+        graph = create_deep_agent(model=model, middleware=middleware())
+    else:
+        late = [HumanInTheLoopMiddleware(interrupt_on={"wire": True}, interrupt_mode="per_call")]
+        after = late if shape == "per_call_gate_after" else []
+        graph = create_agent(model, middleware=[*middleware(), *after])
+    return arm(h.wrap(graph, id="payer"), [wire])
+
+
+@pytest.mark.parametrize("shape", RESUMED_SHAPES)
+async def test_an_approval_held_on_the_runs_checkpoint_is_asked_once_by_another_harness(
+    shape: str,
+) -> None:
+    """Paused in one ``Harness``, resumed by a second in the same process (the run store
+    shared, its graph built again, its model too): the graph's checkpoint in the run goes on in
+    place — the call runs once, nobody is asked again, the second model is called only for the
+    answer."""
+    first_model = ScriptedChatModel(turns=[("wire", {"to": "ada", "amount": 5})])
+    async with Harness(config=Settings()) as first:
+        paused = await (await held_on_the_run(first, shape, first_model)).run(
+            "pay ada", user="u", thread="t"
+        )
+        assert paused.interrupt is not None, paused
+        second_model = ScriptedChatModel(turns=["wired"])
+        async with Harness(config=Settings(), runs=first.runs) as second:
+            agent = await held_on_the_run(second, shape, second_model)
+            done = await agent.resume(paused.interrupt.interrupt_id, "approve", reviewer="l")
+    assert done.status is RunStatus.SUCCESS and done.interrupt is None, done
+    assert done.answer == "wired" and sent == [{"to": "ada", "amount": 5}]
+    assert len(second_model.seen) == 1  # the answer only: no model step made again
 
 
 async def test_an_sdk_approval_counts_for_governance(harness: Harness) -> None:
