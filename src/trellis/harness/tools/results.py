@@ -72,7 +72,7 @@ READ_LINES: Final = 100
 PAGE_CHARS: Final = 20_000
 READ_FILE_DESCRIPTION: Final = (
     "Reads a large tool result that was saved to a file: the tool message gives its path "
-    f"(under {PREFIX}/) and a preview. By default it reads up to {READ_LINES} lines from the "
+    f"and a preview. By default it reads up to {READ_LINES} lines from the "
     "start; use offset (the line to start from, 0-indexed) and limit (the most lines) to page "
     "through it instead of reading it whole."
 )

@@ -222,7 +222,8 @@ should check, the journal keeps that, and the call is never run again blind.
 ## Large results
 
 A result longer than 80,000 characters (20,000 tokens) is not what the model reads: it is
-saved as a file, and the model reads where (`/large_tool_results/<id>`) with a head-and-tail
+saved as a file, and the model reads where (`/large_tool_results/<id>`; on Claude and Kimi a
+file on the CLI's disk, below) with a head-and-tail
 preview, then pages the rest with `read_file` (`file_path`, `offset` the line to start from,
 `limit` the most lines). The note with it says the path is the run's own working copy, for
 `read_file` and `query_result`: the user cannot open or download it, so the model does not
@@ -242,12 +243,17 @@ on Claude it is on the `trellis` server from the start (the CLI lists a server's
 A page holds at most 20,000 characters and says where the next one starts; a line longer than
 5,000 characters reads as several, so a one-line JSON result pages too.
 
-Claude and Kimi have file readers of their own (Claude's `Read`, Kimi's `Read`); the harness's
-`read_file` on its server is still the one that reads a kept result, by measurement
-(`test_kimi.py::test_a_kept_result_stays_out_of_the_workspace_and_pages_smaller_than_kimis_read`):
-writing the result into the agent's workspace instead would put a second copy in the user's
-working directory, which a resume on another worker does not have (the journal is what
-survives it), and Kimi's `Read` returns 100,000 characters at once by default — the whole
+Claude and Kimi have file tools of their own (their `Bash`, `Read`, Kimi's `Grep`), which open
+files on the CLI's disk, not the harness's names: for them a kept result is also a file in
+`.results/` of the folder the CLI works in (its `cwd`; a sandboxed Kimi's working folder, in its
+sandbox too), and that file's path is the one the model is told
+(`tests/integration/test_cli_told_paths.py`). A result that cannot be written there is told by
+its own name. `read_file` and `query_result` take the file's path (an earlier turn's too) as the
+result's own name: the journal is still where the result is kept, and an earlier turn's file is
+written again before the CLI's own tools run on another worker. The harness's `read_file` is
+still the reader to page with, by measurement
+(`test_kimi.py::test_a_kept_result_is_a_file_in_the_workspace_and_pages_smaller_than_kimis_read`):
+Kimi's `Read` returns 100,000 characters at once by default — the whole
 96,899-character result, about 25,000 tokens, in one call — where a `read_file` page is 100
 lines (1,219 characters in that test) and `query_result` computes without reading rows.
 

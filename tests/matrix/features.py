@@ -86,6 +86,7 @@ from trellis.harness.schedules import SPECS as SCHEDULE_SPECS
 from trellis.harness.schedules import TASK
 from trellis.harness.telemetry import DIMENSION_PREFIX as DIMENSION
 from trellis.harness.tools.base import Tool
+from trellis.harness.tools.query import KEPT_FOLDER, KEPT_PREFIX
 from trellis.harness.tools.results import MAX_LINE
 
 #: How a tool's description says the chain it is in (``tools.links``).
@@ -675,9 +676,19 @@ LARGE_REPORT: Final = 100_000
 
 
 async def large_result(w: World) -> None:
+    """The model reads a preview naming one path where the whole result is: a name under
+    ``/large_tool_results/`` where the tools that read it are the harness's or the
+    framework's, or, for a CLI (Claude, Kimi) whose own tools open files, a file at that path
+    on the CLI's disk holding all of it."""
     d = Desk()
     o = (await w.go([d.report(LARGE_REPORT)], [("report", {"name": "q3"})])).succeeded()
-    assert "/large_tool_results/" in o.text, f"the model read all {len(o.text)} characters"
+    text = "".join(f"{n:04d}" for n in range(LARGE_REPORT // 4 + 1))[:LARGE_REPORT]
+    told = set(re.findall(rf"[^\s\"'`(]*(?:{KEPT_PREFIX}|/{KEPT_FOLDER}/)[^\s\"'`),;]+", o.text))
+    assert len(told) == 1, f"the model read all {len(o.text)} characters: {told}"
+    (path,) = told
+    if not path.startswith(KEPT_PREFIX):
+        assert path.endswith(f"/{KEPT_FOLDER}/{content_key('result', text)}"), path
+        assert Path(path).read_text() == text, path  # noqa: ASYNC240
     assert len(o.text) < 25_000
 
 

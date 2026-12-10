@@ -443,7 +443,7 @@ async def all_on_disk(runtime: Any) -> None:
 #: had (Claude, advfile-02).
 NOT_KEPT: Final = (
     "Error: File '{path}' not found: it is not a result this conversation keeps. A large tool "
-    f"result is kept at the path its tool's message gave (under {KEPT_PREFIX}) while the run "
+    "result is kept at the path its tool's message gave while the run "
     "that saved it is kept; a file another tool made is read with that tool's own tools."
 )
 #: What a result the conversation held by reference reads as once the run store let go of its

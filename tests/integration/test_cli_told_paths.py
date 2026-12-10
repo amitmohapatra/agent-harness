@@ -219,7 +219,10 @@ async def test_every_path_the_model_is_told_of_a_saved_result_is_the_one_file(
         target = kimi(tmp_path, fetched, **boxed)
     result = await arm(harness.wrap(target, id="named"), TOOLS[kind]).run("look", user="u1")
     assert result.status is RunStatus.SUCCESS, result.error
-    assert len(told_paths(result.answer, kind)) == 1, told_paths(result.answer, kind)
+    [told] = told_paths(result.answer, kind)
+    if cli != "kimi-boxed":  # a file on this machine, there once the run is over
+        assert told == str(tmp_path / "work" / ".results" / content_key("result", TEXT[kind]))
+        assert Path(told).read_text() == TEXT[kind]  # noqa: ASYNC240
 
 
 @pytest.mark.parametrize("cli", ["claude", "kimi"])
@@ -272,3 +275,45 @@ async def test_a_path_an_earlier_turn_was_told_is_read_in_a_later_turn_working_e
     assert again.status is RunStatus.SUCCESS, again.error
     assert again.answer.startswith("40  S0038,3\n"), again.answer
     await runs.aclose()
+
+
+@pytest.mark.parametrize("cli", ["claude", "kimi", "kimi-boxed"])
+@pytest.mark.parametrize("reader", ["read_file", "query_result"])
+async def test_the_results_own_name_is_still_read_by_the_harnesss_readers(
+    harness: Harness, tmp_path: Path, cli: str, reader: str
+) -> None:
+    """``read_file`` and ``query_result`` still take a saved result's own name
+    (``/large_tool_results/<id>``), the name a run told before its CLI was told a file."""
+    own = f"/large_tool_results/{content_key('result', ROWS)}"
+    args = (
+        {"file_path": own, "offset": 39, "limit": 1}
+        if reader == "read_file"
+        else {"file_path": own, "sql": "SELECT count(*) AS n, max(sku) AS top FROM result"}
+    )
+    steps = [{"tool": "stock_list", "args": {}}, {"tool": reader, "args": args}, {"text": "{last}"}]
+    if cli == "claude":
+        target: Any = claude(tmp_path, steps)
+    else:
+        boxed = {"sandbox": sandbox(FakeSandboxes())} if cli == "kimi-boxed" else {}
+        target = kimi(tmp_path, steps, **boxed)
+    result = await arm(harness.wrap(target, id="own"), [stock_list]).run("look", user="u1")
+    assert result.status is RunStatus.SUCCESS, result.error
+    if reader == "read_file":
+        assert result.answer.startswith("40  S0038,3\n…[1 more lines: "), result.answer
+    else:
+        assert result.answer == "n,top\n40,S0039", result.answer
+
+
+async def test_a_sandboxed_kimi_opens_the_told_file_again_in_a_later_command(
+    harness: Harness, tmp_path: Path
+) -> None:
+    """Each command of a sandboxed Kimi opens the run's sandbox again; a result written there
+    at the path the agent is told is written once, and every later command still finds it."""
+    bash = {"builtin": "Bash", "ask": True, "run": True}
+    said = {**bash, "args": {"command": "echo {told}"}, "told": TOLD["note"]}  # the first
+    cat = {**bash, "args": {"command": "cat {told}"}, "told": r"^(\S+)"}  # the path it said
+    steps = [{"tool": "stock_list", "args": {}}, said, cat, {"text": "{last}"}]
+    target = kimi(tmp_path, steps, sandbox=sandbox(FakeSandboxes()), env={"FAKE_ACP_RAW": "1"})
+    result = await arm(harness.wrap(target, id="again"), [stock_list]).run("look", user="u1")
+    assert result.status is RunStatus.SUCCESS, result.error
+    assert ROWS.splitlines()[-1] in result.answer, result.answer[-500:]

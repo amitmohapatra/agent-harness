@@ -53,6 +53,7 @@ from trellis.harness.identity import conversation_key
 from trellis.harness.sandbox import sandbox
 from trellis.harness.tools import bridge
 from trellis.harness.tools.bridge import TURN_STALLED
+from trellis.harness.tools.query import KEPT_FOLDER
 
 #: Kimi Code runs its shell in a folder of this machine: the tests' deployment allows it
 #: (TRELLIS_HOST_EXECUTION=allow, the harness fixtures).
@@ -2007,14 +2008,15 @@ async def test_a_sandboxed_conversations_next_turn_is_given_its_earlier_turns_by
     assert not (tmp_path / "kimi-home" / "sessions").exists()  # nothing of it on this machine
 
 
-async def test_a_kept_result_stays_out_of_the_workspace_and_pages_smaller_than_kimis_read(
+async def test_a_kept_result_is_a_file_in_the_workspace_and_pages_smaller_than_kimis_read(
     harness: Harness, endpoint: PlannedEndpoint, tmp_path: Path
 ) -> None:
     """Kimi has its own ``Read``; the harness's ``read_file`` (its MCP server, over the run's
-    journal) is kept for a large result, by measurement: the result is not written into the
-    agent's workspace (the user's working directory, which another worker resuming the run
-    does not have, and a second store beside the journal), and a page is at most
-    ``PAGE_CHARS`` where Kimi's ``Read`` returns up to 100,000 characters at once by default."""
+    journal) is kept for a large result, by measurement: a page is at most ``PAGE_CHARS`` where
+    Kimi's ``Read`` returns up to 100,000 characters at once by default. The stub names the
+    result's file in ``.results/`` of the folder Kimi works in (``tools.query.told_path``), the
+    one thing the harness writes there, which Kimi's own ``Read`` opens; ``read_file`` takes the
+    result's own name (``/large_tool_results/<id>``) as well, which no disk has."""
     from trellis.harness.journal import content_key
     from trellis.harness.tools import results
 
@@ -2026,17 +2028,22 @@ async def test_a_kept_result_stays_out_of_the_workspace_and_pages_smaller_than_k
         """Every row."""
         return big
 
-    path = f"{results.PREFIX}/{content_key('result', big)}"
+    key = content_key("result", big)
+    path = f"{results.PREFIX}/{key}"  # the result's own name: read_file reads it by it
     work = tmp_path / "kimi-work"
+    file = work / KEPT_FOLDER / key  # where the stub says it is: Kimi's own tools open it
     endpoint.plan = [("rows", {}), ("read_file", {"file_path": path})]
     agent = arm(harness.wrap(kimi_target(endpoint, tmp_path), id="kimi-big"), [rows])
     result = await agent.run("count the rows", user="u1")
     assert result.status is RunStatus.SUCCESS, result.error
     told = [text_of(m.get("content")) for m in endpoint.requests[-1]["messages"]]
-    stub, page = next(t for t in told if path in t), told[-1]
-    assert "Tool result too large" in stub  # the stub names the journal's path ...
-    assert sorted(p.name for p in work.iterdir()) == []  # ... and nothing is in the workspace
-    assert "  1  sku,units" in page and "more lines: read_file(" in page
+    stub, page = next(t for t in told if results.EVICTED in t), told[-1]
+    assert f"saved in the filesystem at this path: {file}\n" in stub and path not in stub
+    # the workspace holds the kept result's file alone, the result whole
+    assert sorted(p.name for p in work.iterdir()) == [KEPT_FOLDER]
+    assert sorted(p.name for p in (work / KEPT_FOLDER).iterdir()) == [key]
+    assert file.read_text() == big
+    assert "  1  sku,units" in page and f'more lines: read_file(file_path="{file}"' in page
     assert len(page) <= results.PAGE_CHARS + 200
     # the native path, for the record: the same rows as a workspace file, read by Kimi's Read
     (work / "rows.csv").write_text(big)
@@ -2047,14 +2054,21 @@ async def test_a_kept_result_stays_out_of_the_workspace_and_pages_smaller_than_k
     assert native.status is RunStatus.SUCCESS, native.error
     read = text_of(endpoint.requests[-1]["messages"][-1].get("content"))
     assert len(read) >= 4 * results.PAGE_CHARS  # one call: over four of the harness's pages
-    # re-checked (#92): Kimi's own Read on the kept result's path finds nothing there — the
-    # journal holds it, not the disk — so read_file stays its reader
+    # re-checked (#92): Kimi's own Read on the result's own name finds nothing there — no
+    # disk has it — and on the path the stub names reads the rows
     endpoint.plan = [("Read", {"path": path})]
     native = await harness.wrap(kimi_target(endpoint, tmp_path), id="kimi-kept").run(
         "read the kept rows", user="u1"
     )
     told = text_of(endpoint.requests[-1]["messages"][-1].get("content"))
     assert "sku,units" not in told and told.startswith("<system>ERROR")
+    endpoint.plan = [("Read", {"path": str(file)})]
+    native = await harness.wrap(kimi_target(endpoint, tmp_path), id="kimi-kept").run(
+        "read the kept rows", user="u1"
+    )
+    assert native.status is RunStatus.SUCCESS, native.error
+    told = text_of(endpoint.requests[-1]["messages"][-1].get("content"))
+    assert "sku,units" in told and "s1,1" in told  # its head: Kimi reads 100,000 at most
 
 
 async def test_a_result_kimi_would_keep_itself_is_kept_by_the_harness_first(
@@ -2080,14 +2094,18 @@ async def test_a_result_kimi_would_keep_itself_is_kept_by_the_harness_first(
         """Every row."""
         return big
 
-    path = f"{results.PREFIX}/{content_key('result', big)}"
+    key = content_key("result", big)
     endpoint.plan = [("rows", {})]
     agent = arm(harness.wrap(kimi_target(endpoint, tmp_path), id="kimi-between"), [rows])
     result = await agent.run("count the rows", user="u1")
     assert result.status is RunStatus.SUCCESS, result.error
     told = [text_of(m.get("content")) for m in endpoint.requests[-1]["messages"]]
     stub = next(t for t in told if results.EVICTED in t)
-    assert path in stub and "query_result" in stub and len(stub) < KIMI.results
+    # told where Kimi's own tools open it: its file in the folder Kimi works in, the result
+    file = tmp_path / "kimi-work" / KEPT_FOLDER / key
+    assert set(re.findall(rf'[^\s"]*/{key}', stub)) == {str(file)}, stub
+    assert file.read_text() == big
+    assert "query_result" in stub and len(stub) < KIMI.results
     assert list((tmp_path / "kimi-home").rglob("tool-results/*")) == []
     # a table just under the cut, which the note on its rows takes past it: kept too
     big = big[: big.rfind("\n", 0, KIMI.results - 20)]
