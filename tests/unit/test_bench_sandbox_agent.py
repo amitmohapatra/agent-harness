@@ -77,6 +77,32 @@ def test_it_is_refused_on_another_adapter_a_live_unisolated_run_and_no_docker(
         cx.sandbox_client(scripted=True)
 
 
+def test_a_daemon_that_answers_gives_the_sdks_docker_client_on_the_image_asked_for(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    import docker
+    from agents.sandbox.sandboxes.docker import DockerSandboxClient, DockerSandboxClientOptions
+
+    class Daemon:
+        pinged = 0
+
+        def ping(self) -> bool:
+            Daemon.pinged += 1
+            return True
+
+    monkeypatch.delenv(cx.SANDBOX_CLIENT_ENV, raising=False)
+    monkeypatch.delenv(cx.SANDBOX_IMAGE_ENV, raising=False)
+    monkeypatch.setattr(docker, "from_env", Daemon)
+    client, options = cx.sandbox_client(scripted=False)  # a live run: Docker, never unix-local
+    assert isinstance(client, DockerSandboxClient) and isinstance(
+        options, DockerSandboxClientOptions
+    )
+    assert options.image == cx.SANDBOX_IMAGE and Daemon.pinged == 1
+    monkeypatch.setenv(cx.SANDBOX_IMAGE_ENV, "python:3.13-slim")
+    _, options = cx.sandbox_client(scripted=False)
+    assert options.image == "python:3.13-slim"
+
+
 SAVE = "mkdir -p outputs && printf 'store,units\\nS01,40\\n' > outputs/report.csv"
 
 
