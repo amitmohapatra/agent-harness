@@ -15,6 +15,7 @@ from typing import Any
 import pytest
 
 from trellis.harness import runtime as runtime_module
+from trellis.harness.hooks import Chain
 from trellis.harness.journal import Journal, Replay
 from trellis.harness.tools import query, results
 
@@ -26,9 +27,10 @@ class Run:
         self.replay = Replay(journal)
         self.toolbox: dict[str, object] = {}
         self.native: dict[str, object] = {}
-        #: what a reader's call is recorded on (``results.recorded``): the stream, memory
+        #: what a reader's call is recorded on (``results.recorded``): the stream, memory; and
+        #: decided by (``results.decided``): the run's tool hooks, none
         self.events = SimpleNamespace(tool=lambda *_, **__: None)
-        self.agent = SimpleNamespace(record_tool=_unrecorded)
+        self.agent = SimpleNamespace(record_tool=_unrecorded, hooks=Chain([]))
         self.run_id, self.conversation = "run_1", "conv_1"
         self.open_calls: dict[str, tuple[str, dict[str, Any]]] = {}
         self._steps = 0

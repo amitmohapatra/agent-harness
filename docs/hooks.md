@@ -15,12 +15,14 @@ need; every method does nothing by default.
 | `on_output(item) -> item` (synchronous) | what leaves for the user: the answer `agent.run`, `agent.resume` and `RunHandle.result` return, every event of `agent.stream`, `agent.events` and AG-UI | return another item: what the user is sent ([below](#mask-what-the-ui-sees)) |
 
 **The harness's readers.** `read_file` and `query_result` on what the run keeps (a large
-result, a file kept for the user) are answered by the harness itself, not passed to these
-hooks: a large result they read was kept after your `after_tool` hooks (a value they masked
-stays masked), and a file kept for the user is what made it (a query's `save_as`, a sandbox's
-`outputs/`). Each call still appears on the run's stream, in its steps (what its
-conversation's later turns are told), in memory's record and in metrics: an audit trail that
-must list them reads the stream's tool events.
+result, a file kept for the user) are answered by the harness itself, and decided by these
+hooks as every call is: `before_tool` may deny one (the model reads why), rewrite its
+arguments or ask a person, and `after_tool` has the last word on what the model reads (one
+that raises fails that call: the model reads the error, and the run goes on). What they read
+was kept after your `after_tool` hooks on the call that made it (a value they masked stays
+masked), and a file kept for the user is what made it (a query's `save_as`, a sandbox's
+`outputs/`). Each call appears on the run's stream, in its steps (what its conversation's
+later turns are told), in memory's record and in metrics.
 
 **When.** For custom logic a rule cannot express. **When a call needs a person is never a
 hook's**: approval rules live in one place, the tool catalog — a tool's `risk` and its

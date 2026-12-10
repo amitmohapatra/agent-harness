@@ -1208,23 +1208,27 @@ async def _kept_read(runtime: Runtime, request: ToolCallRequest) -> ToolMessage 
     # a result the run can read (its own, its conversation's earlier turns'), or a file kept
     # for its user (``tools.stored``): the harness's
     kept = path in query.saved(runtime) or stored.is_stored(path)
-    said: str | None = None
     cleared = None if kept else _cleared_result(request.state, path)
-    ours = _no_own_reader(request)
-    if call["name"] == READ_FILE and cleared is not None:
-        said = results.read(args, text=cleared)
-    elif call["name"] == READ_FILE and (ours or kept):
-        said = await results.aread(args)
-    elif call["name"] == query.QUERY_RESULT and (ours or kept):
+    ours = _no_own_reader(request) or kept
+    name = call["name"]
+    if not (name == READ_FILE and (ours or cleared is not None)) and not (
+        name == query.QUERY_RESULT and ours
+    ):
+        return None  # another tool, or the graph's own read_file of its own files
+
+    async def answer(given: dict[str, Any]) -> str:
+        if name == READ_FILE:
+            if cleared is not None:
+                return results.read(given, text=cleared)
+            return await results.aread(given)
         with query.graph_results(*_graph_results(request.state, runtime)):
             # a file Deep Agents saved in the state, else a result still in its messages —
             # either as the table the run already keeps of it (:func:`_kept_copy`)
-            given = None if kept else _state_file(request.state, path, runtime)
-            said = await query.query(args, given)
-    if said is None:
-        return None  # another tool, or the graph's own read_file of its own files
-    await results.recorded(call["name"], args, said, ref=str(call["id"]))
-    return ToolMessage(content=said, tool_call_id=str(call["id"]), name=call["name"])
+            saved = None if kept else _state_file(request.state, path, runtime)
+            return await query.query(given, saved)
+
+    said = await results.decided(name, args, answer, ref=str(call["id"]))
+    return ToolMessage(content=said, tool_call_id=str(call["id"]), name=name)
 
 
 #: Where a stub says its result was saved (``results.STUB``'s wording, Deep Agents' own).

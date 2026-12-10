@@ -540,10 +540,11 @@ async def observed(
 
 
 async def _after_it_ran(runtime: Runtime, call: ToolCall, outcome: ToolOutcome) -> ToolOutcome:
-    """The outcome of a call its framework ran as the run's ``after_tool`` hooks leave it. One
-    that raises fails the call, as at a call the harness runs — but this one ran, and its
-    framework already has its result: the call is kept as failed with the hook's error (the
-    ``on_error`` hooks told), and the run goes on."""
+    """The outcome of a call that ran outside :func:`call` (its framework ran it, or the
+    harness answered a reader) as the run's ``after_tool`` hooks leave it. One that raises
+    fails the call, as at a call the harness runs: kept as failed with the hook's error (the
+    ``on_error`` hooks told) — what a reader's model reads; a framework already has its own
+    call's result —, and the run goes on."""
     hooks = runtime.agent.hooks
     try:
         return await hooks.done(call, outcome)
@@ -1262,17 +1263,24 @@ def _filed(recorded: Any, key: str) -> dict[str, Any] | None:
     return None
 
 
-async def answered(runtime: Runtime, ref: str, call: ToolCall, outcome: ToolOutcome) -> None:
-    """A call that ran past the tool hooks — a reader of a result the run keeps, which the
-    harness answered itself (``tools.results.recorded``), or a framework's own state tool,
+async def answered(
+    runtime: Runtime, ref: str, call: ToolCall, outcome: ToolOutcome, *, after: bool = False
+) -> ToolOutcome:
+    """A call that ran outside :func:`call` — a reader of a result the run keeps, which the
+    harness answered itself (``tools.results.decided``), or a framework's own state tool,
     which ran its own way (``middleware._scratch_recorded``) — recorded as every call is: on
     the stream (:func:`_events`), a step of the trajectory (what its conversation's later
-    turns are told), counted and recorded in memory. Nothing is journaled for a resume to
-    replay: a read is made again, the same, and a state tool's work is the graph's checkpoint."""
+    turns are told), counted and recorded in memory; ``after``: as the run's ``after_tool``
+    hooks leave it (:func:`_after_it_ran`). Nothing is journaled for a resume to replay: a
+    read is made again, the same, and a state tool's work is the graph's checkpoint. The
+    outcome recorded."""
+    if after:
+        outcome = await _after_it_ran(runtime, call, outcome)
     _events(runtime, ref, call, outcome)
     runtime.replay.record_step(call, outcome)
     metrics.tool_called(call.tool, outcome.status.value)
     await runtime.agent.record_tool(runtime, call, outcome)
+    return outcome
 
 
 def _events(runtime: Runtime, ref: str, call: ToolCall, outcome: ToolOutcome) -> None:

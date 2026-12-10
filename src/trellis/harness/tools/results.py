@@ -29,7 +29,7 @@ from collections.abc import Awaitable, Callable, Iterable, Mapping, Sequence
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Any, Final, Protocol
 
-from trellis.contracts import ToolCall, ToolOutcome, ToolStatus
+from trellis.contracts import ToolCall, ToolOutcome, ToolSpec, ToolStatus
 from trellis.harness import snapshots
 from trellis.harness.bounded import LRU
 from trellis.harness.history import Said
@@ -605,22 +605,55 @@ def failed(name: str, said: str) -> bool:
     return said.startswith(("Error", f"{name} was not run: "))
 
 
-async def recorded(name: str, args: dict[str, Any], said: str, *, ref: str | None = None) -> None:
-    """A reader's call, answered (``said``), recorded as the run's tool call like any harness
-    tool's (``bridge.answered``): on its stream, on its trajectory (the steps its conversation's
-    later turns are told: ``chats``) and in memory's record of its calls, failed where its
-    answer is (:func:`failed`) — the one place every adapter's readers are recorded. ``ref``:
-    the model's id of the call, where its framework gives it; else the id its framework said
-    for it before the call came (``Replay.claimed``), else one of the run's own for this call
-    (its number in the run), as the bridge names a call. Outside a run: nothing."""
+async def decided(
+    name: str,
+    args: dict[str, Any],
+    answer: Callable[[dict[str, Any]], Awaitable[str]],
+    *,
+    ref: str | None = None,
+) -> str:
+    """A reader's call (``args``), decided as every call is — the run's ``before_tool`` hooks
+    (``bridge.hooked_only``: denied, or a person rejected it, and it is not answered; the model
+    reads why), governance's risk a read's —, answered (``answer``, with the arguments the
+    hooks leave), and :func:`recorded` with what its ``after_tool`` hooks make of it: what the
+    model reads — the one place every adapter's readers are decided. Outside a run: answered;
+    a run with no tool hooks has nothing to ask first."""
     runtime = current()
     if runtime is None:
-        return
+        return await answer(args)
+    if not runtime.agent.hooks:
+        return await recorded(name, args, await answer(args), ref=ref)
+    allowed = await bridge.hooked_only(ToolSpec(name=name, side_effects="read"), args, call_id=ref)
+    if isinstance(allowed, ToolOutcome):
+        return await recorded(name, args, allowed, ref=ref)
+    return await recorded(name, allowed.args, await answer(allowed.args), ref=ref)
+
+
+async def recorded(
+    name: str, args: dict[str, Any], said: str | ToolOutcome, *, ref: str | None = None
+) -> str:
+    """A reader's call, answered (``said``; an outcome: one not answered, :func:`decided`),
+    recorded as the run's tool call like any harness tool's (``bridge.answered``): on its
+    stream, on its trajectory (the steps its conversation's later turns are told: ``chats``)
+    and in memory's record of its calls, failed where its answer is (:func:`failed`) — the one
+    place every adapter's readers are recorded. An answered call is what the run's
+    ``after_tool`` hooks leave of it: what it returns, for the model to read. ``ref``: the
+    model's id of the call, where its framework gives it; else the id its framework said for
+    it before the call came (``Replay.claimed``), else one of the run's own for this call (its
+    number in the run), as the bridge names a call. Outside a run: nothing is recorded."""
+    runtime = current()
+    if runtime is None:
+        return said if isinstance(said, str) else text_of(said.output)
     key = call_key(name, args)
     call = ToolCall(tool=name, args=args, step=bridge.next_number(runtime))
     ref = ref or runtime.replay.claimed(key) or f"{runtime.run_id}:{key}:{call.step}"
-    status = ToolStatus.ERROR if failed(name, said) else ToolStatus.OK
-    await bridge.answered(runtime, ref, call, ToolOutcome(tool=name, status=status, output=said))
+    if isinstance(said, ToolOutcome):
+        outcome = await bridge.answered(runtime, ref, call, said)
+    else:
+        status = ToolStatus.ERROR if failed(name, said) else ToolStatus.OK
+        outcome = ToolOutcome(tool=name, status=status, output=said)
+        outcome = await bridge.answered(runtime, ref, call, outcome, after=True)
+    return text_of(outcome.output)
 
 
 class Answer(Protocol):
@@ -631,12 +664,10 @@ class Answer(Protocol):
 
 
 def _recording(name: str, answer: Callable[[dict[str, Any]], Awaitable[str]]) -> Answer:
-    """``answer`` of reader ``name``, each call it answers :func:`recorded`."""
+    """``answer`` of reader ``name``, each call :func:`decided`."""
 
     async def answered(args: dict[str, Any], ref: str | None = None) -> str:
-        said = await answer(args)
-        await recorded(name, args, said, ref=ref)
-        return said
+        return await decided(name, args, answer, ref=ref)
 
     return answered
 

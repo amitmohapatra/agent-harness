@@ -5,6 +5,15 @@ tested with are in [docs/versioning.md](docs/versioning.md).
 
 ## 0.7.0 — any provider: one route strategy, an auth strategy, a model's profile (unreleased)
 
+### Changed: the harness's readers are decided by the run's tool hooks
+
+`read_file` and `query_result` on a result the run keeps (every adapter: a graph's tool node,
+`ReAct`, Claude Code's and Kimi Code's calls over MCP, OpenAI Agents) now go through the run's
+`before_tool` hooks (a `Deny` is what the model reads, a `Rewrite` the arguments it runs with,
+an `Ask` a person's question) and their `after_tool` hooks (what they return is what the model
+reads; one that raises fails that call, `on_error` told, logged once with the run id and
+tool). Before, these calls passed no hook. A run with no hooks does no more per call.
+
 ### Fixed: a built-in its framework runs has its `after_tool` hooks as it had its `before_tool`
 
 Claude Code's and Kimi Code's built-ins that the run's `before_tool` hooks decided (through
