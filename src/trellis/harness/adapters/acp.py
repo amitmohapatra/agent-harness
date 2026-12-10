@@ -2433,6 +2433,13 @@ LINKED_WORK: Final = (
     '{{ [ -e {work} ] || ln -s "$PWD" {work} 2>/dev/null || mkdir -p {work}; }}'
 )
 
+#: Why a run's agent cannot work in a sandbox that could not make its folder (:data:`LINKED_WORK`
+#: failed: a read-only root, a provider with no POSIX shell): its paths would not exist there.
+UNMADE_WORK: Final = (
+    "the {provider} sandbox could not make the agent's folder {work} ({why}): the agent names "
+    "its files by that path; use a sandbox whose root is writable, with a POSIX shell"
+)
+
 
 def skills_home(usual: Path, files: Mapping[str, bytes]) -> Path:
     """The home, in this process, of a set of skills' files and the usual home it links."""
@@ -2667,7 +2674,13 @@ class Sandboxed:
             else:
                 work = shlex.quote(self.work)
                 parent = shlex.quote(posixpath.dirname(self.work))
-                await box.exec(LINKED_WORK.format(work=work, parent=parent))
+                made = await box.exec(LINKED_WORK.format(work=work, parent=parent))
+                if made.exit_code != 0:
+                    said = UNMADE_WORK.format(
+                        provider=box.ref.provider, work=self.work, why=made.stderr.strip()
+                    )
+                    log.error("run %s: %s", self.runtime.run_id, said)
+                    raise ConfigurationError(said)
             self._made = True
         # the run's kept results, at their own names (``SandboxSource.with_results``) and at
         # the path the agent is told (:meth:`_results_told`): its commands and reads run here

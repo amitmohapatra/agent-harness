@@ -5,6 +5,14 @@ tested with are in [docs/versioning.md](docs/versioning.md).
 
 ## 0.7.0 — any provider: one route strategy, an auth strategy, a model's profile (unreleased)
 
+### Fixed: a sandbox that cannot make a Kimi run's folder stops the run, naming its provider
+
+In a sandbox with no workspace of the isolation layer's, a sandboxed ACP run makes its agent's
+folder at its path on this machine (`mkdir -p`, then a link). That command's result was not
+read: on a read-only root or a provider with no POSIX shell it failed silently and every path
+the agent was told did not exist. It now ends the run with a `ConfigurationError` naming the
+provider, the folder and what the command said (one log line with the run id).
+
 ### Fixed: a budget stops a run on every adapter, at the decision point
 
 The run's budget is checked in one place (`budget.checked`, one log line with the run id when

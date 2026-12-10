@@ -416,8 +416,9 @@ working folder share its `outputs/`: give each user's runs a folder of their own
 Kimi run writes in its sandbox instead, and is told the same: the folder it works in is its
 sandbox's working directory (a workspace of the isolation layer's takes that path; in another
 sandbox, a plain `DockerSandbox` among them, the path is a link to the directory its commands
-start in), whose `outputs/` is given to the user when the run succeeds, whichever of Kimi's
-tools wrote it. Kimi's own `Read` finds a file on this machine before it reads it from the
+start in; a sandbox that cannot make it, a read-only root or a provider with no POSIX shell,
+stops the run with a `ConfigurationError` naming the provider), whose `outputs/` is given to
+the user when the run succeeds, whichever of Kimi's tools wrote it. Kimi's own `Read` finds a file on this machine before it reads it from the
 sandbox (text that is not UTF-8 it reads on this machine), so it does not find one only the
 sandbox has (Kimi's model reads it with `Bash`).
 
