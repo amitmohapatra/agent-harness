@@ -23,6 +23,7 @@ from trellis.contracts import (
     ConfigurationError,
     InterruptReason,
     Option,
+    RunEvent,
     RunStart,
     RunStatus,
     ToolCall,
@@ -30,6 +31,7 @@ from trellis.contracts import (
 )
 from trellis.harness.adapters.claude import QUESTION_TOOL
 from trellis.harness.asking import Question
+from trellis.harness.events import DECISION
 from trellis.harness.result import Result
 from trellis.harness.runs import LocalRuns
 from trellis.harness.tools.ask import ASK_USER
@@ -176,6 +178,49 @@ async def test_a_question_is_asked_once_though_the_model_words_its_call_anew(
     assert done.status is RunStatus.SUCCESS, done.interrupt  # asked once
     # and the answer is what the model read, for the question the person saw
     assert read(framework, tmp_path, hooked, ("Which day?", "Friday")), hooked.answers
+
+
+class Decided(Answers):
+    """A framework's own question as the decision point saw it: the words each ``before_tool``
+    hook was asked about, and each ``decision`` entry on the run's stream."""
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.before: list[str] = []
+        self.decisions: list[dict[str, Any]] = []
+
+    async def on_run_start(self, run: Runtime) -> None:
+        run.events.listen(self._event)
+
+    def _event(self, event: RunEvent) -> None:
+        data = event.data
+        if data.get("name") == DECISION and str(data.get("tool", "")).endswith(QUESTION_TOOL):
+            self.decisions.append(data)
+
+    async def before_tool(self, call: ToolCall) -> None:
+        if call.tool.endswith(QUESTION_TOOL):
+            self.before.append(call.args["questions"][0]["question"])
+
+
+@pytest.mark.parametrize("framework", OWN_QUESTION)
+async def test_a_question_made_again_in_other_words_is_decided_once(
+    harness: Harness, framework: str, tmp_path: Path
+) -> None:
+    """The model makes its framework's own question again in other words after the resume: it
+    is the call the person answered, decided once — its ``before_tool`` hooks see it once, in
+    the words the person saw, and the run's stream has one ``decision`` entry for it."""
+    plan = [asking(framework, "Which day?", "What day should it be?", ("Friday", "Monday"))]
+    target, tools = await BUILDERS[framework](harness, [ask_user()], tmp_path, plan)
+    hooked = Decided()
+    agent = arm(harness.wrap(target, id=f"decided-{framework}", hooks=[hooked]), tools)
+    paused = await agent.run("book the room", user="ada")
+    assert paused.interrupt is not None, paused
+    done = await agent.resume(
+        paused.interrupt.interrupt_id, "answer", answer="Friday", reviewer="ada"
+    )
+    assert done.status is RunStatus.SUCCESS, done.interrupt
+    assert hooked.before == ["Which day?"]
+    assert len(hooked.decisions) == 1, hooked.decisions
 
 
 @pytest.mark.parametrize("framework", list(BUILDERS))

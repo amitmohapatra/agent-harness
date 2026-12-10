@@ -814,10 +814,25 @@ class Replay:
                 self.journal.place = 0  # run again from its input
             self._made = self.journal.place
         at, self._made = self._made, self._made + 1
+        return self._paused_at(tool, args, at) or Made(tool=tool, args=args, at=at)
+
+    def paused_call(self, tool: str, args: dict[str, Any]) -> Made | None:
+        """The call an answered pause came from within that a call of ``tool`` made now, before
+        it is asked (:meth:`made`), makes again — in other words, perhaps; ``None``: none. Read
+        only: the call's place is taken when it is asked."""
+        at = self._made
+        if at is None:
+            at = self.journal.place if self._continues() else 0
+        return self._paused_at(tool, args, at)
+
+    def _paused_at(self, tool: str, args: dict[str, Any], at: int) -> Made | None:
+        """The call an answered pause came from within at place ``at`` that a call of ``tool``
+        with ``args`` makes again; ``None``: none, or the journal holds a record of this call
+        (it is itself)."""
         key = call_key(tool, args)
         paused = next((m for m in self.journal.again if m.at == at and m.tool == tool), None)
         if paused is None or self.occurrence(key) < len(self.journal.calls.get(key, ())):
-            return Made(tool=tool, args=args, at=at)
+            return None
         return paused
 
     def ended(self, made: Made) -> None:

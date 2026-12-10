@@ -303,8 +303,16 @@ async def permitted(
     framework can keep an approval of the call for its own session (Kimi Code's "Approve for
     this session", Claude Code's "don't ask again"), so the person picks as for a call the
     harness runs — once, for this conversation, always (with a memory service), deny — and one
-    allowed for the conversation is (:func:`remembered`)."""
+    allowed for the conversation is (:func:`remembered`). A call that makes again the one an
+    answered pause came from within (``Replay.paused_call``: a framework's own question its
+    model asks again after the resume, in other words perhaps) is that call, decided once: the
+    hooks' verdict read from the journal, its decision said with the first — and let through
+    in its framework's words, unless the decision changed it."""
     runtime, key, call = _framework_call(spec, args)
+    paused = runtime.replay.paused_call(spec.name, args)
+    if paused is not None:
+        log.debug("run %s: %s is the paused call made again", runtime.run_id, spec.name)
+        runtime, key, call = _framework_call(spec, paused.args)
     with runtime.replay.calling(key, ident=call_id):
         replayed, output = runtime.replay.call(key)  # it ran for the run (:func:`observed`)
         if replayed:
@@ -320,9 +328,13 @@ async def permitted(
             return denied(call, verdict)
         # a hook's question is asked as a hook's, whatever the framework can keep
         lasting = kept and verdict is None
-        decision, call, rejected = await _decided(runtime, spec, call, verdict, kept=lasting)
+        decision, call, rejected = await _decided(
+            runtime, spec, call, verdict, again=paused is not None, kept=lasting
+        )
     if rejected is not None:
         return rejected
+    if paused is not None and call.args == paused.args:
+        call = call.model_copy(update={"args": args})  # as its framework makes it
     runtime.governed[call_key(spec.name, call.args)] = decision.action.value
     if framework is None or decision.asks or call.args != args:
         return call

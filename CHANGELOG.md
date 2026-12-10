@@ -12,8 +12,17 @@ Kimi's model made the call again in other words after resuming (#203): the form 
 the call as made again, not from the call the pause came from (`Runtime.asking_within`'s
 `made`). It is now the question the person answered; Kimi's model reads the answer under its
 own words. The call the pause cut short is not run (it is made again), so its `after_tool`
-hooks do not see Kimi's "dismissed" note. Its `before_tool` hooks still see the call made
-again in other words (on Claude Code too): open.
+hooks do not see Kimi's "dismissed" note.
+
+### Fixed: a framework's own question made again is decided once
+
+On Claude Code and Kimi Code, the call the model made again after a pause on its own
+`AskUserQuestion` was decided a second time: its `before_tool` hooks ran again in the words it
+was made again with, and the run's stream had a second `decision` entry for it (measured: two,
+also when the words were the same). The decision point (`bridge.permitted`) now finds the
+paused call first (`Replay.paused_call`) and decides on it: the hooks' journaled verdict is
+read, not asked again, and its `decision` is said once, with the first. The call is let
+through in its framework's own words unless a hook or an approver changed it.
 
 ### Fixed: a file of another chat is told with the tools that read and query it
 
