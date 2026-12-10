@@ -178,8 +178,15 @@ async def test_a_sub_agents_calls_are_on_its_parents_log_between_its_start_and_e
         e.data.get("name") or e.data.get("tool")
         for e in runs.logged(result.run_id)
         if e.type in (RunEventType.CUSTOM, RunEventType.TOOL_CALL_RESULT)
+        and e.data.get("name") != "decision"  # each call's decision entry, said apart
     ]
     assert steps == ["helper_started", "stock", "helper_finished", "task"]
+    decided = [
+        e.data.get("tool")
+        for e in runs.logged(result.run_id)
+        if e.type is RunEventType.CUSTOM and e.data.get("name") == "decision"
+    ]
+    assert decided == ["task", "stock"]  # the parent's call, then its helper's, each decided
     assert runs.logged(kid.run_id) == []
 
 

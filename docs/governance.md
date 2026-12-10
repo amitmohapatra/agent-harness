@@ -389,7 +389,8 @@ through the harness's background writes, so they are kept on disk across an outa
   servers only read ([tools.md](tools.md#code-mode)).
 * **The bridge** (`tools/bridge.py`) checks every harness tool call, from any framework, then
   acts on the decision:
-  * `run`: it runs the call;
+  * `run`: it emits `decision` (`APPROVE`, with the decision's risk in `side_effects`), then runs
+    the call;
   * `announce`: it emits `tool_notice` with the decision's risk, then runs the call;
   * `ask`: it pauses the run for approval (`InterruptReason.APPROVAL`, the call attached, the
     decision's `question`).

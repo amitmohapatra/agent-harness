@@ -343,7 +343,8 @@ async def hooked_only(
         call, verdict = await _hooked(runtime, call, key)
         if isinstance(verdict, Deny):
             return denied(call, verdict)
-        if verdict is None:
+        if verdict is None:  # its framework's to run: said as decided, the run's state alone
+            runtime.events.custom(DECISION, tool=spec.name, decision="APPROVE", state=True)
             return call
         _, call, rejected = await _decided(runtime, spec, call, verdict)
     return call if rejected is None else rejected
@@ -968,6 +969,7 @@ async def _decided(
         )
     ours = tool is not None
     decision, repeat = _rewound_past(runtime, spec, call, decision)
+    _ran_unasked(events, spec, decision)
     # a call answered already in this run keeps its answer: a denial stays the call's (a new
     # call its framework names by another id is asked: ``Replay.answer``)
     answered = runtime.replay.answered(content_key("approve", spec.name, call.args))
@@ -1027,6 +1029,14 @@ async def _decided(
     elif decision.announces:
         events.custom(NOTICE, tool=spec.name, args=call.args, side_effects=decision.risk)
     return decision, call, None
+
+
+def _ran_unasked(events: Any, spec: ToolSpec, decision: Decision) -> None:
+    """A call its risk and the rules let run, neither asked nor announced (a read): its
+    decision entry on the run's stream, as a write's ``tool_notice`` and a person's
+    ``decision`` are the others' — every call the harness decides has one."""
+    if decision.runs:
+        events.custom(DECISION, tool=spec.name, decision="APPROVE", side_effects=decision.risk)
 
 
 #: What the model of an unattended run reads of a call nobody approved, which its schedule

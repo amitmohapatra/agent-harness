@@ -12,6 +12,15 @@ named only `read_file`: a model told a `/files/...` path (which no command, Clau
 Kimi Code's own `Read` opens) counted its rows by hand. Both now name `query_result` too, as
 the note of this chat's files did (`stored.READS`).
 
+### Changed: every tool call the harness decides has an entry on the run's stream
+
+A call its risk and the rules let run without asking or announcing — a read — now has a
+`decision` event (`APPROVE`, `side_effects` its risk), and so has a call of a graph's own
+state (Deep Agents' files on its state backend, its `write_todos`) its `before_tool` hooks let
+through (`state: true`): with a write's `tool_notice` and a person's or a gate's `decision`,
+every tool call of a run has its decision entry (tests/integration/test_every_call_decided.py,
+on all 8 adapters). One `CUSTOM` event more per such call; no contract change.
+
 ### Fixed: a graph built by hand lists none of the harness's readers as its own
 
 A graph that binds `h.harness_tools()` had the harness's `read_file` and `query_result` listed

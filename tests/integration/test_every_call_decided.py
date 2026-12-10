@@ -1,7 +1,8 @@
 """Every tool call of a run is decided by the harness and says so in the run's record: on each
 adapter, a call of each source — a harness tool, a framework's own tool, an MCP server's tool —
 has a decision entry on the run's stream (governance's ``decision``, or its ``tool_notice`` of a
-write it let run announced) naming the call's tool. Writes here run announced
+write it let run announced) naming the call's tool: a read its rules let run, and a call of the
+graph's own state, too. Writes here run announced
 (``writes_unasked``), so each call's entry is the notice governance gives it; a call with none
 was not decided by the harness, or not recorded as decided."""
 
@@ -56,6 +57,16 @@ def jot(text: str) -> str:
         text: The line.
     """
     return f"jotted {text}"
+
+
+@tool(side_effects="read")
+def peek(topic: str) -> str:
+    """Look a topic up.
+
+    Args:
+        topic: The topic.
+    """
+    return f"{topic}: fine"
 
 
 @lc_tool
@@ -119,10 +130,17 @@ OWN: Final[dict[str, Call]] = {
 }
 
 
+#: a call of the graph's own state (Deep Agents' files on its state backend): decided too
+STATE: Final[dict[str, list[Call]]] = {
+    "react-deep": [("write_file", {"file_path": "/n.txt", "content": "a"})],
+    "deepagents": [("write_file", {"file_path": "/n.txt", "content": "a"})],
+}
+
+
 async def built(h: Harness, adapter: str, tmp: Path, plan: list[Call]) -> Any:
     """The agent of ``adapter`` with a harness tool, the MCP server's tools and its own tool,
     its model making ``plan``'s calls in order."""
-    sources = [jot, ledger(tmp)]
+    sources = [jot, peek, ledger(tmp)]
     return arm(h.wrap(await target_of(h, adapter, tmp, plan, sources), id="w"), sources)
 
 
@@ -196,11 +214,12 @@ async def test_every_call_of_every_source_has_a_decision_entry(
     harness: Harness, adapter: str, tmp_path: Path
 ) -> None:
     declaring(harness, stamp="write", seal="write", Write="write")
-    plan: list[Call] = [("jot", {"text": "a"}), (MCP_NOTE, {"n": 1}), OWN[adapter]]
+    plan: list[Call] = [("jot", {"text": "a"}), ("peek", {"topic": "a"}), (MCP_NOTE, {"n": 1}),
+                        OWN[adapter], *STATE.get(adapter, ())]  # fmt: skip
     agent = await built(harness, adapter, tmp_path, plan)
     events = [e async for e in agent.stream("note a", user="u", thread="t")]
     ended = events[-1].data
     assert ended.get("status", RunStatus.SUCCESS.value) == RunStatus.SUCCESS.value, ended
     started = [e.data.get("tool") for e in events if e.type is RunEventType.TOOL_CALL_START]
-    assert len(started) >= 3, started  # each source's call made
+    assert len(started) >= len(plan), started  # each source's call made
     assert undecided(events) == []
