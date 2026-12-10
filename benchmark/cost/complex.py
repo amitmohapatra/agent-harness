@@ -239,7 +239,9 @@ class Probe:
     * ``restarts`` — its worker died mid-run and another finished the run (``Turn.restart``).
 
     ``when``: the history it holds for (``memory``: what only the memory service can give,
-    such as another chat's turns); unset, every one."""
+    such as another chat's turns); unset, every one. ``own`` (``has`` / ``lacks``): only what
+    the turn's run added to each request, after the turn's own message — not the history it
+    was sent (an earlier turn's result is that turn's)."""
 
     kind: str
     pattern: str = ""
@@ -250,6 +252,7 @@ class Probe:
     holds: tuple[str, ...] = ()
     coding: bool = False
     when: str | None = None
+    own: bool = False
 
 
 #: The ``asks`` probe of a turn that pauses to forget what the user said: the memory tools are
@@ -4037,7 +4040,7 @@ def checked(
                 m.group(0)
                 for q in seen
                 # not the answer's own draft, sent back for its figures, nor the word on it
-                for msg in _not_drafts(q.get("messages") or [])
+                for msg in _not_drafts(_of_turn(turn, q.get("messages") or [], p.own))
                 if p.role is None or _role(msg) == p.role
                 for m in [pattern.search(_EMPHASIS.sub("", _texts(msg)))]
                 if m
@@ -4555,6 +4558,15 @@ def said_in(requests: Sequence[dict[str, Any]], told: Sequence[str]) -> str:
 #: How the harness's word to a model whose answer it sent back for its figures begins
 #: (``middleware.FIGURES``): the message before it is that answer's draft.
 SENT_BACK: Final = "Before this answer is sent:"
+
+
+def _of_turn(turn: Turn, messages: Sequence[dict[str, Any]], own: bool) -> Sequence[dict[str, Any]]:
+    """``messages`` after the turn's own message (its text, the last user message that holds
+    it), with ``own``; else, or with no such message, every one."""
+    if not own:
+        return messages
+    at = [n for n, m in enumerate(messages) if _role(m) == "user" and turn.text in _texts(m)]
+    return messages[at[-1] + 1 :] if at else messages
 
 
 def _not_drafts(messages: Sequence[dict[str, Any]]) -> list[dict[str, Any]]:
