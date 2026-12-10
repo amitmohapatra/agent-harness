@@ -52,7 +52,7 @@ import os
 import re
 import sys
 import time
-from collections.abc import Callable, Iterator, Sequence
+from collections.abc import Callable, Iterator, Mapping, Sequence
 from contextlib import contextmanager
 from dataclasses import dataclass, field
 from datetime import UTC, date, datetime, timedelta
@@ -66,7 +66,7 @@ from croniter import croniter
 from benchmark.cost import prices
 from benchmark.cost import retail as r
 from benchmark.cost import run as runner
-from benchmark.cost.complex import ADAPTERS, bound_of, target_of
+from benchmark.cost.complex import ADAPTERS, bound_of, checkout_sha, target_of
 from trellis import Hooks
 from trellis.contracts import (
     Interrupt,
@@ -174,6 +174,34 @@ class Chat:
 
     def named(self, *names: str) -> list[tuple[str, dict[str, Any], str]]:
         return [c for turn in self.calls for c in turn if c[0] in names]
+
+    def record(self) -> dict[str, Any]:
+        """The chat as a row keeps it: every field a check reads, so a case's check runs again
+        on the row alone (:meth:`of`)."""
+        return {
+            "now": self.now.isoformat(), "zone": self.zone, "answers": list(self.answers),
+            "asked": list(self.asked),
+            "calls": [[[n, a, said] for n, a, said in turn] for turn in self.calls],
+            "seeded": [s.model_dump(mode="json") for s in self.seeded],
+            "after": [s.model_dump(mode="json") for s in self.after],
+            "fired": list(self.fired), "fired_calls": list(self.fired_calls),
+            "confirmed": self.confirmed, "min_interval": self.min_interval,
+            "max_per_user": self.max_per_user,
+        }  # fmt: skip
+
+    @classmethod
+    def of(cls, record: Mapping[str, Any]) -> Chat:
+        """The chat a row keeps (:meth:`record`)."""
+        return cls(
+            now=datetime.fromisoformat(record["now"]), zone=record["zone"],
+            answers=list(record["answers"]), asked=list(record["asked"]),
+            calls=[[(n, a, said) for n, a, said in turn] for turn in record["calls"]],
+            seeded=[Schedule.model_validate(s) for s in record["seeded"]],
+            after=[Schedule.model_validate(s) for s in record["after"]],
+            fired=list(record["fired"]), fired_calls=list(record["fired_calls"]),
+            confirmed=record["confirmed"], min_interval=record["min_interval"],
+            max_per_user=record["max_per_user"],
+        )  # fmt: skip
 
 
 #: The schedule tools that write.
@@ -1928,6 +1956,8 @@ async def run_case(
         "fired_calls": chat.fired_calls,
         "confirmed": chat.confirmed,
         "made": [(s.cadence, s.timezone, s.metadata[TASK]) for s in chat.made()],
+        # every input its check read: the case is checked again from the row alone
+        "chat": chat.record(),
         "model_calls": meter.calls,
         "input_tokens": meter.input_tokens,
         "output_tokens": meter.output_tokens,
@@ -1986,7 +2016,11 @@ async def bench(args: argparse.Namespace) -> dict[str, Any]:
             _kept(f"{args.out}.jsonl", row, append=True)
             mark = ("ok  " if row["passed"] else "FAIL") + (" (pending)" * (case.id in PENDING))
             sys.stderr.write(f"{mark} {case.id}: {'; '.join(row['problems'])}\n")
-    report = summary(rows)
+    # what the run was (its suite, model, arm and checkout), then what it found
+    report = {
+        "suite": "schedules", "model": args.model, "adapter": args.adapter,
+        "variant": args.variant, "sha": checkout_sha(), **summary(rows),
+    }  # fmt: skip
     _kept(f"{args.out}.json", report)
     return report
 

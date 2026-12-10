@@ -48,14 +48,17 @@ from __future__ import annotations
 
 import argparse
 import asyncio
+import base64
 import collections
 import contextlib
 import csv
 import io
 import json
+import logging
 import math
 import re
 import statistics
+import subprocess
 import sys
 import time
 import uuid
@@ -77,6 +80,7 @@ from trellis.contracts import RunStatus, ToolCall, ToolOutcome
 from trellis.harness import figures, middleware, pipeline
 
 Call = tuple[str, dict[str, Any]]
+log = logging.getLogger("benchmark.cost.complex")
 
 CATEGORIES: Final = (
     "multihop",
@@ -4511,6 +4515,70 @@ def heard(told: Sequence[str], answer: str) -> list[str]:
     return list(told)
 
 
+class Heard:
+    """What each conversation of a case heard so far, by its thread, as the scorer reads it
+    (``context``, :func:`said_in`): its earlier scored turns' requests and what the harness
+    gave its runs (``Trace.told``) — kept the same way live and when a recorded run is scored
+    again (:mod:`benchmark.cost.recorded`), from what each turn's row records (``told``)."""
+
+    def __init__(self) -> None:
+        self.sent: dict[str, list[str]] = {}
+        self.told: dict[str, list[str]] = {}
+
+    def told_since(self, thread: str, told: Sequence[str]) -> list[str]:
+        """What ``thread`` was told (``told``: all of it so far) since this was last asked: a
+        turn's row records it."""
+        kept = self.told.setdefault(thread, [])
+        new = list(told[len(kept) :])
+        kept.extend(new)
+        return new
+
+    def context(self, thread: str, requests: Sequence[dict[str, Any]], answer: str) -> str:
+        """A scored turn's context: what ``thread`` heard before ``answer`` (its ``requests``
+        too); the turn's requests are then among what a later scored turn of it heard."""
+        earlier = self.sent.setdefault(thread, [])
+        said = said_in(requests, [*earlier, *heard(self.told.get(thread, []), answer)])
+        earlier.append(said_in(requests, []))
+        return said
+
+
+def turn_score(
+    turn: Turn,
+    row: Mapping[str, Any],
+    records: Sequence[dict[str, Any]],
+    context: str,
+    requests: Sequence[dict[str, Any]],
+    *,
+    kind: str,
+    kept: Mapping[str, bytes],
+    history: str,
+) -> dict[str, Any]:
+    """A scored turn's :func:`score` from its row (its answer, calls, the framework's own tools
+    it used, ``scored_with``), its ``requests``, its conversation's ``context``, the files its
+    run ``kept`` and the run's ``history`` (``thread`` or ``memory``) — the one way a turn is
+    scored, live and from a recording."""
+    if turn.expect is None:
+        raise ValueError(f"turn {row.get('turn')} has no expectation: it is not scored")
+    used = set(row["native"])
+    calls = row["calls"]
+    coding = bool(row["scored_with"]["coding"])
+    # a command that ran (a CLI's own shell, the run's sandbox), or a file the run kept for
+    # its user where code runs: what the suite wrote as "cannot" was done
+    ran = any(c["tool"] in RAN_CODE and c["status"] == "ok" for c in calls)
+    ran = ran or (coding and bool(kept)) or bool(used & approvals.SHELLS)
+    scored = score(
+        turn.expect, row["answer"], records, turn.text, context,
+        ran=ran, searched=bool(used & WEB_SEARCH),
+        # a CLI's query is in no captured request: the run's tools used say it
+        queried=queried(requests) or QUERY_TOOL in used,
+        # a CLI's own shell prints where the suite does not read
+        unseen=kind in CLIS and bool(used & approvals.SHELLS),
+        files=kept if row["scored_with"]["files_read"] else None, coding=coding,
+    )  # fmt: skip
+    # what the score counts besides the answer: each rule apart, so any one can be dropped
+    return scored
+
+
 # --------------------------------------------------------------------------- running
 #: The adapters a run can wrap: ``react`` (``ReAct``), ``langgraph`` (LangChain's
 #: ``create_agent`` with the harness's middleware), ``graph`` (``create_agent`` as a LangGraph
@@ -5220,8 +5288,8 @@ async def run_case(
     #: what each turn's run paused on and was answered (by the turn's id)
     paused: dict[int, list[dict[str, Any]]] = {}
 
-    #: what each conversation's earlier turns' requests held (:func:`said_in`)
-    sent: dict[str, list[str]] = {}
+    #: what each conversation heard so far, as the scorer reads it (and the run records it)
+    heard_by = Heard()
 
     def conversation(t: Turn) -> str:
         return f"cx-{tag}-{conversations + '-' if conversations else ''}{case.id}-{t.thread}"
@@ -5390,6 +5458,7 @@ async def run_case(
         captured: Captured | Accounted = Captured(spend) if on_langchain else Accounted(spend)
         began = time.monotonic()
         started = datetime.now(UTC).isoformat()
+        spent = spend.usd
         ended: list[tuple[str, str, str | None, str | None, str | None]] = []
         try:
             if spend.reached:
@@ -5478,6 +5547,8 @@ async def run_case(
                 "cached_tokens": captured.cached_tokens if n == 0 else 0,
                 "cache_written_tokens": captured.written_tokens if n == 0 else 0,
                 "cache_written_1h_tokens": captured.written_1h_tokens if n == 0 else 0,
+                # what the turn's model calls cost (a turn beside it shares them: the first's)
+                "usd": round(spend.usd - spent, 6) if n == 0 else 0.0,
                 "model_calls": captured.calls if n == 0 else 0,
                 "seconds": seconds,
                 "started": started,
@@ -5509,30 +5580,21 @@ async def run_case(
                 row["feature_offered"] = feature_used(
                     turn.uses, [], {*offered, *trace.offered.get(run_id or "", set())}
                 )
+            # every input the scorer reads that no other record holds, so that any turn is
+            # scored again from the run's files alone (:mod:`benchmark.cost.recorded`): what
+            # its conversation was told since the last turn of it, each kept file's bytes,
+            # and whether code ran in the run and its files were read
+            row["told"] = heard_by.told_since(turn.thread, trace.told.get(conversation(turn), []))
+            row["kept"] = {name: base64.b64encode(data).decode() for name, data in kept.items()}
+            row["happened"] = sorted(happened.get(id(turn), ()))
+            # the scripted model writes no code: the file code makes is not read
+            row["scored_with"] = {"coding": coding, "files_read": not (coding and scripted)}
             if turn.expect is not None:
                 row["expect"] = _expect_row(turn.expect)
-                # what the conversation heard so far, the same for every adapter: its
-                # requests (a CLI's own are not captured) and what the harness gave its runs
-                thread = conversation(turn)
-                earlier = sent.setdefault(thread, [])  # its earlier turns' requests
-                said = said_in(
-                    captured.requests, [*earlier, *heard(trace.told.get(thread, []), answer)]
-                )
-                earlier.append(said_in(captured.requests, []))
-                used = set(row["native"])
-                # a command that ran (a CLI's own shell, the run's sandbox), or a file the run
-                # kept for its user where code runs: what the suite wrote as "cannot" was done
-                ran = any(c["tool"] in RAN_CODE and c["status"] == "ok" for c in calls)
-                ran = ran or (coding and bool(kept))
-                row["score"] = score(
-                    turn.expect, answer, records, turn.text, said,
-                    ran=ran or bool(used & approvals.SHELLS), searched=bool(used & WEB_SEARCH),
-                    # a CLI's query is in no captured request: the run's tools used say it
-                    queried=queried(captured.requests) or QUERY_TOOL in used,
-                    # a CLI's own shell prints where the suite does not read
-                    unseen=kind in CLIS and bool(used & approvals.SHELLS),
-                    # the scripted model writes no code: the file code makes is not read
-                    files=None if coding and scripted else kept, coding=coding,
+                said = heard_by.context(turn.thread, captured.requests, answer)
+                row["score"] = turn_score(
+                    turn, row, records, said, captured.requests, kind=kind, kept=kept,
+                    history=history,
                 )  # fmt: skip
                 if turn.expect.kind == "grounded" and captured.requests:
                     # a harness check, apart from the score: what an earlier turn fetched is
@@ -5712,6 +5774,20 @@ def markdown(report: dict[str, Any]) -> str:
     return "\n".join(lines) + "\n"
 
 
+def checkout_sha() -> str | None:
+    """The commit of the checkout this module runs from (its cases and its scorer), or
+    ``None`` where it is not a git checkout (said in the log)."""
+    try:
+        done = subprocess.run(
+            ["git", "rev-parse", "HEAD"], cwd=Path(__file__).parent, capture_output=True,
+            text=True, check=True, timeout=10,
+        )  # fmt: skip
+    except (OSError, subprocess.SubprocessError) as exc:
+        log.warning("the checkout's commit is not known: %s", exc)
+        return None
+    return done.stdout.strip()
+
+
 def _saved(path: Path) -> list[dict[str, Any]]:
     if not path.exists():
         return []
@@ -5818,6 +5894,7 @@ async def bench(
     h = harness or runner.harness(memory=args.history == "memory", runs=args.runs)
     tag = uuid.uuid4().hex[:6]
     stopped = None
+    sha = checkout_sha()  # the cases and the scorer each row was run with
     try:
         for case in chosen:
             if case.id in done:
@@ -5839,7 +5916,7 @@ async def bench(
             )  # fmt: skip
             # the case's model calls priced on the long-prompt card (Haiku 5.5's, past 100,000)
             found |= {
-                "model": model_name, "usd": round(spend.usd - before, 6),
+                "model": model_name, "usd": round(spend.usd - before, 6), "sha": sha,
                 "long_calls": spend.long - long_before,
                 "attempt": attempts.get(case.id, 1),  # its runs, a provider's failure replacing
             }  # fmt: skip
@@ -5871,6 +5948,8 @@ async def bench(
         "max_usd": args.max_usd,
         "stopped": stopped,
         "cases_total": len(every),
+        "sha": sha,
+        "world_seed": r.SEED,
         "summary": summary(rows),
     }
     out.with_suffix(".json").write_text(json.dumps(report, indent=2, default=str))
