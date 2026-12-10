@@ -71,7 +71,14 @@ from collections.abc import Awaitable, Callable, Collection, Iterator, Mapping, 
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Final
 
-from trellis.contracts import ConfigurationError, ErrorCategory, HarnessError, ToolError, ToolSpec
+from trellis.contracts import (
+    ConfigurationError,
+    ErrorCategory,
+    HarnessError,
+    ToolError,
+    ToolSpec,
+    stable_id,
+)
 from trellis.harness import host
 from trellis.harness.bounded import LRU
 from trellis.harness.files import unfollowed
@@ -708,6 +715,45 @@ def default_sandbox() -> SandboxSource | None:
     return _DEFAULT["default"]
 
 
+#: What names a conversation's own folder on this machine (:func:`conversation_folder`).
+CONVERSATION: Final = "trellis-c-"
+#: Why a conversation's live session is closed before its turn: its folder was reaped.
+FOLDER_REAPED: Final = "its working folder was reaped since its last turn"
+
+
+async def conversation_folder(runtime: Runtime) -> None:
+    """A framework that works in a folder of this machine (its target has a ``cwd``: Claude
+    Code's, Kimi Code's), given none, works in its conversation's own folder:
+    one per tenant, user and thread, among the runs' folders of :func:`default_sandbox`
+    (``local.LocalFolders``) — never this process's working directory, which every user's runs
+    would share. Both CLIs key a session by its folder, so a conversation's turns share one.
+    Its label names the conversation's latest run, so the reaper (:func:`reap`) removes it, its
+    kept results' files with it, once that run has ended — and its next turn makes it again at
+    the same path, closing first the conversation's session a process of this one kept (it
+    worked in the folder that went: ``Adapter.live``), so the turn goes on in a new process,
+    resuming the same session. A ``cwd`` the developer gave is left as it is."""
+    target, options = runtime.agent.target, runtime.framework_options
+    if getattr(target, "cwd", "") is not None or options.get("cwd"):
+        return  # no such folder (no ``cwd`` field), or the developer's own
+    source = default_sandbox()
+    if source is None:
+        return  # no POSIX shell: no runs' folders
+    provider = source.provider_for()
+    tenant, owner = runtime.tenant, (runtime.tenant, runtime.user, runtime.conversation)
+    labels = {RUN: runtime.run_id, TENANT: tenant, AGENT: runtime.agent_id}
+    ref = SandboxRef(provider=provider.name, id=CONVERSATION + stable_id(*owner), labels=labels)
+    _DELETING[(ref.provider, ref.id)] = next(_STEPS)  # a reaper's pass begun before: not its
+    await source._reaping(provider, runtime)
+    try:
+        await provider.attach(ref)
+    except SandboxLost:  # reaped since its last turn: a process kept for it worked in the old
+        live = getattr(runtime.agent.adapter, "live", None)  # one: the turn starts another
+        if live is not None:
+            await live.close(runtime.conversation, FOLDER_REAPED)
+    box = await provider.create(ref, source.spec)
+    options["cwd"] = str(getattr(box, "home", ""))
+
+
 def code_for(agent: Agent) -> tuple[SandboxSource | None, list[SandboxTools]]:
     """The sandbox the harness gives ``agent`` by itself (``h.wrap``: ``Agent.code``) and the
     tool source it adds to the agent's tools for it. The framework's own shell first: where
@@ -1285,6 +1331,7 @@ __all__ = [
     "card_of",
     "code_for",
     "code_of",
+    "conversation_folder",
     "default_sandbox",
     "delivered",
     "given_code",

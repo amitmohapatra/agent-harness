@@ -405,7 +405,12 @@ sandbox, named in the query's answer: what code makes of it (a chart, a formatte
 script) starts from that file. Both tools' descriptions say which does what; the model chooses.
 The same question gives the same figure with or without a sandbox.
 
-Claude Code and Kimi Code work in a folder of their own on this machine (their `cwd`) — their
+Claude Code and Kimi Code work in a folder of their own on this machine (their `cwd`; given
+none, their conversation's own: one per tenant, user and thread, among the runs' folders
+(`LocalFolders`, under the system's temporary folder), labelled with the conversation's latest
+run and reaped by the one rule once that run has ended — its next turn makes it again at the
+same path, in a new process that resumes the same session; never this process's working
+directory, which every user's runs shared) — their
 own shells, unsandboxed, as the service's user, unless the deployment says
 `TRELLIS_HOST_EXECUTION=deny` ([governance.md](governance.md#commands-on-the-host)). Its
 `outputs/` is the user's the same way (`sandbox.delivered`, one implementation): Claude is told
@@ -417,7 +422,7 @@ user names (`hello.txt`: the working folder) is written where they said, as the 
 `Write` does without the harness; when the run succeeds each file
 directly in that `outputs/` is kept, announced and served as above, then removed from the folder
 (so a later run does not give it again); the rest of the folder is left alone. Runs that share a
-working folder share its `outputs/`: give each user's runs a folder of their own. A sandboxed
+working folder share its `outputs/`: a `cwd` you give is shared by every run given it. A sandboxed
 Kimi run writes in its sandbox instead, and is told the same: the folder it works in is its
 sandbox's working directory (a workspace of the isolation layer's takes that path; in another
 sandbox, a plain `DockerSandbox` among them, the path is a link to the directory its commands

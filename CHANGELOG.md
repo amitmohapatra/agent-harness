@@ -5,6 +5,19 @@ tested with are in [docs/versioning.md](docs/versioning.md).
 
 ## 0.7.0 — any provider: one route strategy, an auth strategy, a model's profile (unreleased)
 
+### Fixed: Claude Code and Kimi Code given no folder work in their conversation's own
+
+Given no `cwd`, Claude Code and Kimi Code worked in the service's own working directory
+(`os.getcwd()`): every tenant's and user's runs shared it, its `outputs/` and the kept results'
+files (`.results/`) were never removed, and nothing counted them. They now work in their
+conversation's own folder (one per tenant, user and thread) among the runs' folders on this
+machine (`LocalFolders`, the harness's shell's), labelled with the conversation's latest run:
+the reaper removes it, `.results/` with it, once that run has ended. The conversation's next
+turn makes it again at the same path and, where this process kept a session working in the old
+one, closes it first, so the turn resumes the same session in a new process (both CLIs key a
+session by its folder). A `cwd` you give is left as it is. Not yet counted in a disk budget
+(`Limits.workspace_mib` measures a sandbox's workspace only).
+
 ### Fixed: a sandbox lost before its outputs are read no longer raises into the run
 
 A run whose sandbox was gone (deleted by another, its daemon gone) between its last call and

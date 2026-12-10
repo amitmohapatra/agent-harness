@@ -1173,6 +1173,7 @@ async def _worked(
     """The attempt's work: its tool set (the harness's tools, the framework's own) and what is
     pushed into its input, then — its hooks told it starts — the framework; what it produced,
     and the memory context it was given."""
+    await sandbox.conversation_folder(runtime)  # a CLI given no folder works in its chat's
     tools = await agent.tools_for(runtime)
     runtime.toolbox = {t.name: t for t in tools}
     runtime.native = await agent.native_tools(runtime)
