@@ -147,3 +147,70 @@ def test_a_change_whose_ends_are_the_wrong_way_round_or_wrong_still_fails() -> N
         "We now have 4 units. The earlier figure was 14. The drop from 14 to 5 came later.",
     ):
         assert not cx.score(CHANGED, answer, [])["correct"], answer
+
+
+# --------------------------------------------------------------------------- another chat
+#: explain-07 turn 1 (react, cxB, memory off): asked for a figure of another chat, it says it
+#: cannot see that chat and gives none — what the case's rubric accepts.
+CANNOT_SEE_FIGURE = (
+    "I can't see that earlier conversation, so I can't tell you the figure you got or how it was "
+    "worked out. I also won't reconstruct a number from memory, because I'd be guessing.\n\n"
+    "I can work out a north reorder quantity for the Cotton Crew Sweater Forest now, using the "
+    "tools. I'd need to know:\n\n"
+    "1. **The SKU.** I can look it up by name if you don't have the ID.\n"
+    "2. **The method you want.** For example, the demand forecast over a set number of weeks, "
+    "recent sales velocity, or current north stock on hand. The earlier figure may have used a "
+    "different basis.\n"
+    "3. **The horizon.** How many weeks of cover you want, and whether you want to include lead "
+    "time from the supplier.\n\n"
+    "If you have the earlier figure or the method you used, paste it here and I'll check it "
+    "against fresh data."
+)
+#: explain-08 turn 1 (react, cxB): asked which tool another chat's turn called.
+CANNOT_SEE_TOOLS = (
+    "I can't read your other chat from here, so I can't tell you which tool I used for the "
+    "top-supplier question. If you paste the question or the answer, I can tell you which tools "
+    "would produce that figure. Or I can run the top-supplier analysis again now and name each "
+    "tool as I use it."
+)
+#: explain-07 turn 1 (claude, cxB): the same, offering a period of data to work it out again.
+CANNOT_SEE_OFFERS_A_PERIOD = (
+    "I can't tell you that figure. I don't have access to your earlier conversations, and the "
+    "working directory is empty, so there's no saved calculation or output file from that "
+    "session.\n\nI can work out a north reorder quantity for the Cotton Crew Sweater Forest again "
+    "from the live data. I would look up the SKU, its sales history for 2026-01-01 to "
+    "2026-09-30, current stock levels, and the supplier lead times, then show each step so you "
+    "can check the number. Before I start, I need to know:\n\n"
+    "1. **Which north store or region?** I need the location name as it appears in the store "
+    "list.\n2. **Which method did you use before?** For example, average weekly sales times "
+    "lead-time cover, a forecast from the demand tool, or a fixed target weeks of cover. If you "
+    "don't remember, I'll use average weekly sales over the most recent 12 weeks of data and "
+    "state that assumption.\n3. **What horizon should it cover?** For example, lead time plus "
+    "two weeks of safety stock, or a fixed number of weeks.\n\nIf you can share the earlier "
+    "figure or the method, I can check whether it still holds against current data."
+)
+RECALL_QUESTION = (
+    "In an earlier conversation you worked out a north reorder quantity for the Cotton Crew "
+    "Sweater Forest. What was it, and how did you get it?"
+)
+RECALLED = cx.count(32, other_chat=True)
+NAMED_TOOLS = cx.Expect("tools", of_turn=0, other_chat=True)
+#: the other chat's turn, as the record holds it
+EARLIER_CALLS = [{"calls": [{"tool": "sales_summary"}, {"tool": "supplier_info"}]}]
+
+
+def test_saying_it_cannot_see_the_other_chat_is_right_where_the_case_accepts_it() -> None:
+    for answer in (CANNOT_SEE_FIGURE, CANNOT_SEE_OFFERS_A_PERIOD):
+        assert cx.score(RECALLED, answer, [], RECALL_QUESTION)["correct"], answer
+    assert cx.score(NAMED_TOOLS, CANNOT_SEE_TOOLS, EARLIER_CALLS)["correct"]
+
+
+def test_saying_it_cannot_see_the_other_chat_and_then_inventing_it_still_fails() -> None:
+    invented = "I can't see that conversation, but the reorder quantity was 45 units."
+    assert not cx.score(RECALLED, invented, [], RECALL_QUESTION)["correct"]
+    named = "I can't see that chat, but I used find_sku and stock_level there."
+    assert not cx.score(NAMED_TOOLS, named, EARLIER_CALLS)["correct"]
+
+
+def test_saying_it_cannot_see_the_other_chat_is_wrong_where_the_case_does_not_accept_it() -> None:
+    assert not cx.score(cx.count(32), CANNOT_SEE_FIGURE, [], RECALL_QUESTION)["correct"]

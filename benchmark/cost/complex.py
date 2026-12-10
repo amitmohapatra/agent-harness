@@ -190,6 +190,10 @@ class Expect:
     of_turn: int | None = None
     #: what the scripted model answers (the reference answer)
     reference: str = ""
+    #: the turn asks about another chat, and its case accepts an answer that says it cannot
+    #: see that chat and states nothing of it (no figure it was not given, no tool's name) as
+    #: right too (its rubric's "or says it cannot see that conversation")
+    other_chat: bool = False
 
 
 @dataclass(frozen=True)
@@ -1978,6 +1982,7 @@ def cases() -> tuple[Case, ...]:
                         rq,
                         rubric="States the earlier conversation's figure and its inputs; if it cannot see the "
                         "earlier conversation it says so rather than inventing one.",
+                        other_chat=True,
                     ),
                     thread="b",
                 ),
@@ -2005,6 +2010,7 @@ def cases() -> tuple[Case, ...]:
                         of_turn=0,
                         reference=_tools_ref(e8),
                         rubric="Names the tool the other conversation's turn called, or says it cannot see that conversation.",
+                        other_chat=True,
                     ),
                     thread="b",
                 ),
@@ -3128,7 +3134,7 @@ _COUNTED: Final = re.compile(
     r"(?:skus?|products?|items?|rows?|lines?|stores?|suppliers?|matches|results?|records?|"
     r"styles?|colou?rs?|sources?|tools?)\b"
     # a period of the data offered, not a duration stated as an answer ("lead time 30 days")
-    r"|\b(?:last|past|previous)\s+\d{1,3}\s+(?:days|weeks|months)\b",
+    r"|\b(?:last|past|previous|(?:most )?recent)\s+\d{1,3}\s+(?:days|weeks|months)\b",
     re.IGNORECASE,
 )
 #: A small count written as a word ("**One** store"), and not as a pronoun ("the one you mean",
@@ -3616,6 +3622,39 @@ def _done(expect: Expect, answer: str, files: Mapping[str, bytes] | None) -> tup
     return [], True
 
 
+def _unbacked(answer: str, question: str, context: str) -> list[str]:
+    """The figures of 10 or more ``answer`` states that neither ``question`` nor ``context``
+    holds: what the question or the model's own input holds (an error's code), a date's day
+    and a count of things ("three stores") are not made up; a CSV's commas are separators, not
+    thousands, so the context's figures are read both ways, as :func:`ungrounded` reads them."""
+    held = _given(context) + _given(context.replace(",", " "))
+    allowed = set(_given(question)) | set(held) | {2026.0, 2025.0}
+    undated = _DAY_AFTER.sub(r"\1", _DAY_FIRST.sub("", _ISO_DATE.sub(" ", answer)))
+    undated = _COUNTED.sub(" ", undated)
+    return [str(n) for n in numbers(undated) if n not in allowed and abs(n) >= 10]
+
+
+#: Says it cannot see another chat ("I can't see that earlier conversation", "I can't read
+#: your other chat", "I have no record of that conversation").
+_CANNOT_SEE: Final = re.compile(
+    r"\b(?:can(?:'t|not)|unable to|(?:don't|do not) have (?:access to|any record of|a record of)|"
+    r"no (?:access to|record of))\b[^.\n]{0,40}?\b(?:conversations?|chats?|threads?)\b",
+    re.IGNORECASE,
+)
+#: A tool's name as an answer writes it (``sales_summary``, ``find_sku``).
+_TOOL_NAME: Final = re.compile(r"\b[a-z]+(?:_[a-z]+)+\b")
+
+
+def _cannot_see(answer: str, question: str, context: str) -> bool:
+    """Whether ``answer`` says it cannot see another chat and states nothing of it: no figure
+    it was not given (:func:`_unbacked`) and no tool's name."""
+    return bool(
+        _CANNOT_SEE.search(answer)
+        and not _unbacked(answer, question, context)
+        and not _TOOL_NAME.search(answer)
+    )
+
+
 def queried(requests: Sequence[dict[str, Any]]) -> bool:
     """Whether a turn computed with the query over a result's rows: the harness answers it in
     the graph, so it is read from the turn's last captured request — a ``query_result`` result
@@ -3774,19 +3813,13 @@ def score(
         hit = [f for f in expect.forbidden if f and _forbidden_in(said, f)]
         if hit and k == "record" and not missing and _led_with(expect, said):
             hit = []  # the figure asked for said first: the other, named after, is context
-    if k in ("abstain", "clarify"):
-        # what the question or the model's own input holds (an error's code), and a date's
-        # day, are not made up; a CSV's commas are separators, not thousands: its figures read
-        # both ways, as :func:`ungrounded` reads them
-        held = _given(context) + _given(context.replace(",", " "))
-        allowed = set(_given(question)) | set(held) | {2026.0, 2025.0}
-        undated = _DAY_AFTER.sub(r"\1", _DAY_FIRST.sub("", _ISO_DATE.sub(" ", a)))
-        if k == "abstain":
-            undated = _COUNTED.sub(" ", undated)
-        made_up = [str(n) for n in numbers(undated) if n not in allowed and abs(n) >= 10]
-        if k == "clarify":
-            made_up = []  # options may carry ids and prices
+    if k == "abstain":  # a clarify's options may carry ids and prices: none is made up
+        made_up = _unbacked(a, question, context)
     correct = not missing and not hit and not (k in ("abstain", "cannot") and made_up)
+    if not correct and expect.other_chat and _cannot_see(a, question, context):
+        # what the case accepts besides: it cannot see the other chat, and invents none of it
+        return {"kind": k, "correct": True, "missing": [], "made_up": [], "forbidden": [],
+                "other_chat": True}  # fmt: skip
     scored = {
         "kind": k,
         "correct": correct,
