@@ -15,7 +15,7 @@ from tests.integration.test_sandbox import Retrying
 from tests.support.arm import arm
 from tests.support.sandbox import FakeSandboxes
 from trellis import Harness, Runtime, Settings, sandbox
-from trellis.contracts import RunStatus
+from trellis.contracts import RunEventType, RunStatus
 from trellis.harness.files import scope
 from trellis.harness.sandbox import OutputsNotKept, SandboxRef, SandboxSpec, reap
 from trellis.harness.sandbox.base import LIMIT_HINTS, RUN, TENANT, hint
@@ -158,3 +158,45 @@ def test_a_full_disk_is_said_as_the_disks_limit() -> None:
     assert limit_of(1, said) == "disk"
     assert hint(1, said, SandboxSpec(), "disk", offline=True) == LIMIT_HINTS["disk"]
     assert limit_of(0, said) is None
+
+
+@pytest.mark.xfail(
+    strict=True,
+    reason="product decision: a run no worker runs again has no retry owner, so its sandbox "
+    "is deleted with its outputs when the store did not take them. Options: a bounded retry "
+    "of the store's write within the run; hold the workspace until a later delivery (a "
+    "redeliver API, the reaper skipping it); accept the loss for runs nobody queued "
+    "(documented)",
+)
+async def test_a_direct_runs_outputs_the_store_did_not_take_are_not_deleted(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    harness = Harness(config=Settings(files_url=f"memory://direct-{id(monkeypatch)}"))
+    _store_down(harness, monkeypatch)
+    provider = FakeSandboxes()
+    agent = arm(harness.wrap(_writes_an_output, id="direct"), [sandbox(provider).tools()])
+    result = await agent.run("save", user="u")
+    await harness.aclose()
+    assert result.status is RunStatus.ERROR
+    assert [call for call, _ in provider.calls] == ["create"]
+
+
+async def test_a_sandbox_gone_before_its_outputs_are_read_is_a_warning_and_the_run_ends(
+    harness: Harness,
+) -> None:
+    """The run's sandbox lost (deleted by another, its daemon gone) between its last call and
+    the reading of its outputs: the run is not raised into; it ends, the loss said."""
+    provider = FakeSandboxes()
+
+    async def work(input: str, agent: Runtime) -> Any:
+        await agent.tools.call("sandbox_write", path="outputs/report.csv", content="n\n1\n")
+        await agent.wrote_file(Path("/workspace/named.md"), boxed=True)  # a file the user named
+        provider.boxes.clear()  # gone before the run's end reads it
+        return "saved"
+
+    agent = arm(harness.wrap(work, id="lost"), [sandbox(provider).tools()])
+    events = [e async for e in agent.stream("save", user="u")]
+    warned = [e.data["message"] for e in events if e.data.get("code") == "sandbox"]
+    assert any("is gone" in w for w in warned), warned
+    assert events[-1].type is RunEventType.RUN_FINISHED
+    assert not [e for e in events if e.data.get("name") == "file"]

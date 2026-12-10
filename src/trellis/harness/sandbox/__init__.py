@@ -930,7 +930,11 @@ async def _box_outputs(runtime: Runtime, boxed: tuple[Sandbox, float] | None) ->
         return []
     box, timeout = boxed
     tool = EXEC if EXEC in runtime.toolbox else "execute"
-    listed = await box.exec(LIST_OUTPUTS, timeout=timeout)
+    try:
+        listed = await box.exec(LIST_OUTPUTS, timeout=timeout)
+    except ToolError as exc:  # lost since its last call (``SandboxLost``): said, not raised
+        runtime.events.warning(EVENT, f"the run's sandbox was not read for its files: {exc}")
+        return []
     found = [line.strip().partition(" ") for line in listed.stdout.splitlines()]
     sized = [(int(size), name) for size, _, name in found]
     await _kept(runtime, sized, lambda name: box.read(f"{OUTPUTS}/{name}"), tool)
@@ -1010,7 +1014,10 @@ async def _in_box(
     """The file at ``where`` in the run's sandbox, with its size (none when no file is
     there), and what reads it."""
     box, timeout = boxed
-    found = await box.exec(SIZE_OF.format(path=shlex.quote(where)), timeout=timeout)
+    try:
+        found = await box.exec(SIZE_OF.format(path=shlex.quote(where)), timeout=timeout)
+    except ToolError:  # lost: said once, by :func:`_box_outputs`
+        return [], box.read
     sized = [(int(size), posixpath.basename(where)) for size in found.stdout.split()]
     return sized, lambda _: box.read(where)
 

@@ -5,6 +5,12 @@ tested with are in [docs/versioning.md](docs/versioning.md).
 
 ## 0.7.0 — any provider: one route strategy, an auth strategy, a model's profile (unreleased)
 
+### Fixed: a sandbox lost before its outputs are read no longer raises into the run
+
+A run whose sandbox was gone (deleted by another, its daemon gone) between its last call and
+the end that reads its `outputs/` raised `SandboxLost` into the caller. It is now a warning
+(`the run's sandbox was not read for its files`), and the run ends as it would have.
+
 ### Fixed: a full workspaces' volume is said as the disk's limit
 
 A command that failed because the volume holding the workspaces was full (`No space left on
@@ -29,9 +35,11 @@ A run that succeeded while the file store (`TRELLIS_FILES_URL`) did not answer r
 store's own error into the caller when its `outputs/` were kept (`sandbox.delivered`), and its
 record stayed `RUNNING` (measured: `OSError` out of `agent.stream`, record `RUNNING`, its
 workspace left for no one). The run now ends `ERROR` with a typed, retryable error
-(`OutputsNotKept`, code `OUTPUTS_NOT_KEPT`) naming the file; the file is left where it was: a
-queued run that agent-runs runs again keeps its sandbox, and the next attempt keeps the file;
-a CLI's `outputs/` keeps it for the next run in that folder.
+(`OutputsNotKept`, code `OUTPUTS_NOT_KEPT`) naming the file. A queued run that agent-runs
+runs again keeps its sandbox, and the next attempt keeps the file; a CLI's `outputs/` keeps it
+for the next run in that folder. A run no worker runs again (`agent.run`, `agent.stream`) still
+loses its sandbox's outputs with its sandbox: what to do there is open (a retry of the write in
+the run, holding the workspace for a later delivery, or the loss documented).
 
 ### Fixed: Kimi's question made again in other words is the one the person answered
 
