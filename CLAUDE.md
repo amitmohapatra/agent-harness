@@ -61,3 +61,20 @@ Default vocabulary: `needs-triage`, `needs-info`, `ready-for-agent`, `ready-for-
 ### Domain docs
 
 Single-context: `GLOSSARY.md` + `docs/adr/` at the repo root. See `docs/agents/domain.md`.
+
+## Development principles
+
+These apply to every change in this repo, by a person or an agent.
+
+1. **Think before coding.** State assumptions explicitly and ask rather than guess. When a request has more than one reading, present the readings instead of silently picking one. Push back when a simpler approach exists. When confused, stop and name what is unclear.
+2. **Simplicity first.** Write the minimum code that solves the problem; nothing speculative. No features beyond what was asked, no abstraction for single-use code, no unrequested configurability, no handling of impossible errors. If a senior engineer would call it overcomplicated, simplify it.
+3. **Surgical changes.** Touch only what the change needs. Do not improve adjacent code, comments or formatting, and match the existing style. Remove imports, variables and functions your change orphaned; mention other dead code instead of deleting it. Every changed line traces to the request.
+4. **Goal-driven execution.** Turn each task into a verifiable goal: a test that reproduces the fault and fails, then passes. Loop until verified. Never report something inferred as done.
+
+Harness design rules these serve:
+
+- The harness owns governance (policy, approvals, hooks, budgets), runs, the journal and the sandbox boundary on every adapter. Every tool call is decided exactly once, at one shared decision point; adapters only translate.
+- A framework's own feature is used as it is. A framework's duplicate of a harness-owned layer stays off.
+- Harness helper tools are fallbacks, offered only where the framework has no equivalent of its own.
+- Fixes are generic mechanisms, not per-case or per-adapter patches. Nothing is lost silently: fail with a typed error.
+- Harness source changes are named to the owner, with the reason, before they reach `main`.
