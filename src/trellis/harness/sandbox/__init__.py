@@ -71,7 +71,7 @@ from collections.abc import Awaitable, Callable, Collection, Iterator, Mapping, 
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Final
 
-from trellis.contracts import ConfigurationError, ToolError, ToolSpec
+from trellis.contracts import ConfigurationError, ErrorCategory, HarnessError, ToolError, ToolSpec
 from trellis.harness import host
 from trellis.harness.bounded import LRU
 from trellis.harness.files import unfollowed
@@ -1051,7 +1051,8 @@ async def _kept(
 ) -> None:
     """Each of ``sized`` (its size and name) read and kept for the run's user, ``source`` what
     made it, then ``moved`` (taken from where it was), when given. One past
-    :data:`OUTPUT_MAX_BYTES`, or that cannot be kept, is left, said in a warning."""
+    :data:`OUTPUT_MAX_BYTES`, or that cannot be kept, is left, said in a warning; one the store
+    does not take is left, and the run fails (:class:`OutputsNotKept`)."""
     for size, name in sized:
         try:
             if size > OUTPUT_MAX_BYTES:
@@ -1060,8 +1061,24 @@ async def _kept(
         except ToolError as exc:
             runtime.events.warning(EVENT, f"the output {name} was not kept: {exc}")
             continue
+        except Exception as exc:  # the store's own error (fsspec's, its cloud's): any
+            log.warning("run %s: the file store did not keep an output", runtime.run_id)
+            raise OutputsNotKept(
+                f"the file store did not keep the output {name}: {exc}", source="tools"
+            ) from exc
         if moved is not None:
             await moved(name)
+
+
+class OutputsNotKept(HarnessError):
+    """The file store did not take a file of the run's outputs (unreachable, or refusing): the
+    run ends ``ERROR`` with this — retryable, as the store may answer again — never raised
+    into it; the file is left where it was (its sandbox is kept for the attempt agent-runs
+    makes again: ``pipeline._again``; a CLI's ``outputs/`` keeps it)."""
+
+    code = "OUTPUTS_NOT_KEPT"
+    category = ErrorCategory.DEPENDENCY
+    retryable = True
 
 
 def card_of(found: ExecResult, *, offline: bool) -> str:
@@ -1098,8 +1115,9 @@ async def paused(runtime: Runtime) -> None:
     the sandbox stay with it)."""
     try:
         await _named(runtime, None)
-    except Exception as exc:
-        runtime.events.warning(EVENT, f"the files the run named were not kept: {exc}")
+    except Exception as exc:  # the store's own error, as it said it
+        said = exc.__cause__ if isinstance(exc, OutputsNotKept) else exc
+        runtime.events.warning(EVENT, f"the files the run named were not kept: {said}")
     if runtime.sandbox is None:
         return
     journal = runtime.replay.journal
@@ -1237,6 +1255,7 @@ __all__ = [
     "HostSandbox",
     "Limits",
     "NoShell",
+    "OutputsNotKept",
     "Sandbox",
     "SandboxLost",
     "SandboxProvider",

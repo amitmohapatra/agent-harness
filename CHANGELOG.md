@@ -5,6 +5,16 @@ tested with are in [docs/versioning.md](docs/versioning.md).
 
 ## 0.7.0 — any provider: one route strategy, an auth strategy, a model's profile (unreleased)
 
+### Fixed: a file store that does not answer fails the run and keeps its outputs
+
+A run that succeeded while the file store (`TRELLIS_FILES_URL`) did not answer raised the
+store's own error into the caller when its `outputs/` were kept (`sandbox.delivered`), and its
+record stayed `RUNNING` (measured: `OSError` out of `agent.stream`, record `RUNNING`, its
+workspace left for no one). The run now ends `ERROR` with a typed, retryable error
+(`OutputsNotKept`, code `OUTPUTS_NOT_KEPT`) naming the file; the file is left where it was: a
+queued run that agent-runs runs again keeps its sandbox, and the next attempt keeps the file;
+a CLI's `outputs/` keeps it for the next run in that folder.
+
 ### Fixed: Kimi's question made again in other words is the one the person answered
 
 On Kimi Code, a run that paused on Kimi's own `AskUserQuestion` asked the person again when

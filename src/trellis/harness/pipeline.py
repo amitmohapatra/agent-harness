@@ -1454,9 +1454,12 @@ async def _concluded(
         result = await _failed(agent, runtime, unanswered, extracted)
     else:
         assert extracted is not None
-        # what the run's code wrote for its user, kept before its sandbox goes
-        await sandbox.delivered(runtime)
-        result = await _succeeded(agent, runtime, extracted, pushed)
+        try:  # what the run's code wrote for its user, kept before its sandbox goes
+            await sandbox.delivered(runtime)
+        except sandbox.OutputsNotKept as exc:  # left where it is: the run fails, said why
+            result = await _failed(agent, runtime, AgentError.of(exc), extracted)
+        else:
+            result = await _succeeded(agent, runtime, extracted, pushed)
     if not _again(runtime, result):
         # the run's end is final: its open children end with it, as it ended
         await _ended_with_children(
