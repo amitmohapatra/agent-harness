@@ -5,6 +5,16 @@ tested with are in [docs/versioning.md](docs/versioning.md).
 
 ## 0.7.0 — any provider: one route strategy, an auth strategy, a model's profile (unreleased)
 
+### Fixed: a framework's own question is decided once, by the run's hooks
+
+Claude's `AskUserQuestion` had its `before_tool` hooks run twice: again when the session resumed
+after the answer made the call again (`Runtime.asking_within` started the call's journal reads
+afresh, so the pause did not put back the hooks' verdict its `PreToolUse` had read). Kimi's
+`AskUserQuestion`, which Kimi asks with a form and no permission request, had no hooks at all
+and no governance decision: it is now decided as any call is (`bridge.permitted`, its risk a
+read), before the form is asked — a hook's `Deny` asks nobody, Kimi's model reading why — and
+its `after_tool` runs once it ran.
+
 ### Changed: on Kimi Code, an agent that declares `ask_user` may ask with Kimi's own in any run
 
 `Runtime.may_ask` (a person is known to read the run, or its agent declares `ask_user`) is the

@@ -2297,7 +2297,15 @@ class Attempt(_Records):
         if self._unasked(known.name):
             return declined()
         own = self._questions(known.name)
+        from acp import RequestError
+
         try:
+            if own:  # its question is a call as any: decided first (hooks, governance), once
+                spec = _spec(self.runtime, self.profile, known.name)
+                decided = await bridge.permitted(spec, known.args, call_id=mode.tool_call_id)
+                if isinstance(decided, ToolOutcome):  # a hook denied it: the agent reads why
+                    raise RequestError.invalid_params({"why": str(decided.output)})
+                known = dataclasses.replace(known, args=decided.args)
             async with self.runtime.asking_within(known.name, known.args):
                 asking = _own_form(known, mode) if own else _filled(self.runtime, message, mode)
                 filled, answer = await asking
@@ -2305,8 +2313,6 @@ class Attempt(_Records):
             await self._stop()
             return unfilled()
         except ToolError as exc:  # a call that cannot be asked (no question): the agent reads why
-            from acp import RequestError
-
             raise RequestError.invalid_params({"why": exc.message}) from exc
         if filled is None:  # answered in words: the agent's model reads them
             await self._in_words(message, answer)

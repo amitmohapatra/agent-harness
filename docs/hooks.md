@@ -24,6 +24,11 @@ masked), and a file kept for the user is what made it (a query's `save_as`, a sa
 `outputs/`). Each call appears on the run's stream, in its steps (what its conversation's
 later turns are told), in memory's record and in metrics.
 
+**A framework's own question.** Claude's and Kimi's `AskUserQuestion` is a call as any:
+`before_tool` sees it once, before the person is asked — a `Deny` asks nobody and the model
+reads why, a `Rewrite` asks the rewritten questions — and not again when the session resumed
+after the answer makes the call again; `after_tool` sees it once it ran.
+
 **When.** For custom logic a rule cannot express. **When a call needs a person is never a
 hook's**: approval rules live in one place, the tool catalog — a tool's `risk` and its
 `approve_when` (`amount > 100`), set by an administrator or a deploy script, read by every

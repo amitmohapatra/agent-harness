@@ -647,7 +647,9 @@ class Runtime:
         pause, the call ran to its end."""
         made = self.replay.made(tool, args)
         async with self.limited(None, made=made):
-            with self.replay.calling(call_key(tool, made.args)):
+            # the same call's check goes on after its framework's own decision (Claude Code's
+            # ``PreToolUse``): a pause in here puts back what that read too, its hooks' verdict
+            with self.replay.calling(call_key(tool, made.args), again=True):
                 yield made
         self.replay.ended(made)
 
