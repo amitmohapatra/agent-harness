@@ -100,8 +100,9 @@ def cases() -> list[Any]:
                     "Draw a bar chart of Q3 2026 revenue by category and save it as an SVG file "
                     "for me. Which category is largest, and what was its revenue?",
                     ((("sales_summary", {"group_by": "category", "metric": "revenue", **Q3}),),),
+                    # a money answer: held to every money answer's tolerance, not the penny
                     cx.record({"category": by_category[0][0], "revenue": by_category[0][1]},
-                              tol={"revenue": 0.006}),
+                              tol={"revenue": cx.money(by_category[0][1]).tol}),
                     sent=(
                         cx.Probe("file", r"\.svg$", "the chart is the user's, every bar labelled",
                                  holds=tuple(c for c, _ in by_category), coding=True),
