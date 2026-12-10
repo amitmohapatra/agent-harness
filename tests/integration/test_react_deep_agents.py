@@ -12,7 +12,7 @@ from pathlib import Path
 from typing import Any
 
 import pytest
-from deepagents import create_deep_agent
+from deepagents import SubAgent, create_deep_agent
 from deepagents.backends import FilesystemBackend, StateBackend
 from langchain.agents import create_agent
 from langchain.agents.middleware import ModelCallLimitMiddleware, TodoListMiddleware
@@ -23,10 +23,10 @@ from tests.support.arm import arm
 from tests.support.chat_model import ScriptedChatModel
 from tests.support.memory import FakeMemoryService
 from tests.support.sandbox import FakeSandboxes
-from trellis import Harness, ReAct, a2a, middleware, sandbox, stored, tool
+from trellis import Harness, ReAct, Settings, a2a, middleware, sandbox, stored, tool
 from trellis.contracts import ConfigurationError, RunStatus
 from trellis.harness.adapters.langgraph import bound_tools, graph_tools
-from trellis.harness.automatic import JournalBackend
+from trellis.harness.automatic import JournalBackend, Planning
 from trellis.harness.gateways import routed
 from trellis.harness.middleware import KEPT_BY_RUN, MACHINERY, OUTSIDE_STATE, RunCheckpointer
 from trellis.harness.react import PLACED, _native, defaults_off
@@ -164,6 +164,88 @@ async def test_without_a_teams_planning_create_agent_holds_the_harness_planning_
     result = await harness.wrap(graph, id="short").run("hi", user="u")
     assert result.answer == "done", result.error
     assert "write_todos" not in names(model, 0)
+
+
+def _named_as_before(stack: list[Any]) -> list[Any]:
+    """``stack`` (``middleware()``) with its planning named as before it took its own name:
+    LangChain's ``TodoListMiddleware``, the name its graph nodes and their channels were given
+    in a checkpoint saved then (its ``yields`` off is that name, on ``create_agent``)."""
+    planning = next(m for m in stack if isinstance(m, Planning))
+    planning.yields = False
+    assert planning.name == "TodoListMiddleware"
+    return stack
+
+
+async def test_a_checkpoint_saved_while_the_planning_had_langchains_name_still_resumes() -> None:
+    """A run of ``create_agent`` with ``middleware()`` paused while the harness's planning was
+    named ``TodoListMiddleware`` (its graph's nodes ``TodoListMiddleware.after_model``...)
+    resumes in a process whose planning is named ``Planning``: the graph's checkpoint goes on
+    in place — the call approved runs once, nothing asked again, no model step made again."""
+
+    @tool(side_effects="irreversible")
+    def publish(text: str) -> str:
+        """Publish a text.
+
+        Args:
+            text: What.
+        """
+        published.append(text)
+        return f"published {text}"
+
+    published: list[str] = []
+    model = ScriptedChatModel(turns=[("publish", {"text": "x"}), "published"])
+    async with Harness(config=Settings()) as first:
+        before = create_agent(model, middleware=_named_as_before(middleware()))
+        assert "TodoListMiddleware.after_model" in before.nodes
+        paused = await arm(first.wrap(before, id="pub"), [publish]).run("publish x", user="u")
+        assert paused.status is RunStatus.PAUSED and paused.interrupt is not None, paused.error
+        async with Harness(config=Settings(), runs=first.runs) as second:
+            now = create_agent(model, middleware=middleware())
+            assert "Planning.after_model" in now.nodes
+            agent = arm(second.wrap(now, id="pub"), [publish])
+            done = await agent.resume(paused.interrupt.interrupt_id, "approve", reviewer="r")
+    assert done.status is RunStatus.SUCCESS and done.answer == "published", done.error
+    assert published == ["x"] and len(model.seen) == 2  # run once, asked once, not made again
+
+
+HELPER_SHAPES = ["general-purpose", "named", "named_with_their_planning", "react-deep"]
+
+
+@pytest.mark.parametrize("shape", HELPER_SHAPES)
+async def test_a_sub_agents_graph_is_never_offered_two_todo_tools(
+    harness: Harness, shape: str
+) -> None:
+    """A Deep Agents sub-agent's graph — the general-purpose helper, one named with
+    ``middleware()`` of its own (and a team's ``TodoListMiddleware`` beside it, in either
+    order), ``ReAct``'s — is never offered two ``write_todos``: the harness's planning steps
+    aside for Deep Agents' (which adds none by itself), and a helper given the team's planning
+    is offered that one."""
+    kind = "general-purpose" if shape in ("general-purpose", "react-deep") else "worker"
+    model = ScriptedChatModel(
+        turns=[("task", {"description": "count a", "subagent_type": kind}), "a: 7", "7 of a"]
+    )
+    if shape == "react-deep":
+        graph = ReAct("s", model, backend=StateBackend())
+    else:
+        theirs: list[Any] = [TodoListMiddleware()] if shape == "named_with_their_planning" else []
+        worker = SubAgent(
+            name="worker",
+            description="Counts.",
+            system_prompt="Count.",
+            model=model,
+            middleware=[*middleware(), *theirs],
+        )
+        helpers = [worker] if kind == "worker" else []
+        graph = create_deep_agent(
+            model=model, subagents=helpers, middleware=middleware(), checkpointer=RunCheckpointer()
+        )
+    result = await harness.wrap(graph, id="deep").run("how many a?", user="u")
+    assert result.status is RunStatus.SUCCESS and result.answer == "7 of a", result.error
+    assert len(model.requests) == 3  # the main agent's, the helper's, the main agent's
+    offered = [r.get("tools", []).count("write_todos") for r in model.requests]
+    assert max(offered) <= 1, offered
+    if shape == "named_with_their_planning":
+        assert offered[1] == 1  # the team's, offered to the helper from its first call
 
 
 async def test_middleware_on_create_deep_agent_runs_and_resumes_in_place(
