@@ -3075,7 +3075,11 @@ _EARLIER: Final = re.compile(
     r"\b(?:earlier|previous(?:ly)?|before|(?:down|up|dropped|fell|fallen|rose|risen) from|"
     r"(?:my|the) last (?:check|count|reading|figure|answer)|a moment ago|I gave you|"
     r"changed since|different (?:reading|figure|count) from|for comparison|compared (?:with|to)|"
-    r"(?:less|lower|more|higher|fewer|greater) than)\b",
+    r"(?:less|lower|more|higher|fewer|greater) than|"
+    # the same in the languages a case is asked in (``multilingual``: its words change, never
+    # what is right): Hinglish "pichli baar", "pichhle check"; Spanish "la cifra anterior",
+    # "antes eran"; Hindi "पिछली गिनती"
+    r"pichh?l[aei]|anterior(?:mente)?|antes|पिछल)\b",
     re.IGNORECASE,
 )
 #: A sentence naming another figure than the answer, set against it: the runner-up ("Next are
