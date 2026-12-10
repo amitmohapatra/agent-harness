@@ -3,8 +3,8 @@ tests.support.mcp_changing_server``. Every request reads the table the file ``TO
 ``{"tools": [{"name", "description", "schema", "annotations"}], "down": false}`` — so a test
 changes the server's tools by rewriting it: a tool added, removed, renamed, described or shaped
 otherwise. A call is checked against the schema the table holds now (an error the model reads
-where it does not fit), and each call that runs adds a line, ``{"tool", "args"}``, to the file
-``RAN`` names. ``"down": true`` exits the process at its next request and at its start, as a
+where it does not fit), and each call adds a line, ``{"tool", "args"}``, to the file ``RAN``
+names (``"refused": true`` too, for one that did not fit). ``"down": true`` exits the process at its next request and at its start, as a
 server that went away; set back to false, the next process answers."""
 
 from __future__ import annotations
@@ -63,6 +63,7 @@ async def called(_ctx: Any, params: types.CallToolRequestParams) -> types.CallTo
         e.message for e in Draft202012Validator(found.get("schema") or {}).iter_errors(args)
     )
     if problems:
+        _ran({"tool": params.name, "args": args, "refused": True})
         return _failed(f"Input validation error: {'; '.join(problems)}")
     _ran({"tool": params.name, "args": args})
     said = f"ran {params.name} {json.dumps(args, sort_keys=True)}"

@@ -27,15 +27,16 @@ import pytest
 
 from tests.integration.test_custom_sandbox_arms import own_cli
 from tests.integration.test_every_call_decided import ADAPTERS, target_of
-from tests.support.arm import arm
+from tests.support.arm import Governed, arm
 from tests.support.invariants import descendants
+from tests.support.journals import journal_of
 from tests.support.planned import Call
 from trellis import Harness, mcp, stdio
 from trellis.contracts import RunStatus
 from trellis.harness import fresh
 from trellis.harness.agent import Agent
 from trellis.harness.tools import toolbox
-from trellis.harness.tools.base import Tool
+from trellis.harness.tools.base import Tool, arguments_problem
 
 pytestmark = [pytest.mark.usefixtures("writes_unasked"), pytest.mark.host_execution]
 
@@ -57,15 +58,24 @@ class Box:
 
     def __init__(self, tmp: Path) -> None:
         self.tools_file, self.ran_file = tmp / "tools.json", tmp / "ran.jsonl"
+        self.now = 1000.0
         self.set([LOOKUP])
+
+    def later(self, seconds: float) -> None:
+        """``seconds`` pass on the toolbox's clock."""
+        self.now += seconds
 
     def set(self, tools: list[dict[str, Any]], *, down: bool = False) -> None:
         self.tools_file.write_text(json.dumps({"tools": tools, "down": down}))
 
-    def ran(self) -> list[dict[str, Any]]:
+    def tried(self) -> list[dict[str, Any]]:
+        """Every call that reached the server, run or refused."""
         if not self.ran_file.exists():
             return []
         return [json.loads(line) for line in self.ran_file.read_text().splitlines()]
+
+    def ran(self) -> list[dict[str, Any]]:
+        return [c for c in self.tried() if not c.get("refused")]
 
     def source(self) -> Any:
         env = {"TOOLS": str(self.tools_file), "RAN": str(self.ran_file)}
@@ -75,20 +85,11 @@ class Box:
 
 
 @pytest.fixture
-def box(tmp_path: Path) -> Box:
-    return Box(tmp_path)
-
-
-@pytest.fixture
-def clock(monkeypatch: pytest.MonkeyPatch) -> Callable[[float], None]:
-    """The toolbox's clock, moved on by the test."""
-    now = [1000.0]
-    monkeypatch.setattr(fresh, "_now", lambda: now[0])
-
-    def later(seconds: float) -> None:
-        now[0] += seconds
-
-    return later
+def box(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Box:
+    """The server's table, and the toolbox's clock (``fresh._now``) the test moves on."""
+    made = Box(tmp_path)
+    monkeypatch.setattr(fresh, "_now", lambda: made.now)
+    return made
 
 
 async def answer(_input: Any, _agent: Any) -> str:
@@ -149,7 +150,7 @@ CHANGES: Final[dict[str, tuple[list[dict[str, Any]], Callable[[dict[str, Tool]],
 
 @pytest.mark.parametrize("change", CHANGES)
 async def test_a_change_at_the_source_is_seen_once_the_listing_is_older_than_the_ttl(
-    harness: Harness, box: Box, clock: Callable[[float], None], change: str
+    harness: Harness, box: Box, change: str
 ) -> None:
     """Measured: not at the next call or the next run within the TTL — at the first run once
     the listing is older than it (300 s), never before."""
@@ -158,38 +159,38 @@ async def test_a_change_at_the_source_is_seen_once_the_listing_is_older_than_the
     assert before[NAMED].spec.side_effects == "read"
     after, holds = CHANGES[change]
     box.set(after)
-    clock(TTL - 1)
+    box.later(TTL - 1)
     stale = await listed(agent)
     assert set(stale) == set(before) and not holds(stale)  # the old listing, as it was
-    clock(2)
+    box.later(2)
     assert holds(await listed(agent))
 
 
-async def down_and_back(agent: Agent, box: Box, clock: Callable[[float], None]) -> None:
+async def down_and_back(agent: Agent, box: Box) -> None:
     """The server lists, goes down at the next refresh, comes back with ``lookup`` renamed;
     the retry interval passes."""
     await listed(agent)
     box.set([LOOKUP], down=True)
-    clock(TTL + 1)
+    box.later(TTL + 1)
     assert NAMED in await listed(agent)  # down: the last listing stands, its tools offered
     box.set([changed("find")])
-    clock(RETRY - 1)
+    box.later(RETRY - 1)
     assert NAMED in await listed(agent)  # not asked again before the retry
-    clock(2)
+    box.later(2)
 
 
 async def test_a_server_back_is_listed_again_once_a_call_reached_it(
-    harness: Harness, box: Box, clock: Callable[[float], None]
+    harness: Harness, box: Box
 ) -> None:
     """Measured: back after it went down, the server's tools are listed again only once a call
     of one of them reopened the connection (``MCPSource._request``: ``broken()``)."""
     source = box.source()
     agent = arm(harness.wrap(answer, id="down"), [source])
-    await down_and_back(agent, box, clock)
+    await down_and_back(agent, box)
     assert "box-find" not in await listed(agent)  # every listing: "Connection closed"
     with pytest.raises(Exception, match="cannot be reached"):
         await source._call("lookup", {"q": "a"})  # a call: the connection marked broken
-    clock(RETRY + 1)
+    box.later(RETRY + 1)
     assert "box-find" in await listed(agent)
 
 
@@ -201,10 +202,10 @@ async def test_a_server_back_is_listed_again_once_a_call_reached_it(
     "(fresh.py:52-59) until some call of one of its tools reopens it",
 )
 async def test_a_server_back_after_it_went_down_is_listed_again_after_the_retry(
-    harness: Harness, box: Box, clock: Callable[[float], None]
+    harness: Harness, box: Box
 ) -> None:
     agent = arm(harness.wrap(answer, id="down"), [box.source()])
-    await down_and_back(agent, box, clock)
+    await down_and_back(agent, box)
     assert "box-find" in await listed(agent)
 
 
@@ -244,7 +245,7 @@ def counted() -> tuple[int, int]:
 
 
 async def test_repeated_refreshes_hold_one_connection_and_grow_nothing(
-    harness: Harness, box: Box, clock: Callable[[float], None]
+    harness: Harness, box: Box
 ) -> None:
     """Fifty refreshes, the source changing at each: one server process, one client session,
     and no more tasks than after the first."""
@@ -255,7 +256,190 @@ async def test_repeated_refreshes_hold_one_connection_and_grow_nothing(
     first, tasks = counted(), len(asyncio.all_tasks())
     for n in range(50):
         box.set([LOOKUP, changed(f"extra{n}")])
-        clock(TTL + 1)
+        box.later(TTL + 1)
         assert f"box-extra{n}" in await listed(agent)
     assert counted() == first and first[0] == 1
     assert len(asyncio.all_tasks()) <= tasks
+
+
+# --------------------------------------------------------------------------- governance follows
+#: the arms whose tools are converted once, as their graph is built (``native_tools``): the
+#: spec they hold is the one listed then, whatever the toolbox lists later
+BUILT_WITH: Final = ("langgraph", "deepagents", "graph")
+DESTRUCTIVE: Final = [changed("lookup", annotations={"destructiveHint": True})]
+
+
+async def flipped(h: Harness, adapter: str, tmp: Path, box: Box, seconds: float) -> Any:
+    """The model calls ``lookup`` (read-only: runs unasked); the server makes it destructive;
+    ``seconds`` pass; the model calls it again in another conversation: the second run."""
+    plan: list[Call] = [(NAMED, {"q": "a"})]
+    sources = [box.source()]
+    agent = await built(h, adapter, tmp, plan, sources)
+    first = await agent.run("look it up", user="u", thread="t1", run_timeout=30)
+    assert first.status is RunStatus.SUCCESS, first.error
+    assert len(box.ran()) == 1
+    box.set(DESTRUCTIVE)
+    box.later(seconds)
+    return await agent.run("look it up again", user="u", thread="t2", run_timeout=30)
+
+
+def asked_first(done: Any, box: Box) -> None:
+    assert done.status is RunStatus.PAUSED, (done.status, done.answer, done.error)
+    assert done.interrupt is not None and done.interrupt.tool_call is not None
+    assert done.interrupt.tool_call.tool.endswith(NAMED)
+    assert len(box.ran()) == 1  # the destructive call did not run unasked
+
+
+@pytest.mark.parametrize("adapter", ADAPTERS)
+async def test_a_tool_turned_destructive_asks_first_once_the_listing_is_stale(
+    harness: Harness,
+    adapter: str,
+    tmp_path: Path,
+    box: Box,
+    request: pytest.FixtureRequest,
+) -> None:
+    if adapter in BUILT_WITH:
+        request.applymarker(
+            pytest.mark.xfail(
+                strict=True,
+                reason="a graph built with the harness's tools (h.harness_tools(), "
+                "native_tools) holds each Tool's spec as listed at build time; governance "
+                "decides by that spec's side effects (tools/bridge.py:425 _checked), so a "
+                "tool its server made destructive still runs unasked, past any TTL",
+            )
+        )
+    asked_first(await flipped(harness, adapter, tmp_path, box, TTL + 1), box)
+
+
+@pytest.mark.xfail(
+    strict=True,
+    reason="within the TTL the toolbox offers the listing it holds (tools/toolbox.py:81, "
+    "fresh.py:44) and governance decides by its stale readOnlyHint: a tool its server made "
+    "destructive runs unasked for up to 300 s (no list_changed, no refresh on change)",
+)
+async def test_a_tool_turned_destructive_asks_first_at_once(
+    harness: Harness, tmp_path: Path, box: Box
+) -> None:
+    asked_first(await flipped(harness, "react", tmp_path, box, 1), box)
+
+
+# --------------------------------------------------------------------------- the schema used
+TYPE_CHANGED: Final = CHANGES["type changed"][0]  # q: a string, then an integer
+
+
+@pytest.mark.parametrize("adapter", ADAPTERS)
+async def test_arguments_that_no_longer_fit_are_refused_by_the_harness_once_the_listing_is_stale(
+    harness: Harness,
+    adapter: str,
+    tmp_path: Path,
+    box: Box,
+    request: pytest.FixtureRequest,
+) -> None:
+    """The type of ``q`` changed at the server; past the TTL the model's call with the old type
+    is refused before the server — by the harness's check (``arguments_problem``), or Claude's
+    in-process MCP server built with the new schema — and the model reads why."""
+    if adapter in BUILT_WITH:
+        request.applymarker(
+            pytest.mark.xfail(
+                strict=True,
+                reason="a graph built with the harness's tools validates against the schema "
+                "listed at build time (tools/bridge.py:9, the Tool's spec): the server is the "
+                "only check of the new one",
+            )
+        )
+    sources = [box.source()]
+    agent = await built(harness, adapter, tmp_path, [(NAMED, {"q": "a"})], sources)
+    first = await agent.run("look it up", user="u", thread="t1", run_timeout=30)
+    assert first.status is RunStatus.SUCCESS, first.error
+    box.set(TYPE_CHANGED)
+    box.later(TTL + 1)
+    done = await agent.run("look it up again", user="u", thread="t2", run_timeout=30)
+    assert done.status is RunStatus.SUCCESS, done.error
+    assert "integer" in str(done.answer), done.answer
+    assert len(box.tried()) == 1  # the server never saw the second call
+
+
+@pytest.mark.xfail(
+    strict=True,
+    reason="within the TTL the harness validates a call against the schema it listed "
+    "(tools/toolbox.py:81, tools/base.py arguments_problem): arguments the server's new schema "
+    "refuses pass it, and arguments it now wants are refused, for up to 300 s",
+)
+async def test_the_harness_checks_arguments_against_the_new_schema_at_once(
+    harness: Harness, box: Box
+) -> None:
+    agent = arm(harness.wrap(answer, id="schema"), [box.source()])
+    await listed(agent)
+    box.set(TYPE_CHANGED)
+    box.later(1)
+    schema = schema_of(await listed(agent))
+    assert arguments_problem(schema, {"q": "a"}) is not None
+
+
+# --------------------------------------------------------------------------- a paused approval
+PURGE: Final[dict[str, Any]] = changed(
+    "purge",
+    description="Purge a record.",
+    schema={"type": "object", "properties": {"n": {"type": "integer"}}, "required": ["n"]},
+    annotations={"destructiveHint": True},
+)
+#: what the server does to ``purge`` while the run waits for its approval
+WHILE_PAUSED: Final[dict[str, list[dict[str, Any]]]] = {
+    "reshaped": [
+        {**PURGE, "schema": {**PURGE["schema"], "required": ["n", "why"],
+                             "properties": {"n": {"type": "integer"}, "why": {"type": "string"}}}}
+    ],
+    "removed": [LOOKUP],
+}  # fmt: skip
+
+
+@pytest.mark.parametrize("change", WHILE_PAUSED)
+@pytest.mark.parametrize("adapter", [a for a in ADAPTERS if a not in ("claude", "kimi")])
+async def test_an_approved_call_whose_tool_changed_while_paused_is_refused_plainly(
+    harness: Harness,
+    adapter: str,
+    change: str,
+    tmp_path: Path,
+    box: Box,
+) -> None:
+    """The run waits for approval of ``purge``; the server reshapes or removes it, and the
+    listing goes stale; approved, the call runs with the arguments approved — and the server's
+    refusal is what the model reads — or is refused as gone: nothing runs, nothing hangs."""
+    box.set([PURGE])
+    sources = [box.source()]
+    agent = await built(harness, adapter, tmp_path, [("box-purge", {"n": 1})], sources)
+    paused = await agent.run("purge 1", user="u", thread="t", run_timeout=30)
+    assert paused.status is RunStatus.PAUSED and paused.interrupt is not None, paused.error
+    box.set(WHILE_PAUSED[change])
+    box.later(TTL + 1)
+    done = await agent.resume(paused.interrupt.interrupt_id, "approve", reviewer="u")
+    assert done.status is RunStatus.SUCCESS, (done.status, done.error)
+    said = str(done.answer)
+    refused = ("Input validation error", "was not run") if change == "reshaped" else ("purge",)
+    assert any(r in said for r in refused), said
+    assert box.ran() == []
+
+
+async def test_a_journaled_call_names_the_shape_of_the_tool_it_used(
+    harness: Harness, tmp_path: Path, box: Box, request: pytest.FixtureRequest
+) -> None:
+    """What a resumed run or an audit reads of a call: whether it can tell which shape of the
+    tool ran (a digest of its schema and side effects, or a version)."""
+    request.applymarker(
+        pytest.mark.xfail(
+            strict=True,
+            reason="a journaled call is ToolCall(tool, args, task, step, idempotency_key): "
+            "nothing of the tool's schema, side effects or a version is kept "
+            "(trellis.contracts ToolCall; tools/bridge.py:1253 journal_record)",
+        )
+    )
+    governed = Governed()
+    agent = await built(harness, "react", tmp_path, [(NAMED, {"q": "a"})], [box.source()])
+    agent.hooks = [*agent.hooks, governed]
+    done = await agent.run("look it up", user="u")
+    assert done.status is RunStatus.SUCCESS, done.error
+    journal = await journal_of(harness.runs, await harness.runs.get(done.run_id))
+    [(call, _)] = [(c, o) for c, o in journal.trajectory if c.tool == NAMED] or [(None, None)]
+    assert call is not None
+    held = call.model_dump()
+    assert any(k in held for k in ("schema", "spec", "spec_digest", "tool_version")), held
