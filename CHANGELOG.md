@@ -37,6 +37,19 @@ own tools. `skills.claude(src)` is typed as the SDK's `SdkPluginConfig`, so it g
 `ClaudeAgentOptions(plugins=)` without a cast. The benchmark (`benchmark/cost`), the examples,
 the tests and every page give skills this way.
 
+### Fixed: an edit at Deep Agents' `interrupt_on` is asked once and runs as edited
+
+A reviewer's `edit` at LangChain's `HumanInTheLoopMiddleware` placed after `middleware()` —
+where Deep Agents puts its `interrupt_on` gate — was not the call the harness decided: the gate
+keeps the model's call in its message and puts the edit in its place only as the call runs,
+inside the harness's tool wrappers. Governance asked about the model's arguments a second time;
+then a harness tool ran with the model's arguments (the edit lost), and a graph's own tool ran
+with the edited ones that no hook had seen (a `Deny` of them bypassed). The harness now reads the
+gate's edit (`middleware.GATE_EDITS`, the graph's state) before it decides: one question, the
+edited call is the one governed, hooked, recorded and run, and a hook's `Deny` of it still wins.
+A gate before `middleware()` (`create_agent`) and a sub-agent's gate behave as before
+([langgraph.md](docs/frameworks/langgraph.md#approvals-and-pauses)).
+
 ### Fixed: `sandbox()` with no Docker daemon works in the run's own folder
 
 A `sandbox()` given no provider, where no Docker daemon answered, worked in this machine's

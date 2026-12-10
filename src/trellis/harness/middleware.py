@@ -563,6 +563,29 @@ class GovernTools(AgentMiddleware):
         return await governed_call(request, handler)
 
 
+#: Where LangChain's ``HumanInTheLoopMiddleware`` (Deep Agents' ``interrupt_on``) keeps a
+#: reviewer's edit of a call, in the graph's state, by the call's id: it leaves the model's
+#: call in the message and puts the edited one in its place as the call runs (its own
+#: ``wrap_tool_call``). A gate after the harness's middleware — Deep Agents places its
+#: ``interrupt_on`` after the middleware it is given — does that inside the harness's tool
+#: wrappers, so they read the edit here first (:func:`gate_edited`).
+GATE_EDITS: Final = "hitl_edited_tool_calls"
+
+
+def gate_edited(request: ToolCallRequest) -> ToolCallRequest:
+    """``request`` as a framework's own approval gate left its call: a reviewer's edit of its
+    arguments (:data:`GATE_EDITS`) in the model's call's place — what the gate runs, so what
+    governance decides, the hooks see and the harness runs, whatever order the gate and the
+    harness's middleware are in. An edit naming another tool is the gate's to resolve, as is
+    a call nobody edited: the request as it is."""
+    call = request.tool_call
+    state = request.state if isinstance(request.state, Mapping) else {}
+    edited = (state.get(GATE_EDITS) or {}).get(call.get("id"))
+    if not isinstance(edited, Mapping) or edited.get("name", call["name"]) != call["name"]:
+        return request
+    return request.override(tool_call={**call, "args": dict(edited.get("args") or {})})
+
+
 #: The call a governed run of a framework's own tool is executing (:func:`governed_call`): the
 #: layers under it (a tool node inside a ``GovernTools``) let it through, governed once.
 #: By the tool's name and the call's id: a call id is unique in one conversation only, and a
@@ -668,6 +691,7 @@ async def governed_call(
     (``bridge.same``). The message the call ends with is its tool's, as the library made it
     (:func:`_answered`)."""
     runtime = current()
+    request = gate_edited(request)  # the call as a gate inside this one will run it
     call = request.tool_call
     own = request.tool
     if runtime is None or own is None or _GOVERNING.get() == (call["name"], str(call["id"])):
@@ -1931,6 +1955,7 @@ class HarnessTools(AgentMiddleware):
         handler: Callable[[ToolCallRequest], Awaitable[ToolMessage | Command[Any]]],
     ) -> ToolMessage | Command[Any]:
         runtime = current()
+        request = gate_edited(request)  # the call as a gate inside this one would run it
         call = request.tool_call
         page = await _kept_read(runtime, request) if runtime is not None else None
         if page is not None:

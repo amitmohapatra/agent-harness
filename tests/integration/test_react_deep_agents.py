@@ -258,6 +258,27 @@ async def test_a_sub_agents_interrupt_on_is_its_own_gate_asked_once(harness: Har
     assert "wired 5" in str(model.seen[-1][-1].content)
 
 
+async def test_an_edit_at_a_sub_agents_gate_is_the_one_question_and_runs_as_edited(
+    harness: Harness,
+) -> None:
+    """The sub-agent's gate sits after the loop's guards ``ReAct`` gives it: a reviewer's edit
+    there is the call governance decides and the sub-agent runs — not asked about again."""
+    helper = ScriptedChatModel(turns=[("wire", {"amount": 5}), "wired"])
+    payer = {"name": "payer", "description": "Pays.", "model": helper, "tools": [wire]}
+    payer["interrupt_on"] = {"wire": True}
+    model = ScriptedChatModel(
+        turns=[("task", {"description": "pay", "subagent_type": "payer"}), "paid"]
+    )
+    agent = harness.wrap(ReAct("s", model, subagents=[payer]), id="pays")
+    paused = await agent.run("pay 5", user="u")
+    assert paused.interrupt is not None, paused.error
+    done = await agent.resume(
+        paused.interrupt.interrupt_id, "edit", answer={"amount": 3}, reviewer="r"
+    )
+    assert done.status is RunStatus.SUCCESS and done.answer == "paid", (done.error, done)
+    assert "wired 3" in str(helper.seen[-1][-1].content)  # what the edited call returned
+
+
 async def test_a_sub_agents_gate_keeps_its_decisions_description_and_condition(
     harness: Harness,
 ) -> None:

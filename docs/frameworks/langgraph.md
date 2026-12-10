@@ -218,7 +218,10 @@ inbox, answered the same way: `approve`, `reject` (with `answer="why"`, the reas
 reads), `edit` (the edited arguments), `answer`, `cancel`. The middleware's mapping is in
 [interrupts.md](../interrupts.md#framework-approvals-langchains-middleware-and-openai-agents-needs_approval).
 Gate a tool in one place: a tool the middleware covers is `side_effects="write"` or `"read"` in
-the harness, or each call is approved twice.
+the harness, or each call is approved twice. A reviewer's `edit` is the call that runs, and the one
+governance decides and the run's hooks see, whether a batched gate (the default, and Deep
+Agents' `interrupt_on`) is before `middleware()` or after it, as Deep Agents puts it: it is not
+asked about again, and a hook's `Deny` of the edited call still wins.
 
 **Which checkpointer.** A pause resumes in place only where the checkpointer still holds it:
 `InMemorySaver` holds it in the process that paused, and nowhere else. Resumed elsewhere — by a
