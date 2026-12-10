@@ -5,6 +5,15 @@ tested with are in [docs/versioning.md](docs/versioning.md).
 
 ## 0.7.0 — any provider: one route strategy, an auth strategy, a model's profile (unreleased)
 
+### Fixed: the run's own folder is never said to have no network
+
+A `sandbox()` that works in the run's own folder on this machine (`LocalFolders`: what it falls
+back to with no Docker daemon, or given) confines no network, yet the model was told "It has
+no network: nothing else can be installed" in the command tool's description (`sandbox_exec`,
+Deep Agents' `execute`) and a missing module's hint said it could not be installed. Both now
+say so only where the provider confines the network (`Sandbox.offline`); `hint()` takes
+`offline=`.
+
 ### Changed: the harness's readers are decided by the run's tool hooks
 
 `read_file` and `query_result` on a result the run keeps (every adapter: a graph's tool node,

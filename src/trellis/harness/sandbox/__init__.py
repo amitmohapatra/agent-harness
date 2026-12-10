@@ -355,7 +355,7 @@ class SandboxSource:
         except Exception as exc:
             log.warning("the sandbox's environment card was not read: %s", exc)
             return ""
-        return card_of(found, offline=self.spec.network == "none")
+        return card_of(found, offline=self.offline)
 
     def tools(self) -> SandboxTools:
         """The sandbox as three harness tools (:data:`EXEC`, :data:`READ`, :data:`WRITE`), a
@@ -375,6 +375,15 @@ class SandboxSource:
         from trellis.harness.sandbox.backend import SandboxBackend  # noqa: PLC0415 - Deep Agents
 
         return {"backend": SandboxBackend(self, call_timeout=self.call_timeout)}
+
+    @property
+    def offline(self) -> bool:
+        """Whether the model is told the sandbox has no network: its spec says none, and its
+        provider confines it — the run's own folder on this machine (``local.LocalFolders``,
+        what a ``sandbox()`` given no provider falls back to) confines nothing."""
+        from trellis.harness.sandbox.local import LocalFolders  # noqa: PLC0415 - it imports us
+
+        return self.spec.network == "none" and not isinstance(self.provider_for(), LocalFolders)
 
     def provider_for(self) -> SandboxProvider:
         """The provider given, else :func:`default_provider`'s: the tenant's shared container
@@ -493,7 +502,7 @@ class SandboxSource:
         await self.with_skills(runtime, box, command)
         await self.seen(runtime, box)
         result = await audited(box, command, timeout=runtime.remaining())
-        why = hint(result.exit_code, result.stderr, self.spec, result.limit)
+        why = hint(result.exit_code, result.stderr, self.spec, result.limit, offline=self.offline)
         kept = await self.outputs_said(runtime, box, command)
         told = {"hint": why, OUTPUTS: kept}
         return result.model_dump() | {k: v for k, v in told.items() if v is not None}

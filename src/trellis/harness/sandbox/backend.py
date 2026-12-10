@@ -110,7 +110,10 @@ class SandboxBackend(BaseSandbox):
         await self.source.with_skills(runtime, box, command)  # and the skills it read
         bounds = [s for s in (timeout, self.call_timeout, runtime.remaining()) if s is not None]
         result = await audited(box, command, timeout=min(bounds))
-        why = hint(result.exit_code, result.stderr, self.source.spec, result.limit)
+        source = self.source
+        why = hint(
+            result.exit_code, result.stderr, source.spec, result.limit, offline=source.offline
+        )
         output = "\n".join(part for part in (result.stdout, result.stderr, why) if part)
         return ExecuteResponse(output=output, exit_code=result.exit_code)
 
