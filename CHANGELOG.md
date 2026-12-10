@@ -37,6 +37,17 @@ own tools. `skills.claude(src)` is typed as the SDK's `SdkPluginConfig`, so it g
 `ClaudeAgentOptions(plugins=)` without a cast. The benchmark (`benchmark/cost`), the examples,
 the tests and every page give skills this way.
 
+### Changed: Deep Agents' state tools are decided by the run's `before_tool` hooks
+
+Deep Agents' tools that only change the graph's state (`write_todos`, and `ls`, `read_file`,
+`write_file`, `edit_file`, `delete`, `glob`, `grep` on its state backend) ran without the run's
+`before_tool` hooks: a hook's `Deny`, `Rewrite` or `Ask` did not reach them. Each call is now
+decided by the hooks first, as every call is (`bridge.hooked_only`): a denied call is not run
+and the model reads why, a rewritten one runs as rewritten, an `Ask` pauses for a person.
+Governance's risk still lets them through (never asked or announced for the run's own state),
+and allowed, they run, are recorded and say what they did as before, not journaled (the
+graph's checkpoint keeps them) ([deepagents.md](docs/frameworks/deepagents.md)).
+
 ### Changed: a framework's pause its in-memory checkpointer lost fails with `PauseNotHeld`
 
 A graph's own pause — its `interrupt()`, LangChain's approval middleware, Deep Agents'

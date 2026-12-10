@@ -454,7 +454,9 @@ Each call is then decided as a harness tool's is — the catalog's risk, else th
 one (`tool.metadata["side_effects"]`, or MCP-style `annotations`), else none (it asks) —
 asked when governance asks, journaled (a resume does not run it again), timed and traced. The
 graph's state tools (`write_todos`, Deep Agents' file tools on its default
-`StateBackend`) are let through: they change only the run's own state. Deep Agents' file tools
+`StateBackend`) change only the run's own state: the catalog's risk lets them through, the
+run's `before_tool` hooks decide them as every call (a `Deny` is not run, a `Rewrite` runs as
+rewritten, an `Ask` asks a person), and they are not journaled. Deep Agents' file tools
 on a backend outside the state (a disk, a store, a sandbox) are governed as any tool: a write
 asks, a read runs.
 Claude Code's built-ins go through the CLI's `PreToolUse` hook, where the harness decides them

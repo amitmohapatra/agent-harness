@@ -1530,10 +1530,21 @@ async def _scratch_call(
     request: ToolCallRequest,
     handler: Callable[[ToolCallRequest], Awaitable[ToolMessage | Command[Any]]],
 ) -> ToolMessage | Command[Any]:
-    """A state tool's call: run its own way (traced: :func:`_scratch_traced`), recorded
+    """A state tool's call: decided first by the run's ``before_tool`` hooks, as every call
+    is (``bridge.hooked_only``: denied, it does not run and the model reads why; rewritten, it
+    runs as rewritten; a hook's ``Ask``, a person decides) — governance's risk leaves the
+    run's own state to it —, then run its own way (traced: :func:`_scratch_traced`), recorded
     (:func:`_scratch_recorded`), and what it says (:func:`_scratch_said`)."""
     call = request.tool_call
     started = time.time()
+    allowed = await bridge.hooked_only(spec_of(own), dict(call["args"]), call_id=str(call["id"]))
+    if isinstance(allowed, ToolOutcome):  # a hook denied it, or a person rejected it: not run
+        refused = _message(allowed, request)
+        await _scratch_recorded(runtime, call, refused, started)
+        return refused
+    if allowed.args != call["args"]:  # a hook's arguments
+        request = request.override(tool_call={**call, "args": allowed.args})
+        call = request.tool_call
     token = _GOVERNING.set((call["name"], str(call["id"])))  # a node within: let through
     try:
         traced = await _scratch_traced(runtime, own, request, handler)

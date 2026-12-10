@@ -322,6 +322,29 @@ async def permitted(
     return await asked(spec, args, framework, call_id=call_id, kept=kept)
 
 
+async def hooked_only(
+    spec: ToolSpec, args: dict[str, Any], *, call_id: str | None = None
+) -> ToolCall | ToolOutcome:
+    """A call that changes only its run's own state (a graph's state tools: Deep Agents'
+    ``write_todos`` and its files in the graph's state), which governance's risk leaves to its
+    framework, decided by the run's ``before_tool`` hooks alone, as every call is: the call to
+    let through (its arguments a hook's ``Rewrite``), the outcome of one a hook denied, or —
+    a hook's ``Ask`` — asked of a person (rejected: its outcome). Not run, journaled or
+    recorded here; a pause propagates."""
+    runtime = current()
+    assert runtime is not None  # a framework's call, inside the run it works for
+    key = call_key(spec.name, args)
+    call = ToolCall(tool=spec.name, args=args, task=runtime.task, idempotency_key=key)
+    with runtime.replay.calling(key, ident=call_id):
+        call, verdict = await _hooked(runtime, call, key)
+        if isinstance(verdict, Deny):
+            return denied(call, verdict)
+        if verdict is None:
+            return call
+        _, call, rejected = await _decided(runtime, spec, call, verdict)
+    return call if rejected is None else rejected
+
+
 async def asked(
     spec: ToolSpec,
     args: dict[str, Any],
