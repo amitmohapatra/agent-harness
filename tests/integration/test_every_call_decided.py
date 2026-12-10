@@ -1,0 +1,206 @@
+"""Every tool call of a run is decided by the harness and says so in the run's record: on each
+adapter, a call of each source — a harness tool, a framework's own tool, an MCP server's tool —
+has a decision entry on the run's stream (governance's ``decision``, or its ``tool_notice`` of a
+write it let run announced) naming the call's tool. Writes here run announced
+(``writes_unasked``), so each call's entry is the notice governance gives it; a call with none
+was not decided by the harness, or not recorded as decided."""
+
+from __future__ import annotations
+
+import json
+import sys
+from pathlib import Path
+from typing import Any, Final
+
+import pytest
+from agents import Agent as OpenAIAgent
+from agents import function_tool
+from claude_agent_sdk import ClaudeAgentOptions, SandboxSettings
+from deepagents import create_deep_agent
+from deepagents.backends import StateBackend
+from langchain.agents import create_agent
+from langchain_core.tools import tool as lc_tool
+
+from tests.support.adapters import CLI
+from tests.support.arm import arm, declaring, native_tools
+from tests.support.planned import Call, PlannedChat, PlannedChatModel, PlannedModel
+from trellis import Harness, ReAct, mcp, stdio, tool
+from trellis.contracts import RunEventType, RunStatus
+from trellis.harness.adapters.acp import KIMI, ACPAgent
+from trellis.harness.events import DECISION, NOTICE
+
+pytestmark = [pytest.mark.usefixtures("writes_unasked"), pytest.mark.host_execution]
+
+SUPPORT: Final = Path(__file__).resolve().parents[1] / "support"
+SERVER: Final = SUPPORT / "mcp_risks_server.py"
+ACP_AGENT: Final = str(SUPPORT / "fake_acp_agent.py")
+ADAPTERS: Final = (
+    "react",
+    "react-deep",
+    "langgraph",
+    "graph",
+    "deepagents",
+    "openai",
+    "claude",
+    "kimi",
+)
+#: the MCP server's ``note`` (not destructive: a write), as the harness names it
+MCP_NOTE: Final = "ledger-note"
+
+
+@tool(side_effects="write")
+def jot(text: str) -> str:
+    """Jot a line down.
+
+    Args:
+        text: The line.
+    """
+    return f"jotted {text}"
+
+
+@lc_tool
+def stamp(text: str) -> str:
+    """Stamp a line.
+
+    Args:
+        text: The line.
+    """
+    return f"stamped {text}"
+
+
+stamp.metadata = {"side_effects": "write"}
+
+
+@function_tool
+def seal(text: str) -> str:
+    """Seal a line.
+
+    Args:
+        text: The line.
+    """
+    return f"sealed {text}"
+
+
+async def by_hand(h: Harness, sources: list[Any], plan: list[Call]) -> Any:
+    """A graph built by hand: a model node binding its tools (the sources' and ``stamp``), a
+    ``ToolNode``, the loop between them — no ``create_agent``, no middleware."""
+    from langgraph.graph import START, MessagesState, StateGraph
+    from langgraph.prebuilt import ToolNode, tools_condition
+
+    given = [*await native_tools(h, *sources, framework="langgraph"), stamp]
+    bound = PlannedChatModel(plan=plan).bind_tools(given)
+
+    async def think(state: MessagesState) -> dict[str, Any]:
+        return {"messages": [await bound.ainvoke(state["messages"])]}
+
+    graph = StateGraph(MessagesState)
+    graph.add_node("model", think)
+    graph.add_node("tools", ToolNode(given))
+    graph.add_edge(START, "model")
+    graph.add_conditional_edges("model", tools_condition)
+    graph.add_edge("tools", "model")
+    return graph.compile()
+
+
+def ledger(tmp: Path) -> Any:
+    return mcp(stdio(sys.executable, str(SERVER), env={"RAN": str(tmp / "ran")}), name="ledger")
+
+
+#: each adapter's own tool, the call that makes it, and (for a CLI) its script step
+OWN: Final[dict[str, Call]] = {
+    "react": ("stamp", {"text": "a"}),
+    "react-deep": ("stamp", {"text": "a"}),
+    "langgraph": ("stamp", {"text": "a"}),
+    "graph": ("stamp", {"text": "a"}),
+    "deepagents": ("stamp", {"text": "a"}),
+    "openai": ("seal", {"text": "a"}),
+    "claude": ("Write", {"file_path": "note.txt", "content": "a"}),
+    "kimi": ("Write", {"path": "note.txt", "content": "a"}),
+}
+
+
+async def built(h: Harness, adapter: str, tmp: Path, plan: list[Call]) -> Any:
+    """The agent of ``adapter`` with a harness tool, the MCP server's tools and its own tool,
+    its model making ``plan``'s calls in order."""
+    sources = [jot, ledger(tmp)]
+    return arm(h.wrap(await target_of(h, adapter, tmp, plan, sources), id="w"), sources)
+
+
+async def target_of(
+    h: Harness, adapter: str, tmp: Path, plan: list[Call], sources: list[Any]
+) -> Any:
+    if adapter in ("react", "react-deep"):
+        backend = StateBackend() if adapter == "react-deep" else None
+        return ReAct("You work.", PlannedChat(plan), tools=[stamp], backend=backend)
+    if adapter == "graph":
+        return await by_hand(h, sources, plan)
+    if adapter in ("langgraph", "deepagents"):
+        given = [*await native_tools(h, *sources, framework=adapter), stamp]
+        model = PlannedChatModel(plan=plan)
+        if adapter == "deepagents":
+            return create_deep_agent(model=model, tools=given)
+        return create_agent(model, tools=given)
+    if adapter == "openai":
+        return OpenAIAgent(
+            name="w", instructions="You work.", model=PlannedModel(plan), tools=[seal]
+        )
+    return cli(h, adapter, tmp, plan, sources)
+
+
+def cli(h: Harness, adapter: str, tmp: Path, plan: list[Call], sources: list[Any]) -> Any:
+    """Claude Code's or Kimi Code's scripted stand-in, its own tool one of its built-ins."""
+    work = tmp / "work"
+    work.mkdir(exist_ok=True)
+    steps = [
+        {"builtin": name, "args": args, "ask": True}
+        if name == "Write"
+        else {"tool": name, "args": args}
+        for name, args in plan
+    ] + [{"text": "Done."}]
+    if adapter == "claude":
+        env = {
+            "FAKE_CLAUDE_SCRIPT": json.dumps(steps),
+            "FAKE_CLAUDE_RECORD": str(tmp / "cli.json"),
+            "FAKE_CLAUDE_SESSIONS": str(tmp),
+            "FAKE_CLAUDE_BUILTINS": str(tmp / "builtins.jsonl"),
+        }
+        sandboxed = SandboxSettings(enabled=True, allowUnsandboxedCommands=False)
+        return ClaudeAgentOptions(cli_path=CLI, cwd=str(work), env=env, sandbox=sandboxed)
+    env = {
+        "FAKE_ACP_SCRIPT": json.dumps(steps),
+        "FAKE_ACP_RECORD": str(tmp / "record.json"),
+        "KIMI_CODE_HOME": str(tmp / "home"),
+    }
+    return ACPAgent(command=(sys.executable, ACP_AGENT), env=env, cwd=str(work), profile=KIMI)
+
+
+def undecided(events: list[Any]) -> list[str]:
+    """The calls on the run's stream with no decision entry naming their tool, in order."""
+    started = [e.data.get("tool") for e in events if e.type is RunEventType.TOOL_CALL_START]
+    decided = [
+        e.data.get("tool")
+        for e in events
+        if e.type is RunEventType.CUSTOM and e.data.get("name") in (DECISION, NOTICE)
+    ]
+    missing: list[str] = []
+    for name in started:
+        if name in decided:
+            decided.remove(name)  # one entry, one call
+        else:
+            missing.append(str(name))
+    return missing
+
+
+@pytest.mark.parametrize("adapter", ADAPTERS)
+async def test_every_call_of_every_source_has_a_decision_entry(
+    harness: Harness, adapter: str, tmp_path: Path
+) -> None:
+    declaring(harness, stamp="write", seal="write", Write="write")
+    plan: list[Call] = [("jot", {"text": "a"}), (MCP_NOTE, {"n": 1}), OWN[adapter]]
+    agent = await built(harness, adapter, tmp_path, plan)
+    events = [e async for e in agent.stream("note a", user="u", thread="t")]
+    ended = events[-1].data
+    assert ended.get("status", RunStatus.SUCCESS.value) == RunStatus.SUCCESS.value, ended
+    started = [e.data.get("tool") for e in events if e.type is RunEventType.TOOL_CALL_START]
+    assert len(started) >= 3, started  # each source's call made
+    assert undecided(events) == []
