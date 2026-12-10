@@ -185,3 +185,16 @@ async def test_the_skills_suite_runs_it_its_skill_loaded_by_the_sdks_own_capabil
         await cx.scripted_detached()
     assert row["passed"], row["problems"]
     assert row["read"] == [[["supplier-scorecard", None]]]
+
+
+def test_a_deliverables_case_in_the_run_folder_takes_the_unix_local_client_live_too(
+    local: None,
+) -> None:
+    """``Case.shell`` ``local`` (the deliverables' "no sandbox") is the SDK's Unix-local client
+    on a live run as well; with no case shell a live run on it is still refused."""
+    from agents.sandbox.sandboxes.unix_local import UnixLocalSandboxClient
+
+    client, options = cx.sandbox_client(scripted=False, shell="local")
+    assert isinstance(client, UnixLocalSandboxClient) and options is None
+    with pytest.raises(SystemExit, match="for a scripted run only"):
+        cx.sandbox_client(scripted=False)

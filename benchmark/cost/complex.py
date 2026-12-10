@@ -75,7 +75,7 @@ from typing import Any, Final
 from bifrost_sdk import RETRYABLE
 from langchain_core.messages import convert_to_openai_messages
 
-from benchmark.cost import approvals, prices, stats, variants
+from benchmark.cost import approvals, deliverables, prices, stats, variants
 from benchmark.cost import retail as r
 from benchmark.cost import run as runner
 from trellis import Harness, Hooks, current
@@ -146,6 +146,8 @@ CATEGORIES: Final = (
     "layers",
     # a table a user's skill prescribes, after a long workflow (``benchmark.cost.tables``)
     "skill_tables",
+    # files an arm's own shell makes, as its user gets them (``benchmark.cost.deliverables``)
+    "deliverables",
 )
 ADVERSARIAL: Final = "adversarial"
 #: With memory on, ``--adapter deepagents`` and ``langgraph`` are built with no checkpointer of
@@ -236,7 +238,10 @@ class Probe:
       and at least ``limit`` lines; ``coding``: checked only where the run has code
       (``variants.codes``: the harness's default), which the file needs — a chart, a script;
     * ``asks`` — the turn's run paused for a person's approval (``Turn.approve``);
-    * ``restarts`` — its worker died mid-run and another finished the run (``Turn.restart``).
+    * ``restarts`` — its worker died mid-run and another finished the run (``Turn.restart``);
+    * ``delivered`` — the file ``pattern`` the run's command wrote reached its user as a UI
+      gets it (``deliverables.delivered``): listed by its AG-UI ``file`` event, fetched at its
+      url with the bytes written, well formed, refused to another user.
 
     ``when``: the history it holds for (``memory``: what only the memory service can give,
     such as another chat's turns); unset, every one. ``own`` (``has`` / ``lacks``): only what
@@ -353,6 +358,9 @@ class Case:
     #: the user's own skills the agent is given for this case, in place of the run's:
     #: ``(name, what it is for, its SKILL.md body)`` each (``tables.skills_of``)
     skills: tuple[tuple[str, str, str], ...] = ()
+    #: the shell its runs' commands run in, for real, the scripted model's too
+    #: (``deliverables.install``): ``docker`` or ``local``; unset, the variant's
+    shell: str = ""
 
     def script(self, *, coding: bool = False) -> list[Any]:
         """What the scripted model answers, call by call: each turn's gold rounds, then its
@@ -2832,6 +2840,7 @@ def cases() -> tuple[Case, ...]:
     from benchmark.cost import native
 
     out.extend(native.cases())
+    out.extend(deliverables.cases())
     from benchmark.cost import tables
 
     out.extend(tables.cases())
@@ -3995,6 +4004,7 @@ def checked(
     answer: str = "",
     adapter: str = "",
     native: Collection[str] = (),
+    delivered: Mapping[str, Any] | None = None,
 ) -> list[dict[str, Any]]:
     """A turn's harness checks: how its run ended (``Turn.ends``) and each :class:`Probe` on
     what was sent — each ``{"check", "ok", "why", "found"}``. ``happened``: what the turn's
@@ -4030,6 +4040,12 @@ def checked(
         if p.kind == "fits" and adapter and adapter not in WINDOW_KEPT:
             continue  # not checked: the window is its framework's, the harness keeps none
         found: Any = None
+        if p.kind == "delivered":
+            from benchmark.cost.deliverables import delivered as delivered_file
+
+            ok, found = delivered_file(delivered, p.pattern)
+            out.append({"check": p.kind, "ok": ok, "why": p.why, "found": found})
+            continue
         if p.kind == "file":
             ok, found = kept_file(p, files or {})
             out.append({"check": p.kind, "ok": ok, "why": p.why, "found": found})
@@ -4233,6 +4249,8 @@ class Trace(Hooks):
         #: every warning each run (by id) gave on its stream (memory_unavailable,
         #: memory_partial, the figure check's, ...), each attempt's
         self.warnings: dict[str, list[dict[str, Any]]] = {}
+        #: each run's AG-UI ``file`` events, as a UI's stream gives them
+        self.listed = deliverables.Listed()
         #: the runs (by id) whose last reply its framework said reached the output limit
         #: (``Runtime.cut_off``: Claude Code's result, Kimi's turn, a LangChain reply with nothing)
         self.cut: dict[str, bool] = {}
@@ -4266,6 +4284,7 @@ class Trace(Hooks):
             # a watcher (``listen``), not the run's log: a log sink is closed at every
             # attempt's end, and a warning reaches the watchers as it does a front end
             events.listen(_Warnings(self.warnings.setdefault(run.run_id, [])))
+            events.listen(self.listed.watch(run.run_id))
 
     async def kept(self, run_id: str | None) -> dict[str, bytes]:
         """The files the run kept for its user (``query_result``'s ``save_as``, a sandbox's
@@ -4833,6 +4852,7 @@ def target_of(
     system: str = r.SYSTEM,
     stand_in: bool = False,
     build: Callable[[str, dict[str, Any]], dict[str, Any]] | None = None,
+    shell: str = "",
 ) -> tuple[Any, dict[str, Any]]:
     """The agent under test, built as each framework's team builds it, with the retail tools
     declared for the harness to run (``TOOLS_ATTRIBUTE``): ``react`` — ``ReAct`` as built;
@@ -4862,7 +4882,8 @@ def target_of(
     (the retail suite's unless another benchmark gives its own: ``benchmark.locomo``).
     ``stand_in``: a ``claude`` target on the scripted model is built only for a caller that puts
     a scripted Claude CLI in the real one's place (:func:`adapted`); otherwise it is refused.
-    ``build``: a case's change to what the agent is built with (``Case.build``)."""
+    ``build``: a case's change to what the agent is built with (``Case.build``). ``shell``: the
+    case's own shell (``Case.shell``), which the ``SandboxAgent``'s client follows."""
     from trellis import skills as sk
 
     def built(kw: dict[str, Any]) -> dict[str, Any]:
@@ -5011,7 +5032,7 @@ def target_of(
         given: dict[str, Any] = {"max_turns": max_steps}
         if variant == SANDBOX_AGENT:
             agent, given["run_config"] = sandbox_agent(
-                served, system, reply_limit(model), skills, scripted=scripted
+                served, system, reply_limit(model), skills, scripted=scripted, shell=shell
             )
         else:
             agent = Agent(**built({
@@ -5045,7 +5066,7 @@ def target_of(
 
 
 def sandbox_agent(
-    served: Any, system: str, limit: int | None, skills: Any, *, scripted: bool
+    served: Any, system: str, limit: int | None, skills: Any, *, scripted: bool, shell: str = ""
 ) -> tuple[Any, Any]:
     """The OpenAI arm's :data:`SANDBOX_AGENT` variant: a ``SandboxAgent`` with the SDK's default
     capabilities (``Filesystem``, ``Shell``, ``Compaction``) that run on the Chat Completions
@@ -5053,7 +5074,7 @@ def sandbox_agent(
     Responses API): :data:`RESPONSES_ONLY` are left out, so the shell is its tool and files are
     written with it; and, where the run has skills, the SDK's own ``Skills`` capability
     (``skills.openai(src)``, as docs/skills.md prescribes); with the ``RunConfig`` its sandbox
-    is made with (:func:`sandbox_client`)."""
+    is made with (:func:`sandbox_client`; ``shell``: a case's own, ``Case.shell``)."""
     from agents import ModelSettings, RunConfig
     from agents.sandbox import SandboxAgent, SandboxRunConfig
     from agents.sandbox.capabilities import Capabilities
@@ -5068,21 +5089,24 @@ def sandbox_agent(
         name="complex", instructions=system, model=served,
         model_settings=ModelSettings(max_tokens=limit), capabilities=capabilities,
     )  # fmt: skip
-    client, options = sandbox_client(scripted=scripted)
+    client, options = sandbox_client(scripted=scripted, shell=shell)
     return agent, RunConfig(sandbox=SandboxRunConfig(client=client, options=options))
 
 
-def sandbox_client(*, scripted: bool) -> tuple[Any, Any]:
+def sandbox_client(*, scripted: bool, shell: str = "") -> tuple[Any, Any]:
     """The ``SandboxAgent``'s client and its options: the SDK's Docker client on the local
     daemon (``docker.from_env()``) on :data:`SANDBOX_IMAGE`, the paid round's; ``SANDBOX_CLIENT_ENV=unix-local`` the SDK's
     ``UnixLocalSandboxClient`` instead (no isolation: this machine), which a scripted run may
     take where no Docker daemon runs. A live run on the unisolated client is refused: what it
-    measures is the Docker one's."""
+    measures is the Docker one's — unless the case's own ``shell`` is ``local`` (the
+    deliverables' "no sandbox"), which takes it; ``docker``, the Docker one."""
     import os
 
-    chosen = os.environ.get(SANDBOX_CLIENT_ENV) or "docker"
+    chosen = {"local": "unix-local", "docker": "docker"}.get(shell) or (
+        os.environ.get(SANDBOX_CLIENT_ENV) or "docker"
+    )
     if chosen == "unix-local":
-        if not scripted:
+        if not scripted and shell != "local":
             raise SystemExit(f"{SANDBOX_CLIENT_ENV}=unix-local is for a scripted run only")
         from agents.sandbox.sandboxes.unix_local import UnixLocalSandboxClient
 
@@ -5414,7 +5438,10 @@ async def run_case(
     scripted = not isinstance(model, str)
     if case.coding and not coding:
         return found | {"not_applicable": "needs code to run: a variant with code"}, []
-    if coding:
+    if case.shell:  # its commands run for real, the scripted model's too
+        deliverables.install(case.shell)
+    elif coding:
+        deliverables.install("")  # the harness's own, not an earlier deliverables case's
         variants.give_code(model)  # the scripted model's shell is a fake: no command is run
     if case.scripted and not scripted:
         return found | {
@@ -5430,7 +5457,7 @@ async def run_case(
     target, options = target_of(
         model, history, case.window or window, max_steps, adapter=kind, wire=wire,
         tools=(*base_tools, *case.tools), bound=bound, variant=variant, skills=skills,
-        system=system, stand_in=adapt is not None, build=case.build,
+        system=system, stand_in=adapt is not None, build=case.build, shell=case.shell,
     )  # fmt: skip
     target = adapted(target, adapt, model, kind)
 
@@ -5439,7 +5466,7 @@ async def run_case(
         again, _ = target_of(
             model, history, case.window or window, max_steps, adapter=kind, wire=wire,
             tools=(*base_tools, *case.tools), bound=bound, variant=variant, skills=skills,
-            system=system, stand_in=adapt is not None, build=case.build,
+            system=system, stand_in=adapt is not None, build=case.build, shell=case.shell,
         )  # fmt: skip
         return adapted(again, adapt, model, kind)
 
@@ -5460,6 +5487,7 @@ async def run_case(
     records: list[dict[str, Any]] = []
     requests: list[dict[str, Any]] = []
     stopped = None
+    ui = deliverables.UI(agent) if case.shell else None
 
     def user_of(t: Turn) -> str:
         """The turn's user, kept to this run and this case: a case's chats share what it
@@ -5699,6 +5727,12 @@ async def run_case(
                 if len(together) == 1 or c.get("run") == run_id
             ]
             kept = await trace.kept(run_id)
+            # the files the run's command made, as a UI gets them (its ``file`` events, urls)
+            delivered = (
+                await ui.checked(user_of(turn), trace.listed.by_run.get(run_id or "", []))
+                if ui is not None and turn.calls
+                else None
+            )
             row: dict[str, Any] = {
                 "turn": i + n,
                 "thread": turn.thread,
@@ -5730,6 +5764,7 @@ async def run_case(
                 "native": sorted(trace.used.get(run_id or "", set()) - {c["tool"] for c in calls}),
                 # the files the run kept for its user, each with its size
                 "files": {name: len(data) for name, data in kept.items()},
+                **({"delivered": delivered} if delivered is not None else {}),
                 "input_tokens": captured.input_tokens if n == 0 else 0,
                 "output_tokens": captured.output_tokens if n == 0 else 0,
                 "cached_tokens": captured.cached_tokens if n == 0 else 0,
@@ -5758,6 +5793,7 @@ async def run_case(
                     answer=answer,
                     adapter=kind,
                     native=trace.used.get(run_id or "", set()),
+                    delivered=delivered,
                 ),
             }
             if turn.uses:  # the feature's use, apart from the score and the checks

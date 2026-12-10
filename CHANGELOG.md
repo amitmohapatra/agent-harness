@@ -322,6 +322,14 @@ its own `Skills` where a case has skills. A missing Docker daemon is refused, no
 `TRELLIS_BENCH_SANDBOX_CLIENT=unix-local` runs it free under `--scripted`. The skills suite runs
 it too (`--variant sandbox-agent`).
 
+### Added: the `deliverables` category: files an arm's own shell makes, as its user gets them
+
+`--cases deliverables` has each arm's own shell write a csv, an xlsx, a pdf and a png chart to
+`outputs/`, in the harness's Docker sandbox and in the run's own folder, and checks each file
+through the AG-UI layer a UI reads: its `file` event, a fetch of its url as the run's user (the
+bytes written, well formed) and as another user (404). The scripted model runs the command for
+real, so the category is free with `--scripted`.
+
 ### Changed: the owner's scoring rules for the paid round
 
 Each its own commit, so any one can be dropped:

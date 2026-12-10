@@ -691,6 +691,21 @@ check failed one way only, is a difference. `--scripted` replays the gold calls 
 it cannot write the code a sandbox runs, so with code the files are checked on a real model
 only (unverified under `--scripted`).
 
+The `deliverables` category (`benchmark.cost.deliverables`) is the exception: its command is
+given, so the scripted model runs it for real. Each arm's own shell (`execute`, `sandbox_exec`,
+the CLIs' `Bash`, the `SandboxAgent`'s `exec_command`) writes `sales.csv`, `sales.xlsx`,
+`report.pdf` and `chart.png` to `outputs/`, with matplotlib, openpyxl and reportlab where its
+interpreter has them, else the standard library (all that `python:3.12-slim` has), and a
+manifest of each file's size and SHA-256. Each case runs in one shell: `docker` (the harness's
+Docker sandbox; the `SandboxAgent`'s Docker client) or `local` (the run's own folder; its
+Unix-local client). The CLIs' `Bash` runs `local` only: the arms are built without their own
+sandboxed mode, which the `docker` case gives as its reason. A `delivered` check takes each
+file as a UI does: the run's AG-UI `file` event (name, size, content type, url) and a fetch of
+that url (`/runs/{id}/files/{name}`) as the run's user, with the manifest's bytes and the
+expected cells, page and image size, and refused (404) to another user. The chat's next run
+is told where the chart is kept (`/files/<run>/chart.png`), and a second chat of the same
+user makes its own files without touching the first's.
+
 ### A round read back: rescore and report
 
 Each turn's row keeps every input its score read besides its requests: what its conversation
