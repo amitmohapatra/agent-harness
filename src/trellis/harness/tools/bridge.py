@@ -271,6 +271,15 @@ def same(
     return outcome
 
 
+def _framework_call(spec: ToolSpec, args: dict[str, Any]) -> tuple[Runtime, str, ToolCall]:
+    """The run a framework's call is made in (it asks inside the run it works for), the
+    call's key, and the call."""
+    runtime = current()
+    assert runtime is not None
+    key = call_key(spec.name, args)
+    return runtime, key, ToolCall(tool=spec.name, args=args, task=runtime.task, idempotency_key=key)
+
+
 async def permitted(
     spec: ToolSpec,
     args: dict[str, Any],
@@ -294,10 +303,7 @@ async def permitted(
     this session", Claude Code's "don't ask again"), so the person picks as for a call the
     harness runs — once, for this conversation, always (with a memory service), deny — and one
     allowed for the conversation is (:func:`remembered`)."""
-    runtime = current()
-    assert runtime is not None  # a framework asks inside the run it works for
-    key = call_key(spec.name, args)
-    call = ToolCall(tool=spec.name, args=args, task=runtime.task, idempotency_key=key)
+    runtime, key, call = _framework_call(spec, args)
     with runtime.replay.calling(key, ident=call_id):
         replayed, output = runtime.replay.call(key)  # it ran for the run (:func:`observed`)
         if replayed:
@@ -331,10 +337,7 @@ async def hooked_only(
     let through (its arguments a hook's ``Rewrite``), the outcome of one a hook denied, or —
     a hook's ``Ask`` — asked of a person (rejected: its outcome). Not run, journaled or
     recorded here; a pause propagates."""
-    runtime = current()
-    assert runtime is not None  # a framework's call, inside the run it works for
-    key = call_key(spec.name, args)
-    call = ToolCall(tool=spec.name, args=args, task=runtime.task, idempotency_key=key)
+    runtime, key, call = _framework_call(spec, args)
     with runtime.replay.calling(key, ident=call_id):
         call, verdict = await _hooked(runtime, call, key)
         if isinstance(verdict, Deny):
@@ -364,10 +367,7 @@ async def asked(
     unless the question is ``always`` a person's (a plan to approve). The person reads why in
     the framework's own words when it gives them (``said``: Claude Code's prompt), else
     :data:`FRAMEWORK_ASKS`. A pause propagates."""
-    runtime = current()
-    assert runtime is not None  # a framework asks inside the run it works for
-    key = call_key(spec.name, args)
-    call = ToolCall(tool=spec.name, args=args, task=runtime.task, idempotency_key=key)
+    runtime, key, call = _framework_call(spec, args)
     if not always and await _catalog_decides(runtime, spec, args):
         return call
     why = said or FRAMEWORK_ASKS.format(framework=framework)

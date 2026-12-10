@@ -77,6 +77,7 @@ import functools
 import inspect
 import json
 import logging
+import sys
 import warnings
 from collections.abc import AsyncIterator, Callable, Collection, Mapping, Sequence
 from pathlib import Path
@@ -967,11 +968,13 @@ def checkpointing(target: Any) -> Any:
     built with a ``RunCheckpointer`` — reads its checkpoint back strictly
     (``middleware.STRICT_SERDE``), its own state's types allowed (``state_types``). A team's
     own ``TodoListMiddleware`` beside ``middleware()``'s planning is the graph's planning
-    (``automatic.beside_their_planning``)."""
-    from trellis.harness.automatic import beside_their_planning
+    (``automatic.beside_their_planning``) — a graph that has the harness's planning was built
+    by a process that loaded its module, so no other loads it."""
     from trellis.harness.middleware import RunCheckpointer, state_types
 
-    beside_their_planning(target)  # a team's own planning beside middleware()'s: it steps aside
+    automatic = sys.modules.get("trellis.harness.automatic")
+    if automatic is not None:  # a team's own planning beside middleware()'s: it steps aside
+        automatic.beside_their_planning(target)
     saver = getattr(target, "checkpointer", False)
     if saver is None and HARNESS_TOOLS in (getattr(target, "channels", None) or {}):
         saver = RunCheckpointer()
