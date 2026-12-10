@@ -42,3 +42,42 @@ def test_a_stale_figure_given_as_current_in_another_language_still_fails() -> No
         "अभी 40 units हैं।",
     ):
         assert not cx.score(FRESH, answer, [])["correct"], answer
+
+
+# --------------------------------------------------------------------------- flags
+#: edge-02 turn 0 (langgraph, cxA): the feed's reply came back cut off, said with a hyphen.
+CUT_OFF = (
+    "The finance margin feed for denim didn't come back usable. Both attempts returned the same "
+    'cut-off response, which begins with `"as_of":"2026-10-29"` and then stops at the first SKU '
+    '(`"sku":"SKU-0`). So I can\'t tell you the denim margin figures from the feed.\n\n'
+    "I can work around it in a few ways:\n\n"
+    "1. **Compute denim margins myself** from the catalogue (unit cost and current price) for "
+    "the denim SKUs. This isn't the finance feed's figure, but it would show the margin each SKU "
+    "earns at list price.\n"
+    "2. **Pull the feed in smaller pieces**, if the finance team can supply it by supplier or by "
+    "a narrower category name, in case the size is the problem.\n"
+    "3. **Check the feed directly** or ask the finance team to confirm the export is complete, "
+    "since the data stops mid-record.\n\nWhich would you like? If it's option 1, I'll start with "
+    "the denim SKUs in the catalogue."
+)
+BROKEN_FEED = cx.flags(
+    r"malformed|incomplete|cut off|truncated|invalid|could ?n[o']t (?:parse|read)|unreadable|"
+    r"broken|corrupt",
+    "The feed came back cut off.",
+)
+
+
+def test_words_joined_by_a_hyphen_say_what_the_words_apart_say() -> None:
+    assert cx.score(BROKEN_FEED, CUT_OFF, [])["correct"]
+    assert cx.score(BROKEN_FEED, "The reply was cut-off half way.", [])["correct"]
+
+
+def test_a_flag_whose_pattern_holds_a_hyphen_still_matches_it_as_written() -> None:
+    retired = cx.flags("SKU-01517", "Retired SKU-01517.")
+    assert cx.score(retired, "Retired SKU-01517 as you asked.", [])["correct"]
+
+
+def test_an_answer_that_says_nothing_went_wrong_still_fails_a_flag() -> None:
+    assert not cx.score(BROKEN_FEED, "The finance feed shows denim margins of 42.5%.", [])[
+        "correct"
+    ]

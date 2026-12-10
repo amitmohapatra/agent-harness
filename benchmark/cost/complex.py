@@ -3690,7 +3690,13 @@ def score(
         if not asks or (named < 2 and not re.search(r"\bwhich\b", a, re.IGNORECASE)):
             missing.append("asks which one")
     elif k == "flags":  # emphasis ("**40** and **4**") is no part of what it says
-        if not re.search(expect.value, _EMPHASIS.sub("", a), re.IGNORECASE):
+        plain = _EMPHASIS.sub("", a)
+        # words joined by a hyphen say what they say apart ("cut-off" says "cut off"); the
+        # answer as written is read too, for a pattern that holds a hyphen ("SKU-01517")
+        if not any(
+            re.search(expect.value, said, re.IGNORECASE)
+            for said in (plain, plain.replace("-", " "))
+        ):
             missing.append("says what went wrong")
     elif k in ("tools", "steps"):
         held = (
