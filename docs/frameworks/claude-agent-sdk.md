@@ -80,7 +80,9 @@ the user Claude Code would ask:
   call in every permission mode (the options it runs carry the harness's hook after any of
   yours), decides each built-in call as a harness tool call is: the run's `before_tool` hooks
   ([hooks.md](../hooks.md)), then governance by the tool's risk and the tool catalog's rules.
-  A call they refuse, or ask a person about, stops there.
+  A call they refuse, or ask a person about, stops there. Once it ran, the run's `after_tool`
+  hooks see it: what they return is what is recorded (Claude has read the CLI's result), and
+  one that raises records the call as failed, tells `on_error`, and the run goes on.
 * **Your hooks answer first.** Claude Code asks every `PreToolUse` hook at once and runs the
   call with the arguments of the one that answers last (seen with the bundled CLI, 2.1.325).
   The harness's hook waits for yours about the same call, then decides the call as your hook

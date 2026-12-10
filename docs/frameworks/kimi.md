@@ -184,7 +184,9 @@ The run's user decides only the actions taken in their name; the rest is the dep
   find.
 * **Hooks:** the run's hooks (`h.wrap(hooks=[...])`: `before_tool`, `after_tool`,
   `on_run_start`, `on_run_end`, `on_error`, `on_output`) apply to the harness's tools and to every
-  call Kimi asks permission for. Kimi's own hooks (`hooks` in its `config.toml`: shell commands
+  call Kimi asks permission for (once one ran, `after_tool` words what is recorded: Kimi has
+  read its own result; one that raises records the call as failed and the run goes on). Kimi's
+  own hooks (`hooks` in its `config.toml`: shell commands
   on `PreToolUse`, `Stop`...) stay Kimi's. ACP shows no model call, so there is no model hook.
 
 ## The session mode

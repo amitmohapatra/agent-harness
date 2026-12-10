@@ -5,6 +5,16 @@ tested with are in [docs/versioning.md](docs/versioning.md).
 
 ## 0.7.0 — any provider: one route strategy, an auth strategy, a model's profile (unreleased)
 
+### Fixed: a built-in its framework runs has its `after_tool` hooks as it had its `before_tool`
+
+Claude Code's and Kimi Code's built-ins that the run's `before_tool` hooks decided (through
+`PreToolUse` / `can_use_tool`, or Kimi's permission request) now have the run's `after_tool`
+hooks once they ran: what the hooks return is what is journaled, streamed and recorded (the
+model has read the framework's own result). An `after_tool` that raises on such a call records
+it as failed, tells `on_error`, logs once (run id, tool), and the run goes on (the call already
+ran). A provider's hosted tool, which no hook saw
+begin, still has neither hook.
+
 ### Fixed: a per-call approval gate after the harness's middleware is asked, once
 
 A `HumanInTheLoopMiddleware(interrupt_mode="per_call")` asks as a call starts, inside the

@@ -86,6 +86,7 @@ from trellis.harness.tools.base import (
     Tool,
     arguments_problem,
     execute,
+    failed_output,
     interrupted,
     may_pass,
     not_run,
@@ -492,7 +493,9 @@ async def observed(
 ) -> None:
     """A call its framework ran itself and reported once it ran — a provider's hosted tool (an
     OpenAI agent's file search, web search, code interpreter: run inside the model's step),
-    Claude Code's built-ins (after its ``PreToolUse`` decision, ``permitted``): on the run's
+    Claude Code's built-ins (after its ``PreToolUse`` decision, ``permitted``): one decided
+    before it ran (``permitted``: its ``before_tool`` hooks) has its ``after_tool`` hooks too,
+    whose outcome is the one kept here (the model read its framework's); then on the run's
     stream, counted, traced with its duration (``started``: ``time.time()`` when it began) and
     recorded in the memory service, as a harness call is. Nothing is run here. A call that
     ended well is journaled, as a harness call is — a tool the run used in every attempt after
@@ -503,12 +506,16 @@ async def observed(
     call = ToolCall(
         tool=spec.name, args=args, task=runtime.task, step=next_number(runtime), idempotency_key=ref
     )
+    key = call_key(spec.name, args)
+    # governance's word on it before it ran (``permitted``), its hooks' after it ran; a call
+    # nothing decided before it ran (a provider's hosted tool, inside the model's step) ran as
+    # its framework ran it, and no hook saw it begin
+    action = runtime.governed.pop(key, None)
+    if action is not None:
+        outcome = await _after_it_ran(runtime, call, outcome)
+    action = action or "run"
     outcome.latency_ms = round(max(0.0, time.time() - started) * 1000, 3)
     start_time = int(started * 1e9)
-    key = call_key(spec.name, args)
-    # governance's word on it before it ran (``permitted``); a call nothing decided before it
-    # ran (a provider's hosted tool, inside the model's step) ran as its framework ran it
-    action = runtime.governed.pop(key, "run")
     with tool_span(
         spec.name, ref, args, source=spec.source, action=action, start_time=start_time
     ) as span:
@@ -530,6 +537,30 @@ async def observed(
     _events(runtime, ref, call, outcome)
     metrics.tool_called(spec.name, outcome.status.value)
     await runtime.agent.record_tool(runtime, call, outcome)
+
+
+async def _after_it_ran(runtime: Runtime, call: ToolCall, outcome: ToolOutcome) -> ToolOutcome:
+    """The outcome of a call its framework ran as the run's ``after_tool`` hooks leave it. One
+    that raises fails the call, as at a call the harness runs — but this one ran, and its
+    framework already has its result: the call is kept as failed with the hook's error (the
+    ``on_error`` hooks told), and the run goes on."""
+    hooks = runtime.agent.hooks
+    try:
+        return await hooks.done(call, outcome)
+    except Exception as exc:
+        log.warning(
+            "run %s: an after_tool hook raised %s on %s, which ran: kept as failed",
+            runtime.run_id,
+            type(exc).__name__,
+            call.tool,
+        )
+        await hooks.failed("tool", exc)
+        update = {
+            "status": ToolStatus.ERROR,
+            "output": failed_output(call.tool, exc),
+            "error_class": type(exc).__name__,
+        }
+        return outcome.model_copy(update=update)
 
 
 async def _called(
