@@ -232,12 +232,11 @@ async def test_the_frameworks_own_tools_the_harness_lists(
     names = set().union(*listed) if listed else set()
     harness_tools = {"schedule_task", "list_schedules", "update_schedule", "cancel_schedule",
                      "list_runs", "query_result", "sandbox_exec"}  # fmt: skip
-    # Finding N10 (as it is today): a hand-built graph binds the harness's tools
-    # (``h.harness_tools()``), and its readers are listed as the graph's own, published to the
-    # catalog as native (``agent.py`` ``native_tools`` leaves out only the run's toolbox).
-    assert names & harness_tools == ({"query_result"} if arm == "graph" else set())
-    if arm == "graph":
-        assert "read_file" in names
+    # a hand-built graph binds the harness's tools (``h.harness_tools()``): its readers are the
+    # harness's, known by identity (``middleware.own_reader``), never listed as the graph's own
+    assert not names & harness_tools, sorted(names)
+    if arm == "graph":  # its only read_file is the harness's (Deep Agents' is its own)
+        assert "read_file" not in names, sorted(names)
     if arm in CLIS:
         assert {"Bash", "Read", "Write"} <= names and "CronCreate" not in names, sorted(names)
     if arm == "deepagents":

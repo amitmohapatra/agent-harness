@@ -535,7 +535,8 @@ class LangGraphAdapter(Keeps):
         """What the graph's tool nodes run (:func:`graph_tools`: a Deep Agent's ``task``
         sub-agents' tools too), as specs — the harness's own (converted: the run's toolbox
         has them) are not among them, and a tool a node binds to its model in its own code
-        cannot be read; the graph's state tools (its plan, its virtual files) are not tools of
+        cannot be read, nor are the harness's readers a graph built by hand binds
+        (``own_reader``); the graph's state tools (its plan, its virtual files) are not tools of
         the run's set, unless their backend is outside the state (``OUTSIDE_STATE``), nor is
         the graph's own machinery (``MACHINERY``: ``ReAct``'s idle ``execute``, its
         general-purpose helper), nor Deep Agents' ``execute`` on a backend that runs no command
@@ -549,6 +550,7 @@ class LangGraphAdapter(Keeps):
                 OUTSIDE_STATE,
                 STATE_TOOLS,
                 framework_made,
+                own_reader,
                 spec_of,
             )
             from trellis.harness.tools.convert.langchain import made
@@ -563,6 +565,7 @@ class LangGraphAdapter(Keeps):
                 )
                 and not (t.metadata or {}).get(MACHINERY)
                 and not made(t)
+                and not own_reader(t)
                 and not idle_execute(t)
             )
             provided = getattr(target, PROVIDER_TOOLS, None) or []  # ``ReAct``'s provider tools

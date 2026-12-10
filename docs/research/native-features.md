@@ -65,9 +65,9 @@ Human in the loop, every arm: `hitl-approve`, `hitl-reject`, `hitl-edit`, `hitl-
 - **N7** Kimi Code: a turn cancelled while it waits is not resumed: the next turn is a new ACP session told the run was cancelled (scripted ACP agent).
 - **N8** Rule A: a cost budget never stops an OpenAI or a Kimi run: their usage is accounted without a cost (hooks/openai_agents.py `counted`; adapters/acp.py:2019 `_answered_usage`; bridges/acp_live.py `accounted`), so `max_cost` is never reached (tests/unit/test_native_layers.py).
 - **N9** Rule A: a budget never stops a Claude Code query: its replies are noted as they come and charged only at its result (adapters/claude.py:1470-1492 `replied`/`ended`), never checked against the cap nor handed to the CLI as `max_budget_usd`: a process of its own or a conversation's, a cost or a token cap, the run ends SUCCESS past it. Only a background subagent is stopped (bridges/claude_live.py `_charge`).
-- **N10** The graph arm (a graph built by hand binding `h.harness_tools()`): its native tools list the harness's readers (`read_file`, `query_result`) as the graph's own and publish them to the catalog as native (agent.py:1384 leaves out only the run's toolbox).
+- **N10** Closed: the graph arm (a graph built by hand binding `h.harness_tools()`) listed the harness's readers (`read_file`, `query_result`) as the graph's own; they are known by identity now (middleware.py `own_reader`), never listed or published as native (tests/unit/test_native_layers.py).
 - **D1** Duplicate (rule B): on Claude Code and Kimi Code the harness offers its `read_file` and `query_result` beside their own Read, having raised Claude Code's own MCP result limit (adapters/claude.py:349-350) and set Kimi's (adapters/acp.py:444) so the harness keeps a large result first (every arm's offered tools scanned: tests/unit/test_native_offered.py).
-- **D2** Duplicate (rule B): a team's declared `ask_user` on Kimi Code is offered beside Kimi's own AskUserQuestion: agent.py:1362 holds back only the harness's automatic one (adapters/acp.py:1096 `asks`); seen offered together in tests/unit/test_native_offered.py (Claude Code turns its own off: --disallowedTools).
+- **D2** Closed: a team's declared `ask_user` on Claude Code and Kimi Code asks with their own AskUserQuestion, never offered beside it (agent.py `_one_ask`): one ask tool on every arm (tests/unit/test_native_offered.py, tests/integration/test_one_ask.py).
 - **O1** ReAct `main` (automatic.py): a held long-task tool (`task`, the scratch files) is held from the request only (automatic.py:245-252); a model calling it unoffered runs it (observed: `task` ran as a child run on a short task).
 - **O2** ReAct (`main`, `deep`) with the window narrowed: FitWindow's line naming the held tools is in the instructions (middleware.py:3436 `FIT_HELD`), so they change as the held set changes (a provider's cached prefix is rewritten).
 
@@ -99,7 +99,7 @@ B on every arm: tests/unit/test_native_offered.py.
 | react | held: governance, runs, budgets (tests/unit/test_native_layers.py); hooks: H1 | held | H5 (its middleware= sees no toolbox call); its other options pass: tests/unit/test_native_options.py |
 | react-deep | held, but N4 (pending wt-deepfix); hooks: H1 | held (Deep Agents' read_file, execute, task; no harness duplicate: tests/unit/test_native_offered.py) | H5 |
 | langgraph | held, but N4 (pending wt-deepfix); hooks: H1 | held | N1 (a team's TodoListMiddleware refused as a duplicate) |
-| graph | held, but N4 (pending wt-deepfix); hooks: H1 | N10 (the harness's readers listed as the graph's own) | held (tests/unit/test_native_options.py) |
+| graph | held, but N4 (pending wt-deepfix); hooks: H1 | held (N10 closed) | held (tests/unit/test_native_options.py) |
 | deepagents | held, but N4 (pending wt-deepfix), N3; hooks: H1 | held | N2 |
 | openai | N8 (a cost budget never stops it); hooks: H1, H2, H4 | held | held (tests/unit/test_native_options.py) |
 | claude | N9 (a budget never stops a query); hooks: H1, H2; its permission mode is its own question (tests/unit/test_native_builtins.py) | D1 | N5, N6 (the options the harness adds to: tests/unit/test_native_options.py) |
@@ -1090,7 +1090,7 @@ NOT COVERED (tools):
 | `agent:imported_code_mode_calls` | design | an attribute the harness's own code reads during a run (not an API a case drives): exercised by every case and cell |
 | `agent:judged` | matrix | F54, F55 |
 | `agent:keeps_turns` | design | an attribute the harness's own code reads during a run (not an API a case drives): exercised by every case and cell |
-| `agent:native_tools` | test | tests/unit/test_native_layers.py (every arm; graph: finding N10) |
+| `agent:native_tools` | test | tests/unit/test_native_layers.py (every arm; graph: never the harness's readers) |
 | `agent:offers_a_question` | design | an attribute the harness's own code reads during a run (not an API a case drives): exercised by every case and cell |
 | `agent:on_its_way` | design | an attribute the harness's own code reads during a run (not an API a case drives): exercised by every case and cell |
 | `agent:owner` | design | an attribute the harness's own code reads during a run (not an API a case drives): exercised by every case and cell |

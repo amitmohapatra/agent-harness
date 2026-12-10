@@ -5,6 +5,13 @@ tested with are in [docs/versioning.md](docs/versioning.md).
 
 ## 0.7.0 — any provider: one route strategy, an auth strategy, a model's profile (unreleased)
 
+### Fixed: a graph built by hand lists none of the harness's readers as its own
+
+A graph that binds `h.harness_tools()` had the harness's `read_file` and `query_result` listed
+as the graph's own tools and published to the tenant's catalog as native. The harness's
+readers are now known by identity (`middleware.own_reader`, as the tool node already knew
+them), so Deep Agents' own `read_file` stays the graph's.
+
 ### Changed: on Claude Code and Kimi Code, a declared `ask_user` asks with their own question
 
 An agent that declares `ask_user` on Claude Code or Kimi Code asks with the framework's own

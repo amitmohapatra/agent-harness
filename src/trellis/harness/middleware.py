@@ -1189,7 +1189,13 @@ def _no_own_reader(request: ToolCallRequest) -> bool:
     """Whether no tool of the graph's own answers the call: it has none of that name, or the
     one it has is the harness's own reader a graph built by hand binds (``Harness.harness_tools``)
     — answered by :func:`_kept_read`, once, under the model's id of the call."""
-    return request.tool is None or any(request.tool is t for t in _OWN_READERS)
+    return request.tool is None or own_reader(request.tool)
+
+
+def own_reader(tool: Any) -> bool:
+    """Whether ``tool`` is one of the harness's own readers (:data:`_OWN_READERS`), known by
+    identity: a framework's own ``read_file`` (Deep Agents') has the name, never the object."""
+    return any(tool is t for t in _OWN_READERS)
 
 
 async def _kept_read(runtime: Runtime, request: ToolCallRequest) -> ToolMessage | None:

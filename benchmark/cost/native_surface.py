@@ -677,7 +677,7 @@ RULES: Final[dict[str, tuple[Rule, ...]]] = {
         _r(
             "agent:native_tools",
             "test",
-            _LAYERS + " (every arm; graph: finding N10)",
+            _LAYERS + " (every arm; graph: never the harness's readers)",
         ),
         _r(
             ".*",
@@ -944,18 +944,18 @@ FINDINGS: Final = (
      "checked against the cap nor handed to the CLI as `max_budget_usd`: a process of its own "
      "or a conversation's, a cost or a token cap, the run ends SUCCESS past it. Only a "
      "background subagent is stopped (bridges/claude_live.py `_charge`)."),
-    ("N10", "The graph arm (a graph built by hand binding `h.harness_tools()`): its native tools "
-     "list the harness's readers (`read_file`, `query_result`) as the graph's own and publish "
-     "them to the catalog as native (agent.py:1384 leaves out only the run's toolbox)."),
+    ("N10", "Closed: the graph arm (a graph built by hand binding `h.harness_tools()`) listed "
+     "the harness's readers (`read_file`, `query_result`) as the graph's own; they are known "
+     "by identity now (middleware.py `own_reader`), never listed or published as native "
+     "(tests/unit/test_native_layers.py)."),
     ("D1", "Duplicate (rule B): on Claude Code and Kimi Code the harness offers its `read_file` "
      "and `query_result` beside their own Read, having raised Claude Code's own MCP result "
      "limit (adapters/claude.py:349-350) and set Kimi's (adapters/acp.py:444) so the harness "
      "keeps a large result first (every arm's offered tools scanned: "
      "tests/unit/test_native_offered.py)."),
-    ("D2", "Duplicate (rule B): a team's declared `ask_user` on Kimi Code is offered beside "
-     "Kimi's own AskUserQuestion: agent.py:1362 holds back only the harness's automatic one "
-     "(adapters/acp.py:1096 `asks`); seen offered together in tests/unit/test_native_offered.py "
-     "(Claude Code turns its own off: --disallowedTools)."),
+    ("D2", "Closed: a team's declared `ask_user` on Claude Code and Kimi Code asks with their "
+     "own AskUserQuestion, never offered beside it (agent.py `_one_ask`): one ask tool on every "
+     "arm (tests/unit/test_native_offered.py, tests/integration/test_one_ask.py)."),
     ("O1", "ReAct `main` (automatic.py): a held long-task tool (`task`, the scratch files) is "
      "held from the request only (automatic.py:245-252); a model calling it unoffered runs it "
      "(observed: `task` ran as a child run on a short task)."),
@@ -1083,8 +1083,8 @@ ABC: Final = (
      "execute, task; no harness duplicate: tests/unit/test_native_offered.py)", "H5"),
     ("langgraph", "held, but N4 (pending wt-deepfix); hooks: H1", "held", "N1 (a team's "
      "TodoListMiddleware refused as a duplicate)"),
-    ("graph", "held, but N4 (pending wt-deepfix); hooks: H1", "N10 (the harness's readers "
-     "listed as the graph's own)", "held (tests/unit/test_native_options.py)"),
+    ("graph", "held, but N4 (pending wt-deepfix); hooks: H1", "held (N10 closed)",
+     "held (tests/unit/test_native_options.py)"),
     ("deepagents", "held, but N4 (pending wt-deepfix), N3; hooks: H1", "held", "N2"),
     ("openai", "N8 (a cost budget never stops it); hooks: H1, H2, H4", "held", "held (tests/unit/"
      "test_native_options.py)"),
