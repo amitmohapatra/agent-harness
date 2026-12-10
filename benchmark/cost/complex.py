@@ -128,6 +128,14 @@ CATEGORIES: Final = (
     "carry",
     # cases of the suite asked in Hindi, Spanish or Hinglish (``benchmark.cost.multilingual``)
     "multilingual",
+    # each framework's own features, the human in the loop and the harness's own layers, memory
+    # off (``benchmark.cost.native``): ``--cases native,hitl,layers``
+    "native",
+    "hitl",
+    # the human-in-the-loop cases whose run may end other than SUCCESS on purpose (a cancel, a
+    # tripwire, a pause an in-memory checkpointer cannot keep past its process)
+    "hitl_end",
+    "layers",
 )
 ADVERSARIAL: Final = "adversarial"
 #: With memory on, ``--adapter deepagents`` and ``langgraph`` are built with no checkpointer of
@@ -276,6 +284,17 @@ class Turn:
     #: confirmed (its option that confirms), a tool's approval given; each kept in the row
     #: (``paused``: what it asked, what was answered)
     confirm: bool = False
+    #: the tools (regular expressions, whole names) a call of which says the run used the
+    #: feature the case is about: the row's ``feature_used``, apart from its score and checks
+    #: (a run that did it another way is no fault of the harness's)
+    uses: tuple[str, ...] = ()
+    #: what the person decides on the first pause of its run (``benchmark.cost.native``):
+    #: ``approve``, ``reject``, ``edit`` (``answer``: the call's new arguments), ``answer``
+    #: (``answer``: the reply; else the option that confirms), ``cancel``, or ``restart`` (the
+    #: run's process gone while it waits: another harness on the same run store, its target
+    #: built anew, approves it); every later pause is approved
+    decide: str | None = None
+    answer: Any = None
 
 
 @dataclass(frozen=True)
@@ -305,6 +324,11 @@ class Case:
     #: the scripted rounds of the helpers it starts: each helper's task, as the gold call
     #: words it, with its rounds (the answer last)
     helpers: tuple[tuple[str, tuple[Any, ...]], ...] = ()
+    #: the framework's own option the case turns on, as a team would (``native.py``): given
+    #: the adapter and the keyword arguments its agent is built with, those it is built with
+    build: Callable[[str, dict[str, Any]], dict[str, Any]] | None = None
+    #: the developer's hooks the agent is wrapped with besides the suite's (a policy)
+    hooks: Callable[[], Sequence[Any]] | None = None
 
     def script(self, *, coding: bool = False) -> list[Any]:
         """What the scripted model answers, call by call: each turn's gold rounds, then its
@@ -2779,6 +2803,9 @@ def cases() -> tuple[Case, ...]:
     from benchmark.cost import multilingual
 
     out.extend(multilingual.cases(out))
+    from benchmark.cost import native
+
+    out.extend(native.cases())
     return tuple(out)
 
 
@@ -4554,6 +4581,7 @@ def target_of(
     skills: Any = None,
     system: str = r.SYSTEM,
     stand_in: bool = False,
+    build: Callable[[str, dict[str, Any]], dict[str, Any]] | None = None,
 ) -> tuple[Any, dict[str, Any]]:
     """The agent under test, built as each framework's team builds it, with the retail tools
     declared for the harness to run (``TOOLS_ATTRIBUTE``): ``react`` — ``ReAct`` as built;
@@ -4582,8 +4610,13 @@ def target_of(
     instructions
     (the retail suite's unless another benchmark gives its own: ``benchmark.locomo``).
     ``stand_in``: a ``claude`` target on the scripted model is built only for a caller that puts
-    a scripted Claude CLI in the real one's place (:func:`adapted`); otherwise it is refused."""
+    a scripted Claude CLI in the real one's place (:func:`adapted`); otherwise it is refused.
+    ``build``: a case's change to what the agent is built with (``Case.build``)."""
     from trellis import skills as sk
+
+    def built(kw: dict[str, Any]) -> dict[str, Any]:
+        return build(kind, kw) if build is not None else kw
+
     from trellis.harness.adapters.base import TOOLS_ATTRIBUTE
 
     kind = adapter_of(history, adapter)
@@ -4614,10 +4647,10 @@ def target_of(
             from langchain.agents import create_agent
 
             # with memory on, no checkpointer of its own unless threaded: memory keeps its turns
-            graph = create_agent(
-                chat, tools=[], system_prompt=system, middleware=stack,
-                checkpointer=InMemorySaver() if threaded else None, name="complex",
-            )  # fmt: skip
+            graph = create_agent(**built({
+                "model": chat, "tools": [], "system_prompt": system, "middleware": stack,
+                "checkpointer": InMemorySaver() if threaded else None, "name": "complex",
+            }))  # fmt: skip
         else:
             from deepagents import create_deep_agent
             from deepagents.middleware.subagents import GENERAL_PURPOSE_SUBAGENT, SubAgent
@@ -4640,10 +4673,10 @@ def target_of(
                 general["skills"] = route["skills"]
             if variant in (PLANNED, PLANNED_THREADED):
                 stack = [TodoListMiddleware(), *stack]  # Deep Agents' planning, as a team adds it
-            graph = create_deep_agent(
-                model=chat, tools=[], system_prompt=system, middleware=stack,
-                subagents=[general], checkpointer=saver, name="complex", **route,
-            )  # fmt: skip
+            graph = create_deep_agent(**built({
+                "model": chat, "tools": [], "system_prompt": system, "middleware": stack,
+                "subagents": [general], "checkpointer": saver, "name": "complex", **route,
+            }))  # fmt: skip
         setattr(graph, TOOLS_ATTRIBUTE, list(tools))
         return graph, {}
     if kind == "graph":
@@ -4658,10 +4691,10 @@ def target_of(
         named = {t.name for t in own}
         # the skill tools right after its own, then the harness's (``bound``)
         skill_tools = sk.tools(skills) if skills is not None else []
-        graph = create_agent(
-            chat, tools=[*own, *skill_tools, *(t for t in bound if t.name not in named)],
-            system_prompt=system, checkpointer=InMemorySaver(), name="complex",
-        )  # fmt: skip
+        graph = create_agent(**built({
+            "model": chat, "tools": [*own, *skill_tools, *(t for t in bound if t.name not in named)],
+            "system_prompt": system, "checkpointer": InMemorySaver(), "name": "complex",
+        }))  # fmt: skip
         return graph, {"framework_options": {"recursion_limit": 2 * max_steps + 1}}
     if kind == "openai":
         import httpx
@@ -4723,11 +4756,11 @@ def target_of(
         # a turn of the SDK's is one model call (with the tool calls it makes): the suite's
         # limit as it is, the model calls every other adapter is given
         given: dict[str, Any] = {"max_turns": max_steps}
-        agent = Agent(
-            name="complex", instructions=system, model=served,
-            model_settings=ModelSettings(max_tokens=reply_limit(model)),
-            tools=sk.function_tools(skills) if skills is not None else [],
-        )  # fmt: skip
+        agent = Agent(**built({
+            "name": "complex", "instructions": system, "model": served,
+            "model_settings": ModelSettings(max_tokens=reply_limit(model)),
+            "tools": sk.function_tools(skills) if skills is not None else [],
+        }))  # fmt: skip
         setattr(agent, TOOLS_ATTRIBUTE, list(tools))
         return agent, {"framework_options": given}
     if kind == "claude":
@@ -4739,13 +4772,13 @@ def target_of(
         # no filesystem settings (the SDK's isolation mode): by default the CLI loads the
         # CLAUDE.md of the directory it runs in, which is this checkout
         limit = reply_limit(model)  # none known: Claude Code keeps its own
-        options = ClaudeAgentOptions(
+        options = ClaudeAgentOptions(**built({
             # the scripted CLI is given no model: it plays its own script
-            model=None if scripted else str(model), system_prompt=system, max_turns=max_steps,
-            setting_sources=[], cwd=str(work_folder("claude")),
-            env={CLAUDE_OUTPUT_ENV: str(limit)} if limit else {},
-            plugins=[sk.claude(skills)] if skills is not None else [],
-        )  # fmt: skip
+            "model": None if scripted else str(model), "system_prompt": system,
+            "max_turns": max_steps, "setting_sources": [], "cwd": str(work_folder("claude")),
+            "env": {CLAUDE_OUTPUT_ENV: str(limit)} if limit else {},
+            "plugins": [sk.claude(skills)] if skills is not None else [],
+        }))  # fmt: skip
         setattr(options, TOOLS_ATTRIBUTE, list(tools))
         return options, {}
     if kind == "kimi":
@@ -5078,9 +5111,20 @@ async def run_case(
     target, options = target_of(
         model, history, case.window or window, max_steps, adapter=kind, wire=wire,
         tools=(*base_tools, *case.tools), bound=bound, variant=variant, skills=skills,
-        system=system, stand_in=adapt is not None,
+        system=system, stand_in=adapt is not None, build=case.build,
     )  # fmt: skip
     target = adapted(target, adapt, model, kind)
+
+    def fresh() -> Any:
+        """The agent built anew, as a process that starts after the run's died builds it."""
+        again, _ = target_of(
+            model, history, case.window or window, max_steps, adapter=kind, wire=wire,
+            tools=(*base_tools, *case.tools), bound=bound, variant=variant, skills=skills,
+            system=system, stand_in=adapt is not None, build=case.build,
+        )  # fmt: skip
+        return adapted(again, adapt, model, kind)
+
+    own_hooks = list(case.hooks()) if case.hooks is not None else []
     if without:
         options = {**options, "without": {*options.get("without", ()), *without}}
     if framework_options:  # the framework's own (an OpenAI Agents session, one per chat)
@@ -5090,7 +5134,7 @@ async def run_case(
     # one run store (agent-runs) would take each other's runs
     named = kind if variant == "main" else f"{kind}-{variant}"
     agent = h.wrap(
-        target, id=agent_id or f"complex-{named}-{case.id}", hooks=[trace],
+        target, id=agent_id or f"complex-{named}-{case.id}", hooks=[trace, *own_hooks],
         run_timeout=run_seconds,
         **options,
     )  # fmt: skip
@@ -5169,6 +5213,55 @@ async def run_case(
             return result
         return await handle.result(wait=run_seconds)
 
+    async def decided(t: Turn, result: Any) -> Any:
+        """The person's decision on the run's first pause (``Turn.decide``), kept in the row
+        (``paused``); ``restart``: the run's process is gone while it waits — another harness
+        on the same run store, the agent built anew, approves it."""
+        asked_ = result.interrupt
+        happened.setdefault(id(t), set()).add("asks")
+        decision, value = t.decide or "approve", t.answer
+        if decision == "answer" and value is None:
+            decision, value = confirmed(asked_)
+        paused.setdefault(id(t), []).append({
+            "question": str(asked_.question or asked_.reason or "")[:300],
+            "tool": asked_.tool_call.tool if asked_.tool_call is not None else None,
+            "decision": t.decide, "answer": value,
+        })  # fmt: skip
+        if decision != "restart":
+            given = {"answer": value} if decision in ("answer", "edit") else {}
+            result = await agent.resume(asked_.interrupt_id, decision, reviewer=REVIEWER, **given)
+            for _ in range(APPROVALS if decision in ("approve", "answer", "edit") else 0):
+                if not (result.status is RunStatus.PAUSED and result.interrupt):
+                    break  # a later pause (a call asked about again, edited): approved, kept
+                later = result.interrupt
+                paused[id(t)].append({
+                    "question": str(later.question or later.reason or "")[:300],
+                    "tool": later.tool_call.tool if later.tool_call is not None else None,
+                    "decision": "approve", "answer": None,
+                })  # fmt: skip
+                result = await agent.resume(later.interrupt_id, "approve", reviewer=REVIEWER)
+            return result
+        other = Harness(
+            config=h.settings, memory=None if history == "memory" else False, runs=h.runs,
+            gateway=False,
+        )  # fmt: skip
+        try:
+            again = other.wrap(
+                fresh(), id=agent.id, hooks=[trace, *own_hooks], run_timeout=run_seconds,
+                **options,
+            )  # fmt: skip
+            result = await again.resume(asked_.interrupt_id, "approve", reviewer=REVIEWER)
+            happened.setdefault(id(t), set()).add("restarts")
+            for _ in range(APPROVALS):
+                if not (result.status is RunStatus.PAUSED and result.interrupt):
+                    break
+                result = await again.resume(
+                    result.interrupt.interrupt_id, "approve", reviewer=REVIEWER
+                )
+        finally:
+            await other.aclose()
+        return result
+
     async def asked(t: Turn) -> Any:
         if t.restart:
             result = await taken_over(t)
@@ -5179,6 +5272,8 @@ async def run_case(
                 thread=conversation(t),
                 mode=t.mode or "queue",
             )
+        if t.decide and result.status is RunStatus.PAUSED and result.interrupt:
+            result = await decided(t, result)
         # every approval the turn asks for is given: a turn may ask once per call (histx-03,
         # live: two of the user's statements forgotten, two asks), never past APPROVALS
         for _ in range(APPROVALS):
@@ -5342,6 +5437,15 @@ async def run_case(
                     adapter=kind,
                 ),
             }
+            if turn.uses:  # the feature's use, apart from the score and the checks
+                offered, answered = tools_in(captured.requests)
+                # its calls, its framework's own tools it used, and the calls whose results its
+                # model was sent (a framework's state tools, which no tool hook sees)
+                row["feature_used"] = feature_used(turn.uses, calls, {*row["native"], *answered})
+                # offered at all: in a request's tools, or (a CLI's) as the harness narrowed them
+                row["feature_offered"] = feature_used(
+                    turn.uses, [], {*offered, *trace.offered.get(run_id or "", set())}
+                )
             if turn.expect is not None:
                 row["expect"] = _expect_row(turn.expect)
                 # what the conversation heard so far, the same for every adapter: its
@@ -5384,6 +5488,44 @@ async def run_case(
         if stopped:
             break
     return found | {"stopped": stopped, "turns": records}, requests
+
+
+#: What a framework answers a call of a tool it does not have (LangChain's, Deep Agents').
+NOT_A_TOOL: Final = re.compile(r"is not a valid tool|tool .* not found", re.IGNORECASE)
+
+
+def tools_in(requests: Sequence[Mapping[str, Any]]) -> tuple[set[str], set[str]]:
+    """The tools a turn's requests offered the model, and those whose result the model was
+    sent (a tool message naming it, not the framework's word that it has no such tool)."""
+    offered: set[str] = set()
+    answered: set[str] = set()
+    for q in requests:
+        for t in q.get("tools") or ():
+            name = (
+                t if isinstance(t, str) else (t.get("function") or {}).get("name") or t.get("name")
+            )
+            if name:
+                offered.add(str(name))
+        named = {
+            c.get("id"): (c.get("function") or {}).get("name") or c.get("name")
+            for m in q.get("messages") or ()
+            for c in m.get("tool_calls") or ()
+            if isinstance(c, dict)
+        }  # an OpenAI tool message names its call only
+        for m in q.get("messages") or ():
+            name = m.get("name") or named.get(m.get("tool_call_id"))
+            if m.get("role") == "tool" and name and not NOT_A_TOOL.search(_texts(m)):
+                answered.add(str(name))
+    return offered, answered
+
+
+def feature_used(
+    uses: Sequence[str], calls: Sequence[Mapping[str, Any]], native: Collection[str]
+) -> bool:
+    """Whether a turn's calls (or its framework's own tools it used) hold a tool named by one
+    of ``uses`` (regular expressions, whole names): ``Turn.uses``."""
+    names = {str(c["tool"]) for c in calls} | {str(n) for n in native}
+    return any(re.fullmatch(p, n) for p in uses for n in names)
 
 
 def applies(case: Case, adapter: str, variant: str) -> bool:
@@ -5445,6 +5587,10 @@ def summary(rows: Sequence[dict[str, Any]]) -> dict[str, Any]:
                 not k["ok"] for c in sel for t in c["turns"] for k in t.get("checks", [])
             ),
             "not_applicable": sum(bool(c.get("not_applicable")) for c in sel),
+            # the turns that name a feature (``Turn.uses``) and those whose run used it: apart
+            # from the score (a model that did it another way is not the harness's fault)
+            "feature_checked": sum("feature_used" in t for c in sel for t in c["turns"]),
+            "feature_used": sum(t.get("feature_used") is True for c in sel for t in c["turns"]),
         }
 
     every = [t for c in rows for t in c["turns"]]
@@ -5483,8 +5629,8 @@ def markdown(report: dict[str, Any]) -> str:
             else ""
         ),
         "",
-        "| group | cases | scored turns | strict correct | judge-only | unverified | not success | at step limit | at output limit | provider failed | harness checks failed |",
-        "|---|---|---|---|---|---|---|---|---|---|---|",
+        "| group | cases | scored turns | strict correct | judge-only | unverified | not success | at step limit | at output limit | provider failed | harness checks failed | feature used |",
+        "|---|---|---|---|---|---|---|---|---|---|---|---|",
     ]
     groups = (
         [("all", s["all"])]
@@ -5497,7 +5643,8 @@ def markdown(report: dict[str, Any]) -> str:
             f"| {c.get('unverified', 0)} | {c['not_success']} "
             f"| {c.get('at_step_limit', 0)} | {c.get('at_output_limit', 0)} "
             f"| {c.get('provider_failed', 0)} "
-            f"| {c.get('checks_failed', 0)} of {c.get('checks', 0)} |"
+            f"| {c.get('checks_failed', 0)} of {c.get('checks', 0)} "
+            f"| {c.get('feature_used', 0)} of {c.get('feature_checked', 0)} |"
         )
     return "\n".join(lines) + "\n"
 
