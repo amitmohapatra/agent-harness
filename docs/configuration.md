@@ -163,7 +163,8 @@ Retired with no alias (a variable left set is not read; `trellis doctor` lists w
 `TRELLIS_GROUNDING_SAMPLE`, `TRELLIS_JUDGE_SAMPLE` (a fixed tenth of runs is grounded; each
 judge's share is `llm_judge(sample=)`), `LANGFUSE_HOST` (`LANGFUSE_BASE_URL`, read by Langfuse's
 own names), `TRELLIS_REQUIRE_SANDBOX` (`TRELLIS_HOST_EXECUTION=deny` switches shells outside a sandbox off;
-`Settings(require_sandbox=)` is refused, naming `host_execution`).
+`Settings(require_sandbox=)` is refused, naming `host_execution`, and so is the variable still set:
+the start fails rather than run with `allow`).
 
 A working local setup (the memory service's and agent-runs' development stacks; the key is the
 memory service's development key, which speaks for the tenant `default`):

@@ -5,6 +5,12 @@ tested with are in [docs/versioning.md](docs/versioning.md).
 
 ## 0.7.0 — any provider: one route strategy, an auth strategy, a model's profile (unreleased)
 
+### Fixed: `TRELLIS_REQUIRE_SANDBOX` still set refuses the start
+
+The retired variable was silently not read, so a deployment that still set it to require a
+sandbox ran with `TRELLIS_HOST_EXECUTION=allow`. It now fails closed: `Settings.from_env()`
+raises a `ConfigurationError` naming `TRELLIS_HOST_EXECUTION=deny` (an empty value is unset).
+
 ### Fixed: Kimi's question made again in other words is the one the person answered
 
 On Kimi Code, a run that paused on Kimi's own `AskUserQuestion` asked the person again when

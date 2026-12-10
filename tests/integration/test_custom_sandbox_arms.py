@@ -32,7 +32,7 @@ from tests.support.remote_sandbox import PausingRemoteSandboxes, RemoteSandboxes
 from tests.support.skill_files import RUN, TOTAL, ToldChatModel, skill_folder
 from trellis import Harness, ReAct, Settings, ask_user, sandbox
 from trellis import skills as sk
-from trellis.contracts import RunStatus
+from trellis.contracts import ConfigurationError, RunStatus
 from trellis.harness.adapters.acp import KIMI, ACPAgent
 from trellis.harness.sandbox import DockerSandbox, docker_answers, reap
 from trellis.harness.sandbox.base import AGENT, TENANT, SandboxRef, SandboxSpec
@@ -206,16 +206,13 @@ async def test_host_execution_deny_refuses_no_custom_provider(tmp_path: Path, ho
     assert "echo hi" in service.commands
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason="TRELLIS_REQUIRE_SANDBOX (retired) is silently not read from the environment "
-    "(settings.py:90-93 refuses it only as Settings(require_sandbox=); test_settings.py:81 "
-    "pins the silence): a deployment that still sets it to require a sandbox runs with "
-    "host_execution=allow, fail-open",
-)
-def test_the_retired_require_sandbox_variable_is_not_silently_ignored() -> None:
-    settings = Settings.from_env({"TRELLIS_REQUIRE_SANDBOX": "1"})
-    assert settings.host_execution == "deny"
+def test_the_retired_require_sandbox_variable_refuses_the_start() -> None:
+    """A deployment that still sets ``TRELLIS_REQUIRE_SANDBOX`` asked for a safeguard: it is
+    refused at the start, naming ``TRELLIS_HOST_EXECUTION=deny``, never run with ``allow``; an
+    empty value is unset."""
+    with pytest.raises(ConfigurationError, match="TRELLIS_HOST_EXECUTION=deny"):
+        Settings.from_env({"TRELLIS_REQUIRE_SANDBOX": "1"})
+    assert Settings.from_env({"TRELLIS_REQUIRE_SANDBOX": " ", "K_SERVICE": "s"}) == Settings()
 
 
 async def test_a_skills_script_lands_in_the_users_provider(tmp_path: Path, host: Path) -> None:

@@ -75,7 +75,6 @@ def test_nothing_set_means_nothing_configured(tmp_path: Path) -> None:
         "SANDBOX",
         "PROMPTS_DIR",
         "LANGFUSE_HOST",
-        "TRELLIS_REQUIRE_SANDBOX",
     ],
 )
 def test_a_retired_variable_is_not_read(retired: str) -> None:
@@ -184,6 +183,7 @@ def test_env_example_documents_exactly_what_is_read() -> None:
     read = set(re.findall(r'"([A-Z][A-Z0-9_]+)"', source)) - set(settings_module.OTEL_EXPORTER_ENV)
     read -= {
         *settings_module.EPHEMERAL_MARKERS,
+        *settings_module.REMOVED_VARIABLES,  # refused, not read
         "XDG_STATE_HOME",
         "XDG_DATA_HOME",
         "OTEL_RESOURCE_ATTRIBUTES",

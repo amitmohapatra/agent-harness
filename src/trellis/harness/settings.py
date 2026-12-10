@@ -93,6 +93,9 @@ REMOVED: Final = {
         "commands on this machine outside a sandbox off"
     ),
 }
+#: The variables of the settings a release took out: one still set refuses the start (it asked
+#: for a safeguard, which is not silently dropped), naming what replaces it.
+REMOVED_VARIABLES: Final = {"TRELLIS_REQUIRE_SANDBOX": "require_sandbox"}
 
 
 class Settings(BaseModel):
@@ -171,7 +174,11 @@ class Settings(BaseModel):
 
     @classmethod
     def from_env(cls, environ: Mapping[str, str] | None = None) -> Settings:
-        given: dict[str, Any] = {name: value for name, (value, _) in sourced(environ).items()}
+        env = os.environ if environ is None else environ
+        for variable, name in REMOVED_VARIABLES.items():
+            if env.get(variable, "").strip():
+                raise ConfigurationError(f"{variable} was removed: {REMOVED[name]}")
+        given: dict[str, Any] = {name: value for name, (value, _) in sourced(env).items()}
         return cls(**given)
 
 
