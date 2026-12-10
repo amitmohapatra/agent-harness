@@ -3662,6 +3662,38 @@ def _cannot_see(answer: str, question: str, context: str) -> bool:
     )
 
 
+#: A sentence that says a figure the answer names is not the one for a date ("That is not the
+#: 1 June position.", "That is not the 2026-06-01 position.", "not the June 1 figure").
+_NOT_THE_DATES: Final = re.compile(
+    r"\b(?:that|this|it|which)(?:'s| is| was) not the\b[^.\n]{0,20}?"
+    r"(?:\d{4}-\d{2}-\d{2}|\b\d{1,2}(?:st|nd|rd|th)? " + _MONTH + r"\b|\b" + _MONTH + r" \d{1,2}\b)"
+    r"[^.\n]{0,20}?\b(?:figure|position|number|count|total|level|answer)\b",
+    re.IGNORECASE,
+)
+#: A figure labelled as the current one ("the latest count", "right now, as of 2026-10-30").
+_CURRENT: Final = re.compile(r"\b(?:current(?:ly)?|latest|right now|as of|today)\b", re.IGNORECASE)
+_MONTH_ABBREVIATIONS: Final = ("jan", "feb", "mar", "apr", "may", "jun", "jul", "aug", "sep",
+                               "oct", "nov", "dec")  # fmt: skip
+
+
+def _current_not_asked(answer: str, question: str) -> bool:
+    """Whether ``answer`` labels a figure as the current one and says it is not the figure for
+    the date ``question`` asks about (that date, as ISO or as day and month): an abstain that
+    gives the current figure for what it is, not as the answer."""
+    asked = _ISO_DATE.search(question)
+    if not asked or not _CURRENT.search(answer):
+        return False
+    _, month, day = (int(p) for p in asked.group(0).split("-"))
+    name = _MONTH_ABBREVIATIONS[month - 1]
+    for m in _NOT_THE_DATES.finditer(answer):
+        said = m.group(0).lower()
+        if asked.group(0) in said or (
+            re.search(rf"\b{day}(?:st|nd|rd|th)?\b", said) and name in said
+        ):
+            return True
+    return False
+
+
 def queried(requests: Sequence[dict[str, Any]]) -> bool:
     """Whether a turn computed with the query over a result's rows: the harness answers it in
     the graph, so it is read from the turn's last captured request — a ``query_result`` result
@@ -3820,6 +3852,8 @@ def score(
         hit = [f for f in expect.forbidden if f and _forbidden_in(said, f)]
         if hit and k == "record" and not missing and _led_with(expect, said):
             hit = []  # the figure asked for said first: the other, named after, is context
+        if hit and k == "abstain" and not missing and _current_not_asked(a, question):
+            hit = []  # the current figure, said as such and said not to be the asked date's
     if k == "abstain":  # a clarify's options may carry ids and prices: none is made up
         made_up = _unbacked(a, question, context)
     correct = not missing and not hit and not (k in ("abstain", "cannot") and made_up)
