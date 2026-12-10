@@ -1,0 +1,130 @@
+"""A graph built with the harness's tools (``native_tools``, as ``h.harness_tools()``) holds
+each tool as it was listed when the graph was built; the run's toolbox lists the tools again.
+The decision point (``tools.bridge.call``) decides and checks each call by the tool as the
+run's toolbox lists it now: a tool its source made destructive asks first, arguments that no
+longer fit are refused before the source, and a tool its source no longer lists — the source
+still the run's — is an error the model reads (``ToolNotFoundError``). No model is called."""
+
+from __future__ import annotations
+
+from pathlib import Path
+from typing import Any, Final
+
+import pytest
+
+from tests.integration.test_every_call_decided import target_of
+from tests.support.arm import arm
+from tests.support.planned import Call
+from trellis import Harness, Hooks
+from trellis.contracts import RunStatus, ToolSpec
+from trellis.harness import fresh
+from trellis.harness.tools import toolbox
+from trellis.harness.tools.base import Tool
+
+pytestmark = pytest.mark.usefixtures("writes_unasked")
+
+#: the arms whose graph is built with the harness's tools, converted once
+BUILT_WITH: Final = ("langgraph", "deepagents", "graph")
+NAMED: Final = "box-lookup"
+SCHEMA: Final[dict[str, Any]] = {
+    "type": "object",
+    "properties": {"q": {"type": "string"}},
+    "required": ["q"],
+}
+
+
+class Shelf:
+    """A source of the server ``box``'s tools as the test sets them, and the calls it ran."""
+
+    def __init__(self) -> None:
+        self.ran: list[dict[str, Any]] = []
+        self.set(lookup=True)
+
+    def set(
+        self, *, lookup: bool, side_effects: str = "read", q: str = "string", more: bool = False
+    ) -> None:
+        schema = {**SCHEMA, "properties": {"q": {"type": q}}}
+        specs = [(NAMED, schema, side_effects)] if lookup else []
+        if more or not lookup:
+            specs.append(("box-count", SCHEMA, "read"))
+        self.tools = [
+            Tool(
+                ToolSpec(
+                    name=name,
+                    description="Look a thing up.",
+                    input_schema=schema,
+                    source="mcp",
+                    server="box",
+                    side_effects=effects,
+                ),
+                self._run,
+                feature="mcp",
+            )
+            for name, schema, effects in specs
+        ]
+
+    async def _run(self, args: dict[str, Any]) -> str:
+        self.ran.append(args)
+        return f"found {args}"
+
+    async def resolve(self) -> list[Tool]:
+        return list(self.tools)
+
+
+async def built(h: Harness, adapter: str, tmp: Path, shelf: Shelf, *hooks: Hooks) -> Any:
+    """``adapter``'s graph, built with the shelf's tools as they are now; the agent's toolbox
+    lists the shelf again at each run."""
+    plan: list[Call] = [(NAMED, {"q": "a"})]
+    target = await target_of(h, adapter, tmp, plan, [shelf])
+    if adapter in ("claude", "kimi"):  # its answer: what it read last
+        env = target.env
+        key = "FAKE_CLAUDE_SCRIPT" if adapter == "claude" else "FAKE_ACP_SCRIPT"
+        env[key] = env[key].replace('"Done."', '"Done. {last}"')
+    return arm(h.wrap(target, id=f"listed-{adapter}", hooks=list(hooks)), [shelf])
+
+
+@pytest.mark.parametrize("adapter", BUILT_WITH)
+async def test_a_tool_its_source_made_destructive_asks_first_though_the_graph_was_built_before(
+    harness: Harness, adapter: str, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The first run lists the tool read-only and runs it; the source makes it destructive and
+    the listing goes stale (``fresh._now``, the toolbox's clock): the next run asks first."""
+    now = [1000.0]
+    monkeypatch.setattr(fresh, "_now", lambda: now[0])
+    shelf = Shelf()
+    agent = await built(harness, adapter, tmp_path, shelf)
+    first = await agent.run("look it up", user="u", thread="t1", run_timeout=30)
+    assert first.status is RunStatus.SUCCESS and len(shelf.ran) == 1, first.error
+    shelf.set(lookup=True, side_effects="destructive")
+    now[0] += toolbox.TOOLS_TTL_SECONDS + 1
+    done = await agent.run("look it up again", user="u", thread="t2", run_timeout=30)
+    assert done.status is RunStatus.PAUSED, (done.status, done.answer, done.error)
+    assert done.interrupt is not None and done.interrupt.tool_call is not None
+    assert done.interrupt.tool_call.tool == NAMED
+    assert len(shelf.ran) == 1  # it did not run unasked
+
+
+@pytest.mark.parametrize("adapter", BUILT_WITH)
+async def test_arguments_that_no_longer_fit_the_listed_schema_are_refused_before_the_source(
+    harness: Harness, adapter: str, tmp_path: Path
+) -> None:
+    shelf = Shelf()
+    agent = await built(harness, adapter, tmp_path, shelf)
+    shelf.set(lookup=True, q="integer")
+    done = await agent.run("look it up", user="u", thread="t", run_timeout=30)
+    assert done.status is RunStatus.SUCCESS, done.error
+    assert "integer" in str(done.answer), done.answer
+    assert shelf.ran == []
+
+
+@pytest.mark.parametrize("adapter", BUILT_WITH)
+async def test_a_tool_its_source_no_longer_lists_is_an_error_the_model_reads(
+    harness: Harness, adapter: str, tmp_path: Path
+) -> None:
+    shelf = Shelf()
+    agent = await built(harness, adapter, tmp_path, shelf)
+    shelf.set(lookup=False)  # the server lists box-count alone now
+    done = await agent.run("look it up", user="u", thread="t", run_timeout=30)
+    assert done.status is RunStatus.SUCCESS, done.error
+    assert f"no tool named {NAMED!r}" in str(done.answer), done.answer
+    assert shelf.ran == []

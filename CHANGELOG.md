@@ -5,6 +5,19 @@ tested with are in [docs/versioning.md](docs/versioning.md).
 
 ## 0.7.0 — any provider: one route strategy, an auth strategy, a model's profile (unreleased)
 
+### Fixed: a call is decided by its tool as the run lists it now, on every arm
+
+A graph built with the harness's tools (`h.harness_tools()`, `native_tools`: a LangGraph,
+Deep Agents or hand-built graph) holds each tool's spec as it was listed when the graph was
+built, and governance decided and checked its calls by that spec: a tool its source made
+destructive still ran unasked, past any TTL, and arguments were checked against the old schema
+(findings B5, B2). The decision point (`bridge.call`) now takes a source's tool as the run's
+toolbox lists it (one lookup by name; its runner and how its framework retries it kept): the
+new side effects decide, the new schema checks. A tool whose server the run still lists, but
+which the server lists no more, is refused with `ToolNotFoundError` (`no tool named ...`), one
+log line with the run id; a local tool, another of the same name, and one the toolbox does not
+hold (a framework's own, a source given to the graph alone) are as they were given.
+
 ### Fixed: a sandbox that cannot make a Kimi run's folder stops the run, naming its provider
 
 In a sandbox with no workspace of the isolation layer's, a sandboxed ACP run makes its agent's

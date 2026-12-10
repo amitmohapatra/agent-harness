@@ -47,6 +47,7 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
+import dataclasses
 import logging
 import time
 import types
@@ -63,6 +64,7 @@ from trellis.contracts import (
     RunEventType,
     ToolCall,
     ToolError,
+    ToolNotFoundError,
     ToolOutcome,
     ToolSpec,
     ToolStatus,
@@ -92,6 +94,7 @@ from trellis.harness.tools.base import (
     not_run,
     retries_of,
 )
+from trellis.harness.tools.convert import NO_TOOL
 
 log = logging.getLogger("trellis.run")
 #: The key of an observed call's metadata saying who of its framework's own made it (a Claude
@@ -216,6 +219,9 @@ async def call(
             f"{tool.name} is a trellis tool: it runs inside a Harness run (agent.run/stream)",
             source="tools",
         )
+    tool, gone = as_listed(runtime, tool)
+    if gone is not None:
+        return gone
     made = runtime.replay.made(tool.name, args)  # the paused call made again runs as it was
     key = call_key(tool.name, made.args)
     step = next_number(runtime, step)
@@ -233,6 +239,38 @@ async def call(
         if not failed:
             runtime.failing = (key, 0)
     return outcome
+
+
+def as_listed(runtime: Runtime, tool: Tool) -> tuple[Tool, ToolOutcome | None]:
+    """``tool`` as the run's toolbox lists it now (its spec there: its schema, its side
+    effects), which a framework holding the tool as it was listed when its graph was built
+    (``h.harness_tools()``, ``native_tools``) does not follow; its runner and how its framework
+    tries it stay. Only a source's tool changes so (an MCP server's, an OpenAPI app's, an A2A
+    agent's): a local one, and another tool of the same name (another source, another server),
+    is as it was given. A tool of a server the run lists that the server lists no more is not
+    run: the outcome the model reads (``ToolNotFoundError``), one log line with the run's id.
+    A tool the toolbox does not hold (a framework's own, one given to the graph alone) is as it
+    was given."""
+    spec = tool.spec
+    if spec.source == "local":
+        return tool, None
+    found = runtime.toolbox.get(tool.name)
+    if found is not None:
+        held = found.spec
+        same = held is spec or (held.source, held.server) != (spec.source, spec.server)
+        return (tool if same else dataclasses.replace(tool, spec=held)), None
+    server = spec.server
+    if tool.feature is None or server is None or not runtime.uses(tool.feature):
+        return tool, None
+    if not any(t.spec.server == server for t in runtime.toolbox.values()):
+        return tool, None
+    log.info("run %s: %s: its server %s lists it no more", runtime.run_id, tool.name, server)
+    return tool, ToolOutcome(
+        tool=tool.name,
+        status=ToolStatus.ERROR,
+        output=NO_TOOL.format(name=tool.name),
+        error_class=ToolNotFoundError.__name__,
+    )
 
 
 def hooked(outcome: ToolOutcome) -> bool:

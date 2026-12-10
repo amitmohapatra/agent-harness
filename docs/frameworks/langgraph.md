@@ -111,6 +111,13 @@ graph.add_edge("tools", "model")
 agent = h.wrap(graph.compile(checkpointer=RunCheckpointer()), id="desk")
 ```
 
+Such a graph holds each tool as it was listed when it was built; each call is still decided and
+checked by the tool as the run's toolbox lists it then (`bridge.as_listed`): a tool its MCP
+server or OpenAPI app made destructive asks first, arguments that no longer fit its schema are
+refused before the source, and one the server no longer lists (the server still the run's) is
+an error the model reads (`ToolNotFoundError`). Its description and name are what the model
+was given at build time: build the graph again to offer the new ones.
+
 Each is the harness's own tool, called as the run that makes the call: governed, journaled and
 recorded as its `ToolNode`'s calls are; `schedule_task` makes the run's user a schedule in their
 zone; `ask_user` pauses the run (LangGraph's `interrupt` with a checkpointer, a re-run from the
