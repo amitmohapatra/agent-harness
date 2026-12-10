@@ -3193,7 +3193,8 @@ FIGURES: Final = (
     "Before this answer is sent: {figures} in it {verb} in no tool result and no earlier "
     "message of this conversation. A figure worked out by hand is often wrong. Compute "
     "{them} with a tool ({tools}) and give the whole answer again with what the tool "
-    "returns, or give the answer without a figure you cannot compute."
+    "returns, or give the answer without a figure you cannot compute. Keep the first "
+    "answer's format and all of its content: a table stays a table, every row and line kept."
 )
 
 

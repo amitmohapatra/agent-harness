@@ -220,13 +220,23 @@ async def test_a_correct_figure_computed_after_the_check_keeps_the_first_answer(
 async def test_a_flagged_figure_the_second_answer_changes_is_the_runs(
     harness: Harness, boxes: FakeSandboxes
 ) -> None:
-    """The model told its total has no source answers with another total: that answer is the
-    run's."""
-    again = MARKDOWN.replace("£4,148.50", "£4,148.55")
-    model = ScriptedChatModel(turns=[("priced", {"floor": 400}), MARKDOWN, again])
+    """The path a changed figure takes: the model's total, worked out by hand, is wrong; told
+    it has no source — and to keep its answer's format and content — it computes the total
+    with a tool and answers again with the computed one, its table whole: that answer is the
+    run's. (Whether a model keeps the format is the model's: no code makes it.)"""
+    wrong = MARKDOWN.replace("£4,148.50", "£4,148.55")  # a sum by hand, a little off
+    turns: list[Any] = [
+        ("priced", {"floor": 400}),
+        wrong,
+        ("execute", {"command": "python3 -c 'print(1250.40 + 980.15 + 1515.30 + 402.65)'"}),
+        MARKDOWN,  # the computed total, the first answer's table kept
+    ]
+    model = ScriptedChatModel(turns=turns)
     agent = harness.wrap(
         ReAct(model=model, tools=[priced], system_prompt="You list the catalogue."),
         id="figures-changed",
     )
     done = await agent.run("list the SKUs priced £400 or more", user="ada")
-    assert done.status is RunStatus.SUCCESS and done.answer == again
+    assert done.status is RunStatus.SUCCESS and len(model.seen) == 4
+    assert "4148.55" in told(model, 2) and "a table stays a table" in told(model, 2)
+    assert done.answer == MARKDOWN

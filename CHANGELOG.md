@@ -5,6 +5,14 @@ tested with are in [docs/versioning.md](docs/versioning.md).
 
 ## 0.7.0 — any provider: one route strategy, an auth strategy, a model's profile (unreleased)
 
+### Changed: the figure check asks for the first answer's format and whole content
+
+The figure check's note (`middleware.FIGURES`) now also tells the model to keep its first
+answer's format and all of its content when it answers again: a table stays a table, every row
+and line kept. Nothing checks this mechanically: an answer that restates each flagged figure is
+the first answer as it was (unchanged); one that changes a figure is the model's, its format
+too (verified in live runs with tables, not by a free test).
+
 ### Fixed: Kimi's question made again in other words is the one the person answered
 
 On Kimi Code, a run that paused on Kimi's own `AskUserQuestion` asked the person again when
