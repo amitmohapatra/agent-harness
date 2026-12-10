@@ -3952,6 +3952,12 @@ def _shell_paused(result: Any) -> bool:
     return getattr(getattr(asked, "tool_call", None), "tool", None) in approvals.SHELLS
 
 
+def _file_checked(probe: Probe, files: Mapping[str, bytes] | None, coding: bool) -> bool:
+    """Whether a ``file`` probe is checked on a run: its files read (not the scripted model's
+    where only code makes the file), and code in the run where only code makes it."""
+    return files is not None and not (probe.coding and not coding)
+
+
 def checked(
     turn: Turn,
     status: str,
@@ -3990,7 +3996,7 @@ def checked(
             continue
         if requests is None and p.kind in SENT_PROBES:
             continue
-        if p.kind == "file" and (files is None or (p.coding and not coding)):
+        if p.kind == "file" and not _file_checked(p, files, coding):
             continue  # not checked: the scripted model where only code makes the file
         if p.kind == "fits" and adapter and adapter not in WINDOW_KEPT:
             continue  # not checked: the window is its framework's, the harness keeps none
@@ -4620,6 +4626,17 @@ def turn_score(
     if turn.expect.needs_memory and history != "memory":
         scored |= {"correct": None, "not_applicable": MEMORY_OFF}
     # what the score counts besides the answer: each rule apart, so any one can be dropped
+    files = kept if row["scored_with"]["files_read"] else None
+    asked = [
+        p.pattern
+        for p in turn.sent
+        if p.kind == "file" and (p.when is None or p.when == history)
+        and _file_checked(p, files, coding)
+        and not any(re.search(p.pattern, name, re.IGNORECASE) for name in kept)
+    ]  # fmt: skip
+    if asked and scored["correct"] is True:  # a pass needs the file it was asked for
+        lacking = [f"the file asked for ({pattern})" for pattern in asked]
+        scored |= {"correct": False, "missing": [*scored["missing"], *lacking]}
     return scored
 
 
