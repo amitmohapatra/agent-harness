@@ -160,7 +160,7 @@ def test_daily_series_fill_days_without_sales() -> None:
 def test_the_cases_cover_every_category_and_tier() -> None:
     cases = cx.cases()
     apart = ("adv_", "bf_", "hist_", "long_", "cando", "carry", "multilingual")  # own modules
-    apart += ("native", "hitl", "layers")
+    apart += ("native", "hitl", "layers", "skill_tables")
     base = [c for c in cases if not c.category.startswith(apart)]
     assert 60 <= len(base) <= 85 and len({c.id for c in cases}) == len(cases)
     assert {c.category for c in cases} == set(cx.CATEGORIES)

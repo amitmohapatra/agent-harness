@@ -20,6 +20,9 @@ turns, an :class:`Expect`: the ground truth and how it is scored —
   back empty or broken;
 * ``tools`` / ``steps`` — names every tool an earlier turn called (and their count), from that
   turn's own record;
+* ``table`` — the table a user's skill (``Case.skills``) and the prompt prescribe, each of
+  their instructions checked apart, with what the harness did beside it
+  (``benchmark.cost.tables``);
 * ``judge`` — free text (why, how sure): no strict score; the judge pass rules on it.
 
 **A run** writes ``<out>.jsonl`` (a row per case: every turn's answer, calls, cost and score),
@@ -140,6 +143,8 @@ CATEGORIES: Final = (
     # tripwire, a pause an in-memory checkpointer cannot keep past its process)
     "hitl_end",
     "layers",
+    # a table a user's skill prescribes, after a long workflow (``benchmark.cost.tables``)
+    "skill_tables",
 )
 ADVERSARIAL: Final = "adversarial"
 #: With memory on, ``--adapter deepagents`` and ``langgraph`` are built with no checkpointer of
@@ -158,7 +163,7 @@ PLANNED_THREADED: Final = "todos-threaded"
 TIERS: Final = (1, 2, 3)
 STRICT_KINDS: Final = (
     "number", "record", "set", "abstain", "clarify", "flags", "tools", "steps", "cannot",
-    "grounded",
+    "grounded", "table",
 )  # fmt: skip
 #: The reorder formula as every reorder question states it.
 FORMULA: Final = (
@@ -341,6 +346,9 @@ class Case:
     build: Callable[[str, dict[str, Any]], dict[str, Any]] | None = None
     #: the developer's hooks the agent is wrapped with besides the suite's (a policy)
     hooks: Callable[[], Sequence[Any]] | None = None
+    #: the user's own skills the agent is given for this case, in place of the run's:
+    #: ``(name, what it is for, its SKILL.md body)`` each (``tables.skills_of``)
+    skills: tuple[tuple[str, str, str], ...] = ()
 
     def script(self, *, coding: bool = False) -> list[Any]:
         """What the scripted model answers, call by call: each turn's gold rounds, then its
@@ -2820,6 +2828,9 @@ def cases() -> tuple[Case, ...]:
     from benchmark.cost import native
 
     out.extend(native.cases())
+    from benchmark.cost import tables
+
+    out.extend(tables.cases())
     return tuple(out)
 
 
@@ -3841,6 +3852,10 @@ def score(
         missing, made_up = _refusal(expect, a)
     elif k == "judge":
         return {"kind": k, "correct": None, "missing": [], "made_up": [], "forbidden": []}
+    elif k == "table":
+        from benchmark.cost import tables
+
+        return tables.scored(expect.value, a, files)
     # a right figure's earlier value, said as earlier, is not the answer
     said = a
     if k == "set" and not missing:
@@ -4184,7 +4199,9 @@ class Captured(runner.Meter):
             ended = time.time()
             mine |= {"input_tokens": spent[0], "output_tokens": spent[1], "cached_tokens": spent[2],
                      "cache_written_tokens": spent[3], "cache_written_1h_tokens": hour, "ended": ended,
-                     "seconds": round(ended - float(mine.get("started") or ended), 3)}  # fmt: skip
+                     "seconds": round(ended - float(mine.get("started") or ended), 3),
+                     # the model's own reply, to compare with what the run returned
+                     "reply": next((g.text for gs in response.generations for g in gs), "")}  # fmt: skip
 
 
 #: The tools a command runs with: a CLI's own shell, the run's sandbox (Deep Agents'
@@ -4643,6 +4660,10 @@ def turn_score(
     if asked and scored["correct"] is True:  # a pass needs the file it was asked for
         lacking = [f"the file asked for ({pattern})" for pattern in asked]
         scored |= {"correct": False, "missing": [*scored["missing"], *lacking]}
+    if expect.kind == "table":  # what the harness did, so a miss reads as its or the model's
+        from benchmark.cost import tables
+
+        scored["harness"] = tables.harness_side(expect.value, row, requests)
     return scored
 
 
@@ -5271,6 +5292,10 @@ async def run_case(
     w = r.world()
     w.reset()
     jobs = watched(h)
+    if case.skills:  # the case's own skills, the user's, in place of the run's
+        from benchmark.cost import tables
+
+        skills = tables.skills_of(case.skills)
     from benchmark.cost import adversarial, longtasks
 
     adversarial.FILES.clear()  # the suite's file store starts empty for each case
