@@ -3,12 +3,14 @@
 and when, and how safely, the harness sees each change. No model is called; the toolbox's clock
 is the test's (``fresh._now``), so no test waits.
 
-What exists today (measured here, the cause by file:line in the report): the tools are listed
-by the agent's toolbox, per tenant, and kept ``toolbox.TOOLS_TTL_SECONDS`` (300 s) — a constant,
-no setting; while a listing fails the last one stands, asked again after
-``TOOLS_RETRY_SECONDS`` (30 s). MCP's ``notifications/tools/list_changed`` is not handled, and a
-call to an unknown tool does not list again. An OpenAPI document named by URL is fetched again
-at each listing.
+The tools are listed by the agent's toolbox, per tenant, and kept ``Settings.tools_ttl`` (300 s
+by default, ``TRELLIS_TOOLS_TTL``); while a listing fails the last one stands, asked again after
+``tools_retry`` (30 s). A server that says its tools changed (MCP's
+``notifications/tools/list_changed``, on either era of the protocol) is listed again at the next
+run, and so is one that answered a call with an unknown tool or arguments that no longer fit
+(at most once every ``fresh.SUSPECT_SECONDS``). A server that does neither is seen to change
+within the TTL — not at once. An OpenAPI document named by URL is fetched again at each
+listing.
 
 The shared layer (``Agent._toolbox``) is measured once; what each arm does with a tool the
 source removed is measured per arm."""
@@ -29,14 +31,15 @@ import pytest
 from deepagents import create_deep_agent
 from langchain.agents import create_agent
 
+from tests.integration.test_acp_background import until
 from tests.integration.test_custom_sandbox_arms import own_cli
 from tests.integration.test_every_call_decided import ADAPTERS, target_of
 from tests.support.arm import Governed, arm
 from tests.support.invariants import descendants
 from tests.support.journals import journal_of
 from tests.support.planned import Call, PlannedChatModel
-from trellis import Harness, mcp, middleware, openapi, stdio
-from trellis.contracts import ConfigurationError, RunEventType, RunStatus
+from trellis import Harness, Settings, mcp, middleware, openapi, stdio
+from trellis.contracts import ConfigurationError, RunEventType, RunStatus, ToolError
 from trellis.harness import fresh
 from trellis.harness.agent import Agent
 from trellis.harness.tools import toolbox
@@ -69,8 +72,12 @@ class Box:
         """``seconds`` pass on the toolbox's clock."""
         self.now += seconds
 
-    def set(self, tools: list[dict[str, Any]], *, down: bool = False) -> None:
-        self.tools_file.write_text(json.dumps({"tools": tools, "down": down}))
+    def set(
+        self, tools: list[dict[str, Any]], *, down: bool = False, protocol: bool = False
+    ) -> None:
+        """The server's table now; ``protocol``: an unknown tool is the protocol's error."""
+        held = {"tools": tools, "down": down, "protocol": protocol}
+        self.tools_file.write_text(json.dumps(held))
 
     def tried(self) -> list[dict[str, Any]]:
         """Every call that reached the server, run or refused."""
@@ -81,8 +88,10 @@ class Box:
     def ran(self) -> list[dict[str, Any]]:
         return [c for c in self.tried() if not c.get("refused")]
 
-    def source(self, name: str = "box") -> Any:
-        env = {"TOOLS": str(self.tools_file), "RAN": str(self.ran_file)}
+    def source(self, name: str = "box", *, notify: str = "") -> Any:
+        """The server as ``mcp(stdio(...))``; ``notify``: ``modern`` or ``legacy``, a server that
+        says when its table changed (``tests.support.mcp_changing_server``)."""
+        env = {"TOOLS": str(self.tools_file), "RAN": str(self.ran_file), "NOTIFY": notify}
         env |= {k: os.environ[k] for k in ("PATH", "PYTHONPATH") if k in os.environ}
         server = stdio(sys.executable, "-m", "tests.support.mcp_changing_server", env=env)
         return mcp(server, name=name)
@@ -192,6 +201,108 @@ async def test_a_server_back_after_it_went_down_is_listed_again_after_the_retry(
     agent = arm(harness.wrap(answer, id="down"), [box.source()])
     await down_and_back(agent, box)
     assert "box-find" in await listed(agent)
+
+
+@pytest.mark.parametrize("notify", ["modern", "legacy"])
+@pytest.mark.parametrize("change", CHANGES)
+async def test_a_change_a_server_says_is_seen_at_the_next_listing(
+    harness: Harness, box: Box, change: str, notify: str
+) -> None:
+    """The server says its tools changed — on a ``subscriptions/listen`` stream (2026-07-28) or
+    as a handshake-era notification: the next listing, a second later, has the change."""
+    source = box.source(notify=notify)
+    agent = arm(harness.wrap(answer, id="told"), [source])
+    await listed(agent)
+    after, holds = CHANGES[change]
+    box.set(after)
+    await until(lambda: source.changed.count > 0)
+    box.later(1)
+    assert holds(await listed(agent))
+
+
+async def test_a_notification_of_another_kind_keeps_the_listing(box: Box) -> None:
+    """Only ``tools/list_changed`` marks the listing stale: a server's other notifications (its
+    resources changed) do not."""
+    import mcp.types as mt
+
+    source = box.source()
+    await source._notified(mt.ResourceListChangedNotification())
+    await source._notified(mt.ToolListChangedNotification())
+    assert source.changed.count == 1
+
+
+async def test_the_ttl_is_the_deployments_setting(harness: Harness, box: Box) -> None:
+    """``Settings(tools_ttl=)`` (``TRELLIS_TOOLS_TTL``) is how long a run's listing is kept: a
+    change at a silent server is seen by the first run past it, and not before."""
+    assert Settings.from_env({"TRELLIS_TOOLS_TTL": "5", "TRELLIS_TOOLS_RETRY": "2"}).tools_ttl == 5
+    async with Harness(config=Settings(tools_ttl=5, tools_retry=2)) as short:
+        agent = arm(short.wrap(answer, id="short"), [box.source()])
+        assert (await agent.run("hi", user="u", thread="t1")).status is RunStatus.SUCCESS
+        box.set([changed("find")])
+        box.later(4)
+        await agent.run("hi", user="u", thread="t2")
+        assert NAMED in await listed(agent)  # 4 s: the run kept the listing
+        box.later(2)
+        await agent.run("hi", user="u", thread="t3")
+        assert "box-find" in await listed(agent)  # 6 s: the run listed again
+
+
+async def test_a_call_of_a_tool_gone_lists_its_server_again_at_the_next_run(
+    harness: Harness, tmp_path: Path, box: Box
+) -> None:
+    """A silent server removed ``lookup``; the model calls it within the TTL: the model reads
+    the server's error (the call is not made again), and the next run — no time passed — no
+    longer offers it."""
+    source = box.source()
+    agent = await built(harness, "react", tmp_path, [(NAMED, {"q": "a"})], [source])
+    assert NAMED in await listed(agent)
+    box.set([changed("find")])
+    done = await agent.run("look it up", user="u", thread="t1", run_timeout=30)
+    assert "Unknown tool: lookup" in str(done.answer), done.answer
+    assert {"box-find"} <= set(await listed(agent)) and NAMED not in await listed(agent)
+
+
+async def test_many_calls_that_no_longer_fit_list_the_server_again_once(
+    harness: Harness, box: Box, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Twenty calls with arguments the server's new schema refuses, within the suspect
+    interval: one listing again, not twenty; past the interval, another may."""
+    source = box.source()
+    agent = arm(harness.wrap(answer, id="bad"), [source])
+    await listed(agent)
+    lists: list[int] = []
+    resolve = source.resolve
+
+    async def counted_resolve() -> Any:
+        lists.append(1)
+        return await resolve()
+
+    monkeypatch.setattr(source, "resolve", counted_resolve)
+    box.set(TYPE_CHANGED)
+    for _ in range(20):
+        with pytest.raises(ToolError, match="Input validation error"):
+            await source._call("lookup", {"q": "a"})
+        await listed(agent)
+    assert len(lists) == 1
+    box.later(fresh.SUSPECT_SECONDS)
+    with pytest.raises(ToolError):
+        await source._call("lookup", {"q": "a"})
+    await listed(agent)
+    assert len(lists) == 2
+
+
+async def test_a_protocol_error_for_a_call_lists_the_server_again(
+    harness: Harness, box: Box
+) -> None:
+    """A server that answers an unknown tool with the protocol's error (``-32602``, invalid
+    params) rather than a tool's: the same — listed again at the next run."""
+    source = box.source()
+    agent = arm(harness.wrap(answer, id="proto"), [source])
+    await listed(agent)
+    box.set([changed("find")], protocol=True)
+    with pytest.raises(ToolError, match="Unknown tool: lookup"):
+        await source._call("lookup", {"q": "a"})
+    assert NAMED not in await listed(agent)
 
 
 def offered_of(adapter: str, tmp: Path, plan: list[Call]) -> list[dict[str, Any]]:
@@ -313,16 +424,31 @@ async def test_a_tool_turned_destructive_asks_first_once_the_listing_is_stale(
     asked_first(await flipped(harness, adapter, tmp_path, box, TTL + 1), box)
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason="within the TTL the toolbox offers the listing it holds (tools/toolbox.py:81, "
-    "fresh.py:44) and governance decides by its stale readOnlyHint: a tool its server made "
-    "destructive runs unasked for up to 300 s (no list_changed, no refresh on change)",
-)
-async def test_a_tool_turned_destructive_asks_first_at_once(
+@pytest.mark.parametrize("notify", ["modern", "legacy"])
+async def test_a_tool_a_notifying_server_turned_destructive_asks_first_at_once(
+    harness: Harness, tmp_path: Path, box: Box, notify: str
+) -> None:
+    """The server says its tools changed (``tools/list_changed``): the next run, a second
+    later, lists them again and the destructive call asks first."""
+    source = box.source(notify=notify)
+    agent = await built(harness, "react", tmp_path, [(NAMED, {"q": "a"})], [source])
+    first = await agent.run("look it up", user="u", thread="t1", run_timeout=30)
+    assert first.status is RunStatus.SUCCESS, first.error
+    box.set(DESTRUCTIVE)
+    await until(lambda: source.changed.count > 0)
+    box.later(1)
+    asked_first(await agent.run("look it up again", user="u", thread="t2", run_timeout=30), box)
+
+
+async def test_a_tool_a_silent_server_turned_destructive_runs_unasked_within_the_ttl(
     harness: Harness, tmp_path: Path, box: Box
 ) -> None:
-    asked_first(await flipped(harness, "react", tmp_path, box, 1), box)
+    """Pinned, as documented: a server that does not notify is seen to change within the TTL,
+    not at once — the call a second later runs as the listing said (read-only). An operator who
+    needs it at once sets a short ``TRELLIS_TOOLS_TTL``."""
+    done = await flipped(harness, "react", tmp_path, box, 1)
+    assert done.status is RunStatus.SUCCESS, done.error
+    assert len(box.ran()) == 2
 
 
 # --------------------------------------------------------------------------- the schema used
@@ -397,21 +523,32 @@ async def test_a_tool_removed_while_still_listed_is_an_error_the_model_reads(
     assert box.ran() == []
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason="within the TTL the harness validates a call against the schema it listed "
-    "(tools/toolbox.py:81, tools/base.py arguments_problem): arguments the server's new schema "
-    "refuses pass it, and arguments it now wants are refused, for up to 300 s",
-)
-async def test_the_harness_checks_arguments_against_the_new_schema_at_once(
-    harness: Harness, box: Box
+@pytest.mark.parametrize("notify", ["modern", "legacy"])
+async def test_the_harness_checks_arguments_against_a_notifying_servers_new_schema_at_once(
+    harness: Harness, box: Box, notify: str
 ) -> None:
-    agent = arm(harness.wrap(answer, id="schema"), [box.source()])
+    source = box.source(notify=notify)
+    agent = arm(harness.wrap(answer, id="schema"), [source])
     await listed(agent)
     box.set(TYPE_CHANGED)
+    await until(lambda: source.changed.count > 0)
     box.later(1)
     schema = schema_of(await listed(agent))
     assert arguments_problem(schema, {"q": "a"}) is not None
+
+
+async def test_a_silent_servers_new_schema_is_checked_within_the_ttl_not_at_once(
+    harness: Harness, box: Box
+) -> None:
+    """Pinned, as documented: without a notification the old schema is checked until the
+    listing is older than the TTL."""
+    agent = arm(harness.wrap(answer, id="schema"), [box.source()])
+    await listed(agent)
+    box.set(TYPE_CHANGED)
+    box.later(TTL - 1)
+    assert arguments_problem(schema_of(await listed(agent)), {"q": "a"}) is None
+    box.later(2)
+    assert arguments_problem(schema_of(await listed(agent)), {"q": "a"}) is not None
 
 
 # --------------------------------------------------------------------------- a paused approval
@@ -517,6 +654,8 @@ class _Answer(http.server.BaseHTTPRequestHandler):
             self._send(401, {"error": "unauthorized"})
         elif self.path == "/openapi.json":
             self._send(200, app.document)
+        elif self.path.split("?")[0] not in app.document["paths"]:
+            self._send(404, {"error": "no such operation"})
         else:
             app.served.append(self.path)
             self._send(200, {"path": self.path})
@@ -579,6 +718,21 @@ async def test_an_openapi_apps_change_is_seen_once_the_listing_is_stale(
     assert not holds(await listed(agent))
     box.later(2)
     assert holds(await listed(agent))
+
+
+async def test_a_call_of_an_operation_the_app_removed_lists_it_again_at_the_next_run(
+    harness: Harness, app: App, box: Box, tmp_path: Path
+) -> None:
+    """The app dropped ``findThing``; the model calls it within the TTL: it reads the ``404``,
+    and the next run — no time passed — no longer offers it."""
+    source = openapi(f"{app.url}/openapi.json")
+    agent = await built(harness, "react", tmp_path, [("findThing", {"q": "a"})], [source])
+    assert "findThing" in await listed(agent)
+    app.set({"/count": operation("countThings")})
+    done = await agent.run("find a", user="u", thread="t1", run_timeout=30)
+    assert "404" in str(done.answer), done.answer
+    now = await listed(agent)
+    assert "countThings" in now and "findThing" not in now
 
 
 async def test_an_openapi_apps_new_key_fails_each_call_plainly_and_keeps_the_last_listing(

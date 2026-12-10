@@ -5,8 +5,11 @@ Mode where it is safe.
 
 1. **list** — the local sources, and the gateway's MCP listing for the virtual key; an MCP
    server reached both directly and through the gateway is an error (one path per server)
-   (kept :data:`TOOLS_TTL_SECONDS`; while a listing fails the last one stands, listed again
-   after :data:`TOOLS_RETRY_SECONDS`); an MCP tool's side effects come
+   (kept ``Settings.tools_ttl``, :data:`TOOLS_TTL_SECONDS` by default; while a listing fails
+   the last one stands, listed again after ``tools_retry``, :data:`TOOLS_RETRY_SECONDS`;
+   listed again at once when a source says its tools changed — MCP's
+   ``notifications/tools/list_changed`` — or a call's error suggests they did: ``fresh.
+   Changed``); an MCP tool's side effects come
    from its server's annotations (:func:`side_effects_of`, idempotent when it says so), a local
    tool's from its declaration; a tool the gateway would run itself (its client's
    ``tools_to_auto_execute``: a call of it never reaches the harness) is left out, with a
@@ -43,9 +46,10 @@ from typing import TYPE_CHECKING, Any, Final
 
 from trellis.contracts import ConfigurationError, ToolSpec
 from trellis.harness.clients.bifrost import Gateway, code_mode_tools
-from trellis.harness.fresh import Fresh
+from trellis.harness.fresh import Changed, Fresh
 from trellis.harness.governance import Governance
 from trellis.harness.governance.catalog import RISKS, Rule
+from trellis.harness.runtime import current
 from trellis.harness.tools.base import Source, Tool, data_of
 from trellis.harness.tools.links import chained, links
 from trellis.harness.tools.lint import lint
@@ -77,7 +81,8 @@ CODE_MODE_MIN_SERVERS: Final = 3
 CODE_MODE_MIN_TOOLS: Final = 20
 #: How long the tools' definitions (the local sources, the gateway's MCP listing) are kept
 #: before they are listed again; while listing them fails (the gateway is down), the last
-#: definitions stand and are listed again after :data:`TOOLS_RETRY_SECONDS`.
+#: definitions stand and are listed again after :data:`TOOLS_RETRY_SECONDS`. The defaults of
+#: ``Settings.tools_ttl`` and ``tools_retry`` (``TRELLIS_TOOLS_TTL``, ``TRELLIS_TOOLS_RETRY``).
 TOOLS_TTL_SECONDS: Final = 300.0
 TOOLS_RETRY_SECONDS: Final = 30.0
 #: How long a toolbox's first hints wait for tool search to find the tools it published, and
@@ -162,9 +167,11 @@ async def _not_auto_executed(gateway: Gateway, defs: list[ToolDef]) -> list[Tool
 
 class Toolbox:
     """One agent's toolbox (``agent_id``'s) in one tenant, kept fresh: the definitions every
-    :data:`TOOLS_TTL_SECONDS` (published through ``governance`` when they change; the last
-    ones kept while listing fails), the Code Mode choice as governance's rules stand. One
-    refresh at a time: concurrent runs that find it stale share one listing."""
+    ``Settings.tools_ttl`` seconds (the running harness's) and at once when a
+    source says they changed (published through ``governance`` when they change; the last
+    ones kept while listing fails, listed again after ``tools_retry``), the Code Mode choice as
+    governance's rules stand. One refresh at a time: concurrent runs that find it stale share
+    one listing."""
 
     def __init__(
         self,
@@ -175,6 +182,11 @@ class Toolbox:
         agent_id: str | None = None,
     ) -> None:
         self._sources = list(sources)
+        #: the sources' word of a change (``fresh.Changed``), as it stood at the last listing
+        self._changes = [
+            c for s in self._sources if isinstance(c := getattr(s, "changed", None), Changed)
+        ]
+        self._counted: list[int] | None = None
         #: whose toolbox it is: governance reads the rules learned for that agent
         self._agent_id = agent_id
         self._gateway = gateway
@@ -201,6 +213,11 @@ class Toolbox:
         """The tools: with Code Mode where it fits (``code_mode=False``: the Code Mode
         servers' tools as normal tools — ``without={"code_mode"}``)."""
         async with self._lock:
+            self._timed()
+            counted = [c.count for c in self._changes]
+            if counted != self._counted:  # a source said its tools changed
+                self._listings.expire()
+                self._counted = counted
             listing = await self._listings.get()
             if listing is not self._listing:  # listed again
                 if self._listing is None or listing.names != self._listing.names:
@@ -213,6 +230,17 @@ class Toolbox:
             if code_mode not in self._tools:
                 self._tools[code_mode] = self._built(listing, rules, code_mode=code_mode)
             return list(self._tools[code_mode])
+
+    def _timed(self) -> None:
+        """How long the listing is kept: as the running harness's settings say
+        (``Harness(config=)`` over the environment); outside a run (the tools published at the
+        start), the defaults."""
+        runtime = current()
+        if runtime is None:
+            self._listings.ttl, self._listings.retry = TOOLS_TTL_SECONDS, TOOLS_RETRY_SECONDS
+            return
+        settings = runtime.agent.harness.settings
+        self._listings.ttl, self._listings.retry = settings.tools_ttl, settings.tools_retry
 
     def hidden(self, *, code_mode: bool = True) -> list[str]:
         """The tools behind Code Mode's meta-tools, as :meth:`tools` last built them: the hints

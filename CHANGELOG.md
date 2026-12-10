@@ -5,6 +5,22 @@ tested with are in [docs/versioning.md](docs/versioning.md).
 
 ## 0.7.0 — any provider: one route strategy, an auth strategy, a model's profile (unreleased)
 
+### Added: a tool change a source says, or a call suggests, is seen at the next run
+
+An agent's tools were listed again only every 300 s (a constant). Now:
+
+- `TRELLIS_TOOLS_TTL` / `Settings.tools_ttl` (300 s) and `TRELLIS_TOOLS_RETRY` /
+  `tools_retry` (30 s) set how long a listing is kept and how soon a failed one is retried;
+- an MCP server's `notifications/tools/list_changed` (a handshake-era connection's, through
+  the SDK's message handler; a 2026-07-28 one's, on a `subscriptions/listen` stream held
+  beside the connection) marks the agent's listing stale: the next run lists again;
+- a call an MCP server answers with an unknown tool or arguments that no longer fit, or an
+  OpenAPI app answers `400`, `404`, `405` or `422`, does the same, at most once every 30 s per
+  source; the model reads the error and the call is not made again.
+
+A source that neither notifies nor errors is seen to change within the TTL, not at once: a
+deployment that needs it at once sets a short `TRELLIS_TOOLS_TTL`.
+
 ### Fixed: an MCP server back after it went down is listed again
 
 A server reached with `mcp(...)` that went away kept failing every listing ("Connection

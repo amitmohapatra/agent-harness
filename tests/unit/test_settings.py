@@ -36,6 +36,8 @@ def test_every_variable_is_read_from_the_environment() -> None:
         "TRELLIS_SCHEDULE_PAUSE_AFTER_FAILURES": "5",
         "TRELLIS_SCHEDULE_EXPIRE_DAYS": "30",
         "TRELLIS_HOST_EXECUTION": "allow",
+        "TRELLIS_TOOLS_TTL": "60",
+        "TRELLIS_TOOLS_RETRY": "10",
     }
     settings = Settings.from_env(env)
     assert settings.model_dump() == {
@@ -57,6 +59,8 @@ def test_every_variable_is_read_from_the_environment() -> None:
         "schedule_pause_after_failures": 5,
         "schedule_expire_days": 30,
         "host_execution": "allow",
+        "tools_ttl": 60.0,
+        "tools_retry": 10.0,
     }
     assert set(env) == set(settings_module.VARIABLES.values())  # every one, and only them
     assert sourced(env)["api_key"] == ("tk", "TRELLIS_API_KEY")

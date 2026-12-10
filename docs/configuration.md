@@ -146,6 +146,8 @@ route:
 | `TRELLIS_SCHEDULE_PAUSE_AFTER_FAILURES` | `schedule_pause_after_failures` | `3` | `5` | fired runs failed in a row (`ERROR`, `TIMEOUT`) that pause their schedule; the last one's error says so, and `list_schedules` says why it is paused ([runs.md](runs.md#schedules)) |
 | `TRELLIS_SCHEDULE_EXPIRE_DAYS` | `schedule_expire_days` | `90` | `30` | days a schedule runs unchanged before it is paused and its next run asks, in the model's words, whether the user still needs it (keeping it renews it for as long again) ([runs.md](runs.md#schedules)) |
 | `TRELLIS_HOST_EXECUTION` | `host_execution` | `allow`: shell commands run — a framework's own shell as the framework runs it (Claude Code's and Kimi Code's, Deep Agents' `LocalShellBackend`, LangChain's host shell, an OpenAI local shell: on this machine, as the service's user, each call governed and recorded), and the shell the harness gives an agent that has none (a working folder of the run's own on this machine, with no isolation); `sandbox()` given to an agent is the isolated one (Docker, else the `HostSandbox` the deployment installed, else the run's own folder on this machine, with no isolation) | `deny` | the administrator's switch: every shell outside a sandbox off — a framework's own on the host refused at `h.wrap` naming this variable, the harness's own not given; the commands of the isolation layer and of a `sandbox()` in the run's own folder refused at the call; commands in a sandbox unaffected ([governance.md](governance.md#commands-on-the-host)) |
+| `TRELLIS_TOOLS_TTL` | `tools_ttl` | `300` | `10` | how long, in seconds, an agent's tool listing is kept before a run lists its sources again ([tools.md](tools.md#the-toolbox)). A server that says its tools changed (MCP's `tools/list_changed`) or answers a call with an unknown tool or arguments that no longer fit is listed again at the next run; one that does neither is seen to change within this time, not at once: set a short one where a change must be seen at once |
+| `TRELLIS_TOOLS_RETRY` | `tools_retry` | `30` | `5` | how long after a failed listing (a source down) it is tried again; meanwhile the last listing stands |
 
 The tools' own variables, read by their own SDKs (not `Settings` fields): `LANGFUSE_PUBLIC_KEY`
 and `LANGFUSE_SECRET_KEY` (and `LANGFUSE_BASE_URL`, unset: Langfuse Cloud) — its scores and
@@ -343,7 +345,7 @@ be asked about (the first ask failed), raises `ConfigurationError` with what wen
 ## What is not a setting
 
 Limits, retries, the tool-hint threshold, lease length and the like are named constants next to
-the code that uses it (`MAX_STEPS`, `TOOLS_TTL_SECONDS`, `GOVERNANCE_TTL_SECONDS`,
+the code that uses it (`MAX_STEPS`, `GOVERNANCE_TTL_SECONDS`,
 `WRITE_ATTEMPTS`...). The timeouts only the agent's author knows are arguments where the thing
 is defined: a tool call's `@tool(call_timeout=)`, `openapi(call_timeout=)`,
 `a2a(call_timeout=)`; a model call's `ReAct(call_timeout=)` (each model call, not its tools);

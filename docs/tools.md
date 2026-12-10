@@ -3,8 +3,24 @@
 ## The toolbox
 
 An agent's tools, per agent and tenant, in `tools/toolbox.py` — their definitions listed again
-after `TOOLS_TTL_SECONDS` (300); while a listing fails (the gateway is down), the last good one
-stands and is listed again after `TOOLS_RETRY_SECONDS` (30). Whether a call runs, is announced or asks is not the tools':
+after `TRELLIS_TOOLS_TTL` (`Settings.tools_ttl`, 300 s by default); while a listing fails (the
+gateway is down), the last good one stands and is listed again after `TRELLIS_TOOLS_RETRY` (30 s).
+Sooner, at the next run, where a source says its tools changed or a call suggests they did:
+
+* an MCP server reached with `mcp(...)` that sends `notifications/tools/list_changed` — on a
+  handshake-era connection through the SDK's message handler, on a 2026-07-28 one on a
+  `subscriptions/listen` stream held beside the connection (a stream, not polling; a server
+  that serves none is not listened to);
+* a call that server answers with an unknown tool or arguments that no longer fit (the
+  protocol's invalid-params error, or the MCP SDK's "Unknown tool" / "Input validation error"):
+  the model reads the error, the call is not made again, and the source is listed again at the
+  next run — at most once every `fresh.SUSPECT_SECONDS` (30), however many such calls;
+* an OpenAPI app's call answered `400`, `404`, `405` or `422`, the same way.
+
+A source that does neither is seen to change within the TTL, not at once: within it, a tool it
+removed is still offered (its call is the server's error), a tool it made destructive is
+governed by its old side effects, and arguments are checked against its old schema. A
+deployment that needs a change seen at once sets a short `TRELLIS_TOOLS_TTL`. Whether a call runs, is announced or asks is not the tools':
 [governance](governance.md) decides it at each call, from the side effects below and the tool
 catalog.
 
@@ -81,7 +97,7 @@ and a large one kept in the run, previewed, paged with `read_file` and queried w
 `query_result` ([below](#large-results)) — a CSV resource of 20,000 rows is counted and summed
 in SQL, on every adapter that keeps results. Its data is live ([freshness](#values-that-change-freshness)):
 replayed on a later turn it is a dated snapshot. The listing is read again with the tools
-(every `TOOLS_TTL_SECONDS`). A server with a tool of its own named `read_resource` keeps it, and gets
+(every `TRELLIS_TOOLS_TTL`). A server with a tool of its own named `read_resource` keeps it, and gets
 none.
 
 ### Credentials for tools (chat and scheduled runs)

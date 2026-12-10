@@ -29,6 +29,7 @@ from pydantic import BaseModel, ConfigDict, TypeAdapter, create_model
 
 from trellis.contracts import ConfigurationError, ToolError, ToolSpec
 from trellis.harness.credentials import Target, headers_for
+from trellis.harness.fresh import Changed
 from trellis.harness.runtime import current
 from trellis.harness.tools.base import (
     REMOTE_TIMEOUT_SECONDS,
@@ -59,6 +60,10 @@ METHOD_SIDE_EFFECTS: Final[dict[str, SideEffects]] = {
 #: The statuses an OpenAPI operation answers that may pass on their own: a call that only
 #: reads is tried again after one (``tools.base.retried``).
 RETRYABLE_STATUSES: Final = frozenset({408, 425, 429, 500, 502, 503, 504})
+#: The answers to an OpenAPI call that suggest the app's operations changed (no such path or
+#: method, a body or parameters it no longer takes): its document is listed again at the next
+#: run (``fresh.Changed``).
+SUSPECT_STATUSES: Final = frozenset({400, 404, 405, 422})
 
 
 # --------------------------------------------------------------------------- local functions
@@ -402,6 +407,8 @@ class OpenAPISource:
         self.base_url = base_url
         self.headers = dict(headers or {})
         self.timeout = timeout
+        #: the app's word that its operations changed: a call's answer that suggests it
+        self.changed = Changed()
         self._client: httpx.AsyncClient | None = None
 
     async def resolve(self) -> list[Tool]:
@@ -423,9 +430,7 @@ class OpenAPISource:
                 name = operation.get("operationId")
                 if not name or (self.only is not None and name not in self.only):
                     continue
-                tools.append(
-                    _operation_tool(client, path, method, operation, self.timeout, target=target)
-                )
+                tools.append(_operation_tool(self, client, path, method, operation, target=target))
         return tools
 
     async def _document(self) -> Mapping[str, Any]:
@@ -462,11 +467,11 @@ def _server_url(document: Mapping[str, Any]) -> str | None:
 
 
 def _operation_tool(
+    source: OpenAPISource,
     client: httpx.AsyncClient,
     path: str,
     method: str,
     operation: Mapping[str, Any],
-    timeout: float,
     *,
     target: Target,
 ) -> Tool:
@@ -505,6 +510,8 @@ def _operation_tool(
         try:
             response.raise_for_status()
         except httpx.HTTPStatusError as exc:
+            if response.status_code in SUSPECT_STATUSES:
+                source.changed.suspected()
             retryable = response.status_code in RETRYABLE_STATUSES
             raise ToolError(str(exc), source="tools", retryable=retryable) from exc
         return response.json() if response.content else None
@@ -518,7 +525,7 @@ def _operation_tool(
             side_effects=side_effects,
         ),
         run,
-        timeout=timeout,
+        timeout=source.timeout,
     )
 
 

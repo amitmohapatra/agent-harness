@@ -14,6 +14,12 @@ first listing and kept — a stdio server is one process — and opened again af
 With ``Harness(credentials=)`` an HTTP server's connections are per tenant, user and the hook's
 headers (a session is the identity's that opened it), each closed after
 :data:`~trellis.harness.credentials.IDLE_SECONDS` unused (``credentials.py``).
+A server that says its tools changed (``notifications/tools/list_changed``: the SDK's message
+handler on a handshake-era connection, a ``subscriptions/listen`` stream held beside the
+connection on 2026-07-28, where the server serves one) marks the agent's listing stale, and so
+does a call it answers with an unknown tool or arguments that no longer fit (``fresh.Changed``:
+listed again at the next run, the model reading the error meanwhile; the call is not made
+again).
 Its tools are named ``<server>-<tool>`` (``server`` from ``name=``, else the name the server
 gives itself), their side effects come from their annotations as the protocol reads them
 (``readOnlyHint``: ``read``; else ``irreversible`` — a person approves each call — unless the
@@ -50,6 +56,7 @@ from urllib.parse import urlsplit
 from trellis.contracts import ConfigurationError, ToolError, ToolSpec, is_pause_signal
 from trellis.harness.asking import RunCancelled
 from trellis.harness.credentials import IDLE_SECONDS, Target, headers_for
+from trellis.harness.fresh import Changed
 from trellis.harness.runtime import current
 from trellis.harness.tools import resources
 from trellis.harness.tools.base import REMOTE_TIMEOUT_SECONDS, UNDECLARED, Tool, data_of
@@ -75,6 +82,9 @@ WHOSE: Final = (
 #: What a server is told when the person answers later: the run pauses, and the call is made
 #: again, with the answer, when it resumes.
 LATER: Final = "the person answers later: the call is made again then"
+#: How the MCP SDK's servers answer a call of a tool they do not have, or with arguments that do
+#: not fit its schema (a tool's error, not the protocol's): a sign its listing changed.
+SUSPECT: Final = ("Unknown tool", "Input validation error")
 
 
 @dataclass(frozen=True)
@@ -180,7 +190,9 @@ class MCPSource:
             raise ConfigurationError(f"mcp(name={name!r}) has no letter or digit to name tools")
         #: each listed tool's annotations, as the catalog takes them (``tools.toolbox``)
         self.annotations: dict[str, dict[str, Any]] = {}
-        self._connection = _Connection(self._client, headers=self.headers)
+        #: the server's word that its tools changed (the toolbox lists them again)
+        self.changed = Changed()
+        self._connection = _Connection(self._client, self.changed, headers=self.headers)
         #: with a credentials hook: an HTTP server's connections per tenant, user and headers
         self._sessions: dict[tuple[str, str, str], _Connection] = {}
         #: the calls under way, which a server's question is for
@@ -287,10 +299,21 @@ class MCPSource:
         return Tool(spec, run, timeout=self.timeout, feature="mcp")
 
     async def _call(self, name: str, args: dict[str, Any]) -> Any:
-        result = await self._request(lambda client: client.call_tool(name, args))
+        from mcp import MCPError  # noqa: PLC0415 - the mcp extra
+        from mcp.types import INVALID_PARAMS  # noqa: PLC0415
+
+        try:
+            result = await self._request(lambda client: client.call_tool(name, args))
+        except ToolError as exc:
+            cause = exc.__cause__
+            if isinstance(cause, MCPError) and cause.code == INVALID_PARAMS:
+                self.changed.suspected()  # the protocol's unknown tool, or bad arguments
+            raise
         if result.is_error:
-            said = [c.text for c in result.content if getattr(c, "type", None) == "text"]
-            raise ToolError("\n".join(said) or f"{name} failed")
+            said = "\n".join(c.text for c in result.content if getattr(c, "type", None) == "text")
+            if said.startswith(SUSPECT):
+                self.changed.suspected()
+            raise ToolError(said or f"{name} failed")
         return answer_of(result)
 
     async def _request(self, made: Callable[[Client], Awaitable[Any]]) -> Any:
@@ -335,7 +358,9 @@ class MCPSource:
             if other != key and now - idle.used > IDLE_SECONDS:
                 del self._sessions[other]
                 await idle.aclose()
-        session = self._sessions.setdefault(key, _Connection(self._client, headers=headers))
+        session = self._sessions.get(key)
+        if session is None:
+            session = self._sessions[key] = _Connection(self._client, self.changed, headers=headers)
         session.used = now
         return session
 
@@ -351,6 +376,13 @@ class MCPSource:
 
     def _client(self, connection: _Connection) -> Client:
         return self.transport.client(self, connection)
+
+    async def _notified(self, message: Any) -> None:
+        """The SDK's message handler: a handshake-era server's ``tools/list_changed``."""
+        from mcp.types import ToolListChangedNotification  # noqa: PLC0415 - the mcp extra
+
+        if isinstance(message, ToolListChangedNotification):
+            self.changed.said()
 
     async def _elicited(self, context: Any, params: Any) -> Any:
         """The SDK's elicitation callback: the server's question, handed to the call it is
@@ -402,12 +434,13 @@ def _sdk() -> Any:
 
 def _http_client(source: MCPSource, connection: _Connection) -> Client:
     sdk = _sdk()
+    heard = {"elicitation_callback": source._elicited, "message_handler": source._notified}
     if not connection.headers:
-        return sdk.Client(source.target, elicitation_callback=source._elicited)
+        return sdk.Client(source.target, **heard)
     http = sdk.shared._httpx_utils.create_mcp_http_client(headers=connection.headers)
     connection.closing.append(http)
     transport = sdk.client.streamable_http.streamable_http_client(source.target, http_client=http)
-    return sdk.Client(transport, elicitation_callback=source._elicited)
+    return sdk.Client(transport, **heard)
 
 
 def _stdio_client(source: MCPSource, connection: _Connection) -> Client:
@@ -420,7 +453,9 @@ def _stdio_client(source: MCPSource, connection: _Connection) -> Client:
         env=None if target.env is None else dict(target.env),
         cwd=target.cwd,
     )
-    return sdk.Client(params, elicitation_callback=source._elicited)
+    return sdk.Client(
+        params, elicitation_callback=source._elicited, message_handler=source._notified
+    )
 
 
 def _host_name(target: Any) -> str:
@@ -526,6 +561,8 @@ class _Connection:
     after :meth:`broken`."""
 
     make: Any
+    #: the server's word that its tools changed, which a listen stream of it says
+    changed: Changed = field(default_factory=Changed)
     #: the headers every HTTP request of it carries
     headers: dict[str, str] = field(default_factory=dict)
     closing: list[Any] = field(default_factory=list)
@@ -558,7 +595,12 @@ class _Connection:
             try:
                 async with client as opened:
                     ready.set_result(opened)
-                    await stop.wait()
+                    heard = loop.create_task(self._heard(opened))
+                    try:
+                        await stop.wait()
+                    finally:
+                        heard.cancel()
+                        await asyncio.gather(heard, return_exceptions=True)
             except BaseException as exc:  # the server's failure, said to whoever waits
                 if not ready.done():
                     ready.set_exception(exc)
@@ -570,6 +612,21 @@ class _Connection:
 
         self._task = loop.create_task(hold())
         return await ready
+
+    async def _heard(self, opened: Any) -> None:
+        """The server's tool changes, on a 2026-07-28 connection: a ``subscriptions/listen``
+        stream (no polling), held while the connection is. A server that serves none — or a
+        handshake-era one, whose notifications reach the message handler — is not listened
+        to: its listing is kept for the TTL, or until it notifies."""
+        tools = getattr(opened.server_capabilities, "tools", None)
+        if not getattr(tools, "list_changed", False):
+            return
+        try:
+            async with opened.listen(tools_list_changed=True) as events:
+                async for _ in events:
+                    self.changed.said()
+        except Exception as exc:  # not served, or the stream lost: the TTL stands
+            log.info("an MCP server's tool changes are not heard: %s", exc)
 
     def broken(self) -> None:
         """The connection failed: the next call opens another."""

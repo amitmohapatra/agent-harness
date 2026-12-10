@@ -6,10 +6,11 @@ services are and the key they are reached with (``MEMORY_URL``, ``TRELLIS_API_KE
 runs make for their users are (``TRELLIS_FILES_URL``), the two limits of schedules set in
 chat (``TRELLIS_SCHEDULE_MIN_INTERVAL``, ``TRELLIS_SCHEDULE_MAX_PER_USER``) and whether
 agents may run shell commands on this machine outside a sandbox (``TRELLIS_HOST_EXECUTION``:
-``allow`` by default, ``deny`` the administrator's switch; ``trellis.harness.host``). Each
+``allow`` by default, ``deny`` the administrator's switch; ``trellis.harness.host``), and how
+long an agent's tool listing is kept (``TRELLIS_TOOLS_TTL``, ``TRELLIS_TOOLS_RETRY``). Each
 setting lives in exactly one layer:
 
-* **the environment** — what differs per deployment: the thirteen above. The tools' own variables
+* **the environment** — what differs per deployment: the ones above. The tools' own variables
   are read by their own SDKs, or under their own names, never mirrored here: ``OTEL_*`` (the
   OpenTelemetry SDK; ``service.version`` in ``OTEL_RESOURCE_ATTRIBUTES`` is the agents'
   version), ``LANGFUSE_*`` (its scores, datasets and — with no OpenTelemetry exporter variable
@@ -85,6 +86,8 @@ VARIABLES: Final = {
     "schedule_pause_after_failures": "TRELLIS_SCHEDULE_PAUSE_AFTER_FAILURES",
     "schedule_expire_days": "TRELLIS_SCHEDULE_EXPIRE_DAYS",
     "host_execution": "TRELLIS_HOST_EXECUTION",
+    "tools_ttl": "TRELLIS_TOOLS_TTL",
+    "tools_retry": "TRELLIS_TOOLS_RETRY",
 }
 #: The settings a release took out, refused by name with what replaces them.
 REMOVED: Final = {
@@ -162,6 +165,13 @@ class Settings(BaseModel):
     #: isolation layer's commands at the call), naming this setting. Commands in a sandbox are
     #: not affected. Never a run's user's to approve.
     host_execution: Literal["deny", "allow"] = "allow"
+    #: How long an agent's tool listing is kept, in seconds (``tools.toolbox``): a source that
+    #: neither says its tools changed (MCP's ``notifications/tools/list_changed``) nor answers a
+    #: call with an unknown tool or arguments that no longer fit is seen to change within it
+    #: (a short one where a change must be seen at once). ``tools_retry``: how long after a
+    #: failed listing it is listed again (the last one standing meanwhile).
+    tools_ttl: float = Field(default=300.0, gt=0)
+    tools_retry: float = Field(default=30.0, gt=0)
 
     @model_validator(mode="before")
     @classmethod
