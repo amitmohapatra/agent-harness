@@ -875,7 +875,6 @@ async def test_the_card_says_what_it_can_and_a_probe_that_fails_leaves_the_tool_
     assert "environment card was not read: Docker is not reachable" in caplog.text
 
 
-
 @pytest.mark.host_execution
 @pytest.mark.usefixtures("writes_unasked")
 async def test_the_run_own_folder_is_never_said_to_have_no_network(
@@ -900,6 +899,7 @@ async def test_the_run_own_folder_is_never_said_to_have_no_network(
     said = str(result.answer)
     assert "no_such_mod_x is not installed in the sandbox: install it" in said, said
     assert "network" not in said, said
+
 
 async def test_outputs_written_before_a_pause_are_kept_by_the_attempt_that_ends_the_run() -> None:
     """The run's sandbox is the one its journal names, whichever attempt worked in it: a file
