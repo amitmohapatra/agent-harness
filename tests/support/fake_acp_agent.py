@@ -17,7 +17,10 @@ runs again with the prompt's arguments — what Kimi's model does, told so:
 * ``{"builtin": "Bash", "args": {...}, "ask": true}`` one of its own tools (``ask``: asking
   permission first; ``"fails": "why"`` it fails; ``"output"`` what it returns); with the
   client's terminal capability, ``Bash`` runs in the client's terminal, and ``Write`` writes
-  through the client's ``fs`` (``Read``: reads through it);
+  through the client's ``fs`` (``Read``: reads through it); else, with ``"run": true``,
+  ``Bash`` and ``Read`` run on this machine (:func:`ran_here`), and ``Grep`` always does, as
+  Kimi's searches never ask the client; ``{told}`` in a step's arguments is the path the last
+  result named by its ``"told"`` pattern (:func:`told_in`);
 * ``{"agent": {...}, "result": "...", "fails": false}`` a sub-agent (``Agent``, its own call
   asking nothing; ``"streams": true`` its arguments streamed first, as a model streams them; its spawn in the main agent's log; ``"runs"`` a call it makes asking nothing,
   ``"asks": {...builtin step}`` one it asks permission for, neither showing an update — each in
@@ -100,6 +103,7 @@ import asyncio
 import json
 import os
 import re
+import subprocess
 import sys
 import uuid
 from pathlib import Path
@@ -605,6 +609,7 @@ class FakeAgent:
     async def step(  # noqa: PLR0911, PLR0912 - a branch and a return a kind of step
         self, session_id: str, step: dict[str, Any], data: dict[str, Any], override: Any
     ) -> str | None:
+        step = told_in(step, data["last"])
         if "text" in step:
             said = step["text"].replace("{last}", data["last"])
             data["said"].append(said)
@@ -858,6 +863,9 @@ class FakeAgent:
                 step = {**step, "fails": f"{args['path']} does not exist ({exc})"}
             else:
                 output = read.content
+        elif step.get("run") and name in ("Bash", "Read", "Grep"):  # run here, as Kimi's
+            output, failure = ran_here(name, args)
+            step = step if failure is None else {**step, "fails": failure}
         if "fails" in step:
             await self.progress(session_id, call_id, status="failed", raw_output=step["fails"])
             return step["fails"]
@@ -1259,6 +1267,32 @@ class FakeAgent:
             output = "Exited plan mode. " + (f"Selected approach: {picked}" if labels else "")
         await self.progress(session_id, call_id, status="completed", raw_output=output)
         return output
+
+
+def told_in(step: dict[str, Any], read: str) -> dict[str, Any]:
+    """``step`` with ``{told}`` in its arguments the path the last result told (``"told"``: a
+    pattern whose first group is that path in what the "model" read)."""
+    found = re.search(step["told"], read) if "told" in step else None
+    if found is None:
+        return step
+    args = json.loads(json.dumps(step.get("args", {})).replace("{told}", found.group(1)))
+    return {**step, "args": args}
+
+
+def ran_here(name: str, args: dict[str, Any]) -> tuple[str, str | None]:
+    """A ``Bash``, ``Read`` or ``Grep`` a step marks ``"run": true``, run on this machine as
+    Kimi runs them in its own process: the command with ``sh -c`` in its folder, the file's
+    text, the lines of the file matching the pattern. What it read, and why it failed."""
+    if name == "Read":
+        try:
+            return Path(args["path"]).read_text(), None
+        except OSError as exc:
+            return "", f"{exc.strerror}: {args['path']}"
+    argv = ["grep", "--", args["pattern"], args["path"]] if name == "Grep" else None
+    argv = argv or ["sh", "-c", args["command"]]
+    done = subprocess.run(argv, capture_output=True, text=True, timeout=60, check=False)
+    out = done.stdout + done.stderr
+    return out, None if done.returncode == 0 else f"exit {done.returncode}: {out}"
 
 
 if __name__ == "__main__":

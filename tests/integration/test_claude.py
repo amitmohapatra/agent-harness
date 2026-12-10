@@ -46,6 +46,7 @@ from trellis.harness.sandbox import DELIVERS_HERE
 from trellis.harness.tools.base import Tool
 from trellis.harness.tools.convert import NOT_RUN, WAITING
 from trellis.harness.tools.convert.claude import _schema
+from trellis.harness.tools.query import KEPT_FOLDER
 
 #: These tests are about what a write does once it runs, not whether it asks.
 #: Claude Code runs its shell in a folder of this machine: the tests' deployment allows it
@@ -249,7 +250,10 @@ async def test_a_tool_result_over_a_mebibyte_reaches_claude_as_a_preview(
     script = [{"tool": "export", "args": {"rows": 3}}, {"text": "{last}"}]
     own = options(tmp_path, script, max_buffer_size=1024 * 1024)
     result = await arm(harness.wrap(own, id="small"), [export]).run("export", user="u")
-    assert result.status is RunStatus.SUCCESS and "/large_tool_results/" in result.answer
+    # named at its file in the CLI's folder (``tools.query.told_path``), where its Bash opens it
+    told = told_at(content_key("result", "x" * (1024 * 1024 + 1)))
+    assert result.status is RunStatus.SUCCESS and f"at this path: {told}\n" in result.answer
+    assert Path(told).stat().st_size == 1024 * 1024 + 1  # noqa: ASYNC240
     assert len(result.answer) < 25_000
 
 
@@ -1786,6 +1790,16 @@ LONG = "\n".join(f"row {n}" for n in range(1, 30_001))
 KEPT = f"/large_tool_results/{content_key('result', LONG)}"
 
 
+def told_at(name: str) -> str:
+    """Where a Claude run with no ``cwd`` (it works in this process's folder) is told the kept
+    result ``name`` is: its file in that folder's kept results (``tools.query.told_path``)."""
+    return str(Path.cwd().absolute() / KEPT_FOLDER / name)
+
+
+#: where the run tells Claude it keeps :data:`LONG`: the file its Bash and Read open
+TOLD = told_at(KEPT.rsplit("/", 1)[1])
+
+
 @tool(side_effects="read")
 def dump() -> str:
     """Dump every row."""
@@ -1798,7 +1812,8 @@ async def test_a_large_result_is_previewed_naming_where_the_run_keeps_it(
     script = [{"tool": "dump", "args": {}}, {"text": "{last}"}]
     agent = arm(harness.wrap(options(tmp_path, script), id="d"), [dump])
     preview = (await agent.run("dump it", user="u1")).answer
-    assert f"saved in the filesystem at this path: {KEPT}" in preview and len(preview) < 25_000
+    assert f"saved in the filesystem at this path: {TOLD}" in preview and len(preview) < 25_000
+    assert Path(TOLD).read_text() == LONG  # noqa: ASYNC240
     assert "row 30000" in preview and "row 100" not in preview
 
 
@@ -1818,7 +1833,7 @@ async def test_a_kept_result_is_read_in_pages_after_a_pause(
     finished = await agent.resume(paused.interrupt.interrupt_id, "approve", reviewer="u1")
     assert refunds == ["o1"]  # the session went on: read_file read the journal's copy
     assert finished.answer == (
-        f'11  row 11\n12  row 12\n…[29988 more lines: read_file(file_path="{KEPT}", offset=12)]'
+        f'11  row 11\n12  row 12\n…[29988 more lines: read_file(file_path="{TOLD}", offset=12)]'
     )
 
 

@@ -7,7 +7,10 @@ SDK's in-process MCP servers (the ``mcp_message`` control requests the real CLI 
 "model" does is scripted in ``FAKE_CLAUDE_SCRIPT`` (JSON): ``{"tool": "<server tool name>",
 "args": {...}}`` calls a tool of the ``trellis`` server (``"server": "<name>"``: of another
 in-process server), ``{"builtin": "Bash", "args": {...}}``
-one of Claude Code's own (run here: a line in the ``FAKE_CLAUDE_BUILTINS`` file), ``{"text":
+one of Claude Code's own (a line in the ``FAKE_CLAUDE_BUILTINS`` file; with ``"run": true``
+its ``Bash`` and ``Read`` run on this machine in the CLI's folder: :func:`run_here`; ``{told}``
+in any call's arguments the path the last result named by the step's ``"told"`` pattern:
+:func:`told_in`), ``{"text":
 "..."}`` answers (``{last}`` in it is the text of the last tool result, so an answer shows what
 the "model" read). ``FAKE_CLAUDE_RECORD`` names a file the CLI writes what it was started with
 (system prompt, allowed tools, the session it resumes, prompt, its
@@ -129,6 +132,7 @@ import os
 import queue
 import re
 import select
+import subprocess
 import sys
 import tempfile
 import threading
@@ -1204,7 +1208,7 @@ class Cli:
         elif "network" in item:  # a sandboxed command connecting to a host
             read, completed, interrupted = self.network(item["network"])
         else:
-            read, completed, interrupted = self.tool(session, step, item)
+            read, completed, interrupted = self.tool(session, step, told_in(item, read))
         return None, read, completed, interrupted, 0
 
     def network(self, host: str) -> tuple[str, bool, bool]:
@@ -1479,8 +1483,11 @@ class Cli:
         if allowed and builtin:
             appended(os.environ["FAKE_CLAUDE_BUILTINS"], {"tool": builtin, "args": ran})
             failure = item.get("fails")
+            text = f"{builtin} ran"
+            if failure is None and item.get("run"):  # run here, as Claude Code runs it
+                text, failure = run_here(builtin, ran)
             error = failure is not None
-            text = f"{builtin} failed: {failure}" if error else f"{builtin} ran"
+            text = f"{builtin} failed: {failure}" if error else text
             content = [{"type": "text", "text": text}]
             content = self.post_tool_use(
                 session, name, ran, tool_id, content=content, error=failure
@@ -1511,6 +1518,38 @@ class Cli:
         # (``played``); only a call the run paused at is made again
         self.denied = not stops
         return read, not error, stops
+
+
+def told_in(item: dict[str, Any], read: str) -> dict[str, Any]:
+    """``item`` with ``{told}`` in its arguments the path the last result told (``"told"``: a
+    pattern whose first group is that path in the text the "model" read) — a model running a
+    command over the file a note named."""
+    found = re.search(item["told"], read) if "told" in item else None
+    if found is None:
+        return item
+    args = json.loads(json.dumps(item.get("args", {})).replace("{told}", found.group(1)))
+    return {**item, "args": args}
+
+
+def run_here(builtin: str, args: dict[str, Any]) -> tuple[str, str | None]:
+    """A built-in a script marks ``"run": true`` run on this machine as Claude Code runs it, in
+    the folder the CLI works in: ``Bash``'s command with ``sh -c`` (its output; failed where it
+    exits non-zero), ``Read``'s file (its text). What it read, and why it failed (``None``)."""
+    if builtin == "Read":
+        path = str(args.get("file_path", ""))
+        try:
+            return Path(path).read_text(), None
+        except OSError as exc:
+            return "", f"{exc.strerror}: {path}"
+    done = subprocess.run(
+        ["sh", "-c", str(args.get("command", ""))],
+        capture_output=True,
+        text=True,
+        timeout=60,
+        check=False,
+    )
+    out = done.stdout + done.stderr
+    return out, None if done.returncode == 0 else f"exit {done.returncode}: {out}"
 
 
 def made_again(script: list[dict[str, Any]], done: int) -> list[dict[str, Any]]:

@@ -684,3 +684,44 @@ async def test_a_sandboxed_kimi_is_told_its_run_is_past_its_disk_budget(
         await detached()
     assert done.status is RunStatus.SUCCESS, done.error
     assert "past the 1 MiB the run may keep" in str(done.answer), done.answer
+
+
+@pytest.mark.parametrize("opener", ["Bash", "Read"])
+async def test_a_kimi_in_a_host_workspace_opens_a_saved_result_at_the_path_it_is_told(
+    helper: tuple[str, ...], root: str, tmp_path: Path, opener: str
+) -> None:
+    """A sandboxed Kimi's command and read run in the layer's workspace as the run's uid: the
+    path it is told a kept result is at (a file of its working folder, which the layer maps to
+    the workspace) is the file there."""
+    from tests.integration.test_cli_told_paths import ROWS, TOOLS, kimi, opening, script
+    from tests.support.arm import arm
+    from trellis.harness.sandbox import sandbox
+
+    step, shows = opening(opener, "note", kimi_read=True)
+    layer = HostSandbox(root, helper=helper)
+    target = kimi(tmp_path, script("note", step), sandbox=sandbox(layer), env={"FAKE_ACP_RAW": "1"})
+    async with Harness(config=Settings()) as harness:
+        agent = arm(harness.wrap(target, id="kimi-kept"), TOOLS["note"])
+        done = await agent.run("look", user="ada")
+    assert done.status is RunStatus.SUCCESS, done.error
+    assert shows in done.answer and ROWS.splitlines()[-1] in done.answer, done.answer[-500:]
+
+
+async def test_a_claude_given_the_layer_runs_code_over_a_saved_result_at_the_path_told(
+    helper: tuple[str, ...], root: str, tmp_path: Path
+) -> None:
+    """A Claude run given the layer's sandbox tools: ``sandbox_exec`` opens a kept result at
+    the path the note names for it (its own name, which the workspace holds), while Claude's own
+    tools are told the file in the CLI's folder."""
+    from tests.integration.test_cli_told_paths import TOOLS, claude, opening, script
+    from tests.support.arm import arm
+    from trellis.harness.sandbox import sandbox
+
+    step, shows = opening("sandbox_exec", "note")
+    layer = HostSandbox(root, helper=helper)
+    tools = [*TOOLS["note"], sandbox(layer).tools()]
+    async with Harness(config=Settings(host_execution="allow")) as harness:
+        agent = arm(harness.wrap(claude(tmp_path, script("note", step)), id="claude-kept"), tools)
+        done = await agent.run("look", user="ada")
+    assert done.status is RunStatus.SUCCESS, done.error
+    assert shows in done.answer and "S0039,4" in done.answer, done.answer[-500:]

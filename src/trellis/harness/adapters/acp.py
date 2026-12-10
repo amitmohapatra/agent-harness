@@ -162,6 +162,7 @@ from trellis.harness.tools.ask import Field, ask_fields, ask_own
 from trellis.harness.tools.base import UNDECLARED, SideEffects
 from trellis.harness.tools.convert import SERVER
 from trellis.harness.tools.elicit import Elicited, elicited
+from trellis.harness.tools.query import KEPT_FOLDER, all_on_disk, saved, told_path
 
 log = logging.getLogger("trellis.harness")
 
@@ -852,6 +853,16 @@ KIMI: Final = Profile(
 )
 
 
+def _works_in(runtime: Runtime, target: ACPAgent, boxed: Sandboxed | None) -> str:
+    """The folder the agent works in (its sandbox's, else its ``cwd``, else this process's);
+    the run's kept results are files in its ``tools.query.KEPT_FOLDER``
+    (``Runtime.results_folder``), where the agent's ``Bash``, ``Read`` and ``Grep`` open them:
+    on this machine, and at that path in its sandbox too (``Sandboxed.box``)."""
+    cwd = boxed.work if boxed is not None else target.cwd or os.getcwd()
+    runtime.results_folder = os.path.join(os.path.abspath(cwd), KEPT_FOLDER)
+    return cwd
+
+
 def agent_path(env: Mapping[str, str]) -> str:
     """The ``PATH`` the agent's process gets: ``env``'s, else this process's (the ACP SDK
     starts it with this process's ``PATH`` under ``env``), else the system's default."""
@@ -1248,7 +1259,7 @@ class ACPAdapter(Keeps):
         if profile is not None:
             _overridden(profile, target.env, runtime)
             env.update(profile.env)
-        cwd = boxed.work if boxed is not None else target.cwd or os.getcwd()
+        cwd = _works_in(runtime, target, boxed)
         attempt = Attempt(self, runtime, target, boxed)
         # where its shell works, the folders the target names, the run's own skills, where a
         # kept result is read (the name the model is told): what a command may read unasked
@@ -2191,6 +2202,7 @@ class Attempt(_Records):
         spec = _spec(runtime, self.profile, name)
         runtime.model_ended(STEP)
         asks_as = self.profile.label if self.profile is not None else THE_AGENT
+        await all_on_disk(runtime)  # the kept results its call may open, files on this machine
         refused = await _refusal(spec, args, self.shell, self.usage)
         if refused is not None:
             self._refused(known)
@@ -2566,6 +2578,8 @@ class Sandboxed:
         #: the run's skills its commands named, checked (or written) in the sandbox
         #: (:meth:`_skills_named`)
         self.skills_copied: set[str] = set()
+        #: the run's kept results written at the path the agent is told (:meth:`_results_told`)
+        self.results_told: set[str] = set()
         runtime.added.append(self.source)  # its end (and its pause) find it
         _said_reads(runtime.agent_id)
         runtime.events.warning("acp_sandbox", READS_NOT_ISOLATED)
@@ -2595,7 +2609,23 @@ class Sandboxed:
                 parent = shlex.quote(posixpath.dirname(self.work))
                 await box.exec(LINKED_WORK.format(work=work, parent=parent))
             self._made = True
+        # the run's kept results, at their own names (``SandboxSource.with_results``) and at
+        # the path the agent is told (:meth:`_results_told`): its commands and reads run here
+        await self.source.with_results(self.runtime, box)
+        await self._results_told(box)
         return box
+
+    async def _results_told(self, box: Any) -> None:
+        """Each result the run keeps written in the sandbox at the path the agent is told it is
+        at (``tools.query.told_path``: its file in the agent's folder on this machine, made
+        there first, where its ``Grep`` searches), once an attempt: its ``Bash`` and ``Read``
+        find it at that path in the sandbox."""
+        await all_on_disk(self.runtime)
+        for path, text in list(saved(self.runtime).items()):
+            told = told_path(path, self.runtime)
+            if path not in self.results_told and told != path:
+                await box.write(told, text.encode())
+                self.results_told.add(path)
 
     async def _skills_named(self, box: Any, line: str) -> None:
         """The run's skills ``line`` (a command) names by their folder — the agent's skills

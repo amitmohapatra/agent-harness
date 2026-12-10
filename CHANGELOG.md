@@ -60,6 +60,20 @@ runs, as the run's own kept results are, and the stub says a command can read it
 with Deep Agents, a `create_deep_agent` graph with the harness's middleware, and a `task`
 helper given that middleware.
 
+### Fixed: a result Claude or Kimi is told of is a file on the CLI's disk at that path
+
+A kept tool result (a table's note, a large result's stub) named `/large_tool_results/<id>`,
+a path that exists only in a sandbox of the harness's: Claude Code's `Bash` and `Read`, and
+Kimi Code's `Bash`, `Read` and `Grep`, found nothing there, and the model typed the rows back
+out or answered without them. For Claude and Kimi the result is now a file in `.results/` of
+the folder the CLI works in (its `cwd`; a sandboxed Kimi's working folder, and at that path in
+its sandbox too), and that file's path is the one the model is told; `read_file` and
+`query_result` take it, an earlier turn's too, as they take the result's own name. A result
+that cannot be written there is told by its own name. The sentence that names the sandbox's
+`sandbox_exec` (a Claude run given `sandbox().tools()`) still names the result's own name,
+which the sandbox holds. An earlier turn's result is written again before Claude's own calls,
+and before Kimi's calls that ask permission and its sandbox's commands and reads.
+
 ### Fixed: a Deep Agent whose shell has its skills is no longer told the shell cannot reach them
 
 A Deep Agents graph given the run's skills (`deep_agent(skills=src)`) whose commands run on the

@@ -166,6 +166,7 @@ from trellis.harness.tools.ask import ask_own
 from trellis.harness.tools.base import UNDECLARED, SideEffects
 from trellis.harness.tools.convert import NOT_RUN, WAITING
 from trellis.harness.tools.mcp import data_of_listed, side_effects_of
+from trellis.harness.tools.query import KEPT_FOLDER, all_on_disk
 
 log = logging.getLogger("trellis.harness")
 
@@ -687,6 +688,9 @@ class ClaudeAdapter(Keeps):
     ) -> AsyncGenerator[Any, None]:
         """The query's messages (:meth:`_messages`), each subagent Claude runs a helper of the
         run (``bridges.helpers``) from its ``Agent`` call to that call's result."""
+        # the run's kept results are files where the CLI's Bash, Read and Grep open them: in
+        # the folder it works in (a query's, a background subagent's session's alike)
+        run.runtime.results_folder = _kept_in(self.workdir(target, run.runtime.framework_options))
         async with helping(run.runtime, self.name) as helpers:
             # a background subagent's run has no query of its own: its task works in a session
             found = cast("Background | None", self.live.attended.get(run.runtime.run_id))
@@ -1758,6 +1762,12 @@ def _options(
     return dataclasses.replace(options, **changes)
 
 
+def _kept_in(cwd: Path | None) -> str:
+    """The folder the run's kept results are files in for the CLI working in ``cwd``
+    (``Runtime.results_folder``: ``tools.query.told_path``)."""
+    return os.path.join(os.path.abspath(cwd or os.getcwd()), KEPT_FOLDER)
+
+
 def _settings(options: Any) -> str:
     """The options' ``settings`` with other Claude sessions' messages refused
     (:data:`INBOUND`), and the worker's copies of transcripts kept :data:`TRANSCRIPT_DAYS`
@@ -1937,6 +1947,8 @@ def _governance(steps: Steps, shell: Shell) -> Any:
             refused = await _offline(given["tool_name"])
             if refused is not None:  # the network the catalog does not allow
                 return _decided("deny", refused)
+            if not given["tool_name"].startswith("mcp__"):  # its own: kept results are files
+                await all_on_disk(steps.runtime)
             held = await _unplanned(steps, shell, given, tool_use_id, bare(given["tool_name"]))
             if held is not None:  # plan mode, and no plan approved yet
                 return _decided("deny", held)

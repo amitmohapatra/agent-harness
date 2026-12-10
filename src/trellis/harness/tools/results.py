@@ -161,9 +161,10 @@ def readable(output: Any, tool: str | None = None, most: int = MAX_CHARS) -> str
     if path is None or runtime is None:
         return text
     rows = query.document(text) in (None, query.MARKUP)  # else: no code over rows either
-    table = table_said(path, text, query.tables(runtime)[path])
+    told = query.told_path(path, runtime)  # the file the agent's own tools open (a CLI's)
+    table = table_said(told, text, query.tables(runtime)[path])
     code = coding_tool() if rows else None
-    return _stub(path.rsplit("/", 1)[1], path, _lines(text), code=code, table=table)
+    return _stub(path.rsplit("/", 1)[1], told, _lines(text), code=code, table=table, kept=path)
 
 
 def private() -> str:
@@ -239,9 +240,10 @@ def tabled(text: str, tool: str | None = None, most: int = MAX_CHARS) -> str:
     columns, rows = query.rows_of(text)
     if len(rows) < TABLE_ROWS or columns == ["line"]:
         return text
-    path = keep(text, tool=tool)
-    assert path is not None  # in a run
-    name = query.tables(runtime)[path]
+    kept = keep(text, tool=tool)
+    assert kept is not None  # in a run
+    name = query.tables(runtime)[kept]
+    path = query.told_path(kept, runtime)  # the file the agent's own tools open (a CLI's)
     table = QUERY.format(
         table=name,
         columns=", ".join(query.column_names(columns)),
@@ -249,7 +251,8 @@ def tabled(text: str, tool: str | None = None, most: int = MAX_CHARS) -> str:
         private=private(),
     ) + query.also(query.parts_of(text), name)
     code = coding_tool()  # a sandbox holds the kept file too (``SandboxSource.with_results``)
-    there = "" if code is None else f" {CODE.format(path=path, tool=code)}"
+    # the sandbox's tool reads it by its own name, which the sandbox holds
+    there = "" if code is None else f" {CODE.format(path=kept, tool=code)}"
     return f"{text}\n\n{TABLED.format(rows=len(rows), path=path)}{table}{there}"
 
 
@@ -276,6 +279,7 @@ def keep(text: str, *, tool: str | None = None) -> str | None:
         return None
     path = f"{PREFIX}/{content_key('result', text)}"
     runtime.replay.journal.results[path] = text
+    query.on_disk(path, text, runtime)  # a file where a CLI's own tools open it, if one has
     if tool is not None and getattr(runtime, "kept_from", None) is not None:
         runtime.kept_from.setdefault(path, tool)
     if getattr(runtime, "kept_at", None) is not None:
@@ -510,12 +514,12 @@ def read_file(
     graph's state keeps: ``middleware.HarnessTools``) — numbered, then where the next page
     starts. The one paging every read-back uses."""
     runtime = current()
-    path = "/" + file_path.lstrip("/")
+    path = query.kept_path(file_path, runtime)
     if text is None and runtime is not None:
         text = query.saved(runtime).get(path)
     if text is None:
         return query.not_found(path, runtime)
-    return page(text, path, offset, limit)
+    return page(text, query.told_path(path, runtime), offset, limit)
 
 
 def page(text: str, path: str, offset: int = 0, limit: int = READ_LINES) -> str:
@@ -551,12 +555,15 @@ def _lines(text: str) -> list[str]:
     ]
 
 
-def _stub(ident: str, path: str, lines: list[str], *, code: str | None, table: str) -> str:
+def _stub(
+    ident: str, path: str, lines: list[str], *, code: str | None, table: str, kept: str = ""
+) -> str:
     """Deep Agents' stub: the path, and the head and tail lines, each at most
     :data:`PREVIEW_LINE` characters (a kept result has more lines than :data:`HEAD` and
     :data:`TAIL`: none is longer than :data:`MAX_LINE`) — and, before the preview, its rows as
     the table ``query_result`` computes over (``table``: :data:`QUERY`) and, for a run with a
-    sandbox (``code``: its tool), that the file is there to run code over (:data:`CODE`)."""
+    sandbox (``code``: its tool), that the file is there to run code over (:data:`CODE`), by
+    the result's own name (``kept``; else ``path``), which the sandbox holds."""
     head, tail = lines[:HEAD], lines[-TAIL:]
     marker = MARKER.format(omitted_lines=len(lines) - HEAD - TAIL)
     sample = f"{_numbered(head, 1)}\n{marker}\n{_numbered(tail, len(lines) - TAIL + 1)}"
@@ -564,7 +571,7 @@ def _stub(ident: str, path: str, lines: list[str], *, code: str | None, table: s
     caveats = "; ".join([OMITTED, CLIPPED] if clipped else [OMITTED])
     note = f"{PREVIEW} ({caveats}):"
     if code is not None:
-        note = f"{CODE.format(path=path, tool=code)}\n\n{note}"
+        note = f"{CODE.format(path=kept or path, tool=code)}\n\n{note}"
     note = f"{table}\n\n{note}"
     return STUB.format(tool_call_id=ident, file_path=path, preview_note=note, content_sample=sample)
 
@@ -584,7 +591,7 @@ async def aread(args: dict[str, Any]) -> str:
     (``tools.stored``: ``/files/...``) read from the file store."""
     from trellis.harness.tools import stored  # noqa: PLC0415 - it reads its pages here
 
-    path = "/" + str(args.get("file_path", "")).lstrip("/")
+    path = query.kept_path(str(args.get("file_path", "")))
     if not stored.is_stored(path) or arguments_problem(READ_FILE_SCHEMA, args) is not None:
         await query.load(current(), path)  # an earlier turn's, known by reference: read now
         return read(args)

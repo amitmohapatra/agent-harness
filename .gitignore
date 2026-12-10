@@ -36,3 +36,5 @@ docs/research/*/data/*/
 *.rej
 .claude/worktrees/
 .claude/settings.local.json
+# the kept results a Claude Code or Kimi Code run is told of, in the folder it works in
+.results/

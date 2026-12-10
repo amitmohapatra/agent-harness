@@ -58,6 +58,7 @@ import hashlib
 import importlib
 import io
 import json
+import logging
 import os
 import re
 import tempfile
@@ -69,6 +70,7 @@ from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
 from contextvars import ContextVar
 from decimal import Decimal
 from functools import cached_property
+from pathlib import Path
 from typing import TYPE_CHECKING, Any, Final
 
 from trellis.contracts import ToolError
@@ -374,8 +376,66 @@ def not_rows(path: str, what: str) -> str:
     return NOT_ROWS.format(path=path, what=what, how=how)
 
 
+log = logging.getLogger("trellis.tools")
+
 #: Where a large result is kept (``tools.results.PREFIX``).
 KEPT_PREFIX: Final = "/large_tool_results/"
+#: The folder, in the folder a CLI works in, that holds the run's kept results as files at the
+#: path its model is told (:func:`told_path`), as a sandbox holds them (``sandbox.local.RESULTS``).
+KEPT_FOLDER: Final = ".results"
+
+
+def told_path(path: str, runtime: Any = None) -> str:
+    """The path ``runtime``'s model is told the kept result ``path`` is at: its file in the
+    folder the agent's own file tools open it in (``Runtime.results_folder``: a CLI's, Claude
+    Code's or Kimi Code's, whose ``Bash``, ``Read`` and ``Grep`` find nothing at the result's
+    own name), once written there (:func:`on_disk`); else its own name (a sandbox of the
+    harness's holds it there, and ``read_file`` and ``query_result`` read it by it)."""
+    runtime = runtime if runtime is not None else current()
+    folder = getattr(runtime, "results_folder", None)
+    if folder is None or not path.startswith(KEPT_PREFIX):
+        return path
+    file = f"{folder}/{path.removeprefix(KEPT_PREFIX)}"
+    return file if os.path.isfile(file) else path
+
+
+def kept_path(file_path: str, runtime: Any = None) -> str:
+    """The kept result's own name (``/large_tool_results/<id>``) of a path a reader is given:
+    one the model was told (:func:`told_path`), in this turn's folder or an earlier turn's
+    (another working folder, a sandboxed run's own), as the result's; any other as it is."""
+    path = "/" + file_path.lstrip("/")
+    _, folder, name = path.rpartition(f"/{KEPT_FOLDER}/")
+    return f"{KEPT_PREFIX}{name}" if folder and name and "/" not in name else path
+
+
+def on_disk(path: str, text: str, runtime: Any = None) -> None:
+    """The kept result ``path`` (``text``) written as a file in the folder of the run's agent's
+    own file tools (``Runtime.results_folder``: a CLI's), where its model is then told it is
+    (:func:`told_path`); one that cannot be written is told by its own name."""
+    runtime = runtime if runtime is not None else current()
+    folder = getattr(runtime, "results_folder", None)
+    if folder is None:
+        return
+    where = Path(folder) / path.removeprefix(KEPT_PREFIX)
+    try:
+        if where.is_file():
+            return  # named by its content: the same text
+        where.parent.mkdir(parents=True, exist_ok=True)
+        where.write_text(text, encoding="utf-8", newline="")
+    except OSError as exc:
+        log.warning("the kept result %s could not be written at %s: %s", path, where, exc)
+
+
+async def all_on_disk(runtime: Any) -> None:
+    """Every result ``runtime``'s run reads — its conversation's earlier turns' too, those held
+    by reference read now (:func:`load`) — written where its model is told (:func:`on_disk`),
+    before a call of the CLI's own runs: a later turn, or one on another worker, finds the file
+    an earlier turn was told of."""
+    await load(runtime)
+    for path, text in list(saved(runtime).items()):  # a call may keep one meanwhile
+        await asyncio.to_thread(on_disk, path, text, runtime)
+
+
 #: What a path the conversation does not hold reads as (:func:`not_found`): what is kept here,
 #: and that another tool's file is read with that tool's own tools. Never to call a tool again:
 #: told "call the tool that returned it again" of a file name an export gave, guessed as a kept
@@ -596,7 +656,7 @@ async def query(args: dict[str, Any], text: str | None = None) -> str:
     past = await _past(runtime, refs)
     if isinstance(past, str):
         return past
-    path = None if args.get("file_path") is None else "/" + str(args["file_path"]).lstrip("/")
+    path = None if args.get("file_path") is None else kept_path(str(args["file_path"]), runtime)
     if path is not None and path.rsplit("/", 1)[-1] in refs and path not in saved(runtime):
         path = None  # a path guessed for a past result it also names: that result is the table
     record: dict[str, Any] | None = None
@@ -618,7 +678,7 @@ async def query(args: dict[str, Any], text: str | None = None) -> str:
     if rows is not None and code is not None and (kept := results.keep(rows, tool=QUERY_RESULT)):
         answer += f"\n\n{results.CODE.format(path=kept, tool=code)}"
     if path is not None and _markup(runtime, path, given):
-        answer = f"{MARKED.format(path=path)}\n{answer}"
+        answer = f"{MARKED.format(path=told_path(path, runtime))}\n{answer}"
     told = [_told(runtime, path, record, sql, given)] if record is not None and path else []
     told += past[1]
     return "; ".join(told) + f".\n{answer}" if told else answer
@@ -724,7 +784,7 @@ def _sources(
     whose table the query names — each as its table, the tool it came from and when it was
     fetched (``results.keep``), for how a file it made was made (``FileStore.record``); a file
     kept for the user (its ``record``) as its path and when it was saved."""
-    path = None if file_path is None else "/" + file_path.lstrip("/")
+    path = None if file_path is None else kept_path(file_path, runtime)
     named = re.findall(r"[A-Za-z_][A-Za-z0-9_]*", sql)
     tools, times = getattr(runtime, "kept_from", {}), getattr(runtime, "kept_at", {})
     found: list[dict[str, Any]] = []
@@ -759,7 +819,7 @@ def loadable(
     if file_path is None:  # past results, or none at all: figures only
         own = next(iter(past or {}), "t1")
     else:
-        path = "/" + file_path.lstrip("/")
+        path = kept_path(file_path, runtime)
         if text is None:
             text = kept.get(path)
         if text is None or runtime is None:
