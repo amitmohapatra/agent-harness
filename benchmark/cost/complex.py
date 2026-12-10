@@ -5730,21 +5730,21 @@ def _expect_row(e: Expect) -> dict[str, Any]:
     return d
 
 
-def failed(row: dict[str, Any]) -> bool:
-    """Whether a case needs another run: stopped, a turn that did not succeed, or a strict score
-    that failed."""
-    if row.get("stopped"):
+def turn_failed(t: Mapping[str, Any]) -> bool:
+    """Whether a turn failed: it did not succeed (unless its ``ends`` check allows how it
+    ended), its strict score failed, or one of the harness's checks did."""
+    if t["status"] != "SUCCESS" and not any(
+        c["check"] == "ends" and c["ok"] for c in t.get("checks", [])
+    ):
         return True
-    for t in row["turns"]:
-        if t["status"] != "SUCCESS" and not any(
-            c["check"] == "ends" and c["ok"] for c in t.get("checks", [])
-        ):
-            return True
-        if t.get("score") and t["score"]["correct"] is False:
-            return True
-        if any(not c["ok"] for c in t.get("checks", [])):
-            return True
-    return False
+    if t.get("score") and t["score"]["correct"] is False:
+        return True
+    return any(not c["ok"] for c in t.get("checks", []))
+
+
+def failed(row: dict[str, Any]) -> bool:
+    """Whether a case needs another run: stopped, or a turn that failed (:func:`turn_failed`)."""
+    return bool(row.get("stopped")) or any(turn_failed(t) for t in row["turns"])
 
 
 def summary(rows: Sequence[dict[str, Any]]) -> dict[str, Any]:

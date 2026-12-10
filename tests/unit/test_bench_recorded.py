@@ -222,3 +222,137 @@ def test_a_turn_without_an_expectation_is_not_scored() -> None:
     with pytest.raises(ValueError, match="no expectation"):
         cx.turn_score(turn, {"turn": 3, "native": [], "calls": [], "scored_with": {}}, [], "", [],
                       kind="react", kept={}, history="thread")  # fmt: skip
+
+
+# --------------------------------------------------------------------------- report
+def test_the_report_has_a_row_per_turn_with_every_column_and_a_summary(
+    scripted_run: Path, tmp_path: Path
+) -> None:
+    import csv
+
+    paths = recorded.report(scripted_run.parent, tmp_path / "r")
+    rows = [json.loads(line) for line in paths["turns.jsonl"].read_text().splitlines()]
+    with paths["turns.csv"].open(newline="") as fh:
+        table = list(csv.DictReader(fh))
+    every = [(r["case"], t) for _, r in recorded.lines(scripted_run) for t in r["turns"]]
+    assert len(rows) == len(table) == len(every)
+    assert list(rows[0]) == list(table[0]) == list(recorded.COLUMNS)
+    one = rows[0]
+    assert one["adapter"] == "react-main-nocode" and one["suite"] == "complex"
+    assert one["sandbox"] == "off" and one["memory"] == "thread"
+    assert one["conversation"].startswith(f"{scripted_run}:1 turn ")
+    by = {(r["case"], r["turn"]): r for r in rows}
+    for case, t in every:  # each result is the recorded score's
+        if t.get("score"):
+            want = {True: "pass", False: "fail", None: "not scored"}[t["score"]["correct"]]
+            assert by[case, t["turn"]]["result"] == want
+    summary = paths["summary.md"].read_text()
+    for heading in ("## By arm", "## By category", "## By arm x category", "## Failed turns"):
+        assert heading in summary
+    assert "| react-main-nocode / nodata |" in summary
+
+
+def test_the_report_rescored_takes_each_score_this_checkout_gives(
+    scripted_run: Path, tmp_path: Path
+) -> None:
+    stem = tmp_path / "round" / "cx"
+    stem.parent.mkdir()
+    rows = [json.loads(line) for line in scripted_run.read_text().splitlines()]
+    for r in rows:  # a scorer of record that failed every scored turn
+        for t in r["turns"]:
+            if t.get("score"):
+                t["score"] = {**t["score"], "correct": False}
+    stem.with_suffix(".jsonl").write_text("".join(json.dumps(r) + "\n" for r in rows))
+    stem.with_suffix(".json").write_bytes(scripted_run.with_suffix(".json").read_bytes())
+    asked = Path(f"{scripted_run.with_suffix('')}.requests.jsonl").read_bytes()
+    Path(f"{stem}.requests.jsonl").write_bytes(asked)
+    scored = {(r["case"], t["turn"]) for r in rows for t in r["turns"] if t.get("score")}
+    then = list(recorded.turns(stem.parent))
+    now = list(recorded.turns(stem.parent, now=True))
+    assert {x["result"] for x in then if (x["case"], x["turn"]) in scored} == {"fail"}
+    assert [x["result"] for x in now] == [x["result"] for x in recorded.turns(scripted_run.parent)]
+
+
+def _turn(**kw: Any) -> dict[str, Any]:
+    base = {
+        "turn": 0, "text": "q", "answer": "a", "status": "SUCCESS", "error": None,
+        "error_code": None, "calls": [], "reads": [], "native": [], "limits": [],
+        "input_tokens": 1000, "output_tokens": 100, "cached_tokens": 0,
+        "cache_written_tokens": 0, "model_calls": 1, "seconds": 2.0,
+        "checks": [{"check": "ends", "ok": True, "why": "", "found": "SUCCESS"}],
+    }  # fmt: skip
+    return base | kw
+
+
+BLOCKED_CALL = {"tool": "query_result", "status": "error",
+                "error": 'Permission Error: Cannot access file "/large/1"'}  # fmt: skip
+
+
+@pytest.mark.parametrize(
+    ("turn", "cause"),
+    [
+        (_turn(status="ERROR", error="API Error: Connection error."), "provider"),
+        (_turn(status="ERROR", error_code="ModelRefusalError"), "model"),
+        (_turn(status="RAISED", error="KeyError: 'x'", error_code="KeyError"), "harness"),
+        (_turn(calls=[BLOCKED_CALL]), "harness"),
+        (_turn(score={"kind": "number", "correct": False, "missing": ["14"]}), "not classified"),
+    ],
+)
+def test_a_failed_turns_cause_is_filled_only_from_mechanical_evidence(
+    turn: dict[str, Any], cause: str
+) -> None:
+    assert recorded.cause(turn) == cause
+
+
+def test_a_feature_turn_says_apart_whether_it_works_and_whether_the_model_used_it(
+    tmp_path: Path,
+) -> None:
+    row = {"case": "native-plan", "category": "native", "history": "none", "adapter": "react",
+           "model": "claude-haiku-5-5", "turns": [
+               _turn(feature_used=False, feature_offered=True, usd=0.01),
+               _turn(turn=1, feature_used=True, feature_offered=False),
+               _turn(turn=2)]}  # fmt: skip
+    _complex_run(tmp_path, json.dumps(row) + "\n")
+    worked, offered_not, unnamed = recorded.turns(tmp_path)
+    assert (worked["feature_works"], worked["model_used_it"]) == (True, False)
+    assert (offered_not["feature_works"], offered_not["model_used_it"]) == (False, True)
+    assert (unnamed["feature_works"], unnamed["model_used_it"]) == (None, None)
+    assert unnamed["result"] == "not scored"  # no strict score, nothing failed
+    assert worked["usd"] == 0.01 and offered_not["usd"] > 0  # recorded, else priced
+
+
+def test_a_schedules_case_is_one_row_of_the_report(tmp_path: Path) -> None:
+    row = {"case": "daily-9", "category": "schedule", "passed": False, "problems": ["late"],
+           "answers": ["Done."], "calls": [[["schedule_task", {}]]], "input_tokens": 10,
+           "output_tokens": 2, "seconds": 1.0, "model_calls": 1, "usd": 0.001}  # fmt: skip
+    _schedules_run(tmp_path, row)
+    (x,) = recorded.turns(tmp_path)
+    assert (x["turn"], x["result"], x["cause"], x["tools_used"]) == (
+        None, "fail", "not classified", "schedule_task"
+    )  # fmt: skip
+
+
+def test_the_report_command_writes_into_results_and_refuses_a_bad_row(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    monkeypatch.setattr(recorded, "RESULTS", tmp_path / "results")
+    good = {"case": "nodata-04", "category": "nodata", "history": "thread", "turns": [_turn()]}
+    (tmp_path / "round").mkdir()
+    path = _complex_run(tmp_path / "round", json.dumps(good) + "\n")
+    assert recorded.main(["report", str(path.parent), "r1"]) == 0
+    assert sorted(p.name for p in (tmp_path / "results" / "r1").iterdir()) == [
+        "summary.md", "turns.csv", "turns.jsonl"
+    ]  # fmt: skip
+    bad = {**good, "turns": [{k: v for k, v in _turn().items() if k != "input_tokens"}]}
+    path.write_text(json.dumps(good) + "\n" + json.dumps(bad) + "\n")
+    assert recorded.main(["report", str(path.parent), "r2"]) == 2
+    assert f"{path}:2: malformed: KeyError('input_tokens')" in caplog.text
+
+
+def test_a_percentile_is_a_value_measured() -> None:
+    from benchmark.cost import stats
+
+    assert stats.percentile([], 95) is None
+    assert stats.percentile([3.0, 1.0, 2.0], 50) == 2.0
+    assert stats.percentile([float(n) for n in range(1, 21)], 95) == 19.0
+    assert stats.percentile([5.0], 95) == 5.0
