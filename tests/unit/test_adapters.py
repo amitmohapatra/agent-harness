@@ -222,6 +222,7 @@ async def test_the_stream_yields_only_the_assistant_text(monkeypatch: pytest.Mon
         offered=None,
         attended=False,
         may_ask=False,  # nobody reads it, its agent declares no ask_user (Runtime.may_ask)
+        asks_natively=False,  # no own question tool offered (Runtime.asks_natively)
         tenant="default",
         user="u1",
         run_memory=None,  # memory off
