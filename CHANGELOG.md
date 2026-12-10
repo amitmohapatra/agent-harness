@@ -319,7 +319,8 @@ off, free with `--scripted`.
 `SandboxAgent` in a container of its Docker client: the SDK's default capabilities its Chat
 Completions route serves (`Shell`; `Filesystem` and `Compaction` need the Responses API) and
 its own `Skills` where a case has skills. A missing Docker daemon is refused, not worked around;
-`TRELLIS_BENCH_SANDBOX_CLIENT=unix-local` runs it free under `--scripted`.
+`TRELLIS_BENCH_SANDBOX_CLIENT=unix-local` runs it free under `--scripted`. The skills suite runs
+it too (`--variant sandbox-agent`).
 
 ### Changed: the owner's scoring rules for the paid round
 

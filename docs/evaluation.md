@@ -683,7 +683,8 @@ instead of its `Agent`: the SDK's default capabilities its Chat Completions rout
 (`skills.openai`) where the case has skills, in a container of the SDK's Docker client
 (image `python:3.12-slim`); no Docker daemon is a refusal,
 not a fallback. `TRELLIS_BENCH_SANDBOX_CLIENT=unix-local` runs it in the SDK's Unix-local
-sandbox instead, for `--scripted` only. Every case
+sandbox instead, for `--scripted` only. The skills suite takes it too
+(`python -m benchmark.cost.skills --adapter openai --variant sandbox-agent`). Every case
 runs on each, at any `--window`. `python -m benchmark.cost.parity one.jsonl other.jsonl` compares
 two runs turn by turn (with and without code, two windows): a turn right one way only, or a
 check failed one way only, is a difference. `--scripted` replays the gold calls on any variant;

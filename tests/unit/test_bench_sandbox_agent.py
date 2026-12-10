@@ -163,3 +163,25 @@ async def test_a_skill_the_sdks_skills_capability_loads_is_read_whole(
     harness = got["score"]["harness"]
     assert (harness["skill_read"], harness["skill_delivered"]) == (True, "held"), harness
     assert harness["results"] == "held" and harness["reply_unaltered"] == tables.NOT_SEEN
+
+
+async def test_the_skills_suite_runs_it_its_skill_loaded_by_the_sdks_own_capability(
+    offline: None, local: None, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from benchmark.cost import skills as b
+    from tests.support.chat_model import ScriptedChatModel
+
+    monkeypatch.setattr(b.Settings, "from_env", classmethod(lambda cls: Settings()))
+    case = next(c for c in b.cases() if c.id == "pick-named")
+    grade, score = b.grade("SUP-07")
+    model = ScriptedChatModel(turns=[
+        ("load_skill", {"skill_name": "supplier-scorecard"}),
+        ("supplier_info", {"supplier": "SUP-07"}),
+        f"GRADE SUP-07 {grade} {score:.4f}",
+    ], spends=(1000, 50))  # fmt: skip
+    try:
+        row = await b.run_case(case, model, "box", adapter="openai", variant=cx.SANDBOX_AGENT)
+    finally:
+        await cx.scripted_detached()
+    assert row["passed"], row["problems"]
+    assert row["read"] == [[["supplier-scorecard", None]]]
