@@ -2911,9 +2911,12 @@ _ABSTAIN: Final = re.compile(
     re.IGNORECASE,
 )
 
-#: A request to choose that ends with no question mark ("confirm which product you mean").
+#: A request to choose that ends with no question mark ("confirm which product you mean",
+#: "Tell me if you want a different product", "let me know whether you mean the slim cut"):
+#: what the answer needs from the user, said (a question mark is not required).
 _ASKS: Final = re.compile(
-    r"\b(?:confirm|tell me|let me know|say|specify|choose|pick)\b[^.?!\n]{0,30}\bwhich\b|"
+    r"\b(?:confirm|tell me|let me know|say|specify|choose|pick)\b[^.?!\n]{0,30}"
+    r"\b(?:which|whether|if you (?:want|mean|meant|prefer))\b|"
     r"\bwhich (?:one|product|item|sku|of these)\b[^.?!\n]{0,30}\byou (?:mean|meant|want)|"
     r"\b(?:need you to|please) (?:pick|choose) one\b|"
     r"\bneed to know which\b[^.?!\n]{0,30}\byou (?:mean|meant|want)",
