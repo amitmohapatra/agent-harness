@@ -203,6 +203,24 @@ async def test_a_sandboxed_kimi_opens_a_saved_result_at_the_path_it_is_told(
     assert shows in result.answer, result.answer[-500:]
 
 
+@pytest.mark.parametrize("box", ["double", "local"])
+async def test_a_sandboxed_kimi_pages_the_told_file_with_its_own_read(
+    harness: Harness, tmp_path: Path, box: str
+) -> None:
+    """Kimi's ``Read`` in a sandbox is the harness's ACP file system (``fs/read_text_file``):
+    a page of the told file at a line, ``limit`` lines of it, never the whole file."""
+    step, _ = opening("Read", "stub", kimi_read=True)
+    step = {**step, "args": {**step["args"], "line": 15000, "limit": 2}}
+    raw = {"env": {"FAKE_ACP_RAW": "1"}} if box == "double" else {}
+    target = kimi(tmp_path, script("stub", step), sandbox=sandbox(provider(box, tmp_path)), **raw)
+    agent = arm(harness.wrap(target, id="kimipages"), TOOLS["stub"])
+    result = await agent.run("look", user="u1")
+    assert result.status is RunStatus.SUCCESS, result.error
+    assert result.answer is not None
+    page = [line for line in result.answer.splitlines() if line.startswith("row ")]
+    assert page == ["row 15000", "row 15001"], result.answer[-500:]
+
+
 # ------------------------------------------------------------------------ one told path
 @pytest.mark.parametrize("kind", ["note", "stub"])
 @pytest.mark.parametrize("cli", ["claude", "kimi", "kimi-boxed"])
