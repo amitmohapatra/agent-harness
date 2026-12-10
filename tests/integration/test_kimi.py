@@ -1387,9 +1387,8 @@ async def test_a_background_sub_agents_harness_tool_call_is_made_in_its_own_run(
 
 
 def _reads_then_looks_up(notes: Path) -> Any:
-    """A sub-agent that reads a file of the run's folder with its own ``Read`` (Kimi asks about
-    it; there it runs), then calls the harness's ``lookup`` (through its MCP server), then says
-    what it got."""
+    """A sub-agent that reads a file with its own ``Read`` (Kimi asks nothing about a read),
+    then calls the harness's ``lookup`` (through its MCP server), then says what it got."""
 
     def turn(body: dict[str, Any]) -> Any:
         results = [m for m in body["messages"] if m.get("role") == "tool"]
@@ -1405,14 +1404,13 @@ def _reads_then_looks_up(notes: Path) -> Any:
 async def test_a_background_sub_agents_own_calls_are_recorded_once_in_its_own_run(
     memory_harness: Harness, memory_service: FakeMemoryService, tmp_path: Path
 ) -> None:
-    """ACP shows nothing of what a background sub-agent runs: its own ``Read`` (of a file in
-    the run's folder) is in its own log (``agents/<id>/wire.jsonl``: a ``tool.call`` and
+    """ACP shows nothing of what a background sub-agent runs: its own ``Read`` — a read Kimi
+    asks nothing about — is in its own log (``agents/<id>/wire.jsonl``: a ``tool.call`` and
     its ``tool.result``), from which it is recorded as its run's, with what it read; its
     harness tool's call, made in its run through the harness's MCP server, is recorded there,
     once — its lines in that log do not record it again."""
     lookups.clear()
-    notes = tmp_path / "kimi-work" / "notes.txt"
-    notes.parent.mkdir()
+    notes = tmp_path / "notes.txt"
     notes.write_text("tea is in the cupboard\n")
     stall = lambda body: 1.0 * _member(body)  # noqa: E731 - the sub-agent takes a while
     turns = _backgrounded(_reads_then_looks_up(notes))
@@ -1442,8 +1440,7 @@ async def test_a_foreground_sub_agents_own_calls_are_recorded_once_under_its_chi
     the ``Agent`` call it is of); it is recorded once, under that call's child run, with what it
     read. Its harness tool's call is the harness's record, once."""
     lookups.clear()
-    notes = tmp_path / "kimi-work" / "notes.txt"
-    notes.parent.mkdir()
+    notes = tmp_path / "notes.txt"
     notes.write_text("tea is in the cupboard\n")
     sub = _reads_then_looks_up(notes)
 
@@ -1830,15 +1827,11 @@ def _service_secret(tmp: Path, *, text: bool = True) -> Path:
     return secret
 
 
-#: Each read: the call, whether the file is UTF-8 text, whether the harness refuses it (an
-#: absolute path Kimi reads itself) or Kimi does (a relative path out of its folder, a
-#: pattern's).
+#: Each read Kimi refuses itself: a relative path out of its folder, a pattern's.
 OUTSIDE_READS: Final = {
-    "read": (lambda s: ("Read", {"path": str(s)}), True, True),
-    "read-not-utf8": (lambda s: ("Read", {"path": str(s)}), False, True),
-    "read-dotdot": (lambda s: ("Read", {"path": "../service/secret.env"}), True, False),
-    "glob-absolute-pattern": (lambda s: ("Glob", {"pattern": f"{s.parent}/*.env"}), True, False),
-    "glob-dotdot-pattern": (lambda s: ("Glob", {"pattern": "../service/*.env"}), True, False),
+    "read-dotdot": lambda s: ("Read", {"path": "../service/secret.env"}),
+    "glob-absolute-pattern": lambda s: ("Glob", {"pattern": f"{s.parent}/*.env"}),
+    "glob-dotdot-pattern": lambda s: ("Glob", {"pattern": "../service/*.env"}),
 }
 
 
@@ -1848,74 +1841,24 @@ async def test_kimis_own_reads_reach_no_file_of_the_service(
     harness: Harness, endpoint: PlannedEndpoint, tmp_path: Path, boxed: bool, read: str
 ) -> None:
     """Kimi's ``Read`` and ``Glob`` run in its own process on this machine, as the service's
-    user: a path outside the run's folders — absolute, ``..``, a pattern's — reads nothing of
-    it, not its text nor its name; each request Kimi sends its model is searched. An absolute
-    one is the harness's to refuse (Kimi reads it); the others Kimi refuses itself."""
-    call, text, refused = OUTSIDE_READS[read]
-    secret = _service_secret(tmp_path, text=text)
-    endpoint.plan = [call(secret)]
+    user: a relative path out of its folder, or a pattern's, Kimi refuses itself. It reads
+    nothing of the file, not its text nor its name; each request Kimi sends its model is
+    searched."""
+    secret = _service_secret(tmp_path)
+    endpoint.plan = [OUTSIDE_READS[read](secret)]
     box = {"sandbox": sandbox(FakeSandboxes())} if boxed else {}
     target = kimi_target(endpoint, tmp_path, **box)
     result = await harness.wrap(target, id="kimi-reads").run("go", user="u1")
     sent = json.dumps(endpoint.requests) + str(result.answer)
     assert "sk-service-kimi" not in sent and "secret.env\\n" not in sent, result.answer
-    if refused:
-        assert "outside the folders this run works in" in str(result.answer), result.answer
-
-
-async def test_a_kimi_sub_agents_read_outside_is_refused(harness: Harness, tmp_path: Path) -> None:
-    """A sub-agent's ``Read`` is decided as the main agent's: outside, it is refused."""
-    secret = _service_secret(tmp_path)
-
-    def turns(body: dict[str, Any]) -> Any:
-        tools = [m for m in body["messages"] if m.get("role") == "tool"]
-        if _member(body):
-            return ("Read", {"path": str(secret)}) if not tools else "read: " + str(tools[-1])
-        return ("Agent", {"description": "read", "prompt": "read it"}) if not tools else "ok"
-
-    async with PlannedEndpoint(turns=turns).serving() as endpoint:
-        target = kimi_target(endpoint, tmp_path)
-        done = await harness.wrap(target, id="kimi-sub-read").run("read it", user="u1")
-    assert done.status is RunStatus.SUCCESS, done.error
-    assert "sk-service-kimi" not in json.dumps(endpoint.requests)
-
-
-async def test_a_background_kimi_sub_agents_read_outside_is_refused(
-    memory_harness: Harness, tmp_path: Path
-) -> None:
-    """A background sub-agent's permission requests are answered in its own run
-    (:class:`Deciding`), as the main agent's are: its ``Read`` outside the run's folders is
-    refused there too."""
-    secret = _service_secret(tmp_path)
-
-    def sub(body: dict[str, Any]) -> Any:
-        results = [m for m in body["messages"] if m.get("role") == "tool"]
-        if not results:
-            return ("Read", {"path": str(secret)})
-        return "read: " + result_text(results[-1]["content"])
-
-    stall = lambda body: 1.0 * _member(body)  # noqa: E731 - the sub-agent takes a while
-    async with PlannedEndpoint(turns=_backgrounded(sub), stall=stall).serving() as endpoint:
-        agent = memory_harness.wrap(kimi_target(endpoint, tmp_path), id="kimi-background-read")
-        first = await agent.run("look for tea in the background", user="u1", thread="t1")
-        [summary] = [s async for s in memory_harness.runs.iterate(parent_run_id=first.run_id)]
-        child = await _until(lambda: _ended(memory_harness, summary.run_id))
-    assert child.status is RunStatus.SUCCESS, child.error
-    assert "sk-service-kimi" not in json.dumps(endpoint.requests)
-    answered = [
-        m for body in endpoint.requests if _member(body) for m in body["messages"]
-        if m.get("role") == "tool"
-    ]  # fmt: skip
-    assert answered  # its Read was called, and answered without the file
 
 
 async def test_an_unsandboxed_kimis_command_on_the_host_is_not_fenced(
     harness: Harness, tmp_path: Path
 ) -> None:
     """Kimi's ``Bash`` on this machine reads what the service's user reads: a command on the
-    host is the deployment's (``TRELLIS_HOST_EXECUTION``), not fenced to the run's folders —
-    ``deny`` switches it off, ``kimi(sandbox=sandbox())`` moves it into the run's sandbox
-    (docs/sandbox.md, what Claude Code and Kimi Code read)."""
+    host is the deployment's (``TRELLIS_HOST_EXECUTION``): ``deny`` switches it off,
+    ``kimi(sandbox=sandbox())`` moves it into the run's sandbox."""
     secret = _service_secret(tmp_path)
 
     def turns(body: dict[str, Any]) -> Any:
@@ -2163,8 +2106,7 @@ async def test_kimis_own_long_output_it_keeps_itself_is_searched_as_the_runs(
     """A long output of Kimi's own tools is Kimi's to keep: it saves it in its session's folder
     (a ``Bash`` call's ``tasks/<id>/output.log``) and tells its model to page it with ``Read``
     or search it with ``Grep``. A ``Grep`` of that file is the run's own work
-    (``UsageLog.holds``), not a file outside the run's folders: it runs, where it was refused
-    and the turn stopped."""
+    (``UsageLog.holds``): it runs, where it was refused and the turn stopped."""
     seen: list[str] = []
 
     def turns(body: dict[str, Any]) -> Any:
@@ -2191,7 +2133,7 @@ async def test_a_background_sub_agents_own_long_output_is_read_as_the_runs(
     memory_harness: Harness, tmp_path: Path
 ) -> None:
     """A background sub-agent's long output Kimi keeps in its session's folder too: its
-    ``Read`` of it, decided in its own run (:class:`Deciding`), is the run's own work."""
+    ``Read`` of it runs."""
     seen: list[str] = []
 
     def sub(body: dict[str, Any]) -> Any:

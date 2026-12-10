@@ -150,7 +150,7 @@ from trellis.harness.bridges.helpers import Kind, helping
 from trellis.harness.bridges.live import LiveSessions, Turn
 from trellis.harness.bridges.resumed import RESUMED, resumed_call
 from trellis.harness.gateways import NO_KEY, Capability, OpenAICompatible
-from trellis.harness.governance.shell import OUTSIDE, SHELLS, Shell
+from trellis.harness.governance.shell import SHELLS, Shell
 from trellis.harness.history import Called, Said, Speaker, marked
 from trellis.harness.journal import Pending, call_key
 from trellis.harness.prompts import GatewayHeaders
@@ -705,13 +705,11 @@ KIMI_SHARED: Final = ("credentials", "skills", "agents", "plugins", "AGENTS.md",
 #: Kimi Code 2.8, a ``Bash`` command it reads as read-only, ``ls`` or ``git log``: its
 #: ``bash-read-only-approve``) that a run's Kimi asks about all the same, so governance decides
 #: each call (a read, unless the catalog says more): a skill loaded (``Skill``) is a call of
-#: the run, as Claude's is, every ``Bash`` call is decided alike, and a file read
-#: (:data:`KIMI_FILE_PATHS`), a sub-agent's among them, is checked for where it reads. An
-#: ``ask`` rule of Kimi's config comes before that policy (its ``user-configured-ask``).
+#: the run, as Claude's is, and every ``Bash`` call is decided alike. An ``ask`` rule of Kimi's
+#: config comes before that policy (its ``user-configured-ask``).
 KIMI_ASKED: Final = (
     "Skill",
     *sorted(KIMI_NETWORK),
-    "Read",
     "Glob",
     "Grep",
     "ReadMediaFile",
@@ -720,9 +718,14 @@ KIMI_ASKED: Final = (
 #: Kimi Code's tools that read files on this machine in its own process, as the service's user
 #: (a sandboxed run's ``Read`` of UTF-8 text goes to its sandbox over ACP, any other to this
 #: machine: ``Sandboxed``), and the argument naming the folder or file: one outside the folders
-#: the run may read is refused (``governance.shell.OUTSIDE``). A relative path out of its
-#: folder, or a ``Glob`` pattern's, Kimi refuses itself.
-KIMI_FILE_PATHS: Final = {"Read": "path", "Glob": "path", "Grep": "path", "ReadMediaFile": "path"}
+#: the run may read is refused (:data:`OUTSIDE`). A relative path out of its folder, or a
+#: ``Glob`` pattern's, Kimi refuses itself.
+KIMI_FILE_PATHS: Final = {"Glob": "path", "Grep": "path", "ReadMediaFile": "path"}
+#: Why such a call was not run.
+OUTSIDE: Final = (
+    "{path} is outside the folders this run works in, and {tool} reads it as this service: "
+    "its files are not the run's."
+)
 #: The forms an ``ask`` rule of Kimi's config takes after the team's config (``pattern``: its
 #: pattern, as TOML): a ``[[permission.rules]]`` entry, else — the team's ``rules`` written
 #: inline, which no table extends — a ``[[permission.ask]]`` one; Kimi reads both.
@@ -1206,8 +1209,7 @@ class ACPAdapter(Keeps):
         decided in it (:class:`Deciding`), its harness tools its own, each call it ran itself
         recorded in it (``acp_live.Ran``: its log's), until its task ends."""
         runtime = run.runtime
-        session = found.session
-        deciding = Deciding(self, runtime, session.profile, session.shell, session.usage)
+        deciding = Deciding(self, runtime, found.session.profile, found.session.shell)
         tools = _cut(run.native_tools, found.session.profile)
         turn = Turn(runtime, deciding, tools, contextvars.copy_context())
         async with contextlib.aclosing(found.served(turn)) as items:
@@ -2806,9 +2808,8 @@ def _members(text: str) -> dict[tuple[str, str], tuple[str, str]]:
 async def _refusal(
     spec: ToolSpec, args: Mapping[str, Any], shell: Shell, usage: UsageLog | None
 ) -> str | None:
-    """Why Kimi's own call is refused before governance decides it, the main agent's and a
-    sub-agent's alike (in the foreground or the background): the network the tool catalog does
-    not allow (``bridge.outbound``: :data:`KIMI_NETWORK`); a file tool's path
+    """Why Kimi's own call is refused before governance decides it: the network the tool
+    catalog does not allow (``bridge.outbound``: :data:`KIMI_NETWORK`); a file tool's path
     (:data:`KIMI_FILE_PATHS`) outside the folders the run may read (``Shell.reaches``) and its
     session's own folder, where it keeps its own tools' long outputs (:meth:`UsageLog.holds`).
     ``None``: governance decides it."""
@@ -2832,19 +2833,12 @@ class Deciding(_Records):
     itself is recorded as the run's (:meth:`ran`)."""
 
     def __init__(
-        self,
-        adapter: ACPAdapter,
-        runtime: Runtime,
-        profile: Profile | None,
-        shell: Shell,
-        usage: UsageLog | None = None,
+        self, adapter: ACPAdapter, runtime: Runtime, profile: Profile | None, shell: Shell
     ) -> None:
         self.adapter = adapter
         self.runtime = runtime
         self.profile = profile
         self.shell = shell
-        #: its session's usage log: the folder where Kimi keeps its own tools' long outputs
-        self.usage = usage
         #: a kept session's process works on this machine (a sandboxed run's is never kept)
         self.boxed = None
 
@@ -2856,8 +2850,8 @@ class Deciding(_Records):
             return chosen(options, "allow_once")
         args = _args(tool_call.raw_input, tool_call.content)
         spec = _spec(self.runtime, self.profile, name)
-        if await _refusal(spec, args, self.shell, self.usage) is not None:
-            return chosen(options, "reject_once")
+        if spec.name in KIMI_NETWORK and await bridge.outbound(spec) is not None:
+            return chosen(options, "reject_once")  # the network the tool catalog does not allow
         asks_as = self.profile.label if self.profile is not None else THE_AGENT
         try:
             request = (tool_call.tool_call_id, options)

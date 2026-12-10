@@ -54,8 +54,7 @@ LIMITS: Final = {
         "Sandbox (F73 runs the harness's sandbox tools; `kimi(sandbox=sandbox())` is Kimi's "
         "own): its commands and writes run in the sandbox, its reads look on the host (`Read` "
         "finds a file there first and reads text that is not UTF-8 there; `Glob`, `Grep` read "
-        "there): reads are checked, not isolated — Kimi asks about each, and one outside the "
-        "run's folders is refused.",
+        "there): reads are not isolated.",
         "Swarms: since Kimi Code 2.3.2 `AgentSwarm` runs only in Kimi's swarm mode, which no ACP "
         "client can turn on; called, it starts nobody and says so.",
         "A write inside a git working tree (`Write`, `Edit`) is approved by Kimi itself and "

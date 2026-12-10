@@ -22,7 +22,6 @@ from claude_agent_sdk import (
 
 from tests.support.arm import arm, with_governance
 from tests.support.catalog import FakeCatalog
-from tests.support.claude_reads import read_rules, run_folders
 from tests.support.memory import MEMORY_TOOLS, FakeMemoryService, pushed
 from trellis import Deny, Harness, Hooks, Rewrite, Settings, current, tool
 from trellis.contracts import (
@@ -2035,9 +2034,7 @@ async def test_messages_from_other_claude_sessions_are_refused(
     sent = json.loads(argv[argv.index("--settings") + 1])
     assert sent.pop("crossSessionInbound") == "refuse"
     assert sent.pop("cleanupPeriodDays") == TRANSCRIPT_DAYS
-    # the team's own rules, beside the two that keep Claude Code's reads to the run's folders
-    theirs = {} if given is None else own["permissions"]
-    assert sent == {"permissions": {**theirs, **read_rules(run_folders(tmp_path))}}
+    assert sent == ({} if given is None else {"permissions": own["permissions"]})
 
 
 async def test_the_workers_copy_of_a_transcript_is_kept_a_week_unless_the_team_says(

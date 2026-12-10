@@ -577,8 +577,8 @@ def _skill_then_read(body: dict[str, Any]) -> Any:
 
 
 async def test_kimis_read_of_its_skills_reference_runs(tmp_path: Path) -> None:
-    """Kimi's ``Read`` is checked against the run's folders (ADR 0011): a file of the run's
-    skill, in Kimi's own skills folder, is one of them — it reads it, unrefused."""
+    """Kimi's ``Read`` of a file of the run's skill, in Kimi's own skills folder, by the folder
+    its ``Skill`` tool gave: it reads it."""
     async with PlannedEndpoint(turns=_skill_then_read).serving() as endpoint:
         target = kimi_target(endpoint, tmp_path, skills=sk.directory(skill_folder(tmp_path)))
         async with Harness(config=Settings(host_execution="allow"), memory=False) as h:

@@ -97,48 +97,18 @@ its budget (said in the log); the harness's own commands are not measured. One c
 go past it while it runs: give the workspaces' root a volume of its own of a fixed size
 ([sandbox.md](docs/sandbox.md#the-shared-sandbox-one-per-tenant-isolated-per-run)).
 
-### Changed: Claude Code's and Kimi Code's file tools read the run's folders only
+### Changed: Claude Code's and Kimi Code's file tools read as their own defaults allow again
 
-Claude Code and Kimi Code read files in their own process, as the service's user, so one run's
-agent could read any file the service can: another tenant's, the service's own. Claude Code
-asked about a read outside its working directories, and the harness answered yes (a read
-runs); Kimi Code's `Read` ran unasked. Now a file tool's read outside the run's folders is
-refused, the agent told why ([sandbox.md](docs/sandbox.md#what-claude-code-and-kimi-code-read)):
-
-* **Claude Code:** the run's folders are its `cwd` (none given: the service's working folder),
-  `add_dirs`, its skills, its Claude folder, the kept results, and its session's own folder in
-  Claude Code's temporary folder (a background command's output, which it tells its model to
-  read). The harness's `PreToolUse`
-  hook refuses `Read`, `Glob`, `Grep`, `LSP`, `NotebookRead` and a `Workflow`'s `scriptPath`
-  outside them, a sub-agent's too, and a `Glob` pattern that may climb out (a `..` after a
-  wildcard, a brace group holding a `/`); Claude Code refuses them itself: the harness adds
-  `permissions.blockReadsOutsideWorkingDirectories` and `blockReadsExemptPaths` to your
-  `settings` unless their `permissions` name either. No permission mode and no allow rule of
-  yours lets one through. An enabled `sandbox`, on Linux, fences its commands' reads to those
-  folders and the machine's software (`filesystem.denyRead` `["/"]` and an `allowRead` of
-  `/usr`, `/bin`, `/sbin`, `/lib*`, `/etc`, `/dev`) unless its `filesystem` names reads of
-  yours: a program installed elsewhere (`/opt`, a home folder) is not found there; name it in
-  `allowRead`. `/etc` stays readable, its secrets too for a service running as root. A sandbox
-  that lets commands out (`allowUnsandboxedCommands` not `false`) runs one asking
-  `dangerouslyDisableSandbox` on the host, unfenced. A run working in `/` reads anywhere: the
-  harness logs a warning once.
-* **Kimi Code:** configured to ask about `Read` too (with `Glob`, `Grep`, `ReadMediaFile`): one
-  outside its working folder, `reads`, its skills and its session's folder is refused. Each
-  read costs one permission round trip.
-
-A `..` or a link that leads out is out. **An agent that reads a folder beside its own needs it
-in `add_dirs` (Claude) or `reads` (Kimi).** A command on the host (`Bash`, Claude's `Monitor`)
-is not fenced: it is decided as any command is; `TRELLIS_HOST_EXECUTION=deny` switches it off, a sandbox fences it. This
-checks reads; it does not isolate them: a deployment that must isolate them runs the harness
-in a container per tenant ([ADR 0011](docs/adr/0011-framework-file-tools-read-the-runs-folders.md)).
+The harness no longer refuses a read of Claude Code's file tools or of Kimi Code's `Read`
+outside the folders a run works in: only the Docker sandbox isolates a run. Kimi's `Glob`,
+`Grep` and `ReadMediaFile` are checked as before.
 
 ### Fixed: a Kimi sub-agent in the background is held to what the main agent is
 
 Kimi asks about a background sub-agent's calls outside a turn, and the harness decided them
-without the two checks a foreground call gets first: a file tool's read outside the run's
-folders ran, and `FetchURL` or `WebSearch` reached the network without the tool catalog's
-word (`bridge.outbound`). Both are now checked for every call Kimi asks about, in the
-foreground or the background.
+without the check a foreground call gets first: `FetchURL` or `WebSearch` reached the network
+without the tool catalog's word (`bridge.outbound`). It is now checked for every call Kimi
+asks about, in the foreground or the background.
 
 ### Fixed: a file a sub-agent writes for the user is given on the chat they watch
 

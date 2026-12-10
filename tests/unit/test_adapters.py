@@ -4,8 +4,6 @@ from it, and what a resume continues with — the shapes the integration tests d
 from __future__ import annotations
 
 import dataclasses
-import json
-from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
 
@@ -21,7 +19,6 @@ from claude_agent_sdk import (
 from langchain_core.messages import AIMessage, HumanMessage, SystemMessage
 from langgraph.types import GraphOutput
 
-from tests.support.claude_reads import read_rules, run_folders
 from trellis.contracts import (
     ConfigurationError,
     Interrupt,
@@ -266,15 +263,8 @@ async def test_the_stream_yields_only_the_assistant_text(monkeypatch: pytest.Mon
         AUTO_MEMORY_ENV: "1",
     }
     assert sent.verbatim_prompts  # the user's text, as written
-    # no peer's messages; the worker's copies of transcripts kept a week (``TRANSCRIPT_DAYS``);
-    # Claude Code's own block of reads outside the run's folders (no cwd given: this process's)
-    assert sent.settings == json.dumps(
-        {
-            "crossSessionInbound": "refuse",
-            "cleanupPeriodDays": 7,
-            "permissions": read_rules(run_folders(Path.cwd())),
-        }
-    )
+    # no peer's messages; the worker's copies of transcripts kept a week (``TRANSCRIPT_DAYS``)
+    assert sent.settings == '{"crossSessionInbound": "refuse", "cleanupPeriodDays": 7}'
     unchanged = {
         "settings": None,
         "hooks": None,

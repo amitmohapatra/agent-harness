@@ -558,10 +558,8 @@ async def test_claude_codes_own_sandbox_keeps_its_commands_writes_in_its_folder(
     """Claude Code with its own OS sandbox on (bubblewrap here): a command's write outside its
     working folder fails, even one that asks to run unsandboxed (``dangerouslyDisableSandbox``,
     which ``allowUnsandboxedCommands: False`` turns down); a write in it works. With the
-    sandbox off the same writes land, so the check sees the sandbox, not the command. Its reads
-    are fenced too: the harness gives it ``denyRead`` of everything but the run's folders (on
-    Linux), so another folder's file is not there; a command on the host is not fenced (the
-    owner's call, docs/sandbox.md) and reads it."""
+    sandbox off the same writes land, so the check sees the sandbox, not the command. Reads
+    are not what it confines: another folder's file is read either way."""
     from claude_agent_sdk import ClaudeAgentOptions
 
     from tests.support.claude_endpoint import (
@@ -630,14 +628,9 @@ async def test_claude_codes_own_sandbox_keeps_its_commands_writes_in_its_folder(
     assert (cwd / "inside.txt").read_text() == "in\n", said
     landed = sorted(p.name for p in outside.iterdir() if p.name != "note.txt")
     assert landed == ([] if own_sandbox else ["asked.txt", "plain.txt"]), (landed, said)
-    # the read fence the harness adds hides another folder from a sandboxed command; on the host
-    # the same command reads it (not fenced: a deployment that must keep reads apart runs a
-    # sandbox, or the harness in a container per tenant)
-    if own_sandbox:
-        assert "another folder's note" not in said[3], said
-        assert "No such file" in said[3], said
-    else:
-        assert "another folder's note" in said[3], said
+    # what it confines is writes (and the network): a read of another folder is not refused
+    # by it; a deployment that must keep reads apart runs the harness in a container per tenant
+    assert "another folder's note" in said[3], said
 
 
 # --------------------------------------------------------------------------- a cloud store

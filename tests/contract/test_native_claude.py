@@ -112,16 +112,8 @@ ADDED_ENV = frozenset({
 ADDED_SETTINGS = frozenset({
     "crossSessionInbound",
     "cleanupPeriodDays",  # the worker's copy of a transcript kept a bounded number of days
-    "permissions",  # only for what ADDED_PERMISSIONS holds
 })  # fmt: skip
 FORCED_SETTINGS = {"crossSessionInbound": "refuse"}
-#: What the harness adds to the settings' ``permissions`` (the team's rules kept): Claude Code's
-#: own read block, the run's skills and Claude Code folder exempt — reads outside the run's
-#: folders refused.
-ADDED_PERMISSIONS = frozenset({
-    "blockReadsOutsideWorkingDirectories",
-    "blockReadsExemptPaths",
-})  # fmt: skip
 #: The tools the harness may turn off.
 TURNED_OFF = frozenset({
     "CronCreate", "CronDelete", "CronList", "ScheduleWakeup", "RemoteTrigger",  # outlive the query
@@ -372,13 +364,9 @@ async def test_options_change_only_listed(
         given, kept_settings = settings_of(mine), settings_of(theirs)
         assert set(kept_settings) - set(given) <= ADDED_SETTINGS
         assert {k: kept_settings[k] for k in FORCED_SETTINGS} == FORCED_SETTINGS
-        ours = FORCED_SETTINGS.keys() | {"permissions"}
-        assert {k: kept_settings[k] for k in given if k not in ours} == {
-            k: v for k, v in given.items() if k not in ours
+        assert {k: kept_settings[k] for k in given if k not in FORCED_SETTINGS} == {
+            k: v for k, v in given.items() if k not in FORCED_SETTINGS
         }
-        rules, kept_rules = given.get("permissions", {}), kept_settings.get("permissions", {})
-        assert set(kept_rules) - set(rules) <= ADDED_PERMISSIONS
-        assert {k: kept_rules[k] for k in rules} == rules
         assert theirs.disallowed_tools[: len(mine.disallowed_tools)] == mine.disallowed_tools
         assert set(theirs.disallowed_tools) - set(mine.disallowed_tools) <= TURNED_OFF
         assert theirs.hooks is not None

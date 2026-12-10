@@ -114,7 +114,7 @@ Every task must keep all of these true. Each new mode needs a test for each wall
 
 ## 6. How to work in this repo
 
-**Base.** Build on `main`. It contains commit `c2bbd066`, which holds ADR 0010, ADR 0011 and the pools this work extends. If `git merge-base --is-ancestor c2bbd066 origin/main` fails for you, stop and ask the owner.
+**Base.** Build on `main`. It contains commit `c2bbd066`, which holds ADR 0010 and the pools this work extends. If `git merge-base --is-ancestor c2bbd066 origin/main` fails for you, stop and ask the owner.
 
 **One task, one commit.** Write the failing test first, see it fail, then write the code. Use the repo's commit style (see `git log --oneline`), for example `feat(sandbox): one pool for every tenant by default`.
 

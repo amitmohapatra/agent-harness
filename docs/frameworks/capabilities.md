@@ -194,9 +194,7 @@ options alone and wrapped against Claude Code itself (the CLI the SDK bundles), 
 with nothing of its own and one with its own of every option above; the options of every
 turn and every request of a turn of tool calls and two more compared, with the listed
 changes made to the alone run too. The team's own are kept, but `crossSessionInbound`, which
-the harness sets whatever yours say, and two `permissions` the harness adds where yours name
-neither (`blockReadsOutsideWorkingDirectories`, `blockReadsExemptPaths`: its file tools read
-the run's folders only, [sandbox.md](../sandbox.md#what-claude-code-and-kimi-code-read)). Step 1's tests pass: a line of the note is stored once,
+the harness sets whatever yours say. Step 1's tests pass: a line of the note is stored once,
 across three turns and across a turn paused on a write, a message while it waits, the answer
 that resumes it and two turns after; a turn of Claude's own calls is not said to have none.
 The stand-in's tests add a list that moves on (each turn once, numbered as the session holds

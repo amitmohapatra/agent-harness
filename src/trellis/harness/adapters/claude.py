@@ -91,8 +91,6 @@ import functools
 import json
 import logging
 import os
-import re
-import sys
 import time
 from collections.abc import AsyncGenerator, AsyncIterator, Iterable, Mapping, Sequence
 from pathlib import Path
@@ -155,7 +153,7 @@ from trellis.harness.bridges.live import LiveSessions, Turn
 from trellis.harness.bridges.resumed import RESUMED, resumed_call
 from trellis.harness.events import DECISION
 from trellis.harness.gateways import NO_KEY, Capability, OpenAICompatible
-from trellis.harness.governance.shell import EDITORS, OUTSIDE, SHELLS, Shell, file_of, moves
+from trellis.harness.governance.shell import EDITORS, SHELLS, Shell, file_of, moves
 from trellis.harness.history import Called, Said, Speaker
 from trellis.harness.hooks import Deny, denied
 from trellis.harness.host import CLAUDE_SHELLS
@@ -297,49 +295,6 @@ PLAN_WAITS: Final = (
 #: risk or an ``approve_when``), never a question to the run's user; published with no risk of
 #: the harness's, so the catalog's is an administrator's.
 CLAUDE_NETWORK: Final = frozenset({"WebFetch", "WebSearch"})
-#: Claude Code's built-in tools that read files in its own process, as the service's user, and
-#: the arguments naming what they read (a pattern: its part before the first wildcard, under
-#: the folder its ``path`` names): one outside the folders the run may read (the folder it
-#: works in, the options' ``add_dirs``, the run's skills and its Claude Code folder:
-#: :func:`_shell`) is refused before anything else decides it, in every permission mode and for
-#: a subagent's call too (:func:`_outside`). Claude Code's own read block (:data:`READ_BLOCK`)
-#: refuses it too, and what no hook sees. (Claude Code 2.1.325 has no ``Glob`` nor ``Grep``:
-#: its shell searches.) A ``Workflow`` loads its script from the file ``scriptPath`` names.
-CLAUDE_FILE_READS: Final[dict[str, tuple[str, ...]]] = {
-    "Read": ("file_path",),
-    "Glob": ("path", "pattern"),
-    "Grep": ("path",),
-    "LSP": ("filePath",),
-    "NotebookRead": ("notebook_path",),
-    "Workflow": ("scriptPath",),
-}
-#: What starts a pattern's wildcard part.
-WILDCARDS: Final = frozenset("*?[{")
-#: A ``Glob`` brace group holding a folder (``{/srv/x,y}``, ``{a,../b}``): where it leads is
-#: not read from the pattern (:func:`_searched`).
-CLIMBS: Final = re.compile(r"\{[^}]*/")
-#: Claude Code's settings (``permissions``) that refuse its tools' reads outside its working
-#: directories (the folder it works in and ``add_dirs``) — its file tools', ``@path`` in a
-#: prompt, a CLAUDE.md's includes, its memory's — but the paths they exempt (the run's skills,
-#: its Claude Code folder): added where the team's settings name neither.
-READ_BLOCK: Final = "blockReadsOutsideWorkingDirectories"
-READ_EXEMPT: Final = "blockReadsExemptPaths"
-#: The machine's folders a command in Claude Code's sandbox reads beside the run's own when the
-#: harness fences its reads (:func:`_confined`): its programs and libraries, their
-#: configuration, its devices — not ``/opt``, ``/home``, ``/root``, ``/tmp``, ``/var`` or
-#: ``/srv``, where a service and its runs keep theirs. A command needing more is the team's to
-#: let read: its own sandbox ``filesystem.denyRead`` / ``allowRead``.
-SYSTEM_READS: Final = (
-    "/usr",
-    "/bin",
-    "/sbin",
-    "/lib",
-    "/lib32",
-    "/lib64",
-    "/libx32",
-    "/etc",
-    "/dev",
-)
 #: What Claude Code's sandbox asks about a command's connection to a host its settings do not
 #: name (its ``network.allowedDomains``, the deployment's word): the network out too, the tool
 #: catalog's (``tools.bridge.outbound``: refused until an administrator gives it a risk or an
@@ -1774,8 +1729,8 @@ def _options(
         "can_use_tool": _asked(options.can_use_tool, steps, shell, _deployed(runtime, options)),
         "max_buffer_size": options.max_buffer_size or CLI_MESSAGE_BYTES,
         "env": env,
-        "settings": _read_fenced(settings, shell),
-        "sandbox": _confined(options.sandbox, shell),
+        "settings": settings,
+        "sandbox": _confined(options.sandbox),
         # a user's text is delivered as written: an ``@path`` in it reads no file, a
         # ``/command`` runs nothing — unless the app says so for the run
         "verbatim_prompts": runtime.framework_options.get("verbatim_prompts", True),
@@ -1847,54 +1802,18 @@ def _own_budget(env: Mapping[str, str], settings: str) -> bool:
     return named or SKILLS_FRACTION in json.loads(settings)
 
 
-def _confined(box: Any, shell: Shell) -> Any:
+def _confined(box: Any) -> Any:
     """The options' ``sandbox``, with Claude Code told to refuse to start where it cannot run it
     (:data:`FAIL_IF_UNAVAILABLE`) when it keeps every command in it (``enabled``, and
     ``allowUnsandboxedCommands`` false) and the team said nothing of that: what the options ask
-    holds, or no query runs, its error naming what is missing. An enabled one whose
-    ``filesystem`` names no reads of the team's has its commands' reads fenced: every file
-    denied (``denyRead``) but the folders the run may read (``shell``'s: the folder it works
-    in, ``add_dirs``, its skills, its Claude Code folder) and the machine's own
-    (:data:`SYSTEM_READS`) — Claude Code's sandbox reads anywhere by default, a path a command
-    builds as it runs among them. On Linux only: the folders a command needs elsewhere (macOS's
-    ``/System``, ``/Library``) were never tried, so it reads as Claude Code's own does there.
-    Any other, as given."""
-    if not isinstance(box, Mapping) or not box.get("enabled"):
-        return box
-    keeps = box.get("allowUnsandboxedCommands") is False and FAIL_IF_UNAVAILABLE not in box
-    box = {**box, FAIL_IF_UNAVAILABLE: True} if keeps else dict(box)
-    files = box.get("filesystem")
-    files = dict(files) if isinstance(files, Mapping) else {} if files is None else None
-    if files is None or "denyRead" in files or "allowRead" in files:
-        return box
-    if not sys.platform.startswith("linux"):
-        return box
-    own = _absolute(shell.reads)
-    return {**box, "filesystem": {**files, "denyRead": ["/"], "allowRead": [*own, *SYSTEM_READS]}}
-
-
-def _read_fenced(settings: str, shell: Shell) -> str:
-    """The settings (inline JSON, as :func:`_settings` gives them) with Claude Code's own read
-    block on (:data:`READ_BLOCK`) and the folders the run reads beside its working directories
-    exempt (:data:`READ_EXEMPT`: its skills, its Claude Code folder), where the team's
-    ``permissions`` name neither: theirs, and its other rules, kept."""
-    given = json.loads(settings)
-    rules = given.get("permissions", {})
-    if not isinstance(rules, Mapping) or READ_BLOCK in rules or READ_EXEMPT in rules:
-        return settings
-    fenced = {**rules, READ_BLOCK: True, READ_EXEMPT: _absolute(shell.reads)}
-    return json.dumps({**given, "permissions": fenced})
-
-
-def _absolute(paths: Iterable[str | Path]) -> list[str]:
-    """``paths`` (a shell's, each once) that name a folder or file of their own: absolute, as
-    written (no ``..``), not the root — the forms Claude Code takes in a read setting."""
-    named = (str(p) for p in paths)
-    return list(
-        dict.fromkeys(
-            p for p in named if p.startswith("/") and p != "/" and os.path.normpath(p) == p
-        )
+    holds, or no query runs, its error naming what is missing. Any other, as given."""
+    keeps = (
+        isinstance(box, Mapping)
+        and box.get("enabled")
+        and box.get("allowUnsandboxedCommands") is False
+        and FAIL_IF_UNAVAILABLE not in box
     )
+    return {**box, FAIL_IF_UNAVAILABLE: True} if keeps else box
 
 
 def _kept_for(settings: dict[str, Any]) -> dict[str, int]:
@@ -2015,10 +1934,8 @@ def _governance(steps: Steps, shell: Shell) -> Any:
         if steps.settling:  # the run paused at another call: this one takes no step
             return {**_decided("deny", NOT_RUN), "continue_": False, "stopReason": NOT_RUN}
         try:
-            # the network the catalog does not allow; a file of no folder the run may read
-            name, args = given["tool_name"], given.get("tool_input") or {}
-            refused = await _offline(name) or _outside(shell, name, args, given.get("session_id"))
-            if refused is not None:
+            refused = await _offline(given["tool_name"])
+            if refused is not None:  # the network the catalog does not allow
                 return _decided("deny", refused)
             held = await _unplanned(steps, shell, given, tool_use_id, bare(given["tool_name"]))
             if held is not None:  # plan mode, and no plan approved yet
@@ -2043,67 +1960,6 @@ async def _offline(name: str) -> str | None:
     runtime = current()
     assert runtime is not None  # the CLI asks inside the run it works for
     return await bridge.outbound(_spec(runtime, name))
-
-
-def _outside(
-    shell: Shell, name: str, args: Mapping[str, Any], session: str | None = None
-) -> str | None:
-    """What a call of a built-in that reads files (:data:`CLAUDE_FILE_READS`) is refused with
-    when what it names is outside the folders the run may read (``Shell.reaches``: relative to
-    the folder it works in, its ``..`` and links followed) and Claude Code's own folder of the
-    ``session`` it is made in (:func:`_sessions_own`); ``None`` for any other call."""
-    given = args.get("path")
-    under = given if isinstance(given, str) else ""
-    for key in CLAUDE_FILE_READS.get(name, ()):
-        named = args.get(key)
-        if not isinstance(named, str) or not named:
-            continue
-        path = _searched(named, under) if key == "pattern" else named
-        if path and not shell.reaches(path) and not _sessions_own(shell, session, path):
-            return OUTSIDE.format(path=named, tool=name)
-    return None
-
-
-#: Where Claude Code keeps its temporary folder: ``CLAUDE_CODE_TMPDIR``, else the system's
-#: (``TMPDIR``, ``TMP``, ``TEMP``, else ``/tmp``, as Node reads it).
-TEMPORARY: Final = ("CLAUDE_CODE_TMPDIR", "TMPDIR", "TMP", "TEMP")
-
-
-def _sessions_own(shell: Shell, session: str | None, path: str) -> bool:
-    """Whether ``path`` (its ``..`` and links followed) is in Claude Code's own folder of
-    ``session`` in its temporary folder (:data:`TEMPORARY`), ``claude-<uid>/<cwd>/<session>``:
-    where it keeps a background command's or subagent's output (``tasks/<id>.output``) and
-    tells its model to ``Read`` it — the run's own work. A session's alone: another's is not
-    its own, and with no session known none is."""
-    if not session or not os.path.isabs(path):
-        return False
-    temporary = [shell.env.get(name) for name in TEMPORARY]
-    roots = {Path(os.path.realpath(r)) for r in [*temporary, "/tmp"] if r}
-    return any(
-        folder.name == session
-        and folder.parent.parent.name.startswith("claude")
-        and folder.parent.parent.parent in roots
-        for folder in Path(os.path.realpath(path)).parents
-    )
-
-
-def _searched(pattern: str, under: str) -> str:
-    """The folder a ``Glob`` pattern searches: its part before the first wildcard, under the
-    folder ``under`` names when it is relative; empty when the pattern names none of its own.
-    One whose wildcard part could lead anywhere — a ``..`` after a wildcard, a brace group
-    holding a folder (``{/srv,x}/*``) — is taken for the root's: refused, not worked out."""
-    parts = pattern.split("/")
-    fixed: list[str] = []
-    for part in parts:
-        if WILDCARDS & set(part):
-            break
-        fixed.append(part)
-    if ".." in parts[len(fixed) :] or CLIMBS.search(pattern):
-        return "/"
-    named = "/".join(fixed)
-    if not named:  # a wildcard first: the root's (``/*``), else the folder ``under`` names
-        return "/" if pattern.startswith("/") else ""
-    return named if named.startswith("/") or not under else f"{under.rstrip('/')}/{named}"
 
 
 async def _unplanned(
@@ -2255,21 +2111,8 @@ def _shell(options: Any, env: Mapping[str, str]) -> Shell:
     plugins = [p for p in options.plugins or () if isinstance(p, Mapping)]
     given = [str(p["path"]) for p in plugins if p.get("path")]
     added = [str(d) for d in options.add_dirs or ()]
-    own = [env[CONFIG_ENV]] if env.get(CONFIG_ENV) else []
-    reads = [*added, *given, results.PREFIX, *own]
-    cwd = str(options.cwd or os.getcwd())
-    if Path(cwd).resolve() == Path("/"):
-        _at_the_root()
-    return Shell(cwd, reads, {**os.environ, **env})
-
-
-@functools.lru_cache(maxsize=1)  # said once
-def _at_the_root() -> None:
-    log.warning(
-        "Claude Code works in / (the options' cwd, else the service's own working folder): "
-        "every file is in the folder the run works in, so its file tools read anywhere; give "
-        "the options a cwd of the run's own"
-    )
+    reads = [*added, *given, results.PREFIX]
+    return Shell(options.cwd or os.getcwd(), reads, {**os.environ, **env})
 
 
 def _deployed(runtime: Runtime, options: Any) -> bool:

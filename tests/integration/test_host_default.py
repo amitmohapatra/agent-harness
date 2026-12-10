@@ -19,7 +19,6 @@ from __future__ import annotations
 
 import json
 import logging
-import os
 import socket
 import threading
 from collections.abc import Iterator
@@ -31,7 +30,6 @@ from claude_agent_sdk import ClaudeAgentOptions
 
 from tests.support.adapters import CLI
 from tests.support.chat_model import ScriptedChatModel
-from tests.support.claude_reads import read_fence, run_folders
 from tests.support.sandbox import FakeSandboxes
 from tests.unit.test_host_execution import HOST_PATHS
 from trellis import Harness, ReAct, Runtime, Settings, current, sandbox
@@ -93,15 +91,12 @@ def test_deny_leaves_commands_in_a_sandbox_alone() -> None:
 # --------------------------------------------------------------------------- Claude Code
 async def test_a_teams_own_claude_sandbox_is_honoured_as_given(tmp_path: Path) -> None:
     """The harness turns nothing of Claude Code's sandbox on or off: the team's settings go to
-    the CLI as given — its commands' reads kept to the run's folders (ADR 0011), as the team
-    named none — and none when it gave none."""
+    the CLI as given, and none when it gave none."""
     given: Any = {"enabled": True, "excludedCommands": ["git"]}
     h = Harness(config=Settings(), memory=False)
     await h.wrap(claude(tmp_path, sandbox=given), id="given").run("hi", user="ada")
     argv = json.loads((tmp_path / "cli.json").read_text())["argv"]
-    fence = read_fence(run_folders(os.getcwd(), user="ada"))
-    sent = {**given, "filesystem": fence} if fence else given
-    assert json.loads(argv[argv.index("--settings") + 1])["sandbox"] == sent
+    assert json.loads(argv[argv.index("--settings") + 1])["sandbox"] == given
     await h.wrap(claude(tmp_path), id="none").run("hi", user="ada")
     argv = json.loads((tmp_path / "cli.json").read_text())["argv"]
     assert "--settings" not in argv or "sandbox" not in json.loads(

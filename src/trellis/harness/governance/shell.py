@@ -45,13 +45,6 @@ from typing import Any, Final
 SHELLS: Final = frozenset({"Bash"})
 #: The frameworks' own file tools that write one file (its ``file_path``, Kimi's ``path``).
 EDITORS: Final = frozenset({"Write", "Edit", "MultiEdit"})
-#: Why a framework's own file tool (one that reads files in its process, as the service's
-#: user: Claude Code's ``Read``, Kimi Code's) was not run on a path outside the folders the run
-#: may read (:meth:`Shell.reaches`).
-OUTSIDE: Final = (
-    "{path} is outside the folders this run works in, and {tool} reads it as this service: "
-    "its files are not the run's."
-)
 #: Programs that write only the paths they are given (``cp``: its last), with the arguments
 #: they may take: inside the run's folder they are a user's "save this file".
 WRITERS: Final[Mapping[str, frozenset[str]]] = {

@@ -66,7 +66,7 @@ runs:
       shell: bash
       # and ripgrep, which Kimi's Glob runs: the image has none, and Kimi downloads it from
       # its CDN on the first Glob, which fails when the download does; and bubblewrap and
-      # socat, Claude Code's sandbox (tests/contract/test_claude_reads.py): without socat the
+      # socat, Claude Code's sandbox: without socat the
       # bundled CLI refuses a sandboxed turn ("Sandbox required but unavailable"). A sandboxed
       # command runs in bwrap's user namespace, where Claude Code's seccomp helper makes a second
       # one; Ubuntu's AppArmor (24.04 on) can deny it the capabilities that needs ("apply-seccomp:
