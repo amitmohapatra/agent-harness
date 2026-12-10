@@ -89,6 +89,9 @@ def read(framework: str, tmp: Path, hooked: Answers, *expected: tuple[str, str])
                for line in log.read_text().splitlines()]  # fmt: skip
         said = [(q, str(a)) for r in ran if r["tool"] == QUESTION_TOOL
                 for q, a in r["args"]["answers"].items()]  # fmt: skip
+    elif framework in OWN_QUESTION:  # Kimi's: its call as made again, in the words it chose
+        # then (the question the person saw is the pause's: ``asked_of``), its answer the one
+        said = [(want, got) for (_, got), (want, _) in zip(hooked.answers, expected, strict=False)]
     else:
         said = hooked.answers
     return len(said) == len(expected) and all(

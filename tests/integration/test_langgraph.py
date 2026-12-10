@@ -4,6 +4,7 @@ scripted chat model. Deep Agents has its own file."""
 from __future__ import annotations
 
 import re
+from pathlib import Path
 from typing import Any, NotRequired, TypedDict
 
 import pytest
@@ -903,7 +904,8 @@ def test_a_fresh_process_steps_the_harness_planning_aside_beside_a_teams_own() -
     import sys
 
     done = subprocess.run(
-        [sys.executable, "-c", FRESH_PROCESS], capture_output=True, text=True, timeout=120,
+        [sys.executable, "-c", FRESH_PROCESS], cwd=Path(__file__).resolve().parents[2],
+        capture_output=True, text=True, timeout=120,
         check=False,
     )  # fmt: skip
     assert done.returncode == 0, done.stderr[-2000:]
