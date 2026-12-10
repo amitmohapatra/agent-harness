@@ -118,7 +118,7 @@ FORCED_SETTINGS = {"crossSessionInbound": "refuse"}
 TURNED_OFF = frozenset({
     "CronCreate", "CronDelete", "CronList", "ScheduleWakeup", "RemoteTrigger",  # outlive the query
     "SendMessage", "ListAgents", "TeamCreate", "TeamDelete",  # reach agents no run holds
-    "AskUserQuestion",  # in a run nobody is known to read
+    "AskUserQuestion",  # in a run that may not ask: unattended, no ask_user declared
 })  # fmt: skip
 
 

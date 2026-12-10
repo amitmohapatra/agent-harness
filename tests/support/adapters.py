@@ -40,6 +40,7 @@ from tests.support.planned import (
 )
 from trellis import Harness, ReAct, Runtime, middleware
 from trellis import skills as sk
+from trellis.harness.adapters.claude import QUESTION_TOOL
 from trellis.harness.middleware import RunCheckpointer
 from trellis.harness.tools.convert import text_of
 
@@ -227,7 +228,8 @@ async def _claude(
     script = [
         {"cut": True}
         if (name, args) == CUT
-        else {"tool": name, "args": args}
+        # Claude Code's own question tool: its built-in, run as the CLI runs it
+        else {"builtin" if name == QUESTION_TOOL else "tool": name, "args": args}
         | ({"again": args.again} if isinstance(args, Reworded) else {})
         for name, args in plan
     ] + [{"text": FINAL}]
@@ -238,7 +240,12 @@ async def _claude(
     options = ClaudeAgentOptions(
         cli_path=CLI,
         system_prompt=system,
-        env={"FAKE_CLAUDE_SCRIPT": json.dumps(script), "FAKE_CLAUDE_RECORD": str(record)},
+        env={
+            "FAKE_CLAUDE_SCRIPT": json.dumps(script),
+            "FAKE_CLAUDE_RECORD": str(record),
+            # each built-in it ran, with the arguments it ran with (a question's answers)
+            "FAKE_CLAUDE_BUILTINS": str(record.with_suffix(".builtins.jsonl")),
+        },
         # Claude Code in its sandbox, nothing let out: no command on the host to allow
         sandbox={"enabled": True, "allowUnsandboxedCommands": False},
         plugins=[sk.claude(skills)] if skills is not None else [],

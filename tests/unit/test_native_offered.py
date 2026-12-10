@@ -8,8 +8,9 @@ where no framework tool does its job), on a case that declares the team's own ``
 * Kimi Code: the harness's MCP tools the scripted ACP agent listed and the built-ins the
   harness lists (``Runtime.offers``).
 
-The overlaps found are exactly the known ones (``native-features.md`` D1, D2); no arm is offered
-a memory tool (memory off), and no CLI the harness's shell, file or search helpers.
+The overlaps found are exactly the known ones (``native-features.md`` D1); no arm is offered a
+memory tool (memory off), no CLI the harness's shell, file or search helpers, and no arm two
+ask tools: a CLI's declared ``ask_user`` asks with its own ``AskUserQuestion`` (D2 closed).
 """
 
 from __future__ import annotations
@@ -38,11 +39,10 @@ PAIRS: Final = (
     ("Agent", "task"), ("Task", "task"), ("TodoWrite", "write_todos"),
     ("TodoList", "write_todos"),
 )  # fmt: skip
-#: The duplicates known today (finding D1: the harness's readers beside a CLI's Read; D2: a
-#: team's ``ask_user`` beside Kimi's AskUserQuestion, which Claude Code has turned off).
+#: The duplicates known today (finding D1: the harness's readers beside a CLI's Read).
 KNOWN: Final = {
     "claude": {("Read", "read_file"), ("Read", "query_result")},
-    "kimi": {("Read", "read_file"), ("Read", "query_result"), ("AskUserQuestion", "ask_user")},
+    "kimi": {("Read", "read_file"), ("Read", "query_result")},
 }
 #: The harness's helpers a CLI never needs: its own shell, files and tool search do the job.
 CLI_REPLACED: Final = {"sandbox_exec", "sandbox_read", "sandbox_write", "tool_search"}
@@ -57,7 +57,7 @@ async def _offered(arm: str, tmp: Path) -> set[str]:
         given = json.loads((tmp / "sessions" / "record.json").read_text())
         served = set(given["tools"])
         off = set((given["disallowed_tools"] or "").split(","))
-        assert "AskUserQuestion" in off  # turned off: the team's ask_user is the question
+        assert "AskUserQuestion" not in off  # its own: the team's declared ask_user asks with it
         return served | (listed - served - off)
     if arm == "kimi":
         given = json.loads((tmp / "record.json").read_text())
@@ -73,7 +73,10 @@ async def test_every_arm_is_offered_no_duplicate_but_the_known_ones(
     cli_roots: Path,  # noqa: F811 - the fixture
 ) -> None:
     names = await _offered(arm, cli_roots)
-    assert {"ask_user", "stock_level", "schedule_task", "list_runs"} <= names, sorted(names)
+    # one ask tool: the framework's own where it has one, else the harness's ask_user
+    ask = "AskUserQuestion" if arm in CLIS else "ask_user"
+    assert {ask, "stock_level", "schedule_task", "list_runs"} <= names, sorted(names)
+    assert not ({"ask_user", "AskUserQuestion"} - {ask}) & names, sorted(names)
     found = {(a, b) for a, b in PAIRS if a in names and b in names}
     assert found == KNOWN.get(arm, set()), sorted(found)
     # memory off: none of the memory service's tools (``clients/memory.py``: ``memory_*``)

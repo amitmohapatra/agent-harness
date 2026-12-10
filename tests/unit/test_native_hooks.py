@@ -72,7 +72,7 @@ EXPECTED: Final[dict[tuple[str, str], tuple[list[str], int]]] = {
     ("claude", "layers-large"): (["sales_rows", "query_result"], 1),
     ("claude", "native-plan-mode"): (["ExitPlanMode", "stock_level"], 2),
     ("claude", "hitl-cli-approve"): (["Write"], 2),
-    ("claude", "hitl-ask"): (["ask_user", "stock_level"], 2),
+    ("claude", "hitl-ask"): (["AskUserQuestion", "stock_level"], 2),  # its own: the one ask
     ("kimi", "native-plan"): (["stock_level"] * 2, 1),
     ("kimi", "native-subagent"): ([], 1),
     ("kimi", "native-files"): (["stock_level"], 1),
@@ -80,7 +80,7 @@ EXPECTED: Final[dict[tuple[str, str], tuple[list[str], int]]] = {
     ("kimi", "layers-large"): (["sales_rows", "query_result"], 1),
     ("kimi", "native-plan-mode"): (["stock_level"], 2),
     ("kimi", "hitl-cli-approve"): (["Write"], 2),
-    ("kimi", "hitl-ask"): (["ask_user", "stock_level"], 2),
+    ("kimi", "hitl-ask"): (["AskUserQuestion", "stock_level"], 2),  # its own: the one ask
 }  # fmt: skip
 
 
@@ -237,9 +237,8 @@ async def test_a_teams_own_middleware_beside_the_harnesss(framework: str) -> Non
 
             # Deep Agents' planning, as a team adds it (docs/frameworks/deepagents.md): its
             # ``create_deep_agent`` has no ``write_todos`` of its own
-            target = create_deep_agent(model=model, tools=[lc_stock],
-                                       middleware=[TodoListMiddleware(), team,
-                                                   *middleware()])  # fmt: skip
+            deep_middleware: list[Any] = [TodoListMiddleware(), team, *middleware()]
+            target = create_deep_agent(model=model, tools=[lc_stock], middleware=deep_middleware)
         else:
             kw: dict[str, Any] = {}
             if framework == "react-deep":

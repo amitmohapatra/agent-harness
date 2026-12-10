@@ -448,6 +448,10 @@ def conversation_budget(window: int | None, *, holds: int, context: int) -> int 
 class Agent:
     """Run it, stream it, queue it, resume it, cancel it, schedule it, serve it."""
 
+    #: whether its declared ``ask_user`` asking through its framework's own question tool was
+    #: said (``_one_ask``: once, then set on the agent)
+    _asks_natively_said: bool = False
+
     def __init__(
         self,
         harness: Harness,
@@ -598,6 +602,23 @@ class Agent:
         self._watching: dict[str, list[Callable[[RunEvent | None], None]]] = {}
         #: whether a run's memory context reaching nothing was said (``unreached``: once)
         self._unreached_said = False
+
+    def _one_ask(self, runtime: Runtime, tools: list[Tool]) -> list[Tool]:
+        """``tools``, the run marked as one that may ask where they declare ``ask_user``
+        (``Runtime.asks_declared``), without it where the framework asks with a question tool
+        of its own (``Adapter.asks``): the run's one ask. Said once per agent."""
+        runtime.asks_declared = any(t.name == ASK_USER for t in tools)
+        if not (runtime.asks_declared and self.adapter.asks(self.target)):
+            return tools
+        if not self._asks_natively_said:
+            self._asks_natively_said = True
+            log.info(
+                "%s: its declared ask_user asks with %s's own question tool, the run's one "
+                "ask: it is not offered beside it",
+                self.id,
+                self.adapter.name,
+            )
+        return [t for t in tools if t.name != ASK_USER]
 
     async def aclose(self) -> None:
         """End what the agent's framework keeps running between runs in this process (the
@@ -1340,12 +1361,15 @@ class Agent:
         schedule tools (``schedules.py``) with ``list_runs`` (``own_runs.py``) and, in a run a
         person is known to read (``Runtime.attended``) whose framework has no question tool of
         its own (``Adapter.asks``), ``ask_user`` (``tools/ask.py``; a target whose tools are
-        fixed gets none of these), less the tools of what the run is without (``without=``: its
-        MCP tools...); and the tools the run's front end declared (``frontend.py``), but one
-        named as one of those, which is said in a warning."""
+        fixed gets none of these; one its agent declares marks the run as one that may ask,
+        ``Runtime.asks_declared``, and where its framework has a question tool of its own it
+        asks with that one, the run's one ask, never with a second beside it), less the tools
+        of what the run is without (``without=``: its MCP tools...); and the tools the run's
+        front end declared (``frontend.py``), but one named as one of those, which is said in
+        a warning."""
         box = self._toolbox(runtime.tenant)
         tools = await box.tools(code_mode=runtime.uses("code_mode"))
-        runtime.asks_declared = any(t.name == ASK_USER for t in tools)
+        tools = self._one_ask(runtime, tools)
         if (
             runtime.run_memory is not None
             and not self.adapter.fixed_tools
@@ -1516,10 +1540,10 @@ class Agent:
 
     def offers_a_question(self, runtime: Runtime) -> bool:
         """Whether the run's model has a question tool: ``ask_user`` among the run's tools, or
-        — in a run a person is known to read (``Runtime.attended``) — its framework's own
-        (``Adapter.asks``: Claude's and Kimi's ``AskUserQuestion``, which an unattended run
-        does not offer or declines)."""
-        return ASK_USER in runtime.toolbox or (runtime.attended and self.adapter.asks(self.target))
+        — in a run that may ask (``Runtime.may_ask``) — its framework's own (``Adapter.asks``:
+        Claude's and Kimi's ``AskUserQuestion``, which any other run does not offer or
+        declines)."""
+        return ASK_USER in runtime.toolbox or (runtime.may_ask and self.adapter.asks(self.target))
 
     async def recalled(self, runtime: Runtime) -> None:
         """With memory off (or unreachable where it replays the conversation), the

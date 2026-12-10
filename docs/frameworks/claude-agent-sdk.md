@@ -65,7 +65,8 @@ hints disallow none: the query's `disallowed_tools` are the options' own, then o
 built-ins no run can serve (those whose work outlives the query, `OUTLIVES_THE_QUERY`:
 `CronCreate`, `CronDelete`, `CronList`, `ScheduleWakeup`, ...; the agents no run holds,
 `UNHELD_AGENTS`: `SendMessage`, `ListAgents`, `TeamCreate`, `TeamDelete`; and `AskUserQuestion`
-in a run nobody reads). `Skill` is never disallowed by the hints: it is how the run's skills
+in a run that may not ask: nobody reads it and its agent declares no `ask_user`). `Skill` is
+never disallowed by the hints: it is how the run's skills
 (a skill source's plugin, your own skill folders) reach Claude.
 
 **`query(...)` itself is not intercepted**: call `agent.run`/`stream`/`resume`/`start` instead.
@@ -132,9 +133,14 @@ the user Claude Code would ask:
   "(Recommended)" recommended with its description as why, another answer in words); Claude
   reads the answers by question, and the resumed call asks nothing again. The payload's
   `source` names the run's agent and `AskUserQuestion`. A run nobody is known to read (not a
-  chat front end's, or fired by a schedule) is started with `AskUserQuestion` in the SDK's
-  own `disallowed_tools`, and gets no note on when to ask: it never waits on nobody. A
-  conversation's kept process an attended turn started is started anew for an unattended one.
+  chat front end's, or fired by a schedule) whose agent does not declare `ask_user` is
+  started with `AskUserQuestion` in the SDK's own `disallowed_tools`, and gets no note on when
+  to ask: it never waits on nobody. A conversation's kept process an attended turn started is
+  started anew for such a one. An agent that declares `ask_user` (`tools=[ask_user()]`) may
+  ask in any run, with `AskUserQuestion` (`Runtime.may_ask`; the declared `ask_user` is not
+  offered beside it, the run's one ask): its question pauses durably,
+  resumed by any `Harness` on the same run store, and a run its schedule fired waits until its
+  deadline.
 * **Claude Code's permission prompt** is what the person reads when Claude Code asks about a
   call: its own `title` and `description` (`"Approve Edit? Claude wants to edit build.txt.
   Bumps the build number. Allow once, …"`); a CLI that sends neither is said as "Claude Code

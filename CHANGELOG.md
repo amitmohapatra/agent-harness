@@ -5,6 +5,15 @@ tested with are in [docs/versioning.md](docs/versioning.md).
 
 ## 0.7.0 — any provider: one route strategy, an auth strategy, a model's profile (unreleased)
 
+### Changed: on Claude Code and Kimi Code, a declared `ask_user` asks with their own question
+
+An agent that declares `ask_user` on Claude Code or Kimi Code asks with the framework's own
+`AskUserQuestion`, in any run (`Runtime.may_ask`); `ask_user` is no longer offered beside it, so
+the model has one ask and the person gets one question. It is said once per agent (an info
+log), never an error. `AskUserQuestion` has no `kind` or typed form fields: a date or number is
+asked and answered in words. Before, Claude Code offered both in an attended run, and in an
+unattended one only `ask_user`.
+
 ### Fixed: a framework's own question is decided once, by the run's hooks
 
 Claude's `AskUserQuestion` had its `before_tool` hooks run twice: again when the session resumed

@@ -406,8 +406,8 @@ def cases() -> list[Any]:
         ),),
         ("a question the agent asks its user, answered",),
         # a run from code is unattended: its agent declares the question tool (the harness's
-        # ``ask_user``), as a deployment that asks does (Claude's and Kimi's own question tool
-        # is offered only in a run a person reads: a chat front end's)
+        # ``ask_user``), as a deployment that asks does (on Claude and Kimi, their own question
+        # tool asks instead: the run's one ask)
         tools=(ask_user(),), keyed=True,
     ))  # fmt: skip
     add(cx.Case(

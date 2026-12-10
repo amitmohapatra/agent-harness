@@ -36,6 +36,7 @@ from tests.matrix.world import (
     CONFIRM,
     KEY_TOOL,
     USER,
+    Answering,
     NotTimedOut,
     OffButOffered,
     World,
@@ -232,6 +233,20 @@ async def ask_user_choice(w: World) -> None:
             return "answer", ["north", "east"]
         return approve_all(interrupt)
 
+    if w.adapter in OWN_ASK:  # the declared ask_user asks with its own AskUserQuestion
+        regions = [{"question": "Which regions?", "multiSelect": True, "options": [
+            {"label": "north (Recommended)", "description": "your last choice"},
+            {"label": "east", "description": ""}]}]  # fmt: skip
+        north = "north (Recommended)"  # an option is its label, as the model wrote it
+        o = (await w.go([ask_user()], [], answer=_any([north, "east"]),
+                        target=_own_asker(w, 0, regions))).succeeded()  # fmt: skip
+        [asked] = o.pauses
+        assert asked.multiple and asked.options == [
+            Option(value=north, description="your last choice", recommended=True),
+            "east",
+        ], asked
+        assert _read(w, 0, o, "Which regions?") == f"{north}, east", o.answer
+        return
     args = {"question": "Which regions?", "options": ["north", "east"], "multiple": True,
             "recommended": "north", "why": "your last choice"}  # fmt: skip
     o = (await w.go([ask_user()], [("ask_user", args)], answer=answer)).succeeded()
@@ -251,6 +266,15 @@ async def ask_user_tool(w: World) -> None:
             return "answer", "2026-11-05"
         return approve_all(interrupt)
 
+    if w.adapter in OWN_ASK:  # its own AskUserQuestion: options and words, no typed answer
+        days = [{"question": "Which day?", "options": [
+            {"label": d, "description": ""} for d in ("2026-11-05", "2026-11-06")]}]  # fmt: skip
+        o = (await w.go([ask_user()], [], answer=_any("2026-11-05"),
+                        target=_own_asker(w, 0, days))).succeeded()  # fmt: skip
+        [asked] = o.pauses
+        assert asked.question.startswith("Which day?"), asked
+        assert _read(w, 0, o, "Which day?") == "2026-11-05", o.answer
+        return
     plan: list[Call] = [("ask_user", {"question": "Which day?", "kind": "date"})]
     o = (await w.go([ask_user()], plan, answer=answer)).succeeded()
     [asked] = o.pauses
@@ -270,6 +294,22 @@ async def ask_user_form(w: World) -> None:
             return "answer", {"supplier": "SUP-07"}
         return approve_all(interrupt)
 
+    if w.adapter in OWN_ASK:  # its own AskUserQuestion: its questions, one form
+        both = [{"question": "units", "options": [
+                    {"label": "200 (Recommended)", "description": "your last order"},
+                    {"label": "400", "description": ""}]},
+                {"question": "supplier", "options": [
+                    {"label": "SUP-04 (Recommended)", "description": ""},
+                    {"label": "SUP-07", "description": ""}]}]  # fmt: skip
+        kept = "200 (Recommended)"  # the remembered value, recommended: the form's default
+        o = (await w.go([ask_user()], [], answer=_any({"units": kept, "supplier": "SUP-07"}),
+                        target=_own_asker(w, 0, both))).succeeded()  # fmt: skip
+        [asked] = o.pauses  # several values asked at once: one question, a form
+        assert asked.expects is not None and list(asked.expects["properties"]) == [
+            "units", "supplier"], asked.expects  # fmt: skip
+        assert asked.expects["properties"]["units"]["default"] == kept, asked.expects
+        assert _read(w, 0, o, "units") == kept and _read(w, 0, o, "supplier") == "SUP-07"
+        return
     fields = [{"name": "units", "kind": "number", "default": 200, "why": "your last order"},
               {"name": "supplier", "options": ["SUP-04", "SUP-07"], "default": "SUP-04"}]  # fmt: skip
     plan: list[Call] = [("ask_user", {"question": "Confirm the order.", "fields": fields})]
@@ -287,13 +327,6 @@ SUPPLIERS: Final = ["SUP-04 (Lyon Mills)", "SUP-07 (Prato Knit)"]
 WHICH: Final = "Which supplier?"
 
 
-def _own_question(several: str) -> dict[str, Any]:
-    """Claude's (``multiSelect``) or Kimi's (``multi_select``) ``AskUserQuestion`` arguments."""
-    options = [{"label": label, "description": ""} for label in SUPPLIERS]
-    asked = {"question": WHICH, "header": "Supplier", "options": options, several: False}
-    return {"questions": [asked]}
-
-
 #: The answers a person may give, and what the model reads of each: an option handed back
 #: (its case and spacing aside) is that option; anything else their words, never refused and
 #: never read as an option ("SUP-04", "not SUP-04", "the second one" are the model's to read).
@@ -301,25 +334,56 @@ IN_WORDS: Final = [
     (" sup-04  (LYON mills) ", "SUP-04 (Lyon Mills)"),
     *((said, said) for said in ("SUP-04", "not SUP-04", "the second one", "neither")),
 ]
-#: What Kimi is told of an answer in words (``adapters.acp.ANSWERED``), up to the words.
-TOLD: Final = f'The user answered your question "{WHICH}" with: '
-#: The answer Kimi's ``AskUserQuestion`` gives its model (its result's ``answers``).
-PICKED: Final = re.compile(r'"Which supplier\?":\s*"([^"]*)"')
 
 
-def _own_asker(w: World, n: int) -> Any:
+#: The adapters whose model asks with its framework's own question tool (``AskUserQuestion``):
+#: an agent's declared ``ask_user`` asks with it, never offered beside it.
+OWN_ASK: Final = ("claude", "kimi")
+
+
+def _any(given: Any) -> Answering:
+    """An answer of ``given`` to the agent's question, every approval approved."""
+
+    def answer(interrupt: Any) -> tuple[str, Any]:
+        if interrupt.reason is InterruptReason.APPROVAL:
+            return approve_all(interrupt)
+        return "answer", given
+
+    return answer
+
+
+#: One question of a framework's own ``AskUserQuestion`` call, as Claude's takes it: its words,
+#: its options (a ``label`` and a ``description`` each, ``(Recommended)`` ending the one
+#: recommended) and whether several may be picked (``multiSelect``; Kimi's ``multi_select``).
+Own = dict[str, Any]
+
+
+def _own_args(asked: Sequence[Own], several: str) -> dict[str, Any]:
+    """``AskUserQuestion``'s arguments asking ``asked``, several picks named ``several``."""
+    return {"questions": [{"header": "Q", **{k: v for k, v in q.items() if k != "multiSelect"},
+                           several: bool(q.get("multiSelect"))} for q in asked]}  # fmt: skip
+
+
+def _own_asker(
+    w: World, n: int, asked: Sequence[Own] | None = None, again: Sequence[Own] | None = None
+) -> Any:
     """The agent under test asking with its own ``AskUserQuestion`` after the cell's plan (the
-    ``elsewhere`` mode's first call): Claude's scripted CLI (each answer it read kept in
-    ``asked-<n>.jsonl``), Kimi itself on an endpoint that asks until it reads an answer."""
+    ``elsewhere`` mode's first call) — ``asked`` (else :data:`WHICH` of :data:`SUPPLIERS`),
+    worded ``again`` when it makes the call again after the pause: Claude's scripted CLI (each
+    answer it read kept in ``asked-<n>.jsonl``), Kimi itself on an endpoint that asks until it
+    reads an answer."""
+    asked = list(asked) if asked is not None else _own_question()
+    again = list(again) if again is not None else asked
 
     async def target(h: Harness, tools: list[Any], plan: list[Call]) -> tuple[Any, list[Any]]:
         if w.adapter == "kimi":
-            return await _kimi_asker(h, w, plan), tools
+            return await _kimi_asker(h, w, plan, asked, again), tools
         from claude_agent_sdk import ClaudeAgentOptions
 
         from tests.support.adapters import CLI
 
-        asking = {"builtin": "AskUserQuestion", "args": _own_question("multiSelect")}
+        asking = {"builtin": "AskUserQuestion", "args": _own_args(asked, "multiSelect"),
+                  "again": _own_args(again, "multiSelect")}  # fmt: skip
         script = [*({"tool": t, "args": a} for t, a in plan), asking, {"text": "Done."}]
         env = {
             "FAKE_CLAUDE_SCRIPT": json.dumps(script),
@@ -334,9 +398,16 @@ def _own_asker(w: World, n: int) -> Any:
     return target
 
 
-async def _kimi_asker(h: Harness, w: World, plan: list[Call]) -> Any:
+def _own_question() -> list[Own]:
+    """:data:`WHICH` of :data:`SUPPLIERS`, one pick."""
+    return [{"question": WHICH, "options": [{"label": s, "description": ""} for s in SUPPLIERS]}]
+
+
+async def _kimi_asker(
+    h: Harness, w: World, plan: list[Call], asked: Sequence[Own], again: Sequence[Own]
+) -> Any:
     """Kimi Code on an endpoint that makes the plan's calls, then asks with its own
-    ``AskUserQuestion`` — again while it has no answer (a pause cuts its call short) — and
+    ``AskUserQuestion`` — ``again`` while it has no answer (a pause cuts its call short) — and
     answers with what it read: the answer, or the person's words it was told."""
     from tests.support.adapters import allow_host
     from tests.support.kimi import PlannedEndpoint, kimi_name, kimi_target, result_text, text_of
@@ -346,28 +417,35 @@ async def _kimi_asker(h: Harness, w: World, plan: list[Call]) -> Any:
         told = [text_of(m.get("content")) for m in messages if m.get("role") == "user"]
         results = [result_text(m.get("content")) for m in messages if m.get("role") == "tool"]
         for said in told:
-            if TOLD in said:
-                return "Done. " + said[said.index(TOLD) :]
-        if results and PICKED.search(results[-1]):
+            if "The user answered your question" in said:
+                return "Done. " + said[said.index("The user answered your question") :]
+        if results and ANSWERS.search(results[-1]):
             return "Done. " + results[-1]
         if len(results) < len(plan):
             return (kimi_name(plan[len(results)][0]), plan[len(results)][1])
-        return ("AskUserQuestion", _own_question("multi_select"))
+        made = again if len(results) > len(plan) else asked  # made again after the pause
+        return ("AskUserQuestion", _own_args(made, "multi_select"))
 
     endpoint = await PlannedEndpoint(turns=turn).attached()
     allow_host(h)
     return kimi_target(endpoint, w.tmp / f"kimi-asks-{len(w.outcomes)}")
 
 
-def _read(w: World, n: int, o: Any) -> str:
-    """What the agent's model read of the person's answer: the question tool's result."""
+#: An answer in the result of Kimi's ``AskUserQuestion`` (its ``answers``, not empty).
+ANSWERS: Final = re.compile(r'"answers":\s*\{\s*"')
+
+
+def _read(w: World, n: int, o: Any, question: str = WHICH) -> str:
+    """What the agent's model read of the person's answer to ``question``: the question
+    tool's result."""
     if w.adapter == "claude":
         lines = (w.tmp / f"asked-{n}.jsonl").read_text().splitlines()
-        return json.loads(lines[-1])["args"]["answers"][WHICH]
+        return json.loads(lines[-1])["args"]["answers"][question]
     said = str(o.answer).removeprefix("Done. ")
     if w.adapter == "kimi":
-        picked = PICKED.search(said)
-        return said.removeprefix(TOLD) if picked is None else picked[1]
+        picked = re.search(re.escape(json.dumps(question)) + r':\s*"([^"]*)"', said)
+        told = f'The user answered your question "{question}" with: '
+        return said.removeprefix(told) if picked is None else picked[1]
     return said
 
 
@@ -433,6 +511,19 @@ async def ask_once(w: World) -> None:
             return "answer", "Friday"
         return approve_all(interrupt)
 
+    if w.adapter in OWN_ASK:  # its own AskUserQuestion, worded anew when made again
+
+        def day(said: str) -> list[Own]:
+            return [{"question": said, "options": [
+                {"label": d, "description": ""} for d in ("Friday", "Monday")]}]  # fmt: skip
+
+        o = (await w.go([ask_user()], [], answer=_any("Friday"),
+                        target=_own_asker(w, 0, day("Which day?"),
+                                          again=day("What day should it be?")))).succeeded()  # fmt: skip
+        [asked] = o.pauses  # the call made again is the one the person answered: asked once
+        assert asked.question.startswith("Which day?"), asked
+        assert _read(w, 0, o, "Which day?") == "Friday", o.answer
+        return
     # a model asked for the step again words its call anew (a framework not resumed in place)
     asking = Reworded({"question": "Which day?"}, again={"question": "What day should it be?"})
     o = (await w.go([ask_user()], [("ask_user", asking)], answer=answer)).succeeded()
