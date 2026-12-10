@@ -5,6 +5,13 @@ tested with are in [docs/versioning.md](docs/versioning.md).
 
 ## 0.7.0 — any provider: one route strategy, an auth strategy, a model's profile (unreleased)
 
+### Fixed: a file of another chat is told with the tools that read and query it
+
+The note a run is told of the user's files in other chats, and `read_file("/files")`'s listing,
+named only `read_file`: a model told a `/files/...` path (which no command, Claude Code's or
+Kimi Code's own `Read` opens) counted its rows by hand. Both now name `query_result` too, as
+the note of this chat's files did (`stored.READS`).
+
 ### Fixed: a graph built by hand lists none of the harness's readers as its own
 
 A graph that binds `h.harness_tools()` had the harness's `read_file` and `query_result` listed
