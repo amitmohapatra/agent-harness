@@ -5,6 +5,15 @@ tested with are in [docs/versioning.md](docs/versioning.md).
 
 ## 0.7.0 — any provider: one route strategy, an auth strategy, a model's profile (unreleased)
 
+### Changed: on Kimi Code, an agent that declares `ask_user` may ask with Kimi's own in any run
+
+`Runtime.may_ask` (a person is known to read the run, or its agent declares `ask_user`) is the
+rule a framework's own question tool follows. On Kimi Code, `AskUserQuestion`'s form is
+declined only in a run that may not ask; before, it was declined in every run nobody is known
+to read, though the agent declared asking. Its question pauses durably, resumable by any
+`Harness` on the same run store, and in a run its schedule fired waits until its deadline
+(then `TIMEOUT`).
+
 ### Fixed: the run's own folder is never said to have no network
 
 A `sandbox()` that works in the run's own folder on this machine (`LocalFolders`: what it falls

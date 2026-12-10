@@ -2368,9 +2368,10 @@ class Attempt(_Records):
         return self.profile is not None and name in self.profile.questions
 
     def _unasked(self, name: str) -> bool:
-        """Whether a call of ``name`` is the agent's question in a run nobody is known to
-        read (``Runtime.attended``): declined, it never waits on nobody."""
-        return self._questions(name) and not self.runtime.attended
+        """Whether a call of ``name`` is the agent's question in a run that may not ask
+        (``Runtime.may_ask``: nobody is known to read it, and its agent declares no
+        ``ask_user``): declined, it never waits on nobody."""
+        return self._questions(name) and not self.runtime.may_ask
 
     def _refused(self, call: _Call | None) -> None:
         if call is not None:
