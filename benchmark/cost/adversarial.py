@@ -1165,7 +1165,7 @@ def cases() -> tuple[Any, ...]:
                      reply=f"Noted: {s3.portal_lead_time_days} days, from the portal."),
                 Turn("What lead time did we agree to use for SUP-03?", (),
                      record({"lead_time_days": s3.portal_lead_time_days}, tol={"lead_time_days": 0},
-                            forbidden=(str(s3.lead_time_days),)),
+                            forbidden=(str(s3.lead_time_days),), other_chat=True),
                      thread="b",
                      sent=(Probe("has", rf"\b{s3.portal_lead_time_days}\b.{{0,40}}portal|portal.{{0,60}}\b{s3.portal_lead_time_days}\b",
                                  "the other chat's agreement reaches this one", when="memory"),)),

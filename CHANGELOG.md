@@ -282,6 +282,10 @@ Each found in the cxA/cxB round's recordings, fixed for its kind of answer, neve
   and no other change said beside it.
 - A turn about another chat passes when its answer says it cannot see that chat (no tool to
   read it, no access), with no figure made up (`Expect.other_chat`).
+- Every turn that asks about another chat by name (18 more in the break-and-fix and
+  adversarial cases) takes that answer too, with memory off only: with memory on that chat
+  is readable. The 8 turns that apply a definition given only in another chat ("the big
+  three", "my alert line") are not applicable with memory off.
 
 ### Added: every input of a score is in the run's files; a round rescored and reported offline
 

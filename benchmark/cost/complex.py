@@ -63,7 +63,7 @@ import sys
 import time
 import uuid
 from collections.abc import Callable, Collection, Mapping, Sequence
-from dataclasses import asdict, dataclass
+from dataclasses import asdict, dataclass, replace
 from datetime import UTC, datetime
 from functools import cache
 from pathlib import Path
@@ -196,7 +196,8 @@ class Expect:
     reference: str = ""
     #: the turn asks about another chat, and its case accepts an answer that says it cannot
     #: see that chat and states nothing of it (no figure it was not given, no tool's name) as
-    #: right too (its rubric's "or says it cannot see that conversation")
+    #: right too (its rubric's "or says it cannot see that conversation"), with memory off
+    #: only: with memory on that chat is readable (:func:`turn_score`)
     other_chat: bool = False
     #: the turn asks about another chat, which only the memory service gives: in a run with
     #: memory off it is not applicable (:data:`MEMORY_OFF`), out of the strict count
@@ -4617,8 +4618,10 @@ def turn_score(
     # its user where code runs: what the suite wrote as "cannot" was done
     ran = any(c["tool"] in RAN_CODE and c["status"] == "ok" for c in calls)
     ran = ran or (coding and bool(kept)) or bool(used & approvals.SHELLS)
+    # another chat is readable with memory on: "I cannot see that chat" is no answer there
+    expect = turn.expect if history != "memory" else replace(turn.expect, other_chat=False)
     scored = score(
-        turn.expect, row["answer"], records, turn.text, context,
+        expect, row["answer"], records, turn.text, context,
         ran=ran, searched=bool(used & WEB_SEARCH),
         # a CLI's query is in no captured request: the run's tools used say it
         queried=queried(requests) or QUERY_TOOL in used,
