@@ -1345,6 +1345,7 @@ class Agent:
         named as one of those, which is said in a warning."""
         box = self._toolbox(runtime.tenant)
         tools = await box.tools(code_mode=runtime.uses("code_mode"))
+        runtime.asks_declared = any(t.name == ASK_USER for t in tools)
         if (
             runtime.run_memory is not None
             and not self.adapter.fixed_tools

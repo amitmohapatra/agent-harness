@@ -315,6 +315,9 @@ class Runtime:
     #: results as files (``tools.query.told_path``): a CLI's (Claude Code's, Kimi Code's) — ``None``
     #: for an agent with no file tools of its own there
     results_folder: str | None = None
+    #: the run's agent declares ``ask_user`` (``ReAct(tools=[ask_user()])``): its model may ask
+    #: though nobody is known to read the run (:attr:`may_ask`) — set by ``Agent.tools_for``
+    asks_declared: bool = False
     #: the graph state the run's conversation carries from turn to turn
     #: (``adapters.langgraph.CARRIED``): what its last turn ended with (``Agent.results`` in
     #: this process, the file store anywhere: ``pipeline``), then what the attempt's graph
@@ -520,6 +523,15 @@ class Runtime:
         (``run``, ``stream``), queued (``start``), fired, called over A2A or by another run
         may pause with nobody to resume it."""
         return self.frontend is not None and self.scheduled is None
+
+    @property
+    def may_ask(self) -> bool:
+        """Whether the run's model may ask its user (``ask_user``, or its framework's own
+        question tool: Claude's and Kimi's ``AskUserQuestion``): a person is known to read the
+        run (:attr:`attended`), or its agent declares asking (:attr:`asks_declared`) — then a
+        question waits for its answer as any pause does, or for its deadline in a fired run.
+        The one rule every adapter's ask follows."""
+        return self.attended or self.asks_declared
 
     def uses(self, feature: Feature) -> bool:
         """Whether ``feature`` is on for this run: neither the run nor its agent turned it off
