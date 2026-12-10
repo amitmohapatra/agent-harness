@@ -123,8 +123,8 @@ async def test_a_teams_tools_its_mcp_tools_and_the_helpers_reach_the_model_once_
     # no ``execute``: a test's agents get no shell by themselves (``tests/conftest.py``
     # ``no_code_sandbox_here``; the shell given by default: ``test_code_default.py``)
     own = DEEP - {"execute"} if variant == "deep" else set()
-    # present, not an exact set: which tools a run starts with may change (wt-deepfix, N1-N4)
-    assert {"stock", *served, *HELPERS, *own} <= set(names)
+    # exactly these: a framework's own planning is offered once, never beside a second one
+    assert set(names) == {"stock", *served, *HELPERS, *own}, set(names)
     assert not set(names) & (REPLACED | {"query_result", "tool_search", "ask_user"})
     # each with its own schema, as declared
     schema = model.schemas[0]
@@ -305,9 +305,9 @@ async def test_the_automatic_long_task_tools_join_once_each_and_the_instructions
     assert done.status is RunStatus.SUCCESS and done.answer == "7", done.error
     _once(model)
     before, after, _ = _offered(model)
-    # which long-task tools join, and when, may change (wt-deepfix, N1-N4): what must hold is
-    # that none is offered twice (``_once``), none of the tools it had is lost, and the
+    # none is offered twice (``_once``), none of the tools it had is lost, the long-task tools
+    # all join (its ``read_file`` it had: the harness's reader of a kept result), and the
     # instructions do not change
     assert set(before) <= set(after), set(before) - set(after)
-    assert set(after) - set(before) <= {TODOS, TASK, *SCRATCH}, set(after) - set(before)
+    assert set(after) - set(before) == {TODOS, TASK, *SCRATCH}, set(after) - set(before)
     assert model.seen[1][0].content == model.seen[0][0].content

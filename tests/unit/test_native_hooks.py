@@ -8,9 +8,10 @@ CLI). Two kinds (``docs/research/native-features.md``, "Hooks"):
 * a framework's own (a team's LangChain/Deep Agents middleware): still called for every model
   call and every tool call beside the harness's.
 
-Deep Agents' state tools (``write_todos``, the virtual files) are finding N4, pending another
-change: no assertion here names them either way.
-"""
+Every tool call a hook sees has one ``before_tool`` and one ``after_tool`` — a team's, a
+harness helper or reader, the framework's own (Claude Code's built-ins, Deep Agents' state
+tools), a sub-agent's — but the two holes still open: H3 (a Kimi built-in it does not ask
+about, and its sub-agent's calls) and H4 (an OpenAI handoff)."""
 
 from __future__ import annotations
 
@@ -32,59 +33,54 @@ from tests.unit.test_native_own_agents import VARIANTS, _run, stock
 from trellis import Harness, Hooks, ReAct, Settings
 from trellis.contracts import RunStatus
 
-#: Deep Agents' state tools and LangChain's planning tool (finding N4: not asserted here).
-N4: Final = {"write_todos", "write_file", "read_file", "edit_file", "ls", "glob", "grep"}
 B = "before"
 A_ = "after"
 
-#: (arm, case): the tools ``before_tool`` and ``after_tool`` saw, and the attempts (a paused
-#: run's resumed attempt is one more), as they are today. Absent, by finding:
-#: H1 ``query_result`` (every arm); H2 a Claude Code built-in's ``after_tool``; H3 a Kimi
+#: (arm, case): the tools ``before_tool`` saw — and ``after_tool``, the same, once each — and
+#: the attempts (a paused run's resumed attempt is one more). Absent, by finding: H3 a Kimi
 #: built-in it does not ask about, and its sub-agent's calls; H4 an OpenAI handoff.
-EXPECTED: Final[dict[tuple[str, str], tuple[list[str], list[str], int]]] = {
-    ("react", "native-shell"): (["execute"], ["execute"], 1),
-    ("react", "layers-large"): (["sales_rows"], ["sales_rows"], 1),
-    ("react", "hitl-ask"): (["ask_user", "stock_level"], ["ask_user", "stock_level"], 2),
-    ("react-deep", "native-plan"): (["stock_level"] * 2, ["stock_level"] * 2, 1),
-    ("react-deep", "native-subagent"): (["task", "stock_level"], ["stock_level", "task"], 1),
-    ("react-deep", "native-files"): (["stock_level"], ["stock_level"], 1),
-    ("react-deep", "native-shell"): (["execute"], ["execute"], 1),
-    ("react-deep", "layers-large"): (["sales_rows"], ["sales_rows"], 1),
-    ("react-deep", "hitl-ask"): (["ask_user", "stock_level"], ["ask_user", "stock_level"], 2),
-    ("langgraph", "hitl-ask"): (["ask_user", "stock_level"], ["ask_user", "stock_level"], 2),
-    ("graph", "hitl-ask"): (["ask_user", "stock_level"], ["ask_user", "stock_level"], 2),
-    ("deepagents", "hitl-ask"): (["ask_user", "stock_level"], ["ask_user", "stock_level"], 2),
-    ("langgraph", "native-plan"): (["stock_level"] * 2, ["stock_level"] * 2, 1),
-    ("langgraph", "layers-large"): (["sales_rows"], ["sales_rows"], 1),
-    ("graph", "native-plan"): (["stock_level"] * 2, ["stock_level"] * 2, 1),
-    ("graph", "layers-large"): (["sales_rows"], ["sales_rows"], 1),
-    ("deepagents", "native-plan"): (["stock_level"] * 2, ["stock_level"] * 2, 1),
-    ("deepagents", "native-subagent"): (["task", "stock_level"], ["stock_level", "task"], 1),
-    ("deepagents", "native-files"): (["stock_level"], ["stock_level"], 1),
-    ("deepagents", "native-shell"): (["execute"], ["execute"], 1),
-    ("deepagents", "layers-large"): (["sales_rows"], ["sales_rows"], 1),
-    ("openai", "layers-large"): (["sales_rows"], ["sales_rows"], 1),
-    ("openai", "native-handoff"): (["stock_level"], ["stock_level"], 1),
-    ("openai", "native-agent-tool"): (["stock_level", "ask_report_writer"],
-                                      ["stock_level", "ask_report_writer"], 1),
-    ("openai", "hitl-ask"): (["ask_user", "stock_level"], ["ask_user", "stock_level"], 2),
-    ("claude", "native-plan"): (["TodoWrite", "stock_level", "stock_level"],
-                                ["stock_level", "stock_level"], 1),
-    ("claude", "native-subagent"): (["Agent", "stock_level"], ["stock_level"], 1),
-    ("claude", "native-files"): (["stock_level", "Write", "Read"], ["stock_level"], 1),
-    ("claude", "native-shell"): (["Bash"], [], 1),
-    ("claude", "layers-large"): (["sales_rows"], ["sales_rows"], 1),
-    ("claude", "native-plan-mode"): (["ExitPlanMode", "stock_level"], ["stock_level"], 2),
-    ("claude", "hitl-cli-approve"): (["Write"], [], 2),
-    ("claude", "hitl-ask"): (["ask_user", "stock_level"], ["ask_user", "stock_level"], 2),
-    ("kimi", "native-plan"): (["stock_level"] * 2, ["stock_level"] * 2, 1),
-    ("kimi", "native-subagent"): ([], [], 1),
-    ("kimi", "native-files"): (["stock_level"], ["stock_level"], 1),
-    ("kimi", "native-shell"): ([], [], 1),
-    ("kimi", "layers-large"): (["sales_rows"], ["sales_rows"], 1),
-    ("kimi", "native-plan-mode"): (["stock_level"], ["stock_level"], 2),
-    ("kimi", "hitl-cli-approve"): (["Write"], [], 2),
-    ("kimi", "hitl-ask"): (["ask_user", "stock_level"], ["ask_user", "stock_level"], 2),
+EXPECTED: Final[dict[tuple[str, str], tuple[list[str], int]]] = {
+    ("react", "native-shell"): (["execute"], 1),
+    ("react", "layers-large"): (["sales_rows", "query_result"], 1),
+    ("react", "hitl-ask"): (["ask_user", "stock_level"], 2),
+    ("react-deep", "native-plan"): (["write_todos", "stock_level", "stock_level"], 1),
+    ("react-deep", "native-subagent"): (["task", "stock_level"], 1),
+    ("react-deep", "native-files"): (["stock_level", "write_file", "read_file"], 1),
+    ("react-deep", "native-shell"): (["execute"], 1),
+    ("react-deep", "layers-large"): (["sales_rows", "query_result"], 1),
+    ("react-deep", "hitl-ask"): (["ask_user", "stock_level"], 2),
+    ("langgraph", "hitl-ask"): (["ask_user", "stock_level"], 2),
+    ("graph", "hitl-ask"): (["ask_user", "stock_level"], 2),
+    ("deepagents", "hitl-ask"): (["ask_user", "stock_level"], 2),
+    ("langgraph", "native-plan"): (["write_todos", "stock_level", "stock_level"], 1),
+    ("langgraph", "layers-large"): (["sales_rows", "query_result"], 1),
+    ("graph", "native-plan"): (["write_todos", "stock_level", "stock_level"], 1),
+    ("graph", "layers-large"): (["sales_rows", "query_result"], 1),
+    ("deepagents", "native-plan"): (["write_todos", "stock_level", "stock_level"], 1),
+    ("deepagents", "native-subagent"): (["task", "stock_level"], 1),
+    ("deepagents", "native-files"): (["stock_level", "write_file", "read_file"], 1),
+    ("deepagents", "native-shell"): (["execute"], 1),
+    ("deepagents", "layers-large"): (["sales_rows", "query_result"], 1),
+    ("openai", "layers-large"): (["sales_rows", "query_result"], 1),
+    ("openai", "native-handoff"): (["stock_level"], 1),
+    ("openai", "native-agent-tool"): (["stock_level", "ask_report_writer"], 1),
+    ("openai", "hitl-ask"): (["ask_user", "stock_level"], 2),
+    ("claude", "native-plan"): (["TodoWrite", "stock_level", "stock_level"], 1),
+    ("claude", "native-subagent"): (["Agent", "stock_level"], 1),
+    ("claude", "native-files"): (["stock_level", "Write", "Read"], 1),
+    ("claude", "native-shell"): (["Bash"], 1),
+    ("claude", "layers-large"): (["sales_rows", "query_result"], 1),
+    ("claude", "native-plan-mode"): (["ExitPlanMode", "stock_level"], 2),
+    ("claude", "hitl-cli-approve"): (["Write"], 2),
+    ("claude", "hitl-ask"): (["ask_user", "stock_level"], 2),
+    ("kimi", "native-plan"): (["stock_level"] * 2, 1),
+    ("kimi", "native-subagent"): ([], 1),
+    ("kimi", "native-files"): (["stock_level"], 1),
+    ("kimi", "native-shell"): ([], 1),
+    ("kimi", "layers-large"): (["sales_rows", "query_result"], 1),
+    ("kimi", "native-plan-mode"): (["stock_level"], 2),
+    ("kimi", "hitl-cli-approve"): (["Write"], 2),
+    ("kimi", "hitl-ask"): (["ask_user", "stock_level"], 2),
 }  # fmt: skip
 
 
@@ -131,9 +127,8 @@ async def test_the_harness_hooks_on_every_kind_of_tool_of_every_arm(
 ) -> None:
     row, hooks = await _hooked(arm, cid, cli_roots)
     assert [t["status"] for t in row["turns"]] == ["SUCCESS"], row["turns"]
-    before, after, attempts = EXPECTED[(arm, cid)]
-    deep = arm in ("react-deep", "deepagents", "langgraph", "graph")
-    seen = [(k, n) for k, n in hooks.seen if not (deep and n in N4)]
+    tools, attempts = EXPECTED[(arm, cid)]
+    seen = hooks.seen
     # each attempt: one start, one end, every tool hook between them
     marks = [k for k, _ in seen if k in ("start", "end")]
     assert marks == ["start", "end"] * attempts, seen
@@ -141,8 +136,9 @@ async def test_the_harness_hooks_on_every_kind_of_tool_of_every_arm(
     assert len({n for k, n in seen if k == "start"}) == 1  # one run, its attempts
     got_before = [n for k, n in seen if k == B]
     got_after = [n for k, n in seen if k == A_]
-    assert collections.Counter(got_before) == collections.Counter(before), seen
-    assert collections.Counter(got_after) == collections.Counter(after), seen
+    # every call: exactly one before_tool and one after_tool
+    assert collections.Counter(got_before) == collections.Counter(tools), seen
+    assert collections.Counter(got_after) == collections.Counter(tools), seen
     # an after_tool only for a call before_tool saw first
     pending: collections.Counter[str] = collections.Counter()
     for k, n in seen:
@@ -151,7 +147,7 @@ async def test_the_harness_hooks_on_every_kind_of_tool_of_every_arm(
         elif k == A_:
             assert pending[n] > 0, (n, seen)
             pending[n] -= 1
-    assert "query_result" not in got_before  # H1, every arm
+    assert not +pending, seen
     # the answer, once (a paused attempt returns none); no failure to report
     assert hooks.outputs == 1 and not hooks.errors
 
@@ -209,11 +205,9 @@ FRAMEWORKS: Final = ("create_agent", "create_deep_agent", "create_agent-inside",
 @pytest.mark.parametrize("framework", FRAMEWORKS)
 async def test_a_teams_own_middleware_beside_the_harnesss(framework: str) -> None:
     """The team's middleware beside the harness's (``trellis.middleware()``, or ReAct's own):
-    called for every model call. Outside the harness's, it sees every tool call too — the
-    team's, the harness's helpers and the framework's own (Deep Agents' ``write_todos``).
-    Inside it (finding H5, as it is today), it never sees a call of the run's toolbox — the
-    harness's helpers, and on ``ReAct`` the team's own tools too: ``HarnessTools`` answers
-    those itself, never calling on (middleware.py:1928)."""
+    called for every model call and, wherever it stands — outside the harness's or inside it
+    (finding H5) —, for every tool call: the team's, the harness's helpers and the framework's
+    own (Deep Agents' ``write_todos``). The harness's hooks see each call once too."""
     from langchain_core.tools import StructuredTool
 
     from trellis import middleware
@@ -239,9 +233,13 @@ async def test_a_teams_own_middleware_beside_the_harnesss(framework: str) -> Non
             target = create_agent(model, tools=[lc_stock], middleware=[*middleware(), team])
         elif framework == "create_deep_agent":
             from deepagents import create_deep_agent
+            from langchain.agents.middleware import TodoListMiddleware
 
+            # Deep Agents' planning, as a team adds it (docs/frameworks/deepagents.md): its
+            # ``create_deep_agent`` has no ``write_todos`` of its own
             target = create_deep_agent(model=model, tools=[lc_stock],
-                                       middleware=[team, *middleware()])  # fmt: skip
+                                       middleware=[TodoListMiddleware(), team,
+                                                   *middleware()])  # fmt: skip
         else:
             kw: dict[str, Any] = {}
             if framework == "react-deep":
@@ -255,12 +253,8 @@ async def test_a_teams_own_middleware_beside_the_harnesss(framework: str) -> Non
         await h.aclose()
     assert done.status is RunStatus.SUCCESS, done.error
     assert team.models == len(plan) + 1, team.models
-    toolbox = ["stock", "list_runs"]
-    if framework.startswith("create_") and not framework.endswith("inside"):
-        assert team.calls == [c[0] for c in plan], team.calls
-    elif framework == "create_agent-inside":  # H5: the graph's own tool reaches it, a helper not
-        assert team.calls == ["stock"], team.calls
-    else:  # H5: ReAct's tools are the run's toolbox: none of their calls reaches it
-        assert not set(team.calls) & set(toolbox), team.calls
-    # the harness's own hooks: the team's tool and its helper (write_todos is N4: not asserted)
-    assert [n for k, n in hooks.seen if k == B and n not in N4] == toolbox
+    called = [c[0] for c in plan]
+    assert team.calls == called, team.calls
+    # the harness's own hooks: every call, the framework's own write_todos too
+    assert [n for k, n in hooks.seen if k == B] == called, hooks.seen
+    assert [n for k, n in hooks.seen if k == A_] == called, hooks.seen
