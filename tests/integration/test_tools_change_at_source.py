@@ -38,14 +38,16 @@ from tests.integration.test_acp_background import until
 from tests.integration.test_custom_sandbox_arms import own_cli
 from tests.integration.test_every_call_decided import ADAPTERS, target_of
 from tests.integration.test_mcp_servers import SERVER, free_port
-from tests.support.arm import Governed, arm
+from tests.support.arm import Governed, arm, declaring, with_governance
+from tests.support.catalog import FakeCatalog
 from tests.support.invariants import descendants
 from tests.support.journals import journal_of
-from tests.support.planned import Call, PlannedChatModel
+from tests.support.planned import Call, PlannedChatModel, PlannedModel
 from trellis import Harness, Settings, mcp, middleware, openapi, stdio
 from trellis.contracts import ConfigurationError, RunEventType, RunStatus, ToolError
 from trellis.harness import fresh
 from trellis.harness.agent import Agent
+from trellis.harness.governance import Governance
 from trellis.harness.tools import toolbox
 from trellis.harness.tools.base import Tool, arguments_problem
 
@@ -854,6 +856,165 @@ async def test_two_mcp_servers_gaining_one_name_keep_both_apart(
     assert {"a-same", "b-same"} <= set(await listed(agent))
 
 
+# --------------------------------------------------------------------------- what a change meets
+#: a tool that says nothing of its side effects: each call asks, and may be allowed for the
+#: conversation
+ASKS: Final[dict[str, Any]] = {
+    "name": "purge",
+    "description": "Purge a record.",
+    "schema": {"type": "object", "properties": {"n": {"type": "integer"}}, "required": ["n"]},
+}
+#: another tool the server names ``purge``: another purpose, the same arguments
+OTHER_PURGE: Final[dict[str, Any]] = {**ASKS, "description": "Purge every record of the tenant."}
+
+
+async def allowed_then(
+    h: Harness, tmp: Path, box: Box, after: list[dict[str, Any]], *, then: str = "box-purge"
+) -> Any:
+    """``box-purge`` approved for the conversation (``remember="run"``); the server changes its
+    table to ``after``; past the TTL the model calls ``then`` in the conversation."""
+    box.set([ASKS])
+    plan: list[Call] = [("box-purge", {"n": 1})]
+    agent = await built(
+        h, "react", tmp, plan if then == "box-purge" else [*plan, (then, {"n": 1})], [box.source()]
+    )
+    paused = await agent.run("purge 1", user="u", thread="t", run_timeout=30)
+    assert paused.interrupt is not None, paused.error
+    done = await agent.resume(
+        paused.interrupt.interrupt_id, "approve", reviewer="u", remember="run"
+    )
+    assert done.status is RunStatus.SUCCESS and len(box.ran()) == 1, done.error
+    box.set(after)
+    box.later(TTL + 1)
+    return await agent.run("purge 1 again", user="u", thread="t", run_timeout=30)
+
+
+async def test_a_conversations_allow_does_not_follow_a_rename(
+    harness: Harness, tmp_path: Path, box: Box
+) -> None:
+    """``purge`` renamed ``wipe``: the allow was for ``box-purge`` (whose call is now an error
+    the model reads); ``box-wipe`` asks."""
+    done = await allowed_then(harness, tmp_path, box, [{**ASKS, "name": "wipe"}], then="box-wipe")
+    assert done.status is RunStatus.PAUSED and done.interrupt is not None, (
+        done.status,
+        done.answer,
+    )
+    assert done.interrupt.tool_call is not None and done.interrupt.tool_call.tool == "box-wipe"
+    assert len(box.ran()) == 1
+
+
+async def test_a_conversations_allow_does_not_carry_to_a_tool_made_destructive(
+    harness: Harness, tmp_path: Path, box: Box
+) -> None:
+    """The server's new ``purge`` is destructive: it asks, the allow notwithstanding (an
+    irreversible tool is never allowed beyond one call)."""
+    destructive = {**OTHER_PURGE, "annotations": {"destructiveHint": True}}
+    done = await allowed_then(harness, tmp_path, box, [destructive])
+    assert done.status is RunStatus.PAUSED and done.interrupt is not None, done.error
+    assert len(box.ran()) == 1
+
+
+async def test_a_conversations_allow_does_not_carry_to_another_tool_of_the_same_name(
+    harness: Harness, tmp_path: Path, box: Box, request: pytest.FixtureRequest
+) -> None:
+    request.applymarker(
+        pytest.mark.xfail(
+            strict=True,
+            reason="an allow is kept by the tool's name (tools/bridge.py:1135 "
+            "reach(decision.tool, ...)), so another tool the server names purge — another "
+            "description, undeclared again — runs unasked in the conversation; bridge.py is "
+            "not this change's to edit",
+        )
+    )
+    done = await allowed_then(harness, tmp_path, box, [OTHER_PURGE])
+    assert done.status is RunStatus.PAUSED, (done.status, done.answer)
+
+
+async def test_a_catalog_risk_does_not_carry_to_another_tool_of_the_same_name(
+    harness: Harness, tmp_path: Path, box: Box, request: pytest.FixtureRequest
+) -> None:
+    """The administrator said ``box-purge`` only reads; the server's new ``purge`` is
+    destructive. Measured: the catalog's risk, kept by name, still decides — it runs unasked."""
+    request.applymarker(
+        pytest.mark.xfail(
+            strict=True,
+            reason="the catalog's risk is kept by the tool's name and has the last word over "
+            "its annotations (governance/catalog.py Rule; toolbox._scriptable reads it the "
+            "same way): a tool its server made destructive under the same name runs unasked; "
+            "governance is not this change's to edit",
+        )
+    )
+    governed = declaring(harness, **{"box-purge": "read"})
+    box.set([ASKS])
+    agent = await built(governed, "react", tmp_path, [("box-purge", {"n": 1})], [box.source()])
+    first = await agent.run("purge 1", user="u", thread="t1", run_timeout=30)
+    assert first.status is RunStatus.SUCCESS and len(box.ran()) == 1, first.error
+    box.set([{**OTHER_PURGE, "annotations": {"destructiveHint": True}}])
+    box.later(TTL + 1)
+    done = await agent.run("purge 1 again", user="u", thread="t2", run_timeout=30)
+    assert done.status is RunStatus.PAUSED, (done.status, done.answer)
+
+
+async def test_a_change_is_published_to_the_catalog_tool_search_reads(
+    harness: Harness, box: Box
+) -> None:
+    """Past the TTL the new listing is published to the tool catalog (what tool search
+    indexes): the renamed tool with it, the old name not."""
+    catalog = FakeCatalog()
+    governed = with_governance(harness, Governance(catalog))
+    agent = arm(governed.wrap(answer, id="indexed"), [box.source()])
+    await listed(agent)
+    box.set([changed("find")])
+    box.later(TTL + 1)
+    await listed(agent)
+    await until(lambda: len(catalog.published) >= 2)
+    names = [{e["name"] for e in entries} for entries in catalog.published]
+    assert NAMED in names[0] and "box-find" in names[-1] and NAMED not in names[-1]
+
+
+class Fired:
+    """A function target: in chat it makes a schedule; a fired run answers the box's tools it
+    was given."""
+
+    async def __call__(self, input: str, agent: Any) -> str:
+        if input.startswith("Scheduled task:"):
+            return ",".join(sorted(n for n in agent.toolbox if n.startswith("box-")))
+        await agent.tools.call("schedule_task", task="check the box", when="0 8 * * *")
+        return "scheduled"
+
+
+async def test_a_scheduled_run_is_given_the_tools_as_the_source_has_them_when_it_fires(
+    harness: Harness, box: Box
+) -> None:
+    agent = arm(harness.wrap(Fired(), id="fired"), [box.source()])
+    made = await agent.run("watch the box", user="u", thread="t")
+    assert made.status is RunStatus.SUCCESS, made.error
+    [schedule] = (await harness.runs.schedules.list(on_behalf_of="u")).items
+    box.set([changed("find")])
+    box.later(TTL + 1)
+    fired = await harness.runs.schedules.fire(schedule.schedule_id)
+    assert await harness.worker([agent]).run_once() is True
+    record = await harness.runs.get(fired.run_id)
+    assert record is not None and "box-find" in str(record.output), record
+    assert NAMED not in str(record.output)
+
+
+async def test_a_resumed_conversation_is_offered_the_tools_as_they_are_now(
+    harness: Harness, tmp_path: Path, box: Box
+) -> None:
+    """The next turn of a conversation that used ``lookup``: past the TTL it is offered
+    ``find``, not the name its history holds; its call of the old name is an error it reads."""
+    agent = await built(harness, "react", tmp_path, [(NAMED, {"q": "a"})], [box.source()])
+    first = await agent.run("look it up", user="u", thread="t", run_timeout=30)
+    assert first.status is RunStatus.SUCCESS and len(box.ran()) == 1, first.error
+    box.set([changed("find")])
+    box.later(TTL + 1)
+    again = await agent.run("and again", user="u", thread="t", run_timeout=30)
+    assert again.status is RunStatus.SUCCESS, again.error
+    assert "lookup" in str(again.answer) and len(box.ran()) == 1
+    assert "box-find" in await listed(agent)
+
+
 # --------------------------------------------------------------------------- an HTTP server
 class Served:
     """``tests/support/mcp_server.py`` over streamable HTTP on one port, its accepted keys
@@ -937,3 +1098,41 @@ async def test_an_http_servers_new_key_and_restart_are_followed(
         box.later(RETRY + 1)
         assert (await agent.run("go", user="u")).answer == "k3"
         assert len([r for r in caplog.records if "could not be read again" in r.message]) == 1
+
+
+# --------------------------------------------------------------------------- a SandboxAgent
+async def sandbox_agent(h: Harness, sources: list[Any]) -> Any:
+    """An OpenAI ``SandboxAgent`` given the harness's tools (its own client this machine's)."""
+    from agents import RunConfig
+    from agents.sandbox import SandboxAgent, SandboxRunConfig
+    from agents.sandbox.capabilities import Capabilities
+    from agents.sandbox.sandboxes.unix_local import UnixLocalSandboxClient
+
+    target = SandboxAgent(
+        name="box", instructions="Work.", model=PlannedModel([(NAMED, {"q": "a"})]),
+        capabilities=Capabilities.default(),
+    )  # fmt: skip
+    config = RunConfig(sandbox=SandboxRunConfig(client=UnixLocalSandboxClient()))
+    wrapped = h.wrap(target, id="oai-sandbox", framework_options={"run_config": config})
+    return arm(wrapped, sources)
+
+
+async def test_a_sandbox_agent_reads_the_error_of_a_tool_its_source_removed(
+    harness: Harness, box: Box
+) -> None:
+    box.set([changed("find")])
+    agent = await sandbox_agent(harness, [box.source()])
+    done = await agent.run("look it up", user="u", thread="t", run_timeout=30)
+    assert done.status is RunStatus.SUCCESS, done.error
+    assert "lookup" in str(done.answer) and box.ran() == []
+
+
+async def test_a_sandbox_agents_tool_turned_destructive_asks_first_once_the_listing_is_stale(
+    harness: Harness, box: Box
+) -> None:
+    agent = await sandbox_agent(harness, [box.source()])
+    first = await agent.run("look it up", user="u", thread="t1", run_timeout=30)
+    assert first.status is RunStatus.SUCCESS and len(box.ran()) == 1, first.error
+    box.set(DESTRUCTIVE)
+    box.later(TTL + 1)
+    asked_first(await agent.run("look it up again", user="u", thread="t2", run_timeout=30), box)
