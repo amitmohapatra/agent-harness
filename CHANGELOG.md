@@ -270,6 +270,45 @@ past Kimi's own reminder after it) and the version checks changed with it.
   multilingual case in its language passes, and fails with one figure wrong:
   `tests/unit/test_bench_complex.py`).
 
+### Fixed: the `complex` suite's scorer, each fault at its rule
+
+Each found in the cxA/cxB round's recordings, fixed for its kind of answer, never one case:
+
+- An earlier figure said in Hinglish, Spanish or Hindi (`pichhle`, `anterior`, `antes`,
+  `पिछल`) is read as earlier (`_EARLIER`).
+- A flag pattern matches an answer that writes the words with hyphens (`stock-out`).
+- "Drops out of" and "fell out of" say a thing is no longer in a set (`_NOT_IN`).
+- A change said as a move from one figure to another ("from 14 to 9") has each end checked,
+  and no other change said beside it.
+- A turn about another chat passes when its answer says it cannot see that chat (no tool to
+  read it, no access), with no figure made up (`Expect.other_chat`).
+
+### Added: every input of a score is in the run's files; a round rescored and reported offline
+
+Each `complex` turn's row keeps what its conversation was told (`told`), each kept file's bytes
+(`kept`), what happened before it and `scored_with`; each row and report its checkout's commit
+(`sha`); each `schedules` row its chat. `python -m benchmark.cost.recorded rescore ROUND`
+scores every turn of a round again with this checkout's scorer, offline, and prints each score
+that changed and each arm's passes; `report ROUND NAME` writes a row per turn (CSV and JSON
+lines) and a summary per arm and category into `benchmark/cost/results/NAME/`
+([docs/evaluation.md](docs/evaluation.md#a-round-read-back-rescore-and-report)). A recording
+that cannot be read back is refused with its file and line.
+
+### Changed: the owner's scoring rules for the paid round
+
+Each its own commit, so any one can be dropped:
+
+- A turn that needs another chat's memory, run with memory off, is not applicable: out of the
+  pass rate and counted apart ("not applicable with memory off").
+- An abstain passes when the answer gives the current figure, said to be current, and says it
+  is not the asked date's.
+- `cando-02`'s revenue is checked with `money()`'s tolerance.
+- A `cando` turn that asks for a file passes only with the file kept.
+- A clarify passes when the answer says what is unclear and what it needs, with or without a
+  question mark ("which", "whether", "if you mean").
+- A schedule's answer is checked on the first run it states (today, tomorrow, a weekday, a
+  date, a time): it must be the schedule's first fire in its zone.
+
 ### Added: the asking benchmark runs with memory off (`--memory off`)
 
 `benchmark/cost/asking.py --memory off` wraps the agent `without=["memory"]`, as the

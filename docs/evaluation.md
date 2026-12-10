@@ -645,6 +645,37 @@ check failed one way only, is a difference. `--scripted` replays the gold calls 
 it cannot write the code a sandbox runs, so with code the files are checked on a real model
 only (unverified under `--scripted`).
 
+### A round read back: rescore and report
+
+Each turn's row keeps every input its score read besides its requests: what its conversation
+was told (`told`, since its last turn), each kept file's bytes (`kept`, base64), what happened
+before it (`happened`) and `scored_with` (whether code ran, whether its files were read); each
+row and report keeps its checkout's commit (`sha`), the report the world's seed. A
+`schedules` row keeps its chat (`chat`: the clock, the zone, the answers, the calls, the store
+before and after). So `python -m benchmark.cost.recorded rescore ROUND` scores every turn of a
+round (a folder of runs, at any depth; requests plain or gzipped) again with this checkout's
+cases and scorer, the same `turn_score` the live run calls, and prints each changed score with
+its file and line, then each arm's passes recorded and now. A row recorded before the runs
+kept these inputs, a line that is no JSON object, a request out of order or a case not in the
+checkout is refused with its file and line (`RecordingError`), never skipped.
+
+`python -m benchmark.cost.recorded report ROUND NAME` writes `turns.csv` and `turns.jsonl` (a
+row per turn; a `schedules` case is one row) and `summary.md` into
+`benchmark/cost/results/NAME/` (`--out` elsewhere; `--rescored` takes each score this
+checkout gives). Its columns: commit, arm, suite, category, case, turn, sandbox, memory mode,
+the user's message, the final reply, the result (`pass`, `fail`, `not scored`, `not
+applicable`), the score's detail, the failure's cause and where the conversation is recorded
+(file, line and turn), input, output, cache-read and cache-write tokens, dollars (as recorded,
+else priced), seconds, model calls, tool calls, the tools used, a limit hit, and for the
+`native`, `hitl` and `layers` categories "feature works" (offered to the model, and every
+harness check of the turn holds) and "model used it" (`feature_used`), apart. The cause is
+filled only where the record shows it: `provider` (`provider_failed`), `model` (the model
+refused: `ModelRefusalError`), `harness` (an exception out of the run, or a call its
+environment refused: a permission error); otherwise `not classified` (a reader's call, as is
+`scorer-or-test-case`). The summary gives per arm, per category and per arm and category the
+passes, fails, pass rate (± its 95% interval), tokens, dollars and p50 and p95 seconds, then
+every failed turn with its cause.
+
 ## Scheduling benchmark
 
 `python -m benchmark.cost.schedules --model <name> --repeats 2 --max-usd 0.4` asks 140 chats
@@ -658,7 +689,9 @@ words the user cannot misread, or asked), the user's own time in words, noon, mi
 24-hour time, two weekdays in one request, the last day of a month, every other week, a time
 of day in words (tomorrow morning, the end of the day), again in 20 minutes, an end date, a
 team's own time, and a skill's schedule the user did not ask for (none made); scored on the one schedule made, its cron read in its zone against the
-expected instants, `once` and the condition. `no_schedule`: a question that mentions a time or
+expected instants, `once`, the condition, and the first run the answer states (today,
+tomorrow, a weekday, a date, a time: the schedule's first fire in its zone, `first_run_said`;
+also for a schedule moved). `no_schedule`: a question that mentions a time or
 a habit: nothing written, the figure answered. `manage`: list, move, pause, resume, cancel one,
 cancel all (confirmed first), a reference that fits two (asked which), a new condition.
 `fired`: a seeded schedule fired by the worker: a condition met is reported with the figure,
