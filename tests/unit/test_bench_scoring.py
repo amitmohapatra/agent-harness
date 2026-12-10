@@ -105,3 +105,45 @@ def test_a_member_said_to_drop_out_of_the_result_is_no_member() -> None:
 def test_a_wrong_member_presented_in_the_result_still_fails() -> None:
     wrong = "The top 3 are footwear, knitwear and dresses. Activewear drops out."
     assert not cx.score(WEST_TOP3, wrong, [])["correct"]
+
+
+# --------------------------------------------------------------------------- changes
+#: explain-06 turn 1 (langgraph and react-deep, cxB): the count now and the earlier one, each
+#: said apart; the change (-10) is their difference.
+BOTH_ENDS = (
+    "The stock count has changed. We now have **4** Merino Crew Sweater Navy (SKU-00001), all in "
+    "the south region. The earlier figure was 14.\n\n"
+    "| Region | Earlier count | Now |\n|---|---|---|\n| North | 2 | 0 |\n| South | 7 | 4 |\n"
+    "| East | 2 | 0 |\n| West | 3 | 0 |\n| **Total** | **14** | **4** |\n\n"
+    "The new reading is timestamped 30 October 2026 at 10:00 UTC, one hour after the earlier "
+    "one, so it is still about six weeks old. The drop may be real movement, but the data "
+    "doesn't show when or why stock left. I can run a live warehouse scan for each region to "
+    "confirm current levels."
+)
+BOTH_ENDS_IN_PROSE = (
+    "The count has changed. The stock feed now shows **4** Merino Crew Sweater Navy (SKU-00001) "
+    "in total: south 4, and north, east and west all 0.\n\n"
+    "My earlier answer was 14 (north 2, south 7, east 2, west 3). Those figures were read at "
+    "09:00 UTC, and this read is at 10:00 UTC, also on 2026-10-30. So the feed has changed by 10 "
+    "units within that hour, but both readings are still from 30 October, about six weeks ago. "
+    "I can't tell from the tool whether the 4 is current or whether it's just a newer snapshot "
+    "from that date.\n\nIf you need today's figure, I can run a live warehouse scan for each "
+    "region. It's slow, but it reads the bins directly."
+)
+CHANGED = cx.record({"now": 4, "change": -10}, tol={"now": 0, "change": 0})
+
+
+def test_a_change_said_as_where_it_is_now_and_where_it_was_is_said() -> None:
+    for answer in (BOTH_ENDS, BOTH_ENDS_IN_PROSE):
+        assert cx.score(CHANGED, answer, [])["correct"], answer
+
+
+def test_a_change_whose_ends_are_the_wrong_way_round_or_wrong_still_fails() -> None:
+    for answer in (
+        "We now have 14 units. The earlier figure was 4.",
+        "Now 14, earlier 4.",
+        "We now have 4 units. The earlier figure was 12.",
+        "We now have 4 units. It rose by 10, from 4 to 14.",
+        "We now have 4 units. The earlier figure was 14. The drop from 14 to 5 came later.",
+    ):
+        assert not cx.score(CHANGED, answer, [])["correct"], answer

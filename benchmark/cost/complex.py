@@ -3524,10 +3524,25 @@ _ISO_DATE_TIME: Final = re.compile(r"\b\d{4}-\d{2}-\d{2}(?:[T ]\d{2}:\d{2}(?::\d
 _CLOCK: Final = re.compile(r"\b\d{1,2}:\d{2}(?::\d{2})?\b")
 
 
+def _ends_said(answer: str, now: float, now_tol: float, change: float, tol: float) -> bool:
+    """Whether ``answer`` says a change by its two ends apart ("We now have 4. The earlier
+    figure was 14."): ``now`` in a sentence that names no earlier figure, the figure before it
+    (``now - change``) in one that does (:data:`_EARLIER`), and no other amount or move of
+    change said (:func:`_amounts`, :func:`_moves`)."""
+    parts = _SENTENCE_END.split(answer)
+    earlier = " ".join(p for n, p in enumerate(parts) if not n % 2 and _EARLIER.search(p))
+    return (
+        _has_number(_blanked(_EARLIER, answer), now, now_tol)
+        and _has_number(earlier, now - change, tol)
+        and all(abs(n - change) <= tol + 1e-9 for n in [*_amounts(answer), *_moves(answer)])
+    )
+
+
 def _record_missing(fields: Mapping[str, Any], answer: str) -> list[str]:
     """The fields of a ``record`` the answer does not state. A :data:`DIFFERENCE` is a
     magnitude ("-12" says it too); a change (a field named ``change`` or ``... change``) may be
-    said as a move from one figure to the other (:func:`_moves`)."""
+    said as a move from one figure to the other (:func:`_moves`), or, beside a ``now`` field,
+    as its two ends said apart (:func:`_ends_said`)."""
     missing = []
     for name, spec in fields.items():
         v = spec["value"]
@@ -3539,6 +3554,9 @@ def _record_missing(fields: Mapping[str, Any], answer: str) -> list[str]:
             ok = any(abs(m - float(v)) <= spec["tol"] + 1e-9 for m in _moves(answer)) and all(
                 abs(n - float(v)) <= spec["tol"] + 1e-9 for n in _amounts(answer)
             )
+        now = fields.get("now")
+        if not ok and _num(v) and name.split()[-1] == "change" and now and _num(now["value"]):
+            ok = _ends_said(answer, float(now["value"]), now["tol"], float(v), spec["tol"])
         if not ok:
             missing.append(name)
     return missing
