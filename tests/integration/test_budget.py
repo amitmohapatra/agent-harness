@@ -356,3 +356,30 @@ async def test_a_run_that_spent_nothing_says_so(harness: Harness) -> None:
     agent = harness.wrap(idle, id="idle")
     events = [e async for e in agent.stream("x", user="u")]
     assert events[-1].data["spent"] == dict.fromkeys(budget.SPENT_KEYS, 0)
+
+
+async def test_a_framework_run_call_past_the_budget_is_refused_at_the_decision_point(
+    harness: Harness,
+) -> None:
+    """A call its framework runs itself (``bridge.permitted``) or a graph's state tool
+    (``bridge.hooked_only``), made once the run's budget is spent, gets the typed refusal the
+    model reads (``BUDGET_EXCEEDED``), as a harness tool's call does."""
+    from trellis.contracts import ToolOutcome, ToolStatus
+    from trellis.harness.tools import bridge
+    from trellis.harness.tools.base import ToolSpec
+
+    seen: list[Any] = []
+
+    async def fn(input: str, agent: Runtime) -> Any:
+        budget.account(agent, model="m", input_tokens=60, output_tokens=60)
+        spec = ToolSpec(name="Read", side_effects="read")
+        seen.append(await bridge.permitted(spec, {"path": "a"}))
+        seen.append(await bridge.hooked_only(ToolSpec(name="write_todos"), {"todos": []}))
+        return "ok"
+
+    await harness.wrap(fn, id="framework-like", budget=Budget(max_tokens=100)).run("go", user="u")
+    assert len(seen) == 2, seen
+    for outcome in seen:
+        assert isinstance(outcome, ToolOutcome) and outcome.status is ToolStatus.ERROR, outcome
+        assert outcome.error_class == budget.BUDGET_EXCEEDED, outcome
+        assert outcome.output.startswith(f"{outcome.tool} was not run: {budget.SPENT}"), outcome

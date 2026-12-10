@@ -2030,10 +2030,9 @@ class Attempt(_Records):
         """The usage the agent logged since the last read, on the run's budget; the turn
         cancelled once the budget is spent."""
         runtime = self.runtime
+        was = runtime.budget_spent
         await self._read()
-        spent = budget.reached(runtime)
-        if spent is not None and runtime.budget_spent is None:
-            budget.stopped(runtime, spent)
+        if budget.checked(runtime) is not None and was is None:  # cancelled once
             await self.cancel()
 
     def _answered_usage(self, answer: Any) -> None:

@@ -72,6 +72,22 @@ continues it go on from what it already spent; a sub-agent's run counts toward i
 At a limit the run ends `PARTIAL` with `BUDGET_EXCEEDED` ([api.md](api.md#budget)). A tenant's
 or a team's budget is Bifrost's.
 
+The budget is checked in one place (`budget.checked`, one log line when it is first spent) at
+the decision point every call passes: a model call in process (`ReAct` and any graph with
+`middleware()`: one last call with no tools answers with what the run has), and every tool
+call on every adapter — a harness tool's, and a framework's own one its framework runs
+(Claude Code's and Kimi Code's built-ins it asks about, Deep Agents' state tools) — refused
+past it with `BUDGET_EXCEEDED`, the model reading why. How the run then ends is the
+framework's: in process the last answer; on Claude Code each further call is refused until
+its model answers; on Kimi Code the turn is cancelled once its usage log says the cap is spent
+(and a Claude Code background task stopped). Tokens are counted on every adapter — Claude
+Code's as each reply comes, the query's result settling them. Dollars only where a cost is
+given, never priced by the harness: a gateway's `usage.cost` on a LangChain model's reply; an
+OpenAI agent's where the run's model settings keep the provider's usage
+(`ModelSettings(preserve_raw_usage=True)`, the gateway's cost in it); Claude Code's at each
+query's result (`total_cost_usd`: a run of one query is not stopped by its cost); Kimi Code's
+usage carries none, so a `max_cost` budget does not see Kimi's spending.
+
 ```python
 from trellis import Budget
 

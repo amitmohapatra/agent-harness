@@ -116,9 +116,8 @@ class Budgeted(AgentMiddleware):
         handler: Callable[[ModelRequest[Any]], Awaitable[ModelResponse[Any]]],
     ) -> ModelResponse[Any]:
         runtime = current()
-        spent = budget.reached(runtime) if runtime is not None else None
+        spent = budget.checked(runtime) if runtime is not None else None
         if runtime is not None and spent is not None:
-            budget.stopped(runtime, spent)
             told = [*request.messages, HumanMessage(content=budget.SPENT)]
             request = request.override(
                 messages=told, tools=[] if request.response_format is not None else request.tools

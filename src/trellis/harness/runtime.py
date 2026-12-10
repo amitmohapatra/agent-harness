@@ -228,6 +228,10 @@ class Runtime:
     #: the run's budget is spent (``budget.reached``: which limit): no new tool call starts,
     #: and the run ends ``PARTIAL``
     budget_spent: str | None = None
+    #: the tokens of replies its framework reported that no result has accounted yet (Claude
+    #: Code's, as they come: ``budget.noted``): the budget counts them (``budget.reached``)
+    #: until their query's result accounts them, cost and all
+    noted_tokens: int = 0
     #: the model's latest reply was cut at its output limit (its ``max_tokens``) before it gave
     #: an answer — what a run that ends with no answer says it ended for (``pipeline``)
     cut_off: bool = False

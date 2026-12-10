@@ -264,7 +264,7 @@ class Background(Kept):
         """A reply's ``usage``, or a share of the process's ``cost``, on the attempt ``turn``
         and on its budget: spent, the task is stopped."""
         usage, cost = spent
-        used = usage or {}
+        used, was = usage or {}, turn.runtime.budget_spent
         cached = int(used.get("cache_read_input_tokens") or 0)
         output = int(used.get("output_tokens") or 0)
         budget.account(
@@ -278,9 +278,7 @@ class Background(Kept):
             cost=cost,
             calls=1 if usage else 0,
         )
-        reached = budget.reached(turn.runtime)
-        if reached is not None and turn.runtime.budget_spent is None:
-            budget.stopped(turn.runtime, reached)
+        if budget.checked(turn.runtime) is not None and was is None:  # stopped once
             self.session._aside_run(self.session._stop(self.task_id))
 
     def waits(self, answer: Any) -> bool:

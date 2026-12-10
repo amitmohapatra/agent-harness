@@ -801,6 +801,7 @@ def test_the_budget_stops_a_run_at_its_limit_across_a_reset() -> None:
         parent=None,
         spent_more=lambda: None,
         running_in=None,
+        noted_tokens=0,
     )
     costs: LRU[str, SessionCost] = LRU()
     spending = Spending(runtime, SimpleNamespace(model="m"), costs, "s1")  # type: ignore[arg-type]

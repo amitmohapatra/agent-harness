@@ -1470,9 +1470,13 @@ class Spending:
 
     def replied(self, message: Any) -> None:
         """An assistant message: its reply's usage (one reply — one model call — comes as a
-        message a block, each with the reply's id)."""
+        message a block, each with the reply's id), its tokens noted on the run's budget as
+        it comes (``budget.noted``: the run's next call is checked against them) until a
+        result accounts them, with the cost the CLI gives only there."""
         if message.message_id and message.usage:
             whose = self.own if message.parent_tool_use_id is None else self.helped
+            if message.message_id not in whose:
+                budget.noted(self.runtime, _reply_tokens(message.usage))
             whose[message.message_id] = message.usage
 
     def ended(self, result: Any, live: LiveSession | None) -> None:
@@ -1490,6 +1494,7 @@ class Spending:
         # itself, a slash command (``/compact``: ``num_turns`` 0) — is no model call: the
         # run, its answer empty, is one no model replied in (``pipeline._unanswered``)
         calls = len(self.own) + len(self.helped) or int(bool(result.num_turns))
+        self._settled()
         _spent(self.runtime, self.options, result, self.helped.values(), cost=cost, calls=calls)
         self.own.clear()
         self.helped.clear()
@@ -1509,7 +1514,22 @@ class Spending:
         """What the replies no result counted said: a model call each."""
         replies = [*self.own.values(), *self.helped.values()]
         if replies:
+            self._settled()
             _spent(self.runtime, self.options, None, replies, calls=len(replies))
+
+    def _settled(self) -> None:
+        """The replies' tokens noted as they came (:meth:`replied`) taken off: their
+        accounting comes now."""
+        replies = [*self.own.values(), *self.helped.values()]
+        if replies:
+            budget.noted(self.runtime, -sum(map(_reply_tokens, replies)))
+
+
+def _reply_tokens(usage: Mapping[str, Any]) -> int:
+    """A reply's tokens as :func:`_spent` counts them: its input, cache read and written
+    included, and its output."""
+    keys = ("input_tokens", "cache_read_input_tokens", "cache_creation_input_tokens")
+    return sum(int(usage.get(k) or 0) for k in (*keys, "output_tokens"))
 
 
 def _spent(

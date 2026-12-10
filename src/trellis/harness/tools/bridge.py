@@ -308,7 +308,9 @@ async def permitted(
     model asks again after the resume, in other words perhaps) is that call, decided once: its
     hooks decided it before it paused (its arguments as they decided), not asked again; its
     decision said with the first — and let through in its framework's words, the call it maps
-    onto being the paused one (``Runtime.asking_within``)."""
+    onto being the paused one (``Runtime.asking_within``). Past the run's budget a call is
+    refused as a harness call is (``BUDGET_EXCEEDED``, the model reading why), but the paused
+    one, which the person answered."""
     runtime, key, call = _framework_call(spec, args)
     paused = runtime.replay.paused_call(spec.name, args)
     if paused is not None:
@@ -324,6 +326,10 @@ async def permitted(
                 output=RAN_BEFORE.format(tool=spec.name, output=said),
                 cached=True,
             )
+        # the run's budget, as for a harness call: not a paused call, which the person answered
+        over = None if paused is not None else _over_budget(runtime, spec)
+        if over is not None:
+            return over
         verdict = None
         if paused is None:  # a paused call's hooks decided it before it paused
             call, verdict = await _hooked(runtime, call, key)
@@ -351,9 +357,13 @@ async def hooked_only(
     ``write_todos`` and its files in the graph's state), which governance's risk leaves to its
     framework, decided by the run's ``before_tool`` hooks alone, as every call is: the call to
     let through (its arguments a hook's ``Rewrite``), the outcome of one a hook denied, or —
-    a hook's ``Ask`` — asked of a person (rejected: its outcome). Not run, journaled or
-    recorded here; a pause propagates."""
+    a hook's ``Ask`` — asked of a person (rejected: its outcome); past the run's budget,
+    refused as a harness call is (``BUDGET_EXCEEDED``). Not run, journaled or recorded here; a
+    pause propagates."""
     runtime, key, call = _framework_call(spec, args)
+    over = _over_budget(runtime, spec)  # the run's budget, as for a harness call
+    if over is not None:
+        return over
     with runtime.replay.calling(key, ident=call_id):
         call, verdict = await _hooked(runtime, call, key)
         if isinstance(verdict, Deny):
@@ -768,13 +778,13 @@ def _unsaved(tool: Tool) -> ToolOutcome:
     )
 
 
-def _over_budget(runtime: Runtime, tool: Tool) -> ToolOutcome | None:
-    """A call refused because the run's budget is spent (``budget.py``), as the model reads
-    it."""
-    spent = budget.reached(runtime)
+def _over_budget(runtime: Runtime, tool: Tool | ToolSpec) -> ToolOutcome | None:
+    """A call refused because the run's budget is spent (``budget.checked``), as the model
+    reads it — a harness tool's, or a framework's own its framework runs (:func:`permitted`,
+    :func:`hooked_only`): typed ``BUDGET_EXCEEDED``."""
+    spent = budget.checked(runtime)
     if spent is None:
         return None
-    budget.stopped(runtime, spent)
     return ToolOutcome(
         tool=tool.name,
         status=ToolStatus.ERROR,

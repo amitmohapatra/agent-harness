@@ -2,11 +2,9 @@
 items of ``docs/research/native-features.md``'s "Harness layers per arm" no case, matrix cell or
 earlier test proved (``benchmark.cost.native_surface.LAYERS``).
 
-* a token budget (``Budget(max_tokens=)``) stops a run on every in-process arm;
-* a cost budget (``Budget(max_cost=)``) stops a run where the run's replies carry a cost: a
-  LangChain arm's from the gateway (its ``usage.cost``, here given as the gateway would) and
-  Claude Code's from the CLI; an OpenAI agent's and Kimi Code's replies are accounted with
-  no cost at all, so a cost budget never stops them (finding N8: documented here as it is);
+* one table over all arms (:data:`STOPS`, findings N8 and N9 closed): a token budget
+  (``Budget(max_tokens=)``) stops a run on every arm; a cost budget (``Budget(max_cost=)``)
+  where the arm's replies carry a cost before the run's end;
 * Kimi Code's two threads of one user are two sessions, neither told the other's words;
 * ``Agent.native_tools``: the framework's own tools the harness lists (and the catalog governs),
   less the harness's own.
@@ -26,7 +24,7 @@ import pytest
 from benchmark.cost import complex as cx
 from benchmark.cost import native
 from benchmark.cost import run as runner
-from tests.support.native_arms import ARMS, CLIS, IN_PROCESS, run_arm
+from tests.support.native_arms import ARMS, CLIS, run_arm
 from trellis import Budget, Settings
 from trellis.contracts import RunStatus
 from trellis.harness import budget as budget_module
@@ -56,84 +54,99 @@ async def _budgeted(arm: str, limit: Budget) -> dict[str, Any]:
     return row
 
 
-def _stopped(row: dict[str, Any]) -> bool:
-    """Whether the run ended at its budget: ``PARTIAL`` (``budget.stopped``)."""
-    return bool(row["turns"][0]["status"] == "PARTIAL")
+#: Whether a budget stops a run on each arm, by what it caps: tokens on every arm; a cost
+#: where the arm's replies carry one — a LangChain arm's from the gateway (its reply's
+#: ``usage.cost``), an OpenAI agent's from the provider's usage the SDK keeps
+#: (``ModelResponse.raw_usage``, ``preserve_raw_usage=True``), Claude Code's only at its
+#: query's result (a run of one query is not stopped by it: nothing is called after), Kimi
+#: Code's never (its usage records carry no cost: no pricing of the harness's own).
+STOPS: Final[dict[str, dict[str, bool]]] = {
+    **{arm: {"tokens": True, "cost": True} for arm in (*LANGCHAIN, "openai")},
+    "claude": {"tokens": True, "cost": False},
+    "kimi": {"tokens": True, "cost": False},
+}
 
 
-@pytest.mark.parametrize("arm", IN_PROCESS)
-async def test_a_token_budget_stops_the_run_on_every_in_process_arm(arm: str) -> None:
-    row = await _budgeted(arm, Budget(max_tokens=10))
-    assert _stopped(row), (row["turns"][0]["status"], row["turns"][0].get("error"))
-    roomy = await _budgeted(arm, Budget(max_tokens=10_000_000))
-    assert roomy["turns"][0]["status"] == "SUCCESS"
+def _ended_at_budget(status: str, error: Any) -> bool:
+    """Whether a run ended at its budget: ``PARTIAL``, ``BUDGET_EXCEEDED`` (not a turn limit)."""
+    if isinstance(error, str):  # a row's: the error's message
+        return status == "PARTIAL" and error.startswith("the run's budget is spent")
+    return status == "PARTIAL" and getattr(error, "code", None) == budget_module.BUDGET_EXCEEDED
 
 
-@pytest.mark.parametrize("arm", LANGCHAIN)
-async def test_a_cost_budget_stops_a_langchain_arm_on_the_gateways_cost(
-    arm: str, monkeypatch: pytest.MonkeyPatch
+async def _ran(arm: str, limit: Budget, tmp: Path) -> tuple[str, Any]:
+    """``LOOKUP`` — or, on a CLI, its scripted stand-in's two harness calls — on ``arm`` with
+    the budget ``limit``: how it ended."""
+    tmp.mkdir(parents=True)  # noqa: ASYNC240 - the test's own folder, made once
+    if arm == "claude":
+        done = await _claude_run(tmp, limit)
+        return done.status.value, done.error
+    if arm == "kimi":
+        done = await _kimi_run(tmp, limit)
+        return done.status.value, done.error
+    row = await _budgeted(arm, limit)
+    return row["turns"][0]["status"], row["turns"][0].get("error")
+
+
+@pytest.mark.parametrize("arm", ARMS)
+async def test_a_token_budget_stops_the_run_on_every_arm(arm: str, tmp_path: Path) -> None:
+    """A token cap stops the run on every arm at its decision point: in process, the next
+    model call answers without tools (ReAct's one last answer); on a CLI, each further call
+    is refused (``BUDGET_EXCEEDED``, the model reading why) — Claude Code's replies counted as
+    they come (``budget.noted``), Kimi Code's turn cancelled once its log says the cap is
+    spent. With room, it ends ``SUCCESS``."""
+    assert STOPS[arm]["tokens"]
+    status, error = await _ran(arm, Budget(max_tokens=10), tmp_path / "tight")
+    assert _ended_at_budget(status, error), (status, error)
+    status, error = await _ran(arm, Budget(max_tokens=10_000_000), tmp_path / "roomy")
+    assert status == "SUCCESS", (status, error)
+
+
+@pytest.mark.parametrize("arm", ARMS)
+async def test_a_cost_budget_stops_the_run_where_the_arms_replies_carry_a_cost(
+    arm: str, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """Each reply costing what a gateway says (``usage.cost.total_cost``, 0.6 here): past a
-    budget of 1.0 the run stops; with room it does not."""
-    monkeypatch.setattr(budget_module, "gateway_cost", lambda metadata: 0.6)
-    row = await _budgeted(arm, Budget(max_cost=1.0))
-    assert _stopped(row)
-    roomy = await _budgeted(arm, Budget(max_cost=100.0))
-    assert roomy["turns"][0]["status"] == "SUCCESS"
+    """Each reply costing 0.6 where the arm's replies carry a cost (a gateway's ``usage.cost``
+    on a LangChain arm, the provider's usage an OpenAI agent's model response keeps, Claude
+    Code's result's ``total_cost_usd``): past a budget of 1.0 the run stops where a cost is
+    seen before its end (:data:`STOPS`); else it ends ``SUCCESS``, its tokens counted."""
+    from agents import OpenAIChatCompletionsModel
 
-
-async def test_a_cost_budget_never_stops_an_openai_agent_its_replies_carry_no_cost(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    """Finding N8 (as it is today): an OpenAI agent's usage is accounted without a cost
-    (``hooks/openai_agents.py`` ``counted``), so even a gateway that prices each reply leaves
-    ``max_cost`` unspent."""
     monkeypatch.setattr(budget_module, "gateway_cost", lambda metadata: 0.6)
-    row = await _budgeted("openai", Budget(max_cost=0.000001))
-    assert row["turns"][0]["status"] == "SUCCESS" and not _stopped(row)
+    got = OpenAIChatCompletionsModel.get_response
+
+    async def priced(self: Any, *args: Any, **kwargs: Any) -> Any:
+        # as the SDK keeps the gateway's usage (``preserve_raw_usage=True``), its cost in it
+        response = await got(self, *args, **kwargs)
+        return dataclasses.replace(response, raw_usage={"cost": {"total_cost": 0.6}})
+
+    monkeypatch.setattr(OpenAIChatCompletionsModel, "get_response", priced)
+    status, error = await _ran(arm, Budget(max_cost=1.0), tmp_path / "tight")
+    if STOPS[arm]["cost"]:
+        assert _ended_at_budget(status, error), (status, error)
+        status, error = await _ran(arm, Budget(max_cost=100.0), tmp_path / "roomy")
+    assert status == "SUCCESS", (status, error)
 
 
 # --------------------------------------------------------------------------- the CLIs
-async def test_a_budget_never_stops_a_claude_code_query_it_is_charged_at_its_end(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    """Finding N9 (as it is today): a query's replies are noted as they come
-    (``adapters/claude.py`` ``replied``) but accounted only at its result (``ended`` ->
-    ``_spent``), never checked against the run's cap, nor handed to the CLI as its
-    ``max_budget_usd``: in a process of its own or a conversation's live one (kept for the
-    conversation: ``test_claude.py``) alike, the run ends ``SUCCESS`` past its cap, a cost
-    cap or a token cap. Only a background task is stopped at it
-    (``bridges/claude_live.py`` ``_charge``; ``test_claude_background_session.py``)."""
+async def _claude_run(tmp: Path, limit: Budget) -> Any:
+    """The scripted Claude Code making two harness calls, then answering; each reply 15
+    tokens, the query's result 0.6 a reply (``FAKE_CLAUDE_COST``)."""
     from claude_agent_sdk import ClaudeAgentOptions
 
     from tests.support.adapters import CLI
 
-    costs: list[float] = []
-    account = budget_module.account
-    monkeypatch.setattr(budget_module, "account",
-                        lambda run, **kw: (costs.append(kw["cost"] or 0.0), account(run, **kw)))  # fmt: skip
     script = [{"tool": "list_runs", "args": {}}, {"tool": "list_runs", "args": {}},
               {"text": "done"}]  # fmt: skip
     h = runner.harness()
     try:
-        ended: dict[str, tuple[RunStatus, float]] = {}
-        for name, thread, limit in (("none", None, Budget(max_cost=0.5)),
-                                    ("t1", "t1", Budget(max_cost=0.5)),
-                                    ("tokens", None, Budget(max_tokens=1))):  # fmt: skip
-            costs.clear()
-            options = ClaudeAgentOptions(cli_path=CLI, cwd=str(tmp_path), model="m", env={
-                "FAKE_CLAUDE_SCRIPT": json.dumps(script), "FAKE_CLAUDE_COST": "0.4",
-                "FAKE_CLAUDE_RECORD": str(tmp_path / f"r{name}.json"),
-                "FAKE_CLAUDE_SESSIONS": str(tmp_path / f"s{name}"),
-                "FAKE_CLAUDE_BUILTINS": str(tmp_path / f"b{name}.jsonl")})  # fmt: skip
-            agent = h.wrap(options, id=f"cost-{name}", budget=limit)
-            done = await agent.run("go", user="u", thread=thread)
-            ended[name] = (done.status, sum(costs))
+        options = ClaudeAgentOptions(cli_path=CLI, cwd=str(tmp), model="m", env={
+            "FAKE_CLAUDE_SCRIPT": json.dumps(script), "FAKE_CLAUDE_COST": "0.6",
+            "FAKE_CLAUDE_RECORD": str(tmp / "r.json"), "FAKE_CLAUDE_SESSIONS": str(tmp / "s"),
+            "FAKE_CLAUDE_BUILTINS": str(tmp / "b.jsonl")})  # fmt: skip
+        return await h.wrap(options, id="cost-claude", budget=limit).run("go", user="u")
     finally:
         await h.aclose()
-    assert ended["none"][0] is RunStatus.SUCCESS and ended["none"][1] > 0.5, ended
-    assert ended["t1"][0] is RunStatus.SUCCESS and ended["t1"][1] > 0.5, ended
-    assert ended["tokens"][0] is RunStatus.SUCCESS, ended  # a token cap alike
 
 
 def _kimi(tmp: Path, script: list[dict[str, Any]], **kw: Any) -> Any:
@@ -145,21 +158,18 @@ def _kimi(tmp: Path, script: list[dict[str, Any]], **kw: Any) -> Any:
     return dataclasses.replace(agent, command=(sys.executable, FAKE_ACP))
 
 
-async def test_a_cost_budget_never_stops_kimi_code_its_usage_carries_no_cost(
-    tmp_path: Path,
-) -> None:
-    """Finding N8 (as it is today): Kimi's usage, from its log or ACP's answer, is accounted
-    without a cost (``adapters/acp.py`` ``_answered_usage``, ``bridges/acp_live.py``)."""
-    script = [{"prompt_usage": {"inputTokens": 900, "outputTokens": 100, "totalTokens": 1000}},
+async def _kimi_run(tmp: Path, limit: Budget) -> Any:
+    """The scripted Kimi Code logging two model requests of 150 tokens each, then
+    answering."""
+    script = [{"usage": {"inputOther": 100, "output": 50}},
+              {"usage": {"inputOther": 100, "output": 50}}, {"stall": 1.0},
               {"text": "done"}]  # fmt: skip
     h = runner.harness()
     h.settings = h.settings.model_copy(update={"host_execution": "allow"})
     try:
-        agent = h.wrap(_kimi(tmp_path, script), id="kimi-cost", budget=Budget(max_cost=1e-9))
-        done = await agent.run("go", user="u")
+        return await h.wrap(_kimi(tmp, script), id="kimi-cost", budget=limit).run("go", user="u")
     finally:
         await h.aclose()
-    assert done.status is RunStatus.SUCCESS, done.error
 
 
 async def test_kimis_two_threads_of_one_user_are_two_sessions_apart(tmp_path: Path) -> None:

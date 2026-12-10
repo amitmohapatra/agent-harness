@@ -5,6 +5,22 @@ tested with are in [docs/versioning.md](docs/versioning.md).
 
 ## 0.7.0 — any provider: one route strategy, an auth strategy, a model's profile (unreleased)
 
+### Fixed: a budget stops a run on every adapter, at the decision point
+
+The run's budget is checked in one place (`budget.checked`, one log line with the run id when
+it is first spent) — the model call in process (`Budgeted`) and every tool call
+(`bridge._over_budget`) — and now also for a framework's own call its framework runs
+(`bridge.permitted`: Claude Code's built-ins, Kimi Code's asked ones; `bridge.hooked_only`:
+Deep Agents' state tools), refused past it with `BUDGET_EXCEEDED` as a harness call is (a
+paused call the person answered is not). The CLI bridges' copies (`claude_live._charge`,
+`acp_live._charge`, `acp`'s turn) use it and stop once. Before (findings N8, N9): a Claude Code
+query was charged only at its result, so no cap stopped it; it now notes each reply's tokens
+on the budget as it comes (`budget.noted`, `Runtime.noted_tokens`), the result settling them
+with the cost (totals unchanged). An OpenAI agent's replies now count the gateway's cost where
+the SDK keeps the provider's usage (`ModelResponse.raw_usage`, `preserve_raw_usage=True`); Kimi
+Code's usage carries no cost (none priced by the harness). A run whose last reply crosses the
+cap still ends as before (the check is at the next call, not after the answer).
+
 ### Changed: the figure check asks for the first answer's format and whole content
 
 The figure check's note (`middleware.FIGURES`) now also tells the model to keep its first
