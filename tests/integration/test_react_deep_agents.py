@@ -15,7 +15,7 @@ import pytest
 from deepagents import create_deep_agent
 from deepagents.backends import FilesystemBackend, StateBackend
 from langchain.agents import create_agent
-from langchain.agents.middleware import ModelCallLimitMiddleware
+from langchain.agents.middleware import ModelCallLimitMiddleware, TodoListMiddleware
 from langchain_anthropic.middleware import AnthropicPromptCachingMiddleware
 from langchain_core.tools import tool as lc_tool
 
@@ -64,7 +64,7 @@ def marked(graph: Any, key: str) -> dict[str, Any]:
 def test_middleware_is_the_harness_part_in_its_order() -> None:
     found = [m.name for m in middleware(context_window=64_000)]
     assert found == [
-        "TodoListMiddleware",
+        "Planning",  # its own name: a team's TodoListMiddleware beside it is no duplicate
         "HarnessTools",
         "GovernTools",
         "StallGuard",
@@ -126,6 +126,44 @@ async def test_middleware_on_create_agent_gives_its_runs_the_harness_tools(
     assert result.status is RunStatus.SUCCESS and result.answer == "done", result.error
     assert "stock" in names(model, 0)  # the run's tool, offered per call
     assert len(model.requests) == 2  # the step and the answer, within max_steps
+
+
+TEAMS_PLAN = "Plan with this list (the team's own words)."
+
+
+@pytest.mark.parametrize("first", [True, False], ids=["team_first", "team_last"])
+async def test_a_teams_own_planning_beside_middleware_on_create_agent_works_as_alone(
+    harness: Harness, first: bool
+) -> None:
+    """``create_agent`` with LangChain's ``TodoListMiddleware`` beside ``middleware()``: the
+    team's planning is built and works unchanged — its ``write_todos`` (its own description)
+    offered from the first call, never held for a long task, and its guidance in the
+    instructions — and the harness's planning steps aside: one ``write_todos``."""
+    model = ScriptedChatModel(
+        turns=[("write_todos", {"todos": [{"content": "count", "status": "pending"}]}), "planned"]
+    )
+    theirs = TodoListMiddleware(tool_description=TEAMS_PLAN)
+    ours = middleware(context_window=64_000)
+    stack = [theirs, *ours] if first else [*ours, theirs]
+    agent = harness.wrap(create_agent(model, middleware=stack), id="plans")
+    result = await agent.run("plan it", user="u")
+    assert result.status is RunStatus.SUCCESS and result.answer == "planned", result.error
+    assert model.requests[0]["tools"].count("write_todos") == 1
+    assert model.described[0]["write_todos"] == TEAMS_PLAN
+    assert "write_todos" in str(model.seen[0][0].content)  # the team's guidance, as alone
+    assert "count" in str(model.seen[1][-1].content)  # the plan written: the tool's answer
+
+
+async def test_without_a_teams_planning_create_agent_holds_the_harness_planning_on_a_short_task(
+    harness: Harness,
+) -> None:
+    """The harness's own planning (``middleware()`` alone on ``create_agent``) still holds
+    ``write_todos`` back until a long task: a short one is not sent it."""
+    model = ScriptedChatModel(turns=["done"])
+    graph = create_agent(model, middleware=middleware(context_window=64_000))
+    result = await harness.wrap(graph, id="short").run("hi", user="u")
+    assert result.answer == "done", result.error
+    assert "write_todos" not in names(model, 0)
 
 
 async def test_middleware_on_create_deep_agent_runs_and_resumes_in_place(

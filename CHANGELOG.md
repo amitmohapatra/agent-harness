@@ -37,6 +37,18 @@ own tools. `skills.claude(src)` is typed as the SDK's `SdkPluginConfig`, so it g
 `ClaudeAgentOptions(plugins=)` without a cast. The benchmark (`benchmark/cost`), the examples,
 the tests and every page give skills this way.
 
+### Fixed: a team's own `TodoListMiddleware` beside `middleware()` on `create_agent`
+
+`create_agent(..., middleware=[TodoListMiddleware(), *middleware()])` failed when the graph was
+built (`AssertionError: Please remove duplicate middleware instances`): the harness's planning
+was named as LangChain's. `middleware()`'s planning is now named `Planning`, and when the graph
+is wrapped it steps aside for a team's `TodoListMiddleware` found beside it, in either order:
+the team's planning works as alone (its `write_todos` with its description, offered from the
+first call, its guidance in the instructions), and the model is offered one `write_todos`. With
+no planning of the team's, the harness's own still offers `write_todos` on a long task only
+(ADR 0003). `ReAct(middleware=)` still refuses a `TodoListMiddleware`, naming it
+([langgraph.md](docs/frameworks/langgraph.md#limits)).
+
 ### Fixed: an edit at Deep Agents' `interrupt_on` is asked once and runs as edited
 
 A reviewer's `edit` at LangChain's `HumanInTheLoopMiddleware` placed after `middleware()` —

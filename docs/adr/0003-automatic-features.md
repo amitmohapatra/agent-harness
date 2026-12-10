@@ -32,7 +32,9 @@ long tasks; a short task must keep sending exactly that.
 4. **A user's own middleware is added, never in place of the harness's.** `ReAct(middleware=)`
    adds the team's middleware to the harness's; one named as the harness's is refused, naming
    the parameter that sets it (each automatic piece is named as the framework's class:
-   planning is `TodoListMiddleware`, so a team's own `TodoListMiddleware` is refused too), and
+   planning is `TodoListMiddleware`, so a team's own `TodoListMiddleware` is refused too;
+   changed 2026-12-10: `middleware()`'s planning on a graph of your own is named `Planning`
+   and steps aside for a team's `TodoListMiddleware`, `ReAct`'s is unchanged), and
    `middleware()` itself is refused saying `ReAct` already has it. A Deep Agents middleware
    given replaces Deep Agents' own of that name, as Deep Agents does.
 5. **The journal holds what a feature keeps.** Files live in a plain state channel the run's

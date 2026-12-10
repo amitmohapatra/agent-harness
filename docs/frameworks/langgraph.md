@@ -362,9 +362,13 @@ the graph's messages and in the run's transcript); any other graph waits as `"qu
 
 ## Limits
 
-* `middleware()` brings middleware named as LangChain's own — `TodoListMiddleware`
-  (planning; in a `create_deep_agent` graph it steps aside for yours:
-  [deepagents.md](deepagents.md#planning)), `ContextEditingMiddleware` (with a `context_window`), `ModelCallLimitMiddleware`
+* `middleware()`'s planning is named as itself (`Planning`), and steps aside for a
+  `TodoListMiddleware` of yours, before or after it in `create_agent` (found when the graph is
+  wrapped) as in `create_deep_agent` ([deepagents.md](deepagents.md#planning)): yours works as
+  it does alone — its `write_todos`, its description and guidance, offered from the first
+  call — and the model is offered one `write_todos`. Without yours, the harness's own offers
+  `write_todos` on a long task only ([react.md](react.md)).
+* `middleware()` brings middleware named as LangChain's own — `ContextEditingMiddleware` (with a `context_window`), `ModelCallLimitMiddleware`
   (`max_steps`) and `AnthropicPromptCachingMiddleware` (the prompt cache). `create_agent`
   takes one middleware per name: given one of those of your own beside `middleware()`, it
   raises `AssertionError: Please remove duplicate middleware instances` when the graph is

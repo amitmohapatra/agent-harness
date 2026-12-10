@@ -956,9 +956,13 @@ def checkpointing(target: Any) -> Any:
     graph itself left as it is; any other as it is (a checkpointer of its own, or
     ``checkpointer=False``, stays the graph's). A graph checkpointing into its run — so, or
     built with a ``RunCheckpointer`` — reads its checkpoint back strictly
-    (``middleware.STRICT_SERDE``), its own state's types allowed (``state_types``)."""
+    (``middleware.STRICT_SERDE``), its own state's types allowed (``state_types``). A team's
+    own ``TodoListMiddleware`` beside ``middleware()``'s planning is the graph's planning
+    (``automatic.beside_their_planning``)."""
+    from trellis.harness.automatic import beside_their_planning
     from trellis.harness.middleware import RunCheckpointer, state_types
 
+    beside_their_planning(target)  # a team's own planning beside middleware()'s: it steps aside
     saver = getattr(target, "checkpointer", False)
     if saver is None and HARNESS_TOOLS in (getattr(target, "channels", None) or {}):
         saver = RunCheckpointer()

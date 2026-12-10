@@ -135,11 +135,13 @@ class Planning(_LongTasks, TodoListMiddleware):
     asked for a Deep Agents capability is Deep Agents' from its first step). Its guidance
     travels in the tool's own description (LangChain's), never in the instructions: the system
     prompt stays the same from the first call to the last, so a provider's prompt cache keeps
-    its prefix. Named as LangChain's.
+    its prefix. Named as LangChain's in ``ReAct`` (a team's own there is refused, naming it).
 
-    ``yields`` (``middleware()``'s): in a ``create_deep_agent`` graph it steps aside
-    (:meth:`bind_backend`): Deep Agents' planning is the ``TodoListMiddleware`` a team adds, the
-    library's own at every window."""
+    ``yields`` (``middleware()``'s): named as itself, so a team's ``TodoListMiddleware`` beside
+    it is no duplicate, and it steps aside for one — the team's planning works as it does
+    alone, offered from the first call: in a ``create_deep_agent`` graph always
+    (:meth:`bind_backend`: Deep Agents' planning is the ``TodoListMiddleware`` a team adds), in
+    a ``create_agent`` graph where the team adds one (:meth:`beside`, when it is wrapped)."""
 
     def __init__(
         self, *, window: int | None = None, always: bool = False, yields: bool = False
@@ -149,6 +151,8 @@ class Planning(_LongTasks, TodoListMiddleware):
         self.always = always
         self.yields = yields
         self.aside = False
+        #: the team's ``write_todos`` it stepped aside for (:meth:`beside`): the one offered
+        self.theirs: Any = None
 
     def bind_backend(self, backend: Any) -> None:
         """Deep Agents' hook (``BackendConsumer``): ``create_deep_agent`` calls it on each
@@ -159,15 +163,26 @@ class Planning(_LongTasks, TodoListMiddleware):
             self.aside = True
             self.tools = []
 
+    def beside(self, theirs: TodoListMiddleware) -> None:
+        """A team's own planning (``theirs``) is in the graph beside it: it steps aside as in
+        a Deep Agent, and the model is offered the team's ``write_todos`` — ``create_agent``
+        keeps one tool per name, its own or the team's by their order, the same tool but for
+        the description the team may have given."""
+        self.aside = True
+        self.theirs = theirs.tools[0]
+
     @property
     def name(self) -> str:
-        return type(self).__name__ if self.aside else TodoListMiddleware.__name__
+        return type(self).__name__ if self.yields else TodoListMiddleware.__name__
 
     async def awrap_model_call(
         self,
         request: ModelRequest[Any],
         handler: Callable[[ModelRequest[Any]], Awaitable[ModelResponse[Any]]],
     ) -> Any:
+        if self.theirs is not None:  # the team's, as it gives it
+            tools = [self.theirs if _named(t) == TODOS else t for t in request.tools]
+            return await handler(request.override(tools=tools))
         if self.aside or self.always or self.wanted(request) or plan_mode_asked():
             return await handler(request)  # the tool, its description its guidance
         return await handler(without_tools(request, {TODOS}))
@@ -175,6 +190,24 @@ class Planning(_LongTasks, TodoListMiddleware):
     async def aafter_model(self, state: Any, runtime: Any) -> dict[str, Any] | None:
         """LangChain's check of parallel ``write_todos`` calls — the team's own, when aside."""
         return None if self.aside else await super().aafter_model(state, runtime)
+
+
+def beside_their_planning(graph: Any) -> None:
+    """A graph with ``middleware()``'s planning and a team's own ``TodoListMiddleware``
+    (``create_agent``, which has no hook to tell it as Deep Agents' ``bind_backend`` does):
+    the harness's steps aside for the team's (:meth:`Planning.beside`). Each is found by the
+    graph's nodes, as LangChain builds them of its middleware's hooks."""
+    nodes = (getattr(graph, "nodes", None) or {}).values()
+    found = {id(o): o for o in map(_owner, nodes) if isinstance(o, TodoListMiddleware)}
+    theirs = [o for o in found.values() if not isinstance(o, Planning)]
+    for ours in (o for o in found.values() if isinstance(o, Planning) and o.yields):
+        if theirs:
+            ours.beside(theirs[0])
+
+
+def _owner(node: Any) -> Any:
+    """The middleware whose hook a graph node runs (``None``: no middleware's)."""
+    return getattr(getattr(getattr(node, "bound", None), "func", None), "__self__", None)
 
 
 # --------------------------------------------------------------------------- files
