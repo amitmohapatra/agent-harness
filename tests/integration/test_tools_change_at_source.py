@@ -26,15 +26,17 @@ from pathlib import Path
 from typing import Any, Final
 
 import pytest
+from deepagents import create_deep_agent
+from langchain.agents import create_agent
 
 from tests.integration.test_custom_sandbox_arms import own_cli
 from tests.integration.test_every_call_decided import ADAPTERS, target_of
 from tests.support.arm import Governed, arm
 from tests.support.invariants import descendants
 from tests.support.journals import journal_of
-from tests.support.planned import Call
-from trellis import Harness, mcp, openapi, stdio
-from trellis.contracts import ConfigurationError, RunStatus
+from tests.support.planned import Call, PlannedChatModel
+from trellis import Harness, mcp, middleware, openapi, stdio
+from trellis.contracts import ConfigurationError, RunEventType, RunStatus
 from trellis.harness import fresh
 from trellis.harness.agent import Agent
 from trellis.harness.tools import toolbox
@@ -216,8 +218,19 @@ def offered_of(adapter: str, tmp: Path, plan: list[Call]) -> list[dict[str, Any]
     return [*({"tool": n, "args": a} for n, a in plan), {"text": "Done. {last}"}]
 
 
+#: a LangChain graph given the harness's tools at each model call (``middleware()``), as
+#: ``test_tools_refreshed`` builds one — not bound once as it is built (``target_of``'s)
+MIDDLEWARE: Final = ("langgraph-mw", "deepagents-mw")
+
+
 async def built(h: Harness, adapter: str, tmp: Path, plan: list[Call], sources: list[Any]) -> Any:
-    if adapter in ("claude", "kimi"):
+    if adapter in MIDDLEWARE:
+        model = PlannedChatModel(plan=plan)
+        if adapter == "langgraph-mw":
+            target = create_agent(model, tools=[], middleware=middleware())
+        else:
+            target = create_deep_agent(model, middleware=middleware())
+    elif adapter in ("claude", "kimi"):
         target = own_cli(adapter, tmp, offered_of(adapter, tmp, plan))
     else:
         target = await target_of(h, adapter, tmp, plan, sources)
@@ -239,11 +252,15 @@ async def test_a_call_of_a_tool_the_source_removed_is_an_error_the_model_reads(
     assert box.ran() == []
 
 
-def counted() -> tuple[int, int]:
-    """The processes this one started that live, and the objects of the MCP SDK's client."""
+def counted(box: Box) -> tuple[int, int]:
+    """The scripted servers this process started that live (this test's: other tests' may
+    still be exiting), and the MCP SDK's client sessions held."""
+    import mcp as sdk
+
     gc.collect()
-    clients = sum(1 for o in gc.get_objects() if type(o).__name__ == "ClientSession")
-    return len(descendants(os.getpid())), clients
+    servers = [c for c in descendants(os.getpid()).values() if "mcp_changing_server" in c]
+    sessions = sum(1 for o in gc.get_objects() if isinstance(o, sdk.ClientSession))
+    return len(servers), sessions
 
 
 async def test_repeated_refreshes_hold_one_connection_and_grow_nothing(
@@ -255,12 +272,14 @@ async def test_repeated_refreshes_hold_one_connection_and_grow_nothing(
 
     agent = arm(harness.wrap(answer, id="leak"), [box.source()])
     await listed(agent)
-    first, tasks = counted(), len(asyncio.all_tasks())
+    first, tasks = counted(box), len(asyncio.all_tasks())
+    assert first[0] >= 1 and first[1] >= 1, first  # what is counted is there to count
     for n in range(50):
         box.set([LOOKUP, changed(f"extra{n}")])
         box.later(TTL + 1)
         assert f"box-extra{n}" in await listed(agent)
-    assert counted() == first and first[0] == 1
+    after = counted(box)
+    assert after[0] <= first[0] and after[1] <= first[1], (first, after)
     assert len(asyncio.all_tasks()) <= tasks
 
 
@@ -292,7 +311,7 @@ def asked_first(done: Any, box: Box) -> None:
     assert len(box.ran()) == 1  # the destructive call did not run unasked
 
 
-@pytest.mark.parametrize("adapter", ADAPTERS)
+@pytest.mark.parametrize("adapter", [*ADAPTERS, *MIDDLEWARE])
 async def test_a_tool_turned_destructive_asks_first_once_the_listing_is_stale(
     harness: Harness,
     adapter: str,
@@ -304,8 +323,8 @@ async def test_a_tool_turned_destructive_asks_first_once_the_listing_is_stale(
         request.applymarker(
             pytest.mark.xfail(
                 strict=True,
-                reason="a graph built with the harness's tools (h.harness_tools(), "
-                "native_tools) holds each Tool's spec as listed at build time; governance "
+                reason="a graph built with the harness's tools (target_of: native_tools, as "
+                "h.harness_tools()) holds each Tool's spec as listed at build time; governance "
                 "decides by that spec's side effects (tools/bridge.py:425 _checked), so a "
                 "tool its server made destructive still runs unasked, past any TTL",
             )
@@ -329,7 +348,7 @@ async def test_a_tool_turned_destructive_asks_first_at_once(
 TYPE_CHANGED: Final = CHANGES["type changed"][0]  # q: a string, then an integer
 
 
-@pytest.mark.parametrize("adapter", ADAPTERS)
+@pytest.mark.parametrize("adapter", [*ADAPTERS, *MIDDLEWARE])
 async def test_arguments_that_no_longer_fit_are_refused_by_the_harness_once_the_listing_is_stale(
     harness: Harness,
     adapter: str,
@@ -344,9 +363,10 @@ async def test_arguments_that_no_longer_fit_are_refused_by_the_harness_once_the_
         request.applymarker(
             pytest.mark.xfail(
                 strict=True,
-                reason="a graph built with the harness's tools validates against the schema "
-                "listed at build time (tools/bridge.py:9, the Tool's spec): the server is the "
-                "only check of the new one",
+                reason="a graph built with the harness's tools (target_of: native_tools, as "
+                "h.harness_tools()) validates against the schema listed at build time "
+                "(tools/bridge.py:9, the Tool's spec): the server is the only check of the new "
+                "one; built with middleware() it follows (the -mw cases)",
             )
         )
     sources = [box.source()]
@@ -359,6 +379,41 @@ async def test_arguments_that_no_longer_fit_are_refused_by_the_harness_once_the_
     assert done.status is RunStatus.SUCCESS, done.error
     assert "integer" in str(done.answer), done.answer
     assert len(box.tried()) == 1  # the server never saw the second call
+
+
+@pytest.mark.xfail(
+    strict=True,
+    reason="Claude's in-process MCP server (the SDK's) checks a call's arguments against the "
+    "schema it was given (tools/convert/claude.py:161 sdk_tool(..., _schema(tool))) before "
+    "the handler, so a call that does not fit never reaches bridge.call: no tool-call event, "
+    "no decision, no journal step for it (tools/bridge.py:7-9 says every call is checked "
+    "there)",
+)
+async def test_claudes_call_that_does_not_fit_is_on_the_runs_record(
+    harness: Harness, tmp_path: Path, box: Box
+) -> None:
+    box.set(TYPE_CHANGED)
+    agent = await built(harness, "claude", tmp_path, [(NAMED, {"q": "a"})], [box.source()])
+    events = [e async for e in agent.stream("look it up", user="u", thread="t")]
+    started = [e.data.get("tool") for e in events if e.type is RunEventType.TOOL_CALL_START]
+    assert box.tried() == []
+    assert any(str(t).endswith(NAMED) for t in started), started
+
+
+@pytest.mark.parametrize("adapter", ADAPTERS)
+async def test_a_tool_removed_while_still_listed_is_an_error_the_model_reads(
+    harness: Harness, adapter: str, tmp_path: Path, box: Box
+) -> None:
+    """Within the TTL the removed tool is still offered (the stale listing): the model's call
+    reaches the server, whose refusal is what the model reads; the run goes on."""
+    sources = [box.source()]
+    agent = await built(harness, adapter, tmp_path, [(NAMED, {"q": "a"})], sources)
+    assert NAMED in await listed(agent)
+    box.set([changed("find")])
+    done = await agent.run("look it up", user="u", thread="t", run_timeout=30)
+    assert done.status is RunStatus.SUCCESS, done.error
+    assert "Unknown tool: lookup" in str(done.answer), done.answer
+    assert box.ran() == []
 
 
 @pytest.mark.xfail(

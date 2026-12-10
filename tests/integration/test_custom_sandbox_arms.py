@@ -206,6 +206,18 @@ async def test_host_execution_deny_refuses_no_custom_provider(tmp_path: Path, ho
     assert "echo hi" in service.commands
 
 
+@pytest.mark.xfail(
+    strict=True,
+    reason="TRELLIS_REQUIRE_SANDBOX (retired) is silently not read from the environment "
+    "(settings.py:90-93 refuses it only as Settings(require_sandbox=); test_settings.py:81 "
+    "pins the silence): a deployment that still sets it to require a sandbox runs with "
+    "host_execution=allow, fail-open",
+)
+def test_the_retired_require_sandbox_variable_is_not_silently_ignored() -> None:
+    settings = Settings.from_env({"TRELLIS_REQUIRE_SANDBOX": "1"})
+    assert settings.host_execution == "deny"
+
+
 async def test_a_skills_script_lands_in_the_users_provider(tmp_path: Path, host: Path) -> None:
     """``ReAct(backend=sandbox(remote))``: the skill the model loaded is written into the remote
     sandbox at ``/skills/<name>``, and its script runs there by that path."""
@@ -305,8 +317,8 @@ async def test_an_openai_sandbox_agents_own_shell_stays_in_the_sdks_client_besid
 
     service = RemoteSandboxes(tmp_path / "service")
     plan: list[Call] = [
-        ("exec_command", {"cmd": "hostname > own.txt && pwd"}),
         ("sandbox_exec", {"command": "echo boxed"}),
+        ("exec_command", {"cmd": "hostname"}),
     ]
     target = SandboxAgent(
         name="box", instructions="Work.", model=PlannedModel(plan),
@@ -319,4 +331,5 @@ async def test_an_openai_sandbox_agents_own_shell_stays_in_the_sdks_client_besid
     done = await arm(wrapped, sources).run("go", user="u")
     assert done.status is RunStatus.SUCCESS, done.error
     assert "echo boxed" in service.commands
-    assert not any("own.txt" in c for c in service.commands)
+    assert not any("hostname" in c for c in service.commands)
+    assert socket.gethostname() in str(done.answer), done.answer  # ran on this machine
