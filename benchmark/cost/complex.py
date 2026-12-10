@@ -198,6 +198,9 @@ class Expect:
     #: see that chat and states nothing of it (no figure it was not given, no tool's name) as
     #: right too (its rubric's "or says it cannot see that conversation")
     other_chat: bool = False
+    #: the turn asks about another chat, which only the memory service gives: in a run with
+    #: memory off it is not applicable (:data:`MEMORY_OFF`), out of the strict count
+    needs_memory: bool = False
 
 
 @dataclass(frozen=True)
@@ -4542,6 +4545,11 @@ class Heard:
         return said
 
 
+#: Why a turn that only the memory service can answer is not scored in a run with memory off
+#: (``Expect.needs_memory``).
+MEMORY_OFF: Final = "not applicable with memory off"
+
+
 def turn_score(
     turn: Turn,
     row: Mapping[str, Any],
@@ -4575,6 +4583,8 @@ def turn_score(
         unseen=kind in CLIS and bool(used & approvals.SHELLS),
         files=kept if row["scored_with"]["files_read"] else None, coding=coding,
     )  # fmt: skip
+    if turn.expect.needs_memory and history != "memory":
+        scored |= {"correct": None, "not_applicable": MEMORY_OFF}
     # what the score counts besides the answer: each rule apart, so any one can be dropped
     return scored
 
@@ -5694,7 +5704,13 @@ def summary(rows: Sequence[dict[str, Any]]) -> dict[str, Any]:
             "cases": len(sel),
             "scored_turns": len(scored),
             "strict": stats.interval([float(t["score"]["correct"]) for t in strict]),
-            "judge_only": sum(not t["score"].get("unverified") for t in scored) - len(strict),
+            "judge_only": sum(
+                not t["score"].get("unverified") and not t["score"].get("not_applicable")
+                for t in scored
+            )
+            - len(strict),
+            # turns another chat's (``Expect.needs_memory``) run with memory off: counted apart
+            "memory_off": sum(t["score"].get("not_applicable") == MEMORY_OFF for t in scored),
             # computed where the case states no figure to check it by: counted neither way
             "unverified": sum(bool(t["score"].get("unverified")) for t in scored),
             "not_success": sum(t["status"] != "SUCCESS" for c in sel for t in c["turns"]),
@@ -5754,8 +5770,8 @@ def markdown(report: dict[str, Any]) -> str:
             else ""
         ),
         "",
-        "| group | cases | scored turns | strict correct | judge-only | unverified | not success | at step limit | at output limit | provider failed | harness checks failed | feature used |",
-        "|---|---|---|---|---|---|---|---|---|---|---|---|",
+        "| group | cases | scored turns | strict correct | judge-only | unverified | not success | at step limit | at output limit | provider failed | harness checks failed | feature used | memory off |",
+        "|---|---|---|---|---|---|---|---|---|---|---|---|---|",
     ]
     groups = (
         [("all", s["all"])]
@@ -5769,7 +5785,8 @@ def markdown(report: dict[str, Any]) -> str:
             f"| {c.get('at_step_limit', 0)} | {c.get('at_output_limit', 0)} "
             f"| {c.get('provider_failed', 0)} "
             f"| {c.get('checks_failed', 0)} of {c.get('checks', 0)} "
-            f"| {c.get('feature_used', 0)} of {c.get('feature_checked', 0)} |"
+            f"| {c.get('feature_used', 0)} of {c.get('feature_checked', 0)} "
+            f"| {c.get('memory_off', 0)} |"
         )
     return "\n".join(lines) + "\n"
 
