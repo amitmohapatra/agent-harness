@@ -658,7 +658,9 @@ def scored(want: Want, answer: str, files: Mapping[str, bytes] | None = None) ->
 _NUMBERED: Final = re.compile(r"^\s*\d+(?:\t|→|\s{2,}|:\s)", re.MULTILINE)
 #: What says a tool result was cut (the harness's markers).
 _CUT: Final = re.compile(r"lines truncated\]|\[truncated \d+ chars\]|\(cut short\)")
-_KEPT: Final = "/large_tool_results/"
+#: A result kept whole and sent as a stub: the harness's (``/large_tool_results/``), or one
+#: Kimi Code (2.8.1) saved itself in its working folder.
+_KEPT: Final = re.compile(r"/large_tool_results/|was saved in the filesystem at this path: ")
 #: How a result the harness cleared from the context begins (``trellis.harness.react``).
 _CLEARED: Final = CLEARED.split("{path}", 1)[0].split("(", 1)[0]
 #: A result given whole and kept besides ("These 8 rows are also saved at ..."): not a stub.
@@ -742,8 +744,10 @@ def _delivered(want: Want, requests: Sequence[Mapping[str, Any]], read: bool) ->
         delivered = "failed" if read else "not read"
     specs = [spec for q in requests for spec in _tool_specs(q)]
     # a kept result's message previews it cut: it is kept whole, not cut
-    cut = [t[:80] for t in results if _CUT.search(t) and _KEPT not in t]
-    kept = [t for t in results if _KEPT in t and not _ALSO.search(t) and not t.startswith(_CLEARED)]
+    cut = [t[:80] for t in results if _CUT.search(t) and not _KEPT.search(t)]
+    kept = [
+        t for t in results if _KEPT.search(t) and not _ALSO.search(t) and not t.startswith(_CLEARED)
+    ]
     readers = {name for name, _ in specs} & {cx.QUERY_TOOL, "read_file", "Read"}
     held = "failed" if cut or (kept and not readers) else "kept" if kept else "held"
     cleared = {t for t in results if t.startswith(_CLEARED)}

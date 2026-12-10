@@ -235,6 +235,18 @@ def test_a_cut_result_or_a_kept_one_with_no_reader_fails() -> None:
     assert side([{"messages": [tool(whole)], "tools": []}])["results"] == "held"
 
 
+def test_a_result_kimi_saved_itself_with_a_reader_is_kept() -> None:
+    """Kimi Code 2.8.1 saves a large result itself (its whole text in its working folder) and
+    sends a preview cut short: kept, as the harness's own, where a reader is offered."""
+    stub = (
+        "Tool result too large, the result of this tool call 765d was saved in the filesystem "
+        "at this path: /work/cwd/.results/765d\n\nYou can read the result from the filesystem "
+        "by using the read_file tool.\n\nsku,name\n... [1990 lines truncated] ..."
+    )
+    assert side([{"messages": [tool(stub)], "tools": ["Read"]}])["results"] == "kept"
+    assert side([{"messages": [tool(stub)], "tools": ["sku_catalog"]}])["results"] == "failed"
+
+
 def test_a_reply_the_harness_changed_fails() -> None:
     sent = [{"messages": [], "tools": [], "reply": "the model's table"}]
     assert side(sent, answer="the model's table")["reply_unaltered"] == "held"

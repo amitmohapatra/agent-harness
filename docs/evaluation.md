@@ -649,8 +649,9 @@ only", "flattened, no table in the cell", "a file or export in its place"). Besi
 alone, so a failure reads as the harness's or the model's without the recording:
 `tool_calls` (beside the gold `least_calls`), `skill_read`, `skill_delivered` (`held`: the
 skill's text in a request whole, a reader's line numbers aside; `failed`: read and not whole;
-`not read`: the model's doing), `results` (`held`, `kept` with a reader offered, or `failed`:
-a result cut, or kept with none) and `cleared` (results the harness cleared from the context),
+`not read`: the model's doing), `results` (`held`, `kept` with a reader offered, by the harness
+or by Kimi Code itself in its working folder, or `failed`: a result cut, or kept with none) and
+`cleared` (results the harness cleared from the context),
 `reply_unaltered` (the model's last reply, which the LangChain arms' requests now keep,
 against the run's answer, whitespace aside), `re_asked` (the harness's figure check asked the
 model again) with `replaced_reply_correct` (how the reply it asked about scores: a right one
