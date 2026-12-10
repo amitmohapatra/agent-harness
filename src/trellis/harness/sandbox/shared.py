@@ -17,11 +17,12 @@ own, as :class:`~trellis.harness.sandbox.docker.DockerSandbox` makes."""
 from __future__ import annotations
 
 import json
+import logging
 import uuid
 from collections.abc import Mapping, Sequence
 from typing import Any, Final
 
-from trellis.contracts import ConfigurationError, stable_id
+from trellis.contracts import ConfigurationError, ToolError, stable_id
 from trellis.harness.sandbox.base import TENANT, SandboxLost, SandboxRef, SandboxSpec
 from trellis.harness.sandbox.docker import (
     OUTPUT_BYTES,
@@ -39,6 +40,8 @@ from trellis.harness.sandbox.isolation import (
     Ran,
     Workspace,
 )
+
+log = logging.getLogger("trellis.sandbox")
 
 #: The label of a tenant's shared container: the tenant's id.
 POOL: Final = "trellis.pool"
@@ -202,7 +205,12 @@ class SharedDockerSandbox:
         for container in found:
             held = {POOL: container["Labels"][POOL]}
             pool = SandboxRef(provider=self.name, id=container["Names"][0].lstrip("/"), labels=held)
-            for name, kept in await self.isolation(pool).listed():
+            try:
+                listed = await self.isolation(pool).listed()
+            except ToolError as exc:  # stopped (a daemon's restart: 409): listed when it runs
+                log.warning("the container %s was not listed: %s", pool.id, type(exc).__name__)
+                continue
+            for name, kept in listed:
                 wanted = {**labels, POOL_OF: pool.id}  # its own: none another container lists
                 if all(kept.get(k) == v for k, v in wanted.items()):
                     refs.append(SandboxRef(provider=self.name, id=name, labels=kept))

@@ -5,6 +5,13 @@ tested with are in [docs/versioning.md](docs/versioning.md).
 
 ## 0.7.0 — any provider: one route strategy, an auth strategy, a model's profile (unreleased)
 
+### Fixed: a stopped container of a tenant's pool no longer hides the others' sandboxes
+
+`SharedDockerSandbox.labelled` (the reaper's listing) read each pool container's registry
+with a command in it; a stopped container (a daemon's restart) answered 409 and the whole
+listing failed, so the reaper found nothing. A container whose listing fails is now passed
+over with one warning and listed again once a run starts it; the running ones are listed.
+
 ### Fixed: a sandbox listed with no run's label no longer stops the reaper
 
 `reap` read each listed sandbox's run label unchecked: one made by hand or by an older
