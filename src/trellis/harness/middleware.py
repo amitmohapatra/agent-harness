@@ -3208,17 +3208,19 @@ async def figures_checked(
     computes them (the run goes on with its calls) or answers again. Once a run
     (``Runtime.figures_checked``), where a tool that computes is offered (:data:`COMPUTES`) and
     the run checks its answers (``without=["grounding"]`` turns it off); a reply with neither
-    an answer nor a call leaves the first answer the run's."""
+    an answer nor a call leaves the first answer the run's. The model's next answer that
+    states the figures sent back again, unchanged, leaves the first answer the run's, as it
+    was (:func:`_agreed`): only a changed figure replaces it."""
     runtime = current()
     message = _ai(reply)
     if runtime is None or message is None or message.tool_calls or not message.text:
         return reply
-    if runtime.figures_checked or request.response_format is not None:
-        return reply
+    if runtime.figures_checked:
+        return _agreed(runtime, reply, str(message.text))
     tools = sorted(name for t in request.tools if (name := _named(t)) in COMPUTES)
     if not _shelled(runtime):  # the harness's own shell, listed and off in this run
         tools = [name for name in tools if name == query.QUERY_RESULT]
-    if not tools or not runtime.uses("grounding"):
+    if not tools or not runtime.uses("grounding") or request.response_format is not None:
         return reply
     sent = [request.system_message, *request.messages]
     given = "\n".join(_as_text(m.content) for m in sent if m is not None)
@@ -3226,6 +3228,7 @@ async def figures_checked(
     if not found:
         return reply
     runtime.figures_checked = True
+    runtime.figures_sent_back = (reply, found)
     told = FIGURES.format(
         figures=", ".join(found),
         verb="is" if len(found) == 1 else "are",
@@ -3236,9 +3239,26 @@ async def figures_checked(
     again = await handler(asked)
     answer = _ai(again)
     if answer is None or not (answer.tool_calls or answer.text):
+        runtime.figures_sent_back = None
         return reply
     _warned("figures", f"asked again: {len(found)} figure(s) of the answer had no source")
-    return again
+    # it computes them (its next answer is compared), or answers again
+    return again if answer.tool_calls else _agreed(runtime, again, str(answer.text))
+
+
+def _agreed(runtime: Runtime, reply: ModelResponse[Any], text: str) -> ModelResponse[Any]:
+    """``reply``, the model's answer after its first was sent back for its figures
+    (``Runtime.figures_sent_back``) — or that first answer, as it was, when ``text`` states
+    each of those figures again (``figures.restated``): the check agreed, and a correct answer
+    is not replaced (its format, a table, kept)."""
+    sent_back, runtime.figures_sent_back = runtime.figures_sent_back, None
+    if sent_back is None:
+        return reply
+    first, found = sent_back
+    if not figures.restated(text, found):
+        return reply
+    log.debug("run %s: the figure check agreed: the first answer is kept", runtime.run_id)
+    return first
 
 
 def _shelled(runtime: Runtime) -> bool:

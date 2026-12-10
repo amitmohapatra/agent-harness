@@ -26,6 +26,20 @@ asked again, governance decides it in the words the person saw, and nothing of t
 is said on the stream a second time (its `decision`, a rule's warning: said with the first).
 The call is let through in its framework's own words; the question asked is the paused one.
 
+### Fixed: the figure check keeps a correct answer as it was
+
+The figure check (`middleware.figures_checked`) sends an answer back once when it states a
+figure no message holds (`figures.unbacked`); the model's next answer then replaced the first,
+even when it stated the same figures — a correct total over every row of a paged table, sent
+back and confirmed, came back as a sentence without the table. Now the first answer is the
+run's, byte for byte, when the model's next answer (directly, or after it computed with a tool)
+states each flagged figure again (`figures.restated`); one debug log line says the check
+agreed. Only an answer that changes or leaves out a flagged figure replaces it. Also: an HTML
+tag's digits in an answer (a styled cell's `width:120px`, `#fde`) are no figures
+(`figures._NOT_FIGURES`): they were flagged, so a styled HTML table was always sent back.
+The extra model call is unchanged: one per run at most, when a computing tool is offered, the
+run checks its answers, and an answer states a figure nothing holds.
+
 ### Fixed: a file of another chat is told with the tools that read and query it
 
 The note a run is told of the user's files in other chats, and `read_file("/files")`'s listing,

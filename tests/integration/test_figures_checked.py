@@ -4,7 +4,8 @@ A follow-up's figure worked out in the model's head is the commonest wrong one."
 
 from __future__ import annotations
 
-from typing import Any
+import logging
+from typing import Any, Final
 
 import pytest
 from langchain_core.messages import HumanMessage
@@ -133,3 +134,84 @@ async def test_a_year_like_stock_a_tool_returned_is_backed_as_the_answer_writes_
     assert done.data["result"] == answer and len(model.seen) == 2
     assert not boxes.commands and "figures" not in warned(events)
     assert "asked again" not in caplog.text
+
+
+@tool(side_effects="read")
+def priced(floor: int) -> str:
+    """The SKUs priced at ``floor`` or more, with their margin (every row)."""
+    return (
+        '[{"sku": "SKU-00005", "margin": 1250.40}, {"sku": "SKU-00012", "margin": 980.15}, '
+        '{"sku": "SKU-00038", "margin": 1515.30}, {"sku": "SKU-00077", "margin": 402.65}]'
+    )
+
+
+#: A page of the rows, and a totals row over every row (the four margins: 4148.50) that no
+#: message states — a correct sum the check flags (the paged catalogue's shape).
+MARKDOWN: Final = (
+    "| SKU | Margin |\n|---|---:|\n| SKU-00005 | £1,250.40 |\n| SKU-00012 | £980.15 |\n"
+    "| Total | £4,148.50 |\n\nTwo more SKUs are on the next page."
+)
+HTML: Final = (
+    "<table><tr><th>SKU</th><th>Margin</th></tr><tr><td>SKU-00005</td>"
+    '<td style="background:#e6f4ea;width:120px">£1,250.40</td></tr><tr><td>SKU-00012</td>'
+    '<td style="background:#fdecea;width:120px">£980.15</td></tr><tr><td>Total</td>'
+    '<td style="font-weight:700">£4,148.50</td></tr></table>'
+)
+
+
+@pytest.mark.parametrize("first", [MARKDOWN, HTML], ids=["markdown", "html"])
+async def test_a_correct_figure_the_check_flagged_keeps_the_first_answer_as_it_is(
+    harness: Harness, boxes: FakeSandboxes, caplog: pytest.LogCaptureFixture, first: str
+) -> None:
+    """The model told its total has no source states the same total again, in another format:
+    the check agreed, and the run's answer is the first, byte for byte — its table kept."""
+    again = "The total margin over the four SKUs is £4,148.50."
+    model = ScriptedChatModel(turns=[("priced", {"floor": 400}), first, again])
+    agent = harness.wrap(
+        ReAct(model=model, tools=[priced], system_prompt="You list the catalogue."),
+        id="figures-agreed",
+    )
+    with caplog.at_level(logging.DEBUG, logger="trellis.run"):
+        done = await agent.run("list the SKUs priced £400 or more", user="ada")
+    assert done.status is RunStatus.SUCCESS and len(model.seen) == 3
+    assert "4148.50" in told(model, 2)
+    assert done.answer == first
+    agreed = [r for r in caplog.records if "the figure check agreed" in r.getMessage()]
+    assert len(agreed) == 1 and agreed[0].levelno == logging.DEBUG
+    assert done.run_id in agreed[0].getMessage()
+
+
+async def test_a_correct_figure_computed_after_the_check_keeps_the_first_answer(
+    harness: Harness, boxes: FakeSandboxes
+) -> None:
+    """The model computes the flagged total with a tool, then answers with the same total: the
+    first answer is the run's."""
+    turns: list[Any] = [
+        ("priced", {"floor": 400}),
+        MARKDOWN,
+        ("execute", {"command": "python3 -c 'print(1250.40 + 980.15 + 1515.30 + 402.65)'"}),
+        "It is £4,148.50.",
+    ]
+    model = ScriptedChatModel(turns=turns)
+    agent = harness.wrap(
+        ReAct(model=model, tools=[priced], system_prompt="You list the catalogue."),
+        id="figures-computed",
+    )
+    done = await agent.run("list the SKUs priced £400 or more", user="ada")
+    assert done.status is RunStatus.SUCCESS and len(model.seen) == 4
+    assert done.answer == MARKDOWN
+
+
+async def test_a_flagged_figure_the_second_answer_changes_is_the_runs(
+    harness: Harness, boxes: FakeSandboxes
+) -> None:
+    """The model told its total has no source answers with another total: that answer is the
+    run's."""
+    again = MARKDOWN.replace("£4,148.50", "£4,148.55")
+    model = ScriptedChatModel(turns=[("priced", {"floor": 400}), MARKDOWN, again])
+    agent = harness.wrap(
+        ReAct(model=model, tools=[priced], system_prompt="You list the catalogue."),
+        id="figures-changed",
+    )
+    done = await agent.run("list the SKUs priced £400 or more", user="ada")
+    assert done.status is RunStatus.SUCCESS and done.answer == again

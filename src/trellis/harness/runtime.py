@@ -239,6 +239,9 @@ class Runtime:
     #: the run's answer was sent back once for figures nothing it was given holds
     #: (``middleware.figures_checked``): once a run, whatever its next answer says
     figures_checked: bool = False
+    #: the answer sent back and the figures it was sent back for, until the model's next
+    #: answer (``middleware.figures_checked``): kept when that one states them again
+    figures_sent_back: tuple[Any, list[str]] | None = None
     #: the framework's own session cannot be continued: its provider refused the session's
     #: request and said a retry will not help (an ACP agent's failed turn) — not kept for the
     #: conversation's next turn (``pipeline._kept_session``)
