@@ -180,22 +180,20 @@ def unbacked(answer: str, given: str) -> list[str]:
         open_ = still
     out: list[str] = []
     for value, places in open_:
-        said = _said(value, places)
+        said = f"{value:.{places}f}" if places else f"{value:g}"
         if said not in out:
             out.append(said)
     return out
 
 
 def restated(answer: str, flagged: list[str]) -> bool:
-    """Whether ``answer`` states each figure of ``flagged`` (:func:`unbacked`'s) again, as
-    :func:`unbacked` writes it: none of them changed or left out."""
-    said = {_said(value, places) for value, places in _read(answer)}
-    return set(flagged) <= said
-
-
-def _said(value: float, places: int) -> str:
-    """A figure as :func:`unbacked` names it: at the places the answer shows."""
-    return f"{value:.{places}f}" if places else f"{value:g}"
+    """Whether ``answer`` states each figure of ``flagged`` (:func:`unbacked`'s) again, at the
+    places it shows ("4,148.5" is 4148.50): none of them changed or left out."""
+    stated = _read(answer)
+    return all(
+        any(abs(value - float(f)) <= 0.5 * 10.0**-places + 1e-9 for value, places in stated)
+        for f in flagged
+    )
 
 
 __all__ = ["COUNTED", "PASSES", "TOLERANCE", "numbers", "restated", "unbacked", "worked"]

@@ -12,10 +12,12 @@ from langchain_core.messages import HumanMessage
 
 from tests.support.chat_model import ScriptedChatModel
 from tests.support.sandbox import FakeSandboxes
-from trellis import Harness, ReAct, sandbox, tool
+from trellis import Harness, Hooks, ReAct, Runtime, sandbox, tool
 from trellis.contracts import RunEventType, RunStatus
+from trellis.harness import budget
 from trellis.harness import sandbox as sandbox_module
 from trellis.harness.middleware import FIGURES
+from trellis.harness.result import Result
 
 
 @pytest.fixture
@@ -159,6 +161,15 @@ HTML: Final = (
 )
 
 
+class Spending(Hooks):
+    """What the run spent, as it ended."""
+
+    spent: dict[str, float]
+
+    async def on_run_end(self, run: Runtime, result: Result) -> None:
+        self.spent = budget.spent(run)
+
+
 @pytest.mark.parametrize("first", [MARKDOWN, HTML], ids=["markdown", "html"])
 async def test_a_correct_figure_the_check_flagged_keeps_the_first_answer_as_it_is(
     harness: Harness, boxes: FakeSandboxes, caplog: pytest.LogCaptureFixture, first: str
@@ -170,12 +181,14 @@ async def test_a_correct_figure_the_check_flagged_keeps_the_first_answer_as_it_i
     agent = harness.wrap(
         ReAct(model=model, tools=[priced], system_prompt="You list the catalogue."),
         id="figures-agreed",
+        hooks=[spending := Spending()],
     )
     with caplog.at_level(logging.DEBUG, logger="trellis.run"):
         done = await agent.run("list the SKUs priced £400 or more", user="ada")
     assert done.status is RunStatus.SUCCESS and len(model.seen) == 3
     assert "4148.50" in told(model, 2)
     assert done.answer == first
+    assert spending.spent["model_calls"] == 3, spending.spent  # each model call counted once
     agreed = [r for r in caplog.records if "the figure check agreed" in r.getMessage()]
     assert len(agreed) == 1 and agreed[0].levelno == logging.DEBUG
     assert done.run_id in agreed[0].getMessage()
@@ -196,10 +209,12 @@ async def test_a_correct_figure_computed_after_the_check_keeps_the_first_answer(
     agent = harness.wrap(
         ReAct(model=model, tools=[priced], system_prompt="You list the catalogue."),
         id="figures-computed",
+        hooks=[spending := Spending()],
     )
     done = await agent.run("list the SKUs priced £400 or more", user="ada")
     assert done.status is RunStatus.SUCCESS and len(model.seen) == 4
     assert done.answer == MARKDOWN
+    assert spending.spent["model_calls"] == 4, spending.spent
 
 
 async def test_a_flagged_figure_the_second_answer_changes_is_the_runs(
