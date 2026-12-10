@@ -681,7 +681,7 @@ instead of its `Agent`: the SDK's default capabilities its Chat Completions rout
 (`Shell`; `Filesystem`'s `apply_patch` is a hosted tool and `Compaction` sends
 `context_management`, both Responses-only, so they are left out) plus the SDK's own `Skills`
 (`skills.openai`) where the case has skills, in a container of the SDK's Docker client
-(`TRELLIS_BENCH_SANDBOX_IMAGE`, default `python:3.12-slim`); no Docker daemon is a refusal,
+(image `python:3.12-slim`); no Docker daemon is a refusal,
 not a fallback. `TRELLIS_BENCH_SANDBOX_CLIENT=unix-local` runs it in the SDK's Unix-local
 sandbox instead, for `--scripted` only. Every case
 runs on each, at any `--window`. `python -m benchmark.cost.parity one.jsonl other.jsonl` compares

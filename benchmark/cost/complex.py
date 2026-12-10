@@ -4726,7 +4726,6 @@ RESPONSES_ONLY: Final = frozenset({"filesystem", "compaction"})
 #: Which client the ``SandboxAgent`` gets its sandbox from (:func:`sandbox_client`), and the
 #: Docker image it runs.
 SANDBOX_CLIENT_ENV: Final = "TRELLIS_BENCH_SANDBOX_CLIENT"
-SANDBOX_IMAGE_ENV: Final = "TRELLIS_BENCH_SANDBOX_IMAGE"
 SANDBOX_IMAGE: Final = "python:3.12-slim"
 #: Where a ``claude`` run works (``CLAUDE_RUN_ROOT``): its own folder, not this checkout.
 CLAUDE_ROOT: Final = "build/claude"
@@ -5075,8 +5074,7 @@ def sandbox_agent(
 
 def sandbox_client(*, scripted: bool) -> tuple[Any, Any]:
     """The ``SandboxAgent``'s client and its options: the SDK's Docker client on the local
-    daemon (``docker.from_env()``), its image :data:`SANDBOX_IMAGE_ENV`'s (default
-    :data:`SANDBOX_IMAGE`), the paid round's; ``SANDBOX_CLIENT_ENV=unix-local`` the SDK's
+    daemon (``docker.from_env()``) on :data:`SANDBOX_IMAGE`, the paid round's; ``SANDBOX_CLIENT_ENV=unix-local`` the SDK's
     ``UnixLocalSandboxClient`` instead (no isolation: this machine), which a scripted run may
     take where no Docker daemon runs. A live run on the unisolated client is refused: what it
     measures is the Docker one's."""
@@ -5095,13 +5093,12 @@ def sandbox_client(*, scripted: bool) -> tuple[Any, Any]:
     from agents.sandbox.sandboxes.docker import DockerSandboxClient, DockerSandboxClientOptions
     from docker.errors import DockerException
 
-    image = os.environ.get(SANDBOX_IMAGE_ENV) or SANDBOX_IMAGE
     try:
         daemon = docker.from_env()
         daemon.ping()
     except DockerException as exc:
         raise SystemExit(f"the {SANDBOX_AGENT} variant needs a Docker daemon: {exc}") from exc
-    return DockerSandboxClient(daemon), DockerSandboxClientOptions(image=image)
+    return DockerSandboxClient(daemon), DockerSandboxClientOptions(image=SANDBOX_IMAGE)
 
 
 def adapted(target: Any, adapt: Callable[[Any], Any] | None, model: Any, kind: str) -> Any:
