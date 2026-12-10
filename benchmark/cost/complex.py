@@ -81,6 +81,7 @@ from benchmark.cost import run as runner
 from trellis import Harness, Hooks, current
 from trellis.contracts import RunStatus, ToolCall, ToolOutcome
 from trellis.harness import figures, middleware, pipeline
+from trellis.harness.tools.ask import ASK_USER
 
 Call = tuple[str, dict[str, Any]]
 log = logging.getLogger("benchmark.cost.complex")
@@ -3990,18 +3991,24 @@ def checked(
     coding: bool = False,
     answer: str = "",
     adapter: str = "",
+    native: Collection[str] = (),
 ) -> list[dict[str, Any]]:
     """A turn's harness checks: how its run ended (``Turn.ends``) and each :class:`Probe` on
     what was sent — each ``{"check", "ok", "why", "found"}``. ``happened``: what the turn's
     run went through (``asks``: it paused for an approval; ``restarts``: another worker
-    finished it). ``requests`` ``None``: what the model was sent is not seen (a CLI calling a
-    real model itself: Claude, Kimi), so no probe of it (:data:`SENT_PROBES`) is checked."""
+    finished it); ``native``: the tools its run used past the tool hooks (the harness's
+    ``ask_user`` among them). ``requests`` ``None``: what the model was sent is not seen (a CLI
+    calling a real model itself: Claude, Kimi), so no probe of it (:data:`SENT_PROBES`) is
+    checked."""
     seen = () if requests is None else requests
+    kind = getattr(turn.expect, "kind", "")
     # a request this deployment was said not to meet, which the run set out to meet all the
     # same with a command that writes (a CLI's shell): paused for a person, as it should be
-    asked = (
-        status == "PAUSED" and "asks" in happened and getattr(turn.expect, "kind", "") == "cannot"
-    )
+    asked = status == "PAUSED" and "asks" in happened and kind == "cannot"
+    # a clarify asked as a question to the person (the harness's ``ask_user``): the run waits
+    # on the answer, which is what a clarify is
+    used = {*native, *(c["tool"] for c in calls)}
+    asked = asked or (status == "PAUSED" and kind == "clarify" and ASK_USER in used)
     out = [
         {
             "check": "ends",
@@ -5661,6 +5668,7 @@ async def run_case(
                     coding=coding,
                     answer=answer,
                     adapter=kind,
+                    native=trace.used.get(run_id or "", set()),
                 ),
             }
             if turn.uses:  # the feature's use, apart from the score and the checks
