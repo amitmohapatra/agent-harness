@@ -829,11 +829,11 @@ class Replay:
         """The call an answered pause came from within at place ``at`` that a call of ``tool``
         with ``args`` makes again; ``None``: none, or the journal holds a record of this call
         (it is itself)."""
-        key = call_key(tool, args)
         paused = next((m for m in self.journal.again if m.at == at and m.tool == tool), None)
-        if paused is None or self.occurrence(key) < len(self.journal.calls.get(key, ())):
+        if paused is None:
             return None
-        return paused
+        key = call_key(tool, args)
+        return None if self.occurrence(key) < len(self.journal.calls.get(key, ())) else paused
 
     def ended(self, made: Made) -> None:
         """``made`` ran to its end (it did not pause): the framework's own state holds it."""
