@@ -2063,7 +2063,7 @@ async def test_a_kept_result_is_a_file_in_the_workspace_and_pages_smaller_than_k
     told = text_of(endpoint.requests[-1]["messages"][-1].get("content"))
     assert "sku,units" not in told and told.startswith("<system>ERROR")
     endpoint.plan = [("Read", {"path": str(file)})]
-    native = await harness.wrap(kimi_target(endpoint, tmp_path), id="kimi-kept").run(
+    native = await harness.wrap(kimi_target(endpoint, tmp_path), id="kimi-told").run(
         "read the kept rows", user="u1"
     )
     assert native.status is RunStatus.SUCCESS, native.error
