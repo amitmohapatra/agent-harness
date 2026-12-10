@@ -43,6 +43,7 @@ from trellis.harness.conversation import (
 )
 from trellis.harness.history import Called, Said, Speaker, recorded, said_of
 from trellis.harness.identity import conversation_key
+from trellis.harness.journal import Journal
 from trellis.harness.middleware import FITTED
 
 THREAD = "chat-7"
@@ -529,7 +530,9 @@ async def test_a_session_whose_turn_failed_is_not_the_next_turns(
     refused = await agent.run("Never mind.", user="ada", thread=THREAD)
     assert key not in agent.sessions
     record = await harness.runs.get(refused.run_id)
-    assert record is not None and not record.checkpoint  # nor kept past its end
+    assert record is not None  # nor kept past its end: what it kept holds no session
+    kept = await Journal.read(record.checkpoint, harness.runs.artifacts, tenant="default")
+    assert kept.session is None and not kept.transcripts
     forget(seen)
     again = await agent.run("What is the locker code?", user="ada", thread=THREAD)
     assert again.status is RunStatus.SUCCESS, again.error

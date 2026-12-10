@@ -5,9 +5,12 @@ the reaper removes what a dead process left, only on proof its owner is gone."""
 
 from __future__ import annotations
 
+import asyncio
+import json
 import logging
 from datetime import UTC, datetime
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Any
 
 import pytest
@@ -20,6 +23,7 @@ from tests.support.shared_runs import FileRuns
 from trellis import Harness, Runtime, Settings, sandbox, tool
 from trellis.contracts import RunEventType, RunStatus
 from trellis.harness import sandbox as sandbox_module
+from trellis.harness import trail
 from trellis.harness.files import scope
 from trellis.harness.journal import content_key
 from trellis.harness.sandbox import (
@@ -463,16 +467,9 @@ async def test_after_a_restart_an_agent_kept_rewindable_says_each_tool_call_in_o
     assert str(outcome.output).startswith("found tea")
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason="product decision: the journal keeps a tool's result as the model read it, a "
-    "key-shaped value in clear, because a resumed or rewound run replays it (docs/sandbox.md: "
-    "recorded 'as they are'; spans are redacted, the journal is not). Options: redact the "
-    "kept copy past the run's end only (replay of a finished run then differs); encrypt "
-    "checkpoints at rest (agent-runs); redact at the tool's after_tool hook (the model reads "
-    "it redacted too)",
-)
 async def test_a_key_in_a_tool_result_is_not_kept_in_clear_past_the_run(tmp_path: Path) -> None:
+    """E9: a rewindable agent's journal kept past its end holds its calls' arguments and
+    results as the redactor gives them: a key in a result is not kept in clear."""
     answered, _, _, _ = await _asked_and_failed(FileRuns(tmp_path / "runs"))
     runs = FileRuns(tmp_path / "runs")
     journal = await journal_of(runs, await runs.get(answered, tenant="default"))
@@ -508,11 +505,11 @@ async def test_a_kept_result_is_read_by_its_told_path_after_its_folder_was_reape
 
 @pytest.mark.xfail(
     strict=True,
-    reason="product decision: what a run spent (tokens, model calls, cost: budget.spent) is "
-    "on its RUN_FINISHED event (agent-runs' event log, kept as that service keeps events) and "
-    "its span, not on its record. Options: keep `spent` in the record's metadata at finish "
-    "(agent-runs takes metadata as it is); a run-store field (contracts change); answer it "
-    "from the event log, documented",
+    reason="blocked on agent-runs: a run's metadata is written at its start only (RunStart); "
+    "its finish takes status, output, error and checkpoint, no metadata (trellis.runs "
+    "client.finish), and no other call changes it. What a run spent is kept in its record of "
+    "what it did instead (trail.py; test_what_any_agent_did_is_kept_past_its_end_and_a_restart)"
+    ". Options: agent-runs takes metadata at finish; a run-store field (contracts change)",
 )
 async def test_after_a_restart_a_runs_record_says_what_it_spent(tmp_path: Path) -> None:
     answered, _, _, _ = await _asked_and_failed(FileRuns(tmp_path / "runs"))
@@ -520,27 +517,130 @@ async def test_after_a_restart_a_runs_record_says_what_it_spent(tmp_path: Path) 
     assert record is not None and "spent" in record.metadata
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason="product decision: past a run's end its journal (tool calls, approvals) is kept "
-    "only for an agent wrapped rewindable, a resumable Claude session, or its large results' "
-    "references (pipeline._history_kept); which rule or hook decided a call and who "
-    "approved it are on the run's stream (decision events), not in the journal. Options: keep "
-    "the trajectory and decisions (redacted, bounded) in every finished run's checkpoint; "
-    "keep them in a run artifact past the end; rely on agent-runs' event log, documented",
-)
-async def test_after_a_restart_any_agents_tool_calls_and_their_decisions_are_kept(
-    tmp_path: Path,
-) -> None:
-    from tests.support.chat_model import ScriptedChatModel
+@tool(side_effects="irreversible")
+def refund(order: str) -> str:
+    """Refund an order."""
+    return f"refunded {order}; token={KEY}"
 
+
+async def _kept_of(runs: FileRuns, run_id: str) -> dict[str, Any]:
+    record = await runs.get(run_id, tenant="default")
+    assert record is not None
+    kept = await trail.read(runs.artifacts, record)
+    assert kept is not None
+    return kept
+
+
+async def test_what_any_agent_did_is_kept_past_its_end_and_a_restart(tmp_path: Path) -> None:
+    """E2, E1, E9: an agent not kept rewindable — its journal goes with its end — keeps what
+    it did: each call in order with its arguments and how it ended, each decision (a read let
+    run by its risk; the person's approval, and who), what it spent and how it stopped,
+    redacted. ``list_runs`` reads it where the store keeps no event log."""
+    from tests.support.chat_model import ScriptedChatModel
+    from trellis.harness.own_runs import details
+
+    turns = [("lookup", {"q": "tea"}), ("refund", {"order": "7"}), "refunded"]
     async with Harness(config=Settings(), runs=FileRuns(tmp_path / "runs")) as h:
-        model = ScriptedChatModel(turns=[("lookup", {"q": "tea"}), "tea is green"])
-        agent = arm(h.wrap(_rewindable(model), id="plain"), [lookup])
-        done = await agent.run("what is tea?", user="ada", thread="t1")
+        agent = arm(
+            h.wrap(_rewindable(ScriptedChatModel(turns=turns)), id="plain"), [lookup, refund]
+        )
+        paused = await agent.run("tea, then refund 7", user="ada", thread="t1")
+        assert paused.interrupt is not None, paused.error
+        done = await agent.resume(paused.interrupt.interrupt_id, "approve", reviewer="ada")
+        assert done.status is RunStatus.SUCCESS, done.error
     runs = FileRuns(tmp_path / "runs")
-    journal = await journal_of(runs, await runs.get(done.run_id, tenant="default"))
-    assert [c.tool for c, _ in journal.trajectory] == ["lookup"]
+    kept = await _kept_of(runs, done.run_id)
+    reader = SimpleNamespace(agent=SimpleNamespace(harness=SimpleNamespace(runs=runs)))
+    record = await runs.get(done.run_id, tenant="default")
+    assert record is not None  # its approvals are read from the store's interrupts, as ever
+    unasked = record.model_copy(update={"last_resolution": None})
+    said = await details(reader, unasked)  # type: ignore[arg-type]
+    assert said["steps_taken"] == ["lookup: ok", "refund: ok"] and "spent" in said, said
+    assert [(s["tool"], s["args"], s["status"]) for s in kept["steps"]] == [
+        ("lookup", {"q": "tea"}, "ok"),
+        ("refund", {"order": "7"}, "ok"),
+    ]
+    assert {
+        "name": "decision",
+        "tool": "lookup",
+        "decision": "APPROVE",
+        "side_effects": "read",
+    } in [{"name": "decision", **d} for d in kept["decisions"]], kept["decisions"]
+    [approved] = [d for d in kept["decisions"] if d.get("reviewer")]
+    assert (approved["decision"], approved["reviewer"]) == ("APPROVE", "ada"), approved
+    assert kept["stopped"] == {"status": "SUCCESS", "error": None}
+    assert kept["spent"]["model_calls"] >= 3 and "cost" in kept["spent"], kept["spent"]
+    assert KEY not in json.dumps(kept) and "refunded 7" in json.dumps(kept)
+
+
+async def test_how_a_failed_timed_out_or_cancelled_run_stopped_is_kept(tmp_path: Path) -> None:
+    """E6: a run that failed, ran out of time or was cancelled (its caller went away) keeps
+    what stopped it."""
+    started = asyncio.Event()
+
+    async def work(input: str, agent: Runtime) -> Any:
+        if input == "fail":
+            raise ValueError("the ledger is closed")
+        started.set()
+        await asyncio.sleep(5)
+
+    runs = FileRuns(tmp_path / "runs")
+    async with Harness(config=Settings(), runs=runs) as h:
+        agent = h.wrap(work, id="ender")
+        failed = await agent.run("fail", user="u")
+        late = await agent.run("wait", user="u", run_timeout=0.2)
+        stream, streamed = agent.stream("wait", user="u"), ""
+        async for event in stream:
+            streamed = event.run_id
+            break
+        await started.wait()
+        await stream.aclose()  # the caller went away: the run ends CANCELLED
+        async with asyncio.timeout(10):
+            while streamed in agent.running:  # noqa: ASYNC110 - the attempt's task is its own
+                await asyncio.sleep(0.01)
+    stopped = [(await _kept_of(FileRuns(tmp_path / "runs"), r))["stopped"]
+               for r in (failed.run_id, late.run_id, streamed)]  # fmt: skip
+    assert stopped[0]["status"] == "ERROR" and "the ledger is closed" in stopped[0]["error"]
+    assert stopped[1]["status"] == "TIMEOUT" and stopped[1]["error"]
+    assert stopped[2]["status"] == "CANCELLED", stopped[2]
+
+
+async def test_what_a_run_did_is_bounded_and_a_store_that_refuses_it_never_fails_the_run(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    """The record is bounded (each value the redactor's cut, the whole the size past which a
+    result is kept aside, its earliest steps first, the rest counted); a store that does not
+    take it is a warning, and the run ends as it would."""
+    from trellis.contracts import ToolCall, ToolOutcome
+    from trellis.harness.journal import Journal
+    from trellis.harness.redaction import MAX_VALUE_CHARS
+    from trellis.harness.tools.results import MAX_CHARS
+
+    big = "x" * (MAX_VALUE_CHARS * 2)
+    journal = Journal(
+        trajectory=[(ToolCall(tool="t", args={"a": big}), ToolOutcome(tool="t", output=big))] * 100
+    )
+    said = json.loads(trail.record_of(journal, {"status": "SUCCESS"}, {}))
+    assert len(json.dumps(said)) <= MAX_CHARS + MAX_VALUE_CHARS * 4
+    assert said["steps"] and said["steps_dropped"] == 100 - len(said["steps"])
+    cut = len(f"...[truncated {MAX_VALUE_CHARS} chars]")
+    assert all(len(s["output"]) <= MAX_VALUE_CHARS + cut for s in said["steps"])
+
+    runs = FileRuns(tmp_path / "runs")
+
+    async def refused(*args: Any, **more: Any) -> Any:
+        raise OSError("the bucket did not answer")
+
+    monkeypatch.setattr(runs.artifacts, "upload", refused)
+    async with Harness(config=Settings(), runs=runs) as h:
+        with caplog.at_level(logging.WARNING, logger="trellis.harness"):
+            done = await h.wrap(_answers, id="plain").run("hi", user="u")
+    assert done.status is RunStatus.SUCCESS, done.error
+    assert f"run {done.run_id}: what it did was not kept: OSError" in caplog.text
+
+
+async def _answers(input: str, agent: Runtime) -> Any:
+    return "hello"
 
 
 async def test_a_sandbox_listed_without_its_runs_label_is_passed_over_by_the_reaper(

@@ -5,6 +5,22 @@ tested with are in [docs/versioning.md](docs/versioning.md).
 
 ## 0.7.0 — any provider: one route strategy, an auth strategy, a model's profile (unreleased)
 
+### Added: every run keeps what it did past its end
+
+A run's journal went with its end unless its agent was wrapped `rewindable=`, so "what did
+that run do, and who approved it" had no answer outside agent-runs' event log. Every
+top-level run now keeps, as it ends (success, failure, timeout, a cancel its process ends),
+one artifact of the run in the run store, where its large results are kept and as long:
+its tool calls in order with their arguments, how each ended and its result (or the
+artifact holding it), each decision on them (a rule's risk, a framework's gate, a person's
+answer and who), what it spent and what stopped it. Every value goes through the redactor;
+each is cut at its 2,000 characters and the whole record at 80,000, the earliest steps
+first and the rest counted (`steps_dropped`). A store that does not take it is a warning.
+`list_runs` reads it where the store keeps no event log. A rewindable agent's kept journal
+now holds its calls' arguments and results redacted the same way. A run `agent.cancel`
+stopped that the store ends itself, before its process does, keeps none (a cancel takes no
+checkpoint).
+
 ### Fixed: a released shared workspace is a lost sandbox, never a host path
 
 On a handle still held after its workspace was released (the run ended, the reaper took

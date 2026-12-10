@@ -64,6 +64,7 @@ from trellis.harness import (
     skills,
     snapshots,
     stopping,
+    trail,
 )
 from trellis.harness.adapters import convert
 from trellis.harness.adapters.base import (
@@ -1569,6 +1570,7 @@ def _started(
     ``RUN_STARTED``, the person's decision it goes on with (returned, for its span), and a
     warning when another version of the agent started it."""
     events = runtime.events
+    events.decided = runtime.replay.journal.decisions  # kept past the end (``trail.py``)
     for watching in agent.watchers(runtime.run_id):
         events.listen(watching)
     events.emit(RunEventType.RUN_STARTED, data={"agent_id": runtime.agent_id})
@@ -1914,6 +1916,8 @@ async def _partial(agent: Agent, runtime: Runtime, extracted: Extracted) -> Resu
 
 
 async def _ended(agent: Agent, runtime: Runtime, status: RunStatus, **fields: Any) -> None:
+    error = fields.get("error")
+    stopped = {"status": status.value, "error": None if error is None else error.message}
     kept = await _history_kept(
         agent,
         runtime.identity,
@@ -1922,6 +1926,7 @@ async def _ended(agent: Agent, runtime: Runtime, status: RunStatus, **fields: An
         runtime.parent,
         refused=runtime.session_refused,
         tools=runtime.kept_from,
+        ending=(stopped, budget.spent(runtime)),
     )
     await _recorded(
         agent,
@@ -1948,6 +1953,7 @@ async def _history_kept(
     *,
     tools: Mapping[str, str],
     refused: bool = False,
+    ending: tuple[Mapping[str, Any], Mapping[str, float]] | None = None,
 ) -> dict[str, Any]:
     """What an ending sends to keep the run's checkpoint past its end: for an agent whose
     ended runs are rewound (``h.wrap(rewindable=)``), the journal as it ends, saved; for a
@@ -1959,25 +1965,54 @@ async def _history_kept(
     ``tools``: the tool each of its own came from), by reference, in that journal — or, for
     any other agent, in a journal of them alone — which its next turn reads on any server
     (:func:`_handed_on`). A sub-agent's run has no history of its own; nothing for any
-    other."""
+    other. Every top-level run keeps what it did, as ``ending`` says it stopped and what it
+    spent (``trail.py``): an artifact its kept checkpoint names (:attr:`Journal.trail`), the
+    kept journal of a rewindable agent redacted as that record is."""
     if parent is not None or journal is None:
         return {}
     if identity.conversation != identity.run_id:
         journal.result_refs = await _handed(agent, identity, worker_id, journal, tools)
+    record = None
+    if ending is not None:
+        record = await trail.kept(
+            agent.harness.runs.artifacts,
+            identity.run_id,
+            journal,
+            stopped=ending[0],
+            spent=ending[1],
+            worker_id=worker_id,
+            tenant=identity.tenant,
+        )
     if agent.rewindable:
-        kept = journal
+        kept = _redacted(journal)
     elif not refused and _resumable(agent, identity, journal):
         kept = _session_only(journal)
         kept.result_refs = journal.result_refs
-    elif journal.result_refs:
+    elif journal.result_refs or record is not None:
         kept = Journal(result_refs=journal.result_refs)
     else:
         return {}
+    kept.trail = record
     checkpoint = await kept.checkpoint(
         agent.harness.runs.artifacts, identity.run_id, worker_id=worker_id, tenant=identity.tenant
     )
     agent.results.handed[_piece(checkpoint)] = kept.result_refs
     return {"keep_checkpoint": True, "checkpoint": checkpoint}
+
+
+def _redacted(journal: Journal) -> Journal:
+    """A rewindable agent's journal as kept past its end: each call's arguments and result in
+    its trajectory as the redactor gives them (``trail.masked``), as its record keeps them —
+    the run's own journal, which its attempt may still read, unchanged."""
+    kept = journal.model_copy()
+    kept.trajectory = [
+        (
+            call.model_copy(update={"args": trail.masked(call.args)}),
+            outcome.model_copy(update={"output": trail.masked(outcome.output)}),
+        )
+        for call, outcome in journal.trajectory
+    ]
+    return kept
 
 
 def _resumable(agent: Agent, identity: Identity, journal: Journal) -> bool:
@@ -2201,7 +2236,10 @@ async def _settle_cancelled(
 
     async def finish() -> None:
         tools = {} if runtime is None else runtime.kept_from
-        kept = await _history_kept(agent, identity, worker_id, journal, parent, tools=tools)
+        stopped = {"status": RunStatus.CANCELLED.value, "reason": reason}
+        kept = await _history_kept(
+            agent, identity, worker_id, journal, parent, tools=tools, ending=(stopped, spent)
+        )
         await runs.finish(
             identity.run_id,
             RunStatus.CANCELLED,

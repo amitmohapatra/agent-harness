@@ -32,7 +32,7 @@ from trellis.contracts import (
     RunEventType,
     RunOutcome,
 )
-from trellis.harness import telemetry
+from trellis.harness import telemetry, trail
 
 Listener = Callable[[RunEvent], None]
 _Written = TypeVar("_Written")
@@ -81,6 +81,7 @@ class RunEvents:
         "_sinks",
         "attempt",
         "context",
+        "decided",
         "sequence",
         "trace_run",
         "unsent",
@@ -99,6 +100,9 @@ class RunEvents:
         #: the run's events not in its log yet (``runlog.RunLog.unsent``, set where agent-runs
         #: keeps the log): a progress save sends them with its checkpoint, in one transaction
         self.unsent: Callable[[], list[RunEvent]] | None = None
+        #: the run's journal's decisions (``Journal.decisions``), where each ``decision`` event
+        #: is kept too, watched or not (``trail.decided``)
+        self.decided: list[dict[str, Any]] | None = None
         #: what the attempt warned of so far, the latest message of each kind (its code), kept
         #: whether or not anyone listens: what ``list_runs`` says of a run at work here
         self.warned: dict[str, str] = {}
@@ -181,6 +185,8 @@ class RunEvents:
     def custom(self, name: str, **data: Any) -> None:
         if name == COMMAND:  # a command's audit record: on the tool call's span too
             telemetry.command(data)
+        if name == DECISION and self.decided is not None:
+            trail.decided(self.decided, data)
         if not self.quiet:
             self.emit(RunEventType.CUSTOM, data={"name": name, **data})
 
