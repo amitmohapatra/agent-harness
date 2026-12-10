@@ -541,3 +541,19 @@ async def test_after_a_restart_any_agents_tool_calls_and_their_decisions_are_kep
     runs = FileRuns(tmp_path / "runs")
     journal = await journal_of(runs, await runs.get(done.run_id, tenant="default"))
     assert [c.tool for c, _ in journal.trajectory] == ["lookup"]
+
+
+async def test_a_sandbox_listed_without_its_runs_label_is_passed_over_by_the_reaper(
+    harness: Harness, caplog: pytest.LogCaptureFixture
+) -> None:
+    """A sandbox a provider lists with the tenant's label but no run's (made by hand, by an
+    older version) is passed over, said in the log; the reaper goes on to the others."""
+    [ended] = await _ended_runs(harness, 1)
+    provider = FakeSandboxes()
+    stray = SandboxRef(provider="fake", id="stray", labels={TENANT: "default"})
+    for ref in (stray, _left(ended)):
+        await provider.create(ref, SandboxSpec())
+    with caplog.at_level(logging.WARNING, logger="trellis.sandbox"):
+        deleted = await reap(provider, harness.runs, tenant="default")
+    assert [r.id for r in deleted] == [f"trellis-{ended}"] and "stray" in provider.boxes
+    assert "stray" in caplog.text

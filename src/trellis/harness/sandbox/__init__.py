@@ -1227,6 +1227,9 @@ async def reap(provider: SandboxProvider, runs: RunStore, *, tenant: str) -> lis
     deleted: list[SandboxRef] = []
     since = next(_STEPS)
     for ref in await provider.labelled({TENANT: tenant}):
+        if RUN not in ref.labels:  # no run's (made by hand, an older version's): not ours
+            log.warning("the sandbox %s names no run: not reaped", ref.id)
+            continue
         record = await runs.get(ref.labels[RUN], tenant=tenant)
         # not one its run's end (in this process) is deleting meanwhile
         if record is not None and record.final and _claimed(ref, since=since):

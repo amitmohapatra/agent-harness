@@ -5,6 +5,12 @@ tested with are in [docs/versioning.md](docs/versioning.md).
 
 ## 0.7.0 — any provider: one route strategy, an auth strategy, a model's profile (unreleased)
 
+### Fixed: a sandbox listed with no run's label no longer stops the reaper
+
+`reap` read each listed sandbox's run label unchecked: one made by hand or by an older
+version, labelled with the tenant but no run, raised `KeyError` and nothing after it was
+reaped. It is now passed over with one warning, and the reaper goes on to the others.
+
 ### Fixed: Claude Code and Kimi Code given no folder work in their conversation's own
 
 Given no `cwd`, Claude Code and Kimi Code worked in the service's own working directory
