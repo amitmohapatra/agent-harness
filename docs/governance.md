@@ -251,7 +251,12 @@ a schedule's allowed tools (`schedules.ALLOWED_SHAPES` beside `ALLOWED`) keep th
 tool they were given for — its input schema and side effects (`tools.bridge.spec_digest`; its
 name and description are not its shape, so a reworded description keeps the allow). Once the
 tool's source changed its shape, the allow no longer covers it: its next call asks again, and
-the new answer replaces the old one (the newest allow of a tool is the one read). An allow
+the new answer replaces the old one (the newest allow of a tool is the one read). A
+schedule's allow is the one its user confirmed: a fired run's answer does not replace it, so a
+schedule whose unapproved writes are skipped skips a reshaped tool at every run until its user
+confirms the schedule again. The conversation's shape is the `spec_digest` field of the
+question's call as the run store keeps it (tested with `LocalRuns`; agent-runs keeps a call's
+extra fields as given, not tested here). An allow
 that names no shape — "always allow" (the memory service's tool permissions keep a tool's name
 only, and this release changes neither the service nor the contracts), or one kept before this
 release — covers the tool as before, except a tool now `irreversible` (an MCP tool's

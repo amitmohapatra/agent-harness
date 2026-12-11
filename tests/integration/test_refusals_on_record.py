@@ -183,3 +183,28 @@ async def test_a_claude_built_in_a_hook_denies_is_a_step_of_the_trajectory(
     assert done.status is RunStatus.SUCCESS, done.error
     [outcome] = built_in_denied(kept)
     assert outcome.metadata.get(bridge.REFUSED) == "Denied", outcome
+
+
+async def test_an_openai_call_governance_asked_about_rejected_on_another_harness_is_on_record(
+    harness: Harness, tmp_path: Path
+) -> None:
+    """An OpenAI agent's call governance asks about, rejected on the resume by another
+    harness on the same run store (another worker): the SDK makes the call and the bridge
+    refuses it from the journaled answer — nothing runs, one refused step, the model reading
+    the harness's rejection (a rejection is never remembered beyond its call: the contracts')."""
+    from trellis import Settings
+
+    shelf = Shelf()
+    shelf.set(lookup=True, side_effects="destructive")  # governance asks (no risk it knows)
+    paused = await (await built(harness, "openai", tmp_path, shelf)).run(
+        "look it up", user="u", thread="t", run_timeout=30
+    )
+    assert paused.status is RunStatus.PAUSED and paused.interrupt is not None, paused.error
+    kept = Kept()
+    async with Harness(config=Settings(), runs=harness.runs) as other:
+        agent = await built(other, "openai", tmp_path / "other", shelf, kept)
+        done = await agent.resume(paused.interrupt.interrupt_id, "reject", reviewer="u")
+    assert done.status is RunStatus.SUCCESS, done.error
+    assert shelf.ran == []
+    steps = [o.metadata.get(bridge.REFUSED) for _, o in refused(kept)]
+    assert steps == ["ApprovalRejected"], steps
