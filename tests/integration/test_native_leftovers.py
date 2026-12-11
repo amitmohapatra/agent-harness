@@ -68,8 +68,8 @@ async def test_a_cli_is_told_another_chats_files_with_the_tools_that_read_and_qu
     file the ``/files`` listing names."""
     harness.files = FileStore((tmp_path / "files").as_uri())
     await first_run(harness, thread="monday")
-    query = {"tool": "query_result", "told": LISTED}
-    query["args"] = {"file_path": "{told}", "sql": "SELECT count(*) AS n FROM result"}
+    sql = "SELECT count(*) AS n FROM result"
+    query = {"tool": "query_result", "told": LISTED, "args": {"file_path": "{told}", "sql": sql}}
     script = [{"tool": "read_file", "args": {"file_path": "/files"}}, query, {"text": "{last}"}]
     target: Any = told.claude(tmp_path, script) if cli == "claude" else fake(tmp_path, script)
     agent = arm(harness.wrap(target, id=f"elsewhere-{cli}"), [inventory])
