@@ -196,18 +196,10 @@ async def test_every_case_runs_free_and_passes_on_each_langchain_arm(
 
 #: What fails where, and why. ReAct replays a thread within its share of the window (6,000
 #: tokens: the last request was 650): its oldest turns are left out, the first question with
-#: them (with no window override it is held), and its "## This conversation" list says only
-#: "Its latest turns", not how many were left out — so the scripted answer quotes a question
-#: no request held. LangChain's and Deep Agents' arms send the thread's messages, the first
+#: them (with no window override it is held), and its "## This conversation" list says its
+#: earlier turns are not shown (``chats.NOT_SHOWN``) — yet the scripted answer, fixed by its
+#: script, quotes a question no request held. LangChain's and Deep Agents' arms send the thread's messages, the first
 #: question among them.
-#: After a restart (recall-04), LangChain's and Deep Agents' arms lose their framework's thread
-#: (an ``InMemorySaver``: the new process's is empty), yet the list says "your history above
-#: holds their steps" and gives each turn's question and time alone: the first question's
-#: answer (its ``stock_level`` result) is in no request.
-RESTARTED: Final = {("recall-04", 5): ["has"]}
 KNOWN: dict[str, dict[tuple[str, int], list[str]]] = {
     "react": {("recall-03", 13): ["quoted"]},
-    "langgraph": RESTARTED,
-    "deepagents": RESTARTED,
-    "graph": RESTARTED,
 }
