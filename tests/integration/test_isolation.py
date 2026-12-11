@@ -23,6 +23,7 @@ from typing import Any, Final
 import pytest
 
 from tests.support.isolation import as_root, fresh_root, processes_of, root_helper
+from tests.support.kimi import needs_kimi
 from trellis import Harness, Runtime, Settings
 from trellis.contracts import ConfigurationError, RunEventType, RunStatus, ToolError
 from trellis.harness.sandbox import ExecResult, SandboxLost, SandboxRef, SandboxSpec, base, reap
@@ -663,6 +664,7 @@ async def test_every_model_is_told_its_run_is_past_its_disk_budget(
         assert "past the 1 MiB the run may keep" in said and LIMIT_HINTS["disk"] in said, said
 
 
+@needs_kimi
 async def test_a_sandboxed_kimi_is_told_its_run_is_past_its_disk_budget(
     small: HostSandbox, tmp_path: Path
 ) -> None:
