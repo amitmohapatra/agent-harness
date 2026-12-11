@@ -10,8 +10,8 @@ CLI). Two kinds (``docs/research/native-features.md``, "Hooks"):
 
 Every tool call a hook sees has one ``before_tool`` and one ``after_tool`` — a team's, a
 harness helper or reader, the framework's own (Claude Code's built-ins, Deep Agents' state
-tools), a sub-agent's — but the two holes still open: H3 (a Kimi built-in it does not ask
-about, and its sub-agent's calls) and H4 (an OpenAI handoff)."""
+tools), a sub-agent's, an OpenAI handoff (H4, closed) — but the hole still open: H3 (a Kimi
+built-in it does not ask about, and its sub-agent's calls)."""
 
 from __future__ import annotations
 
@@ -38,7 +38,7 @@ A_ = "after"
 
 #: (arm, case): the tools ``before_tool`` saw — and ``after_tool``, the same, once each — and
 #: the attempts (a paused run's resumed attempt is one more). Absent, by finding: H3 a Kimi
-#: built-in it does not ask about, and its sub-agent's calls; H4 an OpenAI handoff.
+#: built-in it does not ask about, and its sub-agent's calls. An OpenAI handoff is a call (H4).
 EXPECTED: Final[dict[tuple[str, str], tuple[list[str], int]]] = {
     ("react", "native-shell"): (["execute"], 1),
     ("react", "layers-large"): (["sales_rows", "query_result"], 1),
@@ -62,7 +62,7 @@ EXPECTED: Final[dict[tuple[str, str], tuple[list[str], int]]] = {
     ("deepagents", "native-shell"): (["execute"], 1),
     ("deepagents", "layers-large"): (["sales_rows", "query_result"], 1),
     ("openai", "layers-large"): (["sales_rows", "query_result"], 1),
-    ("openai", "native-handoff"): (["stock_level"], 1),
+    ("openai", "native-handoff"): (["stock_level", "transfer_to_report_writer"], 1),
     ("openai", "native-agent-tool"): (["stock_level", "ask_report_writer"], 1),
     ("openai", "hitl-ask"): (["ask_user", "stock_level"], 2),
     ("claude", "native-plan"): (["TodoWrite", "stock_level", "stock_level"], 1),

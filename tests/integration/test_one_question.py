@@ -719,7 +719,10 @@ async def test_a_call_of_an_agent_handed_off_to_is_one_question(
         done = await settled(agent, first, asked, lambda _: {"decision": decision})
         assert done.status is RunStatus.SUCCESS, done
         ran = 1 if decision == "approve" else 0
-        await ledger(h, memory_service, watch, asked, "settle", questions=1, ran=ran)
+        # the handoff is a call of the run's too, decided and counted as one (finding H4)
+        await ledger(
+            h, memory_service, watch, asked, "settle", questions=1, ran=ran, counted=ran + 1
+        )
     assert [a for t, a in RAN if t == "settle"] == [5] * ran, RAN
 
 

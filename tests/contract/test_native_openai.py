@@ -41,6 +41,7 @@ from typing import Any
 import pytest
 from agents import (
     Agent,
+    Handoff,
     ModelResponse,
     ModelSettings,
     RunConfig,
@@ -181,6 +182,11 @@ def kept(value: Any) -> Any:
     except (TypeError, ValueError):
         return type(value).__name__
     return plain
+
+
+def offered(handoff: Any) -> str:
+    """The tool name a handoff is offered to the model under."""
+    return Handoff.default_tool_name(handoff) if isinstance(handoff, Agent) else handoff.tool_name
 
 
 def described(tool: Any) -> dict[str, Any]:
@@ -441,9 +447,9 @@ async def test_options_change_only_listed(
         assert [described(t) for t in copy.tools][: len(own_tools)] == [
             described(t) for t in agent.tools
         ]
-        assert [h.name if isinstance(h, Agent) else h.tool_name for h in copy.handoffs] == [
-            h.name if isinstance(h, Agent) else h.tool_name for h in agent.handoffs
-        ]
+        # each offered under the tool name the SDK gives it (an ``Agent`` is held on the copy
+        # as the SDK makes it each turn, ``handoff(agent)``: decided as a call is)
+        assert [offered(h) for h in copy.handoffs] == [offered(h) for h in agent.handoffs]
         for theirs_handoff, copied in zip(agent.handoffs, copy.handoffs, strict=True):
             if not isinstance(theirs_handoff, Agent):  # a ``handoff()``: kept with its filter
                 assert copied.input_filter is theirs_handoff.input_filter

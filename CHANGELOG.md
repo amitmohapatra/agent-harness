@@ -5,6 +5,18 @@ tested with are in [docs/versioning.md](docs/versioning.md).
 
 ## 0.7.0 — any provider: one route strategy, an auth strategy, a model's profile (unreleased)
 
+### Fixed: an OpenAI agent's handoff is decided as a tool call is
+
+A handoff (an `Agent` in `handoffs`, a `handoff(agent, ...)`, a `Handoff` built by hand; a
+`SandboxAgent`'s too) went from one agent to the next with no hook, rule, budget or record
+seeing it (finding H4). Each is now a call at the decision point (`openai_local.through`,
+from `adapters.openai_agents._handed`): the run's `before_tool`/`after_tool` hooks, the
+catalog's rules and a person when they ask, the budget, and one step on the trajectory with
+its `spec_digest` (its input schema is the handoff's now). The SDK cannot tell its model a
+handoff was refused, so one that is not made (denied, rejected, past the budget) ends the run
+`ERROR` with `POLICY_DENIED` saying why (one log line with the run id) — pinned. An `Agent` in
+`handoffs` is held on the run's copy as the SDK makes it each turn, `handoff(agent)`.
+
 ### Fixed: a run's hooks see each of Kimi's own tools before it runs
 
 Kimi asks the harness only about the calls its configuration has an `ask` rule for, and the

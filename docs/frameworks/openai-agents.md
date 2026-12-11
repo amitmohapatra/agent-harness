@@ -91,6 +91,19 @@ refused at `h.wrap`. A `Handoff` built by hand names no agent before it runs: it
 governed from the moment it hands off, but its tools are not of the run's tool set before then
 (said once).
 
+Each handoff is itself a call at the decision point, whatever its shape (an `Agent`, a
+`handoff(...)`, one built by hand; a `SandboxAgent`'s too): under its tool name
+(`transfer_to_billing`) and with the arguments the model wrote, it meets the run's
+`before_tool` and `after_tool` hooks, the catalog's rules (a person asked when they ask), the
+run's budget, and is a step of the run's trajectory naming its shape (`spec_digest`); a run
+resumed past it makes it again as decided. The SDK has no way for a handoff to tell its model
+it was not made — whatever the handoff raises ends the SDK's run, and returning the agent that
+handed off would be a handoff to itself, its `input_filter`, nested history and `on_handoff`
+hooks run as for one — so a handoff that is not to be made (a hook's `Deny`, an approver's
+reject, the budget spent, arguments its schema refuses) ends the run `ERROR` with
+`POLICY_DENIED`, its message saying why. A handoff a person is asked about pauses the run as a
+harness tool does; the resume runs the agents again from the input against the journal.
+
 ```python
 refunds = Agent(name="refunds", instructions="You refund orders.", model=model, tools=[refund])
 triage = Agent(name="triage", instructions="Route requests.", model=model, handoffs=[refunds])
