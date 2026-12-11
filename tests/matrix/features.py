@@ -86,6 +86,7 @@ from trellis.harness.sandbox import EXEC, sandbox
 from trellis.harness.schedules import SPECS as SCHEDULE_SPECS
 from trellis.harness.schedules import TASK
 from trellis.harness.telemetry import DIMENSION_PREFIX as DIMENSION
+from trellis.harness.tools import query
 from trellis.harness.tools.base import Tool
 from trellis.harness.tools.query import KEPT_FOLDER, KEPT_PREFIX
 from trellis.harness.tools.results import MAX_LINE
@@ -771,8 +772,19 @@ async def large_result(w: World) -> None:
     """The model reads a preview naming one path where the whole result is: a name under
     ``/large_tool_results/`` where the tools that read it are the harness's or the
     framework's, or, for a CLI (Claude, Kimi) whose own tools open files, a file at that path
-    on the CLI's disk holding all of it."""
+    on the CLI's disk holding all of it while the run works (removed as it ends:
+    ``query.let_go``)."""
     d = Desk()
+    held: dict[str, str] = {}  # each told file as it is once the run wrote it (``on_disk``)
+    writing = query.on_disk
+
+    def written(kept: str, text: str, runtime: Any = None) -> None:
+        writing(kept, text, runtime)
+        told = query.told_path(kept, runtime)
+        if told != kept:
+            held[told] = Path(told).read_text()
+
+    w.monkeypatch.setattr(query, "on_disk", written)
     o = (await w.go([d.report(LARGE_REPORT)], [("report", {"name": "q3"})])).succeeded()
     text = "".join(f"{n:04d}" for n in range(LARGE_REPORT // 4 + 1))[:LARGE_REPORT]
     told = set(re.findall(rf"[^\s\"'`(]*(?:{KEPT_PREFIX}|/{KEPT_FOLDER}/)[^\s\"'`),;]+", o.text))
@@ -780,7 +792,7 @@ async def large_result(w: World) -> None:
     (path,) = told
     if not path.startswith(KEPT_PREFIX):
         assert path.endswith(f"/{KEPT_FOLDER}/{content_key('result', text)}"), path
-        assert Path(path).read_text() == text, path  # noqa: ASYNC240
+        assert held.get(path) == text, path
     assert len(o.text) < 25_000
 
 
