@@ -37,7 +37,7 @@ from tests.support.models import ScriptedChat
 from tests.support.planned import FINAL, Call, PlannedChat, PlannedChatModel, _Planned
 from trellis import Harness, ReAct, Settings, current, sandbox, tool
 from trellis import skills as sk
-from trellis.contracts import RunRecord, RunStatus
+from trellis.contracts import RunRecord, RunStart, RunStatus
 from trellis.harness.agui.threads import Threads
 from trellis.harness.files import part, scope
 from trellis.harness.harness import LOCAL_TENANT
@@ -390,14 +390,14 @@ async def test_the_second_weekly_run_after_a_restart_still_compares(
     tmp_path: Path, notes: dict[str, str | None]
 ) -> None:
     """(c) Week 2 fires on a new harness sharing only the run store and the file store: it is
-    told of week 1's file and compares with it. (Its own figures are ``fetch_figures`` there:
-    nothing of week 1's run is held in that process.)"""
+    told of week 1's file and compares with it. (Its own figures are ``fetch_figures_2``
+    there too: week 1's fire, a turn of the chat, hands its kept result on as ``fetch_figures``.)"""
     runs = LocalRuns()
     async with Harness(config=settings(tmp_path), runs=runs) as h:
         chat = await Chat.set(h, tmp_path)
         first = await chat.week(WEEK1, saved(WEEK1))
     async with Harness(config=settings(tmp_path), runs=runs) as h:
-        second = await chat.restarted(h).week(WEEK2, comparing(first, "fetch_figures"))
+        second = await chat.restarted(h).week(WEEK2, comparing(first, "fetch_figures_2"))
     assert f"- {path_of(first)} (" in str(notes[second.run_id]), notes[second.run_id]
     assert compared(WEEK2, WEEK1) in str(second.output), second.output
 
@@ -462,24 +462,24 @@ async def test_a_condition_on_the_comparison_delivers_only_the_week_it_holds(
 
 
 @pytest.mark.parametrize(
-    ("rows", "restart", "reads"),
-    [(6, False, "week 1"), (6, True, "week 2"), (3, False, "nothing")],
+    ("rows", "restart", "table"),
+    [(6, False, True), (6, True, True), (3, False, False)],
     ids=["kept-table", "after-restart", "few-rows"],
 )
-async def test_without_a_saved_file_week_two_is_not_given_week_one(
-    tmp_path: Path, notes: dict[str, str | None], rows: int, restart: bool, reads: str
+async def test_without_a_saved_file_week_two_is_given_week_ones_reply(
+    tmp_path: Path, notes: dict[str, str | None], rows: int, restart: bool, table: bool
 ) -> None:
     """(e) The skill saves no file, week 1's result small (far under the large-result
-    threshold). Week 2 is told nothing of it: no file in the note, and memory off its chat's
-    replay leaves fired runs out. What a query can still reach, by a table name it was never
-    told: in the same process, a result of five rows or more (``results.TABLE_ROWS``) is the
-    table ``fetch_figures`` (week 1's, this run's own being ``fetch_figures_2``); after a
-    restart that name is this week's own; with fewer rows, no table at all."""
+    threshold). Week 2's note names no file, but week 1's fire is a turn of its chat: memory
+    off, the replay gives week 2 that turn's reply (here it repeats the figures it fetched).
+    A result of five rows or more (``results.TABLE_ROWS``) is also handed on, in the same
+    process or after a restart, as the table ``fetch_figures`` (week 1's, this run's own being
+    ``fetch_figures_2``): a name week 2 is never told; with fewer rows, no table at all."""
     weeks = ["\n".join(w.splitlines()[: rows + 1]) + "\n" for w in (WEEK1, WEEK2)]
     runs = LocalRuns()
     async with Harness(config=settings(tmp_path), runs=runs) as h:
         chat = await Chat.set(h, tmp_path)
-        await chat.week(weeks[0])
+        first = await chat.week(weeks[0])
         query = ("query_result", {"sql": "SELECT sum(total) AS last_week FROM fetch_figures"})
         if restart:
             async with Harness(config=settings(tmp_path), runs=runs) as again:
@@ -488,13 +488,12 @@ async def test_without_a_saved_file_week_two_is_not_given_week_one(
             second = await chat.week(weeks[1], query)
         told = chat.sent()
     assert notes[second.run_id] is None
-    assert weeks[0].splitlines()[1] not in told  # week 1's figures: not given
+    assert json.dumps(str(first.output)) in told, told  # week 1's reply, whole
     output = str(second.output)
-    if reads == "nothing":
-        assert "fetch_figures does not exist" in output, output
+    if table:
+        assert f"last_week\n{total(weeks[0])}" in output, output
     else:
-        week = weeks[0] if reads == "week 1" else weeks[1]
-        assert f"last_week\n{total(week)}" in output, output
+        assert "fetch_figures does not exist" in output, output
 
 
 async def test_the_third_weekly_run_compares_with_the_most_recent(
@@ -539,21 +538,77 @@ async def test_the_same_users_other_chat_reads_it_only_by_its_chats_path(
     assert f"t\n{total(WEEK1)}" in said[1], said[1]
 
 
-@pytest.mark.xfail(
-    strict=True,
-    raises=AssertionError,
-    reason="memory off, the run-store replay keeps a turn only if its record's user_id is the "
-    "user's (conversation._asked, handed_on); a fired run's is None (on_behalf_of the user)",
-)
+#: The arms whose chat the harness replays from the run store, memory off (the others keep
+#: it in the framework's own thread).
+REPLAYED: Final = [n for n in PARAMS if getattr(n, "values", (n,))[0] in
+                   ("react", "react_deep", "openai_agents", "claude_agent_sdk", "kimi")]  # fmt: skip
+
+
+def history_given(seen: list[Any]) -> str:
+    """What the arm's model was given of its chat: everything it was sent; Claude Code's, the
+    prompts of the session it resumed (the scripted CLI's record: ``earlier``)."""
+    if isinstance(seen[0], Path):
+        return json.dumps(json.loads(seen[0].read_text()).get("earlier"))
+    return _read(seen[0])
+
+
+@pytest.mark.parametrize("restart", [False, True], ids=["same-server", "after-restart"])
+@pytest.mark.parametrize("name", REPLAYED)
 async def test_a_weekly_runs_reply_is_in_the_history_the_chats_next_turn_is_given(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, name: str, restart: bool
+) -> None:
+    """The schedules' claim, memory off: "its reply is in that chat's history" — the turn a
+    schedule fired is a turn of its owner's chat, given to the chat's next turn (the run
+    store's replay, ADR 0005; a CLI's session goes on from it), on this server or after a
+    restart."""
+    monkeypatch.chdir(tmp_path)
+    seen: list[Any] = []
+    plan: list[Call] = [("schedule_task", WEEKLY)]
+    runs = LocalRuns()
+    async with Harness(config=settings(tmp_path), runs=runs) as h:
+        target, agent = await weekly(h, name, tmp_path, seen, plan)
+        sid = await scheduled(h, agent)
+        replan(target, seen, plan, [("fetch_figures", {})])
+        first = await fire(h, agent, sid)
+        assert first.status is RunStatus.SUCCESS, first.error
+        replan(target, seen, plan, [])
+        if not restart:
+            asked = await agent.run("what did last week's run say?", user="ada", thread=THREAD)
+    if restart:
+        async with Harness(config=settings(tmp_path), runs=runs) as again:
+            later = wrapped(again, target, tools_for(tmp_path))
+            asked = await later.run("what did last week's run say?", user="ada", thread=THREAD)
+    assert asked.status is RunStatus.SUCCESS, asked.error
+    given = history_given(seen)
+    # its reply ("Done. region,total..."); a CLI's session: the fired run's own prompt
+    said = "Scheduled task:" if isinstance(seen[0], Path) else str(first.output).splitlines()[0]
+    assert said in given, given[-3000:]
+
+
+async def test_another_users_fire_or_a_run_of_no_user_is_not_this_users_history(
     tmp_path: Path,
 ) -> None:
-    """The schedules' claim, memory off: "its reply is in that chat's history" — the run
-    store's replay of the chat (ADR 0005) is the history a later turn is given."""
+    """A fire is its schedule's owner's turn only: bob's schedule firing into his chat named
+    alike, and a run of the thread with no user that no schedule fired (on behalf of ada all
+    the same), are not given to ada's chat."""
     async with Harness(config=settings(tmp_path)) as h:
         chat = await Chat.set(h, tmp_path)
-        first = await chat.week(WEEK1, saved(WEEK1))
-        replan(chat.target, chat.seen, chat.plan, [])
-        asked = await chat.agent.run("what did last week's run say?", user="ada", thread=THREAD)
+        DATA["now"] = WEEK1
+        replan(chat.target, chat.seen, chat.plan, [("schedule_task", WEEKLY)], chat=False)
+        await chat.agent.run(ASKED, user="bob", thread=THREAD)
+        [bobs] = (await h.runs.schedules.list(on_behalf_of="bob")).items
+        replan(chat.target, chat.seen, chat.plan, [("fetch_figures", {})], chat=False)
+        fired = await h.runs.schedules.fire(bobs.schedule_id)
+        assert await h.worker([chat.agent]).run_once() is True
+        theirs = await h.runs.get(fired.run_id)
+        assert theirs is not None and theirs.on_behalf_of == "bob" and theirs.output
+        stray = await h.runs.start(RunStart(
+            tenant_id=theirs.tenant_id, agent_id=theirs.agent_id, thread_id=THREAD,
+            on_behalf_of="ada", input="userless", metadata={},
+        ))  # fmt: skip
+        await h.runs.finish(stray.run_id, RunStatus.SUCCESS, output="Not ada's turn.")
+        asked = await chat.agent.run("what did my runs say?", user="ada", thread=THREAD)
         assert asked.status is RunStatus.SUCCESS, asked.error
-        assert json.dumps(str(first.output))[1:-1] in chat.sent(), chat.sent()
+        given = chat.sent()
+    assert "Not ada" not in given and "userless" not in given, given
+    assert str(theirs.output).splitlines()[0] not in given, given

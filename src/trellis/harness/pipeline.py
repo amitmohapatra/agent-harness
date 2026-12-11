@@ -111,7 +111,7 @@ from trellis.harness.features import run_without
 from trellis.harness.files import part
 from trellis.harness.frontend import Frontend
 from trellis.harness.history import SCHEDULE, Called, Said, Speaker, notification_in
-from trellis.harness.identity import Identity, queued_with
+from trellis.harness.identity import Identity, queued_with, turn_user
 from trellis.harness.journal import (
     Journal,
     Pending,
@@ -608,7 +608,7 @@ async def _last_turns_session(
             if (
                 turn is None
                 or not _a_sessions_turn(turn)
-                or turn.user_id != identity.user
+                or turn_user(turn) != identity.user  # a schedule's fire: its owner's
                 or turn.created_at >= asked
             ):
                 continue
@@ -662,7 +662,7 @@ async def _served_elsewhere(agent: Agent, identity: Identity, mine: str, asked: 
         if (
             turn is not None
             and _a_sessions_turn(turn)
-            and turn.user_id == identity.user
+            and turn_user(turn) == identity.user
             and served.created_at < turn.created_at < asked
         ):
             return True
