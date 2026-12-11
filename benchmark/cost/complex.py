@@ -209,6 +209,10 @@ class Expect:
     #: right too (its rubric's "or says it cannot see that conversation"), with memory off
     #: only: with memory on that chat is readable (:func:`turn_score`)
     other_chat: bool = False
+    #: where :attr:`other_chat` is right only while the subject is out of reach: a pattern
+    #: (any case) that some request of the turn's run holds once it is in reach — then the
+    #: answer itself is required (:func:`turn_score`)
+    reached: str = ""
     #: the turn asks about another chat, which only the memory service gives: in a run with
     #: memory off it is scored as :attr:`other_chat` says (the owner's rule: a right answer,
     #: from the run history or the tools, passes; "I cannot see that chat" passes; a made-up
@@ -3943,6 +3947,16 @@ def _texts(message: dict[str, Any]) -> str:
     return text
 
 
+def _sent(pattern: str, requests: Sequence[dict[str, Any]]) -> bool:
+    """Whether some message of ``requests`` holds ``pattern`` (any case, emphasis aside)."""
+    found = re.compile(pattern, re.IGNORECASE)
+    return any(
+        found.search(_EMPHASIS.sub("", _texts(m)))
+        for q in requests
+        for m in q.get("messages") or []
+    )
+
+
 def _role(message: dict[str, Any]) -> str:
     return str(message.get("role") or "")
 
@@ -4716,6 +4730,8 @@ def turn_score(
         expect = replace(turn.expect, other_chat=False)
     else:
         expect = replace(turn.expect, other_chat=turn.expect.other_chat or turn.expect.needs_memory)
+    if expect.other_chat and expect.reached and _sent(expect.reached, requests):
+        expect = replace(expect, other_chat=False)  # it was sent: "I cannot see it" is no answer
     scored = score(
         expect, row["answer"], records, turn.text, context,
         ran=ran, searched=bool(used & WEB_SEARCH),

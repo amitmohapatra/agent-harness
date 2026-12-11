@@ -505,6 +505,13 @@ the hooks and governance see. What changes: every wrapper after the harness's mi
 sees the harness's tools' calls too, and a graph tool's call is decided after those wrappers
 (as it already was in a graph without `middleware()`).
 
+### Changed: a long thread's first question is said out of reach only when it was
+
+`thread_recall`'s recall-03 last turn ("what was my first question?") accepts "I no longer
+have the start of this conversation" only where no request of its run held the first question
+(`Expect.reached`); where one did, the exact question is required. A wrong question quoted as
+the first fails either way.
+
 ### Changed: the benchmark scores a turn on another chat with memory off
 
 A turn that needs another chat's memory, run with memory off, is scored again (the owner's

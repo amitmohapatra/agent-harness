@@ -76,6 +76,38 @@ def test_the_start_no_longer_seen_passes_where_out_of_reach_and_only_there(answe
     assert scored(within, answer)["correct"] is False  # it is in reach: say it
 
 
+def turn_scored(turn: Any, answer: str, requests: list[dict[str, Any]]) -> Any:
+    """``answer`` to ``turn`` scored as a run's turn is (:func:`complex.turn_score`), its run's
+    requests ``requests``."""
+    row = {
+        "answer": answer,
+        "native": [],
+        "calls": [],
+        "scored_with": {"coding": False, "files_read": False},
+    }
+    return cx.turn_score(turn, row, [], "", requests, kind="react", kept={}, history="thread")[
+        "correct"
+    ]
+
+
+def test_the_start_said_out_of_reach_passes_only_where_no_request_of_the_run_held_it() -> None:
+    """recall-03's last turn: where every request of its run left the first question out, the
+    exact question or "I no longer have the start" passes and a wrong question quoted as the
+    first fails; where a request held it, only the exact question passes."""
+    turns = case("recall-03").turns
+    long, first, wrong = turns[-1], turns[0].text, turns[1].text
+    left_out = [
+        {"messages": [{"role": "user", "content": wrong}, {"role": "user", "content": long.text}]}
+    ]
+    held = [{"messages": [{"role": "user", "content": first}, *left_out[0]["messages"]]}]
+    for requests in (left_out, held):
+        assert turn_scored(long, recall.quoted(first), requests) is True
+        assert turn_scored(long, recall.quoted(wrong), requests) is False
+    for answer in NO_LONGER_SEEN:
+        assert turn_scored(long, answer, left_out) is True
+        assert turn_scored(long, answer, held) is False  # it was sent: say it
+
+
 def test_the_previous_chat_is_right_from_the_run_history_or_not_seen_never_made_up() -> None:
     turn = case("recall-06").turns[2]
     second = case("recall-06").turns[1].text
