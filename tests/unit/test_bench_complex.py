@@ -4571,6 +4571,25 @@ def test_a_gold_call_named_as_claude_code_names_it_reaches_kimi_as_kimi_takes_it
     ]
 
 
+def test_a_gold_write_to_a_relative_path_reaches_kimi_resolved_against_its_folder() -> None:
+    """Kimi Code 2.8.1's ``Write`` refuses a relative path outside its folder ("not an absolute
+    path"): a gold call's relative path is resolved against the working directory Kimi's own
+    system prompt names (hitl-cli-approve's ``../handoff/note.txt``)."""
+    from tests.support.chat_model import ScriptedChatModel
+    from tests.support.kimi import answered_by
+
+    chat = ScriptedChatModel(
+        turns=[[("Write", {"file_path": "../handoff/note.txt", "content": "ready"})]]
+    )
+    offered = [{"type": "function", "function": {"name": "Write", "parameters": {}}}]
+    system = "Hello.\n\nThe current working directory is `/tmp/kr/cwd`. The dedicated tools skip"
+    body = {"messages": [{"role": "system", "content": system}, {"role": "user", "content": "go"}],
+            "tools": offered}  # fmt: skip
+    assert answered_by(chat)(body) == [
+        ("Write", {"path": "/tmp/kr/handoff/note.txt", "content": "ready"})
+    ]
+
+
 def test_after_a_denied_resume_kimis_scripted_model_still_sees_the_paused_call() -> None:
     """A call paused for a person keeps its result ("Waiting for a person's approval.") once the
     harness says the person denied it (``bridges.resumed.RESUMED_DENIED``): the keyed script then

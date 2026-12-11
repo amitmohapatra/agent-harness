@@ -432,7 +432,8 @@ def answered_by(chat: BaseChatModel) -> Callable[[dict[str, Any]], Turn]:
         tools = [t["function"]["name"] for t in offered]
         reply = chat.invoke(convert_to_messages(_ran(body["messages"])), tools=tools)
         if reply.tool_calls:
-            return [(c["name"], kimi_args(c["name"], c["args"])) for c in reply.tool_calls]
+            cwd = _cwd_of(body)
+            return [(c["name"], kimi_args(c["name"], c["args"], cwd)) for c in reply.tool_calls]
         return text_of(reply.content)
 
     return turn
@@ -440,16 +441,35 @@ def answered_by(chat: BaseChatModel) -> Callable[[dict[str, Any]], Turn]:
 
 #: The arguments of Kimi Code 2.8.1's own tools where a case's gold call names them as Claude
 #: Code does: ``Write`` takes ``path``, not ``file_path``; ``ExitPlanMode`` takes no ``plan``.
+#: (A relative ``Write`` path is resolved too: :func:`kimi_args`.)
 _KIMI_ARGS: Final[dict[str, Callable[[dict[str, Any]], dict[str, Any]]]] = {
     "Write": lambda a: {("path" if k == "file_path" else k): v for k, v in a.items()},
     "ExitPlanMode": lambda a: {k: v for k, v in a.items() if k != "plan"},
 }
 
 
-def kimi_args(name: str, args: dict[str, Any]) -> dict[str, Any]:
-    """``args`` of a call to ``name`` as Kimi Code's own tool takes them (:data:`_KIMI_ARGS`)."""
+def kimi_args(name: str, args: dict[str, Any], cwd: str | None = None) -> dict[str, Any]:
+    """``args`` of a call to ``name`` as Kimi Code's own tool takes them (:data:`_KIMI_ARGS`):
+    its ``Write`` refuses a relative path outside its folder ("not an absolute path"), so a
+    relative one is resolved against ``cwd``, the folder Kimi says it works in."""
     named = _KIMI_ARGS.get(name)
-    return named(args) if named is not None else args
+    out = named(args) if named is not None else args
+    path = out.get("path")
+    if name == "Write" and cwd and isinstance(path, str) and not os.path.isabs(path):
+        out = {**out, "path": os.path.normpath(os.path.join(cwd, path))}
+    return out
+
+
+#: Where Kimi Code's system prompt names the folder it works in.
+_CWD: Final = re.compile(r"The current working directory is `([^`]+)`")
+
+
+def _cwd_of(body: dict[str, Any]) -> str | None:
+    """The working directory Kimi's own system prompt names, if any."""
+    for m in body["messages"]:
+        if m.get("role") == "system" and (found := _CWD.search(text_of(m.get("content")))):
+            return found.group(1)
+    return None
 
 
 #: The harness's words to a model whose call it stopped repeating (``bridge.STALLED``).
