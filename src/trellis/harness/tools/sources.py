@@ -10,7 +10,8 @@ function says what it does (``side_effects``; one that does not asks a person at
 and an OpenAPI operation is judged by its method;
 the tool catalog may override either (``trellis.harness.governance``). Each takes a
 ``call_timeout``: the most one call may take (an OpenAPI operation and an A2A exchange have one
-by default, the same: :data:`~trellis.harness.tools.base.REMOTE_TIMEOUT_SECONDS`).
+by default, the same: :data:`~trellis.harness.tools.base.REMOTE_TIMEOUT_SECONDS`; a function
+:data:`~trellis.harness.tools.base.FUNCTION_TIMEOUT_SECONDS`; ``None`` is no limit).
 """
 
 from __future__ import annotations
@@ -31,6 +32,7 @@ from trellis.contracts import ConfigurationError, ToolError, ToolSpec
 from trellis.harness.credentials import Target, headers_for
 from trellis.harness.runtime import current
 from trellis.harness.tools.base import (
+    FUNCTION_TIMEOUT_SECONDS,
     REMOTE_TIMEOUT_SECONDS,
     UNDECLARED,
     SideEffects,
@@ -75,7 +77,7 @@ class FunctionTool:
         description: str | None = None,
         side_effects: SideEffects | None = None,
         idempotent: bool = False,
-        timeout: float | None = None,
+        timeout: float | None = FUNCTION_TIMEOUT_SECONDS,
         response_format: ResponseFormat = "content",
         freshness: Literal["live", "static"] | None = None,
         max_age: float | None = None,
@@ -134,7 +136,7 @@ def tool(
     description: str | None = None,
     side_effects: SideEffects | None = None,
     idempotent: bool = False,
-    call_timeout: float | None = None,
+    call_timeout: float | None = FUNCTION_TIMEOUT_SECONDS,
     response_format: ResponseFormat = "content",
     freshness: Literal["live", "static"] | None = None,
     max_age: float | None = None,
@@ -147,7 +149,7 @@ def tool(
     description: str | None = None,
     side_effects: SideEffects | None = None,
     idempotent: bool = False,
-    call_timeout: float | None = None,
+    call_timeout: float | None = FUNCTION_TIMEOUT_SECONDS,
     response_format: ResponseFormat = "content",
     freshness: Literal["live", "static"] | None = None,
     max_age: float | None = None,
@@ -161,7 +163,7 @@ def tool(
     description: str | None = None,
     side_effects: SideEffects | None = None,
     idempotent: bool = False,
-    call_timeout: float | None = None,
+    call_timeout: float | None = FUNCTION_TIMEOUT_SECONDS,
     response_format: ResponseFormat = "content",
     freshness: Literal["live", "static"] | None = None,
     max_age: float | None = None,
@@ -183,7 +185,8 @@ def tool(
     when" included. ``idempotent``: a call repeated with the
     same idempotency key (``trellis.current().idempotency_key``) has its effect once, so it is
     retried like a read and run again after a crash. ``call_timeout``: the most one call may take,
-    in seconds (a sync function runs in a worker thread, which cannot be stopped: its result
+    in seconds (:data:`~trellis.harness.tools.base.FUNCTION_TIMEOUT_SECONDS` unless given;
+    ``None``: no limit; a sync function runs in a worker thread, which cannot be stopped: its result
     is dropped). A result that comes from outside the run (a person, another system) is an
     ``ask`` in the function: ``return await trellis.current().ask(question, expects=...)``.
     ``response_format="content_and_artifact"`` (LangChain's): the function returns ``(content,

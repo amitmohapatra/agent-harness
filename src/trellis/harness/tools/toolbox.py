@@ -46,7 +46,7 @@ from trellis.harness.clients.bifrost import Gateway, code_mode_tools
 from trellis.harness.fresh import Fresh
 from trellis.harness.governance import Governance
 from trellis.harness.governance.catalog import RISKS, Rule
-from trellis.harness.tools.base import Source, Tool, data_of
+from trellis.harness.tools.base import REMOTE_TIMEOUT_SECONDS, Source, Tool, data_of
 from trellis.harness.tools.links import chained, links
 from trellis.harness.tools.lint import lint
 from trellis.harness.tools.mcp import MCPSource, side_effects_of
@@ -276,6 +276,7 @@ def _mcp(
                 **data_of(d.annotations, strict=False),
             ),
             functools.partial(gateway.execute, d.name, clients=(d.client,)),
+            timeout=REMOTE_TIMEOUT_SECONDS,  # the gateway's server, as an mcp() one
             feature="mcp",
         )
         for d in listing.defs

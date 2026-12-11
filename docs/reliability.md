@@ -51,11 +51,12 @@ tools = [transfer, openapi(spec_url, call_timeout=10), a2a(planner_url, call_tim
 
 | Source | Its own limit |
 |---|---|
-| `@tool(call_timeout=)` / `tool(fn, call_timeout=)` | none unless you give one |
+| `@tool(call_timeout=)` / `tool(fn, call_timeout=)`, a bare function | 600 s (`FUNCTION_TIMEOUT_SECONDS`) unless you give one; `call_timeout=None`: none |
 | `openapi(spec, call_timeout=)` | 120 s (`REMOTE_TIMEOUT_SECONDS`, the one default of a remote tool); also the document's fetch |
 | `a2a(url, call_timeout=)` | 120 s (`REMOTE_TIMEOUT_SECONDS` too; `RemoteAgent` the same), the whole exchange |
 | `sandbox(call_timeout=)` | 120 s (`REMOTE_TIMEOUT_SECONDS` too): a command past it is killed, with what it started ([sandbox.md](sandbox.md)) |
-| an MCP tool (Bifrost) | none of its own: the request waits what is left of the run's time (else the Bifrost SDK's 60 s) |
+| an MCP tool (Bifrost) | 120 s (`REMOTE_TIMEOUT_SECONDS` too), the whole call; its request also waits at most what is left of the run's time (else the Bifrost SDK's 60 s) |
+| `mcp(target, call_timeout=)` | 120 s (`REMOTE_TIMEOUT_SECONDS` too); `call_timeout=None`: none (the MCP SDK sets no limit on a call of its own) |
 | `governed(fn, gov, timeout=)` (Way 2) | none unless you give one |
 
 **Automatic.** The limit that applies is the tightest of the tool's own, what is left of the

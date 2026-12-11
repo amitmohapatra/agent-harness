@@ -103,8 +103,12 @@ JSON_TYPES: Final[dict[str, tuple[type, ...]]] = {
 READ_RETRIES: Final = 2
 RETRY_BACKOFF_SECONDS: Final = 0.5
 #: How long one call of a remote tool may take unless its ``call_timeout=`` says: an OpenAPI
-#: operation (and the fetch of its document) and an A2A exchange alike.
+#: operation (and the fetch of its document), an A2A exchange and an MCP tool's call (``mcp()``'s
+#: and the gateway's) alike.
 REMOTE_TIMEOUT_SECONDS: Final = 120.0
+#: How long one call of a function tool (``tool(fn)``, a bare function) may take unless its
+#: ``call_timeout=`` says (``None``: no limit).
+FUNCTION_TIMEOUT_SECONDS: Final = 600.0
 #: The outcomes of a call that failed (a streak of them stops ``ReAct``; an eval's coverage
 #: does not count them).
 FAILED: Final = frozenset({ToolStatus.ERROR, ToolStatus.TIMEOUT})

@@ -5,6 +5,14 @@ tested with are in [docs/versioning.md](docs/versioning.md).
 
 ## 0.7.0 — any provider: one route strategy, an auth strategy, a model's profile (unreleased)
 
+### Changed: a tool call that gives no time limit has one
+
+A function tool (`tool(fn)`, `@tool`, a bare function) that gave no `call_timeout=` could run
+for the whole run, and the gateway's MCP tools had no limit of their own. A function's call now
+takes at most 600 seconds (`tools.base.FUNCTION_TIMEOUT_SECONDS`) and a gateway MCP tool's 120
+(`REMOTE_TIMEOUT_SECONDS`, as `mcp()`'s already did); past it the call times out as any other
+does and the run goes on. A limit given is kept; `call_timeout=None` is no limit, as before.
+
 ### Fixed: a small window no longer loses a long chat's earlier questions
 
 With memory off and a small window (`ReAct` with 6,000 tokens), a later turn was given only
