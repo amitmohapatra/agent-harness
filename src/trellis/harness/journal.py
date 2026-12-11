@@ -489,7 +489,7 @@ class Journal(BaseModel):
     #: starts: ``pipeline._earlier_results``) and, once the run ends, its own too
     #: (``pipeline._history_kept``) — what a turn keeps past its end, so the conversation's
     #: next turn reads them on any server. A text is read when a reader reads it
-    #: (``tools.query.load``), never as a turn starts
+    #: (``tools.query.load``), and as a Kimi Code turn starts (``acp.Attempt._turn``)
     result_refs: dict[str, ResultRef] = Field(default_factory=dict)
     #: the files the run kept for its user (``Runtime.save_file``): name, size, media type and
     #: what made each — their bytes are in the file store

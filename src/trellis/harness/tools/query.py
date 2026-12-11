@@ -637,8 +637,9 @@ async def load(runtime: Any, path: str | None = None) -> None:
     turns handed on (``Journal.result_refs``) that it does not hold (:func:`saved`) — read from
     the run store into ``Runtime.earlier_results``, where every reader finds them: the one at
     ``path`` (``read_file``'s), or (``None``) every one (a query, whose tables they all are;
-    the run's sandbox, which holds them all as files). Read when a reader reads them, never as
-    a turn starts: the session design's rule that files sit outside the conversation. Each is
+    the run's sandbox, which holds them all as files). Read when a reader reads them: the one
+    exception is a Kimi Code turn, which reads them all as it starts (``acp.Attempt._turn``),
+    as its own ``Read`` asks nothing before it opens a told path. Each is
     read from its artifact only while the run that kept it is a turn of this conversation
     (``conversation.of_this``: the same tenant, user and chat), as the run store keeps that
     run and its artifacts: one whose run is gone or another's, or whose artifact the store let
