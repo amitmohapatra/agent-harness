@@ -5,6 +5,16 @@ tested with are in [docs/versioning.md](docs/versioning.md).
 
 ## 0.7.0 — any provider: one route strategy, an auth strategy, a model's profile (unreleased)
 
+### Fixed: a follow-up's figure from an earlier step is not sent back as made up
+
+With memory off, a later turn is sent each earlier step's result in the list of earlier steps,
+quoted as JSON (`"units,ordering,holding\n5413.0,..."`). The answer check
+(`figures.unbacked`, `middleware.figures_checked`) read `\n5413.0` as an id and not as a
+figure, so a follow-up that cited 5,413 from that step was sent back as "in no tool result"
+(`advscen-02`/`advscen-03` turn 5, scripted, on ReAct and ReAct on Deep Agents). A JSON
+escape now separates the figure after it, as the character it stands for does. Nothing the
+model is sent changes.
+
 ### Fixed: a run's hooks see each of Kimi's own tools before it runs
 
 Kimi asks the harness only about the calls its configuration has an `ask` rule for, and the

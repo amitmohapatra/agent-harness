@@ -219,3 +219,27 @@ def test_a_flagged_figure_restated_at_the_places_the_answer_shows_is_the_same() 
 def test_an_html_tags_digits_are_no_figures_of_an_answer() -> None:
     styled = '<td style="width:120px;background:#fde">£980.15</td>'
     assert unbacked(styled, "980.15") == []
+
+
+#: A later turn's list of earlier steps (``chats``) quotes each result as JSON, its line breaks
+#: escaped: the figure after one ("\n5413.0") is the model's to read, as it reads the rest — as
+#: the follow-up of ``advscen-02`` was sent it, word for word.
+LISTED = (
+    'query_result(file_path="/large_tool_results/4c4990c7a9c77f536da0fbe0", sql="WITH top AS '
+    "(SELECT * FROM result ORDER BY units_q3 DESC, sku LIMIT 50)… ok, returned "
+    '"units,ordering,holding\\n3762.0,17348.57,24333.33"; query_result(…) ok, returned '
+    '"units,ordering,holding\\n5413.0,9988.57,26436.75"'
+)
+
+
+@pytest.mark.parametrize(
+    ("answer", "given"),
+    [
+        ("14 days orders 5,413 units against 3,762 at 7 days.", LISTED),
+        # a tab, a carriage return, a quote and a unicode escape before a figure, as JSON
+        # (``json.dumps``, ASCII only) writes them in a step's result or a message's blocks
+        ("It is 5,413 at £9,988.57 (26,436.75).", '"a\\t5413\\r\\n\\"9988.57\\" \\u00a326436.75"'),
+    ],
+)
+def test_a_figure_after_an_escape_of_a_json_text_is_held(answer: str, given: str) -> None:
+    assert unbacked(answer, given) == []

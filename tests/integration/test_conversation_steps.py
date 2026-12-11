@@ -38,7 +38,7 @@ from tests.support.planned import PlannedChat, PlannedChatModel, PlannedModel
 from tests.support.runlog import LoggedRuns
 from trellis import Harness, ReAct, Settings, middleware, tool
 from trellis.contracts import RunStatus
-from trellis.harness import chats, conversation, frontend, snapshots
+from trellis.harness import chats, conversation, figures, frontend, snapshots
 from trellis.harness.adapters.base import TOOLS_ATTRIBUTE
 from trellis.harness.automatic import JournalBackend
 
@@ -641,3 +641,45 @@ async def test_a_failed_turn_larger_than_the_replay_leaves_the_turns_before_it_r
     assert "Freight for order 7 to Lyon is 412 EUR." in sent, sent[:2000]
     listed = _listed(kind, model)
     assert '"Audit this document: lorem ipsum' in listed and chats.ENDINGS[ending] in listed, listed
+
+
+#: What ``plan_costs`` returns: a short CSV, quoted whole in a later turn's list, its line break
+#: escaped there ("\n5413.0"): the figure a follow-up's answer gives (``advscen-02`` turn 5).
+COSTS: Final = "units,ordering,holding\n5413.0,9988.57,26436.75"
+RISKS: Final = "14 days orders 5,413 units, so more cash sits in stock (holding £26,436.75)."
+
+
+@tool(side_effects="read")
+def plan_costs(review_days: int) -> str:
+    """The quarter's units, ordering and holding cost of a review period (review_days: 14)."""
+    return COSTS
+
+
+@pytest.mark.parametrize("kind", [*KINDS, "create_agent", "react_elsewhere"])
+async def test_a_follow_up_answer_from_a_figure_the_list_quoted_is_backed_and_sent_once(
+    harness: Harness, kind: str
+) -> None:
+    """A follow-up ("what are the risks?") answered from a figure an earlier turn's call
+    returned, which the later request holds in the list's step, quoted as JSON
+    (``"...holding\\n5413.0,..."``): the figure is one the model was sent (``figures.unbacked``
+    reads past the escape), so the answer is the run's as the model first gave it — not sent
+    back to be computed again (``middleware.figures_checked``, on ReAct and a graph with the
+    middleware), as it was on every such arm (``advscen-02``/``advscen-03`` turn 5, scripted)."""
+    first = [("plan_costs", {"review_days": 14})]
+    if kind == "react_elsewhere":  # another process on the same run store: the event log's
+        store = LoggedRuns()
+        async with Harness(config=Settings(), runs=store) as one:
+            agent = await _agent(one, kind, _model(kind, turns=[first, "14 days."]), [plan_costs])
+            await _ran(agent, "Which review period is cheapest?")
+        async with Harness(config=Settings(), runs=store) as two:
+            model = _model(kind, turns=[RISKS, "sent back"])
+            agent = await _agent(two, kind, model, [plan_costs])
+            done = await _ran(agent, "What are the risks?")
+    else:
+        model = _model(kind, turns=[first, "14 days.", RISKS, "sent back"])
+        agent = await _agent(harness, kind, model, [plan_costs])
+        await _ran(agent, "Which review period is cheapest?")
+        done = await _ran(agent, "What are the risks?")
+    assert "5413.0" in _listed(kind, model)
+    assert figures.unbacked(RISKS, "\n".join(_sent(kind, model))) == []
+    assert done.answer == RISKS
