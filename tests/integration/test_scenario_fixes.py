@@ -410,7 +410,7 @@ async def test_scn4_only_the_turns_memory_lacks_are_added_after_its_window(
 ) -> None:
     """Memory holds the first turn and not the second (its write still on its way): the third
     turn's window is memory's first turn, then the second from the run store — in the order
-    said, each once — and only the second is read from the run store."""
+    said, each once — neither read back: the process that ended them holds them."""
     kept.set()
     async with Harness(config=Settings(), memory=_holding(FakeMemoryService(), kept)) as h:
         agent, model = _react(h, ["Noted.", "Fine.", "4242 and 9191."], "scn4c")
@@ -421,8 +421,8 @@ async def test_scn4_only_the_turns_memory_lacks_are_added_after_its_window(
         monkeypatch.setattr(h.runs, "get", read)
         await agent.run("Which codes?", user="ada", thread="t1")
         turns_read = [call.args[0] for call in read.call_args_list]
-        # one run read for the turn memory lacks, none for the one it holds
-        assert turns_read.count(lacking.run_id) == 1 and held.run_id not in turns_read
+        # neither turn read back: this process ended both, and holds them as it wrote them
+        assert lacking.run_id not in turns_read and held.run_id not in turns_read
         said = [m["content"] for m in model.requests[-1]["messages"][1:]]
         kept.set()
         assert [text for text in said if isinstance(text, str)][:4] == [

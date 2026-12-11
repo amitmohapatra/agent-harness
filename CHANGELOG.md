@@ -5,6 +5,13 @@ tested with are in [docs/versioning.md](docs/versioning.md).
 
 ## 0.7.0 — any provider: one route strategy, an auth strategy, a model's profile (unreleased)
 
+### Fixed: a chat's turn a server ended is not read back by its next turn there
+
+A server read every earlier turn of a chat from the run store once, its own included: the
+turn it had just ended was read back as the next turn there started. The record the store
+answered the ending with is now kept as that turn (`conversation.ended_here`), so a server
+reads only the turns other servers ended.
+
 ### Fixed: an earlier turn nobody answered costs no read of its decisions
 
 With memory off, a turn on another server reads each earlier turn's steps from its event log,

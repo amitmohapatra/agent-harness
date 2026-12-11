@@ -570,18 +570,25 @@ async def _turn(agent: Agent, run_id: str, tenant: str) -> Turn | None:
         record = await agent.harness.runs.get(run_id, tenant=tenant)
         if record is None:
             return None
-        turn = agent.earlier_turns[record.run_id] = Turn(
-            run_id=record.run_id,
-            created_at=record.created_at,
-            status=record.status,
-            user=turn_user(record),  # a schedule's fire: its owner's turn
-            child=not a_turn(record),
-            input=record.input,
-            output=record.output,
-            steered_into=record.metadata.get(STEERED_INTO),
-            answered=record.last_resolution is not None,
-            checkpoint=record.checkpoint,
-        )
+        turn = ended_here(agent, record)
+    return turn
+
+
+def ended_here(agent: Agent, record: RunRecord) -> Turn:
+    """The ended run ``record`` as an earlier turn, kept for the agent's later turns
+    (``Agent.earlier_turns``): read from the store, or as this process just ended it."""
+    turn = agent.earlier_turns[record.run_id] = Turn(
+        run_id=record.run_id,
+        created_at=record.created_at,
+        status=record.status,
+        user=turn_user(record),  # a schedule's fire: its owner's turn
+        child=not a_turn(record),
+        input=record.input,
+        output=record.output,
+        steered_into=record.metadata.get(STEERED_INTO),
+        answered=record.last_resolution is not None,
+        checkpoint=record.checkpoint,
+    )
     return turn
 
 

@@ -188,9 +188,9 @@ async def test_a_turn_of_a_100_turn_chat_reads_the_run_store_a_bounded_number_of
 ) -> None:
     """A turn of a 100-turn chat lists each ending a page of 50 at a time (two pages of
     answered turns, one each of cut-short and cancelled ones: 4) and reads only the runs this
-    agent has not read before (the previous turn's: 1). In a new process, every run of the
-    chat once; and where the budget holds part of the chat, the listing stops once it is
-    spent: the older runs are never read."""
+    agent has neither read before nor ended itself (none: it ended every one). In a new
+    process, every run of the chat once; and where the budget holds part of the chat, the
+    listing stops once it is spent: the older runs are never read."""
     runs = Counted()
     seen: list[list[Said]] = []
     async with Harness(config=Settings(), runs=runs) as h:
@@ -200,7 +200,7 @@ async def test_a_turn_of_a_100_turn_chat_reads_the_run_store_a_bounded_number_of
         await agent.run("and now?", user="ada", thread=THREAD)
         assert len(seen[-1]) == 200
         assert runs.pages == 4
-        assert [r for r in runs.gets if r in earlier] == earlier[-1:]
+        assert [r for r in runs.gets if r in earlier] == []
     async with Harness(config=Settings(), runs=runs) as h:  # another process: nothing read yet
         agent = h.wrap(_echo(seen), id="fn-hundred")
         runs.reset()
@@ -218,6 +218,10 @@ async def test_a_turn_of_a_100_turn_chat_reads_the_run_store_a_bounded_number_of
         assert len([r for r in runs.gets if r in earlier]) < 15  # the older ones never read
 
 
+#: what a listing is of: a run's children, a conversation's line, a thread's runs
+LISTED_BY = ("parent_run_id", "concurrency_key", "thread_id", "top_level")
+
+
 class Asked(LoggedRuns):
     """A run store with an event log, as agent-runs keeps one, that counts every request a
     turn makes of it by what is asked: what ``tests/live/test_live_chat_order.py`` bounds."""
@@ -225,7 +229,8 @@ class Asked(LoggedRuns):
     def __init__(self) -> None:
         super().__init__()
         self.asked: list[str] = []
-        names = ("start", "claim", "heartbeat", "release", "pause", "resume", "finish", "get")
+        self.got: list[str] = []  # the runs read, by id
+        names = ("start", "claim", "heartbeat", "release", "pause", "resume", "finish")
         for name in (*names, "resolutions", "append_events"):
             setattr(self, name, self._counted(name, getattr(self, name)))
         for name in ("upload", "download", "put_payload", "get_payloads"):
@@ -241,8 +246,14 @@ class Asked(LoggedRuns):
 
     def iterate(self, **kwargs: Any) -> AsyncIterator[RunSummary]:
         status = kwargs.get("status")
-        self.asked.append(f"iterate {status.value if status else 'any'}")
+        by = ",".join(k for k in sorted(kwargs) if k in LISTED_BY and kwargs[k])
+        self.asked.append(f"iterate {status.value if status else 'any'} by {by}")
         return super().iterate(**kwargs)
+
+    async def get(self, run_id: str, *, tenant: str | None = None) -> Any:
+        self.asked.append("get")
+        self.got.append(run_id)
+        return await super().get(run_id, tenant=tenant)
 
     def stream_events(self, run_id: str, **kwargs: Any) -> AsyncIterator[Any]:
         self.asked.append("stream_events")
@@ -254,8 +265,9 @@ async def test_a_chats_turn_asks_the_run_store_the_same_few_requests_however_lon
     event log: what one server ran the other reads) asks the run store the same requests at its
     5th message as at its 20th, and none of them for what was not there: a run that keeps
     nothing but what it did saves no journal for it, nor does the next turn read one (its
-    record's name is in the checkpoint its ending sends: ``Journal.trail``), and the decisions
-    of an earlier turn nobody answered are not asked for (``chats.steps_of``)."""
+    record's name is in the checkpoint its ending sends: ``Journal.trail``), the decisions of
+    an earlier turn nobody answered are not asked for (``chats.steps_of``), and a turn a
+    server ended itself is not read back (``conversation.ended_here``)."""
     runs = Asked()
     asked: dict[int, list[str]] = {}
     async with (
@@ -263,11 +275,17 @@ async def test_a_chats_turn_asks_the_run_store_the_same_few_requests_however_lon
         Harness(config=Settings(), runs=runs) as two,
     ):
         servers = [h.wrap(_echo([]), id="fn-asked") for h in (one, two)]
+        turns: list[str] = []
         for n in range(20):
-            runs.asked = []
+            runs.asked, runs.got = [], []
             done = await servers[n % 2].run(f"m{n}", user="ada", thread=THREAD)
             assert done.status is RunStatus.SUCCESS, done.error
             asked[n + 1] = sorted(runs.asked)
+            turns.append(done.run_id)
+    # of the earlier turns, only the one the other server ended is read (by the harness, and by
+    # this store's event log for its stream): not the one this server ended itself, which it
+    # holds as it wrote it
+    assert {r for r in runs.got if r in turns[:-1]} == set(turns[-2:-1]), runs.got
     assert asked[5] == asked[20], (asked[5], asked[20])
     assert "stream_events" in asked[20]  # the other server's turn: its steps read from its log
     for needless in ("artifacts.put_payload", "artifacts.get_payloads", "resolutions"):

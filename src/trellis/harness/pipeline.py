@@ -2088,14 +2088,19 @@ async def _recorded(
     and agent-runs answers a repeat with the stored record; a store that refuses the repeat
     instead (``ConflictError``) is read, and when the run already is what was written, it was
     written — the run is not failed, queued again or executed again because an answer got
-    lost on the way. A lost lease (``LeaseLostError``, not a conflict) is never read away."""
+    lost on the way. A lost lease (``LeaseLostError``, not a conflict) is never read away. An
+    ending is kept as the agent's later turns read it (``conversation.ended_here``), not read
+    back."""
     try:
-        await write()
+        written = await write()
     except ConflictError:
         record = await agent.harness.runs.get(run_id, tenant=tenant)
         if record is None or not holds(record):
             raise
         log.info("run %s was already recorded as %s", run_id, record.status.value)
+        return
+    if written.status.final and written.thread_id != run_id and a_turn(written):  # a chat's turn
+        conversation.ended_here(agent, written)
 
 
 def _transcript(
