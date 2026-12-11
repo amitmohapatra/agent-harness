@@ -1973,13 +1973,15 @@ async def _history_kept(
     (:func:`_handed_on`). A sub-agent's run has no history of its own; nothing for any
     other. Every top-level run keeps what it did, as ``ending`` says it stopped and what it
     spent (``trail.py``): an artifact its kept checkpoint names (:attr:`Journal.trail`), the
-    kept journal of a rewindable agent redacted as that record is."""
+    kept journal of a rewindable agent redacted as that record is — not a child run at work
+    apart from its parent (``identity.parent_run``: a background task's, whose ``parent`` is
+    not in this process), whose parent keeps its own."""
     if parent is not None or journal is None:
         return {}
     if identity.conversation != identity.run_id:
         journal.result_refs = await _handed(agent, identity, worker_id, journal, tools)
     record = None
-    if ending is not None:
+    if ending is not None and identity.parent_run is None:
         record = await trail.kept(
             agent.harness.runs.artifacts,
             identity.run_id,

@@ -643,9 +643,6 @@ async def test_an_update_sends_the_task_new_instructions_as_its_update_strategy_
             reports_the_task,
             with_task("update_async_task", message="shorter, please"),
             says_what_the_tool_said,
-            # the follow-up can end while the turn still works: its notification is then
-            # told in the turn (a model call more), not in a turn of the chat's own
-            "Noted.",
         ]
     )
     wrapped = harness.wrap(writer, id="writer")

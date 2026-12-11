@@ -80,7 +80,9 @@ first and the rest counted (`steps_dropped`). A store that does not take it is a
 `list_runs` reads it where the store keeps no event log. A rewindable agent's kept journal
 now holds its calls' arguments and results redacted the same way. A run `agent.cancel`
 stopped that the store ends itself, before its process does, keeps none (a cancel takes no
-checkpoint).
+checkpoint). Nor does a background task's run, a child of the turn that started it, as a
+sub-agent's call does not: the two writes it added to the task's end let the task's outcome
+reach the turn after its final answer, one model call more.
 
 ### Fixed: a released shared workspace is a lost sandbox, never a host path
 
