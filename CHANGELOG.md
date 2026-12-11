@@ -189,6 +189,13 @@ The retired variable was silently not read, so a deployment that still set it to
 sandbox ran with `TRELLIS_HOST_EXECUTION=allow`. It now fails closed: `Settings.from_env()`
 raises a `ConfigurationError` naming `TRELLIS_HOST_EXECUTION=deny` (an empty value is unset).
 
+### Fixed: a chat's list of earlier turns says when older ones are left out
+
+With memory off, a turn whose replay held only a long chat's latest turns was told "its latest
+turns" alone, and answered "what was my first question?" with the oldest it could see. The list
+now says plainly that earlier turns of the chat are not shown (`chats.NOT_SHOWN`). No old
+question is added and nothing more is read from the run store.
+
 ### Changed: a tool call that gives no time limit has one
 
 A function tool (`tool(fn)`, `@tool`, a bare function) that gave no `call_timeout=` could run

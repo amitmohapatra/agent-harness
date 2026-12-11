@@ -405,7 +405,9 @@ Every run of a conversation, on every adapter, memory on or off, is told under
   (the user's runs in any chat), that they are read only through that tool;
 * on a **later message with memory off**, each earlier turn the replay holds, the newest back
   while they fit the context's part memory has with memory on (its latest, where older ones
-  are past either): its question,
+  are past either, saying plainly that earlier turns of the chat are not shown:
+  `chats.NOT_SHOWN`; no tool is named for them, as `list_runs` lists the newest runs of every
+  chat, never back to a chat's oldest): its question,
   when it was asked, and its tool calls with how each ended — from the run's journal where it
   ran in this process, else from its event log in agent-runs. A step is the call made, with
   the arguments given, how it ended and the start of what it returned (its JSON, up to 160
