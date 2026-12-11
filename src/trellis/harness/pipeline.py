@@ -127,7 +127,7 @@ from trellis.harness.runs import ERROR_SAID
 from trellis.harness.runtime import STALLED, Runtime, _call, _current, interrupt_id
 from trellis.harness.schedules import Fired
 from trellis.harness.telemetry import RunTrace, agent_span, concluded, decided, metrics, output
-from trellis.harness.tools import bridge, results, stored
+from trellis.harness.tools import bridge, query, results, stored
 from trellis.harness.tools.base import SOURCES
 from trellis.harness.tools.convert import text_of
 from trellis.harness.tools.results import merged as merged_state
@@ -382,6 +382,7 @@ async def _left_the_line(
     assert found is not None
     if reason is not None and stopping.ended_elsewhere(found) is None:
         if await _settle_cancelled(agent, identity, events, None, spent={}, reason=reason):
+            await asyncio.to_thread(query.let_go, journal, record.run_id)
             await sandbox.ended(agent, journal.sandbox if journal else None, record.run_id)
         return Result(run_id=record.run_id, status=RunStatus.CANCELLED)
     outcome = RunOutcome.from_status(found.status)
@@ -1240,6 +1241,7 @@ async def _cancelled(
             agent, runtime, journal, RunStatus.CANCELLED, ended=ended, cut_off=True
         )
         if ended:
+            await asyncio.to_thread(query.let_go, journal, identity.run_id)
             await sandbox.ended(agent, journal.sandbox, identity.run_id, runtime.added)
         raise exc
     return stopped
@@ -1467,6 +1469,7 @@ async def _concluded(
         await _ended_with_children(
             agent, runtime, journal, result.status, ended=ended, error=result.error
         )
+        await asyncio.to_thread(query.let_go, journal, runtime.run_id)
         await sandbox.ended(agent, journal.sandbox, runtime.run_id, runtime.added)
     return result
 

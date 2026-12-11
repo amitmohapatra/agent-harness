@@ -5,6 +5,14 @@ tested with are in [docs/versioning.md](docs/versioning.md).
 
 ## 0.7.0 — any provider: one route strategy, an auth strategy, a model's profile (unreleased)
 
+### Fixed: a CLI's kept-result files no longer pile up in a folder you gave
+
+Claude Code and Kimi Code read a large result kept by the harness as a file in `.results/`
+of their `cwd`; in a folder you gave, those files were never removed. Each is a copy of what
+the run store keeps: a run now removes the ones it made as it ends, however it ends, and a
+later turn's read by the same path writes it again from the store. Nothing else there is
+touched (another run's file, your files, the folder).
+
 ### Changed: a conversation's own folder outlives the turns of a live conversation
 
 The reaper removed a CLI's conversation folder as soon as its latest run had ended, so a

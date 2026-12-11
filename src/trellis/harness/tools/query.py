@@ -419,11 +419,31 @@ def on_disk(path: str, text: str, runtime: Any = None) -> None:
     where = Path(folder) / path.removeprefix(KEPT_PREFIX)
     try:
         if where.is_file():
-            return  # named by its content: the same text
+            return  # named by its content: the same text (another run's, or made already)
         where.parent.mkdir(parents=True, exist_ok=True)
         where.write_text(text, encoding="utf-8", newline="")
     except OSError as exc:
         log.warning("the kept result %s could not be written at %s: %s", path, where, exc)
+        return
+    replay = getattr(runtime, "replay", None)
+    if replay is not None:  # the run's own copy, removed as it ends (:func:`let_go`)
+        replay.journal.results_made.append(str(where))
+
+
+def let_go(journal: Any, run_id: str) -> None:
+    """Remove the kept results' files the run made in its agent's folder (:func:`on_disk`) as
+    it ends, however it ends: each is a copy of what the run store keeps, which a later read by
+    the same path writes again (:func:`all_on_disk`). Nothing else in that folder is touched:
+    another run's file, the folder itself (an empty ``.results/`` stays). One not removed is
+    said in the log, never raised."""
+    if journal is None or not journal.results_made:
+        return
+    for name in journal.results_made:
+        try:
+            Path(name).unlink(missing_ok=True)
+        except OSError as exc:
+            log.warning("run %s: a kept result's file was not removed: %s", run_id, exc)
+    journal.results_made.clear()
 
 
 async def all_on_disk(runtime: Any) -> None:

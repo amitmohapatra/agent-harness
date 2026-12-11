@@ -250,7 +250,10 @@ sandbox too), and that file's path is the one the model is told
 (`tests/integration/test_cli_told_paths.py`). A result that cannot be written there is told by
 its own name. `read_file` and `query_result` take the file's path (an earlier turn's too) as the
 result's own name: the journal is still where the result is kept, and an earlier turn's file is
-written again before the CLI's own tools run on another worker. The harness's `read_file` is
+written again before the CLI's own tools run on another worker. The file is a copy of what the
+run store keeps, so the run removes those it made there as it ends, however it ends (a folder
+you gave too; another run's file there, your own files and the folder itself are left), and a
+later turn's read by the same path writes it again from the store. The harness's `read_file` is
 still the reader to page with, by measurement
 (`test_kimi.py::test_a_kept_result_is_a_file_in_the_workspace_and_pages_smaller_than_kimis_read`):
 Kimi's `Read` returns 100,000 characters at once by default — the whole

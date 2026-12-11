@@ -396,33 +396,36 @@ async def test_a_clis_conversation_folder_is_counted_in_a_disk_budget(tmp_path: 
 
 
 # ------------------------------------------- 6c: kept results' files in a CLI's own folder
-@pytest.mark.xfail(
-    strict=True,
-    reason="product decision: a kept result's file in a folder the developer gave "
-    "(<cwd>/.results/<content key>) is named by its content, so several runs, of any "
-    "conversation working there, may hold one file, and no record says which runs wrote it: "
-    "nothing proves its owners are gone. In the conversation's own folder (no cwd given) it "
-    "goes with the folder. Options: each run removes at its end the files it wrote that no "
-    "unfinished run of this process holds (a crash's are left); keep them under "
-    ".results/<run>/ (changes the told paths: tools.query.kept_path); a label per file "
-    "naming its runs, for the reaper",
-)
 @pytest.mark.usefixtures("writes_unasked")
 async def test_a_kept_results_file_in_a_given_folder_goes_once_its_runs_ended(
-    tmp_path: Path,
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
+    """C (6c): in a folder the developer gave, the kept result's file the run made there (a
+    copy of what the run store keeps) is removed as the run ends; nothing else there is
+    touched — the developer's files, another run's kept result."""
     from tests.integration.test_claude import options
     from tests.integration.test_cli_told_paths import stock_list
+    from trellis.harness.tools import query
 
     work = tmp_path / "given"
-    work.mkdir()
+    (work / KEPT_FOLDER).mkdir(parents=True)
+    (work / "notes.txt").write_text("mine")
+    (work / KEPT_FOLDER / "another-runs").write_text("theirs")
+    made: list[str] = []
+    writing = query.on_disk
+
+    def written(path: str, text: str, runtime: Any = None) -> None:
+        writing(path, text, runtime)
+        made.append(path)
+
+    monkeypatch.setattr(query, "on_disk", written)
     script = [{"tool": "stock_list", "args": {}}, {"text": "done"}]
     async with Harness(config=Settings(host_execution="allow")) as h:
         agent = arm(h.wrap(options(tmp_path, script, cwd=str(work)), id="kept"), [stock_list])
         assert (await agent.run("stock?", user="ada", thread="t1")).status is RunStatus.SUCCESS
-        assert _files_in(work / KEPT_FOLDER)  # the CLI was told the file there
-        reaped = await reap(LocalFolders(tmp_path / "runs"), h.runs, tenant="default")
-    assert reaped == [] and _files_in(work / KEPT_FOLDER) == []
+    assert made  # the CLI was told the file there
+    assert _files_in(work / KEPT_FOLDER) == ["another-runs"]
+    assert (work / "notes.txt").read_text() == "mine"
 
 
 def _files_in(folder: Path) -> list[str]:
