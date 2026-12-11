@@ -81,7 +81,9 @@ from trellis.contracts import (
     InterruptResolution,
     ToolCall,
     ToolOutcome,
+    ToolSpec,
 )
+from trellis.harness.bounded import LRU
 from trellis.harness.events import preview
 from trellis.runs import NotFoundError
 from trellis.runs.payloads import SEGMENTS, PayloadRef, adecode, aencode
@@ -234,6 +236,24 @@ def call_key(tool: str, args: Any) -> str:
     return content_key("call", tool, args)
 
 
+#: The digest of each spec recently read (:func:`spec_digest`), by the spec object: a listing's
+#: specs are hashed once, whatever number of its calls read them (a spec is frozen; one held
+#: here is alive, so its id names it).
+_DIGESTS: LRU[int, tuple[ToolSpec, str]] = LRU()
+
+
+def spec_digest(spec: ToolSpec) -> str:
+    """The shape of a tool a call ran, as one key: its input schema and side effects (and
+    whether it is idempotent) — the same for the same shape, another once its source changed
+    them; its name and description are not its shape."""
+    held = _DIGESTS.get(id(spec))
+    if held is not None and held[0] is spec:
+        return held[1]
+    digest = content_key("spec", spec.input_schema, spec.side_effects, spec.idempotent)
+    _DIGESTS[id(spec)] = (spec, digest)
+    return digest
+
+
 class Made(BaseModel):
     """A tool call as the model made it: its arguments, and its place among the run's tool
     calls, as a run from its input counts them (0: the first)."""
@@ -355,6 +375,10 @@ class Journal(BaseModel):
     #: <assignee>"`` when the approval was asked of someone): their later calls asked of the
     #: same are not asked about again in this run
     remembered: list[str] = Field(default_factory=list)
+    #: the shape of the tool (``bridge.spec_digest``) each of :attr:`remembered` was approved
+    #: for, by the same key: the approval covers that shape only (one with none: any but a
+    #: destructive tool's), and the person's answer about another replaces it
+    shapes: dict[str, str] = Field(default_factory=dict)
     #: the calls a framework's own approval gate approved (LangChain's
     #: ``HumanInTheLoopMiddleware``, Deep Agents' ``interrupt_on``, an OpenAI Agents
     #: ``needs_approval`` tool), by content: governance counts that approval, once each, and
@@ -814,11 +838,26 @@ class Replay:
                 self.journal.place = 0  # run again from its input
             self._made = self.journal.place
         at, self._made = self._made, self._made + 1
-        key = call_key(tool, args)
+        return self._paused_at(tool, args, at) or Made(tool=tool, args=args, at=at)
+
+    def paused_call(self, tool: str, args: dict[str, Any]) -> Made | None:
+        """The call an answered pause came from within that a call of ``tool`` made now, before
+        it is asked (:meth:`made`), makes again — in other words, perhaps; ``None``: none. Read
+        only: the call's place is taken when it is asked."""
+        at = self._made
+        if at is None:
+            at = self.journal.place if self._continues() else 0
+        return self._paused_at(tool, args, at)
+
+    def _paused_at(self, tool: str, args: dict[str, Any], at: int) -> Made | None:
+        """The call an answered pause came from within at place ``at`` that a call of ``tool``
+        with ``args`` makes again; ``None``: none, or the journal holds a record of this call
+        (it is itself)."""
         paused = next((m for m in self.journal.again if m.at == at and m.tool == tool), None)
-        if paused is None or self.occurrence(key) < len(self.journal.calls.get(key, ())):
-            return Made(tool=tool, args=args, at=at)
-        return paused
+        if paused is None:
+            return None
+        key = call_key(tool, args)
+        return None if self.occurrence(key) < len(self.journal.calls.get(key, ())) else paused
 
     def ended(self, made: Made) -> None:
         """``made`` ran to its end (it did not pause): the framework's own state holds it."""

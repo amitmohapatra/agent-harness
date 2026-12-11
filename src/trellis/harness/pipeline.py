@@ -80,6 +80,7 @@ from trellis.harness.adapters.langgraph import (
     FOREIGN,
     HITL,
     PLAN,
+    PauseNotHeld,
     carries,
     hitl_approved,
     hitl_calls,
@@ -1606,10 +1607,13 @@ async def _unheld(
     ):
         return None
     if pending.key in (FOREIGN, HITL):
-        return ConfigurationError(
+        return PauseNotHeld(
             f"the graph's checkpointer no longer holds the pause {pending.native_id} of thread "
-            f"{identity.thread}: resume it where it paused, or give every process a shared "
-            "checkpointer"
+            f"{identity.thread}: the framework's own pending approval or question was held in "
+            "memory by its checkpointer (an InMemorySaver keeps it in the process that paused "
+            "it), and only the checkpointer can answer it. Resume it in the process that "
+            "paused it, or make such pauses durable: give every process a shared durable "
+            "checkpointer (langgraph-checkpoint-postgres's AsyncPostgresSaver)"
         )
     log.info("run %s: its checkpointer lost the pause; answered from the journal", identity.run_id)
     journal.pending = pending.model_copy(update={"native_id": None})

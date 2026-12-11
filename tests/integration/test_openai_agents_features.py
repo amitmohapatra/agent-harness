@@ -958,7 +958,12 @@ async def test_nested_handoffs_reach_the_last_agent_whose_call_pauses_and_resume
         2,
     )
     await h.writes.drain()
-    assert recorded(memory_service) == [("send", "ok")]
+    # each handoff is a call of the run's, recorded as one (finding H4)
+    assert recorded(memory_service) == [
+        ("transfer_to_billing", "ok"),
+        ("transfer_to_refunds", "ok"),
+        ("send", "ok"),
+    ]
     asked = memory_service.named("context")[0].body["tools"]["available"]
     assert {"send", "transfer_to_billing", "transfer_to_refunds"} <= set(asked)
     assert written(memory_service)[-1] == ("ASSISTANT", "refund sent")
@@ -1052,8 +1057,12 @@ async def test_a_cancel_stops_a_call_under_way_in_the_agent_handed_off_to(
     await agent.cancel(events[0].run_id, reason="enough")
     await asyncio.wait_for(task, 10)
     assert events[-1].outcome is RunOutcome.CANCELLED and events[-1].data["reason"] == "enough"
-    [cut] = [e.data for e in events if e.type is RunEventType.TOOL_CALL_RESULT]
-    assert (cut["tool"], cut["status"]) == ("wait", bridge.CANCELLED)
+    said = [e.data for e in events if e.type is RunEventType.TOOL_CALL_RESULT]
+    # the handoff before it is a call on the stream too, which ended (finding H4)
+    assert [(e["tool"], e["status"]) for e in said] == [
+        ("transfer_to_clerk", "ok"),
+        ("wait", bridge.CANCELLED),
+    ]
 
 
 # --------------------------------------------------------------------------- agents as tools

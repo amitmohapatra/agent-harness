@@ -47,6 +47,7 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
+import dataclasses
 import logging
 import time
 import types
@@ -63,6 +64,7 @@ from trellis.contracts import (
     RunEventType,
     ToolCall,
     ToolError,
+    ToolNotFoundError,
     ToolOutcome,
     ToolSpec,
     ToolStatus,
@@ -70,13 +72,13 @@ from trellis.contracts import (
 )
 from trellis.harness import budget, snapshots
 from trellis.harness.asking import RunCancelled, answer_of
-from trellis.harness.bounded import SAID_ONCE, LRUSet
+from trellis.harness.bounded import LRU, SAID_ONCE, LRUSet
 from trellis.harness.clients.memory import Permissions, grants
 from trellis.harness.conversation import allowed, result_id
 from trellis.harness.events import DECISION, NOTICE, preview
 from trellis.harness.governance.decision import Decision, choices, reach
 from trellis.harness.hooks import Ask, Deny, denied, noted, read
-from trellis.harness.journal import OUTCOME, RECORD, Made, call_key, content_key
+from trellis.harness.journal import OUTCOME, RECORD, Made, call_key, content_key, spec_digest
 from trellis.harness.runtime import Paused, Runtime, current, reason_of
 from trellis.harness.telemetry import failed, metrics, shell_ended, tool_span
 from trellis.harness.telemetry import output as span_output
@@ -86,11 +88,13 @@ from trellis.harness.tools.base import (
     Tool,
     arguments_problem,
     execute,
+    failed_output,
     interrupted,
     may_pass,
     not_run,
     retries_of,
 )
+from trellis.harness.tools.convert import NO_TOOL
 
 log = logging.getLogger("trellis.run")
 #: The key of an observed call's metadata saying who of its framework's own made it (a Claude
@@ -215,6 +219,7 @@ async def call(
             f"{tool.name} is a trellis tool: it runs inside a Harness run (agent.run/stream)",
             source="tools",
         )
+    tool = as_listed(runtime, tool)
     made = runtime.replay.made(tool.name, args)  # the paused call made again runs as it was
     key = call_key(tool.name, made.args)
     step = next_number(runtime, step)
@@ -232,6 +237,40 @@ async def call(
         if not failed:
             runtime.failing = (key, 0)
     return outcome
+
+
+def as_listed(runtime: Runtime, tool: Tool) -> Tool:
+    """``tool`` as the run's toolbox lists it now (its spec there: its schema, its side
+    effects), which a framework holding the tool as it was listed when its graph was built
+    (``h.harness_tools()``, ``native_tools``) does not follow; its runner and how its framework
+    tries it stay. Only a source's tool changes so (an MCP server's, an OpenAPI app's, an A2A
+    agent's): a local one, another tool of the same name (another source, another server), and
+    one the toolbox does not hold (a framework's own, one given to the graph alone, one its
+    server lists no more: :func:`_gone`) are as they were given."""
+    spec = tool.spec
+    if spec.source == "local":
+        return tool
+    found = runtime.toolbox.get(tool.name)
+    if found is None:
+        return tool
+    held = found.spec
+    same = held is spec or (held.source, held.server) != (spec.source, spec.server)
+    return tool if same else dataclasses.replace(tool, spec=held)
+
+
+def _gone(runtime: Runtime, tool: Tool) -> str | None:
+    """Why a call of a source's tool is not run: the run lists its server (another of the
+    server's tools is in the run's toolbox) and the server lists the tool no more — one log
+    line with the run's id. ``None`` for any other (:func:`as_listed`)."""
+    server = tool.spec.server
+    if tool.feature is None or server is None or tool.spec.source == "local":
+        return None
+    if tool.name in runtime.toolbox or not runtime.uses(tool.feature):
+        return None
+    if not any(t.spec.server == server for t in runtime.toolbox.values()):
+        return None
+    log.info("run %s: %s: its server %s lists it no more", runtime.run_id, tool.name, server)
+    return NO_TOOL.format(name=tool.name)
 
 
 def hooked(outcome: ToolOutcome) -> bool:
@@ -271,6 +310,15 @@ def same(
     return outcome
 
 
+def _framework_call(spec: ToolSpec, args: dict[str, Any]) -> tuple[Runtime, str, ToolCall]:
+    """The run a framework's call is made in (it asks inside the run it works for), the
+    call's key, and the call."""
+    runtime = current()
+    assert runtime is not None
+    key = call_key(spec.name, args)
+    return runtime, key, ToolCall(tool=spec.name, args=args, task=runtime.task, idempotency_key=key)
+
+
 async def permitted(
     spec: ToolSpec,
     args: dict[str, Any],
@@ -293,11 +341,19 @@ async def permitted(
     framework can keep an approval of the call for its own session (Kimi Code's "Approve for
     this session", Claude Code's "don't ask again"), so the person picks as for a call the
     harness runs — once, for this conversation, always (with a memory service), deny — and one
-    allowed for the conversation is (:func:`remembered`)."""
-    runtime = current()
-    assert runtime is not None  # a framework asks inside the run it works for
-    key = call_key(spec.name, args)
-    call = ToolCall(tool=spec.name, args=args, task=runtime.task, idempotency_key=key)
+    allowed for the conversation is (:func:`remembered`). A call that makes again the one an
+    answered pause came from within (``Replay.paused_call``: a framework's own question its
+    model asks again after the resume, in other words perhaps) is that call, decided once: its
+    hooks decided it before it paused (its arguments as they decided), not asked again; its
+    decision said with the first — and let through in its framework's words, the call it maps
+    onto being the paused one (``Runtime.asking_within``). Past the run's budget a call is
+    refused as a harness call is (``BUDGET_EXCEEDED``, the model reading why), but the paused
+    one, which the person answered."""
+    runtime, key, call = _framework_call(spec, args)
+    paused = runtime.replay.paused_call(spec.name, args)
+    if paused is not None:
+        log.debug("run %s: %s is the paused call made again", runtime.run_id, spec.name)
+        runtime, key, call = _framework_call(spec, paused.args)
     with runtime.replay.calling(key, ident=call_id):
         replayed, output = runtime.replay.call(key)  # it ran for the run (:func:`observed`)
         if replayed:
@@ -308,18 +364,53 @@ async def permitted(
                 output=RAN_BEFORE.format(tool=spec.name, output=said),
                 cached=True,
             )
-        call, verdict = await _hooked(runtime, call, key)
+        # the run's budget, as for a harness call: not a paused call, which the person answered
+        over = None if paused is not None else _over_budget(runtime, spec)
+        if over is not None:
+            return _on_record(runtime, spec, call, over, key=key)
+        verdict = None
+        if paused is None:  # a paused call's hooks decided it before it paused
+            call, verdict = await _hooked(runtime, call, key)
         if isinstance(verdict, Deny):
-            return denied(call, verdict)
+            return _on_record(runtime, spec, call, denied(call, verdict), key=key)
         # a hook's question is asked as a hook's, whatever the framework can keep
         lasting = kept and verdict is None
-        decision, call, rejected = await _decided(runtime, spec, call, verdict, kept=lasting)
+        decision, call, rejected = await _decided(
+            runtime, spec, call, verdict, again=paused is not None, kept=lasting
+        )
     if rejected is not None:
-        return rejected
+        return _on_record(runtime, spec, call, rejected, key=key)
+    if paused is not None and call.args == paused.args:
+        call = call.model_copy(update={"args": args})  # as its framework makes it
     runtime.governed[call_key(spec.name, call.args)] = decision.action.value
     if framework is None or decision.asks or call.args != args:
         return call
     return await asked(spec, args, framework, call_id=call_id, kept=kept)
+
+
+async def hooked_only(
+    spec: ToolSpec, args: dict[str, Any], *, call_id: str | None = None
+) -> ToolCall | ToolOutcome:
+    """A call that changes only its run's own state (a graph's state tools: Deep Agents'
+    ``write_todos`` and its files in the graph's state), which governance's risk leaves to its
+    framework, decided by the run's ``before_tool`` hooks alone, as every call is: the call to
+    let through (its arguments a hook's ``Rewrite``), the outcome of one a hook denied, or —
+    a hook's ``Ask`` — asked of a person (rejected: its outcome); past the run's budget,
+    refused as a harness call is (``BUDGET_EXCEEDED``). Not run, journaled or recorded here; a
+    pause propagates."""
+    runtime, key, call = _framework_call(spec, args)
+    over = _over_budget(runtime, spec)  # the run's budget, as for a harness call
+    if over is not None:
+        return _on_record(runtime, spec, call, over, key=key)
+    with runtime.replay.calling(key, ident=call_id):
+        call, verdict = await _hooked(runtime, call, key)
+        if isinstance(verdict, Deny):
+            return _on_record(runtime, spec, call, denied(call, verdict), key=key)
+        if verdict is None:  # its framework's to run: said as decided, the run's state alone
+            runtime.events.custom(DECISION, tool=spec.name, decision="APPROVE", state=True)
+            return call
+        _, call, rejected = await _decided(runtime, spec, call, verdict)
+    return call if rejected is None else _on_record(runtime, spec, call, rejected, key=key)
 
 
 async def asked(
@@ -341,17 +432,14 @@ async def asked(
     unless the question is ``always`` a person's (a plan to approve). The person reads why in
     the framework's own words when it gives them (``said``: Claude Code's prompt), else
     :data:`FRAMEWORK_ASKS`. A pause propagates."""
-    runtime = current()
-    assert runtime is not None  # a framework asks inside the run it works for
-    key = call_key(spec.name, args)
-    call = ToolCall(tool=spec.name, args=args, task=runtime.task, idempotency_key=key)
+    runtime, key, call = _framework_call(spec, args)
     if not always and await _catalog_decides(runtime, spec, args):
         return call
     why = said or FRAMEWORK_ASKS.format(framework=framework)
     with runtime.replay.calling(key, again=True, ident=call_id):  # the call permitted
         decision, call, rejected = await _decided(runtime, spec, call, Ask(why), kept=kept)
     if rejected is not None:
-        return rejected
+        return _on_record(runtime, spec, call, rejected, key=key)
     runtime.governed[call_key(spec.name, call.args)] = decision.action.value
     return call
 
@@ -402,7 +490,7 @@ async def unasked(spec: ToolSpec, args: dict[str, Any]) -> bool:
     runtime = current()
     assert runtime is not None  # a framework asks inside the run it works for
     decision = await _checked(runtime, spec, args)
-    return await _allowed(runtime, decision, ours=True) is not None
+    return await _allowed(runtime, decision, spec, ours=True) is not None
 
 
 def remembered(runtime: Runtime, tool: str) -> bool:
@@ -441,7 +529,7 @@ async def asks_first(
         journal = runtime.replay.journal
         if (
             not decision.asks
-            or await _allowed(runtime, decision, ours=True) is not None
+            or await _allowed(runtime, decision, spec, ours=True) is not None
             or content_key("approved", spec.name, args) in journal.approved
             or runtime.replay.answered(content_key("approve", spec.name, args))
         ):
@@ -451,8 +539,9 @@ async def asks_first(
         runtime.replay.read_again()  # the call reads the hooks' decision when it runs
         if verdict is not None or hooked.args != args:
             return False
+        shaped = call.model_copy(update={SPEC_DIGEST: spec_digest(spec)})  # what is approved
         try:
-            await runtime.approve(call, decision, await _offered(runtime, decision))
+            await runtime.approve(shaped, decision, await _offered(runtime, decision))
         except Paused:
             return True
     raise AssertionError("an approval not answered yet pauses")  # pragma: no cover
@@ -469,7 +558,9 @@ async def observed(
 ) -> None:
     """A call its framework ran itself and reported once it ran — a provider's hosted tool (an
     OpenAI agent's file search, web search, code interpreter: run inside the model's step),
-    Claude Code's built-ins (after its ``PreToolUse`` decision, ``permitted``): on the run's
+    Claude Code's built-ins (after its ``PreToolUse`` decision, ``permitted``): one decided
+    before it ran (``permitted``: its ``before_tool`` hooks) has its ``after_tool`` hooks too,
+    whose outcome is the one kept here (the model read its framework's); then on the run's
     stream, counted, traced with its duration (``started``: ``time.time()`` when it began) and
     recorded in the memory service, as a harness call is. Nothing is run here. A call that
     ended well is journaled, as a harness call is — a tool the run used in every attempt after
@@ -480,12 +571,16 @@ async def observed(
     call = ToolCall(
         tool=spec.name, args=args, task=runtime.task, step=next_number(runtime), idempotency_key=ref
     )
+    key = call_key(spec.name, args)
+    # governance's word on it before it ran (``permitted``), its hooks' after it ran; a call
+    # nothing decided before it ran (a provider's hosted tool, inside the model's step) ran as
+    # its framework ran it, and no hook saw it begin
+    action = runtime.governed.pop(key, None)
+    if action is not None:
+        outcome = await _after_it_ran(runtime, call, outcome)
+    action = action or "run"
     outcome.latency_ms = round(max(0.0, time.time() - started) * 1000, 3)
     start_time = int(started * 1e9)
-    key = call_key(spec.name, args)
-    # governance's word on it before it ran (``permitted``); a call nothing decided before it
-    # ran (a provider's hosted tool, inside the model's step) ran as its framework ran it
-    action = runtime.governed.pop(key, "run")
     with tool_span(
         spec.name, ref, args, source=spec.source, action=action, start_time=start_time
     ) as span:
@@ -507,6 +602,33 @@ async def observed(
     _events(runtime, ref, call, outcome)
     metrics.tool_called(spec.name, outcome.status.value)
     await runtime.agent.record_tool(runtime, call, outcome)
+
+
+async def _after_it_ran(runtime: Runtime, call: ToolCall, outcome: ToolOutcome) -> ToolOutcome:
+    """The outcome of a call that ran outside :func:`call` (its framework ran it, or the
+    harness answered a reader) as the run's ``after_tool`` hooks leave it. One that raises
+    fails the call, as at a call the harness runs: kept as failed with the hook's error (the
+    ``on_error`` hooks told) — what a reader's model reads; a framework already has its own
+    call's result —, and the run goes on. A cancellation or a pause it raises propagates."""
+    hooks = runtime.agent.hooks
+    try:
+        return await hooks.done(call, outcome)
+    except Exception as exc:
+        if isinstance(exc, RunCancelled) or is_pause_signal(exc):
+            raise  # the run is cancelled, or pauses: not the call's failure
+        log.warning(
+            "run %s: an after_tool hook raised %s on %s, which ran: kept as failed",
+            runtime.run_id,
+            type(exc).__name__,
+            call.tool,
+        )
+        await hooks.failed("tool", exc)
+        update = {
+            "status": ToolStatus.ERROR,
+            "output": failed_output(call.tool, exc),
+            "error_class": type(exc).__name__,
+        }
+        return outcome.model_copy(update=update)
 
 
 async def _called(
@@ -539,7 +661,7 @@ async def _called(
     refused = None if again else _refused(runtime, tool, args, key, deciding)
     if refused is not None:
         _events(runtime, ref, tool_call, refused)
-        return refused
+        return _on_record(runtime, tool.spec, tool_call, refused, key=key)
     if runtime.replay.interrupted(key) and not (tool.spec.idempotent or tool.resumable):
         # its worker died while it ran: it is not run again blind (an idempotent tool is,
         # with the same key, below, and so is one that continues where it was)
@@ -549,7 +671,7 @@ async def _called(
     if isinstance(verdict, Deny):
         refused = denied(tool_call, verdict)
         _events(runtime, ref, tool_call, refused)
-        return refused
+        return _on_record(runtime, tool.spec, tool_call, refused, key=key)
     decision, tool_call, rejected = await _decided(
         runtime, tool.spec, tool_call, verdict, tool=tool, deciding=deciding, again=again
     )
@@ -557,7 +679,7 @@ async def _called(
     rejected = rejected or (None if again else _over_budget(runtime, tool))
     if rejected is not None:
         _events(runtime, ref, tool_call, rejected)
-        return rejected
+        return _on_record(runtime, tool.spec, tool_call, rejected, key=key)
     if not again:
         budget.count_tool_call(runtime)
         _started(runtime, ref, tool.name, tool_call.args)
@@ -671,7 +793,7 @@ async def _ended_or_owed(
         # record has (a call a graph's tool node ran knows no call id: the two differ)
         runtime.fetched[ref] = runtime.fetched[tool_call.idempotency_key or ref] = snapshots.now()
         _ended(runtime, ref, tool.name, status=outcome.status.value, output=outcome.output)
-        await _record(runtime, tool_call, outcome, decision, key=key)
+        await _record(runtime, tool_call, outcome, decision, key=key, spec=tool.spec)
 
     if owed is None or deferring is None or outcome.status is not ToolStatus.ERROR:
         await finish()
@@ -695,13 +817,13 @@ def _unsaved(tool: Tool) -> ToolOutcome:
     )
 
 
-def _over_budget(runtime: Runtime, tool: Tool) -> ToolOutcome | None:
-    """A call refused because the run's budget is spent (``budget.py``), as the model reads
-    it."""
-    spent = budget.reached(runtime)
+def _over_budget(runtime: Runtime, tool: Tool | ToolSpec) -> ToolOutcome | None:
+    """A call refused because the run's budget is spent (``budget.checked``), as the model
+    reads it — a harness tool's, or a framework's own its framework runs (:func:`permitted`,
+    :func:`hooked_only`): typed ``BUDGET_EXCEEDED``."""
+    spent = budget.checked(runtime)
     if spent is None:
         return None
-    budget.stopped(runtime, spent)
     return ToolOutcome(
         tool=tool.name,
         status=ToolStatus.ERROR,
@@ -789,7 +911,8 @@ def _refused(
 ) -> ToolOutcome | None:
     """Why a call is not run at all, as the model reads it: the run's budget is spent, the
     same call made :data:`MAX_REPEATS` times in a row, a tool the framework was built with of a
-    feature this run is without (:func:`_off`), or arguments that do not fit its schema
+    feature this run is without (:func:`_off`) or that its server lists no more
+    (:func:`_gone`), or arguments that do not fit its schema
     (nothing runs, nothing is journaled: the model corrects them)."""
     over = _over_budget(runtime, tool) or _repeated(runtime, tool, key, decision)
     if over is not None:
@@ -798,6 +921,14 @@ def _refused(
     if off is not None:
         return ToolOutcome(
             tool=tool.name, status=ToolStatus.ERROR, output=off, error_class="FeatureOff"
+        )
+    gone = _gone(runtime, tool)
+    if gone is not None:
+        return ToolOutcome(
+            tool=tool.name,
+            status=ToolStatus.ERROR,
+            output=gone,
+            error_class=ToolNotFoundError.__name__,
         )
     problem = arguments_problem(tool.spec.input_schema or {}, args)
     if problem is None:
@@ -823,6 +954,11 @@ def _off(runtime: Runtime, tool: Tool) -> str | None:
     return None
 
 
+#: What a journaled call names the shape of the tool it ran by (a field the contract's
+#: ``ToolCall`` allows beside its own): :func:`spec_digest`.
+SPEC_DIGEST: Final = "spec_digest"
+
+
 async def _record(
     runtime: Runtime,
     call: ToolCall,
@@ -830,22 +966,55 @@ async def _record(
     decision: Decision,
     *,
     key: str,
+    spec: ToolSpec,
 ) -> None:
     """A call that ran (and ended on the stream): journaled (or, failed, run again by a later
-    attempt), saved, counted and recorded."""
+    attempt), saved, counted and recorded — its step on the trajectory naming the shape of the
+    tool it ran (:func:`spec_digest`)."""
     if decision.risk != "read":  # what a framework read itself before it is read anew
         runtime.replay.wrote()
     if outcome.status in (ToolStatus.OK, ToolStatus.TIMEOUT):
         runtime.replay.record_call(key, journal_record(outcome), tool=call.tool, stepped=True)
     elif decision.risk != "read":
         runtime.replay.unstart(key)  # it failed: a later attempt runs it again
-    runtime.replay.record_step(call, outcome)
+    shaped = call.model_copy(update={SPEC_DIGEST: spec_digest(spec)})
+    runtime.replay.record_step(shaped, outcome)
     metrics.tool_called(call.tool, outcome.status.value)
     # queued before the save, so it is on its way while the save is: a worker killed right
     # after the call (which the journal then keeps from running again) leaves its record
     await runtime.agent.record_tool(runtime, call, outcome)
     # a call with side effects is saved at once: a crash after it does not repeat it
     await runtime.progress(now=not decision.runs)
+
+
+#: The key of a refused step's outcome on the trajectory saying it was refused, and why: the
+#: refusal's reason code (its ``error_class``: ``InvalidArguments``, ``Denied``,
+#: ``ApprovalRejected``, ``BUDGET_EXCEEDED``...; else its status).
+REFUSED: Final = "refused"
+
+
+def _on_record(
+    runtime: Runtime, spec: ToolSpec, call: ToolCall, outcome: ToolOutcome, *, key: str
+) -> ToolOutcome:
+    """A call the decision point refused (not run: its arguments, its tool gone or off, the
+    budget, a loop, a hook's denial, a person's or a schedule's rejection), on the run's record
+    as a call that ran is (:func:`_record`): one step of the trajectory naming its tool's shape,
+    its outcome saying why (:data:`REFUSED`) — once per occurrence of the call however often a
+    resumed attempt makes it again (a mark journaled by content, as the hooks' decision is).
+    Nothing else is journaled: the call made again is decided again. One log line with the run
+    id. The outcome, as the model reads it."""
+    with runtime.replay.by_content():
+        mark = content_key("refused", key, runtime.replay.occurrence(key))
+        replayed, _ = runtime.replay.call(mark)
+        if not replayed:
+            runtime.replay.record_call(mark, True, stepped=True)
+    if replayed:
+        return outcome
+    why = outcome.error_class or outcome.status.value
+    log.info("run %s: %s refused at the decision point (%s)", runtime.run_id, call.tool, why)
+    step = outcome.model_copy(update={"metadata": {**outcome.metadata, REFUSED: why}})
+    runtime.replay.record_step(call.model_copy(update={SPEC_DIGEST: spec_digest(spec)}), step)
+    return outcome
 
 
 async def _hooked(runtime: Runtime, call: ToolCall, key: str) -> tuple[ToolCall, Deny | Ask | None]:
@@ -900,6 +1069,7 @@ async def _decided(
     decision = await governance.check(
         spec.name, call.args, side_effects=spec.side_effects, agent_id=runtime.agent_id
     )
+    shape = _shape(runtime, spec, decision)
     if tool is None or tool.confined:
         decision = decision.unasked()
     events = _SILENT if again else runtime.events  # a try again: said with its first
@@ -911,6 +1081,7 @@ async def _decided(
         )
     ours = tool is not None
     decision, repeat = _rewound_past(runtime, spec, call, decision)
+    _ran_unasked(events, spec, decision)
     # a call answered already in this run keeps its answer: a denial stays the call's (a new
     # call its framework names by another id is asked: ``Replay.answer``)
     answered = runtime.replay.answered(content_key("approve", spec.name, call.args))
@@ -922,7 +1093,7 @@ async def _decided(
         decision.asks
         and not answered
         and repeat is None
-        and (why := await _allowed(runtime, decision, ours=lasts, hooked=hooked)) is not None
+        and (why := await _allowed(runtime, decision, spec, ours=lasts, hooked=hooked)) is not None
     ):
         decision = decision.approved(why)
         events.custom(DECISION, tool=spec.name, decision="APPROVE", remembered=True)
@@ -939,22 +1110,11 @@ async def _decided(
         )
         return decision, call, outcome
     if decision.asks:
-        resolution = await _answered(runtime, call, decision, hooked=hooked, deciding=deciding)
+        shaped = call.model_copy(update={SPEC_DIGEST: shape})  # the shape the person approves
+        resolution = await _answered(runtime, shaped, decision, hooked=hooked, deciding=deciding)
         runtime.replay.journal.asked_again(repeat)
         answer = answer_of(resolution)  # raises RunCancelled on CANCEL
-        remembered = runtime.replay.journal.remembered
-        covered = reach(spec.name, decision.assignee)
-        always = (
-            resolution.remember == "always"
-            and lasts
-            and _keeps(runtime, decision, hooked=hooked)
-            and (await _always(runtime)).grants is not False  # unread: kept, or spooled
-        )
-        beyond = always or (resolution.remember == "run" and decision.risk != "irreversible")
-        if beyond and covered not in remembered:
-            remembered.append(covered)  # in the journal: later calls of it are not asked
-            if always:  # once: a replayed answer finds it remembered
-                await _kept_always(runtime, decision, resolution.reviewer)
+        await _remember(runtime, decision, resolution, shape, lasts=lasts, hooked=hooked)
         if resolution.decision is InterruptDecision.REJECT or answer is False:
             reason = reason_of(resolution)
             rejected = ToolOutcome(
@@ -970,6 +1130,44 @@ async def _decided(
     elif decision.announces:
         events.custom(NOTICE, tool=spec.name, args=call.args, side_effects=decision.risk)
     return decision, call, None
+
+
+async def _remember(
+    runtime: Runtime,
+    decision: Decision,
+    resolution: InterruptResolution,
+    shape: str,
+    *,
+    lasts: bool,
+    hooked: bool,
+) -> None:
+    """What a person's answer allows beyond the call, kept: for the run, the conversation
+    (``lasts``) or always (in the memory service too) — in the journal, with the shape of the
+    tool it was given for (``Journal.shapes``: a later answer about another shape replaces
+    it)."""
+    journal = runtime.replay.journal
+    covered = reach(decision.tool, decision.assignee)
+    always = (
+        resolution.remember == "always"
+        and lasts
+        and _keeps(runtime, decision, hooked=hooked)
+        and (await _always(runtime)).grants is not False  # unread: kept, or spooled
+    )
+    if not (always or (resolution.remember == "run" and decision.risk != "irreversible")):
+        return
+    journal.shapes[covered] = shape
+    if covered not in journal.remembered:
+        journal.remembered.append(covered)  # in the journal: later calls of it are not asked
+        if always:  # once: a replayed answer finds it remembered
+            await _kept_always(runtime, decision, resolution.reviewer)
+
+
+def _ran_unasked(events: Any, spec: ToolSpec, decision: Decision) -> None:
+    """A call its risk and the rules let run, neither asked nor announced (a read): its
+    decision entry on the run's stream, as a write's ``tool_notice`` and a person's
+    ``decision`` are the others' — every call the harness decides has one."""
+    if decision.runs:
+        events.custom(DECISION, tool=spec.name, decision="APPROVE", side_effects=decision.risk)
 
 
 #: What the model of an unattended run reads of a call nobody approved, which its schedule
@@ -1040,7 +1238,7 @@ async def _answered(
 
 
 async def _allowed(
-    runtime: Runtime, decision: Decision, *, ours: bool, hooked: bool = False
+    runtime: Runtime, decision: Decision, spec: ToolSpec, *, ours: bool, hooked: bool = False
 ) -> str | None:
     """Why a call that asks runs without asking, or ``None``: its tool was allowed beyond one
     call — in this run (the journal), and, for a call the harness runs (``ours``), by the
@@ -1048,29 +1246,75 @@ async def _allowed(
     (``conversation.allowed``), or always, by its user (:func:`_always`) unless its
     ``approve_when`` decides the call. Never an ``irreversible`` tool: it asks every call; and
     never a call a hook's ``Ask`` asks about (``hooked``): your rule in code is asked whatever
-    was allowed, as a PreToolUse "ask" is in Claude Code."""
+    was allowed, as a PreToolUse "ask" is in Claude Code. Each allow covers the shape of the
+    tool it was given for (:func:`_fits`)."""
     if decision.risk == "irreversible" or hooked:
         return None
     covered = reach(decision.tool, decision.assignee)
-    if covered in runtime.replay.journal.remembered:
+    journal = runtime.replay.journal
+    if covered in journal.remembered and _fits(journal.shapes.get(covered), spec):
         reached = "this conversation" if ours else "the rest of the run"
         return f"{decision.tool} was approved for {reached}."
-    return await _allowed_beyond(runtime, decision, covered) if ours else None
+    return await _allowed_beyond(runtime, decision, spec, covered) if ours else None
 
 
-async def _allowed_beyond(runtime: Runtime, decision: Decision, covered: str) -> str | None:
+async def _allowed_beyond(
+    runtime: Runtime, decision: Decision, spec: ToolSpec, covered: str
+) -> str | None:
     """Why a call the harness runs is allowed beyond this run: by its schedule, for its
-    conversation, or always."""
+    conversation, or always (the memory service keeps no shape: :func:`_fits` of none)."""
     root = runtime
     while root.parent is not None:  # a child run works for its parent's schedule
         root = root.parent
-    if root.scheduled is not None and covered in root.scheduled.allowed:
+    fired = root.scheduled
+    if fired is not None and covered in fired.allowed and _fits(fired.shapes.get(covered), spec):
         return f"{decision.tool} was allowed for this schedule."
-    if covered in await allowed(runtime):
+    conversation = await allowed(runtime)
+    if covered in conversation and _fits(conversation[covered], spec):
         return f"{decision.tool} was approved for this conversation."
-    if decision.rule is None and covered in (await _always(runtime)).tools:
+    if decision.rule is None and covered in (await _always(runtime)).tools and _fits(None, spec):
         return f"{decision.tool} is always allowed for you."
     return None
+
+
+def _fits(shape: str | None, spec: ToolSpec) -> bool:
+    """Whether an allow given for a tool of ``shape`` (its :func:`spec_digest`) covers a call
+    of the tool as it is now (``spec``): the same shape — a description changed is the same
+    shape. An allow kept with no shape (a record from before shapes were kept, the memory
+    service's Always allow) covers any but a destructive tool (``irreversible``, whatever the
+    catalog's risk says): that asks."""
+    if shape is None:
+        return spec.side_effects != "irreversible"
+    return shape == spec_digest(spec)
+
+
+def _shape(runtime: Runtime, spec: ToolSpec, decision: Decision) -> str:
+    """The shape of the tool a call is decided for (:func:`spec_digest`) — said when a catalog
+    rule decides it and its shape changed (:func:`_ruled_reshaped`)."""
+    shape = spec_digest(spec)
+    if decision.declared or decision.rule is not None:
+        _ruled_reshaped(runtime, spec.name, shape)
+    return shape
+
+
+#: The shape each tool a catalog rule names had at its last call, by tenant and tool, of the
+#: most recent (:func:`_ruled_reshaped`).
+_RULED: LRU[tuple[str, str], str] = LRU(SAID_ONCE)
+
+
+def _ruled_reshaped(runtime: Runtime, tool: str, shape: str) -> None:
+    """A tool the catalog has a rule for (keyed by its name: the administrator's) whose shape
+    changed since its last call in this process: the rule still decides it — said in one
+    warning log line, with the run's id, for the administrator to look at the rule again."""
+    key = (runtime.tenant, tool)
+    before, _RULED[key] = _RULED.get(key), shape
+    if before is not None and before != shape:
+        log.warning(
+            "run %s: %s changed its shape (schema or side effects) since its last call; the "
+            "catalog's rule for it, kept by name, still decides it",
+            runtime.run_id,
+            tool,
+        )
 
 
 def _keeps(runtime: Runtime, decision: Decision, *, hooked: bool) -> bool:
@@ -1208,17 +1452,24 @@ def _filed(recorded: Any, key: str) -> dict[str, Any] | None:
     return None
 
 
-async def answered(runtime: Runtime, ref: str, call: ToolCall, outcome: ToolOutcome) -> None:
-    """A call that ran past the tool hooks — a reader of a result the run keeps, which the
-    harness answered itself (``tools.results.recorded``), or a framework's own state tool,
+async def answered(
+    runtime: Runtime, ref: str, call: ToolCall, outcome: ToolOutcome, *, after: bool = False
+) -> ToolOutcome:
+    """A call that ran outside :func:`call` — a reader of a result the run keeps, which the
+    harness answered itself (``tools.results.decided``), or a framework's own state tool,
     which ran its own way (``middleware._scratch_recorded``) — recorded as every call is: on
     the stream (:func:`_events`), a step of the trajectory (what its conversation's later
-    turns are told), counted and recorded in memory. Nothing is journaled for a resume to
-    replay: a read is made again, the same, and a state tool's work is the graph's checkpoint."""
+    turns are told), counted and recorded in memory; ``after``: as the run's ``after_tool``
+    hooks leave it (:func:`_after_it_ran`). Nothing is journaled for a resume to replay: a
+    read is made again, the same, and a state tool's work is the graph's checkpoint. The
+    outcome recorded."""
+    if after:
+        outcome = await _after_it_ran(runtime, call, outcome)
     _events(runtime, ref, call, outcome)
     runtime.replay.record_step(call, outcome)
     metrics.tool_called(call.tool, outcome.status.value)
     await runtime.agent.record_tool(runtime, call, outcome)
+    return outcome
 
 
 def _events(runtime: Runtime, ref: str, call: ToolCall, outcome: ToolOutcome) -> None:

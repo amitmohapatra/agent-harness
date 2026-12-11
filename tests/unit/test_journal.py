@@ -1144,3 +1144,26 @@ async def test_a_progress_save_behind_a_spending_save_keeps_its_interval() -> No
     going.set()
     await behind
     assert saves == [False]
+
+
+def test_a_listed_tools_shape_is_hashed_once_however_many_of_its_calls_read_it(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """``spec_digest`` is read at each decision, refusal and record of a call: the digest of
+    the spec a listing holds is made once; another spec (a listing again: its own objects) is
+    hashed anew, and two specs of one shape have one digest."""
+    from trellis.contracts import ToolSpec
+
+    hashed: list[str] = []
+    real = journal_module.content_key
+
+    def counted(kind: str, *parts: Any) -> str:
+        hashed.append(kind)
+        return real(kind, *parts)
+
+    monkeypatch.setattr(journal_module, "content_key", counted)
+    listed = ToolSpec(name="pay", description="Pay.", input_schema={"type": "object"})
+    first = [journal_module.spec_digest(listed) for _ in range(5)]
+    assert len(set(first)) == 1 and hashed.count("spec") == 1, hashed
+    again = listed.model_copy(update={"description": "Pay an amount."})
+    assert journal_module.spec_digest(again) == first[0] and hashed.count("spec") == 2

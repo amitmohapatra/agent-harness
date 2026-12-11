@@ -875,6 +875,32 @@ async def test_the_card_says_what_it_can_and_a_probe_that_fails_leaves_the_tool_
     assert "environment card was not read: Docker is not reachable" in caplog.text
 
 
+@pytest.mark.host_execution
+@pytest.mark.usefixtures("writes_unasked")
+async def test_the_run_own_folder_is_never_said_to_have_no_network(
+    harness: Harness, tmp_path: Path
+) -> None:
+    """A sandbox on this machine with no isolation (``LocalFolders``: what ``sandbox()`` falls
+    back to with no Docker daemon) confines no network, whatever its spec says: neither its
+    card nor a missing module's hint tells the model it has none."""
+    from trellis.harness.sandbox.local import LocalFolders
+
+    plain = sandbox(LocalFolders(tmp_path / "runs"))
+    card = await plain.card()
+    assert card.startswith("Its environment: Python "), card
+    assert "network" not in card, card
+
+    async def work(input: str, agent: Runtime) -> Any:
+        return await agent.tools.call("sandbox_exec", command="python3 -c 'import no_such_mod_x'")
+
+    agent = arm(harness.wrap(work, id="plain"), [plain.tools()])
+    result = await agent.run("x", user="u")
+    assert result.status is RunStatus.SUCCESS, result.error
+    said = str(result.answer)
+    assert "no_such_mod_x is not installed in the sandbox: install it" in said, said
+    assert "network" not in said, said
+
+
 async def test_outputs_written_before_a_pause_are_kept_by_the_attempt_that_ends_the_run() -> None:
     """The run's sandbox is the one its journal names, whichever attempt worked in it: a file
     written in ``outputs/`` before the run paused for a person is kept when the run succeeds,

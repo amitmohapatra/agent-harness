@@ -74,6 +74,7 @@ from trellis.harness.journal import Journal
 from trellis.harness.removed import removed
 from trellis.harness.settings import Settings
 from trellis.harness.tools.base import FAILED
+from trellis.harness.tools.bridge import REFUSED
 
 if TYPE_CHECKING:
     from trellis.harness.agent import Agent
@@ -473,6 +474,13 @@ class contains:
         return EvalScore(self.name, not missing, comment)
 
 
+def made(trajectory: Sequence[Step]) -> list[Step]:
+    """The steps of a trajectory whose call was made: a call the decision point refused (its
+    outcome's ``metadata["refused"]``: ``bridge.REFUSED``) is a step too, but not a call the run
+    made — :func:`called` and :func:`tool_sequence` read the calls made."""
+    return [(call, outcome) for call, outcome in trajectory if REFUSED not in outcome.metadata]
+
+
 @dataclass(frozen=True, slots=True)
 class called:
     """Whether the run called ``tool`` — with ``args``, each of them equal to the call's (the
@@ -492,11 +500,12 @@ class called:
     async def __call__(self, case: EvalCase) -> EvalScore | None:
         if case.trajectory is None:
             return None
-        tools = [call.tool for call, _ in case.trajectory]
+        steps = made(case.trajectory)
+        tools = [call.tool for call, _ in steps]
         wanted = self.args or {}
         found = [
             n
-            for n, (call, _) in enumerate(case.trajectory)
+            for n, (call, _) in enumerate(steps)
             if call.tool == self.tool
             and all(k in call.args and call.args[k] == v for k, v in wanted.items())
         ]
@@ -524,13 +533,13 @@ class tool_sequence:
     async def __call__(self, case: EvalCase) -> EvalScore | None:
         if case.trajectory is None:
             return None
-        made = [call.tool for call, _ in case.trajectory]
+        tools = [call.tool for call, _ in made(case.trajectory)]
         if self.exact:
-            ok = made == list(self.tools)
+            ok = tools == list(self.tools)
         else:
-            remaining = iter(made)
+            remaining = iter(tools)
             ok = all(tool in remaining for tool in self.tools)  # in order: consumes the calls
-        return EvalScore(self.name, ok, None if ok else _said(made))
+        return EvalScore(self.name, ok, None if ok else _said(tools))
 
 
 @dataclass(frozen=True, slots=True)

@@ -228,6 +228,10 @@ class Runtime:
     #: the run's budget is spent (``budget.reached``: which limit): no new tool call starts,
     #: and the run ends ``PARTIAL``
     budget_spent: str | None = None
+    #: the tokens of replies its framework reported that no result has accounted yet (Claude
+    #: Code's, as they come: ``budget.noted``): the budget counts them (``budget.reached``)
+    #: until their query's result accounts them, cost and all
+    noted_tokens: int = 0
     #: the model's latest reply was cut at its output limit (its ``max_tokens``) before it gave
     #: an answer — what a run that ends with no answer says it ended for (``pipeline``)
     cut_off: bool = False
@@ -239,6 +243,9 @@ class Runtime:
     #: the run's answer was sent back once for figures nothing it was given holds
     #: (``middleware.figures_checked``): once a run, whatever its next answer says
     figures_checked: bool = False
+    #: the answer sent back and the figures it was sent back for, until the model's next
+    #: answer (``middleware.figures_checked``): kept when that one states them again
+    figures_sent_back: tuple[Any, list[str]] | None = None
     #: the framework's own session cannot be continued: its provider refused the session's
     #: request and said a retry will not help (an ACP agent's failed turn) — not kept for the
     #: conversation's next turn (``pipeline._kept_session``)
@@ -315,6 +322,14 @@ class Runtime:
     #: results as files (``tools.query.told_path``): a CLI's (Claude Code's, Kimi Code's) — ``None``
     #: for an agent with no file tools of its own there
     results_folder: str | None = None
+    #: the run's agent declares ``ask_user`` (``ReAct(tools=[ask_user()])``): its model may ask
+    #: though nobody is known to read the run (:attr:`may_ask`) — set by ``Agent.tools_for``
+    asks_declared: bool = False
+    #: the run's one ask is its framework's own question tool (``Adapter.asks``: Claude's and
+    #: Kimi's ``AskUserQuestion``): its agent declares no ``ask_user`` and the run may ask
+    #: (:attr:`may_ask`) — set by ``Agent.tools_for`` (``Agent._one_ask``); where it is not,
+    #: the framework's own is not offered (disallowed, or not listed and declined)
+    asks_natively: bool = False
     #: the graph state the run's conversation carries from turn to turn
     #: (``adapters.langgraph.CARRIED``): what its last turn ended with (``Agent.results`` in
     #: this process, the file store anywhere: ``pipeline``), then what the attempt's graph
@@ -410,7 +425,8 @@ class Runtime:
     tasks_started: set[str] = field(default_factory=set, repr=False)
     #: what the person allowed for this conversation in its runs (``conversation.allowed``),
     #: once read in this attempt
-    allowed: frozenset[str] | None = field(default=None, repr=False)
+    #: — each with the shape of the tool it was allowed for (``None``: not known)
+    allowed: Mapping[str, str | None] | None = field(default=None, repr=False)
     #: the conversation's earlier turns a replay holds (``conversation.ended``: an ``Ended``),
     #: once read in this attempt
     turns: Any = field(default=None, repr=False)
@@ -520,6 +536,15 @@ class Runtime:
         (``run``, ``stream``), queued (``start``), fired, called over A2A or by another run
         may pause with nobody to resume it."""
         return self.frontend is not None and self.scheduled is None
+
+    @property
+    def may_ask(self) -> bool:
+        """Whether the run's model may ask its user (``ask_user``, or its framework's own
+        question tool: Claude's and Kimi's ``AskUserQuestion``): a person is known to read the
+        run (:attr:`attended`), or its agent declares asking (:attr:`asks_declared`) — then a
+        question waits for its answer as any pause does, or for its deadline in a fired run.
+        The one rule every adapter's ask follows."""
+        return self.attended or self.asks_declared
 
     def uses(self, feature: Feature) -> bool:
         """Whether ``feature`` is on for this run: neither the run nor its agent turned it off
@@ -635,7 +660,9 @@ class Runtime:
         pause, the call ran to its end."""
         made = self.replay.made(tool, args)
         async with self.limited(None, made=made):
-            with self.replay.calling(call_key(tool, made.args)):
+            # the same call's check goes on after its framework's own decision (Claude Code's
+            # ``PreToolUse``): a pause in here puts back what that read too, its hooks' verdict
+            with self.replay.calling(call_key(tool, made.args), again=True):
                 yield made
         self.replay.ended(made)
 

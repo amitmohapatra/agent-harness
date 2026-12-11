@@ -48,9 +48,8 @@ LIMITS: Final = {
         "asks permission for, which are governed; a background sub-agent's are read from its "
         "own log and recorded in its child run, a foreground one's child run holds its task and "
         "answer.",
-        "Spending: tokens from Kimi's usage log (every agent's), toward the budget; dollars only "
-        "with the follow-up that reads the gateway's log (a `max_cost` budget does not see "
-        "them yet).",
+        "Spending: tokens from Kimi's usage log (every agent's), toward the budget; no dollars: "
+        "Kimi's usage carries no cost (a `max_cost` budget does not see Kimi's spending).",
         "Sandbox (F73 runs the harness's sandbox tools; `kimi(sandbox=sandbox())` is Kimi's "
         "own): its commands and writes run in the sandbox, its reads look on the host (`Read` "
         "finds a file there first and reads text that is not UTF-8 there; `Glob`, `Grep` read "

@@ -111,6 +111,13 @@ graph.add_edge("tools", "model")
 agent = h.wrap(graph.compile(checkpointer=RunCheckpointer()), id="desk")
 ```
 
+Such a graph holds each tool as it was listed when it was built; each call is still decided and
+checked by the tool as the run's toolbox lists it then (`bridge.as_listed`): a tool its MCP
+server or OpenAPI app made destructive asks first, arguments that no longer fit its schema are
+refused before the source, and one the server no longer lists (the server still the run's) is
+an error the model reads (`ToolNotFoundError`). Its description and name are what the model
+was given at build time: build the graph again to offer the new ones.
+
 Each is the harness's own tool, called as the run that makes the call: governed, journaled and
 recorded as its `ToolNode`'s calls are; `schedule_task` makes the run's user a schedule in their
 zone; `ask_user` pauses the run (LangGraph's `interrupt` with a checkpointer, a re-run from the
@@ -183,7 +190,7 @@ from, is the input as given.
 | a tool that asks (`irreversible`, a catalog `approve_when`) | LangGraph's `interrupt` inside the tool node; `resume` is `Command(resume=...)` — the graph continues in place, the model is not asked again | the run re-runs from its input as the next attempt; the journal returns the tool calls already made and the answer given (the model *is* asked again) |
 | `trellis.current().ask(...)` in a node or tool | the same | the same |
 | the graph's own `interrupt(value)` | a question (`value["question"]` or the value); a dict `value` also carries `options` (strings or `{"value", "label", "description"}`), `multiple`, `expects`, `ui_schema`, `component`, `props` and `assignee` onto the `Interrupt` exactly as `ask(...)` does (the same code: `Question.described`), refused as `ask` refuses them (the run fails saying why); the answer is checked as any answer is (`answer_problem`: an option's value, a list of them with `multiple`, a fit to `expects`) and resumed raw, `Command(resume=answer)` | refused: the run fails saying the graph needs a checkpointer |
-| `HumanInTheLoopMiddleware(interrupt_on=...)` | an approval of the calls it holds (the first in `tool_call`, the whole request in `payload`), asked in the library's own words (each call's `description`, the plan `TodoListMiddleware` keeps, the decisions it takes: [interrupts.md](../interrupts.md#framework-approvals-langchains-middleware-and-openai-agents-needs_approval)), answered with the middleware's own decisions. `interrupt_mode="per_call"` is one approval a call, its decision checked against the request's `response_schema` before the run resumes. An `edit` gives one call's arguments: a batch of several calls takes `{"decisions": [...]}`, one for each. The gate's decision is governance's too: a call both would ask about is one question | needs a checkpointer |
+| `HumanInTheLoopMiddleware(interrupt_on=...)` | an approval of the calls it holds (the first in `tool_call`, the whole request in `payload`), asked in the library's own words (each call's `description`, the plan `TodoListMiddleware` keeps, the decisions it takes: [interrupts.md](../interrupts.md#framework-approvals-langchains-middleware-and-openai-agents-needs_approval)), answered with the middleware's own decisions. `interrupt_mode="per_call"` is one approval a call, its decision checked against the request's `response_schema` before the run resumes. An `edit` gives one call's arguments: a batch of several calls takes `{"decisions": [...]}`, one for each. The gate's decision is governance's too: a call both would ask about is one question, wherever the gate stands among the middleware (the harness decides a call in the tool node, after every wrapper) | needs a checkpointer |
 | `interrupt(value, response_schema=...)` | the question's `expects` is the schema LangGraph surfaces: an answer that does not fit is refused with the run still paused, and one the schema's own validator refuses on the resume is asked again | needs a checkpointer |
 
 ```mermaid
@@ -218,7 +225,10 @@ inbox, answered the same way: `approve`, `reject` (with `answer="why"`, the reas
 reads), `edit` (the edited arguments), `answer`, `cancel`. The middleware's mapping is in
 [interrupts.md](../interrupts.md#framework-approvals-langchains-middleware-and-openai-agents-needs_approval).
 Gate a tool in one place: a tool the middleware covers is `side_effects="write"` or `"read"` in
-the harness, or each call is approved twice.
+the harness, or each call is approved twice. A reviewer's `edit` is the call that runs, and the one
+governance decides and the run's hooks see, whether a batched gate (the default, and Deep
+Agents' `interrupt_on`) is before `middleware()` or after it, as Deep Agents puts it: it is not
+asked about again, and a hook's `Deny` of the edited call still wins.
 
 **Which checkpointer.** A pause resumes in place only where the checkpointer still holds it:
 `InMemorySaver` holds it in the process that paused, and nowhere else. Resumed elsewhere — by a
@@ -226,7 +236,11 @@ worker, another replica behind AG-UI, after a restart — a pause of the harness
 approval, an `ask`) is answered from the run's journal instead: the graph runs again from its
 input, as without a checkpointer (the model is asked again; the calls already made replay, the
 approved one runs once). A graph's own `interrupt()` and the middleware's pause can only be
-answered by the checkpointer: resumed where it does not hold them, the run fails saying so. When
+answered by the checkpointer: resumed where it does not hold them, the run fails with
+`PauseNotHeld` (`trellis.harness.adapters.langgraph`, error code `PAUSE_NOT_HELD`), saying the
+framework's pending approval or question was held in memory by its checkpointer and how to make
+it durable — the harness keeps the decision in the run, but not the graph's state the pause
+needs (with Deep Agents, its delta-kept messages and files need the saver's whole history). When
 those may be resumed in another process, give every process a shared, durable checkpointer
 (`langgraph-checkpoint-postgres`'s `AsyncPostgresSaver`). A worker that dies leaves such a
 checkpointer the run's latest checkpoint (marked `trellis_run_id`), and the next worker
@@ -359,9 +373,13 @@ the graph's messages and in the run's transcript); any other graph waits as `"qu
 
 ## Limits
 
-* `middleware()` brings middleware named as LangChain's own — `TodoListMiddleware`
-  (planning; in a `create_deep_agent` graph it steps aside for yours:
-  [deepagents.md](deepagents.md#planning)), `ContextEditingMiddleware` (with a `context_window`), `ModelCallLimitMiddleware`
+* `middleware()`'s planning is named as itself (`Planning`), and steps aside for a
+  `TodoListMiddleware` of yours, before or after it in `create_agent` (found when the graph is
+  wrapped) as in `create_deep_agent` ([deepagents.md](deepagents.md#planning)): yours works as
+  it does alone — its `write_todos`, its description and guidance, offered from the first
+  call — and the model is offered one `write_todos`. Without yours, the harness's own offers
+  `write_todos` on a long task only ([react.md](react.md)).
+* `middleware()` brings middleware named as LangChain's own — `ContextEditingMiddleware` (with a `context_window`), `ModelCallLimitMiddleware`
   (`max_steps`) and `AnthropicPromptCachingMiddleware` (the prompt cache). `create_agent`
   takes one middleware per name: given one of those of your own beside `middleware()`, it
   raises `AssertionError: Please remove duplicate middleware instances` when the graph is
@@ -405,7 +423,8 @@ the graph's messages and in the run's transcript); any other graph waits as `"qu
   (`{}`, or what it could parse), and the tool's schema check answers the call instead.
 * A custom state without `messages` gets no context message: read `trellis.current().context`.
 * An `InMemorySaver` pause resumes in place only in the process that paused; elsewhere a
-  harness pause is a re-run from the journal and a graph's own pause fails (above).
+  harness pause is a re-run from the journal and a graph's own pause fails with
+  `PauseNotHeld` (above).
 * The run's stream is the harness's events, read from the graph's `messages`, `values` and
   `custom` stream modes as `graph.astream` gives them (a sub-graph's model text included; a
   sub-graph's `custom` writes, as LangGraph has them without `subgraphs=True`, are not): the

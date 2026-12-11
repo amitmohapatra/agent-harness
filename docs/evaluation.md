@@ -129,13 +129,28 @@ evaluators = [
 It is the run's journal (`Journal.trajectory`): the calls that ran, each once — a resumed run's
 calls before its pause included, whether its framework went on where it stopped or ran again
 from its input (a call replayed from the journal is not made again, and not listed again).
-A call that did not run — denied by a hook, rejected by its approver, of a feature the run is
-`without=`, still waiting for its approval — is not on it, and neither are the calls a
-framework makes itself (Claude Code's built-ins, Deep Agents' file tools). The arguments and
+A call the decision point refused — arguments that do not fit, a tool its server lists no
+more or of a feature the run is `without=`, the budget spent, a loop, a hook's denial, an
+approver's or a schedule's rejection — is on it too, once (a resumed run making it again does
+not add it again), with its tool, arguments and an outcome saying it was not run and why:
+`outcome.metadata["refused"]`, the reason code (`InvalidArguments`, `ToolNotFoundError`,
+`Denied`, `ApprovalRejected`, `BUDGET_EXCEEDED`...), on every adapter — a framework's own call
+refused at the decision point (Claude Code's built-in a hook denied) included. `called` and
+`tool_sequence` read the calls made, not those refused; `tool_coverage` counts a refused call
+as called and failed. A call still waiting for its approval is not on it, and neither are the
+calls a framework makes itself and runs (Claude Code's built-ins, Deep Agents' file tools), nor
+a call a framework's own gate rejected on the resume (LangChain's `HumanInTheLoopMiddleware`,
+Deep Agents' `interrupt_on`, the OpenAI SDK's `needs_approval`, an MCP server's
+`require_approval`, Kimi's permission request): the decision point never sees it again. The
+arguments and
 outputs are as the tool had them, not redacted: the trajectory stays in the process, with the
 evaluators. Code that is not wrapped returns its own as `EvalOutput(answer,
 trajectory=[(ToolCall, ToolOutcome), ...])`; a callable that returns none has `None`, and the
-trajectory evaluators give it no score.
+trajectory evaluators give it no score. Each call of a wrapped run names the shape of the tool it ran in
+`call.model_dump()["spec_digest"]` (a field the contract's `ToolCall` allows: a digest of the
+tool's input schema, side effects and idempotency, `bridge.spec_digest`), so a resumed run's
+journal and an evaluator tell a call of a tool its source has since changed from one of the tool
+as it is (a finished run's record keeps no journal).
 
 **Tool coverage.** `tool_coverage()` scores each item by the share of the tools it needs that
 its run called, 0 to 1 — the tools each item needs written on the item itself, so one dataset

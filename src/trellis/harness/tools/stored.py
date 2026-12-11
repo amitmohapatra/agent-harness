@@ -39,15 +39,20 @@ NOTED: Final = 20
 LISTED: Final = 100
 #: The largest file read back (a query loads at most as much: ``query.LOAD_CHARS``).
 MAX_BYTES: Final = 64 * 1024 * 1024
+#: The tools that read a kept file, said wherever its path is (the note, the listing): its path
+#: is the harness's to read, which no command or framework file tool opens.
+READS: Final = (
+    "read_file(file_path=...) reads one: its rows, and how it was made. "
+    "query_result(file_path=..., sql=...) queries one as the table result, joined with this "
+    "run's results by their tools' names."
+)
 NOTE: Final = (
-    "Files kept for the user in this chat (it is now {now}). read_file(file_path=...) reads "
-    "one: its rows, and "
-    "how it was made. query_result(file_path=..., sql=...) queries one as the table result, "
-    "joined with this run's results by their tools' names. read_file(file_path=\"/files\") "
-    "lists the user's files of every chat."
+    "Files kept for the user in this chat (it is now {now}). "
+    + READS
+    + ' read_file(file_path="/files") lists the user\'s files of every chat.'
 )
 ELSEWHERE: Final = (
-    'The user has files kept in other chats: read_file(file_path="/files") lists them.'
+    'The user has files kept in other chats: read_file(file_path="/files") lists them. ' + READS
 )
 MISSING: Final = (
     "Error: no file is kept at {path}: it was deleted, or never kept. "
@@ -221,7 +226,7 @@ async def read(path: str, offset: int = 0, limit: int = results.READ_LINES) -> s
         head = "The user's files, newest first:"
         if total > len(listed):
             head += f" {tally(total, gone)}; the newest {len(listed)} listed."
-        return "\n".join([head, *(k.line() for k in listed)])
+        return "\n".join([head, *(k.line() for k in listed), READS])
     found = await _text(path)
     if isinstance(found, str):
         return found

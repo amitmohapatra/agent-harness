@@ -9,7 +9,8 @@ made:
   are the expected number;
 * the tool's body ran exactly once per approved call (with an edit's arguments), never for a
   rejected one;
-* the run's trajectory (the journal) holds one record per call that ran, the memory service one
+* the run's trajectory (the journal) holds one record per call that ran and one refused step
+  per call a person rejected (``bridge.REFUSED``), the memory service one
   tool record (``record_tool``), and the run's budget counts one tool call (``spent``);
 * each decision is one feedback record (``target_kind="tool_call"``) sent to the memory service
   once, on the run that recorded the call.
@@ -81,6 +82,7 @@ from trellis.harness.bridges.helpers import asked_inside
 from trellis.harness.governance import Governance
 from trellis.harness.governance.catalog import Rule
 from trellis.harness.governance.decision import ALWAYS
+from trellis.harness.tools.bridge import REFUSED
 
 #: Claude Code and Kimi Code run their shells in folders of this machine: this deployment of
 #: the tests allows it (TRELLIS_HOST_EXECUTION=allow).
@@ -252,10 +254,12 @@ async def ledger(
     ran: int,
     harness_tool: bool = True,
     counted: int | None = None,
+    rejected: int,
 ) -> None:
     """The case's accounting, the tool's runs checked by the case: ``questions`` asked; per
     call that ran (``ran``), one record on the run's trajectory (a harness tool's call: a
-    framework's own built-in is not journaled), one tool record in the memory service, one
+    framework's own built-in is not journaled) and per call rejected (``rejected``) one refused
+    step, one tool record in the memory service, one
     count in the run's budget (``counted``: as the top runs count it — a harness tool call,
     each counted on its run and the runs it works inside; a built-in is not a harness tool
     call); and one feedback record per decision, sent once, on the run that recorded the call
@@ -264,8 +268,12 @@ async def ledger(
     shown = asked.questions
     assert len(shown) == questions, [q.question for q in shown]
     journals = [r.replay.journal for r in watch.ended.values()]
-    trajectory = [c for j in journals for c, _ in j.trajectory if c.tool == tool]
+    steps = [(c, o) for j in journals for c, o in j.trajectory if c.tool == tool]
+    trajectory = [c for c, o in steps if REFUSED not in o.metadata]
     assert len(trajectory) == (ran if harness_tool else 0), trajectory
+    # each call a person rejected is one refused step (``bridge.REFUSED``), on any arm
+    refused = [o.metadata[REFUSED] for _, o in steps if REFUSED in o.metadata]
+    assert len(refused) == rejected, refused
     tops = [watch.ended[r].replay.journal for r in asked.runs if r in watch.ended]
     spent = sum(j.spent.get("tool_calls", 0) for j in tops)
     expected = counted if counted is not None else ran if harness_tool else 0
@@ -441,8 +449,16 @@ async def test_one_question_a_call(
                 done = await settled(agent, first, asked, answer, watch_events=flow.stream)
             assert done.status is RunStatus.SUCCESS, done
         questions, ran = expected(source, flow)
+        answers = flow.decisions or (flow.decision,) * questions
         await ledger(
-            h, memory_service, watch, asked, source.name, questions=questions, ran=len(ran)
+            h,
+            memory_service,
+            watch,
+            asked,
+            source.name,
+            questions=questions,
+            ran=len(ran),
+            rejected=answers[:questions].count("reject"),
         )
     assert [a for t, a in RAN if t == source.name] == ran, RAN
     if flow.stream:
@@ -510,7 +526,19 @@ async def test_the_librarys_own_gate_is_the_one_question(
             done = await settled(agent, first, asked, always(decision))
         assert done.status is RunStatus.SUCCESS, done
         ran = {"approve": list(amounts), "reject": [], "edit": [3]}[decision]
-        await ledger(h, memory_service, watch, asked, name, questions=len(amounts), ran=len(ran))
+        rejected = (
+            0  # pinned: the library's gate applies its rejection, never at the decision point
+        )
+        await ledger(
+            h,
+            memory_service,
+            watch,
+            asked,
+            name,
+            questions=len(amounts),
+            ran=len(ran),
+            rejected=rejected,
+        )
     assert [a for t, a in RAN if t == name] == ran, RAN
 
 
@@ -552,7 +580,19 @@ async def test_the_librarys_gate_on_a_tool_of_the_graphs_own_is_the_one_question
         done = await settled(agent, first, asked, always(decision))
         assert done.status is RunStatus.SUCCESS, done
         ran = {"approve": list(amounts), "reject": [], "edit": [3]}[decision]
-        await ledger(h, memory_service, watch, asked, "wire", questions=len(amounts), ran=len(ran))
+        rejected = (
+            0  # pinned: the library's gate applies its rejection, never at the decision point
+        )
+        await ledger(
+            h,
+            memory_service,
+            watch,
+            asked,
+            "wire",
+            questions=len(amounts),
+            ran=len(ran),
+            rejected=rejected,
+        )
     assert [a for t, a in RAN if t == "wire"] == ran, RAN
 
 
@@ -600,6 +640,7 @@ async def test_a_task_sub_agents_call_is_one_question(
             questions=len(amounts),
             ran=len(ran),
             counted=len(ran) + 1,  # and the task call, a harness tool call too
+            rejected=len(amounts) - len(ran),
         )
     assert [a for t, a in RAN if t == "pay"] == ran, RAN
 
@@ -664,7 +705,14 @@ async def test_an_openai_function_tools_call_is_one_question(
         assert done.status is RunStatus.SUCCESS, done
         ran = list(amounts) if decision == "approve" else []
         await ledger(
-            h, memory_service, watch, asked, "settle", questions=len(amounts), ran=len(ran)
+            h,
+            memory_service,
+            watch,
+            asked,
+            "settle",
+            questions=len(amounts),
+            ran=len(ran),
+            rejected=(len(amounts) - len(ran)) * (not needs),  # the SDK gate's: pinned
         )
     assert [a for t, a in RAN if t == "settle"] == ran, RAN
     if flow == "stream":
@@ -692,7 +740,15 @@ async def test_an_sdk_approval_inside_an_agent_tool_is_one_question(
         assert done.status is RunStatus.SUCCESS, done
         ran = 1 if decision == "approve" else 0
         await ledger(
-            h, memory_service, watch, asked, "settle", questions=1, ran=ran, counted=ran + 1
+            h,
+            memory_service,
+            watch,
+            asked,
+            "settle",
+            questions=1,
+            ran=ran,
+            counted=ran + 1,
+            rejected=0,  # pinned: the SDK's gate inside the agent tool applies it
         )
     assert [a for t, a in RAN if t == "settle"] == [5] * ran, RAN
 
@@ -719,7 +775,18 @@ async def test_a_call_of_an_agent_handed_off_to_is_one_question(
         done = await settled(agent, first, asked, lambda _: {"decision": decision})
         assert done.status is RunStatus.SUCCESS, done
         ran = 1 if decision == "approve" else 0
-        await ledger(h, memory_service, watch, asked, "settle", questions=1, ran=ran)
+        # the handoff is a call of the run's too, decided and counted as one (finding H4)
+        await ledger(
+            h,
+            memory_service,
+            watch,
+            asked,
+            "settle",
+            questions=1,
+            ran=ran,
+            counted=ran + 1,
+            rejected=1 - ran,
+        )
     assert [a for t, a in RAN if t == "settle"] == [5] * ran, RAN
 
 
@@ -750,7 +817,10 @@ async def test_a_local_shell_command_is_one_question(
         done = await settled(agent, first, asked, lambda _: {"decision": decision})
         assert done.status is RunStatus.SUCCESS, done
         ran = 1 if decision == "approve" else 0
-        await ledger(h, memory_service, watch, asked, "local_shell", questions=1, ran=ran)
+        rejected = int(decision == "reject")
+        await ledger(
+            h, memory_service, watch, asked, "local_shell", questions=1, ran=ran, rejected=rejected
+        )
     assert [t for t, _ in RAN] == ["local_shell"] * ran, RAN
 
 
@@ -774,7 +844,10 @@ async def test_an_mcp_server_tool_is_one_question(
         done = await settled(agent, first, asked, lambda _: {"decision": decision})
         assert done.status is RunStatus.SUCCESS, done
         ran = 1 if decision == "approve" else 0
-        await ledger(h, memory_service, watch, asked, "add_note", questions=1, ran=ran)
+        rejected = int(decision == "reject" and policy == "never")  # "always": the server's gate
+        await ledger(
+            h, memory_service, watch, asked, "add_note", questions=1, ran=ran, rejected=rejected
+        )
         said = results(model)
     assert said.count("added milk") == ran, said
 
@@ -809,7 +882,10 @@ async def test_a_call_whose_arguments_nest_is_one_decision_counted(
         done = await settled(agent, first, asked, lambda _: answer)
         assert done.status is RunStatus.SUCCESS, done
         ran = 0 if decision == "reject" else 1
-        await ledger(h, memory_service, watch, asked, "tag", questions=1, ran=ran)
+        rejected = int(decision == "reject")
+        await ledger(
+            h, memory_service, watch, asked, "tag", questions=1, ran=ran, rejected=rejected
+        )
         assert h.writes.failed == 0
     [stored] = [
         f for f in memory_service.stored_feedback.values() if f["target_kind"] == "tool_call"
@@ -903,6 +979,7 @@ async def test_a_built_in_claude_code_asks_about_is_one_question(
             questions=len(calls),
             ran=len(run),
             harness_tool=False,
+            rejected=decisions.count("reject"),
         )
     assert [c["args"] for c in built_ins(tmp_path)] == run
 
@@ -970,6 +1047,7 @@ async def test_an_acp_agents_permission_request_is_one_question(
                 questions=len(calls),
                 ran=len(run),
                 harness_tool=False,
+                rejected=0,  # pinned: Kimi is told the denial on resume; it is not remade
             )
             ran = [c.body["args"] for c in memory_service.named("record_tool")]
             assert ran == run

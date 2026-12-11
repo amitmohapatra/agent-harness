@@ -221,6 +221,8 @@ async def test_the_stream_yields_only_the_assistant_text(monkeypatch: pytest.Mon
         raise_stopped=lambda: None,  # no call stopped by the process's end
         offered=None,
         attended=False,
+        may_ask=False,  # nobody reads it, its agent declares no ask_user (Runtime.may_ask)
+        asks_natively=False,  # no own question tool offered (Runtime.asks_natively)
         tenant="default",
         user="u1",
         run_memory=None,  # memory off
@@ -799,6 +801,7 @@ def test_the_budget_stops_a_run_at_its_limit_across_a_reset() -> None:
         parent=None,
         spent_more=lambda: None,
         running_in=None,
+        noted_tokens=0,
     )
     costs: LRU[str, SessionCost] = LRU()
     spending = Spending(runtime, SimpleNamespace(model="m"), costs, "s1")  # type: ignore[arg-type]

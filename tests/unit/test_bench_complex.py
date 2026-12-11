@@ -2006,6 +2006,7 @@ def test_claude_codes_hour_long_cache_writes_are_priced_as_claude_code_prices_th
         budget=None,
         spent_more=lambda: None,
         running_in=None,
+        noted_tokens=0,
     )
     spend = cx.Spend(prices.price_of("claude-haiku-5-5"), None)
     with run.metered(cx.Accounted(spend), adapter="claude"):

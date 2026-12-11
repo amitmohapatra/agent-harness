@@ -24,7 +24,7 @@ from langchain_core.messages import ToolMessage
 
 from tests.support.arm import declaring
 from tests.support.chat_model import ScriptedChatModel
-from tests.support.kimi import PlannedEndpoint, detached, kimi_target, text_of
+from tests.support.kimi import PlannedEndpoint, detached, kimi_target, needs_kimi, text_of
 from tests.support.openai_model import ScriptedModel
 from tests.support.sandbox import FakeSandboxes
 from tests.support.skill_files import (
@@ -550,6 +550,7 @@ def _skill_then_script(body: dict[str, Any]) -> Any:
     return f"said: {text_of(tools[-1].get('content'))}"
 
 
+@needs_kimi
 async def test_kimi_runs_a_skills_script_by_the_folder_its_skill_tool_gives(
     tmp_path: Path,
 ) -> None:
@@ -576,6 +577,7 @@ def _skill_then_read(body: dict[str, Any]) -> Any:
     return f"said: {text_of(tools[-1].get('content'))}"
 
 
+@needs_kimi
 async def test_kimis_read_of_its_skills_reference_runs(tmp_path: Path) -> None:
     """Kimi's ``Read`` of a file of the run's skill, in Kimi's own skills folder, by the folder
     its ``Skill`` tool gave: it reads it."""
@@ -588,6 +590,7 @@ async def test_kimis_read_of_its_skills_reference_runs(tmp_path: Path) -> None:
     assert FORMAT in str(done.answer), done.answer
 
 
+@needs_kimi
 async def test_a_sandboxed_kimis_command_naming_a_skill_has_it_in_the_sandbox(
     tmp_path: Path,
 ) -> None:
@@ -619,6 +622,7 @@ async def test_a_sandboxed_kimis_command_naming_a_skill_has_it_in_the_sandbox(
     assert not any("/skills/other/" in p for p in written)
 
 
+@needs_kimi
 async def test_a_kimi_whose_sandbox_sees_this_machine_runs_a_skill_where_it_is(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -712,6 +716,7 @@ async def test_an_openai_sandbox_agents_load_skill_writes_its_binary_file_and_ru
     assert LOGO_SAID in ran, ran
 
 
+@needs_kimi
 async def test_kimis_skills_folder_has_a_skills_binary_file_and_runs_its_script_by_path(
     tmp_path: Path,
 ) -> None:
@@ -736,6 +741,7 @@ async def test_kimis_skills_folder_has_a_skills_binary_file_and_runs_its_script_
     assert LOGO_SAID in str(done.answer), done.answer
 
 
+@needs_kimi
 async def test_a_sandboxed_kimis_skill_is_copied_as_its_bytes_and_its_script_made_runnable(
     tmp_path: Path,
 ) -> None:

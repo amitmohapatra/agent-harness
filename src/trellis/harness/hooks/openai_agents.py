@@ -98,7 +98,7 @@ class ModelHooks(RunHooks[Any]):
         """The run's model replied: its usage counted toward the run's budget, its function
         calls kept for the harness's tools to answer the reply's repeats."""
         runtime.repeats = _repeats(response.output)
-        counted(runtime, model, response.usage)
+        counted(runtime, model, response.usage, getattr(response, "raw_usage", None))
 
 
 class ChildModelHooks(ModelHooks):
@@ -111,12 +111,18 @@ class ChildModelHooks(ModelHooks):
         """Nothing: counted by its helper."""
 
 
-def counted(runtime: Any, model: str | None, usage: Any) -> None:
-    """A reply's ``usage`` (of ``model``, when named) counted toward the run's budget."""
+def counted(runtime: Any, model: str | None, usage: Any, raw: Any = None) -> None:
+    """A reply's ``usage`` (of ``model``, when named) counted toward the run's budget: its
+    tokens always, and its cost where the gateway gave one in the provider's own usage, which
+    the SDK keeps as ``ModelResponse.raw_usage`` when the run's model settings say
+    ``preserve_raw_usage=True`` (Bifrost's ``usage.cost.total_cost``: ``budget.gateway_cost``);
+    no pricing of the harness's own."""
     details = getattr(usage, "input_tokens_details", None)
+    cost = budget.gateway_cost({"token_usage": raw}) if isinstance(raw, dict) else None
     budget.reported(
         runtime,
         model=model,
+        cost=cost,
         input_tokens=usage.input_tokens,
         output_tokens=usage.output_tokens,
         cached=int(getattr(details, "cached_tokens", 0) or 0),

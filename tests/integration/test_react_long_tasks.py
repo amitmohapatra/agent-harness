@@ -18,7 +18,7 @@ from langgraph.types import Command
 
 from tests.support.arm import arm
 from tests.support.chat_model import ScriptedChatModel
-from trellis import Harness, ReAct, tool
+from trellis import Ask, Deny, Harness, Hooks, ReAct, Rewrite, tool
 from trellis import middleware as trellis_middleware
 from trellis.contracts import RunStatus
 from trellis.harness import middleware, react
@@ -194,6 +194,82 @@ async def test_scratch_files_are_written_edited_listed_and_read(harness: Harness
     assert "a-1: 7" in read and "café ☃" in read
     assert "not found" in result_of(model.seen[5])
     assert "traversal" in result_of(model.seen[6]).lower()
+
+
+class Watching(Hooks):
+    """A rule in code: it sees every call, denies writing ``/secret.md`` and writes
+    ``/draft.md`` as ``/notes.md``."""
+
+    def __init__(self) -> None:
+        self.seen: list[str] = []
+
+    async def before_tool(self, call: Any) -> Any:
+        self.seen.append(call.tool)
+        if call.args.get("file_path") == "/draft.md":
+            return Rewrite({**call.args, "file_path": "/notes.md"})
+        return Deny("not that file") if call.args.get("file_path") == "/secret.md" else None
+
+
+async def test_the_graphs_state_tools_are_decided_by_the_runs_hooks(harness: Harness) -> None:
+    """Deep Agents' state tools go through the run's ``before_tool`` hooks as every tool does:
+    a hook's ``Deny`` is not run (the file is not written), a ``Rewrite`` runs as rewritten, the
+    others run unchanged, never asked."""
+    model = ScriptedChatModel(
+        turns=[
+            ("write_file", {"file_path": "/secret.md", "content": "x"}),
+            ("write_file", {"file_path": "/draft.md", "content": "seven"}),
+            ("read_file", {"file_path": "/notes.md"}),
+            ("ls", {"path": "/"}),
+            "noted",
+        ]
+    )
+    hooks = Watching()
+    graph = ReAct("s", model, backend=JournalBackend(), context_window=ROOM)
+    agent = arm(harness.wrap(graph, id="files", hooks=[hooks]), [stock])
+    result = await agent.run(STEPS + "note", user="u")
+    assert result.status is RunStatus.SUCCESS and result.answer == "noted", result
+    assert "not that file" in result_of(model.seen[1])
+    assert "seven" in result_of(model.seen[3])
+    listed = result_of(model.seen[4])
+    assert "/notes.md" in listed and "/secret.md" not in listed  # the denied write not made
+    assert "/draft.md" not in listed  # the write made as the hook rewrote it
+    assert hooks.seen == ["write_file", "write_file", "read_file", "ls"]
+
+
+async def test_a_hook_that_asks_about_a_state_tool_asks_a_person(harness: Harness) -> None:
+    """A hook's ``Ask`` about a state tool's call is a person's question: approved, it runs."""
+
+    class Asking(Hooks):
+        async def before_tool(self, call: Any) -> Any:
+            return Ask("write the plan?") if call.tool == "write_file" else None
+
+    model = ScriptedChatModel(
+        turns=[("write_file", {"file_path": "/plan.md", "content": "one"}), "planned"]
+    )
+    graph = ReAct("s", model, backend=JournalBackend(), context_window=ROOM)
+    agent = arm(harness.wrap(graph, id="files", hooks=[Asking()]), [stock])
+    paused = await agent.run(STEPS + "plan", user="u")
+    assert paused.interrupt is not None and paused.interrupt.tool_call is not None
+    assert paused.interrupt.tool_call.tool == "write_file"
+    done = await agent.resume(paused.interrupt.interrupt_id, "approve", reviewer="r")
+    assert done.status is RunStatus.SUCCESS and done.answer == "planned", done
+    assert "/plan.md" in result_of(model.seen[-1])
+
+
+async def test_the_graphs_state_tools_run_unasked_without_a_rule(harness: Harness) -> None:
+    """With no rule of the run's, the state tools run as they do alone: nothing asked."""
+    model = ScriptedChatModel(
+        turns=[
+            ("write_file", {"file_path": "/notes.md", "content": "seven"}),
+            ("read_file", {"file_path": "/notes.md"}),
+            "noted",
+        ]
+    )
+    graph = ReAct("s", model, backend=JournalBackend(), context_window=ROOM)
+    agent = arm(harness.wrap(graph, id="files"), [stock])
+    result = await agent.run(STEPS + "note", user="u")
+    assert result.status is RunStatus.SUCCESS and result.interrupt is None, result
+    assert "seven" in result_of(model.seen[2])
 
 
 async def test_a_scratch_file_written_says_the_user_cannot_open_it(harness: Harness) -> None:

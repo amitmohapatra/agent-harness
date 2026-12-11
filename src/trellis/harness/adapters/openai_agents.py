@@ -71,6 +71,7 @@ from trellis.contracts import (
     ConfigurationError,
     InterruptDecision,
     InterruptResolution,
+    PolicyDeniedError,
     ToolError,
     ToolOutcome,
     ToolSpec,
@@ -104,6 +105,8 @@ from trellis.harness.journal import Pending, governance_held
 from trellis.harness.runtime import Runtime, current, reason_of
 from trellis.harness.skills import apart, carried, carried_by_tool
 from trellis.harness.tools import bridge
+from trellis.harness.tools.base import arguments_of
+from trellis.harness.tools.convert.openai_local import through
 from trellis.harness.tools.mcp import data_of_listed, side_effects_of
 
 log = logging.getLogger("trellis.harness")
@@ -401,9 +404,11 @@ class OpenAIAgentsAdapter(Keeps):
         decision = resolution.decision
         always = remembered(pending.interrupt, resolution)
         # an edit of governance's question: the call runs, edited where it asks again (the
-        # bridge reads the person's edit from the journal, as for any harness pause)
+        # bridge reads the person's edit from the journal, as for any harness pause); a
+        # rejection of it is refused there alike (:func:`_refused_there`)
         edited = decision is InterruptDecision.EDIT and governance_held(pending)
-        if decision is InterruptDecision.APPROVE or edited:
+        refused = _refused_there(pending, resolution, always)
+        if decision is InterruptDecision.APPROVE or edited or refused:
             return _Continue(state, call_id, approve=True, always=always and not edited)
         if decision is InterruptDecision.EDIT and pending.interrupt.tool_call is not None:
             tool = pending.interrupt.tool_call.tool
@@ -638,6 +643,7 @@ def governed_agents(
     SDK's own approval gate when it asks (``tools.convert.openai_agents.held``). The agents you
     wrapped are not changed."""
     from agents import Agent
+    from agents import handoff as sdk_handoff
 
     from trellis.harness.tools.convert.openai_agents import (
         AGENT_OF_TOOL,
@@ -681,13 +687,16 @@ def governed_agents(
         capabilities = getattr(agent, "capabilities", None)
         if capabilities is not None:  # a SandboxAgent's
             copy.capabilities = [governed_capability(c) for c in capabilities]
-        handoffs = []
-        for handoff in agent.handoffs:
-            if isinstance(handoff, Agent):
-                handoffs.append(copied(handoff, onward, onward))
-            else:
-                handoffs.append(_handed(handoff, lambda a: copied(a, onward, onward), agent_id))
-        copy.handoffs = handoffs
+        # every handoff a ``Handoff`` object (an ``Agent`` as the SDK makes it one each turn:
+        # ``handoff(agent)``), so that each is decided where it is made (:func:`_handed`)
+        copy.handoffs = [
+            _handed(
+                sdk_handoff(h) if isinstance(h, Agent) else h,
+                lambda a: copied(a, onward, onward),
+                agent_id,
+            )
+            for h in agent.handoffs
+        ]
         return copy
 
     return copied(target, added, onward)
@@ -1170,7 +1179,15 @@ def _handed(handoff: Any, copied: Callable[[Any], Any], agent_id: str) -> Any:
     returns when invoked replaced by that agent's governed copy (``copied``) — and the agent it
     names (:func:`handed_to`) the copy too, which the SDK's run state finds it by on a resume.
     One built by hand, which names no agent before it runs, is governed from the moment it
-    hands off; its agent's tools are not of the run's tool set before then (said once)."""
+    hands off; its agent's tools are not of the run's tool set before then (said once).
+
+    Each handoff is a call at the decision point (``openai_local.through``: the run's hooks,
+    the catalog's rules, a person when it asks, the budget, the journal and the trajectory),
+    under its tool name, with the arguments the model wrote; the handoff is made where the call
+    runs. The SDK has no way for a handoff to tell its model it was not made — what its invoke
+    raises ends the run — so a handoff that is not to be made (denied, rejected, past the
+    budget, refused) ends the run with ``PolicyDeniedError`` saying why (:func:`_not_handed`).
+    A handoff made before a resume (the journal's record) is made again, as decided then."""
     from agents import Agent
 
     target = handed_to(handoff)
@@ -1178,16 +1195,48 @@ def _handed(handoff: Any, copied: Callable[[Any], Any], agent_id: str) -> Any:
     if governed_target is None:
         _hidden_handoff(agent_id, str(getattr(handoff, "agent_name", "")))
     original = handoff.on_invoke_handoff
+    name = handoff.tool_name
 
     async def invoke(context: Any, input_json: str | None = None) -> Any:
-        returned = await original(context, input_json)
-        # the copy is held here (the SDK's handle on it is weak), the same one ``copied`` gives
-        return governed_target if returned is target else copied(returned)
+        handed: list[Any] = []
+        args = arguments_of(input_json or "{}")
+
+        async def run(given: dict[str, Any]) -> dict[str, Any]:
+            said = input_json if given == args else json.dumps(given)  # a hook's, an approver's
+            returned = await original(context, said)
+            # the copy is held here (the SDK's handle on it is weak), the one ``copied`` gives
+            handed.append(governed_target if returned is target else copied(returned))
+            return {"assistant": handed[-1].name}  # what the SDK tells the model
+
+        if isinstance(args, str):  # not an object: the handoff's own input check says so
+            await run({})
+        else:
+            await through(name, args, run, on_refusal=functools.partial(_not_handed, name))
+            if not handed:  # its record from before a resume: made again, as decided then
+                await run(args)
+        return handed[-1]
 
     made = dataclasses.replace(handoff, on_invoke_handoff=invoke)
     if governed_target is not None:
         setattr(made, HANDOFF_AGENT, weakref.ref(governed_target))
     return made
+
+
+def _not_handed(name: str, said: str) -> Any:
+    """A handoff the decision point did not make (``said``: why, as a call's refusal says it):
+    the run ends with it, one log line with the run's id."""
+    runtime = current()
+    log.info("run %s: the handoff %s was not made", runtime.run_id if runtime else None, name)
+    raise PolicyDeniedError(said, source="tools", details={"tool": name})
+
+
+def _refused_there(pending: Pending, resolution: InterruptResolution, always: bool) -> bool:
+    """Whether a rejection of governance's own question (``governance_held``; an edit is
+    alike) is the bridge's to apply: the SDK makes the call, which asks again where the bridge
+    reads the person's answer from the journal and refuses it there — on the run's record,
+    the model reading why. One rejected for good (``always``) is the SDK's."""
+    rejected = resolution.decision is InterruptDecision.REJECT
+    return rejected and not always and governance_held(pending)
 
 
 def _sandbox_of(config: Any) -> Any:
@@ -1261,9 +1310,11 @@ def _specs(agent: Any) -> list[ToolSpec]:
     for handoff in agent.handoffs:
         if isinstance(handoff, Agent):
             name, said = Handoff.default_tool_name(handoff), handoff.handoff_description
+            schema = None
         else:
             name, said = handoff.tool_name, handoff.tool_description
-        found.append(helper(ToolSpec(name=name, description=said or name, side_effects="read")))
+            schema = handoff.input_json_schema or None
+        found.append(helper(ToolSpec(name=name, description=said or name, input_schema=schema)))
     return found
 
 

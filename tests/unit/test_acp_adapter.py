@@ -377,6 +377,34 @@ async def test_a_sandboxed_command_still_running_as_the_attempt_ends_is_stopped(
     assert running.cancelled() and not ended.cancelled()
 
 
+async def test_a_sandbox_that_cannot_make_kimis_folder_is_a_configuration_error_naming_it(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    """In a sandbox with no workspace of the isolation layer's, Kimi's folder is made at its
+    host path (:data:`acp.LINKED_WORK`); where that command fails (a read-only root, a provider
+    with no POSIX shell) the run is not left with paths that do not exist: a
+    ``ConfigurationError`` naming the provider, said once in the log with the run's id."""
+    from trellis.harness.sandbox.base import ExecResult, SandboxRef
+
+    class Box:
+        ref = SandboxRef(provider="readonly-cloud", id="b1")
+
+        async def exec(self, command: str, **_: Any) -> ExecResult:
+            return ExecResult(exit_code=1, stderr="mkdir: Read-only file system")
+
+    async def opened(_runtime: Any, *, changes: bool = False) -> Box:
+        return Box()
+
+    events = SimpleNamespace(warning=lambda *_: None)
+    runtime = SimpleNamespace(added=[], agent_id="runs-on", events=events, run_id="run_9")
+    target = SimpleNamespace(sandbox=SimpleNamespace(opened=opened))
+    boxed = acp.Sandboxed(target, runtime, SimpleNamespace(work="/h/w"))  # type: ignore[arg-type]
+    with pytest.raises(ConfigurationError, match="readonly-cloud"):
+        await boxed.box()
+    said = [r.getMessage() for r in caplog.records if "readonly-cloud" in r.getMessage()]
+    assert len(said) == 1 and "run_9" in said[0], said
+
+
 def test_kimi_is_refused_without_ripgrep_on_its_path_never_left_to_download_it(
     tmp_path: Path,
 ) -> None:

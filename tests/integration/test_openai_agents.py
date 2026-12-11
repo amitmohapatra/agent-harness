@@ -1008,8 +1008,11 @@ def _desk(model: ScriptedModel) -> tuple[Agent[Any], Agent[Any], Any]:
 
 
 class DenyAll(Hooks):
+    """Denies every tool call but a handoff (a handoff denied ends the run:
+    ``test_openai_handoffs_decided``)."""
+
     async def before_tool(self, call: ToolCall) -> Deny | Rewrite | None:
-        return Deny("nothing runs here")
+        return None if call.tool.startswith("transfer_to_") else Deny("nothing runs here")
 
 
 async def test_a_deny_all_rule_blocks_the_tool_of_an_agent_handed_off_to(
@@ -1128,7 +1131,7 @@ async def test_a_handoff_objects_agent_is_governed_and_recorded_as_the_runs(
     assert len(desk_model.inputs) == 1  # the approval continued the SDK's run in the clerk
     await memory_harness.writes.drain()
     recorded = [c.body["tool"] for c in memory_service.named("record_tool")]
-    assert recorded == ["refund"]
+    assert recorded == ["to_refunds", "refund"]  # the handoff is a call of the run's (H4)
     assert clerk.tools == [refund]  # yours, unchanged
 
 

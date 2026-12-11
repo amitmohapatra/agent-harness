@@ -163,7 +163,7 @@ from trellis.harness.runtime import Paused, Runtime, current
 from trellis.harness.telemetry import gateway_headers, lasting_headers
 from trellis.harness.tools import bridge
 from trellis.harness.tools.ask import ask_own
-from trellis.harness.tools.base import UNDECLARED, SideEffects
+from trellis.harness.tools.base import UNDECLARED, SideEffects, arguments_problem
 from trellis.harness.tools.convert import NOT_RUN, WAITING
 from trellis.harness.tools.mcp import data_of_listed, side_effects_of
 from trellis.harness.tools.query import KEPT_FOLDER, all_on_disk
@@ -304,9 +304,10 @@ CLAUDE_NETWORK: Final = frozenset({"WebFetch", "WebSearch"})
 #: before it and no hook, so each decision is recorded on the run's stream (a ``decision`` event
 #: naming the host).
 SANDBOX_NETWORK: Final = "SandboxNetworkAccess"
-#: Claude Code's question to its user, asked as the run's (:func:`_answered`); disallowed in a
-#: run nobody is known to read (``Runtime.attended``: :func:`_disallowed`), which never waits on
-#: a question.
+#: Claude Code's question to its user, asked as the run's (:func:`_answered`); disallowed
+#: where it is not the run's one ask (``Runtime.asks_natively``: :func:`_disallowed`): a run
+#: that may not ask never waits on a question, and one whose agent declares ``ask_user`` asks
+#: with that one.
 QUESTION_TOOL: Final = "AskUserQuestion"
 #: What Claude Code is called when a person is asked about a call it asks about.
 CLAUDE_CODE: Final = "Claude Code"
@@ -1469,9 +1470,13 @@ class Spending:
 
     def replied(self, message: Any) -> None:
         """An assistant message: its reply's usage (one reply — one model call — comes as a
-        message a block, each with the reply's id)."""
+        message a block, each with the reply's id), its tokens noted on the run's budget as
+        it comes (``budget.noted``: the run's next call is checked against them) until a
+        result accounts them, with the cost the CLI gives only there."""
         if message.message_id and message.usage:
             whose = self.own if message.parent_tool_use_id is None else self.helped
+            if message.message_id not in whose:
+                budget.noted(self.runtime, _reply_tokens(message.usage))
             whose[message.message_id] = message.usage
 
     def ended(self, result: Any, live: LiveSession | None) -> None:
@@ -1489,6 +1494,7 @@ class Spending:
         # itself, a slash command (``/compact``: ``num_turns`` 0) — is no model call: the
         # run, its answer empty, is one no model replied in (``pipeline._unanswered``)
         calls = len(self.own) + len(self.helped) or int(bool(result.num_turns))
+        self._settled()
         _spent(self.runtime, self.options, result, self.helped.values(), cost=cost, calls=calls)
         self.own.clear()
         self.helped.clear()
@@ -1508,7 +1514,22 @@ class Spending:
         """What the replies no result counted said: a model call each."""
         replies = [*self.own.values(), *self.helped.values()]
         if replies:
+            self._settled()
             _spent(self.runtime, self.options, None, replies, calls=len(replies))
+
+    def _settled(self) -> None:
+        """The replies' tokens noted as they came (:meth:`replied`) taken off: their
+        accounting comes now."""
+        replies = [*self.own.values(), *self.helped.values()]
+        if replies:
+            budget.noted(self.runtime, -sum(map(_reply_tokens, replies)))
+
+
+def _reply_tokens(usage: Mapping[str, Any]) -> int:
+    """A reply's tokens as :func:`_spent` counts them: its input, cache read and written
+    included, and its output."""
+    keys = ("input_tokens", "cache_read_input_tokens", "cache_creation_input_tokens")
+    return sum(int(usage.get(k) or 0) for k in (*keys, "output_tokens"))
 
 
 def _spent(
@@ -1894,12 +1915,12 @@ def routed_env(
 def _disallowed(runtime: Runtime, denied: Sequence[str] | None) -> list[str]:
     """The options' ``disallowed_tools`` with the framework's own tools the run does not offer:
     those whose work outlives the query (:data:`OUTLIVES_THE_QUERY`), those that start agents
-    no run holds (:data:`UNHELD_AGENTS`), its question to its user in a run nobody is known to
-    read (:data:`QUESTION_TOOL`: a process kept for the conversation is started anew, its
-    options differing). Memory's tool hints take none away: they are context
-    (``Runtime.fitting``)."""
+    no run holds (:data:`UNHELD_AGENTS`), its question to its user where it is not the run's
+    one ask (``Runtime.asks_natively``; :data:`QUESTION_TOOL`: a process kept for the
+    conversation is started anew, its options differing). Memory's tool hints take none away:
+    they are context (``Runtime.fitting``)."""
     given = list(denied or ())
-    unasked = () if runtime.attended else (QUESTION_TOOL,)
+    unasked = () if runtime.asks_natively else (QUESTION_TOOL,)
     hidden = [n for n in (*OUTLIVES_THE_QUERY, *UNHELD_AGENTS, *unasked) if n not in given]
     return [*given, *dict.fromkeys(hidden)]
 
@@ -2317,7 +2338,10 @@ def _recorded(steps: Steps, shell: Shell) -> Any:
         call_id = tool_use_id or str(given.get("tool_use_id") or given.get("tool_name"))
         found = steps.ended(call_id)
         name = str(given.get("tool_name") or "")
-        if bare(name) is not None:
+        own = bare(name)
+        if own is not None:  # a harness tool's call is the bridge's, but one it never saw
+            if given.get("hook_event_name") == FAILED_EVENT:
+                await _unfit(steps.runtime, own, dict(given.get("tool_input") or {}), call_id)
             return {}
         steps.adapter.observed(name)
         _, args, started = found or (name, dict(given.get("tool_input") or {}), time.time())
@@ -2349,6 +2373,23 @@ def _recorded(steps: Steps, shell: Shell) -> Any:
         return {}
 
     return harness_matcher(post_tool_use)
+
+
+async def _unfit(runtime: Runtime, name: str, args: dict[str, Any], call_id: str) -> None:
+    """A harness tool's call that failed before its handler: Claude's SDK checks a call's
+    arguments against the schema its in-process server was given (the tool's) and refuses one
+    that does not fit, so the call never reached the decision point. Made there now
+    (``bridge.call``), which refuses it as on every arm (``InvalidArguments``, on the run's
+    stream; nothing runs): only a call whose arguments do not fit the tool's schema, which the
+    bridge refuses before anything runs — a failure the tool's handler gave was the bridge's —
+    and not where the bridge would take it for an answered paused call made again."""
+    tool = runtime.toolbox.get(name)
+    if tool is None or arguments_problem(tool.spec.input_schema or {}, args) is None:
+        return
+    if runtime.replay.paused_call(name, args) is not None:
+        return  # the bridge would make it as the answered paused call, which fits: not run here
+    log.info("run %s: %s: Claude's SDK refused its arguments", runtime.run_id, name)
+    await bridge.call(tool, args, call_id=call_id)
 
 
 async def _declared(target: Any) -> list[ToolSpec]:

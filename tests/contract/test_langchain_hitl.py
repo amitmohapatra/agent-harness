@@ -68,3 +68,28 @@ async def test_a_tool_call_middleware_gets_the_call_and_the_tool() -> None:
     graph = create_agent(model, tools=[wire], middleware=[Look()])
     await graph.ainvoke({"messages": [HumanMessage("pay bo")]})
     assert seen and seen[0][0] == "wire" and seen[0][2] == "wire"
+
+
+def test_a_reviewers_edit_is_kept_in_the_state_under_the_key_the_harness_reads() -> None:
+    """A batched gate keeps the model's call in its message and the reviewer's edit in the
+    graph's state, by the call's id (``middleware.GATE_EDITS``), substituted as the call runs:
+    the harness's tool wrappers outside such a gate read it there (``gate_edited``)."""
+    from langchain.agents.middleware import human_in_the_loop as hitl
+    from langgraph.prebuilt.tool_node import ToolCallRequest
+
+    from trellis.harness.middleware import GATE_EDITS, gate_edited
+
+    assert GATE_EDITS == hitl._EDITED_TOOL_CALLS_KEY
+    call = {"name": "wire", "args": {"to": "ada"}, "id": "c1", "type": "tool_call"}
+
+    def request(state: Any) -> ToolCallRequest:
+        return ToolCallRequest(tool_call=call, tool=None, state=state, runtime=None)  # type: ignore[arg-type]
+
+    edited = gate_edited(request({GATE_EDITS: {"c1": {"name": "wire", "args": {"to": "bo"}}}}))
+    assert edited.tool_call == {**call, "args": {"to": "bo"}}
+    # nobody edited it, the state is not a mapping, or the edit names another tool: the
+    # gate's to resolve, the request as it is
+    for state in ({}, {GATE_EDITS: {"c2": {"args": {}}}}, None):
+        assert gate_edited(request(state)).tool_call == call
+    other = request({GATE_EDITS: {"c1": {"name": "pay", "args": {"to": "bo"}}}})
+    assert gate_edited(other).tool_call == call

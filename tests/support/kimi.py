@@ -89,6 +89,9 @@ _DENIED = "the person denied it"
 #: A prompt that tells it the user answered its question in words (``adapters.acp.ANSWERED``):
 #: what they said is the question's result.
 _ANSWERED = "The user answered your question"
+#: Kimi's word to its model that its question's form was declined: a run that paused on it
+#: (the turn ends there, a later prompt resumes it) has it asked again, as a model does.
+DISMISSED = "User dismissed the question without answering."
 #: The harness's prompts at a step limit (``budget.TURN_LIMIT``) and after a loop
 #: (``bridge.TURN_STALLED``): a model told so answers.
 _TOLD_TO_ANSWER = ("This turn has reached its limit", TURN_STALLED)
@@ -184,6 +187,8 @@ class PlannedEndpoint:
                     results.append(found)
             elif role == "user":
                 users += 1
+                if users > 1 and results and DISMISSED in results[-1]:
+                    results.pop()  # its question cut short by the run's pause: asked again
                 said = unreminded(text)
                 matched = _EDITED.search(said)
                 if matched:

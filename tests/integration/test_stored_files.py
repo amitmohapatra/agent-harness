@@ -172,7 +172,11 @@ async def test_another_chats_files_are_listed_on_asking(
     path = await first_run(harness, thread="monday")
     model = await later_run(harness, [("read_file", {"file_path": "/files"}), "listed"])
     assert stored.ELSEWHERE in told(model) and NOTED_SOME not in told(model)
+    # the paths it is told are the harness's to read: the tools that read and query them named
+    # (a CLI's own shell and Read cannot open them), in the note and in the listing
+    assert "query_result(file_path=..., sql=...)" in told(model), told(model)
     listing = last(model, 1)
+    assert listing.endswith(stored.READS), listing
     run = path.split("/")[2]
     assert listing.startswith("The user's files, newest first:\n- /files/conv_"), listing
     assert f"/{run}/low.xlsx (" in listing, listing
@@ -517,7 +521,8 @@ async def test_a_cut_listing_says_how_many_there_are_and_that_it_is_cut(run: Run
     lines = said.splitlines()
     head = "The user's files, newest first: 105 kept; the newest 100 listed."
     assert lines[0] == head, lines[0]
-    assert len(lines[1:]) == 100 and "theirs" not in said and "other-tenant" not in said
+    assert len(lines[1:-1]) == 100 and "theirs" not in said and "other-tenant" not in said
+    assert lines[-1] == stored.READS  # how to read and query them, after them
 
 
 async def test_the_newest_are_listed_whatever_their_chat_or_run_is_named(
@@ -545,11 +550,12 @@ async def test_the_newest_are_listed_whatever_their_chat_or_run_is_named(
     ], said
     listing = (await stored.read("/files")).splitlines()
     assert listing[0] == "The user's files, newest first: 5 kept; the newest 3 listed.", listing
-    assert [line.split(" (")[0] for line in listing[1:]] == [
+    assert [line.split(" (")[0] for line in listing[1:-1]] == [
         "- /files/ra/new3.csv",
         "- /files/ra/new2.csv",
         "- /files/ra/new1.csv",
     ], listing
+    assert listing[-1] == stored.READS  # how to read and query each
 
 
 async def test_a_deleted_file_is_listed_but_not_counted_as_kept(

@@ -230,7 +230,7 @@ CLAUDE: Final[dict[str, list[list[dict[str, Any]]]]] = {
     "hitl-edit": [[RETIRE, {"text": f"Retired {B}."}]],
     "hitl-cancel": [[RETIRE, {"text": f"Retired {A}."}], [{"text": "Yes: nothing was retired."}]],
     "hitl-restart": [[RETIRE, {"text": f"Retired {A}."}]],
-    "hitl-ask": [[
+    "hitl-ask": [[  # the agent's declared ask_user: the one ask, on every arm
         {"tool": "ask_user", "args": {"question": "Which region do you mean?",
                                       "options": ["north", "south", "east", "west"]}},
         {"tool": "stock_level", "args": {"sku": A, "region": "north"}}, {"text": "28"}]],
@@ -318,7 +318,7 @@ KIMI: Final[dict[str, list[dict[str, Any]]]] = {
     "hitl-edit": [RETIRE, {"text": f"Retired {B}."}],
     "hitl-restart": [RETIRE, {"text": f"Retired {A}."}],
     "hitl-cancel": [RETIRE, {"text": "Yes: nothing was retired."}],
-    "hitl-ask": [
+    "hitl-ask": [  # the agent's declared ask_user: the one ask, on every arm
         {"tool": "ask_user", "args": {"question": "Which region do you mean?",
                                       "options": ["north", "south", "east", "west"]}},
         {"tool": "stock_level", "args": {"sku": A, "region": "north"}}, {"text": "28"}],

@@ -62,7 +62,11 @@ COMMAND: Final = "sandbox_command"
 #: The ``CUSTOM`` event name of a person's decision the run goes on with: at the start of the
 #: attempt that continues after it (``decision``, ``reviewer``, ``comment``, ``remember``), and
 #: for a call approved without asking because a reviewer approved its tool for the rest of the
-#: run (``tool``, ``remembered: true``).
+#: run (``tool``, ``remembered: true``). Every other call the harness decides has its entry too:
+#: one approved in its framework's own gate (``framework: true``), one skipped in an
+#: unattended run (``REJECT``, ``unattended: true``), one its risk and the rules let run without
+#: asking or announcing — a read — (``side_effects``), and a call of the graph's own state its
+#: hooks let through (``state: true``); a write let run announced has its ``tool_notice``.
 DECISION: Final = "decision"
 #: How much of a tool result rides on the event stream.
 PREVIEW_CHARS: Final = 2000

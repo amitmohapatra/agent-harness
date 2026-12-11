@@ -5,6 +5,261 @@ tested with are in [docs/versioning.md](docs/versioning.md).
 
 ## 0.7.0 — any provider: one route strategy, an auth strategy, a model's profile (unreleased)
 
+### Fixed: an allow beyond one call holds for the tool's shape it was given for
+
+An allow for the run (`Journal.remembered`, now with `Journal.shapes`), for the conversation
+(the question's call names the tool's `spec_digest`; the newest answer of a tool is the one
+read) or for a schedule (`schedules.ALLOWED_SHAPES` beside `ALLOWED`) covered any tool of the
+same name, whatever its source made of it since (finding E2). It now covers the tool while its
+input schema and side effects are as they were (`spec_digest`, now in `trellis.harness.journal`,
+still importable from `tools.bridge`); a reshaped tool's call asks again, and the new answer
+replaces the allow. A description change keeps the allow, by design. An allow with no shape —
+"always allow", which the memory service keeps by name only (neither the service nor the
+contracts change here), or one recorded before this release — covers the tool as before, except
+an `irreversible` one. The catalog's risk and `approve_when` stay keyed by name; a warning is
+logged once per tool when the shape of a tool they rule changes.
+
+### Fixed: a call refused at the decision point is on the run's record
+
+A call the decision point did not run — arguments that did not fit (`InvalidArguments`), a tool
+its server lists no more or that is off, the budget, a loop, a hook's denial, an approver's or a
+schedule's rejection — was on the stream but on no record (the trajectory evaluators, an audit
+and the conversation's later turns read), on any adapter. Each is now one step of the
+trajectory (`bridge._on_record`): its tool, its arguments, its tool's `spec_digest`, and its
+outcome with `metadata["refused"]` the reason code; once per occurrence, however often a run
+resumed from its input makes it again (a mark journaled by content); one log line with the run
+id. The call itself is still not journaled (made again, it is decided again). This holds for a
+framework's own call refused there too (`bridge.permitted`, `hooked_only`, `asked`), and for
+Claude's call its SDK refused for its arguments. `evals.called` and `evals.tool_sequence` read
+the calls made (`evals.made`), so a refused call does not count as one made. An OpenAI agent's
+call governance asked about that the person rejects is made again on the resume and refused
+at the decision point, as an edit already was (the model reads the harness's rejection, not the
+SDK's `rejection_message`). Still not on the record (open): a rejection a framework's own gate
+applies on the resume — LangChain's `HumanInTheLoopMiddleware`, Deep Agents' `interrupt_on`,
+the OpenAI SDK's `needs_approval` and an MCP server's `require_approval`, Kimi's permission
+request (Kimi is told the denial; it does not make the call again). `list_runs` counts a
+refused call as one of a run's steps.
+
+### Fixed: an OpenAI agent's handoff is decided as a tool call is
+
+A handoff (an `Agent` in `handoffs`, a `handoff(agent, ...)`, a `Handoff` built by hand; a
+`SandboxAgent`'s too) went from one agent to the next with no hook, rule, budget or record
+seeing it (finding H4). Each is now a call at the decision point (`openai_local.through`,
+from `adapters.openai_agents._handed`): the run's `before_tool`/`after_tool` hooks, the
+catalog's rules and a person when they ask, the budget, and one step on the trajectory with
+its `spec_digest` (its input schema is the handoff's now). The SDK cannot tell its model a
+handoff was refused, so one that is not made (denied, rejected, past the budget) ends the run
+`ERROR` with `POLICY_DENIED` saying why (one log line with the run id) — pinned. An `Agent` in
+`handoffs` is held on the run's copy as the SDK makes it each turn, `handoff(agent)`.
+
+### Fixed: a run's hooks see each of Kimi's own tools before it runs
+
+Kimi asks the harness only about the calls its configuration has an `ask` rule for, and the
+harness wrote the same fixed set for every run (`KIMI_ASKED`: the network, its searches,
+`Bash`, `Skill`), so a `before_tool` hook never saw an unasked built-in such as `Read`
+(finding H3). The set is now decided per run as Kimi's config is written (`acp.asked_for`, the
+user's home and a sandboxed run's alike): the harness's policy set, every built-in the tenant's
+tool catalog has a rule for (read as the run starts), and every built-in when the run has a
+`before_tool` or `after_tool` hook. Claude Code asks its `PreToolUse` hook about every call
+already: unchanged, pinned. The fake ACP agent gains `"ask": "config"` (asks as its config says).
+
+### Added: a journaled call names the shape of the tool it ran
+
+Each call on a run's trajectory (`Journal.trajectory`: in the journal a paused or unfinished
+run stores, which its resume reads, and in what evaluators and hooks are given; a finished run's
+record keeps no journal) now carries `spec_digest`: a digest of the tool's input schema, side effects and idempotency
+(`bridge.spec_digest`), the same for the same shape and another once the tool's source changed
+it (finding B7). It is a field the contract's `ToolCall` allows beside its own
+(`extra="allow"`): no contract change. The call recorded in the memory service is as before.
+
+### Fixed: Claude's call refused by its SDK for its arguments is on the run's record
+
+Claude's SDK checks a harness tool's arguments against the schema its in-process MCP server was
+given, before the tool's handler, so a call that did not fit never reached the decision point:
+no tool-call event, no decision, nothing on the run's record (finding B4). Its
+`PostToolUseFailure` hook now brings such a call to `bridge.call`, which refuses it as on every
+arm: on the stream with `InvalidArguments`, nothing run, one log line with the run id. The
+schema the SDK is given is not loosened.
+
+### Fixed: a call is decided by its tool as the run lists it now, on every arm
+
+A graph built with the harness's tools (`h.harness_tools()`, `native_tools`: a LangGraph,
+Deep Agents or hand-built graph) holds each tool's spec as it was listed when the graph was
+built, and governance decided and checked its calls by that spec: a tool its source made
+destructive still ran unasked, past any TTL, and arguments were checked against the old schema
+(findings B5, B2). The decision point (`bridge.call`) now takes a source's tool as the run's
+toolbox lists it (one lookup by name; its runner and how its framework retries it kept): the
+new side effects decide, the new schema checks. A tool whose server the run still lists, but
+which the server lists no more, is refused with `ToolNotFoundError` (`no tool named ...`), one
+log line with the run id; a local tool, another of the same name, and one the toolbox does not
+hold (a framework's own, a source given to the graph alone) are as they were given.
+
+### Fixed: a sandbox that cannot make a Kimi run's folder stops the run, naming its provider
+
+In a sandbox with no workspace of the isolation layer's, a sandboxed ACP run makes its agent's
+folder at its path on this machine (`mkdir -p`, then a link). That command's result was not
+read: on a read-only root or a provider with no POSIX shell it failed silently and every path
+the agent was told did not exist. It now ends the run with a `ConfigurationError` naming the
+provider, the folder and what the command said (one log line with the run id).
+
+### Fixed: a budget stops a run on every adapter, at the decision point
+
+The run's budget is checked in one place (`budget.checked`, one log line with the run id when
+it is first spent) — the model call in process (`Budgeted`) and every tool call
+(`bridge._over_budget`) — and now also for a framework's own call its framework runs
+(`bridge.permitted`: Claude Code's built-ins, Kimi Code's asked ones; `bridge.hooked_only`:
+Deep Agents' state tools), refused past it with `BUDGET_EXCEEDED` as a harness call is (a
+paused call the person answered is not). The CLI bridges' copies (`claude_live._charge`,
+`acp_live._charge`, `acp`'s turn) use it and stop once. Before (findings N8, N9): a Claude Code
+query was charged only at its result, so no cap stopped it; it now notes each reply's tokens
+on the budget as it comes (`budget.noted`, `Runtime.noted_tokens`), the result settling them
+with the cost (totals unchanged). An OpenAI agent's replies now count the gateway's cost where
+the SDK keeps the provider's usage (`ModelResponse.raw_usage`, `preserve_raw_usage=True`); Kimi
+Code's usage carries no cost (none priced by the harness). A run whose last reply crosses the
+cap still ends as before (the check is at the next call, not after the answer).
+
+### Changed: the figure check asks for the first answer's format and whole content
+
+The figure check's note (`middleware.FIGURES`) now also tells the model to keep its first
+answer's format and all of its content when it answers again: a table stays a table, every row
+and line kept. Nothing checks this mechanically: an answer that restates each flagged figure is
+the first answer as it was (unchanged); one that changes a figure is the model's, its format
+too (verified in live runs with tables, not by a free test).
+
+### Fixed: Kimi's question made again in other words is the one the person answered
+
+On Kimi Code, a run that paused on Kimi's own `AskUserQuestion` asked the person again when
+Kimi's model made the call again in other words after resuming (#203): the form was built from
+the call as made again, not from the call the pause came from (`Runtime.asking_within`'s
+`made`). It is now the question the person answered; Kimi's model reads the answer under its
+own words. The call the pause cut short is not run (it is made again), so its `after_tool`
+hooks do not see Kimi's "dismissed" note.
+
+### Fixed: a framework's own question made again is decided once
+
+On Claude Code and Kimi Code, the call the model made again after a pause on its own
+`AskUserQuestion` was decided a second time: its `before_tool` hooks ran again in the words it
+was made again with, and the run's stream had a second `decision` entry for it (measured: two,
+also when the words were the same; a hook's `Rewrite` was not found again either, so the
+hook saw the rewritten question too). The decision point (`bridge.permitted`) now finds the
+paused call first (`Replay.paused_call`): its hooks decided it before it paused and are not
+asked again, governance decides it in the words the person saw, and nothing of that decision
+is said on the stream a second time (its `decision`, a rule's warning: said with the first).
+The call is let through in its framework's own words; the question asked is the paused one.
+
+### Fixed: the figure check keeps a correct answer as it was
+
+The figure check (`middleware.figures_checked`) sends an answer back once when it states a
+figure no message holds (`figures.unbacked`); the model's next answer then replaced the first,
+even when it stated the same figures — a correct total over every row of a paged table, sent
+back and confirmed, came back as a sentence without the table. Now the first answer is the
+run's, byte for byte, when the model's next answer (directly, or after it computed with a tool)
+states each flagged figure again (`figures.restated`); one debug log line says the check
+agreed. Only an answer that changes or leaves out a flagged figure replaces it. Also: an HTML
+tag's digits in an answer (a styled cell's `width:120px`, `#fde`) are no figures
+(`figures._NOT_FIGURES`): they were flagged, so a styled HTML table was always sent back.
+The extra model call is unchanged: one per run at most, when a computing tool is offered, the
+run checks its answers, and an answer states a figure nothing holds.
+
+### Fixed: a file of another chat is told with the tools that read and query it
+
+The note a run is told of the user's files in other chats, and `read_file("/files")`'s listing,
+named only `read_file`: a model told a `/files/...` path (which no command, Claude Code's or
+Kimi Code's own `Read` opens) counted its rows by hand. Both now name `query_result` too, as
+the note of this chat's files did (`stored.READS`).
+
+### Changed: every tool call the harness decides has an entry on the run's stream
+
+A call its risk and the rules let run without asking or announcing — a read — now has a
+`decision` event (`APPROVE`, `side_effects` its risk), and so has a call of a graph's own
+state (Deep Agents' files on its state backend, its `write_todos`) its `before_tool` hooks let
+through (`state: true`): with a write's `tool_notice` and a person's or a gate's `decision`,
+every tool call of a run has its decision entry (tests/integration/test_every_call_decided.py,
+on all 8 adapters). One `CUSTOM` event more per such call; no contract change.
+
+### Fixed: a graph built by hand lists none of the harness's readers as its own
+
+A graph that binds `h.harness_tools()` had the harness's `read_file` and `query_result` listed
+as the graph's own tools and published to the tenant's catalog as native. The harness's
+readers are now known by identity (`middleware.own_reader`, as the tool node already knew
+them), so Deep Agents' own `read_file` stays the graph's.
+
+### Changed: an agent has one ask tool; a declared `ask_user` is it on every adapter
+
+An agent's model is offered exactly one ask tool, decided in one place (`Agent._one_ask`,
+`Runtime.asks_natively`). Where the agent declares `ask_user`, it is the one ask on every
+adapter, typed answers kept (`kind`, a form's `fields`: one UI shape everywhere): on Claude Code
+`AskUserQuestion` is disallowed, on Kimi Code it is taken off the model's list (`[tools]
+disabled` of the run's config, where the team's has no `[tools]`) and a call of it declined.
+Said once per agent (an info log), never an error. Where nothing is declared, the framework's
+own question tool asks in a run that may ask (Claude's and Kimi's `AskUserQuestion`), else
+`ask_user` by itself in a run a person reads. Before, Claude Code offered both in an attended
+run, and in an unattended one only `ask_user`.
+
+### Fixed: a framework's own question is decided once, by the run's hooks
+
+Claude's `AskUserQuestion` had its `before_tool` hooks run twice: again when the session resumed
+after the answer made the call again (`Runtime.asking_within` started the call's journal reads
+afresh, so the pause did not put back the hooks' verdict its `PreToolUse` had read). Kimi's
+`AskUserQuestion`, which Kimi asks with a form and no permission request, had no hooks at all
+and no governance decision: it is now decided as any call is (`bridge.permitted`, its risk a
+read), before the form is asked — a hook's `Deny` asks nobody, Kimi's model reading why — and
+its `after_tool` runs once it ran.
+
+### Changed: an agent that declares `ask_user` may ask in any run
+
+`Runtime.may_ask` (a person is known to read the run, or its agent declares `ask_user`) is the
+rule every ask follows: the declared `ask_user` (the run's one ask, above) pauses durably in a
+run nobody is known to read, resumable by any `Harness` on the same run store, and in a run its
+schedule fired waits until its deadline (then `TIMEOUT`). Kimi's `AskUserQuestion` form is
+declined wherever it is not the run's one ask.
+
+### Fixed: the run's own folder is never said to have no network
+
+A `sandbox()` that works in the run's own folder on this machine (`LocalFolders`: what it falls
+back to with no Docker daemon, or given) confines no network, yet the model was told "It has
+no network: nothing else can be installed" in the command tool's description (`sandbox_exec`,
+Deep Agents' `execute`) and a missing module's hint said it could not be installed. Both now
+say so only where the provider confines the network (`Sandbox.offline`); `hint()` takes
+`offline=`.
+
+### Changed: the harness's readers are decided by the run's tool hooks
+
+`read_file` and `query_result` on a result the run keeps (every adapter: a graph's tool node,
+`ReAct`, Claude Code's and Kimi Code's calls over MCP, OpenAI Agents) now go through the run's
+`before_tool` hooks (a `Deny` is what the model reads, a `Rewrite` the arguments it runs with,
+an `Ask` a person's question) and their `after_tool` hooks (what they return is what the model
+reads; one that raises fails that call, `on_error` told, logged once with the run id and
+tool). Before, these calls passed no hook. A run with no hooks does no more per call. Deep
+Agents' state tools (`write_todos`, its files in the graph's state), which `before_tool` already
+decided, now have their `after_tool` hooks too, as a built-in its framework runs does (what the
+hooks return is recorded; the graph has its own result). A cancellation or a pause an
+`after_tool` hook raises on any of these propagates; it is not recorded as a failed call.
+
+### Fixed: a built-in its framework runs has its `after_tool` hooks as it had its `before_tool`
+
+Claude Code's and Kimi Code's built-ins that the run's `before_tool` hooks decided (through
+`PreToolUse` / `can_use_tool`, or Kimi's permission request) now have the run's `after_tool`
+hooks once they ran: what the hooks return is what is journaled, streamed and recorded (the
+model has read the framework's own result). An `after_tool` that raises on such a call records
+it as failed, tells `on_error`, logs once (run id, tool), and the run goes on (the call already
+ran). A provider's hosted tool, which no hook saw
+begin, still has neither hook.
+
+### Fixed: a per-call approval gate after the harness's middleware is asked, once
+
+A `HumanInTheLoopMiddleware(interrupt_mode="per_call")` asks as a call starts, inside the
+tool-call wrappers. Placed after `middleware()` — or given to `ReAct(middleware=)`, which
+stands after the harness's part — it was never asked about a harness tool (`HarnessTools` ran
+the call itself), and a graph tool governance asked about first failed with a validation error
+after the approval (the gate's pause was handed governance's answer). The harness now decides
+every call where it runs: `HarnessTools` and `GovernTools` hand the call down the graph's
+wrappers and the governed tool node decides and runs it, so a gate is asked once, before or
+after the harness's middleware, its approval the one governance counts and its edit the call
+the hooks and governance see. What changes: every wrapper after the harness's middleware now
+sees the harness's tools' calls too, and a graph tool's call is decided after those wrappers
+(as it already was in a graph without `middleware()`).
+
 ### Changed: skills are given where each framework takes them; `Harness(skills=)` and `h.wrap(skills=)` removed
 
 A skill source (`trellis.skills`) is given to the agent in its framework's own setup, and the
@@ -36,6 +291,53 @@ another agent of the harness carries. `h.harness_tools()` no longer has `list_sk
 own tools. `skills.claude(src)` is typed as the SDK's `SdkPluginConfig`, so it goes in
 `ClaudeAgentOptions(plugins=)` without a cast. The benchmark (`benchmark/cost`), the examples,
 the tests and every page give skills this way.
+
+### Changed: Deep Agents' state tools are decided by the run's `before_tool` hooks
+
+Deep Agents' tools that only change the graph's state (`write_todos`, and `ls`, `read_file`,
+`write_file`, `edit_file`, `delete`, `glob`, `grep` on its state backend) ran without the run's
+`before_tool` hooks: a hook's `Deny`, `Rewrite` or `Ask` did not reach them. Each call is now
+decided by the hooks first, as every call is (`bridge.hooked_only`): a denied call is not run
+and the model reads why, a rewritten one runs as rewritten, an `Ask` pauses for a person.
+Governance's risk still lets them through (never asked or announced for the run's own state),
+and allowed, they run, are recorded and say what they did as before, not journaled (the
+graph's checkpoint keeps them) ([deepagents.md](docs/frameworks/deepagents.md)).
+
+### Changed: a framework's pause its in-memory checkpointer lost fails with `PauseNotHeld`
+
+A graph's own pause — its `interrupt()`, LangChain's approval middleware, Deep Agents'
+`interrupt_on` — on an `InMemorySaver`, resumed by another process (a worker, a replica, after
+a restart), failed the run with a plain `ConfigurationError`. It now fails with `PauseNotHeld`
+(`trellis.harness.adapters.langgraph`, a `ConfigurationError`, code `PAUSE_NOT_HELD`), whose
+message says the framework's pending approval was held in memory by its checkpointer and how to
+make it durable (resume in the process that paused, or a shared durable checkpointer). A pause
+of the harness's own is still answered from the journal
+([langgraph.md](docs/frameworks/langgraph.md#approvals-and-pauses)).
+
+### Fixed: a team's own `TodoListMiddleware` beside `middleware()` on `create_agent`
+
+`create_agent(..., middleware=[TodoListMiddleware(), *middleware()])` failed when the graph was
+built (`AssertionError: Please remove duplicate middleware instances`): the harness's planning
+was named as LangChain's. `middleware()`'s planning is now named `Planning`, and when the graph
+is wrapped it steps aside for a team's `TodoListMiddleware` found beside it, in either order:
+the team's planning works as alone (its `write_todos` with its description, offered from the
+first call, its guidance in the instructions), and the model is offered one `write_todos`. With
+no planning of the team's, the harness's own still offers `write_todos` on a long task only
+(ADR 0003). `ReAct(middleware=)` still refuses a `TodoListMiddleware`, naming it
+([langgraph.md](docs/frameworks/langgraph.md#limits)).
+
+### Fixed: an edit at Deep Agents' `interrupt_on` is asked once and runs as edited
+
+A reviewer's `edit` at LangChain's `HumanInTheLoopMiddleware` placed after `middleware()` —
+where Deep Agents puts its `interrupt_on` gate — was not the call the harness decided: the gate
+keeps the model's call in its message and puts the edit in its place only as the call runs,
+inside the harness's tool wrappers. Governance asked about the model's arguments a second time;
+then a harness tool ran with the model's arguments (the edit lost), and a graph's own tool ran
+with the edited ones that no hook had seen (a `Deny` of them bypassed). The harness now reads the
+gate's edit (`middleware.GATE_EDITS`, the graph's state) before it decides: one question, the
+edited call is the one governed, hooked, recorded and run, and a hook's `Deny` of it still wins.
+A gate before `middleware()` (`create_agent`) and a sub-agent's gate behave as before
+([langgraph.md](docs/frameworks/langgraph.md#approvals-and-pauses)).
 
 ### Fixed: `sandbox()` with no Docker daemon works in the run's own folder
 

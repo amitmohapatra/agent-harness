@@ -361,10 +361,9 @@ class Background(Kept):
         from trellis.harness import budget
 
         (record,) = spent
+        was = turn.runtime.budget_spent
         accounted(turn.runtime, record, self.session.model)
-        reached = budget.reached(turn.runtime)
-        if reached is not None and turn.runtime.budget_spent is None:
-            budget.stopped(turn.runtime, reached)
+        if budget.checked(turn.runtime) is not None and was is None:  # it ends once
             self._settled.set()  # it ends now: no turn of Kimi's own is waited for
             self.finished(TASK_KILLED, "")
 

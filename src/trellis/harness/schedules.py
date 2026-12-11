@@ -81,6 +81,7 @@ from trellis.contracts import (
 )
 from trellis.harness import own_runs, snapshots
 from trellis.harness.budget import Budget
+from trellis.harness.journal import spec_digest
 from trellis.harness.notifications import Kind, Notification
 from trellis.harness.runs import ERROR_SAID, THREAD
 from trellis.harness.runtime import Runtime, current
@@ -219,6 +220,9 @@ INFERRED: Final = ("time", "days", "zone", "condition", "end")
 #: The schedule metadata key of the writes the user allowed its runs when they confirmed it:
 #: a fired run calls them without asking (``tools.bridge``); any other write still asks.
 ALLOWED: Final = "trellis_allowed"
+#: And the shape of each of those tools then (``tools.bridge.spec_digest``), by name: what the
+#: allow covers (a tool its source reshaped since asks again in its runs).
+ALLOWED_SHAPES: Final = "trellis_allowed_shapes"
 
 
 @dataclass(frozen=True)
@@ -264,6 +268,9 @@ class Fired:
     met: bool | None = None
     #: the writes the user allowed its runs when they confirmed it (:data:`ALLOWED`)
     allowed: tuple[str, ...] = ()
+    #: the shape of each of them when the user allowed it (:data:`ALLOWED_SHAPES`), by name;
+    #: one not named (a schedule made before shapes were kept) has none
+    shapes: dict[str, str] = dataclasses.field(default_factory=dict)
     #: the schedule's zone: the day and hour its runs are told
     zone: str | None = None
     #: how its condition reports (:data:`REPORTS`)
@@ -309,6 +316,7 @@ class Fired:
             failures=int(metadata.get(FAILURES) or 0),
             touched=datetime.fromisoformat(touched) if isinstance(touched, str) else None,
             allowed=tuple(str(name) for name in metadata.get(ALLOWED) or ()),
+            shapes=_shapes(metadata.get(ALLOWED_SHAPES)),
             zone=metadata.get(ZONE) if isinstance(metadata.get(ZONE), str) else None,
             report=str(metadata.get(REPORT) or REPORTS[0]),
             unapproved=str(metadata.get(UNAPPROVED) or UNATTENDED[1]),
@@ -900,11 +908,12 @@ async def _settled(
     when = _at(when, confirmed.time)
     metadata[UNAPPROVED] = confirmed.unapproved
     if confirmed.allow:
-        metadata[ALLOWED] = open_["writes"]
+        metadata[ALLOWED] = list(open_["writes"])
+        metadata[ALLOWED_SHAPES] = open_["writes"]
     if open_["twin"] is None or confirmed.alike != UPDATE:
         return when, None
     update = {"cadence": when, "timezone": zone, **_about(about)}
-    kept = {k: metadata[k] for k in (ALLOWED, UNAPPROVED) if k in metadata}
+    kept = {k: metadata[k] for k in (ALLOWED, ALLOWED_SHAPES, UNAPPROVED) if k in metadata}
     update["metadata"] = {**update["metadata"], **kept}
     return when, await _changed(runtime, open_["twin"], update)
 
@@ -1078,12 +1087,13 @@ def _full(mine: list[Schedule], max_per_user: int) -> str | None:
     return f"You have {len(mine)} of {max_per_user} schedules: cancel one before adding another."
 
 
-async def _asking(runtime: Runtime, names: list[Any]) -> list[str]:
+async def _asking(runtime: Runtime, names: list[Any]) -> dict[str, str]:
     """Of the tools ``names`` says a schedule's runs will call, those a call of would ask a
     person about because they write (or say nothing of what they do), in the run's own tool
-    set: never an ``irreversible`` one, which asks every call, nor one that does not ask."""
+    set: never an ``irreversible`` one, which asks every call, nor one that does not ask —
+    each with its shape now (``bridge.spec_digest``), what the user's allow covers."""
     governance = runtime.agent.harness._governance(runtime.tenant)
-    asking: list[str] = []
+    asking: dict[str, str] = {}
     for name in dict.fromkeys(str(n) for n in names):
         found = runtime.toolbox.get(name)
         spec = found.spec if found is not None else runtime.native.get(name)
@@ -1094,8 +1104,16 @@ async def _asking(runtime: Runtime, names: list[Any]) -> list[str]:
         )
         confined = found is not None and found.confined  # announced, never asked
         if decision.asks and decision.risk != "irreversible" and not confined:
-            asking.append(name)
+            asking[name] = spec_digest(spec)
     return asking
+
+
+def _shapes(given: Any) -> dict[str, str]:
+    """The shapes a schedule's metadata keeps (:data:`ALLOWED_SHAPES`): none when it keeps
+    none, or not as a mapping of names to shapes."""
+    if not isinstance(given, dict):
+        return {}
+    return {str(k): v for k, v in given.items() if isinstance(v, str)}
 
 
 async def _vague(runtime: Runtime, args: dict[str, Any], choices: list[Any]) -> Any:

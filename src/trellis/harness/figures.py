@@ -53,10 +53,11 @@ _NOT_HELD: Final = re.compile(
     r"|\b\d{1,2}:\d{2}(?::\d{2})?\b"  # 09:00
     r"|\b[A-Za-z]{1,6}[-_]?\d+(?:[-_.]\d+)*\b"  # SKU-00012, S04, AL-13, v2.6.2
 )
-#: What holds digits that are no figure of an answer: those, and a year (a date in words' year).
-#: Only an answer's: a number its model was given is held whatever it looks like (a stock of
-#: 1985 a tool returned backs the answer's "1,985").
-_NOT_FIGURES: Final = re.compile(rf"{_NOT_HELD.pattern}|\b(?:19|20)\d{{2}}\b")
+#: What holds digits that are no figure of an answer: those, a year (a date in words' year),
+#: and an HTML tag (a styled cell's ``width:120px``, ``#fde``). Only an answer's: a number its
+#: model was given is held whatever it looks like (a stock of 1985 a tool returned backs the
+#: answer's "1,985").
+_NOT_FIGURES: Final = re.compile(rf"{_NOT_HELD.pattern}|\b(?:19|20)\d{{2}}\b|<[A-Za-z/][^<>]*>")
 #: The scales a figure is shown in beside the one it was given in: thousands, millions, and a
 #: share as a percentage (0.123 as 12.3).
 _SCALES: Final = (1.0, 1e-3, 1e-6, 100.0)
@@ -185,4 +186,14 @@ def unbacked(answer: str, given: str) -> list[str]:
     return out
 
 
-__all__ = ["COUNTED", "PASSES", "TOLERANCE", "numbers", "unbacked", "worked"]
+def restated(answer: str, flagged: list[str]) -> bool:
+    """Whether ``answer`` states each figure of ``flagged`` (:func:`unbacked`'s) again, at the
+    places it shows ("4,148.5" is 4148.50): none of them changed or left out."""
+    stated = _read(answer)
+    return all(
+        any(abs(value - float(f)) <= 0.5 * 10.0**-places + 1e-9 for value, places in stated)
+        for f in flagged
+    )
+
+
+__all__ = ["COUNTED", "PASSES", "TOLERANCE", "numbers", "restated", "unbacked", "worked"]

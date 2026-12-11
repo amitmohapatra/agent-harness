@@ -159,7 +159,9 @@ host itself go through ([`isolated_run`](#commands-on-the-host-the-same-boundari
 given no provider works in the tenant's shared container when the Docker daemon answers. Else
 it works in the isolation layer the deployment installed (`trellis.harness.host.install`), while
 that layer can isolate. Else it works in the run's own folder on this machine, with no
-isolation, as the harness's own shell does: the log says so once. The isolation layer is never
+isolation, as the harness's own shell does: the log says so once, and the model is never told
+it has no network (nothing confines it; neither the card nor a missing module's hint says so,
+whatever `SandboxSpec.network` says). The isolation layer is never
 chosen by itself. Where this machine has no POSIX `sh`, there is no shell: each command is
 refused with the reason (`NoShell`). `TRELLIS_HOST_EXECUTION=deny` refuses the run's own folder
 at the call, as it refuses the isolation layer. The model sees the same command tool either
@@ -315,8 +317,9 @@ Then name the image in code: `sandbox(image="acme/analyst-sandbox:1")`.
 
 **The environment card.** The model is told what the image holds before it writes code: the
 sandbox's command tool (`sandbox_exec`, or Deep Agents' `execute` under `ReAct(backend=sandbox())`)
-is described with the image's Python version and installed distributions, and with no network,
-that nothing else can be installed. For example:
+is described with the image's Python version and installed distributions, and with no network
+(a provider that confines it: not the run's own folder on this machine), that nothing else can
+be installed. For example:
 
 ```text
 Its environment: Python 3.12.16; installed: et_xmlfile 2.0.0, openpyxl 3.1.5. It has no network: nothing else can be installed.
@@ -413,8 +416,9 @@ working folder share its `outputs/`: give each user's runs a folder of their own
 Kimi run writes in its sandbox instead, and is told the same: the folder it works in is its
 sandbox's working directory (a workspace of the isolation layer's takes that path; in another
 sandbox, a plain `DockerSandbox` among them, the path is a link to the directory its commands
-start in), whose `outputs/` is given to the user when the run succeeds, whichever of Kimi's
-tools wrote it. Kimi's own `Read` finds a file on this machine before it reads it from the
+start in; a sandbox that cannot make it, a read-only root or a provider with no POSIX shell,
+stops the run with a `ConfigurationError` naming the provider), whose `outputs/` is given to
+the user when the run succeeds, whichever of Kimi's tools wrote it. Kimi's own `Read` finds a file on this machine before it reads it from the
 sandbox (text that is not UTF-8 it reads on this machine), so it does not find one only the
 sandbox has (Kimi's model reads it with `Bash`).
 
@@ -550,7 +554,8 @@ ref travel in checkpoints and snapshots).
 * A command that fails says, beside its output, what the sandbox knows about why that the output
   does not (`hint`: a field of `sandbox_exec`'s result, the last line of `execute`'s output):
   killed (exit 137) or Python's `MemoryError` — the sandbox's memory limit it went past; Python's
-  `ModuleNotFoundError` — whether the module can be installed there (no network: it cannot). Any
+  `ModuleNotFoundError` — whether the module can be installed there (no network, where the provider confines it: it
+  cannot). Any
   other failure has no hint: its output says all there is.
 * No Docker daemon reachable (`sandbox()` without a provider): the commands run in the run's
   own folder on this machine, with no isolation, said once in the log. Under

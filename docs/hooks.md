@@ -10,17 +10,26 @@ need; every method does nothing by default.
 | `on_run_start(run)` | each attempt of a run, after its tools and context are ready, before the framework runs | raise: the attempt fails (`ERROR`) |
 | `on_run_end(run, result)` | each attempt, once its outcome is recorded (`SUCCESS`, `PAUSED`, `ERROR`, `TIMEOUT`, `CANCELLED`) | observe (what it raises is logged) |
 | `before_tool(call) -> None \| Deny \| Ask \| Rewrite` | before each harness tool call, before governance | `Deny(reason)`: not run, the model reads `"<tool> was not run: <reason>"`; `Ask(question, assignee=None, component=None, props=None)`: a person approves it first, as a governance approval (approve, edit, reject, cancel), on your own screen when `component` names one; `Rewrite(args)`: run with these arguments (governance decides on them; the next hook sees them) |
-| `after_tool(call, outcome) -> outcome` | after each harness tool call ran | return another outcome: what the model reads, journaled and recorded — whatever the framework would make of the call: a failure you make a result is that result, and a failure you reword is still delivered as the framework delivers a failed call (raised into a LangGraph graph for its retry and wrappers, told by the OpenAI SDK's failure policy, which may end the run), in your words |
+| `after_tool(call, outcome) -> outcome` | after each harness tool call ran, and each call its framework ran that `before_tool` decided (Claude Code's, Kimi Code's built-ins: the model has read the framework's result, so what you return is what is journaled and recorded; one that raises records the call as failed and the run goes on) | return another outcome: what the model reads, journaled and recorded — whatever the framework would make of the call: a failure you make a result is that result, and a failure you reword is still delivered as the framework delivers a failed call (raised into a LangGraph graph for its retry and wrappers, told by the OpenAI SDK's failure policy, which may end the run), in your words |
 | `on_error(stage, error)` | a run that failed or ran out of time (`"run"`), a model call that failed (`"model"`), a tool call that failed or timed out (`"tool"`) | observe (what it raises is logged) |
 | `on_output(item) -> item` (synchronous) | what leaves for the user: the answer `agent.run`, `agent.resume` and `RunHandle.result` return, every event of `agent.stream`, `agent.events` and AG-UI | return another item: what the user is sent ([below](#mask-what-the-ui-sees)) |
 
 **The harness's readers.** `read_file` and `query_result` on what the run keeps (a large
-result, a file kept for the user) are answered by the harness itself, not passed to these
-hooks: a large result they read was kept after your `after_tool` hooks (a value they masked
-stays masked), and a file kept for the user is what made it (a query's `save_as`, a sandbox's
-`outputs/`). Each call still appears on the run's stream, in its steps (what its
-conversation's later turns are told), in memory's record and in metrics: an audit trail that
-must list them reads the stream's tool events.
+result, a file kept for the user) are answered by the harness itself, and decided by these
+hooks as every call is: `before_tool` may deny one (the model reads why), rewrite its
+arguments or ask a person, and `after_tool` has the last word on what the model reads (one
+that raises fails that call: the model reads the error, and the run goes on). What they read
+was kept after your `after_tool` hooks on the call that made it (a value they masked stays
+masked), and a file kept for the user is what made it (a query's `save_as`, a sandbox's
+`outputs/`). Each call appears on the run's stream, in its steps (what its conversation's
+later turns are told), in memory's record and in metrics.
+
+**A framework's own question.** Claude's and Kimi's `AskUserQuestion` is a call as any:
+`before_tool` sees it once, before the person is asked — a `Deny` asks nobody and the model
+reads why, a `Rewrite` asks the rewritten questions — and not again when the session resumed
+after the answer makes the call again — in other words, perhaps: it is the question the
+person answered, decided once, its one `decision` entry on the run's stream; `after_tool`
+sees it once it ran.
 
 **When.** For custom logic a rule cannot express. **When a call needs a person is never a
 hook's**: approval rules live in one place, the tool catalog — a tool's `risk` and its

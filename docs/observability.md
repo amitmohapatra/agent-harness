@@ -227,7 +227,11 @@ memory search and recall see the real data. Masking of your own is a hook:
 `TEXT_MESSAGE_*`, `TOOL_CALL_*`, `CUSTOM` (`tool_notice`, `log` from `current().log(...)`,
 `warning`, `decision` — the person's decision an attempt goes on with: `decision`, `reviewer`,
 `comment`, `remember`; or a call approved because what a person allowed covers it — for this
-conversation, always, or by the schedule that fired the run: `remembered: true` —; `custom`,
+conversation, always, or by the schedule that fired the run: `remembered: true` —; or a call
+let run unasked, its decision entry: a read, `side_effects: "read"`, a call of a graph's own
+state its hooks let through, `state: true`, one approved in its framework's own gate,
+`framework: true`, one an unattended run skipped, `REJECT` with `unattended: true` — so every
+tool call has an entry, a `decision` or a `tool_notice`; `custom`,
 what a LangGraph graph's node wrote to its `custom` stream mode, in `value`),
 `INTERRUPT`, `RUN_ERROR`, `RUN_FINISHED`. Every `RUN_FINISHED` (whatever its outcome) says
 what the run spent in `data.spent`: `tokens` (input and output), `cached_tokens` and

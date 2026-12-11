@@ -548,19 +548,44 @@ KEPT_BY_RUN: Final = "trellis_kept_by_run"
 class GovernTools(AgentMiddleware):
     """The framework's own tools of a ``create_agent`` or Deep Agents graph run as the
     harness's are (:func:`~trellis.harness.react.middleware` and ``ReAct`` have it):
-    :func:`governed_call`.
-    Inside a harness run every tool node is governed so already (:func:`govern_tool_nodes`);
-    a call is governed once, whichever comes first."""
+    :func:`governed_call`, where the call runs — every tool node of a harness run is governed
+    (:func:`govern_tool_nodes`), after every wrapper of the graph's, so a wrapper's place
+    among the middleware never changes what is decided. Here, the harness's rule for the
+    call's error: nothing of the graph handles it, the model reads it."""
 
     async def awrap_tool_call(
         self,
         request: ToolCallRequest,
         handler: Callable[[ToolCallRequest], Awaitable[ToolMessage | Command[Any]]],
     ) -> ToolMessage | Command[Any]:
-        # the harness's rule for the call's error: nothing of the graph's handles it, the model
-        # reads it (:func:`govern_tool_nodes`)
-        _under_way().owned = True
-        return await governed_call(request, handler)
+        _under_way().owned = True  # the harness's rule for its error (:func:`govern_tool_nodes`)
+        # decided where it runs, after every wrapper of the graph's — a per-call approval gate
+        # after this one asks first, an edit there is the call decided: the tool node governs
+        # it (``govern_tool_nodes``, installed by the adapter that wrapped the graph)
+        return await handler(request)
+
+
+#: Where LangChain's ``HumanInTheLoopMiddleware`` (Deep Agents' ``interrupt_on``) keeps a
+#: reviewer's edit of a call, in the graph's state, by the call's id: it leaves the model's
+#: call in the message and puts the edited one in its place as the call runs (its own
+#: ``wrap_tool_call``). A gate after the harness's middleware — Deep Agents places its
+#: ``interrupt_on`` after the middleware it is given — does that inside the harness's tool
+#: wrappers, so they read the edit here first (:func:`gate_edited`).
+GATE_EDITS: Final = "hitl_edited_tool_calls"
+
+
+def gate_edited(request: ToolCallRequest) -> ToolCallRequest:
+    """``request`` as a framework's own approval gate left its call: a reviewer's edit of its
+    arguments (:data:`GATE_EDITS`) in the model's call's place — what the gate runs, so what
+    governance decides, the hooks see and the harness runs, whatever order the gate and the
+    harness's middleware are in. An edit naming another tool is the gate's to resolve, as is
+    a call nobody edited: the request as it is."""
+    call = request.tool_call
+    state = request.state if isinstance(request.state, Mapping) else {}
+    edited = (state.get(GATE_EDITS) or {}).get(call.get("id"))
+    if not isinstance(edited, Mapping) or edited.get("name", call["name"]) != call["name"]:
+        return request
+    return request.override(tool_call={**call, "args": dict(edited.get("args") or {})})
 
 
 #: The call a governed run of a framework's own tool is executing (:func:`governed_call`): the
@@ -668,6 +693,7 @@ async def governed_call(
     (``bridge.same``). The message the call ends with is its tool's, as the library made it
     (:func:`_answered`)."""
     runtime = current()
+    request = gate_edited(request)  # the call as a gate inside this one will run it
     call = request.tool_call
     own = request.tool
     if runtime is None or own is None or _GOVERNING.get() == (call["name"], str(call["id"])):
@@ -936,6 +962,9 @@ class _Calling:
         self.failed, self.said, self.owed, self.entries = None, None, None, 0
 
 
+#: The ``HarnessTools`` that handed the harness tool's call under way down its graph's
+#: tool-call wrappers, for the tool node to answer (:meth:`HarnessTools.answer`).
+_HANDED: ContextVar[HarnessTools | None] = ContextVar("trellis_handed", default=None)
 #: The tool node's call under way (:func:`govern_tool_nodes`), where its tries meet.
 _CALLING: ContextVar[_Calling | None] = ContextVar("trellis_calling", default=None)
 
@@ -1160,7 +1189,13 @@ def _no_own_reader(request: ToolCallRequest) -> bool:
     """Whether no tool of the graph's own answers the call: it has none of that name, or the
     one it has is the harness's own reader a graph built by hand binds (``Harness.harness_tools``)
     — answered by :func:`_kept_read`, once, under the model's id of the call."""
-    return request.tool is None or any(request.tool is t for t in _OWN_READERS)
+    return request.tool is None or own_reader(request.tool)
+
+
+def own_reader(tool: Any) -> bool:
+    """Whether ``tool`` is one of the harness's own readers (:data:`_OWN_READERS`), known by
+    identity: a framework's own ``read_file`` (Deep Agents') has the name, never the object."""
+    return any(tool is t for t in _OWN_READERS)
 
 
 async def _kept_read(runtime: Runtime, request: ToolCallRequest) -> ToolMessage | None:
@@ -1179,23 +1214,27 @@ async def _kept_read(runtime: Runtime, request: ToolCallRequest) -> ToolMessage 
     # a result the run can read (its own, its conversation's earlier turns'), or a file kept
     # for its user (``tools.stored``): the harness's
     kept = path in query.saved(runtime) or stored.is_stored(path)
-    said: str | None = None
     cleared = None if kept else _cleared_result(request.state, path)
-    ours = _no_own_reader(request)
-    if call["name"] == READ_FILE and cleared is not None:
-        said = results.read(args, text=cleared)
-    elif call["name"] == READ_FILE and (ours or kept):
-        said = await results.aread(args)
-    elif call["name"] == query.QUERY_RESULT and (ours or kept):
+    ours = _no_own_reader(request) or kept
+    name = call["name"]
+    if not (name == READ_FILE and (ours or cleared is not None)) and not (
+        name == query.QUERY_RESULT and ours
+    ):
+        return None  # another tool, or the graph's own read_file of its own files
+
+    async def answer(given: dict[str, Any]) -> str:
+        if name == READ_FILE:
+            if cleared is not None:
+                return results.read(given, text=cleared)
+            return await results.aread(given)
         with query.graph_results(*_graph_results(request.state, runtime)):
             # a file Deep Agents saved in the state, else a result still in its messages —
             # either as the table the run already keeps of it (:func:`_kept_copy`)
-            given = None if kept else _state_file(request.state, path, runtime)
-            said = await query.query(args, given)
-    if said is None:
-        return None  # another tool, or the graph's own read_file of its own files
-    await results.recorded(call["name"], args, said, ref=str(call["id"]))
-    return ToolMessage(content=said, tool_call_id=str(call["id"]), name=call["name"])
+            saved = None if kept else _state_file(request.state, path, runtime)
+            return await query.query(given, saved)
+
+    said = await results.decided(name, args, answer, ref=str(call["id"]))
+    return ToolMessage(content=said, tool_call_id=str(call["id"]), name=name)
 
 
 #: Where a stub says its result was saved (``results.STUB``'s wording, Deep Agents' own).
@@ -1506,21 +1545,32 @@ async def _scratch_call(
     request: ToolCallRequest,
     handler: Callable[[ToolCallRequest], Awaitable[ToolMessage | Command[Any]]],
 ) -> ToolMessage | Command[Any]:
-    """A state tool's call: run its own way (traced: :func:`_scratch_traced`), recorded
+    """A state tool's call: decided first by the run's ``before_tool`` hooks, as every call
+    is (``bridge.hooked_only``: denied, it does not run and the model reads why; rewritten, it
+    runs as rewritten; a hook's ``Ask``, a person decides) — governance's risk leaves the
+    run's own state to it —, then run its own way (traced: :func:`_scratch_traced`), recorded
     (:func:`_scratch_recorded`), and what it says (:func:`_scratch_said`)."""
     call = request.tool_call
     started = time.time()
+    allowed = await bridge.hooked_only(spec_of(own), dict(call["args"]), call_id=str(call["id"]))
+    if isinstance(allowed, ToolOutcome):  # a hook denied it, or a person rejected it: not run
+        refused = _message(allowed, request)
+        await _scratch_recorded(runtime, call, refused, started)
+        return refused
+    if allowed.args != call["args"]:  # a hook's arguments
+        request = request.override(tool_call={**call, "args": allowed.args})
+        call = request.tool_call
     token = _GOVERNING.set((call["name"], str(call["id"])))  # a node within: let through
     try:
         traced = await _scratch_traced(runtime, own, request, handler)
     finally:
         _GOVERNING.reset(token)
-    await _scratch_recorded(runtime, call, traced, started)
+    await _scratch_recorded(runtime, call, traced, started, after=True)
     return _scratch_said(runtime, call["name"], traced, request.state)
 
 
 async def _scratch_recorded(
-    runtime: Runtime, call: Mapping[str, Any], done: Any, started: float
+    runtime: Runtime, call: Mapping[str, Any], done: Any, started: float, *, after: bool = False
 ) -> None:
     """A state tool's call, run its own way, recorded as the run's call as every framework's
     own tool is (``bridge.answered``: on the stream, a step, counted, in memory's record),
@@ -1528,7 +1578,10 @@ async def _scratch_recorded(
     it answered: ``results.failed``). It only observes: nothing is governed, and no result is
     journaled for a resume to replay — the tool always runs (the graph's checkpoint keeps the
     state; a graph with none makes its calls again from its input). The journal keeps only
-    that the call was recorded, so a call made again in a later attempt is not recorded twice."""
+    that the call was recorded, so a call made again in a later attempt is not recorded twice.
+    ``after``: it ran, and the run's ``after_tool`` hooks see it as they see a built-in its
+    framework ran (``bridge.answered``): what they return is recorded; the graph has its own
+    result."""
     name, told = str(call["name"]), text_of(_told(done))
     key = f"state:{call_key(name, dict(call['args']))}"
     if runtime.replay.call(key)[0]:
@@ -1542,7 +1595,7 @@ async def _scratch_recorded(
         latency_ms=round(max(0.0, time.time() - started) * 1000, 3),
     )
     called = ToolCall(tool=name, args=dict(call["args"]), step=bridge.next_number(runtime))
-    await bridge.answered(runtime, str(call["id"]), called, outcome)
+    await bridge.answered(runtime, str(call["id"]), called, outcome, after=after)
 
 
 def _errored(done: Any) -> bool:
@@ -1605,10 +1658,13 @@ def govern_tool_nodes() -> None:
         async def handler(given: ToolCallRequest) -> Any:
             return await execute(self, given, input_type, config)
 
-        if request.tool is None and _given(runtime, str(request.tool_call["name"])):
-            # a harness tool offered to a graph built without the middleware (:func:`_harness`):
-            # run as ``HarnessTools`` runs it, through the bridge, which governs it
-            return await GIVEN.awrap_tool_call(request, handler)
+        name = str(request.tool_call["name"])
+        # a harness tool's call ``HarnessTools`` handed down its graph's wrappers, decided and
+        # run here as they left it (a gate's edit); or one offered to a graph built without
+        # the middleware (:func:`_harness`): run as ``HarnessTools`` runs it, through the bridge
+        handed = _HANDED.get() or (GIVEN if _given(runtime, name) else None)
+        if request.tool is None and handed is not None and name in runtime.toolbox:
+            return await handed.answer(runtime, runtime.toolbox[name], request)
         calling = _under_way()
         calling.entries += 1  # the graph running the call: again, its own retry
         if calling.entries > 1:
@@ -1931,6 +1987,7 @@ class HarnessTools(AgentMiddleware):
         handler: Callable[[ToolCallRequest], Awaitable[ToolMessage | Command[Any]]],
     ) -> ToolMessage | Command[Any]:
         runtime = current()
+        request = gate_edited(request)  # the call as a gate inside this one would run it
         call = request.tool_call
         page = await _kept_read(runtime, request) if runtime is not None else None
         if page is not None:
@@ -1938,6 +1995,22 @@ class HarnessTools(AgentMiddleware):
         tool = runtime.toolbox.get(call["name"]) if runtime is not None else None
         if runtime is None or tool is None:
             return await handler(request)
+        # decided where it runs, after every wrapper of the graph's — a per-call approval gate
+        # after this one asks first, an edit there is the call decided: the tool node answers
+        # it with :meth:`answer` (``govern_tool_nodes``, installed by the adapter that wrapped
+        # the graph)
+        token = _HANDED.set(self)
+        try:
+            return await handler(request)
+        finally:
+            _HANDED.reset(token)
+
+    async def answer(
+        self, runtime: Runtime, tool: Tool, request: ToolCallRequest
+    ) -> ToolMessage | Command[Any]:
+        """A harness tool's call, run through the bridge, which decides it: a repeat of an
+        earlier call of its model step points to that one's result, a write waits its turn."""
+        call = request.tool_call
         step, n = self._step(runtime, request)
         call_id = str(call["id"])
         first = step.repeats.get(call_id)
@@ -3120,7 +3193,8 @@ FIGURES: Final = (
     "Before this answer is sent: {figures} in it {verb} in no tool result and no earlier "
     "message of this conversation. A figure worked out by hand is often wrong. Compute "
     "{them} with a tool ({tools}) and give the whole answer again with what the tool "
-    "returns, or give the answer without a figure you cannot compute."
+    "returns, or give the answer without a figure you cannot compute. Keep the first "
+    "answer's format and all of its content: a table stays a table, every row and line kept."
 )
 
 
@@ -3135,17 +3209,19 @@ async def figures_checked(
     computes them (the run goes on with its calls) or answers again. Once a run
     (``Runtime.figures_checked``), where a tool that computes is offered (:data:`COMPUTES`) and
     the run checks its answers (``without=["grounding"]`` turns it off); a reply with neither
-    an answer nor a call leaves the first answer the run's."""
+    an answer nor a call leaves the first answer the run's. The model's next answer that
+    states the figures sent back again, unchanged, leaves the first answer the run's, as it
+    was (:func:`_agreed`): only a changed figure replaces it."""
     runtime = current()
     message = _ai(reply)
     if runtime is None or message is None or message.tool_calls or not message.text:
         return reply
-    if runtime.figures_checked or request.response_format is not None:
-        return reply
+    if runtime.figures_checked:
+        return _agreed(runtime, reply, str(message.text))
     tools = sorted(name for t in request.tools if (name := _named(t)) in COMPUTES)
     if not _shelled(runtime):  # the harness's own shell, listed and off in this run
         tools = [name for name in tools if name == query.QUERY_RESULT]
-    if not tools or not runtime.uses("grounding"):
+    if not tools or not runtime.uses("grounding") or request.response_format is not None:
         return reply
     sent = [request.system_message, *request.messages]
     given = "\n".join(_as_text(m.content) for m in sent if m is not None)
@@ -3153,6 +3229,7 @@ async def figures_checked(
     if not found:
         return reply
     runtime.figures_checked = True
+    runtime.figures_sent_back = (reply, found)
     told = FIGURES.format(
         figures=", ".join(found),
         verb="is" if len(found) == 1 else "are",
@@ -3163,9 +3240,26 @@ async def figures_checked(
     again = await handler(asked)
     answer = _ai(again)
     if answer is None or not (answer.tool_calls or answer.text):
+        runtime.figures_sent_back = None
         return reply
     _warned("figures", f"asked again: {len(found)} figure(s) of the answer had no source")
-    return again
+    # it computes them (its next answer is compared), or answers again
+    return again if answer.tool_calls else _agreed(runtime, again, str(answer.text))
+
+
+def _agreed(runtime: Runtime, reply: ModelResponse[Any], text: str) -> ModelResponse[Any]:
+    """``reply``, the model's answer after its first was sent back for its figures
+    (``Runtime.figures_sent_back``) — or that first answer, as it was, when ``text`` states
+    each of those figures again (``figures.restated``): the check agreed, and a correct answer
+    is not replaced (its format, a table, kept)."""
+    sent_back, runtime.figures_sent_back = runtime.figures_sent_back, None
+    if sent_back is None:
+        return reply
+    first, found = sent_back
+    if not figures.restated(text, found):
+        return reply
+    log.debug("run %s: the figure check agreed: the first answer is kept", runtime.run_id)
+    return first
 
 
 def _shelled(runtime: Runtime) -> bool:

@@ -88,8 +88,10 @@ async def test_the_risk_tiers(harness: Harness) -> None:
 
     agent = arm(harness.wrap(worker, id="refunds"), [lookup, note, refund])
     events = [e async for e in agent.stream("refund o1", user="u1")]
-    names = [e.data.get("name") for e in events if e.type is RunEventType.CUSTOM]
-    assert names == []  # the read runs; the write asks
+    said = [
+        (e.data.get("name"), e.data.get("tool")) for e in events if e.type is RunEventType.CUSTOM
+    ]
+    assert said == [("decision", "lookup")]  # the read runs, said as decided; the write asks
     finished = events[-1]
     assert finished.outcome is RunOutcome.INTERRUPT
     assert finished.data["interrupt"]["tool_call"]["tool"] == "note" and calls == ["lookup:o1"]

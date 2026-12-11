@@ -245,6 +245,26 @@ A `before_tool` hook's `Ask` is asked whatever was allowed beyond one call — f
 conversation, always, or by the schedule that fired the run — as a PreToolUse "ask" is in
 Claude Code: it is your rule in code.
 
+What a person allowed beyond one call holds for the tool as it was when they allowed it: an
+allow for the conversation (the run store's answered interrupts, the call's `spec_digest`) and
+a schedule's allowed tools (`schedules.ALLOWED_SHAPES` beside `ALLOWED`) keep the shape of the
+tool they were given for — its input schema and side effects (`tools.bridge.spec_digest`; its
+name and description are not its shape, so a reworded description keeps the allow). Once the
+tool's source changed its shape, the allow no longer covers it: its next call asks again, and
+the new answer replaces the old one (the newest allow of a tool is the one read). A
+schedule's allow is the one its user confirmed: a fired run's answer does not replace it, so a
+schedule whose unapproved writes are skipped skips a reshaped tool at every run until its user
+confirms the schedule again. The conversation's shape is the `spec_digest` field of the
+question's call as the run store keeps it (tested with `LocalRuns`; agent-runs keeps a call's
+extra fields as given, not tested here). An allow
+that names no shape — "always allow" (the memory service's tool permissions keep a tool's name
+only, and this release changes neither the service nor the contracts), or one kept before this
+release — covers the tool as before, except a tool now `irreversible` (an MCP tool's
+`destructiveHint`), which it never covers. The catalog's risk and `approve_when` stay keyed by
+the tool's name: they still decide a tool whose source changed its shape, and the harness logs
+a warning once per tool when that happens ("changed its shape ... the catalog's rule for it,
+kept by name, still decides it").
+
 What the person allowed is read from the run store's history of every answered interrupt
 (agent-runs' `resolutions`, append-only; `LocalRuns` keeps the same): the runs of the tenant,
 user and thread, whichever agent or worker ran them, once per attempt and only when a call
@@ -389,7 +409,8 @@ through the harness's background writes, so they are kept on disk across an outa
   servers only read ([tools.md](tools.md#code-mode)).
 * **The bridge** (`tools/bridge.py`) checks every harness tool call, from any framework, then
   acts on the decision:
-  * `run`: it runs the call;
+  * `run`: it emits `decision` (`APPROVE`, with the decision's risk in `side_effects`), then runs
+    the call;
   * `announce`: it emits `tool_notice` with the decision's risk, then runs the call;
   * `ask`: it pauses the run for approval (`InterruptReason.APPROVAL`, the call attached, the
     decision's `question`).
@@ -454,7 +475,9 @@ Each call is then decided as a harness tool's is — the catalog's risk, else th
 one (`tool.metadata["side_effects"]`, or MCP-style `annotations`), else none (it asks) —
 asked when governance asks, journaled (a resume does not run it again), timed and traced. The
 graph's state tools (`write_todos`, Deep Agents' file tools on its default
-`StateBackend`) are let through: they change only the run's own state. Deep Agents' file tools
+`StateBackend`) change only the run's own state: the catalog's risk lets them through, the
+run's `before_tool` hooks decide them as every call (a `Deny` is not run, a `Rewrite` runs as
+rewritten, an `Ask` asks a person), and they are not journaled. Deep Agents' file tools
 on a backend outside the state (a disk, a store, a sandbox) are governed as any tool: a write
 asks, a read runs.
 Claude Code's built-ins go through the CLI's `PreToolUse` hook, where the harness decides them

@@ -714,7 +714,7 @@ async def test_a_run_whose_sub_agent_is_at_work_says_the_sub_agents_steps_and_wa
     assert shown["sub_agents"] == [
         {
             "agent": "research",
-            "steps": 2,
+            "steps": 3,  # the stalled call, refused, a step on its record (``bridge.REFUSED``)
             "last_step": "stock",
             "warnings": ["stopped stock: the same call 3 times in a row (a stall)"],
         }

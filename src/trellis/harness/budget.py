@@ -288,11 +288,36 @@ def count_tool_call(runtime: Runtime, *, times: int = 1) -> None:
         spent["tool_calls"] = spent.get("tool_calls", 0) + times
 
 
+def noted(runtime: Runtime, tokens: int) -> None:
+    """Tokens of replies a framework reported as they came, before the result that accounts
+    them (Claude Code's: its CLI prices a query only at its result), on the run and every run
+    it works inside: the budget counts them (:func:`reached`) — the run's next call is checked
+    against them — until the result accounts them (``-tokens``: taken off again)."""
+    for run in _runs(runtime):
+        run.noted_tokens = max(0, run.noted_tokens + tokens)
+
+
 def reached(runtime: Runtime) -> str | None:
     """The limit the run — or a run it works inside — has reached (``None``: none, or no
     budget)."""
     said = (_over(run) for run in _runs(runtime))
     return next((s for s in said if s is not None), None)
+
+
+def checked(runtime: Runtime) -> str | None:
+    """The one budget check, where spending is accounted (:func:`account`) and where a call is
+    decided (``tools.bridge``): the limit the run — or a run it works inside — has reached
+    (``None``: none, or no budget). The first time, the run is stopped there
+    (:func:`stopped`: it ends ``PARTIAL``, ``BUDGET_EXCEEDED``), said in one log line; a
+    framework's own way of ending (a ``ReAct``'s last answer, a CLI's cancelled turn) reads
+    ``Runtime.budget_spent``."""
+    spent = reached(runtime)
+    if spent is not None:
+        first = runtime.budget_spent is None
+        stopped(runtime, spent)
+        if first:
+            log.info("run %s: its budget is spent: %s", runtime.run_id, spent)
+    return spent
 
 
 def stopped(runtime: Runtime, spent: str) -> None:
@@ -307,7 +332,12 @@ def stopped(runtime: Runtime, spent: str) -> None:
 
 def _over(run: Runtime) -> str | None:
     cap: Budget | None = run.budget
-    return cap.over(run.replay.journal.spent) if cap is not None else None
+    if cap is None:
+        return None
+    spent = run.replay.journal.spent
+    if run.noted_tokens:  # replies its framework reported, their result still to come
+        spent = {**spent, "tokens": spent.get("tokens", 0) + run.noted_tokens}
+    return cap.over(spent)
 
 
 @functools.lru_cache(maxsize=SAID_ONCE)  # said once per name, of the most recent
@@ -332,8 +362,10 @@ __all__ = [
     "account",
     "account_reply",
     "cache_written",
+    "checked",
     "count_tool_call",
     "gateway_cost",
+    "noted",
     "reached",
     "spent",
     "stopped",

@@ -6,9 +6,10 @@ words the call it was asked in differently when it makes it again."""
 
 from __future__ import annotations
 
+import json
 import re
 from pathlib import Path
-from typing import Any
+from typing import Any, Final
 
 import pytest
 from pydantic import BaseModel
@@ -17,18 +18,23 @@ import trellis
 from tests.support.adapters import BUILDERS
 from tests.support.arm import arm
 from tests.support.planned import Call, Reworded
-from trellis import Harness, Hooks, Runtime, Settings, ask_user, tool
+from trellis import Harness, Hooks, Rewrite, Runtime, Settings, ask_user, tool
 from trellis.contracts import (
     ConfigurationError,
     InterruptReason,
     Option,
+    RunEvent,
     RunStart,
     RunStatus,
     ToolCall,
     ToolOutcome,
 )
+from trellis.harness.adapters.claude import QUESTION_TOOL
 from trellis.harness.asking import Question
+from trellis.harness.events import DECISION
+from trellis.harness.result import Result
 from trellis.harness.runs import LocalRuns
+from trellis.harness.tools.ask import ASK_USER
 from trellis.testing import Reviewer
 
 PLANS = [Option(value="a", label="Plan A", description="the small one"), "b", "c"]
@@ -62,14 +68,71 @@ async def pick_drink(drinks: list[str]) -> str:
 
 
 class Answers(Hooks):
-    """What each ``ask_user`` call that ran asked and read."""
+    """Each ask that ran: the question it asked and what it read — ``ask_user``'s, or its
+    framework's own question tool's (its first question)."""
 
     def __init__(self) -> None:
-        self.answers: list[tuple[str, Any]] = []
+        self.answers: list[tuple[str, str]] = []
 
     async def after_tool(self, call: ToolCall, outcome: ToolOutcome) -> ToolOutcome:
-        self.answers.append((call.args["question"], outcome.output))
+        if call.tool == ASK_USER:
+            self.answers.append((call.args["question"], str(outcome.output)))
+        elif call.tool.endswith(QUESTION_TOOL):
+            self.answers.append((call.args["questions"][0]["question"], str(outcome.output)))
         return outcome
+
+
+def read(framework: str, tmp: Path, hooked: Answers, *expected: tuple[str, str]) -> bool:
+    """Whether the asks that ran are ``expected``, each answer within what the model read:
+    Claude's ``AskUserQuestion``'s from what it ran with (the scripted CLI's log), any other's
+    from its result (``hooked``)."""
+    if framework == "claude_agent_sdk":
+        ran = [json.loads(line) for log in sorted(tmp.glob("*.builtins.jsonl"))
+               for line in log.read_text().splitlines()]  # fmt: skip
+        said = [(q, str(a)) for r in ran if r["tool"] == QUESTION_TOOL
+                for q, a in r["args"]["answers"].items()]  # fmt: skip
+    elif framework in OWN_QUESTION:  # Kimi's: its call as made again, in the words it chose
+        # then (the question the person saw is the pause's: ``asked_of``), its answer the one
+        said = [(want, got) for (_, got), (want, _) in zip(hooked.answers, expected, strict=False)]
+    else:
+        said = hooked.answers
+    return len(said) == len(expected) and all(
+        q == want and answer in got for (q, got), (want, answer) in zip(said, expected, strict=True)
+    )
+
+
+#: The adapters whose framework has a question tool of its own (``AskUserQuestion``: Claude
+#: Code's scripted, Kimi Code's itself): the run's one ask where its agent declares no
+#: ``ask_user`` and a person reads the run (``asks``), as these tests' runs are.
+OWN_QUESTION: Final = ("claude_agent_sdk", "kimi")
+
+
+def asks(framework: str) -> list[Any]:
+    """The agent's declared ask: ``ask_user``, but none where its framework's own asks."""
+    return [] if framework in OWN_QUESTION else [ask_user()]
+
+
+def asked_of(framework: str, result: Result) -> str | None:
+    """The question ``result`` waits on, as its model worded it: a framework's own question
+    tool's says its options below it."""
+    if result.interrupt is None:
+        return None
+    question = result.interrupt.question
+    return question.splitlines()[0] if framework in OWN_QUESTION else question
+
+
+def asking(framework: str, said: str, again: str, options: tuple[str, str]) -> Call:
+    """A question the model asks — worded ``again`` when it makes the call again — with the
+    one ask tool it is offered: ``ask_user`` in words, or its framework's own, a choice of
+    ``options`` (Kimi's takes two at least)."""
+    if framework in OWN_QUESTION:
+
+        def own(words: str) -> dict[str, Any]:
+            labelled = [{"label": o, "description": ""} for o in options]
+            return {"questions": [{"question": words, "options": labelled}]}
+
+        return QUESTION_TOOL, Reworded(own(said), again=own(again))
+    return ASK_USER, Reworded({"question": said}, again={"question": again})
 
 
 class Address(BaseModel):
@@ -102,6 +165,7 @@ async def test_a_choice_of_labelled_options_with_several_picks_on_every_adapter(
     assert done.status is RunStatus.SUCCESS and done.answer == "Done. a,c", done
 
 
+@pytest.mark.usefixtures("attended")
 @pytest.mark.parametrize("framework", list(BUILDERS))
 async def test_a_question_is_asked_once_though_the_model_words_its_call_anew(
     harness: Harness, framework: str, tmp_path: Path
@@ -109,18 +173,73 @@ async def test_a_question_is_asked_once_though_the_model_words_its_call_anew(
     """#203: a framework that runs a resumed run again from its input (OpenAI Agents), or
     tells its model to repeat the paused call (Claude, Kimi), has the model make ``ask_user``
     again — with other words. It is the call the person answered: not asked again."""
-    asking = Reworded({"question": "Which day?"}, again={"question": "What day should it be?"})
-    target, tools = await BUILDERS[framework](
-        harness, [ask_user()], tmp_path, [("ask_user", asking)]
-    )
-    agent = arm(harness.wrap(target, id=f"once-{framework}"), tools)
+    plan = [asking(framework, "Which day?", "What day should it be?", ("Friday", "Monday"))]
+    target, tools = await BUILDERS[framework](harness, asks(framework), tmp_path, plan)
+    hooked = Answers()
+    agent = arm(harness.wrap(target, id=f"once-{framework}", hooks=[hooked]), tools)
     paused = await agent.run("book the room", user="ada")
-    assert paused.interrupt is not None and paused.interrupt.question == "Which day?", paused
+    assert paused.interrupt is not None and asked_of(framework, paused) == "Which day?", paused
     done = await agent.resume(
         paused.interrupt.interrupt_id, "answer", answer="Friday", reviewer="ada"
     )
     assert done.status is RunStatus.SUCCESS, done.interrupt  # asked once
-    assert done.answer == "Done. Friday"  # and the answer is what the model read
+    # and the answer is what the model read, for the question the person saw
+    assert read(framework, tmp_path, hooked, ("Which day?", "Friday")), hooked.answers
+
+
+class Decided(Answers):
+    """A framework's own question as the decision point saw it: the words each ``before_tool``
+    hook was asked about, and each ``decision`` entry on the run's stream; ``rewrite``: the
+    hook asks this instead."""
+
+    def __init__(self, rewrite: str | None = None) -> None:
+        super().__init__()
+        self.rewrite = rewrite
+        self.before: list[str] = []
+        self.decisions: list[dict[str, Any]] = []
+
+    async def on_run_start(self, run: Runtime) -> None:
+        run.events.listen(self._event)
+
+    def _event(self, event: RunEvent) -> None:
+        data = event.data
+        if data.get("name") == DECISION and str(data.get("tool", "")).endswith(QUESTION_TOOL):
+            self.decisions.append(data)
+
+    async def before_tool(self, call: ToolCall) -> Rewrite | None:
+        if not call.tool.endswith(QUESTION_TOOL):
+            return None
+        [question] = call.args["questions"]
+        self.before.append(question["question"])
+        if self.rewrite is None:
+            return None
+        return Rewrite({**call.args, "questions": [{**question, "question": self.rewrite}]})
+
+
+@pytest.mark.usefixtures("attended")
+@pytest.mark.parametrize("rewrite", [None, "Which weekday?"], ids=["as made", "rewritten"])
+@pytest.mark.parametrize("again", ["Which day?", "What day should it be?"], ids=["same", "other"])
+@pytest.mark.parametrize("framework", OWN_QUESTION)
+async def test_a_question_made_again_is_decided_once(
+    harness: Harness, framework: str, again: str, rewrite: str | None, tmp_path: Path
+) -> None:
+    """The model makes its framework's own question again after the resume, in the same words
+    or in others: it is the call the person answered, decided once — its ``before_tool`` hooks
+    see it once, in the words the model first made it with, the person sees it as decided (a
+    hook's ``Rewrite``), and the run's stream has one ``decision`` entry for it."""
+    plan = [asking(framework, "Which day?", again, ("Friday", "Monday"))]
+    target, tools = await BUILDERS[framework](harness, asks(framework), tmp_path, plan)
+    hooked = Decided(rewrite)
+    agent = arm(harness.wrap(target, id=f"decided-{framework}", hooks=[hooked]), tools)
+    paused = await agent.run("book the room", user="ada")
+    assert paused.interrupt is not None, paused
+    assert paused.interrupt.question.startswith(rewrite or "Which day?"), paused.interrupt
+    done = await agent.resume(
+        paused.interrupt.interrupt_id, "answer", answer="Friday", reviewer="ada"
+    )
+    assert done.status is RunStatus.SUCCESS, done.interrupt
+    assert hooked.before == ["Which day?"]
+    assert len(hooked.decisions) == 1, hooked.decisions
 
 
 @pytest.mark.parametrize("framework", list(BUILDERS))
@@ -143,30 +262,28 @@ async def test_an_answer_is_for_the_call_the_person_saw(
     assert done.answer == "Done. coffee"
 
 
+@pytest.mark.usefixtures("attended")
 @pytest.mark.parametrize("framework", list(BUILDERS))
 async def test_two_questions_are_each_asked_once_though_both_calls_are_worded_anew(
     harness: Harness, framework: str, tmp_path: Path
 ) -> None:
     """The second resume makes a framework that runs again from its input repeat both calls,
     and one that goes on in its session only the second: each reads its own answer."""
-    plan: list[Call] = [
-        ("ask_user", Reworded({"question": "Which day?"}, again={"question": "What day?"})),
-        ("ask_user", Reworded({"question": "Which room?"}, again={"question": "What room?"})),
-    ]
-    target, tools = await BUILDERS[framework](harness, [ask_user()], tmp_path, plan)
-    read = Answers()
-    agent = arm(harness.wrap(target, id=f"twice-{framework}", hooks=[read]), tools)
+    plan = [asking(framework, "Which day?", "What day?", ("Friday", "Monday")),
+            asking(framework, "Which room?", "What room?", ("Blue", "Green"))]  # fmt: skip
+    target, tools = await BUILDERS[framework](harness, asks(framework), tmp_path, plan)
+    hooked = Answers()
+    agent = arm(harness.wrap(target, id=f"twice-{framework}", hooks=[hooked]), tools)
     first = await agent.run("book the room", user="ada")
-    assert first.interrupt is not None and first.interrupt.question == "Which day?", first
+    assert first.interrupt is not None and asked_of(framework, first) == "Which day?", first
     second = await agent.resume(
         first.interrupt.interrupt_id, "answer", answer="Friday", reviewer="a"
     )
-    assert second.interrupt is not None and second.interrupt.question == "Which room?", second
+    assert second.interrupt is not None and asked_of(framework, second) == "Which room?", second
     done = await agent.resume(second.interrupt.interrupt_id, "answer", answer="Blue", reviewer="a")
     assert done.status is RunStatus.SUCCESS, done.interrupt
-    assert done.answer == "Done. Blue"
     # each call ran once, as the one the person answered
-    assert read.answers == [("Which day?", "Friday"), ("Which room?", "Blue")]
+    assert read(framework, tmp_path, hooked, ("Which day?", "Friday"), ("Which room?", "Blue"))
 
 
 async def test_a_form_from_a_model_with_widget_hints_reads_the_answer_back(

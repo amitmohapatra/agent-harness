@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import pytest
 
-from trellis.harness.figures import numbers, unbacked
+from trellis.harness.figures import numbers, restated, unbacked
 
 GIVEN = (
     'sales_summary: {"rows": [{"key": "east", "value": 157733.89}, {"key": "west", "value": 216700}]}\n'
@@ -208,3 +208,14 @@ def test_what_the_model_was_given_holds_each_reading_of_a_number_and_loses_none(
     assert numbers("SKU-00012,1141,39.50") == [114139.5, 1141.0, 39.5]  # as ever: no comma read
     # a CSV of decimals is no figure with a decimal comma (a recorded context's "0.866,0.4")
     assert unbacked("A sell-through of 0.4 and 0.866 of margin.", "x,0.866,0.4") == []
+
+
+def test_a_flagged_figure_restated_at_the_places_the_answer_shows_is_the_same() -> None:
+    assert restated("It is £4,148.5, or about £4,149.", ["4148.50"])
+    assert not restated("It is £4,148.55.", ["4148.50"])  # changed
+    assert not restated("I cannot compute it.", ["4148.50"])  # left out
+
+
+def test_an_html_tags_digits_are_no_figures_of_an_answer() -> None:
+    styled = '<td style="width:120px;background:#fde">£980.15</td>'
+    assert unbacked(styled, "980.15") == []

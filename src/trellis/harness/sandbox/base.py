@@ -137,18 +137,20 @@ LIMIT_HINTS: Final = {
 }
 
 
-def hint(code: int, stderr: str, spec: SandboxSpec, limit: str | None = None) -> str | None:
+def hint(
+    code: int, stderr: str, spec: SandboxSpec, limit: str | None = None, *, offline: bool
+) -> str | None:
     """What the sandbox knows about why a command failed that its own output does not say:
     the limit of the isolation layer it hit (``limit``, :data:`LIMIT_HINTS`), the memory limit
-    it went past (a SIGKILL, or Python's ``MemoryError``), and whether a module Python could
-    not import can be installed there (the sandbox's network). ``None`` for any other outcome:
-    the command's output says all there is."""
+    it went past (a SIGKILL, or Python's ``MemoryError``), and — ``offline``: it has no
+    network — that a module Python could not import cannot be installed there. ``None`` for
+    any other outcome: the command's output says all there is."""
     if limit in LIMIT_HINTS:
         return LIMIT_HINTS[limit].format(parts=IN_PARTS)
-    return _hint(code, stderr, spec)
+    return _hint(code, stderr, spec, offline=offline)
 
 
-def _hint(code: int, stderr: str, spec: SandboxSpec) -> str | None:
+def _hint(code: int, stderr: str, spec: SandboxSpec, *, offline: bool) -> str | None:
     limit = f"{spec.memory} MiB" if spec.memory is not None else "the provider's"
     if code == KILLED:
         return (
@@ -164,7 +166,7 @@ def _hint(code: int, stderr: str, spec: SandboxSpec) -> str | None:
     missing = NO_MODULE.search(stderr)
     if missing is None:
         return None
-    if spec.network == "none":
+    if offline:
         return (
             f"The module {missing[1]} is not installed in the sandbox, and the sandbox has no "
             "network to install it: use the standard library (csv, json, statistics, sqlite3) "

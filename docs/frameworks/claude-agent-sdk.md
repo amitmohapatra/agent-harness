@@ -65,7 +65,8 @@ hints disallow none: the query's `disallowed_tools` are the options' own, then o
 built-ins no run can serve (those whose work outlives the query, `OUTLIVES_THE_QUERY`:
 `CronCreate`, `CronDelete`, `CronList`, `ScheduleWakeup`, ...; the agents no run holds,
 `UNHELD_AGENTS`: `SendMessage`, `ListAgents`, `TeamCreate`, `TeamDelete`; and `AskUserQuestion`
-in a run nobody reads). `Skill` is never disallowed by the hints: it is how the run's skills
+where it is not the run's one ask: nobody reads the run, or its agent declares `ask_user`). `Skill` is
+never disallowed by the hints: it is how the run's skills
 (a skill source's plugin, your own skill folders) reach Claude.
 
 **`query(...)` itself is not intercepted**: call `agent.run`/`stream`/`resume`/`start` instead.
@@ -80,7 +81,9 @@ the user Claude Code would ask:
   call in every permission mode (the options it runs carry the harness's hook after any of
   yours), decides each built-in call as a harness tool call is: the run's `before_tool` hooks
   ([hooks.md](../hooks.md)), then governance by the tool's risk and the tool catalog's rules.
-  A call they refuse, or ask a person about, stops there.
+  A call they refuse, or ask a person about, stops there. Once it ran, the run's `after_tool`
+  hooks see it: what they return is what is recorded (Claude has read the CLI's result), and
+  one that raises records the call as failed, tells `on_error`, and the run goes on.
 * **Your hooks answer first.** Claude Code asks every `PreToolUse` hook at once and runs the
   call with the arguments of the one that answers last (seen with the bundled CLI, 2.1.325).
   The harness's hook waits for yours about the same call, then decides the call as your hook
@@ -130,9 +133,13 @@ the user Claude Code would ask:
   "(Recommended)" recommended with its description as why, another answer in words); Claude
   reads the answers by question, and the resumed call asks nothing again. The payload's
   `source` names the run's agent and `AskUserQuestion`. A run nobody is known to read (not a
-  chat front end's, or fired by a schedule) is started with `AskUserQuestion` in the SDK's
-  own `disallowed_tools`, and gets no note on when to ask: it never waits on nobody. A
-  conversation's kept process an attended turn started is started anew for an unattended one.
+  chat front end's, or fired by a schedule) whose agent does not declare `ask_user` is
+  started with `AskUserQuestion` in the SDK's own `disallowed_tools`, and gets no note on when
+  to ask: it never waits on nobody. A conversation's kept process an attended turn started is
+  started anew for such a one. An agent that declares `ask_user` (`tools=[ask_user()]`) asks
+  with it in any run, the run's one ask (`AskUserQuestion` disallowed: one UI shape on every
+  adapter, `kind` and `fields` typed): its question pauses durably, resumed by any `Harness`
+  on the same run store, and a run its schedule fired waits until its deadline.
 * **Claude Code's permission prompt** is what the person reads when Claude Code asks about a
   call: its own `title` and `description` (`"Approve Edit? Claude wants to edit build.txt.
   Bumps the build number. Allow once, …"`); a CLI that sends neither is said as "Claude Code
@@ -299,7 +306,7 @@ The run's user decides only the actions taken in their name; the rest is the dep
 | Reasoning, and tools the API ran | Claude's reasoning (a `thinking` block) is a `reasoning` event on the run's stream: its text only — the block's signature goes nowhere, and none of it to memory or a log; a subagent's names the subagent's child run (`native_helper`: its `run_id` and `name`). A tool the API ran itself (`server_tool_use`: web search, code execution, the advisor) is recorded as a call of the run — of the subagent's child run when a subagent's step made it — a read nobody is asked about, with its result where the SDK's stream carries one (the advisor's) and without at the turn's result |
 | MCP elicitation | not reachable: when a team's own MCP server asks the user something (`elicitation/create`), the SDK (0.2.182) cannot hand it on — its control channel takes only `can_use_tool`, `hook_callback` and `mcp_message` (any other request is answered "Unsupported control request subtype"), and an in-process server's own requests to the client are refused ("not supported for SDK servers"). Claude Code declines the question; nobody is asked |
 | Long-term memory, session | the session is kept in the run's journal as the SDK's `SessionStore`, flushed at every step, so a resume on any worker continues it; options with their own `session_store` or `enable_file_checkpointing` keep the session on their machine (said once) |
-| Spending | each result's usage (the main agent's tokens), its subagents' replies' usage, and what its `total_cost_usd` grew by count toward the run's budget: a result's cost is its session's running total (the subagents' included, and what the session cost before the process that resumed it), so a turn and a resumed attempt are each charged once |
+| Spending | each result's usage (the main agent's tokens), its subagents' replies' usage, and what its `total_cost_usd` grew by count toward the run's budget: a result's cost is its session's running total (the subagents' included, and what the session cost before the process that resumed it), so a turn and a resumed attempt are each charged once. Each reply's tokens are noted on the budget as it comes (`budget.noted`, settled by the result), so past a token cap the query's next call — a harness tool's or a built-in's — is refused (`BUDGET_EXCEEDED`); its cost is known only at the result, so a run of one query is not stopped by a `max_cost` |
 | Subagents | each `agents=` subagent Claude runs is a child run (its record names the run, its turns go to memory); its tool calls go through the same `PreToolUse` governance |
 | Memory pull | the memory tools are on the `trellis` server |
 | Records | the transcript (the question and the assistant's text blocks), every harness tool call, the `system` outcome; approvals as `TOOL_CALL` feedback |
@@ -614,6 +621,11 @@ its folder, on its machine: such options keep their session there, not in the ru
 * In a run with no conversation, what Claude says in the turn its session runs after a
   background task ended is on the stream and in the transcript, not the run's answer (its
   own turn's result is).
+* A harness tool's arguments are checked by the SDK's in-process MCP server, against the
+  tool's schema, before its handler: a call that does not fit is refused there, and the model
+  reads the SDK's `Input validation error`. Its `PostToolUseFailure` brings the call to the
+  decision point (`bridge.call`), which refuses it as on every arm: on the run's stream with
+  `InvalidArguments`, nothing run, not journaled (a call that did not run is not).
 * A model call is the CLI's: its own hooks (`ClaudeAgentOptions(hooks=...)`) have no model-call
   event ([hooks.md](../hooks.md)).
 * A session resumes on the machine whose CLI holds it (or a shared `session_store`);

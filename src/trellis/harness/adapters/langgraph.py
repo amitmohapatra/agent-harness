@@ -77,6 +77,7 @@ import functools
 import inspect
 import json
 import logging
+import sys
 import warnings
 from collections.abc import AsyncIterator, Callable, Collection, Mapping, Sequence
 from pathlib import Path
@@ -534,7 +535,8 @@ class LangGraphAdapter(Keeps):
         """What the graph's tool nodes run (:func:`graph_tools`: a Deep Agent's ``task``
         sub-agents' tools too), as specs — the harness's own (converted: the run's toolbox
         has them) are not among them, and a tool a node binds to its model in its own code
-        cannot be read; the graph's state tools (its plan, its virtual files) are not tools of
+        cannot be read, nor are the harness's readers a graph built by hand binds
+        (``own_reader``); the graph's state tools (its plan, its virtual files) are not tools of
         the run's set, unless their backend is outside the state (``OUTSIDE_STATE``), nor is
         the graph's own machinery (``MACHINERY``: ``ReAct``'s idle ``execute``, its
         general-purpose helper), nor Deep Agents' ``execute`` on a backend that runs no command
@@ -548,6 +550,7 @@ class LangGraphAdapter(Keeps):
                 OUTSIDE_STATE,
                 STATE_TOOLS,
                 framework_made,
+                own_reader,
                 spec_of,
             )
             from trellis.harness.tools.convert.langchain import made
@@ -562,6 +565,7 @@ class LangGraphAdapter(Keeps):
                 )
                 and not (t.metadata or {}).get(MACHINERY)
                 and not made(t)
+                and not own_reader(t)
                 and not idle_execute(t)
             )
             provided = getattr(target, PROVIDER_TOOLS, None) or []  # ``ReAct``'s provider tools
@@ -861,6 +865,15 @@ def thread_of(target: Any, runtime: Any) -> str:
     return runtime.run_id if run_scoped(target) else runtime.conversation
 
 
+class PauseNotHeld(ConfigurationError):
+    """A graph's own pause — its ``interrupt()``, LangChain's approval middleware, Deep Agents'
+    ``interrupt_on`` — resumed where its checkpointer does not hold it: an ``InMemorySaver``
+    holds it in the process that paused, and only the checkpointer can answer it. The resume
+    fails saying so, and how to make such a pause durable."""
+
+    code = "PAUSE_NOT_HELD"
+
+
 async def holds(target: Any, thread: str, native_id: str, journal: Journal) -> bool:
     """Whether the graph's checkpointer still holds the pause ``native_id`` on ``thread`` —
     what a resume in place needs. An ``InMemorySaver`` holds it in the process that paused,
@@ -956,9 +969,15 @@ def checkpointing(target: Any) -> Any:
     graph itself left as it is; any other as it is (a checkpointer of its own, or
     ``checkpointer=False``, stays the graph's). A graph checkpointing into its run — so, or
     built with a ``RunCheckpointer`` — reads its checkpoint back strictly
-    (``middleware.STRICT_SERDE``), its own state's types allowed (``state_types``)."""
+    (``middleware.STRICT_SERDE``), its own state's types allowed (``state_types``). A team's
+    own ``TodoListMiddleware`` beside ``middleware()``'s planning is the graph's planning
+    (``automatic.beside_their_planning``) — a graph that has the harness's planning was built
+    by a process that loaded its module, so no other loads it."""
     from trellis.harness.middleware import RunCheckpointer, state_types
 
+    automatic = sys.modules.get("trellis.harness.automatic")
+    if automatic is not None:  # a team's own planning beside middleware()'s: it steps aside
+        automatic.beside_their_planning(target)
     saver = getattr(target, "checkpointer", False)
     if saver is None and HARNESS_TOOLS in (getattr(target, "channels", None) or {}):
         saver = RunCheckpointer()
