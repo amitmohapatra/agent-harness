@@ -10,7 +10,7 @@ tested with are in [docs/versioning.md](docs/versioning.md).
 `query_result` over a kept file says where each table it read comes from. A table an earlier
 turn of the chat kept was called "this run's result, fetched an unknown time". It is now "an
 earlier turn's result (run …), fetched …": a kept result's reference (`ResultRef.fetched_at`)
-carries when its tool returned it.
+carries when its tool returned it. A kept path named in `results` is cited the same way.
 
 ### Fixed: a schedule's fired turn counts as its owner's in the chat it fires into
 

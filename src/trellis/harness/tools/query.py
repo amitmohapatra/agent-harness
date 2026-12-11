@@ -728,7 +728,7 @@ async def _past(runtime: Any, refs: Sequence[str]) -> tuple[dict[str, str], list
         path = named.get(ref) or "/" + ref.lstrip("/")
         if path in kept:  # a result of this run's, named here too: that table
             texts[f"t{n}"] = kept[path]
-            told.append(f"t{n} is this run's result {path}")
+            told.append(_result_said(runtime, f"t{n}", path))
             continue
         if memory is None:
             return "Error: past results are read from memory, which this run does not have."
@@ -865,6 +865,35 @@ def _told(runtime: Any, path: str, record: dict[str, Any], sql: str, given: Sour
     return "; ".join(said)
 
 
+def _earlier(runtime: Any, path: str) -> dict[str, Any] | None:
+    """For a result an earlier turn of the conversation kept, not this run (its
+    ``earlier_results``, its journal's ``result_refs``): the run that kept it and when its
+    tool returned it, each ``None`` where its reference does not say; ``None`` for this run's."""
+    journal = runtime.replay.journal
+    earlier = {*journal.result_refs, *(getattr(runtime, "earlier_results", None) or {})}
+    if path not in earlier or path in journal.results:
+        return None
+    ref = journal.result_refs.get(path)
+    at = None if ref is None else ref.fetched_at
+    return {
+        "run_id": None if ref is None else ref.run_id,
+        "fetched_at": None if at is None else at.isoformat(),
+    }
+
+
+def _result_said(runtime: Any, table: str, path: str) -> str:
+    """Where the table ``table`` a query was given by its kept path came from: this run's
+    result, or an earlier turn's of the conversation, its run, fetched when."""
+    from trellis.harness.tools import stored  # noqa: PLC0415
+
+    found = _earlier(runtime, path)
+    if found is None:
+        return f"{table} is this run's result {path}"
+    run = f" (run {found['run_id']})" if found["run_id"] else ""
+    fetched = stored.when(found["fetched_at"])
+    return f"{table} is an earlier turn's result {path}{run}, fetched {fetched}"
+
+
 def _source_said(source: Mapping[str, Any]) -> str:
     """Where one table of a query (:func:`_sources`) comes from: this run's result, fetched
     when; or an earlier turn's of the conversation, its run, fetched when."""
@@ -928,8 +957,6 @@ def _sources(
     path = None if file_path is None else kept_path(file_path, runtime)
     named = re.findall(r"[A-Za-z_][A-Za-z0-9_]*", sql)
     tools, times = getattr(runtime, "kept_from", {}), getattr(runtime, "kept_at", {})
-    journal = runtime.replay.journal
-    earlier = {*journal.result_refs, *(getattr(runtime, "earlier_results", None) or {})}
     found: list[dict[str, Any]] = []
     if record is not None:
         found.append({"table": TABLE, "path": path, "fetched_at": record.get("saved_at")})
@@ -941,12 +968,7 @@ def _sources(
                 "tool": tools.get(kept),
                 "fetched_at": fetched.isoformat() if fetched is not None else None,
             }
-            if kept in earlier and kept not in journal.results:  # an earlier turn's
-                ref = journal.result_refs.get(kept)
-                at = None if ref is None else ref.fetched_at
-                source["run_id"] = None if ref is None else ref.run_id
-                source["fetched_at"] = None if at is None else at.isoformat()
-            found.append(source)
+            found.append({**source, **(_earlier(runtime, kept) or {})})
     return found
 
 

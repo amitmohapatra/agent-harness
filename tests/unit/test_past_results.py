@@ -210,3 +210,32 @@ def test_a_table_this_run_keeps_given_by_its_name_as_a_result_is_that_table(
         "Error: sku_catalog_2 is no past result. This run's own results are tables already: "
         "sales_summary, sales_summary_2; name them in the SQL. Nothing was run."
     )
+
+
+def test_an_earlier_turns_kept_path_given_as_a_result_is_said_to_be_that_turns(
+    run: Run, service: FakeMemoryService
+) -> None:
+    """A kept path an earlier turn of the chat handed on (``Runtime.earlier_results``), named in
+    ``results``, is that turn's result, said so with its run and fetch time — never "this run's"
+    (it is no result of this run)."""
+    from datetime import UTC, datetime
+
+    from trellis.contracts import ArtifactRef
+    from trellis.harness.journal import ResultRef
+
+    ref = _said(service, "ann", MONDAY)
+    path = "/large_tool_results/earlier"
+    run.earlier_results = {path: TODAY}  # type: ignore[attr-defined]
+    artifact = ArtifactRef(artifact_id="a1", type="file", uri="mem://a1")
+    fetched = datetime(2026, 10, 1, 9, 0, tzinfo=UTC)
+    run.replay.journal.result_refs = {
+        path: ResultRef(run_id="run_before", artifact=artifact, fetched_at=fetched)
+    }
+    sql = "SELECT t1.units - t2.stock AS gap FROM t1 JOIN t2 USING (sku) WHERE sku = 'S1'"
+    said = ask(sql=sql, results=[ref, path])
+    assert said.endswith("gap\n97"), said
+    assert "this run's" not in said, said
+    assert (
+        f"t2 is an earlier turn's result {path} (run run_before), fetched 2026-10-01 09:00 UTC"
+        in said
+    ), said
