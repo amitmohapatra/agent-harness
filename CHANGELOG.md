@@ -5,6 +5,27 @@ tested with are in [docs/versioning.md](docs/versioning.md).
 
 ## 0.7.0 — any provider: one route strategy, an auth strategy, a model's profile (unreleased)
 
+### Fixed: a call refused at the decision point is on the run's record
+
+A call the decision point did not run — arguments that did not fit (`InvalidArguments`), a tool
+its server lists no more or that is off, the budget, a loop, a hook's denial, an approver's or a
+schedule's rejection — was on the stream but on no record (the trajectory evaluators, an audit
+and the conversation's later turns read), on any adapter. Each is now one step of the
+trajectory (`bridge._on_record`): its tool, its arguments, its tool's `spec_digest`, and its
+outcome with `metadata["refused"]` the reason code; once per occurrence, however often a run
+resumed from its input makes it again (a mark journaled by content); one log line with the run
+id. The call itself is still not journaled (made again, it is decided again). This holds for a
+framework's own call refused there too (`bridge.permitted`, `hooked_only`, `asked`), and for
+Claude's call its SDK refused for its arguments. `evals.called` and `evals.tool_sequence` read
+the calls made (`evals.made`), so a refused call does not count as one made. An OpenAI agent's
+call governance asked about that the person rejects is made again on the resume and refused
+at the decision point, as an edit already was (the model reads the harness's rejection, not the
+SDK's `rejection_message`). Still not on the record (open): a rejection a framework's own gate
+applies on the resume — LangChain's `HumanInTheLoopMiddleware`, Deep Agents' `interrupt_on`,
+the OpenAI SDK's `needs_approval` and an MCP server's `require_approval`, Kimi's permission
+request (Kimi is told the denial; it does not make the call again). `list_runs` counts a
+refused call as one of a run's steps.
+
 ### Fixed: an OpenAI agent's handoff is decided as a tool call is
 
 A handoff (an `Agent` in `handoffs`, a `handoff(agent, ...)`, a `Handoff` built by hand; a

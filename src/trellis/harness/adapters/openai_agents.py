@@ -404,9 +404,11 @@ class OpenAIAgentsAdapter(Keeps):
         decision = resolution.decision
         always = remembered(pending.interrupt, resolution)
         # an edit of governance's question: the call runs, edited where it asks again (the
-        # bridge reads the person's edit from the journal, as for any harness pause)
+        # bridge reads the person's edit from the journal, as for any harness pause); a
+        # rejection of it is refused there alike (:func:`_refused_there`)
         edited = decision is InterruptDecision.EDIT and governance_held(pending)
-        if decision is InterruptDecision.APPROVE or edited:
+        refused = _refused_there(pending, resolution, always)
+        if decision is InterruptDecision.APPROVE or edited or refused:
             return _Continue(state, call_id, approve=True, always=always and not edited)
         if decision is InterruptDecision.EDIT and pending.interrupt.tool_call is not None:
             tool = pending.interrupt.tool_call.tool
@@ -1226,6 +1228,15 @@ def _not_handed(name: str, said: str) -> Any:
     runtime = current()
     log.info("run %s: the handoff %s was not made", runtime.run_id if runtime else None, name)
     raise PolicyDeniedError(said, source="tools", details={"tool": name})
+
+
+def _refused_there(pending: Pending, resolution: InterruptResolution, always: bool) -> bool:
+    """Whether a rejection of governance's own question (``governance_held``; an edit is
+    alike) is the bridge's to apply: the SDK makes the call, which asks again where the bridge
+    reads the person's answer from the journal and refuses it there — on the run's record,
+    the model reading why. One rejected for good (``always``) is the SDK's."""
+    rejected = resolution.decision is InterruptDecision.REJECT
+    return rejected and not always and governance_held(pending)
 
 
 def _sandbox_of(config: Any) -> Any:

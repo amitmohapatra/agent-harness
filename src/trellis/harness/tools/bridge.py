@@ -367,19 +367,19 @@ async def permitted(
         # the run's budget, as for a harness call: not a paused call, which the person answered
         over = None if paused is not None else _over_budget(runtime, spec)
         if over is not None:
-            return over
+            return _on_record(runtime, spec, call, over, key=key)
         verdict = None
         if paused is None:  # a paused call's hooks decided it before it paused
             call, verdict = await _hooked(runtime, call, key)
         if isinstance(verdict, Deny):
-            return denied(call, verdict)
+            return _on_record(runtime, spec, call, denied(call, verdict), key=key)
         # a hook's question is asked as a hook's, whatever the framework can keep
         lasting = kept and verdict is None
         decision, call, rejected = await _decided(
             runtime, spec, call, verdict, again=paused is not None, kept=lasting
         )
     if rejected is not None:
-        return rejected
+        return _on_record(runtime, spec, call, rejected, key=key)
     if paused is not None and call.args == paused.args:
         call = call.model_copy(update={"args": args})  # as its framework makes it
     runtime.governed[call_key(spec.name, call.args)] = decision.action.value
@@ -401,16 +401,16 @@ async def hooked_only(
     runtime, key, call = _framework_call(spec, args)
     over = _over_budget(runtime, spec)  # the run's budget, as for a harness call
     if over is not None:
-        return over
+        return _on_record(runtime, spec, call, over, key=key)
     with runtime.replay.calling(key, ident=call_id):
         call, verdict = await _hooked(runtime, call, key)
         if isinstance(verdict, Deny):
-            return denied(call, verdict)
+            return _on_record(runtime, spec, call, denied(call, verdict), key=key)
         if verdict is None:  # its framework's to run: said as decided, the run's state alone
             runtime.events.custom(DECISION, tool=spec.name, decision="APPROVE", state=True)
             return call
         _, call, rejected = await _decided(runtime, spec, call, verdict)
-    return call if rejected is None else rejected
+    return call if rejected is None else _on_record(runtime, spec, call, rejected, key=key)
 
 
 async def asked(
@@ -439,7 +439,7 @@ async def asked(
     with runtime.replay.calling(key, again=True, ident=call_id):  # the call permitted
         decision, call, rejected = await _decided(runtime, spec, call, Ask(why), kept=kept)
     if rejected is not None:
-        return rejected
+        return _on_record(runtime, spec, call, rejected, key=key)
     runtime.governed[call_key(spec.name, call.args)] = decision.action.value
     return call
 
@@ -660,7 +660,7 @@ async def _called(
     refused = None if again else _refused(runtime, tool, args, key, deciding)
     if refused is not None:
         _events(runtime, ref, tool_call, refused)
-        return refused
+        return _on_record(runtime, tool.spec, tool_call, refused, key=key)
     if runtime.replay.interrupted(key) and not (tool.spec.idempotent or tool.resumable):
         # its worker died while it ran: it is not run again blind (an idempotent tool is,
         # with the same key, below, and so is one that continues where it was)
@@ -670,7 +670,7 @@ async def _called(
     if isinstance(verdict, Deny):
         refused = denied(tool_call, verdict)
         _events(runtime, ref, tool_call, refused)
-        return refused
+        return _on_record(runtime, tool.spec, tool_call, refused, key=key)
     decision, tool_call, rejected = await _decided(
         runtime, tool.spec, tool_call, verdict, tool=tool, deciding=deciding, again=again
     )
@@ -678,7 +678,7 @@ async def _called(
     rejected = rejected or (None if again else _over_budget(runtime, tool))
     if rejected is not None:
         _events(runtime, ref, tool_call, rejected)
-        return rejected
+        return _on_record(runtime, tool.spec, tool_call, rejected, key=key)
     if not again:
         budget.count_tool_call(runtime)
         _started(runtime, ref, tool.name, tool_call.args)
@@ -991,6 +991,36 @@ async def _record(
     await runtime.agent.record_tool(runtime, call, outcome)
     # a call with side effects is saved at once: a crash after it does not repeat it
     await runtime.progress(now=not decision.runs)
+
+
+#: The key of a refused step's outcome on the trajectory saying it was refused, and why: the
+#: refusal's reason code (its ``error_class``: ``InvalidArguments``, ``Denied``,
+#: ``ApprovalRejected``, ``BUDGET_EXCEEDED``...; else its status).
+REFUSED: Final = "refused"
+
+
+def _on_record(
+    runtime: Runtime, spec: ToolSpec, call: ToolCall, outcome: ToolOutcome, *, key: str
+) -> ToolOutcome:
+    """A call the decision point refused (not run: its arguments, its tool gone or off, the
+    budget, a loop, a hook's denial, a person's or a schedule's rejection), on the run's record
+    as a call that ran is (:func:`_record`): one step of the trajectory naming its tool's shape,
+    its outcome saying why (:data:`REFUSED`) — once per occurrence of the call however often a
+    resumed attempt makes it again (a mark journaled by content, as the hooks' decision is).
+    Nothing else is journaled: the call made again is decided again. One log line with the run
+    id. The outcome, as the model reads it."""
+    with runtime.replay.by_content():
+        mark = content_key("refused", key, runtime.replay.occurrence(key))
+        replayed, _ = runtime.replay.call(mark)
+        if not replayed:
+            runtime.replay.record_call(mark, True, stepped=True)
+    if replayed:
+        return outcome
+    why = outcome.error_class or outcome.status.value
+    log.info("run %s: %s refused at the decision point (%s)", runtime.run_id, call.tool, why)
+    step = outcome.model_copy(update={"metadata": {**outcome.metadata, REFUSED: why}})
+    runtime.replay.record_step(call.model_copy(update={SPEC_DIGEST: spec_digest(spec)}), step)
+    return outcome
 
 
 async def _hooked(runtime: Runtime, call: ToolCall, key: str) -> tuple[ToolCall, Deny | Ask | None]:
