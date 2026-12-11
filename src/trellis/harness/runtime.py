@@ -425,7 +425,8 @@ class Runtime:
     tasks_started: set[str] = field(default_factory=set, repr=False)
     #: what the person allowed for this conversation in its runs (``conversation.allowed``),
     #: once read in this attempt
-    allowed: frozenset[str] | None = field(default=None, repr=False)
+    #: — each with the shape of the tool it was allowed for (``None``: not known)
+    allowed: Mapping[str, str | None] | None = field(default=None, repr=False)
     #: the conversation's earlier turns a replay holds (``conversation.ended``: an ``Ended``),
     #: once read in this attempt
     turns: Any = field(default=None, repr=False)

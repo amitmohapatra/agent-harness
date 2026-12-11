@@ -245,6 +245,21 @@ A `before_tool` hook's `Ask` is asked whatever was allowed beyond one call — f
 conversation, always, or by the schedule that fired the run — as a PreToolUse "ask" is in
 Claude Code: it is your rule in code.
 
+What a person allowed beyond one call holds for the tool as it was when they allowed it: an
+allow for the conversation (the run store's answered interrupts, the call's `spec_digest`) and
+a schedule's allowed tools (`schedules.ALLOWED_SHAPES` beside `ALLOWED`) keep the shape of the
+tool they were given for — its input schema and side effects (`tools.bridge.spec_digest`; its
+name and description are not its shape, so a reworded description keeps the allow). Once the
+tool's source changed its shape, the allow no longer covers it: its next call asks again, and
+the new answer replaces the old one (the newest allow of a tool is the one read). An allow
+that names no shape — "always allow" (the memory service's tool permissions keep a tool's name
+only, and this release changes neither the service nor the contracts), or one kept before this
+release — covers the tool as before, except a tool now `irreversible` (an MCP tool's
+`destructiveHint`), which it never covers. The catalog's risk and `approve_when` stay keyed by
+the tool's name: they still decide a tool whose source changed its shape, and the harness logs
+a warning once per tool when that happens ("changed its shape ... the catalog's rule for it,
+kept by name, still decides it").
+
 What the person allowed is read from the run store's history of every answered interrupt
 (agent-runs' `resolutions`, append-only; `LocalRuns` keeps the same): the runs of the tenant,
 user and thread, whichever agent or worker ran them, once per attempt and only when a call

@@ -72,13 +72,13 @@ from trellis.contracts import (
 )
 from trellis.harness import budget, snapshots
 from trellis.harness.asking import RunCancelled, answer_of
-from trellis.harness.bounded import SAID_ONCE, LRUSet
+from trellis.harness.bounded import LRU, SAID_ONCE, LRUSet
 from trellis.harness.clients.memory import Permissions, grants
 from trellis.harness.conversation import allowed, result_id
 from trellis.harness.events import DECISION, NOTICE, preview
 from trellis.harness.governance.decision import Decision, choices, reach
 from trellis.harness.hooks import Ask, Deny, denied, noted, read
-from trellis.harness.journal import OUTCOME, RECORD, Made, call_key, content_key
+from trellis.harness.journal import OUTCOME, RECORD, Made, call_key, content_key, spec_digest
 from trellis.harness.runtime import Paused, Runtime, current, reason_of
 from trellis.harness.telemetry import failed, metrics, shell_ended, tool_span
 from trellis.harness.telemetry import output as span_output
@@ -490,7 +490,7 @@ async def unasked(spec: ToolSpec, args: dict[str, Any]) -> bool:
     runtime = current()
     assert runtime is not None  # a framework asks inside the run it works for
     decision = await _checked(runtime, spec, args)
-    return await _allowed(runtime, decision, ours=True) is not None
+    return await _allowed(runtime, decision, spec, ours=True) is not None
 
 
 def remembered(runtime: Runtime, tool: str) -> bool:
@@ -529,7 +529,7 @@ async def asks_first(
         journal = runtime.replay.journal
         if (
             not decision.asks
-            or await _allowed(runtime, decision, ours=True) is not None
+            or await _allowed(runtime, decision, spec, ours=True) is not None
             or content_key("approved", spec.name, args) in journal.approved
             or runtime.replay.answered(content_key("approve", spec.name, args))
         ):
@@ -539,8 +539,9 @@ async def asks_first(
         runtime.replay.read_again()  # the call reads the hooks' decision when it runs
         if verdict is not None or hooked.args != args:
             return False
+        shaped = call.model_copy(update={SPEC_DIGEST: spec_digest(spec)})  # what is approved
         try:
-            await runtime.approve(call, decision, await _offered(runtime, decision))
+            await runtime.approve(shaped, decision, await _offered(runtime, decision))
         except Paused:
             return True
     raise AssertionError("an approval not answered yet pauses")  # pragma: no cover
@@ -958,13 +959,6 @@ def _off(runtime: Runtime, tool: Tool) -> str | None:
 SPEC_DIGEST: Final = "spec_digest"
 
 
-def spec_digest(spec: ToolSpec) -> str:
-    """The shape of a tool a call ran, as one key: its input schema and side effects (and
-    whether it is idempotent) — the same for the same shape, another once its source changed
-    them; its name and description are not its shape."""
-    return content_key("spec", spec.input_schema, spec.side_effects, spec.idempotent)
-
-
 async def _record(
     runtime: Runtime,
     call: ToolCall,
@@ -1075,6 +1069,7 @@ async def _decided(
     decision = await governance.check(
         spec.name, call.args, side_effects=spec.side_effects, agent_id=runtime.agent_id
     )
+    shape = _shape(runtime, spec, decision)
     if tool is None or tool.confined:
         decision = decision.unasked()
     events = _SILENT if again else runtime.events  # a try again: said with its first
@@ -1098,7 +1093,7 @@ async def _decided(
         decision.asks
         and not answered
         and repeat is None
-        and (why := await _allowed(runtime, decision, ours=lasts, hooked=hooked)) is not None
+        and (why := await _allowed(runtime, decision, spec, ours=lasts, hooked=hooked)) is not None
     ):
         decision = decision.approved(why)
         events.custom(DECISION, tool=spec.name, decision="APPROVE", remembered=True)
@@ -1115,22 +1110,11 @@ async def _decided(
         )
         return decision, call, outcome
     if decision.asks:
-        resolution = await _answered(runtime, call, decision, hooked=hooked, deciding=deciding)
+        shaped = call.model_copy(update={SPEC_DIGEST: shape})  # the shape the person approves
+        resolution = await _answered(runtime, shaped, decision, hooked=hooked, deciding=deciding)
         runtime.replay.journal.asked_again(repeat)
         answer = answer_of(resolution)  # raises RunCancelled on CANCEL
-        remembered = runtime.replay.journal.remembered
-        covered = reach(spec.name, decision.assignee)
-        always = (
-            resolution.remember == "always"
-            and lasts
-            and _keeps(runtime, decision, hooked=hooked)
-            and (await _always(runtime)).grants is not False  # unread: kept, or spooled
-        )
-        beyond = always or (resolution.remember == "run" and decision.risk != "irreversible")
-        if beyond and covered not in remembered:
-            remembered.append(covered)  # in the journal: later calls of it are not asked
-            if always:  # once: a replayed answer finds it remembered
-                await _kept_always(runtime, decision, resolution.reviewer)
+        await _remember(runtime, decision, resolution, shape, lasts=lasts, hooked=hooked)
         if resolution.decision is InterruptDecision.REJECT or answer is False:
             reason = reason_of(resolution)
             rejected = ToolOutcome(
@@ -1146,6 +1130,36 @@ async def _decided(
     elif decision.announces:
         events.custom(NOTICE, tool=spec.name, args=call.args, side_effects=decision.risk)
     return decision, call, None
+
+
+async def _remember(
+    runtime: Runtime,
+    decision: Decision,
+    resolution: InterruptResolution,
+    shape: str,
+    *,
+    lasts: bool,
+    hooked: bool,
+) -> None:
+    """What a person's answer allows beyond the call, kept: for the run, the conversation
+    (``lasts``) or always (in the memory service too) — in the journal, with the shape of the
+    tool it was given for (``Journal.shapes``: a later answer about another shape replaces
+    it)."""
+    journal = runtime.replay.journal
+    covered = reach(decision.tool, decision.assignee)
+    always = (
+        resolution.remember == "always"
+        and lasts
+        and _keeps(runtime, decision, hooked=hooked)
+        and (await _always(runtime)).grants is not False  # unread: kept, or spooled
+    )
+    if not (always or (resolution.remember == "run" and decision.risk != "irreversible")):
+        return
+    journal.shapes[covered] = shape
+    if covered not in journal.remembered:
+        journal.remembered.append(covered)  # in the journal: later calls of it are not asked
+        if always:  # once: a replayed answer finds it remembered
+            await _kept_always(runtime, decision, resolution.reviewer)
 
 
 def _ran_unasked(events: Any, spec: ToolSpec, decision: Decision) -> None:
@@ -1224,7 +1238,7 @@ async def _answered(
 
 
 async def _allowed(
-    runtime: Runtime, decision: Decision, *, ours: bool, hooked: bool = False
+    runtime: Runtime, decision: Decision, spec: ToolSpec, *, ours: bool, hooked: bool = False
 ) -> str | None:
     """Why a call that asks runs without asking, or ``None``: its tool was allowed beyond one
     call — in this run (the journal), and, for a call the harness runs (``ours``), by the
@@ -1232,29 +1246,75 @@ async def _allowed(
     (``conversation.allowed``), or always, by its user (:func:`_always`) unless its
     ``approve_when`` decides the call. Never an ``irreversible`` tool: it asks every call; and
     never a call a hook's ``Ask`` asks about (``hooked``): your rule in code is asked whatever
-    was allowed, as a PreToolUse "ask" is in Claude Code."""
+    was allowed, as a PreToolUse "ask" is in Claude Code. Each allow covers the shape of the
+    tool it was given for (:func:`_fits`)."""
     if decision.risk == "irreversible" or hooked:
         return None
     covered = reach(decision.tool, decision.assignee)
-    if covered in runtime.replay.journal.remembered:
+    journal = runtime.replay.journal
+    if covered in journal.remembered and _fits(journal.shapes.get(covered), spec):
         reached = "this conversation" if ours else "the rest of the run"
         return f"{decision.tool} was approved for {reached}."
-    return await _allowed_beyond(runtime, decision, covered) if ours else None
+    return await _allowed_beyond(runtime, decision, spec, covered) if ours else None
 
 
-async def _allowed_beyond(runtime: Runtime, decision: Decision, covered: str) -> str | None:
+async def _allowed_beyond(
+    runtime: Runtime, decision: Decision, spec: ToolSpec, covered: str
+) -> str | None:
     """Why a call the harness runs is allowed beyond this run: by its schedule, for its
-    conversation, or always."""
+    conversation, or always (the memory service keeps no shape: :func:`_fits` of none)."""
     root = runtime
     while root.parent is not None:  # a child run works for its parent's schedule
         root = root.parent
-    if root.scheduled is not None and covered in root.scheduled.allowed:
+    fired = root.scheduled
+    if fired is not None and covered in fired.allowed and _fits(fired.shapes.get(covered), spec):
         return f"{decision.tool} was allowed for this schedule."
-    if covered in await allowed(runtime):
+    conversation = await allowed(runtime)
+    if covered in conversation and _fits(conversation[covered], spec):
         return f"{decision.tool} was approved for this conversation."
-    if decision.rule is None and covered in (await _always(runtime)).tools:
+    if decision.rule is None and covered in (await _always(runtime)).tools and _fits(None, spec):
         return f"{decision.tool} is always allowed for you."
     return None
+
+
+def _fits(shape: str | None, spec: ToolSpec) -> bool:
+    """Whether an allow given for a tool of ``shape`` (its :func:`spec_digest`) covers a call
+    of the tool as it is now (``spec``): the same shape — a description changed is the same
+    shape. An allow kept with no shape (a record from before shapes were kept, the memory
+    service's Always allow) covers any but a destructive tool (``irreversible``, whatever the
+    catalog's risk says): that asks."""
+    if shape is None:
+        return spec.side_effects != "irreversible"
+    return shape == spec_digest(spec)
+
+
+def _shape(runtime: Runtime, spec: ToolSpec, decision: Decision) -> str:
+    """The shape of the tool a call is decided for (:func:`spec_digest`) — said when a catalog
+    rule decides it and its shape changed (:func:`_ruled_reshaped`)."""
+    shape = spec_digest(spec)
+    if decision.declared or decision.rule is not None:
+        _ruled_reshaped(runtime, spec.name, shape)
+    return shape
+
+
+#: The shape each tool a catalog rule names had at its last call, by tenant and tool, of the
+#: most recent (:func:`_ruled_reshaped`).
+_RULED: LRU[tuple[str, str], str] = LRU(SAID_ONCE)
+
+
+def _ruled_reshaped(runtime: Runtime, tool: str, shape: str) -> None:
+    """A tool the catalog has a rule for (keyed by its name: the administrator's) whose shape
+    changed since its last call in this process: the rule still decides it — said in one
+    warning log line, with the run's id, for the administrator to look at the rule again."""
+    key = (runtime.tenant, tool)
+    before, _RULED[key] = _RULED.get(key), shape
+    if before is not None and before != shape:
+        log.warning(
+            "run %s: %s changed its shape (schema or side effects) since its last call; the "
+            "catalog's rule for it, kept by name, still decides it",
+            runtime.run_id,
+            tool,
+        )
 
 
 def _keeps(runtime: Runtime, decision: Decision, *, hooked: bool) -> bool:

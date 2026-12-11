@@ -5,6 +5,20 @@ tested with are in [docs/versioning.md](docs/versioning.md).
 
 ## 0.7.0 — any provider: one route strategy, an auth strategy, a model's profile (unreleased)
 
+### Fixed: an allow beyond one call holds for the tool's shape it was given for
+
+An allow for the run (`Journal.remembered`, now with `Journal.shapes`), for the conversation
+(the question's call names the tool's `spec_digest`; the newest answer of a tool is the one
+read) or for a schedule (`schedules.ALLOWED_SHAPES` beside `ALLOWED`) covered any tool of the
+same name, whatever its source made of it since (finding E2). It now covers the tool while its
+input schema and side effects are as they were (`spec_digest`, now in `trellis.harness.journal`,
+still importable from `tools.bridge`); a reshaped tool's call asks again, and the new answer
+replaces the allow. A description change keeps the allow, by design. An allow with no shape —
+"always allow", which the memory service keeps by name only (neither the service nor the
+contracts change here), or one recorded before this release — covers the tool as before, except
+an `irreversible` one. The catalog's risk and `approve_when` stay keyed by name; a warning is
+logged once per tool when the shape of a tool they rule changes.
+
 ### Fixed: a call refused at the decision point is on the run's record
 
 A call the decision point did not run — arguments that did not fit (`InvalidArguments`), a tool

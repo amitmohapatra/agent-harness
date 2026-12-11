@@ -215,24 +215,26 @@ def identified(said: Sequence[Said], runtime: Runtime, *, answered: bool = True)
 
 
 # --------------------------------------------------------------------------- earlier turns
-async def allowed(runtime: Runtime) -> frozenset[str]:
+async def allowed(runtime: Runtime) -> Mapping[str, str | None]:
     """What the person allowed for this conversation: the tools (``governance.decision.reach``)
     whose approval offered :data:`~trellis.harness.governance.decision.CONVERSATION` and was
     answered with it, in any run of this tenant, user and thread — whichever agent or worker
     ran it, a child run's and a resumed run's included — as the run store keeps every answered
-    interrupt (``resolutions``, append-only). Read once per attempt, and only when a call
-    asks; a run with no conversation of its own has none."""
+    interrupt (``resolutions``, append-only) — each with the shape of the tool its latest
+    such answer was given for (``bridge.SPEC_DIGEST`` on the question's call; ``None``: not
+    named). Read once per attempt, and only when a call asks; a run with no conversation of its
+    own has none."""
     if runtime.allowed is None:
         runtime.allowed = await _allowed(runtime)
     return runtime.allowed
 
 
-async def _allowed(runtime: Runtime) -> frozenset[str]:
+async def _allowed(runtime: Runtime) -> Mapping[str, str | None]:
     thread = runtime.thread
     if thread is None or thread == runtime.run_id:
-        return frozenset()
+        return {}
     runs, tenant = runtime.agent.harness.runs, runtime.tenant
-    found: set[str] = set()
+    found: dict[str, tuple[datetime, str | None]] = {}
     # the user's own runs (``user=``): other users' chats of the same name are never read
     async for summary in runs.iterate(thread_id=thread, user=runtime.user, tenant=tenant):
         record = await runs.get(summary.run_id, tenant=tenant)
@@ -243,10 +245,22 @@ async def _allowed(runtime: Runtime) -> frozenset[str]:
             page = await runs.resolutions(
                 record.run_id, cursor=cursor, limit=RESOLUTIONS_PAGE, tenant=tenant
             )
-            found.update(r for r in map(_allowing, page.items) if r is not None)
+            for entry in page.items:
+                covered = _allowing(entry)
+                kept = found.get(covered or "")
+                if covered is not None and (kept is None or entry.recorded_at >= kept[0]):
+                    found[covered] = (entry.recorded_at, _shape_of(entry))  # the latest holds
             if (cursor := page.next_cursor) is None:
                 break
-    return frozenset(found)
+    return {covered: shape for covered, (_, shape) in found.items()}
+
+
+def _shape_of(entry: ResolutionEntry) -> str | None:
+    """The shape of the tool an answer was given for, as its question's call names it
+    (``bridge.SPEC_DIGEST``); ``None``: a question asked before shapes were named."""
+    call = entry.interrupt.tool_call
+    shape = (call.model_extra or {}).get("spec_digest") if call is not None else None
+    return shape if isinstance(shape, str) else None
 
 
 def _allowing(entry: ResolutionEntry) -> str | None:

@@ -81,6 +81,7 @@ from trellis.contracts import (
     InterruptResolution,
     ToolCall,
     ToolOutcome,
+    ToolSpec,
 )
 from trellis.harness.events import preview
 from trellis.runs import NotFoundError
@@ -234,6 +235,13 @@ def call_key(tool: str, args: Any) -> str:
     return content_key("call", tool, args)
 
 
+def spec_digest(spec: ToolSpec) -> str:
+    """The shape of a tool a call ran, as one key: its input schema and side effects (and
+    whether it is idempotent) — the same for the same shape, another once its source changed
+    them; its name and description are not its shape."""
+    return content_key("spec", spec.input_schema, spec.side_effects, spec.idempotent)
+
+
 class Made(BaseModel):
     """A tool call as the model made it: its arguments, and its place among the run's tool
     calls, as a run from its input counts them (0: the first)."""
@@ -355,6 +363,10 @@ class Journal(BaseModel):
     #: <assignee>"`` when the approval was asked of someone): their later calls asked of the
     #: same are not asked about again in this run
     remembered: list[str] = Field(default_factory=list)
+    #: the shape of the tool (``bridge.spec_digest``) each of :attr:`remembered` was approved
+    #: for, by the same key: the approval covers that shape only (one with none: any but a
+    #: destructive tool's), and the person's answer about another replaces it
+    shapes: dict[str, str] = Field(default_factory=dict)
     #: the calls a framework's own approval gate approved (LangChain's
     #: ``HumanInTheLoopMiddleware``, Deep Agents' ``interrupt_on``, an OpenAI Agents
     #: ``needs_approval`` tool), by content: governance counts that approval, once each, and
