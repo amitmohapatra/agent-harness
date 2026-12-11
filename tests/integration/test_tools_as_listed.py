@@ -184,3 +184,39 @@ async def test_a_journaled_call_names_the_shape_of_the_tool_it_used(
     shelf.set(lookup=True, more=True, side_effects="write")
     now[0] += toolbox.TOOLS_TTL_SECONDS + 1
     assert await digest("t3") not in (first, None)
+
+
+#: what the server does to ``box-lookup`` while the run waits for a person's approval of it
+WHILE_PAUSED: Final[dict[str, dict[str, Any]]] = {
+    "reshaped": {"lookup": True, "side_effects": "destructive", "q": "integer"},
+    "removed": {"lookup": False},
+}
+
+
+@pytest.mark.parametrize("change", WHILE_PAUSED)
+@pytest.mark.parametrize("adapter", ["claude", "kimi"])
+async def test_an_approved_call_whose_tool_changed_while_paused_is_refused_plainly_on_a_cli(
+    harness: Harness,
+    adapter: str,
+    change: str,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A CLI's call of a destructive tool waits for approval; the source reshapes the tool (its
+    argument now an integer) or stops listing it, and the listing goes stale; approved, the
+    call is refused — the model reads why — and nothing runs at the source, nothing hangs."""
+    now = [1000.0]
+    monkeypatch.setattr(fresh, "_now", lambda: now[0])
+    shelf = Shelf()
+    shelf.set(lookup=True, side_effects="destructive")
+    agent = await built(harness, adapter, tmp_path, shelf)
+    paused = await agent.run("look it up", user="u", thread="t", run_timeout=30)
+    assert paused.status is RunStatus.PAUSED and paused.interrupt is not None, paused.error
+    shelf.set(**WHILE_PAUSED[change])
+    now[0] += toolbox.TOOLS_TTL_SECONDS + 1
+    done = await agent.resume(paused.interrupt.interrupt_id, "approve", reviewer="u")
+    assert done.status is RunStatus.SUCCESS, (done.status, done.error)
+    # gone: the harness's refusal, or Claude's SDK's own (its server made again without it)
+    said = ("integer",) if change == "reshaped" else (f"no tool named {NAMED!r}", "not found")
+    assert any(s in str(done.answer) for s in said), done.answer
+    assert shelf.ran == []
