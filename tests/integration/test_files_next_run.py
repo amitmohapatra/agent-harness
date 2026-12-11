@@ -143,7 +143,7 @@ async def test_deep_agents_own_shell_in_the_default_folder_copies_the_chart(
         now = scope("default", "u", conversation_key("default", "u", "c"), second.run_id)
         assert await h.files.read(now, "same.png") == PNG, model.seen[-1][-1].content
         assert await h.files.read(now, "chart.png") == PNG + b"!"
-    assert not list(runs.root.rglob("same.png"))  # the copies go with the run's folder
+    assert not list(runs.root.rglob("*.png"))  # outputs and the placed copies go with it
 
 
 async def test_a_clis_next_run_finds_the_chart_the_last_run_kept_in_its_folder(
