@@ -193,6 +193,31 @@ async def test_kimi_is_offered_one_ask(
     assert asks == ({"mcp__trellis__ask_user"} if declared else {"AskUserQuestion"}), offered
 
 
+async def test_a_runs_before_tool_hook_sees_kimis_own_read(
+    harness: Harness, endpoint: PlannedEndpoint, tmp_path: Path
+) -> None:
+    """Kimi runs its ``Read`` unasked unless its config has an ``ask`` rule for it: a run with
+    a ``before_tool`` hook has one for each of Kimi's own tools (``acp.asked_for``), so the
+    hook sees the read before it runs, and the read runs."""
+    from trellis.contracts import ToolCall
+
+    seen: list[str] = []
+
+    class Seen(Hooks):
+        async def before_tool(self, call: ToolCall) -> None:
+            seen.append(call.tool)
+
+    notes = tmp_path / "notes.txt"
+    notes.write_text("tea is a drink")
+    endpoint.plan = [("Read", {"path": str(notes)})]
+    target = kimi_target(endpoint, tmp_path)
+    agent = harness.wrap(target, id="kimi-hooked-read", hooks=[Seen()])
+    result = await agent.run("read the notes", user="u1")
+    assert result.status is RunStatus.SUCCESS, result.error
+    assert "Read" in seen, seen
+    assert "tea is a drink" in str(result.answer), result.answer
+
+
 async def test_a_call_whose_arguments_do_not_fit_is_not_run_and_its_model_is_told_why(
     harness: Harness, endpoint: PlannedEndpoint, tmp_path: Path
 ) -> None:

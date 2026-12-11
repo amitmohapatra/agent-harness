@@ -152,6 +152,7 @@ from trellis.harness.bridges.resumed import RESUMED, resumed_call
 from trellis.harness.gateways import NO_KEY, Capability, OpenAICompatible
 from trellis.harness.governance.shell import SHELLS, Shell
 from trellis.harness.history import Called, Said, Speaker, marked
+from trellis.harness.hooks import Hooks
 from trellis.harness.journal import Pending, call_key
 from trellis.harness.prompts import GatewayHeaders
 from trellis.harness.runtime import Paused, Runtime, reason_of
@@ -432,7 +433,10 @@ class Profile:
     #: environment, a working folder and whose it is: every run that is not sandboxed gets its
     #: user's own, never one shared with another user's (sessions, caches); the last, its own
     #: tools the run's configuration takes off its model's list (:func:`hidden_for`)
-    homed: Callable[[Mapping[str, str], str, tuple[str, str], Sequence[str]], str] | None = None
+    homed: (
+        Callable[[Mapping[str, str], str, tuple[str, str], Sequence[str], Sequence[str]], str]
+        | None
+    ) = None
     label: str = THE_AGENT
     #: it connects to the MCP servers a session is given while it opens the session (Kimi Code
     #: waits for them before its first model request): one that did not list the harness's tools
@@ -753,7 +757,11 @@ KIMI_ASK_FORMS: Final = (
 
 
 def kimi_home(
-    env: Mapping[str, str], cwd: str, owner: tuple[str, str], hidden: Sequence[str] = ()
+    env: Mapping[str, str],
+    cwd: str,
+    owner: tuple[str, str],
+    hidden: Sequence[str] = (),
+    asked: Sequence[str] = KIMI_ASKED,
 ) -> str:
     """The Kimi home of a tenant's user (``owner``) on this worker, made for them alone under
     the XDG data folder (``$XDG_DATA_HOME/trellis/kimi``, else ``~/.local/share/trellis/kimi``;
@@ -762,10 +770,11 @@ def kimi_home(
     ``~/.kimi-code``): the team's login and setup are linked (:data:`KIMI_SHARED`), and its
     ``config.toml`` is the team's, as it is, with an ``ask`` rule after it for each ``allow``
     rule that would let a call run unasked (:func:`kimi_allows`, the project's too: Kimi reads
-    ``ask`` rules first) and for each tool of :data:`KIMI_ASKED` — so Kimi asks, and governance
-    decides. The rules take the first of :data:`KIMI_ASK_FORMS` the team's config takes after
-    it; a config that takes none (its whole ``permission`` an inline table) is copied as it is:
-    a run whose config would then let a call run unasked is not started (:data:`UNASKED`).
+    ``ask`` rules first) and for each of its own tools ``asked`` (the run's: :func:`asked_for`)
+    — so Kimi asks, and governance decides. The rules take the first of :data:`KIMI_ASK_FORMS`
+    the team's config takes after it; a config that takes none (its whole ``permission`` an
+    inline table) is copied as it is: a run whose config would then let a call run unasked is
+    not started (:data:`UNASKED`).
     Its own tools ``hidden`` (the run's: :func:`hidden_for`) are off its model's list with its
     schedule tools (:func:`cron_hidden`). The home is the user's, its config written for each
     run as it starts: two runs of one user started at once with different ones may each start
@@ -780,7 +789,7 @@ def kimi_home(
     config = team / "config.toml"
     given = config.read_text(encoding="utf-8") if config.exists() else ""
     given = mcp_held(cron_hidden(given, hidden))
-    asked_config(home, given, [*kimi_allows(env, cwd), *KIMI_ASKED])
+    asked_config(home, given, [*kimi_allows(env, cwd), *asked])
     return str(home)
 
 
@@ -826,6 +835,27 @@ def hidden_for(runtime: Runtime, profile: Profile) -> list[str]:
     tool where that is not the run's one ask (``Runtime.asks_natively``: ``Agent._one_ask``),
     which a call of is declined all the same (``Deciding._unasked``)."""
     return [] if runtime.asks_natively else sorted(profile.questions)
+
+
+async def asked_for(runtime: Runtime, profile: Profile) -> list[str]:
+    """The agent's own tools a run's configuration has it ask about before they run, so the
+    harness decides each call (``bridge.permitted``), decided as the configuration is written:
+    the harness's own policy's (:data:`KIMI_ASKED`: the network, the file searches it checks,
+    commands, skills), those the tenant's tool catalog has a rule for (read now), and — the run
+    has a ``before_tool`` or ``after_tool`` hook — every one, so the hook sees each call."""
+    names = sorted(profile.builtins)
+    hooks = runtime.agent.hooks.hooks
+    if any(_tool_hooked(h) for h in hooks):
+        return [*KIMI_ASKED, *(n for n in names if n not in KIMI_ASKED)]
+    governance = runtime.agent.harness._governance(runtime.tenant)
+    rules = await governance.rules(names, agent_id=runtime.agent_id)
+    return [*KIMI_ASKED, *(n for n in names if rules.get(n) is not None and n not in KIMI_ASKED)]
+
+
+def _tool_hooked(hook: Hooks) -> bool:
+    """Whether ``hook`` overrides ``before_tool`` or ``after_tool``."""
+    kind = type(hook)
+    return kind.before_tool is not Hooks.before_tool or kind.after_tool is not Hooks.after_tool
 
 
 def asked_config(home: Path, given: str, patterns: list[str]) -> None:
@@ -1279,7 +1309,11 @@ class ACPAdapter(Keeps):
             team, owner = {**os.environ, **target.env}, (runtime.tenant, runtime.user)
             # its own tools the run does not offer off its model's list (``hidden_for``)
             homed = profile.homed(
-                team, target.cwd or os.getcwd(), owner, hidden_for(runtime, profile)
+                team,
+                target.cwd or os.getcwd(),
+                owner,
+                hidden_for(runtime, profile),
+                await asked_for(runtime, profile),  # its own tools Kimi asks about
             )
             target = dataclasses.replace(target, env={**target.env, profile.home: homed})
         # a home of the run's own (a sandboxed run's, one given skills); a conversation's turn
@@ -2494,6 +2528,8 @@ class RunHome:
             self._made()
         #: the agent's usual home, linked (a run that is not sandboxed: :meth:`env`)
         self.usual: Path | None = None
+        #: its own tools a sandboxed run's configuration asks about (:func:`asked_for`)
+        self.asked: Sequence[str] = KIMI_ASKED
         #: a home of a set of skills is held by the attempt (:meth:`skills`, :meth:`closed`)
         self._held = False
 
@@ -2510,7 +2546,12 @@ class RunHome:
         if target.sandbox is None and given is not None and shared.converses(runtime):
             files = await harness_skills.plugin_files(given, _described(target.profile))
             return cls(target, runtime, files)
-        return cls(target, runtime) if target.sandbox is not None or given is not None else None
+        if target.sandbox is None and given is None:
+            return None
+        home = cls(target, runtime)
+        if target.profile is not None:  # what its configuration asks about (a sandboxed run's)
+            home.asked = await asked_for(runtime, target.profile)
+        return home
 
     @staticmethod
     def alone(home: RunHome | None) -> bool:
@@ -2541,9 +2582,10 @@ class RunHome:
             env = {k: os.environ[k] for k in SANDBOXED_ENV if k in os.environ}
             env = {**env, **self.target.env, "HOME": str(self.home)}
             # a configuration of its own, none of the team's: asking about the network, skills
-            # and the searches Kimi runs in its process on this machine (:data:`KIMI_ASKED`)
+            # and the searches Kimi runs in its process on this machine (:data:`KIMI_ASKED`),
+            # and what else the run's hooks and catalog name (:func:`asked_for`)
             hidden = hidden_for(self.runtime, profile) if profile is not None else []
-            asked_config(self.agent_home, cron_hidden("", hidden), list(KIMI_ASKED))
+            asked_config(self.agent_home, cron_hidden("", hidden), list(self.asked))
         else:
             env = {**os.environ, **self.target.env}
             if variable is not None and self.shared:

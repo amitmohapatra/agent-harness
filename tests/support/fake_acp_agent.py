@@ -15,7 +15,8 @@ runs again with the prompt's arguments — what Kimi's model does, told so:
   after an earlier one paused the run, before the turn's cancel lands), then each one's end —
   what each read recorded (``read``);
 * ``{"builtin": "Bash", "args": {...}, "ask": true}`` one of its own tools (``ask``: asking
-  permission first; ``"fails": "why"`` it fails; ``"output"`` what it returns); with the
+  permission first — ``"config"``: as Kimi does, when its ``config.toml`` in
+  ``$KIMI_CODE_HOME`` has an ``ask`` rule naming the tool; ``"fails": "why"`` it fails; ``"output"`` what it returns); with the
   client's terminal capability, ``Bash`` runs in the client's terminal, and ``Write`` writes
   through the client's ``fs`` (``Read``: reads through it); else, with ``"run": true``,
   ``Bash`` and ``Read`` run on this machine (:func:`ran_here`), and ``Grep`` always does, as
@@ -155,6 +156,23 @@ CANONICAL = [
     PermissionOption(option_id="reject", name="Reject", kind="reject_once"),
 ]
 CONFIG: dict[str, Any] = json.loads(os.environ.get("FAKE_ACP_CONFIG", "{}"))
+
+
+def asked_by_config(tool: str) -> bool:
+    """Whether the ``config.toml`` of ``$KIMI_CODE_HOME`` has an ``ask`` rule naming ``tool``
+    (its pattern the tool, or the tool with arguments), in either form Kimi reads."""
+    import tomllib
+
+    home = os.environ.get("KIMI_CODE_HOME")
+    path = Path(home) / "config.toml" if home else None
+    if path is None or not path.exists():
+        return False
+    permission = tomllib.loads(path.read_text(encoding="utf-8")).get("permission") or {}
+    rules = [*(permission.get("ask") or []), *(permission.get("rules") or [])]
+    patterns = [r.get("pattern", "") for r in rules if r.get("decision", "ask") == "ask"]
+    return any(p == tool or p.startswith(f"{tool}(") for p in patterns)
+
+
 #: Kimi's session modes over ACP, and what each sets (``acpModeToToggles``): plan mode, and the
 #: permission mode.
 MODES = {
@@ -827,7 +845,7 @@ class FakeAgent:
     ) -> str:
         call_id = self.call_id()
         await self.started(session_id, call_id, name, args)
-        if step.get("ask"):
+        if step.get("ask") is True or (step.get("ask") == "config" and asked_by_config(name)):
             await self.decided(session_id, call_id, name, args)
         await self.progress(
             session_id, call_id, status="in_progress", title=f"Running {name}", raw_input=args

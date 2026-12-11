@@ -5,6 +5,17 @@ tested with are in [docs/versioning.md](docs/versioning.md).
 
 ## 0.7.0 — any provider: one route strategy, an auth strategy, a model's profile (unreleased)
 
+### Fixed: a run's hooks see each of Kimi's own tools before it runs
+
+Kimi asks the harness only about the calls its configuration has an `ask` rule for, and the
+harness wrote the same fixed set for every run (`KIMI_ASKED`: the network, its searches,
+`Bash`, `Skill`), so a `before_tool` hook never saw an unasked built-in such as `Read`
+(finding H3). The set is now decided per run as Kimi's config is written (`acp.asked_for`, the
+user's home and a sandboxed run's alike): the harness's policy set, every built-in the tenant's
+tool catalog has a rule for (read as the run starts), and every built-in when the run has a
+`before_tool` or `after_tool` hook. Claude Code asks its `PreToolUse` hook about every call
+already: unchanged, pinned. The fake ACP agent gains `"ask": "config"` (asks as its config says).
+
 ### Added: a journaled call names the shape of the tool it ran
 
 Each call on a run's trajectory (`Journal.trajectory`: in the journal a paused or unfinished
