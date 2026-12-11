@@ -232,6 +232,23 @@ async def test_an_event_log_read_in_part_says_what_it_holds_and_one_unread_nothi
     assert await chats.steps_of(unread, "r") is None
 
 
+async def test_the_decisions_of_a_run_nobody_answered_are_not_asked_for() -> None:
+    """A run no person answered (its record's ``last_resolution`` none: ``Turn.answered``) has
+    no decisions: its steps are read from its event log alone, no ``resolutions`` request."""
+    entries = [
+        _entry(0, RunEventType.TOOL_CALL_START, "c1", tool="stock"),
+        _entry(1, RunEventType.TOOL_CALL_RESULT, "c1", status="ok"),
+    ]
+    log = _Log(entries)
+
+    async def refused(*args: Any, **kwargs: Any) -> Any:
+        raise AssertionError("resolutions read for a run nobody answered")
+
+    log.resolutions = refused  # type: ignore[method-assign]
+    runtime = _runtime(harness=SimpleNamespace(runs=log))
+    assert await chats.steps_of(runtime, "r", answered=False) == ("stock() ok",)
+
+
 @pytest.mark.parametrize("given", [[{"role": "user", "content": "hi"}], "hi"])
 def test_a_turns_question_is_its_text(given: Any) -> None:
     assert chats._question(given) == "hi"

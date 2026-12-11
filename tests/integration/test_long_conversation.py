@@ -14,6 +14,7 @@ from typing import Any
 import pytest
 
 from tests.support.models import ScriptedChat
+from tests.support.runlog import LoggedRuns
 from trellis import Harness, ReAct, Runtime, Settings
 from trellis.contracts import RunStatus
 from trellis.harness import conversation
@@ -215,6 +216,62 @@ async def test_a_turn_of_a_100_turn_chat_reads_the_run_store_a_bounded_number_of
         assert 0 < len(seen[-1]) <= 22
         assert runs.pages == 3  # one page of each ending
         assert len([r for r in runs.gets if r in earlier]) < 15  # the older ones never read
+
+
+class Asked(LoggedRuns):
+    """A run store with an event log, as agent-runs keeps one, that counts every request a
+    turn makes of it by what is asked: what ``tests/live/test_live_chat_order.py`` bounds."""
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.asked: list[str] = []
+        names = ("start", "claim", "heartbeat", "release", "pause", "resume", "finish", "get")
+        for name in (*names, "resolutions", "append_events"):
+            setattr(self, name, self._counted(name, getattr(self, name)))
+        for name in ("upload", "download", "put_payload", "get_payloads"):
+            art = self.artifacts
+            setattr(art, name, self._counted(f"artifacts.{name}", getattr(art, name)))
+
+    def _counted(self, name: str, call: Any) -> Any:
+        async def counted(*args: Any, **kwargs: Any) -> Any:
+            self.asked.append(name)
+            return await call(*args, **kwargs)
+
+        return counted
+
+    def iterate(self, **kwargs: Any) -> AsyncIterator[RunSummary]:
+        status = kwargs.get("status")
+        self.asked.append(f"iterate {status.value if status else 'any'}")
+        return super().iterate(**kwargs)
+
+    def stream_events(self, run_id: str, **kwargs: Any) -> AsyncIterator[Any]:
+        self.asked.append("stream_events")
+        return super().stream_events(run_id, **kwargs)
+
+
+async def test_a_chats_turn_asks_the_run_store_the_same_few_requests_however_long_it_is() -> None:
+    """Each message of a chat answered on two servers in turn (two harnesses, one store with an
+    event log: what one server ran the other reads) asks the run store the same requests at its
+    5th message as at its 20th, and none of them for what was not there: a run that keeps
+    nothing but what it did saves no journal for it, nor does the next turn read one (its
+    record's name is in the checkpoint its ending sends: ``Journal.trail``), and the decisions
+    of an earlier turn nobody answered are not asked for (``chats.steps_of``)."""
+    runs = Asked()
+    asked: dict[int, list[str]] = {}
+    async with (
+        Harness(config=Settings(), runs=runs) as one,
+        Harness(config=Settings(), runs=runs) as two,
+    ):
+        servers = [h.wrap(_echo([]), id="fn-asked") for h in (one, two)]
+        for n in range(20):
+            runs.asked = []
+            done = await servers[n % 2].run(f"m{n}", user="ada", thread=THREAD)
+            assert done.status is RunStatus.SUCCESS, done.error
+            asked[n + 1] = sorted(runs.asked)
+    assert asked[5] == asked[20], (asked[5], asked[20])
+    assert "stream_events" in asked[20]  # the other server's turn: its steps read from its log
+    for needless in ("artifacts.put_payload", "artifacts.get_payloads", "resolutions"):
+        assert needless not in asked[20], asked[20]
 
 
 #: a chat past a 32,000-token window: its turns, and each question's words (170: about 850

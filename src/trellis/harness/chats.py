@@ -261,7 +261,7 @@ async def _read(
         used += _cost(len(turns), turn, zone)
         if found and used > budget:
             break
-        steps = await steps_of(runtime, t.run_id)
+        steps = await steps_of(runtime, t.run_id, answered=t.answered)
         decided = steps is not None and steps.decided
         whole = held(t.run_id)
         if whole:  # its steps are in the history: those a person decided are not
@@ -589,28 +589,30 @@ async def ran(runtime: Runtime) -> None:
     runtime.agent.results.steps[runtime.run_id] = _as_said(steps)
 
 
-async def steps_of(runtime: Runtime, run_id: str) -> Steps | None:
+async def steps_of(runtime: Runtime, run_id: str, *, answered: bool = True) -> Steps | None:
     """The tool calls run ``run_id`` of this conversation made, each with how it ended and what
     a person decided of it: as this process kept them (:func:`ran`), else from its event log
-    and its answered approvals (agent-runs), read once; ``None`` where neither is there, or the
-    log cannot be read now."""
+    and its answered approvals (agent-runs), read once — those of a run a person answered
+    (``answered``): another has none to read; ``None`` where neither is there, or the log
+    cannot be read now."""
     kept = runtime.agent.results.steps
     found = kept.get(run_id)
     log = event_log(runtime.agent.harness.runs)
     if found is None and log is not None:
         try:
-            found = kept[run_id] = await _calls_logged(log, run_id, runtime.tenant)
+            found = kept[run_id] = await _calls_logged(log, run_id, runtime.tenant, answered)
         except Exception:  # the log cannot be read now: nothing is claimed
             return None
     return found
 
 
-async def _calls_logged(log: Any, run_id: str, tenant: str) -> Steps:
+async def _calls_logged(log: Any, run_id: str, tenant: str, answered: bool) -> Steps:
     """A run's tool calls as its event log keeps them (:func:`logged_steps`), with what a
     person decided of them."""
     entries = [entry async for entry in log.stream_events(run_id, after=0, tenant=tenant)]
     steps = logged_steps(entries)
-    return _as_said(_decided(steps, await _decisions(log, run_id, tenant)))
+    decisions = await _decisions(log, run_id, tenant) if answered else []
+    return _as_said(_decided(steps, decisions))
 
 
 def logged_steps(entries: Sequence[Any]) -> list[_Step]:

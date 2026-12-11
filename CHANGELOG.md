@@ -5,6 +5,13 @@ tested with are in [docs/versioning.md](docs/versioning.md).
 
 ## 0.7.0 — any provider: one route strategy, an auth strategy, a model's profile (unreleased)
 
+### Fixed: an earlier turn nobody answered costs no read of its decisions
+
+With memory off, a turn on another server reads each earlier turn's steps from its event log,
+and with them what a person decided of each: one `resolutions` request per earlier turn, also
+for the turns that asked nobody anything (nearly all). The decisions are now read only for a
+turn whose record says a person answered it (`last_resolution`), as `allowed` already did.
+
 ### Fixed: a run that keeps only its record of what it did saves no journal for it
 
 Since every run keeps a record of what it did, a run that kept nothing else past its end saved

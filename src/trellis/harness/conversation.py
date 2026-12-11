@@ -496,6 +496,9 @@ class Turn:
     input: Any
     output: Any
     steered_into: str | None
+    #: whether a person answered a question it asked (its record's ``last_resolution``): only
+    #: then are their decisions read (``chats.steps_of``)
+    answered: bool
     #: the checkpoint it kept past its end (``pipeline._history_kept``): what it hands on to the
     #: conversation's later turns (:func:`handed_on`); ``None``: it kept none
     checkpoint: dict[str, Any] | None = None
@@ -576,6 +579,7 @@ async def _turn(agent: Agent, run_id: str, tenant: str) -> Turn | None:
             input=record.input,
             output=record.output,
             steered_into=record.metadata.get(STEERED_INTO),
+            answered=record.last_resolution is not None,
             checkpoint=record.checkpoint,
         )
     return turn
