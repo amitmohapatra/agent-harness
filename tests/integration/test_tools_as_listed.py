@@ -14,11 +14,12 @@ import pytest
 
 from tests.integration.test_every_call_decided import target_of
 from tests.support.arm import arm
+from tests.support.journals import journal_of
 from tests.support.planned import Call
 from trellis import Harness, Hooks, Runtime
 from trellis.contracts import RunEventType, RunStatus, ToolCall, ToolSpec, ToolStatus
 from trellis.harness import fresh
-from trellis.harness.tools import toolbox
+from trellis.harness.tools import bridge, toolbox
 from trellis.harness.tools.base import Tool
 
 pytestmark = pytest.mark.usefixtures("writes_unasked")
@@ -41,12 +42,18 @@ class Shelf:
         self.set(lookup=True)
 
     def set(
-        self, *, lookup: bool, side_effects: str = "read", q: str = "string", more: bool = False
+        self,
+        *,
+        lookup: bool,
+        side_effects: str = "read",
+        q: str = "string",
+        more: bool = False,
+        counts: str = "read",
     ) -> None:
         schema = {**SCHEMA, "properties": {"q": {"type": q}}}
         specs = [(NAMED, schema, side_effects)] if lookup else []
         if more or not lookup:
-            specs.append(("box-count", SCHEMA, "read"))
+            specs.append(("box-count", SCHEMA, counts))
         self.tools = [
             Tool(
                 ToolSpec(
@@ -71,10 +78,12 @@ class Shelf:
         return list(self.tools)
 
 
-async def built(h: Harness, adapter: str, tmp: Path, shelf: Shelf, *hooks: Hooks) -> Any:
-    """``adapter``'s graph, built with the shelf's tools as they are now; the agent's toolbox
-    lists the shelf again at each run."""
-    plan: list[Call] = [(NAMED, {"q": "a"})]
+async def built(
+    h: Harness, adapter: str, tmp: Path, shelf: Shelf, *hooks: Hooks, plan: list[Call] | None = None
+) -> Any:
+    """``adapter``'s graph, built with the shelf's tools as they are now (``plan``: its model's
+    calls, ``box-lookup``'s by default); the agent's toolbox lists the shelf again at each run."""
+    plan = plan or [(NAMED, {"q": "a"})]
     target = await target_of(h, adapter, tmp, plan, [shelf])
     if adapter in ("claude", "kimi"):  # its answer: what it read last
         env = target.env
@@ -124,9 +133,11 @@ async def test_a_tool_its_source_no_longer_lists_is_an_error_the_model_reads(
     shelf = Shelf()
     agent = await built(harness, adapter, tmp_path, shelf)
     shelf.set(lookup=False)  # the server lists box-count alone now
-    done = await agent.run("look it up", user="u", thread="t", run_timeout=30)
-    assert done.status is RunStatus.SUCCESS, done.error
-    assert f"no tool named {NAMED!r}" in str(done.answer), done.answer
+    events = [e async for e in agent.stream("look it up", user="u", thread="t", run_timeout=30)]
+    said = [e.data for e in events if e.type is RunEventType.TOOL_CALL_RESULT]
+    assert [e.get("tool") for e in said] == [NAMED], said  # on the stream, as every call
+    assert said[0].get("status") == ToolStatus.ERROR.value, said
+    assert f"no tool named {NAMED!r}" in str(said[0].get("output")), said
     assert shelf.ran == []
 
 
@@ -184,6 +195,22 @@ async def test_a_journaled_call_names_the_shape_of_the_tool_it_used(
     shelf.set(lookup=True, more=True, side_effects="write")
     now[0] += toolbox.TOOLS_TTL_SECONDS + 1
     assert await digest("t3") not in (first, None)
+
+
+async def test_a_paused_runs_stored_journal_keeps_the_shape_of_the_tool_its_call_used(
+    harness: Harness, tmp_path: Path
+) -> None:
+    """The journal a paused run stores (its checkpoint), what its resume reads: the call that
+    ran names the shape of its tool there too (``spec_digest``)."""
+    shelf = Shelf()
+    shelf.set(lookup=True, more=True, counts="destructive")
+    plan: list[Call] = [(NAMED, {"q": "a"}), ("box-count", {"q": "b"})]
+    agent = await built(harness, "react", tmp_path, shelf, plan=plan)
+    paused = await agent.run("look it up, then count", user="u", thread="t", run_timeout=30)
+    assert paused.status is RunStatus.PAUSED, (paused.status, paused.error)
+    journal = await journal_of(harness.runs, await harness.runs.get(paused.run_id))
+    [call] = [c for c, _ in journal.trajectory if c.tool == NAMED]
+    assert call.model_dump().get("spec_digest") == bridge.spec_digest(shelf.tools[0].spec)
 
 
 #: what the server does to ``box-lookup`` while the run waits for a person's approval of it

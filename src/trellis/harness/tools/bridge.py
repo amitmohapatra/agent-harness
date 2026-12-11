@@ -219,9 +219,7 @@ async def call(
             f"{tool.name} is a trellis tool: it runs inside a Harness run (agent.run/stream)",
             source="tools",
         )
-    tool, gone = as_listed(runtime, tool)
-    if gone is not None:
-        return gone
+    tool = as_listed(runtime, tool)
     made = runtime.replay.made(tool.name, args)  # the paused call made again runs as it was
     key = call_key(tool.name, made.args)
     step = next_number(runtime, step)
@@ -241,36 +239,38 @@ async def call(
     return outcome
 
 
-def as_listed(runtime: Runtime, tool: Tool) -> tuple[Tool, ToolOutcome | None]:
+def as_listed(runtime: Runtime, tool: Tool) -> Tool:
     """``tool`` as the run's toolbox lists it now (its spec there: its schema, its side
     effects), which a framework holding the tool as it was listed when its graph was built
     (``h.harness_tools()``, ``native_tools``) does not follow; its runner and how its framework
     tries it stay. Only a source's tool changes so (an MCP server's, an OpenAPI app's, an A2A
-    agent's): a local one, and another tool of the same name (another source, another server),
-    is as it was given. A tool of a server the run lists that the server lists no more is not
-    run: the outcome the model reads (``ToolNotFoundError``), one log line with the run's id.
-    A tool the toolbox does not hold (a framework's own, one given to the graph alone) is as it
-    was given."""
+    agent's): a local one, another tool of the same name (another source, another server), and
+    one the toolbox does not hold (a framework's own, one given to the graph alone, one its
+    server lists no more: :func:`_gone`) are as they were given."""
     spec = tool.spec
     if spec.source == "local":
-        return tool, None
+        return tool
     found = runtime.toolbox.get(tool.name)
-    if found is not None:
-        held = found.spec
-        same = held is spec or (held.source, held.server) != (spec.source, spec.server)
-        return (tool if same else dataclasses.replace(tool, spec=held)), None
-    server = spec.server
-    if tool.feature is None or server is None or not runtime.uses(tool.feature):
-        return tool, None
+    if found is None:
+        return tool
+    held = found.spec
+    same = held is spec or (held.source, held.server) != (spec.source, spec.server)
+    return tool if same else dataclasses.replace(tool, spec=held)
+
+
+def _gone(runtime: Runtime, tool: Tool) -> str | None:
+    """Why a call of a source's tool is not run: the run lists its server (another of the
+    server's tools is in the run's toolbox) and the server lists the tool no more — one log
+    line with the run's id. ``None`` for any other (:func:`as_listed`)."""
+    server = tool.spec.server
+    if tool.feature is None or server is None or tool.spec.source == "local":
+        return None
+    if tool.name in runtime.toolbox or not runtime.uses(tool.feature):
+        return None
     if not any(t.spec.server == server for t in runtime.toolbox.values()):
-        return tool, None
+        return None
     log.info("run %s: %s: its server %s lists it no more", runtime.run_id, tool.name, server)
-    return tool, ToolOutcome(
-        tool=tool.name,
-        status=ToolStatus.ERROR,
-        output=NO_TOOL.format(name=tool.name),
-        error_class=ToolNotFoundError.__name__,
-    )
+    return NO_TOOL.format(name=tool.name)
 
 
 def hooked(outcome: ToolOutcome) -> bool:
@@ -910,7 +910,8 @@ def _refused(
 ) -> ToolOutcome | None:
     """Why a call is not run at all, as the model reads it: the run's budget is spent, the
     same call made :data:`MAX_REPEATS` times in a row, a tool the framework was built with of a
-    feature this run is without (:func:`_off`), or arguments that do not fit its schema
+    feature this run is without (:func:`_off`) or that its server lists no more
+    (:func:`_gone`), or arguments that do not fit its schema
     (nothing runs, nothing is journaled: the model corrects them)."""
     over = _over_budget(runtime, tool) or _repeated(runtime, tool, key, decision)
     if over is not None:
@@ -919,6 +920,14 @@ def _refused(
     if off is not None:
         return ToolOutcome(
             tool=tool.name, status=ToolStatus.ERROR, output=off, error_class="FeatureOff"
+        )
+    gone = _gone(runtime, tool)
+    if gone is not None:
+        return ToolOutcome(
+            tool=tool.name,
+            status=ToolStatus.ERROR,
+            output=gone,
+            error_class=ToolNotFoundError.__name__,
         )
     problem = arguments_problem(tool.spec.input_schema or {}, args)
     if problem is None:

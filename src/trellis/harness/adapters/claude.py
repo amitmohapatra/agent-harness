@@ -2381,10 +2381,13 @@ async def _unfit(runtime: Runtime, name: str, args: dict[str, Any], call_id: str
     that does not fit, so the call never reached the decision point. Made there now
     (``bridge.call``), which refuses it as on every arm (``InvalidArguments``, on the run's
     stream; nothing runs): only a call whose arguments do not fit the tool's schema, which the
-    bridge refuses before anything runs — a failure the tool's handler gave was the bridge's."""
+    bridge refuses before anything runs — a failure the tool's handler gave was the bridge's —
+    and not where the bridge would take it for an answered paused call made again."""
     tool = runtime.toolbox.get(name)
     if tool is None or arguments_problem(tool.spec.input_schema or {}, args) is None:
         return
+    if runtime.replay.paused_call(name, args) is not None:
+        return  # the bridge would make it as the answered paused call, which fits: not run here
     log.info("run %s: %s: Claude's SDK refused its arguments", runtime.run_id, name)
     await bridge.call(tool, args, call_id=call_id)
 
