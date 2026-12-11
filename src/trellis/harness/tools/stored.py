@@ -59,9 +59,9 @@ ELSEWHERE: Final = (
 #: note names, as they are, :func:`placed`): ``/files/<run>/<name>`` in a sandbox; in the folder
 #: a CLI works in, ``<folder>/.files/<run>/<name>``.
 PLACED: Final = (
-    "Where your commands and your own file tools run, each file below is also there, as a "
-    "copy, at {where}/<run>/<name>: open it there; to give the user a changed one, write it "
-    "in outputs/ (a new file; the kept file never changes)."
+    "Your commands find each file below as a copy at {where}/<run>/<name>: open it there; "
+    "to give the user a changed one, write it in outputs/ (a new file; the kept file never "
+    "changes)."
 )
 #: Said of a file of the note left out of where the commands run (:func:`placed`).
 NOT_PLACED: Final = " — not among your files there (too large): read_file reads it"

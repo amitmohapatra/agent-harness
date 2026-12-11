@@ -25,6 +25,7 @@ from typing import Any, Final
 
 import pytest
 
+import trellis.harness.sandbox as sandbox_module
 from tests.integration.test_shared_sandbox import (  # its fixtures
     engine,  # noqa: F401
     helper,  # noqa: F401
@@ -39,7 +40,7 @@ from trellis.contracts import RunStatus
 from trellis.harness.adapters.acp import KIMI, ACPAgent
 from trellis.harness.files import FileStore, scope
 from trellis.harness.identity import conversation_key
-from trellis.harness.sandbox import SandboxRef
+from trellis.harness.sandbox import SandboxRef, default_files
 from trellis.harness.sandbox.isolation import Limits
 from trellis.harness.sandbox.local import LABELS, LocalFolders, default_root
 from trellis.harness.sandbox.shared import SharedDockerSandbox
@@ -54,6 +55,11 @@ XLSX: Final = b"PK\x03\x04\x14\x00\x06\x00" + bytes(range(255, -1, -1))
 PDF: Final = b"%PDF-1.7\n%\xe2\xe3\xcf\xd3\n" + bytes(range(0, 256, 3))
 MADE: Final = {"chart.png": PNG, "book.xlsx": XLSX, "report.pdf": PDF}
 FAKE: Final = str(Path(__file__).resolve().parents[1] / "support" / "fake_acp_agent.py")
+#: Turn 2's command on the chart alone: copied as it is, and a changed copy, for the user.
+COPIED_CHART: Final = (
+    "cp /files/*/chart.png outputs/same.png && cp /files/*/chart.png outputs/chart.png && "
+    "printf '!' >> outputs/chart.png"
+)
 #: Turn 2's command: each of turn 1's files copied as it is, and a changed chart, for the user.
 COPIED: Final = (
     "cp /files/*/chart.png outputs/same.png && cp /files/*/book.xlsx outputs/same.xlsx && "
@@ -112,6 +118,32 @@ async def test_the_next_runs_sandbox_holds_the_chart_the_last_run_kept(
     [box] = boxes  # the second run's: the first ran no command
     assert box.labels["trellis.run_id"] == second.run_id
     assert box.files.get(path) == PNG  # the chart, where the run is told it is
+
+
+async def test_deep_agents_own_shell_in_the_default_folder_copies_the_chart(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """ReAct with Deep Agents' files on the harness's default folder, commands on this machine
+    allowed: its own ``execute`` (the library's shell, ``backend.py``) finds turn 1's chart at
+    the path turn 2 is told, and the changed copy it writes in ``outputs/`` is delivered as a
+    new file."""
+    model = ScriptedChatModel(
+        turns=[("draw_chart", {}), "Drawn.", ("execute", {"command": COPIED_CHART}), "Done."]
+    )
+    runs = LocalFolders(tmp_path / "runs")
+    monkeypatch.setitem(sandbox_module._DEFAULT, "default", sandbox(runs))  # the harness's own
+    settings = Settings(files_url=f"file://{tmp_path / 'files'}", host_execution="allow")
+    async with Harness(config=settings) as h:
+        target = ReAct("s", model, backend=default_files(), context_window=128_000)
+        agent = arm(h.wrap(target, id="deep-charts"), [draw_chart])
+        first = await agent.run("draw the chart", user="u", thread="c")
+        assert first.status is RunStatus.SUCCESS, first.error
+        second = await agent.run("now change its colours", user="u", thread="c")
+        assert second.status is RunStatus.SUCCESS, second.error
+        now = scope("default", "u", conversation_key("default", "u", "c"), second.run_id)
+        assert await h.files.read(now, "same.png") == PNG, model.seen[-1][-1].content
+        assert await h.files.read(now, "chart.png") == PNG + b"!"
+    assert not list(runs.root.rglob("same.png"))  # the copies go with the run's folder
 
 
 async def test_a_clis_next_run_finds_the_chart_the_last_run_kept_in_its_folder(
