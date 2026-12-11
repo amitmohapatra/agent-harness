@@ -11,7 +11,8 @@ there is none of them; ``TRELLIS_HOST_EXECUTION=deny`` is the switch that turns 
 removed with its run as any sandbox is (``sandbox.ended``, the reaper); its labels are kept in
 a file beside it, and it starts with the folder the user's files are written in
 (``sandbox.OUTPUTS``). The run's kept results, which the model names at ``/large_tool_results``,
-are files of the folder (:data:`RESULTS`), and its outputs folder named from the root
+are files of the folder (:data:`RESULTS`), so are its conversation's kept files, which it names
+at ``/files/<run>/<name>`` (``.files/``), and its outputs folder named from the root
 (``/outputs``) is the folder's: a command or a path naming either is read as the folder's
 (:meth:`Folder.placed`), since nothing on a plain host puts a folder of the run's at those
 paths: the machine's own ``/outputs``, which every run would share, is not the one a run names.
@@ -38,6 +39,8 @@ from urllib.parse import quote
 
 from trellis.contracts import ToolError
 from trellis.harness.sandbox.base import (
+    FILES,
+    FILES_PATH,
     OUTPUTS,
     OUTPUTS_PATH,
     SKILLS,
@@ -67,6 +70,9 @@ LABELS: Final = ".labels"
 NAMED_OUTPUTS: Final = re.compile(rf"{re.escape(OUTPUTS_PATH)}(?![\w.-])")
 #: ``SKILLS_PATH`` in a command's text, so (``/skills_old`` is another name).
 NAMED_SKILLS: Final = re.compile(rf"{re.escape(SKILLS_PATH)}(?![\w.-])")
+#: ``FILES_PATH`` in a command's text, so (``/files_v2`` is another name; ``$HOME/files`` is the
+#: end of another path: :func:`starts_path`).
+NAMED_FILES: Final = re.compile(rf"{re.escape(FILES_PATH)}(?![\w.-])")
 #: What a path of its own follows in a command or the code it runs: a space, a shell's
 #: operator, an option's ``=``, a call's, list's or object's opening.
 OPENS: Final = frozenset(" \t\n=<>(;|&,[{")
@@ -125,10 +131,11 @@ class Folder:
     def placed(self, text: str) -> str:
         """``text`` (a command, a path) with the run's own folders named where they are: its
         kept results (:data:`RESULTS`) in place of ``RESULTS_PATH``, its outputs folder in place
-        of ``OUTPUTS_PATH`` and the skills it loaded (``SKILLS``) in place of ``SKILLS_PATH``
-        where each is a path of its own (:func:`starts_path`; the folder's own path, should it
-        start so, as it is). Named with ``/`` on every system: a shell reads a ``\\`` as an
-        escape (on Windows, Git for Windows' ``sh``)."""
+        of ``OUTPUTS_PATH``, the skills it loaded (``SKILLS``) in place of ``SKILLS_PATH`` and its
+        conversation's kept files (``FILES``) in place of ``FILES_PATH``, where each is a path of
+        its own (:func:`starts_path`; the folder's own path, should it start so, as it is).
+        Named with ``/`` on every system: a shell reads a ``\\`` as an escape (on Windows, Git
+        for Windows' ``sh``)."""
         home = self.home.as_posix()
 
         def own(folder: str, given: str) -> Callable[[re.Match[str]], str]:
@@ -142,7 +149,8 @@ class Folder:
 
         outputs = NAMED_OUTPUTS.sub(own(OUTPUTS, text), text)
         skills = NAMED_SKILLS.sub(own(SKILLS, outputs), outputs)
-        return skills.replace(RESULTS_PATH, f"{home}/{RESULTS}")
+        files = NAMED_FILES.sub(own(FILES, skills), skills)
+        return files.replace(RESULTS_PATH, f"{home}/{RESULTS}")
 
     async def exec(
         self,

@@ -5,6 +5,19 @@ tested with are in [docs/versioning.md](docs/versioning.md).
 
 ## 0.7.0 — any provider: one route strategy, an auth strategy, a model's profile (unreleased)
 
+### Added: a later turn opens the files an earlier turn kept
+
+A chat's next run works in a new sandbox and `read_file` reads text only, so "now change the
+chart's colours" had nothing to open. The files the run is told of (this user's, in this chat)
+are now where its commands run, as copies at the path it is told: `/files/<run>/<name>` in a
+sandbox (Docker, the isolation layer, the shared container, a local folder), and
+`<cwd>/.files/<run>/<name>` for Claude Code or Kimi Code in a folder of this machine. Fetched
+only when a command or a file read runs (a CLI's: as its turn starts); each at most 64 MiB and
+together a quarter of the workspace's disk budget, a larger one named in the note as not there;
+gone with the sandbox, or, a CLI's copy, as the run ends. A changed file goes to `outputs/` as
+a new file; the kept one never changes. The OpenAI `SandboxAgent`'s own sandbox is not given
+them.
+
 ### Fixed: Kimi sessions a restart left on a worker are removed after 7 days
 
 A Kimi session's folder was removed only when its live process let it go; one a restart

@@ -2669,6 +2669,7 @@ class Sandboxed:
         # the run's kept results, at their own names (``SandboxSource.with_results``) and at
         # the path the agent is told (:meth:`_results_told`): its commands and reads run here
         await self.source.with_results(self.runtime, box)
+        await self.source.with_files(self.runtime, box)  # its chat's kept files, at /files
         await self._results_told(box)
         return box
 

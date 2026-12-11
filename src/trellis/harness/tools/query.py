@@ -65,6 +65,7 @@ import tempfile
 import threading
 import time
 import unicodedata
+import weakref
 from collections import ChainMap, OrderedDict
 from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
 from contextvars import ContextVar
@@ -431,29 +432,112 @@ def on_disk(path: str, text: str, runtime: Any = None) -> None:
 
 
 def let_go(journal: Any, run_id: str) -> None:
-    """Remove the kept results' files the run made in its agent's folder (:func:`on_disk`) as
-    it ends, however it ends: each is a copy of what the run store keeps, which a later read by
-    the same path writes again (:func:`all_on_disk`). Nothing else in that folder is touched:
-    another run's file, the folder itself (an empty ``.results/`` stays). One not removed is
-    said in the log, never raised."""
+    """Remove the kept results' files the run made in its agent's folder (:func:`on_disk`), and
+    its conversation's kept files' copies (:func:`files_on_disk`), as it ends, however it ends:
+    each is a copy of what a store keeps, which a later run writes again. Nothing else in that
+    folder is touched: another run's file, the folder itself (an empty ``.results/`` or
+    ``.files/`` stays; a ``.files/<run>/`` emptied goes). One not removed is said in the log,
+    never raised."""
     if journal is None or not journal.results_made:
         return
     for name in journal.results_made:
+        made = Path(name)
         try:
-            Path(name).unlink(missing_ok=True)
+            made.unlink(missing_ok=True)
+            if made.parent.parent.name == FILES_FOLDER:  # its run's folder there, if empty
+                with contextlib.suppress(OSError):
+                    made.parent.rmdir()
         except OSError as exc:
             log.warning("run %s: a kept result's file was not removed: %s", run_id, exc)
     journal.results_made.clear()
 
 
+#: The folder, in the folder a CLI works in, its own tools find its conversation's kept files
+#: in: ``<cwd>/.files/<run>/<name>`` (:func:`files_on_disk`), as a sandbox has them at
+#: ``/files/<run>/<name>`` (``sandbox.base.FILES``, ``SandboxSource.with_files``).
+FILES_FOLDER: Final = ".files"
+#: The part of a workspace's disk (``Limits.workspace_mib``) the kept files placed in it take at
+#: most, together (a quarter): the rest is the run's own work.
+PLACED_SHARE: Final = 4
+#: The most the files a run is told of take together, to be placed: that part of a workspace's
+#: default disk budget (``Limits.workspace_mib``, 2,048 MiB).
+PLACED_BYTES: Final = 2_048 * 1024 * 1024 // PLACED_SHARE
+#: The kept files of each run's conversation placed where its commands run, as the run was
+#: told of them (``tools.stored.note``): each one's path (``/files/<run>/<name>``), its folder
+#: in the file store and its name.
+_TO_PLACE: weakref.WeakKeyDictionary[Any, list[tuple[str, str, str]]] = weakref.WeakKeyDictionary()
+
+
+def to_place(runtime: Any, files: list[tuple[str, str, str]]) -> None:
+    """``files`` (each: its path, its folder in the store, its name) are what ``runtime``'s run
+    finds where its commands run, fetched only once a command or a file tool runs there."""
+    _TO_PLACE[runtime] = files
+
+
+def placed_files(runtime: Any) -> list[tuple[str, str, str]]:
+    """The kept files ``runtime``'s run finds where its commands run (:func:`to_place`)."""
+    return _TO_PLACE.get(runtime, [])
+
+
+async def fetched(runtime: Any, folder: str, name: str) -> bytes | None:
+    """A kept file's bytes from the file store, at most ``tools.stored.MAX_BYTES``; ``None``
+    (said in the log: the run, the file's name) when the store does not give it — the run
+    goes on without it, as its note said a file it was not given is read."""
+    try:
+        data = await runtime.agent.harness.files.read(folder, name)
+    except Exception as exc:
+        log.warning("run %s: the kept file %s was not placed: %s", runtime.run_id, name, exc)
+        return None
+    if data is None:
+        log.warning("run %s: the kept file %s is gone: not placed", runtime.run_id, name)
+    return data
+
+
+def _not_on_disk(base: Path, files: list[tuple[str, str, str]]) -> list[tuple[Path, str, str]]:
+    found = [(base / path.split("/", 2)[2], where, name) for path, where, name in files]
+    return [(file, where, name) for file, where, name in found if not file.is_file()]
+
+
+def _placed_on_disk(file: Path, data: bytes) -> bool:
+    try:
+        file.parent.mkdir(parents=True, exist_ok=True)
+        file.write_bytes(data)
+    except OSError as exc:
+        log.warning("a kept file could not be written at %s: %s", file, type(exc).__name__)
+        return False
+    return True
+
+
+async def files_on_disk(runtime: Any) -> None:
+    """The kept files ``runtime``'s run finds where its commands run (:func:`placed_files`),
+    written in the folder its agent works in on this machine (``Adapter.workdir``: a CLI's), at
+    ``<folder>/.files/<run>/<name>`` — where it was told they are — before a call of its own
+    runs; each once (one there already is the same file: a kept file never changes), and
+    removed as the run ends (:func:`let_go`). Nothing for an agent with no such folder."""
+    files = placed_files(runtime)
+    if not files:
+        return
+    agent = runtime.agent
+    folder = agent.adapter.workdir(agent.target, runtime.framework_options)
+    if folder is None:
+        return
+    base = Path(folder) / FILES_FOLDER
+    for file, where, name in await asyncio.to_thread(_not_on_disk, base, files):
+        data = await fetched(runtime, where, name)
+        if data is not None and await asyncio.to_thread(_placed_on_disk, file, data):
+            runtime.replay.journal.results_made.append(str(file))
+
+
 async def all_on_disk(runtime: Any) -> None:
     """Every result ``runtime``'s run reads — its conversation's earlier turns' too, those held
     by reference read now (:func:`load`) — written where its model is told (:func:`on_disk`),
+    and its conversation's kept files (:func:`files_on_disk`),
     before a call of the CLI's own runs: a later turn, or one on another worker, finds the file
     an earlier turn was told of."""
     await load(runtime)
     for path, text in list(saved(runtime).items()):  # a call may keep one meanwhile
         await asyncio.to_thread(on_disk, path, text, runtime)
+    await files_on_disk(runtime)  # and its conversation's kept files, where it was told
 
 
 #: What a path the conversation does not hold reads as (:func:`not_found`): what is kept here,

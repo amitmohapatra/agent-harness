@@ -394,6 +394,14 @@ keeps no journal, so the record is the file's own.
   Listing a chat's files costs one store listing per run, run beside the memory context, and
   the records of the files named alone: newest is when the store says each was written, so
   a chat of thousands of files is counted from the listing, not read.
+- **Where its commands run.** A file the run is told of is also there, as a copy, at the path
+  it is told (`/files/<run>/<name>` in a sandbox; `<cwd>/.files/<run>/<name>` for Claude Code or
+  Kimi Code in a folder of this machine), so a later turn's code opens an earlier turn's chart,
+  workbook or PDF as it is and writes a changed one in `outputs/` (a new file; the kept one never
+  changes). The note says so, and names a file too large to be there (each at most 64 MiB,
+  together a quarter of the workspace's disk budget). Fetched only when a command or a file
+  read runs; gone with the sandbox, or the CLI's copy as the run ends
+  ([sandbox.md](sandbox.md#files-for-the-user-outputs)).
 - **`read_file`** reads `/files/<run>/<name>` (another chat's: `/files/<chat>/<run>/<name>`).
   CSV is read as it is and Excel as CSV rows (the `xlsx` extra), paged as any kept result.
   The first page starts with how the file was made, from its record. `/files` lists the files

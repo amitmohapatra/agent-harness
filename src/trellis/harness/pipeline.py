@@ -1183,6 +1183,8 @@ async def _worked(
         # the memory context, and — read meanwhile — the files kept for the run's user
         pushed, files = await asyncio.gather(agent.push(runtime), stored.note(runtime))
         stored.told(runtime, files)
+        # a CLI's own tools (a read that asks nobody) find them in its folder from the start
+        await query.files_on_disk(runtime)
     else:
         pushed = await agent.push(runtime)
     tools.extend(await skills.told(runtime))  # the skill tools for those a slot leaves out

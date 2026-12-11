@@ -65,6 +65,16 @@ SKILLS_PATH: Final = "/skills"
 #: The folder of a run's own holding them, where a provider maps :data:`SKILLS_PATH` to one of
 #: its workspace's (a folder on this machine): hidden, never a file the run made for its user.
 SKILLS: Final = ".skills"
+#: Where the files a conversation's earlier runs kept for its user are in a run's sandbox, each
+#: at ``<run>/<name>`` — the path the run is told (``tools.stored.PREFIX``) — placed before a
+#: command runs or a file is read there (``SandboxSource.with_files``): copies, so a change to
+#: one changes nothing kept (a changed file is the user's from ``outputs/``, a new file). A command
+#: finds the folder here (the provider's: the module's contract).
+FILES_PATH: Final = "/files"
+#: The folder of a run's own holding them, where a provider maps :data:`FILES_PATH` to one of
+#: its workspace's (a folder on this machine), as a CLI's own tools find them in the folder
+#: it works in (``<cwd>/.files/<run>/<name>``).
+FILES: Final = ".files"
 #: How a skill's file that runs by its path alone starts (a script's ``#!`` line): written where
 #: a framework or sandbox holds it, it is made runnable there (:func:`runnable`).
 RUNNABLE: Final = b"#!"

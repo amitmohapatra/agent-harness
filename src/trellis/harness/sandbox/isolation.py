@@ -58,6 +58,8 @@ from pydantic import BaseModel, ConfigDict, Field
 from trellis.contracts import ConfigurationError, ToolError, stable_id
 from trellis.harness.runtime import current
 from trellis.harness.sandbox.base import (
+    FILES,
+    FILES_PATH,
     OUTPUTS,
     OUTPUTS_PATH,
     RUN,
@@ -554,10 +556,14 @@ class Workspace:
             OUTPUTS_PATH: f"{home}/{OUTPUTS}",
         }
         #: paths a command finds a folder of the run's at only while it is there: the skills
-        #: the run loaded at theirs (``SKILLS_PATH``), its folder made by the first one written
+        #: the run loaded at theirs (``SKILLS_PATH``), its conversation's kept files at theirs
+        #: (``FILES_PATH``), each folder made by the first one written
         #: (:meth:`write`) — a run given no skill has none, its workspace as it was, and every
         #: later attempt's workspace of the run finds those an earlier one wrote
-        self.found: dict[str, str] = {SKILLS_PATH: f"{home}/{SKILLS}"}
+        self.found: dict[str, str] = {
+            SKILLS_PATH: f"{home}/{SKILLS}",
+            FILES_PATH: f"{home}/{FILES}",  # its conversation's kept files: written first
+        }
         #: where a command starts
         self.cwd = home
 
@@ -620,10 +626,13 @@ class Workspace:
         raise ToolError(said, source="tools")
 
     async def write(self, path: str, data: bytes) -> None:
-        """``data`` at ``path``. A file of the run's skills (under ``SKILLS_PATH``) is written in
-        their own folder of the workspace (:attr:`found`), made by the first one."""
-        if _within(self._where(path), SKILLS_PATH):
-            self.aliases.setdefault(SKILLS_PATH, self.found[SKILLS_PATH])
+        """``data`` at ``path``. A file of the run's skills (under ``SKILLS_PATH``), or of its
+        conversation's kept files (under ``FILES_PATH``), is written in their own
+        folder of the workspace (:attr:`found`), made by the first one."""
+        where = self._where(path)
+        for folder in (SKILLS_PATH, FILES_PATH):
+            if _within(where, folder):
+                self.aliases.setdefault(folder, self.found[folder])
         argv = ["sh", "-c", WRITE, "write", path]
         ran = await self.isolation.launch(self, argv, limits=self.limits, stdin=data)
         if ran.code != 0:

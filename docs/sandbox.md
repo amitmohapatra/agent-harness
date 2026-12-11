@@ -384,6 +384,30 @@ before a command or a file read, so a skill's script runs by the path Deep Agent
 hidden `.skills/`; a local folder with no isolation reads a `/skills` path in the command's text
 as that folder, as it reads `/outputs`. It is never the user's: the kept folder is `outputs/`.
 
+`/files`, named from the root, holds the files the chat's earlier runs kept for its user (an
+earlier turn's chart, workbook or PDF), each at `/files/<run>/<name>`: the path the run is told
+of it as it starts ([tools.md](tools.md#files-kept-for-the-user-read-back)). A later turn works in a new
+sandbox, and `read_file` reads text only, so the harness writes each file there, as it is,
+before a command runs or a file is read (`SandboxSource.with_files`, beside the kept results):
+fetched from the file store once per attempt, only when the run's model runs a command or reads
+a file there — a run with no shell fetches nothing. Only this user's files of this chat, the
+ones the run was told of (the 20 newest), each at most 64 MiB and together at most a quarter
+of the workspace's disk budget (`workspace_mib`); the note says of a larger one that it is not
+there (`read_file` reads it). They are copies: a change to one changes nothing kept, and the
+note tells the model to write a changed file in `outputs/`, where it is the user's as a new file
+of the run; the earlier one is never written. They go with the sandbox as the run ends. Docker
+writes them at that path; the isolation layer (host and the shared container) binds it over the
+run's hidden `.files/`, made by the first one written; a local folder with no isolation reads a
+`/files` path in the command's text as that folder, as it reads `/outputs`.
+
+Claude Code and Kimi Code working in a folder of this machine find them in that folder, at
+`<cwd>/.files/<run>/<name>`, where they are told: written as the turn starts (a read of their
+own asks nobody), each once, and removed as the run ends however it ends, as their kept results'
+`.results/` copies are (a developer's own files there stay; an empty `.files/` stays). A CLI in
+a sandbox finds them at `/files/<run>/<name>` there. The OpenAI Agents SDK's `SandboxAgent`
+working in a sandbox of the SDK's own (its `Shell` capability) is not given them: its run reads
+them with `read_file`, or works with the harness's `sandbox_exec`.
+
 A file that is not the user's is known at once, with the call that wrote it, before the answer
 says it was saved:
 

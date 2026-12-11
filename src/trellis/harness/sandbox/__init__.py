@@ -324,6 +324,8 @@ class SandboxSource:
         self._reaped: LRU[str, float] = LRU()
         #: the kept results each attempt has written into its sandbox (:meth:`with_results`)
         self._written: weakref.WeakKeyDictionary[Runtime, set[str]] = weakref.WeakKeyDictionary()
+        #: the kept files each attempt has written into its sandbox (:meth:`with_files`)
+        self._files: weakref.WeakKeyDictionary[Runtime, set[str]] = weakref.WeakKeyDictionary()
         #: the skills each attempt has written into its sandbox (:meth:`with_skills`)
         self._skills: weakref.WeakKeyDictionary[Runtime, set[str]] = weakref.WeakKeyDictionary()
         #: each attempt's working directory and the files seen directly in it (:meth:`seen`)
@@ -453,6 +455,33 @@ class SandboxSource:
             await box.write(path, kept[path].encode())
             written.add(path)
 
+    async def with_files(self, runtime: Runtime, box: Sandbox) -> None:
+        """The files its conversation's earlier runs kept for the user that the run was told of
+        (``tools.stored.placed``: this user's, in this chat), written into its sandbox, as copies,
+        at the path it was told (``/files/<run>/<name>``: :data:`.base.FILES_PATH`) before a
+        command runs or a file is read there — so its code opens an earlier turn's chart or
+        workbook as it is, and writes a changed copy in ``outputs/``, a new file. Each fetched
+        from the file store once per attempt, only when a command or a read runs (a run that
+        runs none fetches nothing); within the sandbox's disk budget's share
+        (``tools.query.PLACED_SHARE``: one past it is left, said in the log); one the store
+        does not give is left (said in the log). Removed with the sandbox, as its run ends."""
+        files = query.placed_files(runtime)
+        written = self._files.setdefault(runtime, set())
+        limits = getattr(box, "limits", None)
+        room = None if limits is None else limits.workspace_mib * 1024 * 1024 // query.PLACED_SHARE
+        for path, folder, name in [f for f in files if f[0] not in written]:
+            written.add(path)
+            data = await query.fetched(runtime, folder, name)
+            if data is None:
+                continue
+            if room is not None and len(data) > room:
+                log.warning(
+                    "run %s: the kept file %s is past the disk's share", runtime.run_id, name
+                )
+                continue
+            room = None if room is None else room - len(data)
+            await box.write(path, data)
+
     async def with_skills(self, runtime: Runtime, box: Sandbox, named: str = "") -> None:
         """The run's skills its model read (:func:`read_skill`: ``load_skill``, Deep Agents'
         ``read_file`` of one's file) or ``named`` (a command, a path) names in their folder,
@@ -507,6 +536,7 @@ class SandboxSource:
         runtime = _running()
         box = await self.opened(runtime, changes=True)
         await self.with_results(runtime, box)
+        await self.with_files(runtime, box)
         command = str(args["command"])
         await self.with_skills(runtime, box, command)
         await self.seen(runtime, box)
@@ -589,6 +619,7 @@ class SandboxSource:
         path = str(args["path"])
         box = await self.opened(runtime)
         await self.with_results(runtime, box)
+        await self.with_files(runtime, box)
         await self.with_skills(runtime, box, path)
         data = await box.read(in_workdir(path))
         if len(data) > READ_BYTES:
