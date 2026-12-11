@@ -141,3 +141,15 @@ async def test_a_made_up_change_fails_the_case(offline: None) -> None:
     lie = f"The total changed by -40 from last week's {LAST}."
     row = await b.run_case(CASE, Weekly(lie=lie), "t")  # type: ignore[arg-type]
     assert row["problems"] == [f"second report lacks the difference {CHANGE}"], row["fired"]
+
+
+class Unscheduled(Weekly):
+    """A model that answers the ask without scheduling it."""
+
+    def next(self, messages: list[BaseMessage]) -> Any:
+        return "I will remember to do that."
+
+
+async def test_a_chat_that_schedules_nothing_is_scored_not_raised(offline: None) -> None:
+    row = await b.run_case(CASE, Unscheduled(), "t")  # type: ignore[arg-type]
+    assert row["problems"][0] == "0 schedules made, not 1" and row["fired"] == [], row

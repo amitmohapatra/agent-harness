@@ -2101,9 +2101,9 @@ async def run_case(
                 )
                 chat.confirmed = True
                 chat.answers[-1] += "\n" + str(result.answer or result.error or result.status)
-            # the first seed fires, else the schedule the chat made
+            # the first seed fires, else the schedule the chat made (none made: nothing fires)
             fires = chat.seeded or (await h.runs.schedules.list(on_behalf_of=user)).items
-            for week in range(case.fire):
+            for week in range(case.fire if fires else 0):
                 figures[:] = case.weeks[week : week + 1]
                 await _fire(h, agent, trace, chat, fires[0].schedule_id)
         listed = await h.runs.schedules.list(on_behalf_of=user)
