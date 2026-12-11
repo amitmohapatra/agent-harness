@@ -849,9 +849,11 @@ def cron_hidden(given: str, also: Sequence[str] = ()) -> str:
 
 def hidden_for(runtime: Runtime, profile: Profile) -> list[str]:
     """The agent's own tools a run's configuration takes off its model's list: its question
-    tool where that is not the run's one ask (``Runtime.asks_natively``: ``Agent._one_ask``),
-    which a call of is declined all the same (``Deciding._unasked``)."""
-    return [] if runtime.asks_natively else sorted(profile.questions)
+    tool where the agent declares ``ask_user``, the run's one ask (``Runtime.asks_declared``:
+    ``Agent._one_ask``), which a call of is declined all the same (``Deciding._unasked``).
+    Nothing declared, it stays listed: in a run that may not ask, a call of it is declined,
+    and Kimi tells its model so in its own words."""
+    return sorted(profile.questions) if runtime.asks_declared else []
 
 
 async def asked_for(runtime: Runtime, profile: Profile) -> list[str]:

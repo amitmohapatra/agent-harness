@@ -5,6 +5,14 @@ tested with are in [docs/versioning.md](docs/versioning.md).
 
 ## 0.7.0 — any provider: one route strategy, an auth strategy, a model's profile (unreleased)
 
+### Fixed: Kimi Code's own question stays listed where nothing declares `ask_user`
+
+A run of Kimi Code that nobody is known to read and whose agent declares no `ask_user` took
+Kimi's `AskUserQuestion` off its model's list, so Kimi said the tool was disabled instead of
+declining the question in its own words. Its question tool is now off the list only where the
+agent declares `ask_user` (the run's one ask); otherwise it stays listed and, in a run that
+may not ask, its form is declined ("User dismissed the question without answering.").
+
 ### Fixed: an allow beyond one call holds for the tool's shape it was given for
 
 An allow for the run (`Journal.remembered`, now with `Journal.shapes`), for the conversation
