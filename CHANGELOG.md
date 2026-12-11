@@ -5,6 +5,14 @@ tested with are in [docs/versioning.md](docs/versioning.md).
 
 ## 0.7.0 — any provider: one route strategy, an auth strategy, a model's profile (unreleased)
 
+### Fixed: Kimi Code's own `Read` opens in a later turn the path an earlier turn was told
+
+A kept result's file in `.results/` goes as its run ends, and a later turn's read writes it
+again from the store. Claude Code's own tools reach that write (their `PreToolUse` hook), but
+Kimi Code's `Read` asks nothing, so a later turn of the chat read "does not exist" at the path
+its session was told. Each Kimi turn now writes the results its conversation was told of before
+its prompt is sent.
+
 ### Fixed: Kimi Code's own question stays listed where nothing declares `ask_user`
 
 A run of Kimi Code that nobody is known to read and whose agent declares no `ask_user` took

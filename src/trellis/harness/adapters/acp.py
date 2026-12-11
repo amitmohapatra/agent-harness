@@ -1960,6 +1960,9 @@ class Attempt(_Records):
         if not await session.settled():
             raise ACPRunError(QUEUED)
         own, seen, again = session.own_turns, False, session.reopens
+        # the results its conversation was told of, at the path it was told: its own ``Read``
+        # asks nothing (no ``_decided`` writes them first), so they are there as the turn starts
+        await all_on_disk(runtime)
         asking = self._prompted(prompt)
         runtime.model_started(STEP)
         try:

@@ -28,6 +28,7 @@ from trellis.harness.adapters.acp import KIMI, ACPAgent
 from trellis.harness.journal import content_key
 from trellis.harness.sandbox import sandbox
 from trellis.harness.sandbox.local import LocalFolders
+from trellis.harness.tools.query import KEPT_FOLDER
 
 pytestmark = [pytest.mark.usefixtures("writes_unasked"), pytest.mark.host_execution]
 
@@ -336,3 +337,31 @@ async def test_a_sandboxed_kimi_opens_the_told_file_again_in_a_later_command(
     result = await arm(harness.wrap(target, id="again"), [stock_list]).run("look", user="u1")
     assert result.status is RunStatus.SUCCESS, result.error
     assert ROWS.splitlines()[-1] in result.answer, result.answer[-500:]
+
+
+@pytest.mark.parametrize("cli", ["claude", "kimi"])
+async def test_a_later_turn_reads_with_its_own_read_the_path_an_earlier_turn_was_told(
+    harness: Harness, tmp_path: Path, cli: str
+) -> None:
+    """The path a turn was told of a saved result is in the conversation the next turn
+    resumes: the CLI's own ``Read`` there (Kimi's asking nothing, as its policy runs a read)
+    opens it, though the turn that kept it removed its copy as it ended."""
+    told = tmp_path / "work" / KEPT_FOLDER / content_key("result", LONG)
+    first = {"tool": "dump", "args": {}}  # its stub names ``told`` (the tests above)
+    own = (
+        {"builtin": "Read", "args": {"file_path": str(told)}, "ask": True, "run": True}
+        if cli == "claude"
+        else {"builtin": "Read", "args": {"path": str(told)}, "ask": "config", "run": True}
+    )
+    if cli == "claude":  # its answer ends the turn
+        target: Any = claude(tmp_path, [first, {"text": "kept"}, own, {"text": "{last}"}])
+    else:  # the fake agent's turn ends at a stop
+        ended = {"text": "kept"}, {"stop": "end_turn"}
+        target = kimi(tmp_path, [first, *ended, own, {"text": "{last}"}])
+    agent = arm(harness.wrap(target, id="later"), [dump])
+    done = await agent.run("dump it", user="ada", thread="t1")
+    assert done.status is RunStatus.SUCCESS, done.error
+    assert not told.exists()  # the first turn's copy went as it ended
+    again = await agent.run("what is in it?", user="ada", thread="t1")
+    assert again.status is RunStatus.SUCCESS, again.error
+    assert INSIDE["stub"] in again.answer, again.answer[-500:]

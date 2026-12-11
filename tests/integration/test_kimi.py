@@ -2123,6 +2123,34 @@ async def test_a_kept_result_is_a_file_in_the_workspace_and_pages_smaller_than_k
     assert "sku,units" in told and "s1,1" in told  # its head: Kimi reads 100,000 at most
 
 
+async def test_a_later_turn_reads_with_kimis_own_read_the_path_an_earlier_turn_was_told(
+    harness: Harness, endpoint: PlannedEndpoint, tmp_path: Path
+) -> None:
+    """The stub a turn was told names the kept result's file; the turn's copy goes as it
+    ends. The chat's next turn resumes Kimi's session, the path in it: Kimi's own ``Read``
+    (which asks nothing) opens it there all the same."""
+    from trellis.harness.journal import content_key
+
+    big = "sku,units\n" + "\n".join(f"s{n},{n % 7}" for n in range(12_000))
+
+    @tool(side_effects="read")
+    def rows() -> str:
+        """Every row."""
+        return big
+
+    file = tmp_path / "kimi-work" / KEPT_FOLDER / content_key("result", big)
+    agent = arm(harness.wrap(kimi_target(endpoint, tmp_path), id="kimi-later"), [rows])
+    endpoint.plan = [("rows", {})]
+    first = await agent.run("count the rows", user="u1", thread="t1")
+    assert first.status is RunStatus.SUCCESS, first.error
+    assert not file.exists()  # the turn's copy went as it ended
+    endpoint.plan = [("rows", {}), ("Read", {"path": str(file)})]  # the session's steps so far
+    again = await agent.run("read them", user="u1", thread="t1")
+    assert again.status is RunStatus.SUCCESS, again.error
+    told = text_of(endpoint.requests[-1]["messages"][-1].get("content"))
+    assert "sku,units" in told and "s1,1" in told, told[:300]
+
+
 async def test_a_result_kimi_would_keep_itself_is_kept_by_the_harness_first(
     harness: Harness, endpoint: PlannedEndpoint, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
