@@ -21,6 +21,7 @@ from typing import Any, ClassVar, Final
 
 import pytest
 
+from tests.integration.test_claude import held_while_running
 from tests.integration.test_mcp_servers import SERVER as MCP_SERVER
 from tests.integration.test_mcp_servers import http_server  # noqa: F401 - a fixture
 from tests.support.arm import arm, with_governance
@@ -2057,7 +2058,7 @@ async def test_a_sandboxed_conversations_next_turn_is_given_its_earlier_turns_by
 
 
 async def test_a_kept_result_is_a_file_in_the_workspace_and_pages_smaller_than_kimis_read(
-    harness: Harness, endpoint: PlannedEndpoint, tmp_path: Path
+    harness: Harness, endpoint: PlannedEndpoint, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """Kimi has its own ``Read``; the harness's ``read_file`` (its MCP server, over the run's
     journal) is kept for a large result, by measurement: a page is at most ``PAGE_CHARS`` where
@@ -2082,15 +2083,17 @@ async def test_a_kept_result_is_a_file_in_the_workspace_and_pages_smaller_than_k
     file = work / KEPT_FOLDER / key  # where the stub says it is: Kimi's own tools open it
     endpoint.plan = [("rows", {}), ("read_file", {"file_path": path})]
     agent = arm(harness.wrap(kimi_target(endpoint, tmp_path), id="kimi-big"), [rows])
+    seen = held_while_running(monkeypatch, str(file))
     result = await agent.run("count the rows", user="u1")
     assert result.status is RunStatus.SUCCESS, result.error
     told = [text_of(m.get("content")) for m in endpoint.requests[-1]["messages"]]
     stub, page = next(t for t in told if results.EVICTED in t), told[-1]
     assert f"saved in the filesystem at this path: {file}\n" in stub and path not in stub
-    # the workspace holds the kept result's file alone, the result whole
+    # while the run works the kept result's file holds the result whole; the workspace holds
+    # nothing else, and the run's file goes as it ends (``query.let_go``), its folder stays
+    assert big in seen
     assert sorted(p.name for p in work.iterdir()) == [KEPT_FOLDER]
-    assert sorted(p.name for p in (work / KEPT_FOLDER).iterdir()) == [key]
-    assert file.read_text() == big
+    assert sorted(p.name for p in (work / KEPT_FOLDER).iterdir()) == []
     assert "  1  sku,units" in page and f'more lines: read_file(file_path="{file}"' in page
     assert len(page) <= results.PAGE_CHARS + 200
     # the native path, for the record: the same rows as a workspace file, read by Kimi's Read
@@ -2110,8 +2113,9 @@ async def test_a_kept_result_is_a_file_in_the_workspace_and_pages_smaller_than_k
     )
     told = text_of(endpoint.requests[-1]["messages"][-1].get("content"))
     assert "sku,units" not in told and told.startswith("<system>ERROR")
-    endpoint.plan = [("Read", {"path": str(file)})]
-    native = await harness.wrap(kimi_target(endpoint, tmp_path), id="kimi-told").run(
+    # the path the stub names, read by Kimi's own Read while the run that kept it works
+    endpoint.plan = [("rows", {}), ("Read", {"path": str(file)})]
+    native = await arm(harness.wrap(kimi_target(endpoint, tmp_path), id="kimi-told"), [rows]).run(
         "read the kept rows", user="u1"
     )
     assert native.status is RunStatus.SUCCESS, native.error
@@ -2120,7 +2124,7 @@ async def test_a_kept_result_is_a_file_in_the_workspace_and_pages_smaller_than_k
 
 
 async def test_a_result_kimi_would_keep_itself_is_kept_by_the_harness_first(
-    harness: Harness, endpoint: PlannedEndpoint, tmp_path: Path
+    harness: Harness, endpoint: PlannedEndpoint, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """Kimi Code keeps a tool result over 50,000 characters itself (its ``tool-results``
     folder under its home, 4,096 + 1,024 characters of preview in the model's context: only
@@ -2143,16 +2147,17 @@ async def test_a_result_kimi_would_keep_itself_is_kept_by_the_harness_first(
         return big
 
     key = content_key("result", big)
+    # told where Kimi's own tools open it: its file in the folder Kimi works in, the result
+    file = tmp_path / "kimi-work" / KEPT_FOLDER / key
+    seen = held_while_running(monkeypatch, str(file))
     endpoint.plan = [("rows", {})]
     agent = arm(harness.wrap(kimi_target(endpoint, tmp_path), id="kimi-between"), [rows])
     result = await agent.run("count the rows", user="u1")
     assert result.status is RunStatus.SUCCESS, result.error
     told = [text_of(m.get("content")) for m in endpoint.requests[-1]["messages"]]
     stub = next(t for t in told if results.EVICTED in t)
-    # told where Kimi's own tools open it: its file in the folder Kimi works in, the result
-    file = tmp_path / "kimi-work" / KEPT_FOLDER / key
     assert set(re.findall(rf'[^\s"]*/{key}', stub)) == {str(file)}, stub
-    assert file.read_text() == big
+    assert big in seen  # while the run works: removed as it ends (``query.let_go``)
     assert "query_result" in stub and len(stub) < KIMI.results
     assert list((tmp_path / "kimi-home").rglob("tool-results/*")) == []
     # a table just under the cut, which the note on its rows takes past it: kept too
