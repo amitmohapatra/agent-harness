@@ -9,7 +9,7 @@ import os
 import zlib
 from collections.abc import AsyncIterator, Callable, Iterator
 from types import SimpleNamespace
-from typing import Any
+from typing import Any, Final
 
 import httpx
 import pytest
@@ -55,6 +55,39 @@ def no_spool_on_this_machine(monkeypatch: pytest.MonkeyPatch) -> None:
     from trellis.harness import settings
 
     monkeypatch.setattr(settings, "default_spool", lambda environ: None)
+
+
+#: The lock a test holds while it has an isolation layer of its own on this machine
+#: (:func:`one_isolation_root_at_a_time`).
+ISOLATION_LOCK: Final = "/tmp/trellis-tests-isolation.lock"
+
+
+@pytest.fixture(autouse=True)
+def one_isolation_root_at_a_time(monkeypatch: pytest.MonkeyPatch) -> Iterator[None]:
+    """A test that makes an isolation layer (``sandbox.isolation.Isolation``: the host's, an
+    in-process engine's) holds a lock of this machine until it ends. Each layer claims its uids
+    in its own root's registry, from ``UID_BASE``, while its clean-up kills every process of a
+    uid in the PID namespace: two tests on two workers, each with a root of its own, got the
+    same uid, and one's clean-up killed the other's commands ("the processes of uid ... do not
+    end"). A test that makes none takes no lock."""
+    import fcntl
+
+    from trellis.harness.sandbox import isolation
+
+    held: list[Any] = []
+    made = isolation.Isolation.__init__
+
+    def locked(self: Any, *args: Any, **kwargs: Any) -> None:
+        if not held:
+            lock = open(ISOLATION_LOCK, "a")  # noqa: SIM115 - held until the test ends
+            fcntl.flock(lock, fcntl.LOCK_EX)
+            held.append(lock)
+        made(self, *args, **kwargs)
+
+    monkeypatch.setattr(isolation.Isolation, "__init__", locked)
+    yield
+    for lock in held:
+        lock.close()  # its flock goes with it
 
 
 @pytest.fixture(autouse=True)
