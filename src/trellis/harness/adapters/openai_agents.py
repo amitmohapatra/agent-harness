@@ -105,6 +105,8 @@ from trellis.harness.journal import Pending, governance_held
 from trellis.harness.runtime import Runtime, current, reason_of
 from trellis.harness.skills import apart, carried, carried_by_tool
 from trellis.harness.tools import bridge
+from trellis.harness.tools.base import arguments_of
+from trellis.harness.tools.convert.openai_local import through
 from trellis.harness.tools.mcp import data_of_listed, side_effects_of
 
 log = logging.getLogger("trellis.harness")
@@ -1186,9 +1188,6 @@ def _handed(handoff: Any, copied: Callable[[Any], Any], agent_id: str) -> Any:
     A handoff made before a resume (the journal's record) is made again, as decided then."""
     from agents import Agent
 
-    from trellis.harness.tools.base import arguments_of
-    from trellis.harness.tools.convert.openai_local import through
-
     target = handed_to(handoff)
     governed_target = copied(target) if isinstance(target, Agent) else None
     if governed_target is None:
@@ -1300,9 +1299,10 @@ def _specs(agent: Any) -> list[ToolSpec]:
     for handoff in agent.handoffs:
         if isinstance(handoff, Agent):
             name, said = Handoff.default_tool_name(handoff), handoff.handoff_description
+            schema = None
         else:
             name, said = handoff.tool_name, handoff.tool_description
-        schema = None if isinstance(handoff, Agent) else handoff.input_json_schema or None
+            schema = handoff.input_json_schema or None
         found.append(helper(ToolSpec(name=name, description=said or name, input_schema=schema)))
     return found
 
