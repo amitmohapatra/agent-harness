@@ -5,6 +5,13 @@ tested with are in [docs/versioning.md](docs/versioning.md).
 
 ## 0.7.0 — any provider: one route strategy, an auth strategy, a model's profile (unreleased)
 
+### Fixed: a direct run tries the store's write of its outputs again
+
+A run nobody queued lost its outputs with its sandbox at the first failed write to the file
+store. Its write is now tried again (3 tries in all, the bounded retry and backoff the
+harness's tool calls use), then the run fails with `OUTPUTS_NOT_KEPT`. Its sandbox is not
+held for a later delivery (documented); a queued run is still made again by agent-runs.
+
 ### Added: the runs' folders on this machine have a disk budget, and their labels a tenant
 
 `LocalFolders(limits=Limits(...))` measures a run's folder after each of the model's

@@ -116,7 +116,7 @@ from trellis.harness.sandbox.isolation import (
 )
 from trellis.harness.sandbox.shared import SharedDockerSandbox
 from trellis.harness.tools import query
-from trellis.harness.tools.base import REMOTE_TIMEOUT_SECONDS, Tool
+from trellis.harness.tools.base import READ_RETRIES, REMOTE_TIMEOUT_SECONDS, Tool, retried
 
 if TYPE_CHECKING:
     from trellis.harness.agent import Agent
@@ -1146,21 +1146,37 @@ async def _kept(
     made it, then ``moved`` (taken from where it was), when given. One past
     :data:`OUTPUT_MAX_BYTES`, or that cannot be kept, is left, said in a warning; one the store
     does not take is left, and the run fails (:class:`OutputsNotKept`)."""
+    # a queued run's attempt is made again by agent-runs; nobody makes a direct run's again
+    retries = 0 if runtime.worker_id is not None else READ_RETRIES
     for size, name in sized:
         try:
             if size > OUTPUT_MAX_BYTES:
                 raise ToolError(f"{size} bytes, past the {OUTPUT_MAX_BYTES} kept", source="tools")
-            await runtime.save_file(name, await read(name), source=source)
+            data = await read(name)
+            await retried(
+                functools.partial(_saved, runtime, name, data, source),
+                retries=retries,
+                unless=lambda exc: not isinstance(exc, OutputsNotKept),
+            )
         except ToolError as exc:
             runtime.events.warning(EVENT, f"the output {name} was not kept: {exc}")
             continue
-        except Exception as exc:  # the store's own error (fsspec's, its cloud's): any
-            log.warning("run %s: the file store did not keep an output", runtime.run_id)
-            raise OutputsNotKept(
-                f"the file store did not keep the output {name}: {exc}", source="tools"
-            ) from exc
         if moved is not None:
             await moved(name)
+
+
+async def _saved(runtime: Runtime, name: str, data: bytes, source: str) -> None:
+    """``data`` kept for the run's user as the output ``name``: the store's own error (fsspec's,
+    its cloud's: any) is :class:`OutputsNotKept`, which may pass."""
+    try:
+        await runtime.save_file(name, data, source=source)
+    except ToolError:
+        raise
+    except Exception as exc:
+        log.warning("run %s: the file store did not keep an output", runtime.run_id)
+        raise OutputsNotKept(
+            f"the file store did not keep the output {name}: {exc}", source="tools"
+        ) from exc
 
 
 class OverBudget(HarnessError):

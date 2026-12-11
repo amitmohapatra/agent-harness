@@ -345,8 +345,10 @@ this machine, no sandbox) keeps its `outputs/` the same way. A file the store ca
 take is left behind and reported in a warning: a name that is not one safe path part, or a file
 over 50 MiB. A run that fails keeps none. A store that does not answer (or refuses the file) fails the run
 `ERROR` with `OutputsNotKept` (retryable): a queued run that agent-runs runs again keeps its
-sandbox, and the next attempt keeps the file; a run no worker runs again loses it with its
-sandbox. A sandbox lost before its files are read is a warning, the run ending as it would. A sub-agent's are kept for the run its user watches
+sandbox, and the next attempt keeps the file; a run no worker runs again (a direct
+`agent.run`) tries the store's write of each file again, 3 tries in all with a short backoff,
+then fails with `OUTPUTS_NOT_KEPT` and loses the file with its sandbox: its sandbox is not
+held for a later delivery. A sandbox lost before its files are read is a warning, the run ending as it would. A sub-agent's are kept for the run its user watches
 ([subagents.md](subagents.md#files-for-the-user)). The sandbox is the run's, whichever attempt worked in
 it: a file written before the run paused for a person is kept when the run succeeds, though the
 attempt that ends it ran nothing there.

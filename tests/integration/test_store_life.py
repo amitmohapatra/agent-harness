@@ -213,25 +213,38 @@ def test_a_full_disk_is_said_as_the_disks_limit() -> None:
     assert limit_of(0, said) is None
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason="product decision: a run no worker runs again has no retry owner, so its sandbox "
-    "is deleted with its outputs when the store did not take them. Options: a bounded retry "
-    "of the store's write within the run; hold the workspace until a later delivery (a "
-    "redeliver API, the reaper skipping it); accept the loss for runs nobody queued "
-    "(documented)",
-)
-async def test_a_direct_runs_outputs_the_store_did_not_take_are_not_deleted(
-    monkeypatch: pytest.MonkeyPatch,
+@pytest.mark.parametrize("failures", [2, 3])
+async def test_a_direct_runs_output_write_is_tried_again_then_the_run_fails_typed(
+    monkeypatch: pytest.MonkeyPatch, failures: int
 ) -> None:
+    """B4, a run nobody queued (no worker makes its attempt again): the store's write of its
+    output is tried again, bounded (``READ_RETRIES``: 3 tries in all); the store answering
+    within them, the output is kept and the run succeeds; past them, the run ends with the
+    typed ``OUTPUTS_NOT_KEPT``. Its sandbox is not held either way (documented)."""
+    from trellis.harness.tools import base as tool_base
+
+    monkeypatch.setattr(tool_base, "backoff", lambda attempt, error: 0.0)
     harness = Harness(config=Settings(files_url=f"memory://direct-{id(monkeypatch)}"))
-    _store_down(harness, monkeypatch)
+    put, tries = harness.files.put, []
+
+    async def putting(*args: Any, **more: Any) -> Any:
+        tries.append(1)
+        if len(tries) <= failures:
+            raise OSError("the bucket did not answer")
+        return await put(*args, **more)
+
+    monkeypatch.setattr(harness.files, "put", putting)
     provider = FakeSandboxes()
     agent = arm(harness.wrap(_writes_an_output, id="direct"), [sandbox(provider).tools()])
     result = await agent.run("save", user="u")
     await harness.aclose()
-    assert result.status is RunStatus.ERROR
-    assert [call for call, _ in provider.calls] == ["create"]
+    assert [call for call, _ in provider.calls] == ["create", "delete"]
+    if failures == 2:
+        assert result.status is RunStatus.SUCCESS, result.error
+        assert len(tries) == 3
+    else:
+        assert result.status is RunStatus.ERROR and result.error is not None
+        assert result.error.code == "OUTPUTS_NOT_KEPT" and len(tries) == 3
 
 
 async def test_a_sandbox_gone_before_its_outputs_are_read_is_a_warning_and_the_run_ends(
