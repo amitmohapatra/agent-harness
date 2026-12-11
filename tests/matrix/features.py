@@ -78,7 +78,7 @@ from trellis.harness.credentials import Target
 from trellis.harness.events import WARNING
 from trellis.harness.governance.catalog import Rule
 from trellis.harness.hooks import Ask, Deny, Hooks, Rewrite, Verdict
-from trellis.harness.journal import content_key
+from trellis.harness.journal import Journal, content_key
 from trellis.harness.middleware import RunCheckpointer
 from trellis.harness.own_runs import LIST_RUNS
 from trellis.harness.prompts import GatewayHeaders
@@ -1534,7 +1534,11 @@ async def scheduled(w: World) -> None:
 async def durable(w: World) -> None:
     d = Desk()
     o = (await w.go([d.note()], [("note", {"text": "x"})])).succeeded()
-    assert o.record.attempt >= 1 and o.record.checkpoint is None, o.record
+    ended = o.record
+    assert ended.attempt >= 1 and ended.checkpoint is not None, ended
+    # what is kept past its end is what it did (``trail.py``), never its state to resume from
+    kept = await Journal.read(ended.checkpoint, w.store.artifacts, tenant=ended.tenant_id)
+    assert kept.trail is not None and not kept.trajectory and kept.sandbox is None
 
 
 def _a2a_states(responses: Sequence[Any]) -> list[str]:
