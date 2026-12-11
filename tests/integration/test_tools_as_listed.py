@@ -247,3 +247,33 @@ async def test_an_approved_call_whose_tool_changed_while_paused_is_refused_plain
     said = ("integer",) if change == "reshaped" else (f"no tool named {NAMED!r}", "not found")
     assert any(s in str(done.answer) for s in said), done.answer
     assert shelf.ran == []
+
+
+@pytest.mark.parametrize("change", WHILE_PAUSED)
+@pytest.mark.parametrize("adapter", BUILT_WITH)
+async def test_an_approved_call_whose_tool_changed_while_paused_is_refused_on_a_built_graph(
+    harness: Harness,
+    adapter: str,
+    change: str,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A graph built with the harness's tools pauses on its call of a destructive tool; the
+    source reshapes the tool or stops listing it while the run waits, and the listing goes
+    stale; approved, the call is decided by the tool as the run lists it now (the graph's
+    tool is as it was built): refused — the model reads why — and nothing runs at the
+    source."""
+    now = [1000.0]
+    monkeypatch.setattr(fresh, "_now", lambda: now[0])
+    shelf = Shelf()
+    shelf.set(lookup=True, side_effects="destructive")
+    agent = await built(harness, adapter, tmp_path, shelf)
+    paused = await agent.run("look it up", user="u", thread="t", run_timeout=30)
+    assert paused.status is RunStatus.PAUSED and paused.interrupt is not None, paused.error
+    shelf.set(**WHILE_PAUSED[change])
+    now[0] += toolbox.TOOLS_TTL_SECONDS + 1
+    done = await agent.resume(paused.interrupt.interrupt_id, "approve", reviewer="u")
+    assert done.status is RunStatus.SUCCESS, (done.status, done.error)
+    said = "integer" if change == "reshaped" else f"no tool named {NAMED!r}"
+    assert said in str(done.answer), done.answer
+    assert shelf.ran == []
