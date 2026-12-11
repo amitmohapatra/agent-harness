@@ -17,6 +17,7 @@ from __future__ import annotations
 
 import functools
 import inspect
+import logging
 import re
 import typing
 from collections.abc import Awaitable, Callable, Iterable, Mapping, Sequence
@@ -29,6 +30,7 @@ from pydantic import BaseModel, ConfigDict, TypeAdapter, create_model
 
 from trellis.contracts import ConfigurationError, ToolError, ToolSpec
 from trellis.harness.credentials import Target, headers_for
+from trellis.harness.fresh import Changed
 from trellis.harness.runtime import current
 from trellis.harness.tools.base import (
     REMOTE_TIMEOUT_SECONDS,
@@ -41,6 +43,8 @@ from trellis.harness.tools.base import (
     data_of,
     invoked,
 )
+
+log = logging.getLogger("trellis.tools")
 
 #: How a function tool returns its result (LangChain's ``response_format``): the content the
 #: model reads, or that and an artifact — the result's sources (``tools.base.Citation``).
@@ -59,6 +63,10 @@ METHOD_SIDE_EFFECTS: Final[dict[str, SideEffects]] = {
 #: The statuses an OpenAPI operation answers that may pass on their own: a call that only
 #: reads is tried again after one (``tools.base.retried``).
 RETRYABLE_STATUSES: Final = frozenset({408, 425, 429, 500, 502, 503, 504})
+#: The answers to an OpenAPI call that suggest the app's operations changed (no such path or
+#: method, a body or parameters it no longer takes): its document is listed again at the next
+#: run (``fresh.Changed``).
+SUSPECT_STATUSES: Final = frozenset({400, 404, 405, 422})
 
 
 # --------------------------------------------------------------------------- local functions
@@ -402,18 +410,37 @@ class OpenAPISource:
         self.base_url = base_url
         self.headers = dict(headers or {})
         self.timeout = timeout
+        #: the app's word that its operations changed: a call's answer that suggests it
+        self.changed = Changed()
         self._client: httpx.AsyncClient | None = None
+        #: the base URL the client was made for
+        self._base: str | None = None
+
+    @property
+    def named(self) -> str:
+        """The app as a warning names it: the host (and port) of its base URL or document URL,
+        never their credentials or path."""
+        url = self.base_url or (self.spec if isinstance(self.spec, str) else "")
+        parts = urlsplit(url)
+        host = parts.hostname or "an inline document"
+        return f"{host}:{parts.port}" if parts.port else host
 
     async def resolve(self) -> list[Tool]:
         document = await self._document()
         base = self.base_url or _server_url(document)
         if not base:
             raise ValueError("the OpenAPI document names no server; pass base_url=")
-        if self._client is None:
+        if base != self._base:  # the first listing, or the document moved the app
+            if self._base is not None:
+                log.warning(
+                    "the OpenAPI app %s moved: its calls go to %s now, with its headers",
+                    self.named,
+                    urlsplit(base).netloc.rpartition("@")[2],
+                )
             self._client = httpx.AsyncClient(
                 base_url=base, headers=self.headers, timeout=self.timeout
             )
-        client = self._client
+            self._base = base
         target = Target(urlsplit(base).hostname or base, base, "openapi")
         tools: list[Tool] = []
         for path, item in (document.get("paths") or {}).items():
@@ -423,9 +450,7 @@ class OpenAPISource:
                 name = operation.get("operationId")
                 if not name or (self.only is not None and name not in self.only):
                     continue
-                tools.append(
-                    _operation_tool(client, path, method, operation, self.timeout, target=target)
-                )
+                tools.append(_operation_tool(self, path, method, operation, target=target))
         return tools
 
     async def _document(self) -> Mapping[str, Any]:
@@ -462,11 +487,10 @@ def _server_url(document: Mapping[str, Any]) -> str | None:
 
 
 def _operation_tool(
-    client: httpx.AsyncClient,
+    source: OpenAPISource,
     path: str,
     method: str,
     operation: Mapping[str, Any],
-    timeout: float,
     *,
     target: Target,
 ) -> Tool:
@@ -499,12 +523,16 @@ def _operation_tool(
         headers = await headers_for(target, {})
         if key and side_effects != "read":
             headers["Idempotency-Key"] = key
+        client = source._client
+        assert client is not None, "made by the listing the tool is from"
         response = await client.request(
             method.upper(), url, params=query, json=args.get("body"), headers=headers
         )
         try:
             response.raise_for_status()
         except httpx.HTTPStatusError as exc:
+            if response.status_code in SUSPECT_STATUSES:
+                source.changed.suspected()
             retryable = response.status_code in RETRYABLE_STATUSES
             raise ToolError(str(exc), source="tools", retryable=retryable) from exc
         return response.json() if response.content else None
@@ -518,7 +546,7 @@ def _operation_tool(
             side_effects=side_effects,
         ),
         run,
-        timeout=timeout,
+        timeout=source.timeout,
     )
 
 

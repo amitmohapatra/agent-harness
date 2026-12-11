@@ -36,6 +36,8 @@ def test_every_variable_is_read_from_the_environment() -> None:
         "TRELLIS_SCHEDULE_PAUSE_AFTER_FAILURES": "5",
         "TRELLIS_SCHEDULE_EXPIRE_DAYS": "30",
         "TRELLIS_HOST_EXECUTION": "allow",
+        "TRELLIS_TOOLS_TTL": "60",
+        "TRELLIS_TOOLS_RETRY": "10",
     }
     settings = Settings.from_env(env)
     assert settings.model_dump() == {
@@ -57,6 +59,8 @@ def test_every_variable_is_read_from_the_environment() -> None:
         "schedule_pause_after_failures": 5,
         "schedule_expire_days": 30,
         "host_execution": "allow",
+        "tools_ttl": 60.0,
+        "tools_retry": 10.0,
     }
     assert set(env) == set(settings_module.VARIABLES.values())  # every one, and only them
     assert sourced(env)["api_key"] == ("tk", "TRELLIS_API_KEY")
@@ -75,7 +79,6 @@ def test_nothing_set_means_nothing_configured(tmp_path: Path) -> None:
         "SANDBOX",
         "PROMPTS_DIR",
         "LANGFUSE_HOST",
-        "TRELLIS_REQUIRE_SANDBOX",
     ],
 )
 def test_a_retired_variable_is_not_read(retired: str) -> None:
@@ -184,6 +187,7 @@ def test_env_example_documents_exactly_what_is_read() -> None:
     read = set(re.findall(r'"([A-Z][A-Z0-9_]+)"', source)) - set(settings_module.OTEL_EXPORTER_ENV)
     read -= {
         *settings_module.EPHEMERAL_MARKERS,
+        *settings_module.REMOVED_VARIABLES,  # refused, not read
         "XDG_STATE_HOME",
         "XDG_DATA_HOME",
         "OTEL_RESOURCE_ATTRIBUTES",

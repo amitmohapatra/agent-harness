@@ -126,6 +126,59 @@ and line kept. Nothing checks this mechanically: an answer that restates each fl
 the first answer as it was (unchanged); one that changes a figure is the model's, its format
 too (verified in live runs with tables, not by a free test).
 
+### Fixed: an HTTP MCP server that is down is an error the model can read
+
+A call to an `mcp("https://...")` server that had gone away reached the model as
+"`<tool>` failed: unhandled errors in a TaskGroup (1 sub-exception)": opening the connection
+again was outside the call's error handling. It is now "the MCP server `<name>` cannot be
+reached: ConnectError: All connection attempts failed" (retryable), and the connection is
+opened again at the next call or listing.
+
+### Fixed: an OpenAPI app whose document moves it is called where it moved
+
+`openapi(url)` made its HTTP client once, for the server its document named first: a document
+that later named another server (the app moved) was listed, but its calls still went to the
+old address. A listing that names another base URL now makes a client for it; each call takes
+the app's current client, and the move is said in one warning (the old app and the new host:
+its `headers=` go there now).
+
+### Fixed: two apps gaining one tool name no longer stop the agent
+
+An OpenAPI app that gained an operation another source of the agent already had (tool names
+are operationIds, unprefixed) made every later listing a `ConfigurationError`: every run of
+the agent failed until one was renamed. The last listing now stands, one warning names the
+tool and both sources (an app by its host and port), and the runs go on. A clash at the
+agent's first listing is still a `ConfigurationError`.
+
+### Added: a tool change a source says, or a call suggests, is seen at the next run
+
+An agent's tools were listed again only every 300 s (a constant). Now:
+
+- `TRELLIS_TOOLS_TTL` / `Settings.tools_ttl` (300 s) and `TRELLIS_TOOLS_RETRY` /
+  `tools_retry` (30 s) set how long a listing is kept and how soon a failed one is retried;
+- an MCP server's `notifications/tools/list_changed` (a handshake-era connection's, through
+  the SDK's message handler; a 2026-07-28 one's, on a `subscriptions/listen` stream held
+  beside the connection) marks the agent's listing stale: the next run lists again;
+- a call an MCP server answers with an unknown tool or arguments that no longer fit, or an
+  OpenAPI app answers `400`, `404`, `405` or `422`, does the same, at most once every 30 s per
+  source; the model reads the error and the call is not made again.
+
+A source that neither notifies nor errors is seen to change within the TTL, not at once: a
+deployment that needs it at once sets a short `TRELLIS_TOOLS_TTL`.
+
+### Fixed: an MCP server back after it went down is listed again
+
+A server reached with `mcp(...)` that went away kept failing every listing ("Connection
+closed") once it was back, its stale listing standing until some call of one of its tools
+reopened the connection. A listing now goes through the connection as a call does: one that
+fails marks it broken, and the server is listed again after the retry interval.
+
+### Fixed: `TRELLIS_REQUIRE_SANDBOX` still set refuses the start
+
+The retired variable was silently not read, so a deployment that still set it to require a
+sandbox ran with `TRELLIS_HOST_EXECUTION=allow`. It now fails closed: `Settings.from_env()`
+raises a `ConfigurationError` naming `TRELLIS_HOST_EXECUTION=deny` (an empty value is unset).
+
 ### Fixed: Kimi's question made again in other words is the one the person answered
 
 On Kimi Code, a run that paused on Kimi's own `AskUserQuestion` asked the person again when

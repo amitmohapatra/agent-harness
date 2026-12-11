@@ -384,7 +384,9 @@ back at its stall) is `Runtime.offers`; each adapter offers it as far as its fra
 
 The toolbox (`tools/toolbox.py`, one `Toolbox` per agent and tenant) keeps the definitions — the
 local sources and every MCP tool the virtual key allows — fresh: listed again after
-`TOOLS_TTL_SECONDS` (300), one listing at a time (MCP's `tools/list_changed` is not followed),
+`Settings.tools_ttl` (300), and at the next run where a source says its tools changed (MCP's
+`tools/list_changed`) or a call's unknown-tool or bad-arguments error suggests it, one listing
+at a time,
 so a tool a source gained is offered from the agent's next run, on every adapter that is given
 the harness's tools at each run; a graph built with its tools keeps those it was built with.
 A conversation's kept Claude Code or Kimi Code process lists what it listed as it started, so
