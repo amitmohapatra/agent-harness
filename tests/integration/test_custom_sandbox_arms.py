@@ -106,12 +106,16 @@ async def test_an_arms_sandbox_calls_go_to_the_users_provider_and_end_with_the_r
 async def test_an_arms_sandbox_is_deleted_when_its_run_times_out(
     harness: Harness, adapter: str, tmp_path: Path, host: Path
 ) -> None:
+    """The run's time limit passes while its command runs in the provider: the sandbox is
+    deleted. The limit leaves room for what comes before the command (Kimi's process starting,
+    the sandbox's environment read in it: 1.5 s was not always enough on a loaded machine, the
+    command never reached); the command outlasts it."""
     service = RemoteSandboxes(tmp_path / "service")
-    plan: list[Call] = [("sandbox_exec", {"command": "sleep 5"})]
+    plan: list[Call] = [("sandbox_exec", {"command": "sleep 30"})]
     agent = await built(harness, adapter, tmp_path, plan, service)
-    done = await agent.run("wait", user="u", thread="t", run_timeout=1.5)
+    done = await agent.run("wait", user="u", thread="t", run_timeout=6)
     assert done.status is not RunStatus.SUCCESS
-    assert "sleep 5" in service.commands
+    assert "sleep 30" in service.commands
     assert service.alive() == [], service.calls
     assert ("delete", service.calls[0][1]) in service.calls
 
