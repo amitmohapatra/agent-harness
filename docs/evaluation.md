@@ -706,6 +706,22 @@ expected cells, page and image size, and refused (404) to another user. The chat
 is told where the chart is kept (`/files/<run>/chart.png`), and a second chat of the same
 user makes its own files without touching the first's.
 
+The `thread_recall` category (`benchmark.cost.recall`) asks what a user asks of their own
+questions, with memory off (`--history thread`): their first, second and last question, what
+the agent answered to the first, and how many they asked (every user message here is a
+question; a tool call, and a question the agent asked and the user answered, are not); after a
+thread longer than its window (6,000 tokens); after a service restart (`Turn.rebuilt`: the turn
+asked of another harness sharing only the run store, the agent built anew); in two threads of
+one user asked turn by turn; about the user's previous chat; and asked by another user. A
+recalled question is scored by its text as asked, normalized (`recall.asked`: its words in
+order, any punctuation, quotes or spaces between). Where the question may be out of reach (a
+trimmed window, the previous chat) "I cannot see that conversation" is right too, by the
+`other_chat` rule; a `quoted` check fails an answer that quotes a question no request of the
+turn held, so a question made up, or quoted by the scripted model where the harness left it
+out, is a failed check. The previous chat may be answered from `list_runs` (the user's runs in
+any chat, offered with memory off); `recall-07` (`--scripted` only) checks that it lists the
+user's question there and none of another user's.
+
 ### A round read back: rescore and report
 
 Each turn's row keeps every input its score read besides its requests: what its conversation

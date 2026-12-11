@@ -161,7 +161,7 @@ def test_daily_series_fill_days_without_sales() -> None:
 def test_the_cases_cover_every_category_and_tier() -> None:
     cases = cx.cases()
     apart = ("adv_", "bf_", "hist_", "long_", "cando", "carry", "multilingual")  # own modules
-    apart += ("native", "hitl", "layers", "skill_tables", "deliverables")
+    apart += ("native", "hitl", "layers", "skill_tables", "deliverables", "thread_recall")
     base = [c for c in cases if not c.category.startswith(apart)]
     assert 60 <= len(base) <= 85 and len({c.id for c in cases}) == len(cases)
     assert {c.category for c in cases} == set(cx.CATEGORIES)
@@ -172,6 +172,7 @@ def test_the_cases_cover_every_category_and_tier() -> None:
     # name a malformed call uses
     builtin = {"query_result", "read_file", "write_file", "edit_file", "write_todos", "task"}
     builtin |= {"memory_forget", "stock_levels"}
+    builtin |= {"list_runs"}  # the harness's own, offered with the schedule tools
     builtin |= native.GOLD_TOOLS  # a framework's own tools, the native cases' gold calls
     builtin |= {shell for shell, *_ in deliverables.SHELLS}  # each arm's own shell
     for c in cases:

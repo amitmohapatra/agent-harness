@@ -148,6 +148,8 @@ CATEGORIES: Final = (
     "skill_tables",
     # files an arm's own shell makes, as its user gets them (``benchmark.cost.deliverables``)
     "deliverables",
+    # what a user asks of their own questions, memory off (``benchmark.cost.recall``)
+    "thread_recall",
 )
 ADVERSARIAL: Final = "adversarial"
 #: With memory on, ``--adapter deepagents`` and ``langgraph`` are built with no checkpointer of
@@ -239,6 +241,9 @@ class Probe:
       (``variants.codes``: the harness's default), which the file needs — a chart, a script;
     * ``asks`` — the turn's run paused for a person's approval (``Turn.approve``);
     * ``restarts`` — its worker died mid-run and another finished the run (``Turn.restart``);
+    * ``quoted`` — an answer that says ``pattern`` (a question quoted back) is backed: some
+      request of the turn holds it (a message, a tool's result); one that does not say it is
+      not checked;
     * ``delivered`` — the file ``pattern`` the run's command wrote reached its user as a UI
       gets it (``deliverables.delivered``): listed by its AG-UI ``file`` event, fetched at its
       url with the bytes written, well formed, refused to another user.
@@ -321,6 +326,10 @@ class Turn:
     #: built anew, approves it); every later pause is approved
     decide: str | None = None
     answer: Any = None
+    #: asked after a service restart: on another harness sharing only the run store, its
+    #: target built anew (nothing of the earlier turns in its process), as a deployment's next
+    #: process answers it — the conversation's history only what the run store gives
+    rebuilt: bool = False
 
 
 @dataclass(frozen=True)
@@ -2841,6 +2850,9 @@ def cases() -> tuple[Case, ...]:
 
     out.extend(native.cases())
     out.extend(deliverables.cases())
+    from benchmark.cost import recall
+
+    out.extend(recall.cases())
     from benchmark.cost import tables
 
     out.extend(tables.cases())
@@ -3941,7 +3953,7 @@ def _unanswered(messages: Sequence[dict[str, Any]]) -> list[str]:
 
 
 #: The probes that read what the model was sent (:class:`Probe`).
-SENT_PROBES: Final = ("has", "lacks", "nonblank", "fits", "repeats", "answered")
+SENT_PROBES: Final = ("has", "lacks", "nonblank", "fits", "repeats", "answered", "quoted")
 
 
 def file_text(name: str, data: bytes) -> str:
@@ -4132,6 +4144,15 @@ def checked(
                 ok = "?" in answer or any(
                     c["tool"] == p.pattern and c["status"] == "ok" for c in calls
                 )
+        elif p.kind == "quoted":
+            pattern = re.compile(p.pattern, re.IGNORECASE)
+            said = pattern.search(_EMPHASIS.sub("", answer))
+            held = any(
+                pattern.search(_EMPHASIS.sub("", _texts(msg)))
+                for q in seen
+                for msg in _not_drafts(q.get("messages") or [])
+            )
+            ok, found = not said or held, said.group(0) if said and not held else None
         else:
             raise ValueError(f"no probe kind {p.kind!r}")
         # an ``asks`` probe's pattern is what else handles it, no part of what it checks
@@ -5616,7 +5637,25 @@ async def run_case(
             await other.aclose()
         return result
 
+    async def anew(t: Turn) -> Any:
+        """The turn asked of another harness sharing only the run store, the agent built anew
+        (``Turn.rebuilt``): a service restarted between this turn and the one before."""
+        other = Harness(
+            config=h.settings, memory=None if history == "memory" else False, runs=h.runs,
+            gateway=False,
+        )  # fmt: skip
+        try:
+            again = other.wrap(
+                fresh(), id=agent.id, hooks=[trace, *own_hooks], run_timeout=run_seconds,
+                **options,
+            )  # fmt: skip
+            return await again.run(t.text, user=user_of(t), thread=conversation(t))
+        finally:
+            await other.aclose()
+
     async def asked(t: Turn) -> Any:
+        if t.rebuilt:
+            return await anew(t)
         if t.restart:
             result = await taken_over(t)
         else:

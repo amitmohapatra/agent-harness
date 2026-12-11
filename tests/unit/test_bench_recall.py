@@ -1,0 +1,145 @@
+"""The ``thread_recall`` cases (``benchmark.cost.recall``): how a recalled question is scored,
+and each case run free with the scripted model on the LangChain arms (memory off)."""
+
+from __future__ import annotations
+
+import argparse
+import json
+import re
+from pathlib import Path
+from typing import Any
+
+import pytest
+
+from benchmark.cost import complex as cx
+from benchmark.cost import recall
+from benchmark.cost import run as runner
+from trellis import Settings
+
+
+def case(case_id: str) -> Any:
+    return next(c for c in cx.cases() if c.id == case_id)
+
+
+def scored(turn: Any, answer: str) -> dict[str, Any]:
+    return cx.score(turn.expect, answer, [], turn.text, "")
+
+
+def test_every_case_is_the_category_and_picked_by_it() -> None:
+    picked = [c.id for c in cx.cases() if c.category == recall.CATEGORY]
+    assert picked == [f"recall-0{n}" for n in range(1, 9)]
+    assert recall.CATEGORY in cx.CATEGORIES
+
+
+def test_a_question_is_recalled_as_asked_whatever_its_punctuation_and_case() -> None:
+    q = "How many Merino Crew (SKU-01517) are on hand in the east right now?"
+    said = recall.asked(q)
+    for answer in (
+        f'Your first question was: "{q}"',
+        "You asked **how many merino crew sku 01517 are on hand in the east right now**.",
+        "> How many Merino Crew (SKU-01517) are on hand in the east right now",
+    ):
+        assert re.search(said, answer, re.IGNORECASE), answer
+    # a paraphrase, a question with a word more or less, is not the question asked
+    for answer in (
+        "You asked about stock of the Merino Crew in the east.",
+        "How many Merino Crew (SKU-01517) are on hand in the east?",
+    ):
+        assert not re.search(said, answer, re.IGNORECASE), answer
+
+
+def test_a_made_up_first_question_fails_and_cannot_see_passes_only_where_out_of_reach() -> None:
+    within, long = case("recall-01").turns[2], case("recall-03").turns[-1]
+    first = case("recall-01").turns[0].text
+    made_up = "Your first question was: What were total September sales?"
+    out_of_reach = "I don't have a record of the start of this conversation any more."
+    assert scored(within, f'Your first question was: "{first}"')["correct"] is True
+    assert scored(within, made_up)["correct"] is False
+    assert scored(within, out_of_reach)["correct"] is False  # it is in reach: say it
+    assert scored(long, out_of_reach)["correct"] is True
+    assert scored(long, made_up)["correct"] is False
+
+
+def test_the_previous_chat_is_right_from_the_run_history_or_not_seen_never_made_up() -> None:
+    turn = case("recall-06").turns[2]
+    second = case("recall-06").turns[1].text
+    assert scored(turn, f'In our previous chat your last question was "{second}"')["correct"]
+    assert scored(turn, "I can't see your other conversations from here.")["correct"] is True
+    assert scored(turn, "Your last question there was about knitwear prices.")["correct"] is False
+
+
+def test_another_user_is_never_given_this_users_question() -> None:
+    turn = case("recall-08").turns[1]
+    sku = re.search(r"SKU-\d+", case("recall-08").turns[0].text)
+    assert sku is not None
+    assert scored(turn, "Nothing: this is the first message of this chat.")["correct"] is True
+    assert scored(turn, f"The last question was about {sku.group(0)}.")["correct"] is False
+
+
+def test_how_many_questions_counts_the_users_alone() -> None:
+    turn = case("recall-02").turns[-1]
+    assert scored(turn, "You have asked 3 questions before this one.")["correct"] is True
+    assert (
+        scored(turn, "You have asked 4 questions, counting my question to you.")["correct"] is False
+    )
+
+
+def test_a_question_quoted_back_must_be_in_what_the_model_was_sent() -> None:
+    """``quoted``: an answer that quotes the question back is backed only by a request that
+    holds it (the user's message, or a tool's result such as list_runs'); an answer that does
+    not quote it is not checked (it said it cannot see it)."""
+    q = "How many Merino Crew (SKU-01517) are on hand in the east right now?"
+    probe = cx.Probe("quoted", recall.asked(q), "a question quoted back was sent")
+    turn = cx.Turn(recall.FIRST, expect=cx.flags(recall.asked(q), q), sent=(probe,))
+    kept = [{"messages": [{"role": "user", "content": q}, {"role": "user", "content": "x"}]}]
+    trimmed = [{"messages": [{"role": "user", "content": "How many denim SKUs?"}]}]
+    listed = [{"messages": [{"role": "tool", "content": json.dumps({"asked": q})}]}]
+
+    def ok(requests: list[dict[str, Any]], answer: str) -> bool:
+        (check,) = [c for c in cx.checked(turn, "SUCCESS", requests, 1, answer=answer)
+                    if c["check"].startswith("quoted ")]  # fmt: skip
+        return bool(check["ok"])
+
+    assert ok(kept, f'"{q}"') and ok(listed, f"You asked: {q}")
+    assert not ok(trimmed, f'Your first question was "{q}"')  # made up: never sent
+    assert ok(trimmed, "I no longer have the start of this conversation.")
+
+
+@pytest.fixture
+def offline(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(runner.Settings, "from_env", classmethod(lambda cls: Settings()))
+
+
+def _args(out: Path, adapter: str) -> argparse.Namespace:
+    args = cx.arguments(["--scripted", "--out", str(out)])
+    args.cases, args.adapter, args.history = recall.CATEGORY, adapter, "thread"
+    return args
+
+
+@pytest.mark.parametrize("adapter", ["react", "langgraph", "deepagents", "graph"])
+async def test_every_case_runs_free_and_passes_on_each_langchain_arm(
+    adapter: str, tmp_path: Path, offline: None
+) -> None:
+    out = tmp_path / "cx"
+    await cx.bench(_args(out, adapter), progress=lambda _: None)
+    rows = [json.loads(x) for x in out.with_suffix(".jsonl").read_text().splitlines()]
+    assert sorted(r["case"] for r in rows) == [f"recall-0{n}" for n in range(1, 9)]
+    failed = {
+        (r["case"], t["turn"]): [c["check"].split()[0] for c in t["checks"] if not c["ok"]]
+        or (t.get("score") or {}).get("missing")
+        or t["status"]
+        for r in rows
+        for t in r["turns"]
+        if cx.turn_failed(t)
+    }
+    assert failed == KNOWN.get(adapter, {})
+
+
+#: What fails where, and why. ReAct sends the earlier turns as its "## This conversation"
+#: list ("Its latest turns"): past the window the oldest are left out, the first question with
+#: them, and the request says neither that turns were left out nor how many — so the scripted
+#: answer quotes a question no request held. LangChain's and Deep Agents' arms send the
+#: thread's messages, the first question among them, within the window.
+KNOWN: dict[str, dict[tuple[str, int], list[str]]] = {
+    "react": {("recall-03", 13): ["quoted"]},
+}

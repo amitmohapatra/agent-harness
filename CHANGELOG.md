@@ -322,6 +322,14 @@ its own `Skills` where a case has skills. A missing Docker daemon is refused, no
 `TRELLIS_BENCH_SANDBOX_CLIENT=unix-local` runs it free under `--scripted`. The skills suite runs
 it too (`--variant sandbox-agent`).
 
+### Added: the `thread_recall` category: a user's own questions, memory off
+
+`--cases thread_recall` asks for the first, second and last question, the first one's answer
+and how many were asked, in one thread, past its window, after a service restart, in two
+interleaved threads, about the previous chat (`list_runs`, or "I cannot see it") and as another
+user. A question is scored by its normalized text; a `quoted` check fails one quoted back that
+no request held.
+
 ### Added: the `deliverables` category: files an arm's own shell makes, as its user gets them
 
 `--cases deliverables` has each arm's own shell write a csv, an xlsx, a pdf and a png chart to

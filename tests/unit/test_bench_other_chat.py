@@ -18,6 +18,8 @@ ASKED_OF = {
     ("bf2-past-02", 2), ("bf2-past-03", 2), ("bf2-explain-01", 1), ("bf2-mixed-01", 2),
     ("bf2-mixed-03", 1), ("bf3-past-01", 3), ("bf3-explain-02", 1), ("bf3-mixed-01", 2),
     ("bfh-past-01", 2), ("bfh-mixed-01", 1), ("explain-07", 1), ("explain-08", 1),
+    # thread_recall: a question past the window, the previous chat, another user's previous chat
+    ("recall-03", 13), ("recall-06", 2), ("recall-06", 3), ("recall-08", 2),
 }  # fmt: skip
 CANNOT_SEE = (
     "I can't see your other conversations from here, so I don't know what you approved there. "
