@@ -347,9 +347,7 @@ def test_each_case_is_a_long_workflow_given_its_skill_and_its_reference_passes(c
         assert want.skill == name and want.skill_text == body
         assert want.least_calls > t.LONG
         assert t.scored(want, turn.expect.reference)["correct"] is True
-    gold = sum(
-        name != cx.QUERY_TOOL for turn in case.turns for rnd in turn.calls for name, _ in rnd
-    )
+    gold = sum(len(rnd) for turn in case.turns for rnd in turn.calls)
     assert gold == scored[0].expect.value.least_calls
 
 

@@ -5819,7 +5819,7 @@ async def run_case(
                 # the error's own code (the harness's, else the exception's): :func:`provider_failed`
                 "error_code": code,
                 "calls": calls,
-                # the harness's readers' calls (past the tool hooks: not in ``calls``)
+                # the harness's readers' calls (in ``calls`` too: the run's tool hooks see them)
                 "reads": reads_of(run_id),
                 "approved": approved.get(id(turn), []),
                 "paused": paused.get(id(turn), []),

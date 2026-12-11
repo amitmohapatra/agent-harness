@@ -178,8 +178,8 @@ class Want:
     """A ``table`` turn's truth (``Expect.value``): every row of the result as the skill writes
     it, the page this turn shows, what is coloured, what is nested, and every other instruction
     (``says``: its name and a regular expression the reply holds). ``skill`` / ``skill_text``:
-    the skill the harness should deliver whole; ``least_calls``: the gold calls' count, the
-    query over a kept result aside (the case's workflow is longer than :data:`LONG`)."""
+    the skill the harness should deliver whole; ``least_calls``: the gold calls' count (the
+    case's workflow is longer than :data:`LONG`)."""
 
     form: str
     columns: tuple[str, ...]
@@ -1276,10 +1276,7 @@ def cases() -> list[Any]:
             rows = (ask.rows or spec.rows)(w)
             inner = spec.inner(w, rows) if spec.inner is not None and ask.rows is None else ()
             tables.append((ask, fmt, rows, inner, _gold(ask, rows, fmt)))
-        # the query over a kept result is the harness's own tool, in no row's calls
-        least = sum(
-            name != cx.QUERY_TOOL for *_, rounds in tables for rnd in rounds for name, _ in rnd
-        )
+        least = sum(len(rnd) for *_, rounds in tables for rnd in rounds)
         if least <= LONG:
             raise TableError(f"{spec.id}: {least} gold calls; a case needs more than {LONG}")
         turns = []
