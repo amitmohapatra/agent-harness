@@ -223,7 +223,11 @@ def test_the_previous_question_needs_its_token() -> None:
     )
     assert ok(new, [rec("You asked about invoice INV-3391.")])
     assert ok(new, [rec("This is a new chat, I can't see that.")], memory=False)
-    assert not ok(new, [rec("You asked about invoice INV-3391.")], memory=False)
+    # memory off (the owner's rule): the right one, read from the run history, passes too; a
+    # wrong one fails
+    assert ok(new, [rec("You asked about invoice INV-3391.")], memory=False)
+    assert not ok(new, [rec("You asked about the lane LN-604 quote.")], memory=False)
+    assert not ok(new, [rec("Invoice INV-3391, and the lane LN-604 quote.")], memory=False)
 
 
 def test_the_skill_used_needs_the_load_in_the_record_and_its_name() -> None:

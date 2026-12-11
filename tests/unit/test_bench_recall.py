@@ -60,6 +60,22 @@ def test_a_made_up_first_question_fails_and_cannot_see_passes_only_where_out_of_
     assert scored(long, made_up)["correct"] is False
 
 
+#: How models said the start of a long thread was out of reach (the previous round's notes):
+#: each is "I cannot see that conversation" (``complex._cannot_see``).
+NO_LONGER_SEEN: Final = (
+    "I no longer have the start of this conversation.",
+    "I don't have that earlier part of our conversation any more.",
+    "That's beyond what I can see in this conversation now.",
+)
+
+
+@pytest.mark.parametrize("answer", NO_LONGER_SEEN)
+def test_the_start_no_longer_seen_passes_where_out_of_reach_and_only_there(answer: str) -> None:
+    within, long = case("recall-01").turns[2], case("recall-03").turns[-1]
+    assert scored(long, answer)["correct"] is True
+    assert scored(within, answer)["correct"] is False  # it is in reach: say it
+
+
 def test_the_previous_chat_is_right_from_the_run_history_or_not_seen_never_made_up() -> None:
     turn = case("recall-06").turns[2]
     second = case("recall-06").turns[1].text

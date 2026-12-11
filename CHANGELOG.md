@@ -5,6 +5,17 @@ tested with are in [docs/versioning.md](docs/versioning.md).
 
 ## 0.7.0 — any provider: one route strategy, an auth strategy, a model's profile (unreleased)
 
+### Changed: the benchmark scores a turn on another chat with memory off
+
+A turn that needs another chat's memory, run with memory off, is scored again (the owner's
+rule), no longer "not applicable": a right answer, from the run history or the tools, passes; a
+plain "I cannot see that chat" passes; a made-up answer fails. The free conversation's
+previous-chat question takes the same rule with memory off: the right question, read from the
+run history, passes. "I cannot see that conversation" is also read in "I no longer have the
+start of this conversation", "I don't have that earlier part of our conversation any more" and
+"That's beyond what I can see in this conversation now". Over the stored cxB recordings, 21
+scores go from failed to passed and none the other way.
+
 ### Changed: skills are given where each framework takes them; `Harness(skills=)` and `h.wrap(skills=)` removed
 
 A skill source (`trellis.skills`) is given to the agent in its framework's own setup, and the

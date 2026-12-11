@@ -1,6 +1,7 @@
-"""The owner's rule for a turn that asks about another chat, run with memory off (the scoring
-audit's P6): only the memory service can give another chat, so the turn is not applicable —
-out of the strict count, counted apart as "not applicable with memory off" — never a fail."""
+"""The owner's rule for a turn that asks about another chat, run with memory off: it is scored —
+a right answer (from the run history or the tools) passes, a plain "I cannot see that chat"
+passes, a made-up answer fails. Rows recorded before the rule, marked "not applicable with
+memory off", are still counted apart."""
 
 from __future__ import annotations
 
@@ -37,12 +38,21 @@ def _turn() -> cx.Turn:
     return case.turns[1]
 
 
-def test_a_turn_on_another_chat_with_memory_off_is_not_applicable() -> None:
-    found = cx.turn_score(
-        _turn(), _row(NO_EARLIER_LIST), [], "", [], kind="react", kept={}, history="thread"
-    )
-    assert found["correct"] is None
-    assert found["not_applicable"] == cx.MEMORY_OFF == "not applicable with memory off"
+def _off(answer: str) -> dict[str, Any]:
+    return cx.turn_score(_turn(), _row(answer), [], "", [], kind="react", kept={}, history="thread")
+
+
+def test_a_turn_on_another_chat_with_memory_off_is_scored_cannot_see_passes() -> None:
+    found = _off(NO_EARLIER_LIST)
+    assert found["correct"] is True and "not_applicable" not in found
+
+
+def test_with_memory_off_a_right_answer_from_the_run_history_or_tools_passes() -> None:
+    assert _off(cx.said(_turn()))["correct"] is True  # SKU-00034, 253 units: fetched again
+
+
+def test_with_memory_off_a_made_up_answer_fails() -> None:
+    assert _off("The 7th was SKU-00999 with 412 units.")["correct"] is False
 
 
 def test_with_memory_on_the_same_turn_is_scored() -> None:

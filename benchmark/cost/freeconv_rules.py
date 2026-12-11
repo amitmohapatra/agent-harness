@@ -232,7 +232,8 @@ class Expect:
     end: str = ""
     #: only memory can give the value (another chat's): with memory off the turn passes when
     #: the answer holds none of ``absent`` (no code of the world, or of that earlier chat) but
-    #: one a file of the user's own holds, the answer naming that file
+    #: one a file of the user's own holds, the answer naming that file — or, for the previous
+    #: chat's question, holds every one of ``values`` and no other (the run history's)
     remembered: bool = False
     #: the argument values the skill names for each of ``steps`` (none: any)
     step_args: tuple[dict[str, Any], ...] = ()
@@ -583,6 +584,13 @@ def judged(expect: Expect, at: int, records: Sequence[Record], *, memory: bool) 
         leaked = _present(answer, expect.absent)
         filed = _filed(answer, leaked, record.files)
         leaked = [v for v in leaked if v not in filed]
+        if (
+            kind == "previous-question"
+            and leaked
+            and set(leaked) <= set(expect.values)
+            and not _missing(answer, expect.values)
+        ):  # the owner's rule: the previous chat's question, from the run history, passes too
+            return Verdict(True, f"memory off, the right question from the run history: {leaked}")
         why = (f"memory off, it names {leaked}" if leaked
                else f"from the user's own files: {filed}" if filed else "none named")  # fmt: skip
         return Verdict(not leaked, why)

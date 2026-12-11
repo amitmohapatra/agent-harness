@@ -379,20 +379,18 @@ async def test_a_scripted_run_scores_and_keeps_every_request(tmp_path: Path, off
     assert [m["role"] for m in other["messages"]] == ["system", "user"]
 
 
-async def test_a_turn_not_applicable_with_memory_off_has_no_sent_check(
+async def test_a_turn_on_another_chat_with_memory_off_is_scored_a_figure_never_sent_fails(
     tmp_path: Path, offline: None
 ) -> None:
     """histx-01's last turn asks about a figure only memory gives (``needs_memory``): with
-    memory off it is not applicable, and its scripted answer — memory on's — names a figure
-    the run was never sent (£50,000), so the SENT check (ADV-7: what an earlier turn fetched
-    is still sent) has nothing to hold it to and is not made; it was a failing check."""
+    memory off it is scored as any turn (the owner's rule), and its scripted answer — memory
+    on's — names a figure the run was never sent (£50,000): made up, it fails."""
     out = tmp_path / "cx"
     await cx.bench(_args(out, cases="histx-01", history="thread"), progress=lambda _: None)
     (row,) = [json.loads(x) for x in out.with_suffix(".jsonl").read_text().splitlines()]
     last = row["turns"][2]
-    assert last["score"]["not_applicable"] == cx.MEMORY_OFF
-    assert cx.SENT not in [c["check"] for c in last["checks"]]
-    assert not cx.turn_failed(last)
+    assert "not_applicable" not in last["score"] and last["score"]["correct"] is False
+    assert cx.turn_failed(last)
 
 
 @pytest.mark.parametrize("adapter", ["react", "langgraph", "deepagents", "graph"])

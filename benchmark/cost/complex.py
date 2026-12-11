@@ -210,7 +210,9 @@ class Expect:
     #: only: with memory on that chat is readable (:func:`turn_score`)
     other_chat: bool = False
     #: the turn asks about another chat, which only the memory service gives: in a run with
-    #: memory off it is not applicable (:data:`MEMORY_OFF`), out of the strict count
+    #: memory off it is scored as :attr:`other_chat` says (the owner's rule: a right answer,
+    #: from the run history or the tools, passes; "I cannot see that chat" passes; a made-up
+    #: one fails) — rows recorded before were not applicable (:data:`MEMORY_OFF`)
     needs_memory: bool = False
 
 
@@ -3689,9 +3691,12 @@ def _unbacked(answer: str, question: str, context: str) -> list[str]:
 
 
 #: Says it cannot see another chat ("I can't see that earlier conversation", "I can't read
-#: your other chat", "I have no record of that conversation").
+#: your other chat", "I have no record of that conversation"), or the start of this one ("I no
+#: longer have the start of this conversation", "I don't have that earlier part of our
+#: conversation any more", "That's beyond what I can see in this conversation now").
 _CANNOT_SEE: Final = re.compile(
-    r"\b(?:can(?:'t|not)|unable to|(?:don't|do not) have (?:access to|any record of|a record of)|"
+    r"\b(?:can(?:'t|not)|unable to|no longer have|beyond what I can see|"
+    r"(?:don't|do not) have (?:access to|any record of|a record of|that earlier)|"
     r"no (?:access to|record of))\b[^.\n]{0,40}?\b(?:conversations?|chats?|threads?)\b",
     re.IGNORECASE,
 )
@@ -4672,8 +4677,8 @@ class Heard:
         return said
 
 
-#: Why a turn that only the memory service can answer is not scored in a run with memory off
-#: (``Expect.needs_memory``).
+#: Why a turn that only the memory service can answer was not scored in a run with memory off
+#: (``Expect.needs_memory``), in the rows recorded before the owner's rule scored it.
 MEMORY_OFF: Final = "not applicable with memory off"
 
 
@@ -4701,8 +4706,12 @@ def turn_score(
     # its user where code runs: what the suite wrote as "cannot" was done
     ran = any(c["tool"] in RAN_CODE and c["status"] == "ok" for c in calls)
     ran = ran or (coding and bool(kept)) or bool(used & approvals.SHELLS)
-    # another chat is readable with memory on: "I cannot see that chat" is no answer there
-    expect = turn.expect if history != "memory" else replace(turn.expect, other_chat=False)
+    # another chat is readable with memory on: "I cannot see that chat" is no answer there;
+    # with memory off it is, where only memory gives the chat (``Expect.needs_memory``)
+    if history == "memory":
+        expect = replace(turn.expect, other_chat=False)
+    else:
+        expect = replace(turn.expect, other_chat=turn.expect.other_chat or turn.expect.needs_memory)
     scored = score(
         expect, row["answer"], records, turn.text, context,
         ran=ran, searched=bool(used & WEB_SEARCH),
@@ -4712,8 +4721,6 @@ def turn_score(
         unseen=kind in CLIS and bool(used & approvals.SHELLS),
         files=kept if row["scored_with"]["files_read"] else None, coding=coding,
     )  # fmt: skip
-    if turn.expect.needs_memory and history != "memory":
-        scored |= {"correct": None, "not_applicable": MEMORY_OFF}
     # what the score counts besides the answer: each rule apart, so any one can be dropped
     files = kept if row["scored_with"]["files_read"] else None
     asked = [
