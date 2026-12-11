@@ -169,6 +169,34 @@ async def test_a_label_the_local_reaper_cannot_read_is_passed_over(
     assert "trellis-cut" in caplog.text
 
 
+async def test_the_local_reaper_reads_its_tenants_labels_alone(
+    tmp_path: Path, caplog: pytest.LogCaptureFixture
+) -> None:
+    """D (5c): a tenant's folders' labels are kept in a folder of that tenant's, so a listing
+    for one tenant reads none of another's (bounded by the tenant, not the machine); a label
+    an older version wrote flat is still read; a tenant's id names no path of its own."""
+    folders = LocalFolders(tmp_path / "runs")
+
+    def made(run_id: str, tenant: str) -> SandboxRef:
+        return SandboxRef(
+            provider="local", id=f"trellis-{run_id}", labels={RUN: run_id, TENANT: tenant}
+        )
+
+    await folders.create(made("a1", "acme"), SandboxSpec())
+    await folders.create(made("b1", "../beta"), SandboxSpec())
+    other = next((folders.root / LABELS).glob("t-*beta/trellis-b1.json"))
+    other.write_text("not json", encoding="utf-8")  # read, it would be said in the log
+    old = folders.root / LABELS / "trellis-a0.json"
+    old.write_text(json.dumps({RUN: "a0", TENANT: "acme"}), encoding="utf-8")
+    with caplog.at_level(logging.WARNING, logger="trellis.sandbox"):
+        found = await folders.labelled({TENANT: "acme"})
+    assert sorted(r.id for r in found) == ["trellis-a0", "trellis-a1"]
+    assert "trellis-b1" not in caplog.text
+    assert other.parent.parent == folders.root / LABELS
+    await folders.delete(made("a1", "acme"))
+    assert [r.id for r in await folders.labelled({TENANT: "acme"})] == ["trellis-a0"]
+
+
 def _left(run_id: str) -> SandboxRef:
     return SandboxRef(
         provider="fake", id=f"trellis-{run_id}", labels={RUN: run_id, TENANT: "default"}
@@ -378,21 +406,46 @@ async def test_a_target_naming_no_folder_with_no_sessions_kept_gets_its_chats_fo
     assert again == first and _is_dir(again)
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason="product decision: a CLI's own Bash and Write on this machine pass no harness seam "
-    "after each command, and the runs' folders (LocalFolders) have no budget "
-    "(Limits.workspace_mib is the isolation layer's). Options: measure the conversation's "
-    "folder after each built-in call the PostToolUse hook sees (du, as the layer does) and "
-    "fail the next call past the budget; give LocalFolders a Limits and check at each turn's "
-    "start and end; run the CLIs' folders on a volume of a fixed size (deployment only)",
-)
-async def test_a_clis_conversation_folder_is_counted_in_a_disk_budget(tmp_path: Path) -> None:
-    folders = LocalFolders(tmp_path / "runs", limits=Limits(workspace_mib=1))  # type: ignore[call-arg]
+async def test_a_runs_folder_on_this_machine_is_counted_in_a_disk_budget(tmp_path: Path) -> None:
+    """D (5b): the runs' folders given a budget say a command that leaves one past it failed,
+    as the isolation layer's workspace does (``limit: "disk"``); under it, as it ran."""
+    folders = LocalFolders(tmp_path / "runs", limits=Limits(workspace_mib=1))
     box = await folders.create(_left("r1"), SandboxSpec())
+    ran = ExecResult(exit_code=0, stdout="", stderr="")
+    assert (await within_budget(box, ran)).limit is None
     (box.home / "big.bin").write_bytes(b"x" * (2 * 1024 * 1024))
-    result = await within_budget(box, ExecResult(exit_code=0, stdout="", stderr=""))
-    assert result.limit == "disk"
+    result = await within_budget(box, ran)
+    assert result.limit == "disk" and "past the 1 MiB the run may keep" in result.stderr
+    assert await LocalFolders(tmp_path / "runs").attach(_left("r1")) is not None
+
+
+async def test_a_conversation_folder_past_its_budget_fails_its_turn_and_the_next_recovers(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """D (5b): a turn that leaves its conversation's folder past its budget ends with the typed
+    ``DISK_BUDGET`` error and the folder is cleared; the next turn starts in an empty one and
+    succeeds."""
+    folders = LocalFolders(tmp_path / "runs", limits=Limits(workspace_mib=1))
+    monkeypatch.setitem(sandbox_module._DEFAULT, "default", sandbox(folders))
+
+    def held(home: Path, fill: bool) -> list[str]:
+        if fill:
+            (home / "big.bin").write_bytes(b"x" * (2 * 1024 * 1024))
+        return sorted(p.name for p in home.iterdir())
+
+    async def work(input: str, agent: Runtime) -> Any:
+        return held(Path(agent.framework_options["cwd"]), input == "fill")
+
+    work.cwd = None  # type: ignore[attr-defined] - a target that names a working folder
+    async with Harness(config=Settings()) as h:
+        agent = h.wrap(work, id="filler")
+        full = await agent.run("fill", user="ada", thread="t1")
+        assert full.status is RunStatus.ERROR and full.error is not None
+        assert full.error.code == "DISK_BUDGET", full.error
+        assert "past the 1 MiB" in full.error.message
+        again = await agent.run("look", user="ada", thread="t1")
+    assert again.status is RunStatus.SUCCESS, again.error
+    assert "big.bin" not in again.answer
 
 
 # ------------------------------------------- 6c: kept results' files in a CLI's own folder

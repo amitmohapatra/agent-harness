@@ -713,7 +713,7 @@ def default_sandbox() -> SandboxSource | None:
             log.warning(NO_POSIX_SHELL)
             _DEFAULT["default"] = None
         else:
-            _DEFAULT["default"] = sandbox(LocalFolders())
+            _DEFAULT["default"] = sandbox(LocalFolders(limits=Limits()))
     return _DEFAULT["default"]
 
 
@@ -746,10 +746,10 @@ async def conversation_folder(runtime: Runtime) -> None:
     if source is None:
         return  # no POSIX shell: no runs' folders
     provider = source.provider_for()
-    tenant, owner = runtime.tenant, (runtime.tenant, runtime.user, runtime.conversation)
+    tenant = runtime.tenant
     labels = {RUN: runtime.run_id, TENANT: tenant, AGENT: runtime.agent_id}
     labels[TOUCHED] = str(int(_clock()))
-    ref = SandboxRef(provider=provider.name, id=CONVERSATION + stable_id(*owner), labels=labels)
+    ref = SandboxRef(provider=provider.name, id=_conversation_id(runtime), labels=labels)
     _DELETING[(ref.provider, ref.id)] = next(_STEPS)  # a reaper's pass begun before: not its
     await source._reaping(provider, runtime)
     try:
@@ -760,6 +760,38 @@ async def conversation_folder(runtime: Runtime) -> None:
             await live.close(runtime.conversation, FOLDER_REAPED)
     box = await provider.create(ref, source.spec)
     options["cwd"] = str(getattr(box, "home", ""))
+
+
+def _conversation_id(runtime: Runtime) -> str:
+    """The id of ``runtime``'s conversation's own folder (:func:`conversation_folder`)."""
+    return CONVERSATION + stable_id(runtime.tenant, runtime.user, runtime.conversation)
+
+
+async def folder_within_budget(runtime: Runtime) -> None:
+    """As a turn that worked in its conversation's own folder (:func:`conversation_folder`)
+    ends, its outputs kept: the folder measured against its budget (the runs' folders'
+    ``Limits.workspace_mib``) — past it, cleared, so the conversation's next turn starts in an
+    empty one, and the turn ends with :class:`OverBudget`. A CLI's own commands are not
+    measured as they run (they pass no seam of the harness's); ``sandbox_exec``'s are, after
+    each (``base.within_budget``)."""
+    source, cwd = default_sandbox(), runtime.framework_options.get("cwd")
+    if source is None or not cwd:
+        return
+    provider = source.provider_for()
+    ref = SandboxRef(provider=provider.name, id=_conversation_id(runtime))
+    try:
+        box = await provider.attach(ref)
+    except SandboxLost:
+        return  # not made here (the developer's folder), or gone
+    over_budget = getattr(box, "over_budget", None)
+    if str(getattr(box, "home", "")) != cwd or over_budget is None:
+        return
+    over = await over_budget()
+    if over is None:
+        return
+    log.warning("run %s: its conversation's folder is past its budget: cleared", runtime.run_id)
+    await provider.delete(ref)
+    raise OverBudget(f"{over}: the conversation's working folder was cleared", source="tools")
 
 
 def code_for(agent: Agent) -> tuple[SandboxSource | None, list[SandboxTools]]:
@@ -1131,6 +1163,17 @@ async def _kept(
             await moved(name)
 
 
+class OverBudget(HarnessError):
+    """A conversation's own folder on this machine took more disk than its budget as its turn
+    ended (:func:`folder_within_budget`): the turn ends ``ERROR`` with this (its ``limit``:
+    ``"disk"``), its outputs kept first, and the folder is cleared."""
+
+    code = "DISK_BUDGET"
+    category = ErrorCategory.POLICY
+    retryable = False
+    limit = "disk"
+
+
 class OutputsNotKept(HarnessError):
     """The file store did not take a file of the run's outputs (unreachable, or refusing): the
     run ends ``ERROR`` with this — retryable, as the store may answer again — never raised
@@ -1340,6 +1383,7 @@ __all__ = [
     "Limits",
     "NoShell",
     "OutputsNotKept",
+    "OverBudget",
     "Sandbox",
     "SandboxLost",
     "SandboxProvider",

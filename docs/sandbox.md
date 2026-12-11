@@ -413,7 +413,9 @@ idle 7 days (`IDLE_DAYS`, the days Claude Code keeps a transcript here) — neve
 turns of a live conversation, whose files outside `outputs/` its next turn works on; a turn
 after that makes it again at the same path, in a new process that resumes the same session.
 Nothing deletes a conversation's folder sooner: the harness has no call that deletes a
-conversation. Never this process's working directory, which every user's runs shared) — their
+conversation. The folder has the runs' folders' disk budget (`Limits.workspace_mib`, 2,048 MiB):
+measured as each turn ends, past it the turn fails with `DISK_BUDGET` and the folder is
+cleared (the CLI's own commands are not measured as they run). Never this process's working directory, which every user's runs shared) — their
 own shells, unsandboxed, as the service's user, unless the deployment says
 `TRELLIS_HOST_EXECUTION=deny` ([governance.md](governance.md#commands-on-the-host)). Its
 `outputs/` is the user's the same way (`sandbox.delivered`, one implementation): Claude is told

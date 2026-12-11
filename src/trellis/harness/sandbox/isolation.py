@@ -68,6 +68,7 @@ from trellis.harness.sandbox.base import (
     SandboxLost,
     SandboxRef,
     SandboxSpec,
+    past_budget,
 )
 from trellis.harness.sandbox.docker import OUTPUT_BYTES, _Tail
 from trellis.harness.tools.base import REMOTE_TIMEOUT_SECONDS
@@ -602,14 +603,7 @@ class Workspace:
         (``Limits.workspace_mib``: the workspace's own limits, never a call's), else ``None`` —
         also when it could not be measured (:meth:`Isolation.used`). Asked after each of the
         model's commands (``base.within_budget``), not the harness's own."""
-        used = await self.isolation.used(self.home)
-        budget = self.limits.workspace_mib
-        if used is None or used <= budget * MIB:
-            return None
-        return (
-            f"the run's files take {used // MIB} MiB of disk, past the {budget} MiB the run "
-            "may keep"
-        )
+        return past_budget(await self.isolation.used(self.home), self.limits.workspace_mib)
 
     async def read(self, path: str) -> bytes:
         where = self._where(path)

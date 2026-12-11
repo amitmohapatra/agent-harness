@@ -34,6 +34,7 @@ import time
 from collections.abc import Callable, Mapping
 from pathlib import Path
 from typing import Final
+from urllib.parse import quote
 
 from trellis.contracts import ToolError
 from trellis.harness.sandbox.base import (
@@ -41,13 +42,15 @@ from trellis.harness.sandbox.base import (
     OUTPUTS_PATH,
     SKILLS,
     SKILLS_PATH,
+    TENANT,
     ExecResult,
     SandboxLost,
     SandboxRef,
     SandboxSpec,
+    past_budget,
 )
 from trellis.harness.sandbox.docker import OUTPUT_BYTES, _Tail
-from trellis.harness.sandbox.isolation import READ_MAX_BYTES, RESULTS_PATH, _drain
+from trellis.harness.sandbox.isolation import READ_MAX_BYTES, RESULTS_PATH, Limits, _drain
 
 log = logging.getLogger("trellis.sandbox")
 
@@ -97,9 +100,23 @@ def default_root() -> Path:
 class Folder:
     """One run's folder, as its tools use it (the ``Sandbox`` protocol)."""
 
-    def __init__(self, ref: SandboxRef, home: Path) -> None:
+    def __init__(self, ref: SandboxRef, home: Path, limits: Limits | None = None) -> None:
         self._ref = ref
         self.home = home
+        self.limits = limits
+
+    async def over_budget(self) -> str | None:
+        """What says the folder takes more disk than its budget (``Limits.workspace_mib``, as an
+        isolation layer's workspace: ``base.past_budget``), else ``None`` — with no budget, or
+        not measured (``du`` failed; said in the log)."""
+        if self.limits is None:
+            return None
+        ran = await self.exec("du -skx -- .")
+        kib = ran.stdout.split()[:1]
+        if ran.exit_code != 0 or not kib or not kib[0].isdigit():
+            log.warning("the folder %s was not measured: exit %s", self._ref.id, ran.exit_code)
+            return None
+        return past_budget(int(kib[0]) * 1024, self.limits.workspace_mib)
 
     @property
     def ref(self) -> SandboxRef:
@@ -227,8 +244,11 @@ class LocalFolders:
 
     name = "local"
 
-    def __init__(self, root: str | Path | None = None) -> None:
+    def __init__(self, root: str | Path | None = None, *, limits: Limits | None = None) -> None:
         self.root = Path(root) if root is not None else default_root()
+        #: what each folder may keep (``workspace_mib``), measured after each of the model's
+        #: commands (``base.within_budget``) and as a conversation's turn ends; none: no budget
+        self.limits = limits
 
     async def create(self, ref: SandboxRef, spec: SandboxSpec | None = None) -> Folder:
         home = self._home(ref)
@@ -238,24 +258,31 @@ class LocalFolders:
         (home / OUTPUTS).mkdir(exist_ok=True)  # where the model is told the user's files go
         self._labels(ref).parent.mkdir(parents=True, exist_ok=True)
         self._labels(ref).write_text(json.dumps(dict(ref.labels)), encoding="utf-8")
-        box = Folder(ref, home)
+        box = Folder(ref, home, self.limits)
         files = spec.files if spec is not None and made else {}
         for path, content in files.items():
             await box.write(path, content.encode() if isinstance(content, str) else content)
         return box
 
     async def attach(self, ref: SandboxRef) -> Folder:
-        box = Folder(ref, self._home(ref))
+        box = Folder(ref, self._home(ref), self.limits)
         box._live()
         return box
 
     async def delete(self, ref: SandboxRef) -> None:
         await asyncio.to_thread(shutil.rmtree, self._home(ref), ignore_errors=True)
-        self._labels(ref).unlink(missing_ok=True)
+        name = f"{Path(ref.id).name}.json"  # its tenant's folder's, or a flat one's (older)
+        for label in (self._labels(ref), *(self.root / LABELS).glob(f"*/{name}")):
+            label.unlink(missing_ok=True)
 
     async def labelled(self, labels: Mapping[str, str]) -> list[SandboxRef]:
+        """The folders whose labels hold ``labels``: given a tenant, read in that tenant's
+        label folder alone (and the flat ones an older version wrote), never every tenant's."""
         found = []
-        for kept in sorted((self.root / LABELS).glob("*.json")):
+        tenant = labels.get(TENANT)
+        where = "*.json" if tenant is None else f"{_tenant_folder(tenant)}/*.json"
+        named = [*(self.root / LABELS).glob(where), *(self.root / LABELS).glob("*.json")]
+        for kept in sorted(set(named)):
             try:
                 held = json.loads(kept.read_text(encoding="utf-8"))
             except (OSError, ValueError) as exc:  # cut short by a crash: passed over
@@ -269,7 +296,16 @@ class LocalFolders:
         return self.root / Path(ref.id).name
 
     def _labels(self, ref: SandboxRef) -> Path:
-        return self.root / LABELS / f"{Path(ref.id).name}.json"
+        tenant = ref.labels.get(TENANT)
+        folder = self.root / LABELS
+        if tenant is not None:
+            folder /= _tenant_folder(tenant)
+        return folder / f"{Path(ref.id).name}.json"
+
+
+def _tenant_folder(tenant: str) -> str:
+    """The folder of a tenant's labels: its id quoted, never a path of its own (``..``, ``/``)."""
+    return "t-" + quote(tenant, safe="")
 
 
 __all__ = ["Folder", "LocalFolders", "default_root"]

@@ -321,11 +321,23 @@ async def audited(
     return result
 
 
+def past_budget(used: int | None, budget_mib: int) -> str | None:
+    """What says a run's files take ``used`` bytes of disk, past its ``budget_mib``; ``None``
+    within it, or not measured (``used`` ``None``: never taken for past it)."""
+    if used is None or used <= budget_mib * 1024 * 1024:
+        return None
+    return (
+        f"the run's files take {used // (1024 * 1024)} MiB of disk, past the {budget_mib} MiB "
+        "the run may keep"
+    )
+
+
 async def within_budget(box: Sandbox, result: ExecResult) -> ExecResult:
     """``result`` of a model's command in ``box`` — failed (``limit: "disk"``, said in its
     ``stderr``, its exit code non-zero) where the run's workspace now takes more disk than its
-    budget (an isolation layer's: ``Workspace.over_budget``); as it is in any other sandbox,
-    which has no budget of the harness's."""
+    budget (an isolation layer's: ``Workspace.over_budget``; the runs' folders on this machine
+    given ``limits``: ``local.Folder.over_budget``); as it is in any other sandbox, which has
+    no budget of the harness's."""
     over_budget = getattr(box, "over_budget", None)
     over = await over_budget() if over_budget is not None else None
     if over is None:

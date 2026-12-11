@@ -5,6 +5,17 @@ tested with are in [docs/versioning.md](docs/versioning.md).
 
 ## 0.7.0 — any provider: one route strategy, an auth strategy, a model's profile (unreleased)
 
+### Added: the runs' folders on this machine have a disk budget, and their labels a tenant
+
+`LocalFolders(limits=Limits(...))` measures a run's folder after each of the model's
+`sandbox_exec` commands as the isolation layer measures its workspace (`limit: "disk"`), and
+the harness's own (`default_sandbox`) has the default `workspace_mib` (2,048). A CLI's
+conversation folder is measured as its turn ends: past the budget the turn fails with
+`DISK_BUDGET` (its outputs kept first) and the folder is cleared, so the next turn starts
+empty; a CLI's own commands are not measured as they run. Labels are now kept per tenant
+(`.labels/t-<tenant>/`), so the reaper's listing for a tenant reads that tenant's alone;
+labels an older version wrote flat are still read.
+
 ### Fixed: a CLI's kept-result files no longer pile up in a folder you gave
 
 Claude Code and Kimi Code read a large result kept by the harness as a file in `.results/`
