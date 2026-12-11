@@ -113,8 +113,16 @@ def numbers(text: str) -> list[float]:
     date, clock time, id or version), each read either way it can be (:func:`_held`) — read
     twice where commas may separate a CSV's cells rather than a number's thousands. Only more
     is held for a number that can be read with a decimal comma: none is read otherwise than
-    as a text with decimal points reads it."""
+    as a text with decimal points reads it. A JSON text's escapes (``\\n``, ``\\u00a3``: a
+    result quoted in the list of earlier steps, ``chats``) part what is either side of them,
+    as the characters they stand for do."""
+    text = _ESCAPE.sub(" ", text)
     return [*_held(text), *_held(text.replace(",", " "))]
+
+
+#: An escape of a JSON string (``json.dumps``): a line break, a tab, a quote, a backslash, a
+#: character by its code — glued to the figure after it, it read as part of a word or an id.
+_ESCAPE: Final = re.compile(r'\\(?:u[0-9A-Fa-f]{4}|[nrtbf"\\/])')
 
 
 def _near(value: float, other: float, step: float) -> bool:
