@@ -22,6 +22,7 @@ from tests.support.kimi import (
 )
 from trellis import Harness, tool
 from trellis.contracts import RunStatus
+from trellis.harness.bridges.acp_live import ACPSession
 
 pytestmark = [needs_kimi, pytest.mark.host_execution]
 
@@ -67,43 +68,55 @@ async def test_kimis_own_read_pages_the_told_file_with_no_sandbox(
 
 
 def _sessions(home: Path) -> set[str]:
-    """The ids of the sessions Kimi keeps in its ``home`` (``sessions/<workspace>/<id>``)."""
-    return {path.name for path in home.glob("sessions/*/*") if (path / "agents").is_dir()}
+    """The ids of the session folders Kimi keeps in its ``home`` (``sessions/<workspace>/<id>``),
+    whatever they hold."""
+    return {path.name for path in home.glob("sessions/*/*") if path.is_dir()}
+
+
+def _users(body: dict[str, Any]) -> str:
+    return " ".join(str(m.get("content")) for m in body["messages"] if m["role"] == "user")
 
 
 async def test_kimis_turn_after_an_interrupted_one_is_judged_by_its_session_ids(
-    harness: Harness, tmp_path: Path
+    harness: Harness, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """N7 on Kimi itself: a turn of a conversation waits on its model; a new message that
     interrupts it cancels the run (``mode="interrupt"``) and is answered. Pinned as observed on
-    Kimi 2.8.1, by its session ids: the answer comes in the session the cancelled turn was in
-    (one session in Kimi's home: it is resumed), the second turn's request holding the first
-    message — where the scripted ACP agent (``tests/unit/test_native_layers.py``) starts a new
-    session told the first turn was cancelled."""
+    Kimi 2.8.1, by the session id each turn's ACP session was opened with (``ACPSession.opened``)
+    and the session folders in Kimi's home: the answer's turn resumes the cancelled turn's
+    session (one id, one folder), its request told the first message and its cancel — where
+    the scripted ACP agent (``tests/unit/test_native_layers.py``) starts a new session."""
+    opened: list[tuple[str, bool]] = []  # each turn's session id, and whether it was kept
+    real = ACPSession.opened
+
+    async def spied(self: Any, *args: Any, **kwargs: Any) -> str:
+        session = await real(self, *args, **kwargs)
+        opened.append((session, bool(self.continued)))
+        return session
+
+    monkeypatch.setattr(ACPSession, "opened", spied)
     first_said = "Look it up."
 
     def stall(body: dict[str, Any]) -> float:
-        said = " ".join(str(m.get("content")) for m in body["messages"] if m["role"] == "user")
-        return 20.0 if "Also say hello." not in said else 0.0
+        return 20.0 if "Also say hello." not in _users(body) else 0.0
 
     async with PlannedEndpoint(stall=stall).serving() as endpoint:
         endpoint.plan = []
         agent = harness.wrap(kimi_target(endpoint, tmp_path), id="kimi-interrupted")
         first = asyncio.create_task(agent.run(first_said, user="u1", thread="t"))
         for _ in range(200):  # until Kimi's request for the first turn is at the model
-            if endpoint.requests or endpoint.arrived:
+            if endpoint.arrived:
                 break
             await asyncio.sleep(0.1)
         second = await agent.run("Also say hello.", user="u1", thread="t", mode="interrupt")
         cancelled = await first
     assert cancelled.status is RunStatus.CANCELLED, cancelled.status
     assert second.status is RunStatus.SUCCESS, second.error
-    sessions = _sessions(tmp_path / "kimi-home") | _sessions(kimi_home_of("u1"))
-    assert len(sessions) == 1, sessions  # the cancelled turn's session, resumed
-    said = [_users(body) for _, body in endpoint.arrived]
-    [answered] = [s for s in said if "Also say hello." in s]  # the second turn's request
-    assert first_said in answered, answered[-1_000:]  # the session's history holds the first
-
-
-def _users(body: dict[str, Any]) -> str:
-    return " ".join(str(m.get("content")) for m in body["messages"] if m["role"] == "user")
+    folders = _sessions(tmp_path / "kimi-home") | _sessions(kimi_home_of("u1"))
+    [answered] = [_users(b) for _, b in endpoint.arrived if "Also say hello." in _users(b)]
+    # one session: the cancelled turn's, resumed (kept) for the answer
+    [(session, kept_first), (again, kept)] = opened
+    assert again == session and not kept_first and kept, opened
+    assert folders == {session}, folders
+    # the answer's request holds the first message and that its turn was cancelled
+    assert first_said in answered and "cancel" in answered.lower(), answered[-1_000:]
