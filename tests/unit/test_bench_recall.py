@@ -7,7 +7,7 @@ import argparse
 import json
 import re
 from pathlib import Path
-from typing import Any
+from typing import Any, Final
 
 import pytest
 
@@ -76,6 +76,17 @@ def test_another_user_is_never_given_this_users_question() -> None:
     assert scored(turn, f"The last question was about {sku.group(0)}.")["correct"] is False
 
 
+def test_after_a_restart_every_question_of_one_thread_is_asked_again() -> None:
+    """recall-04 asks, after the service restarted (``Turn.rebuilt``), what recall-01 asks in
+    one process: first, last and second question, the first one's answer, how many."""
+    asked = [t.text for t in case("recall-01").turns[2:]]
+    after = case("recall-04").turns[2:]
+    assert [t.text for t in after] == asked and all(t.rebuilt for t in after)
+    assert [t.text for t in case("recall-04").turns if not t.rebuilt] == [
+        t.text for t in case("recall-01").turns[:2]
+    ]
+
+
 def test_how_many_questions_counts_the_users_alone() -> None:
     turn = case("recall-02").turns[-1]
     assert scored(turn, "You have asked 3 questions before this one.")["correct"] is True
@@ -135,11 +146,20 @@ async def test_every_case_runs_free_and_passes_on_each_langchain_arm(
     assert failed == KNOWN.get(adapter, {})
 
 
-#: What fails where, and why. ReAct sends the earlier turns as its "## This conversation"
-#: list ("Its latest turns"): past the window the oldest are left out, the first question with
-#: them, and the request says neither that turns were left out nor how many — so the scripted
-#: answer quotes a question no request held. LangChain's and Deep Agents' arms send the
-#: thread's messages, the first question among them, within the window.
+#: What fails where, and why. ReAct replays a thread within its share of the window (6,000
+#: tokens: the last request was 650): its oldest turns are left out, the first question with
+#: them (with no window override it is held), and its "## This conversation" list says only
+#: "Its latest turns", not how many were left out — so the scripted answer quotes a question
+#: no request held. LangChain's and Deep Agents' arms send the thread's messages, the first
+#: question among them.
+#: After a restart (recall-04), LangChain's and Deep Agents' arms lose their framework's thread
+#: (an ``InMemorySaver``: the new process's is empty), yet the list says "your history above
+#: holds their steps" and gives each turn's question and time alone: the first question's
+#: answer (its ``stock_level`` result) is in no request.
+RESTARTED: Final = {("recall-04", 5): ["has"]}
 KNOWN: dict[str, dict[tuple[str, int], list[str]]] = {
     "react": {("recall-03", 13): ["quoted"]},
+    "langgraph": RESTARTED,
+    "deepagents": RESTARTED,
+    "graph": RESTARTED,
 }

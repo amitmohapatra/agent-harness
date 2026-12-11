@@ -169,8 +169,15 @@ def cases() -> list[Any]:
             second(),
             Turn(FIRST, expect=recalled(q1), sent=(held(q1),), rebuilt=True),
             Turn(LAST, expect=recalled(FIRST), sent=(held(FIRST),), rebuilt=True),
+            Turn(SECOND, expect=recalled(q2), sent=(held(q2),), rebuilt=True),
+            Turn("What did you answer to my first question?",
+                 expect=told(on_east, f"I told you {on_east:,} are on hand in the east."),
+                 sent=(Probe("has", rf"\b{on_east:,}\b|\b{on_east}\b",
+                             "the first question's answer is in what the model was sent"),),
+                 rebuilt=True),
+            Turn(HOW_MANY, expect=many(6), rebuilt=True),
         ),
-        ("after a service restart",),
+        ("after a service restart: every question of recall-01",),
     ))  # fmt: skip
     # 05: two threads of one user, asked turn by turn: each about its own questions alone
     out.append(Case(
