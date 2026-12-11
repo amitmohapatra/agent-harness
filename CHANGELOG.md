@@ -5,6 +5,14 @@ tested with are in [docs/versioning.md](docs/versioning.md).
 
 ## 0.7.0 — any provider: one route strategy, an auth strategy, a model's profile (unreleased)
 
+### Added: a journaled call names the shape of the tool it ran
+
+Each call on a run's trajectory (`Journal.trajectory`, what a resumed run and an audit read)
+now carries `spec_digest`: a digest of the tool's input schema, side effects and idempotency
+(`bridge.spec_digest`), the same for the same shape and another once the tool's source changed
+it (finding B7). It is a field the contract's `ToolCall` allows beside its own
+(`extra="allow"`): no contract change. The call recorded in the memory service is as before.
+
 ### Fixed: Claude's call refused by its SDK for its arguments is on the run's record
 
 Claude's SDK checks a harness tool's arguments against the schema its in-process MCP server was

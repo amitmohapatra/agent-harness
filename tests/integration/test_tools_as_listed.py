@@ -15,8 +15,8 @@ import pytest
 from tests.integration.test_every_call_decided import target_of
 from tests.support.arm import arm
 from tests.support.planned import Call
-from trellis import Harness, Hooks
-from trellis.contracts import RunEventType, RunStatus, ToolSpec, ToolStatus
+from trellis import Harness, Hooks, Runtime
+from trellis.contracts import RunEventType, RunStatus, ToolCall, ToolSpec, ToolStatus
 from trellis.harness import fresh
 from trellis.harness.tools import toolbox
 from trellis.harness.tools.base import Tool
@@ -147,3 +147,40 @@ async def test_claudes_call_its_sdk_refused_for_its_arguments_is_on_the_runs_rec
     assert [e.get("status") for e in said] == [ToolStatus.ERROR.value], said
     assert "integer" in str(said[0].get("output")), said
     assert shelf.ran == []
+    assert shelf.ran == []
+
+
+async def test_a_journaled_call_names_the_shape_of_the_tool_it_used(
+    harness: Harness, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """What a resumed run or an audit reads of a call: which shape of the tool ran — a digest
+    of its schema and side effects (``spec_digest``, a field the contract's ``ToolCall``
+    allows) — the same for the same shape, another once the source changed it (finding B7)."""
+    now = [1000.0]
+    monkeypatch.setattr(fresh, "_now", lambda: now[0])
+    shelf = Shelf()
+
+    class Kept(Hooks):
+        """The run's journaled calls of ``box-lookup``, as its journal holds them at its end."""
+
+        def __init__(self) -> None:
+            self.calls: list[ToolCall] = []
+
+        async def on_run_end(self, run: Runtime, result: Any) -> None:
+            trajectory = run.replay.journal.trajectory
+            self.calls = [c for c, _ in trajectory if c.tool == NAMED]
+
+    kept = Kept()
+    agent = await built(harness, "react", tmp_path, shelf, kept)
+
+    async def digest(thread: str) -> Any:
+        done = await agent.run("look it up", user="u", thread=thread, run_timeout=30)
+        assert done.status is RunStatus.SUCCESS, done.error
+        [call] = kept.calls
+        return call.model_dump().get("spec_digest")
+
+    first, again = await digest("t1"), await digest("t2")
+    assert isinstance(first, str) and first == again, (first, again)
+    shelf.set(lookup=True, more=True, side_effects="write")
+    now[0] += toolbox.TOOLS_TTL_SECONDS + 1
+    assert await digest("t3") not in (first, None)

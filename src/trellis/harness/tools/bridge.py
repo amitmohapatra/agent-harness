@@ -792,7 +792,7 @@ async def _ended_or_owed(
         # record has (a call a graph's tool node ran knows no call id: the two differ)
         runtime.fetched[ref] = runtime.fetched[tool_call.idempotency_key or ref] = snapshots.now()
         _ended(runtime, ref, tool.name, status=outcome.status.value, output=outcome.output)
-        await _record(runtime, tool_call, outcome, decision, key=key)
+        await _record(runtime, tool_call, outcome, decision, key=key, spec=tool.spec)
 
     if owed is None or deferring is None or outcome.status is not ToolStatus.ERROR:
         await finish()
@@ -944,6 +944,18 @@ def _off(runtime: Runtime, tool: Tool) -> str | None:
     return None
 
 
+#: What a journaled call names the shape of the tool it ran by (a field the contract's
+#: ``ToolCall`` allows beside its own): :func:`spec_digest`.
+SPEC_DIGEST: Final = "spec_digest"
+
+
+def spec_digest(spec: ToolSpec) -> str:
+    """The shape of a tool a call ran, as one key: its input schema and side effects (and
+    whether it is idempotent) — the same for the same shape, another once its source changed
+    them; its name and description are not its shape."""
+    return content_key("spec", spec.input_schema, spec.side_effects, spec.idempotent)
+
+
 async def _record(
     runtime: Runtime,
     call: ToolCall,
@@ -951,16 +963,19 @@ async def _record(
     decision: Decision,
     *,
     key: str,
+    spec: ToolSpec,
 ) -> None:
     """A call that ran (and ended on the stream): journaled (or, failed, run again by a later
-    attempt), saved, counted and recorded."""
+    attempt), saved, counted and recorded — its step on the trajectory naming the shape of the
+    tool it ran (:func:`spec_digest`)."""
     if decision.risk != "read":  # what a framework read itself before it is read anew
         runtime.replay.wrote()
     if outcome.status in (ToolStatus.OK, ToolStatus.TIMEOUT):
         runtime.replay.record_call(key, journal_record(outcome), tool=call.tool, stepped=True)
     elif decision.risk != "read":
         runtime.replay.unstart(key)  # it failed: a later attempt runs it again
-    runtime.replay.record_step(call, outcome)
+    shaped = call.model_copy(update={SPEC_DIGEST: spec_digest(spec)})
+    runtime.replay.record_step(shaped, outcome)
     metrics.tool_called(call.tool, outcome.status.value)
     # queued before the save, so it is on its way while the save is: a worker killed right
     # after the call (which the journal then keeps from running again) leaves its record

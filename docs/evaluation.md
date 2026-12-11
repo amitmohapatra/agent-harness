@@ -135,7 +135,10 @@ framework makes itself (Claude Code's built-ins, Deep Agents' file tools). The a
 outputs are as the tool had them, not redacted: the trajectory stays in the process, with the
 evaluators. Code that is not wrapped returns its own as `EvalOutput(answer,
 trajectory=[(ToolCall, ToolOutcome), ...])`; a callable that returns none has `None`, and the
-trajectory evaluators give it no score.
+trajectory evaluators give it no score. Each call of a wrapped run names the shape of the tool it ran in
+`call.model_dump()["spec_digest"]` (a field the contract's `ToolCall` allows: a digest of the
+tool's input schema, side effects and idempotency, `bridge.spec_digest`), so an audit tells a
+call of a tool its source has since changed from one of the tool as it is.
 
 **Tool coverage.** `tool_coverage()` scores each item by the share of the tools it needs that
 its run called, 0 to 1 — the tools each item needs written on the item itself, so one dataset
