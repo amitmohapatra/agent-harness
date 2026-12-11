@@ -616,6 +616,8 @@ async def test_the_same_users_other_chat_reads_it_only_by_its_chats_path(
 
 #: The arms whose chat the harness replays from the run store, memory off (the others keep
 #: it in the framework's own thread).
+#: The chat's next question, after a weekly run.
+LATER: Final = "what did last week's run say?"
 REPLAYED: Final = [n for n in PARAMS if getattr(n, "values", (n,))[0] in
                    ("react", "react_deep", "openai_agents", "claude_agent_sdk", "kimi")]  # fmt: skip
 
@@ -648,12 +650,11 @@ async def test_a_weekly_runs_reply_is_in_the_history_the_chats_next_turn_is_give
         first = await fire(h, agent, sid)
         assert first.status is RunStatus.SUCCESS, first.error
         replan(target, seen, plan, [])
-        if not restart:
-            asked = await agent.run("what did last week's run say?", user="ada", thread=THREAD)
-    if restart:
+        asked = None if restart else await agent.run(LATER, user="ada", thread=THREAD)
+    if asked is None:
         async with Harness(config=settings(tmp_path), runs=runs) as again:
             later = wrapped(again, target, tools_for(tmp_path))
-            asked = await later.run("what did last week's run say?", user="ada", thread=THREAD)
+            asked = await later.run(LATER, user="ada", thread=THREAD)
     assert asked.status is RunStatus.SUCCESS, asked.error
     given = history_given(seen)
     # its reply ("Done. region,total..."); a CLI's session: the fired run's own prompt
