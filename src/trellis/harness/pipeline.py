@@ -113,6 +113,7 @@ from trellis.harness.frontend import Frontend
 from trellis.harness.history import SCHEDULE, Called, Said, Speaker, notification_in
 from trellis.harness.identity import Identity, queued_with, turn_user
 from trellis.harness.journal import (
+    TRAIL,
     Journal,
     Pending,
     Replay,
@@ -2007,8 +2008,10 @@ async def _history_kept(
     elif not refused and _resumable(agent, identity, journal):
         kept = _session_only(journal)
         kept.result_refs = journal.result_refs
-    elif journal.result_refs or record is not None:
+    elif journal.result_refs:
         kept = Journal(result_refs=journal.result_refs)
+    elif record is not None:  # what it did, alone: named in the ending's checkpoint, nothing saved
+        return {"keep_checkpoint": True, "checkpoint": {TRAIL: record.model_dump(mode="json")}}
     else:
         return {}
     kept.trail = record

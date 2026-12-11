@@ -5,6 +5,15 @@ tested with are in [docs/versioning.md](docs/versioning.md).
 
 ## 0.7.0 — any provider: one route strategy, an auth strategy, a model's profile (unreleased)
 
+### Fixed: a run that keeps only its record of what it did saves no journal for it
+
+Since every run keeps a record of what it did, a run that kept nothing else past its end saved
+a journal holding only that record's name: one more store write per run (a file written and
+synced in process, a request to agent-runs) and one more read for the chat's next turn. A run
+of the overhead benchmark went from 0.35 ms to about 1.8 ms. The record's name now goes in the
+checkpoint its ending already sends (`{"trail": ...}`), which `Journal.read` reads with no
+request; a run that keeps a journal names it there, as before.
+
 ### Fixed: a query cites an earlier turn's table as that turn's, with when it was fetched
 
 `query_result` over a kept file says where each table it read comes from. A table an earlier

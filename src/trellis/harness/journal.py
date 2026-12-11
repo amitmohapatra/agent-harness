@@ -96,6 +96,9 @@ if TYPE_CHECKING:
 #: reads at most this many, in one request. Measured on a 50-step run of 1.5 MiB: 16 resumes
 #: in 27 ms (64: 45 ms) for 0.4 MB stored (64: 0.1 MB; a whole journal per save: 23 MB).
 MAX_SEGMENTS: Final = 16
+#: The checkpoint key of a run that keeps nothing past its end but what it did: ``{TRAIL: the
+#: artifact holding it}``, sent with its ending, no journal saved (``pipeline._history_kept``)
+TRAIL: Final = "trail"
 #: The key a call's record is filed under, whatever its outcome: ``{RECORD: {"status": ...,
 #: "output": ..., "metadata": ...}}`` (``tools.bridge.journal_record``; read back by its
 #: ``journal_outcome``) — an envelope around every output, so one a tool shapes like a record
@@ -524,6 +527,8 @@ class Journal(BaseModel):
         order."""
         if not checkpoint:
             return cls()
+        if set(checkpoint) == {TRAIL}:  # what the run did, alone: nothing to read (:data:`TRAIL`)
+            return cls(trail=checkpoint[TRAIL])
         if SEGMENTS not in checkpoint:
             raise HarnessError("the run's checkpoint lists no journal segments")
         segments = [PayloadRef.model_validate(ref) for ref in checkpoint[SEGMENTS]]
