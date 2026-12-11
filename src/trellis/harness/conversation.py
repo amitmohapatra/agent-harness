@@ -238,7 +238,8 @@ async def _allowed(runtime: Runtime) -> Mapping[str, str | None]:
     # the user's own runs (``user=``): other users' chats of the same name are never read
     async for summary in runs.iterate(thread_id=thread, user=runtime.user, tenant=tenant):
         record = await runs.get(summary.run_id, tenant=tenant)
-        if record is None or record.user_id != runtime.user or record.last_resolution is None:
+        # a schedule's fire, of no ``user_id``, is its owner's turn (``turn_user``)
+        if record is None or turn_user(record) != runtime.user or record.last_resolution is None:
             continue
         cursor: str | None = None
         while True:
@@ -464,7 +465,7 @@ async def awaited(runtime: Runtime, *, told: Sequence[str] = ()) -> list[str] | 
         if summary.awaiting is None or summary.run_id == runtime.run_id:
             continue
         record = await runs.get(summary.run_id, tenant=tenant)
-        if record is not None and record.user_id == runtime.user and not record.parent_run_id:
+        if record is not None and turn_user(record) == runtime.user and not record.parent_run_id:
             asked.append(_awaited(summary.awaiting, snapshots.zone(runtime)))
     if not asked:
         waits.discard(runtime.conversation)  # answered or ended: nothing to list next turn

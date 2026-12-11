@@ -5,6 +5,14 @@ tested with are in [docs/versioning.md](docs/versioning.md).
 
 ## 0.7.0 — any provider: one route strategy, an auth strategy, a model's profile (unreleased)
 
+### Fixed: a schedule's fired turn counts as its owner's in the chat it fires into
+
+A fired run has no `user_id`, only `on_behalf_of`. Two reads of the chat's earlier turns
+matched on `user_id` and so left fired turns out: a question a fired turn still waits on was
+not named to the user's next message, and "allow for this conversation" answered on a fired
+turn's question did not cover the chat's later turns. Both now take a fire as its schedule
+owner's turn, as the session replay does.
+
 ### Fixed: Kimi Code's own `Read` opens in a later turn the path an earlier turn was told
 
 A kept result's file in `.results/` goes as its run ends, and a later turn's read writes it

@@ -733,6 +733,65 @@ async def test_a_schedule_allows_the_writes_its_task_names_when_it_is_confirmed(
         assert done == (["pay 1"] if allow else [])
 
 
+class Desk(Chat):
+    """:class:`Chat`, which also pays in chat (``pay``) and keeps what each turn is told."""
+
+    def __init__(self, *calls: tuple[str, int]) -> None:
+        super().__init__(*calls)
+        self.contexts: list[str] = []
+
+    async def __call__(self, input: str, agent: Runtime) -> Any:
+        if input == "pay":
+            return text_of(await agent.tools.call("pay", amount=2))
+        if input == "look":
+            self.contexts.append(str(agent.context))
+            return "ok"
+        return await super().__call__(input, agent)
+
+
+async def _fired_and_waiting(h: Harness, desk: Desk) -> tuple[Any, Any]:
+    """The chat's schedule, its writes asked at each run, fired: the run waits on ``pay``."""
+    agent = arm(h.wrap(desk, id="desk"), [pay])
+    asked = await agent.run("pay my rent monthly", user="ada", thread=THREAD)
+    assert asked.interrupt is not None, asked
+    await agent.resume(asked.interrupt.interrupt_id, "answer", answer=EACH_RUN, reviewer="ada")
+    run = await fired(h, agent)
+    assert run.status is RunStatus.PAUSED and run.thread_id == THREAD, run
+    assert (run.user_id, run.on_behalf_of) == (None, "ada")  # a fire has no user of its own
+    return agent, run
+
+
+async def test_a_fired_turn_waiting_in_the_chat_is_told_to_its_users_next_message() -> None:
+    """A schedule's fire is a turn of its owner's chat (``identity.turn_user``): its record has
+    no ``user_id``, only ``on_behalf_of``. Matched on ``user_id``, its wait was left off the
+    line that tells the user's next message what the chat waits on."""
+    async with Harness(config=Settings()) as h:
+        desk = Desk(("pay", 1))
+        agent, run = await _fired_and_waiting(h, desk)
+        await agent.run("look", user="ada", thread=THREAD)
+        assert WAITS in desk.contexts[-1] and run.awaiting.question in desk.contexts[-1]
+        await agent.run("look", user="bob", thread=THREAD)  # another user's chat of that name
+        assert WAITS not in desk.contexts[-1]
+
+
+async def test_allow_for_this_conversation_given_on_a_fired_turn_covers_the_chats_later_turns() -> (
+    None
+):
+    """The user answers a fired turn's question "allow for this conversation": the chat's
+    later turns do not ask again. Its answer was looked up on runs matched on ``user_id``,
+    which a schedule's fire has none of."""
+    async with Harness(config=Settings()) as h:
+        agent, run = await _fired_and_waiting(h, Desk(("pay", 1)))
+        await agent.resume(run.awaiting.interrupt_id, "approve", reviewer="ada", remember="run")
+        assert await h.worker([agent]).run_once() is True  # a fire resumes on a worker
+        resumed = await h.runs.get(run.run_id)
+        assert resumed.status is RunStatus.SUCCESS and done == ["pay 1"], resumed
+        later = await agent.run("pay", user="ada", thread=THREAD)
+        assert later.status is RunStatus.SUCCESS and done == ["pay 1", "pay 2"], later
+        bob = await agent.run("pay", user="bob", thread=THREAD)
+        assert bob.status is RunStatus.PAUSED, bob  # another user's chat: asked
+
+
 async def test_an_unattended_run_skips_a_write_nobody_approved_and_says_so() -> None:
     """Item 9: by default a fired run never waits for nobody: a write its schedule allowed
     runs, one nobody approved is not run, and the run goes on, its reply told why; an
