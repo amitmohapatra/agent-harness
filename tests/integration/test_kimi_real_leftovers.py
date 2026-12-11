@@ -84,8 +84,9 @@ async def test_kimis_turn_after_an_interrupted_one_is_judged_by_its_session_ids(
     interrupts it cancels the run (``mode="interrupt"``) and is answered. Pinned as observed on
     Kimi 2.8.1, by the session id each turn's ACP session was opened with (``ACPSession.opened``)
     and the session folders in Kimi's home: the answer's turn resumes the cancelled turn's
-    session (one id, one folder), its request told the first message and its cancel — where
-    the scripted ACP agent (``tests/unit/test_native_layers.py``) starts a new session."""
+    session (one id, one folder), its request told the first message and its cancel. (The
+    research note N7 says the scripted ACP agent starts a new session; its pin in
+    ``tests/unit/test_native_layers.py`` asserts the prompt only, not which session.)"""
     opened: list[tuple[str, bool]] = []  # each turn's session id, and whether it was kept
     real = ACPSession.opened
 
