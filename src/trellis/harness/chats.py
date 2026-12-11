@@ -284,11 +284,13 @@ def stale(runtime: Runtime, found: Facts) -> list[str]:
 def _held(runtime: Runtime, turns: Sequence[conversation.Turn]) -> Callable[[str], bool]:
     """Whether the run is sent an earlier turn's tool results already, by run — what the run
     can tell cheaply: every turn where its framework keeps the conversation itself
-    (``Agent.keeps_turns``: a session it continues, a checkpointer); else a turn whose replay
-    (``Runtime.history``) holds a tool result after that turn's question (``ReAct`` with a
-    known window, the turns this process kept whole). Not said twice."""
-    if runtime.agent.keeps_turns(runtime):
-        return lambda _: True
+    (``Agent.keeps_turns``: a session it continues, a checkpointer) — those its thread holds,
+    where it says whose (``Runtime.framework_held``: not the turns before a restart); else a
+    turn whose replay (``Runtime.history``) holds a tool result after that turn's question
+    (``ReAct`` with a known window, the turns this process kept whole). Not said twice."""
+    if runtime.agent.keeps_turns(runtime):  # the turns its own thread holds, where it says
+        found = runtime.framework_held
+        return (lambda _: True) if found is None else found.__contains__
     asked = {conversation.question_id(runtime.conversation, t.run_id): t.run_id for t in turns}
     whole: set[str] = set()
     at: str | None = None

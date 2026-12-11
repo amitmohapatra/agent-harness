@@ -5,6 +5,16 @@ tested with are in [docs/versioning.md](docs/versioning.md).
 
 ## 0.7.0 — any provider: one route strategy, an auth strategy, a model's profile (unreleased)
 
+### Fixed: after a restart, a graph's checkpointer kept in RAM is given the chat's earlier turns
+
+With memory off, LangChain's, Deep Agents' and a hand-built graph's turn in a new process (its
+`InMemorySaver` empty) was given only each earlier turn's question and time, under "your history
+above holds their steps", which it did not. Where the checkpointer holds none of the thread the
+run store's turns are now replayed, each one's question and answer, as `ReAct`'s are; the list
+says a turn's steps unless the checkpointer holds that turn (the turns before the restart are
+not). A checkpointer that holds the thread (a persistent one) is sent what it was before, as
+are Claude's, Kimi's and OpenAI's sessions.
+
 ### Fixed: a run offered `list_runs` is no longer told the user's other chats cannot be read
 
 With memory off (or memory that cannot be searched), a conversation's first message was told

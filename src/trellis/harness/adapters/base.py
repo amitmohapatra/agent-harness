@@ -224,8 +224,8 @@ class Keeps:
     def own_tools(self, target: Any, sources: Sequence[Any]) -> bool:
         return True  # Claude's built-in tools, an ACP agent's own: the safe answer
 
-    async def held_runs(self, target: Any, runtime: Any) -> frozenset[str]:
-        return frozenset()
+    async def held_runs(self, target: Any, runtime: Any) -> frozenset[str] | None:
+        return None  # it does not say whose turns its thread store holds
 
     def code(self, target: Any, options: Mapping[str, Any]) -> Code:
         return "own"  # Claude Code's shell, an ACP agent's (Kimi Code's): theirs, as they are
@@ -378,11 +378,12 @@ class Adapter(Protocol):
 
     def check_options(self, options: Mapping[str, Any]) -> None: ...
 
-    async def held_runs(self, target: Any, runtime: Any) -> frozenset[str]:
+    async def held_runs(self, target: Any, runtime: Any) -> frozenset[str] | None:
         """The runs whose turns the framework's thread store, kept in this process's RAM, holds
-        of ``runtime``'s thread (none: it keeps none, or does not say whose they are): memory's
-        rendered window is left out where they are every turn the run store lists
-        (``Agent.replays_itself``)."""
+        of ``runtime``'s thread (none: it keeps none; ``None``: it does not say whose they
+        are): memory's rendered window is left out where they are every turn the run store
+        lists (``Agent.replays_itself``); with memory off, a store that holds none of a thread
+        whose turns the run store lists (a new process's) is given them (``Agent.recalled``)."""
         ...
 
     async def native(self, target: Any) -> list[ToolSpec]: ...

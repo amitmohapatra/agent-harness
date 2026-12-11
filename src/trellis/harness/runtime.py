@@ -184,6 +184,10 @@ class Runtime:
     #: the run continues the session its framework kept for the conversation's last turn
     #: (``Agent.sessions``: a Claude Agent SDK or ACP session), which holds the history
     continued: bool = False
+    #: the runs whose turns the framework's own thread holds (``Adapter.held_runs``), read
+    #: once by ``Agent.recalled`` where it keeps the turns itself; ``None``: not read, or it
+    #: cannot say (every turn is then taken as held)
+    framework_held: frozenset[str] | None = None
     #: what the conversation's earlier turns still wait on a person for, as the run's note
     #: lists it (``conversation.awaited``, ``Agent.waiting_noted``); ``None``: not listed
     awaited: list[str] | None = None
