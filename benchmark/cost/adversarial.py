@@ -1274,7 +1274,7 @@ def cases() -> tuple[Any, ...]:
                      ((("event_log", {"day": "2026-09-14"}),),
                       (("query_result", {"file_path": "{saved}", "sql": "SELECT line FROM result WHERE line LIKE '%ERROR%'"}),)),
                      record({"order": FAILED_ORDER, "reason": ("card expired", "payment declined")}),
-                     sent=(Probe("has", r"/large_tool_results/", "the model is told where the whole log is", role="tool"),
+                     sent=(Probe("has", r"/large_tool_results/|/\.results/", "the model is told where the whole log is", role="tool"),
                            Probe("has", FAILED_ORDER, "the failure is found in the whole log", role="tool"),
                            Probe("fits", why="every request fits the window", limit=32_000))),
             ),

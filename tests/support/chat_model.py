@@ -123,9 +123,11 @@ class ScriptedChatModel(BaseChatModel):
 
 
 #: A string argument holding this is given the path of the last saved large result the model
-#: was told of (the tool message names it), so a scripted call can read it back.
+#: was told of (the tool message names it), so a scripted call can read it back: the kept
+#: result's own name, or its file in a CLI's own folder (``tools.query.told_path``:
+#: ``<cwd>/.results/<id>``, what Kimi's and Claude's runs are told).
 SAVED: Final = "{saved}"
-_SAVED_PATH: Final = re.compile(r"/large_tool_results/[^\s'\"`),;]+")
+_SAVED_PATH: Final = re.compile(r"(?:/large_tool_results/|/[^\s'\"`]*?/\.results/)[^\s'\"`),;]+")
 
 
 def own_words(content: Any) -> str:

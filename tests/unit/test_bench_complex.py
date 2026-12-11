@@ -2443,6 +2443,22 @@ def test_the_keyed_model_answers_by_the_message_it_answers() -> None:
     assert path == "/large_tool_results/abc"
 
 
+def test_a_saved_results_path_a_cli_is_told_fills_the_scripted_call() -> None:
+    """A CLI's run (Kimi's, Claude's) is told the kept result's file in its own folder
+    (``tools.query.told_path``: ``<cwd>/.results/<id>``), not ``/large_tool_results/<id>``:
+    the scripted gold's ``{saved}`` takes the path the run is told."""
+    from langchain_core.messages import HumanMessage, ToolMessage
+
+    from tests.support.chat_model import KeyedChatModel
+
+    told = "The result was saved in the filesystem at this path: /tmp/kr/cwd/.results/c0903b."
+    keyed = KeyedChatModel(turns=[], script=[("q", [("t", {"p": "{saved}"}), "a"])])
+    said = [HumanMessage("q"), ToolMessage(told, tool_call_id="c1")]
+    assert (
+        keyed.invoke(said, tools=["t"]).tool_calls[0]["args"]["p"] == "/tmp/kr/cwd/.results/c0903b"
+    )
+
+
 @pytest.mark.parametrize("adapter", ["langgraph", "react", "deepagents"])
 async def test_the_adversarial_cases_fail_only_where_a_known_finding_says(
     tmp_path: Path, offline: None, adapter: str
