@@ -435,9 +435,9 @@ def let_go(journal: Any, run_id: str) -> None:
     """Remove the kept results' files the run made in its agent's folder (:func:`on_disk`), and
     its conversation's kept files' copies (:func:`files_on_disk`), as it ends, however it ends:
     each is a copy of what a store keeps, which a later run writes again. Nothing else in that
-    folder is touched: another run's file, the folder itself (an empty ``.results/`` or
-    ``.files/`` stays; a ``.files/<run>/`` emptied goes). One not removed is said in the log,
-    never raised."""
+    folder is touched: another run's file, the folder itself (an empty ``.results/`` stays; a
+    ``.files/<run>/`` emptied goes, and ``.files/`` then too, the harness's alone: a folder of
+    the developer's is left as it was). One not removed is said in the log, never raised."""
     if journal is None or not journal.results_made:
         return
     for name in journal.results_made:
@@ -447,6 +447,7 @@ def let_go(journal: Any, run_id: str) -> None:
             if made.parent.parent.name == FILES_FOLDER:  # its run's folder there, if empty
                 with contextlib.suppress(OSError):
                     made.parent.rmdir()
+                    made.parent.parent.rmdir()  # and .files, if no other run's is there
         except OSError as exc:
             log.warning("run %s: a kept result's file was not removed: %s", run_id, exc)
     journal.results_made.clear()

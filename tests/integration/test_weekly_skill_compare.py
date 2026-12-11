@@ -347,6 +347,43 @@ async def test_a_graph_built_by_hand_is_told_of_the_readers_it_binds(
     assert "read_file(file_path=...)" in told and "query_result(file_path=..." in told, told
 
 
+CLIS: Final = [n for n in PARAMS if getattr(n, "values", (n,))[0] in ("claude_agent_sdk", "kimi")]
+
+
+@pytest.mark.parametrize("name", CLIS)
+async def test_a_cli_run_given_the_file_leaves_no_files_folder_in_its_folder(
+    tmp_path: Path, notes: dict[str, str | None], name: str
+) -> None:
+    """A CLI's run finds week 1's file as a copy at ``<its folder>/.files/<run>/<name>``
+    (``stored.PLACED``); as the run ends the copies go and the ``.files`` folder with them: the
+    folder it works in (the developer's own, not this process's) is left as it was."""
+    seen: list[Any] = []
+    plan: list[Call] = [("schedule_task", WEEKLY)]
+    async with Harness(config=settings(tmp_path)) as h:
+        built = tools_for(tmp_path)
+        skills = weekly_skill(tmp_path)
+        target, tools = await ARMS[name](h, built, tmp_path, plan, seen=seen, skills=skills)
+        if isinstance(target, ClaudeAgentOptions):  # Kimi's works in its own folder already
+            target.cwd = tmp_path / "claude-work"
+            target.cwd.mkdir()
+        agent = wrapped(h, target, tools)
+        folder = agent.adapter.workdir(target, {})
+        assert folder is not None and folder.is_relative_to(tmp_path), folder
+        sid = await scheduled(h, agent)
+        replan(target, seen, plan, [("fetch_figures", {}), saved(WEEK1)])
+        first = await fire(h, agent, sid)
+        assert not (folder / query.FILES_FOLDER).exists()  # nothing to place: none made
+        copy = f"cp {folder}/{query.FILES_FOLDER}/{first.run_id}/{SAVED} outputs/last.csv"
+        replan(target, seen, plan, [("fetch_figures", {}), ("sandbox_exec", {"command": copy})])
+        second = await fire(h, agent, sid)
+        assert second.status is RunStatus.SUCCESS, second.error
+        assert stored.PLACED.format(where=f"{folder}/{query.FILES_FOLDER}") in str(
+            notes[second.run_id]
+        )
+        assert await h.files.read(kept_at(second), "last.csv") == WEEK1.encode()  # it was there
+    assert not (folder / query.FILES_FOLDER).exists(), list((folder / query.FILES_FOLDER).iterdir())
+
+
 # ------------------------------------------------------------------ the edges, on ReAct
 def saved(figures: str) -> Call:
     return ("save_figures", {"name": SAVED, "text": figures})
