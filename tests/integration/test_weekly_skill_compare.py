@@ -292,7 +292,8 @@ async def test_the_second_weekly_run_compares_with_the_first_runs_file(
         # of week 1's file, and its path guessed reads nothing
         guess: list[Call] = [("sandbox_exec", {"command": "cp /files/*/*.csv outputs/"})]
         if name != "graph":
-            guess.append(("query_result", {"file_path": path_of(first), "sql": "SELECT 1"}))
+            rows = {"file_path": path_of(first), "sql": "SELECT * FROM result"}
+            guess.append(("query_result", rows))
         for user, thread, note in (("bob", THREAD, None), ("ada", "other", stored.ELSEWHERE)):
             replan(target, seen, plan, guess, chat=False)
             other = await agent.run("compare with last week", user=user, thread=thread)
@@ -300,7 +301,9 @@ async def test_the_second_weekly_run_compares_with_the_first_runs_file(
             assert notes[other.run_id] == note, notes[other.run_id]
             assert await h.files.files(kept_at(other, user, thread)) == []
             assert "north,120" not in str(other.answer), other.answer
-            if name != "graph" and note is not None:  # told of files, it is offered the reader
+            # OpenAI Agents is offered the readers only with something to read (results.kept)
+            offered = name != "graph" and not (name == "openai_agents" and note is None)
+            if offered:
                 missing = stored.MISSING.format(path=path_of(first))
                 assert missing in str(other.answer), other.answer
 
@@ -380,7 +383,7 @@ async def test_a_deleted_earlier_file_is_said_gone_not_read(
     assert f"- {path_of(first)}: deleted, no longer kept (" in told, told
     gone = f"Error: {path_of(first)} was deleted: it is no longer kept."
     assert gone in str(second.output), second.output
-    assert str(total(WEEK1)) not in str(second.output), second.output
+    assert "last_week" not in str(second.output) and "north,120" not in str(second.output)
 
 
 async def test_the_second_weekly_run_after_a_restart_still_compares(
