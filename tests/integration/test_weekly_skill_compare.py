@@ -277,6 +277,9 @@ async def test_the_second_weekly_run_compares_with_the_first_runs_file(
         assert second.status is RunStatus.SUCCESS, second.error
         told = str(notes[second.run_id])
         assert f"- {path_of(first)} (" in told and "by save_figures" in told, told
+        # it names only the readers the run is offered: a graph built by hand binds neither
+        readers = name != "graph"
+        assert ("read_file(" in told, "query_result(" in told) == (readers, readers), told
         assert stored.PLACED.format(where=where) in told, told
         # its shell read week 1's file where it was told it is
         assert await h.files.read(kept_at(second), "last.csv") == WEEK1.encode()
@@ -294,7 +297,9 @@ async def test_the_second_weekly_run_compares_with_the_first_runs_file(
         if name != "graph":
             rows = {"file_path": path_of(first), "sql": "SELECT * FROM result"}
             guess.append(("query_result", rows))
-        for user, thread, note in (("bob", THREAD, None), ("ada", "other", stored.ELSEWHERE)):
+        # another chat's files are listed by read_file alone: none told where none is bound
+        elsewhere = stored.ELSEWHERE if readers else None
+        for user, thread, note in (("bob", THREAD, None), ("ada", "other", elsewhere)):
             replan(target, seen, plan, guess, chat=False)
             other = await agent.run("compare with last week", user=user, thread=thread)
             assert other.status is RunStatus.SUCCESS, other.error
@@ -306,6 +311,40 @@ async def test_the_second_weekly_run_compares_with_the_first_runs_file(
             if offered:
                 missing = stored.MISSING.format(path=path_of(first))
                 assert missing in str(other.answer), other.answer
+
+
+async def test_a_graph_built_by_hand_is_told_of_the_readers_it_binds(
+    tmp_path: Path, notes: dict[str, str | None]
+) -> None:
+    """The files note names the readers a run is offered, from its tools: a graph built by
+    hand binding the harness's tools (``h.harness_tools()``: ``read_file``, ``query_result``)
+    is told of both, as a run the harness offers them is."""
+    from langchain_core.messages import SystemMessage
+    from langgraph.graph import START, MessagesState, StateGraph
+    from langgraph.prebuilt import ToolNode, tools_condition
+
+    async with Harness(config=settings(tmp_path)) as h:
+        chat = await Chat.set(h, tmp_path)
+        first = await chat.week(WEEK1, saved(WEEK1))
+        model = PlannedChatModel(plan=[])
+        built = await h.harness_tools()
+        bound = model.bind_tools(built)
+
+        async def think(state: MessagesState) -> dict[str, Any]:
+            return {"messages": [await bound.ainvoke([SystemMessage(SYSTEM), *state["messages"]])]}
+
+        graph = StateGraph(MessagesState)
+        graph.add_node("model", think)
+        graph.add_node("tools", ToolNode(built))
+        graph.add_edge(START, "model")
+        graph.add_conditional_edges("model", tools_condition)
+        graph.add_edge("tools", "model")
+        agent = h.wrap(graph.compile(), id="reader", without={"memory"})
+        asked = await agent.run("what did last week's file say?", user="ada", thread=THREAD)
+    assert asked.status is RunStatus.SUCCESS, asked.error
+    told = str(notes[asked.run_id])
+    assert f"- {path_of(first)} (" in told, told
+    assert "read_file(file_path=...)" in told and "query_result(file_path=..." in told, told
 
 
 # ------------------------------------------------------------------ the edges, on ReAct

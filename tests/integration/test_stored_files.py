@@ -212,7 +212,8 @@ class Run:
         self.started_at: datetime | None = None
         self.replay = SimpleNamespace(journal=Journal())
         self.agent = SimpleNamespace(
-            harness=SimpleNamespace(files=store), adapter=SimpleNamespace(name="langgraph")
+            harness=SimpleNamespace(files=store),
+            adapter=SimpleNamespace(name="langgraph", fixed_tools=False),
         )
         self.events = SimpleNamespace(warning=lambda *a: None)
         self.toolbox: dict[str, Any] = {}
