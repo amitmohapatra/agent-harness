@@ -447,18 +447,31 @@ async def details(runtime: Runtime, record: RunRecord) -> dict[str, Any]:
     if steps:
         said["steps_taken"] = steps
     spent = finished[-1].data.get("spent") if finished else None
-    if (
-        not entries
-        and record.checkpoint  # kept past its end: read once
-        and (kept := await trail.read(runtime.agent.harness.runs.artifacts, record))
-    ):
-        # no log here (no agent-runs): what the run kept of itself as it ended (``trail.py``)
-        said["steps_taken"] = [f"{s['tool']}: {s['status']}" for s in kept["steps"][:STEPS_SAID]]
-        spent = kept["spent"]
+    said, spent = await _kept_of_itself(runtime, record, entries, said, spent)
     if isinstance(spent, Mapping):
         said["spent"] = {"tokens": int(spent.get("tokens") or 0),
                          "cost_usd": round(float(spent.get("cost") or 0.0), 6)}  # fmt: skip
     return said
+
+
+async def _kept_of_itself(
+    runtime: Runtime,
+    record: RunRecord,
+    entries: Sequence[Any],
+    said: dict[str, Any],
+    spent: Any,
+) -> tuple[dict[str, Any], Any]:
+    """``said`` and ``spent``, where the store keeps no log of the run (``entries``: none; no
+    agent-runs), with what the ended run kept of itself (``trail.read``: read once, from the
+    checkpoint kept past its end) — its steps, where it took any, and what it spent — else as
+    they are."""
+    if entries or not record.checkpoint:  # a log, or nothing kept past its end
+        return said, spent
+    kept = await trail.read(runtime.agent.harness.runs.artifacts, record)
+    if kept is None:
+        return said, spent
+    steps = [f"{s['tool']}: {s['status']}" for s in kept["steps"][:STEPS_SAID]]
+    return (said | {"steps_taken": steps} if steps else said), kept["spent"]
 
 
 async def _logged(runtime: Runtime, record: RunRecord) -> Sequence[Any]:

@@ -448,7 +448,7 @@ class Journal(BaseModel):
     #: cached tokens, cost, model calls, tool calls — a resume goes on from it
     spent: dict[str, float] = Field(default_factory=dict)
     #: the decisions on the run's calls, as each ``decision`` event said it (what decided, and
-    #: who), across its attempts (``trail.decided``)
+    #: who), across its attempts (``events.kept_decision``)
     decisions: list[dict[str, Any]] = Field(default_factory=list)
     #: past the run's end, the artifact holding what it did (``trail.py``)
     trail: ArtifactRef | None = None

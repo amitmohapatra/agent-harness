@@ -6,8 +6,8 @@ what stopped it. Written once as the run ends, as one artifact of the run in the
 (``Journal.trail``), every value passed through the redactor first.
 
 Bounded: each value is the redactor's (:data:`~trellis.harness.redaction.MAX_VALUE_CHARS`),
-and the whole record at most :data:`~trellis.harness.tools.results.MAX_CHARS` — the size past
-which a tool's result is kept aside — its earliest steps first, the rest counted
+and the whole record at most :data:`MAX_CHARS` — the size past which a tool's result is kept
+aside (``tools.results.MAX_CHARS``) — its earliest steps first, the rest counted
 (``steps_dropped``). A record the store does not take is said in the log; the run is never
 failed for it."""
 
@@ -18,28 +18,19 @@ import logging
 from collections.abc import Mapping
 from typing import TYPE_CHECKING, Any, Final
 
+from trellis.harness.journal import Journal
 from trellis.harness.redaction import DEFAULT as REDACTOR
 
 if TYPE_CHECKING:
     from trellis.contracts import ArtifactRef, RunRecord
-    from trellis.harness.journal import Journal
     from trellis.harness.runs import RunArtifacts
 
 log = logging.getLogger("trellis.harness")
 
 #: What the record is stored as.
 MEDIA_TYPE: Final = "application/json"
-#: The most decisions a run's journal holds (each a short event's fields).
-DECISIONS: Final = 500
-
-
-def decided(decisions: list[dict[str, Any]], data: Mapping[str, Any]) -> None:
-    """A ``decision`` event's fields, kept in the run's journal (``Journal.decisions``): one
-    the attempt says again (a replayed call) is kept once, and no more than
-    :data:`DECISIONS`."""
-    entry = dict(data)
-    if len(decisions) < DECISIONS and entry not in decisions:
-        decisions.append(entry)
+#: The most characters the record holds: a large tool result's (``tools.results.MAX_CHARS``).
+MAX_CHARS: Final = 80_000
 
 
 def masked(value: Any) -> Any:
@@ -49,8 +40,6 @@ def masked(value: Any) -> Any:
 
 def record_of(journal: Journal, stopped: Mapping[str, Any], spent: Mapping[str, float]) -> bytes:
     """The record of the run ``journal`` holds, ended as ``stopped`` says, as stored."""
-    from trellis.harness.tools.results import MAX_CHARS  # noqa: PLC0415 - it imports events
-
     said: dict[str, Any] = {
         "stopped": masked(dict(stopped)),
         "spent": dict(spent),
@@ -103,8 +92,6 @@ async def kept(
 
 async def read(artifacts: RunArtifacts, record: RunRecord) -> dict[str, Any] | None:
     """What an ended run did, as it kept it; ``None`` when it kept none, or it is gone."""
-    from trellis.harness.journal import Journal  # noqa: PLC0415 - it imports the runs store
-
     if not record.final or not record.checkpoint:
         return None
     try:

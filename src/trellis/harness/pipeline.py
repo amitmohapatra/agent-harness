@@ -382,7 +382,7 @@ async def _left_the_line(
     assert found is not None
     if reason is not None and stopping.ended_elsewhere(found) is None:
         if await _settle_cancelled(agent, identity, events, None, spent={}, reason=reason):
-            await asyncio.to_thread(query.let_go, journal, record.run_id)
+            await _let_go(journal, record.run_id)
             await sandbox.ended(agent, journal.sandbox if journal else None, record.run_id)
         return Result(run_id=record.run_id, status=RunStatus.CANCELLED)
     outcome = RunOutcome.from_status(found.status)
@@ -1241,7 +1241,7 @@ async def _cancelled(
             agent, runtime, journal, RunStatus.CANCELLED, ended=ended, cut_off=True
         )
         if ended:
-            await asyncio.to_thread(query.let_go, journal, identity.run_id)
+            await _let_go(journal, identity.run_id)
             await sandbox.ended(agent, journal.sandbox, identity.run_id, runtime.added)
         raise exc
     return stopped
@@ -1470,7 +1470,7 @@ async def _concluded(
         await _ended_with_children(
             agent, runtime, journal, result.status, ended=ended, error=result.error
         )
-        await asyncio.to_thread(query.let_go, journal, runtime.run_id)
+        await _let_go(journal, runtime.run_id)
         await sandbox.ended(agent, journal.sandbox, runtime.run_id, runtime.added)
     return result
 
@@ -2215,6 +2215,13 @@ def _with_facts(
     run["approvals"] = "; ".join(approvals) or "none"
     out[-1] = dataclasses.replace(out[-1], facts=run)
     return out
+
+
+async def _let_go(journal: Journal | None, run_id: str) -> None:
+    """The files the run made in its agent's folder removed as it ends (``query.let_go``), off
+    the loop — no thread at all for a run that made none (most)."""
+    if journal is not None and journal.results_made:
+        await asyncio.to_thread(query.let_go, journal, run_id)
 
 
 async def _settle_cancelled(

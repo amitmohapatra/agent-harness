@@ -430,7 +430,12 @@ async def test_a_last_run_that_succeeded_says_what_it_found_as_list_runs_says_a_
         assert (await fire(h, agent, only(h).schedule_id)).status is RunStatus.SUCCESS
         listed = await said(agent, chat, "ada", ("list_schedules", {}))
     [schedule] = json.loads(listed)
-    assert schedule["last_run_details"] == {"answer": "Sales were £1,234 last week."}, schedule
+    # and what it spent, from what the run kept of itself (no event log here: ``trail.py``)
+    spent = {"tokens": 0, "cost_usd": 0.0}
+    assert schedule["last_run_details"] == {
+        "answer": "Sales were £1,234 last week.",
+        "spent": spent,
+    }, schedule
 
 
 async def test_the_chats_schedules_and_its_sub_agents_are_listed_newest_made_first() -> None:
