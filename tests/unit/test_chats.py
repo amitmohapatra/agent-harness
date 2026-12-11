@@ -96,9 +96,8 @@ async def test_memory_on_a_later_message_in_another_process_is_told_nothing_more
 async def test_a_long_conversation_says_its_latest_turns_and_what_was_not_recorded(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """The turns said whole are those the replay holds (``conversation.ended``): with older ones
-    past the conversation's budget, its latest — as many as fit it, not a count; the older ones
-    by their question alone."""
+    """The turns said are those the replay holds (``conversation.ended``): with older ones past
+    the conversation's budget, its latest — as many as fit it, not a count."""
     runs = LocalRuns()
     seen: list[str | None] = []
     async with Harness(config=Settings(), runs=runs) as h:
@@ -116,45 +115,10 @@ async def test_a_long_conversation_says_its_latest_turns_and_what_was_not_record
         await h.wrap(_reader(seen), id="long").run("and now?", user="ada", thread="a")
     said = seen[-1]
     assert said is not None
-    assert chats.TURNS.format(which="earlier") in said  # every question is listed
+    assert chats.TURNS.format(which="latest") in said
     assert said.count(chats.UNRECORDED) == 7  # "and before?" and the newest six questions
-    assert '"question 6 ' in said.split(chats.UNRECORDED)[0].rsplit("\n", 1)[1]  # with steps
-    assert '"question 0 ' in said and '"question 5 ' in said  # by their question alone
-    assert chats.NOT_REPLAYED.format(count=6, total=13) in said
+    assert "question 6 " in said and "question 5 " not in said
     assert "…" in said  # a long question is said in part
-
-
-async def test_every_turns_question_is_listed_and_how_many_are_not_replayed_whole(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    """Past the replay's budget, the older turns' questions are still listed (each with when it
-    was asked, numbered by its place in the thread: "what was my first question?"), and the list
-    says how many of the turns the model is not given in full; past :data:`chats.QUESTIONS`
-    of them, the first and the latest, and how many are left out."""
-    runs = LocalRuns()
-    seen: list[str | None] = []
-    async with Harness(config=Settings(), runs=runs) as h:
-        agent = h.wrap(_reader(seen), id="every")
-        for n in range(12):
-            await agent.run(f"question {n} " + "x" * 40, user="ada", thread="a")
-    turn = [Said(Speaker.USER, "question 10 " + "x" * 40), Said(Speaker.ASSISTANT, "ok")]
-    monkeypatch.setattr(conversation, "EARLIER_TOKENS", 4 * conversation._tokens(turn))
-    async with Harness(config=Settings(), runs=runs) as h:
-        await h.wrap(_reader(seen), id="every").run("my first question?", user="ada", thread="a")
-    said = seen[-1]
-    assert said is not None and chats.TURNS.format(which="earlier") in said
-    assert all(f'"question {n} ' in said for n in range(12))
-    assert '"question 0 ' in said.split("\n1. ")[1].split("\n")[0]  # the first, as 1.
-    assert chats.NOT_REPLAYED.format(count=8, total=12) in said  # the replay holds 4
-    monkeypatch.setattr(chats, "QUESTIONS", 3)
-    async with Harness(config=Settings(), runs=runs) as h:
-        await h.wrap(_reader(seen), id="every").run("my first question?", user="ada", thread="a")
-    said = seen[-1]
-    assert said is not None and chats.TURNS.format(which="latest") in said
-    # (13 turns now: the replay holds the newest 4; of the 9 before, the first and latest 2)
-    assert '"question 0 ' in said and '"question 7 ' in said and '"question 6 ' not in said
-    assert chats.OMITTED.format(count=6) in said and "\n8. " in said  # numbered by place
-    assert chats.NOT_REPLAYED.format(count=9, total=13) in said
 
 
 def _runtime(**given: Any) -> Any:
@@ -427,9 +391,8 @@ def test_a_list_past_its_budget_with_every_step_left_out_leaves_out_its_oldest_t
 async def test_a_failed_turn_older_than_the_oldest_replayed_one_is_not_said(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """A failed turn is said with its steps only when it is not older than the oldest turn the
-    replay holds: one before them is listed by its question alone, as the older answered ones
-    are."""
+    """A failed turn is said only when it is not older than the oldest turn the replay holds:
+    one before them is past the list, as the older answered ones are (its *latest* turns)."""
     seen: list[str | None] = []
 
     async def answer(input: Any, agent: Runtime) -> str:
@@ -447,9 +410,8 @@ async def test_a_failed_turn_older_than_the_oldest_replayed_one_is_not_said(
             await agent.run(f"question {n} " + "x" * 200, user="ada", thread="a")
         await agent.run("and now?", user="ada", thread="a")
     said = seen[-1]
-    assert said is not None and chats.TURNS.format(which="earlier") in said
-    assert "\n1. " in said and '"fail" —' in said.split("\n2. ")[0]  # its question, how it ended
-    assert '"fail": ' not in said and "question 4 " in said and "question 0 " in said
+    assert said is not None and chats.TURNS.format(which="latest") in said
+    assert '"fail"' not in said and "question 4 " in said and "question 0 " not in said
 
 
 @pytest.mark.parametrize(

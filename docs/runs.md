@@ -406,12 +406,7 @@ Every run of a conversation, on every adapter, memory on or off, is told under
   restart) is given the run store's turns, each one's question and answer, as a graph without
   one is, and the turns it does not hold are listed with their steps. After a
   framework summarizes a long chat away, its turns' steps are no longer in its history; the
-  run store keeps them (`list_runs`). Every earlier turn's question is listed, whatever the
-  window: the turns older than those the list has room for, by their question and time alone —
-  at most `chats.QUESTIONS` (20) of them, the first and the latest, with how many are left out
-  between — and the list ends saying how many of the conversation's turns are not in the
-  run's history in full (replayed or held by the framework), for which it is what the run
-  has. Every step is said, within the
+  run store keeps them (`list_runs`). Every step is said, within the
   list's budget and never cut by a count: past the budget the oldest turns' steps are
   shortened first, each saying how many it left out. A step a person approved or rejected
   says so (the run store's answered approvals, no person named); a turn that was cancelled,

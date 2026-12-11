@@ -13,14 +13,6 @@ takes at most 600 seconds (`tools.base.FUNCTION_TIMEOUT_SECONDS`) and a gateway 
 (`REMOTE_TIMEOUT_SECONDS`, as `mcp()`'s already did); past it the call times out as any other
 does and the run goes on. A limit given is kept; `call_timeout=None` is no limit, as before.
 
-### Fixed: a small window no longer loses a long chat's earlier questions
-
-With memory off and a small window (`ReAct` with 6,000 tokens), a later turn was given only
-the few turns its replay held and "its latest turns", so "what was my first question?" had no
-answer. Every earlier turn's question is now listed with its time — past `chats.QUESTIONS`
-(20), the first and the latest, saying how many are left out — and the list says how many
-turns are not in the run's history in full.
-
 ### Fixed: after a restart, a graph's checkpointer kept in RAM is given the chat's earlier turns
 
 With memory off, LangChain's, Deep Agents' and a hand-built graph's turn in a new process (its

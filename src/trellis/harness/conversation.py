@@ -38,7 +38,6 @@ import hashlib
 import itertools
 import json
 import logging
-import sys
 from collections.abc import AsyncIterator, Awaitable, Callable, Mapping, Sequence, Set
 from dataclasses import dataclass, field
 from datetime import datetime
@@ -402,15 +401,6 @@ async def _listed(
         older |= more
     found.sort(key=lambda turn: turn.created_at)
     return found, older
-
-
-async def every_turn(runtime: Runtime, thread: str) -> list[Turn]:
-    """Every turn of the conversation (on ``thread``) that ended (:data:`ENDED`), oldest
-    first, whatever a replay holds — as :func:`ended` reads them (each run read once), at most
-    :data:`EARLIER_PAGES` pages of each ending listed: what the list of earlier turns gives the
-    question of (``chats``)."""
-    found, _ = await _listed(runtime, thread, ENDED, sys.maxsize)
-    return found
 
 
 async def held(runtime: Runtime, runs: Set[str] | None) -> bool:

@@ -91,18 +91,6 @@ TIMES: Final = (
     "Its {which} turns, oldest first, each with when it was asked; your history above holds "
     "their steps."
 )
-#: The most earlier turns listed by their question alone — those the list says no more of
-#: (older than the turns it says the steps of): past it, the first and the latest
-#: (:data:`OMITTED`).
-QUESTIONS: Final = 20
-#: Said where those past :data:`QUESTIONS` are left out, in their place.
-OMITTED: Final = "… {count} earlier turns left out here …"
-#: Said last where some of the conversation's turns are not in the run's history whole (their
-#: question and answer, replayed or held by the framework's own thread).
-NOT_REPLAYED: Final = (
-    "{count} of the {total} earlier turns are not in your history in full: for those, this "
-    "list is what you have."
-)
 NO_CALLS: Final = "no tool calls"
 UNRECORDED: Final = "steps not recorded here"
 #: The most characters of a message, and of one call, said here.
@@ -192,13 +180,6 @@ class Facts:
     latest: bool = False
     #: the run is offered :data:`RUNS_TOOL`: the other conversations are read through it
     listed: bool = False
-    #: the turns older than :attr:`turns`, by their question alone (at most :data:`QUESTIONS`:
-    #: the first and the latest), how many of them are left out, and how many of all the
-    #: conversation's turns the run's history does not hold whole (:data:`NOT_REPLAYED`)
-    asked: tuple[EarlierTurn, ...] = ()
-    omitted: int = 0
-    unreplayed: int = 0
-    total: int = 0
     #: the results the list says, each its tool and when it was fetched (:func:`stale`)
     results: tuple[tuple[str, datetime], ...] = ()
 
@@ -243,24 +224,13 @@ async def facts(runtime: Runtime, early: asyncio.Task[Read] | None = None) -> Fa
             return None
         budget, zone = facts_budget(runtime), snapshots.zone(runtime)
         held = _held(runtime, turns)
-        every = await conversation.every_turn(runtime, thread) if ended.older else list(turns)
-        listed = {t.run_id for t in turns}
-        before = [t for t in every if t.run_id not in listed]
-        older = _asked_only(before)
-        room = budget - sum(_cost(len(every), t, zone) + 1 for t in older[0])
-        read = await _read(runtime, turns, room, zone, held)
-        said = _within(read, room, zone)
-        asked = _asked_only([*before, *turns[: len(turns) - len(said)]])  # past the room too
-        replayed = _replayed(runtime, every, turns, held)
+        read = await _read(runtime, turns, budget, zone, held)
+        said = _within(read, budget, zone)
         return Facts(
             first=False,
             turns=said,
-            latest=bool(asked[1]),
+            latest=ended.older or len(said) < len(turns),
             results=_results(read[len(read) - len(said) :]),
-            asked=asked[0],
-            omitted=asked[1],
-            unreplayed=sum(t.run_id not in replayed for t in every),
-            total=len(every),
         )
     readable, previous = await early if early is not None else await _previous_read(runtime)
     listed = RUNS_TOOL in runtime.toolbox
@@ -292,31 +262,6 @@ async def _read(
             steps = Steps(steps.marked if steps is not None else (), decided=decided)
         found.append(dataclasses.replace(turn, steps=steps, decided=decided, held=whole))
     return found[::-1]
-
-
-def _asked_only(turns: Sequence[conversation.Turn]) -> tuple[tuple[EarlierTurn, ...], int]:
-    """``turns`` (oldest first) by their question alone, at most :data:`QUESTIONS` of them —
-    the first and the latest — and how many are left out between."""
-    kept = list(turns)
-    left = max(0, len(kept) - QUESTIONS)
-    if left:
-        kept = [kept[0], *kept[len(kept) - QUESTIONS + 1 :]]
-    asked = (EarlierTurn(_question(t.input), t.created_at, (), t.status, held=True) for t in kept)
-    return tuple(asked), left
-
-
-def _replayed(
-    runtime: Runtime,
-    every: Sequence[conversation.Turn],
-    turns: Sequence[conversation.Turn],
-    held: Callable[[str], bool],
-) -> set[str]:
-    """Of ``every`` turn, the runs the run's history holds whole — question and answer: those
-    its framework's own thread holds (``Agent.keeps_turns``; all of them where it does not say
-    whose), else those the replay gives (``turns``, but a turn that did not answer)."""
-    if runtime.agent.keeps_turns(runtime) and runtime.history is None:
-        return {t.run_id for t in every if held(t.run_id)}
-    return {t.run_id for t in turns if t.status in conversation.ASKED}
 
 
 def _results(turns: Sequence[EarlierTurn]) -> tuple[tuple[str, datetime], ...]:
@@ -487,16 +432,7 @@ def said(found: Facts, zone: str | None) -> str:
     """``found`` as the run's context says it, under :data:`HEADING`, times in ``zone``."""
     if not found.first:
         lines = _heading(found.turns, found.latest)
-        listed = [*found.asked, *found.turns]
-        # numbered by its place in the conversation: those left out between the first and
-        # the latest counted (:data:`OMITTED`, said in their place)
-        numbers = [n + (found.omitted if n > 1 else 0) for n in range(1, len(listed) + 1)]
-        said_lines = [_line(n, turn, zone) for n, turn in zip(numbers, listed, strict=True)]
-        if found.omitted:
-            said_lines.insert(1, OMITTED.format(count=found.omitted))
-        lines += said_lines
-        if found.unreplayed:
-            lines.append(NOT_REPLAYED.format(count=found.unreplayed, total=found.total))
+        lines += [_line(n, turn, zone) for n, turn in enumerate(found.turns, 1)]
         return "\n".join((HEADING, *lines))
     if not found.readable:
         last = UNREADABLE_LISTED if found.listed else UNREADABLE
