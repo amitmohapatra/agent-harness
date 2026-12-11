@@ -154,3 +154,32 @@ async def test_another_users_file_cannot_be_queried(
     assert (await agent.run("x", user="v", thread="t")).status is RunStatus.SUCCESS
     told = str(model.requests[1]["messages"][-1]["content"])
     assert told == stored.MISSING.format(path=path)
+
+
+async def test_a_table_an_earlier_turn_kept_is_named_as_that_turns_with_its_time(
+    harness: Harness, root: Path, clock: list[datetime]
+) -> None:
+    """A later turn of the chat queries the file beside ``inventory`` without fetching it
+    again: that table is the earlier turn's result (the conversation keeps it), so what the
+    query cites says so, with that turn's run and when it was fetched — never "this run's"."""
+    today.clear()
+    today.update(DAY1)
+    kept_path = f"/large_tool_results/{content_key('result', csv_of(DAY1))}"
+    save = {"file_path": kept_path, "sql": "SELECT * FROM result", "save_as": "csv"}
+    model = ScriptedChat(
+        [("inventory", {}), ("query_result", {**save, "file_name": "stock"}), "ok"]
+    )
+    agent = arm(harness.wrap(ReAct(system_prompt="s", model=model), id="cmp-turns"), [inventory])
+    first = await agent.run("save the stock", user="u", thread="t")
+    assert first.status is RunStatus.SUCCESS, first.error
+    path = f"/files/{first.run_id}/stock.csv"
+    clock[0] = SECOND
+    model.turns.extend([("query_result", {"file_path": path, "sql": DIFF}), "ok"])
+    second = await agent.run("what changed since the file?", user="u", thread="t")
+    assert second.status is RunStatus.SUCCESS, second.error
+    said = str(model.requests[-1]["messages"][-1]["content"])
+    assert "this run's inventory" not in said, said
+    assert (
+        f"inventory is an earlier turn's inventory result (run {first.run_id}), fetched "
+        "2026-10-01 09:00 UTC" in said
+    ), said

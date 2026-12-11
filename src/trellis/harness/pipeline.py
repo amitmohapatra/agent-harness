@@ -825,16 +825,18 @@ async def _handed(
     worker_id: str | None,
     journal: Journal,
     tools: Mapping[str, str],
+    *,
+    fetched: Mapping[str, datetime],
 ) -> dict[str, ResultRef]:
     """The large results a conversation's turn hands on to its later turns as it ends, by
     reference (``Journal.result_refs``): those its earlier turns handed on to it, then its own
-    (``Journal.results``; ``tools``: the tool each came from), each stored as an artifact of
-    its run — where a pause's large payload is stored (``Runtime.interrupt``), the run store's
-    blob store, on GCS or disk — kept as the run store keeps the run's artifacts: the newest as
-    far as :data:`results.KEPT_CHARS` of them (what one query loads: each is one of its
-    tables). A result the store does not take (past its bound on an artifact, the store out of
-    reach) is said in the log and not handed on: a later turn on this server still reads it
-    (``Agent.results``), one on another does not."""
+    (``Journal.results``; ``tools``: the tool each came from, ``fetched``: when), each stored
+    as an artifact of its run — where a pause's large payload is stored
+    (``Runtime.interrupt``), the run store's blob store, on GCS or disk — kept as the run
+    store keeps the run's artifacts: the newest as far as :data:`results.KEPT_CHARS` of them
+    (what one query loads: each is one of its tables). A result the store does not take (past
+    its bound on an artifact, the store out of reach) is said in the log and not handed on: a
+    later turn on this server still reads it (``Agent.results``), one on another does not."""
     own = list(journal.results.items())
     stored = await asyncio.gather(
         *(_stored(agent, identity, worker_id, path, text) for path, text in own)
@@ -843,7 +845,12 @@ async def _handed(
     for (path, _), artifact in zip(own, stored, strict=True):
         if artifact is not None:
             refs.pop(path, None)  # the newest: last
-            refs[path] = ResultRef(run_id=identity.run_id, artifact=artifact, tool=tools.get(path))
+            refs[path] = ResultRef(
+                run_id=identity.run_id,
+                artifact=artifact,
+                tool=tools.get(path),
+                fetched_at=fetched.get(path),
+            )
     newest: list[tuple[str, ResultRef]] = []
     size = 0
     for path, ref in reversed(refs.items()):
@@ -1932,6 +1939,7 @@ async def _ended(agent: Agent, runtime: Runtime, status: RunStatus, **fields: An
         runtime.parent,
         refused=runtime.session_refused,
         tools=runtime.kept_from,
+        fetched=runtime.kept_at,
         ending=(stopped, budget.spent(runtime)),
     )
     await _recorded(
@@ -1958,6 +1966,7 @@ async def _history_kept(
     parent: Runtime | None,
     *,
     tools: Mapping[str, str],
+    fetched: Mapping[str, datetime] | None = None,
     refused: bool = False,
     ending: tuple[Mapping[str, Any], Mapping[str, float]] | None = None,
 ) -> dict[str, Any]:
@@ -1979,7 +1988,9 @@ async def _history_kept(
     if parent is not None or journal is None:
         return {}
     if identity.conversation != identity.run_id:
-        journal.result_refs = await _handed(agent, identity, worker_id, journal, tools)
+        journal.result_refs = await _handed(
+            agent, identity, worker_id, journal, tools, fetched=fetched or {}
+        )
     record = None
     if ending is not None and identity.parent_run is None:
         record = await trail.kept(
@@ -2251,9 +2262,17 @@ async def _settle_cancelled(
 
     async def finish() -> None:
         tools = {} if runtime is None else runtime.kept_from
+        fetched = {} if runtime is None else runtime.kept_at
         stopped = {"status": RunStatus.CANCELLED.value, "reason": reason}
         kept = await _history_kept(
-            agent, identity, worker_id, journal, parent, tools=tools, ending=(stopped, spent)
+            agent,
+            identity,
+            worker_id,
+            journal,
+            parent,
+            tools=tools,
+            fetched=fetched,
+            ending=(stopped, spent),
         )
         await runs.finish(
             identity.run_id,

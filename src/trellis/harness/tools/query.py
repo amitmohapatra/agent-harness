@@ -861,12 +861,21 @@ def _told(runtime: Any, path: str, record: dict[str, Any], sql: str, given: Sour
     said = [f"{TABLE} is {path} ({stored.made(record)})"]
     if isinstance(given, Mapping):
         said.extend(f"its sheet {s} is {part(TABLE, s)}" for s in list(given)[1:])
-    said.extend(
-        f"{s['table']} is this run's {s['tool']} result, fetched {stored.when(s['fetched_at'])}"
-        for s in _sources(runtime, path, sql)
-        if s["table"] != TABLE
-    )
+    said.extend(_source_said(s) for s in _sources(runtime, path, sql) if s["table"] != TABLE)
     return "; ".join(said)
+
+
+def _source_said(source: Mapping[str, Any]) -> str:
+    """Where one table of a query (:func:`_sources`) comes from: this run's result, fetched
+    when; or an earlier turn's of the conversation, its run, fetched when."""
+    from trellis.harness.tools import stored  # noqa: PLC0415
+
+    table, tool = source["table"], source["tool"]
+    fetched = stored.when(source["fetched_at"])
+    if "run_id" not in source:
+        return f"{table} is this run's {tool} result, fetched {fetched}"
+    run = f" (run {source['run_id']})" if source["run_id"] else ""
+    return f"{table} is an earlier turn's {tool} result{run}, fetched {fetched}"
 
 
 async def _save(
@@ -919,19 +928,25 @@ def _sources(
     path = None if file_path is None else kept_path(file_path, runtime)
     named = re.findall(r"[A-Za-z_][A-Za-z0-9_]*", sql)
     tools, times = getattr(runtime, "kept_from", {}), getattr(runtime, "kept_at", {})
+    journal = runtime.replay.journal
+    earlier = {*journal.result_refs, *(getattr(runtime, "earlier_results", None) or {})}
     found: list[dict[str, Any]] = []
     if record is not None:
         found.append({"table": TABLE, "path": path, "fetched_at": record.get("saved_at")})
     for kept, table in tables(runtime).items():
         if kept == path or table in named:
             fetched = times.get(kept)
-            found.append(
-                {
-                    "table": TABLE if kept == path else table,
-                    "tool": tools.get(kept),
-                    "fetched_at": fetched.isoformat() if fetched is not None else None,
-                }
-            )
+            source = {
+                "table": TABLE if kept == path else table,
+                "tool": tools.get(kept),
+                "fetched_at": fetched.isoformat() if fetched is not None else None,
+            }
+            if kept in earlier and kept not in journal.results:  # an earlier turn's
+                ref = journal.result_refs.get(kept)
+                at = None if ref is None else ref.fetched_at
+                source["run_id"] = None if ref is None else ref.run_id
+                source["fetched_at"] = None if at is None else at.isoformat()
+            found.append(source)
     return found
 
 

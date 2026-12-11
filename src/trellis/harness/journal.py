@@ -69,6 +69,7 @@ import json
 from collections import defaultdict
 from collections.abc import Callable, Iterator, Sequence
 from contextvars import ContextVar
+from datetime import datetime
 from typing import TYPE_CHECKING, Any, Final
 
 from pydantic import BaseModel, ConfigDict, Field, PrivateAttr
@@ -322,6 +323,8 @@ class ResultRef(BaseModel):
     run_id: str
     artifact: ArtifactRef
     tool: str | None = None
+    #: when its tool returned it (``Runtime.kept_at``): what a later turn's query cites
+    fetched_at: datetime | None = None
 
 
 class SessionNote(BaseModel):

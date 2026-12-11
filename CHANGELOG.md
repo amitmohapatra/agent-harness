@@ -5,6 +5,13 @@ tested with are in [docs/versioning.md](docs/versioning.md).
 
 ## 0.7.0 — any provider: one route strategy, an auth strategy, a model's profile (unreleased)
 
+### Fixed: a query cites an earlier turn's table as that turn's, with when it was fetched
+
+`query_result` over a kept file says where each table it read comes from. A table an earlier
+turn of the chat kept was called "this run's result, fetched an unknown time". It is now "an
+earlier turn's result (run …), fetched …": a kept result's reference (`ResultRef.fetched_at`)
+carries when its tool returned it.
+
 ### Fixed: a schedule's fired turn counts as its owner's in the chat it fires into
 
 A fired run has no `user_id`, only `on_behalf_of`. Two reads of the chat's earlier turns
