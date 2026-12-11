@@ -52,7 +52,7 @@ from trellis.harness.adapters.acp import (
     kimi,
 )
 from trellis.harness.bridges.acp_live import chosen
-from trellis.harness.bridges.resumed import RESUMED
+from trellis.harness.bridges.resumed import RESUMED, RESUMED_DENIED
 from trellis.harness.tools.bridge import STALLED, TURN_STALLED
 from trellis.harness.tools.convert import NOT_RUN as PAUSED_AT_ANOTHER
 from trellis.harness.tools.convert.mcp import STOPPED
@@ -86,6 +86,10 @@ NOT_RUN: Final = (
 #: The harness's prompts after a rejection and an edit (``adapters.acp``) and a denied resume.
 _REJECTED = re.compile(r"^Your call to \S+ was not run: ")
 _DENIED = "the person denied it"
+#: A paused call's result (:data:`NOT_RUN`), and the fixed start of the harness's words when
+#: the person denied it on resume (``bridges.resumed.RESUMED_DENIED``, before its ``{tool}``).
+_PAUSED = "Waiting for a person's approval."
+_DENIED_START = RESUMED_DENIED.split("{tool}")[0]
 #: A prompt that tells it the user answered its question in words (``adapters.acp.ANSWERED``):
 #: what they said is the question's result.
 _ANSWERED = "The user answered your question"
@@ -470,14 +474,21 @@ def _not_run(result: str, remade: bool) -> bool:
 
 def _ran(messages: list[dict[str, Any]]) -> list[dict[str, Any]]:
     """``messages`` less the calls Kimi did not run (their result says so, :data:`NOT_RUN`, or
-    there is none) and those results."""
+    there is none) and those results — but a call paused for a person (:data:`_PAUSED`) that a
+    later user message says the person denied (:data:`_DENIED_START`) is kept with its result:
+    the script goes on past it rather than making it again."""
     results = {
         m.get("tool_call_id"): result_text(m.get("content"))
         for m in messages
         if m.get("role") == "tool"
     }
     remade = _remade(messages)
-    unrun = {i for i, said in results.items() if _not_run(said, remade)}
+    denied = _denied_after(messages)
+    unrun = {
+        i
+        for i, said in results.items()
+        if _not_run(said, remade) and not (_PAUSED in said and i in denied)
+    }
     kept = []
     for m in messages:
         if m.get("role") == "tool" and m.get("tool_call_id") in unrun:
@@ -487,6 +498,19 @@ def _ran(messages: list[dict[str, Any]]) -> list[dict[str, Any]]:
             continue
         kept.append(m)
     return kept
+
+
+def _denied_after(messages: list[dict[str, Any]]) -> set[Any]:
+    """The calls whose result came before a user message that holds the fixed start of the
+    harness's denied resume (``bridges.resumed.RESUMED_DENIED``)."""
+    out: set[Any] = set()
+    seen: list[Any] = []
+    for m in messages:
+        if m.get("role") == "tool":
+            seen.append(m.get("tool_call_id"))
+        elif m.get("role") == "user" and _DENIED_START in text_of(m.get("content")):
+            out.update(seen)
+    return out
 
 
 def _corrected(body: dict[str, Any]) -> bool:

@@ -4569,3 +4569,19 @@ def test_a_gold_call_named_as_claude_code_names_it_reaches_kimi_as_kimi_takes_it
         ("ExitPlanMode", {}),
         ("sku_details", {"sku": "SKU-1"}),  # any other tool's as they are
     ]
+
+
+def test_after_a_denied_resume_kimis_scripted_model_still_sees_the_paused_call() -> None:
+    """A call paused for a person keeps its result ("Waiting for a person's approval.") once the
+    harness says the person denied it (``bridges.resumed.RESUMED_DENIED``): the keyed script then
+    goes on past it instead of making the call again (hitl-reject ended PAUSED)."""
+    from tests.support.kimi import _ran
+    from trellis.harness.bridges.resumed import RESUMED_DENIED
+
+    call = {"role": "assistant", "content": "", "tool_calls": [{"id": "c1", "type": "function",
+            "function": {"name": "retire_sku", "arguments": "{}"}}]}  # fmt: skip
+    paused = {"role": "tool", "tool_call_id": "c1", "content": "Waiting for a person's approval."}
+    asked = [{"role": "user", "content": "Retire it."}, call, paused]
+    assert _ran(asked) == asked[:1]  # still paused: the call did not run
+    denied = [*asked, {"role": "user", "content": RESUMED_DENIED.format(tool="retire_sku")}]
+    assert _ran(denied) == denied
