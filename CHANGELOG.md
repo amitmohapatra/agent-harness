@@ -5,6 +5,14 @@ tested with are in [docs/versioning.md](docs/versioning.md).
 
 ## 0.7.0 — any provider: one route strategy, an auth strategy, a model's profile (unreleased)
 
+### Fixed: a run offered `list_runs` is no longer told the user's other chats cannot be read
+
+With memory off (or memory that cannot be searched), a conversation's first message was told
+"the user's other conversations cannot be read here" while `list_runs`, which reads them, was
+among its tools. Where `list_runs` is offered it is now told they are read only through that
+tool (`chats.UNREADABLE_LISTED`); without it (a graph with its tools bound, the `runs` feature
+off) the text is as before.
+
 ### Added: a later turn opens the files an earlier turn kept
 
 A chat's next run works in a new sandbox and `read_file` reads text only, so "now change the

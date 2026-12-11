@@ -51,6 +51,12 @@ async def _said(h: Harness, agent: Any, seen: list[Any], text: str, thread: str)
     return told(seen)
 
 
+def unreadable(framework: str) -> str:
+    """What a run with memory off is told of the user's other chats: read only through
+    ``list_runs`` where it is offered — not to a graph built with its tools bound (``graph``)."""
+    return chats.UNREADABLE if framework == "graph" else chats.UNREADABLE_LISTED
+
+
 @pytest.mark.host_execution
 @pytest.mark.parametrize("configuration", CONFIGURATIONS)
 @pytest.mark.parametrize("framework", MODELLED)
@@ -68,8 +74,8 @@ async def test_two_threads_at_once_keep_their_own_history(
         if configuration == "memory":  # (a) written with the turn, before the run returned
             assert any("75 units" in m["content"] for m in memory.threads[a_key])
         b1 = await _said(h, agent, seen, "B1: which carrier ships to Boston?", "B")
-        if configuration == "off":  # (d) thread B sees only itself, and is told so
-            assert "75 units" not in b1 and chats.UNREADABLE in b1
+        if configuration == "off":  # (d) thread B sees only itself, and is told where the rest is
+            assert "75 units" not in b1 and unreadable(framework) in b1
         await _said(h, agent, seen, "A2: and the lead time for SKU-22?", "A")
         await _said(h, agent, seen, "B2: and to Hartford?", "B")
         asked_in_a = await _said(h, agent, seen, "what was my previous question?", "A")

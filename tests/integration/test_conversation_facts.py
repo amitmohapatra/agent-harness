@@ -44,6 +44,12 @@ def stock(sku: str) -> str:
     return f"{sku}: 140 units in Hartford"
 
 
+def unreadable(framework: str) -> str:
+    """What a run with memory off is told of the user's other chats: read only through
+    ``list_runs`` where it is offered — not to a graph built with its tools bound (``graph``)."""
+    return chats.UNREADABLE if framework == "graph" else chats.UNREADABLE_LISTED
+
+
 async def _context_reader(h: Harness, tools: list[Any], tmp: Path, plan: Any, **_: Any) -> Any:
     """A function target that keeps the context it was given, as its model would read it."""
     seen: list[str] = []
@@ -154,14 +160,14 @@ async def test_a_new_conversations_first_message_is_told_it_is_first_and_the_las
     if setup == "memory":
         assert "Which carrier should I use for Boston?" in sent
         assert snapshots.said_at(datetime.fromisoformat(NOW), None) in sent
-    else:  # memory off: thread b sees only itself, and is told so
-        assert chats.UNREADABLE in sent and "Which carrier" not in sent
+    else:  # memory off: thread b sees only itself, and is told the rest is list_runs'
+        assert unreadable(framework) in sent and "Which carrier" not in sent
     assert last.status is RunStatus.SUCCESS
     # another user's conversations are never theirs to be told
     forget(world.seen)
     await _asked(agent, "what was my previous question?", user="bob", thread="b")
     sent = told(world.seen)
-    nothing = chats.NONE_BEFORE if setup == "memory" else chats.UNREADABLE
+    nothing = chats.NONE_BEFORE if setup == "memory" else unreadable(framework)
     assert chats.FIRST in sent and "Which carrier" not in sent and nothing in sent
     # a later message of the conversation is not its first (Kimi's session replays the turn
     # before, with what it was told then: only what came after it is this turn's)
@@ -336,7 +342,7 @@ async def test_every_adapter_with_memory_on_and_off(
         # another thread with memory off: it cannot know thread a, and is told to say so
         if configuration == "off":
             _, sent = await asked(agent, "what was my previous question?", "b")
-            assert chats.UNREADABLE in sent and "How many units" not in sent
+            assert unreadable(framework) in sent and "How many units" not in sent
         # an approval allowed for the conversation: the second payment is not asked
         PAID.clear()
         payer = await built("conv", [("pay", {"amount": 5}), ("pay", {"amount": 6})])

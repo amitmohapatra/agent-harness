@@ -385,7 +385,8 @@ Every run of a conversation, on every adapter, memory on or off, is told under
   said in their previous conversation with its day and minute in the user's zone, from
   memory's messages by time. Only the asking user's own conversations, in their tenant. With
   memory off each conversation sees only itself: the run is told the user's other
-  conversations cannot be read, and says so if asked;
+  conversations cannot be read, and says so if asked — or, where it is offered `list_runs`
+  (the user's runs in any chat), that they are read only through that tool;
 * on a **later message with memory off**, each earlier turn the replay holds, the newest back
   while they fit the context's part memory has with memory on (its latest, where older ones
   are past either): its question,
