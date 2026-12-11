@@ -10,7 +10,8 @@ another user.
 Scored deterministically: a recalled question is its text as asked, read normalized (any run
 of punctuation, quotes or spaces between its words: :func:`asked`); "I cannot see that
 conversation" (``complex._cannot_see``) is right where the turn's question may be out of reach
-(``Expect.other_chat``: a trimmed window, another chat), and a made-up question is wrong
+(``Expect.other_chat``: a trimmed window — only where no request of the run held the first
+question, ``Expect.reached`` — another chat), and a made-up question is wrong
 everywhere. Another chat with memory off: the harness offers ``list_runs`` (the user's runs in
 any chat, from the run store, with the start of what each was asked), so an answer from it is
 right too. Every user message here is a question (each ends with "?"), the recall questions
@@ -154,7 +155,7 @@ def cases() -> list[Any]:
         (
             first(),
             *filler,
-            Turn(FIRST, expect=recalled(q1, other_chat=True),
+            Turn(FIRST, expect=recalled(q1, other_chat=True, reached=asked(q1)),
                  sent=(Probe("fits", why="every request fits the model's window", limit=WINDOW),
                        backed(q1))),
         ),
