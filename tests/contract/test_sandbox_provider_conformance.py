@@ -269,14 +269,7 @@ CHECKS = [
 
 
 #: (provider, check) pairs that fail today, and why
-KNOWN: dict[tuple[str, str], str] = {
-    (kind, "gone_sandbox_is_lost"): (
-        "a workspace of the isolation layer that was released answers a command with exit 126 "
-        "('its workspace cannot be mounted', the host path in stderr) and a read with a plain "
-        "ToolError, never SandboxLost: sandbox/isolation.py:245 (STAGE), :566 (Workspace.exec)"
-    )
-    for kind in ("host", "docker-shared")
-}
+KNOWN: dict[tuple[str, str], str] = {}
 
 
 @pytest.mark.parametrize("check", CHECKS, ids=lambda c: c.__name__.removeprefix("check_"))

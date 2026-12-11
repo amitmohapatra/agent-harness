@@ -382,9 +382,6 @@ async def test_repeated_refreshes_hold_one_connection_and_grow_nothing(
 
 
 # --------------------------------------------------------------------------- governance follows
-#: the arms whose tools are converted once, as their graph is built (``native_tools``): the
-#: spec they hold is the one listed then, whatever the toolbox lists later
-BUILT_WITH: Final = ("langgraph", "deepagents", "graph")
 DESTRUCTIVE: Final = [changed("lookup", annotations={"destructiveHint": True})]
 
 
@@ -415,18 +412,7 @@ async def test_a_tool_turned_destructive_asks_first_once_the_listing_is_stale(
     adapter: str,
     tmp_path: Path,
     box: Box,
-    request: pytest.FixtureRequest,
 ) -> None:
-    if adapter in BUILT_WITH:
-        request.applymarker(
-            pytest.mark.xfail(
-                strict=True,
-                reason="a graph built with the harness's tools (target_of: native_tools, as "
-                "h.harness_tools()) holds each Tool's spec as listed at build time; governance "
-                "decides by that spec's side effects (tools/bridge.py:425 _checked), so a "
-                "tool its server made destructive still runs unasked, past any TTL",
-            )
-        )
     asked_first(await flipped(harness, adapter, tmp_path, box, TTL + 1), box)
 
 
@@ -467,21 +453,10 @@ async def test_arguments_that_no_longer_fit_are_refused_by_the_harness_once_the_
     adapter: str,
     tmp_path: Path,
     box: Box,
-    request: pytest.FixtureRequest,
 ) -> None:
     """The type of ``q`` changed at the server; past the TTL the model's call with the old type
     is refused before the server — by the harness's check (``arguments_problem``), or Claude's
     in-process MCP server built with the new schema — and the model reads why."""
-    if adapter in BUILT_WITH:
-        request.applymarker(
-            pytest.mark.xfail(
-                strict=True,
-                reason="a graph built with the harness's tools (target_of: native_tools, as "
-                "h.harness_tools()) validates against the schema listed at build time "
-                "(tools/bridge.py:9, the Tool's spec): the server is the only check of the new "
-                "one; built with middleware() it follows (the -mw cases)",
-            )
-        )
     sources = [box.source()]
     agent = await built(harness, adapter, tmp_path, [(NAMED, {"q": "a"})], sources)
     first = await agent.run("look it up", user="u", thread="t1", run_timeout=30)
@@ -494,14 +469,6 @@ async def test_arguments_that_no_longer_fit_are_refused_by_the_harness_once_the_
     assert len(box.tried()) == 1  # the server never saw the second call
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason="Claude's in-process MCP server (the SDK's) checks a call's arguments against the "
-    "schema it was given (tools/convert/claude.py:161 sdk_tool(..., _schema(tool))) before "
-    "the handler, so a call that does not fit never reaches bridge.call: no tool-call event, "
-    "no decision, no journal step for it (tools/bridge.py:7-9 says every call is checked "
-    "there)",
-)
 async def test_claudes_call_that_does_not_fit_is_on_the_runs_record(
     harness: Harness, tmp_path: Path, box: Box
 ) -> None:
