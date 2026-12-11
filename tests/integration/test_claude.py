@@ -43,6 +43,7 @@ from trellis.harness.governance import Governance
 from trellis.harness.governance.catalog import Rule
 from trellis.harness.journal import content_key
 from trellis.harness.sandbox import DELIVERS_HERE
+from trellis.harness.tools import query
 from trellis.harness.tools.base import Tool
 from trellis.harness.tools.convert import NOT_RUN, WAITING
 from trellis.harness.tools.convert.claude import _schema
@@ -235,7 +236,7 @@ async def test_a_tool_whose_schema_declares_no_properties_takes_no_argument(
 
 
 async def test_a_tool_result_over_a_mebibyte_reaches_claude_as_a_preview(
-    harness: Harness, tmp_path: Path
+    harness: Harness, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """A tool's result comes back from the CLI in one message, which the SDK reads into a 1 MiB
     buffer unless its options say more (the harness's say enough for a team's own MCP server's
@@ -249,11 +250,12 @@ async def test_a_tool_result_over_a_mebibyte_reaches_claude_as_a_preview(
 
     script = [{"tool": "export", "args": {"rows": 3}}, {"text": "{last}"}]
     own = options(tmp_path, script, max_buffer_size=1024 * 1024)
-    result = await arm(harness.wrap(own, id="small"), [export]).run("export", user="u")
     # named at its file in the CLI's folder (``tools.query.told_path``), where its Bash opens it
     told = told_at(content_key("result", "x" * (1024 * 1024 + 1)))
+    seen = held_while_running(monkeypatch, told)
+    result = await arm(harness.wrap(own, id="small"), [export]).run("export", user="u")
     assert result.status is RunStatus.SUCCESS and f"at this path: {told}\n" in result.answer
-    assert Path(told).stat().st_size == 1024 * 1024 + 1  # noqa: ASYNC240
+    assert "x" * (1024 * 1024 + 1) in seen
     assert len(result.answer) < 25_000
 
 
@@ -1801,6 +1803,22 @@ def told_at(name: str) -> str:
 TOLD = told_at(KEPT.rsplit("/", 1)[1])
 
 
+def held_while_running(monkeypatch: pytest.MonkeyPatch, told: str) -> list[str]:
+    """What the file at ``told`` holds each time the run writes a kept result there
+    (``query.on_disk``): it is there while the run works, a copy of what the run store keeps,
+    and removed as the run ends (``query.let_go``)."""
+    seen: list[str] = []
+    writing = query.on_disk
+
+    def written(path: str, text: str, runtime: Any = None) -> None:
+        writing(path, text, runtime)
+        if Path(told).is_file():
+            seen.append(Path(told).read_text())
+
+    monkeypatch.setattr(query, "on_disk", written)
+    return seen
+
+
 @tool(side_effects="read")
 def dump() -> str:
     """Dump every row."""
@@ -1808,13 +1826,14 @@ def dump() -> str:
 
 
 async def test_a_large_result_is_previewed_naming_where_the_run_keeps_it(
-    harness: Harness, tmp_path: Path
+    harness: Harness, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     script = [{"tool": "dump", "args": {}}, {"text": "{last}"}]
     agent = arm(harness.wrap(options(tmp_path, script), id="d"), [dump])
+    seen = held_while_running(monkeypatch, TOLD)
     preview = (await agent.run("dump it", user="u1")).answer
     assert f"saved in the filesystem at this path: {TOLD}" in preview and len(preview) < 25_000
-    assert Path(TOLD).read_text() == LONG  # noqa: ASYNC240
+    assert LONG in seen
     assert "row 30000" in preview and "row 100" not in preview
 
 
