@@ -785,7 +785,8 @@ async def test_allow_for_this_conversation_given_on_a_fired_turn_covers_the_chat
         await agent.resume(run.awaiting.interrupt_id, "approve", reviewer="ada", remember="run")
         assert await h.worker([agent]).run_once() is True  # a fire resumes on a worker
         resumed = await h.runs.get(run.run_id)
-        assert resumed.status is RunStatus.SUCCESS and done == ["pay 1"], resumed
+        assert resumed is not None and resumed.status is RunStatus.SUCCESS, resumed
+        assert done == ["pay 1"]
         later = await agent.run("pay", user="ada", thread=THREAD)
         assert later.status is RunStatus.SUCCESS and done == ["pay 1", "pay 2"], later
         bob = await agent.run("pay", user="bob", thread=THREAD)
