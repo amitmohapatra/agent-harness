@@ -91,6 +91,12 @@ TIMES: Final = (
     "Its {which} turns, oldest first, each with when it was asked; your history above holds "
     "their steps."
 )
+#: Said after the first lines when older turns of the chat are past the list (the replay's
+#: budget or its listing's pages): no tool reads them back (``list_runs`` lists the newest runs
+#: of every chat), so none is named.
+NOT_SHOWN: Final = (
+    "Earlier turns of this chat are not shown here: you cannot see what they asked or answered."
+)
 NO_CALLS: Final = "no tool calls"
 UNRECORDED: Final = "steps not recorded here"
 #: The most characters of a message, and of one call, said here.
@@ -349,13 +355,15 @@ def _steps_said(steps: tuple[str, ...], shown: int | None) -> str:
 def _heading(turns: Sequence[EarlierTurn], latest: bool) -> list[str]:
     """The list's first lines for ``turns`` — the one place they are chosen: :data:`TURNS`
     where a turn's steps are said, with :data:`HELD_TOO` where others are in the history whole;
-    :data:`TIMES` where every one is; :data:`DECISIONS` where a step said carries a person's
+    :data:`TIMES` where every one is; :data:`NOT_SHOWN` where older turns are left out (``latest``);
+    :data:`DECISIONS` where a step said carries a person's
     decision. ``()``: the most they take, for a list not read yet."""
     which = "latest" if latest else "earlier"
     held = any(t.held for t in turns) or not turns
     lines = [TURNS.format(which=which), *([HELD_TOO] if held else [])]
     if turns and all(t.held for t in turns):
         lines = [TIMES.format(which=which)]
+    lines += [NOT_SHOWN] if latest else []
     return lines + ([DECISIONS] if any(t.decided for t in turns) or not turns else [])
 
 
@@ -749,6 +757,7 @@ __all__ = [
     "LEFT_OUT",
     "NONE_BEFORE",
     "NOT_COMPLETED",
+    "NOT_SHOWN",
     "PREVIOUS",
     "REJECTED",
     "RESULT_CHARS",

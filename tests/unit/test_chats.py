@@ -121,6 +121,32 @@ async def test_a_long_conversation_says_its_latest_turns_and_what_was_not_record
     assert "…" in said  # a long question is said in part
 
 
+async def test_a_list_that_leaves_earlier_turns_out_says_they_are_not_shown(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Older turns past the replay are said to be left out, plainly — not only "its latest
+    turns" — and no tool is promised to read them (``list_runs`` lists the newest runs of every
+    chat, never back to a chat's oldest); a list that holds every turn says nothing of it."""
+    runs = LocalRuns()
+    seen: list[str | None] = []
+    async with Harness(config=Settings(), runs=runs) as h:
+        agent = h.wrap(_reader(seen), id="left")
+        for n in range(12):
+            await agent.run(f"question {n} " + "x" * chats.QUOTE_CHARS, user="ada", thread="a")
+        await agent.run("and before?", user="ada", thread="a")
+    assert seen[-1] is not None and chats.NOT_SHOWN not in seen[-1]  # all fit
+    turn = [
+        Said(Speaker.USER, "question 10 " + "x" * chats.QUOTE_CHARS),
+        Said(Speaker.ASSISTANT, "ok"),
+    ]
+    monkeypatch.setattr(conversation, "EARLIER_TOKENS", 7 * conversation._tokens(turn))
+    async with Harness(config=Settings(), runs=runs) as h:
+        await h.wrap(_reader(seen), id="left").run("and now?", user="ada", thread="a")
+    said = seen[-1]
+    assert said is not None and chats.TURNS.format(which="latest") in said
+    assert chats.NOT_SHOWN in said and "list_runs" not in chats.NOT_SHOWN
+
+
 def _runtime(**given: Any) -> Any:
     agent = SimpleNamespace(results=SimpleNamespace(steps=LRU()), harness=given.pop("harness"))
     return SimpleNamespace(agent=agent, tenant="t", conversation="conv_b", **given)

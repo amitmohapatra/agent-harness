@@ -5,6 +5,13 @@ tested with are in [docs/versioning.md](docs/versioning.md).
 
 ## 0.7.0 — any provider: one route strategy, an auth strategy, a model's profile (unreleased)
 
+### Fixed: a chat's list of earlier turns says when older ones are left out
+
+With memory off, a turn whose replay held only a long chat's latest turns was told "its latest
+turns" alone, and answered "what was my first question?" with the oldest it could see. The list
+now says plainly that earlier turns of the chat are not shown (`chats.NOT_SHOWN`). No old
+question is added and nothing more is read from the run store.
+
 ### Changed: a tool call that gives no time limit has one
 
 A function tool (`tool(fn)`, `@tool`, a bare function) that gave no `call_timeout=` could run
