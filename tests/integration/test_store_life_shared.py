@@ -17,7 +17,8 @@ from tests.integration.test_shared_sandbox import (  # its fixtures
 )
 from tests.integration.test_shared_sandbox import ref as shared_ref
 from tests.support.local_engine import LocalEngine
-from trellis.harness.sandbox import SandboxLost, SandboxSpec
+from trellis import Harness
+from trellis.harness.sandbox import SandboxLost, SandboxSpec, reap
 from trellis.harness.sandbox.base import TENANT
 from trellis.harness.sandbox.shared import POOL_OF, SharedDockerSandbox
 
@@ -64,3 +65,33 @@ async def test_a_stopped_pool_container_is_passed_over_by_the_listing_and_the_re
     monkeypatch.setattr(engine, "_exec", made)
     for ref in (running.ref, stopped.ref):
         await provider.delete(ref)
+
+
+async def test_a_stopped_pools_workspaces_are_reaped_once_a_later_run_starts_it(
+    provider: SharedDockerSandbox,  # noqa: F811 - the fixture imported above
+    engine: LocalEngine,  # noqa: F811
+    harness: Harness,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """F2 follow-up: an ended run's workspace in a pool container that stopped (a daemon's
+    restart) is not reaped while it is stopped; the tenant's next run on that container
+    starts it again (``create``), and the reaper's next pass removes the workspace."""
+    from tests.integration.test_store_life import _ended_runs
+
+    [ended] = await _ended_runs(harness, 1)
+    left = await provider.create(shared_ref(ended, tenant="default"), SandboxSpec())
+    pool = left.ref.labels[POOL_OF]
+    made = engine._exec
+
+    async def stopped(request: httpx.Request, name: str) -> httpx.Response:
+        if engine.containers[name].state != "running":
+            return httpx.Response(409, json={"message": f"container {name} is not running"})
+        return await made(request, name)
+
+    monkeypatch.setattr(engine, "_exec", stopped)
+    engine.containers[pool].state = "exited"
+    assert await reap(provider, harness.runs, tenant="default") == []
+    later = await provider.create(shared_ref("later", tenant="default"), SandboxSpec())
+    assert engine.containers[pool].state == "running"
+    assert [r.id for r in await reap(provider, harness.runs, tenant="default")] == [left.ref.id]
+    await provider.delete(later.ref)

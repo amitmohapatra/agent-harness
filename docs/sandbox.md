@@ -233,7 +233,11 @@ processes are killed, its workspace deleted and its uid freed. A run taken over 
 kills what the dead attempt left running when it attaches (the same workspace, the same uid).
 **The reaper** removes the workspaces (and processes) of runs that ended without it — a
 process that died — when a process first makes a sandbox for a tenant, then at most every 10
-minutes (`REAP_SECONDS`), and by hand: `reap(provider, runs, tenant=)`.
+minutes (`REAP_SECONDS`), and by hand: `reap(provider, runs, tenant=)`. A tenant's container
+that stopped (a daemon's restart) is passed over, said in the log: its ended runs' workspaces
+are reaped once the tenant's next run starts it again. A tenant that never returns leaves them
+in that container's own filesystem, nothing mounted from the host: removing the container
+(`docker rm -v`) removes them all.
 
 **Audit.** Every command is recorded: the run's stream gets a `sandbox_command` event (`user`,
 `tenant`, `run`, `sandbox`, `uid`, `command`, `exit_code`, `duration_ms`, `limit`), the log
