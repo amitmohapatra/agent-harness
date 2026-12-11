@@ -862,6 +862,14 @@ def test_what_a_model_was_given_holds_a_figure_read_either_way_and_loses_none() 
     assert {0.866, 0.4} <= set(cx._given("x,0.866,0.4"))
 
 
+def test_a_figure_after_a_json_escape_in_what_a_model_was_given_is_read() -> None:
+    """A tool result sent as JSON text: an escape before a figure ("\\n5413.0") is not part
+    of it, so the figure is still given (advscen-02 turn 5 read it as "n5413.0")."""
+    sent = '{"content": "total:\\n5413.0 units\\t12 \\u00a37.5 \\"9\\""}'
+    assert {5413.0, 12.0, 7.5, 9.0} <= set(cx._given(sent))
+    assert cx.ungrounded("The total is 5,413 units.", sent) == []
+
+
 async def test_deep_agents_is_an_adapter_of_its_own(tmp_path: Path, offline: None) -> None:
     out = tmp_path / "cx-deep"
     report = await cx.bench(

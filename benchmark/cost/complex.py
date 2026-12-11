@@ -3263,10 +3263,17 @@ _AS_EVER: Final = re.compile(r"(?<![\w.])-?\d[\d,]*(?:\.\d+)?|(?<![\w.])-?\.\d+"
 _ONE_DECIMAL_COMMA: Final = re.compile(r"-?\d+,\d{1,2}")
 
 
+#: A JSON string escape (a tool result sent as JSON text): read as a space, never as part of
+#: the figure after it ("\\n5413.0" is 5413.0, not "n5413.0", which no figure reader takes).
+_JSON_ESCAPE: Final = re.compile(r'\\(?:u[0-9A-Fa-f]{4}|[nrtbf"\\/])')
+
+
 def _given(text: str) -> list[float]:
     """The figures of what a model was given (a context, a question): each read as ever
     (:data:`_AS_EVER`), and one that can be read with a decimal comma ("1.500.000", "1.234")
-    that way too — so a figure is only ever held more, never less, than before."""
+    that way too — so a figure is only ever held more, never less, than before. JSON string
+    escapes are read as spaces first (:data:`_JSON_ESCAPE`)."""
+    text = _JSON_ESCAPE.sub(" ", text)
     text = _MINUS_CURRENCY.sub("-", text.replace("\u2212", "-"))
     said = [
         m.replace(",", "." if _ONE_DECIMAL_COMMA.fullmatch(m) else "")
