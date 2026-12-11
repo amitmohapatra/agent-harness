@@ -5,6 +5,13 @@ tested with are in [docs/versioning.md](docs/versioning.md).
 
 ## 0.7.0 — any provider: one route strategy, an auth strategy, a model's profile (unreleased)
 
+### Fixed: Kimi sessions a restart left on a worker are removed after 7 days
+
+A Kimi session's folder was removed only when its live process let it go; one a restart
+left behind stayed forever. As a run of the user starts, their sessions nothing wrote in for
+`IDLE_DAYS` (7, the days Claude Code keeps a transcript) are removed. docs/configuration.md
+now says how long each store keeps what it holds, and what to set.
+
 ### Fixed: a direct run tries the store's write of its outputs again
 
 A run nobody queued lost its outputs with its sandbox at the first failed write to the file

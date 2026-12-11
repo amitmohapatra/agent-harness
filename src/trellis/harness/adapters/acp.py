@@ -155,7 +155,7 @@ from trellis.harness.history import Called, Said, Speaker, marked
 from trellis.harness.journal import Pending, call_key
 from trellis.harness.prompts import GatewayHeaders
 from trellis.harness.runtime import Paused, Runtime, reason_of
-from trellis.harness.sandbox.base import made_runnable, runnable, within_budget
+from trellis.harness.sandbox.base import IDLE_DAYS, made_runnable, runnable, within_budget
 from trellis.harness.skills import given_set
 from trellis.harness.tools import bridge, results
 from trellis.harness.tools.ask import Field, ask_fields, ask_own
@@ -773,7 +773,24 @@ def kimi_home(env: Mapping[str, str], cwd: str, owner: tuple[str, str]) -> str:
     config = team / "config.toml"
     given = config.read_text(encoding="utf-8") if config.exists() else ""
     asked_config(home, mcp_held(cron_hidden(given)), [*kimi_allows(env, cwd), *KIMI_ASKED])
+    stale_sessions_removed(home)
     return str(home)
+
+
+def stale_sessions_removed(home: Path) -> None:
+    """The user's Kimi sessions (``sessions/<workspace>/<session>``) nothing wrote in for
+    :data:`~trellis.harness.sandbox.base.IDLE_DAYS`, removed as a run of theirs starts — as
+    Claude Code removes its older transcripts as it starts (``cleanupPeriodDays``, the same
+    days): those a restart left behind (a live session's go with its process, ``UsageLog``).
+    Only this user's home is read; one not removed is left for the next start."""
+    cutoff = time.time() - IDLE_DAYS * 86_400
+    for folder in home.glob("sessions/*/*"):
+        try:
+            newest = max(p.stat().st_mtime for p in (folder, *folder.rglob("*")))
+        except (OSError, ValueError):
+            continue
+        if newest < cutoff and folder.is_dir() and not folder.is_symlink():
+            shutil.rmtree(folder, ignore_errors=True)
 
 
 #: How long Kimi lets a call of an MCP server wait (its ``[mcp] toolTimeoutMs``; its own default

@@ -800,3 +800,28 @@ async def test_a_sandbox_listed_without_its_runs_label_is_passed_over_by_the_rea
         deleted = await reap(provider, harness.runs, tenant="default")
     assert [r.id for r in deleted] == [f"trellis-{ended}"] and "stray" in provider.boxes
     assert "stray" in caplog.text
+
+
+def test_kimi_sessions_idle_past_the_keep_days_are_removed_as_a_run_of_the_user_starts(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """E8: a Kimi session a restart left on the worker (no process holds it) goes once nothing
+    wrote in it for ``IDLE_DAYS``, as the user's next run starts — the days Claude Code keeps
+    a transcript; a fresh one, and what Kimi keeps for every session, stay."""
+    import os
+
+    from trellis.harness.adapters.acp import kimi_home
+
+    monkeypatch.setenv("XDG_DATA_HOME", str(tmp_path / "data"))
+    home = Path(kimi_home({"KIMI_CODE_HOME": str(tmp_path / "team")}, str(tmp_path), ("t", "u")))
+    old, fresh = home / "sessions" / "ws" / "s-old", home / "sessions" / "ws" / "s-new"
+    for folder in (old, fresh):
+        (folder / "agents" / "main").mkdir(parents=True)
+        (folder / "agents" / "main" / "wire.jsonl").write_text("{}\n")
+    long_ago = time.time() - (IDLE_DAYS + 1) * 86_400
+    for path in (old, *old.rglob("*")):
+        os.utime(path, (long_ago, long_ago))
+    assert kimi_home({"KIMI_CODE_HOME": str(tmp_path / "team")}, str(tmp_path), ("t", "u")) == str(
+        home
+    )
+    assert not old.exists() and fresh.is_dir() and (home / "config.toml").exists()
