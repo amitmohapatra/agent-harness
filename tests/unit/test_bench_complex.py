@@ -378,6 +378,22 @@ async def test_a_scripted_run_scores_and_keeps_every_request(tmp_path: Path, off
     assert [m["role"] for m in other["messages"]] == ["system", "user"]
 
 
+async def test_a_turn_not_applicable_with_memory_off_has_no_sent_check(
+    tmp_path: Path, offline: None
+) -> None:
+    """histx-01's last turn asks about a figure only memory gives (``needs_memory``): with
+    memory off it is not applicable, and its scripted answer — memory on's — names a figure
+    the run was never sent (£50,000), so the SENT check (ADV-7: what an earlier turn fetched
+    is still sent) has nothing to hold it to and is not made; it was a failing check."""
+    out = tmp_path / "cx"
+    await cx.bench(_args(out, cases="histx-01", history="thread"), progress=lambda _: None)
+    (row,) = [json.loads(x) for x in out.with_suffix(".jsonl").read_text().splitlines()]
+    last = row["turns"][2]
+    assert last["score"]["not_applicable"] == cx.MEMORY_OFF
+    assert cx.SENT not in [c["check"] for c in last["checks"]]
+    assert not cx.turn_failed(last)
+
+
 @pytest.mark.parametrize("adapter", ["react", "langgraph", "deepagents", "graph"])
 async def test_a_turn_that_reached_its_step_limit_says_so_alike_on_every_arm(
     tmp_path: Path, offline: None, adapter: str

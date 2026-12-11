@@ -5828,10 +5828,15 @@ async def run_case(
                     turn, row, records, said, captured.requests, kind=kind, kept=kept,
                     history=history,
                 )  # fmt: skip
-                if turn.expect.kind == "grounded" and captured.requests:
+                if (
+                    turn.expect.kind == "grounded"
+                    and captured.requests
+                    and not row["score"].get("not_applicable")
+                ):
                     # a harness check, apart from the score: what an earlier turn fetched is
                     # still what a follow-up's model is sent (ADV-7) — read where the
-                    # requests are captured, so never a part of one adapter's accuracy alone
+                    # requests are captured, so never a part of one adapter's accuracy alone;
+                    # none on a turn not applicable (memory off: its figures are memory's)
                     unsent = ungrounded(answer, said_in(captured.requests, []), turn.text)
                     row["checks"].append(
                         {"check": SENT, "ok": not unsent, "why": SENT_WHY, "found": unsent}
