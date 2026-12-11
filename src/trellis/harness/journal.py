@@ -83,6 +83,7 @@ from trellis.contracts import (
     ToolOutcome,
     ToolSpec,
 )
+from trellis.harness.bounded import LRU
 from trellis.harness.events import preview
 from trellis.runs import NotFoundError
 from trellis.runs.payloads import SEGMENTS, PayloadRef, adecode, aencode
@@ -235,11 +236,22 @@ def call_key(tool: str, args: Any) -> str:
     return content_key("call", tool, args)
 
 
+#: The digest of each spec recently read (:func:`spec_digest`), by the spec object: a listing's
+#: specs are hashed once, whatever number of its calls read them (a spec is frozen; one held
+#: here is alive, so its id names it).
+_DIGESTS: LRU[int, tuple[ToolSpec, str]] = LRU()
+
+
 def spec_digest(spec: ToolSpec) -> str:
     """The shape of a tool a call ran, as one key: its input schema and side effects (and
     whether it is idempotent) — the same for the same shape, another once its source changed
     them; its name and description are not its shape."""
-    return content_key("spec", spec.input_schema, spec.side_effects, spec.idempotent)
+    held = _DIGESTS.get(id(spec))
+    if held is not None and held[0] is spec:
+        return held[1]
+    digest = content_key("spec", spec.input_schema, spec.side_effects, spec.idempotent)
+    _DIGESTS[id(spec)] = (spec, digest)
+    return digest
 
 
 class Made(BaseModel):
