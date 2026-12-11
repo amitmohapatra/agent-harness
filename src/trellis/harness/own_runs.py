@@ -70,7 +70,7 @@ from dataclasses import dataclass, field
 from typing import Any, Final
 
 from trellis.contracts import InterruptDecision, RunEventType, RunRecord, RunStatus, ToolSpec
-from trellis.harness import chats, snapshots
+from trellis.harness import chats, snapshots, trail
 from trellis.harness.conversation import BACKGROUND, TASK_THREAD, text_of
 from trellis.harness.history import notification_in
 from trellis.harness.identity import run_user
@@ -432,7 +432,8 @@ async def details(runtime: Runtime, record: RunRecord) -> dict[str, Any]:
     (``approvals``: decision, by whom, when; the store's answered interrupts, one page read,
     only for a run a person answered); and, ended, from its event log (one bounded read, where
     the store keeps one) its steps in order and how each ended (``steps_taken``) and what it
-    spent (``spent``: tokens and cost, its last ``RUN_FINISHED``'s)."""
+    spent (``spent``: tokens and cost, its last ``RUN_FINISHED``'s) — where the store keeps
+    no log, from what the run kept of itself as it ended (``trail.read``)."""
     said: dict[str, Any] = {}
     if record.final and record.output is not None:
         said["answer"] = said_answer(record.output)
@@ -446,10 +447,31 @@ async def details(runtime: Runtime, record: RunRecord) -> dict[str, Any]:
     if steps:
         said["steps_taken"] = steps
     spent = finished[-1].data.get("spent") if finished else None
+    said, spent = await _kept_of_itself(runtime, record, entries, said, spent)
     if isinstance(spent, Mapping):
         said["spent"] = {"tokens": int(spent.get("tokens") or 0),
                          "cost_usd": round(float(spent.get("cost") or 0.0), 6)}  # fmt: skip
     return said
+
+
+async def _kept_of_itself(
+    runtime: Runtime,
+    record: RunRecord,
+    entries: Sequence[Any],
+    said: dict[str, Any],
+    spent: Any,
+) -> tuple[dict[str, Any], Any]:
+    """``said`` and ``spent``, where the store keeps no log of the run (``entries``: none; no
+    agent-runs), with what the ended run kept of itself (``trail.read``: read once, from the
+    checkpoint kept past its end) — its steps, where it took any, and what it spent — else as
+    they are."""
+    if entries or not record.checkpoint:  # a log, or nothing kept past its end
+        return said, spent
+    kept = await trail.read(runtime.agent.harness.runs.artifacts, record)
+    if kept is None:
+        return said, spent
+    steps = [f"{s['tool']}: {s['status']}" for s in kept["steps"][:STEPS_SAID]]
+    return (said | {"steps_taken": steps} if steps else said), kept["spent"]
 
 
 async def _logged(runtime: Runtime, record: RunRecord) -> Sequence[Any]:

@@ -219,7 +219,9 @@ workspace that could not be measured (`du` failed or took too long: said in the 
 taken for one past its budget. The harness's own commands in the workspace are not measured.
 **One command can go past the budget while it runs** (up to `file_mib` a file, until its CPU
 time ends): give the workspaces' root a volume of its own of a fixed size, so a runaway
-command fills that volume, not the service's disk (on Kubernetes, a volume of its own at
+command fills that volume, not the service's disk (a command that
+fails on that full volume, `No space left on device`, is said as the disk's limit too: `limit`
+`"disk"` and its hint) (on Kubernetes, a volume of its own at
 `/var/lib/trellis/workspaces`, not the container's writable layer).
 
 **Clean-up, right after each run.** When a run ends — success, error, time out, cancel, a run
@@ -231,7 +233,11 @@ processes are killed, its workspace deleted and its uid freed. A run taken over 
 kills what the dead attempt left running when it attaches (the same workspace, the same uid).
 **The reaper** removes the workspaces (and processes) of runs that ended without it — a
 process that died — when a process first makes a sandbox for a tenant, then at most every 10
-minutes (`REAP_SECONDS`), and by hand: `reap(provider, runs, tenant=)`.
+minutes (`REAP_SECONDS`), and by hand: `reap(provider, runs, tenant=)`. A tenant's container
+that stopped (a daemon's restart) is passed over, said in the log: its ended runs' workspaces
+are reaped once the tenant's next run starts it again. A tenant that never returns leaves them
+in that container's own filesystem, nothing mounted from the host: removing the container
+(`docker rm -v`) removes them all.
 
 **Audit.** Every command is recorded: the run's stream gets a `sandbox_command` event (`user`,
 `tenant`, `run`, `sandbox`, `uid`, `command`, `exit_code`, `duration_ms`, `limit`), the log
@@ -341,7 +347,12 @@ is deleted. The file is named in the run's journal and announced with the `file`
 file a download ([surfaces.md](surfaces.md)). The shell the harness gives by itself (a folder on
 this machine, no sandbox) keeps its `outputs/` the same way. A file the store cannot
 take is left behind and reported in a warning: a name that is not one safe path part, or a file
-over 50 MiB. A run that fails keeps none. A sub-agent's are kept for the run its user watches
+over 50 MiB. A run that fails keeps none. A store that does not answer (or refuses the file) fails the run
+`ERROR` with `OutputsNotKept` (retryable): a queued run that agent-runs runs again keeps its
+sandbox, and the next attempt keeps the file; a run no worker runs again (a direct
+`agent.run`) tries the store's write of each file again, 3 tries in all with a short backoff,
+then fails with `OUTPUTS_NOT_KEPT` and loses the file with its sandbox: its sandbox is not
+held for a later delivery. A sandbox lost before its files are read is a warning, the run ending as it would. A sub-agent's are kept for the run its user watches
 ([subagents.md](subagents.md#files-for-the-user)). The sandbox is the run's, whichever attempt worked in
 it: a file written before the run paused for a person is kept when the run succeeds, though the
 attempt that ends it ran nothing there.
@@ -373,6 +384,30 @@ before a command or a file read, so a skill's script runs by the path Deep Agent
 hidden `.skills/`; a local folder with no isolation reads a `/skills` path in the command's text
 as that folder, as it reads `/outputs`. It is never the user's: the kept folder is `outputs/`.
 
+`/files`, named from the root, holds the files the chat's earlier runs kept for its user (an
+earlier turn's chart, workbook or PDF), each at `/files/<run>/<name>`: the path the run is told
+of it as it starts ([tools.md](tools.md#files-kept-for-the-user-read-back)). A later turn works in a new
+sandbox, and `read_file` reads text only, so the harness writes each file there, as it is,
+before a command runs or a file is read (`SandboxSource.with_files`, beside the kept results):
+fetched from the file store once per attempt, only when the run's model runs a command or reads
+a file there — a run with no shell fetches nothing. Only this user's files of this chat, the
+ones the run was told of (the 20 newest), each at most 64 MiB and together at most a quarter
+of the workspace's disk budget (`workspace_mib`); the note says of a larger one that it is not
+there (`read_file` reads it). They are copies: a change to one changes nothing kept, and the
+note tells the model to write a changed file in `outputs/`, where it is the user's as a new file
+of the run; the earlier one is never written. They go with the sandbox as the run ends. Docker
+writes them at that path; the isolation layer (host and the shared container) binds it over the
+run's hidden `.files/`, made by the first one written; a local folder with no isolation reads a
+`/files` path in the command's text as that folder, as it reads `/outputs`.
+
+Claude Code and Kimi Code working in a folder of this machine find them in that folder, at
+`<cwd>/.files/<run>/<name>`, where they are told: written as the turn starts (a read of their
+own asks nobody), each once, and removed as the run ends however it ends, as their kept results'
+`.results/` copies are (a developer's own files there stay; an empty `.files/` stays). A CLI in
+a sandbox finds them at `/files/<run>/<name>` there. The OpenAI Agents SDK's `SandboxAgent`
+working in a sandbox of the SDK's own (its `Shell` capability) is not given them: its run reads
+them with `read_file`, or works with the harness's `sandbox_exec`.
+
 A file that is not the user's is known at once, with the call that wrote it, before the answer
 says it was saved:
 
@@ -400,7 +435,17 @@ sandbox, named in the query's answer: what code makes of it (a chart, a formatte
 script) starts from that file. Both tools' descriptions say which does what; the model chooses.
 The same question gives the same figure with or without a sandbox.
 
-Claude Code and Kimi Code work in a folder of their own on this machine (their `cwd`) — their
+Claude Code and Kimi Code work in a folder of their own on this machine (their `cwd`; given
+none, their conversation's own: one per tenant, user and thread, among the runs' folders
+(`LocalFolders`, under the system's temporary folder), labelled with the conversation's latest
+run and when its turn began, and reaped once that run has ended and the conversation has been
+idle 7 days (`IDLE_DAYS`, the days Claude Code keeps a transcript here) — never between the
+turns of a live conversation, whose files outside `outputs/` its next turn works on; a turn
+after that makes it again at the same path, in a new process that resumes the same session.
+Nothing deletes a conversation's folder sooner: the harness has no call that deletes a
+conversation. The folder has the runs' folders' disk budget (`Limits.workspace_mib`, 2,048 MiB):
+measured as each turn ends, past it the turn fails with `DISK_BUDGET` and the folder is
+cleared (the CLI's own commands are not measured as they run). Never this process's working directory, which every user's runs shared) — their
 own shells, unsandboxed, as the service's user, unless the deployment says
 `TRELLIS_HOST_EXECUTION=deny` ([governance.md](governance.md#commands-on-the-host)). Its
 `outputs/` is the user's the same way (`sandbox.delivered`, one implementation): Claude is told
@@ -412,7 +457,7 @@ user names (`hello.txt`: the working folder) is written where they said, as the 
 `Write` does without the harness; when the run succeeds each file
 directly in that `outputs/` is kept, announced and served as above, then removed from the folder
 (so a later run does not give it again); the rest of the folder is left alone. Runs that share a
-working folder share its `outputs/`: give each user's runs a folder of their own. A sandboxed
+working folder share its `outputs/`: a `cwd` you give is shared by every run given it. A sandboxed
 Kimi run writes in its sandbox instead, and is told the same: the folder it works in is its
 sandbox's working directory (a workspace of the isolation layer's takes that path; in another
 sandbox, a plain `DockerSandbox` among them, the path is a link to the directory its commands

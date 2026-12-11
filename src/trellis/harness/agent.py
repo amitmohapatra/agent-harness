@@ -1559,7 +1559,7 @@ class Agent:
         (``Runtime.continued``). A target that takes messages (``Adapter.history_in ==
         "messages"``) gets them as its own (a function as ``agent.history``); the others in the
         context's text."""
-        if self.keeps_turns(runtime):
+        if self.keeps_turns(runtime) and not await self._thread_lost(runtime):
             return
         whole = self.adapter.history_in == "messages" and self.model_window is not None
         try:
@@ -1578,6 +1578,22 @@ class Agent:
             )
         else:
             runtime.context = conversation.rendered(earlier)
+
+    async def _thread_lost(self, runtime: Runtime) -> bool:
+        """Whether the framework's own thread holds none of the conversation, where it says
+        whose turns it holds (``Adapter.held_runs``: a checkpointer kept in RAM, a new
+        process's after a restart): the run store's turns are then replayed as where it keeps
+        none (:meth:`recalled`). What it holds is kept for the list of earlier turns
+        (``Runtime.framework_held``, ``chats``); a store that cannot be read is a warning,
+        and taken to hold them all."""
+        if runtime.continued:
+            return False
+        try:
+            runtime.framework_held = await self.adapter.held_runs(self.target, runtime)
+        except Exception as exc:
+            runtime.events.warning("earlier_turns", f"the turns the framework holds: {exc}")
+            return False
+        return runtime.framework_held == frozenset()
 
     def keeps_turns(self, runtime: Runtime) -> bool:
         """Whether the run's framework keeps the conversation's earlier turns itself, whole:

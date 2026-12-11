@@ -71,17 +71,26 @@ from collections.abc import Awaitable, Callable, Collection, Iterator, Mapping, 
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Final
 
-from trellis.contracts import ConfigurationError, ToolError, ToolSpec
+from trellis.contracts import (
+    ConfigurationError,
+    ErrorCategory,
+    HarnessError,
+    ToolError,
+    ToolSpec,
+    stable_id,
+)
 from trellis.harness import host
 from trellis.harness.bounded import LRU
 from trellis.harness.files import unfollowed
 from trellis.harness.runtime import Runtime, current
 from trellis.harness.sandbox.base import (
     AGENT,
+    IDLE_DAYS,
     OUTPUTS,
     RUN,
     SKILLS_PATH,
     TENANT,
+    TOUCHED,
     ExecResult,
     Sandbox,
     SandboxLost,
@@ -107,7 +116,7 @@ from trellis.harness.sandbox.isolation import (
 )
 from trellis.harness.sandbox.shared import SharedDockerSandbox
 from trellis.harness.tools import query
-from trellis.harness.tools.base import REMOTE_TIMEOUT_SECONDS, Tool
+from trellis.harness.tools.base import READ_RETRIES, REMOTE_TIMEOUT_SECONDS, Tool, retried
 
 if TYPE_CHECKING:
     from trellis.harness.agent import Agent
@@ -315,6 +324,8 @@ class SandboxSource:
         self._reaped: LRU[str, float] = LRU()
         #: the kept results each attempt has written into its sandbox (:meth:`with_results`)
         self._written: weakref.WeakKeyDictionary[Runtime, set[str]] = weakref.WeakKeyDictionary()
+        #: the kept files each attempt has written into its sandbox (:meth:`with_files`)
+        self._files: weakref.WeakKeyDictionary[Runtime, set[str]] = weakref.WeakKeyDictionary()
         #: the skills each attempt has written into its sandbox (:meth:`with_skills`)
         self._skills: weakref.WeakKeyDictionary[Runtime, set[str]] = weakref.WeakKeyDictionary()
         #: each attempt's working directory and the files seen directly in it (:meth:`seen`)
@@ -444,6 +455,33 @@ class SandboxSource:
             await box.write(path, kept[path].encode())
             written.add(path)
 
+    async def with_files(self, runtime: Runtime, box: Sandbox) -> None:
+        """The files its conversation's earlier runs kept for the user that the run was told of
+        (``tools.stored.placed``: this user's, in this chat), written into its sandbox, as copies,
+        at the path it was told (``/files/<run>/<name>``: :data:`.base.FILES_PATH`) before a
+        command runs or a file is read there — so its code opens an earlier turn's chart or
+        workbook as it is, and writes a changed copy in ``outputs/``, a new file. Each fetched
+        from the file store once per attempt, only when a command or a read runs (a run that
+        runs none fetches nothing); within the sandbox's disk budget's share
+        (``tools.query.PLACED_SHARE``: one past it is left, said in the log); one the store
+        does not give is left (said in the log). Removed with the sandbox, as its run ends."""
+        files = query.placed_files(runtime)
+        written = self._files.setdefault(runtime, set())
+        limits = getattr(box, "limits", None)
+        room = None if limits is None else limits.workspace_mib * 1024 * 1024 // query.PLACED_SHARE
+        for path, folder, name in [f for f in files if f[0] not in written]:
+            written.add(path)
+            data = await query.fetched(runtime, folder, name)
+            if data is None:
+                continue
+            if room is not None and len(data) > room:
+                log.warning(
+                    "run %s: the kept file %s is past the disk's share", runtime.run_id, name
+                )
+                continue
+            room = None if room is None else room - len(data)
+            await box.write(path, data)
+
     async def with_skills(self, runtime: Runtime, box: Sandbox, named: str = "") -> None:
         """The run's skills its model read (:func:`read_skill`: ``load_skill``, Deep Agents'
         ``read_file`` of one's file) or ``named`` (a command, a path) names in their folder,
@@ -498,6 +536,7 @@ class SandboxSource:
         runtime = _running()
         box = await self.opened(runtime, changes=True)
         await self.with_results(runtime, box)
+        await self.with_files(runtime, box)
         command = str(args["command"])
         await self.with_skills(runtime, box, command)
         await self.seen(runtime, box)
@@ -580,6 +619,7 @@ class SandboxSource:
         path = str(args["path"])
         box = await self.opened(runtime)
         await self.with_results(runtime, box)
+        await self.with_files(runtime, box)
         await self.with_skills(runtime, box, path)
         data = await box.read(in_workdir(path))
         if len(data) > READ_BYTES:
@@ -704,8 +744,85 @@ def default_sandbox() -> SandboxSource | None:
             log.warning(NO_POSIX_SHELL)
             _DEFAULT["default"] = None
         else:
-            _DEFAULT["default"] = sandbox(LocalFolders())
+            _DEFAULT["default"] = sandbox(LocalFolders(limits=Limits()))
     return _DEFAULT["default"]
+
+
+#: What names a conversation's own folder on this machine (:func:`conversation_folder`).
+CONVERSATION: Final = "trellis-c-"
+#: Why a conversation's live session is closed before its turn: its folder was reaped.
+FOLDER_REAPED: Final = "its working folder was reaped since its last turn"
+#: The clock a conversation's folder's idle time is read by (a test's to move).
+_clock = time.time
+
+
+async def conversation_folder(runtime: Runtime) -> None:
+    """A framework that works in a folder of this machine (its target has a ``cwd``: Claude
+    Code's, Kimi Code's), given none, works in its conversation's own folder:
+    one per tenant, user and thread, among the runs' folders of :func:`default_sandbox`
+    (``local.LocalFolders``) — never this process's working directory, which every user's runs
+    would share. Both CLIs key a session by its folder, so a conversation's turns share one.
+    Its label names the conversation's latest run and when that turn began (:data:`TOUCHED`,
+    in the label every worker reads), so the reaper (:func:`reap`) removes it, its kept
+    results' files with it, once that run has ended and the conversation has been idle
+    :data:`IDLE_DAYS` — never between the turns of a live conversation, whose files outside
+    ``outputs/`` its next turn works on. A turn after that makes it again at the same path,
+    closing first the conversation's session a process of this one kept (it worked in the
+    folder that went: ``Adapter.live``), so the turn goes on in a new process, resuming the
+    same session. A ``cwd`` the developer gave is left as it is."""
+    target, options = runtime.agent.target, runtime.framework_options
+    if getattr(target, "cwd", "") is not None or options.get("cwd"):
+        return  # no such folder (no ``cwd`` field), or the developer's own
+    source = default_sandbox()
+    if source is None:
+        return  # no POSIX shell: no runs' folders
+    provider = source.provider_for()
+    tenant = runtime.tenant
+    labels = {RUN: runtime.run_id, TENANT: tenant, AGENT: runtime.agent_id}
+    labels[TOUCHED] = str(int(_clock()))
+    ref = SandboxRef(provider=provider.name, id=_conversation_id(runtime), labels=labels)
+    _DELETING[(ref.provider, ref.id)] = next(_STEPS)  # a reaper's pass begun before: not its
+    await source._reaping(provider, runtime)
+    try:
+        await provider.attach(ref)
+    except SandboxLost:  # reaped since its last turn: a process kept for it worked in the old
+        live = getattr(runtime.agent.adapter, "live", None)  # one: the turn starts another
+        if live is not None:
+            await live.close(runtime.conversation, FOLDER_REAPED)
+    box = await provider.create(ref, source.spec)
+    options["cwd"] = str(getattr(box, "home", ""))
+
+
+def _conversation_id(runtime: Runtime) -> str:
+    """The id of ``runtime``'s conversation's own folder (:func:`conversation_folder`)."""
+    return CONVERSATION + stable_id(runtime.tenant, runtime.user, runtime.conversation)
+
+
+async def folder_within_budget(runtime: Runtime) -> None:
+    """As a turn that worked in its conversation's own folder (:func:`conversation_folder`)
+    ends, its outputs kept: the folder measured against its budget (the runs' folders'
+    ``Limits.workspace_mib``) — past it, cleared, so the conversation's next turn starts in an
+    empty one, and the turn ends with :class:`OverBudget`. A CLI's own commands are not
+    measured as they run (they pass no seam of the harness's); ``sandbox_exec``'s are, after
+    each (``base.within_budget``)."""
+    source, cwd = default_sandbox(), runtime.framework_options.get("cwd")
+    if source is None or not cwd:
+        return
+    provider = source.provider_for()
+    ref = SandboxRef(provider=provider.name, id=_conversation_id(runtime))
+    try:
+        box = await provider.attach(ref)
+    except SandboxLost:
+        return  # not made here (the developer's folder), or gone
+    over_budget = getattr(box, "over_budget", None)
+    if str(getattr(box, "home", "")) != cwd or over_budget is None:
+        return
+    over = await over_budget()
+    if over is None:
+        return
+    log.warning("run %s: its conversation's folder is past its budget: cleared", runtime.run_id)
+    await provider.delete(ref)
+    raise OverBudget(f"{over}: the conversation's working folder was cleared", source="tools")
 
 
 def code_for(agent: Agent) -> tuple[SandboxSource | None, list[SandboxTools]]:
@@ -930,7 +1047,11 @@ async def _box_outputs(runtime: Runtime, boxed: tuple[Sandbox, float] | None) ->
         return []
     box, timeout = boxed
     tool = EXEC if EXEC in runtime.toolbox else "execute"
-    listed = await box.exec(LIST_OUTPUTS, timeout=timeout)
+    try:
+        listed = await box.exec(LIST_OUTPUTS, timeout=timeout)
+    except ToolError as exc:  # lost since its last call (``SandboxLost``): said, not raised
+        runtime.events.warning(EVENT, f"the run's sandbox was not read for its files: {exc}")
+        return []
     found = [line.strip().partition(" ") for line in listed.stdout.splitlines()]
     sized = [(int(size), name) for size, _, name in found]
     await _kept(runtime, sized, lambda name: box.read(f"{OUTPUTS}/{name}"), tool)
@@ -1010,7 +1131,10 @@ async def _in_box(
     """The file at ``where`` in the run's sandbox, with its size (none when no file is
     there), and what reads it."""
     box, timeout = boxed
-    found = await box.exec(SIZE_OF.format(path=shlex.quote(where)), timeout=timeout)
+    try:
+        found = await box.exec(SIZE_OF.format(path=shlex.quote(where)), timeout=timeout)
+    except ToolError:  # lost: said once, by :func:`_box_outputs`
+        return [], box.read
     sized = [(int(size), posixpath.basename(where)) for size in found.stdout.split()]
     return sized, lambda _: box.read(where)
 
@@ -1051,17 +1175,61 @@ async def _kept(
 ) -> None:
     """Each of ``sized`` (its size and name) read and kept for the run's user, ``source`` what
     made it, then ``moved`` (taken from where it was), when given. One past
-    :data:`OUTPUT_MAX_BYTES`, or that cannot be kept, is left, said in a warning."""
+    :data:`OUTPUT_MAX_BYTES`, or that cannot be kept, is left, said in a warning; one the store
+    does not take is left, and the run fails (:class:`OutputsNotKept`)."""
+    # a queued run's attempt is made again by agent-runs; nobody makes a direct run's again
+    retries = 0 if runtime.worker_id is not None else READ_RETRIES
     for size, name in sized:
         try:
             if size > OUTPUT_MAX_BYTES:
                 raise ToolError(f"{size} bytes, past the {OUTPUT_MAX_BYTES} kept", source="tools")
-            await runtime.save_file(name, await read(name), source=source)
+            data = await read(name)
+            await retried(
+                functools.partial(_saved, runtime, name, data, source),
+                retries=retries,
+                unless=lambda exc: not isinstance(exc, OutputsNotKept),
+            )
         except ToolError as exc:
             runtime.events.warning(EVENT, f"the output {name} was not kept: {exc}")
             continue
         if moved is not None:
             await moved(name)
+
+
+async def _saved(runtime: Runtime, name: str, data: bytes, source: str) -> None:
+    """``data`` kept for the run's user as the output ``name``: the store's own error (fsspec's,
+    its cloud's: any) is :class:`OutputsNotKept`, which may pass."""
+    try:
+        await runtime.save_file(name, data, source=source)
+    except ToolError:
+        raise
+    except Exception as exc:
+        log.warning("run %s: the file store did not keep an output", runtime.run_id)
+        raise OutputsNotKept(
+            f"the file store did not keep the output {name}: {exc}", source="tools"
+        ) from exc
+
+
+class OverBudget(HarnessError):
+    """A conversation's own folder on this machine took more disk than its budget as its turn
+    ended (:func:`folder_within_budget`): the turn ends ``ERROR`` with this (its ``limit``:
+    ``"disk"``), its outputs kept first, and the folder is cleared."""
+
+    code = "DISK_BUDGET"
+    category = ErrorCategory.POLICY
+    retryable = False
+    limit = "disk"
+
+
+class OutputsNotKept(HarnessError):
+    """The file store did not take a file of the run's outputs (unreachable, or refusing): the
+    run ends ``ERROR`` with this — retryable, as the store may answer again — never raised
+    into it; the file is left where it was (its sandbox is kept for the attempt agent-runs
+    makes again: ``pipeline._again``; a CLI's ``outputs/`` keeps it)."""
+
+    code = "OUTPUTS_NOT_KEPT"
+    category = ErrorCategory.DEPENDENCY
+    retryable = True
 
 
 def card_of(found: ExecResult, *, offline: bool) -> str:
@@ -1098,8 +1266,9 @@ async def paused(runtime: Runtime) -> None:
     the sandbox stay with it)."""
     try:
         await _named(runtime, None)
-    except Exception as exc:
-        runtime.events.warning(EVENT, f"the files the run named were not kept: {exc}")
+    except Exception as exc:  # the store's own error, as it said it
+        said = exc.__cause__ if isinstance(exc, OutputsNotKept) else exc
+        runtime.events.warning(EVENT, f"the files the run named were not kept: {said}")
     if runtime.sandbox is None:
         return
     journal = runtime.replay.journal
@@ -1152,16 +1321,39 @@ async def reap(provider: SandboxProvider, runs: RunStore, *, tenant: str) -> lis
     """Delete ``tenant``'s sandboxes whose runs have ended — what a run left when its process
     died before deleting its own — and return them. A sandbox whose run the store does not
     know (kept in a process that is gone, without ``RUNS_URL``) is left alone: no store says
-    it ended."""
+    it ended. A conversation's own folder (:func:`conversation_folder`) goes only once the
+    conversation has been idle :data:`IDLE_DAYS` too. One whose delete fails is logged and left
+    for the next pass."""
     deleted: list[SandboxRef] = []
     since = next(_STEPS)
     for ref in await provider.labelled({TENANT: tenant}):
+        if RUN not in ref.labels:  # no run's (made by hand, an older version's): not ours
+            log.warning("the sandbox %s names no run: not reaped", ref.id)
+            continue
         record = await runs.get(ref.labels[RUN], tenant=tenant)
         # not one its run's end (in this process) is deleting meanwhile
+        if _active(ref):  # a conversation's folder its next turn works in
+            continue
         if record is not None and record.final and _claimed(ref, since=since):
-            await provider.delete(ref)
+            try:
+                await provider.delete(ref)
+            except Exception as exc:  # left for the next pass; the others go on
+                log.warning(
+                    "the sandbox %s of run %s was not reaped: %s",
+                    ref.id,
+                    ref.labels[RUN],
+                    type(exc).__name__,
+                )
+                continue
             deleted.append(ref)
     return deleted
+
+
+def _active(ref: SandboxRef) -> bool:
+    """Whether ``ref`` is a conversation's folder whose latest turn began less than
+    :data:`IDLE_DAYS` ago (one labelled before turns were dated goes as any run's does)."""
+    touched = ref.labels.get(TOUCHED)
+    return touched is not None and _clock() - float(touched) < IDLE_DAYS * 86_400
 
 
 def _spec(
@@ -1237,6 +1429,8 @@ __all__ = [
     "HostSandbox",
     "Limits",
     "NoShell",
+    "OutputsNotKept",
+    "OverBudget",
     "Sandbox",
     "SandboxLost",
     "SandboxProvider",
@@ -1250,6 +1444,7 @@ __all__ = [
     "card_of",
     "code_for",
     "code_of",
+    "conversation_folder",
     "default_sandbox",
     "delivered",
     "given_code",

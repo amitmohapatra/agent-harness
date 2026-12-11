@@ -33,7 +33,7 @@ catalog.
 |---|---|---|
 | **MCP** — automatic, with a gateway | every tool the agent's Bifrost virtual key allows (the gateway's own MCP listing, asked with the key), named `<server>-<tool>`, executed through the gateway, each request waiting what is left of the run's time and saying who the run is for; a tool the gateway would run itself (`tools_to_auto_execute`) is left out ([gateway.md](gateway.md)); `without={"mcp"}` is no MCP tool at all | the server's annotations, with the protocol's defaults: `readOnlyHint` → read; else irreversible (a person approves each call) unless it says `destructiveHint: false` → write; a tool with no annotations at all says nothing, so it has no risk of its own and asks — allow once, for this conversation, always (with memory), deny — as a function without `side_effects` does ([governance.md](governance.md#one-rule-every-adapter-and-every-way-a-tool-arrives)); `idempotentHint` makes it idempotent (retried like a read). A server you do not own that says nothing: give its tools their risk in the catalog ([governance.md](governance.md#a-tool-that-does-not-say-what-it-does)) |
 | `mcp(target, *, name=None, call_timeout=120, headers=None)` | an MCP server's tools, named `<server>-<tool>` (`name=`, else the name the server gives itself): `mcp("https://host/mcp")` a server over HTTP (`headers=` for its auth), `mcp(stdio("npx", "@mcp/files"))` a local server the harness starts (`stdio(command, *args, env=None, cwd=None)`). A server of your own is reached with the official MCP SDK (the `mcp` extra): one connection per server, kept, opened again after it breaks; a server reached both directly and through the gateway is an error (one path per server). Every call goes through the bridge like any other tool: governance, the journal, retries of reads, paging, the run's records. A server that asks the person in the middle of a call ([MCP elicitation](#a-server-that-asks-mcp-elicitation)) pauses the run as `ask` does; a server's resources are read with one tool, `<server>-read_resource` ([MCP resources](#a-servers-resources-mcp-resources)). Code Mode is for the gateway's servers | the server's annotations, as above |
-| `tool(fn, side_effects=...)`, `@tool(side_effects=...)`, or a bare function in `tools=[...]` | one; schema from the signature (pydantic validates the model's arguments), each parameter described by the docstring's `Args:` (or `:param x:`) unless `Annotated[..., Field(description=...)]` says; description from the docstring without its sections (`Args:`, `Returns:`, `Raises:`...), every other paragraph kept — a "use it when / not when" paragraph reaches the model; `call_timeout=` seconds per call (none by default; a sync function runs in a worker thread); `idempotent=True` when a call repeated with its idempotency key has its effect once (retried like a read, run again after a crash); a result that comes from outside the run is an `ask` in the function ([interrupts.md](interrupts.md#results-from-outside-ask-in-the-tool)) | `side_effects=`: `"read"`, `"write"` or `"irreversible"` — say it: a tool that does not (`@tool` alone, `tool(fn)`, a bare function) is not refused, but a person approves each of its calls, and the toolbox names it once in a warning |
+| `tool(fn, side_effects=...)`, `@tool(side_effects=...)`, or a bare function in `tools=[...]` | one; schema from the signature (pydantic validates the model's arguments), each parameter described by the docstring's `Args:` (or `:param x:`) unless `Annotated[..., Field(description=...)]` says; description from the docstring without its sections (`Args:`, `Returns:`, `Raises:`...), every other paragraph kept — a "use it when / not when" paragraph reaches the model; `call_timeout=` seconds per call (600 by default, `FUNCTION_TIMEOUT_SECONDS`; `None` for no limit; a sync function runs in a worker thread); `idempotent=True` when a call repeated with its idempotency key has its effect once (retried like a read, run again after a crash); a result that comes from outside the run is an `ask` in the function ([interrupts.md](interrupts.md#results-from-outside-ask-in-the-tool)) | `side_effects=`: `"read"`, `"write"` or `"irreversible"` — say it: a tool that does not (`@tool` alone, `tool(fn)`, a bare function) is not refused, but a person approves each of its calls, and the toolbox names it once in a warning |
 | `a2a(url, *, name=None, call_timeout=120)` | one: the remote agent, `{"message": string}` in, its answer out; at most `call_timeout` seconds per exchange | `"write"` |
 | a wrapped agent, in a `ReAct`'s `subagents=[...]` | one, named after the agent's id: `{"message": string}` in, its answer out — each call a child run of it ([subagents.md](subagents.md)) | `"read"` when every tool it declares only reads (and none escapes the harness), else `"write"` |
 | `openapi(spec, *, only=None, base_url=None, headers=None, call_timeout=120)` | one per `operationId`; path and query parameters and a JSON `body` flattened into one argument object; at most `call_timeout` seconds per operation | by method: GET/HEAD/OPTIONS read, POST/PUT/PATCH write, DELETE irreversible |
@@ -231,7 +231,8 @@ turn, each with its own journal entry and idempotency key, and the progress save
 time ([reliability.md](reliability.md#calls-made-at-once)).
 
 Execution is bounded and counted ([reliability.md](reliability.md)): a call takes at most its
-tool's `timeout` and what is left of the run's time; one that only reads (or is idempotent) is
+tool's `timeout` (a function's 600 s, an MCP tool's 120 s, the gateway's too, unless it gives
+its own) and what is left of the run's time; one that only reads (or is idempotent) is
 tried again, up to twice, after an error that may pass (an OpenAPI `429` or `503`, a timeout, a
 dropped connection) — a write runs once; the tool reads its idempotency key from
 `trellis.current().idempotency_key` (OpenAPI writes send it as `Idempotency-Key`, A2A uses it
@@ -271,7 +272,10 @@ sandbox too), and that file's path is the one the model is told
 (`tests/integration/test_cli_told_paths.py`). A result that cannot be written there is told by
 its own name. `read_file` and `query_result` take the file's path (an earlier turn's too) as the
 result's own name: the journal is still where the result is kept, and an earlier turn's file is
-written again before the CLI's own tools run on another worker. The harness's `read_file` is
+written again before the CLI's own tools run on another worker. The file is a copy of what the
+run store keeps, so the run removes those it made there as it ends, however it ends (a folder
+you gave too; another run's file there, your own files and the folder itself are left), and a
+later turn's read by the same path writes it again from the store. The harness's `read_file` is
 still the reader to page with, by measurement
 (`test_kimi.py::test_a_kept_result_is_a_file_in_the_workspace_and_pages_smaller_than_kimis_read`):
 Kimi's `Read` returns 100,000 characters at once by default — the whole
@@ -302,7 +306,9 @@ found: it is not a result this conversation keeps any more …`, naming the tool
 and that, called again, it runs again; any other path (a guess, a file another tool made,
 another conversation's result) reads that it is not a result this conversation keeps, what is
 kept here, and that another tool's file is read with that tool's own tools — never to call a
-tool again.
+tool again. Code that reads a kept result itself, not the model,
+calls `trellis.harness.tools.query.kept_result(runtime, path)`: the text, or `ResultGone`
+(code `RESULT_GONE`) naming the tool that returned it.
 
 ### Counting, summing, ranking over a large result
 
@@ -410,6 +416,14 @@ keeps no journal, so the record is the file's own.
   Listing a chat's files costs one store listing per run, run beside the memory context, and
   the records of the files named alone: newest is when the store says each was written, so
   a chat of thousands of files is counted from the listing, not read.
+- **Where its commands run.** A file the run is told of is also there, as a copy, at the path
+  it is told (`/files/<run>/<name>` in a sandbox; `<cwd>/.files/<run>/<name>` for Claude Code or
+  Kimi Code in a folder of this machine), so a later turn's code opens an earlier turn's chart,
+  workbook or PDF as it is and writes a changed one in `outputs/` (a new file; the kept one never
+  changes). The note says so, and names a file too large to be there (each at most 64 MiB,
+  together a quarter of the workspace's disk budget). Fetched only when a command or a file
+  read runs; gone with the sandbox, or the CLI's copy as the run ends
+  ([sandbox.md](sandbox.md#files-for-the-user-outputs)).
 - **`read_file`** reads `/files/<run>/<name>` (another chat's: `/files/<chat>/<run>/<name>`).
   CSV is read as it is and Excel as CSV rows (the `xlsx` extra), paged as any kept result.
   The first page starts with how the file was made, from its record. `/files` lists the files

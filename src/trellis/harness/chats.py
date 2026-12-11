@@ -13,7 +13,8 @@ never from a guess about the question's words (``Agent.chats_said``, under :data
   messages by time (``memory_search``, the newest of the user's). Only the asking user's own
   conversations, in their tenant: another user's are never read. With memory off each
   conversation sees only itself: the run is told the user's other conversations cannot be read
-  (:data:`UNREADABLE`), so it says so rather than make one up.
+  (:data:`UNREADABLE`), so it says so rather than make one up — or, offered ``list_runs``, that
+  they are read only through it (:data:`UNREADABLE_LISTED`).
 * **a later message** with memory off is told its conversation's earlier turns
   (:data:`TURNS`) that its replay holds (``conversation.ended``: within the conversation's
   budget), the newest back as long as they fit the context's part memory's context has with
@@ -63,6 +64,14 @@ NONE_BEFORE: Final = "The user has no earlier conversation here."
 UNREADABLE: Final = (
     "The user's other conversations cannot be read here: if asked about one, say so plainly; "
     "never make one up."
+)
+#: The tool that reads the user's runs in any of their chats (``own_runs.LIST_RUNS``).
+RUNS_TOOL: Final = "list_runs"
+#: Said instead of :data:`UNREADABLE` to a run offered :data:`RUNS_TOOL`, which reads them.
+UNREADABLE_LISTED: Final = (
+    "The user's other conversations are not in your context: they can be read only through "
+    "list_runs. If asked about one, read it there, or say plainly you cannot see it; never make "
+    "one up."
 )
 #: The list's first line: what it holds of each step. A model told only the call and how it
 #: ended read a call's arguments as what it returned, and disowned right details of its earlier
@@ -169,6 +178,8 @@ class Facts:
     previous: Previous | None = None
     turns: tuple[EarlierTurn, ...] = ()
     latest: bool = False
+    #: the run is offered :data:`RUNS_TOOL`: the other conversations are read through it
+    listed: bool = False
     #: the results the list says, each its tool and when it was fetched (:func:`stale`)
     results: tuple[tuple[str, datetime], ...] = ()
 
@@ -222,7 +233,8 @@ async def facts(runtime: Runtime, early: asyncio.Task[Read] | None = None) -> Fa
             results=_results(read[len(read) - len(said) :]),
         )
     readable, previous = await early if early is not None else await _previous_read(runtime)
-    return Facts(first=True, readable=readable, previous=previous)
+    listed = RUNS_TOOL in runtime.toolbox
+    return Facts(first=True, readable=readable, previous=previous, listed=listed)
 
 
 async def _read(
@@ -272,11 +284,13 @@ def stale(runtime: Runtime, found: Facts) -> list[str]:
 def _held(runtime: Runtime, turns: Sequence[conversation.Turn]) -> Callable[[str], bool]:
     """Whether the run is sent an earlier turn's tool results already, by run — what the run
     can tell cheaply: every turn where its framework keeps the conversation itself
-    (``Agent.keeps_turns``: a session it continues, a checkpointer); else a turn whose replay
-    (``Runtime.history``) holds a tool result after that turn's question (``ReAct`` with a
-    known window, the turns this process kept whole). Not said twice."""
-    if runtime.agent.keeps_turns(runtime):
-        return lambda _: True
+    (``Agent.keeps_turns``: a session it continues, a checkpointer) — those its thread holds,
+    where it says whose (``Runtime.framework_held``: not the turns before a restart); else a
+    turn whose replay (``Runtime.history``) holds a tool result after that turn's question
+    (``ReAct`` with a known window, the turns this process kept whole). Not said twice."""
+    if runtime.agent.keeps_turns(runtime):  # the turns its own thread holds, where it says
+        found = runtime.framework_held
+        return (lambda _: True) if found is None else found.__contains__
     asked = {conversation.question_id(runtime.conversation, t.run_id): t.run_id for t in turns}
     whole: set[str] = set()
     at: str | None = None
@@ -421,7 +435,7 @@ def said(found: Facts, zone: str | None) -> str:
         lines += [_line(n, turn, zone) for n, turn in enumerate(found.turns, 1)]
         return "\n".join((HEADING, *lines))
     if not found.readable:
-        last = UNREADABLE
+        last = UNREADABLE_LISTED if found.listed else UNREADABLE
     elif found.previous is None:
         last = NONE_BEFORE
     else:
@@ -742,6 +756,7 @@ __all__ = [
     "TIMES",
     "TURNS",
     "UNREADABLE",
+    "UNREADABLE_LISTED",
     "EarlierTurn",
     "Facts",
     "Previous",

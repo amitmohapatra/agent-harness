@@ -417,7 +417,7 @@ async def _listed(
     return found, older
 
 
-async def held(runtime: Runtime, runs: Set[str]) -> bool:
+async def held(runtime: Runtime, runs: Set[str] | None) -> bool:
     """Whether ``runs`` hold every turn of the conversation a replay holds (:func:`ended`: the
     newest that ended asked within the conversation's budget, the run's own left out), and
     there is one: a turn answered elsewhere in between (another replica, a worker since

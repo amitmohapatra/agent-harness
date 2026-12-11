@@ -35,13 +35,27 @@ def _reader(seen: list[str | None]) -> Any:
     return answer
 
 
-async def test_memory_off_tells_the_other_conversations_cannot_be_read() -> None:
+@pytest.mark.parametrize(
+    ("without", "said"), [(set(), chats.UNREADABLE_LISTED), ({"runs"}, chats.UNREADABLE)]
+)
+async def test_memory_off_tells_the_other_conversations_cannot_be_read_but_by_list_runs(
+    without: set[str], said: str
+) -> None:
+    """Offered ``list_runs`` (the user's runs in any chat), the run is told the other chats are
+    read only through it — not that they cannot be read, which the tool contradicts; without
+    it (the ``runs`` feature off), that they cannot be read."""
     seen: list[str | None] = []
     async with Harness(config=Settings()) as h:
-        agent = h.wrap(_reader(seen), id="off")
+        agent = h.wrap(_reader(seen), id="off", without=without)
         await agent.run("Which carrier?", user="ada", thread="a")
         await agent.run("what was my previous question?", user="ada", thread="b")
-    assert seen[1] == "\n".join((chats.HEADING, chats.FIRST, chats.UNREADABLE))
+    assert seen[1] == "\n".join((chats.HEADING, chats.FIRST, said))
+
+
+def test_the_tool_said_to_read_other_chats_is_list_runs() -> None:
+    from trellis.harness.own_runs import LIST_RUNS
+
+    assert chats.RUNS_TOOL == LIST_RUNS and LIST_RUNS in chats.UNREADABLE_LISTED
 
 
 async def test_memory_that_cannot_be_searched_says_earlier_chats_cannot_be_read() -> None:
@@ -50,7 +64,8 @@ async def test_memory_that_cannot_be_searched_says_earlier_chats_cannot_be_read(
     async with Harness(config=Settings(), memory=service.client()) as h:
         agent = h.wrap(_reader(seen), id="unsearched")
         await agent.run("hello", user="ada", thread="a")
-    assert seen[-1] is not None and seen[-1].endswith(f"{chats.FIRST}\n{chats.UNREADABLE}")
+    said = chats.UNREADABLE_LISTED  # (``list_runs`` is offered)
+    assert seen[-1] is not None and seen[-1].endswith(f"{chats.FIRST}\n{said}")
 
 
 async def test_a_message_memory_cannot_read_now_is_said_with_its_day() -> None:

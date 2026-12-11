@@ -13,6 +13,7 @@ import pytest
 from tests.support.arm import arm
 from trellis import Harness, Runtime, Settings, tool
 from trellis.contracts import ConfigurationError, RunStatus
+from trellis.harness.journal import Journal
 from trellis.harness.runs import LocalRuns
 from trellis.harness.worker.__main__ import load, main
 from trellis.runs import Job
@@ -84,7 +85,11 @@ async def test_another_process_resumes_from_the_checkpoint_alone() -> None:
             await h.aclose()
     assert done.status is RunStatus.SUCCESS and done.answer == "charged 5; L; yes"
     assert charged == [5]  # the tool ran once, in the first process
-    assert (await store.get(handle.id)).checkpoint is None  # type: ignore[union-attr]
+    ended = await store.get(handle.id)
+    assert ended is not None and ended.checkpoint is not None
+    # what is kept past its end is what it did (``trail.py``), never its state to resume from
+    kept = await Journal.read(ended.checkpoint, store.artifacts, tenant=ended.tenant_id)
+    assert kept.trail is not None and not kept.trajectory and kept.sandbox is None
 
 
 async def test_a_worker_runs_concurrently_and_stops_cleanly(harness: Harness) -> None:

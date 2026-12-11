@@ -160,6 +160,7 @@ from trellis.harness.host import CLAUDE_SHELLS
 from trellis.harness.journal import Journal, Pending, approvals_read, call_key, content_key
 from trellis.harness.prompts import CUSTOM_HEADERS, NO_GATEWAY_TOOLS
 from trellis.harness.runtime import Paused, Runtime, current
+from trellis.harness.sandbox.base import IDLE_DAYS
 from trellis.harness.telemetry import gateway_headers, lasting_headers
 from trellis.harness.tools import bridge
 from trellis.harness.tools.ask import ask_own
@@ -432,7 +433,7 @@ INBOUND: Final = {"crossSessionInbound": "refuse"}
 #: starts; its own default is 30): the run store keeps the session (``JournalSessions``, and a
 #: conversation's last turn past its end), so the worker's copy is never read back — it seeds
 #: a resumed session's folder (:func:`config_folder`), and a large one slows every resume.
-TRANSCRIPT_DAYS: Final = 7
+TRANSCRIPT_DAYS: Final = IDLE_DAYS
 #: Claude Code's sandbox setting that makes the CLI refuse to start where its sandbox cannot run
 #: (on Linux, bubblewrap or socat missing; a platform it does not support). Its default runs
 #: every command unconfined there, as the service's user, saying so only on its stderr: in a

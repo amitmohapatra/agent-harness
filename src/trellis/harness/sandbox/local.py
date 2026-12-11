@@ -11,7 +11,8 @@ there is none of them; ``TRELLIS_HOST_EXECUTION=deny`` is the switch that turns 
 removed with its run as any sandbox is (``sandbox.ended``, the reaper); its labels are kept in
 a file beside it, and it starts with the folder the user's files are written in
 (``sandbox.OUTPUTS``). The run's kept results, which the model names at ``/large_tool_results``,
-are files of the folder (:data:`RESULTS`), and its outputs folder named from the root
+are files of the folder (:data:`RESULTS`), so are its conversation's kept files, which it names
+at ``/files/<run>/<name>`` (``.files/``), and its outputs folder named from the root
 (``/outputs``) is the folder's: a command or a path naming either is read as the folder's
 (:meth:`Folder.placed`), since nothing on a plain host puts a folder of the run's at those
 paths: the machine's own ``/outputs``, which every run would share, is not the one a run names.
@@ -24,6 +25,7 @@ from __future__ import annotations
 import asyncio
 import contextlib
 import json
+import logging
 import os
 import re
 import shutil
@@ -33,20 +35,27 @@ import time
 from collections.abc import Callable, Mapping
 from pathlib import Path
 from typing import Final
+from urllib.parse import quote
 
 from trellis.contracts import ToolError
 from trellis.harness.sandbox.base import (
+    FILES,
+    FILES_PATH,
     OUTPUTS,
     OUTPUTS_PATH,
     SKILLS,
     SKILLS_PATH,
+    TENANT,
     ExecResult,
     SandboxLost,
     SandboxRef,
     SandboxSpec,
+    past_budget,
 )
 from trellis.harness.sandbox.docker import OUTPUT_BYTES, _Tail
-from trellis.harness.sandbox.isolation import READ_MAX_BYTES, RESULTS_PATH, _drain
+from trellis.harness.sandbox.isolation import READ_MAX_BYTES, RESULTS_PATH, Limits, _drain
+
+log = logging.getLogger("trellis.sandbox")
 
 #: The shell a run's commands run in (``sh -c``): POSIX's, on every system that has one.
 SHELL: Final = "sh"
@@ -61,6 +70,9 @@ LABELS: Final = ".labels"
 NAMED_OUTPUTS: Final = re.compile(rf"{re.escape(OUTPUTS_PATH)}(?![\w.-])")
 #: ``SKILLS_PATH`` in a command's text, so (``/skills_old`` is another name).
 NAMED_SKILLS: Final = re.compile(rf"{re.escape(SKILLS_PATH)}(?![\w.-])")
+#: ``FILES_PATH`` in a command's text, so (``/files_v2`` is another name; ``$HOME/files`` is the
+#: end of another path: :func:`starts_path`).
+NAMED_FILES: Final = re.compile(rf"{re.escape(FILES_PATH)}(?![\w.-])")
 #: What a path of its own follows in a command or the code it runs: a space, a shell's
 #: operator, an option's ``=``, a call's, list's or object's opening.
 OPENS: Final = frozenset(" \t\n=<>(;|&,[{")
@@ -94,9 +106,23 @@ def default_root() -> Path:
 class Folder:
     """One run's folder, as its tools use it (the ``Sandbox`` protocol)."""
 
-    def __init__(self, ref: SandboxRef, home: Path) -> None:
+    def __init__(self, ref: SandboxRef, home: Path, limits: Limits | None = None) -> None:
         self._ref = ref
         self.home = home
+        self.limits = limits
+
+    async def over_budget(self) -> str | None:
+        """What says the folder takes more disk than its budget (``Limits.workspace_mib``, as an
+        isolation layer's workspace: ``base.past_budget``), else ``None`` — with no budget, or
+        not measured (``du`` failed; said in the log)."""
+        if self.limits is None:
+            return None
+        ran = await self.exec("du -skx -- .")
+        kib = ran.stdout.split()[:1]
+        if ran.exit_code != 0 or not kib or not kib[0].isdigit():
+            log.warning("the folder %s was not measured: exit %s", self._ref.id, ran.exit_code)
+            return None
+        return past_budget(int(kib[0]) * 1024, self.limits.workspace_mib)
 
     @property
     def ref(self) -> SandboxRef:
@@ -105,10 +131,11 @@ class Folder:
     def placed(self, text: str) -> str:
         """``text`` (a command, a path) with the run's own folders named where they are: its
         kept results (:data:`RESULTS`) in place of ``RESULTS_PATH``, its outputs folder in place
-        of ``OUTPUTS_PATH`` and the skills it loaded (``SKILLS``) in place of ``SKILLS_PATH``
-        where each is a path of its own (:func:`starts_path`; the folder's own path, should it
-        start so, as it is). Named with ``/`` on every system: a shell reads a ``\\`` as an
-        escape (on Windows, Git for Windows' ``sh``)."""
+        of ``OUTPUTS_PATH``, the skills it loaded (``SKILLS``) in place of ``SKILLS_PATH`` and its
+        conversation's kept files (``FILES``) in place of ``FILES_PATH``, where each is a path of
+        its own (:func:`starts_path`; the folder's own path, should it start so, as it is).
+        Named with ``/`` on every system: a shell reads a ``\\`` as an escape (on Windows, Git
+        for Windows' ``sh``)."""
         home = self.home.as_posix()
 
         def own(folder: str, given: str) -> Callable[[re.Match[str]], str]:
@@ -122,7 +149,8 @@ class Folder:
 
         outputs = NAMED_OUTPUTS.sub(own(OUTPUTS, text), text)
         skills = NAMED_SKILLS.sub(own(SKILLS, outputs), outputs)
-        return skills.replace(RESULTS_PATH, f"{home}/{RESULTS}")
+        files = NAMED_FILES.sub(own(FILES, skills), skills)
+        return files.replace(RESULTS_PATH, f"{home}/{RESULTS}")
 
     async def exec(
         self,
@@ -224,8 +252,11 @@ class LocalFolders:
 
     name = "local"
 
-    def __init__(self, root: str | Path | None = None) -> None:
+    def __init__(self, root: str | Path | None = None, *, limits: Limits | None = None) -> None:
         self.root = Path(root) if root is not None else default_root()
+        #: what each folder may keep (``workspace_mib``), measured after each of the model's
+        #: commands (``base.within_budget``) and as a conversation's turn ends; none: no budget
+        self.limits = limits
 
     async def create(self, ref: SandboxRef, spec: SandboxSpec | None = None) -> Folder:
         home = self._home(ref)
@@ -235,25 +266,36 @@ class LocalFolders:
         (home / OUTPUTS).mkdir(exist_ok=True)  # where the model is told the user's files go
         self._labels(ref).parent.mkdir(parents=True, exist_ok=True)
         self._labels(ref).write_text(json.dumps(dict(ref.labels)), encoding="utf-8")
-        box = Folder(ref, home)
+        box = Folder(ref, home, self.limits)
         files = spec.files if spec is not None and made else {}
         for path, content in files.items():
             await box.write(path, content.encode() if isinstance(content, str) else content)
         return box
 
     async def attach(self, ref: SandboxRef) -> Folder:
-        box = Folder(ref, self._home(ref))
+        box = Folder(ref, self._home(ref), self.limits)
         box._live()
         return box
 
     async def delete(self, ref: SandboxRef) -> None:
         await asyncio.to_thread(shutil.rmtree, self._home(ref), ignore_errors=True)
-        self._labels(ref).unlink(missing_ok=True)
+        name = f"{Path(ref.id).name}.json"  # its tenant's folder's, or a flat one's (older)
+        for label in (self._labels(ref), *(self.root / LABELS).glob(f"*/{name}")):
+            label.unlink(missing_ok=True)
 
     async def labelled(self, labels: Mapping[str, str]) -> list[SandboxRef]:
+        """The folders whose labels hold ``labels``: given a tenant, read in that tenant's
+        label folder alone (and the flat ones an older version wrote), never every tenant's."""
         found = []
-        for kept in sorted((self.root / LABELS).glob("*.json")):
-            held = json.loads(kept.read_text(encoding="utf-8"))
+        tenant = labels.get(TENANT)
+        where = "*.json" if tenant is None else f"{_tenant_folder(tenant)}/*.json"
+        named = [*(self.root / LABELS).glob(where), *(self.root / LABELS).glob("*.json")]
+        for kept in sorted(set(named)):
+            try:
+                held = json.loads(kept.read_text(encoding="utf-8"))
+            except (OSError, ValueError) as exc:  # cut short by a crash: passed over
+                log.warning("the label of %s was not read: %s", kept.stem, type(exc).__name__)
+                continue
             if all(held.get(k) == v for k, v in labels.items()):
                 found.append(SandboxRef(provider=self.name, id=kept.stem, labels=held))
         return found
@@ -262,7 +304,16 @@ class LocalFolders:
         return self.root / Path(ref.id).name
 
     def _labels(self, ref: SandboxRef) -> Path:
-        return self.root / LABELS / f"{Path(ref.id).name}.json"
+        tenant = ref.labels.get(TENANT)
+        folder = self.root / LABELS
+        if tenant is not None:
+            folder /= _tenant_folder(tenant)
+        return folder / f"{Path(ref.id).name}.json"
+
+
+def _tenant_folder(tenant: str) -> str:
+    """The folder of a tenant's labels: its id quoted, never a path of its own (``..``, ``/``)."""
+    return "t-" + quote(tenant, safe="")
 
 
 __all__ = ["Folder", "LocalFolders", "default_root"]

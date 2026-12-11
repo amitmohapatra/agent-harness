@@ -58,6 +58,8 @@ from pydantic import BaseModel, ConfigDict, Field
 from trellis.contracts import ConfigurationError, ToolError, stable_id
 from trellis.harness.runtime import current
 from trellis.harness.sandbox.base import (
+    FILES,
+    FILES_PATH,
     OUTPUTS,
     OUTPUTS_PATH,
     RUN,
@@ -68,6 +70,7 @@ from trellis.harness.sandbox.base import (
     SandboxLost,
     SandboxRef,
     SandboxSpec,
+    past_budget,
 )
 from trellis.harness.sandbox.docker import OUTPUT_BYTES, _Tail
 from trellis.harness.tools.base import REMOTE_TIMEOUT_SECONDS
@@ -120,6 +123,7 @@ PRINTED_LIMITS: Final = (
     ("Cannot allocate memory", "memory"),
     ("bad_alloc", "memory"),
     ("out of memory", "memory"),
+    ("No space left on device", "disk"),  # the workspaces' volume full (ENOSPC)
 )
 
 # ----------------------------------------------------------------------------- the scripts
@@ -235,6 +239,8 @@ KILL_PID: Final = (
 #: run's when it has none: a workspace made before the alias was; one marked ``?`` only while
 #: its folder is there, never made), the limits set, then the command run as the run's uid
 #: with no capability and an environment of its own (``env -i``).
+#: What :data:`STAGE` says, alone, of a workspace released while a handle of it is held.
+GONE: Final = "the command was not started: its workspace is gone"
 STAGE: Final = r"""w=$1 u=$2 hide=$3 alias=$4 cpu=$5 cpuhard=$6 mem=$7 nproc=$8 fsize=$9; shift 9
 nofile=$1 cwd=$2; shift 2
 fail() { echo "the command was not started: $1" >&2; exit 126; }
@@ -242,7 +248,8 @@ for p in $hide; do
   [ -e "$p" ] || continue
   mount -t tmpfs -o size=4k,mode=000 trellis-hidden "$p" || fail "$p is not hidden"
 done
-mount --bind "$w" "$w" || fail "its workspace cannot be mounted"
+[ -d "$w" ] || fail "its workspace is gone"
+mount --bind "$w" "$w" 2>/dev/null || fail "its workspace cannot be mounted"
 keep=" $w "
 for d in /tmp /var/tmp /dev/shm; do
   [ -d "$d" ] || continue
@@ -504,10 +511,13 @@ class Isolation:
         ]
         try:
             async with asyncio.timeout(timeout):
-                return await self.runner.run(command, stdin=stdin, keep=keep)
+                ran = await self.runner.run(command, stdin=stdin, keep=keep)
         except BaseException:  # out of time, cancelled, cut off: stopped, not left running
             await asyncio.shield(self.runner.run(["sh", "-c", KILL_PID, pid_file]))
             raise
+        if ran.code == 126 and ran.err.text() == f"{GONE}\n":  # released: on every call
+            raise SandboxLost(f"the sandbox {box.ref.id} is gone", source="tools")
+        return ran
 
     async def _root(self, script: str, *args: str, missing: int | None = None) -> Ran:
         ran = await self.runner.run(["sh", "-c", script, "trellis", *args])
@@ -546,10 +556,14 @@ class Workspace:
             OUTPUTS_PATH: f"{home}/{OUTPUTS}",
         }
         #: paths a command finds a folder of the run's at only while it is there: the skills
-        #: the run loaded at theirs (``SKILLS_PATH``), its folder made by the first one written
+        #: the run loaded at theirs (``SKILLS_PATH``), its conversation's kept files at theirs
+        #: (``FILES_PATH``), each folder made by the first one written
         #: (:meth:`write`) — a run given no skill has none, its workspace as it was, and every
         #: later attempt's workspace of the run finds those an earlier one wrote
-        self.found: dict[str, str] = {SKILLS_PATH: f"{home}/{SKILLS}"}
+        self.found: dict[str, str] = {
+            SKILLS_PATH: f"{home}/{SKILLS}",
+            FILES_PATH: f"{home}/{FILES}",  # its conversation's kept files: written first
+        }
         #: where a command starts
         self.cwd = home
 
@@ -595,14 +609,7 @@ class Workspace:
         (``Limits.workspace_mib``: the workspace's own limits, never a call's), else ``None`` —
         also when it could not be measured (:meth:`Isolation.used`). Asked after each of the
         model's commands (``base.within_budget``), not the harness's own."""
-        used = await self.isolation.used(self.home)
-        budget = self.limits.workspace_mib
-        if used is None or used <= budget * MIB:
-            return None
-        return (
-            f"the run's files take {used // MIB} MiB of disk, past the {budget} MiB the run "
-            "may keep"
-        )
+        return past_budget(await self.isolation.used(self.home), self.limits.workspace_mib)
 
     async def read(self, path: str) -> bytes:
         where = self._where(path)
@@ -619,10 +626,13 @@ class Workspace:
         raise ToolError(said, source="tools")
 
     async def write(self, path: str, data: bytes) -> None:
-        """``data`` at ``path``. A file of the run's skills (under ``SKILLS_PATH``) is written in
-        their own folder of the workspace (:attr:`found`), made by the first one."""
-        if _within(self._where(path), SKILLS_PATH):
-            self.aliases.setdefault(SKILLS_PATH, self.found[SKILLS_PATH])
+        """``data`` at ``path``. A file of the run's skills (under ``SKILLS_PATH``), or of its
+        conversation's kept files (under ``FILES_PATH``), is written in their own
+        folder of the workspace (:attr:`found`), made by the first one."""
+        where = self._where(path)
+        for folder in (SKILLS_PATH, FILES_PATH):
+            if _within(where, folder):
+                self.aliases.setdefault(folder, self.found[folder])
         argv = ["sh", "-c", WRITE, "write", path]
         ran = await self.isolation.launch(self, argv, limits=self.limits, stdin=data)
         if ran.code != 0:
@@ -879,7 +889,8 @@ def tenant_key(tenant: str) -> str:
 
 def limit_of(code: int, stderr: str) -> str | None:
     """The limit a command that failed hit (``cpu``, ``memory``, ``processes``, ``file``,
-    ``files``), by its exit or by what it printed; ``None`` for any other end."""
+    ``files``, ``disk``: the workspaces' volume full), by its exit or by what it printed;
+    ``None`` for any other end."""
     if code == 0:
         return None
     if code in EXIT_LIMITS:

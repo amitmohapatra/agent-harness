@@ -34,6 +34,27 @@ added to, `framework_options=` merged key by key, `run_timeout`/`budget` replace
 the environment, the environment over what is detected — and `LLM_BASE_URL` over a provider
 key ([below](#where-a-model-name-goes)).
 
+## How long what is kept is kept
+
+The harness sets no retention of its own: each store keeps what it holds as that store is
+told to, and the harness removes only its working data (sandboxes, folders, copies) as a run
+ends. What answers "what happened on that date, and why" later is what these keep.
+
+| What | Where | Kept by default | To change it |
+|---|---|---|---|
+| Run records, their events, approvals | agent-runs (`RUNS_URL`) | forever | `RUNS__LIMITS__RETENTION_DAYS` (an ended run, its resolutions and events, deleted after that many days, after its artifacts) |
+| A run's artifacts: its large results, its record of what it did (steps, decisions, spend, how it stopped) | agent-runs' blob store (GCS, else a folder) | 7 days after the run ends | `RUNS__BLOB__RETENTION_DAYS` |
+| Without `RUNS_URL`: all of the above | this process (`LocalRuns`) | the last 1,000 ended runs, an hour each; **lost on restart** | for development and tests only: it cannot answer for a run after a restart |
+| The user's files (`outputs/`, named files, their records, `.carried/`) | the file store (`TRELLIS_FILES_URL`) | forever: the harness never deletes them | a lifecycle rule on the bucket (GCS: `"lifecycle": {"rule": [{"action": {"type": "Delete"}, "condition": {"age": 90}}]}` with `gsutil lifecycle set`); on disk, your own clean-up |
+| Claude Code's transcripts on a worker | `$XDG_DATA_HOME/trellis/claude/` | 7 days after their last write (the CLI removes older ones as it starts) | the team's `cleanupPeriodDays` setting |
+| Kimi Code's sessions on a worker | `$XDG_DATA_HOME/trellis/kimi/` | until the process ends; one a restart left, 7 days after its last write (removed as the user's next run starts) | — (`IDLE_DAYS`) |
+| A CLI's conversation folder given no `cwd` | the runs' folders on the worker | 7 days after its last turn (the reaper) | — (`IDLE_DAYS`) |
+
+Keep the artifacts at least as long as you need to explain a run: past
+`RUNS__BLOB__RETENTION_DAYS` a run's record of what it did and its large results are gone
+(a reader is told so: `ResultGone`), while its row (question, answer, status, times) stays as
+long as `RUNS__LIMITS__RETENTION_DAYS` says.
+
 ## Settings and the environment
 
 `Harness()` reads `Settings.from_env()`; `Harness(config=Settings(...))` takes the same fields

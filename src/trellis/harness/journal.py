@@ -471,6 +471,15 @@ class Journal(BaseModel):
     #: what the run has spent so far, its sub-agents' runs included (``budget.py``): tokens,
     #: cached tokens, cost, model calls, tool calls — a resume goes on from it
     spent: dict[str, float] = Field(default_factory=dict)
+    #: the decisions on the run's calls, as each ``decision`` event said it (what decided, and
+    #: who), across its attempts (``events.kept_decision``)
+    decisions: list[dict[str, Any]] = Field(default_factory=list)
+    #: past the run's end, the artifact holding what it did (``trail.py``)
+    trail: ArtifactRef | None = None
+    #: the kept results' files the run made in its agent's own folder (``tools.query.on_disk``:
+    #: a CLI's ``.results/``), by whole path: copies of what the run store keeps, removed as the
+    #: run ends (``tools.query.let_go``) — a file another run made there is not the run's
+    results_made: list[str] = Field(default_factory=list)
     #: the large tool results the model read a preview of, whole, by the path it reads them at
     #: (``tools.results``: OpenAI Agents and Claude, which have no cut of their own): the run's
     #: own, while it runs — past its end they are handed on by reference (:attr:`result_refs`)

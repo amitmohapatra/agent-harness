@@ -189,6 +189,181 @@ The retired variable was silently not read, so a deployment that still set it to
 sandbox ran with `TRELLIS_HOST_EXECUTION=allow`. It now fails closed: `Settings.from_env()`
 raises a `ConfigurationError` naming `TRELLIS_HOST_EXECUTION=deny` (an empty value is unset).
 
+### Changed: a tool call that gives no time limit has one
+
+A function tool (`tool(fn)`, `@tool`, a bare function) that gave no `call_timeout=` could run
+for the whole run, and the gateway's MCP tools had no limit of their own. A function's call now
+takes at most 600 seconds (`tools.base.FUNCTION_TIMEOUT_SECONDS`) and a gateway MCP tool's 120
+(`REMOTE_TIMEOUT_SECONDS`, as `mcp()`'s already did); past it the call times out as any other
+does and the run goes on. A limit given is kept; `call_timeout=None` is no limit, as before.
+
+### Fixed: after a restart, a graph's checkpointer kept in RAM is given the chat's earlier turns
+
+With memory off, LangChain's, Deep Agents' and a hand-built graph's turn in a new process (its
+`InMemorySaver` empty) was given only each earlier turn's question and time, under "your history
+above holds their steps", which it did not. Where the checkpointer holds none of the thread the
+run store's turns are now replayed, each one's question and answer, as `ReAct`'s are; the list
+says a turn's steps unless the checkpointer holds that turn (the turns before the restart are
+not). A checkpointer that holds the thread (a persistent one) is sent what it was before, as
+are Claude's, Kimi's and OpenAI's sessions.
+
+### Fixed: a run offered `list_runs` is no longer told the user's other chats cannot be read
+
+With memory off (or memory that cannot be searched), a conversation's first message was told
+"the user's other conversations cannot be read here" while `list_runs`, which reads them, was
+among its tools. Where `list_runs` is offered it is now told they are read only through that
+tool (`chats.UNREADABLE_LISTED`); without it (a graph with its tools bound, the `runs` feature
+off) the text is as before.
+
+### Added: a later turn opens the files an earlier turn kept
+
+A chat's next run works in a new sandbox and `read_file` reads text only, so "now change the
+chart's colours" had nothing to open. The files the run is told of (this user's, in this chat)
+are now where its commands run, as copies at the path it is told: `/files/<run>/<name>` in a
+sandbox (Docker, the isolation layer, the shared container, a local folder), and
+`<cwd>/.files/<run>/<name>` for Claude Code or Kimi Code in a folder of this machine. Fetched
+only when a command or a file read runs (a CLI's: as its turn starts); each at most 64 MiB and
+together a quarter of the workspace's disk budget, a larger one named in the note as not there;
+gone with the sandbox, or, a CLI's copy, as the run ends. A changed file goes to `outputs/` as
+a new file; the kept one never changes. The OpenAI `SandboxAgent`'s own sandbox is not given
+them.
+
+### Fixed: Kimi sessions a restart left on a worker are removed after 7 days
+
+A Kimi session's folder was removed only when its live process let it go; one a restart
+left behind stayed forever. As a run of the user starts, their sessions nothing wrote in for
+`IDLE_DAYS` (7, the days Claude Code keeps a transcript) are removed. docs/configuration.md
+now says how long each store keeps what it holds, and what to set.
+
+### Fixed: a direct run tries the store's write of its outputs again
+
+A run nobody queued lost its outputs with its sandbox at the first failed write to the file
+store. Its write is now tried again (3 tries in all, the bounded retry and backoff the
+harness's tool calls use), then the run fails with `OUTPUTS_NOT_KEPT`. Its sandbox is not
+held for a later delivery (documented); a queued run is still made again by agent-runs.
+
+### Added: the runs' folders on this machine have a disk budget, and their labels a tenant
+
+`LocalFolders(limits=Limits(...))` measures a run's folder after each of the model's
+`sandbox_exec` commands as the isolation layer measures its workspace (`limit: "disk"`), and
+the harness's own (`default_sandbox`) has the default `workspace_mib` (2,048). A CLI's
+conversation folder is measured as its turn ends: past the budget the turn fails with
+`DISK_BUDGET` (its outputs kept first) and the folder is cleared, so the next turn starts
+empty; a CLI's own commands are not measured as they run. Labels are now kept per tenant
+(`.labels/t-<tenant>/`), so the reaper's listing for a tenant reads that tenant's alone;
+labels an older version wrote flat are still read.
+
+### Fixed: a CLI's kept-result files no longer pile up in a folder you gave
+
+Claude Code and Kimi Code read a large result kept by the harness as a file in `.results/`
+of their `cwd`; in a folder you gave, those files were never removed. Each is a copy of what
+the run store keeps: a run now removes the ones it made as it ends, however it ends, and a
+later turn's read by the same path writes it again from the store. Nothing else there is
+touched (another run's file, your files, the folder).
+
+### Changed: a conversation's own folder outlives the turns of a live conversation
+
+The reaper removed a CLI's conversation folder as soon as its latest run had ended, so a
+file a turn left there outside `outputs/` was gone by the next turn. Each turn now dates
+the folder's label (`trellis.touched`, read by every worker), and the reaper removes it
+only once its latest run has ended and it has been idle `IDLE_DAYS` (7, the days Claude
+Code keeps a transcript on the worker, now that same constant).
+
+### Added: an expired kept result is a typed error for code that reads it
+
+A large result a conversation kept by reference whose run the store let go of was only ever
+said to the model, in words. `query.kept_result(runtime, path)` gives code that reads one
+the text, or `ResultGone` (`RESULT_GONE`) naming the tool that returned it; the model reads
+the same words as before.
+
+### Added: every run keeps what it did past its end
+
+A run's journal went with its end unless its agent was wrapped `rewindable=`, so "what did
+that run do, and who approved it" had no answer outside agent-runs' event log. Every
+top-level run now keeps, as it ends (success, failure, timeout, a cancel its process ends),
+one artifact of the run in the run store, where its large results are kept and as long:
+its tool calls in order with their arguments, how each ended and its result (or the
+artifact holding it), each decision on them (a rule's risk, a framework's gate, a person's
+answer and who), what it spent and what stopped it. Every value goes through the redactor;
+each is cut at its 2,000 characters and the whole record at 80,000, the earliest steps
+first and the rest counted (`steps_dropped`). A store that does not take it is a warning.
+`list_runs` reads it where the store keeps no event log. A rewindable agent's kept journal
+now holds its calls' arguments and results redacted the same way. A run `agent.cancel`
+stopped that the store ends itself, before its process does, keeps none (a cancel takes no
+checkpoint). Nor does a background task's run, a child of the turn that started it, as a
+sub-agent's call does not: the two writes it added to the task's end let the task's outcome
+reach the turn after its final answer, one model call more.
+
+### Fixed: a released shared workspace is a lost sandbox, never a host path
+
+On a handle still held after its workspace was released (the run ended, the reaper took
+it), a command in `SharedDockerSandbox` exited 126 with the host's path of the workspace in
+its stderr, which reached the model, and a read was a plain tool error. Every command, read
+and write on it is now `SandboxLost`, as for any gone sandbox, and the layer's mount says
+no host path.
+
+### Fixed: a stopped container of a tenant's pool no longer hides the others' sandboxes
+
+`SharedDockerSandbox.labelled` (the reaper's listing) read each pool container's registry
+with a command in it; a stopped container (a daemon's restart) answered 409 and the whole
+listing failed, so the reaper found nothing. A container whose listing fails is now passed
+over with one warning and listed again once a run starts it; the running ones are listed.
+
+### Fixed: a sandbox listed with no run's label no longer stops the reaper
+
+`reap` read each listed sandbox's run label unchecked: one made by hand or by an older
+version, labelled with the tenant but no run, raised `KeyError` and nothing after it was
+reaped. It is now passed over with one warning, and the reaper goes on to the others.
+
+### Fixed: Claude Code and Kimi Code given no folder work in their conversation's own
+
+Given no `cwd`, Claude Code and Kimi Code worked in the service's own working directory
+(`os.getcwd()`): every tenant's and user's runs shared it, its `outputs/` and the kept results'
+files (`.results/`) were never removed, and nothing counted them. They now work in their
+conversation's own folder (one per tenant, user and thread) among the runs' folders on this
+machine (`LocalFolders`, the harness's shell's), labelled with the conversation's latest run:
+the reaper removes it, `.results/` with it, once that run has ended. The conversation's next
+turn makes it again at the same path and, where this process kept a session working in the old
+one, closes it first, so the turn resumes the same session in a new process (both CLIs key a
+session by its folder). A `cwd` you give is left as it is. Not yet counted in a disk budget
+(`Limits.workspace_mib` measures a sandbox's workspace only).
+
+### Fixed: a sandbox lost before its outputs are read no longer raises into the run
+
+A run whose sandbox was gone (deleted by another, its daemon gone) between its last call and
+the end that reads its `outputs/` raised `SandboxLost` into the caller. It is now a warning
+(`the run's sandbox was not read for its files`), and the run ends as it would have.
+
+### Fixed: a full workspaces' volume is said as the disk's limit
+
+A command that failed because the volume holding the workspaces was full (`No space left on
+device`) had no `limit` and no hint: the model read a bare failure. It is now `limit: "disk"`
+with the disk's hint (delete what the run no longer needs), as a run past its budget is.
+Measured against the real daemon (`tests/live/test_live_store_life.py`): a tenant's container
+on an 8 MiB workspaces volume is back at its 4 KiB after each of five runs writing 2 MiB, a
+run past a 3 MiB budget fails as the disk's, a run that fills the volume is told so, and the
+next run works.
+
+### Fixed: one sandbox the reaper cannot delete no longer stops it
+
+`reap` stopped at the first ended run's sandbox whose delete failed (a daemon that did not
+answer), leaving the tenant's other leftovers, and raised into the background write that ran
+it; on this machine (`LocalFolders`) one label file cut short by a crash (not JSON) stopped
+every pass. A delete that fails is now logged (the sandbox and run, the error's type) and left
+for the next pass, and an unreadable label is passed over, said in the log.
+
+### Fixed: a file store that does not answer fails the run and keeps its outputs
+
+A run that succeeded while the file store (`TRELLIS_FILES_URL`) did not answer raised the
+store's own error into the caller when its `outputs/` were kept (`sandbox.delivered`), and its
+record stayed `RUNNING` (measured: `OSError` out of `agent.stream`, record `RUNNING`, its
+workspace left for no one). The run now ends `ERROR` with a typed, retryable error
+(`OutputsNotKept`, code `OUTPUTS_NOT_KEPT`) naming the file. A queued run that agent-runs
+runs again keeps its sandbox, and the next attempt keeps the file; a CLI's `outputs/` keeps it
+for the next run in that folder. A run no worker runs again (`agent.run`, `agent.stream`) still
+loses its sandbox's outputs with its sandbox: what to do there is open (a retry of the write in
+the run, holding the workspace for a later delivery, or the loss documented).
+
 ### Fixed: Kimi's question made again in other words is the one the person answered
 
 On Kimi Code, a run that paused on Kimi's own `AskUserQuestion` asked the person again when

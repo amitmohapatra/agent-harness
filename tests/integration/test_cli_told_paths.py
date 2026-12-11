@@ -238,9 +238,10 @@ async def test_every_path_the_model_is_told_of_a_saved_result_is_the_one_file(
     result = await arm(harness.wrap(target, id="named"), TOOLS[kind]).run("look", user="u1")
     assert result.status is RunStatus.SUCCESS, result.error
     [told] = told_paths(result.answer, kind)
-    if cli != "kimi-boxed":  # a file on this machine, there once the run is over
+    if cli != "kimi-boxed":  # a file on this machine while the run works: a copy of what the
+        # run store keeps, removed as the run ends (``query.let_go``)
         assert told == str(tmp_path / "work" / ".results" / content_key("result", TEXT[kind]))
-        assert Path(told).read_text() == TEXT[kind]  # noqa: ASYNC240
+        assert not Path(told).exists()  # noqa: ASYNC240
 
 
 @pytest.mark.parametrize("cli", ["claude", "kimi"])

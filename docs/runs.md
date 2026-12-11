@@ -401,7 +401,8 @@ Every run of a conversation, on every adapter, memory on or off, is told under
   said in their previous conversation with its day and minute in the user's zone, from
   memory's messages by time. Only the asking user's own conversations, in their tenant. With
   memory off each conversation sees only itself: the run is told the user's other
-  conversations cannot be read, and says so if asked;
+  conversations cannot be read, and says so if asked — or, where it is offered `list_runs`
+  (the user's runs in any chat), that they are read only through that tool;
 * on a **later message with memory off**, each earlier turn the replay holds, the newest back
   while they fit the context's part memory has with memory on (its latest, where older ones
   are past either): its question,
@@ -415,8 +416,11 @@ Every run of a conversation, on every adapter, memory on or off, is told under
   the turn whole already (a framework that keeps the conversation itself, such as Claude's or
   Kimi's continued session, a graph's checkpointer, an OpenAI `session`; a turn `ReAct` with a
   known window replays whole) the list says when it was asked and only the steps a person
-  decided: the history holds the rest, and nothing is said twice (Claude's and Kimi's own
-  tools, which the run's journal never sees, are no longer listed as "no tool calls"). After a
+  decided: the history holds the rest, and nothing is said twice. (Claude's and Kimi's own
+  tools, which the run's journal never sees, are no longer listed as "no tool calls"). A
+  graph's checkpointer kept in RAM that holds none of the thread (a new process's, after a
+  restart) is given the run store's turns, each one's question and answer, as a graph without
+  one is, and the turns it does not hold are listed with their steps. After a
   framework summarizes a long chat away, its turns' steps are no longer in its history; the
   run store keeps them (`list_runs`). Every step is said, within the
   list's budget and never cut by a count: past the budget the oldest turns' steps are

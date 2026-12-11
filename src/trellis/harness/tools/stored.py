@@ -39,8 +39,9 @@ NOTED: Final = 20
 LISTED: Final = 100
 #: The largest file read back (a query loads at most as much: ``query.LOAD_CHARS``).
 MAX_BYTES: Final = 64 * 1024 * 1024
-#: The tools that read a kept file, said wherever its path is (the note, the listing): its path
-#: is the harness's to read, which no command or framework file tool opens.
+#: The tools that read a kept file, said wherever its path is (the note, the listing): by its
+#: path, which the harness reads (a command finds this chat's at its path, or its folder's:
+#: :data:`PLACED`).
 READS: Final = (
     "read_file(file_path=...) reads one: its rows, and how it was made. "
     "query_result(file_path=..., sql=...) queries one as the table result, joined with this "
@@ -54,6 +55,16 @@ NOTE: Final = (
 ELSEWHERE: Final = (
     'The user has files kept in other chats: read_file(file_path="/files") lists them. ' + READS
 )
+#: What a run of a chat with files is told of where its commands find them (the files the
+#: note names, as they are, :func:`placed`): ``/files/<run>/<name>`` in a sandbox; in the folder
+#: a CLI works in, ``<folder>/.files/<run>/<name>``.
+PLACED: Final = (
+    "Your commands find each file below as a copy at {where}/<run>/<name>: open it there; "
+    "to give the user a changed one, write it in outputs/ (a new file; the kept file never "
+    "changes)."
+)
+#: Said of a file of the note left out of where the commands run (:func:`placed`).
+NOT_PLACED: Final = " — not among your files there (too large): read_file reads it"
 MISSING: Final = (
     "Error: no file is kept at {path}: it was deleted, or never kept. "
     'read_file(file_path="/files") lists the user\'s files.'
@@ -189,18 +200,48 @@ async def note(runtime: Runtime) -> str | None:
             else await kept(runtime, everywhere=False, most=NOTED, store=store)
         )
         if here:
-            lines = [k.line() for k in here]
+            given = placed(runtime, here)
+            lines = [k.line() + ("" if k in given or k.size is None else NOT_PLACED) for k in here]
             if total > len(here):
                 counted = f"{total - len(here)} more (in this chat: {tally(total, gone)})"
                 lines.append(f'- and {counted}: read_file(file_path="/files")')
             # the instant the run started, as its day line says (``snapshots.today``): one now
             now = runtime.started_at or snapshots.now()
-            return "\n".join([NOTE.format(now=when(now.isoformat())), *lines])
+            head = NOTE.format(now=when(now.isoformat()))
+            if given:  # where its commands find them, in the same line
+                head = f"{head} {PLACED.format(where=placed_at(runtime))}"
+            return "\n".join([head, *lines])
         chats = await store.folders(_user(runtime))
         return ELSEWHERE if set(chats) - {part(runtime.conversation)} else None
     except Exception as exc:
         runtime.events.warning("files", f"the files kept for the user: {exc}")
         return None
+
+
+def placed(runtime: Runtime, here: list[Kept]) -> list[Kept]:
+    """Of the files a run is told of (``here``, newest first), those placed where its commands
+    run (``query.to_place``: fetched only once one runs, ``SandboxSource.with_files``,
+    ``query.files_on_disk``): each kept, at most :data:`MAX_BYTES`, together at most
+    ``query.PLACED_BYTES`` (a share of a workspace's default disk budget); a larger one is left
+    out, and the note says so. This chat's only: the user's, in it."""
+    budget = query.PLACED_BYTES
+    given: list[Kept] = []
+    for kept in here:
+        if kept.size is not None and kept.size <= min(MAX_BYTES, budget):
+            given.append(kept)
+            budget -= kept.size
+    query.to_place(runtime, [(k.path, k.folder, k.name) for k in given])
+    return given
+
+
+def placed_at(runtime: Runtime) -> str:
+    """Where a run's commands find its chat's kept files: in the folder its agent works in on
+    this machine (``Adapter.workdir``: a CLI's), ``<folder>/.files``; else (a sandbox's)
+    :data:`PREFIX`."""
+    agent = runtime.agent
+    workdir = getattr(agent.adapter, "workdir", None)  # an adapter of the harness's has one
+    folder = None if workdir is None else workdir(agent.target, runtime.framework_options)
+    return PREFIX if folder is None else f"{folder.as_posix()}/{query.FILES_FOLDER}"
 
 
 def told(runtime: Runtime, said: str | None) -> None:

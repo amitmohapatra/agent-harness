@@ -21,7 +21,7 @@ Traces mask credentials (``redaction.py``).
 
 from __future__ import annotations
 
-from collections.abc import Awaitable, Callable
+from collections.abc import Awaitable, Callable, Mapping
 from typing import Any, Final, Protocol, TypeVar
 
 from trellis.contracts import (
@@ -72,6 +72,19 @@ DECISION: Final = "decision"
 PREVIEW_CHARS: Final = 2000
 
 
+#: The most decisions a run's journal holds (each a short event's fields).
+DECISIONS_KEPT: Final = 500
+
+
+def kept_decision(decisions: list[dict[str, Any]], data: Mapping[str, Any]) -> None:
+    """A ``decision`` event's fields, kept in the run's journal (``Journal.decisions``, what
+    ``trail.py`` keeps of the run past its end): one the attempt says again (a replayed call)
+    is kept once, and no more than :data:`DECISIONS_KEPT`."""
+    entry = dict(data)
+    if len(decisions) < DECISIONS_KEPT and entry not in decisions:
+        decisions.append(entry)
+
+
 class RunEvents:
     """One attempt's emitter. ``sequence`` is per attempt, as the contract orders it."""
 
@@ -81,6 +94,7 @@ class RunEvents:
         "_sinks",
         "attempt",
         "context",
+        "decided",
         "sequence",
         "trace_run",
         "unsent",
@@ -99,6 +113,9 @@ class RunEvents:
         #: the run's events not in its log yet (``runlog.RunLog.unsent``, set where agent-runs
         #: keeps the log): a progress save sends them with its checkpoint, in one transaction
         self.unsent: Callable[[], list[RunEvent]] | None = None
+        #: the run's journal's decisions (``Journal.decisions``), where each ``decision`` event
+        #: is kept too, watched or not (:func:`kept_decision`)
+        self.decided: list[dict[str, Any]] | None = None
         #: what the attempt warned of so far, the latest message of each kind (its code), kept
         #: whether or not anyone listens: what ``list_runs`` says of a run at work here
         self.warned: dict[str, str] = {}
@@ -181,6 +198,8 @@ class RunEvents:
     def custom(self, name: str, **data: Any) -> None:
         if name == COMMAND:  # a command's audit record: on the tool call's span too
             telemetry.command(data)
+        if name == DECISION and self.decided is not None:
+            kept_decision(self.decided, data)
         if not self.quiet:
             self.emit(RunEventType.CUSTOM, data={"name": name, **data})
 
