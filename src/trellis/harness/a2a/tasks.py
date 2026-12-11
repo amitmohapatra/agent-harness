@@ -28,7 +28,7 @@ from a2a.types import (
 from trellis.contracts import RunRecord, RunStatus
 from trellis.harness.a2a.identity import UserResolver
 from trellis.harness.a2a.translate import RESULT_ARTIFACT, asked, value_part
-from trellis.harness.identity import IdentityRefused
+from trellis.harness.identity import IdentityRefused, run_user
 from trellis.harness.runs import RunStore
 
 #: The owner a refused call is scoped to: no real caller can be it.
@@ -108,7 +108,7 @@ class RunTaskStore(TaskStore):
         if (
             record is None
             or record.agent_id != self._agent_id
-            or record.user_id != self._owner(context)
+            or run_user(record) != self._owner(context)  # a schedule's fire: its owner's
             or not (record.final or record.status is RunStatus.PAUSED)
         ):
             # a live run is this process's own task (or another replica's): nothing to rebuild

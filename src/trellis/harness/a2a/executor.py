@@ -45,7 +45,7 @@ from trellis.harness.a2a.translate import (
 )
 from trellis.harness.conversation import Mode
 from trellis.harness.history import from_client
-from trellis.harness.identity import IdentityRefused
+from trellis.harness.identity import IdentityRefused, run_user
 from trellis.harness.runtime import answers
 from trellis.runs import ConflictError, NotFoundError
 
@@ -148,7 +148,7 @@ class RunExecutor(AgentExecutor):
         record = await self.agent.harness.runs.get(task_id, tenant=tenant)
         if (
             record is None
-            or record.user_id != user
+            or run_user(record) != user  # a schedule's fire: its owner's (on_behalf_of)
             or record.awaiting is None
             or not answers(record.awaiting.assignee, user)  # a rule assigned it elsewhere
         ):

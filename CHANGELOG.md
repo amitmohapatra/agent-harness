@@ -18,7 +18,9 @@ A fired run has no `user_id`, only `on_behalf_of`. Two reads of the chat's earli
 matched on `user_id` and so left fired turns out: a question a fired turn still waits on was
 not named to the user's next message, and "allow for this conversation" answered on a fired
 turn's question did not cover the chat's later turns. Both now take a fire as its schedule
-owner's turn, as the session replay does.
+owner's turn, as the session replay does. Over A2A a fired run is its owner's task to read and
+answer, as on the chat surface, and `Agent.checkpoints` and `Agent.rewind` are its owner's:
+each refused the owner, matching on `user_id`.
 
 ### Fixed: Kimi Code's own `Read` opens in a later turn the path an earlier turn was told
 

@@ -538,3 +538,29 @@ async def test_an_answer_that_allows_always_is_kept_as_always(
     assert user is not None
     again = await agent.run("deploy", user=user, thread="another-chat")  # not asked again
     assert again.status is RunStatus.SUCCESS and calls == ["eu", "eu"], again
+
+
+async def test_a_run_a_schedule_fired_is_its_users_task_to_read_and_answer() -> None:
+    """A run a schedule fired acts for the schedule's user (``on_behalf_of``; it has no
+    ``user_id``), and over A2A it is their task as on the chat surface (``identity.run_user``):
+    they read it and answer its question; another user's call finds no such task."""
+    app, harness, agent = serve()
+    schedule = await agent.schedule("0 8 * * *", user="u1", input="ask me", tenant=TENANT)
+    run_id = (await harness.runs.schedules.fire(schedule.schedule_id)).run_id
+    assert await harness.worker([agent]).run_once() is True
+    record = await harness.runs.get(run_id)
+    assert record is not None and record.status is RunStatus.PAUSED
+    assert (record.user_id, record.on_behalf_of) == (None, "u1")
+    async with asgi(app) as http:
+        client = await connect(http)
+        with pytest.raises(A2AError):
+            await client.get_task(GetTaskRequest(id=run_id), context=caller("mallory"))
+        task = await client.get_task(GetTaskRequest(id=run_id), context=caller())
+        assert task.status.state == TaskState.TASK_STATE_INPUT_REQUIRED
+        with pytest.raises(A2AError):
+            await send(client, "eu", task_id=run_id, user="mallory")
+        answered = await send(client, "eu", task_id=run_id, context_id=task.context_id)
+    assert "this task is not yours to answer" not in status_texts(answered)
+    record = await harness.runs.get(run_id)
+    assert record is not None and record.status is not RunStatus.PAUSED, record
+    await harness.aclose()

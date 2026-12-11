@@ -457,3 +457,19 @@ async def test_a_rewound_run_records_its_question_once_in_memory(
         if m["role"] == "USER" and "refund and close o1" in str(m.get("content"))
     ]
     assert len(asked) == 1, asked
+
+
+async def test_a_run_a_schedule_fired_is_its_users_to_read_back(harness: Harness) -> None:
+    """A run a schedule fired acts for the schedule's user (``on_behalf_of``; it has no
+    ``user_id``): its checkpoints are theirs to read (``identity.run_user``), as its events
+    and its question are on the chat surface — and nobody else's."""
+    agent, _ = refunds(harness, [*LOOKUPS, REFUND])
+    schedule = await agent.schedule("0 8 * * *", user="u", input="refund o1")
+    run_id = (await harness.runs.schedules.fire(schedule.schedule_id)).run_id
+    assert await harness.worker([agent]).run_once() is True
+    record = await harness.runs.get(run_id)
+    assert record is not None and record.status is RunStatus.PAUSED, record
+    assert (record.user_id, record.on_behalf_of) == (None, "u")
+    assert any(said(s)[-1:] == ["o3: paid"] for s in await history(agent, run_id))
+    with pytest.raises(ConfigurationError, match="only its user reads its checkpoints"):
+        [s async for s in agent.checkpoints(run_id, reader="mallory")]

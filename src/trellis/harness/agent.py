@@ -114,7 +114,13 @@ from trellis.harness.frontend import FRONTEND, Frontend
 from trellis.harness.governance.decision import chosen as choice
 from trellis.harness.history import Said, from_window, recorded
 from trellis.harness.hooks import Chain, Hooks
-from trellis.harness.identity import AGENT_GROUP, Identity, conversation_key, queued_with
+from trellis.harness.identity import (
+    AGENT_GROUP,
+    Identity,
+    conversation_key,
+    queued_with,
+    run_user,
+)
 from trellis.harness.journal import Journal, SessionNote, content_key
 from trellis.harness.line import INTERRUPTS, Line
 from trellis.harness.own_runs import runs_tools
@@ -2454,8 +2460,9 @@ async def _sandbox_of(runs: RunStore, record: RunRecord) -> dict[str, Any] | Non
 
 def _own_user(record: RunRecord, who: str, does: str) -> str:
     """The run's user, who alone ``does`` what is asked of the run (its checkpoints hold its
-    conversation); anyone else (``who``) is refused."""
-    user = record.user_id
+    conversation) — a schedule's fire's, whom it runs on behalf of (``identity.run_user``);
+    anyone else (``who``) is refused."""
+    user = run_user(record)
     if user is None or principal(who) != principal(user):
         raise ConfigurationError(
             f"run {record.run_id} is {user}'s: only its user {does}, not {who}"
