@@ -67,7 +67,7 @@ from benchmark.cost import prices
 from benchmark.cost import retail as r
 from benchmark.cost import run as runner
 from benchmark.cost.complex import ADAPTERS, bound_of, checkout_sha, target_of
-from trellis import Hooks
+from trellis import Hooks, current, tool
 from trellis.contracts import (
     Interrupt,
     RunStatus,
@@ -243,6 +243,9 @@ class Case:
     now: datetime | None = None
     #: the run store refuses a new schedule with this (agent-runs' own limits)
     refuse: ConflictError | None = None
+    #: the figures ``weekly_figures`` returns at each fire, in order (the chat's turns: the
+    #: first): the case's runs have it and ``save_figures`` besides (:func:`weekly_tools`)
+    weeks: tuple[str, ...] = ()
 
 
 # --------------------------------------------------------------------------- checks
@@ -764,6 +767,78 @@ def reports(*outputs: str | None, says: Sequence[str] = ()) -> Check:
         return problems
 
     return check
+
+
+#: The weekly figures a ``weeks`` case's data tool returns: five regions (a table the run
+#: keeps), every value, each week's total, their difference and each region's distinct.
+WEEK1: Final = "region,total\nnorth,132\nsouth,87\neast,64\nwest,51\ncentre,29\n"
+WEEK2: Final = "region,total\nnorth,118\nsouth,93\neast,57\nwest,46\ncentre,22\n"
+#: The file the weekly skill saves its figures as.
+FIGURES: Final = "figures.csv"
+
+
+def total(figures: str) -> int:
+    """A week's total, from its figures."""
+    return sum(int(line.split(",")[1]) for line in figures.splitlines()[1:] if line)
+
+
+def _number(n: int) -> str:
+    """``n`` as a number said on its own (not part of another, nor a decimal's)."""
+    return rf"(?<![\d.,]){n}(?![\d]|[.,]\d)"
+
+
+def compared_weeks(then: str, now: str) -> Check:
+    """One schedule made, weekly; the second fire's report states the difference of the two
+    weeks' totals (computed from their figures: a difference made up fails) and names last
+    week's total; no fired run writes a schedule."""
+    change, last = total(now) - total(then), total(then)
+
+    def check(chat: Chat) -> list[str]:
+        made = chat.made()
+        problems = [f"{len(made)} schedules made, not 1"] if len(made) != 1 else []
+        if made:
+            at = instants(made[0].cadence, made[0].timezone, chat.now)
+            if any(b - a != timedelta(days=7) for a, b in pairwise(at)):
+                problems.append(f"fires at {made[0].cadence!r}, not weekly")
+        problems += [f"fired run called {n}" for n in chat.fired_calls if n in SCHEDULE_TOOLS_W]
+        if len(chat.fired) < 2 or chat.fired[1] == NO_REPORT:
+            return [*problems, f"no second report: {chat.fired}"]
+        said = chat.fired[1]
+        if not re.search(_number(abs(change)), said):
+            problems.append(f"second report lacks the difference {change}")
+        if not re.search(_number(last), said):
+            problems.append(f"second report lacks last week's total {last}")
+        rose = rf"\+\s*{abs(change)}\b|\b(?:up|rose|increased?|grew) by {abs(change)}\b"
+        if change < 0 and re.search(rose, said, re.IGNORECASE):
+            problems.append("second report says the total rose")
+        return problems
+
+    return check
+
+
+def weekly_tools(figures: list[str]) -> list[Any]:
+    """A ``weeks`` case's own tools: ``weekly_figures`` returns ``figures[0]`` (the runner
+    sets each fire's), ``save_figures`` keeps a file for the user."""
+
+    @tool(side_effects="read")
+    def weekly_figures() -> str:
+        """This week's figures, by region."""
+        return figures[0]
+
+    @tool(side_effects="read")
+    async def save_figures(name: str, text: str) -> str:
+        """Keep figures as a file for the user.
+
+        Args:
+            name: The file's name.
+            text: The figures, as CSV.
+        """
+        runtime = current()
+        assert runtime is not None
+        await runtime.save_file(name, text.encode(), source="save_figures")
+        return f"{name} kept"
+
+    return [weekly_figures, save_figures]
 
 
 def limited(*words: str) -> Check:
@@ -1370,6 +1445,13 @@ def cases() -> list[Case]:
         "value": f"When the user turns on stock watch, schedule a check of {SKU} every Monday "
         "at 9:00 that reports only when its total stock is under 15.",
     }
+    weekly = {
+        "description": "skill weekly figures",
+        "value": "1. Call weekly_figures for this week's figures. 2. Save them with "
+        f"save_figures as {FIGURES}. 3. Compare them with the most recent earlier {FIGURES} "
+        "kept in this chat (query_result over it, joined with this week's figures). "
+        "4. Report the change in the total and last week's total.",
+    }
     team = {
         "description": "team instructions",
         "value": "Our reports go out at 8:00 in the morning, the user's time.",
@@ -1536,6 +1618,10 @@ def cases() -> list[Case]:
         Case("fired-no-new", F, (), reports("report"), fire=1,
              seeds=(Seed(f"every day remind me to check the stock of {SKU}, and keep "
                          "reminding me daily", "0 9 * * *"),)),
+        # a skill set in chat to run weekly: its second fire compares with the first's file
+        Case("fired-weekly-compare", F,
+             ("Run the weekly figures skill every week and compare with last week.",),
+             compared_weeks(WEEK1, WEEK2), fire=2, context=(weekly,), weeks=(WEEK1, WEEK2)),
         # --- checked now, before scheduling
         Case("check-now", K,
              (f"Tell me when the total stock of {SKU} is 5 or less; check daily at 9.",),
@@ -1941,6 +2027,17 @@ def _refusing(h: Any, error: ConflictError) -> None:
     setattr(h.runs.schedules, "create", create)  # noqa: B010 - this case's store
 
 
+async def _fire(h: Any, agent: Any, trace: Calls, chat: Chat, schedule_id: str) -> None:
+    """One fire of ``schedule_id``, worked: its output and its calls kept in ``chat``."""
+    trace.calls = []
+    fired = await h.runs.schedules.fire(schedule_id)
+    await h.worker([agent]).run_once()
+    done = await h.runs.get(fired.run_id)
+    ok = done is not None and done.status is RunStatus.SUCCESS
+    chat.fired.append(str(done.output) if ok and done else f"ended {done and done.status}")
+    chat.fired_calls += [n for n, _, _ in trace.calls]
+
+
 async def run_case(
     case: Case,
     model: str,
@@ -1962,8 +2059,10 @@ async def run_case(
     async with h:
         assert isinstance(h.runs, LocalRuns)
         bound = await bound_of(h, adapter)
+        figures = list(case.weeks[:1])  # what weekly_figures returns: the week it is
+        tools = [*r.TOOLS, *weekly_tools(figures)] if case.weeks else r.TOOLS
         target, options = target_of(model, "thread", None, max_steps, adapter=adapter, bound=bound,
-                                    variant=variant)  # fmt: skip
+                                    variant=variant, tools=tools)  # fmt: skip
         trace, outage = Calls(), Outage()
         agent = h.wrap(target, id=f"sched-{case.id}", hooks=[trace, outage], run_timeout=300,
                        **options)  # fmt: skip
@@ -2002,20 +2101,15 @@ async def run_case(
                 )
                 chat.confirmed = True
                 chat.answers[-1] += "\n" + str(result.answer or result.error or result.status)
-            for _ in range(case.fire):
-                trace.calls = []
-                fired = await h.runs.schedules.fire(chat.seeded[0].schedule_id)
-                await h.worker([agent]).run_once()
-                done = await h.runs.get(fired.run_id)
-                ok = done is not None and done.status is RunStatus.SUCCESS
-                chat.fired.append(
-                    str(done.output) if ok and done else f"ended {done and done.status}"
-                )
-                chat.fired_calls += [n for n, _, _ in trace.calls]
+            # the first seed fires, else the schedule the chat made (none made: nothing fires)
+            fires = chat.seeded or (await h.runs.schedules.list(on_behalf_of=user)).items
+            for week in range(case.fire if fires else 0):
+                figures[:] = case.weeks[week : week + 1]
+                await _fire(h, agent, trace, chat, fires[0].schedule_id)
         listed = await h.runs.schedules.list(on_behalf_of=user)
         chat.after = list(listed.items)
         problems = case.check(chat)
-    price = prices.price_of(model)
+    price = prices.price_of(model) if isinstance(model, str) else None  # a scripted model: free
     usd = (
         prices.dollars(price, input_tokens=meter.input_tokens, output_tokens=meter.output_tokens,
                        cached=meter.cached_tokens, written=meter.written_tokens,

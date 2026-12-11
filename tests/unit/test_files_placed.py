@@ -68,7 +68,7 @@ async def test_a_clis_copies_are_the_ones_the_store_gives_and_go_with_the_run(
     said = " ".join(r.message for r in caplog.records)
     assert "gone.csv is gone" in said and "bad.pdf was not placed" in said
     query.let_go(runtime.replay.journal, runtime.run_id)
-    assert not placed.exists() and (tmp_path / query.FILES_FOLDER).is_dir()
+    assert not (tmp_path / query.FILES_FOLDER).exists()  # .files emptied goes with them
     assert runtime.replay.journal.results_made == []
 
 

@@ -42,19 +42,20 @@ MAX_BYTES: Final = 64 * 1024 * 1024
 #: The tools that read a kept file, said wherever its path is (the note, the listing): by its
 #: path, which the harness reads (a command finds this chat's at its path, or its folder's:
 #: :data:`PLACED`).
-READS: Final = (
-    "read_file(file_path=...) reads one: its rows, and how it was made. "
+#: Each said only to a run offered it (:func:`readers`).
+READ_ONE: Final = "read_file(file_path=...) reads one: its rows, and how it was made."
+QUERY_ONE: Final = (
     "query_result(file_path=..., sql=...) queries one as the table result, joined with this "
     "run's results by their tools' names."
 )
-NOTE: Final = (
-    "Files kept for the user in this chat (it is now {now}). "
-    + READS
-    + ' read_file(file_path="/files") lists the user\'s files of every chat.'
+READS: Final = f"{READ_ONE} {QUERY_ONE}"
+LISTS: Final = 'read_file(file_path="/files") lists the user\'s files of every chat.'
+HEAD: Final = "Files kept for the user in this chat (it is now {now})."
+NOTE: Final = f"{HEAD} {READS} {LISTS}"
+OTHER_CHATS: Final = (
+    'The user has files kept in other chats: read_file(file_path="/files") lists them.'
 )
-ELSEWHERE: Final = (
-    'The user has files kept in other chats: read_file(file_path="/files") lists them. ' + READS
-)
+ELSEWHERE: Final = f"{OTHER_CHATS} {READS}"
 #: What a run of a chat with files is told of where its commands find them (the files the
 #: note names, as they are, :func:`placed`): ``/files/<run>/<name>`` in a sandbox; in the folder
 #: a CLI works in, ``<folder>/.files/<run>/<name>``.
@@ -194,6 +195,8 @@ async def note(runtime: Runtime) -> str | None:
     cannot say (a warning). Asked only of a run that :func:`looks`."""
     store = runtime.agent.harness.files
     try:
+        offered = readers(runtime)  # the note names no tool the run is not offered
+        listing = results.READ_FILE in offered
         here, total, gone = (
             ([], 0, 0)
             if runtime.conversation == runtime.run_id
@@ -201,21 +204,43 @@ async def note(runtime: Runtime) -> str | None:
         )
         if here:
             given = placed(runtime, here)
-            lines = [k.line() + ("" if k in given or k.size is None else NOT_PLACED) for k in here]
+            left = NOT_PLACED if listing else NOT_PLACED.split(":")[0]
+            lines = [k.line() + ("" if k in given or k.size is None else left) for k in here]
             if total > len(here):
                 counted = f"{total - len(here)} more (in this chat: {tally(total, gone)})"
-                lines.append(f'- and {counted}: read_file(file_path="/files")')
+                lines.append(f"- and {counted}" + (': read_file(file_path="/files")' * listing))
             # the instant the run started, as its day line says (``snapshots.today``): one now
             now = runtime.started_at or snapshots.now()
-            head = NOTE.format(now=when(now.isoformat()))
+            said = [HEAD.format(now=when(now.isoformat())), reads(offered), LISTS * listing]
+            head = " ".join(p for p in said if p)
             if given:  # where its commands find them, in the same line
                 head = f"{head} {PLACED.format(where=placed_at(runtime))}"
             return "\n".join([head, *lines])
         chats = await store.folders(_user(runtime))
-        return ELSEWHERE if set(chats) - {part(runtime.conversation)} else None
+        # another chat's files are listed by read_file alone
+        if not listing or not set(chats) - {part(runtime.conversation)}:
+            return None
+        return f"{OTHER_CHATS} {reads(offered)}"
     except Exception as exc:
         runtime.events.warning("files", f"the files kept for the user: {exc}")
         return None
+
+
+def readers(runtime: Runtime) -> set[str]:
+    """The readers of a kept file the run is offered: the harness's own, offered a run told of
+    files (``results.kept``) — but a target whose tools are fixed when it is built (a graph
+    built by hand) has only those it binds (``Adapter.binds``: ``h.harness_tools()``)."""
+    names = {results.READ_FILE, query.QUERY_RESULT}
+    agent = runtime.agent
+    if not agent.adapter.fixed_tools:
+        return names
+    return {name for name in names if agent.adapter.binds(agent.target, {name})}
+
+
+def reads(offered: set[str]) -> str:
+    """How a kept file is read (:data:`READS`): by the readers ``offered`` alone."""
+    said = ((results.READ_FILE, READ_ONE), (query.QUERY_RESULT, QUERY_ONE))
+    return " ".join(text for name, text in said if name in offered)
 
 
 def placed(runtime: Runtime, here: list[Kept]) -> list[Kept]:
@@ -267,7 +292,7 @@ async def read(path: str, offset: int = 0, limit: int = results.READ_LINES) -> s
         head = "The user's files, newest first:"
         if total > len(listed):
             head += f" {tally(total, gone)}; the newest {len(listed)} listed."
-        return "\n".join([head, *(k.line() for k in listed), READS])
+        return "\n".join([head, *(k.line() for k in listed), reads(readers(runtime))])
     found = await _text(path)
     if isinstance(found, str):
         return found

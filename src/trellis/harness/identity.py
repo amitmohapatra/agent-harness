@@ -36,6 +36,15 @@ def run_user(record: RunRecord) -> str | None:
     return record.user_id if record.user_id is not None else record.on_behalf_of
 
 
+def turn_user(record: RunRecord) -> str | None:
+    """Whose chat ``record``'s run is a turn of: its ``user_id``; a schedule's fire (no
+    ``user_id`` by the contract, ``Schedule.run_start``: its metadata names its schedule) its
+    schedule's owner, whom it runs on behalf of — never another run with no user."""
+    if record.user_id is not None:
+        return record.user_id
+    return record.on_behalf_of if record.metadata.get("schedule_id") else None
+
+
 def conversation_key(tenant: str, user: str, thread: str) -> str:
     """The key the conversation ``thread`` of ``user`` in ``tenant`` keeps its state under —
     the framework's thread (a LangGraph ``thread_id``), the memory service's thread, the

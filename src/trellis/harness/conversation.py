@@ -49,7 +49,7 @@ from trellis.harness import snapshots
 from trellis.harness.bounded import LRU, SAID_ONCE
 from trellis.harness.governance.decision import CONVERSATION, reach
 from trellis.harness.history import Said, Speaker, notification_in
-from trellis.harness.identity import Identity
+from trellis.harness.identity import Identity, turn_user
 from trellis.harness.line import Here
 
 if TYPE_CHECKING:
@@ -570,7 +570,7 @@ async def _turn(agent: Agent, run_id: str, tenant: str) -> Turn | None:
             run_id=record.run_id,
             created_at=record.created_at,
             status=record.status,
-            user=record.user_id,
+            user=turn_user(record),  # a schedule's fire: its owner's turn
             child=not a_turn(record),
             input=record.input,
             output=record.output,
