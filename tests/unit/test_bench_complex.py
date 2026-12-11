@@ -4590,6 +4590,32 @@ def test_a_gold_write_to_a_relative_path_reaches_kimi_resolved_against_its_folde
     ]
 
 
+def test_a_gold_argument_the_tool_kimi_is_offered_lacks_is_left_out_of_its_call() -> None:
+    """Kimi Code checks a call's arguments against the tool's schema itself and ends the turn on
+    one the schema forbids ("must NOT have additional property 'save_as'"): ``query_result``
+    has no ``save_as`` in a run whose code writes files (``tools.query.saving``), so a gold
+    call's argument the offered schema lacks is left out, as a model given it would; a wrong
+    type is left as it is (advres-01's malformed calls are the case)."""
+    from tests.support.chat_model import ScriptedChatModel
+    from tests.support.kimi import answered_by
+
+    gold = {"sql": "SELECT 1", "save_as": "xlsx", "file_name": "top20"}
+    chat = ScriptedChatModel(turns=[[("query_result", gold), ("stock_level", {"sku": 42})]])
+    closed = {"type": "object", "properties": {"sql": {"type": "string"}},
+              "additionalProperties": False}  # fmt: skip
+    offered = [
+        {"type": "function", "function": {"name": "mcp__trellis__query_result",
+                                          "parameters": closed}},
+        {"type": "function", "function": {"name": "mcp__trellis__stock_level",
+                                          "parameters": {**closed, "properties": {"sku": {}}}}},
+    ]  # fmt: skip
+    body = {"messages": [{"role": "user", "content": "go"}], "tools": offered}
+    assert answered_by(chat)(body) == [
+        ("query_result", {"sql": "SELECT 1"}),
+        ("stock_level", {"sku": 42}),
+    ]
+
+
 def test_after_a_denied_resume_kimis_scripted_model_still_sees_the_paused_call() -> None:
     """A call paused for a person keeps its result ("Waiting for a person's approval.") once the
     harness says the person denied it (``bridges.resumed.RESUMED_DENIED``): the keyed script then

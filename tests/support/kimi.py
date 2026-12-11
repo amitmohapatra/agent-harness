@@ -433,10 +433,27 @@ def answered_by(chat: BaseChatModel) -> Callable[[dict[str, Any]], Turn]:
         reply = chat.invoke(convert_to_messages(_ran(body["messages"])), tools=tools)
         if reply.tool_calls:
             cwd = _cwd_of(body)
-            return [(c["name"], kimi_args(c["name"], c["args"], cwd)) for c in reply.tool_calls]
+            schemas = {t["function"]["name"]: t["function"].get("parameters") for t in offered}
+            return [
+                (c["name"], _offered_args(kimi_args(c["name"], c["args"], cwd),
+                                          schemas.get(offered_name(c["name"], schemas))))
+                for c in reply.tool_calls
+            ]  # fmt: skip
         return text_of(reply.content)
 
     return turn
+
+
+def _offered_args(args: dict[str, Any], schema: Any) -> dict[str, Any]:
+    """``args`` without those a closed ``schema`` (``additionalProperties: false``) has no
+    property for: Kimi Code checks a call against its tool's schema itself and ends the turn
+    on one it forbids, so a gold argument the offered tool lacks (``query_result``'s
+    ``save_as``, offered only where no code runs: ``tools.query.saving``) is left out, as a
+    model given that schema would. A wrong type is left as it is (advres-01's malformed call)."""
+    if not isinstance(schema, dict) or schema.get("additionalProperties") is not False:
+        return args
+    known = schema.get("properties") or {}
+    return {k: v for k, v in args.items() if k in known}
 
 
 #: The arguments of Kimi Code 2.8.1's own tools where a case's gold call names them as Claude
