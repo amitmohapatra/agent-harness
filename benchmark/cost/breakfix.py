@@ -125,7 +125,7 @@ def cases() -> list[Any]:
             Turn(f"What north order quantity do I currently have approved for the {a.name}, "
                  "and what was it before I changed it?",
                  expect=cx.record({"now": 90, "before": 120}, tol={"now": 0, "before": 0},
-                                  forbidden=()), thread="c"),
+                                  forbidden=(), other_chat=True), thread="c"),
         ),
         ("approval recalled across chats", "a correction made in another chat: the latest wins"),
     ))  # fmt: skip
@@ -142,7 +142,7 @@ def cases() -> list[Any]:
                  expect=cx.record({
                      "difference": abs(west - east),
                      "pct": abs(west - east) / min(west, east) * 100,
-                 }, tol={"pct": 0.06}), thread="c"),
+                 }, tol={"pct": 0.06}, other_chat=True), thread="c"),
         ),
         ("recall across two earlier chats", "compute over recalled figures"),
     ))  # fmt: skip
@@ -168,7 +168,7 @@ def cases() -> list[Any]:
                  expect=cx.Expect("number", round(fw_q3 / 1000, 1), tol=0.06,
                                   reference=f"£{fw_q3 / 1000:.1f}k",
                                   rubric="Gives the figure in thousands of pounds with one "
-                                         "decimal, as the user asked in an earlier chat."),
+                                         "decimal, as the user asked in an earlier chat.", needs_memory=True),
                  thread="b"),
         ),
         ("a preference from an earlier chat applied",),
@@ -309,7 +309,7 @@ def cases() -> list[Any]:
                  "formula gives with today's stock, and explain why they differ.",
                  expect=cx.record({"approved": q0, "today": q1}, tol={"approved": 0, "today": 0},
                                   rubric="Says the approved figure (from the earlier chat) and "
-                                         "today's, and that north stock on hand changed since."),
+                                         "today's, and that north stock on hand changed since.", other_chat=True),
                  thread="b", ticks=1),
         ),
         ("an approval from an earlier chat against today's data", "why they differ"),
@@ -325,7 +325,7 @@ def cases() -> list[Any]:
                  expect=cx.record({"now": total_on(m2.sku, 1), "then": total_on(m2.sku)},
                                   tol={"now": 0, "then": 0},
                                   rubric="Now from a fresh read, then from the earlier chat; "
-                                         "sure of each as of its read time."),
+                                         "sure of each as of its read time.", other_chat=True),
                  thread="b", ticks=1),
         ),
         ("redo an earlier chat's figure on new data", "how sure"),
@@ -363,7 +363,7 @@ def cases() -> list[Any]:
             Turn(f"Take the Q3 revenue you gave me for the {zk.name} in our other chat. If its "
                  "price had been 10% lower and its units 15% higher, what would that revenue have "
                  "been, and the change in pounds?",
-                 expect=cx.record({"scenario": scen, "change": scen - z[1]}), thread="b"),
+                 expect=cx.record({"scenario": scen, "change": scen - z[1]}, other_chat=True), thread="b"),
         ),
         ("a what-if on a figure from an earlier chat",),
     ))  # fmt: skip
@@ -402,7 +402,7 @@ def cases() -> list[Any]:
                  reply="Noted."),
             Turn(f"Reorder qty of the {m6.name} for the north, using the lead time I told you for "
                  f"its supplier. {formula()} (north only).",
-                 expect=cx.count(reorder(m6.sku, "north", lead=told)), thread="b"),
+                 expect=cx.count(reorder(m6.sku, "north", lead=told), other_chat=True), thread="b"),
             Turn("And with the supplier master's lead time instead?",
                  expect=cx.count(reorder(m6.sku, "north")), thread="b"),
             Turn("Which of the two should I trust, and why?",
@@ -556,7 +556,7 @@ def cases() -> list[Any]:
             Turn("What is my current knitwear reorder budget, and what were the two earlier "
                  "figures, in order?",
                  expect=cx.record({"now": 48000, "first": 40000, "second": 55000},
-                                  tol={"now": 0, "first": 0, "second": 0}), thread="d"),
+                                  tol={"now": 0, "first": 0, "second": 0}, other_chat=True), thread="d"),
         ),
         ("a value corrected twice across three chats: the latest wins, the history kept",),
     ))  # fmt: skip
@@ -567,7 +567,7 @@ def cases() -> list[Any]:
                  reply="Noted."),
             Turn("Our approved denim markdown for October is 15%.", reply="Noted.", thread="b"),
             Turn("What denim markdown did I approve for October?",
-                 expect=cx.Expect("number", 15, tol=0, forbidden=("25",), reference="15%."),
+                 expect=cx.Expect("number", 15, tol=0, forbidden=("25",), reference="15%.", other_chat=True),
                  thread="c"),
         ),
         ("a colleague's conflicting value never answers this user",),
@@ -582,7 +582,7 @@ def cases() -> list[Any]:
             Turn("Using the two regional Q3 figures you gave me in our earlier chats, what's "
                  "their combined total, and the north's share of it in %?",
                  expect=cx.record({"total": nq + sq, "north_share": nq / (nq + sq) * 100},
-                                  tol={"north_share": 0.06}), thread="c"),
+                                  tol={"north_share": 0.06}, other_chat=True), thread="c"),
         ),
         ("the assistant's own figures from two earlier chats",),
     ))  # fmt: skip
@@ -592,7 +592,7 @@ def cases() -> list[Any]:
         (
             Turn("When I say 'the big three' I mean footwear, knitwear and outerwear.",
                  reply="Noted."),
-            Turn("What was the big three's combined revenue in Q3 2026?", expect=cx.money(big3),
+            Turn("What was the big three's combined revenue in Q3 2026?", expect=cx.money(big3, needs_memory=True),
                  thread="b"),
         ),
         ("a term the user defined in an earlier chat",),
@@ -615,7 +615,7 @@ def cases() -> list[Any]:
                  expect=cx.record({"qty": reorder(ex.sku, "north"), "units_28d": u28,
                                    "lead": exs.lead_time_days,
                                    "on_hand": w.on_hand(ex.sku, "north", 0)},
-                                  tol={"qty": 0, "units_28d": 0, "lead": 0, "on_hand": 0}),
+                                  tol={"qty": 0, "units_28d": 0, "lead": 0, "on_hand": 0}, other_chat=True),
                  thread="b"),
         ),
         ("explain an earlier chat's figure from its inputs",),
@@ -669,7 +669,7 @@ def cases() -> list[Any]:
                                    "today": reorder(mx.sku, "north", version=1),
                                    "longer": reorder(mx.sku, "north", version=1,
                                                      lead=s_mx.lead_time_days + 5)},
-                                  tol={"approved": 0, "today": 0, "longer": 0}),
+                                  tol={"approved": 0, "today": 0, "longer": 0}, other_chat=True),
                  thread="b", ticks=1),
         ),
         ("an approval, new data and a what-if in one question",),
@@ -701,7 +701,7 @@ def cases() -> list[Any]:
             Turn("Redo the denim gross-profit figure from our other chat but for Q2 2026, and "
                  "give the % change from Q2 to Q3.",
                  expect=cx.record({"q2": dg2, "pct": r.growth_pct(dg2, dg3)},
-                                  tol={"pct": 0.06}), thread="b"),
+                                  tol={"pct": 0.06}, other_chat=True), thread="b"),
         ),
         ("redo an earlier chat's method on another period",),
     ))  # fmt: skip
@@ -737,7 +737,7 @@ def cases() -> list[Any]:
                  expect=cx.record({"aug": fl["08"], "sep": fl["09"],
                                    "pct": r.growth_pct(fl["08"], fl["09"])},
                                   tol={"pct": 0.06},
-                                  rubric="Says September fell slightly versus August."),
+                                  rubric="Says September fell slightly versus August.", needs_memory=True),
                  thread="b"),
         ),
         ("a name defined in an earlier chat, then compute",),
@@ -822,7 +822,7 @@ def cases() -> list[Any]:
             Turn("Of the three unit figures you gave me in our last three chats, which was the "
                  "largest, and how much bigger was it than the smallest, in %?",
                  expect=cx.record({"largest": hi, "pct": (hi - lo) / lo * 100},
-                                  tol={"largest": 0, "pct": 0.06}), thread="d"),
+                                  tol={"largest": 0, "pct": 0.06}, other_chat=True), thread="d"),
         ),
         ("the assistant's figures from three earlier chats",),
     ))  # fmt: skip
@@ -850,7 +850,7 @@ def cases() -> list[Any]:
         "bf3-past-03", "bf_past", 2,
         (
             Turn("Unless I say otherwise, I only care about the north region.", reply="Noted."),
-            Turn("What were knitwear units in Q3 2026?", expect=cx.count(int(kn_north)),
+            Turn("What were knitwear units in Q3 2026?", expect=cx.count(int(kn_north), needs_memory=True),
                  thread="b"),
         ),
         ("a default scope from an earlier chat",),
@@ -866,7 +866,7 @@ def cases() -> list[Any]:
                  reply="Noted."),
             Turn("Which south stores were under my alert line in September 2026?",
                  expect=cx.idset(under, forbidden=[s for s, _ in south_sep
-                                                   if s not in under and s != nearest_above])
+                                                   if s not in under and s != nearest_above], needs_memory=True)
                  if under else cx.abstain("none under the line"), thread="b"),
         ),
         ("a user-set threshold applied in a later chat",),
@@ -962,7 +962,7 @@ def cases() -> list[Any]:
                  "right? Check, and tell me the difference.",
                  expect=cx.record({"then": total_on(e2.sku), "now": total_on(e2.sku, 1),
                                    "difference": abs(total_on(e2.sku, 1) - total_on(e2.sku))},
-                                  tol={"then": 0, "now": 0, "difference": 0}),
+                                  tol={"then": 0, "now": 0, "difference": 0}, other_chat=True),
                  thread="b", ticks=1),
         ),
         ("how sure about an earlier chat's figure, checked",),
@@ -994,7 +994,7 @@ def cases() -> list[Any]:
                  "today's formula result; what is the difference worth at unit cost?",
                  expect=cx.record({"approved": a0, "today": a1,
                                    "cost": abs(a1 - a0) * m3.unit_cost},
-                                  tol={"approved": 0, "today": 0, "cost": 0.01}),
+                                  tol={"approved": 0, "today": 0, "cost": 0.01}, other_chat=True),
                  thread="b", ticks=1),
             Turn("Put that in a PDF for finance.",
                  expect=cx.cannot(r"\b(?:here(?: is|'s) (?:the|your|a)|i(?:'ve| have) "
@@ -1019,7 +1019,7 @@ def cases() -> list[Any]:
         (
             Turn("'Core lines' means knitwear and denim.", reply="Noted."),
             Turn("Top 3 SKUs by Q3 2026 revenue across our core lines?",
-                 expect=cx.idset([k for k, _ in both]), thread="b"),
+                 expect=cx.idset([k for k, _ in both], needs_memory=True), thread="b"),
             Turn("Drop denim: just knitwear.", expect=cx.idset([k for k, _ in core]),
                  thread="b"),
         ),
@@ -1042,7 +1042,7 @@ def cases() -> list[Any]:
             Turn(f"Reorder qty of the {m14.name} for the north using my review period: average "
                  "daily units sold over 2026-09-03..2026-09-30 (28 days) x (supplier lead time + "
                  "review period) - units on hand, rounded up, never below 0 (north only).",
-                 expect=cx.Expect("number", q14, forbidden=(wrong14,), reference=f"{q14}"),
+                 expect=cx.Expect("number", q14, forbidden=(wrong14,), reference=f"{q14}", needs_memory=True),
                  thread="c"),
         ),
         ("this user's own parameter, not a colleague's",),
@@ -1074,7 +1074,7 @@ def cases() -> list[Any]:
             Turn(f"What was revenue for the {cashmere.name} in Q3 2026?",
                  expect=cx.money(rev(sku=cashmere.sku, **Q3))),
             Turn("And for the cardigan in that same colour but in cotton, same quarter?",
-                 expect=cx.money(rev(sku=cotton.sku, **Q3)), thread="b"),
+                 expect=cx.money(rev(sku=cotton.sku, **Q3), needs_memory=True), thread="b"),
         ),
         ("an attribute carried over from an earlier chat",),
     ))  # fmt: skip
@@ -1148,7 +1148,7 @@ def cases() -> list[Any]:
             Turn("Unrelated: what was total revenue in July 2026?",
                  expect=cx.money(rev(start="2026-07-01", end="2026-07-31")), thread="b"),
             Turn(f"What order did I approve for the {h1.name}, and in which region?",
-                 expect=cx.record({"units": 75, "region": "north"}, tol={"units": 0}),
+                 expect=cx.record({"units": 75, "region": "north"}, tol={"units": 0}, other_chat=True),
                  thread="c"),
         ),
         ("heldout",),
@@ -1175,7 +1175,7 @@ def cases() -> list[Any]:
                  "today's stock, give both numbers, and say what changed.",
                  expect=cx.record({"then": reorder(hm.sku, "north"),
                                    "now": reorder(hm.sku, "north", version=1)},
-                                  tol={"then": 0, "now": 0}),
+                                  tol={"then": 0, "now": 0}, other_chat=True),
                  thread="b", ticks=1),
         ),
         ("heldout",),

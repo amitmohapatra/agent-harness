@@ -5,9 +5,9 @@ file tools and todo list, carried from turn to turn.
 A file written in turn 1 is read back, edited or overwritten in turn 2 or 3; a todo list planned
 in turn 1 is worked through in the turns after it; one file outlives a turn that never touches
 it. Each later turn's answer is exact (the figures the earlier turn wrote, computed from the
-world), and each turn that uses an earlier file carries a probe that no file tool said the file
-was not found (``Probe("lacks", ...)``): an answer the model gave from the conversation's
-messages while the file itself was lost is right, and still a failed check.
+world), and each turn that uses an earlier file carries a probe that no file tool of that turn
+said the file was not found (``Probe("lacks", ..., own=True)``): an answer the model gave from
+the conversation's messages while the file itself was lost is right, and still a failed check.
 
 The cases are for an agent with Deep Agents' tools from its first call: ``create_deep_agent``
 (``--adapter deepagents``: built with no checkpointer, so the harness carries its files and
@@ -46,7 +46,8 @@ def cases() -> list[Any]:
         return sum(w.on_hand(sku, g) for g in r.REGIONS)
 
     def kept(why: str) -> Any:
-        return cx.Probe("lacks", LOST, why, role="tool")
+        # this turn's reads only: an earlier turn's "not found" is that turn's
+        return cx.Probe("lacks", LOST, why, role="tool", own=True)
 
     trail, wrap, trench = "SKU-00938", "SKU-01517", "SKU-00412"
     three = (trail, wrap, trench)

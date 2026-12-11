@@ -643,6 +643,43 @@ the answer writes them (`complex.numbers`): a decimal comma and points between t
 at either of its values. An answer to each case written in its language passes its check, and
 fails with one figure wrong (`test_an_answer_in_the_cases_language_is_scored_as_one_in_english`).
 
+**The table a user's skill prescribes (`skill_tables`, `benchmark/cost/tables.py`).** Nine
+cases, each given a skill of the user's own (`Case.skills`, in place of the run's), each a
+workflow of more than ten tool calls (lookups across sources, joins, a figure per row) before
+one table: a Markdown table with its columns, order, number formats and totals row; an HTML
+table whose cells are coloured by a rule (a negative change red, the top value green, no
+other cell); a table nested in a cell; "show me all results as a table" answered with the
+table, never a CSV, a spreadsheet or a link in its place (a file besides it only where the
+prompt asked, `tables-09`); a result of 463 rows kept by the harness and shown 50 rows a page
+(`Page 1 of 10`, how to ask for the next one, and the next page on the following turn with no
+row lost or repeated, the totals over every row, not the page); all of these in one reply
+(`tables-06`); a prompt's own instructions (a heading line, a last line); and a format given
+in turn 1 (HTML, a Rank column first) still followed in turn 3. Each case is a row of
+`tables.SPECS`; the skill's text is written from its `Format`, so it states exactly what is
+checked. The score (`Expect` kind `table`) parses the reply's tables (Markdown, or HTML with
+each cell's style and nested tables) and checks each instruction apart: the score's
+`checklist` holds every one, and `missing` names each missed and why ("totals over the page
+only", "flattened, no table in the cell", "a file or export in its place"). Beside it,
+`score.harness` (`tables.harness_side`) says what the harness did, from the row and requests
+alone, so a failure reads as the harness's or the model's without the recording:
+`tool_calls` (beside the gold `least_calls`), `skill_read` (a CLI's own `Skill` counts),
+`skill_delivered` (`held`: the skill's text in a request whole, a reader's line numbers aside,
+in a tool result or Kimi's own `<skill-loaded>` message; `failed`: read and not whole;
+`not read`: the model's doing), `results` (`held`, `kept` with a reader offered, by the harness
+or by Kimi Code itself in its working folder, or `failed`: a result cut, or kept with none) and
+`cleared` (results the harness cleared from the context),
+`reply_unaltered` (the model's last reply, which the LangChain arms' requests now keep,
+against the run's answer, whitespace aside), `re_asked` (the harness's figure check asked the
+model again) with `replaced_reply_correct` (how the reply it asked about scores: a right one
+replaced is the harness's doing), and `file_suggested` (a sentence of the harness's own text
+that points at a file or an export; the tools' descriptions only where a request kept them,
+else `tool_descriptions` is `not seen`). Each is `not seen` where no request was recorded (the
+CLI arms). Each column a skill computes says what it holds and which way round (`Column.means`,
+in the skill's text). The cases apply to every arm and variant, need no memory (`--history
+thread`) and run free with `--scripted` (the scripted runs replay no skill read, so their
+`skill_read` is false; their gold rounds call in parallel, within the default `--max-steps
+12`). A live model may call one tool a step: run them with `--max-steps 60`.
+
 Every run has a shell by default, as the harness gives every agent (`variants.codes`: ReAct's
 `execute`, `sandbox_exec` on `langgraph`, `deepagents`, `graph` and `openai`; Claude Code and
 Kimi keep their own shells): a working folder of the run's own on this machine, as Claude
@@ -653,12 +690,83 @@ the user (its name, texts and lines), else the figure the code computes, else un
 refusal there is wrong, and a wrong file or figure is never accepted. `--variant main-nocode`
 (`without={"code"}`) and `baseline` have none and score those turns as refusals, as before.
 `--variant` builds `ReAct` given one Deep Agents capability (`benchmark.cost.variants.CAPABILITIES`):
-`subagents`, `memory-files`, `permissions`; `sandbox` is now `main` (an alias). Every case
+`subagents`, `memory-files`, `permissions`; `sandbox` is now `main` (an alias).
+`--adapter openai --variant sandbox-agent` builds the OpenAI Agents SDK's `SandboxAgent`
+instead of its `Agent`: the SDK's default capabilities its Chat Completions route serves
+(`Shell`; `Filesystem`'s `apply_patch` is a hosted tool and `Compaction` sends
+`context_management`, both Responses-only, so they are left out) plus the SDK's own `Skills`
+(`skills.openai`) where the case has skills, in a container of the SDK's Docker client
+(image `python:3.12-slim`); no Docker daemon is a refusal,
+not a fallback. `TRELLIS_BENCH_SANDBOX_CLIENT=unix-local` runs it in the SDK's Unix-local
+sandbox instead, for `--scripted` only. The skills suite takes it too
+(`python -m benchmark.cost.skills --adapter openai --variant sandbox-agent`). Every case
 runs on each, at any `--window`. `python -m benchmark.cost.parity one.jsonl other.jsonl` compares
 two runs turn by turn (with and without code, two windows): a turn right one way only, or a
 check failed one way only, is a difference. `--scripted` replays the gold calls on any variant;
 it cannot write the code a sandbox runs, so with code the files are checked on a real model
 only (unverified under `--scripted`).
+
+The `deliverables` category (`benchmark.cost.deliverables`) is the exception: its command is
+given, so the scripted model runs it for real. Each arm's own shell (`execute`, `sandbox_exec`,
+the CLIs' `Bash`, the `SandboxAgent`'s `exec_command`) writes `sales.csv`, `sales.xlsx`,
+`report.pdf` and `chart.png` to `outputs/`, with matplotlib, openpyxl and reportlab where its
+interpreter has them, else the standard library (all that `python:3.12-slim` has), and a
+manifest of each file's size and SHA-256. Each case runs in one shell: `docker` (the harness's
+Docker sandbox; the `SandboxAgent`'s Docker client) or `local` (the run's own folder; its
+Unix-local client). The CLIs' `Bash` runs `local` only: the arms are built without their own
+sandboxed mode, which the `docker` case gives as its reason. A `delivered` check takes each
+file as a UI does: the run's AG-UI `file` event (name, size, content type, url) and a fetch of
+that url (`/runs/{id}/files/{name}`) as the run's user, with the manifest's bytes and the
+expected cells, page and image size, and refused (404) to another user. The chat's next run
+is told where the chart is kept (`/files/<run>/chart.png`), and a second chat of the same
+user makes its own files without touching the first's.
+
+The `thread_recall` category (`benchmark.cost.recall`) asks what a user asks of their own
+questions, with memory off (`--history thread`): their first, second and last question, what
+the agent answered to the first, and how many they asked (every user message here is a
+question; a tool call, and a question the agent asked and the user answered, are not); after a
+thread longer than its window (6,000 tokens); after a service restart (`Turn.rebuilt`: the turn
+asked of another harness sharing only the run store, the agent built anew); in two threads of
+one user asked turn by turn; about the user's previous chat; and asked by another user. A
+recalled question is scored by its text as asked, normalized (`recall.asked`: its words in
+order, any punctuation, quotes or spaces between). Where the question may be out of reach (a
+trimmed window, the previous chat) "I cannot see that conversation" is right too, by the
+`other_chat` rule; a `quoted` check fails an answer that quotes a question no request of the
+turn held, so a question made up, or quoted by the scripted model where the harness left it
+out, is a failed check. The previous chat may be answered from `list_runs` (the user's runs in
+any chat, offered with memory off); `recall-07` (`--scripted` only) checks that it lists the
+user's question there and none of another user's.
+
+### A round read back: rescore and report
+
+Each turn's row keeps every input its score read besides its requests: what its conversation
+was told (`told`, since its last turn), each kept file's bytes (`kept`, base64), what happened
+before it (`happened`) and `scored_with` (whether code ran, whether its files were read); each
+row and report keeps its checkout's commit (`sha`), the report the world's seed. A
+`schedules` row keeps its chat (`chat`: the clock, the zone, the answers, the calls, the store
+before and after). So `python -m benchmark.cost.recorded rescore ROUND` scores every turn of a
+round (a folder of runs, at any depth; rows and requests plain or gzipped, not both) again with this checkout's
+cases and scorer, the same `turn_score` the live run calls, and prints each changed score with
+its file and line, then each arm's passes recorded and now. A row recorded before the runs
+kept these inputs, a line that is no JSON object, a request out of order or a case not in the
+checkout is refused with its file and line (`RecordingError`), never skipped.
+
+`python -m benchmark.cost.recorded report ROUND NAME` writes `turns.csv` and `turns.jsonl` (a
+row per turn; a `schedules` case is one row) and `summary.md` into
+`benchmark/cost/results/NAME/` (`--out` elsewhere; `--rescored` takes each score this
+checkout gives). Its columns: commit, arm, suite, category, case, turn, sandbox, memory mode,
+the user's message, the final reply, the result (`pass`, `fail`, `not scored`, `not
+applicable`), the score's detail, the failure's cause and where the conversation is recorded
+(file, line and turn), input, output, cache-read and cache-write tokens, dollars (as recorded,
+else priced), seconds, model calls, tool calls, the tools used, a limit hit, and for the
+`native`, `hitl` and `layers` categories "feature works" (offered to the model, and every
+harness check of the turn holds) and "model used it" (`feature_used`), apart. The cause is
+filled only where the record shows it: `provider` (`provider_failed`), `model` (the model
+refused: `ModelRefusalError`), `harness` (an exception out of the run, or a call its
+environment refused: a permission error); otherwise `not classified` (a reader's call, as is
+`scorer-or-test-case`). The summary gives per arm, per category and per arm and category the
+passes, fails, pass rate (± its 95% interval), tokens, dollars and p50 and p95 seconds, then
+every failed turn with its cause.
 
 ## Scheduling benchmark
 
@@ -673,7 +781,9 @@ words the user cannot misread, or asked), the user's own time in words, noon, mi
 24-hour time, two weekdays in one request, the last day of a month, every other week, a time
 of day in words (tomorrow morning, the end of the day), again in 20 minutes, an end date, a
 team's own time, and a skill's schedule the user did not ask for (none made); scored on the one schedule made, its cron read in its zone against the
-expected instants, `once` and the condition. `no_schedule`: a question that mentions a time or
+expected instants, `once`, the condition, and the first run the answer states (today,
+tomorrow, a weekday, a date, a time: the schedule's first fire in its zone, `first_run_said`;
+also for a schedule moved). `no_schedule`: a question that mentions a time or
 a habit: nothing written, the figure answered. `manage`: list, move, pause, resume, cancel one,
 cancel all (confirmed first), a reference that fits two (asked which), a new condition.
 `fired`: a seeded schedule fired by the worker: a condition met is reported with the figure,

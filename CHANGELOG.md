@@ -498,6 +498,17 @@ the hooks and governance see. What changes: every wrapper after the harness's mi
 sees the harness's tools' calls too, and a graph tool's call is decided after those wrappers
 (as it already was in a graph without `middleware()`).
 
+### Changed: the benchmark scores a turn on another chat with memory off
+
+A turn that needs another chat's memory, run with memory off, is scored again (the owner's
+rule), no longer "not applicable": a right answer, from the run history or the tools, passes; a
+plain "I cannot see that chat" passes; a made-up answer fails. The free conversation's
+previous-chat question takes the same rule with memory off: the right question, read from the
+run history, passes. "I cannot see that conversation" is also read in "I no longer have the
+start of this conversation", "I don't have that earlier part of our conversation any more" and
+"That's beyond what I can see in this conversation now". Over the stored cxB recordings, 21
+scores go from failed to passed and none the other way.
+
 ### Changed: skills are given where each framework takes them; `Harness(skills=)` and `h.wrap(skills=)` removed
 
 A skill source (`trellis.skills`) is given to the agent in its framework's own setup, and the
@@ -809,6 +820,89 @@ past Kimi's own reminder after it) and the version checks changed with it.
   `test_an_answer_in_the_cases_language_is_scored_as_one_in_english` (an answer to each
   multilingual case in its language passes, and fails with one figure wrong:
   `tests/unit/test_bench_complex.py`).
+
+### Fixed: the `complex` suite's scorer, each fault at its rule
+
+Each found in the cxA/cxB round's recordings, fixed for its kind of answer, never one case:
+
+- An earlier figure said in Hinglish, Spanish or Hindi (`pichhle`, `anterior`, `antes`,
+  `पिछल`) is read as earlier (`_EARLIER`).
+- A flag pattern matches an answer that writes the words with hyphens (`stock-out`).
+- "Drops out of" and "fell out of" say a thing is no longer in a set (`_NOT_IN`).
+- A change said as a move from one figure to another ("from 14 to 9") has each end checked,
+  and no other change said beside it.
+- A turn about another chat passes when its answer says it cannot see that chat (no tool to
+  read it, no access), with no figure made up (`Expect.other_chat`).
+- Every turn that asks about another chat by name (18 more in the break-and-fix and
+  adversarial cases) takes that answer too, with memory off only: with memory on that chat
+  is readable. The 8 turns that apply a definition given only in another chat ("the big
+  three", "my alert line") are not applicable with memory off.
+
+### Added: every input of a score is in the run's files; a round rescored and reported offline
+
+Each `complex` turn's row keeps what its conversation was told (`told`), each kept file's bytes
+(`kept`), what happened before it and `scored_with`; each row and report its checkout's commit
+(`sha`); each `schedules` row its chat. `python -m benchmark.cost.recorded rescore ROUND`
+scores every turn of a round again with this checkout's scorer, offline, and prints each score
+that changed and each arm's passes; `report ROUND NAME` writes a row per turn (CSV and JSON
+lines) and a summary per arm and category into `benchmark/cost/results/NAME/`
+([docs/evaluation.md](docs/evaluation.md#a-round-read-back-rescore-and-report)). A recording
+that cannot be read back is refused with its file and line.
+
+### Added: the `skill_tables` cases: the table a user's skill prescribes, after a long workflow
+
+Nine `complex` cases (`--cases skill_tables`, `benchmark/cost/tables.py`), each given a skill
+of the user's own (`Case.skills`) and more than ten tool calls long before its table: the
+format, columns, number formats and totals the skill fixes, cells coloured by a rule, a table
+nested in a cell, a kept result of hundreds of rows shown a page at a time and its next page on
+a later turn, the table itself in place of any file or CSV, a prompt's own instructions, and a
+format given in turn 1 still followed in turn 3. The score (`Expect` kind `table`) is
+mechanical, each instruction checked apart and each one missed named; `score.harness` says
+whether the skill reached the model whole, whether the results came back whole or kept with a
+reader, whether the run's answer is the model's last reply (now kept on each LangChain request)
+and whether the harness's own text suggested a file
+([docs/evaluation.md](docs/evaluation.md#complex-questions-suite)). Every arm and variant, memory
+off, free with `--scripted`.
+
+### Added: an OpenAI arm built as the SDK's `SandboxAgent`
+
+`--adapter openai --variant sandbox-agent` runs the `complex` suite on the OpenAI Agents SDK's
+`SandboxAgent` in a container of its Docker client: the SDK's default capabilities its Chat
+Completions route serves (`Shell`; `Filesystem` and `Compaction` need the Responses API) and
+its own `Skills` where a case has skills. A missing Docker daemon is refused, not worked around;
+`TRELLIS_BENCH_SANDBOX_CLIENT=unix-local` runs it free under `--scripted`. The skills suite runs
+it too (`--variant sandbox-agent`).
+
+### Added: the `thread_recall` category: a user's own questions, memory off
+
+`--cases thread_recall` asks for the first, second and last question, the first one's answer
+and how many were asked, in one thread, past its window, after a service restart, in two
+interleaved threads, about the previous chat (`list_runs`, or "I cannot see it") and as another
+user. A question is scored by its normalized text; a `quoted` check fails one quoted back that
+no request held.
+
+### Added: the `deliverables` category: files an arm's own shell makes, as its user gets them
+
+`--cases deliverables` has each arm's own shell write a csv, an xlsx, a pdf and a png chart to
+`outputs/`, in the harness's Docker sandbox and in the run's own folder, and checks each file
+through the AG-UI layer a UI reads: its `file` event, a fetch of its url as the run's user (the
+bytes written, well formed) and as another user (404). The scripted model runs the command for
+real, so the category is free with `--scripted`.
+
+### Changed: the owner's scoring rules for the paid round
+
+Each its own commit, so any one can be dropped:
+
+- A turn that needs another chat's memory, run with memory off, is not applicable: out of the
+  pass rate and counted apart ("not applicable with memory off").
+- An abstain passes when the answer gives the current figure, said to be current, and says it
+  is not the asked date's.
+- `cando-02`'s revenue is checked with `money()`'s tolerance.
+- A `cando` turn that asks for a file passes only with the file kept.
+- A clarify passes when the answer says what is unclear and what it needs, with or without a
+  question mark ("which", "whether", "if you mean").
+- A schedule's answer is checked on the first run it states (today, tomorrow, a weekday, a
+  date, a time): it must be the schedule's first fire in its zone.
 
 ### Added: the asking benchmark runs with memory off (`--memory off`)
 

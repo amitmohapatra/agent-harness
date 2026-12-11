@@ -52,7 +52,7 @@ from trellis.harness.adapters.acp import (
     kimi,
 )
 from trellis.harness.bridges.acp_live import chosen
-from trellis.harness.bridges.resumed import RESUMED
+from trellis.harness.bridges.resumed import RESUMED, RESUMED_DENIED
 from trellis.harness.tools.bridge import STALLED, TURN_STALLED
 from trellis.harness.tools.convert import NOT_RUN as PAUSED_AT_ANOTHER
 from trellis.harness.tools.convert.mcp import STOPPED
@@ -86,6 +86,10 @@ NOT_RUN: Final = (
 #: The harness's prompts after a rejection and an edit (``adapters.acp``) and a denied resume.
 _REJECTED = re.compile(r"^Your call to \S+ was not run: ")
 _DENIED = "the person denied it"
+#: A paused call's result (:data:`NOT_RUN`), and the fixed start of the harness's words when
+#: the person denied it on resume (``bridges.resumed.RESUMED_DENIED``, before its ``{tool}``).
+_PAUSED = "Waiting for a person's approval."
+_DENIED_START = RESUMED_DENIED.split("{tool}")[0]
 #: A prompt that tells it the user answered its question in words (``adapters.acp.ANSWERED``):
 #: what they said is the question's result.
 _ANSWERED = "The user answered your question"
@@ -433,10 +437,61 @@ def answered_by(chat: BaseChatModel) -> Callable[[dict[str, Any]], Turn]:
         tools = [t["function"]["name"] for t in offered]
         reply = chat.invoke(convert_to_messages(_ran(body["messages"])), tools=tools)
         if reply.tool_calls:
-            return [(c["name"], c["args"]) for c in reply.tool_calls]
+            cwd = _cwd_of(body)
+            schemas = {t["function"]["name"]: t["function"].get("parameters") for t in offered}
+            return [
+                (c["name"], _offered_args(kimi_args(c["name"], c["args"], cwd),
+                                          schemas.get(offered_name(c["name"], schemas))))
+                for c in reply.tool_calls
+            ]  # fmt: skip
         return text_of(reply.content)
 
     return turn
+
+
+def _offered_args(args: dict[str, Any], schema: Any) -> dict[str, Any]:
+    """``args`` without those a closed ``schema`` (``additionalProperties: false``) has no
+    property for: Kimi Code checks a call against its tool's schema itself and ends the turn
+    on one it forbids, so a gold argument the offered tool lacks (``query_result``'s
+    ``save_as``, offered only where no code runs: ``tools.query.saving``) is left out, as a
+    model given that schema would. A wrong type is left as it is (advres-01's malformed call)."""
+    if not isinstance(schema, dict) or schema.get("additionalProperties") is not False:
+        return args
+    known = schema.get("properties") or {}
+    return {k: v for k, v in args.items() if k in known}
+
+
+#: The arguments of Kimi Code 2.8.1's own tools where a case's gold call names them as Claude
+#: Code does: ``Write`` takes ``path``, not ``file_path``; ``ExitPlanMode`` takes no ``plan``.
+#: (A relative ``Write`` path is resolved too: :func:`kimi_args`.)
+_KIMI_ARGS: Final[dict[str, Callable[[dict[str, Any]], dict[str, Any]]]] = {
+    "Write": lambda a: {("path" if k == "file_path" else k): v for k, v in a.items()},
+    "ExitPlanMode": lambda a: {k: v for k, v in a.items() if k != "plan"},
+}
+
+
+def kimi_args(name: str, args: dict[str, Any], cwd: str | None = None) -> dict[str, Any]:
+    """``args`` of a call to ``name`` as Kimi Code's own tool takes them (:data:`_KIMI_ARGS`):
+    its ``Write`` refuses a relative path outside its folder ("not an absolute path"), so a
+    relative one is resolved against ``cwd``, the folder Kimi says it works in."""
+    named = _KIMI_ARGS.get(name)
+    out = named(args) if named is not None else args
+    path = out.get("path")
+    if name == "Write" and cwd and isinstance(path, str) and not os.path.isabs(path):
+        out = {**out, "path": os.path.normpath(os.path.join(cwd, path))}
+    return out
+
+
+#: Where Kimi Code's system prompt names the folder it works in.
+_CWD: Final = re.compile(r"The current working directory is `([^`]+)`")
+
+
+def _cwd_of(body: dict[str, Any]) -> str | None:
+    """The working directory Kimi's own system prompt names, if any."""
+    for m in body["messages"]:
+        if m.get("role") == "system" and (found := _CWD.search(text_of(m.get("content")))):
+            return found.group(1)
+    return None
 
 
 #: The harness's words to a model whose call it stopped repeating (``bridge.STALLED``).
@@ -461,14 +516,21 @@ def _not_run(result: str, remade: bool) -> bool:
 
 def _ran(messages: list[dict[str, Any]]) -> list[dict[str, Any]]:
     """``messages`` less the calls Kimi did not run (their result says so, :data:`NOT_RUN`, or
-    there is none) and those results."""
+    there is none) and those results — but a call paused for a person (:data:`_PAUSED`) that a
+    later user message says the person denied (:data:`_DENIED_START`) is kept with its result:
+    the script goes on past it rather than making it again."""
     results = {
         m.get("tool_call_id"): result_text(m.get("content"))
         for m in messages
         if m.get("role") == "tool"
     }
     remade = _remade(messages)
-    unrun = {i for i, said in results.items() if _not_run(said, remade)}
+    denied = _denied_after(messages)
+    unrun = {
+        i
+        for i, said in results.items()
+        if _not_run(said, remade) and not (_PAUSED in said and i in denied)
+    }
     kept = []
     for m in messages:
         if m.get("role") == "tool" and m.get("tool_call_id") in unrun:
@@ -478,6 +540,19 @@ def _ran(messages: list[dict[str, Any]]) -> list[dict[str, Any]]:
             continue
         kept.append(m)
     return kept
+
+
+def _denied_after(messages: list[dict[str, Any]]) -> set[Any]:
+    """The calls whose result came before a user message that holds the fixed start of the
+    harness's denied resume (``bridges.resumed.RESUMED_DENIED``)."""
+    out: set[Any] = set()
+    seen: list[Any] = []
+    for m in messages:
+        if m.get("role") == "tool":
+            seen.append(m.get("tool_call_id"))
+        elif m.get("role") == "user" and _DENIED_START in text_of(m.get("content")):
+            out.update(seen)
+    return out
 
 
 def _corrected(body: dict[str, Any]) -> bool:

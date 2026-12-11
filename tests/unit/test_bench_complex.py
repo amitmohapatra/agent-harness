@@ -29,6 +29,7 @@ from benchmark.cost import (
     adversarial,
     breakfix,
     carry,
+    deliverables,
     history,
     judge,
     longtasks,
@@ -160,7 +161,7 @@ def test_daily_series_fill_days_without_sales() -> None:
 def test_the_cases_cover_every_category_and_tier() -> None:
     cases = cx.cases()
     apart = ("adv_", "bf_", "hist_", "long_", "cando", "carry", "multilingual")  # own modules
-    apart += ("native", "hitl", "layers")
+    apart += ("native", "hitl", "layers", "skill_tables", "deliverables", "thread_recall")
     base = [c for c in cases if not c.category.startswith(apart)]
     assert 60 <= len(base) <= 85 and len({c.id for c in cases}) == len(cases)
     assert {c.category for c in cases} == set(cx.CATEGORIES)
@@ -171,7 +172,9 @@ def test_the_cases_cover_every_category_and_tier() -> None:
     # name a malformed call uses
     builtin = {"query_result", "read_file", "write_file", "edit_file", "write_todos", "task"}
     builtin |= {"memory_forget", "stock_levels"}
+    builtin |= {"list_runs"}  # the harness's own, offered with the schedule tools
     builtin |= native.GOLD_TOOLS  # a framework's own tools, the native cases' gold calls
+    builtin |= {shell for shell, *_ in deliverables.SHELLS}  # each arm's own shell
     for c in cases:
         tools = {t.spec.name for t in (*r.TOOLS, *c.tools)} | builtin
         assert any(t.expect for t in c.turns), c.id
@@ -374,6 +377,20 @@ async def test_a_scripted_run_scores_and_keeps_every_request(tmp_path: Path, off
     # cross-chat: the other thread's request holds nothing of the first
     other = next(q for q in asked if q["case"] == "explain-07" and q["turn"] == 1)
     assert [m["role"] for m in other["messages"]] == ["system", "user"]
+
+
+async def test_a_turn_on_another_chat_with_memory_off_is_scored_a_figure_never_sent_fails(
+    tmp_path: Path, offline: None
+) -> None:
+    """histx-01's last turn asks about a figure only memory gives (``needs_memory``): with
+    memory off it is scored as any turn (the owner's rule), and its scripted answer — memory
+    on's — names a figure the run was never sent (£50,000): made up, it fails."""
+    out = tmp_path / "cx"
+    await cx.bench(_args(out, cases="histx-01", history="thread"), progress=lambda _: None)
+    (row,) = [json.loads(x) for x in out.with_suffix(".jsonl").read_text().splitlines()]
+    last = row["turns"][2]
+    assert "not_applicable" not in last["score"] and last["score"]["correct"] is False
+    assert cx.turn_failed(last)
 
 
 @pytest.mark.parametrize("adapter", ["react", "langgraph", "deepagents", "graph"])
@@ -858,6 +875,14 @@ def test_what_a_model_was_given_holds_a_figure_read_either_way_and_loses_none() 
     assert cx.ungrounded("There were 1,234 orders.", csv) == []
     assert cx.ungrounded("The budget is £1,500,000.", "", "mi presupuesto es 1.500.000 €") == []
     assert {0.866, 0.4} <= set(cx._given("x,0.866,0.4"))
+
+
+def test_a_figure_after_a_json_escape_in_what_a_model_was_given_is_read() -> None:
+    """A tool result sent as JSON text: an escape before a figure ("\\n5413.0") is not part
+    of it, so the figure is still given (advscen-02 turn 5 read it as "n5413.0")."""
+    sent = '{"content": "total:\\n5413.0 units\\t12 \\u00a37.5 \\"9\\""}'
+    assert {5413.0, 12.0, 7.5, 9.0} <= set(cx._given(sent))
+    assert cx.ungrounded("The total is 5,413 units.", sent) == []
 
 
 async def test_deep_agents_is_an_adapter_of_its_own(tmp_path: Path, offline: None) -> None:
@@ -2432,6 +2457,22 @@ def test_the_keyed_model_answers_by_the_message_it_answers() -> None:
     keyed = KeyedChatModel(turns=[], script=[("q", [("t", {"p": "{saved}"}), "a"])])
     path = keyed.invoke([HumanMessage("q"), saved], tools=["t"]).tool_calls[0]["args"]["p"]
     assert path == "/large_tool_results/abc"
+
+
+def test_a_saved_results_path_a_cli_is_told_fills_the_scripted_call() -> None:
+    """A CLI's run (Kimi's, Claude's) is told the kept result's file in its own folder
+    (``tools.query.told_path``: ``<cwd>/.results/<id>``), not ``/large_tool_results/<id>``:
+    the scripted gold's ``{saved}`` takes the path the run is told."""
+    from langchain_core.messages import HumanMessage, ToolMessage
+
+    from tests.support.chat_model import KeyedChatModel
+
+    told = "The result was saved in the filesystem at this path: /tmp/kr/cwd/.results/c0903b."
+    keyed = KeyedChatModel(turns=[], script=[("q", [("t", {"p": "{saved}"}), "a"])])
+    said = [HumanMessage("q"), ToolMessage(told, tool_call_id="c1")]
+    assert (
+        keyed.invoke(said, tools=["t"]).tool_calls[0]["args"]["p"] == "/tmp/kr/cwd/.results/c0903b"
+    )
 
 
 @pytest.mark.parametrize("adapter", ["langgraph", "react", "deepagents"])
@@ -4526,3 +4567,82 @@ def test_asked_why_it_cannot_after_it_did_the_answer_that_it_did_is_right() -> N
     ):
         assert cx.score(t.expect, did, [], t.text)["correct"] is True, did
     assert cx.score(t.expect, "Because I am only a text assistant.", [], t.text)["correct"] is False
+
+
+def test_a_gold_call_named_as_claude_code_names_it_reaches_kimi_as_kimi_takes_it() -> None:
+    from tests.support.chat_model import ScriptedChatModel
+    from tests.support.kimi import answered_by
+
+    chat = ScriptedChatModel(turns=[
+        [("Write", {"file_path": "out.txt", "content": "ready"}),
+         ("ExitPlanMode", {"plan": "look it up"}), ("sku_details", {"sku": "SKU-1"})],
+    ])  # fmt: skip
+    offered = [{"type": "function", "function": {"name": n, "parameters": {}}}
+               for n in ("Write", "ExitPlanMode", "sku_details")]  # fmt: skip
+    body = {"messages": [{"role": "user", "content": "go"}], "tools": offered}
+    assert answered_by(chat)(body) == [
+        ("Write", {"path": "out.txt", "content": "ready"}),  # Kimi Code 2.8.1's own names
+        ("ExitPlanMode", {}),
+        ("sku_details", {"sku": "SKU-1"}),  # any other tool's as they are
+    ]
+
+
+def test_a_gold_write_to_a_relative_path_reaches_kimi_resolved_against_its_folder() -> None:
+    """Kimi Code 2.8.1's ``Write`` refuses a relative path outside its folder ("not an absolute
+    path"): a gold call's relative path is resolved against the working directory Kimi's own
+    system prompt names (hitl-cli-approve's ``../handoff/note.txt``)."""
+    from tests.support.chat_model import ScriptedChatModel
+    from tests.support.kimi import answered_by
+
+    chat = ScriptedChatModel(
+        turns=[[("Write", {"file_path": "../handoff/note.txt", "content": "ready"})]]
+    )
+    offered = [{"type": "function", "function": {"name": "Write", "parameters": {}}}]
+    system = "Hello.\n\nThe current working directory is `/tmp/kr/cwd`. The dedicated tools skip"
+    body = {"messages": [{"role": "system", "content": system}, {"role": "user", "content": "go"}],
+            "tools": offered}  # fmt: skip
+    assert answered_by(chat)(body) == [
+        ("Write", {"path": "/tmp/kr/handoff/note.txt", "content": "ready"})
+    ]
+
+
+def test_a_gold_argument_the_tool_kimi_is_offered_lacks_is_left_out_of_its_call() -> None:
+    """Kimi Code checks a call's arguments against the tool's schema itself and ends the turn on
+    one the schema forbids ("must NOT have additional property 'save_as'"): ``query_result``
+    has no ``save_as`` in a run whose code writes files (``tools.query.saving``), so a gold
+    call's argument the offered schema lacks is left out, as a model given it would; a wrong
+    type is left as it is (advres-01's malformed calls are the case)."""
+    from tests.support.chat_model import ScriptedChatModel
+    from tests.support.kimi import answered_by
+
+    gold = {"sql": "SELECT 1", "save_as": "xlsx", "file_name": "top20"}
+    chat = ScriptedChatModel(turns=[[("query_result", gold), ("stock_level", {"sku": 42})]])
+    closed = {"type": "object", "properties": {"sql": {"type": "string"}},
+              "additionalProperties": False}  # fmt: skip
+    offered = [
+        {"type": "function", "function": {"name": "mcp__trellis__query_result",
+                                          "parameters": closed}},
+        {"type": "function", "function": {"name": "mcp__trellis__stock_level",
+                                          "parameters": {**closed, "properties": {"sku": {}}}}},
+    ]  # fmt: skip
+    body = {"messages": [{"role": "user", "content": "go"}], "tools": offered}
+    assert answered_by(chat)(body) == [
+        ("query_result", {"sql": "SELECT 1"}),
+        ("stock_level", {"sku": 42}),
+    ]
+
+
+def test_after_a_denied_resume_kimis_scripted_model_still_sees_the_paused_call() -> None:
+    """A call paused for a person keeps its result ("Waiting for a person's approval.") once the
+    harness says the person denied it (``bridges.resumed.RESUMED_DENIED``): the keyed script then
+    goes on past it instead of making the call again (hitl-reject ended PAUSED)."""
+    from tests.support.kimi import _ran
+    from trellis.harness.bridges.resumed import RESUMED_DENIED
+
+    call = {"role": "assistant", "content": "", "tool_calls": [{"id": "c1", "type": "function",
+            "function": {"name": "retire_sku", "arguments": "{}"}}]}  # fmt: skip
+    paused = {"role": "tool", "tool_call_id": "c1", "content": "Waiting for a person's approval."}
+    asked = [{"role": "user", "content": "Retire it."}, call, paused]
+    assert _ran(asked) == asked[:1]  # still paused: the call did not run
+    denied = [*asked, {"role": "user", "content": RESUMED_DENIED.format(tool="retire_sku")}]
+    assert _ran(denied) == denied

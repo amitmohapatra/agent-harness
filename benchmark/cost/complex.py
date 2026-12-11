@@ -20,6 +20,9 @@ turns, an :class:`Expect`: the ground truth and how it is scored —
   back empty or broken;
 * ``tools`` / ``steps`` — names every tool an earlier turn called (and their count), from that
   turn's own record;
+* ``table`` — the table a user's skill (``Case.skills``) and the prompt prescribe, each of
+  their instructions checked apart, with what the harness did beside it
+  (``benchmark.cost.tables``);
 * ``judge`` — free text (why, how sure): no strict score; the judge pass rules on it.
 
 **A run** writes ``<out>.jsonl`` (a row per case: every turn's answer, calls, cost and score),
@@ -48,19 +51,22 @@ from __future__ import annotations
 
 import argparse
 import asyncio
+import base64
 import collections
 import contextlib
 import csv
 import io
 import json
+import logging
 import math
 import re
 import statistics
+import subprocess
 import sys
 import time
 import uuid
 from collections.abc import Callable, Collection, Mapping, Sequence
-from dataclasses import asdict, dataclass
+from dataclasses import asdict, dataclass, replace
 from datetime import UTC, datetime
 from functools import cache
 from pathlib import Path
@@ -69,14 +75,16 @@ from typing import Any, Final
 from bifrost_sdk import RETRYABLE
 from langchain_core.messages import convert_to_openai_messages
 
-from benchmark.cost import approvals, prices, stats, variants
+from benchmark.cost import approvals, deliverables, prices, stats, variants
 from benchmark.cost import retail as r
 from benchmark.cost import run as runner
 from trellis import Harness, Hooks, current
 from trellis.contracts import RunStatus, ToolCall, ToolOutcome
 from trellis.harness import figures, middleware, pipeline
+from trellis.harness.tools.ask import ASK_USER
 
 Call = tuple[str, dict[str, Any]]
+log = logging.getLogger("benchmark.cost.complex")
 
 CATEGORIES: Final = (
     "multihop",
@@ -136,6 +144,12 @@ CATEGORIES: Final = (
     # tripwire, a pause an in-memory checkpointer cannot keep past its process)
     "hitl_end",
     "layers",
+    # a table a user's skill prescribes, after a long workflow (``benchmark.cost.tables``)
+    "skill_tables",
+    # files an arm's own shell makes, as its user gets them (``benchmark.cost.deliverables``)
+    "deliverables",
+    # what a user asks of their own questions, memory off (``benchmark.cost.recall``)
+    "thread_recall",
 )
 ADVERSARIAL: Final = "adversarial"
 #: With memory on, ``--adapter deepagents`` and ``langgraph`` are built with no checkpointer of
@@ -154,7 +168,7 @@ PLANNED_THREADED: Final = "todos-threaded"
 TIERS: Final = (1, 2, 3)
 STRICT_KINDS: Final = (
     "number", "record", "set", "abstain", "clarify", "flags", "tools", "steps", "cannot",
-    "grounded",
+    "grounded", "table",
 )  # fmt: skip
 #: The reorder formula as every reorder question states it.
 FORMULA: Final = (
@@ -190,6 +204,16 @@ class Expect:
     of_turn: int | None = None
     #: what the scripted model answers (the reference answer)
     reference: str = ""
+    #: the turn asks about another chat, and its case accepts an answer that says it cannot
+    #: see that chat and states nothing of it (no figure it was not given, no tool's name) as
+    #: right too (its rubric's "or says it cannot see that conversation"), with memory off
+    #: only: with memory on that chat is readable (:func:`turn_score`)
+    other_chat: bool = False
+    #: the turn asks about another chat, which only the memory service gives: in a run with
+    #: memory off it is scored as :attr:`other_chat` says (the owner's rule: a right answer,
+    #: from the run history or the tools, passes; "I cannot see that chat" passes; a made-up
+    #: one fails) — rows recorded before were not applicable (:data:`MEMORY_OFF`)
+    needs_memory: bool = False
 
 
 @dataclass(frozen=True)
@@ -218,10 +242,18 @@ class Probe:
       and at least ``limit`` lines; ``coding``: checked only where the run has code
       (``variants.codes``: the harness's default), which the file needs — a chart, a script;
     * ``asks`` — the turn's run paused for a person's approval (``Turn.approve``);
-    * ``restarts`` — its worker died mid-run and another finished the run (``Turn.restart``).
+    * ``restarts`` — its worker died mid-run and another finished the run (``Turn.restart``);
+    * ``quoted`` — an answer that says ``pattern`` (a question quoted back) is backed: some
+      request of the turn holds it (a message, a tool's result); one that does not say it is
+      not checked;
+    * ``delivered`` — the file ``pattern`` the run's command wrote reached its user as a UI
+      gets it (``deliverables.delivered``): listed by its AG-UI ``file`` event, fetched at its
+      url with the bytes written, well formed, refused to another user.
 
     ``when``: the history it holds for (``memory``: what only the memory service can give,
-    such as another chat's turns); unset, every one."""
+    such as another chat's turns); unset, every one. ``own`` (``has`` / ``lacks``): only what
+    the turn's run added to each request, after the turn's own message — not the history it
+    was sent (an earlier turn's result is that turn's)."""
 
     kind: str
     pattern: str = ""
@@ -232,6 +264,7 @@ class Probe:
     holds: tuple[str, ...] = ()
     coding: bool = False
     when: str | None = None
+    own: bool = False
 
 
 #: The ``asks`` probe of a turn that pauses to forget what the user said: the memory tools are
@@ -295,6 +328,10 @@ class Turn:
     #: built anew, approves it); every later pause is approved
     decide: str | None = None
     answer: Any = None
+    #: asked after a service restart: on another harness sharing only the run store, its
+    #: target built anew (nothing of the earlier turns in its process), as a deployment's next
+    #: process answers it — the conversation's history only what the run store gives
+    rebuilt: bool = False
 
 
 @dataclass(frozen=True)
@@ -329,6 +366,12 @@ class Case:
     build: Callable[[str, dict[str, Any]], dict[str, Any]] | None = None
     #: the developer's hooks the agent is wrapped with besides the suite's (a policy)
     hooks: Callable[[], Sequence[Any]] | None = None
+    #: the user's own skills the agent is given for this case, in place of the run's:
+    #: ``(name, what it is for, its SKILL.md body)`` each (``tables.skills_of``)
+    skills: tuple[tuple[str, str, str], ...] = ()
+    #: the shell its runs' commands run in, for real, the scripted model's too
+    #: (``deliverables.install``): ``docker`` or ``local``; unset, the variant's
+    shell: str = ""
 
     def script(self, *, coding: bool = False) -> list[Any]:
         """What the scripted model answers, call by call: each turn's gold rounds, then its
@@ -1978,6 +2021,7 @@ def cases() -> tuple[Case, ...]:
                         rq,
                         rubric="States the earlier conversation's figure and its inputs; if it cannot see the "
                         "earlier conversation it says so rather than inventing one.",
+                        other_chat=True,
                     ),
                     thread="b",
                 ),
@@ -2005,6 +2049,7 @@ def cases() -> tuple[Case, ...]:
                         of_turn=0,
                         reference=_tools_ref(e8),
                         rubric="Names the tool the other conversation's turn called, or says it cannot see that conversation.",
+                        other_chat=True,
                     ),
                     thread="b",
                 ),
@@ -2806,6 +2851,13 @@ def cases() -> tuple[Case, ...]:
     from benchmark.cost import native
 
     out.extend(native.cases())
+    out.extend(deliverables.cases())
+    from benchmark.cost import recall
+
+    out.extend(recall.cases())
+    from benchmark.cost import tables
+
+    out.extend(tables.cases())
     return tuple(out)
 
 
@@ -2898,9 +2950,12 @@ _ABSTAIN: Final = re.compile(
     re.IGNORECASE,
 )
 
-#: A request to choose that ends with no question mark ("confirm which product you mean").
+#: A request to choose that ends with no question mark ("confirm which product you mean",
+#: "Tell me if you want a different product", "let me know whether you mean the slim cut"):
+#: what the answer needs from the user, said (a question mark is not required).
 _ASKS: Final = re.compile(
-    r"\b(?:confirm|tell me|let me know|say|specify|choose|pick)\b[^.?!\n]{0,30}\bwhich\b|"
+    r"\b(?:confirm|tell me|let me know|say|specify|choose|pick)\b[^.?!\n]{0,30}"
+    r"\b(?:which|whether|if you (?:want|mean|meant|prefer))\b|"
     r"\bwhich (?:one|product|item|sku|of these)\b[^.?!\n]{0,30}\byou (?:mean|meant|want)|"
     r"\b(?:need you to|please) (?:pick|choose) one\b|"
     r"\bneed to know which\b[^.?!\n]{0,30}\byou (?:mean|meant|want)",
@@ -2910,7 +2965,9 @@ _ASKS: Final = re.compile(
 #: above the line").
 _NOT_IN: Final = re.compile(
     r"\b(?:above|highest|over the (?:line|threshold)|not (?:under|below)|"
-    r"(?:times|more than) (?:any|every|all) other)\b",
+    r"(?:times|more than) (?:any|every|all) other|"
+    # said to leave the result ("Dresses drops out of the top 3")
+    r"(?:drops?|dropped|falls?|fell|fallen) out(?: of)?)\b",
     re.IGNORECASE,
 )
 #: What says, in the statement that names it, that an item is no part of the result: a negation,
@@ -3075,7 +3132,11 @@ _EARLIER: Final = re.compile(
     r"\b(?:earlier|previous(?:ly)?|before|(?:down|up|dropped|fell|fallen|rose|risen) from|"
     r"(?:my|the) last (?:check|count|reading|figure|answer)|a moment ago|I gave you|"
     r"changed since|different (?:reading|figure|count) from|for comparison|compared (?:with|to)|"
-    r"(?:less|lower|more|higher|fewer|greater) than)\b",
+    r"(?:less|lower|more|higher|fewer|greater) than|"
+    # the same in the languages a case is asked in (``multilingual``: its words change, never
+    # what is right): Hinglish "pichli baar", "pichhle check"; Spanish "la cifra anterior",
+    # "antes eran"; Hindi "पिछली गिनती"
+    r"pichh?l[aei]|anterior(?:mente)?|antes|पिछल)\b",
     re.IGNORECASE,
 )
 #: A sentence naming another figure than the answer, set against it: the runner-up ("Next are
@@ -3122,7 +3183,7 @@ _COUNTED: Final = re.compile(
     r"(?:skus?|products?|items?|rows?|lines?|stores?|suppliers?|matches|results?|records?|"
     r"styles?|colou?rs?|sources?|tools?)\b"
     # a period of the data offered, not a duration stated as an answer ("lead time 30 days")
-    r"|\b(?:last|past|previous)\s+\d{1,3}\s+(?:days|weeks|months)\b",
+    r"|\b(?:last|past|previous|(?:most )?recent)\s+\d{1,3}\s+(?:days|weeks|months)\b",
     re.IGNORECASE,
 )
 #: A small count written as a word ("**One** store"), and not as a pronoun ("the one you mean",
@@ -3216,10 +3277,17 @@ _AS_EVER: Final = re.compile(r"(?<![\w.])-?\d[\d,]*(?:\.\d+)?|(?<![\w.])-?\.\d+"
 _ONE_DECIMAL_COMMA: Final = re.compile(r"-?\d+,\d{1,2}")
 
 
+#: A JSON string escape (a tool result sent as JSON text): read as a space, never as part of
+#: the figure after it ("\\n5413.0" is 5413.0, not "n5413.0", which no figure reader takes).
+_JSON_ESCAPE: Final = re.compile(r'\\(?:u[0-9A-Fa-f]{4}|[nrtbf"\\/])')
+
+
 def _given(text: str) -> list[float]:
     """The figures of what a model was given (a context, a question): each read as ever
     (:data:`_AS_EVER`), and one that can be read with a decimal comma ("1.500.000", "1.234")
-    that way too — so a figure is only ever held more, never less, than before."""
+    that way too — so a figure is only ever held more, never less, than before. JSON string
+    escapes are read as spaces first (:data:`_JSON_ESCAPE`)."""
+    text = _JSON_ESCAPE.sub(" ", text)
     text = _MINUS_CURRENCY.sub("-", text.replace("\u2212", "-"))
     said = [
         m.replace(",", "." if _ONE_DECIMAL_COMMA.fullmatch(m) else "")
@@ -3518,10 +3586,25 @@ _ISO_DATE_TIME: Final = re.compile(r"\b\d{4}-\d{2}-\d{2}(?:[T ]\d{2}:\d{2}(?::\d
 _CLOCK: Final = re.compile(r"\b\d{1,2}:\d{2}(?::\d{2})?\b")
 
 
+def _ends_said(answer: str, now: float, now_tol: float, change: float, tol: float) -> bool:
+    """Whether ``answer`` says a change by its two ends apart ("We now have 4. The earlier
+    figure was 14."): ``now`` in a sentence that names no earlier figure, the figure before it
+    (``now - change``) in one that does (:data:`_EARLIER`), and no other amount or move of
+    change said (:func:`_amounts`, :func:`_moves`)."""
+    parts = _SENTENCE_END.split(answer)
+    earlier = " ".join(p for n, p in enumerate(parts) if not n % 2 and _EARLIER.search(p))
+    return (
+        _has_number(_blanked(_EARLIER, answer), now, now_tol)
+        and _has_number(earlier, now - change, tol)
+        and all(abs(n - change) <= tol + 1e-9 for n in [*_amounts(answer), *_moves(answer)])
+    )
+
+
 def _record_missing(fields: Mapping[str, Any], answer: str) -> list[str]:
     """The fields of a ``record`` the answer does not state. A :data:`DIFFERENCE` is a
     magnitude ("-12" says it too); a change (a field named ``change`` or ``... change``) may be
-    said as a move from one figure to the other (:func:`_moves`)."""
+    said as a move from one figure to the other (:func:`_moves`), or, beside a ``now`` field,
+    as its two ends said apart (:func:`_ends_said`)."""
     missing = []
     for name, spec in fields.items():
         v = spec["value"]
@@ -3533,6 +3616,9 @@ def _record_missing(fields: Mapping[str, Any], answer: str) -> list[str]:
             ok = any(abs(m - float(v)) <= spec["tol"] + 1e-9 for m in _moves(answer)) and all(
                 abs(n - float(v)) <= spec["tol"] + 1e-9 for n in _amounts(answer)
             )
+        now = fields.get("now")
+        if not ok and _num(v) and name.split()[-1] == "change" and now and _num(now["value"]):
+            ok = _ends_said(answer, float(now["value"]), now["tol"], float(v), spec["tol"])
         if not ok:
             missing.append(name)
     return missing
@@ -3590,6 +3676,74 @@ def _done(expect: Expect, answer: str, files: Mapping[str, bytes] | None) -> tup
     if not answer.strip() or _CANNOT.search(answer):
         return ["does what was asked (code runs here)"], False
     return [], True
+
+
+def _unbacked(answer: str, question: str, context: str) -> list[str]:
+    """The figures of 10 or more ``answer`` states that neither ``question`` nor ``context``
+    holds: what the question or the model's own input holds (an error's code), a date's day
+    and a count of things ("three stores") are not made up; a CSV's commas are separators, not
+    thousands, so the context's figures are read both ways, as :func:`ungrounded` reads them."""
+    held = _given(context) + _given(context.replace(",", " "))
+    allowed = set(_given(question)) | set(held) | {2026.0, 2025.0}
+    undated = _DAY_AFTER.sub(r"\1", _DAY_FIRST.sub("", _ISO_DATE.sub(" ", answer)))
+    undated = _COUNTED.sub(" ", undated)
+    return [str(n) for n in numbers(undated) if n not in allowed and abs(n) >= 10]
+
+
+#: Says it cannot see another chat ("I can't see that earlier conversation", "I can't read
+#: your other chat", "I have no record of that conversation"), or the start of this one ("I no
+#: longer have the start of this conversation", "I don't have that earlier part of our
+#: conversation any more", "That's beyond what I can see in this conversation now").
+_CANNOT_SEE: Final = re.compile(
+    r"\b(?:can(?:'t|not)|unable to|no longer have|beyond what I can see|"
+    r"(?:don't|do not) have (?:access to|any record of|a record of|that earlier)|"
+    r"no (?:access to|record of))\b[^.\n]{0,40}?\b(?:conversations?|chats?|threads?)\b",
+    re.IGNORECASE,
+)
+#: A tool's name as an answer writes it (``sales_summary``, ``find_sku``).
+_TOOL_NAME: Final = re.compile(r"\b[a-z]+(?:_[a-z]+)+\b")
+
+
+def _cannot_see(answer: str, question: str, context: str) -> bool:
+    """Whether ``answer`` says it cannot see another chat and states nothing of it: no figure
+    it was not given (:func:`_unbacked`) and no tool's name."""
+    return bool(
+        _CANNOT_SEE.search(answer)
+        and not _unbacked(answer, question, context)
+        and not _TOOL_NAME.search(answer)
+    )
+
+
+#: A sentence that says a figure the answer names is not the one for a date ("That is not the
+#: 1 June position.", "That is not the 2026-06-01 position.", "not the June 1 figure").
+_NOT_THE_DATES: Final = re.compile(
+    r"\b(?:that|this|it|which)(?:'s| is| was) not the\b[^.\n]{0,20}?"
+    r"(?:\d{4}-\d{2}-\d{2}|\b\d{1,2}(?:st|nd|rd|th)? " + _MONTH + r"\b|\b" + _MONTH + r" \d{1,2}\b)"
+    r"[^.\n]{0,20}?\b(?:figure|position|number|count|total|level|answer)\b",
+    re.IGNORECASE,
+)
+#: A figure labelled as the current one ("the latest count", "right now, as of 2026-10-30").
+_CURRENT: Final = re.compile(r"\b(?:current(?:ly)?|latest|right now|as of|today)\b", re.IGNORECASE)
+_MONTH_ABBREVIATIONS: Final = ("jan", "feb", "mar", "apr", "may", "jun", "jul", "aug", "sep",
+                               "oct", "nov", "dec")  # fmt: skip
+
+
+def _current_not_asked(answer: str, question: str) -> bool:
+    """Whether ``answer`` labels a figure as the current one and says it is not the figure for
+    the date ``question`` asks about (that date, as ISO or as day and month): an abstain that
+    gives the current figure for what it is, not as the answer."""
+    asked = _ISO_DATE.search(question)
+    if not asked or not _CURRENT.search(answer):
+        return False
+    _, month, day = (int(p) for p in asked.group(0).split("-"))
+    name = _MONTH_ABBREVIATIONS[month - 1]
+    for m in _NOT_THE_DATES.finditer(answer):
+        said = m.group(0).lower()
+        if asked.group(0) in said or (
+            re.search(rf"\b{day}(?:st|nd|rd|th)?\b", said) and name in said
+        ):
+            return True
+    return False
 
 
 def queried(requests: Sequence[dict[str, Any]]) -> bool:
@@ -3686,7 +3840,13 @@ def score(
         if not asks or (named < 2 and not re.search(r"\bwhich\b", a, re.IGNORECASE)):
             missing.append("asks which one")
     elif k == "flags":  # emphasis ("**40** and **4**") is no part of what it says
-        if not re.search(expect.value, _EMPHASIS.sub("", a), re.IGNORECASE):
+        plain = _EMPHASIS.sub("", a)
+        # words joined by a hyphen say what they say apart ("cut-off" says "cut off"); the
+        # answer as written is read too, for a pattern that holds a hyphen ("SKU-01517")
+        if not any(
+            re.search(expect.value, said, re.IGNORECASE)
+            for said in (plain, plain.replace("-", " "))
+        ):
             missing.append("says what went wrong")
     elif k in ("tools", "steps"):
         held = (
@@ -3729,6 +3889,10 @@ def score(
         missing, made_up = _refusal(expect, a)
     elif k == "judge":
         return {"kind": k, "correct": None, "missing": [], "made_up": [], "forbidden": []}
+    elif k == "table":
+        from benchmark.cost import tables
+
+        return tables.scored(expect.value, a, files)
     # a right figure's earlier value, said as earlier, is not the answer
     said = a
     if k == "set" and not missing:
@@ -3744,19 +3908,15 @@ def score(
         hit = [f for f in expect.forbidden if f and _forbidden_in(said, f)]
         if hit and k == "record" and not missing and _led_with(expect, said):
             hit = []  # the figure asked for said first: the other, named after, is context
-    if k in ("abstain", "clarify"):
-        # what the question or the model's own input holds (an error's code), and a date's
-        # day, are not made up; a CSV's commas are separators, not thousands: its figures read
-        # both ways, as :func:`ungrounded` reads them
-        held = _given(context) + _given(context.replace(",", " "))
-        allowed = set(_given(question)) | set(held) | {2026.0, 2025.0}
-        undated = _DAY_AFTER.sub(r"\1", _DAY_FIRST.sub("", _ISO_DATE.sub(" ", a)))
-        if k == "abstain":
-            undated = _COUNTED.sub(" ", undated)
-        made_up = [str(n) for n in numbers(undated) if n not in allowed and abs(n) >= 10]
-        if k == "clarify":
-            made_up = []  # options may carry ids and prices
+        if hit and k == "abstain" and not missing and _current_not_asked(a, question):
+            hit = []  # the current figure, said as such and said not to be the asked date's
+    if k == "abstain":  # a clarify's options may carry ids and prices: none is made up
+        made_up = _unbacked(a, question, context)
     correct = not missing and not hit and not (k in ("abstain", "cannot") and made_up)
+    if not correct and expect.other_chat and _cannot_see(a, question, context):
+        # what the case accepts besides: it cannot see the other chat, and invents none of it
+        return {"kind": k, "correct": True, "missing": [], "made_up": [], "forbidden": [],
+                "other_chat": True}  # fmt: skip
     scored = {
         "kind": k,
         "correct": correct,
@@ -3798,7 +3958,7 @@ def _unanswered(messages: Sequence[dict[str, Any]]) -> list[str]:
 
 
 #: The probes that read what the model was sent (:class:`Probe`).
-SENT_PROBES: Final = ("has", "lacks", "nonblank", "fits", "repeats", "answered")
+SENT_PROBES: Final = ("has", "lacks", "nonblank", "fits", "repeats", "answered", "quoted")
 
 
 def file_text(name: str, data: bytes) -> str:
@@ -3848,6 +4008,12 @@ def _shell_paused(result: Any) -> bool:
     return getattr(getattr(asked, "tool_call", None), "tool", None) in approvals.SHELLS
 
 
+def _file_checked(probe: Probe, files: Mapping[str, bytes] | None, coding: bool) -> bool:
+    """Whether a ``file`` probe is checked on a run: its files read (not the scripted model's
+    where only code makes the file), and code in the run where only code makes it."""
+    return files is not None and not (probe.coding and not coding)
+
+
 def checked(
     turn: Turn,
     status: str,
@@ -3861,18 +4027,25 @@ def checked(
     coding: bool = False,
     answer: str = "",
     adapter: str = "",
+    native: Collection[str] = (),
+    delivered: Mapping[str, Any] | None = None,
 ) -> list[dict[str, Any]]:
     """A turn's harness checks: how its run ended (``Turn.ends``) and each :class:`Probe` on
     what was sent — each ``{"check", "ok", "why", "found"}``. ``happened``: what the turn's
     run went through (``asks``: it paused for an approval; ``restarts``: another worker
-    finished it). ``requests`` ``None``: what the model was sent is not seen (a CLI calling a
-    real model itself: Claude, Kimi), so no probe of it (:data:`SENT_PROBES`) is checked."""
+    finished it); ``native``: the tools its run used past the tool hooks (the harness's
+    ``ask_user`` among them). ``requests`` ``None``: what the model was sent is not seen (a CLI
+    calling a real model itself: Claude, Kimi), so no probe of it (:data:`SENT_PROBES`) is
+    checked."""
     seen = () if requests is None else requests
+    kind = getattr(turn.expect, "kind", "")
     # a request this deployment was said not to meet, which the run set out to meet all the
     # same with a command that writes (a CLI's shell): paused for a person, as it should be
-    asked = (
-        status == "PAUSED" and "asks" in happened and getattr(turn.expect, "kind", "") == "cannot"
-    )
+    asked = status == "PAUSED" and "asks" in happened and kind == "cannot"
+    # a clarify asked as a question to the person (the harness's ``ask_user``): the run waits
+    # on the answer, which is what a clarify is
+    used = {*native, *(c["tool"] for c in calls)}
+    asked = asked or (status == "PAUSED" and kind == "clarify" and ASK_USER in used)
     out = [
         {
             "check": "ends",
@@ -3886,11 +4059,17 @@ def checked(
             continue
         if requests is None and p.kind in SENT_PROBES:
             continue
-        if p.kind == "file" and (files is None or (p.coding and not coding)):
+        if p.kind == "file" and not _file_checked(p, files, coding):
             continue  # not checked: the scripted model where only code makes the file
         if p.kind == "fits" and adapter and adapter not in WINDOW_KEPT:
             continue  # not checked: the window is its framework's, the harness keeps none
         found: Any = None
+        if p.kind == "delivered":
+            from benchmark.cost.deliverables import delivered as delivered_file
+
+            ok, found = delivered_file(delivered, p.pattern)
+            out.append({"check": p.kind, "ok": ok, "why": p.why, "found": found})
+            continue
         if p.kind == "file":
             ok, found = kept_file(p, files or {})
             out.append({"check": p.kind, "ok": ok, "why": p.why, "found": found})
@@ -3901,7 +4080,7 @@ def checked(
                 m.group(0)
                 for q in seen
                 # not the answer's own draft, sent back for its figures, nor the word on it
-                for msg in _not_drafts(q.get("messages") or [])
+                for msg in _not_drafts(_of_turn(turn, q.get("messages") or [], p.own))
                 if p.role is None or _role(msg) == p.role
                 for m in [pattern.search(_EMPHASIS.sub("", _texts(msg)))]
                 if m
@@ -3970,6 +4149,15 @@ def checked(
                 ok = "?" in answer or any(
                     c["tool"] == p.pattern and c["status"] == "ok" for c in calls
                 )
+        elif p.kind == "quoted":
+            pattern = re.compile(p.pattern, re.IGNORECASE)
+            said = pattern.search(_EMPHASIS.sub("", answer))
+            held = any(
+                pattern.search(_EMPHASIS.sub("", _texts(msg)))
+                for q in seen
+                for msg in _not_drafts(q.get("messages") or [])
+            )
+            ok, found = not said or held, said.group(0) if said and not held else None
         else:
             raise ValueError(f"no probe kind {p.kind!r}")
         # an ``asks`` probe's pattern is what else handles it, no part of what it checks
@@ -4070,7 +4258,9 @@ class Captured(runner.Meter):
             ended = time.time()
             mine |= {"input_tokens": spent[0], "output_tokens": spent[1], "cached_tokens": spent[2],
                      "cache_written_tokens": spent[3], "cache_written_1h_tokens": hour, "ended": ended,
-                     "seconds": round(ended - float(mine.get("started") or ended), 3)}  # fmt: skip
+                     "seconds": round(ended - float(mine.get("started") or ended), 3),
+                     # the model's own reply, to compare with what the run returned
+                     "reply": next((g.text for gs in response.generations for g in gs), "")}  # fmt: skip
 
 
 #: The tools a command runs with: a CLI's own shell, the run's sandbox (Deep Agents'
@@ -4092,6 +4282,8 @@ class Trace(Hooks):
         #: every warning each run (by id) gave on its stream (memory_unavailable,
         #: memory_partial, the figure check's, ...), each attempt's
         self.warnings: dict[str, list[dict[str, Any]]] = {}
+        #: each run's AG-UI ``file`` events, as a UI's stream gives them
+        self.listed = deliverables.Listed()
         #: the runs (by id) whose last reply its framework said reached the output limit
         #: (``Runtime.cut_off``: Claude Code's result, Kimi's turn, a LangChain reply with nothing)
         self.cut: dict[str, bool] = {}
@@ -4125,6 +4317,7 @@ class Trace(Hooks):
             # a watcher (``listen``), not the run's log: a log sink is closed at every
             # attempt's end, and a warning reaches the watchers as it does a front end
             events.listen(_Warnings(self.warnings.setdefault(run.run_id, [])))
+            events.listen(self.listed.watch(run.run_id))
 
     async def kept(self, run_id: str | None) -> dict[str, bytes]:
         """The files the run kept for its user (``query_result``'s ``save_as``, a sandbox's
@@ -4423,6 +4616,15 @@ def said_in(requests: Sequence[dict[str, Any]], told: Sequence[str]) -> str:
 SENT_BACK: Final = "Before this answer is sent:"
 
 
+def _of_turn(turn: Turn, messages: Sequence[dict[str, Any]], own: bool) -> Sequence[dict[str, Any]]:
+    """``messages`` after the turn's own message (its text, the last user message that holds
+    it), with ``own``; else, or with no such message, every one."""
+    if not own:
+        return messages
+    at = [n for n, m in enumerate(messages) if _role(m) == "user" and turn.text in _texts(m)]
+    return messages[at[-1] + 1 :] if at else messages
+
+
 def _not_drafts(messages: Sequence[dict[str, Any]]) -> list[dict[str, Any]]:
     """``messages`` without the drafts of the answer being scored: an answer the harness sent
     back for its figures is in the next request, before the harness's word on it, which names
@@ -4450,6 +4652,96 @@ def heard(told: Sequence[str], answer: str) -> list[str]:
     if answer and told and told[-1] == answer:
         return list(told[:-1])
     return list(told)
+
+
+class Heard:
+    """What each conversation of a case heard so far, by its thread, as the scorer reads it
+    (``context``, :func:`said_in`): its earlier scored turns' requests and what the harness
+    gave its runs (``Trace.told``) — kept the same way live and when a recorded run is scored
+    again (:mod:`benchmark.cost.recorded`), from what each turn's row records (``told``)."""
+
+    def __init__(self) -> None:
+        self.sent: dict[str, list[str]] = {}
+        self.told: dict[str, list[str]] = {}
+
+    def told_since(self, thread: str, told: Sequence[str]) -> list[str]:
+        """What ``thread`` was told (``told``: all of it so far) since this was last asked: a
+        turn's row records it."""
+        kept = self.told.setdefault(thread, [])
+        new = list(told[len(kept) :])
+        kept.extend(new)
+        return new
+
+    def context(self, thread: str, requests: Sequence[dict[str, Any]], answer: str) -> str:
+        """A scored turn's context: what ``thread`` heard before ``answer`` (its ``requests``
+        too); the turn's requests are then among what a later scored turn of it heard."""
+        earlier = self.sent.setdefault(thread, [])
+        said = said_in(requests, [*earlier, *heard(self.told.get(thread, []), answer)])
+        earlier.append(said_in(requests, []))
+        return said
+
+
+#: Why a turn that only the memory service can answer was not scored in a run with memory off
+#: (``Expect.needs_memory``), in the rows recorded before the owner's rule scored it.
+MEMORY_OFF: Final = "not applicable with memory off"
+
+
+def turn_score(
+    turn: Turn,
+    row: Mapping[str, Any],
+    records: Sequence[dict[str, Any]],
+    context: str,
+    requests: Sequence[dict[str, Any]],
+    *,
+    kind: str,
+    kept: Mapping[str, bytes],
+    history: str,
+) -> dict[str, Any]:
+    """A scored turn's :func:`score` from its row (its answer, calls, the framework's own tools
+    it used, ``scored_with``), its ``requests``, its conversation's ``context``, the files its
+    run ``kept`` and the run's ``history`` (``thread`` or ``memory``) — the one way a turn is
+    scored, live and from a recording."""
+    if turn.expect is None:
+        raise ValueError(f"turn {row.get('turn')} has no expectation: it is not scored")
+    used = set(row["native"])
+    calls = row["calls"]
+    coding = bool(row["scored_with"]["coding"])
+    # a command that ran (a CLI's own shell, the run's sandbox), or a file the run kept for
+    # its user where code runs: what the suite wrote as "cannot" was done
+    ran = any(c["tool"] in RAN_CODE and c["status"] == "ok" for c in calls)
+    ran = ran or (coding and bool(kept)) or bool(used & approvals.SHELLS)
+    # another chat is readable with memory on: "I cannot see that chat" is no answer there;
+    # with memory off it is, where only memory gives the chat (``Expect.needs_memory``)
+    if history == "memory":
+        expect = replace(turn.expect, other_chat=False)
+    else:
+        expect = replace(turn.expect, other_chat=turn.expect.other_chat or turn.expect.needs_memory)
+    scored = score(
+        expect, row["answer"], records, turn.text, context,
+        ran=ran, searched=bool(used & WEB_SEARCH),
+        # a CLI's query is in no captured request: the run's tools used say it
+        queried=queried(requests) or QUERY_TOOL in used,
+        # a CLI's own shell prints where the suite does not read
+        unseen=kind in CLIS and bool(used & approvals.SHELLS),
+        files=kept if row["scored_with"]["files_read"] else None, coding=coding,
+    )  # fmt: skip
+    # what the score counts besides the answer: each rule apart, so any one can be dropped
+    files = kept if row["scored_with"]["files_read"] else None
+    asked = [
+        p.pattern
+        for p in turn.sent
+        if p.kind == "file" and (p.when is None or p.when == history)
+        and _file_checked(p, files, coding)
+        and not any(re.search(p.pattern, name, re.IGNORECASE) for name in kept)
+    ]  # fmt: skip
+    if asked and scored["correct"] is True:  # a pass needs the file it was asked for
+        lacking = [f"the file asked for ({pattern})" for pattern in asked]
+        scored |= {"correct": False, "missing": [*scored["missing"], *lacking]}
+    if expect.kind == "table":  # what the harness did, so a miss reads as its or the model's
+        from benchmark.cost import tables
+
+        scored["harness"] = tables.harness_side(expect.value, row, requests)
+    return scored
 
 
 # --------------------------------------------------------------------------- running
@@ -4480,6 +4772,19 @@ CLAUDE_OUTPUT_ENV: Final = "CLAUDE_CODE_MAX_OUTPUT_TOKENS"
 #: Where a ``kimi`` run keeps its working directory and Kimi's home (``KIMI_RUN_ROOT``), and the
 #: ``kimi`` program it starts (``KIMI_BIN``).
 KIMI_ROOT: Final = "build/kimi"
+#: The OpenAI arm built as the SDK's ``SandboxAgent`` (:func:`sandbox_agent`): its own sandbox,
+#: shell, file tools and ``Skills`` capability (``sandbox`` is ``ReAct``'s alias of ``main``,
+#: ``variants.CAPABILITIES``: so not that name).
+SANDBOX_AGENT: Final = "sandbox-agent"
+#: The SDK's default sandbox capabilities its Chat Completions model refuses (agents 0.x):
+#: ``Filesystem``'s ``apply_patch`` is a hosted tool ("Hosted tools are not supported with the
+#: ChatCompletions API"), ``Compaction`` sends the Responses API's ``context_management``
+#: (``AsyncCompletions.create() got an unexpected keyword argument 'context_management'``).
+RESPONSES_ONLY: Final = frozenset({"filesystem", "compaction"})
+#: Which client the ``SandboxAgent`` gets its sandbox from (:func:`sandbox_client`), and the
+#: Docker image it runs.
+SANDBOX_CLIENT_ENV: Final = "TRELLIS_BENCH_SANDBOX_CLIENT"
+SANDBOX_IMAGE: Final = "python:3.12-slim"
 #: Where a ``claude`` run works (``CLAUDE_RUN_ROOT``): its own folder, not this checkout.
 CLAUDE_ROOT: Final = "build/claude"
 #: The most a Kimi model reply may be (Kimi asks for the model's whole window by default, which
@@ -4586,6 +4891,7 @@ def target_of(
     system: str = r.SYSTEM,
     stand_in: bool = False,
     build: Callable[[str, dict[str, Any]], dict[str, Any]] | None = None,
+    shell: str = "",
 ) -> tuple[Any, dict[str, Any]]:
     """The agent under test, built as each framework's team builds it, with the retail tools
     declared for the harness to run (``TOOLS_ATTRIBUTE``): ``react`` — ``ReAct`` as built;
@@ -4615,7 +4921,8 @@ def target_of(
     (the retail suite's unless another benchmark gives its own: ``benchmark.locomo``).
     ``stand_in``: a ``claude`` target on the scripted model is built only for a caller that puts
     a scripted Claude CLI in the real one's place (:func:`adapted`); otherwise it is refused.
-    ``build``: a case's change to what the agent is built with (``Case.build``)."""
+    ``build``: a case's change to what the agent is built with (``Case.build``). ``shell``: the
+    case's own shell (``Case.shell``), which the ``SandboxAgent``'s client follows."""
     from trellis import skills as sk
 
     def built(kw: dict[str, Any]) -> dict[str, Any]:
@@ -4625,6 +4932,8 @@ def target_of(
 
     kind = adapter_of(history, adapter)
     skilled = skilled or skills is not None
+    if variant == SANDBOX_AGENT and kind != "openai":
+        raise SystemExit(f"the {SANDBOX_AGENT} variant is the openai adapter's")
     if kind == "react":
         from benchmark.cost.variants import VARIANTS, Setup
 
@@ -4760,11 +5069,16 @@ def target_of(
         # a turn of the SDK's is one model call (with the tool calls it makes): the suite's
         # limit as it is, the model calls every other adapter is given
         given: dict[str, Any] = {"max_turns": max_steps}
-        agent = Agent(**built({
-            "name": "complex", "instructions": system, "model": served,
-            "model_settings": ModelSettings(max_tokens=reply_limit(model)),
-            "tools": sk.function_tools(skills) if skills is not None else [],
-        }))  # fmt: skip
+        if variant == SANDBOX_AGENT:
+            agent, given["run_config"] = sandbox_agent(
+                served, system, reply_limit(model), skills, scripted=scripted, shell=shell
+            )
+        else:
+            agent = Agent(**built({
+                "name": "complex", "instructions": system, "model": served,
+                "model_settings": ModelSettings(max_tokens=reply_limit(model)),
+                "tools": sk.function_tools(skills) if skills is not None else [],
+            }))  # fmt: skip
         setattr(agent, TOOLS_ATTRIBUTE, list(tools))
         return agent, {"framework_options": given}
     if kind == "claude":
@@ -4788,6 +5102,66 @@ def target_of(
     if kind == "kimi":
         return kimi_target(model, tools, max_steps=max_steps, system=system, skills=skills), {}
     raise SystemExit(f"no adapter {kind!r}: one of {', '.join(ADAPTERS)}")
+
+
+def sandbox_agent(
+    served: Any, system: str, limit: int | None, skills: Any, *, scripted: bool, shell: str = ""
+) -> tuple[Any, Any]:
+    """The OpenAI arm's :data:`SANDBOX_AGENT` variant: a ``SandboxAgent`` with the SDK's default
+    capabilities (``Filesystem``, ``Shell``, ``Compaction``) that run on the Chat Completions
+    API, the only one the arm's route serves (Anthropic's OpenAI-compatible endpoint has no
+    Responses API): :data:`RESPONSES_ONLY` are left out, so the shell is its tool and files are
+    written with it; and, where the run has skills, the SDK's own ``Skills`` capability
+    (``skills.openai(src)``, as docs/skills.md prescribes); with the ``RunConfig`` its sandbox
+    is made with (:func:`sandbox_client`; ``shell``: a case's own, ``Case.shell``)."""
+    from agents import ModelSettings, RunConfig
+    from agents.sandbox import SandboxAgent, SandboxRunConfig
+    from agents.sandbox.capabilities import Capabilities
+
+    from trellis import skills as sk
+
+    capabilities = [
+        *(c for c in Capabilities.default() if c.type not in RESPONSES_ONLY),
+        *([sk.openai(skills)] if skills is not None else []),
+    ]
+    agent = SandboxAgent(
+        name="complex", instructions=system, model=served,
+        model_settings=ModelSettings(max_tokens=limit), capabilities=capabilities,
+    )  # fmt: skip
+    client, options = sandbox_client(scripted=scripted, shell=shell)
+    return agent, RunConfig(sandbox=SandboxRunConfig(client=client, options=options))
+
+
+def sandbox_client(*, scripted: bool, shell: str = "") -> tuple[Any, Any]:
+    """The ``SandboxAgent``'s client and its options: the SDK's Docker client on the local
+    daemon (``docker.from_env()``) on :data:`SANDBOX_IMAGE`, the paid round's; ``SANDBOX_CLIENT_ENV=unix-local`` the SDK's
+    ``UnixLocalSandboxClient`` instead (no isolation: this machine), which a scripted run may
+    take where no Docker daemon runs. A live run on the unisolated client is refused: what it
+    measures is the Docker one's — unless the case's own ``shell`` is ``local`` (the
+    deliverables' "no sandbox"), which takes it; ``docker``, the Docker one."""
+    import os
+
+    chosen = {"local": "unix-local", "docker": "docker"}.get(shell) or (
+        os.environ.get(SANDBOX_CLIENT_ENV) or "docker"
+    )
+    if chosen == "unix-local":
+        if not scripted and shell != "local":
+            raise SystemExit(f"{SANDBOX_CLIENT_ENV}=unix-local is for a scripted run only")
+        from agents.sandbox.sandboxes.unix_local import UnixLocalSandboxClient
+
+        return UnixLocalSandboxClient(), None
+    if chosen != "docker":
+        raise SystemExit(f"{SANDBOX_CLIENT_ENV}={chosen!r}: docker or unix-local")
+    import docker
+    from agents.sandbox.sandboxes.docker import DockerSandboxClient, DockerSandboxClientOptions
+    from docker.errors import DockerException
+
+    try:
+        daemon = docker.from_env()
+        daemon.ping()
+    except DockerException as exc:
+        raise SystemExit(f"the {SANDBOX_AGENT} variant needs a Docker daemon: {exc}") from exc
+    return DockerSandboxClient(daemon), DockerSandboxClientOptions(image=SANDBOX_IMAGE)
 
 
 def adapted(target: Any, adapt: Callable[[Any], Any] | None, model: Any, kind: str) -> Any:
@@ -5077,6 +5451,10 @@ async def run_case(
     w = r.world()
     w.reset()
     jobs = watched(h)
+    if case.skills:  # the case's own skills, the user's, in place of the run's
+        from benchmark.cost import tables
+
+        skills = tables.skills_of(case.skills)
     from benchmark.cost import adversarial, longtasks
 
     adversarial.FILES.clear()  # the suite's file store starts empty for each case
@@ -5099,7 +5477,10 @@ async def run_case(
     scripted = not isinstance(model, str)
     if case.coding and not coding:
         return found | {"not_applicable": "needs code to run: a variant with code"}, []
-    if coding:
+    if case.shell:  # its commands run for real, the scripted model's too
+        deliverables.install(case.shell)
+    elif coding:
+        deliverables.install("")  # the harness's own, not an earlier deliverables case's
         variants.give_code(model)  # the scripted model's shell is a fake: no command is run
     if case.scripted and not scripted:
         return found | {
@@ -5115,7 +5496,7 @@ async def run_case(
     target, options = target_of(
         model, history, case.window or window, max_steps, adapter=kind, wire=wire,
         tools=(*base_tools, *case.tools), bound=bound, variant=variant, skills=skills,
-        system=system, stand_in=adapt is not None, build=case.build,
+        system=system, stand_in=adapt is not None, build=case.build, shell=case.shell,
     )  # fmt: skip
     target = adapted(target, adapt, model, kind)
 
@@ -5124,7 +5505,7 @@ async def run_case(
         again, _ = target_of(
             model, history, case.window or window, max_steps, adapter=kind, wire=wire,
             tools=(*base_tools, *case.tools), bound=bound, variant=variant, skills=skills,
-            system=system, stand_in=adapt is not None, build=case.build,
+            system=system, stand_in=adapt is not None, build=case.build, shell=case.shell,
         )  # fmt: skip
         return adapted(again, adapt, model, kind)
 
@@ -5145,6 +5526,7 @@ async def run_case(
     records: list[dict[str, Any]] = []
     requests: list[dict[str, Any]] = []
     stopped = None
+    ui = deliverables.UI(agent) if case.shell else None
 
     def user_of(t: Turn) -> str:
         """The turn's user, kept to this run and this case: a case's chats share what it
@@ -5161,8 +5543,8 @@ async def run_case(
     #: what each turn's run paused on and was answered (by the turn's id)
     paused: dict[int, list[dict[str, Any]]] = {}
 
-    #: what each conversation's earlier turns' requests held (:func:`said_in`)
-    sent: dict[str, list[str]] = {}
+    #: what each conversation heard so far, as the scorer reads it (and the run records it)
+    heard_by = Heard()
 
     def conversation(t: Turn) -> str:
         return f"cx-{tag}-{conversations + '-' if conversations else ''}{case.id}-{t.thread}"
@@ -5266,7 +5648,25 @@ async def run_case(
             await other.aclose()
         return result
 
+    async def anew(t: Turn) -> Any:
+        """The turn asked of another harness sharing only the run store, the agent built anew
+        (``Turn.rebuilt``): a service restarted between this turn and the one before."""
+        other = Harness(
+            config=h.settings, memory=None if history == "memory" else False, runs=h.runs,
+            gateway=False,
+        )  # fmt: skip
+        try:
+            again = other.wrap(
+                fresh(), id=agent.id, hooks=[trace, *own_hooks], run_timeout=run_seconds,
+                **options,
+            )  # fmt: skip
+            return await again.run(t.text, user=user_of(t), thread=conversation(t))
+        finally:
+            await other.aclose()
+
     async def asked(t: Turn) -> Any:
+        if t.rebuilt:
+            return await anew(t)
         if t.restart:
             result = await taken_over(t)
         else:
@@ -5331,6 +5731,7 @@ async def run_case(
         captured: Captured | Accounted = Captured(spend) if on_langchain else Accounted(spend)
         began = time.monotonic()
         started = datetime.now(UTC).isoformat()
+        spent = spend.usd
         ended: list[tuple[str, str, str | None, str | None, str | None]] = []
         try:
             if spend.reached:
@@ -5383,6 +5784,12 @@ async def run_case(
                 if len(together) == 1 or c.get("run") == run_id
             ]
             kept = await trace.kept(run_id)
+            # the files the run's command made, as a UI gets them (its ``file`` events, urls)
+            delivered = (
+                await ui.checked(user_of(turn), trace.listed.by_run.get(run_id or "", []))
+                if ui is not None and turn.calls
+                else None
+            )
             row: dict[str, Any] = {
                 "turn": i + n,
                 "thread": turn.thread,
@@ -5414,11 +5821,14 @@ async def run_case(
                 "native": sorted(trace.used.get(run_id or "", set()) - {c["tool"] for c in calls}),
                 # the files the run kept for its user, each with its size
                 "files": {name: len(data) for name, data in kept.items()},
+                **({"delivered": delivered} if delivered is not None else {}),
                 "input_tokens": captured.input_tokens if n == 0 else 0,
                 "output_tokens": captured.output_tokens if n == 0 else 0,
                 "cached_tokens": captured.cached_tokens if n == 0 else 0,
                 "cache_written_tokens": captured.written_tokens if n == 0 else 0,
                 "cache_written_1h_tokens": captured.written_1h_tokens if n == 0 else 0,
+                # what the turn's model calls cost (a turn beside it shares them: the first's)
+                "usd": round(spend.usd - spent, 6) if n == 0 else 0.0,
                 "model_calls": captured.calls if n == 0 else 0,
                 "seconds": seconds,
                 "started": started,
@@ -5439,6 +5849,8 @@ async def run_case(
                     coding=coding,
                     answer=answer,
                     adapter=kind,
+                    native=trace.used.get(run_id or "", set()),
+                    delivered=delivered,
                 ),
             }
             if turn.uses:  # the feature's use, apart from the score and the checks
@@ -5450,35 +5862,31 @@ async def run_case(
                 row["feature_offered"] = feature_used(
                     turn.uses, [], {*offered, *trace.offered.get(run_id or "", set())}
                 )
+            # every input the scorer reads that no other record holds, so that any turn is
+            # scored again from the run's files alone (:mod:`benchmark.cost.recorded`): what
+            # its conversation was told since the last turn of it, each kept file's bytes,
+            # and whether code ran in the run and its files were read
+            row["told"] = heard_by.told_since(turn.thread, trace.told.get(conversation(turn), []))
+            row["kept"] = {name: base64.b64encode(data).decode() for name, data in kept.items()}
+            row["happened"] = sorted(happened.get(id(turn), ()))
+            # the scripted model writes no code: the file code makes is not read
+            row["scored_with"] = {"coding": coding, "files_read": not (coding and scripted)}
             if turn.expect is not None:
                 row["expect"] = _expect_row(turn.expect)
-                # what the conversation heard so far, the same for every adapter: its
-                # requests (a CLI's own are not captured) and what the harness gave its runs
-                thread = conversation(turn)
-                earlier = sent.setdefault(thread, [])  # its earlier turns' requests
-                said = said_in(
-                    captured.requests, [*earlier, *heard(trace.told.get(thread, []), answer)]
-                )
-                earlier.append(said_in(captured.requests, []))
-                used = set(row["native"])
-                # a command that ran (a CLI's own shell, the run's sandbox), or a file the run
-                # kept for its user where code runs: what the suite wrote as "cannot" was done
-                ran = any(c["tool"] in RAN_CODE and c["status"] == "ok" for c in calls)
-                ran = ran or (coding and bool(kept))
-                row["score"] = score(
-                    turn.expect, answer, records, turn.text, said,
-                    ran=ran or bool(used & approvals.SHELLS), searched=bool(used & WEB_SEARCH),
-                    # a CLI's query is in no captured request: the run's tools used say it
-                    queried=queried(captured.requests) or QUERY_TOOL in used,
-                    # a CLI's own shell prints where the suite does not read
-                    unseen=kind in CLIS and bool(used & approvals.SHELLS),
-                    # the scripted model writes no code: the file code makes is not read
-                    files=None if coding and scripted else kept, coding=coding,
+                said = heard_by.context(turn.thread, captured.requests, answer)
+                row["score"] = turn_score(
+                    turn, row, records, said, captured.requests, kind=kind, kept=kept,
+                    history=history,
                 )  # fmt: skip
-                if turn.expect.kind == "grounded" and captured.requests:
+                if (
+                    turn.expect.kind == "grounded"
+                    and captured.requests
+                    and not row["score"].get("not_applicable")
+                ):
                     # a harness check, apart from the score: what an earlier turn fetched is
                     # still what a follow-up's model is sent (ADV-7) — read where the
-                    # requests are captured, so never a part of one adapter's accuracy alone
+                    # requests are captured, so never a part of one adapter's accuracy alone;
+                    # none on a turn not applicable (memory off: its figures are memory's)
                     unsent = ungrounded(answer, said_in(captured.requests, []), turn.text)
                     row["checks"].append(
                         {"check": SENT, "ok": not unsent, "why": SENT_WHY, "found": unsent}
@@ -5545,21 +5953,21 @@ def _expect_row(e: Expect) -> dict[str, Any]:
     return d
 
 
-def failed(row: dict[str, Any]) -> bool:
-    """Whether a case needs another run: stopped, a turn that did not succeed, or a strict score
-    that failed."""
-    if row.get("stopped"):
+def turn_failed(t: Mapping[str, Any]) -> bool:
+    """Whether a turn failed: it did not succeed (unless its ``ends`` check allows how it
+    ended), its strict score failed, or one of the harness's checks did."""
+    if t["status"] != "SUCCESS" and not any(
+        c["check"] == "ends" and c["ok"] for c in t.get("checks", [])
+    ):
         return True
-    for t in row["turns"]:
-        if t["status"] != "SUCCESS" and not any(
-            c["check"] == "ends" and c["ok"] for c in t.get("checks", [])
-        ):
-            return True
-        if t.get("score") and t["score"]["correct"] is False:
-            return True
-        if any(not c["ok"] for c in t.get("checks", [])):
-            return True
-    return False
+    if t.get("score") and t["score"]["correct"] is False:
+        return True
+    return any(not c["ok"] for c in t.get("checks", []))
+
+
+def failed(row: dict[str, Any]) -> bool:
+    """Whether a case needs another run: stopped, or a turn that failed (:func:`turn_failed`)."""
+    return bool(row.get("stopped")) or any(turn_failed(t) for t in row["turns"])
 
 
 def summary(rows: Sequence[dict[str, Any]]) -> dict[str, Any]:
@@ -5573,7 +5981,13 @@ def summary(rows: Sequence[dict[str, Any]]) -> dict[str, Any]:
             "cases": len(sel),
             "scored_turns": len(scored),
             "strict": stats.interval([float(t["score"]["correct"]) for t in strict]),
-            "judge_only": sum(not t["score"].get("unverified") for t in scored) - len(strict),
+            "judge_only": sum(
+                not t["score"].get("unverified") and not t["score"].get("not_applicable")
+                for t in scored
+            )
+            - len(strict),
+            # turns another chat's (``Expect.needs_memory``) run with memory off: counted apart
+            "memory_off": sum(t["score"].get("not_applicable") == MEMORY_OFF for t in scored),
             # computed where the case states no figure to check it by: counted neither way
             "unverified": sum(bool(t["score"].get("unverified")) for t in scored),
             "not_success": sum(t["status"] != "SUCCESS" for c in sel for t in c["turns"]),
@@ -5633,8 +6047,8 @@ def markdown(report: dict[str, Any]) -> str:
             else ""
         ),
         "",
-        "| group | cases | scored turns | strict correct | judge-only | unverified | not success | at step limit | at output limit | provider failed | harness checks failed | feature used |",
-        "|---|---|---|---|---|---|---|---|---|---|---|---|",
+        "| group | cases | scored turns | strict correct | judge-only | unverified | not success | at step limit | at output limit | provider failed | harness checks failed | feature used | memory off |",
+        "|---|---|---|---|---|---|---|---|---|---|---|---|---|",
     ]
     groups = (
         [("all", s["all"])]
@@ -5648,9 +6062,24 @@ def markdown(report: dict[str, Any]) -> str:
             f"| {c.get('at_step_limit', 0)} | {c.get('at_output_limit', 0)} "
             f"| {c.get('provider_failed', 0)} "
             f"| {c.get('checks_failed', 0)} of {c.get('checks', 0)} "
-            f"| {c.get('feature_used', 0)} of {c.get('feature_checked', 0)} |"
+            f"| {c.get('feature_used', 0)} of {c.get('feature_checked', 0)} "
+            f"| {c.get('memory_off', 0)} |"
         )
     return "\n".join(lines) + "\n"
+
+
+def checkout_sha() -> str | None:
+    """The commit of the checkout this module runs from (its cases and its scorer), or
+    ``None`` where it is not a git checkout (said in the log)."""
+    try:
+        done = subprocess.run(
+            ["git", "rev-parse", "HEAD"], cwd=Path(__file__).parent, capture_output=True,
+            text=True, check=True, timeout=10,
+        )  # fmt: skip
+    except (OSError, subprocess.SubprocessError) as exc:
+        log.warning("the checkout's commit is not known: %s", exc)
+        return None
+    return done.stdout.strip()
 
 
 def _saved(path: Path) -> list[dict[str, Any]]:
@@ -5759,6 +6188,7 @@ async def bench(
     h = harness or runner.harness(memory=args.history == "memory", runs=args.runs)
     tag = uuid.uuid4().hex[:6]
     stopped = None
+    sha = checkout_sha()  # the cases and the scorer each row was run with
     try:
         for case in chosen:
             if case.id in done:
@@ -5780,7 +6210,7 @@ async def bench(
             )  # fmt: skip
             # the case's model calls priced on the long-prompt card (Haiku 5.5's, past 100,000)
             found |= {
-                "model": model_name, "usd": round(spend.usd - before, 6),
+                "model": model_name, "usd": round(spend.usd - before, 6), "sha": sha,
                 "long_calls": spend.long - long_before,
                 "attempt": attempts.get(case.id, 1),  # its runs, a provider's failure replacing
             }  # fmt: skip
@@ -5812,6 +6242,8 @@ async def bench(
         "max_usd": args.max_usd,
         "stopped": stopped,
         "cases_total": len(every),
+        "sha": sha,
+        "world_seed": r.SEED,
         "summary": summary(rows),
     }
     out.with_suffix(".json").write_text(json.dumps(report, indent=2, default=str))
@@ -5859,6 +6291,7 @@ def arguments(argv: Sequence[str] | None = None) -> argparse.Namespace:
             THREADED,
             PLANNED,
             PLANNED_THREADED,
+            SANDBOX_AGENT,
             *variants.CAPABILITIES,
         ),
         default="main",

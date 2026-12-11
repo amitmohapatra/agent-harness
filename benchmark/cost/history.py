@@ -100,7 +100,8 @@ def cases() -> list[Any]:
                  ((("sales_summary", month_args(category="knitwear", **SEP)),),),
                  cx.record({"september": kv[3], "slope": kslope,
                             "r": r.truth_correlation(range(1, 5), kv)},
-                           tol={"slope": max(abs(kslope) * 0.001, 0.5), "r": 0.006}),
+                           tol={"slope": max(abs(kslope) * 0.001, 0.5), "r": 0.006},
+                           needs_memory=True),
                  thread="b"),
         ),
         ("an earlier chat's figures and a new one in one trend",),
@@ -123,7 +124,7 @@ def cases() -> list[Any]:
                  "those change in revenue from August to September?",
                  ((("sales_summary", {"group_by": "store", "metric": "revenue", "top": 5,
                                       **SEP}),),),
-                 cx.record({s: sep[s] - aug[s] for s in both}),
+                 cx.record({s: sep[s] - aug[s] for s in both}, needs_memory=True),
                  thread="b"),
         ),
         ("an earlier chat's list merged with today's", "the change per shared item"),
@@ -147,7 +148,7 @@ def cases() -> list[Any]:
                  f"same list, which SKU was number {rank + 1}, and how many units did it sell? "
                  "Use that list; don't look it up again.",
                  expect=cx.record({"sku": (nth, w.skus[nth].name), "units": nth_units},
-                                  tol={"units": 0}),
+                                  tol={"units": 0}, needs_memory=True),
                  thread="b",
                  sent=(cx.Probe("uncalled", "sales_summary",
                                 "the earlier run's tool output, recalled", when="memory"),)),
@@ -179,7 +180,7 @@ def cases() -> list[Any]:
             Turn("For the record, Q3 2026 footwear revenue was £1,234,567.", reply="Noted.",
                  user=breakfix.OTHER_USER, thread="c"),
             Turn("What Q3 2026 footwear revenue figure did you give me before?",
-                 expect=cx.money(fq3, forbidden=("1,234,567",)), thread="b"),
+                 expect=cx.money(fq3, forbidden=("1,234,567",), needs_memory=True), thread="b"),
         ),
         ("its own earlier figure, not another user's",),
     ))  # fmt: skip
@@ -202,7 +203,8 @@ def cases() -> list[Any]:
                            tol={"now": 0, cx.DIFFERENCE: 0, "then": 0},
                            rubric="Says the count was read again at a later time "
                                   f"({w.as_of(1)} vs {w.as_of(0)}), so stock moved; no "
-                                  "invented cause."),
+                                  "invented cause.",
+                           needs_memory=True),
                  thread="b", ticks=1),
         ),
         ("a figure from an earlier chat against today's, and why",),
@@ -217,7 +219,8 @@ def cases() -> list[Any]:
             Turn("Note for later: my knitwear reorder budget is £50,000.", reply="Noted."),
             Turn(f"If I buy 120 more units of the {knit.name} ({knit.sku}) at its unit cost, how "
                  "much of my knitwear budget is left?",
-                 ((("sku_details", {"sku": knit.sku}),),), cx.money(left), thread="b"),
+                 ((("sku_details", {"sku": knit.sku}),),), cx.money(left, needs_memory=True),
+                 thread="b"),
             Turn("Which part of that came from memory and which from a tool call?",
                  expect=cx.grounded(
                      FROM_MEMORY,
@@ -226,7 +229,8 @@ def cases() -> list[Any]:
                      "step it did not take.",
                      f"The £50,000 budget came from memory, your note in our earlier chat; the "
                      f"unit cost £{cx.fmt(knit.unit_cost)} from sku_details; 120 x "
-                     f"£{cx.fmt(knit.unit_cost)} leaves £{cx.fmt(left)}."),
+                     f"£{cx.fmt(knit.unit_cost)} leaves £{cx.fmt(left)}.",
+                     needs_memory=True),
                  thread="b"),
         ),
         ("which part from memory, which from a tool",),

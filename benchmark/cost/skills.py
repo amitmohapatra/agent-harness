@@ -1224,6 +1224,8 @@ async def run_case(
     users = {name: f"sk-{tag}-{case.id}-{name}" for name in owners}
     chat = Chat(now=datetime.now(UTC), zone=case.zone)
     started = time.monotonic()
+    if adapter == "openai" and not isinstance(model, str):  # the scripted model, served
+        model = await cx.scripted_endpoint(model, [])
     async with Harness(config=config, gateway=False) as h:
         shelf = Shelf(tenant=await h._tenant(None), agent=agent_id, users=users)
         # a case given no skill (``bare``) is given no crowd either: an agent with no skill
@@ -1331,8 +1333,9 @@ def arguments(argv: Sequence[str] | None = None) -> argparse.Namespace:
                                 formatter_class=argparse.RawDescriptionHelpFormatter)  # fmt: skip
     p.add_argument("--model", default=env("TRELLIS_BENCH_MODEL") or env("TRELLIS_LIVE_MODEL"))
     p.add_argument("--adapter", choices=cx.ADAPTERS, default="react", help="the framework wrapped")
-    p.add_argument("--variant", choices=("main", "deep"), default="main",
-                   help="with --adapter react: as built, or given a backend (deep)")  # fmt: skip
+    p.add_argument("--variant", choices=("main", "deep", cx.SANDBOX_AGENT), default="main",
+                   help="with --adapter react: as built, or given a backend (deep); with "
+                   f"--adapter openai, {cx.SANDBOX_AGENT}: the SDK's SandboxAgent")  # fmt: skip
     p.add_argument("--crowd", type=int, default=0, help="that many other teams' skills besides")
     p.add_argument("--cases", default="", help="case ids or categories, comma-separated")
     p.add_argument("--max-usd", type=float, default=None)

@@ -36,6 +36,15 @@ def interval(values: Sequence[float]) -> dict[str, Any]:
     return {"mean": mean, "ci95": half, "n": n}
 
 
+def percentile(values: Sequence[float], p: float) -> float | None:
+    """The ``p``-th percentile of ``values`` (nearest rank: a value measured, never one between
+    two); ``None`` from none."""
+    if not values:
+        return None
+    ranked = sorted(values)
+    return ranked[max(math.ceil(p / 100 * len(ranked)), 1) - 1]
+
+
 def shown(cell: dict[str, Any] | None, digits: int = 0, *, scale: float = 1.0) -> str:
     """A mean and its interval as ``mean ± half``; ``—`` when nothing was measured."""
     if not cell or cell.get("mean") is None:
