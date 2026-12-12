@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import asyncio
 from datetime import UTC, datetime, timedelta
+from pathlib import Path
 from typing import Any
 
 import pytest
@@ -16,6 +17,7 @@ from agents import function_tool
 from langchain.agents import create_agent
 from opentelemetry.sdk.trace.export.in_memory_span_exporter import InMemorySpanExporter
 
+from tests.support.adapters import ARMS, BUILDERS, MORE_ARMS, options_of
 from tests.support.arm import arm, native_tools
 from tests.support.chat_model import ScriptedChatModel
 from tests.support.journals import journal_of
@@ -464,38 +466,30 @@ async def test_a_childs_spans_are_in_its_parents_trace_under_the_call(
     assert "langfuse.trace.name" not in attributes
 
 
-@pytest.mark.parametrize("framework", ["langgraph", "openai_agents", "function"])
+@pytest.mark.parametrize("framework", [*BUILDERS, *MORE_ARMS])
 async def test_any_framework_calls_a_child_and_answers_its_question(
-    harness: Harness, framework: str
+    harness: Harness, framework: str, tmp_path: Path
 ) -> None:
+    """Every arm's agent calls a wrapped agent (a sub-agent, as its tool) that asks: its
+    question pauses the parent, and the parent's resume answers it in the child."""
+
     async def asks(input: str, agent: Runtime) -> str:
         """Ask which colour, then paint."""
         colour = await agent.ask("Which colour?", options=["red", "blue"])
         return f"painted {input} {colour}"
 
     child = harness.wrap(asks, id="painter")
-    call = ("painter", {"message": "the door"})
-    if framework == "langgraph":
-        model = ScriptedChatModel(turns=[call, call, "done"])
-        tools = await native_tools(harness, child, framework="langgraph")
-        parent = harness.wrap(create_agent(model, tools=tools), id="graph-parent")
-    elif framework == "openai_agents":
-        sdk = OpenAIAgent(name="p", model=ScriptedModel([call, call, "done"]))
-        parent = arm(harness.wrap(sdk, id="sdk-parent"), [child])
-    else:
-
-        async def delegates(input: str, agent: Runtime) -> Any:
-            return await agent.tools.call("painter", message="the door")
-
-        parent = arm(harness.wrap(delegates, id="fn-parent"), [child])
+    plan = [("painter", {"message": "the door"})]
+    target, tools = await ARMS[framework](harness, [child], tmp_path, plan)
+    wrapped = harness.wrap(target, id=f"parent-{framework}", framework_options=options_of(target))
+    parent = arm(wrapped, tools)
     paused = await parent.run("paint", user="u")
-    assert paused.status is RunStatus.PAUSED and paused.interrupt is not None
+    assert paused.status is RunStatus.PAUSED and paused.interrupt is not None, paused.error
     assert paused.interrupt.question == "Which colour?"
     result = await parent.resume(
         paused.interrupt.interrupt_id, "answer", answer="blue", reviewer="r"
     )
     assert result.status is RunStatus.SUCCESS, result.error
-    assert result.answer in ("done", "painted the door blue")
     [kid] = await children(harness, paused.run_id)
     assert kid.status is RunStatus.SUCCESS and kid.output == "painted the door blue"
 

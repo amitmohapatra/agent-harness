@@ -13,12 +13,20 @@ import pytest
 
 from tests.integration.test_every_call_decided import ADAPTERS
 from tests.integration.test_tools_as_listed import BUILT_WITH, NAMED, Shelf, built
+from tests.support.adapters import ARMS, BUILDERS, MORE_ARMS, options_of
 from tests.support.arm import arm
 from trellis import Deny, Harness, Hooks, Rewrite, Runtime, current, tool
 from trellis.contracts import RunStatus, ToolCall, ToolOutcome, ToolStatus
 from trellis.harness.tools import bridge
 
 pytestmark = pytest.mark.usefixtures("writes_unasked")
+
+#: every arm: ``create_agent`` with ``trellis.middleware()`` and a ``SandboxAgent`` besides
+REFUSING = (
+    *ADAPTERS,
+    "middleware",
+    pytest.param("openai-sandbox", marks=pytest.mark.host_execution),
+)
 
 
 class Kept(Hooks):
@@ -39,7 +47,7 @@ def refused(kept: Kept) -> list[tuple[ToolCall, ToolOutcome]]:
     return [(c, o) for c, o in kept.trajectory if c.tool.endswith(NAMED)]
 
 
-@pytest.mark.parametrize("adapter", ADAPTERS)
+@pytest.mark.parametrize("adapter", REFUSING)
 async def test_a_call_whose_arguments_do_not_fit_is_a_step_of_the_trajectory(
     harness: Harness, adapter: str, tmp_path: Path
 ) -> None:
@@ -54,7 +62,7 @@ async def test_a_call_whose_arguments_do_not_fit_is_a_step_of_the_trajectory(
     assert shelf.ran == []
 
 
-@pytest.mark.parametrize("adapter", ADAPTERS)
+@pytest.mark.parametrize("adapter", REFUSING)
 async def test_a_call_a_hook_denies_is_a_step_of_the_trajectory(
     harness: Harness, adapter: str, tmp_path: Path
 ) -> None:
@@ -89,23 +97,29 @@ async def confirm(order: str) -> Any:
     return await runtime.ask(f"Ship {order}?", options=["yes", "no"])
 
 
-async def test_a_refused_call_made_again_after_a_resume_is_one_step(harness: Harness) -> None:
-    """An OpenAI agent's call that does not fit, then a question inside a tool: the resume runs
-    the agent again from its input against the journal, its model making the refused call
-    again — decided again (not journaled as a call), and still one step of the trajectory."""
-    from agents import Agent
-
-    from tests.support.openai_model import ScriptedModel
-
-    bad = ("confirm", {"order": 1})
-    model = ScriptedModel([bad, ("confirm", {"order": "o1"})] * 2 + ["confirmed"])
+@pytest.mark.parametrize("framework", [*BUILDERS, *MORE_ARMS])
+async def test_a_refused_call_made_again_after_a_resume_is_one_step(
+    harness: Harness, framework: str, tmp_path: Path
+) -> None:
+    """A call that does not fit, then a question inside a tool: on the resume an arm that runs
+    the step again (the OpenAI Agents SDK's from its input, a graph's tool node) makes the
+    refused call again — decided again (not journaled as a call) — and on every arm it is one
+    step of the trajectory."""
+    seen: list[Any] = []
+    plan = [("confirm", {"order": 1}), ("confirm", {"order": "o1"})]
+    target, tools = await ARMS[framework](harness, [confirm], tmp_path, plan, seen=seen)
     kept = Kept()
-    agent = arm(harness.wrap(Agent(name="c", model=model), id="again", hooks=[kept]), [confirm])
+    wrapped = harness.wrap(
+        target, id=f"again-{framework}", hooks=[kept], framework_options=options_of(target)
+    )
+    agent = arm(wrapped, tools)
     paused = await agent.run("check o1", user="u1")
     assert paused.status is RunStatus.PAUSED and paused.interrupt is not None, paused.error
     done = await agent.resume(paused.interrupt.interrupt_id, "answer", answer="yes", reviewer="u1")
     assert done.status is RunStatus.SUCCESS, done.error
-    assert len(model.inputs) == 5  # run again from its input: the refused call made again
+    if framework in ("openai_agents", "openai-sandbox"):  # run again from its input
+        [model] = seen
+        assert len(model.inputs) == 5, model.inputs
     steps = [(c.args, o.metadata.get(bridge.REFUSED)) for c, o in kept.trajectory]
     assert steps == [({"order": 1}, bridge.INVALID_ARGUMENTS), ({"order": "o1"}, None)], steps
 
@@ -261,7 +275,6 @@ async def test_a_call_rejected_that_its_session_makes_again_all_the_same_is_on_r
     refused step, not two (the mark of the call's occurrence it paused on; after an identical
     call approved before it, its own: the second)."""
     from tests.integration.test_acp import refund, refunds
-    from tests.support.adapters import BUILDERS
 
     refunds.clear()
     kept = Kept()

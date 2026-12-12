@@ -13,6 +13,7 @@ from typing import Any, Final
 import pytest
 
 from tests.integration.test_every_call_decided import target_of
+from tests.support.adapters import options_of
 from tests.support.arm import arm
 from tests.support.journals import journal_of
 from tests.support.planned import Call
@@ -89,7 +90,11 @@ async def built(
         env = target.env
         key = "FAKE_CLAUDE_SCRIPT" if adapter == "claude" else "FAKE_ACP_SCRIPT"
         env[key] = env[key].replace('"Done."', '"Done. {last}"')
-    return arm(h.wrap(target, id=f"listed-{adapter}", hooks=list(hooks)), [shelf])
+    options = options_of(target)
+    return arm(
+        h.wrap(target, id=f"listed-{adapter}", hooks=list(hooks), framework_options=options),
+        [shelf],
+    )
 
 
 @pytest.mark.parametrize("adapter", BUILT_WITH)

@@ -25,10 +25,11 @@ from langchain_core.tools import tool as lc_tool
 from tests.support.adapters import CLI, options_of
 from tests.support.arm import arm, declaring, native_tools
 from tests.support.planned import Call, PlannedChat, PlannedChatModel, PlannedModel
-from trellis import Harness, ReAct, mcp, stdio, tool
+from trellis import Harness, ReAct, mcp, middleware, stdio, tool
 from trellis.contracts import RunEventType, RunStatus
 from trellis.harness.adapters.acp import KIMI, ACPAgent
 from trellis.harness.events import DECISION, NOTICE
+from trellis.harness.middleware import RunCheckpointer
 
 pytestmark = [pytest.mark.usefixtures("writes_unasked"), pytest.mark.host_execution]
 
@@ -154,15 +155,26 @@ async def target_of(
         return ReAct("You work.", PlannedChat(plan), tools=[stamp], backend=backend)
     if adapter == "graph":
         return await by_hand(h, sources, plan)
-    if adapter in ("langgraph", "deepagents"):
-        given = [*await native_tools(h, *sources, framework=adapter), stamp]
-        model = PlannedChatModel(plan=plan)
-        if adapter == "deepagents":
-            return create_deep_agent(model=model, tools=given)
-        return create_agent(model, tools=given)
+    if adapter in ("langgraph", "deepagents", "middleware"):
+        return await langchain_agent(h, adapter, plan, sources)
     if adapter in ("openai", "openai-sandbox"):
         return openai_agent(adapter, plan)
     return cli(h, adapter, tmp, plan, sources)
+
+
+async def langchain_agent(h: Harness, adapter: str, plan: list[Call], sources: list[Any]) -> Any:
+    """``create_agent`` given the harness's tools as the framework's own (or Deep Agents'),
+    its own tool ``stamp`` — or, ``middleware``, given ``trellis.middleware()``: the run's tools
+    come per model call, as ``ReAct``'s do."""
+    model = PlannedChatModel(plan=plan)
+    if adapter == "middleware":
+        return create_agent(
+            model, tools=[stamp], middleware=middleware(), checkpointer=RunCheckpointer()
+        )
+    given = [*await native_tools(h, *sources, framework=adapter), stamp]
+    if adapter == "deepagents":
+        return create_deep_agent(model=model, tools=given)
+    return create_agent(model, tools=given)
 
 
 def openai_agent(adapter: str, plan: list[Call]) -> Any:
