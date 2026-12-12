@@ -66,7 +66,7 @@ from langgraph.checkpoint.memory import InMemorySaver
 from openai.types.responses.response_output_item import LocalShellCall, LocalShellCallAction
 
 from tests.integration.test_openai_agents_mcp import results, stdio
-from tests.support.adapters import BUILDERS, SYSTEM
+from tests.support.adapters import ARMS, BUILDERS, SYSTEM, options_of
 from tests.support.arm import arm, declaring, native_tools, with_governance
 from tests.support.catalog import FakeCatalog
 from tests.support.kimi import detached
@@ -375,8 +375,13 @@ async def _react_deep(
     return ReAct(system_prompt=SYSTEM, model=PlannedChat(plan), backend=JournalBackend()), tools
 
 
-#: Every adapter, and ``ReAct`` on the Deep Agents backend.
-FRAMEWORKS: Final[dict[str, Any]] = {**BUILDERS, "react_deepagents": _react_deep}
+#: Every adapter, ``ReAct`` on the Deep Agents backend and the OpenAI Agents SDK's
+#: ``SandboxAgent``.
+FRAMEWORKS: Final[dict[str, Any]] = {
+    **BUILDERS,
+    "react_deepagents": _react_deep,
+    "openai-sandbox": ARMS["openai-sandbox"],
+}
 #: The adapters whose model is given the conversation's earlier turns, their tool results
 #: included (the function target has no model; the scripted Claude CLI and Kimi's planned
 #: endpoint follow each turn's own plan).
@@ -388,6 +393,7 @@ CARRIED: Final = {
     "graph",
     "deepagents",
     "openai_agents",
+    "openai-sandbox",
 }
 
 
@@ -429,7 +435,11 @@ async def test_one_question_a_call(
             turns = [*said[:-1], flow.turns[n]]
             plan: list[Call] = [(source.name, {"amount": a}) for t in turns for a in t]
             target, tools = await FRAMEWORKS[framework](on, [source.tool], tmp_path, plan)
-            return arm(on.wrap(target, id=f"payer-{framework}-{n}", hooks=hooks), tools)
+            options = options_of(target)
+            wrapped = on.wrap(
+                target, id=f"payer-{framework}-{n}", hooks=hooks, framework_options=options
+            )
+            return arm(wrapped, tools)
 
         for n in range(len(flow.turns)):
             agent = await built(h, n)
