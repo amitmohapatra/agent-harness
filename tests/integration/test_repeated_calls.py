@@ -10,7 +10,7 @@ from typing import Any
 
 import pytest
 
-from tests.support.adapters import BUILDERS
+from tests.support.adapters import ARMS, BUILDERS, options_of
 from tests.support.arm import arm
 from tests.support.planned import FINAL
 from trellis import Harness, Runtime, tool
@@ -18,8 +18,12 @@ from trellis.contracts import RunEvent, RunEventType, ToolError
 from trellis.harness.tools.bridge import MAX_REPEATS, STALLED, STALLED_ELSEWHERE
 
 LOOPS = 8
-#: the adapters whose loop only the bridge stops (``ReAct`` and ``middleware()``: StallGuard)
-BRIDGED = sorted(set(BUILDERS) - {"react", "middleware"})
+#: the adapters whose loop only the bridge stops (``ReAct`` and ``middleware()``: StallGuard;
+#: ``ReAct`` on Deep Agents' files: ``test_react``'s stall), the ``SandboxAgent`` too
+BRIDGED = [
+    *sorted(set(BUILDERS) - {"react", "middleware"}),
+    pytest.param("openai-sandbox", marks=pytest.mark.host_execution),
+]
 
 
 def lookup(ran: list[str]) -> Any:
@@ -38,8 +42,9 @@ async def test_the_same_call_made_over_and_over_runs_twice(
 ) -> None:
     ran: list[str] = []
     plan = [("look", {"topic": "tides"})] * LOOPS
-    target, tools = await BUILDERS[framework](harness, [lookup(ran)], tmp_path, plan)
-    agent = arm(harness.wrap(target, id=f"loop-{framework}"), tools)
+    target, tools = await ARMS[framework](harness, [lookup(ran)], tmp_path, plan)
+    options = options_of(target)
+    agent = arm(harness.wrap(target, id=f"loop-{framework}", framework_options=options), tools)
     events = [e async for e in agent.stream("tides?", user="u")]
     finished = events[-1]
     assert finished.outcome is not None and finished.outcome.value == "success", finished

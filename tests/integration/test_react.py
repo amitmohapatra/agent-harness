@@ -493,7 +493,11 @@ async def test_a_huge_result_is_saved_as_a_file_the_model_reads_in_pages(
     assert offered == [first, once_saved, once_saved]
 
 
-async def test_the_same_call_over_and_over_is_a_stall(harness: Harness) -> None:
+@pytest.mark.parametrize("variant", ["react", "react-deep"])
+async def test_the_same_call_over_and_over_is_a_stall(harness: Harness, variant: str) -> None:
+    """``StallGuard`` stops the loop — ``ReAct`` on Deep Agents' files too."""
+    from trellis.harness.sandbox import default_files
+
     calls: list[str] = []
 
     @tool(side_effects="read")
@@ -503,7 +507,9 @@ async def test_the_same_call_over_and_over_is_a_stall(harness: Harness) -> None:
         return "pending"
 
     model = ScriptedChat([("poll", {"job": "j"})] * 5)
-    agent = arm(harness.wrap(ReAct(system_prompt="s", model=model), id="stall"), [poll])
+    backend = default_files() if variant == "react-deep" else None
+    target = ReAct(system_prompt="s", model=model, backend=backend)
+    agent = arm(harness.wrap(target, id="stall"), [poll])
     result = await agent.run("x", user="u")
     assert result.status is RunStatus.ERROR and result.error is not None
     assert "called 'poll' with the same arguments 3 times in a row" in result.error.message
