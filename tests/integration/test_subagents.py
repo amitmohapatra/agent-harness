@@ -17,6 +17,7 @@ from agents import function_tool
 from langchain.agents import create_agent
 from opentelemetry.sdk.trace.export.in_memory_span_exporter import InMemorySpanExporter
 
+from tests.integration.test_every_call_decided import ADAPTERS, target_of
 from tests.support.adapters import ARMS, BUILDERS, MORE_ARMS, options_of
 from tests.support.arm import arm, native_tools
 from tests.support.chat_model import ScriptedChatModel
@@ -24,9 +25,9 @@ from tests.support.journals import journal_of
 from tests.support.memory import FakeMemoryService
 from tests.support.models import ScriptedChat
 from tests.support.openai_model import ScriptedModel
-from trellis import Harness, ReAct, Runtime, tool
-from trellis.contracts import ConfigurationError, RunRecord, RunStatus
-from trellis.harness import telemetry
+from trellis import Deny, Harness, Hooks, ReAct, Runtime, tool
+from trellis.contracts import ConfigurationError, RunRecord, RunStatus, ToolCall
+from trellis.harness import own_runs, telemetry
 from trellis.harness.adapters.acp import ACPAgent
 from trellis.harness.asking import SUBAGENT
 from trellis.harness.clients.memory import DOCUMENTS
@@ -34,6 +35,7 @@ from trellis.harness.features import WITHOUT
 from trellis.harness.identity import AGENT_GROUP
 from trellis.harness.runs import LocalRuns
 from trellis.harness.subagents import SubAgent
+from trellis.harness.tools import bridge
 from trellis.runs import Job
 
 #: These tests are about what a write does once it runs, not whether it asks.
@@ -492,6 +494,84 @@ async def test_any_framework_calls_a_child_and_answers_its_question(
     assert result.status is RunStatus.SUCCESS, result.error
     [kid] = await children(harness, paused.run_id)
     assert kid.status is RunStatus.SUCCESS and kid.output == "painted the door blue"
+
+
+#: every arm, as the decision point's tests build it (Kimi Code: its scripted stand-in)
+DECIDED = (
+    *ADAPTERS,
+    "middleware",
+    pytest.param("openai-sandbox", marks=pytest.mark.host_execution),
+)
+
+
+class Denies(Hooks):
+    """Denies every call of the sub-agent ``helper``; the run's trajectory at its end."""
+
+    def __init__(self) -> None:
+        self.trajectory: list[Any] = []
+
+    async def before_tool(self, call: ToolCall) -> Deny | None:
+        return Deny("not now") if call.tool.endswith("helper") else None
+
+    async def on_run_end(self, run: Runtime, result: Any) -> None:
+        self.trajectory = list(run.replay.journal.trajectory)
+
+
+async def finder(message: str, agent: Runtime) -> str:
+    """Find a thing."""
+    return f"the helper found: {message}"
+
+
+@pytest.mark.parametrize("adapter", DECIDED)
+async def test_a_sub_agents_call_is_decided_at_the_decision_point_on_every_arm(
+    harness: Harness, adapter: str, tmp_path: Path
+) -> None:
+    """A call of a sub-agent (a wrapped agent, the parent's tool) is decided where every call
+    is: a hook that denies it stops it before the child starts — no child run, one refused step
+    of the parent's trajectory."""
+    kid = harness.wrap(finder, id="helper")
+    plan = [("helper", {"message": "north"})]
+    target = await target_of(harness, adapter, tmp_path, plan, [kid])
+    hooks = Denies()
+    wrapped = harness.wrap(
+        target, id=f"lead-{adapter}", hooks=[hooks], framework_options=options_of(target)
+    )
+    done = await arm(wrapped, [kid]).run("ask the helper", user="u", run_timeout=30)
+    assert done.status is RunStatus.SUCCESS, done.error
+    assert await children(harness, done.run_id) == []
+    [outcome] = [o for c, o in hooks.trajectory if c.tool.endswith("helper")]
+    assert outcome.metadata.get(bridge.REFUSED) == "Denied", outcome
+
+
+@pytest.mark.parametrize("adapter", DECIDED)
+async def test_a_sub_agents_run_is_read_from_its_parents_step_on_every_arm(
+    adapter: str, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The parent's record names, at its sub-agent's step, the child run that call started;
+    a later run of the same agent and user reads that child run's answer at its own address
+    (``/runs/<child>``), through its parent."""
+    from tests.integration.test_list_runs import AGENT, USER, asked_in
+    from trellis import Settings
+    from trellis.harness.tools import past_runs
+
+    config = Settings(files_url=(tmp_path / "files").as_uri(), host_execution="allow")
+    async with Harness(config=config) as h:
+        kid = h.wrap(finder, id="helper")
+        plan = [("helper", {"message": "north"})]
+        target = await target_of(h, adapter, tmp_path, plan, [kid])
+        wrapped = h.wrap(target, id=AGENT, framework_options=options_of(target))
+        lead = arm(wrapped, [kid])
+        done = await lead.run("ask the helper", user=USER, thread="a", run_timeout=30)
+        assert done.status is RunStatus.SUCCESS, done.error
+        [child] = await children(h, done.run_id)
+        await asked_in(h, monkeypatch)
+        monkeypatch.setattr(past_runs, "current", own_runs.current)
+        steps = await past_runs.read(f"/runs/{done.run_id}/steps")
+        answer = await past_runs.read(f"/runs/{child.run_id}/answer")
+        about = await past_runs.read(f"/runs/{child.run_id}")
+    assert f"started the run {child.run_id}" in steps, steps
+    assert answer.endswith("the helper found: north"), answer
+    assert f"by a sub-agent's call in run {done.run_id}" in about, about
 
 
 # ------------------------------------------------------------- agent.run inside a run: a child
