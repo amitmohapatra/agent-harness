@@ -114,7 +114,10 @@ async def test_a_refused_call_made_again_after_a_resume_is_one_step(
         [model] = seen
         assert len(model.inputs) == 5, model.inputs
     steps = [(c.args, o.metadata.get(bridge.REFUSED)) for c, o in kept.trajectory]
-    assert steps == [({"order": 1}, bridge.INVALID_ARGUMENTS), ({"order": "o1"}, None)], steps
+    refused = [({"order": 1}, bridge.INVALID_ARGUMENTS)]
+    if framework == "kimi":  # Kimi Code checks a call against the tool's schema itself: the
+        refused = []  # call that does not fit never reaches the harness (as the CLI 2.8.1 does)
+    assert steps == [*refused, ({"order": "o1"}, None)], steps
 
 
 async def test_the_trajectory_evaluators_read_the_calls_made_not_those_refused() -> None:

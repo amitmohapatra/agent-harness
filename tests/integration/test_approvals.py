@@ -27,6 +27,8 @@ from trellis.contracts import (
     ToolCall,
     ToolError,
 )
+from trellis.harness.adapters.acp import DENIED_WHY
+from trellis.harness.bridges.resumed import RESUMED_DENIED
 from trellis.harness.events import DECISION
 from trellis.harness.governance import Decision, Governance, Rejected, governed
 from trellis.harness.governance.decision import CHOICES, DENY, ONCE, SAID
@@ -266,7 +268,11 @@ async def test_a_rejection_with_a_comment_tells_the_model_why(
         paused.interrupt.interrupt_id, "reject", reviewer="cfo", comment="over budget"
     )
     assert done.status is RunStatus.SUCCESS, done.error
-    assert done.answer == "Done. wire was not run: the approver rejected it (over budget)"
+    told = "wire was not run: the approver rejected it (over budget)"
+    if framework == "kimi":  # its process ended with the pause: the resumed session is told
+        denied = RESUMED_DENIED.format(tool="mcp__trellis__wire")
+        told = f"{denied} {DENIED_WHY.format(why='over budget')}"
+    assert done.answer == f"Done. {told}"
 
 
 async def test_only_an_approval_of_a_tool_call_is_remembered(harness: Harness) -> None:
