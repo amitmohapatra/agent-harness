@@ -553,9 +553,10 @@ class Journal(BaseModel):
     @property
     def seen(self) -> Seen:
         """What the run keeps of its steps past its end (:class:`Seen`)."""
-        if self._seen is None:
-            self._seen = Seen()
-        return self._seen
+        seen = self._seen  # read once: each read of a private attribute is pydantic's __getattr__
+        if seen is None:
+            seen = self._seen = Seen()
+        return seen
 
     @property
     def whole(self) -> dict[int, Any]:

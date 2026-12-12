@@ -127,7 +127,7 @@ def record_of(
     said["skills"] = _used(facts.get("skills", {}), facts.get("read", ()), said["steps"])
     named = taken[: len(said["steps"])] if journal.files else []  # the steps a file may name
     made = {call_key(c.tool, c.args): n for n, (c, _) in enumerate(named, 1)}
-    said["files"] = _files(journal, part(str(facts.get("conversation", run_id))), run_id, made)
+    said["files"] = _files(journal, str(facts.get("conversation", run_id)), run_id, made)
     return json.dumps(said, default=str).encode()
 
 
@@ -188,7 +188,7 @@ def _files(
     (``Runtime.save_file``); ``None`` where it does not."""
     return [
         {
-            "path": f"/files/{conversation}/{run_id}/{f['name']}",
+            "path": f"/files/{part(conversation)}/{run_id}/{f['name']}",
             "type": f.get("content_type"),
             "size": f.get("size"),
             "step": made.get(f.get("call") or ""),
