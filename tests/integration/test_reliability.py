@@ -16,7 +16,7 @@ import httpx
 import pytest
 import respx
 
-from tests.support.adapters import BUILDERS
+from tests.support.adapters import ARMS, BUILDERS, MORE_ARMS, options_of
 from tests.support.arm import arm
 from tests.support.planned import Call
 from tests.unit.test_sources import DOCUMENT
@@ -74,13 +74,15 @@ def _no_backoff(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(base, "RETRY_BACKOFF_SECONDS", 0.001)
 
 
-@pytest.mark.parametrize("framework", list(BUILDERS))
+@pytest.mark.parametrize("framework", [*BUILDERS, *MORE_ARMS])
 async def test_a_write_out_of_time_is_unknown_and_a_flaky_read_is_retried(
     harness: Harness, framework: str, tmp_path: Path
 ) -> None:
     ledger = Ledger()
-    target, tools = await BUILDERS[framework](harness, ledger.tools(), tmp_path, PLAN)
-    agent = arm(harness.wrap(target, id=f"payer-{framework}"), tools)
+    target, tools = await ARMS[framework](harness, ledger.tools(), tmp_path, PLAN)
+    agent = arm(
+        harness.wrap(target, id=f"payer-{framework}", framework_options=options_of(target)), tools
+    )
     events = [e async for e in agent.stream("pay A-1", user="u")]
     finished = events[-1]
     assert finished.type is RunEventType.RUN_FINISHED and finished.outcome is not None

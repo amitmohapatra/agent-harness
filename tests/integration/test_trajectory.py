@@ -10,7 +10,7 @@ from typing import Any, Final
 
 import pytest
 
-from tests.support.adapters import BUILDERS
+from tests.support.adapters import ARMS, BUILDERS, MORE_ARMS, options_of
 from tests.support.arm import arm
 from tests.support.planned import Call
 from trellis import Harness, Settings, tool
@@ -67,12 +67,14 @@ def steps(case: EvalCase) -> list[tuple[str, dict[str, Any], ToolStatus]]:
     return [(c.tool, c.args, o.status) for c, o in case.trajectory]
 
 
-@pytest.mark.parametrize("framework", list(BUILDERS))
+@pytest.mark.parametrize("framework", [*BUILDERS, *MORE_ARMS])
 async def test_h_evaluate_gives_every_adapters_trajectory_to_its_evaluators(
     harness: Harness, framework: str, tmp_path: Path
 ) -> None:
-    target, tools = await BUILDERS[framework](harness, [lookup, note], tmp_path, PLAN)
-    agent = arm(harness.wrap(target, id=f"traj-{framework}"), tools)
+    target, tools = await ARMS[framework](harness, [lookup, note], tmp_path, PLAN)
+    agent = arm(
+        harness.wrap(target, id=f"traj-{framework}", framework_options=options_of(target)), tools
+    )
     seen = Seen()
     evaluators = [
         seen,
@@ -98,7 +100,7 @@ async def test_h_evaluate_gives_every_adapters_trajectory_to_its_evaluators(
     assert first.task is None and outcome.output == "facts about tides"
 
 
-@pytest.mark.parametrize("framework", list(BUILDERS))
+@pytest.mark.parametrize("framework", [*BUILDERS, *MORE_ARMS])
 async def test_an_online_judge_sees_the_whole_trajectory_of_a_resumed_run(
     framework: str, tmp_path: Path, sampled: Any
 ) -> None:
@@ -107,10 +109,20 @@ async def test_an_online_judge_sees_the_whole_trajectory_of_a_resumed_run(
     from its input (the first call replayed from the journal) or went on where it stopped."""
     seen = Seen()
     sampled(1.0)
-    async with Harness(config=Settings()) as h:
+    async with Harness(
+        config=Settings(host_execution="allow") if framework == "openai-sandbox" else Settings()
+    ) as h:
         plan: list[Call] = [("lookup", {"topic": "o1"}), ("refund", {"order": "o1"})]
-        target, tools = await BUILDERS[framework](h, [lookup, refund], tmp_path, plan)
-        agent = arm(h.wrap(target, id=f"resumed-{framework}", judges=[seen]), tools)
+        target, tools = await ARMS[framework](h, [lookup, refund], tmp_path, plan)
+        agent = arm(
+            h.wrap(
+                target,
+                id=f"resumed-{framework}",
+                judges=[seen],
+                framework_options=options_of(target),
+            ),
+            tools,
+        )
         paused = await agent.run("refund o1", user="u")
         assert paused.status is RunStatus.PAUSED and paused.interrupt is not None
         done = await agent.resume(paused.interrupt.interrupt_id, "approve", reviewer="ops")

@@ -19,7 +19,7 @@ import pytest
 
 import trellis
 from tests.integration.test_progress import Crash, crash_once
-from tests.support.adapters import BUILDERS
+from tests.support.adapters import ARMS, BUILDERS, MORE_ARMS, options_of
 from tests.support.arm import arm, with_governance
 from tests.support.catalog import FakeCatalog
 from tests.support.journals import journal_of
@@ -79,13 +79,15 @@ def results(events: list[RunEvent]) -> list[tuple[str, Any]]:
     ]
 
 
-@pytest.mark.parametrize("framework", list(BUILDERS))
+@pytest.mark.parametrize("framework", [*BUILDERS, *MORE_ARMS])
 async def test_every_adapter_works_in_its_runs_sandbox_governed_and_deleted_at_the_end(
     harness: Harness, framework: str, tmp_path: Path
 ) -> None:
     provider = FakeSandboxes()
-    target, tools = await BUILDERS[framework](harness, [sandbox(provider).tools()], tmp_path, PLAN)
-    agent = arm(harness.wrap(target, id=f"coder-{framework}"), tools)
+    target, tools = await ARMS[framework](harness, [sandbox(provider).tools()], tmp_path, PLAN)
+    agent = arm(
+        harness.wrap(target, id=f"coder-{framework}", framework_options=options_of(target)), tools
+    )
     events = [e async for e in agent.stream("take notes", user="u")]
     finished = events[-1]
     assert finished.outcome is not None and finished.outcome.value == "success", finished
