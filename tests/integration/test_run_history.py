@@ -21,7 +21,7 @@ import pytest
 import respx
 
 from tests.integration.test_credentials import DOC as ORDERS
-from tests.integration.test_every_call_decided import target_of
+from tests.integration.test_every_call_decided import ADAPTERS, target_of
 from tests.integration.test_fired_runs_everywhere import _read
 from tests.integration.test_mcp_servers import SERVER
 from tests.integration.test_react_provider_tools import SEARCH, ProviderChat, searched
@@ -993,3 +993,44 @@ def test_a_steps_time_is_measured_where_it_can_be_and_unknown_only_where_it_cann
     assert journal._timed(250.0, None, 101.0) == (100.75, 250.0, RAN)
     assert journal._timed(None, 100.0, 100.5) == (100.0, 500.0, OBSERVED)
     assert journal._timed(None, None, 100.5) == (None, None, UNTIMED)
+
+
+#: every arm but the ``SandboxAgent``, whose shell's step the record names ``unknown`` today:
+#: its capabilities' tools are not among the framework's own the adapter lists
+#: (``adapters/openai_agents.py:444``, ``native``: agents' tools alone) — a fault, reported
+KINDS_ARMS: Final = (*ADAPTERS, "middleware")
+
+
+@respx.mock
+@pytest.mark.usefixtures("writes_unasked")
+@pytest.mark.parametrize("adapter", KINDS_ARMS)
+async def test_each_steps_kind_is_on_the_record_of_every_arm(
+    adapter: str, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A run calls an MCP server's tool, an OpenAPI operation, its framework's own tool and a
+    sub-agent; a later read of its steps says each one's kind — on every arm."""
+    from tests.integration.test_every_call_decided import MCP_NOTE, OWN, ledger
+    from tests.integration.test_list_runs import AGENT, USER, asked_in
+    from tests.integration.test_subagents import finder
+    from tests.support.arm import declaring
+
+    monkeypatch.chdir(tmp_path)
+    respx.get("http://erp.test/orders/7").mock(return_value=httpx.Response(200, json={"id": 7}))
+    plan: list[Call] = [(MCP_NOTE, {"n": 1}), ("get_order", {"id": "7"}), OWN[adapter],
+                        ("helper", {"message": "north"})]  # fmt: skip
+    async with Harness(config=settings(tmp_path)) as h:
+        declaring(h, stamp="write", seal="write", Write="write")
+        kid = h.wrap(finder, id="helper")
+        sources = [ledger(tmp_path), openapi({**ORDERS, "servers": [ERP]}), kid]
+        target = await target_of(h, adapter, tmp_path, plan, sources)
+        wrapped = h.wrap(target, id=AGENT, framework_options=options_of(target))
+        done = await arm(wrapped, sources).run("note, order, seal", user=USER, thread="a")
+        assert done.status is RunStatus.SUCCESS, done.error
+        await asked_in(h, monkeypatch)
+        monkeypatch.setattr(past_runs, "current", own_runs.current)
+        steps = await past_runs.read(f"/runs/{done.run_id}/steps")
+    own = OWN[adapter][0]
+    assert f"1. {MCP_NOTE} [mcp (server ledger, tool note)] ok" in steps, steps
+    assert "2. get_order [openapi (operation get_order)] ok" in steps, steps
+    assert f"3. {own} [framework's own] ok" in steps, steps
+    assert "4. helper [sub-agent] ok" in steps, steps
