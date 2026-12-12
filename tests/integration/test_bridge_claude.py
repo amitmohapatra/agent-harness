@@ -17,6 +17,7 @@ from claude_agent_sdk import ClaudeAgentOptions, InMemorySessionStore
 from tests.support.arm import arm
 from tests.support.journals import journal_of
 from tests.support.memory import FakeMemoryService
+from tests.support.today import dated
 from trellis import Harness, Settings, tool
 from trellis.contracts import RunStatus
 from trellis.harness.bridges.claude import JournalSessions, _said_local
@@ -204,8 +205,9 @@ async def test_a_memory_service_that_is_down_leaves_the_prompt_without_context(
     agent = memory_harness.wrap(machine(tmp_path, "one", [{"text": "[{context}]"}]), id="down")
     events = [e async for e in agent.stream("hi", user="ada")]
     # no context of memory's, no note on when to ask (a run nobody is known to read has no
-    # question tool): what Claude is told of outputs/ alone (no system prompt to say it)
-    assert events[-1].data["result"] == f"[{DELIVERS_HERE}]"
+    # question tool): what Claude is told of outputs/ (no system prompt to say it) and, offered
+    # ``schedule_task``, the day and the hour
+    assert events[-1].data["result"] == f"[{DELIVERS_HERE}\n\n{dated()}]"
     assert [e.data["code"] for e in events if e.data.get("name") == "warning"] == [
         "memory_unavailable"
     ]

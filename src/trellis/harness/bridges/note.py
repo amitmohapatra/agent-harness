@@ -88,11 +88,8 @@ def given(
     (:data:`conversation.WAIT_ENDED`). All of it with memory on, to a session that took no
     note, and to one that dropped what it held since: ``dropped``, how many times it had by its
     framework's own count (``None``: not known — every turn), and to a turn ``resumed`` after a
-    pause. A run offered ``schedule_task`` is told the day and the hour it is with it
-    (``schedules.now_said``): the frameworks say the date themselves, and the tool's definition
-    says no time."""
-    if SCHEDULE_TOOLS[0] in runtime.toolbox:
-        context = "\n\n".join(p for p in (context, now_said(runtime)) if p)
+    pause. A run offered ``schedule_task`` is told the day and the hour with it (:func:`_dated`)."""
+    context = _dated(runtime, context)
     if runtime.run_memory is not None:
         return Note(context)
     last = session_note(runtime, session)
@@ -106,6 +103,15 @@ def given(
     parts = tuple(p for group in groups for p in group)
     basis = last.taken if last is not None else 0
     return Note(text or None, parts, waited, held, dropped or 0, basis)
+
+
+def _dated(runtime: Runtime, context: str | None) -> str | None:
+    """``context`` and, where the run is offered ``schedule_task``, the day and the hour it is
+    after it (``schedules.now_said``): the frameworks say the date themselves, and the tool's
+    definition says no time."""
+    if SCHEDULE_TOOLS[0] not in runtime.toolbox:
+        return context
+    return "\n\n".join(p for p in (context, now_said(runtime)) if p)
 
 
 def _waits(runtime: Runtime, last: SessionNote | None) -> tuple[list[str], tuple[str, ...]]:

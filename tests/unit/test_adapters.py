@@ -227,6 +227,7 @@ async def test_the_stream_yields_only_the_assistant_text(monkeypatch: pytest.Mon
         user="u1",
         run_memory=None,  # memory off
         awaited=None,  # no wait on a person listed
+        toolbox={},  # no ``schedule_task``: no hour said with the note
     )
     options = ClaudeAgentOptions(system_prompt="Mine.")
     gateway = SimpleNamespace(model_gateway=ProviderSDK())

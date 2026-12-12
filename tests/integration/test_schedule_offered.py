@@ -112,8 +112,9 @@ async def test_a_turn_without_the_schedule_tools_is_sent_nothing_of_it(
     harness: Harness, deep: bool
 ) -> None:
     """Without the schedule tools the request is the same but for the feature's five tools (the
-    four schedule tools and ``list_runs``): the sentence lives in ``schedule_task``'s
-    description alone."""
+    four schedule tools and ``list_runs``) and the hour beside the day after the instructions
+    (said where ``schedule_task`` is offered, never in its definition): the sentence lives in
+    ``schedule_task``'s description alone."""
     offered = (await _chat(harness, deep=deep, without=set()))[0]
     bare = (await _chat(harness, deep=deep, without={"runs"}))[0]
     assert LATER not in json.dumps(bare)
@@ -122,7 +123,9 @@ async def test_a_turn_without_the_schedule_tools_is_sent_nothing_of_it(
     assert LIST_RUNS not in _described(bare)
     kept = [t for t in offered["tools"] if t["function"]["name"] not in FEATURE_TOOLS]
     assert kept == bare["tools"]
-    assert _texts(offered) == _texts(bare)
+    said, hour = _texts(offered), re.compile(r", HH:MM-HH:MM \(")
+    assert sum(len(hour.findall(text)) for _, text in said) == 1
+    assert [(role, hour.sub(" (", text)) for role, text in said] == _texts(bare)
 
 
 def _texts(body: dict[str, Any]) -> list[Any]:
