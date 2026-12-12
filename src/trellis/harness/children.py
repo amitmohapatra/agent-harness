@@ -36,6 +36,7 @@ from typing import TYPE_CHECKING, Any, Final
 
 from trellis.contracts import AgentError, RunStatus
 from trellis.harness import stopping
+from trellis.harness.runs import of_statuses
 
 if TYPE_CHECKING:
     from trellis.harness.agent import Agent
@@ -79,25 +80,25 @@ async def end_children(
                 log.warning("run %s not stopped with its parent %s: %s", child, run_id, exc)
                 failed = failed or exc
     runs = agent.harness.runs
-    for listed in (*OPEN, RunStatus.QUEUED) if cancelled else OPEN:
-        async for found in runs.iterate(parent_run_id=run_id, status=listed, tenant=tenant):
-            if found.run_id in kept:
-                continue
-            keeper = agent.harness.agents.get(found.agent_id, agent)
-            try:
-                await end_child(
-                    keeper,
-                    found.run_id,
-                    tenant,
-                    status=status,
-                    reason=reason,
-                    error=error,
-                    current=found.status,
-                    stop=found.run_id not in stopped,
-                )
-            except Exception as exc:
-                log.warning("run %s not ended with its parent %s: %s", found.run_id, run_id, exc)
-                failed = failed or exc
+    listed = (*OPEN, RunStatus.QUEUED) if cancelled else OPEN
+    async for found in of_statuses(runs, listed, parent_run_id=run_id, tenant=tenant):
+        if found.run_id in kept:
+            continue
+        keeper = agent.harness.agents.get(found.agent_id, agent)
+        try:
+            await end_child(
+                keeper,
+                found.run_id,
+                tenant,
+                status=status,
+                reason=reason,
+                error=error,
+                current=found.status,
+                stop=found.run_id not in stopped,
+            )
+        except Exception as exc:
+            log.warning("run %s not ended with its parent %s: %s", found.run_id, run_id, exc)
+            failed = failed or exc
     if failed is not None:
         raise failed
 

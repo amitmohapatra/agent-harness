@@ -20,6 +20,7 @@ from trellis import Harness, Runtime, a2a
 from trellis.contracts import RunStatus
 from trellis.harness.a2a import InputRequired, RemoteAgent
 from trellis.harness.agui.sse import decode
+from trellis.harness.journal import TRAIL
 
 pytestmark = [pytest.mark.live, needs_runs, needs_memory]
 
@@ -81,7 +82,9 @@ async def test_agui_streams_pauses_resumes_and_replays(
     assert done[-1][1]["result"] == "Booked for friday."
     assert done[0][0] > events[-1][0]  # numbering continues across the attempts
     record = await h.runs.get(run_id)
-    assert record is not None and record.status is RunStatus.SUCCESS and record.checkpoint is None
+    assert record is not None and record.status is RunStatus.SUCCESS
+    # nothing to resume is kept past its end: at most the name of what it did (TRAIL)
+    assert set(record.checkpoint or {}) <= {TRAIL}, record.checkpoint
     await h.writes.drain()
     scope = await memory_scope(h, user="live-ada", agent_id=record.agent_id, thread=thread)
     history = await scope.history()

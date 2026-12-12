@@ -40,7 +40,7 @@ from typing import Final
 from trellis.contracts import RunEventType, RunRecord, RunStatus
 from trellis.harness.bounded import LRU
 from trellis.harness.runlog import EventLog
-from trellis.harness.runs import Place, RunStore, place
+from trellis.harness.runs import Place, RunStore, of_statuses, place
 from trellis.runs import RunsError
 
 #: The longest a run following the event log of the run ahead goes without reading the line
@@ -196,21 +196,21 @@ class Line:
 
     async def _standing(self, *statuses: RunStatus) -> dict[Place, Seen]:
         """The runs in the line with one of ``statuses``, by their places (each run read once:
-        :attr:`seen`), listed by the line's own key."""
+        :attr:`seen`), listed by the line's own key in one listing (``of_statuses``)."""
         record = self.record
         standing: dict[Place, Seen] = {}
-        for status in statuses:
-            async for summary in self.runs.iterate(
-                agent_id=record.agent_id,
-                concurrency_key=record.concurrency_key,
-                status=status,
-                tenant=record.tenant_id,
-            ):
-                seen = self.seen.get(summary.run_id)
-                if seen is None or seen.updated_at != summary.updated_at:
-                    seen = await self._seen(summary.run_id, summary.updated_at)
-                if seen.place is not None:
-                    standing[seen.place] = seen
+        async for summary in of_statuses(
+            self.runs,
+            statuses,
+            agent_id=record.agent_id,
+            concurrency_key=record.concurrency_key,
+            tenant=record.tenant_id,
+        ):
+            seen = self.seen.get(summary.run_id)
+            if seen is None or seen.updated_at != summary.updated_at:
+                seen = await self._seen(summary.run_id, summary.updated_at)
+            if seen.place is not None:
+                standing[seen.place] = seen
         return standing
 
     async def turn(self, here: Mapping[str, Here], mine: Here) -> bool:

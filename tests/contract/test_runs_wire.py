@@ -194,9 +194,9 @@ class RunsService:
 
     async def _listed(self, request: httpx.Request) -> list[RunSummary]:
         params = request.url.params
-        status = params.get("status")
+        status = params.get("status")  # one, or several comma-separated, as agent-runs reads it
         listed = self.store.iterate(
-            status=RunStatus(status) if status else None,
+            status=[RunStatus(s) for s in status.split(",")] if status else None,
             assignee=params.get("assignee"),
             agent_id=params.get("agent_id"),
             thread_id=params.get("thread_id"),

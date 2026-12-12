@@ -360,23 +360,29 @@ class Listing(LocalRuns):
 
     def __init__(self) -> None:
         super().__init__()
-        self.asked: list[RunStatus | None] = []
+        self.asked: list[Any] = []
 
     def iterate(self, **given: Any) -> Any:
         self.asked.append(given.get("status"))
         return super().iterate(**given)
 
 
-async def test_only_a_runs_open_children_are_listed() -> None:
-    """A run's end reads its children that have not ended, never every one it ever had."""
+@pytest.mark.parametrize("together", [True, False])
+async def test_only_a_runs_open_children_are_listed(together: bool) -> None:
+    """A run's end reads its children that have not ended, never every one it ever had: in
+    one listing (before: one a status), or one a status from a store that lists one at a time
+    (an agent-runs older than several statuses)."""
     runs = Listing()
+    runs.several_statuses = together
     await started(runs, "parent")
     agent, _ = agent_of(runs)
     await children.end_children(agent, "parent", TENANT, status=RunStatus.SUCCESS)
-    assert runs.asked == [RunStatus.RUNNING, RunStatus.PAUSED]
+    open_ = [RunStatus.RUNNING, RunStatus.PAUSED]
+    assert runs.asked == ([tuple(open_)] if together else open_)
     runs.asked.clear()
     await children.end_children(agent, "parent", TENANT, status=RunStatus.CANCELLED)
-    assert runs.asked == [RunStatus.RUNNING, RunStatus.PAUSED, RunStatus.QUEUED]
+    cancelled = [*open_, RunStatus.QUEUED]
+    assert runs.asked == ([tuple(cancelled)] if together else cancelled)
 
 
 def test_each_keeper_names_the_runs_it_keeps_for_a_parent() -> None:

@@ -58,7 +58,7 @@ import tempfile
 import time
 import weakref
 from collections import OrderedDict, deque
-from collections.abc import AsyncIterator, Sequence
+from collections.abc import AsyncIterator, Collection, Sequence
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any, Final, Protocol, runtime_checkable
@@ -96,6 +96,7 @@ from trellis.runs import (
     RunSummary,
     ScheduleUpdate,
 )
+from trellis.runs import ValidationError as RunsValidationError
 from trellis.runs.artifacts import JSON_MIME
 from trellis.runs.blob import BlobExists, BlobNotFound, FilesystemBlobStore, read_whole
 from trellis.runs.client import LEASE_SECONDS
@@ -255,7 +256,7 @@ class RunStore(Protocol):
     def iterate(
         self,
         *,
-        status: RunStatus | None = ...,
+        status: RunStatus | Collection[RunStatus] | None = ...,
         assignee: str | None = ...,
         agent_id: str | None = ...,
         thread_id: str | None = ...,
@@ -268,8 +269,10 @@ class RunStore(Protocol):
         max_pages: int | None = ...,
     ) -> AsyncIterator[RunSummary]:
         """The runs that match, newest started first (``created_at``, then ``run_id``, both
-        descending), as summaries: ``user``, the runs that act for that user
-        (``identity.run_user``); ``top_level``, none another run started."""
+        descending), as summaries: ``status``, one or several (the runs in any of them: one
+        listing where the store lists several at once, :func:`of_statuses`); ``user``, the runs
+        that act for that user (``identity.run_user``); ``top_level``, none another run
+        started."""
         ...
 
     async def resolutions(
@@ -317,6 +320,42 @@ def place(record: RunRecord) -> Place:
     return record.placed_at, record.run_id
 
 
+def lists_several(runs: RunStore) -> bool:
+    """Whether ``runs`` may be asked for several statuses in one listing: :class:`LocalRuns`
+    always; agent-runs' ``RunsClient`` (a trellis-runs that sends them) until its agent-runs,
+    one older than several statuses, refused them once (``several_statuses``: ``False``,
+    learned once a client). Another store, or an older trellis-runs: one at a time."""
+    return getattr(runs, "several_statuses", False) is not False
+
+
+def refused_several(runs: RunStore, exc: Exception) -> bool:
+    """Whether ``exc`` is ``runs`` refusing a listing of several statuses (an agent-runs that
+    lists one at a time): it refuses before it lists any run, so the caller lists each
+    status on its own instead, never fewer runs than it asked for."""
+    return isinstance(exc, RunsValidationError) and not lists_several(runs)
+
+
+async def of_statuses(
+    runs: RunStore, statuses: Collection[RunStatus], **filters: Any
+) -> AsyncIterator[RunSummary]:
+    """The runs in any of ``statuses`` that match ``filters`` (``RunStore.iterate``'s): one
+    listing, newest first, where the store lists several statuses at once
+    (:func:`lists_several`); else, or when it refuses them (:func:`refused_several`), one
+    listing a status, each newest first. For a caller the order across statuses does not
+    matter to."""
+    if len(statuses) > 1 and lists_several(runs):
+        try:
+            async for summary in runs.iterate(status=statuses, **filters):
+                yield summary
+            return
+        except Exception as exc:
+            if not refused_several(runs, exc):
+                raise
+    for status in statuses:
+        async for summary in runs.iterate(status=status, **filters):
+            yield summary
+
+
 class LocalRuns:
     """The same store in this process, for development and tests: nothing survives a restart,
     only workers in this process claim, and a due schedule fires when a worker claims. A
@@ -329,6 +368,9 @@ class LocalRuns:
     for at most ``keep_finished_seconds`` (:data:`KEEP_FINISHED_SECONDS`), with their artifacts:
     an older one is forgotten (``get`` answers ``None``), so a long-lived process does not grow.
     Paused, queued and running runs are never forgotten."""
+
+    #: it lists several statuses at once, as agent-runs does (:func:`lists_several`)
+    several_statuses: bool = True
 
     def __init__(
         self,
@@ -586,7 +628,7 @@ class LocalRuns:
     async def iterate(
         self,
         *,
-        status: RunStatus | None = None,
+        status: RunStatus | Collection[RunStatus] | None = None,
         assignee: str | None = None,
         agent_id: str | None = None,
         thread_id: str | None = None,
@@ -601,7 +643,14 @@ class LocalRuns:
         """The runs that match, newest started first (``created_at``, then ``run_id``, both
         descending, as agent-runs lists them), as summaries: at most ``max_pages`` pages of
         ``limit`` when given; ``user``, the runs that act for that user
-        (``identity.run_user``); ``top_level``, none another run started."""
+        (``identity.run_user``); ``top_level``, none another run started; ``status``, one
+        or several (the runs in any of them, in the same order)."""
+        if status is None or isinstance(status, RunStatus):
+            statuses = None if status is None else {status}
+        elif not status:
+            raise ValueError("status: name at least one status, or None for any")
+        else:
+            statuses = set(status)
         among = (
             self._runs.values()
             if parent_run_id is None
@@ -611,7 +660,7 @@ class LocalRuns:
             r
             for r in among
             if tenant in (None, r.tenant_id)
-            and status in (None, r.status)
+            and (statuses is None or r.status in statuses)
             and agent_id in (None, r.agent_id)
             and thread_id in (None, r.thread_id)
             and concurrency_key in (None, r.concurrency_key)

@@ -8,7 +8,8 @@ times (the agent's cache of the runs it read, and no listing past the budget).""
 from __future__ import annotations
 
 import json
-from collections.abc import AsyncIterator
+from collections.abc import AsyncIterator, Collection
+from types import SimpleNamespace
 from typing import Any
 
 import pytest
@@ -16,11 +17,11 @@ import pytest
 from tests.support.models import ScriptedChat
 from tests.support.runlog import LoggedRuns
 from trellis import Harness, ReAct, Runtime, Settings
-from trellis.contracts import RunStatus
+from trellis.contracts import RunStart, RunStatus
 from trellis.harness import conversation
 from trellis.harness.history import Said, Speaker
 from trellis.harness.runs import LocalRuns
-from trellis.runs import RunSummary
+from trellis.runs import RunSummary, ValidationError
 
 THREAD = "chat-long"
 #: a chat's first turn: the question, and the answer a later turn asks about
@@ -165,7 +166,9 @@ class Counted(LocalRuns):
         self.gets: list[str] = []
 
     async def iterate(self, **kwargs: Any) -> AsyncIterator[RunSummary]:  # type: ignore[override]
-        counted = kwargs.get("status") in conversation.ASKED
+        status = kwargs.get("status")
+        statuses = {status} if isinstance(status, RunStatus) else set(status or ())
+        counted = bool(statuses & conversation.ASKED)
         limit = kwargs.get("limit", 50)
         self.pages += counted
         listed = 0
@@ -186,8 +189,9 @@ class Counted(LocalRuns):
 async def test_a_turn_of_a_100_turn_chat_reads_the_run_store_a_bounded_number_of_times(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """A turn of a 100-turn chat lists each ending a page of 50 at a time (two pages of
-    answered turns, one each of cut-short and cancelled ones: 4) and reads only the runs this
+    """A turn of a 100-turn chat lists its earlier turns, every ending in one listing, a page
+    of 50 at a time (two pages; before, one listing an ending: two pages of answered turns,
+    one each of cut-short and cancelled ones, 4) and reads only the runs this
     agent has neither read before nor ended itself (none: it ended every one). In a new
     process, every run of the chat once; and where the budget holds part of the chat, the
     listing stops once it is spent: the older runs are never read."""
@@ -199,14 +203,14 @@ async def test_a_turn_of_a_100_turn_chat_reads_the_run_store_a_bounded_number_of
         runs.reset()
         await agent.run("and now?", user="ada", thread=THREAD)
         assert len(seen[-1]) == 200
-        assert runs.pages == 4
+        assert runs.pages == 2
         assert [r for r in runs.gets if r in earlier] == []
     async with Harness(config=Settings(), runs=runs) as h:  # another process: nothing read yet
         agent = h.wrap(_echo(seen), id="fn-hundred")
         runs.reset()
         await agent.run("and again?", user="ada", thread=THREAD)
         assert len(seen[-1]) == 202
-        assert runs.pages == 5  # 101 answered turns: three pages of them
+        assert runs.pages == 3  # 101 answered turns: three pages (before: 5, two empty)
         assert len([r for r in runs.gets if r in earlier]) == 100
     monkeypatch.setattr(conversation, "EARLIER_TOKENS", 10 * _cost("q10"))
     async with Harness(config=Settings(), runs=runs) as h:  # a budget of about ten turns
@@ -214,12 +218,21 @@ async def test_a_turn_of_a_100_turn_chat_reads_the_run_store_a_bounded_number_of
         runs.reset()
         await agent.run("and once more?", user="ada", thread=THREAD)
         assert 0 < len(seen[-1]) <= 22
-        assert runs.pages == 3  # one page of each ending
+        assert runs.pages == 1  # one page of every ending (before: one of each, 3)
         assert len([r for r in runs.gets if r in earlier]) < 15  # the older ones never read
 
 
 #: what a listing is of: a run's children, a conversation's line, a thread's runs
 LISTED_BY = ("parent_run_id", "concurrency_key", "thread_id", "top_level")
+
+
+def _statuses(status: RunStatus | Collection[RunStatus] | None) -> str:
+    """A listing's statuses as :class:`Asked` names them: ``any``, one, or several (``A+B``)."""
+    if status is None:
+        return "any"
+    if isinstance(status, RunStatus):
+        return status.value
+    return "+".join(sorted(s.value for s in status))
 
 
 class Asked(LoggedRuns):
@@ -247,7 +260,7 @@ class Asked(LoggedRuns):
     def iterate(self, **kwargs: Any) -> AsyncIterator[RunSummary]:
         status = kwargs.get("status")
         by = ",".join(k for k in sorted(kwargs) if k in LISTED_BY and kwargs[k])
-        self.asked.append(f"iterate {status.value if status else 'any'} by {by}")
+        self.asked.append(f"iterate {_statuses(status)} by {by}")
         return super().iterate(**kwargs)
 
     async def get(self, run_id: str, *, tenant: str | None = None) -> Any:
@@ -287,9 +300,113 @@ async def test_a_chats_turn_asks_the_run_store_the_same_few_requests_however_lon
     # holds as it wrote it
     assert {r for r in runs.got if r in turns[:-1]} == set(turns[-2:-1]), runs.got
     assert asked[5] == asked[20], (asked[5], asked[20])
+    # one listing of the earlier turns however they ended (before: one per ending, five), one
+    # of the run's children left open at its end (before: running, then paused), one of the
+    # line it waits in (before: queued, then running): 15 requests a message (before: 21)
+    listings = [a for a in asked[20] if a.startswith("iterate ")]
+    assert listings == [
+        "iterate CANCELLED+ERROR+PARTIAL+SUCCESS+TIMEOUT by thread_id",
+        "iterate PAUSED+RUNNING by parent_run_id",
+        "iterate QUEUED+RUNNING by concurrency_key",
+        "iterate RUNNING by concurrency_key",
+        "iterate any by thread_id,top_level",
+    ], listings
+    assert len(asked[20]) == 15, asked[20]
     assert "stream_events" in asked[20]  # the other server's turn: its steps read from its log
     for needless in ("artifacts.put_payload", "artifacts.get_payloads", "resolutions"):
         assert needless not in asked[20], asked[20]
+
+
+#: a question its agent fails on, of about 200 tokens
+FAILING = "fail " + "word " * 200
+
+
+class OneStatusAtATime(LocalRuns):
+    """A run store as ``RunsClient`` meets an agent-runs older than several statuses (``old``):
+    a listing of several is refused (422, before it lists any run), and the store is known to
+    list one status at a time from then on (``several_statuses``). Not ``old``: ``LocalRuns``."""
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.old = False
+        self.listed: list[Any] = []
+
+    async def iterate(self, **kwargs: Any) -> AsyncIterator[RunSummary]:  # type: ignore[override]
+        status = kwargs.get("status")
+        self.listed.append(status)
+        if self.old and status is not None and not isinstance(status, RunStatus):
+            self.several_statuses = False
+            raise ValidationError("one status at a time", code="VALIDATION", status=422)
+        async for summary in super().iterate(**kwargs):
+            yield summary
+
+
+async def test_an_agent_runs_older_than_several_statuses_gives_the_same_earlier_turns(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A chat's earlier turns (answered, failed, cancelled), read from a run store that lists
+    one status at a time, are the ones one listing of every ending gives — past a budget that
+    holds part of them too: it is found out at the first listing, which it refuses, and is
+    listed an ending at a time from then on, never asked for several again."""
+    runs = OneStatusAtATime()
+
+    async def answer(input: str, agent: Runtime) -> str:
+        if input == FAILING:
+            raise RuntimeError("it failed")
+        return f"re: {input}"
+
+    async with Harness(config=Settings(), runs=runs) as h:
+        agent = h.wrap(answer, id="fn-older")
+        for n in range(12):
+            question = FAILING if n % 3 == 1 else f"q{n}"
+            await agent.run(question, user="ada", thread=THREAD)
+        cancelled = await runs.start(
+            RunStart(tenant_id="default", agent_id="fn-older", user_id="ada", thread_id=THREAD)
+        )
+        await runs.cancel(cancelled.run_id)
+        now = await runs.start(
+            RunStart(tenant_id="default", agent_id="fn-older", user_id="ada", thread_id=THREAD)
+        )
+
+        def runtime() -> Any:
+            return SimpleNamespace(
+                agent=agent,
+                parent=None,
+                thread=THREAD,
+                run_id=now.run_id,
+                tenant="default",
+                agent_id="fn-older",
+                user="ada",
+                turns=None,
+            )
+
+        whole: list[Any] = []
+        # all of it; the newest few asked turns; all asked ones but only three of the four
+        # failed ones (theirs past the budget too: a listing of their own stops there)
+        failed = conversation._tokens([Said(Speaker.USER, FAILING)])
+        for budget in (conversation.EARLIER_TOKENS, 4 * _cost("q10"), failed * 5 // 2):
+            monkeypatch.setattr(conversation, "EARLIER_TOKENS", budget)
+            runs.old, runs.several_statuses = False, True
+            runs.listed.clear()
+            together = await conversation.ended(runtime())
+            assert [set(s) for s in runs.listed] == [conversation.ENDED]  # one listing
+            runs.old = True
+            runs.listed.clear()
+            apart = await conversation.ended(runtime())
+            assert apart == together, budget
+            whole = whole or [turn.status for turn in together.turns]
+            # the whole chat (its 13 turns, every kind), then part of it: older past them
+            assert len(together.turns) == 13 if budget > 1000 else together.older
+            if budget > 4 * _cost("q10"):
+                said = [t.status for t in together.turns]
+                assert said.count(RunStatus.ERROR) == (4 if budget > 1000 else 3), said
+            # refused once, then an ending at a time
+            assert set(runs.listed[0]) == conversation.ENDED
+            assert all(isinstance(s, RunStatus) for s in runs.listed[1:]), runs.listed
+            runs.listed.clear()
+            assert await conversation.ended(runtime()) == together
+            assert all(isinstance(s, RunStatus) for s in runs.listed), runs.listed
+        assert {RunStatus.SUCCESS, RunStatus.ERROR, RunStatus.CANCELLED} == set(whole)
 
 
 #: a chat past a 32,000-token window: its turns, and each question's words (170: about 850

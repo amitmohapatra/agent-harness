@@ -13,7 +13,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
-from collections.abc import AsyncIterator
+from collections.abc import AsyncIterator, Collection
 from datetime import timedelta
 from types import SimpleNamespace
 from typing import Any, cast
@@ -482,7 +482,7 @@ class Lagging(LocalRuns):
     async def iterate(
         self,
         *,
-        status: RunStatus | None = None,
+        status: RunStatus | Collection[RunStatus] | None = None,
         assignee: str | None = None,
         agent_id: str | None = None,
         thread_id: str | None = None,
@@ -494,8 +494,9 @@ class Lagging(LocalRuns):
         tenant: str | None = None,
         max_pages: int | None = None,
     ) -> AsyncIterator[RunSummary]:
+        statuses = (status,) if isinstance(status, RunStatus) else status
         for summary in self.listed:
-            if status is None or summary.status is status:
+            if statuses is None or summary.status in statuses:
                 yield summary
         async for summary in super().iterate(
             status=status,
@@ -649,15 +650,21 @@ async def test_arch15_a_line_run_without_a_place_is_a_clear_error_never_an_order
     await runs.aclose()
 
 
-async def test_secr11_a_run_claimed_between_the_lines_listings_is_still_ahead() -> None:
-    """The line lists its key's queued runs, then its running ones: a queued run a worker
-    claims in between (``QUEUED`` to ``RUNNING``, its place unchanged) is in one listing or
-    both, never in neither; the run itself, running throughout, is in the second."""
+@pytest.mark.parametrize("together", [True, False])
+async def test_secr11_a_run_claimed_between_the_lines_listings_is_still_ahead(
+    together: bool,
+) -> None:
+    """The line lists its key's queued and running runs in one listing; a store that lists
+    one status at a time (an agent-runs older than several statuses), its queued runs, then
+    its running ones: a queued run a worker claims in between (``QUEUED`` to ``RUNNING``, its
+    place unchanged) is in one listing or both, never in neither; the run itself, running
+    throughout, is in the second."""
     runs = LocalRuns()
+    runs.several_statuses = together
     queued = await runs.start(turn_of("ada"), queue=True)
     mine = await runs.start(turn_of("ada"))
     iterate = runs.iterate
-    listed: list[RunStatus | None] = []
+    listed: list[Any] = []
 
     async def claiming(**kwargs: Any) -> AsyncIterator[Any]:
         async for summary in iterate(**kwargs):
@@ -668,7 +675,8 @@ async def test_secr11_a_run_claimed_between_the_lines_listings_is_still_ahead() 
 
     runs.iterate = claiming  # type: ignore[method-assign]
     assert await Line(runs, mine, LRU(), Followers(lambda: None)).ahead() == [queued.run_id]
-    assert listed == [RunStatus.QUEUED, RunStatus.RUNNING]
+    one_at_a_time = [RunStatus.QUEUED, RunStatus.RUNNING]
+    assert listed == ([tuple(one_at_a_time)] if together else one_at_a_time)
     await runs.aclose()
 
 
@@ -1165,13 +1173,13 @@ async def test_perf1_runs_waiting_behind_runs_elsewhere_follow_few_streams_and_s
     await runs.aclose()
 
 
-async def test_perf6_a_turn_reads_its_earlier_turns_in_one_listing_an_ending_however_many_wait(
+async def test_perf6_a_turn_reads_its_earlier_turns_in_one_listing_however_many_wait(
     servers: tuple[Harness, Harness],
 ) -> None:
     """PERF-6: a turn with 1,000 newer messages of its chat waiting reads the earlier turns
-    with one listing a status (answered, cut short, cancelled — and failed or out of time, which
-    the list of earlier turns says: ``conversation.ENDED``), never paging past the waiting
-    ones."""
+    with one listing of their endings (answered, cut short, cancelled — and failed or out of
+    time, which the list of earlier turns says: ``conversation.ENDED``; before, one listing an
+    ending), never an unfiltered one paging past the waiting ones."""
     runs = servers[0].runs
     log: Log = []
     agent = chat(servers[0], log, {})
@@ -1202,7 +1210,8 @@ async def test_perf6_a_turn_reads_its_earlier_turns_in_one_listing_an_ending_how
     )
     said = await earlier(runtime)  # type: ignore[arg-type]
     assert [s.content for s in said] == ["first", "re: first"]
-    assert len(listings) <= len(ENDED) and None not in listings
+    assert len(listings) == 1 and None not in listings, listings
+    assert set(listings[0]) == ENDED, listings  # every ending, and no other status
 
 
 async def test_arch5_a_chats_turn_nobody_ever_held_is_ended_and_frees_the_line(
