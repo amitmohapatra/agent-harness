@@ -55,7 +55,7 @@ MODELLED = sorted(set(BUILDERS) - {"function"})
 def forget(seen: list[Any]) -> None:
     """What the model was sent so far, forgotten: a test reads one turn's."""
     for model in seen:
-        for name in ("seen", "inputs", "requests"):
+        for name in ("seen", "inputs", "system", "requests"):
             kept = getattr(model, name, None)
             if isinstance(kept, list):
                 kept.clear()

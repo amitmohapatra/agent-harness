@@ -134,7 +134,8 @@ class PlannedModel(ScriptedModel):
         return super()._next(input, system)
 
     def said(self) -> str:
-        return json.dumps([self.system, self.inputs], default=str)
+        """Each request as it was sent, in order: its instructions, then its input."""
+        return json.dumps(list(zip(self.system, self.inputs, strict=True)), default=str)
 
 
 def cut_message() -> AIMessage:

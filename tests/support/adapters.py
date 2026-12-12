@@ -313,22 +313,12 @@ async def _sandbox_agent(
     from agents.sandbox import SandboxAgent
     from agents.sandbox.capabilities import Shell
 
-    model = _InOrder(plan, stall=stall)
+    model = PlannedModel(plan, stall=stall)
     _saw(seen, model)
     capabilities = [Shell(), *([sk.openai(skills)] if skills is not None else [])]
     return SandboxAgent(
         name="worker", instructions=system, model=model, capabilities=capabilities
     ), tools
-
-
-class _InOrder(PlannedModel):
-    """A planned model whose record (``said``) is each request in the order it was sent, its
-    instructions with it: the SDK gives a ``SandboxAgent`` long instructions of its own, so a
-    test reading a later run's requests from where the earlier ones' text ended reads them
-    alone only in this order."""
-
-    def said(self) -> str:
-        return json.dumps(list(zip(self.system, self.inputs, strict=True)), default=str)
 
 
 def options_of(target: Any) -> dict[str, Any]:
