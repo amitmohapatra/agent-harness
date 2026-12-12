@@ -30,7 +30,8 @@ from deepagents.backends import StateBackend
 from tests.integration.test_agui_threads import events
 from tests.integration.test_fired_runs_everywhere import _read
 from tests.integration.test_schedules import fire
-from tests.support.adapters import BUILDERS, SYSTEM, Built, _saw
+from tests.support.adapters import ARMS as ALL_ARMS
+from tests.support.adapters import BUILDERS, SYSTEM, Built, _saw, options_of
 from tests.support.arm import arm
 from tests.support.kimi import PlannedEndpoint, needs_kimi
 from tests.support.models import ScriptedChat
@@ -124,7 +125,11 @@ async def _react_deep(
     return ReAct(system_prompt=system, model=model, backend=StateBackend(), skills=skills), tools
 
 
-ARMS: Final = {**{n: b for n, b in BUILDERS.items() if n != "function"}, "react_deep": _react_deep}
+ARMS: Final = {
+    **{n: b for n, b in BUILDERS.items() if n != "function"},
+    "react_deep": _react_deep,
+    "openai-sandbox": ALL_ARMS["openai-sandbox"],
+}
 PARAMS: Final = [pytest.param(n, marks=needs_kimi) if n == "kimi" else n for n in sorted(ARMS)]
 
 
@@ -191,7 +196,9 @@ def tools_for(tmp: Path) -> list[Any]:
 
 def wrapped(h: Harness, target: Any, tools: list[Any]) -> Any:
     """The weekly agent, memory off."""
-    return arm(h.wrap(target, id="weekly", without={"memory"}), tools)
+    return arm(
+        h.wrap(target, id="weekly", without={"memory"}, framework_options=options_of(target)), tools
+    )
 
 
 async def weekly(
@@ -307,7 +314,8 @@ async def test_the_second_weekly_run_compares_with_the_first_runs_file(
             assert await h.files.files(kept_at(other, user, thread)) == []
             assert "north,120" not in str(other.answer), other.answer
             # OpenAI Agents is offered the readers only with something to read (results.kept)
-            offered = name != "graph" and not (name == "openai_agents" and note is None)
+            openai = name in ("openai_agents", "openai-sandbox")
+            offered = name != "graph" and not (openai and note is None)
             if offered:
                 missing = stored.MISSING.format(path=path_of(first))
                 assert missing in str(other.answer), other.answer

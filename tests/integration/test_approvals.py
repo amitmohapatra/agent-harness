@@ -99,7 +99,7 @@ async def test_a_hook_and_the_catalog_rule_by_arguments_on_every_adapter(
     rule = Threshold()
     plan: list[Call] = [("pay", {"amount": a}) for a in (5, 50, 500)]
     target, tools = await ARMS[framework](memory_harness, [pay], tmp_path, plan)
-    options = options_of(framework)
+    options = options_of(target)
     wrapped = memory_harness.wrap(
         target, id=f"payer-{framework}", hooks=[rule], framework_options=options
     )
@@ -194,7 +194,7 @@ async def test_an_irreversible_tool_asks_at_every_call_even_when_remembered(
 ) -> None:
     plan: list[Call] = [("wire", {"amount": 50}), ("wire", {"amount": 60})]
     target, tools = await ARMS[framework](harness, [wire], tmp_path, plan)
-    options = options_of(framework)
+    options = options_of(target)
     agent = arm(harness.wrap(target, id=f"wires-{framework}", framework_options=options), tools)
     first = await agent.run("wire twice", user="ada")
     assert first.interrupt is not None, first

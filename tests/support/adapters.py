@@ -313,7 +313,7 @@ async def _sandbox_agent(
     from agents.sandbox import SandboxAgent
     from agents.sandbox.capabilities import Shell
 
-    model = PlannedModel(plan, stall=stall)
+    model = _InOrder(plan, stall=stall)
     _saw(seen, model)
     capabilities = [Shell(), *([sk.openai(skills)] if skills is not None else [])]
     return SandboxAgent(
@@ -321,10 +321,22 @@ async def _sandbox_agent(
     ), tools
 
 
-def options_of(name: str) -> dict[str, Any]:
-    """What arm ``name``'s agent is wrapped with besides (``framework_options``): the
-    ``SandboxAgent``'s sandbox, the SDK's own on this machine; nothing for any other arm."""
-    if name != "openai-sandbox":
+class _InOrder(PlannedModel):
+    """A planned model whose record (``said``) is each request in the order it was sent, its
+    instructions with it: the SDK gives a ``SandboxAgent`` long instructions of its own, so a
+    test reading a later run's requests from where the earlier ones' text ended reads them
+    alone only in this order."""
+
+    def said(self) -> str:
+        return json.dumps(list(zip(self.system, self.inputs, strict=True)), default=str)
+
+
+def options_of(target: Any) -> dict[str, Any]:
+    """What ``target`` is wrapped with besides (``framework_options``): a ``SandboxAgent``'s
+    sandbox, the SDK's own on this machine; nothing for any other agent."""
+    from agents.sandbox import SandboxAgent
+
+    if not isinstance(target, SandboxAgent):
         return {}
     from agents import RunConfig
     from agents.sandbox import SandboxRunConfig

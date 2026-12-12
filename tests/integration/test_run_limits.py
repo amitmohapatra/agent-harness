@@ -87,7 +87,7 @@ async def test_an_agents_time_limit_ends_its_runs_on_every_adapter(
     target, tools = await ARMS[framework](harness, [wait], tmp_path, plan)
     agent = arm(
         harness.wrap(
-            target, id=f"slow-{framework}", run_timeout=0.3, framework_options=options_of(framework)
+            target, id=f"slow-{framework}", run_timeout=0.3, framework_options=options_of(target)
         ),
         tools,
     )
@@ -393,7 +393,7 @@ async def test_a_run_cancelled_in_its_process_has_its_end_in_the_runs_log_on_eve
     ) as h:
         target, tools = await ARMS[framework](h, [wait], tmp_path, [("wait", {"seconds": 60})])
         agent = arm(
-            h.wrap(target, id=f"cancel-{framework}", framework_options=options_of(framework)), tools
+            h.wrap(target, id=f"cancel-{framework}", framework_options=options_of(target)), tools
         )
 
         async def watch() -> None:
@@ -636,7 +636,7 @@ async def test_a_call_cut_short_still_ends_on_the_stream_on_every_adapter(
     plan: list[Call] = [("wait", {"seconds": 30})]
     target, tools = await ARMS[framework](harness, [wait], tmp_path, plan)
     agent = arm(
-        harness.wrap(target, id=f"cut-{framework}", framework_options=options_of(framework)), tools
+        harness.wrap(target, id=f"cut-{framework}", framework_options=options_of(target)), tools
     )
     events: list[Any] = []
 

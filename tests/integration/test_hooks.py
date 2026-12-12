@@ -92,7 +92,7 @@ async def test_a_hook_denies_rewrites_and_checks_calls_on_every_adapter(
 ) -> None:
     plan: list[Call] = [("quote", {"sku": "secret"}), ("pay", {"amount": 500})]
     target, tools = await ARMS[framework](harness, [quote, pay], tmp_path, plan)
-    options = options_of(framework)
+    options = options_of(target)
     agent = arm(
         harness.wrap(target, id=f"guarded-{framework}", hooks=[Guard()], framework_options=options),
         tools,
@@ -121,7 +121,7 @@ async def test_a_hook_asks_a_person_and_its_decision_is_journaled_on_every_adapt
 
     hooks = Asking()
     target, tools = await ARMS[framework](harness, [quote], tmp_path, [("quote", {"sku": "A"})])
-    options = options_of(framework)
+    options = options_of(target)
     agent = arm(
         harness.wrap(target, id=f"asking-{framework}", hooks=[hooks], framework_options=options),
         tools,

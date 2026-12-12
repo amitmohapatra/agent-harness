@@ -91,7 +91,7 @@ async def test_a_run_without_memory_reaches_no_memory_on_every_adapter(
     ) as h:
         target, tools = await ARMS[framework](h, [stock], tmp_path, plan)
         agent = arm(
-            h.wrap(target, id=f"stock-{framework}", framework_options=options_of(framework)), tools
+            h.wrap(target, id=f"stock-{framework}", framework_options=options_of(target)), tools
         )
         memory_service.calls.clear()  # a graph's memory tools were listed when it was built
         alone = await agent.run("How many A-1?", user="ada", without={"memory"})

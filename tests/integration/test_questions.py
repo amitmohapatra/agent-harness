@@ -147,7 +147,7 @@ async def test_a_choice_of_labelled_options_with_several_picks_on_every_adapter(
     plan: list[Call] = [("pick_plans", {"customer": "acme"})]
     target, tools = await ARMS[framework](harness, [pick_plans], tmp_path, plan)
     agent = arm(
-        harness.wrap(target, id=f"plans-{framework}", framework_options=options_of(framework)),
+        harness.wrap(target, id=f"plans-{framework}", framework_options=options_of(target)),
         tools,
     )
     paused = await agent.run("offer plans to acme", user="ada")
@@ -181,7 +181,7 @@ async def test_a_question_is_asked_once_though_the_model_words_its_call_anew(
     hooked = Answers()
     agent = arm(
         harness.wrap(
-            target, id=f"once-{framework}", hooks=[hooked], framework_options=options_of(framework)
+            target, id=f"once-{framework}", hooks=[hooked], framework_options=options_of(target)
         ),
         tools,
     )
@@ -261,7 +261,7 @@ async def test_an_answer_is_for_the_call_the_person_saw(
     plan: list[Call] = [("pick_drink", drinks)]
     target, tools = await ARMS[framework](harness, [pick_drink], tmp_path, plan)
     agent = arm(
-        harness.wrap(target, id=f"saw-{framework}", framework_options=options_of(framework)), tools
+        harness.wrap(target, id=f"saw-{framework}", framework_options=options_of(target)), tools
     )
     paused = await agent.run("order a drink", user="ada")
     asked = paused.interrupt
@@ -285,7 +285,7 @@ async def test_two_questions_are_each_asked_once_though_both_calls_are_worded_an
     hooked = Answers()
     agent = arm(
         harness.wrap(
-            target, id=f"twice-{framework}", hooks=[hooked], framework_options=options_of(framework)
+            target, id=f"twice-{framework}", hooks=[hooked], framework_options=options_of(target)
         ),
         tools,
     )

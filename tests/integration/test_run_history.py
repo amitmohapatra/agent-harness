@@ -38,6 +38,7 @@ from tests.integration.test_weekly_skill_compare import (
     total,
     wrapped,
 )
+from tests.support.adapters import options_of
 from tests.support.arm import arm
 from tests.support.planned import Call, PlannedChat
 from tests.support.remote_sandbox import RemoteSandboxes
@@ -194,7 +195,8 @@ async def test_a_later_run_in_another_chat_is_given_everything_an_earlier_run_pr
     if name == "graph":  # a graph built by hand binds only its own tools: no reader of ours
         return
     # bob was given no run's address: OpenAI Agents offers him no reader at all (``results.kept``)
-    refused = "Tool 'read_file' not found" if name == "openai_agents" else past_runs.NOT_KEPT
+    openai = name in ("openai_agents", "openai-sandbox")
+    refused = "Tool 'read_file' not found" if openai else past_runs.NOT_KEPT
     assert refused.format(run=run) in theirs
     assert "read_file" in sent and "query_result" in sent
     # (c) really there: the manifest, the answer whole, the steps with their arguments and
@@ -963,7 +965,7 @@ async def test_with_memory_on_memory_runs_and_schedules_are_each_offered_for_the
     monkeypatch.chdir(tmp_path)
     h, seen, plan = memory_harness, [], []
     target, given = await ARMS[name](h, [fetch_figures], tmp_path, plan, seen=seen)
-    agent = arm(h.wrap(target, id="remembering"), given)
+    agent = arm(h.wrap(target, id="remembering", framework_options=options_of(target)), given)
     replan(target, seen, plan, [], chat=False)
     assert (await agent.run("hello", user="ada", thread="a")).status is RunStatus.SUCCESS
     replan(target, seen, plan, [("list_runs", {})], chat=False)
