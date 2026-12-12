@@ -268,7 +268,7 @@ def test_the_record_keeps_whole_results_within_its_budget() -> None:
     """Whole results up to the budget, a later one dropped; a step of an earlier attempt keeps
     its preview alone (said so), a step with no result an empty one; step facts past their
     bound are counted, not kept — each said where the steps are read."""
-    from trellis.contracts import ToolCall, ToolOutcome
+    from trellis.contracts import ToolCall, ToolOutcome, ToolStatus
     from trellis.harness.events import PREVIEW_CHARS
     from trellis.harness.journal import Journal
 
@@ -299,7 +299,7 @@ def test_the_record_keeps_whole_results_within_its_budget() -> None:
             (ToolCall(tool="Read", args={"file_path": skill_md["file_path"].format("pdf")}), empty),
             (
                 ToolCall(tool="Read", args={"file_path": skill_md["file_path"].format("xlsx")}),
-                ToolOutcome(tool="Read", status="error", output="no such file"),
+                ToolOutcome(tool="Read", status=ToolStatus.ERROR, output="no such file"),
             ),
             (call, ToolOutcome(tool="t", output="see notes/SKILL.md")),  # a result names one
         ]
