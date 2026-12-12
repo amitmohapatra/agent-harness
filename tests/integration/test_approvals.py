@@ -252,17 +252,21 @@ async def test_a_remembered_approval_and_a_comment_are_events_of_the_next_attemp
     assert seen[-1].data["result"] == ["paid 1", "paid 2"]
 
 
-async def test_a_rejection_with_a_comment_tells_the_model_why(harness: Harness) -> None:
-    async def fn(input: str, agent: Runtime) -> Any:
-        return await agent.tools.call("wire", amount=900)
-
-    agent = arm(harness.wrap(fn, id="rejected"), [wire])
+@pytest.mark.parametrize("framework", [*BUILDERS, *MORE_ARMS])
+async def test_a_rejection_with_a_comment_tells_the_model_why(
+    harness: Harness, framework: str, tmp_path: Path
+) -> None:
+    """A person rejects a call saying why: the model reads that it was not run, and why."""
+    target, tools = await ARMS[framework](harness, [wire], tmp_path, [("wire", {"amount": 900})])
+    options = options_of(target)
+    agent = arm(harness.wrap(target, id=f"rejected-{framework}", framework_options=options), tools)
     paused = await agent.run("go", user="ada")
-    assert paused.interrupt is not None
+    assert paused.interrupt is not None, paused
     done = await agent.resume(
         paused.interrupt.interrupt_id, "reject", reviewer="cfo", comment="over budget"
     )
-    assert done.answer == "wire was not run: the approver rejected it (over budget)"
+    assert done.status is RunStatus.SUCCESS, done.error
+    assert done.answer == "Done. wire was not run: the approver rejected it (over budget)"
 
 
 async def test_only_an_approval_of_a_tool_call_is_remembered(harness: Harness) -> None:
