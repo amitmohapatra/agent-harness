@@ -27,6 +27,18 @@ child run of another agent through its parent's step); another agent's, user's o
 or one past retention, reads `not kept`
 ([docs/runs.md](docs/runs.md#what-earlier-runs-produced)).
 
+### Fixed: a tool's definition stays the same for a conversation; the hour is in the note
+
+`schedule_task`'s description said the day and the hour it is, so a chat that went on past the
+hour was offered a changed definition: Kimi Code kept the first one (its model read the hour
+of the session's first turn, told only that the tool "has an update" it does not apply), and
+a provider's prompt cache started over from the tools. The description now says no time; a run
+offered `schedule_task` is told the day and the hour where the day is said: after the
+instructions (the run's start, one line for every model call), and to Claude Code and Kimi
+Code, which say the date themselves, in the turn's note (a session that holds the line, memory
+off, is not told it again), as Claude's live sessions alone were before
+([docs/runs.md](docs/runs.md#schedules)).
+
 ### Fixed: an OpenAI handoff whose arguments are not a JSON object is decided as any handoff
 
 A handoff whose model wrote arguments that are not a JSON object (`"not json"`, `[1]`) was made
