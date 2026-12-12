@@ -383,6 +383,11 @@ class Seen:
     called_at: dict[str, float] = field(default_factory=dict)
 
 
+#: What a run that has taken no step keeps of its steps (:attr:`Journal.seen_so_far`): read,
+#: never written to.
+NO_STEPS: Final = Seen()
+
+
 class Journal(BaseModel):
     """Answers and tool outputs recorded so far, plus the pause currently open.
 
@@ -559,9 +564,10 @@ class Journal(BaseModel):
         return seen
 
     @property
-    def whole(self) -> dict[int, Any]:
-        """The steps' whole results where the trajectory keeps previews (``Seen.whole``)."""
-        return self.seen.whole
+    def seen_so_far(self) -> Seen:
+        """:attr:`seen` read and not made: :data:`NO_STEPS` before the run's first step."""
+        seen = self._seen
+        return NO_STEPS if seen is None else seen
 
     # ------------------------------------------------------------------ persistence
     @classmethod

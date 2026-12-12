@@ -278,7 +278,7 @@ def test_the_record_keeps_whole_results_within_its_budget() -> None:
     empty = ToolOutcome(tool="t", output=None)
     call = ToolCall(tool="t", args={})
     journal = Journal(trajectory=[(call, outcome)] * 3 + [(call, earlier), (call, empty)])
-    journal.whole[id(outcome)] = long
+    journal.seen.whole[id(outcome)] = long
     said = json.loads(trail.record_of(journal, {"status": "SUCCESS"}, {}, budget=13_000))
     assert [len(s.get("output", "")) for s in said["steps"]] == [5_000, 5_000, 0, 2_001, 0]
     assert said["results_dropped"] == 1 and said["steps"][2]["dropped"]
@@ -293,6 +293,20 @@ def test_the_record_keeps_whole_results_within_its_budget() -> None:
     masked = json.loads(trail.record_of(Journal(trajectory=[(call, secret)]), {}, {}))
     assert "sk-live0123456789abcdef" not in masked["steps"][0]["output"]  # past 2,000 too
     assert masked["steps"][0]["output"].startswith("z" * 3_000)  # and kept whole
+    skill_md = {"file_path": "/home/a/.claude/skills/{}/SKILL.md"}
+    opened = Journal(
+        trajectory=[
+            (ToolCall(tool="Read", args={"file_path": skill_md["file_path"].format("pdf")}), empty),
+            (
+                ToolCall(tool="Read", args={"file_path": skill_md["file_path"].format("xlsx")}),
+                ToolOutcome(tool="Read", status="error", output="no such file"),
+            ),
+            (call, ToolOutcome(tool="t", output="see notes/SKILL.md")),  # a result names one
+        ]
+    )
+    facts = {"skills": {"pdf": "v2"}}
+    used = json.loads(trail.record_of(opened, {}, {}, facts=facts))["skills"]
+    assert used == [{"name": "pdf", "version": "v2"}]  # read by a step that ended ok, alone
     wide = ToolCall(tool="t", args={"text": "y" * 5_000})  # each cut at 2,000 by the redactor
     many = Journal(trajectory=[(wide, ToolOutcome(tool="t", output="ok"))] * 60)
     cut = json.loads(trail.record_of(many, {"status": "SUCCESS"}, {}))
@@ -656,6 +670,48 @@ def test_a_tools_kind_is_said_from_its_spec() -> None:
         "read_file": "harness",
         "gone": "unknown",
     }
+
+
+def test_the_tools_offered_are_read_once_per_tool_set_and_anew_when_it_differs() -> None:
+    """What a run's record says it was offered, and each tool's kind, is read once for a tool
+    set (``past_runs._OFFERED``) and said again for a run given the same: a run whose tools
+    differ — a tool of the same name from elsewhere, one its code added, one held back, the
+    framework's own — is told its own, never another run's."""
+    from types import SimpleNamespace
+
+    from trellis.contracts import ToolSpec
+    from trellis.harness.tools.base import Tool
+
+    async def run(args: dict[str, Any]) -> Any:
+        return None
+
+    def runtime(tools: dict[str, Tool], native: tuple[str, ...] = ()) -> Any:
+        given = {n: ToolSpec(name=n) for n in native}
+        return SimpleNamespace(toolbox=tools, native=given, skill_versions={}, conversation="c")
+
+    search = Tool(ToolSpec(name="search", source="mcp", server="docs"), run)
+    mine = Tool(ToolSpec(name="mine"), run)
+    runs = {
+        "first": runtime({"search": search, "mine": mine}),
+        "again": runtime({"search": search, "mine": mine}),
+        "rebuilt": runtime({"search": Tool(search.spec, run), "mine": Tool(mine.spec, run)}),
+        "its own search": runtime({"search": Tool(ToolSpec(name="search"), run), "mine": mine}),
+        "added": runtime(
+            {"search": search, "mine": mine, "extra": Tool(ToolSpec(name="extra"), run)}
+        ),
+        "held back": runtime({"mine": mine}),
+        "framework's": runtime({"mine": mine}, native=("Bash",)),
+    }
+    said = {k: past_runs.about(r, set()) for k, r in runs.items()}
+    for k, r in runs.items():
+        names = sorted({*r.toolbox, *r.native})
+        assert json.loads(said[k]["offered"]) == [
+            {"tool": n, "kind": past_runs.kind_of(r, n)} for n in names
+        ], k
+        assert said[k]["kinds"] == {
+            n: past_runs.kind_of(r, n) for n in {*names, "read_file", "query_result"}
+        }, k
+    assert said["first"]["offered"] is said["again"]["offered"] is said["rebuilt"]["offered"]
 
 
 #: Two chats' questions, oldest first: ``a`` ended before ``b`` began.

@@ -62,13 +62,16 @@ def text_of(value: Any) -> str:
 
 
 def _used(
-    skills: Mapping[str, str], read: Sequence[str], steps: list[dict[str, Any]]
+    skills: Mapping[str, str],
+    read: Sequence[str],
+    steps: list[dict[str, Any]],
+    opening: list[dict[str, Any]],
 ) -> list[dict[str, str]]:
     """The skills a run used, with their versions where it was given them (``skills``; else
     ``unknown``): read by its model where the harness serves them (``read``:
     ``sandbox.read_skill``), loaded by a loader naming it (:data:`SKILL_LOADERS`: the harness's,
-    Claude Code's ``Skill``), or its ``SKILL.md`` opened by a step of the framework's own —
-    each by a step that ended ok."""
+    Claude Code's ``Skill``), or its ``SKILL.md`` opened by a step of the framework's own (of
+    ``opening``: the steps whose record names a ``SKILL.md``) — each by a step that ended ok."""
     done = [s for s in steps if s["status"] == "ok"]
     loaded = {
         str(s["args"].get(key)).removeprefix("trellis:")
@@ -77,7 +80,12 @@ def _used(
         for key in ("name", "skill")
         if s["args"].get(key)
     }
-    opened = {m for s in done for m in _SKILL_MD.findall(json.dumps(s["args"], default=str))}
+    opened = {
+        m
+        for s in opening
+        if s["status"] == "ok"
+        for m in _SKILL_MD.findall(json.dumps(s["args"], default=str))
+    }
     names = dict.fromkeys([*read, *sorted(loaded | opened)])
     return [{"name": n, "version": skills.get(n, UNKNOWN)} for n in names]
 
@@ -92,28 +100,28 @@ def record_of(
     budget: int = BUDGET,
 ) -> bytes:
     """The record of the run ``journal`` holds, ended as ``stopped`` says, as stored: with
-    ``facts`` (``tools.past_runs.about``), each tool's kind, the tools it was offered, the
-    skills used and the files' paths (each with the step that made it, where known)."""
+    ``facts`` (``tools.past_runs.about``), each tool's kind, the tools it was offered (as
+    JSON, written as it is), the skills used and the files' paths (each with the step that made
+    it, where known)."""
     facts = facts or {}
-    said: dict[str, Any] = {
+    said: dict[str, Any] = {  # the record before what it was offered, then the rest
         "stopped": masked(dict(stopped)),
         "spent": dict(spent),
         "decisions": masked(journal.decisions),
         "budget": budget,
-        "offered": facts.get("offered", []),
-        "offered_left": facts.get("offered_left", 0),
-        "steps": [],
     }
+    rest: dict[str, Any] = {"offered_left": facts.get("offered_left", 0), "steps": []}
     size = steps_size = dropped = 0  # the results' characters, the steps' own
-    seen = journal.seen  # read once: a pydantic private attribute's every read costs
-    taken = steps_of(journal, seen)
+    seen = journal.seen_so_far  # read once: a pydantic private attribute's every read costs
+    taken, kinds, opening = steps_of(journal, seen), facts.get("kinds", {}), []
     for index, (call, outcome) in enumerate(taken):
-        step = _step(call, outcome, facts.get("kinds", {}).get(call.tool, UNKNOWN), seen)
+        step = _step(call, outcome, kinds.get(call.tool, UNKNOWN), seen)
         output = seen.whole.get(id(outcome), outcome.output)
         result, step["size"] = _result(output, budget - size)
-        steps_size += len(json.dumps(step, default=str))
+        own = json.dumps(step, default=str)
+        steps_size += len(own)
         if steps_size > STEPS_CHARS:
-            said["steps_dropped"] = len(taken) - index
+            rest["steps_dropped"] = len(taken) - index
             break
         if result is None:
             step["dropped"] = True
@@ -121,14 +129,17 @@ def record_of(
         else:
             step["output"] = result
             size += len(result)
-        said["steps"].append(step)
+        rest["steps"].append(step)
+        if "/SKILL.md" in own:  # it may have opened a skill (:func:`_used`)
+            opening.append(step)
     if dropped:
-        said["results_dropped"] = dropped
-    said["skills"] = _used(facts.get("skills", {}), facts.get("read", ()), said["steps"])
-    named = taken[: len(said["steps"])] if journal.files else []  # the steps a file may name
+        rest["results_dropped"] = dropped
+    rest["skills"] = _used(facts.get("skills", {}), facts.get("read", ()), rest["steps"], opening)
+    named = taken[: len(rest["steps"])] if journal.files else []  # the steps a file may name
     made = {call_key(c.tool, c.args): n for n, (c, _) in enumerate(named, 1)}
-    said["files"] = _files(journal, str(facts.get("conversation", run_id)), run_id, made)
-    return json.dumps(said, default=str).encode()
+    rest["files"] = _files(journal, str(facts.get("conversation", run_id)), run_id, made)
+    head, tail = json.dumps(said, default=str), json.dumps(rest, default=str)
+    return f'{head[:-1]}, "offered": {facts.get("offered", "[]")}, {tail[1:]}'.encode()
 
 
 def steps_of(journal: Journal, seen: Seen | None = None) -> list[tuple[ToolCall, ToolOutcome]]:
@@ -136,7 +147,7 @@ def steps_of(journal: Journal, seen: Seen | None = None) -> list[tuple[ToolCall,
     (``Seen.observed``, this process's: ``seen``, when its caller read it already) each after
     the steps the trajectory held then."""
     taken = list(journal.trajectory)
-    for at, call, outcome in reversed((seen or journal.seen).observed):
+    for at, call, outcome in reversed((seen or journal.seen_so_far).observed):
         taken.insert(at, (call, outcome))
     return taken
 
@@ -176,7 +187,11 @@ def _result(output: Any, room: int) -> tuple[str | None, int]:
     result = text_of(output)
     if len(result) > room:
         return None, len(result)
-    result = text_of(REDACTOR.redact_whole(output))
+    if isinstance(output, int | float):  # nothing in a number is masked
+        return result, len(result)
+    kept = REDACTOR.redact_whole(output)
+    if kept != output:  # encoded again only where masking changed it
+        result = text_of(kept)
     return result, len(result)
 
 

@@ -20,12 +20,14 @@ record outlived what it kept says so.
 from __future__ import annotations
 
 import json
+import operator
 import re
 from collections.abc import Mapping
 from typing import Any, Final
 
 from trellis.contracts import RunRecord, ToolSpec
 from trellis.harness import snapshots, trail
+from trellis.harness.bounded import LRU
 from trellis.harness.conversation import BACKGROUND, text_of
 from trellis.harness.history import notification_in
 from trellis.harness.identity import run_user
@@ -68,6 +70,15 @@ DROPPED: Final = (
 OFFERED: Final = 200
 #: The harness's readers, offered beside a run's own tools (``results.READERS``).
 _READERS: Final = frozenset(r[0] for r in results.READERS)
+#: What :func:`kind_of` reads of a tool of the run's toolbox: with the names, a tool set's key
+#: in :data:`_OFFERED` (read in C, a tuple per tool)
+_KIND_READS: Final = operator.attrgetter(
+    "spec.name", "spec.source", "spec.server", "resumable", "feature", "confined"
+)
+#: Each tool set's offered tools as a run's record holds them (JSON), how many past
+#: :data:`OFFERED`, and each name's kind (:func:`_tool_set`): the same for every run given the
+#: same tools, whose objects a run builds anew (the schedule tools say when it is)
+_OFFERED: LRU[tuple[Any, ...], tuple[str, int, dict[str, str]]] = LRU()
 #: How each step's time is known, said after it (``journal.Seen.timing``).
 TIMED: Final = {RAN: "", OBSERVED: " (seen by the harness from its call to its result)"}
 #: What a run's record holds to explain it from, and what it does not.
@@ -87,17 +98,33 @@ def about(runtime: Runtime, read: set[str]) -> dict[str, Any]:
     run knows it: the tools it was offered (its own and its framework's, the first
     :data:`OFFERED` by name) and each one's kind (:func:`kind_of`), the skills it was given and
     their versions, those its model ``read`` (``sandbox.skills_read``), and its conversation
-    (where its files are kept)."""
-    offered = sorted({*runtime.toolbox, *runtime.native})
-    used = {c.tool for c, _ in trail.steps_of(runtime.replay.journal)}
+    (where its files are kept). The tools are read once per tool set (:data:`_OFFERED`: by
+    every name and what :func:`kind_of` reads of it); ``kinds`` names every tool the run could
+    call, ``offered`` is the list as JSON."""
+    toolbox, native = runtime.toolbox, runtime.native
+    key = (tuple(toolbox), tuple(map(_KIND_READS, toolbox.values())), tuple(native))
+    known = _OFFERED.get(key)
+    if known is None:
+        known = _OFFERED[key] = _tool_set(runtime)
+    offered, left, kinds = known
     return {
-        "kinds": {name: kind_of(runtime, name) for name in used},
-        "offered": [{"tool": n, "kind": kind_of(runtime, n)} for n in offered[:OFFERED]],
-        "offered_left": max(0, len(offered) - OFFERED),
+        "kinds": kinds,
+        "offered": offered,
+        "offered_left": left,
         "skills": dict(runtime.skill_versions),
         "read": sorted(read),
         "conversation": runtime.conversation,
     }
+
+
+def _tool_set(runtime: Runtime) -> tuple[str, int, dict[str, str]]:
+    """The tools ``runtime``'s run is offered, the first :data:`OFFERED` by name with their kinds,
+    as JSON; how many more; and the kind of each tool it could call (:func:`kind_of`): its
+    own, its framework's and the harness's readers."""
+    names = sorted({*runtime.toolbox, *runtime.native})
+    kinds = {n: kind_of(runtime, n) for n in {*_READERS, *names}}
+    offered = json.dumps([{"tool": n, "kind": kinds[n]} for n in names[:OFFERED]])
+    return offered, max(0, len(names) - OFFERED), kinds
 
 
 def kind_of(runtime: Runtime, name: str) -> str:
