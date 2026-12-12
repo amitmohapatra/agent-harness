@@ -75,7 +75,13 @@ def on_host(tmp: Path, name: str) -> list[Path]:
     return [p for p in tmp.rglob(name) if "service" not in p.relative_to(tmp).parts]
 
 
-@pytest.mark.parametrize("adapter", ADAPTERS)
+#: every arm whose commands the harness's sandbox tools take — not the ``SandboxAgent``, whose
+#: shell runs on the client its ``RunConfig`` gives the SDK, its own (the provider's tools
+#: beside it: :func:`test_an_openai_sandbox_agents_own_shell_stays_in_the_sdks_client_beside_a_provider`)
+BOXED_ARMS: Final = (*ADAPTERS, "middleware")
+
+
+@pytest.mark.parametrize("adapter", BOXED_ARMS)
 async def test_an_arms_sandbox_calls_go_to_the_users_provider_and_end_with_the_run(
     harness: Harness, adapter: str, tmp_path: Path, host: Path
 ) -> None:
@@ -102,7 +108,7 @@ async def test_an_arms_sandbox_calls_go_to_the_users_provider_and_end_with_the_r
     assert service.calls[-1][0] == "delete"
 
 
-@pytest.mark.parametrize("adapter", ADAPTERS)
+@pytest.mark.parametrize("adapter", BOXED_ARMS)
 async def test_an_arms_sandbox_is_deleted_when_its_run_times_out(
     harness: Harness, adapter: str, tmp_path: Path, host: Path
 ) -> None:
@@ -120,7 +126,7 @@ async def test_an_arms_sandbox_is_deleted_when_its_run_times_out(
     assert ("delete", service.calls[0][1]) in service.calls
 
 
-@pytest.mark.parametrize("adapter", ADAPTERS)
+@pytest.mark.parametrize("adapter", BOXED_ARMS)
 async def test_an_arms_sandbox_is_deleted_when_its_run_is_cancelled(
     harness: Harness, adapter: str, tmp_path: Path, host: Path
 ) -> None:
@@ -144,7 +150,7 @@ async def _drained(stream: Any) -> None:
         pass
 
 
-@pytest.mark.parametrize("adapter", ADAPTERS)
+@pytest.mark.parametrize("adapter", BOXED_ARMS)
 async def test_an_arms_sandbox_is_snapshotted_and_paused_while_its_run_waits_for_an_answer(
     harness: Harness, adapter: str, tmp_path: Path, host: Path
 ) -> None:

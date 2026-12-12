@@ -39,8 +39,9 @@ from trellis.harness.tools.ask import ASK_USER
 
 pytestmark = pytest.mark.host_execution
 
-#: the adapters, and the OpenAI Agents SDK's ``SandboxAgent`` (its own shell beside the ask)
-ARMS: Final = (*ADAPTERS, "openai-sandbox")
+#: the adapters, ``create_agent`` with ``trellis.middleware()``, and the OpenAI Agents SDK's
+#: ``SandboxAgent`` (its own shell beside the ask)
+ARMS: Final = (*ADAPTERS, "middleware", "openai-sandbox")
 #: the framework's own ask tool, where it has one
 NATIVE: Final = {"claude": "AskUserQuestion", "kimi": "AskUserQuestion"}
 #: what a declared ask asks: a date, its answer typed (``kind``), on every adapter

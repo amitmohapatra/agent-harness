@@ -363,6 +363,12 @@ BUILDERS: Final[dict[str, Builder]] = {
     "claude_agent_sdk": _claude,
     "kimi": _kimi,
 }
+#: The nine arms every use case is tested on alike: the one list the cross-arm tables are checked
+#: against (``tests/unit/test_every_arm_tables.py``), each exclusion stated there with its reason.
+NINE: Final = (
+    "react", "react-deep", "middleware", "graph", "deepagents",
+    "openai", "openai-sandbox", "claude", "kimi",
+)  # fmt: skip
 #: :data:`BUILDERS` and the benchmark's two arms it has no row for: ``ReAct`` on Deep Agents'
 #: files and the OpenAI Agents SDK's ``SandboxAgent`` (wrapped with :func:`options_of`, its
 #: shell on this machine: a test of it allows host commands).

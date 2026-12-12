@@ -36,8 +36,9 @@ from langchain.agents import create_agent
 
 from tests.integration.test_acp_background import until
 from tests.integration.test_custom_sandbox_arms import own_cli
-from tests.integration.test_every_call_decided import ADAPTERS, target_of
+from tests.integration.test_every_call_decided import ADAPTERS, EVERY_ARM, target_of
 from tests.integration.test_mcp_servers import SERVER, free_port
+from tests.support.adapters import options_of
 from tests.support.arm import Governed, arm, declaring, with_governance
 from tests.support.catalog import FakeCatalog
 from tests.support.invariants import descendants
@@ -332,10 +333,12 @@ async def built(h: Harness, adapter: str, tmp: Path, plan: list[Call], sources: 
         target = own_cli(adapter, tmp, offered_of(adapter, tmp, plan))
     else:
         target = await target_of(h, adapter, tmp, plan, sources)
-    return arm(h.wrap(target, id=f"changing-{adapter}"), sources)
+    return arm(
+        h.wrap(target, id=f"changing-{adapter}", framework_options=options_of(target)), sources
+    )
 
 
-@pytest.mark.parametrize("adapter", ADAPTERS)
+@pytest.mark.parametrize("adapter", EVERY_ARM)
 async def test_a_call_of_a_tool_the_source_removed_is_an_error_the_model_reads(
     harness: Harness, adapter: str, tmp_path: Path, box: Box
 ) -> None:
@@ -480,7 +483,7 @@ async def test_claudes_call_that_does_not_fit_is_on_the_runs_record(
     assert any(str(t).endswith(NAMED) for t in started), started
 
 
-@pytest.mark.parametrize("adapter", ADAPTERS)
+@pytest.mark.parametrize("adapter", EVERY_ARM)
 async def test_a_tool_removed_while_still_listed_is_an_error_the_model_reads(
     harness: Harness, adapter: str, tmp_path: Path, box: Box
 ) -> None:

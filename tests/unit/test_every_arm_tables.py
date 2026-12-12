@@ -1,0 +1,130 @@
+"""Every cross-arm table of the tests names the nine arms (:data:`tests.support.adapters.NINE`),
+or says in :data:`EXCLUDED` why one is not in it: a missing arm is a reviewed decision, never an
+omission. A reason is a fact about that arm's framework (file:line), a fault reported, or an
+open gap (``GAP:``) — each one listed, the only places the nine are not tested alike."""
+
+from __future__ import annotations
+
+import importlib
+from typing import Any, Final
+
+import pytest
+
+from tests.support.adapters import NINE
+
+#: What each table calls an arm, where it is not the arm's own name (a name that is none of the
+#: nine — the function target, ``create_agent`` given the harness's tools converted once — is a
+#: row beside them).
+ALIASES: Final = {
+    "openai_agents": "openai",
+    "claude_agent_sdk": "claude",
+    "react_deep": "react-deep",
+    "react_da": "react-deep",
+    "react_deepagents": "react-deep",
+    "openai-sandbox-agent": "openai-sandbox",
+    "create_agent": "middleware",
+}
+#: Each cross-arm table: ``module:attribute`` — and, for the benchmark's arms, its own name for
+#: ``create_agent`` with ``trellis.middleware()`` (``benchmark/cost/complex.py:4975``).
+TABLES: Final[dict[str, dict[str, str]]] = {
+    "tests.support.adapters:ARMS": {},
+    "tests.support.native_arms:ARMS": {"langgraph": "middleware"},
+    "tests.integration.test_every_call_decided:EVERY_ARM": {},
+    "tests.integration.test_custom_sandbox_arms:BOXED_ARMS": {},
+    "tests.integration.test_run_history:KINDS_ARMS": {},
+    "tests.integration.test_weekly_skill_compare:ARMS": {},
+    "tests.integration.test_fired_runs_everywhere:FRAMEWORKS": {},
+    "tests.integration.test_store_life_arms:ARMS": {},
+    "tests.integration.test_one_question:FRAMEWORKS": {},
+    "tests.integration.test_one_ask:ARMS": {},
+    "tests.integration.test_repeated_calls:BRIDGED": {},
+    "tests.integration.test_tool_arguments:ADAPTERS": {},
+    "tests.integration.test_skills_beside_questions:BUILDS": {},
+    "tests.integration.test_run_history:SKILL_ARMS": {},
+}
+_STALL = (
+    "its loop is stopped first by StallGuard (src/trellis/harness/middleware.py:3134), which "
+    "ReAct and trellis.middleware() add: test_react.py / test_middleware.py stall tests"
+)
+_LISTING = (
+    "the harness moves the context into the question only for a LangGraph agent with its "
+    "middleware; this arm's framework puts the skills in its own slot "
+    "(src/trellis/harness/skills.py:1386)"
+)
+_MCP_ARGS = (
+    "its calls reach the harness over MCP, whose arguments are an object the SDK parsed "
+    "(src/trellis/harness/tools/convert/mcp.py:63): no raw text to be malformed"
+)
+_SKILL_GAP = (
+    "GAP: list_runs(skill=) per arm not closed: on this arm the planned skill load is not seen "
+    "as a read (load_skill not found / no USED_BEFORE note) — not investigated"
+)
+#: Each table's arms that are not in it, and why.
+EXCLUDED: Final[dict[str, dict[str, str]]] = {
+    "tests.integration.test_custom_sandbox_arms:BOXED_ARMS": {
+        "openai-sandbox": (
+            "a SandboxAgent's shell runs on the client its RunConfig gives the SDK, not the "
+            "harness's sandbox tools: test_custom_sandbox_arms.py:313 is its own test"
+        ),
+    },
+    "tests.integration.test_run_history:KINDS_ARMS": {
+        "openai-sandbox": (
+            "FAULT (branch gap-fault-sandbox-native): its shell's step is 'unknown', the "
+            "adapter's native() lists agents' tools alone "
+            "(src/trellis/harness/adapters/openai_agents.py:444)"
+        ),
+    },
+    "tests.integration.test_repeated_calls:BRIDGED": {
+        "react": _STALL,
+        "react-deep": _STALL,
+        "middleware": _STALL,
+    },
+    "tests.integration.test_tool_arguments:ADAPTERS": {
+        "graph": (
+            "LangGraph's tools_condition routes tool_calls alone, never an invalid_tool_call "
+            "(langgraph/prebuilt/tool_node.py:1657): the call never reaches a tool"
+        ),
+        "claude": _MCP_ARGS,
+        "kimi": _MCP_ARGS,
+    },
+    "tests.integration.test_skills_beside_questions:BUILDS": dict.fromkeys(
+        ("graph", "deepagents", "openai", "openai-sandbox", "claude", "kimi"), _LISTING
+    ),
+    "tests.integration.test_run_history:SKILL_ARMS": dict.fromkeys(
+        ("react", "react-deep", "middleware", "openai", "openai-sandbox", "claude", "kimi"),
+        _SKILL_GAP,
+    ),
+}
+
+
+def _names(table: Any) -> list[str]:
+    """A table's arm names: a dict's keys, a list's items or their ``pytest.param`` ids/values."""
+    found: list[str] = []
+    for item in table:
+        if hasattr(item, "values") and hasattr(item, "id"):  # a pytest.param
+            found.append(str(item.id or item.values[0]))
+        else:
+            found.append(str(item))
+    return found
+
+
+def arms_of(where: str) -> set[str]:
+    module, attribute = where.split(":")
+    own = TABLES[where]
+    names = _names(getattr(importlib.import_module(module), attribute))
+    return {own.get(n, ALIASES.get(n, n)) for n in names} & set(NINE)
+
+
+@pytest.mark.parametrize("where", TABLES)
+def test_a_cross_arm_table_names_every_arm_or_says_why_not(where: str) -> None:
+    missing = set(NINE) - arms_of(where)
+    excluded = EXCLUDED.get(where, {})
+    assert missing == set(excluded), (
+        f"{where}: lacks {sorted(missing - set(excluded))} with no reason in EXCLUDED; "
+        f"excludes {sorted(set(excluded) - missing)} that it has"
+    )
+    assert all(reason.strip() for reason in excluded.values())
+
+
+def test_every_exclusion_is_of_a_table_checked() -> None:
+    assert set(EXCLUDED) <= set(TABLES)
