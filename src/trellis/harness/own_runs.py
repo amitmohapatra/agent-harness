@@ -437,7 +437,7 @@ async def note(runtime: Runtime) -> str | None:
     schedule fired, a first fire, or one whose previous fire is not among the
     :data:`NOTE_LOOKED` newest runs of its chat (a warning when the store cannot say)."""
     fired = runtime.scheduled
-    if fired is None:
+    if fired is None or not past_runs.readable(runtime):
         return None
     try:
         found = await _fired_by(runtime, fired.schedule_id)
@@ -541,7 +541,11 @@ async def _shown(
         **_scheduled(record),
         **_progress(at_work, record.run_id),
         **await details(runtime, record),
-        **({"read_at": past_runs.addresses(record.run_id)} if record.final else {}),
+        **(
+            {"read_at": past_runs.addresses(record.run_id)}
+            if record.final and past_runs.readable(runtime)
+            else {}
+        ),
     }
 
 

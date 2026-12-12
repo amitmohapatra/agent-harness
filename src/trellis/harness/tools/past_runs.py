@@ -28,7 +28,7 @@ from trellis.harness import snapshots, trail
 from trellis.harness.conversation import BACKGROUND
 from trellis.harness.identity import turn_user
 from trellis.harness.runtime import Runtime, current
-from trellis.harness.tools import results
+from trellis.harness.tools import results, stored
 
 #: Where the model reads an earlier run's.
 PREFIX: Final = "/runs"
@@ -110,6 +110,12 @@ def told(runtime: Runtime, said: str | None) -> None:
     after the files it is told of (``tools.stored.told``)."""
     if said is not None:
         runtime.context = "\n\n".join(p for p in (runtime.pushed_context, said) if p)
+
+
+def readable(runtime: Runtime) -> bool:
+    """Whether the run can read an earlier run's addresses: it is offered ``read_file``
+    (``tools.stored.readers``: a graph built by hand only where it binds it)."""
+    return results.READ_FILE in stored.readers(runtime)
 
 
 def addresses(run_id: str) -> dict[str, str]:

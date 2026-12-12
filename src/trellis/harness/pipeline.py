@@ -59,6 +59,7 @@ from trellis.harness import (
     budget,
     children,
     conversation,
+    own_runs,
     sandbox,
     schedules,
     skills,
@@ -128,7 +129,7 @@ from trellis.harness.runs import ERROR_SAID
 from trellis.harness.runtime import STALLED, Runtime, _call, _current, interrupt_id
 from trellis.harness.schedules import Fired
 from trellis.harness.telemetry import RunTrace, agent_span, concluded, decided, metrics, output
-from trellis.harness.tools import bridge, query, results, stored
+from trellis.harness.tools import bridge, past_runs, query, results, stored
 from trellis.harness.tools.base import SOURCES
 from trellis.harness.tools.convert import text_of
 from trellis.harness.tools.results import merged as merged_state
@@ -1189,8 +1190,11 @@ async def _worked(
     runtime.native = await agent.native_tools(runtime)
     if stored.looks(runtime):
         # the memory context, and — read meanwhile — the files kept for the run's user
-        pushed, files = await asyncio.gather(agent.push(runtime), stored.note(runtime))
+        pushed, files, fired = await asyncio.gather(
+            agent.push(runtime), stored.note(runtime), own_runs.note(runtime)
+        )
         stored.told(runtime, files)
+        past_runs.told(runtime, fired)
         # a CLI's own tools (a read that asks nobody) find them in its folder from the start
         await query.files_on_disk(runtime)
     else:
@@ -1942,6 +1946,7 @@ async def _ended(agent: Agent, runtime: Runtime, status: RunStatus, **fields: An
         tools=runtime.kept_from,
         fetched=runtime.kept_at,
         ending=(stopped, budget.spent(runtime)),
+        facts=past_runs.about(runtime, sandbox.skills_read(runtime)),
     )
     await _recorded(
         agent,
@@ -1970,6 +1975,7 @@ async def _history_kept(
     fetched: Mapping[str, datetime] | None = None,
     refused: bool = False,
     ending: tuple[Mapping[str, Any], Mapping[str, float]] | None = None,
+    facts: Mapping[str, Any] | None = None,
 ) -> dict[str, Any]:
     """What an ending sends to keep the run's checkpoint past its end: for an agent whose
     ended runs are rewound (``h.wrap(rewindable=)``), the journal as it ends, saved; for a
@@ -1982,10 +1988,10 @@ async def _history_kept(
     any other agent, in a journal of them alone — which its next turn reads on any server
     (:func:`_handed_on`). A sub-agent's run has no history of its own; nothing for any
     other. Every top-level run keeps what it did, as ``ending`` says it stopped and what it
-    spent (``trail.py``): an artifact its kept checkpoint names (:attr:`Journal.trail`), the
-    kept journal of a rewindable agent redacted as that record is — not a child run at work
-    apart from its parent (``identity.parent_run``: a background task's, whose ``parent`` is
-    not in this process), whose parent keeps its own."""
+    spent, with ``facts`` (``past_runs.about``) (``trail.py``): an artifact its kept checkpoint
+    names (:attr:`Journal.trail`), the kept journal of a rewindable agent redacted as that
+    record is — not a child run at work apart from its parent (``identity.parent_run``: a
+    background task's, whose ``parent`` is not in this process), whose parent keeps its own."""
     if parent is not None or journal is None:
         return {}
     if identity.conversation != identity.run_id:
@@ -2002,6 +2008,8 @@ async def _history_kept(
             spent=ending[1],
             worker_id=worker_id,
             tenant=identity.tenant,
+            facts={"conversation": identity.conversation, **(facts or {})},
+            budget=agent.harness.settings.history_chars,
         )
     if agent.rewindable:
         kept = _redacted(journal)
@@ -2281,6 +2289,9 @@ async def _settle_cancelled(
             tools=tools,
             fetched=fetched,
             ending=(stopped, spent),
+            facts=(
+                None if runtime is None else past_runs.about(runtime, sandbox.skills_read(runtime))
+            ),
         )
         await runs.finish(
             identity.run_id,

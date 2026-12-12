@@ -689,3 +689,45 @@ async def test_another_users_fire_or_a_run_of_no_user_is_not_this_users_history(
         given = chat.sent()
     assert "Not ada" not in given and "userless" not in given, given
     assert str(theirs.output).splitlines()[0] not in given, given
+
+
+# ------------------------------------------------------------------ the previous fire, kept
+@pytest.mark.parametrize("name", PARAMS)
+async def test_the_second_fire_is_told_of_the_first_and_reads_all_it_produced(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, name: str
+) -> None:
+    """A fire starts told of its schedule's previous fire (``own_runs.PREVIOUS``: its run and
+    its address), on every arm offered read_file (a graph built by hand binds none: told
+    nothing); the first fire is told of none. What that fire produced is read at its
+    addresses — its manifest, its fetched figures whole — and compared in one query with this
+    fire's own (``tools.past_runs``), with no file saved by the skill."""
+    monkeypatch.chdir(tmp_path)
+    seen: list[Any] = []
+    plan: list[Call] = [("schedule_task", WEEKLY)]
+    async with Harness(config=settings(tmp_path)) as h:
+        target, agent = await weekly(h, name, tmp_path, seen, plan)
+        sid = await scheduled(h, agent)
+        replan(target, seen, plan, [("fetch_figures", {})])
+        first = await fire(h, agent, sid)
+        assert first.status is RunStatus.SUCCESS, first.error
+        before = _read(seen[0])
+        DATA["now"] = WEEK2
+        at = f"/runs/{first.run_id}"
+        sql = (
+            "SELECT (SELECT sum(total) FROM fetch_figures_2) - (SELECT sum(total) FROM result) "
+            "AS change, (SELECT sum(total) FROM result) AS last_week"
+        )
+        later: list[Call] = [("fetch_figures", {}), ("read_file", {"file_path": at})]
+        if name != "graph":  # a graph built by hand binds no reader of the harness's
+            later.append(("query_result", {"file_path": f"{at}/results/1", "sql": sql}))
+        replan(target, seen, plan, later)
+        second = await fire(h, agent, sid)
+        assert second.status is RunStatus.SUCCESS, second.error
+        told = _read(seen[0])
+    assert "Its previous fire" not in before  # the first fire: nothing earlier
+    if name == "graph":  # it binds no reader of the harness's: told of no address it cannot read
+        assert "Its previous fire" not in told[len(before) :]
+        return
+    assert f'"/runs/{first.run_id}' in told.replace('\\"', '"'), told[-2000:]
+    assert "Its previous fire, run " + first.run_id in told, told[-2000:]
+    assert compared(WEEK2, WEEK1) in str(second.output), second.output

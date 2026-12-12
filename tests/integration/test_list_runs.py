@@ -187,7 +187,9 @@ async def asked_in(h: Harness, monkeypatch: pytest.MonkeyPatch, thread: str = NE
     """A stand-in run of ``AGENT`` for ``USER`` in ``thread`` that ``list_runs`` reads as the
     asking run, on ``h``'s store."""
     runtime = SimpleNamespace(
-        agent=SimpleNamespace(harness=h, id=AGENT, background_agents=[]),
+        agent=SimpleNamespace(
+            harness=h, id=AGENT, background_agents=[], adapter=SimpleNamespace(fixed_tools=False)
+        ),
         tenant=await tenant(h),
         user=USER,
         run_id="asking",
@@ -953,6 +955,7 @@ async def counted_call(
             harness=SimpleNamespace(runs=counted, agents={}),  # no run at work here
             id=AGENT,
             background_agents=HELPERS[:helpers],
+            adapter=SimpleNamespace(fixed_tools=False),
         ),
         tenant="t",
         user=USER,
