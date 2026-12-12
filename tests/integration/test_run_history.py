@@ -753,7 +753,8 @@ async def test_the_users_questions_are_recalled_past_the_replay_in_either_order(
         last = await agent.run("what did I ask before?", user="ada", thread="b")
         assert last.status is RunStatus.SUCCESS, last.error
         sent = (await given(h, seen, last.run_id))[before:]
-    if not isinstance(seen[0], Path):  # Claude Code resumes its own session of the chat
+    if not agent.adapter.sessions:  # a framework's own session of the chat (Claude Code's, an
+        # ACP agent's) holds its earlier turns: the harness replays none into it
         assert "question-b1-zq" not in sent.split('"order": ')[0]  # no longer replayed
     at = [m.start() for m in re.finditer(r'\{"(open": "[^"]*", ")?order": ', sent)]
     listed = [list(q) for q in dict.fromkeys(_asked(sent, n) for n in at)]
