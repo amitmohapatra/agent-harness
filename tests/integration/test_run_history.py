@@ -21,7 +21,7 @@ import pytest
 import respx
 
 from tests.integration.test_credentials import DOC as ORDERS
-from tests.integration.test_every_call_decided import ADAPTERS, EVERY_ARM, target_of
+from tests.integration.test_every_call_decided import EVERY_ARM, target_of
 from tests.integration.test_fired_runs_everywhere import _read
 from tests.integration.test_mcp_servers import SERVER
 from tests.integration.test_react_provider_tools import SEARCH, ProviderChat, searched
@@ -998,7 +998,7 @@ def test_a_steps_time_is_measured_where_it_can_be_and_unknown_only_where_it_cann
 #: every arm but the ``SandboxAgent``, whose shell's step the record names ``unknown`` today:
 #: its capabilities' tools are not among the framework's own the adapter lists
 #: (``adapters/openai_agents.py:444``, ``native``: agents' tools alone) — a fault, reported
-KINDS_ARMS: Final = (*ADAPTERS, "middleware")
+KINDS_ARMS: Final = EVERY_ARM
 
 
 @respx.mock

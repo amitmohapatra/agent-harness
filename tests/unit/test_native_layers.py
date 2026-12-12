@@ -251,3 +251,5 @@ async def test_the_frameworks_own_tools_the_harness_lists(
         assert {"Bash", "Read", "Write"} <= names and "CronCreate" not in names, sorted(names)
     if arm == "deepagents":
         assert {"execute", "task"} <= names
+    if arm == "openai-sandbox":  # its sandbox's shell, the SDK's own
+        assert "exec_command" in names, sorted(names)
