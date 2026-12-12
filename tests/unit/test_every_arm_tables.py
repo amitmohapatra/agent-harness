@@ -79,13 +79,6 @@ EXCLUDED: Final[dict[str, dict[str, str]]] = {
             "harness's sandbox tools: test_custom_sandbox_arms.py:313 is its own test"
         ),
     },
-    "tests.integration.test_run_history:KINDS_ARMS": {
-        "openai-sandbox": (
-            "FAULT (branch gap-fault-sandbox-native): its shell's step is 'unknown', the "
-            "adapter's native() lists agents' tools alone "
-            "(src/trellis/harness/adapters/openai_agents.py:444)"
-        ),
-    },
     "tests.integration.test_repeated_calls:BRIDGED": {
         "react": _STALL,
         "react-deep": _STALL,
@@ -143,3 +136,14 @@ def test_a_cross_arm_table_names_every_arm_or_says_why_not(where: str) -> None:
 
 def test_every_exclusion_is_of_a_table_checked() -> None:
     assert set(EXCLUDED) <= set(TABLES)
+
+
+def test_an_exclusion_that_names_no_file_and_line_fails_the_guard(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The guard's own rule, red: a reason for an arm left out that names no ``file:line`` is
+    refused, though the arm is indeed left out."""
+    where = "tests.integration.test_custom_sandbox_arms:BOXED_ARMS"
+    monkeypatch.setitem(EXCLUDED, where, {"openai-sandbox": "its own test, somewhere"})
+    with pytest.raises(AssertionError, match="its own test, somewhere"):
+        test_a_cross_arm_table_names_every_arm_or_says_why_not(where)
