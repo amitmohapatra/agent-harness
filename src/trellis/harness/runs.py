@@ -645,12 +645,7 @@ class LocalRuns:
         ``limit`` when given; ``user``, the runs that act for that user
         (``identity.run_user``); ``top_level``, none another run started; ``status``, one
         or several (the runs in any of them, in the same order)."""
-        if status is None or isinstance(status, RunStatus):
-            statuses = None if status is None else {status}
-        elif not status:
-            raise ValueError("status: name at least one status, or None for any")
-        else:
-            statuses = set(status)
+        statuses = _wanted(status)
         among = (
             self._runs.values()
             if parent_run_id is None
@@ -660,7 +655,7 @@ class LocalRuns:
             r
             for r in among
             if tenant in (None, r.tenant_id)
-            and (statuses is None or r.status in statuses)
+            and r.status in statuses
             and agent_id in (None, r.agent_id)
             and thread_id in (None, r.thread_id)
             and concurrency_key in (None, r.concurrency_key)
@@ -1112,6 +1107,18 @@ class LocalSchedules:
 
 #: The statuses of a run not yet ended: its schedule's next tick starts no other meanwhile.
 UNFINISHED: Final = frozenset({RunStatus.QUEUED, RunStatus.RUNNING, RunStatus.PAUSED})
+
+
+def _wanted(status: RunStatus | Collection[RunStatus] | None) -> set[RunStatus]:
+    """The statuses a listing keeps: one, several, or every one (``None``). An empty
+    collection is a caller's mistake, never a listing of every status."""
+    if status is None:
+        return set(RunStatus)
+    if isinstance(status, RunStatus):
+        return {status}
+    if not status:
+        raise ValueError("status: name at least one status, or None for any")
+    return set(status)
 
 
 def _conflict(message: str) -> ConflictError:

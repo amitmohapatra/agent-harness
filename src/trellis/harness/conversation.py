@@ -393,8 +393,7 @@ async def ended(runtime: Runtime) -> Ended:
         if together is None:
             asked, older = await _listed(runtime, thread, ASKED, budget)
         else:
-            found, older = together
-            asked = [turn for turn in found if turn.status in ASKED]
+            asked, older = _ending(together[0], ASKED), together[1]
         # the replay's budget is the asked turns' alone: a turn that failed or ran out of
         # time is never replayed, and is said when it is not older than the replay's oldest
         fits = len(_fitted([_text(turn) for turn in asked], budget)) if asked else 0
@@ -403,12 +402,21 @@ async def ended(runtime: Runtime) -> Ended:
         if together is None:
             unanswered, cut = await _listed(runtime, thread, ENDED - ASKED, budget, since)
         else:
-            failed = [turn for turn in together[0] if turn.status not in ASKED]
-            unanswered = [t for t in failed if since is None or t.created_at >= since]
-            cut = len(unanswered) < len(failed)
+            unanswered, cut = _not_older(_ending(together[0], ENDED - ASKED), since)
         turns = sorted([*replayed, *unanswered], key=lambda turn: turn.created_at)
         runtime.turns = Ended(tuple(turns), older or cut or fits < len(asked))
     return runtime.turns
+
+
+def _ending(turns: Sequence[Turn], endings: Set[RunStatus]) -> list[Turn]:
+    """Those of ``turns`` that ended one of ``endings``, in their order."""
+    return [turn for turn in turns if turn.status in endings]
+
+
+def _not_older(turns: Sequence[Turn], since: datetime | None) -> tuple[list[Turn], bool]:
+    """Those of ``turns`` not older than ``since`` (all, without it), and whether any is."""
+    kept = [turn for turn in turns if since is None or turn.created_at >= since]
+    return kept, len(kept) < len(turns)
 
 
 async def _together(runtime: Runtime, thread: str, budget: int) -> tuple[list[Turn], bool] | None:
@@ -441,7 +449,7 @@ async def _listed(
     found: list[Turn] = []
     older = False
     for status in sorted(endings):
-        listed, more = await _asked(runtime, thread, status, budget, since)
+        listed, more = await _asked(runtime, thread, {status}, budget, since)
         found += listed
         older |= more
     found.sort(key=lambda turn: turn.created_at)
@@ -537,7 +545,7 @@ class Turn:
 async def _asked(
     runtime: Runtime,
     thread: str,
-    endings: RunStatus | Set[RunStatus],
+    endings: Set[RunStatus],
     budget: int,
     since: datetime | None = None,
 ) -> tuple[list[Turn], bool]:
@@ -554,9 +562,8 @@ async def _asked(
     server that has read none of them (after a restart, another replica) waits for a few
     rounds of reads, not for one read per earlier turn in sequence."""
     agent, tenant = runtime.agent, runtime.tenant
-    statuses = {endings} if isinstance(endings, RunStatus) else set(endings)
     # what stops the listing: the asked turns' budget, where any are listed
-    stops = ASKED if statuses & ASKED else statuses
+    stops = ASKED if endings & ASKED else endings
     found: list[Turn] = []
     spent = {True: 0, False: 0}  # by whether the turn's ending stops the listing
     listed = 0
@@ -566,7 +573,7 @@ async def _asked(
     listing = agent.harness.runs.iterate(
         agent_id=runtime.agent_id,
         thread_id=thread,
-        status=next(iter(statuses)) if len(statuses) == 1 else tuple(sorted(statuses)),
+        status=_listed_as(endings),
         user=runtime.user,
         tenant=tenant,
         limit=EARLIER_PAGE,
@@ -589,6 +596,11 @@ async def _asked(
                 if spent[True] > budget:
                     return found, True
     return found, more or listed >= EARLIER_PAGE * EARLIER_PAGES
+
+
+def _listed_as(endings: Set[RunStatus]) -> RunStatus | tuple[RunStatus, ...]:
+    """``endings`` as a listing asks for them: one status as it always was, several in order."""
+    return next(iter(endings)) if len(endings) == 1 else tuple(sorted(endings))
 
 
 async def _batches(listing: AsyncIterator[RunSummary]) -> AsyncIterator[list[RunSummary]]:

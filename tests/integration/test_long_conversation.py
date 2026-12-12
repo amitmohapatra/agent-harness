@@ -351,14 +351,15 @@ async def test_an_agent_runs_older_than_several_statuses_gives_the_same_earlier_
     runs = OneStatusAtATime()
 
     async def answer(input: str, agent: Runtime) -> str:
-        if input == FAILING:
+        if input.startswith("fail"):
             raise RuntimeError("it failed")
         return f"re: {input}"
 
     async with Harness(config=Settings(), runs=runs) as h:
         agent = h.wrap(answer, id="fn-older")
         for n in range(12):
-            question = FAILING if n % 3 == 1 else f"q{n}"
+            # four failed turns, the older two long
+            question = (FAILING if n < 6 else f"fail {n}") if n % 3 == 1 else f"q{n}"
             await agent.run(question, user="ada", thread=THREAD)
         cancelled = await runs.start(
             RunStart(tenant_id="default", agent_id="fn-older", user_id="ada", thread_id=THREAD)
@@ -381,10 +382,12 @@ async def test_an_agent_runs_older_than_several_statuses_gives_the_same_earlier_
             )
 
         whole: list[Any] = []
-        # all of it; the newest few asked turns; all asked ones but only three of the four
-        # failed ones (theirs past the budget too: a listing of their own stops there)
+        # all of it; the newest few asked turns (and the failed ones not older); all asked
+        # ones but three of the four failed ones (theirs past the budget too: a listing of
+        # their own stops there)
         failed = conversation._tokens([Said(Speaker.USER, FAILING)])
-        for budget in (conversation.EARLIER_TOKENS, 4 * _cost("q10"), failed * 5 // 2):
+        whole_chat = conversation.EARLIER_TOKENS
+        for budget in (whole_chat, 4 * _cost("q10"), failed):
             monkeypatch.setattr(conversation, "EARLIER_TOKENS", budget)
             runs.old, runs.several_statuses = False, True
             runs.listed.clear()
@@ -397,9 +400,9 @@ async def test_an_agent_runs_older_than_several_statuses_gives_the_same_earlier_
             whole = whole or [turn.status for turn in together.turns]
             # the whole chat (its 13 turns, every kind), then part of it: older past them
             assert len(together.turns) == 13 if budget > 1000 else together.older
-            if budget > 4 * _cost("q10"):
-                said = [t.status for t in together.turns]
-                assert said.count(RunStatus.ERROR) == (4 if budget > 1000 else 3), said
+            said = [t.status for t in together.turns].count(RunStatus.ERROR)
+            # every failed turn; those not older than the replay's oldest; three of four
+            assert said in {whole_chat: {4}, failed: {3}}.get(budget, {1, 2, 3}), said
             # refused once, then an ending at a time
             assert set(runs.listed[0]) == conversation.ENDED
             assert all(isinstance(s, RunStatus) for s in runs.listed[1:]), runs.listed
