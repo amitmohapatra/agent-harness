@@ -1008,7 +1008,8 @@ async def test_each_steps_kind_is_on_the_record_of_every_arm(
     adapter: str, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """A run calls an MCP server's tool, an OpenAPI operation, its framework's own tool and a
-    sub-agent; a later read of its steps says each one's kind — on every arm."""
+    sub-agent; a later read of its steps says each one's kind, and its own tool's and its
+    sub-agent's results are read back at their addresses — on every arm."""
     from tests.integration.test_every_call_decided import MCP_NOTE, OWN, ledger
     from tests.integration.test_list_runs import AGENT, USER, asked_in
     from tests.integration.test_subagents import finder
@@ -1030,12 +1031,15 @@ async def test_each_steps_kind_is_on_the_record_of_every_arm(
         monkeypatch.setattr(past_runs, "current", own_runs.current)
         steps = await past_runs.read(f"/runs/{done.run_id}/steps")
         found = await past_runs.read(f"/runs/{done.run_id}/results/4")
+        own_result = await past_runs.read(f"/runs/{done.run_id}/results/3")
     own = OWN[adapter][0]
     assert f"1. {MCP_NOTE} [mcp (server ledger, tool note)] ok" in steps, steps
     assert "2. get_order [openapi (operation get_order)] ok" in steps, steps
     assert f"3. {own} [framework's own] ok" in steps, steps
     assert "4. helper [sub-agent] ok" in steps, steps
     assert "the helper found: north" in found, found  # the sub-agent's result, read back
+    said = {"seal": "sealed a", "Write": "Write ran"}.get(own, "stamped a")
+    assert said in own_result, own_result  # the framework's own tool's result, read back
 
 
 @pytest.mark.parametrize("adapter", EVERY_ARM)
@@ -1110,3 +1114,32 @@ async def test_a_runs_record_says_its_approvals_and_the_tools_it_did_not_call_on
     [offered] = [line for line in said.splitlines() if "Tools it was offered" in line]
     unused = offered.split("Not called: ")[1]
     assert "peek" in unused and "wire" not in unused, offered
+
+
+@pytest.mark.parametrize("adapter", EVERY_ARM)
+async def test_list_runs_narrows_by_skill_on_every_arm(
+    adapter: str, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A run of the user's loaded the skill alpha (``load_skill``, as the harness saw it);
+    later, in another chat, the arm's model lists their runs that used alpha, then beta: the
+    first answer names that run, the second none — on every arm."""
+    from tests.integration.test_list_runs import AGENT, USER, asked_in
+
+    store = LocalRuns()  # the runs both servers read: the first's run kept for the second
+    async with Harness(config=settings(tmp_path), runs=store) as h:
+        loads: list[Call] = [("load_skill", {"name": "alpha"})]
+        made, given = await ARMS["langgraph"](h, [], tmp_path, loads, skills=two_skills(tmp_path))
+        reader = h.wrap(made, id=AGENT, without={"memory"})
+        first = await arm(reader, given).run("alpha, please", user=USER, thread="a")
+        assert first.status is RunStatus.SUCCESS, first.error
+    plan: list[Call] = [("list_runs", {"skill": "alpha"}), ("list_runs", {"skill": "beta"})]
+    async with Harness(config=settings(tmp_path), runs=store) as h:
+        target = await target_of(h, adapter, tmp_path, plan, [])
+        wrapped = h.wrap(target, id=AGENT, framework_options=options_of(target))
+        done = await arm(wrapped, []).run("my runs?", user=USER, thread="b", run_timeout=30)
+        assert done.status is RunStatus.SUCCESS, done.error
+        await asked_in(h, monkeypatch)
+        monkeypatch.setattr(past_runs, "current", own_runs.current)
+        alpha, beta = [await past_runs.read(f"/runs/{done.run_id}/results/{n}") for n in (1, 2)]
+    assert f'"id": "{first.run_id}"' in alpha, alpha
+    assert own_runs.NO_RUNS in beta and first.run_id not in beta, beta

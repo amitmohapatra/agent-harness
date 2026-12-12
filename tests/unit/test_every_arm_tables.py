@@ -6,6 +6,7 @@ open gap (``GAP:``) — each one listed, the only places the nine are not tested
 from __future__ import annotations
 
 import importlib
+import re
 from typing import Any, Final
 
 import pytest
@@ -55,9 +56,11 @@ _MCP_ARGS = (
     "its calls reach the harness over MCP, whose arguments are an object the SDK parsed "
     "(src/trellis/harness/tools/convert/mcp.py:63): no raw text to be malformed"
 )
-_SKILL_GAP = (
-    "GAP: list_runs(skill=) per arm not closed: on this arm the planned skill load is not seen "
-    "as a read (load_skill not found / no USED_BEFORE note) — not investigated"
+_SKILL_BOTH = (
+    "this test joins two cases, each on every arm in its own test: list_runs(skill=) "
+    "(tests/integration/test_run_history.py:1120) and runs' results compared in one query "
+    "(tests/integration/test_run_history.py:500, all nine); this table's fixture has its "
+    "planned model load the skills with load_skill, which this arm's model is not offered"
 )
 #: Each table's arms that are not in it, and why.
 EXCLUDED: Final[dict[str, dict[str, str]]] = {
@@ -92,7 +95,7 @@ EXCLUDED: Final[dict[str, dict[str, str]]] = {
     ),
     "tests.integration.test_run_history:SKILL_ARMS": dict.fromkeys(
         ("react", "react-deep", "middleware", "openai", "openai-sandbox", "claude", "kimi"),
-        _SKILL_GAP,
+        _SKILL_BOTH,
     ),
 }
 
@@ -123,7 +126,7 @@ def test_a_cross_arm_table_names_every_arm_or_says_why_not(where: str) -> None:
         f"{where}: lacks {sorted(missing - set(excluded))} with no reason in EXCLUDED; "
         f"excludes {sorted(set(excluded) - missing)} that it has"
     )
-    assert all(reason.strip() for reason in excluded.values())
+    assert all(re.search(r"\S+\.py:\d+", reason) for reason in excluded.values()), excluded
 
 
 def test_every_exclusion_is_of_a_table_checked() -> None:
