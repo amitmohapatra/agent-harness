@@ -30,6 +30,7 @@ from langchain_core.messages import HumanMessage, ToolMessage
 from langchain_core.tools import tool as lc_tool
 from langgraph.checkpoint.memory import InMemorySaver
 
+from tests.integration.test_every_call_decided import ADAPTERS, target_of
 from tests.support import resume_worker
 from tests.support.arm import Watching, arm, declaring, native_tools
 from tests.support.chat_model import ScriptedChatModel, own_words
@@ -861,3 +862,50 @@ async def worker_process(store: Path, ledger: Path, calls: Path, *, die: bool = 
         env=env,
     )
     return await asyncio.wait_for(process.wait(), timeout=90)
+
+
+#: every arm, as the decision point's tests build it (Kimi Code: its scripted stand-in)
+EVERY_ARM = (
+    *ADAPTERS,
+    "middleware",
+    pytest.param("openai-sandbox", marks=pytest.mark.host_execution),
+)
+
+
+@pytest.mark.parametrize("adapter", EVERY_ARM)
+async def test_a_worker_killed_mid_tool_repeats_no_finished_call_on_every_arm(
+    workers: tuple[Harness, Harness], adapter: str, tmp_path: Path
+) -> None:
+    """The run's first call (a write) ends, then the worker dies inside its second: another
+    worker continues the run, and the write that ended is not made again — on every arm."""
+    from tests.support.adapters import options_of
+
+    plan = [("ship", {"order": "o1"}), ("boom", {})]
+    first, second = workers
+    agents = []
+    for n, h in enumerate(workers):
+        folder = tmp_path / f"worker{n}"
+        folder.mkdir()
+        target = await target_of(h, adapter, folder, plan, [ship, boom])
+        wrapped = h.wrap(target, id="restart", framework_options=options_of(target))
+        agents.append(arm(wrapped, [ship, boom]))
+    dying, taking_over = agents
+    store = first.runs
+    assert isinstance(store, LocalRuns)
+    handle = await dying.start("ship o1, then check", user="u", thread="t")
+    worker = first.worker([dying])
+    claimed = await store.claim(worker.worker_id, [dying.id])
+    assert claimed is not None
+    with pytest.raises(BaseException) as died:
+        await dying.execute(
+            Job(record=claimed.run, worker_id=worker.worker_id, lease_seconds=60, store=store)
+        )
+    assert crashed(died.value), died.value
+    assert done == ["ship o1"]
+    held, _ = store._leases[handle.id]
+    store._leases[handle.id] = (held, datetime.now(UTC) - timedelta(seconds=1))
+    assert await second.worker([taking_over]).run_once()
+    result = await handle.result(wait=10)
+    assert result.status is RunStatus.SUCCESS, result.error
+    assert (await handle.status()).attempt == 2
+    assert done == ["ship o1"]  # shipped once, before the crash
