@@ -31,7 +31,8 @@ from tests.integration.test_shared_sandbox import (  # its fixtures
     helper,  # noqa: F401
     root,  # noqa: F401
 )
-from tests.integration.test_store_life_arms import ARMS, _options
+from tests.integration.test_store_life_arms import ARMS
+from tests.support.adapters import options_of
 from tests.support.arm import arm
 from tests.support.chat_model import ScriptedChatModel
 from tests.support.isolation import as_root
@@ -235,7 +236,9 @@ async def _turn(
 ) -> Any:
     boxes = sandbox(provider)
     target, tools = await ARMS[name](h, [make_files, boxes.tools()], tmp, plan)
-    agent = arm(h.wrap(target, id=f"files-{name}-{turn}", framework_options=_options(name)), tools)
+    agent = arm(
+        h.wrap(target, id=f"files-{name}-{turn}", framework_options=options_of(target)), tools
+    )
     return await agent.run(f"turn {turn}", user=user, thread="t1")
 
 
