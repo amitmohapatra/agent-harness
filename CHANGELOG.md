@@ -5,6 +5,15 @@ tested with are in [docs/versioning.md](docs/versioning.md).
 
 ## 0.7.0 — any provider: one route strategy, an auth strategy, a model's profile (unreleased)
 
+### Fixed: Kimi's own question is decided once in a run with a tool hook
+
+Since a run with a `before_tool` or `after_tool` hook has Kimi ask about every built-in
+(`acp.asked_for`), its `AskUserQuestion` was asked about too: a permission request decided by
+the hooks before the question itself was. The hooks saw the question twice, and a question
+made again after the resume in other words was rejected unasked ('Tool "AskUserQuestion" was
+not run because the user rejected the approval request'). Its question tool is no longer
+among the tools Kimi asks about: it is decided once, as it asks (`create_elicitation`).
+
 ### Fixed: a chat's turn a server ended is not read back by its next turn there
 
 A server read every earlier turn of a chat from the run store once, its own included: the

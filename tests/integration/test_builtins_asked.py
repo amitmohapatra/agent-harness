@@ -4,7 +4,8 @@ and governance's. Kimi Code asks only about a call its configuration has an ``as
 the harness writes one per run (``acp.asked_for``) — for the built-ins the harness's own policy
 decides (:data:`acp.KIMI_ASKED`: the network, its file searches, commands, skills), those the
 tenant's tool catalog has a rule for, and every built-in when the run has a ``before_tool`` or
-``after_tool`` hook — so a hook sees each call. Fake CLIs; no model is called."""
+``after_tool`` hook — so a hook sees each call; never its question tool, decided as it asks.
+Fake CLIs; no model is called."""
 
 from __future__ import annotations
 
@@ -65,7 +66,10 @@ async def test_a_hook_sees_a_kimi_built_in_its_configuration_would_not_ask_about
         done = await agent.run("read a.txt", user="u")
     assert done.status is RunStatus.SUCCESS, done.error
     assert UNASKED in seen.tools, seen.tools
-    assert set(acp.KIMI_BUILTINS) <= set(kimis_asks()), kimis_asks()
+    asks = set(kimis_asks())
+    assert set(acp.KIMI_BUILTINS) - acp.KIMI.questions <= asks, asks
+    # its question: decided once, as it is asked (not asked about first as well)
+    assert not acp.KIMI.questions & asks, asks
 
 
 async def test_without_a_hook_kimi_asks_about_its_policys_built_ins_and_the_catalogs(

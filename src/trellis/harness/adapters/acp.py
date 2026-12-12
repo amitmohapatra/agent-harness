@@ -861,8 +861,9 @@ async def asked_for(runtime: Runtime, profile: Profile) -> list[str]:
     harness decides each call (``bridge.permitted``), decided as the configuration is written:
     the harness's own policy's (:data:`KIMI_ASKED`: the network, the file searches it checks,
     commands, skills), those the tenant's tool catalog has a rule for (read now), and — the run
-    has a ``before_tool`` or ``after_tool`` hook — every one, so the hook sees each call."""
-    names = sorted(profile.builtins)
+    has a ``before_tool`` or ``after_tool`` hook — every one, so the hook sees each call. Never
+    its question tool: its question is decided once, as it is asked (``create_elicitation``)."""
+    names = sorted(set(profile.builtins) - profile.questions)
     hooks = runtime.agent.hooks.hooks
     if any(_tool_hooked(h) for h in hooks):
         return [*KIMI_ASKED, *(n for n in names if n not in KIMI_ASKED)]
