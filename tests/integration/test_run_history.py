@@ -1069,3 +1069,42 @@ async def test_list_runs_narrows_by_chat_and_day_and_pages_on_every_arm(
     assert f'"id": "{first.run_id}"' in by_day, by_day
     assert own_runs.NO_RUNS in before and first.run_id not in before, before
     assert first.run_id not in paged, paged
+
+
+@tool(side_effects="irreversible")
+def wire(to: str) -> str:
+    """Wire money (asks a person first)."""
+    return f"wired {to}"
+
+
+@tool(side_effects="read")
+def peek(topic: str) -> str:
+    """Look a topic up."""
+    return f"{topic}: fine"
+
+
+@pytest.mark.parametrize("adapter", EVERY_ARM)
+async def test_a_runs_record_says_its_approvals_and_the_tools_it_did_not_call_on_every_arm(
+    adapter: str, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A run whose call a person approved, offered a tool it never called: its record, read at
+    its address, says the decision and who made it, and names the tool offered and not called — on every
+    arm."""
+    from tests.integration.test_list_runs import AGENT, USER, asked_in
+
+    async with Harness(config=settings(tmp_path)) as h:
+        target = await target_of(h, adapter, tmp_path, [("wire", {"to": "ada"})], [wire, peek])
+        wrapped = h.wrap(target, id=AGENT, framework_options=options_of(target))
+        agent = arm(wrapped, [wire, peek])
+        paused = await agent.run("wire ada", user=USER, thread="a", run_timeout=30)
+        assert paused.interrupt is not None, paused
+        done = await agent.resume(paused.interrupt.interrupt_id, "approve", reviewer="cfo")
+        assert done.status is RunStatus.SUCCESS, done.error
+        await asked_in(h, monkeypatch)
+        monkeypatch.setattr(past_runs, "current", own_runs.current)
+        said = await past_runs.read(f"/runs/{done.run_id}")
+    [approvals] = [line for line in said.splitlines() if "Decisions on its calls" in line]
+    assert '"decision": "APPROVE", "reviewer": "cfo"' in approvals, approvals
+    [offered] = [line for line in said.splitlines() if "Tools it was offered" in line]
+    unused = offered.split("Not called: ")[1]
+    assert "peek" in unused and "wire" not in unused, offered
