@@ -1042,6 +1042,49 @@ async def test_each_steps_kind_is_on_the_record_of_every_arm(
     assert said in own_result, own_result  # the framework's own tool's result, read back
 
 
+@pytest.mark.parametrize("given", ["slotted", "own"])
+async def test_a_sandbox_agents_skill_load_is_on_the_record_as_its_frameworks_own(
+    given: str, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A ``SandboxAgent`` given skills — put by the harness in the SDK's ``Skills`` capability
+    on its copy of the agent (``slotted``: carried as ``skills.function_tools``), or given that
+    capability itself (``own``: ``skills.openai``) — loads one: the step is the framework's own
+    on the record, offered so, the skill among those it used, and its result read back."""
+    from agents.sandbox import SandboxAgent
+    from agents.sandbox.capabilities import Shell
+
+    from tests.integration.test_list_runs import AGENT, USER, asked_in
+    from tests.integration.test_skills_given_once import source
+    from tests.support.planned import PlannedModel
+
+    monkeypatch.chdir(tmp_path)
+    model = PlannedModel([("load_skill", {"skill_name": "sql-review"})])
+    capabilities: list[Any] = [Shell()]
+    tools: list[Any] = []
+    if given == "own":
+        capabilities.append(sk.openai(source()))
+    else:
+        tools = sk.function_tools(source())
+    target = SandboxAgent(
+        name="box", instructions="Work.", model=model, capabilities=capabilities, tools=tools
+    )
+    async with Harness(config=settings(tmp_path)) as h:
+        wrapped = h.wrap(target, id=AGENT, framework_options=options_of(target))
+        done = await wrapped.run("review", user=USER, thread="a")
+        assert done.status is RunStatus.SUCCESS, done.error
+        await asked_in(h, monkeypatch)
+        monkeypatch.setattr(past_runs, "current", own_runs.current)
+        steps = await past_runs.read(f"/runs/{done.run_id}/steps")
+        record = await past_runs.read(f"/runs/{done.run_id}")
+        loaded = await past_runs.read(f"/runs/{done.run_id}/results/1")
+    assert "1. load_skill [framework's own] ok" in steps, steps
+    [offered] = [n for n in record.splitlines() if "Tools it was offered:" in n]
+    assert "load_skill [framework's own]" in offered and "exec_command [framework's own]" in offered
+    [used] = [n for n in record.splitlines() if "Skills it used" in n]
+    assert "sql-review" in used, record  # the skill it loaded, as the harness saw it read
+    assert '"status": "loaded"' in loaded and "sql-review" in loaded, loaded
+
+
 @pytest.mark.parametrize("adapter", EVERY_ARM)
 async def test_list_runs_narrows_by_chat_and_day_and_pages_on_every_arm(
     adapter: str, tmp_path: Path, monkeypatch: pytest.MonkeyPatch

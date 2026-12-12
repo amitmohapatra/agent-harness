@@ -22,6 +22,8 @@ from agents.sandbox.types import User
 from pydantic import ConfigDict, Field
 
 from trellis.contracts import ToolError
+from trellis.harness.runtime import current
+from trellis.harness.sandbox import read_skill
 from trellis.harness.sandbox.base import runnable
 from trellis.harness.skills import SkillSet
 
@@ -78,6 +80,7 @@ class TrellisSkillSource(LazySkillSource):
         scripts = [home / path for path, data in files.items() if runnable(data)]
         if scripts:  # its scripts run by their path, as in the skill's own folder
             await session.exec("chmod", "+x", *scripts, shell=False, user=user)
+        read_skill(current(), skill_name)  # one the run used, as the harness's load_skill notes
         return {"status": "loaded", **loaded}
 
 
