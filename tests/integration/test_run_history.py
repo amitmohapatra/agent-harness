@@ -52,6 +52,7 @@ from trellis.harness.journal import OBSERVED, RAN, UNTIMED
 from trellis.harness.runs import LocalRuns
 from trellis.harness.sandbox import DockerSandbox, SharedDockerSandbox, docker_answers
 from trellis.harness.tools import past_runs
+from trellis.harness.tools.convert import MCP_PREFIX
 
 #: A result past the large-result threshold (``tools.results.MAX_CHARS``): its every line.
 BIG_LINES: Final = 3_000
@@ -499,31 +500,30 @@ async def test_two_schedules_last_fires_and_another_chats_result_are_compared(
 ) -> None:
     """Two schedules fire into their chats, and a run of another chat fetches figures by hand:
     ``list_runs(schedule=)`` finds each schedule's last fire, each fire is read, and one query
-    compares a fire's result with the hand-run one."""
+    compares a fire's result with the hand-run one. A fire runs in its schedule's chat
+    (``replan`` by chat: Kimi Code resumes its own session of it)."""
     monkeypatch.chdir(tmp_path)
     seen: list[Any] = []
-    plan: list[Call] = []
+    plans: dict[str, list[Call]] = {"weekly": [], "daily": []}
     async with Harness(config=settings(tmp_path)) as h:
-        target, agent = await agent_of(h, name, tmp_path, seen, plan)
+        target, agent = await agent_of(h, name, tmp_path, seen, plans["weekly"])
         sids = []
-        for chat in ("weekly", "daily"):
+        for chat, made in plans.items():
             task = {"task": f"the {chat} figures", "when": "0 8 * * 1"}
-            replan(
-                target, seen, plan, [("list_schedules", {}), ("schedule_task", task)], chat=False
-            )
+            replan(target, seen, made, [("list_schedules", {}), ("schedule_task", task)])
             await agent.run("schedule it", user="ada", thread=chat)
             listed = (await h.runs.schedules.list(on_behalf_of="ada")).items
             [sid] = [s.schedule_id for s in listed if s.schedule_id not in sids]
             sids.append(sid)
         fires = []
-        for sid, figures in zip(sids, (WEEK1, WEEK2), strict=True):
+        for sid, made, figures in zip(sids, plans.values(), (WEEK1, WEEK2), strict=True):
             DATA["now"] = figures
-            replan(target, seen, plan, [("fetch_figures", {})], chat=False)
+            replan(target, seen, made, [("fetch_figures", {})])
             fired = await fire(h, agent, sid)
             assert fired.status is RunStatus.SUCCESS, fired.error
             fires.append(fired.run_id)
         DATA["now"] = WEEK2
-        replan(target, seen, plan, [("fetch_figures", {})], chat=False)
+        replan(target, seen, [], [("fetch_figures", {})], chat=False)
         by_hand = await agent.run("the figures now", user="ada", thread="adhoc")
         later: list[Call] = [("list_runs", {"schedule": s}) for s in sids]
         if name != "graph":
@@ -531,7 +531,7 @@ async def test_two_schedules_last_fires_and_another_chats_result_are_compared(
                    "results": [f"/runs/{by_hand.run_id}/results/1"]}  # fmt: skip
             later += [("read_file", {"file_path": f"/runs/{f}"}) for f in fires]
             later.append(("query_result", ask))
-        replan(target, seen, plan, later, chat=False)
+        replan(target, seen, [], later, chat=False)
         asked = await agent.run("compare the schedules", user="ada", thread="c")
         assert asked.status is RunStatus.SUCCESS, asked.error
         sent = await given(h, seen, asked.run_id)
@@ -944,14 +944,17 @@ DOMAINS: Final = {
 
 def _described(model: Any) -> dict[str, str]:
     """The tools the model's latest request offered, each with its description: a CLI's
-    record, a LangChain or OpenAI Agents double's binding, a gateway's request body."""
+    record, a LangChain or OpenAI Agents double's binding, a gateway's or Kimi Code's request
+    body — a harness tool by its own name, not the one the harness's MCP server gives it
+    (``MCP_PREFIX``: Kimi's request names it ``mcp__trellis__<tool>``)."""
     if isinstance(model, Path):
         return dict(json.loads(model.read_text())["described"])
     if getattr(model, "described", None):
         return dict(model.described[-1])
     offered = [t["function"] for t in model.requests[-1]["tools"]]
-    assert len({t["name"] for t in offered}) == len(offered)  # no name offered twice
-    return {t["name"]: t.get("description") or "" for t in offered}
+    names = [t["name"].removeprefix(MCP_PREFIX) for t in offered]
+    assert len(set(names)) == len(offered)  # no name offered twice
+    return {n: t.get("description") or "" for n, t in zip(names, offered, strict=True)}
 
 
 @pytest.mark.parametrize("name", PARAMS)
