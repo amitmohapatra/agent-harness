@@ -45,6 +45,7 @@ from trellis.harness.frontend import Frontend
 from trellis.harness.harness import LOCAL_TENANT
 from trellis.harness.result import Result
 from trellis.harness.runs import LocalRuns
+from trellis.harness.sandbox import default_files
 from trellis.harness.tools.base import max_age
 
 USER: Final = "ada"
@@ -859,9 +860,9 @@ async def publisher(input: str, agent: Runtime) -> str:
     return f"DONE: {said}"
 
 
-def publishing(harness: Harness, model: Model) -> Agent:
+def publishing(harness: Harness, model: Model, backend: Any = None) -> Agent:
     wrapped = arm(harness.wrap(publisher, id="publisher"), [publish])
-    return harness.wrap(ReAct("You help.", model, subagents=[wrapped]), id="chat")
+    return harness.wrap(ReAct("You help.", model, subagents=[wrapped], backend=backend), id="chat")
 
 
 PUBLISH: Final = ("start_async_task", {"description": "tides", "subagent_type": "publisher"})
@@ -886,16 +887,17 @@ async def asked_in_the_chat(harness: Harness) -> Any:
     return record
 
 
+@pytest.mark.parametrize("variant", ["react", "react-deep"])
 async def test_an_approval_inside_the_task_is_asked_through_the_chat(
-    harness: Harness,
+    harness: Harness, variant: str
 ) -> None:
     """The task's call that asks a person pauses its run (``waiting``); the chat asks it — in a
     turn of its own when idle, else in the turn at work that reads it first — as a sub-agent's
     question is asked through its parent, the interrupt naming the task; and the answer resumes
-    the task, whose result then comes back to the chat."""
+    the task, whose result then comes back to the chat — ``ReAct`` on Deep Agents' files too."""
     # how many model turns tell the two outcomes depends on when the task ends: enough of them
     model = Model(turns=[PUBLISH, "Started.", *["Noted."] * 6])
-    agent = publishing(harness, model)
+    agent = publishing(harness, model, default_files() if variant == "react-deep" else None)
     first = await chatted(agent, "publish the tides report")
     task = await task_run(harness, first.run_id)
     asking = await asked_in_the_chat(harness)
