@@ -42,6 +42,7 @@ TABLES: Final[dict[str, dict[str, str]]] = {
     "tests.integration.test_tool_arguments:ADAPTERS": {},
     "tests.integration.test_skills_beside_questions:BUILDS": {},
     "tests.integration.test_run_history:SKILL_ARMS": {},
+    "tests.integration.test_react_many_tools:FITTED": {},
 }
 _STALL = (
     "its loop is stopped first by StallGuard (src/trellis/harness/middleware.py:3134), which "
@@ -61,6 +62,11 @@ _SKILL_BOTH = (
     "(tests/integration/test_run_history.py:1120) and runs' results compared in one query "
     "(tests/integration/test_run_history.py:500, all nine); this table's fixture has its "
     "planned model load the skills with load_skill, which this arm's model is not offered"
+)
+_UNFITTED = (
+    "the window is fitted by the harness's AgentMiddleware FitWindow "
+    "(src/trellis/harness/middleware.py:3802) in the model calls it makes; this arm's "
+    "framework makes its own model calls with the tools it was given"
 )
 #: Each table's arms that are not in it, and why.
 EXCLUDED: Final[dict[str, dict[str, str]]] = {
@@ -92,6 +98,9 @@ EXCLUDED: Final[dict[str, dict[str, str]]] = {
     },
     "tests.integration.test_skills_beside_questions:BUILDS": dict.fromkeys(
         ("graph", "deepagents", "openai", "openai-sandbox", "claude", "kimi"), _LISTING
+    ),
+    "tests.integration.test_react_many_tools:FITTED": dict.fromkeys(
+        ("graph", "deepagents", "openai", "openai-sandbox", "claude", "kimi"), _UNFITTED
     ),
     "tests.integration.test_run_history:SKILL_ARMS": dict.fromkeys(
         ("react", "react-deep", "middleware", "openai", "openai-sandbox", "claude", "kimi"),

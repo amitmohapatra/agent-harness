@@ -12,7 +12,9 @@ import re
 from typing import Any, Final
 
 import httpx
+import pytest
 import respx
+from deepagents.backends import StateBackend
 
 from tests.support.arm import arm
 from tests.support.models import Script, ScriptedChat
@@ -199,9 +201,32 @@ def offered_in(body: dict[str, Any]) -> set[str]:
     return {t["function"]["name"] for t in body.get("tools", [])}
 
 
+def shop(kind: str, server: Finding) -> Any:
+    """The shop's agent on ``kind``: ``ReAct``, ``ReAct`` on Deep Agents' files, or
+    ``create_agent`` given ``trellis.middleware()`` — each one's tools fitted per model call."""
+    model = ScriptedChat(script=server)
+    if kind == "middleware":
+        from langchain.agents import create_agent
+
+        from trellis import middleware
+        from trellis.harness.middleware import RunCheckpointer
+
+        return create_agent(model, middleware=middleware(context_window=WINDOW),
+                            checkpointer=RunCheckpointer())  # fmt: skip
+    backend = StateBackend() if kind == "react-deep" else None
+    return ReAct("You answer questions about the shop.", model, context_window=WINDOW,
+                 backend=backend)  # fmt: skip
+
+
+#: the arms whose model calls the harness's middleware makes, where a window is fitted
+#: (``FitWindow``, ``src/trellis/harness/middleware.py:3802``, an ``AgentMiddleware``)
+FITTED: Final = ("react", "react-deep", "middleware")
+
+
 @respx.mock
+@pytest.mark.parametrize("kind", FITTED)
 async def test_with_memory_off_a_held_operation_is_found_and_offered_from_the_next_call(
-    harness: Harness,
+    harness: Harness, kind: str
 ) -> None:
     """Memory off, the operations a question needs share no word with it: the window holds them
     back, and nothing found them — the line said "not offered at this window size". Where the
@@ -214,9 +239,8 @@ async def test_with_memory_off_a_held_operation_is_found_and_offered_from_the_ne
         return_value=httpx.Response(200, json={"units": 4})
     )
     server = Finding()
-    target = ReAct("You answer questions about the shop.", ScriptedChat(script=server),
-                   context_window=WINDOW)  # fmt: skip
-    agent = arm(harness.wrap(target, id="finding-operations"), [openapi(with_inventory())])
+    agent = arm(harness.wrap(shop(kind, server), id="finding-operations"),
+                [openapi(with_inventory())])  # fmt: skip
     done = await agent.run("How many blue lamps do we still have?", user="u")
     assert done.status is RunStatus.SUCCESS, done.error
     assert done.answer == "We have 4 blue lamps."
