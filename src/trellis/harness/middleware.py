@@ -2186,9 +2186,10 @@ def _said_now(
     runtime: Runtime, tools: Sequence[BaseTool | dict[str, Any]]
 ) -> dict[str, BaseTool | dict[str, Any]]:
     """The harness's own tools a graph was built with (``h.harness_tools()``) as the run offers
-    them now, by name, where they say more than when they were bound: ``schedule_task`` when it
-    is in the user's zone, ``ask_user`` the app's own controls — each as ``Agent.tools_for``
-    gives it to every other target (``schedules.schedule_tools``, ``ask.for_run``)."""
+    them now, by name, where they say more than when they were bound: ``schedule_task`` the
+    deployment's default time and shortest repeat, ``ask_user`` the app's own controls — each
+    as ``Agent.tools_for`` gives it to every other target (``schedules.schedule_tools``,
+    ``ask.for_run``)."""
     bound = {
         t.name: t
         for t in tools

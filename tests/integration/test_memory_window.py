@@ -82,7 +82,9 @@ async def test_the_window_is_the_conversation_itself_and_the_last_turn_is_in_it(
     ]
     # the instructions alone are the system message; the long-term context comes with the
     # question, and no transcript in it
-    assert [m["content"] for m in last["messages"] if m["role"] == "system"] == [dated("s")]
+    assert [m["content"] for m in last["messages"] if m["role"] == "system"] == [
+        dated("s", hour=False)
+    ]
     context = last["messages"][-1]["content"][0]["text"]
     assert context.startswith(OPENED + memory_service.context_text)
     assert "Recent conversation" not in context

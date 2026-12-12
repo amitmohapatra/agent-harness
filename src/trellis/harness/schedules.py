@@ -28,8 +28,8 @@ built-in tools every adapter gets while the run store can schedule (off: ``witho
   (``end_at``, else the days untouched before asking): the run whose next check would fall
   there is told it is the last (:data:`LAST_CHECK`) and says what it found.
 * The user's zone: the one the model names, else the one their app sends
-  (``forwardedProps.timezone``, ``frontend.py``), else UTC. Every run reads the time now in
-  it in ``schedule_task``'s description (:func:`now_said`), so "tomorrow at 9" has a date;
+  (``forwardedProps.timezone``, ``frontend.py``), else UTC. A run offered ``schedule_task``
+  is told the day and the hour in it (:func:`now_said`), so "tomorrow at 9" has a date;
   "in 2 hours" is ``in_minutes``. A fired run is offered none of these tools: it does its
   task.
 * Asked with buttons (``Runtime.ask(options=)``) where the answer changes the outcome: a
@@ -346,10 +346,15 @@ def zone_of(name: Any) -> str | None:
 
 
 def now_said(runtime: Runtime) -> str:
-    """When it is, as ``schedule_task``'s description says it: the day and the hour in the
-    user's zone (not the minute: the tool's text stays the same for an hour, as a prompt cache
-    keeps it; ``in_minutes`` counts from the minute), or in UTC, said as not theirs."""
-    return snapshots.said(snapshots.now(), snapshots.zone(runtime), hour=True)
+    """When it is, as a run offered ``schedule_task`` is told it: the day and the hour in the
+    user's zone (not the minute: the line stays the same for an hour; ``in_minutes`` counts
+    from the minute), or in UTC, said as not theirs — as the run started, the same line for
+    each of its model calls. Where the harness says the day, after the instructions
+    (``snapshots.today``); to Claude Code and Kimi Code, which say the date themselves, in the
+    turn's note (``bridges.note``). Never in the tool's description: a framework that keeps a
+    session lists a tool once (Kimi Code keeps the first definition and only says it "has an
+    update"), and a prompt cache starts over from a changed one."""
+    return snapshots.said(runtime.started_at or snapshots.now(), snapshots.zone(runtime), hour=True)
 
 
 # --------------------------------------------------------------------------- fired runs
@@ -805,14 +810,12 @@ def schedule_tools(
     runtime: Runtime | None = None, *, settings: Settings | None = None
 ) -> list[Tool]:
     """The tools; ``schedule_task``'s description says the deployment's default time and
-    shortest repeat (the run's harness's settings, else ``settings``, else the defaults) and,
-    in a run, when it is (:func:`now_said`)."""
+    shortest repeat (the run's harness's settings, else ``settings``, else the defaults) — never
+    when it is (:func:`now_said`): a tool's definition stays the same for a conversation."""
     given = runtime.agent.harness.settings if runtime is not None else settings or Settings()
     said = SPECS[0].description.format(
         default_time=given.schedule_default_time, every=_every(given.schedule_min_interval)
     )
-    if runtime is not None:
-        said = f"{said} {now_said(runtime)}"
     specs = [SPECS[0].model_copy(update={"description": said}), *SPECS[1:]]
     return [Tool(spec, _RUN[spec.name], feature="runs", confined=True) for spec in specs]
 

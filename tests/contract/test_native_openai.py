@@ -106,8 +106,11 @@ HARNESS_TOOLS = {
     "cancel_schedule",
     "list_runs",
 }
-#: The day the harness says after the instructions (the SDK says none).
-DAY = re.compile(r"It is now \w{3} \d{4}-\d{2}-\d{2} \(UTC; the user's zone is not known\)\.")
+#: The day the harness says after the instructions (the SDK says none), and the hour where the
+#: run is offered ``schedule_task`` (whose own definition says no time).
+DAY = re.compile(
+    r"It is now \w{3} \d{4}-\d{2}-\d{2}(, \d{2}:00-\d{2}:59)? \(UTC; the user's zone is not known\)\."
+)
 
 
 @function_tool
@@ -481,7 +484,8 @@ async def test_requests_are_the_sdks_own_with_listed_additions(
         assert {n: given["tools"][n] for n in kept["tools"]} == kept["tools"]
         assert given["system"].startswith(f"{kept['system']}\n\n")
         day, _, note = given["system"].removeprefix(f"{kept['system']}\n\n").partition("\n\n")
-        assert DAY.fullmatch(day)
+        said = DAY.fullmatch(day)
+        assert said is not None and bool(said.group(1)) == ("schedule_task" in given["tools"])
         assert note == (context if own else "")
         if own:
             assert given["input"] == kept["input"]

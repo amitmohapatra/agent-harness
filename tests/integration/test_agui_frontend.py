@@ -16,6 +16,7 @@ from fastapi import FastAPI
 
 from tests.support.planned import PlannedChat
 from trellis import Harness, ReAct, Runtime, Settings, tool
+from trellis.harness import snapshots
 from trellis.harness.agui.sse import decode
 
 PATH = "/agui"
@@ -304,7 +305,7 @@ async def test_the_users_zone_comes_in_forwarded_props_for_their_schedules(
     seen: list[str] = []
 
     async def chat(input: Any, agent: Runtime) -> str:
-        seen.append(agent.toolbox["schedule_task"].spec.description)
+        seen.append(snapshots.today(agent))  # what its model is told after its instructions
         await agent.tools.call("list_schedules")  # read first: the user may have some already
         return str(await agent.tools.call("schedule_task", task=input, when="0 9 * * *"))
 

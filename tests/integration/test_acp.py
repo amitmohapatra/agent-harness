@@ -20,6 +20,7 @@ from tests.support.arm import arm
 from tests.support.kimi import kimi_home_of
 from tests.support.memory import FakeMemoryService
 from tests.support.sandbox import FakeSandboxes
+from tests.support.today import dated
 from trellis import Deny, Harness, Hooks, Rewrite, current, tool
 from trellis.contracts import (
     ConfigurationError,
@@ -46,7 +47,7 @@ from trellis.harness.adapters.acp import (
 from trellis.harness.bridges import acp_live, live
 from trellis.harness.bridges.resumed import RESUMED_ASKED, RESUMED_CALL, RESUMED_DENIED
 from trellis.harness.budget import Budget
-from trellis.harness.history import ASKED_WITH
+from trellis.harness.history import ASKED_WITH, marked
 from trellis.harness.sandbox import DELIVERS_HERE, sandbox
 from trellis.harness.tools import bridge
 from trellis.harness.tools.convert import NOT_RUN
@@ -1294,8 +1295,10 @@ async def test_a_session_the_agent_no_longer_holds_is_run_again_from_its_prompt(
     [warning] = [e for e in events if e.data.get("code") == "acp_session"]
     assert "was not resumed" in warning.data["message"]
     # from the prompt, the journal's
-    # nobody known to read the run: no question tool, no note on when to ask
-    assert recorded(tmp_path)["prompts"][-1] == f"{DELIVERS_HERE}\nrefund o4"
+    # nobody known to read the run: no question tool, no note on when to ask — the day and the
+    # hour alone, offered ``schedule_task``
+    told = marked(dated(), memory=False)
+    assert recorded(tmp_path)["prompts"][-1] == f"{DELIVERS_HERE}\n{told}\nrefund o4"
 
 
 async def test_an_agent_without_session_resume_loads_the_session(

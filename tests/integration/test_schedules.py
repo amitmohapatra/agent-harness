@@ -72,14 +72,13 @@ class Chat:
         self.inputs: list[str] = []
         self.toolboxes: list[set[str]] = []
         self.said: list[str] = []
-        self.described: list[str] = []
+        self.told: list[str] = []
         self.zones: list[str | None] = []
 
     async def __call__(self, input: str, agent: Runtime) -> str:
         self.inputs.append(input)
         self.toolboxes.append(set(agent.toolbox))
-        found = agent.toolbox.get("schedule_task")
-        self.described.append(found.spec.description if found is not None else "")
+        self.told.append(snapshots.today(agent))
         if input.startswith("Scheduled task:"):
             self.zones.append(snapshots.zone(agent))
             answer = self.fired.popleft()
@@ -130,9 +129,39 @@ async def test_every_run_gets_the_tools_and_without_runs_turns_them_off() -> Non
         assert not set(SCHEDULE_TOOLS) & chat.toolboxes[-1]
 
 
+async def test_a_chats_tools_are_defined_alike_each_turn_and_it_is_told_the_hour(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Every turn of a chat is offered each tool defined byte for byte alike, whatever time has
+    passed: a framework that keeps a session lists them once (Kimi Code keeps the first
+    definition and says it "has an update" it does not apply) and a prompt cache starts over
+    from a changed one. The day and the hour it is are told where the day is
+    (``snapshots.today``), as the run started."""
+    defined: list[dict[str, str]] = []
+    told: list[str] = []
+
+    async def chat(input: str, agent: Runtime) -> str:
+        defined.append({n: t.spec.model_dump_json() for n, t in agent.toolbox.items()})
+        told.append(snapshots.today(agent))
+        return "ok"
+
+    at = datetime(2026, 12, 12, 20, 59, tzinfo=UTC)
+    async with Harness(config=Settings()) as h:
+        agent = h.wrap(chat, id="desk")
+        for later in (timedelta(0), timedelta(minutes=1), timedelta(days=1)):
+            monkeypatch.setattr(snapshots, "now", lambda later=later: at + later)
+            await agent.run("hi", user="ada", thread=THREAD)
+    assert set(SCHEDULE_TOOLS) <= set(defined[0])
+    assert defined[1:] == [defined[0]] * 2
+    hours = ("Sat 2026-12-12, 20:00-20:59", "Sat 2026-12-12, 21:00-21:59", "Sun 2026-12-13, 20:00")
+    assert [
+        said.startswith(f"It is now {hour}") for hour, said in zip(hours, told, strict=True)
+    ] == [True] * 3
+
+
 async def test_a_fired_run_is_offered_no_schedule_tools_and_a_chat_the_day_and_hour() -> None:
     """A fired run does its task: it is offered no schedule tool (it made schedules of its
-    own when it was). In chat ``schedule_task`` says the day and the hour, in UTC where the app
+    own when it was). In chat it is told the day and the hour, in UTC where the app
     gave no zone; ``in_minutes`` is once, that many minutes from now."""
     chat = Chat()
     async with Harness(config=Settings()) as h:
@@ -142,7 +171,7 @@ async def test_a_fired_run_is_offered_no_schedule_tools_and_a_chat_the_day_and_h
         )
         assert set(SCHEDULE_TOOLS) <= chat.toolboxes[-1]
         now = datetime.now(UTC)
-        assert f"It is now {now:%a %Y-%m-%d}, {now:%H}:00-{now:%H}:59 (UTC;" in chat.described[-1]
+        assert f"It is now {now:%a %Y-%m-%d}, {now:%H}:00-{now:%H}:59 (UTC;" in chat.told[-1]
         assert only(h).timezone == "UTC"
         chat.fired.append("12 left")
         await fire(h, agent, only(h).schedule_id)
@@ -1463,7 +1492,7 @@ async def test_with_no_zone_known_a_schedule_says_utc_never_silently() -> None:
         agent = h.wrap(chat, id="desk")
         made = await said(agent, chat, "ada", ("schedule_task", {"task": "a", "when": "0 9 * * *"}))
         assert "(UTC)" in made and only(h).timezone == "UTC"
-        assert "(UTC; the user's zone is not known)" in chat.described[-1]
+        assert "(UTC; the user's zone is not known)" in chat.told[-1]
 
 
 async def test_wait_then_continue_fires_once_in_the_chat_and_ends_itself() -> None:
