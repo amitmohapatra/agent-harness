@@ -26,7 +26,8 @@ import pytest
 from claude_agent_sdk import ClaudeAgentOptions
 
 from tests.integration.test_every_call_decided import ACP_AGENT, ADAPTERS, target_of
-from tests.support.adapters import CLI
+from tests.support.adapters import ARMS as BENCH_ARMS
+from tests.support.adapters import CLI, options_of
 from tests.support.arm import arm
 from tests.support.journals import journal_of
 from tests.support.kimi import kimi_home_of
@@ -38,7 +39,8 @@ from trellis.harness.tools.ask import ASK_USER
 
 pytestmark = pytest.mark.host_execution
 
-ARMS: Final = ADAPTERS
+#: the adapters, and the OpenAI Agents SDK's ``SandboxAgent`` (its own shell beside the ask)
+ARMS: Final = (*ADAPTERS, "openai-sandbox")
 #: the framework's own ask tool, where it has one
 NATIVE: Final = {"claude": "AskUserQuestion", "kimi": "AskUserQuestion"}
 #: what a declared ask asks: a date, its answer typed (``kind``), on every adapter
@@ -81,10 +83,15 @@ async def built(h: Harness, adapter: str, tmp: Path, questions: list[str], offer
     steps = [asking(adapter, q) for q in questions]
     if adapter in NATIVE:
         target = cli(adapter, tmp, [*steps, {"text": "Done. {last}"}])
+    elif adapter == "openai-sandbox":
+        target, _ = await BENCH_ARMS[adapter](h, sources, tmp, steps)
     else:
         plan: list[Call] = steps
         target = await target_of(h, adapter, tmp, plan, sources)
-    return arm(h.wrap(target, id=f"asks-{adapter}", hooks=[offered]), sources)
+    options = options_of(target)
+    return arm(
+        h.wrap(target, id=f"asks-{adapter}", hooks=[offered], framework_options=options), sources
+    )
 
 
 def cli(adapter: str, tmp: Path, steps: list[dict[str, Any]]) -> Any:
@@ -296,7 +303,7 @@ async def test_nothing_declared_a_run_a_person_reads_asks_with_the_framework_own
     the_one_ask(adapter, offered, tmp_path, natively=True)
 
 
-@pytest.mark.parametrize("adapter", ARMS)
+@pytest.mark.parametrize("adapter", ADAPTERS)  # the SandboxAgent's: its own test, below
 async def test_a_declared_typed_ask_is_answered_typed_on_every_adapter(
     harness: Harness, adapter: str, tmp_path: Path
 ) -> None:
