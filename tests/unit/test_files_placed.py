@@ -120,3 +120,41 @@ async def test_a_record_that_cannot_be_read_is_none_said_in_the_log(
     record = SimpleNamespace(final=True, checkpoint={"x": 1}, tenant_id="t", run_id="run_c")
     assert await trail.read(Gone(), record) is None  # type: ignore[arg-type]
     assert any("was not read" in r.message for r in caplog.records)
+
+
+async def test_an_ended_run_whose_journal_kept_no_trail_is_none(tmp_path: Path) -> None:
+    """An ended run whose journal holds no record of what it did (``Journal.trail``: its keeping
+    failed as it ended) reads as one that kept none."""
+    from trellis.contracts import RunStart
+    from trellis.harness.runs import LocalRuns
+
+    runs = LocalRuns(payload_root=tmp_path)
+    start = RunStart(run_id="run_d", tenant_id="t", agent_id="a", user_id="u", input="x")
+    run_id = (await runs.start(start, queue=False)).run_id
+    journal = Journal(session="s1")
+    checkpoint = await journal.checkpoint(runs.artifacts, run_id, worker_id=None, tenant="t")
+    record = SimpleNamespace(final=True, checkpoint=checkpoint, tenant_id="t", run_id=run_id)
+    assert await trail.read(runs.artifacts, record) is None  # type: ignore[arg-type]
+
+
+def test_a_copy_written_outside_a_run_is_no_runs_to_let_go(tmp_path: Path) -> None:
+    """A kept result written in an agent's folder by no run's replay (a runtime without one)
+    is written, and no run's journal lists it to remove."""
+    runtime = SimpleNamespace(results_folder=str(tmp_path))
+    query.on_disk(f"{query.KEPT_PREFIX}r1.csv", "n\n1\n", runtime)
+    assert (tmp_path / "r1.csv").read_text() == "n\n1\n"
+
+
+def test_a_copy_that_cannot_be_removed_is_said_and_the_rest_go(
+    tmp_path: Path, caplog: pytest.LogCaptureFixture
+) -> None:
+    """A run's copy that cannot be removed as it ends (a folder now stands at its path) is said
+    in the log, never raised; its other copies go."""
+    stuck, other = tmp_path / "stuck.csv", tmp_path / "other.csv"
+    stuck.mkdir()
+    other.write_text("x")
+    journal = Journal(results_made=[str(stuck), str(other)])
+    with caplog.at_level(logging.WARNING):
+        query.let_go(journal, "run_e")
+    assert stuck.is_dir() and not other.exists() and journal.results_made == []
+    assert any("was not removed" in r.message for r in caplog.records)

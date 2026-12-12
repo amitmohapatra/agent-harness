@@ -658,6 +658,24 @@ def test_a_call_is_made_in_the_step_its_graphs_task_started_from() -> None:
     assert step.invoke(None, config("run-1", None)) is None  # no checkpoint: no step
 
 
+def test_a_graph_in_a_process_without_the_harness_planning_is_run_as_built(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """In a process that never loaded the harness's planning (``trellis.harness.automatic``:
+    no graph of it holds any), a team's graph has nothing of it to step aside: run as built.
+    (``test_langgraph``'s fresh process shows the same, out of coverage's sight.)"""
+    import sys
+
+    from langchain.agents import create_agent
+
+    from tests.support.chat_model import ScriptedChatModel
+    from trellis.harness.adapters.langgraph import checkpointing
+
+    monkeypatch.delitem(sys.modules, "trellis.harness.automatic", raising=False)
+    plain = create_agent(ScriptedChatModel(turns=[]))
+    assert checkpointing(plain) is plain
+
+
 def test_only_a_middleware_graph_compiled_without_a_checkpointer_is_given_one() -> None:
     from langchain.agents import create_agent
     from langgraph.checkpoint.memory import InMemorySaver
@@ -731,6 +749,27 @@ def test_a_claude_result_with_no_cost_or_no_session_is_charged_its_usage() -> No
         budget.account = account
     assert [(c["input_tokens"], c["output_tokens"], c["cost"]) for c in charged] == [(3, 2, None)]
     assert journal.session_cost == 0.0 and "" not in costs
+
+
+def test_a_claude_reply_in_several_messages_is_noted_on_the_budget_once() -> None:
+    """The CLI sends one reply (one model call) as a message a content block, each with the
+    reply's id and usage: its tokens are noted on the run's budget once, not a block each."""
+    from types import SimpleNamespace
+
+    from trellis.harness.adapters.claude import Spending
+    from trellis.harness.bounded import LRU
+    from trellis.harness.bridges.claude import SessionCost
+    from trellis.harness.journal import Journal
+
+    runtime = SimpleNamespace(replay=SimpleNamespace(journal=Journal()), parent=None)
+    runtime.noted_tokens = 0
+    costs: LRU[str, SessionCost] = LRU()
+    spending = Spending(runtime, SimpleNamespace(model="m"), costs, None)  # type: ignore[arg-type]
+    usage = {"input_tokens": 3, "output_tokens": 2}
+    for _ in ("text", "tool_use"):
+        block = SimpleNamespace(message_id="msg_1", usage=usage, parent_tool_use_id=None)
+        spending.replied(block)
+    assert runtime.noted_tokens == 5
 
 
 async def test_the_teams_answers_about_a_call_are_kept_for_the_most_recent_calls(
@@ -907,3 +946,31 @@ async def test_an_adapter_that_keeps_nothing_answers_every_capability_with_nothi
     assert adapter.session_gone("s") is None
     assert await adapter.aclose() is None
     assert await adapter.child_cancelled("run_1", None) is None
+
+
+async def test_a_claude_call_whose_arguments_do_not_fit_is_not_made_where_it_is_the_paused_one(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A harness tool's call Claude's SDK refused for its arguments is made at the decision
+    point (refused there, as on every arm) — but not the paused call made again after its
+    resume, which the bridge makes as the call the person answered."""
+    from types import SimpleNamespace
+
+    from trellis.contracts import ToolSpec
+    from trellis.harness.adapters import claude
+
+    made: list[Any] = []
+
+    async def call(tool: Any, args: Any, **kwargs: Any) -> None:
+        made.append(args)
+
+    monkeypatch.setattr(claude.bridge, "call", call)
+    schema = {"type": "object", "properties": {"n": {"type": "integer"}}, "required": ["n"]}
+    tool = SimpleNamespace(spec=ToolSpec(name="count", input_schema=schema))
+    paused: list[Any] = [None]
+    replay = SimpleNamespace(paused_call=lambda name, args: paused[0])
+    runtime = SimpleNamespace(toolbox={"count": tool}, replay=replay, run_id="r1")
+    await claude._unfit(runtime, "count", {"n": "x"}, "c1")  # type: ignore[arg-type]
+    paused[0] = object()  # the paused call, made again
+    await claude._unfit(runtime, "count", {"n": "x"}, "c2")  # type: ignore[arg-type]
+    assert made == [{"n": "x"}]

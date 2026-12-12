@@ -148,3 +148,39 @@ async def _waiting_line(agent: Any, thread: str) -> str | None:
 
     found = await conversation.awaited(_Runtime())  # type: ignore[arg-type]
     return conversation.waits_said(found)
+
+
+async def test_a_paused_run_gone_or_a_childs_is_not_said_to_wait() -> None:
+    """A paused run listed for the thread that is gone by the time its record is read, or that
+    is a child's (its parent's run asks it), is not among what the thread waits on: nothing
+    is, and the conversation is not listed again next turn."""
+    from types import SimpleNamespace
+
+    from trellis.contracts import Interrupt
+
+    asks = Interrupt(tenant_id="acme", run_id="r", question="Pay?")
+    child = SimpleNamespace(user_id="ada", parent_run_id="run_parent", metadata={})
+    records = {"run_gone": None, "run_child": child}
+
+    class _Runs:
+        async def iterate(self, **_: Any) -> Any:
+            for run_id in records:
+                yield SimpleNamespace(run_id=run_id, awaiting=asks)
+
+        async def get(self, run_id: str, **_: Any) -> Any:
+            return records[run_id]
+
+    key = conversation_key("acme", "ada", "A")
+    agent = SimpleNamespace(id="pa", harness=SimpleNamespace(runs=_Runs()), waiting_in={key})
+    runtime = SimpleNamespace(
+        parent=None,
+        tenant="acme",
+        user="ada",
+        run_id="run_now",
+        thread="A",
+        agent=agent,
+        agent_id="pa",
+        conversation=key,
+    )
+    assert await conversation.awaited(runtime) == []  # type: ignore[arg-type]
+    assert agent.waiting_in == set()

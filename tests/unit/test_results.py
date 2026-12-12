@@ -181,6 +181,16 @@ async def test_outside_a_run_a_readers_answer_is_recorded_nowhere() -> None:
     assert await answer({"file_path": "/elsewhere"}) == query.NOT_KEPT.format(path="/elsewhere")
 
 
+async def test_outside_a_run_a_readers_call_is_its_answer_recorded_nowhere() -> None:
+    """A reader's call outside a run is what it answered — an outcome's output, for one not
+    answered — and nothing records it."""
+    from trellis.contracts import ToolOutcome, ToolStatus
+
+    assert await results.recorded("read_result", {"path": "p"}, "rows") == "rows"
+    refused = ToolOutcome(tool="read_result", status=ToolStatus.ERROR, output="not kept here")
+    assert await results.recorded("read_result", {"path": "p"}, refused) == "not kept here"
+
+
 @pytest.mark.parametrize(
     ("toolbox", "native", "said"),
     [({"sandbox_exec": 1}, {}, "sandbox_exec"), ({}, {"execute": 1}, "execute"), ({}, {}, None)],

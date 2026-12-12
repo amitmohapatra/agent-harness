@@ -240,3 +240,16 @@ async def test_a_flagged_figure_the_second_answer_changes_is_the_runs(
     assert done.status is RunStatus.SUCCESS and len(model.seen) == 4
     assert "4148.55" in told(model, 2) and "a table stays a table" in told(model, 2)
     assert done.answer == MARKDOWN
+
+
+def test_an_answer_after_the_checks_is_settled_is_the_models_own() -> None:
+    """Once the check settled what it sent back (agreed, replaced, or left on a reply of
+    neither), a later answer of the run is the model's own: nothing to compare it with."""
+    from types import SimpleNamespace
+
+    from trellis.harness import middleware
+
+    runtime = SimpleNamespace(figures_sent_back=None, run_id="run_settled")
+    reply: Any = object()
+    assert middleware._agreed(runtime, reply, "In all £1,234.") is reply  # type: ignore[arg-type]
+    assert runtime.figures_sent_back is None
