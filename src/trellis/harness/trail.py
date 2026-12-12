@@ -187,11 +187,9 @@ def _result(output: Any, room: int) -> tuple[str | None, int]:
     result = text_of(output)
     if len(result) > room:
         return None, len(result)
-    if isinstance(output, int | float):  # nothing in a number is masked
+    if isinstance(output, int | float):  # nothing in a number is masked: encoded once
         return result, len(result)
-    kept = REDACTOR.redact_whole(output)
-    if kept != output:  # encoded again only where masking changed it
-        result = text_of(kept)
+    result = text_of(REDACTOR.redact_whole(output))
     return result, len(result)
 
 
