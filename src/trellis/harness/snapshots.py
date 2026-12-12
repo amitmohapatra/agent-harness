@@ -99,6 +99,10 @@ def said(when: datetime, zone: str | None, *, hour: bool = False) -> str:
     return f"It is now {local:%a %Y-%m-%d}{at} ({whose})."
 
 
+#: The tool whose run is told the hour beside the day (:func:`today`): it sets clock times.
+SCHEDULE_TASK: Final = "schedule_task"
+
+
 def said_at(when: datetime, zone: str | None) -> str:
     """When something happened, as a model reads it: the day and the second in the user's
     ``zone``, named, or in UTC — the one way the harness's tools say it (``chats``: when a
@@ -112,12 +116,8 @@ def said_at(when: datetime, zone: str | None) -> str:
 def today(runtime: Any) -> str:
     """The day it is, as ``runtime``'s model is told in its instructions: the day its run
     started (``Runtime.started_at``), so every model call of the run reads the same line — and
-    the hour, where the run is offered ``schedule_task`` (``schedules.now_said``)."""
-    from trellis.harness.schedules import SCHEDULE_TOOLS, now_said  # noqa: PLC0415 - a cycle
-
-    if SCHEDULE_TOOLS[0] in runtime.toolbox:
-        return now_said(runtime)
-    return said(runtime.started_at or now(), zone(runtime))
+    the hour, where the run is offered ``schedule_task`` (as ``schedules.now_said`` says it)."""
+    return said(runtime.started_at or now(), zone(runtime), hour=SCHEDULE_TASK in runtime.toolbox)
 
 
 def out_of_date(

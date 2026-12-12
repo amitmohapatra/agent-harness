@@ -166,7 +166,12 @@ LAST_CHECK: Final = (
     f"{NO_REPORT}: say what you found and that it will not be checked again."
 )
 #: The tools' names.
-SCHEDULE_TOOLS: Final = ("schedule_task", "list_schedules", "update_schedule", "cancel_schedule")
+SCHEDULE_TOOLS: Final = (
+    snapshots.SCHEDULE_TASK,
+    "list_schedules",
+    "update_schedule",
+    "cancel_schedule",
+)
 #: The tool that reads the user's schedules: read before one more is made (:func:`_unread`).
 LIST: Final = "list_schedules"
 #: Occurrences measured to find a cron's shortest interval (as agent-runs measures its floor).
