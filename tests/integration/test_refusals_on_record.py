@@ -11,7 +11,7 @@ from typing import Any
 
 import pytest
 
-from tests.integration.test_every_call_decided import ADAPTERS
+from tests.integration.test_every_call_decided import ADAPTERS, target_of
 from tests.integration.test_tools_as_listed import BUILT_WITH, NAMED, Shelf, built
 from tests.support.adapters import ARMS, BUILDERS, MORE_ARMS, options_of
 from tests.support.arm import arm
@@ -292,3 +292,28 @@ async def test_a_call_rejected_that_its_session_makes_again_all_the_same_is_on_r
     assert done.status is RunStatus.SUCCESS, done
     assert refunds == ["o3"]
     assert len(rejected_steps(kept, "refund")) == 1, kept.trajectory
+
+
+@tool(side_effects="read")
+def breaks(q: str) -> str:
+    """Look a thing up (it fails)."""
+    raise RuntimeError(f"the ledger is down for {q}")
+
+
+@pytest.mark.parametrize("adapter", REFUSING)
+async def test_a_tool_that_raises_is_an_error_step_the_run_goes_on_from(
+    harness: Harness, adapter: str, tmp_path: Path
+) -> None:
+    """A harness tool that raises: the call is one step whose outcome is the error, named by
+    its class — the model reads it and the run goes on to its answer, on every arm."""
+    kept = Kept()
+    plan = [("breaks", {"q": "a"})]
+    target = await target_of(harness, adapter, tmp_path, plan, [breaks])
+    wrapped = harness.wrap(
+        target, id=f"raises-{adapter}", hooks=[kept], framework_options=options_of(target)
+    )
+    done = await arm(wrapped, [breaks]).run("look it up", user="u", run_timeout=30)
+    assert done.status is RunStatus.SUCCESS, done.error
+    [outcome] = [o for c, o in kept.trajectory if c.tool.endswith("breaks")]
+    assert outcome.status is ToolStatus.ERROR and outcome.error_class == "RuntimeError", outcome
+    assert bridge.REFUSED not in outcome.metadata, outcome
