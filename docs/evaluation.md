@@ -141,7 +141,9 @@ as called and failed. A call still waiting for its approval is not on it, and ne
 calls a framework makes itself and runs (Claude Code's built-ins, Deep Agents' file tools), nor
 a call a framework's own gate rejected on the resume (LangChain's `HumanInTheLoopMiddleware`,
 Deep Agents' `interrupt_on`, the OpenAI SDK's `needs_approval`, an MCP server's
-`require_approval`, Kimi's permission request): the decision point never sees it again. The
+`require_approval`): the decision point never sees it again. A call a person rejected whose
+session is told so as it resumes (Kimi's, Claude Code's resumed without its live session: told
+it will not run) is on it, refused, as the session is told; made again all the same, once. The
 arguments and
 outputs are as the tool had them, not redacted: the trajectory stays in the process, with the
 evaluators. Code that is not wrapped returns its own as `EvalOutput(answer,

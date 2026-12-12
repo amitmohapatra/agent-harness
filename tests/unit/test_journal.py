@@ -88,6 +88,19 @@ def test_an_answer_is_filed_under_the_pending_question_and_survives_a_round_trip
     assert answered is not None and answered.answer == "blue"
 
 
+def test_a_pause_kept_before_it_said_its_calls_occurrence_reads_back_as_none() -> None:
+    """A journal from before ``Pending.occurrence``: its pause reads back without it (``None``:
+    counted as its session resumes); one that says it keeps it through a round trip."""
+    interrupt = Interrupt(tenant_id="t", run_id="r", question="Which?")
+    older = Journal(pending=Pending(key="q", interrupt=interrupt)).dump()
+    assert "occurrence" not in older["pending"], older
+    restored = Journal.model_validate(older).pending
+    assert restored is not None and restored.occurrence is None
+    kept = Journal(pending=Pending(key="q", interrupt=interrupt, occurrence=1)).dump()
+    restored = Journal.model_validate(kept).pending
+    assert restored is not None and restored.occurrence == 1
+
+
 FOUND = content_key("call", "find", {"q": "a"})
 
 

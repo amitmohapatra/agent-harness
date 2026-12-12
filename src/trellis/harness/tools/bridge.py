@@ -994,7 +994,13 @@ REFUSED: Final = "refused"
 
 
 def _on_record(
-    runtime: Runtime, spec: ToolSpec, call: ToolCall, outcome: ToolOutcome, *, key: str
+    runtime: Runtime,
+    spec: ToolSpec,
+    call: ToolCall,
+    outcome: ToolOutcome,
+    *,
+    key: str,
+    occurrence: int | None = None,
 ) -> ToolOutcome:
     """A call the decision point refused (not run: its arguments, its tool gone or off, the
     budget, a loop, a hook's denial, a person's or a schedule's rejection), on the run's record
@@ -1002,9 +1008,11 @@ def _on_record(
     its outcome saying why (:data:`REFUSED`) — once per occurrence of the call however often a
     resumed attempt makes it again (a mark journaled by content, as the hooks' decision is).
     Nothing else is journaled: the call made again is decided again. One log line with the run
-    id. The outcome, as the model reads it."""
+    id. The outcome, as the model reads it. ``occurrence``: which of the call's occurrences it
+    is, when known otherwise (one refused as its session resumes), else counted now."""
     with runtime.replay.by_content():
-        mark = content_key("refused", key, runtime.replay.occurrence(key))
+        which = runtime.replay.occurrence(key) if occurrence is None else occurrence
+        mark = content_key("refused", key, which)
         replayed, _ = runtime.replay.call(mark)
         if not replayed:
             runtime.replay.record_call(mark, True, stepped=True)
@@ -1015,6 +1023,36 @@ def _on_record(
     step = outcome.model_copy(update={"metadata": {**outcome.metadata, REFUSED: why}})
     runtime.replay.record_step(call.model_copy(update={SPEC_DIGEST: spec_digest(spec)}), step)
     return outcome
+
+
+def _rejection(tool: str, reason: str | None) -> ToolOutcome:
+    """The outcome of a call a person rejected (``reason``: why, when they said)."""
+    return ToolOutcome(
+        tool=tool,
+        status=ToolStatus.REJECTED,
+        output=f"{tool} was not run: the approver rejected it" + (f" ({reason})" if reason else ""),
+        error_class="ApprovalRejected",
+    )
+
+
+def rejected_on_resume(call: ToolCall, reason: str | None, occurrence: int | None) -> None:
+    """A call a person rejected whose rejection its framework applies as its session resumes
+    (told so, it does not make the call again: an ACP agent's session, Claude Code's resumed
+    without its live one) — on the run's record as the decision point records a call it
+    refuses (:func:`_on_record`: the same mark, of the call's occurrence by its content), so
+    the call made again all the same is on it once: ``occurrence`` its own, as it paused
+    (``Pending.occurrence``; ``None``, counted now). Its tool's shape is the run's tool's, else
+    the framework's own's as the run knows it, else its name's."""
+    runtime = current()
+    assert runtime is not None
+    held = runtime.toolbox.get(call.tool)
+    spec = held.spec if held is not None else runtime.native.get(call.tool)
+    spec = spec or ToolSpec(name=call.tool)
+    key = call_key(call.tool, call.args)
+    with runtime.replay.calling(key):
+        rejected = _rejection(call.tool, reason)
+        _on_record(runtime, spec, call, rejected, key=key, occurrence=occurrence)
+        runtime.replay.read_again()  # the call made again all the same reads its mark
 
 
 async def _hooked(runtime: Runtime, call: ToolCall, key: str) -> tuple[ToolCall, Deny | Ask | None]:
@@ -1116,15 +1154,7 @@ async def _decided(
         answer = answer_of(resolution)  # raises RunCancelled on CANCEL
         await _remember(runtime, decision, resolution, shape, lasts=lasts, hooked=hooked)
         if resolution.decision is InterruptDecision.REJECT or answer is False:
-            reason = reason_of(resolution)
-            rejected = ToolOutcome(
-                tool=spec.name,
-                status=ToolStatus.REJECTED,
-                output=f"{spec.name} was not run: the approver rejected it"
-                + (f" ({reason})" if reason else ""),
-                error_class="ApprovalRejected",
-            )
-            return decision, call, rejected
+            return decision, call, _rejection(spec.name, reason_of(resolution))
         if resolution.decision is InterruptDecision.EDIT and isinstance(answer, dict):
             call = call.model_copy(update={"args": answer})
     elif decision.announces:

@@ -208,3 +208,74 @@ async def test_an_openai_call_governance_asked_about_rejected_on_another_harness
     assert shelf.ran == []
     steps = [o.metadata.get(bridge.REFUSED) for _, o in refused(kept)]
     assert steps == ["ApprovalRejected"], steps
+
+
+def rejected_steps(kept: Kept, tool: str) -> list[ToolOutcome]:
+    return [o for c, o in kept.trajectory if c.tool == tool and bridge.REFUSED in o.metadata]
+
+
+async def _rejected_once(harness: Harness, agent: Any, kept: Kept) -> None:
+    """``agent`` pauses on its ``refund`` call; the person rejects it, saying why: nothing
+    runs, and the run's record holds one refused step, with their reason."""
+    from tests.integration.test_acp import refunds
+
+    paused = await agent.run("refund o3", user="u1")
+    assert paused.interrupt is not None, paused
+    done = await agent.resume(
+        paused.interrupt.interrupt_id, "reject", reviewer="u1", comment="not this one"
+    )
+    assert done.status is RunStatus.SUCCESS, done
+    assert refunds == []
+    [outcome] = rejected_steps(kept, "refund")
+    assert outcome.metadata[bridge.REFUSED] == "ApprovalRejected", outcome
+    assert "not this one" in str(outcome.output), outcome
+
+
+@pytest.mark.parametrize("journal", ["now", "older"])
+async def test_a_call_rejected_that_its_session_is_told_of_and_not_made_again_is_on_record(
+    harness: Harness, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, journal: str
+) -> None:
+    """A harness tool's call a person rejected, its rejection applied as the ACP agent's
+    session resumes (told it will not run, the agent does not make it again: the decision
+    point never sees it again): one refused step all the same — also resumed from a journal
+    from before its pause said which occurrence of the call it was (``older``: its pause is kept
+    without it, as ``Journal.dump`` leaves a ``None`` out, and read back so)."""
+    from tests.integration.test_acp import fake, refund, refunds
+    from trellis.harness.journal import Replay
+
+    if journal == "older":
+        monkeypatch.setattr(Replay, "content_occurrence", lambda self: None)
+    refunds.clear()
+    script = [{"tool": "refund", "args": {"order": "o3"}}, {"text": "said: {last}"}]
+    kept = Kept()
+    agent = arm(harness.wrap(fake(tmp_path, script), id="refund-told", hooks=[kept]), [refund])
+    await _rejected_once(harness, agent, kept)
+
+
+@pytest.mark.parametrize("calls", [1, 2], ids=["one", "after-an-approved-one"])
+async def test_a_call_rejected_that_its_session_makes_again_all_the_same_is_on_record_once(
+    harness: Harness, tmp_path: Path, calls: int
+) -> None:
+    """Claude Code resumed without its live session is told the call will not run, and makes
+    it again all the same: the decision point refuses it from the person's answer — one
+    refused step, not two (the mark of the call's occurrence it paused on; after an identical
+    call approved before it, its own: the second)."""
+    from tests.integration.test_acp import refund, refunds
+    from tests.support.adapters import BUILDERS
+
+    refunds.clear()
+    kept = Kept()
+    plan = [("refund", {"order": "o3"})] * calls
+    target, tools = await BUILDERS["claude_agent_sdk"](harness, [refund], tmp_path, plan)
+    agent = arm(harness.wrap(target, id="refund-again", hooks=[kept]), tools)
+    if calls == 1:
+        await _rejected_once(harness, agent, kept)
+        return
+    paused = await agent.run("refund o3 twice", user="u1")
+    assert paused.interrupt is not None, paused
+    again = await agent.resume(paused.interrupt.interrupt_id, "approve", reviewer="u1")
+    assert again.interrupt is not None, again
+    done = await agent.resume(again.interrupt.interrupt_id, "reject", reviewer="u1")
+    assert done.status is RunStatus.SUCCESS, done
+    assert refunds == ["o3"]
+    assert len(rejected_steps(kept, "refund")) == 1, kept.trajectory

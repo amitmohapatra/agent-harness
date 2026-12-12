@@ -61,11 +61,12 @@ from collections.abc import (
 )
 from typing import TYPE_CHECKING, Any, ClassVar, Final, cast
 
-from trellis.contracts import Interrupt, InterruptResolution, RunStatus
+from trellis.contracts import Interrupt, InterruptDecision, InterruptResolution, RunStatus
 from trellis.harness import stopping
 from trellis.harness.asking import RunCancelled, asked_by
 from trellis.harness.bounded import LRU
 from trellis.harness.bridges.helpers import ended
+from trellis.harness.runtime import reason_of
 
 if TYPE_CHECKING:
     from trellis.contracts import RunRecord
@@ -167,6 +168,25 @@ def background_answer(
     if not named.get("background"):
         return None
     return (str(named["run_id"]), str(named["interrupt_id"]), resolution)
+
+
+def resumed_input(native_input: Any, pending: Pending, resolution: InterruptResolution) -> Any:
+    """A kept session's input for the turn that resumes from ``pending`` (an ACP agent's,
+    Claude Code's): the background subagent's question it answers, its prompt still to send;
+    else the call a person answered about — denied (``REJECT``, why), asked within, and which
+    of its identical calls it is (``Pending.occurrence``) — what the session is told of."""
+    answered = background_answer(pending, resolution)
+    if answered is not None:
+        return dataclasses.replace(native_input, unsent=True, background_answer=answered)
+    denied = resolution.decision is InterruptDecision.REJECT
+    return dataclasses.replace(
+        native_input,
+        answered=pending.call,
+        denied=denied,
+        asked=pending.interrupt.tool_call is None,
+        why=reason_of(resolution) if denied else None,
+        occurrence=pending.occurrence,
+    )
 
 
 async def held_elsewhere(

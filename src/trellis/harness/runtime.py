@@ -1171,7 +1171,11 @@ class Runtime:
             call = _call.get()
             inside = call.made if call is not None and self.suspend is None else None
             self.pending = Pending(
-                key=key, interrupt=interrupt, inside=inside, ident=calling_ident()
+                key=key,
+                interrupt=interrupt,
+                inside=inside,
+                ident=calling_ident(),
+                occurrence=self.replay.content_occurrence(),
             )
             if self.suspend is None:  # what the calls before this one read stays read
                 helpers = self.helpers

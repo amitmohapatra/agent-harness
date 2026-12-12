@@ -5,6 +5,18 @@ tested with are in [docs/versioning.md](docs/versioning.md).
 
 ## 0.7.0 — any provider: one route strategy, an auth strategy, a model's profile (unreleased)
 
+### Fixed: a call a person rejected that a resumed session is told of is on the run's record
+
+Every call the decision point refuses is a step of the run's trajectory, but a call a person
+rejected whose session is told so as it resumes (an ACP agent's such as Kimi Code's, Claude
+Code's resumed without its live session: "the person denied it. That call will not run") was
+not: the agent does not make it again, so the decision point never saw it. It is now recorded,
+refused (`ApprovalRejected`, with the person's reason), as the session is told
+(`bridge.rejected_on_resume`) — under the same mark as the decision point's, for the occurrence
+of the call the run paused on (`Pending.occurrence`, kept with the pause), so a call made again
+all the same is on the record once. A journal from before keeps no occurrence: counted as the
+session resumes.
+
 ### Fixed: Kimi's own question is decided once in a run with a tool hook
 
 Since a run with a `before_tool` or `after_tool` hook has Kimi ask about every built-in
