@@ -331,12 +331,12 @@ async def test_a_sandbox_agents_capabilities_tools_are_its_own_as_the_sdk_makes_
         specs = await OpenAIAgentsAdapter().native(target)
         await OpenAIAgentsAdapter().native(target)
     risks = {s.name: s.side_effects for s in specs}
-    assert set(risks) == {"apply_patch", "exec_command", "view_image", "write_stdin"}
-    assert (risks["exec_command"], risks["write_stdin"], risks["view_image"]) == (
-        "write",
-        "write",
-        "read",
-    )
+    assert risks == {
+        "apply_patch": "write",  # the SDK's CustomTool, as much a capability's tool
+        "exec_command": "write",
+        "view_image": "read",
+        "write_stdin": "write",
+    }
     unmade = [r for r in caplog.records if "could not be made" in r.getMessage()]
     assert [getattr(r, "capability", None) for r in unmade] == ["Sandboxed"]
     assert target.capabilities[0].session is None  # the agent's own capability is not bound
@@ -373,6 +373,54 @@ async def test_a_sandbox_agents_shell_is_published_as_its_own_and_decided_once(
     await memory_harness.writes.drain()
     told = published(memory_service)["exec_command"]
     assert (told["source"], told["side_effects"]) == ("local", "write"), told
+
+
+@pytest.mark.host_execution
+@pytest.mark.usefixtures("writes_unasked")
+async def test_a_sandbox_agents_patch_is_decided_once_as_the_write_it_is(
+    memory_harness: Harness, memory_service: FakeMemoryService
+) -> None:
+    """The ``Filesystem`` capability's ``apply_patch`` (the SDK's ``CustomTool``, not a
+    function tool) has the risk the capability's tools are given (``CAPABILITY_SIDE_EFFECTS``),
+    as its shell does: its call is decided once, as a write — announced where a write runs
+    unasked — the patch applied, and the catalog told it writes."""
+    from agents import RunConfig
+    from agents.sandbox import SandboxAgent, SandboxRunConfig
+    from agents.sandbox.capabilities import Filesystem, Shell
+    from agents.sandbox.sandboxes.unix_local import UnixLocalSandboxClient
+    from openai.types.responses import ResponseCustomToolCall
+
+    from tests.support.openai_model import Items
+    from trellis.contracts import RunEventType
+    from trellis.harness.events import DECISION, NOTICE
+
+    patch = ResponseCustomToolCall(
+        id="ct_1",
+        call_id="call_patch",
+        type="custom_tool_call",
+        name="apply_patch",
+        input="*** Begin Patch\n*** Add File: notes.txt\n+patched here\n*** End Patch\n",
+    )
+    model = ScriptedModel([Items(patch), ("exec_command", {"cmd": "cat notes.txt"}), "done"])
+    target = SandboxAgent(
+        name="box", instructions="Work.", model=model, capabilities=[Shell(), Filesystem()]
+    )
+    config = RunConfig(sandbox=SandboxRunConfig(client=UnixLocalSandboxClient()))
+    agent = memory_harness.wrap(target, id="patched", framework_options={"run_config": config})
+    events = [e async for e in agent.stream("go", user="u")]
+    assert events[-1].type is RunEventType.RUN_FINISHED, events[-1]
+    assert not [e for e in events if e.type is RunEventType.INTERRUPT]
+    decided = [
+        e.data
+        for e in events
+        if e.type is RunEventType.CUSTOM
+        and e.data.get("name") in (DECISION, NOTICE)
+        and e.data.get("tool") == "apply_patch"
+    ]
+    assert [(d["name"], d.get("side_effects")) for d in decided] == [(NOTICE, "write")]
+    assert "patched here" in str(model.outputs()[-1])  # the patch applied, once
+    await memory_harness.writes.drain()
+    assert published(memory_service)["apply_patch"]["side_effects"] == "write"
 
 
 async def test_an_openai_agents_mcp_server_calls_are_governed(

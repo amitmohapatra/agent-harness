@@ -1285,15 +1285,15 @@ def reachable(target: Any) -> list[Any]:
 
 
 def _specs(agent: Any) -> list[ToolSpec]:
-    """One agent's own tools, as specs: its function tools (the harness's left out) and its
-    sandbox capabilities' (:func:`_made`), its hosted tools (a hosted MCP server's allowed tools
-    by name, from it), its handoffs."""
+    """One agent's own tools, as specs: its sandbox capabilities' (:func:`_made`, whatever the
+    SDK's class of each), its function tools (the harness's left out), its hosted tools (a
+    hosted MCP server's allowed tools by name, from it), its handoffs."""
     from agents import Agent, FunctionTool, Handoff, HostedMCPTool
 
     from trellis.harness.tools.convert.openai_agents import AGENT_TOOL, MADE, told
 
-    found: list[ToolSpec] = []
-    for tool in [*agent.tools, *_made(agent)]:
+    found = [told(tool) for tool in _made(agent)]
+    for tool in agent.tools:
         if isinstance(tool, FunctionTool):
             if getattr(tool.on_invoke_tool, MADE, False):
                 continue  # the harness's own

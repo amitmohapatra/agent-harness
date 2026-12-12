@@ -261,15 +261,15 @@ def own_spec(runtime: Runtime, tool: FunctionTool) -> ToolSpec:
     return runtime.native.get(tool.name) or told(tool)
 
 
-def told(tool: FunctionTool) -> ToolSpec:
-    """What a ``FunctionTool`` says of itself, as a spec: its description, its schema and — a
-    sandbox capability's tool (:data:`CAPABILITY_TOOL`) — its risk
-    (:data:`CAPABILITY_SIDE_EFFECTS`), else undeclared."""
+def told(tool: Any) -> ToolSpec:
+    """What a tool says of itself, as a spec: its description, its schema (a function tool's)
+    and — a sandbox capability's tool (:data:`CAPABILITY_TOOL`), whatever the SDK's class of
+    it — its risk (:data:`CAPABILITY_SIDE_EFFECTS`), else undeclared."""
     risk = CAPABILITY_SIDE_EFFECTS.get(tool.name) if getattr(tool, CAPABILITY_TOOL, False) else None
     return ToolSpec(
         name=tool.name,
-        description=tool.description or tool.name,
-        input_schema=tool.params_json_schema or {"type": "object"},
+        description=getattr(tool, "description", None) or tool.name,
+        input_schema=getattr(tool, "params_json_schema", None) or {"type": "object"},
         side_effects=risk or UNDECLARED,
     )
 
