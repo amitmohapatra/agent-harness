@@ -61,11 +61,14 @@ _SKILL_BOTH = (
     "this test joins two cases, each on every arm in its own test: list_runs(skill=) "
     "(tests/integration/test_run_history.py:1120) and runs' results compared in one query "
     "(tests/integration/test_run_history.py:500, all nine); this table's fixture has its "
-    "planned model load the skills with load_skill, which this arm's model is not offered"
+    "planned model load the skills with the harness's load_skill, offered only where the "
+    "framework has no skills slot of its own (src/trellis/harness/skills.py:1381): this "
+    "arm's model reads its skills its framework's way"
 )
 _UNFITTED = (
     "the window is fitted by the harness's AgentMiddleware FitWindow "
-    "(src/trellis/harness/middleware.py:3802) in the model calls it makes; this arm's "
+    "(src/trellis/harness/middleware.py:3802), which only ReAct's and trellis.middleware()'s "
+    "stack holds (src/trellis/harness/react.py:263), in the model calls it makes; this arm's "
     "framework makes its own model calls with the tools it was given"
 )
 #: Each table's arms that are not in it, and why.
