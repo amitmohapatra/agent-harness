@@ -553,7 +553,9 @@ async def test_scn4_a_run_store_that_cannot_be_read_is_a_warning(
         def unread(**asked: Any) -> Any:
             # the conversation's line lists the runs still working; the earlier turns are the
             # ended ones, and only their listing fails here
-            if asked.get("status") in conversation.ASKED:
+            status = asked.get("status")  # one, or several in one listing
+            statuses = {status} if isinstance(status, RunStatus) else set(status or ())
+            if statuses & conversation.ASKED:
                 raise RuntimeError("no agent-runs")
             return listed(**asked)
 

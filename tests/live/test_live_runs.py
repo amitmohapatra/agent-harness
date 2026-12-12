@@ -31,6 +31,7 @@ from trellis.contracts import (
     RunStatus,
     new_id,
 )
+from trellis.harness.journal import TRAIL
 from trellis.runs import Claimed, Job, LeaseLostError, RunsClient, RunSummary
 from trellis.runs.payloads import SEGMENTS
 
@@ -230,7 +231,8 @@ async def test_ask_and_resume_continue_in_other_worker_processes(tmp_path: Path)
         assert done.status is RunStatus.SUCCESS, done.error
         assert done.answer == "charged o-7 40; size L; ship yes"
         record = await handle.status()
-        assert record.checkpoint is None and record.attempt == 3
+        # nothing to resume is kept past its end: at most the name of what it did (TRAIL)
+        assert set(record.checkpoint or {}) <= {TRAIL} and record.attempt == 3
 
         # the charge ran once, in the first process, although three processes ran the run
         assert len(ledger.read_text().splitlines()) == 1

@@ -11,6 +11,7 @@ from __future__ import annotations
 import asyncio
 import json
 import logging
+from collections.abc import Set
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
@@ -250,6 +251,12 @@ async def test_with_memory_unreachable_the_replay_takes_memorys_unused_part_too(
     assert ",footwear," in sent  # the newest turn whole
 
 
+def _lists_any(status: Any, endings: Set[RunStatus]) -> bool:
+    """Whether a listing of ``status`` (one, several or ``None``) lists any of ``endings``."""
+    statuses = {status} if isinstance(status, RunStatus) else set(status or ())
+    return bool(statuses & endings)
+
+
 async def test_a_run_store_that_cannot_list_the_earlier_turns_is_one_warning(
     harness: Harness, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -264,7 +271,7 @@ async def test_a_run_store_that_cannot_list_the_earlier_turns_is_one_warning(
     listed = harness.runs.iterate
 
     def down(**kwargs: Any) -> Any:
-        if kwargs.get("status") in conversation.ASKED:
+        if _lists_any(kwargs.get("status"), conversation.ASKED):
             raise ConnectionError("the run store is down")
         return listed(**kwargs)
 

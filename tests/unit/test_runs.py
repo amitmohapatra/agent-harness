@@ -8,6 +8,7 @@ import gc
 import tempfile
 from datetime import UTC, datetime, timedelta, timezone
 from pathlib import Path
+from typing import Any, cast
 
 import pytest
 from pydantic import ValidationError
@@ -756,3 +757,118 @@ async def test_a_folder_the_caller_gave_the_store_is_left_alone(tmp_path: Path) 
     gc.collect()
     kept = [f.read_bytes() for f in sorted(given.rglob("*")) if f.is_file()]
     assert kept == [b"a checkpoint's segment"]
+
+
+# --------------------------------------------------------------------------- several statuses
+#: the children a run's end lists, as agent-runs answers ``GET /v1/runs`` (newest first)
+LISTED = [
+    {
+        "run_id": "run_paused",
+        "agent_id": "a",
+        "status": "PAUSED",
+        "updated_at": "2026-12-01T00:00:02Z",
+    },
+    {
+        "run_id": "run_running",
+        "agent_id": "a",
+        "status": "RUNNING",
+        "updated_at": "2026-12-01T00:00:01Z",
+    },
+]
+
+
+def _agent_runs(asked: list[str | None], *, several: bool) -> Any:
+    """An agent-runs answering ``GET /v1/runs`` with :data:`LISTED` in the statuses asked:
+    ``several``, one that lists several at once (``status=A,B``); else one older than that,
+    which reads ``A,B`` as one status it does not know and refuses it (422), as FastAPI does."""
+    import httpx
+
+    from trellis.runs import RunsClient
+
+    def handle(request: httpx.Request) -> httpx.Response:
+        status = request.url.params.get("status")
+        asked.append(status)
+        if status and "," in status and not several:
+            error = {"loc": ["query", "status"], "msg": "Input should be ...", "type": "enum"}
+            problem = {
+                "type": "urn:trellis:problem:validation",
+                "title": "Invalid request",
+                "status": 422,
+                "detail": "the request is invalid",
+                "code": "VALIDATION",
+                "retryable": False,
+                "details": {"errors": [error]},
+            }
+            return httpx.Response(422, json=problem)
+        wanted = status.split(",") if status else None
+        rows = [r for r in LISTED if wanted is None or r["status"] in wanted]
+        return httpx.Response(200, json=rows)
+
+    client = httpx.AsyncClient(transport=httpx.MockTransport(handle), base_url="http://runs.test")
+    return RunsClient("http://runs.test", api_key="key", http_client=client, max_retries=0)
+
+
+async def test_several_statuses_are_one_request_to_an_agent_runs_that_lists_them() -> None:
+    """``of_statuses`` asks agent-runs once for several statuses (``status=PAUSED,RUNNING``);
+    one status is the request it always was."""
+    from trellis.harness.runs import lists_several, of_statuses
+
+    asked: list[str | None] = []
+    runs = _agent_runs(asked, several=True)
+    both = (RunStatus.RUNNING, RunStatus.PAUSED)
+    found = [s.run_id async for s in of_statuses(runs, both, parent_run_id="p")]
+    assert found == ["run_paused", "run_running"] and asked == ["PAUSED,RUNNING"]
+    assert lists_several(runs)
+    asked.clear()
+    found = [s.run_id async for s in of_statuses(runs, (RunStatus.RUNNING,), parent_run_id="p")]
+    assert found == ["run_running"] and asked == ["RUNNING"]
+    await runs.aclose()
+
+
+async def test_an_agent_runs_older_than_several_statuses_is_listed_one_status_at_a_time() -> None:
+    """An agent-runs that lists one status at a time refuses several (never a listing of
+    fewer than asked): the harness lists each on its own, every run found, and asks it for
+    several no more (found out once a client)."""
+    from trellis.harness.runs import lists_several, of_statuses
+
+    asked: list[str | None] = []
+    runs = _agent_runs(asked, several=False)
+    both = (RunStatus.RUNNING, RunStatus.PAUSED)
+    found = [s.run_id async for s in of_statuses(runs, both, parent_run_id="p")]
+    assert sorted(found) == ["run_paused", "run_running"]
+    assert asked == ["PAUSED,RUNNING", "RUNNING", "PAUSED"]
+    assert not lists_several(runs)
+    asked.clear()
+    found = [s.run_id async for s in of_statuses(runs, both, parent_run_id="p")]
+    assert sorted(found) == ["run_paused", "run_running"] and asked == ["RUNNING", "PAUSED"]
+    await runs.aclose()
+
+
+async def test_a_store_without_several_statuses_or_an_older_client_is_listed_one_at_a_time() -> (
+    None
+):
+    """A store that says nothing of several statuses (another store, a trellis-runs older
+    than them) is never asked for several; another failure of a listing of several is raised
+    as it came, not taken for an older agent-runs."""
+    from trellis.harness.runs import of_statuses
+
+    asked: list[Any] = []
+
+    class Plain:
+        async def iterate(self, **given: Any) -> Any:
+            asked.append(given["status"])
+            if False:  # an async generator listing nothing
+                yield
+
+    both = (RunStatus.RUNNING, RunStatus.PAUSED)
+    assert [s async for s in of_statuses(cast("Any", Plain()), both)] == []
+    assert asked == list(both)
+
+    class Down(LocalRuns):
+        def iterate(self, **given: Any) -> Any:
+            raise ConnectionError("down")
+
+    with pytest.raises(ConnectionError):
+        [s async for s in of_statuses(Down(), both)]
+    with pytest.raises(ValueError, match="at least one status"):  # never a listing of any
+        [s async for s in LocalRuns().iterate(status=())]

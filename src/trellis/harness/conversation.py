@@ -51,6 +51,7 @@ from trellis.harness.governance.decision import CONVERSATION, reach
 from trellis.harness.history import Said, Speaker, notification_in
 from trellis.harness.identity import Identity, turn_user
 from trellis.harness.line import Here
+from trellis.harness.runs import lists_several, refused_several
 
 if TYPE_CHECKING:
     from trellis.contracts import RunRecord
@@ -387,16 +388,53 @@ async def ended(runtime: Runtime) -> Ended:
         return Ended()
     if runtime.turns is None:
         budget = replay_budget(runtime)
-        asked, older = await _listed(runtime, thread, ASKED, budget)
+        # one listing of every ending (a store that lists one status at a time: one an ending)
+        together = await _together(runtime, thread, budget)
+        if together is None:
+            asked, older = await _listed(runtime, thread, ASKED, budget)
+        else:
+            asked, older = _ending(together[0], ASKED), together[1]
         # the replay's budget is the asked turns' alone: a turn that failed or ran out of
         # time is never replayed, and is said when it is not older than the replay's oldest
         fits = len(_fitted([_text(turn) for turn in asked], budget)) if asked else 0
         replayed = asked[len(asked) - fits :]
         since = replayed[0].created_at if replayed else None
-        unanswered, cut = await _listed(runtime, thread, ENDED - ASKED, budget, since)
+        if together is None:
+            unanswered, cut = await _listed(runtime, thread, ENDED - ASKED, budget, since)
+        else:
+            unanswered, cut = _not_older(_ending(together[0], ENDED - ASKED), since)
         turns = sorted([*replayed, *unanswered], key=lambda turn: turn.created_at)
         runtime.turns = Ended(tuple(turns), older or cut or fits < len(asked))
     return runtime.turns
+
+
+def _ending(turns: Sequence[Turn], endings: Set[RunStatus]) -> list[Turn]:
+    """Those of ``turns`` that ended one of ``endings``, in their order."""
+    return [turn for turn in turns if turn.status in endings]
+
+
+def _not_older(turns: Sequence[Turn], since: datetime | None) -> tuple[list[Turn], bool]:
+    """Those of ``turns`` not older than ``since`` (all, without it), and whether any is."""
+    kept = [turn for turn in turns if since is None or turn.created_at >= since]
+    return kept, len(kept) < len(turns)
+
+
+async def _together(runtime: Runtime, thread: str, budget: int) -> tuple[list[Turn], bool] | None:
+    """The conversation's turns that ended (:data:`ENDED`), oldest first, in one listing of
+    every ending (:func:`_asked`), and whether older ones may be past them — ``None`` where
+    the run store lists one status at a time (``runs.lists_several``: an agent-runs older than
+    several statuses refuses them before it lists any run, once a client), whose turns are
+    listed an ending at a time (:func:`_listed`)."""
+    runs = runtime.agent.harness.runs
+    if not lists_several(runs):
+        return None
+    try:
+        found, older = await _asked(runtime, thread, ENDED, budget)
+    except Exception as exc:
+        if refused_several(runs, exc):
+            return None
+        raise
+    return sorted(found, key=lambda turn: turn.created_at), older
 
 
 async def _listed(
@@ -411,7 +449,7 @@ async def _listed(
     found: list[Turn] = []
     older = False
     for status in sorted(endings):
-        listed, more = await _asked(runtime, thread, status, budget, since)
+        listed, more = await _asked(runtime, thread, {status}, budget, since)
         found += listed
         older |= more
     found.sort(key=lambda turn: turn.created_at)
@@ -505,26 +543,37 @@ class Turn:
 
 
 async def _asked(
-    runtime: Runtime, thread: str, status: RunStatus, budget: int, since: datetime | None
+    runtime: Runtime,
+    thread: str,
+    endings: Set[RunStatus],
+    budget: int,
+    since: datetime | None = None,
 ) -> tuple[list[Turn], bool]:
-    """The conversation's turns that ended ``status``, newest first, listed a page of
-    :data:`EARLIER_PAGE` at a time until their questions and answers are past ``budget`` —
-    the older ones would not fit a replay — or one is older than ``since`` (the oldest turn
-    the replay holds: a failed turn older than it is not said), or the conversation's start,
-    at most :data:`EARLIER_PAGES` pages; and whether older ones may be past them. Only the endings
-    that are turns are listed: the messages sent after this one, waiting their turn, never
-    are. Each ended run is read once (``Agent.earlier_turns``), those of a batch of the listing
-    together (:func:`_batches`): a server that has read none of them (after a restart, another
-    replica) waits for a few rounds of reads, not for one read per earlier turn in sequence."""
+    """The conversation's turns that ended one of ``endings``, newest first, in one listing a
+    page of :data:`EARLIER_PAGE` at a time until the questions and answers of those
+    :data:`ASKED` among them (of all, when none is) are past ``budget`` — the older ones would
+    not fit a replay — or one is older than ``since`` (the oldest turn the replay holds: a
+    failed turn older than it is not said), or the conversation's start, at most
+    :data:`EARLIER_PAGES` pages; and whether older ones may be past them. A turn that failed or
+    ran out of time listed with asked ones is kept while those kept are within ``budget`` too,
+    as a listing of its own would keep it. Only the endings that are turns are listed: the
+    messages sent after this one, waiting their turn, never are. Each ended run is read once
+    (``Agent.earlier_turns``), those of a batch of the listing together (:func:`_batches`): a
+    server that has read none of them (after a restart, another replica) waits for a few
+    rounds of reads, not for one read per earlier turn in sequence."""
     agent, tenant = runtime.agent, runtime.tenant
+    # what stops the listing: the asked turns' budget, where any are listed
+    stops = ASKED if endings & ASKED else endings
     found: list[Turn] = []
-    spent = listed = 0
+    spent = {True: 0, False: 0}  # by whether the turn's ending stops the listing
+    listed = 0
+    more = False
     # the user's own runs (a thread's name is its user's: other users' chats of the same name
     # neither cost a read nor fill the listing's bound); each still checked to be theirs
     listing = agent.harness.runs.iterate(
         agent_id=runtime.agent_id,
         thread_id=thread,
-        status=status,
+        status=_listed_as(endings),
         user=runtime.user,
         tenant=tenant,
         limit=EARLIER_PAGE,
@@ -538,11 +587,20 @@ async def _asked(
             if turn.user == runtime.user and not turn.child and turn.run_id != runtime.run_id:
                 if since is not None and turn.created_at < since:
                     return found, True
+                stopping = turn.status in stops
+                if not stopping and spent[False] > budget:
+                    more = True  # past the budget of its own endings: not said
+                    continue
                 found.append(turn)
-                spent += _tokens(_text(turn))
-                if spent > budget:
+                spent[stopping] += _tokens(_text(turn))
+                if spent[True] > budget:
                     return found, True
-    return found, listed >= EARLIER_PAGE * EARLIER_PAGES
+    return found, more or listed >= EARLIER_PAGE * EARLIER_PAGES
+
+
+def _listed_as(endings: Set[RunStatus]) -> RunStatus | tuple[RunStatus, ...]:
+    """``endings`` as a listing asks for them: one status as it always was, several in order."""
+    return next(iter(endings)) if len(endings) == 1 else tuple(sorted(endings))
 
 
 async def _batches(listing: AsyncIterator[RunSummary]) -> AsyncIterator[list[RunSummary]]:

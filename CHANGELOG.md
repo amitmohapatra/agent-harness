@@ -37,6 +37,23 @@ made again after the resume in other words was rejected unasked ('Tool "AskUserQ
 not run because the user rejected the approval request'). Its question tool is no longer
 among the tools Kimi asks about: it is decided once, as it asks (`create_elicitation`).
 
+### Changed: a chat's turn asks the run store 15 requests, not 21
+
+A chat's turn listed its earlier turns once an ending (answered, cut short, cancelled,
+failed, out of time: five listings), its run's open children once a status at its end
+(running, then paused) and its line's queued then running runs (two): each is now one
+listing of those statuses (`RunStore.iterate(status=(A, B))`, agent-runs'
+`GET /v1/runs?status=A,B`), so a turn asks 15 requests of the run store in process where it
+asked 21 (`tests/integration/test_long_conversation.py`). The earlier turns' listing is
+newest first across every ending, its budget spent on the asked turns alone and a failed
+turn said when it is not older than the oldest one replayed, as before; its bound of
+`EARLIER_PAGES` pages is now over every ending together, not each. `LocalRuns` lists several
+statuses too. An agent-runs older than several statuses refuses them before it lists any run
+(`422`), which a `RunsClient` remembers (`several_statuses`), and the harness then lists one
+status at a time as before (`runs.of_statuses`, and `conversation.ended`'s own fallback),
+never fewer runs than it asked for; so does a trellis-runs older than them, or another
+store that does not say it lists several.
+
 ### Fixed: a chat's turn a server ended is not read back by its next turn there
 
 A server read every earlier turn of a chat from the run store once, its own included: the
