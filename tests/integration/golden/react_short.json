@@ -45,8 +45,20 @@
           "name": "list_runs",
           "parameters": {
             "properties": {
+              "page": {
+                "minimum": 1,
+                "type": "integer"
+              },
               "schedule": {
                 "description": "A schedule's id (list_schedules): only the runs it fired.",
+                "type": "string"
+              },
+              "since": {
+                "description": "YYYY-MM-DD: started on or after.",
+                "type": "string"
+              },
+              "skill": {
+                "description": "A skill they used.",
                 "type": "string"
               },
               "status": {
@@ -57,6 +69,13 @@
                   "failed",
                   "cancelled"
                 ],
+                "type": "string"
+              },
+              "this_chat": {
+                "type": "boolean"
+              },
+              "until": {
+                "description": "YYYY-MM-DD: started on or before.",
                 "type": "string"
               }
             },
@@ -403,8 +422,20 @@
           "name": "list_runs",
           "parameters": {
             "properties": {
+              "page": {
+                "minimum": 1,
+                "type": "integer"
+              },
               "schedule": {
                 "description": "A schedule's id (list_schedules): only the runs it fired.",
+                "type": "string"
+              },
+              "since": {
+                "description": "YYYY-MM-DD: started on or after.",
+                "type": "string"
+              },
+              "skill": {
+                "description": "A skill they used.",
                 "type": "string"
               },
               "status": {
@@ -415,6 +446,13 @@
                   "failed",
                   "cancelled"
                 ],
+                "type": "string"
+              },
+              "this_chat": {
+                "type": "boolean"
+              },
+              "until": {
+                "description": "YYYY-MM-DD: started on or before.",
                 "type": "string"
               }
             },

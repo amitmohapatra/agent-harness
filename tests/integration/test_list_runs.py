@@ -45,6 +45,7 @@ from trellis.harness.automatic import JournalBackend
 from trellis.harness.conversation import BACKGROUND
 from trellis.harness.own_runs import LIST_RUNS, NO_RUNS, RUNS_TOOLS, runs_tools
 from trellis.harness.runs import LocalRuns
+from trellis.harness.tools import past_runs
 from trellis.harness.tools.convert import text_of
 from trellis.runs import RunSummary
 
@@ -54,6 +55,7 @@ NEW_CHAT = "chat-new"
 #: What a run may say, and nothing else.
 SHOWN = {
     "id",
+    "read_at",
     "started",
     "chat",
     "status",
@@ -144,7 +146,10 @@ async def test_a_new_chat_lists_the_users_runs_in_other_chats_with_their_facts_a
         "asked": DONE[0],
         "worked": "0 s",
         "answer": ANSWERED,  # memory is off: what it answered is the store's to say
+        # where all it produced is read (``tools.past_runs``): an ended run's alone
+        "read_at": past_runs.addresses(made["done"].run_id),
     }
+    assert "read_at" not in by_chat[WORKING[1]] and "read_at" not in by_chat[WAITING[1]]
     assert done["ended"].endswith(" UTC"), done
     assert by_chat[WAITING[1]]["waiting_for"] == f"your approval of refund: {APPROVAL}"
     assert by_chat[WORKING[1]]["status"] == "running" and "ended" not in by_chat[WORKING[1]]
@@ -543,7 +548,15 @@ async def test_the_page_is_the_newest_started_said_so_even_when_older_runs_ended
     for said, what in ((everything, "ended"), (done, "done")):
         assert (said["order"], said["more"]) == (own_runs.ORDER, own_runs.MORE.format(what=what))
     schema = own_runs.SPEC.input_schema
-    assert schema is not None and set(schema["properties"]) == {"status", "schedule"}
+    assert schema is not None and set(schema["properties"]) == {
+        "status",
+        "schedule",
+        "since",
+        "until",
+        "this_chat",
+        "skill",
+        "page",
+    }
 
 
 async def test_a_run_still_running_is_on_the_page_beside_the_newest_ended_in_start_order() -> None:
