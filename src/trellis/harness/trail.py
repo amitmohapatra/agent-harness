@@ -26,7 +26,7 @@ from typing import TYPE_CHECKING, Any, Final
 
 from trellis.harness.events import PREVIEW_CHARS
 from trellis.harness.files import part
-from trellis.harness.journal import RAN, UNTIMED, Journal, call_key
+from trellis.harness.journal import RAN, UNTIMED, Journal, Seen, call_key
 from trellis.harness.redaction import DEFAULT as REDACTOR
 
 if TYPE_CHECKING:
@@ -105,10 +105,11 @@ def record_of(
         "steps": [],
     }
     size = steps_size = dropped = 0  # the results' characters, the steps' own
-    taken = steps_of(journal)
+    seen = journal.seen  # read once: a pydantic private attribute's every read costs
+    taken = steps_of(journal, seen)
     for index, (call, outcome) in enumerate(taken):
-        step = _step(call, outcome, facts.get("kinds", {}).get(call.tool, UNKNOWN), journal)
-        output = journal.whole.get(id(outcome), outcome.output)
+        step = _step(call, outcome, facts.get("kinds", {}).get(call.tool, UNKNOWN), seen)
+        output = seen.whole.get(id(outcome), outcome.output)
         result, step["size"] = _result(output, budget - size)
         steps_size += len(json.dumps(step, default=str))
         if steps_size > STEPS_CHARS:
@@ -124,21 +125,23 @@ def record_of(
     if dropped:
         said["results_dropped"] = dropped
     said["skills"] = _used(facts.get("skills", {}), facts.get("read", ()), said["steps"])
-    made = {call_key(c.tool, c.args): n for n, (c, _) in enumerate(taken[: len(said["steps"])], 1)}
+    named = taken[: len(said["steps"])] if journal.files else []  # the steps a file may name
+    made = {call_key(c.tool, c.args): n for n, (c, _) in enumerate(named, 1)}
     said["files"] = _files(journal, part(str(facts.get("conversation", run_id))), run_id, made)
     return json.dumps(said, default=str).encode()
 
 
-def steps_of(journal: Journal) -> list[tuple[ToolCall, ToolOutcome]]:
+def steps_of(journal: Journal, seen: Seen | None = None) -> list[tuple[ToolCall, ToolOutcome]]:
     """The run's steps in order: its trajectory, and the calls its framework ran itself
-    (``Seen.observed``, this process's) each after the steps the trajectory held then."""
+    (``Seen.observed``, this process's: ``seen``, when its caller read it already) each after
+    the steps the trajectory held then."""
     taken = list(journal.trajectory)
-    for at, call, outcome in reversed(journal.seen.observed):
+    for at, call, outcome in reversed((seen or journal.seen).observed):
         taken.insert(at, (call, outcome))
     return taken
 
 
-def _step(call: ToolCall, outcome: ToolOutcome, kind: str, journal: Journal) -> dict[str, Any]:
+def _step(call: ToolCall, outcome: ToolOutcome, kind: str, seen: Seen) -> dict[str, Any]:
     """A step's own facts, masked: its tool and kind, arguments, how it ended, when it started
     and how long it took (and how that is known: ``journal.Seen.timing``; a step of an earlier
     attempt, as its outcome says), its artifacts, the child run it started, and whether only
@@ -154,13 +157,13 @@ def _step(call: ToolCall, outcome: ToolOutcome, kind: str, journal: Journal) -> 
         }
     )
     untimed = (None, outcome.latency_ms, UNTIMED if outcome.latency_ms is None else RAN)
-    started, step["latency_ms"], step["timing"] = journal.seen.timing.get(id(outcome), untimed)
+    started, step["latency_ms"], step["timing"] = seen.timing.get(id(outcome), untimed)
     step["started_at"] = (
         None if started is None else datetime.fromtimestamp(started, UTC).isoformat()
     )
     if (child := outcome.metadata.get("child_run")) is not None:
         step["child_run"] = child
-    if id(outcome) not in journal.whole and _previewed(outcome.output):
+    if id(outcome) not in seen.whole and _previewed(outcome.output):
         step["preview_only"] = True
     return step
 

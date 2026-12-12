@@ -601,6 +601,31 @@ async def test_a_sub_agents_run_and_the_filters_on_every_store(
     assert f"by a sub-agent's call in run {first.run_id}" in told
 
 
+async def test_only_a_run_whose_record_is_kept_reads_what_its_record_says(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A child run keeps no record of its own (its parent's step names it): what a record says
+    beyond the journal (``past_runs.about``: the tools offered, their kinds) is read for its
+    parent alone, as the record is written — not for every run that ends."""
+    read: list[str] = []
+    about = past_runs.about
+
+    def spied(runtime: Any, skills: set[str]) -> dict[str, Any]:
+        read.append(runtime.agent_id)
+        return about(runtime, skills)
+
+    monkeypatch.setattr(past_runs, "about", spied)
+    async with Harness(config=Settings()) as h:
+        kid = h.wrap(finder, id="helper")
+
+        async def lead(input: str, agent: Any) -> Any:
+            return (await kid.run(input, user="ada")).answer
+
+        ran = await arm(h.wrap(lead, id="lead"), [kid]).run("north", user="ada")
+    assert ran.status is RunStatus.SUCCESS, ran.error
+    assert read == ["lead"]
+
+
 def test_a_tools_kind_is_said_from_its_spec() -> None:
     """Each kind a step can be, from the run's tool set: an MCP server's (named), an OpenAPI
     operation, a sub-agent, one of the harness's, the agent's own, the framework's own."""

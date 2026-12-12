@@ -1946,7 +1946,7 @@ async def _ended(agent: Agent, runtime: Runtime, status: RunStatus, **fields: An
         tools=runtime.kept_from,
         fetched=runtime.kept_at,
         ending=(stopped, budget.spent(runtime)),
-        facts=past_runs.about(runtime, sandbox.skills_read(runtime)),
+        facts=functools.partial(_facts, runtime),
     )
     await _recorded(
         agent,
@@ -1964,6 +1964,12 @@ async def _ended(agent: Agent, runtime: Runtime, status: RunStatus, **fields: An
     )
 
 
+def _facts(runtime: Runtime) -> dict[str, Any]:
+    """What the record of ``runtime``'s run says of it beyond its journal (``past_runs.about``),
+    with the skills its model read."""
+    return past_runs.about(runtime, sandbox.skills_read(runtime))
+
+
 async def _history_kept(
     agent: Agent,
     identity: Identity,
@@ -1975,7 +1981,7 @@ async def _history_kept(
     fetched: Mapping[str, datetime] | None = None,
     refused: bool = False,
     ending: tuple[Mapping[str, Any], Mapping[str, float]] | None = None,
-    facts: Mapping[str, Any] | None = None,
+    facts: Callable[[], Mapping[str, Any]] | None = None,
 ) -> dict[str, Any]:
     """What an ending sends to keep the run's checkpoint past its end: for an agent whose
     ended runs are rewound (``h.wrap(rewindable=)``), the journal as it ends, saved; for a
@@ -1988,10 +1994,11 @@ async def _history_kept(
     any other agent, in a journal of them alone — which its next turn reads on any server
     (:func:`_handed_on`). A sub-agent's run has no history of its own; nothing for any
     other. Every top-level run keeps what it did, as ``ending`` says it stopped and what it
-    spent, with ``facts`` (``past_runs.about``) (``trail.py``): an artifact its kept checkpoint
-    names (:attr:`Journal.trail`), the kept journal of a rewindable agent redacted as that
-    record is — not a child run at work apart from its parent (``identity.parent_run``: a
-    background task's, whose ``parent`` is not in this process), whose parent keeps its own."""
+    spent, with ``facts`` (:func:`_facts`, read only then) (``trail.py``): an artifact its kept
+    checkpoint names (:attr:`Journal.trail`), the kept journal of a rewindable agent redacted
+    as that record is — not a child run at work apart from its parent
+    (``identity.parent_run``: a background task's, whose ``parent`` is not in this process),
+    whose parent keeps its own."""
     if parent is not None or journal is None:
         return {}
     if identity.conversation != identity.run_id:
@@ -2008,7 +2015,7 @@ async def _history_kept(
             spent=ending[1],
             worker_id=worker_id,
             tenant=identity.tenant,
-            facts={"conversation": identity.conversation, **(facts or {})},
+            facts={"conversation": identity.conversation, **(facts() if facts else {})},
             budget=agent.harness.settings.history_chars,
         )
     if agent.rewindable:
@@ -2289,9 +2296,7 @@ async def _settle_cancelled(
             tools=tools,
             fetched=fetched,
             ending=(stopped, spent),
-            facts=(
-                None if runtime is None else past_runs.about(runtime, sandbox.skills_read(runtime))
-            ),
+            facts=None if runtime is None else functools.partial(_facts, runtime),
         )
         await runs.finish(
             identity.run_id,
