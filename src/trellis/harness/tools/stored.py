@@ -121,7 +121,9 @@ def made(record: dict[str, Any]) -> str:
 def is_stored(path: str) -> bool:
     """Whether ``path`` (as the model gave it, with a leading ``/``) is a kept file's or the
     listing's."""
-    return path == PREFIX or path.startswith(f"{PREFIX}/")
+    from trellis.harness.tools.past_runs import is_run_path  # noqa: PLC0415 - it reads pages
+
+    return path == PREFIX or path.startswith(f"{PREFIX}/") or is_run_path(path)
 
 
 def when(text: Any) -> str:
@@ -282,6 +284,10 @@ async def read(path: str, offset: int = 0, limit: int = results.READ_LINES) -> s
     """``read_file`` of a kept file: ``/files`` lists the user's files of every chat; a file's
     lines from ``offset`` (CSV and Excel as CSV rows), its first page preceded by how it was
     made (:func:`how`)."""
+    from trellis.harness.tools import past_runs  # noqa: PLC0415 - it reads pages here
+
+    if past_runs.is_run_path(path):
+        return await past_runs.read(path, offset, limit)
     runtime = current()
     if runtime is None:
         return f"Error: File '{path}' not found"
@@ -304,6 +310,10 @@ async def read(path: str, offset: int = 0, limit: int = results.READ_LINES) -> s
 async def table(path: str) -> tuple[Sheets | str, dict[str, Any]] | str:
     """A kept file as ``query_result`` loads it — a table a sheet (Excel's), or its text (CSV,
     JSON, lines: ``query.rows_of`` reads it) — and its record; or what is wrong."""
+    from trellis.harness.tools import past_runs  # noqa: PLC0415 - it reads pages here
+
+    if past_runs.is_run_path(path):
+        return await past_runs.text(path)
     runtime = current()
     if runtime is None:
         return f"Error: File '{path}' not found"
@@ -317,6 +327,12 @@ async def table(path: str) -> tuple[Sheets | str, dict[str, Any]] | str:
         return data.decode(), record
     except (ValueError, KeyError, ImportError, OSError, zipfile.BadZipFile) as exc:
         return f"Error: {path} is no table: {type(exc).__name__}: {exc}"
+
+
+async def as_text(path: str) -> tuple[str, dict[str, Any]] | str:
+    """A kept file, or an earlier run's address (``tools.past_runs``), as text, and its
+    record; or what is wrong."""
+    return await _text(path)
 
 
 async def _text(path: str) -> tuple[str, dict[str, Any]] | str:

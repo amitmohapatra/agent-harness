@@ -38,6 +38,7 @@ def test_every_variable_is_read_from_the_environment() -> None:
         "TRELLIS_HOST_EXECUTION": "allow",
         "TRELLIS_TOOLS_TTL": "60",
         "TRELLIS_TOOLS_RETRY": "10",
+        "TRELLIS_HISTORY_CHARS": "100000",
     }
     settings = Settings.from_env(env)
     assert settings.model_dump() == {
@@ -51,6 +52,7 @@ def test_every_variable_is_read_from_the_environment() -> None:
         "spool_dir": "/var/spool/trellis",
         "judge_virtual_key": "eval-vk",
         "files_url": "gs://acme/files",
+        "history_chars": 100_000,
         "schedule_min_interval": 600.0,
         "schedule_max_per_user": 5,
         "schedule_default_time": "08:30",

@@ -184,12 +184,17 @@ class Redactor:
     def redact_output(self, value: Any) -> Any:
         return self._payload(value)
 
+    def redact_whole(self, value: Any) -> Any:
+        """``value`` with its credentials masked as :meth:`redact_output` masks them, no text
+        in it cut: what a run keeps of a result past its end (``trail.py``)."""
+        return self._payload(value, limit=None)
+
     # -- internals ---------------------------------------------------------------
     @staticmethod
     def _sensitive_key(key: str) -> bool:
         return _sensitive(key)
 
-    def _scalar(self, value: Any, depth: int = 0) -> Any:
+    def _scalar(self, value: Any, depth: int = 0, limit: int | None = MAX_VALUE_CHARS) -> Any:
         if isinstance(value, bool | int | float):
             return value
         if isinstance(value, list | tuple):
@@ -197,30 +202,30 @@ class Redactor:
                 return TOO_DEEP
             # OpenTelemetry accepts homogeneous scalar sequences; keeping them as sequences
             # (rather than a JSON string) is what lets a backend filter on them.
-            return [self._scalar(v, depth + 1) for v in value]
+            return [self._scalar(v, depth + 1, limit) for v in value]
         text = value if isinstance(value, str) else _stringify(value)
         held = _json(text)
         if held is not None:
-            text = _stringify(self._payload(held, depth + 1))
+            text = _stringify(self._payload(held, depth + 1, limit))
         elif any(p.match(text) for p in _VALUE_PATTERNS):
             return REDACTED
         else:
             text = _masked(text)
-        return _truncate(text, MAX_VALUE_CHARS)
+        return text if limit is None else _truncate(text, limit)
 
-    def _payload(self, value: Any, depth: int = 0) -> Any:
+    def _payload(self, value: Any, depth: int = 0, limit: int | None = MAX_VALUE_CHARS) -> Any:
         if value is None:
             return None
         if isinstance(value, Mapping | list | tuple) and depth >= MAX_DEPTH:
             return TOO_DEEP
         if isinstance(value, Mapping):
             return {
-                k: (REDACTED if self._sensitive_key(str(k)) else self._payload(v, depth + 1))
+                k: (REDACTED if self._sensitive_key(str(k)) else self._payload(v, depth + 1, limit))
                 for k, v in value.items()
             }
         if isinstance(value, list | tuple):
-            return [self._payload(v, depth + 1) for v in value]
-        return self._scalar(value, depth)
+            return [self._payload(v, depth + 1, limit) for v in value]
+        return self._scalar(value, depth, limit)
 
 
 def _masked(text: str) -> str:

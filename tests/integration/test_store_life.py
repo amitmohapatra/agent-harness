@@ -751,23 +751,32 @@ async def test_how_a_failed_timed_out_or_cancelled_run_stopped_is_kept(tmp_path:
 async def test_what_a_run_did_is_bounded_and_a_store_that_refuses_it_never_fails_the_run(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
 ) -> None:
-    """The record is bounded (each value the redactor's cut, the whole the size past which a
-    result is kept aside, its earliest steps first, the rest counted); a store that does not
-    take it is a warning, and the run ends as it would."""
+    """The record is bounded (each argument the redactor's cut, each result whole within the
+    history budget, a later one dropped and said so, the steps' own facts at most
+    ``trail.STEPS_CHARS``, the rest counted); a store that does not take it is a warning, and
+    the run ends as it would."""
     from trellis.contracts import ToolCall, ToolOutcome
     from trellis.harness.journal import Journal
     from trellis.harness.redaction import MAX_VALUE_CHARS
-    from trellis.harness.tools.results import MAX_CHARS
 
     big = "x" * (MAX_VALUE_CHARS * 2)
     journal = Journal(
         trajectory=[(ToolCall(tool="t", args={"a": big}), ToolOutcome(tool="t", output=big))] * 100
     )
-    said = json.loads(trail.record_of(journal, {"status": "SUCCESS"}, {}))
-    assert len(json.dumps(said)) <= MAX_CHARS + MAX_VALUE_CHARS * 4
+    budget = 50_000
+    said = json.loads(trail.record_of(journal, {"status": "SUCCESS"}, {}, budget=budget))
+    assert len(json.dumps(said)) <= budget + trail.STEPS_CHARS + MAX_VALUE_CHARS
     assert said["steps"] and said["steps_dropped"] == 100 - len(said["steps"])
+    kept = [s for s in said["steps"] if "output" in s]
+    assert kept and all(s["output"] == big for s in kept)  # whole, not cut
+    assert said["results_dropped"] == len(said["steps"]) - len(kept) > 0
     cut = len(f"...[truncated {MAX_VALUE_CHARS} chars]")
-    assert all(len(s["output"]) <= MAX_VALUE_CHARS + cut for s in said["steps"])
+    assert all(len(s["args"]["a"]) <= MAX_VALUE_CHARS + cut for s in said["steps"])
+    many = json.loads(trail.record_of(journal, {"status": "SUCCESS"}, {}))
+    assert (
+        len(json.dumps([{k: v for k, v in s.items() if k != "output"} for s in many["steps"]]))
+        <= trail.STEPS_CHARS
+    )
 
     runs = FileRuns(tmp_path / "runs")
 

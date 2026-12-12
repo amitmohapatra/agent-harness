@@ -78,6 +78,7 @@ VARIABLES: Final = {
     "judge_virtual_key": "TRELLIS_JUDGE_VIRTUAL_KEY",
     "spool_dir": "TRELLIS_SPOOL_DIR",
     "files_url": "TRELLIS_FILES_URL",
+    "history_chars": "TRELLIS_HISTORY_CHARS",
     "schedule_min_interval": "TRELLIS_SCHEDULE_MIN_INTERVAL",
     "schedule_max_per_user": "TRELLIS_SCHEDULE_MAX_PER_USER",
     "schedule_default_time": "TRELLIS_SCHEDULE_DEFAULT_TIME",
@@ -137,6 +138,9 @@ class Settings(BaseModel):
     #: — ``gs://bucket/prefix``, ``s3://...``, ``az://...``, ``file:///path``; unset, the XDG
     #: data folder (:func:`default_files_url`).
     files_url: str | None = None
+    #: The most characters a run keeps of what it did past its end (``trail.py``): its tool
+    #: calls' whole results up to it, a later one dropped and said so to the run that reads it.
+    history_chars: int = Field(default=4_000_000, gt=0)
     #: The least time between two runs of a schedule set in chat, in seconds (the schedule
     #: tools refuse a ``when`` that fires more often); ``Harness(schedule_limits=)`` overrides
     #: it per user (an admin's 15 minutes). agent-runs' own floor still applies.

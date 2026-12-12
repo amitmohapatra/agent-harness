@@ -100,7 +100,8 @@ QUERY_RESULT_SCHEMA: Final[dict[str, Any]] = {
             "type": "array",
             "items": {"type": "string"},
             "description": "Past tool results to load too, by the id an earlier conversation's "
-            "steps name (result msg_...): the tables t1, t2... in this order (without "
+            "steps name (result msg_...), or by an earlier run's address (/runs/<run>/results/"
+            "<n>, /files/...): the tables t1, t2... in this order (without "
             f"file_path, t1 is also {TABLE}). This run's own results are tables already.",
         },
     },
@@ -715,8 +716,6 @@ async def _past(runtime: Any, refs: Sequence[str]) -> tuple[dict[str, str], list
     (:func:`tables`: what its tool message calls it) — is that result; one memory does not
     know is said with the run's own tables, so the model queries them rather than fetching
     them again."""
-    from trellis.memory import AuthorizationError, NotFoundError  # noqa: PLC0415
-
     memory = getattr(runtime, "run_memory", None)
     kept = saved(runtime) if runtime is not None else {}
     own = tables(runtime) if kept else {}
@@ -730,31 +729,52 @@ async def _past(runtime: Any, refs: Sequence[str]) -> tuple[dict[str, str], list
             texts[f"t{n}"] = kept[path]
             told.append(_result_said(runtime, f"t{n}", path))
             continue
-        if memory is None:
-            return "Error: past results are read from memory, which this run does not have."
-        try:
-            found = await memory.past_result(ref)
-        except AuthorizationError:
-            return (
-                f"Error: past result {ref} is refused: it is not this user's to read. "
-                "Nothing was run."
-            )
-        except NotFoundError:
-            if own:
-                return (
-                    f"Error: {ref} is no past result. This run's own results are tables "
-                    f"already: {', '.join(own.values())}; name them in the SQL. Nothing was run."
-                )
-            return (
-                f"Error: past result {ref} is no longer kept (deleted, or past its retention): "
-                f"call the tool again. Nothing was run."
-            )
-        if found.role != "TOOL":
-            return f"Error: {ref} is not a tool's result. Nothing was run."
-        texts[f"t{n}"] = found.content
-        when = f", said {found.occurred_at.date().isoformat()}" if found.occurred_at else ""
-        told.append(f"t{n} is past result {ref}{when}")
+        loaded = await (_stored_text(path) if _stored(path) else _remembered(memory, ref, own))
+        if isinstance(loaded, str):
+            return loaded
+        texts[f"t{n}"] = loaded[0]
+        told.append(f"t{n} is {path if _stored(path) else 'past result ' + ref}{loaded[1]}")
     return texts, told
+
+
+async def _remembered(memory: Any, ref: str, own: Mapping[str, str]) -> tuple[str, str] | str:
+    """The past result ``ref`` through the memory service's message read (``_past``): its text
+    and when it was said; or what is wrong."""
+    from trellis.memory import AuthorizationError, NotFoundError  # noqa: PLC0415
+
+    if memory is None:
+        return "Error: past results are read from memory, which this run does not have."
+    try:
+        found = await memory.past_result(ref)
+    except AuthorizationError:
+        return (
+            f"Error: past result {ref} is refused: it is not this user's to read. Nothing was run."
+        )
+    except NotFoundError:
+        if own:
+            return (
+                f"Error: {ref} is no past result. This run's own results are tables "
+                f"already: {', '.join(own.values())}; name them in the SQL. Nothing was run."
+            )
+        return (
+            f"Error: past result {ref} is no longer kept (deleted, or past its retention): "
+            f"call the tool again. Nothing was run."
+        )
+    if found.role != "TOOL":
+        return f"Error: {ref} is not a tool's result. Nothing was run."
+    when = f", said {found.occurred_at.date().isoformat()}" if found.occurred_at else ""
+    return found.content, when
+
+
+async def _stored_text(path: str) -> tuple[str, str] | str:
+    """A file kept for the user, or an earlier run's address (``tools.stored.as_text``), as a
+    past result's table loads it: its text and how it was made; or what is wrong."""
+    from trellis.harness.tools import stored  # noqa: PLC0415
+
+    found = await stored.as_text(path)
+    if isinstance(found, str):
+        return found
+    return found[0], f" ({stored.made(found[1])})"
 
 
 def schema(runtime: Any) -> dict[str, Any]:

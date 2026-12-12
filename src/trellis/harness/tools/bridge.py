@@ -100,6 +100,8 @@ log = logging.getLogger("trellis.run")
 #: The key of an observed call's metadata saying who of its framework's own made it (a Claude
 #: workflow's agent: its ``agent_id`` and ``agent_type``), kept on its result's event.
 MADE_BY: Final = "made_by"
+#: The key of a sub-agent call's metadata naming the child run it started (``trail.py``).
+CHILD_RUN: Final = "child_run"
 #: The tenants whose tool permissions could not be read, said once each (of the most recent).
 _UNREAD: LRUSet[str] = LRUSet(maxsize=SAID_ONCE)
 #: The number the caller gave the call about to run (:func:`numbered`), until a call takes it.
@@ -689,6 +691,8 @@ async def _called(
         outcome, owed = await _ran(
             runtime, tool, tool_call, decision, key=key, ref=ref, idem=idempotency_key, made=made
         )
+        if (child := runtime.children_made.pop(idempotency_key, None)) is not None:
+            outcome.metadata[CHILD_RUN] = child  # the sub-agent's run, named by its step
     except asyncio.CancelledError:
         # the run was cancelled, or ran out of time, while the call was under way
         out = runtime.cancelled is None and runtime.remaining() == 0

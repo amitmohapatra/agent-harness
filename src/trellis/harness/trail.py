@@ -1,36 +1,53 @@
 """What a run did, kept past its end for every agent: its tool calls in order (each one's
-arguments, how it ended, its result or the artifact holding it), the decisions on them (what
-decided: a rule's risk, a hook, a framework's gate, a person — and who), what it spent and
-what stopped it. Written once as the run ends, as one artifact of the run in the run store
-(where its large results are kept, and kept as long), named by the checkpoint the run keeps
-(``Journal.trail``), every value passed through the redactor first.
+kind, arguments, how it ended, how long it took, its whole result, the child run a sub-agent's
+call started), the decisions on them (what decided: a rule's risk, a hook, a framework's gate,
+a person — and who), the skills it used (name and version), the files it kept for its user
+(their paths), what it spent and what stopped it. Written once as the run ends, as one artifact
+of the run in the run store (kept as long as the run is: its retention), named by the
+checkpoint the run keeps (``Journal.trail``), every value passed through the redactor first.
+What a later run reads of it (``tools.past_runs``: ``/runs/<run>/...``) comes from it and from
+the run's record (its answer, how it started).
 
-Bounded: each value is the redactor's (:data:`~trellis.harness.redaction.MAX_VALUE_CHARS`),
-and the whole record at most :data:`MAX_CHARS` — the size past which a tool's result is kept
-aside (``tools.results.MAX_CHARS``) — its earliest steps first, the rest counted
-(``steps_dropped``). A record the store does not take is said in the log; the run is never
-failed for it."""
+Bounded: each argument is the redactor's (:data:`~trellis.harness.redaction.MAX_VALUE_CHARS`),
+each result whole (credentials masked): the results at most the deployment's
+``history_chars`` together (``Settings``, :data:`BUDGET` by default) — its earliest steps'
+first, a later result past it dropped and said so (``dropped``) — and the steps' own facts at
+most :data:`STEPS_CHARS`, a later step counted (``steps_dropped``). A record the store does
+not take is said in the log; the run is never failed for it."""
 
 from __future__ import annotations
 
 import json
 import logging
-from collections.abc import Mapping
+import re
+from collections.abc import Mapping, Sequence
 from typing import TYPE_CHECKING, Any, Final
 
+from trellis.harness.events import PREVIEW_CHARS
+from trellis.harness.files import part
 from trellis.harness.journal import Journal
 from trellis.harness.redaction import DEFAULT as REDACTOR
 
 if TYPE_CHECKING:
-    from trellis.contracts import ArtifactRef, RunRecord
+    from trellis.contracts import ArtifactRef, RunRecord, ToolCall, ToolOutcome
     from trellis.harness.runs import RunArtifacts
 
 log = logging.getLogger("trellis.harness")
 
 #: What the record is stored as.
 MEDIA_TYPE: Final = "application/json"
-#: The most characters the record holds: a large tool result's (``tools.results.MAX_CHARS``).
-MAX_CHARS: Final = 80_000
+#: The most characters of results the record holds by default (``Settings.history_chars``):
+#: its steps' results whole up to it, a later one dropped (said so).
+BUDGET: Final = 4_000_000
+#: The most characters of a step's own facts (its arguments cut by the redactor), however many
+#: steps: past it the later steps are counted, not kept (``steps_dropped``).
+STEPS_CHARS: Final = 80_000
+#: The tools a skill is loaded with, by the harness or a framework's own (Claude Code's).
+SKILL_LOADERS: Final = frozenset({"load_skill", "Skill"})
+#: A skill's ``SKILL.md`` named in a step's arguments: the skill's name.
+_SKILL_MD: Final = re.compile(r"([a-z0-9][a-z0-9-]{0,63})/SKILL\.md")
+#: The kind of a step whose tool the run did not know.
+UNKNOWN: Final = "unknown"
 
 
 def masked(value: Any) -> Any:
@@ -38,32 +55,124 @@ def masked(value: Any) -> Any:
     return REDACTOR.redact_output(value)
 
 
-def record_of(journal: Journal, stopped: Mapping[str, Any], spent: Mapping[str, float]) -> bytes:
-    """The record of the run ``journal`` holds, ended as ``stopped`` says, as stored."""
+def text_of(value: Any) -> str:
+    """A result as text: a string as it is, anything else as JSON."""
+    return value if isinstance(value, str) else json.dumps(value, default=str, ensure_ascii=False)
+
+
+def _used(
+    skills: Mapping[str, str], read: Sequence[str], steps: list[dict[str, Any]]
+) -> list[dict[str, str]]:
+    """The skills a run used, with their versions where it was given them (``skills``; else
+    ``unknown``): read by its model where the harness serves them (``read``:
+    ``sandbox.read_skill``), loaded by a loader naming it (:data:`SKILL_LOADERS`: the harness's,
+    Claude Code's ``Skill``), or its ``SKILL.md`` opened by a step of the framework's own —
+    each by a step that ended ok."""
+    done = [s for s in steps if s["status"] == "ok"]
+    loaded = {
+        str(s["args"].get(key)).removeprefix("trellis:")
+        for s in done
+        if s["tool"] in SKILL_LOADERS
+        for key in ("name", "skill")
+        if s["args"].get(key)
+    }
+    opened = {m for s in done for m in _SKILL_MD.findall(json.dumps(s["args"], default=str))}
+    names = dict.fromkeys([*read, *sorted(loaded | opened)])
+    return [{"name": n, "version": skills.get(n, UNKNOWN)} for n in names]
+
+
+def record_of(
+    journal: Journal,
+    stopped: Mapping[str, Any],
+    spent: Mapping[str, float],
+    *,
+    run_id: str = "",
+    facts: Mapping[str, Any] | None = None,
+    budget: int = BUDGET,
+) -> bytes:
+    """The record of the run ``journal`` holds, ended as ``stopped`` says, as stored: with
+    ``facts`` (``tools.past_runs.about``), each tool's kind, the skills used and the files'
+    paths."""
+    facts = facts or {}
     said: dict[str, Any] = {
         "stopped": masked(dict(stopped)),
         "spent": dict(spent),
         "decisions": masked(journal.decisions),
+        "budget": budget,
         "steps": [],
     }
-    size = len(json.dumps(said, default=str))
+    size = steps_size = dropped = 0  # the results' characters, the steps' own
     for index, (call, outcome) in enumerate(journal.trajectory):
-        step = masked(
-            {
-                "tool": call.tool,
-                "args": call.args,
-                "status": outcome.status.value,
-                "output": outcome.output,
-                "error_class": outcome.error_class,
-                "artifacts": [a.artifact_id for a in outcome.artifacts],
-            }
-        )
-        size += len(json.dumps(step, default=str))
-        if size > MAX_CHARS:
+        step = _step(call, outcome, facts.get("kinds", {}).get(call.tool, UNKNOWN), journal)
+        output = journal.whole.get(id(outcome), outcome.output)
+        result, step["size"] = _result(output, budget - size)
+        steps_size += len(json.dumps(step, default=str))
+        if steps_size > STEPS_CHARS:
             said["steps_dropped"] = len(journal.trajectory) - index
             break
+        if result is None:
+            step["dropped"] = True
+            dropped += 1
+        else:
+            step["output"] = result
+            size += len(result)
         said["steps"].append(step)
+    if dropped:
+        said["results_dropped"] = dropped
+    said["skills"] = _used(facts.get("skills", {}), facts.get("read", ()), said["steps"])
+    said["files"] = _files(journal, part(str(facts.get("conversation", run_id))), run_id)
     return json.dumps(said, default=str).encode()
+
+
+def _step(call: ToolCall, outcome: ToolOutcome, kind: str, journal: Journal) -> dict[str, Any]:
+    """A step's own facts, masked: its tool and kind, arguments, how it ended and how long it
+    took, its artifacts, the child run it started, and whether only its preview is kept (a
+    step of an earlier attempt)."""
+    step = masked(
+        {
+            "tool": call.tool,
+            "kind": kind,
+            "args": call.args,
+            "status": outcome.status.value,
+            "error_class": outcome.error_class,
+            "artifacts": [a.artifact_id for a in outcome.artifacts],
+        }
+    )
+    step["latency_ms"] = outcome.latency_ms
+    if (child := outcome.metadata.get("child_run")) is not None:
+        step["child_run"] = child
+    if id(outcome) not in journal.whole and _previewed(outcome.output):
+        step["preview_only"] = True
+    return step
+
+
+def _result(output: Any, room: int) -> tuple[str | None, int]:
+    """A step's whole result masked, and its size, when it fits in ``room`` characters; else
+    ``None`` and its size (a result past the budget is not masked: it is not read)."""
+    if output is None:
+        return "", 0
+    result = text_of(output)
+    if len(result) > room:
+        return None, len(result)
+    result = text_of(REDACTOR.redact_whole(output))
+    return result, len(result)
+
+
+def _files(journal: Journal, conversation: str, run_id: str) -> list[dict[str, Any]]:
+    """The files the run kept, each at its address (``/files/<chat>/<run>/<name>``)."""
+    return [
+        {
+            "path": f"/files/{conversation}/{run_id}/{f['name']}",
+            "type": f.get("content_type"),
+            "size": f.get("size"),
+        }
+        for f in journal.files
+    ]
+
+
+def _previewed(output: Any) -> bool:
+    """Whether ``output`` is the stream's preview of a longer result (``events.preview``)."""
+    return isinstance(output, str) and len(output) == PREVIEW_CHARS + 1 and output[-1] == "…"
 
 
 async def kept(
@@ -75,12 +184,14 @@ async def kept(
     spent: Mapping[str, float],
     worker_id: str | None,
     tenant: str,
+    facts: Mapping[str, Any] | None = None,
+    budget: int = BUDGET,
 ) -> ArtifactRef | None:
     """The run's record stored as its artifact; ``None`` when the store did not take it."""
     try:
         return await artifacts.upload(
             run_id,
-            record_of(journal, stopped, spent),
+            record_of(journal, stopped, spent, run_id=run_id, facts=facts, budget=budget),
             mime_type=MEDIA_TYPE,
             worker_id=worker_id,
             tenant=tenant,

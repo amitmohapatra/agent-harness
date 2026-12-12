@@ -309,6 +309,14 @@ class Runtime:
     #: its table's name in a query (``tools.query.tables``); and when it was fetched (kept)
     kept_from: dict[str, str] = field(default_factory=dict)
     kept_at: dict[str, datetime] = field(default_factory=dict)
+    #: the child run each sub-agent call of this attempt started, by the call's idempotency
+    #: key (``subagents.SubAgent``): what its step names (``trail.py``)
+    children_made: dict[str, str] = field(default_factory=dict)
+    #: the skills the run was given, by name, and the version of each (``skills.pinned``)
+    skill_versions: dict[str, str] = field(default_factory=dict)
+    #: whether the run was given an earlier run's addresses (``list_runs``, a starting note:
+    #: ``tools.past_runs``): ``read_file`` and ``query_result`` are offered from then on
+    runs_told: bool = False
     #: what the run is told of the files kept for its user (``tools.stored.noted``): its
     #: conversation's, or that other chats have some — ``None`` when there are none
     files_note: str | None = None

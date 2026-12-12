@@ -893,6 +893,11 @@ def read_skill(runtime: Runtime | None, name: str) -> None:
         _SKILLS_READ.setdefault(runtime, set()).add(name)
 
 
+def skills_read(runtime: Runtime) -> set[str]:
+    """The skills ``runtime``'s model read (:func:`read_skill`): those it used (``trail.py``)."""
+    return set(_SKILLS_READ.get(runtime, ()))
+
+
 def holds_skills(runtime: Runtime | None) -> bool:
     """Whether ``runtime``'s commands run in a sandbox of the harness's — the one the harness
     gave its agent (:func:`code_of`), one of its own among its tools or its run's

@@ -314,7 +314,8 @@ def kept() -> bool:
     """Whether the current run keeps a result to read (its own, or one its conversation's
     earlier turns kept: held here, or by reference, ``Journal.result_refs``), was told of files
     kept for its user (``tools.stored``), or of past results an earlier conversation's steps
-    name (``Runtime.past_results``): ``read_file`` and ``query_result`` are offered then."""
+    name (``Runtime.past_results``), or given an earlier run's addresses (``Runtime.runs_told``):
+    ``read_file`` and ``query_result`` are offered then."""
     runtime = current()
     if runtime is None:
         return False
@@ -323,6 +324,7 @@ def kept() -> bool:
         or bool(runtime.replay.journal.result_refs)
         or getattr(runtime, "files_note", None) is not None
         or bool(getattr(runtime, "past_results", ()))
+        or getattr(runtime, "runs_told", False)
     )
 
 

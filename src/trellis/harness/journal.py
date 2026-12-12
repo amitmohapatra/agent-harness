@@ -510,12 +510,23 @@ class Journal(BaseModel):
     #: the segments the run store holds, and the journal they make: what a save adds to
     #: (a constant default: a default factory costs pydantic a signature look-up per journal)
     _segments: tuple[PayloadRef, ...] = PrivateAttr(default=())
+    #: a step's whole result where its trajectory keeps a preview (``Replay.record_step``), by
+    #: the id of its outcome there, in this process only: what the run keeps past its end
+    #: (``trail.py``); a step an earlier attempt took has its preview alone
+    _whole: dict[int, Any] | None = PrivateAttr(default=None)
     _saved: dict[str, Any] | None = PrivateAttr(default=None)
     #: the segments and journal of the last whole save while a spending save's segment
     #: follows them (:meth:`save_spending`), which the next spending save replaces
     _unspent: tuple[tuple[PayloadRef, ...], dict[str, Any] | None] | None = PrivateAttr(
         default=None
     )
+
+    @property
+    def whole(self) -> dict[int, Any]:
+        """The steps' whole results where the trajectory keeps previews (:attr:`_whole`)."""
+        if self._whole is None:
+            self._whole = {}
+        return self._whole
 
     # ------------------------------------------------------------------ persistence
     @classmethod
@@ -1071,6 +1082,8 @@ class Replay:
         run's task, which every call repeats; the outcome's output as the stream previews
         it)."""
         kept = outcome.model_copy(update={"output": preview(outcome.output)})
+        if kept.output is not outcome.output:  # what the run keeps past its end (``trail.py``)
+            self.journal.whole[id(kept)] = outcome.output
         self.journal.trajectory.append((call.model_copy(update={"task": None}), kept))
 
     def passed(self, step: str | None) -> None:

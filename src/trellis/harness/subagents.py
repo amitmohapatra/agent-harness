@@ -132,13 +132,9 @@ class SubAgent:
         parent = current()
         assert parent is not None  # the bridge runs a tool inside a run
         child = self.agent
-        result = await child_run(
-            child,
-            parent,
-            args["message"],
-            user=parent.user,
-            run_id=stable_id(parent.idempotency_key, prefix="run_"),
-        )
+        run_id = stable_id(parent.idempotency_key, prefix="run_")
+        parent.children_made[str(parent.idempotency_key)] = run_id  # its step names it
+        result = await child_run(child, parent, args["message"], user=parent.user, run_id=run_id)
         if result.status is not RunStatus.SUCCESS:
             why = f": {result.error.message}" if result.error is not None else ""
             raise ToolError(

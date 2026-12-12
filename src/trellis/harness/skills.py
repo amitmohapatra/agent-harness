@@ -530,6 +530,7 @@ class SkillSet:
             )
             self._runs[runtime] = listed
         versions = {c.name: c.version for c in listed.values()}
+        runtime.skill_versions = versions  # which of them it uses, kept past its end (trail)
         runtime.events.custom(EVENT, versions=versions)
         telemetry.attribute("trellis.skills", ",".join(f"{n}@{v}" for n, v in versions.items()))
         return listed
