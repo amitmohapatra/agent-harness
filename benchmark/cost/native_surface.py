@@ -1123,7 +1123,7 @@ HOOKS: Final = (
     ("openai", "yes", "its own servers governed (tests/integration/test_openai_agents_mcp.py); "
      "hooks not run separately", "yes: ask_user", "H1",
      "an agent tool: yes; a handoff: H4; a hosted tool: H2 (by code, not run)",
-     "the agent handed to: governed by code (adapters/openai_agents.py:685), its calls not run",
+     "the agent handed to: governed by code (adapters/openai_agents.py:686), its calls not run",
      "RunHooks/AgentHooks beside the harness's: tests/integration/"
      "test_openai_agents_features.py, test_hooks.py; tests/unit/test_native_options.py"),
     ("claude", "yes (over MCP)", "yes (the team's tools are served over MCP)",
@@ -1155,7 +1155,7 @@ HOOK_FINDINGS: Final = (
      "permission request (adapters/acp.py:2244) (" + _HK + ")."),
     ("H4", "OpenAI Agents: a handoff (`transfer_to_...`) is listed as the agent's tool "
      "(adapters/openai_agents.py:442) but goes to the SDK as a handoff "
-     "(adapters/openai_agents.py:685), so no tool hook sees it; the agent handed to is governed "
+     "(adapters/openai_agents.py:686), so no tool hook sees it; the agent handed to is governed "
      "(" + _HK + ")."),
     ("H5", "A team's own middleware placed inside the harness's (`ReAct(middleware=)` always: "
      "react.py:861 `stacked`; `[*middleware(), team]` on a graph) never sees a call of the "
