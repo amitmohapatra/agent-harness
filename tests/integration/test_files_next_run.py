@@ -34,6 +34,7 @@ from tests.integration.test_shared_sandbox import (  # its fixtures
 from tests.integration.test_store_life_arms import ARMS, _options
 from tests.support.arm import arm
 from tests.support.chat_model import ScriptedChatModel
+from tests.support.isolation import as_root
 from tests.support.sandbox import FakeSandboxes
 from trellis import Harness, ReAct, Settings, current, sandbox, tool
 from trellis.contracts import RunStatus
@@ -197,16 +198,19 @@ SHELLED: Final = sorted(set(ARMS) - {"function"})
 
 
 @pytest.fixture(params=["folder", "shared"])
-async def where(request: pytest.FixtureRequest, tmp_path: Path) -> AsyncIterator[tuple[Any, Path]]:
-    """Where commands run, and the folder of this machine its workspaces are in: the runs'
-    folders here, or the tenant's shared container (the Engine API in process: real processes
-    and uids, its workspaces under a root of the test's own)."""
+async def where(
+    request: pytest.FixtureRequest, tmp_path: Path
+) -> AsyncIterator[tuple[Any, Path, tuple[str, ...]]]:
+    """Where commands run, the folder of this machine its workspaces are in, and the prefix
+    that reads it: the runs' folders here (the test's own), or the tenant's shared container
+    (the Engine API in process: real processes and uids, its workspaces under a root of the
+    test's own, root's alone: read as root, ``sudo -n`` where the test is not)."""
     if request.param == "folder":
-        yield LocalFolders(tmp_path / "runs"), tmp_path / "runs"
+        yield LocalFolders(tmp_path / "runs"), tmp_path / "runs", ()
         return
     request.getfixturevalue("engine")
     top = request.getfixturevalue("root")
-    yield SharedDockerSandbox(root=top), Path(top)
+    yield SharedDockerSandbox(root=top), Path(top), request.getfixturevalue("helper")
 
 
 def _left_here(tmp: Path, *runs_of: str) -> list[str]:
@@ -238,13 +242,13 @@ async def _turn(
 @pytest.mark.parametrize("store", ["file", "memory"])
 @pytest.mark.parametrize("name", SHELLED)
 async def test_a_later_turn_opens_copies_and_changes_an_earlier_turns_files(
-    tmp_path: Path, where: tuple[Any, Path], name: str, store: str
+    tmp_path: Path, where: tuple[Any, Path, tuple[str, ...]], name: str, store: str
 ) -> None:
     """Turn 2 (a new workspace) copies turn 1's chart, workbook and PDF byte for byte from
     where it is told they are, and delivers a changed chart under the same name: a new file of
     its own run; turn 1's files are as they were; nothing of either run stays here; and another
     user of the same thread finds none of them."""
-    provider, workspaces = where
+    provider, workspaces, reader = where
     url = f"file://{tmp_path / 'files'}" if store == "file" else f"memory://next-{uuid.uuid4().hex}"
     async with Harness(config=Settings(files_url=url, host_execution="allow")) as h:
         first = await _turn(h, name, tmp_path, provider, [("make_files", {})], user="ada", turn="1")
@@ -263,7 +267,8 @@ async def test_a_later_turn_opens_copies_and_changes_an_earlier_turns_files(
         assert same == MADE  # byte for byte
         assert await h.files.read(now, "chart.png") == PNG + b"!"  # the changed copy: new
         assert _left_here(tmp_path, first.run_id) == []
-        assert list(workspaces.rglob(query.FILES_FOLDER)) == []  # the workspaces went
+        found = as_root(reader, "find", str(workspaces), "-name", query.FILES_FOLDER)
+        assert (found.returncode, found.stdout) == (0, ""), found  # the workspaces went
         other = await _turn(h, name, tmp_path, provider, plan, user="bob", turn="3")
         assert other.status is RunStatus.SUCCESS, other.error
         theirs = scope("default", "bob", conversation_key("default", "bob", "t1"), other.run_id)
