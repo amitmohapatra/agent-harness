@@ -146,12 +146,13 @@ async def test_a_chats_tools_are_defined_alike_each_turn_and_it_is_told_the_hour
         return "ok"
 
     at = datetime(2026, 12, 12, 20, 59, tzinfo=UTC)
+    monkeypatch.setattr(Runtime, "attended", property(lambda runtime: True))  # ``ask_user`` too
     async with Harness(config=Settings()) as h:
         agent = h.wrap(chat, id="desk")
         for later in (timedelta(0), timedelta(minutes=1), timedelta(days=1)):
             monkeypatch.setattr(snapshots, "now", lambda later=later: at + later)
             await agent.run("hi", user="ada", thread=THREAD)
-    assert set(SCHEDULE_TOOLS) <= set(defined[0])
+    assert {*SCHEDULE_TOOLS, "list_runs", "ask_user"} <= set(defined[0])
     assert defined[1:] == [defined[0]] * 2
     hours = ("Sat 2026-12-12, 20:00-20:59", "Sat 2026-12-12, 21:00-21:59", "Sun 2026-12-13, 20:00")
     assert [

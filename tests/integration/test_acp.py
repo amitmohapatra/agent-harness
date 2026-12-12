@@ -1275,8 +1275,12 @@ async def test_kimis_tower_mode_is_turned_off_and_an_agent_that_asks_for_it_is_t
 
 # --------------------------------------------------------------------------- sessions
 async def test_a_session_the_agent_no_longer_holds_is_run_again_from_its_prompt(
-    harness: Harness, tmp_path: Path
+    harness: Harness, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
+    from trellis.harness import snapshots
+
+    at = snapshots.now()
+    monkeypatch.setattr(snapshots, "now", lambda: at)  # the hour its note says, the same after
     refunds.clear()
     script = [{"tool": "refund", "args": {"order": "o4"}}, {"text": "done"}]
     agent = arm(harness.wrap(fake(tmp_path, script), id="moved"), [refund])
