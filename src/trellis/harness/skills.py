@@ -67,7 +67,7 @@ from typing import TYPE_CHECKING, Any, Final, Literal, Protocol, runtime_checkab
 import regex
 
 from trellis.contracts import ConfigurationError, ToolError, ToolSpec, stable_id
-from trellis.harness import telemetry
+from trellis.harness import own_runs, telemetry
 from trellis.harness.bounded import LRU
 from trellis.harness.journal import content_key
 from trellis.harness.repository import (
@@ -82,7 +82,7 @@ from trellis.harness.repository import (
     journaled,
 )
 from trellis.harness.runtime import Runtime, current
-from trellis.harness.sandbox import SandboxSource, holds_skills, read_skill
+from trellis.harness.sandbox import SandboxSource, holds_skills, read_skill, skills_read
 from trellis.harness.sandbox.base import SKILLS_PATH, runnable
 from trellis.harness.tools.base import FRESHNESS, STATIC, Tool
 
@@ -948,11 +948,13 @@ def _make_backend_class() -> type:
         async def aread(self, file_path: str, offset: int = 0, limit: int = 2000) -> Any:
             names = _names_in(file_path) or []
             files = await self._files(names, contents=True)
+            told = ""
             for name in names:  # the model's own read: the sandbox holds the skill from now
                 if f"/{name}/{SKILL_MD}" in files:
-                    read_skill(current(), name)
+                    told += await _first_read(current(), name)
             with self._serving(files):
-                return self.read(file_path, offset, limit)
+                found = self.read(file_path, offset, limit)
+            return f"{found}{told}" if isinstance(found, str) else found
 
         async def adownload_files(self, paths: list[str]) -> Any:
             names = sorted({n for p in paths for n in _names_in(p) or []})
@@ -1323,10 +1325,19 @@ class SkillTools:
         files = f"\n\nFiles ({LOAD_SKILL}(name, path)):{listed}" if listed else ""
         text = await skills.full_text(name)
         runtime = current()
-        read_skill(runtime, name)
+        told = await _first_read(runtime, name)
         held = listed and holds_skills(runtime)
         there = IN_SANDBOX.format(folder=f"{SKILLS_ROOT}{name}") if held else ""
-        return f"{text}{files}{there}"
+        return f"{text}{files}{there}{told}"
+
+
+async def _first_read(runtime: Runtime | None, name: str) -> str:
+    """Skill ``name`` read by ``runtime``'s model (``sandbox.read_skill``) and, the first time
+    in the run, what it is told of the user's run that used it last
+    (``own_runs.skill_note``)."""
+    first = runtime is not None and name not in skills_read(runtime)
+    read_skill(runtime, name)
+    return await own_runs.skill_note(runtime, name) if first else ""
 
 
 def _behind(run: Any) -> SkillTools | None:

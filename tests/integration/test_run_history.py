@@ -9,15 +9,24 @@ never on what a model decides."""
 from __future__ import annotations
 
 import json
+import re
+import sys
 from collections.abc import Iterator
 from datetime import date, timedelta
 from pathlib import Path
 from typing import Any, Final
 
+import httpx
 import pytest
+import respx
 
+from tests.integration.test_credentials import DOC as ORDERS
+from tests.integration.test_every_call_decided import target_of
 from tests.integration.test_fired_runs_everywhere import _read
+from tests.integration.test_mcp_servers import SERVER
+from tests.integration.test_react_provider_tools import SEARCH, ProviderChat, searched
 from tests.integration.test_schedules import fire
+from tests.integration.test_shared_sandbox import engine, helper, root  # noqa: F401 - fixtures
 from tests.integration.test_weekly_skill_compare import (
     ARMS,
     DATA,
@@ -31,17 +40,22 @@ from tests.integration.test_weekly_skill_compare import (
 )
 from tests.support.arm import arm
 from tests.support.planned import Call, PlannedChat
+from tests.support.remote_sandbox import RemoteSandboxes
 from tests.support.runlog import LoggedRuns
-from trellis import Harness, ReAct, Settings, current, tool
+from tests.support.sandbox import FakeSandboxes
+from trellis import Harness, ReAct, Settings, current, mcp, openapi, sandbox, stdio, tool
 from trellis import skills as sk
 from trellis.contracts import RunRecord, RunStatus
-from trellis.harness import own_runs, trail
+from trellis.harness import conversation, journal, own_runs, trail
 from trellis.harness.conversation import BACKGROUND
+from trellis.harness.journal import OBSERVED, RAN, UNTIMED
 from trellis.harness.runs import LocalRuns
+from trellis.harness.sandbox import DockerSandbox, SharedDockerSandbox, docker_answers
 from trellis.harness.tools import past_runs
 
 #: A result past the large-result threshold (``tools.results.MAX_CHARS``): its every line.
 BIG_LINES: Final = 3_000
+ERP: Final = {"url": "http://erp.test"}
 PNG: Final = b"\x89PNG\r\n\x1a\n" + b"\x00" * 64
 
 
@@ -170,8 +184,10 @@ async def test_a_later_run_in_another_chat_is_given_everything_an_earlier_run_pr
     assert "list_runs" in sent and f'"id": "{run}"' in sent
     if name == "graph":  # it binds no reader of the harness's: given no address it cannot read
         assert f"/runs/{run}" not in sent.split("by when each started")[1]
+        assert own_runs.UNREADABLE in sent  # and is told so, and how its developer binds one
     else:
         assert f"/runs/{run}/answer" in sent and f"/runs/{run}/steps" in sent
+        assert own_runs.UNREADABLE not in sent
     # (d) bob is told of no run of ada's, and reads none
     assert own_runs.NO_RUNS in theirs and f'"id": "{run}"' not in theirs
     assert "north,120" not in theirs
@@ -192,6 +208,15 @@ async def test_a_later_run_in_another_chat_is_given_everything_an_earlier_run_pr
     assert f"{run}/north.png: a file it kept (image/png" in sent
     assert f"{run}/south.png: a file it kept (image/png" in sent
     assert "change\n0" in sent  # the run's table less the file's: one query over both
+    # explain: what it was asked, what it was offered and did not call, each step's time and
+    # the files it made, and what "why" can and cannot be drawn from
+    assert f"/runs/{run}/question" in sent and "It was asked: the figures, please" in sent
+    assert re.search(r"Tools it was offered: [^\n]*fetch_figures \[agent's own\]", sent)
+    assert re.search(r"Not called: [^\n]*schedule_task", sent)  # offered, never called
+    assert past_runs.WHY.split(" —")[0] in sent  # its JSON quotes the dash
+    assert "started 20" in sent and " ms" in sent  # an ISO start, a measured duration
+    assert "time unknown" not in sent  # every step of it timed, on every arm
+    assert "made the file " in sent and "/figures.csv" in sent.split("made the file ", 1)[1]
 
 
 async def test_what_is_not_kept_is_said_so(tmp_path: Path) -> None:
@@ -259,7 +284,10 @@ def test_the_record_keeps_whole_results_within_its_budget() -> None:
     assert said["results_dropped"] == 1 and said["steps"][2]["dropped"]
     assert said["steps"][3]["preview_only"] and "preview_only" not in said["steps"][0]
     steps = past_runs._steps("run_x", said)
-    assert past_runs._facts(said)[1:] == ["Skills it used (as the harness saw them read): none."]
+    assert past_runs._facts(said)[1:] == [
+        "Skills it used (as the harness saw them read): none.",
+        "Tools it was offered: none recorded. Not called: none.",
+    ]
     assert f"(only its first {PREVIEW_CHARS} characters were kept)" in steps
     secret = ToolOutcome(tool="t", output="z" * 3_000 + " key sk-live0123456789abcdef")
     masked = json.loads(trail.record_of(Journal(trajectory=[(call, secret)]), {}, {}))
@@ -322,11 +350,30 @@ async def test_the_stores_records_alone_say_how_a_run_started_and_ended(
         runtime.scheduled = SimpleNamespace(schedule_id="sched_gone")
         gone = await own_runs.note(runtime)
 
-        async def failing(*_: Any) -> Any:
+        async def failing(*_: Any, **__: Any) -> Any:
             raise OSError("the store is down")
 
         monkeypatch.setattr(own_runs, "_fired_by", failing)
         down = await own_runs.note(runtime)
+        other = {**scope, "agent_id": "another"}  # the same user's run of another agent
+        theirs = await started(h.runs, asked="another agent's", thread="c3", **other)
+        await h.runs.finish(theirs.run_id, RunStatus.SUCCESS, output="theirs", tenant=here)
+        child = await started(  # a call of a sub-agent's in a run this agent may read
+            h.runs, asked="look", thread="c1", parent_run_id=failed.run_id, **other
+        )
+        await h.runs.finish(child.run_id, RunStatus.SUCCESS, output="the child's", tenant=here)
+        guessed = await past_runs.read(f"/runs/{theirs.run_id}/answer")
+        reached = await past_runs.read(f"/runs/{child.run_id}/answer")
+        chain, above = [], failed.run_id  # sub-agents' runs, each started by the one before
+        for depth in range(past_runs.PARENTS + 1):
+            below = await started(
+                h.runs, asked=f"depth {depth}", thread="c1", parent_run_id=above, **other
+            )
+            await h.runs.finish(below.run_id, RunStatus.SUCCESS, output="deep", tenant=here)
+            chain.append(above := below.run_id)
+        deepest = [await past_runs.read(f"/runs/{run}/answer") for run in chain[-2:]]
+        monkeypatch.setattr(own_runs._Reader, "listed", failing)
+        unsaid = await own_runs.skill_note(runtime, "alpha")
         runtime.user = None
         nobody = await past_runs.read(f"/runs/{task.run_id}")
     assert "Its error: no data" in manifest and "- no answer" in manifest
@@ -340,8 +387,16 @@ async def test_the_stores_records_alone_say_how_a_run_started_and_ended(
     assert first["more"] == own_runs.MORE_PAGE.format(page=2)
     assert [r["id"] for r in second["runs"]] == [failed.run_id]
     assert gone is None and down is None
-    assert runtime.events.said == ["the schedule's previous fire: OSError"]
+    assert unsaid == ""  # the store cannot say: nothing told, the run goes on
+    assert runtime.events.said == [
+        "the schedule's previous fire: OSError",
+        "the previous use of the skill: OSError",
+    ]
+    # a child run is read through at most PARENTS runs above it
+    assert deepest[0].endswith("deep") and deepest[1] == past_runs.NOT_KEPT.format(run=chain[-1])
     assert nobody == past_runs.NOT_KEPT.format(run=task.run_id)
+    assert guessed == past_runs.NOT_KEPT.format(run=theirs.run_id)  # not through this agent
+    assert reached.endswith("the child's")
 
 
 # ------------------------------------------------------------------ any run with any other
@@ -404,6 +459,16 @@ async def test_two_different_skills_runs_are_found_by_skill_and_compared_in_one_
         asked = await agent.run("compare the two skills' results", user="ada", thread="c")
         assert asked.status is RunStatus.SUCCESS, asked.error
         sent = await given(h, seen, asked.run_id)
+        # a later run of alpha, in a new chat, the user saying nothing of the earlier one
+        replan(target, seen, plan, [("load_skill", {"name": "alpha"})], chat=False)
+        again = await agent.run("run the alpha skill", user="ada", thread="d")
+        assert again.status is RunStatus.SUCCESS, again.error
+        noted = await given(h, seen, again.run_id)
+    told = own_runs.USED_BEFORE.split("{run}")[0].format(skill="alpha") + a
+    if name == "graph":  # it cannot read the run: told of none
+        assert "You used the skill" not in noted
+    else:  # the previous run of the same skill, named as its text is read; none for beta's one
+        assert told in noted and "You used the skill beta" not in noted
     listed = [x for x in sent.split("by when each started")[1:] if '"id": "' in x]
     assert len(listed) >= 2, sent[-3000:]
     assert f'"id": "{a}"' in listed[-2] and f'"id": "{b}"' not in listed[-2]
@@ -468,7 +533,7 @@ async def test_two_schedules_last_fires_and_another_chats_result_are_compared(
 
 
 # ------------------------------------------------------------------ where it is kept, and found
-async def helper(message: str, agent: Any) -> str:
+async def finder(message: str, agent: Any) -> str:
     """A sub-agent's work: its answer."""
     return f"the helper found: {message}"
 
@@ -494,7 +559,7 @@ async def test_a_sub_agents_run_and_the_filters_on_every_store(
     async with Harness(config=config, runs=store) as h:
         model = PlannedChat([("helper", {"message": "north"}), ("fetch_figures", {})])
         target = ReAct(system_prompt="You work.", model=model)
-        kid = h.wrap(helper, id="helper")
+        kid = h.wrap(finder, id="helper")
         agent = arm(h.wrap(target, id="lead", without={"memory"}), [fetch_figures, kid])
         first = await agent.run("ask the helper", user="ada", thread="a")
         assert first.status is RunStatus.SUCCESS, first.error
@@ -512,7 +577,7 @@ async def test_a_sub_agents_run_and_the_filters_on_every_store(
             lead = h2.wrap(
                 ReAct(system_prompt="You work.", model=model), id="lead", without={"memory"}
             )
-            later = arm(lead, [fetch_figures, h2.wrap(helper, id="helper")])
+            later = arm(lead, [fetch_figures, h2.wrap(finder, id="helper")])
         asked = await later.run("what did the helper find?", user="ada", thread="b")
         assert asked.status is RunStatus.SUCCESS, asked.error
         sent = plain(_read(model))
@@ -557,8 +622,8 @@ def test_a_tools_kind_is_said_from_its_spec() -> None:
     runtime: Any = SimpleNamespace(toolbox=toolbox, native={"Bash": ToolSpec(name="Bash")})
     kinds = {n: past_runs.kind_of(runtime, n) for n in [*toolbox, "Bash", "read_file", "gone"]}
     assert kinds == {
-        "search": "mcp (docs)",
-        "getOrder": "openapi",
+        "search": "mcp (server docs, tool search)",
+        "getOrder": "openapi (operation getOrder)",
         "helper": "sub-agent",
         "list_runs": "harness",
         "mine": "agent's own",
@@ -566,3 +631,278 @@ def test_a_tools_kind_is_said_from_its_spec() -> None:
         "read_file": "harness",
         "gone": "unknown",
     }
+
+
+#: Two chats' questions, oldest first: ``a`` ended before ``b`` began.
+CHATS: Final = [("a", f"question-a{n}-zq") for n in (1, 2)] + [
+    ("b", f"question-b{n}-zq") for n in range(1, 7)
+]
+
+
+@pytest.mark.parametrize("name", PARAMS)
+async def test_the_users_questions_are_recalled_past_the_replay_in_either_order(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, name: str
+) -> None:
+    """The model answers "what did I ask before / the time before / first in this chat / last
+    in my previous chat / first and last of all" from ``list_runs`` (newest first, or
+    ``oldest_first``; this chat, or all) and a run's ``/question`` — the chat longer than its
+    replay, its first question no longer replayed."""
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setattr(conversation, "EARLIER_TOKENS", 40)  # the newest turns alone
+    seen: list[Any] = []
+    plans: dict[str, list[Call]] = {"a": [], "b": []}
+    async with Harness(config=settings(tmp_path)) as h:
+        target, agent = await agent_of(h, name, tmp_path, seen, plans["a"])
+        ids: dict[str, str] = {}
+        for chat, asked in CHATS:
+            replan(target, seen, plans[chat], [])
+            done = await agent.run(asked, user="ada", thread=chat)
+            assert done.status is RunStatus.SUCCESS, done.error
+            ids[asked] = done.run_id
+        b1 = ids["question-b1-zq"]
+        before = 0 if isinstance(seen[0], Path) else len(plain(_read(seen[0])))
+        recall = [
+            ("list_runs", {"this_chat": True}),
+            ("list_runs", {"this_chat": True, "oldest_first": True}),
+            ("list_runs", {}),
+            ("list_runs", {"oldest_first": True}),
+            ("read_file", {"file_path": f"{past_runs.PREFIX}/{b1}/question"}),
+        ]
+        replan(target, seen, plans["b"], recall)
+        last = await agent.run("what did I ask before?", user="ada", thread="b")
+        assert last.status is RunStatus.SUCCESS, last.error
+        sent = (await given(h, seen, last.run_id))[before:]
+    if not isinstance(seen[0], Path):  # Claude Code resumes its own session of the chat
+        assert "question-b1-zq" not in sent.split('"order": ')[0]  # no longer replayed
+    at = [m.start() for m in re.finditer(r'\{"(open": "[^"]*", ")?order": ', sent)]
+    listed = [list(q) for q in dict.fromkeys(_asked(sent, n) for n in at)]
+    newest, oldest = [q for _, q in reversed(CHATS)], [q for _, q in CHATS]
+    in_b = [q for c, q in CHATS if c == "b"]
+    assert listed == [in_b[::-1], in_b, newest, oldest]
+    this_chat, this_chat_oldest, everything, everything_oldest = listed
+    assert this_chat[:2] == ["question-b6-zq", "question-b5-zq"]  # before, and the time before
+    assert this_chat_oldest[0] == "question-b1-zq"  # first in this chat
+    assert next(q for q in everything if "-a" in q) == "question-a2-zq"  # last, previous chat
+    assert (everything_oldest[0], everything[0]) == ("question-a1-zq", "question-b6-zq")
+    if name != "graph":  # its whole question, at its address
+        assert "question-b1-zq" in sent.rsplit('"order": ', 1)[1].split('"asked"')[-1]
+
+
+def _asked(sent: str, at: int) -> tuple[str, ...]:
+    """The questions the ``list_runs`` reply at ``at`` in ``sent`` gives, in its order."""
+    reply, _ = json.JSONDecoder().raw_decode(sent, at)
+    return tuple(r["asked"] for r in reply["runs"])
+
+
+async def test_a_step_the_harness_only_saw_is_timed_from_its_call_to_its_result(
+    tmp_path: Path,
+) -> None:
+    """A call the provider ran for the model (a server's web search: ``bridge.observed``) is
+    a step of the run's record, timed from when the harness saw it called to when it saw its
+    result, and said to be — never a duration made up, never "unknown" when it was seen."""
+    model = ProviderChat(turns=[searched("trellis harness")])
+    async with Harness(config=settings(tmp_path)) as h:
+        agent = h.wrap(ReAct("You answer with sources.", model, tools=[SEARCH]), id="web")
+        done = await agent.run("Search the web for trellis", user="ada")
+        assert done.status is RunStatus.SUCCESS, done.error
+        record = await h.runs.get(done.run_id)
+        assert record is not None
+        kept = await trail.read(h.runs.artifacts, record)
+    assert kept is not None
+    [step] = kept["steps"]
+    assert (step["tool"], step["timing"]) == ("web_search", OBSERVED)
+    assert step["latency_ms"] >= 0 and step["started_at"].startswith("20")
+    assert past_runs.TIMED[OBSERVED] in past_runs._steps(done.run_id, kept)
+
+
+@respx.mock
+async def test_an_mcp_servers_and_an_openapi_operations_steps_say_where_each_came_from(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A run calls a real MCP server's tool (``tests.support.mcp_server``, over stdio) and an
+    OpenAPI operation (its service mocked at the HTTP layer); a later run reads its steps and
+    each says its kind: the server and its tool, the operation."""
+    monkeypatch.chdir(tmp_path)
+    respx.get("http://erp.test/orders/7").mock(return_value=httpx.Response(200, json={"id": 7}))
+    (tmp_path / "a.md").write_text("note a")
+    plan: list[Call] = [("notes_box-read_note", {"path": "a.md"}), ("get_order", {"id": "7"})]
+    model = PlannedChat(plan)
+    async with Harness(config=settings(tmp_path)) as h:
+        target = ReAct("You work.", model)
+        agent = arm(h.wrap(target, id="sourced"), [mcp(stdio(sys.executable, str(SERVER))),
+                                                  openapi({**ORDERS, "servers": [ERP]})])  # fmt: skip
+        done = await agent.run("the order and the note", user="ada", thread="first")
+        assert done.status is RunStatus.SUCCESS, done.error
+        replan(target, [model], [], [("read_file", {"file_path": f"/runs/{done.run_id}"}),
+                                     ("read_file", {"file_path": f"/runs/{done.run_id}/steps"})],
+               chat=False)  # fmt: skip
+        later = await agent.run("what did it call?", user="ada", thread="second")
+        assert later.status is RunStatus.SUCCESS, later.error
+    sent = plain(_read(model))
+    assert "notes_box-read_note [mcp (server notes_box, tool read_note)] ok" in sent
+    assert "get_order [openapi (operation get_order)] ok" in sent
+    assert '{"id": 7}' in sent  # the operation's result, read back
+
+
+# ------------------------------------------------------------------ in a sandbox
+#: the earlier run's calls in its sandbox: a file it gives the user, a command it runs
+BOXED: Final[list[Call]] = [
+    ("sandbox_write", {"path": "outputs/report.csv", "content": "file-made-zq\n"}),
+    ("sandbox_exec", {"command": "echo exec-made-zq"}),
+]
+
+
+@pytest.fixture
+def boxes(request: pytest.FixtureRequest, tmp_path: Path) -> Any:
+    """The sandbox provider a run works in: per run (the double), a custom one (the remote
+    double), the tenant's shared container (its Engine API in process), a real Docker one."""
+    if request.param == "per-run":
+        return FakeSandboxes()
+    if request.param == "custom":
+        return RemoteSandboxes(tmp_path / "service")
+    if request.param == "shared":  # its Engine API in process, running while the test does
+        request.getfixturevalue("engine")
+        return SharedDockerSandbox(root=request.getfixturevalue("root"))
+    return DockerSandbox()
+
+
+@pytest.mark.parametrize(
+    "boxes",
+    [
+        "per-run",
+        "custom",
+        "shared",
+        pytest.param(
+            "docker",
+            marks=[
+                pytest.mark.live,  # a real daemon: never make test's
+                pytest.mark.skipif(not docker_answers(), reason="no Docker daemon answers"),
+            ],
+        ),
+    ],
+    indirect=True,
+)
+@pytest.mark.host_execution
+async def test_a_later_run_reads_what_an_earlier_run_made_in_its_sandbox(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, boxes: Any
+) -> None:
+    """Whatever sandbox the earlier run worked in — none is the other tests' — its command's
+    result and the file it gave the user are read by a later run in another chat, after its
+    sandbox is gone."""
+    monkeypatch.chdir(tmp_path)
+    model = PlannedChat(BOXED)
+    async with Harness(config=settings(tmp_path)) as h:
+        agent = arm(h.wrap(ReAct("You work.", model), id="boxed"), [sandbox(boxes).tools()])
+        done = await agent.run("make the report", user="ada", thread="first")
+        assert done.status is RunStatus.SUCCESS, done.error
+        [kept] = [f for f in await h.files.files("default/ada") if f[1] == "report.csv"]
+        path = f"/files/{kept[0].split('/', 2)[2]}/report.csv"
+        before = len(plain(_read(model)))
+        later = [
+            ("list_runs", {}),
+            ("read_file", {"file_path": f"/runs/{done.run_id}/results/2"}),
+            ("read_file", {"file_path": path}),
+        ]
+        replan(None, [model], [], later, chat=False)
+        asked = await agent.run("what did the report run make?", user="ada", thread="second")
+        assert asked.status is RunStatus.SUCCESS, asked.error
+    sent = plain(_read(model))[before:]
+    assert f"/runs/{done.run_id}" in sent.split("by when each started")[1]  # told of it
+    assert "exec-made-zq" in sent and "file-made-zq" in sent
+
+
+# ------------------------------------------------------------------ a CLI's route
+@pytest.mark.parametrize("adapter", ["claude", "kimi"])
+async def test_a_clis_model_reads_an_earlier_run_through_the_harness_server_it_is_given(
+    tmp_path: Path, adapter: str
+) -> None:
+    """Claude Code and Kimi Code (their stand-ins: ``fake_claude_cli``, ``fake_acp_agent``)
+    read ``/runs/...`` and ``/files/...`` by one route: the harness's ``read_file`` on the
+    server the CLI is given (its own ``Read`` opens this machine's files, where no ``/runs``
+    is). The server lists ``list_runs``, ``read_file`` and ``query_result`` as the turn starts,
+    and the reads return the run's manifest and its result whole."""
+    async with Harness(config=settings(tmp_path)) as h:
+        made = [("fetch_figures", {}), ("keep_files", {"name": "figures.csv"})]
+        target = await target_of(h, adapter, tmp_path, made, [])
+        agent = arm(h.wrap(target, id=f"cli-{adapter}"), [fetch_figures, keep_files])
+        first = await agent.run("the figures", user="ada", thread="first")
+        assert first.status is RunStatus.SUCCESS, first.error
+        at = f"{past_runs.PREFIX}/{first.run_id}"
+        [csv] = [f for f in await h.files.files("default/ada") if f[1] == "figures.csv"]
+        later = [("list_runs", {}), ("read_file", {"file_path": at}),
+                 ("read_file", {"file_path": f"{at}/results/1"}),
+                 ("read_file", {"file_path": f"/files/{csv[0].split('/', 2)[2]}/figures.csv"})]  # fmt: skip
+        script = json.dumps([{"tool": n, "args": a} for n, a in later] + [{"text": "Done."}])
+        target.env["FAKE_CLAUDE_SCRIPT" if adapter == "claude" else "FAKE_ACP_SCRIPT"] = script
+        asked = await agent.run("what did it fetch?", user="ada", thread="second")
+        assert asked.status is RunStatus.SUCCESS, asked.error
+        record = await h.runs.get(asked.run_id)
+        assert record is not None
+        kept = await trail.read(h.runs.artifacts, record)
+    assert kept is not None
+    read = [s["output"] for s in kept["steps"] if s["tool"] == "read_file"]
+    assert "Its addresses:" in read[0] and "north,120" in read[1]  # the manifest, the result
+    assert "north,120" in read[2] and "figures.csv" in read[2]  # the file it kept
+    said = json.loads(
+        (tmp_path / ("cli.json" if adapter == "claude" else "record.json")).read_text()
+    )
+    offered = said["tools"] if adapter == "claude" else said["listed"][-1]  # the later run
+    assert {"list_runs", "read_file", "query_result"} <= set(offered)
+
+
+# ------------------------------------------------------------------ memory, runs, schedules
+#: what each tool's first sentence says it is for: what is known of the user (memory), what
+#: was asked, done and produced (runs), what is set to run and when (schedules)
+DOMAINS: Final = {
+    "memory_search": "long-term memory",
+    "list_runs": "asked in each of their runs",
+    "list_schedules": "scheduled tasks",
+}
+
+
+def _described(model: Any) -> dict[str, str]:
+    """The tools the model's latest request offered, each with its description: a CLI's
+    record, a LangChain or OpenAI Agents double's binding, a gateway's request body."""
+    if isinstance(model, Path):
+        return dict(json.loads(model.read_text())["described"])
+    if getattr(model, "described", None):
+        return dict(model.described[-1])
+    offered = [t["function"] for t in model.requests[-1]["tools"]]
+    assert len({t["name"] for t in offered}) == len(offered)  # no name offered twice
+    return {t["name"]: t.get("description") or "" for t in offered}
+
+
+@pytest.mark.parametrize("name", PARAMS)
+async def test_with_memory_on_memory_runs_and_schedules_are_each_offered_for_their_own_part(
+    memory_harness: Harness, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, name: str
+) -> None:
+    """Memory on and the runs too: the memory tools, ``list_runs``, ``list_schedules`` and the
+    readers are all offered on the request, no name or address shared, and each one's first
+    sentence says its own part — the model is not left to guess which holds what."""
+    monkeypatch.chdir(tmp_path)
+    h, seen, plan = memory_harness, [], []
+    target, given = await ARMS[name](h, [fetch_figures], tmp_path, plan, seen=seen)
+    agent = arm(h.wrap(target, id="remembering"), given)
+    replan(target, seen, plan, [], chat=False)
+    assert (await agent.run("hello", user="ada", thread="a")).status is RunStatus.SUCCESS
+    replan(target, seen, plan, [("list_runs", {})], chat=False)
+    asked = await agent.run("what did I ask before?", user="ada", thread="b")
+    assert asked.status is RunStatus.SUCCESS, asked.error
+    offered = _described(seen[0])
+    readers = set() if name == "graph" else {"read_file", "query_result"}
+    assert {"memory_search", "memory_remember", *DOMAINS, *readers} <= set(offered), offered
+    for named, part in DOMAINS.items():
+        first = offered[named].split(". ")[0].split(": ")[0]
+        assert part in first, (named, first)
+    memory = [d for n, d in offered.items() if n.startswith("memory_")]
+    assert not any(past_runs.PREFIX in d or "list_runs" in d for d in memory)
+    assert "memory" not in offered["list_runs"] and "memory" not in offered["list_schedules"]
+
+
+def test_a_steps_time_is_measured_where_it_can_be_and_unknown_only_where_it_cannot() -> None:
+    """``journal._timed``: timed as the harness ran it; else from when it saw the call made to
+    now; neither known: unknown — never a made-up figure."""
+    assert journal._timed(250.0, 100.0, 101.0) == (100.0, 250.0, RAN)
+    assert journal._timed(250.0, None, 101.0) == (100.75, 250.0, RAN)
+    assert journal._timed(None, 100.0, 100.5) == (100.0, 500.0, OBSERVED)
+    assert journal._timed(None, None, 100.5) == (None, None, UNTIMED)

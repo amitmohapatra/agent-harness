@@ -800,9 +800,10 @@ whole results, and the file store keeps its files. Each lives as long as the run
 
 | Address | What `read_file` gives |
 |---|---|
-| `/runs/<run>` | its manifest: how it started (chat message; a schedule's fire with the schedule's name and id, its start the fire's time; a sub-agent's call with the parent run; a background task), agent, chat, start, end, how long it worked, status, error, spend (tokens, cost), approvals and their decisions, skills it used (name and version, as the harness saw them read: `unknown` where no version was pinned), then the addresses below and what was not kept |
+| `/runs/<run>` | its manifest: how it started (chat message; a schedule's fire with the schedule's name and id, its start the fire's time; a sub-agent's call with the parent run; a background task), agent, chat, start, end, how long it worked, status, error, spend (tokens, cost), approvals and their decisions, skills it used (name and version, as the harness saw them read: `unknown` where no version was pinned), the tools it was offered (200 at most, each with its kind) and those it did not call, then the addresses below and what was not kept, and what "why" is read from (its model's reasoning is not kept) |
+| `/runs/<run>/question` | what it was asked, whole and masked |
 | `/runs/<run>/answer` | its whole answer |
-| `/runs/<run>/steps` | each step: tool, its kind (`mcp (server)`, `openapi`, `a2a`, `memory`, `sub-agent`, `harness`, `framework's own`, `agent's own`, else `unknown`), status, how long it took (`time unknown` where the harness saw no timing), its arguments (masked, 2,000 characters), its result's size and address, and a sub-agent's child run (`started the run <child>: /runs/<child>`) |
+| `/runs/<run>/steps` | each step: tool, its kind (`mcp (server <s>, tool <t>)`, `openapi (operation <id>)`, `a2a`, `memory`, `sub-agent`, `harness`, `framework's own`, `agent's own`, else `unknown`), status, when it started and how long it took — as the harness ran it, or `(seen by the harness from its call to its result)` for a call the framework or the provider ran, `time unknown` only where it saw neither — its arguments (masked, 2,000 characters), its result's size and address, the files it made (`made the file <path>`; a file whose step is not known says so in the manifest), and a sub-agent's child run (`started the run <child>: /runs/<child>`) |
 | `/runs/<run>/results/<n>` | the whole result of step `n`, masked as every kept value is |
 | `/files/<chat>/<run>/<name>` | a file it made (`/files/<run>/<name>` in its own chat), as before |
 
@@ -811,7 +812,10 @@ beside the call's own data. Results are kept whole up to `TRELLIS_HISTORY_CHARS`
 characters) a run, in step order; a result past it is not kept and its step says so, and the
 step facts stop at 80,000 characters with a count of the steps left out. A step resumed from an
 earlier attempt keeps only its preview, and says so. Reads are paged as `read_file` pages any
-file. Another user's or tenant's run, one past retention or never kept, reads `not kept`.
+file. A run is read by the agent that made it, for the same user and tenant — its own runs and
+the background tasks it started — and a child run (another agent's) through the parent run's
+step that started it, up to 4 parents up; any other run, one past retention or never kept,
+reads `not kept`.
 
 `read_file` and `query_result` are offered from the moment a run is given an earlier run's
 addresses: `list_runs` gives each ended run's (`read_at`), and a schedule's fire is told of its
@@ -826,9 +830,20 @@ Nothing is said to a fire with no earlier one. The note reads the schedule and a
 chat's runs, on fires only: a chat message asks the run store nothing more. Failing to read it
 is logged as a warning and the run goes on without it.
 
-`list_runs` narrows by `since` and `until` (days, `YYYY-MM-DD`, in the user's zone), by
-`this_chat`, by `skill` (a skill an ended run used) and pages with `page` (10 a page, the next
-said in `more`). Narrowed, it reads within the same 200-run bound and says when the bound cut it.
+A run that reads a skill one of the user's runs used before is told, with the skill's text, of
+the newest such run (any chat, a chat message's or a fire's alike), so "compare with the previous
+run of this skill" needs nothing more from the user:
+
+> You used the skill {skill} before: run {run} (started {started}, {status}) kept what it
+> produced: read_file(file_path="/runs/{run}") lists it — its answer, its steps with their
+> results, its files — each at its own address.
+
+`list_runs` gives each run's question (`asked`, masked), narrows by `since` and `until` (days,
+`YYYY-MM-DD`, in the user's zone), by `this_chat`, by `skill` (a skill an ended run used), lists
+`oldest_first` (the first question of a chat or of all, past the chat's replay) and pages with
+`page` (10 a page, the next said in `more`). Narrowed or oldest first, it reads within the same
+200-run bound and says when the bound cut it. A run that cannot read (a graph built by hand that
+binds no reader) is told so in one line, `read`: its developer binds `h.harness_tools()`.
 
 ### Telling users: channels
 

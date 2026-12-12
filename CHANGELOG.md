@@ -9,16 +9,22 @@ tested with are in [docs/versioning.md](docs/versioning.md).
 
 On every adapter, a run reads what any earlier run of its user produced, in this chat or
 another, memory on or off: `read_file("/runs/<run>")` gives its manifest (how it started, its
-schedule, skills and versions, status, timing, spend, approvals), `/runs/<run>/answer` its whole
-answer, `/runs/<run>/steps` each step (tool, kind, status, timing, arguments, a sub-agent's child
-run) and `/runs/<run>/results/<n>` each whole result; `query_result(results=[...])` compares
+schedule, skills and versions, status, timing, spend, approvals, the tools it was offered and
+did not call), `/runs/<run>/question` what it was asked, `/runs/<run>/answer` its whole answer,
+`/runs/<run>/steps` each step (tool, kind — an MCP server and its tool, an OpenAPI operation —
+status, start and duration, as the harness ran it or saw it from call to result, arguments, the
+files it made, a sub-agent's child run) and `/runs/<run>/results/<n>` each whole result; `query_result(results=[...])` compares
 tables from any of them and from `/files/…`. The run's trail keeps whole results now, up to
 `TRELLIS_HISTORY_CHARS` (4,000,000 characters) a run, and says what it did not keep (it cut each
 to 2,000 characters before); arguments are still cut at 2,000. `list_runs` gains `since`,
-`until`, `this_chat`, `skill` and `page`, and gives each ended run's addresses (`read_at`);
+`until`, `this_chat`, `skill`, `oldest_first` and `page`, gives each run's question masked
+(`asked`) and each ended run's addresses (`read_at`), and says in one line when the agent cannot
+read them (a graph that binds no reader: `h.harness_tools()`);
 `read_file` and `query_result` are offered once a run has been given such addresses. A
-schedule's fire is told of its previous fire's addresses in one line when it starts. Another
-user's or tenant's run, or one past retention, reads `not kept`
+schedule's fire is told of its previous fire's addresses in one line when it starts, and a run
+that reads a skill of the user's previous run of that skill. A run is read by its own agent (a
+child run of another agent through its parent's step); another agent's, user's or tenant's run,
+or one past retention, reads `not kept`
 ([docs/runs.md](docs/runs.md#what-earlier-runs-produced)).
 
 ### Changed: a chat's turn asks the run store 15 requests, not 21

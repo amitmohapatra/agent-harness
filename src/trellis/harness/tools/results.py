@@ -623,6 +623,7 @@ async def decided(
     runtime = current()
     if runtime is None:
         return await answer(args)
+    runtime.replay.began(ToolCall(tool=name, args=args))  # when its step began
     if not runtime.agent.hooks:
         return await recorded(name, args, await answer(args), ref=ref)
     allowed = await bridge.hooked_only(ToolSpec(name=name, side_effects="read"), args, call_id=ref)

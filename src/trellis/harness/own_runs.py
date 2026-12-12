@@ -73,8 +73,7 @@ from zoneinfo import ZoneInfo
 
 from trellis.contracts import InterruptDecision, RunEventType, RunRecord, RunStatus, ToolSpec
 from trellis.harness import chats, snapshots, trail
-from trellis.harness.conversation import BACKGROUND, TASK_THREAD, text_of
-from trellis.harness.history import notification_in
+from trellis.harness.conversation import TASK_THREAD
 from trellis.harness.identity import run_user
 from trellis.harness.runlog import event_log
 from trellis.harness.runs import ERROR_SAID, THREAD
@@ -140,6 +139,7 @@ SCHEDULE_ID: Final = "schedule_id"
 SCHEDULE_NAME: Final = "schedule_name"
 #: The order the runs are said in.
 ORDER: Final = "by when each started, newest first"
+ORDER_OLDEST: Final = "by when each started, oldest first"
 #: What a page says it leaves out: older runs of a kind ("ended", or the status asked); or,
 #: when the open runs fill it, every ended run and any open run past it (``open`` counts them
 #: all).
@@ -153,14 +153,20 @@ NO_SCHEDULE: Final = "No schedule {id} of yours."
 MORE_FIRED: Final = "Older runs of this schedule are not listed."
 #: What a page of runs narrowed (by day, chat or skill) says it leaves out.
 MORE_PAGE: Final = "More runs are left: page={page} lists the next."
+#: What a call says of ended runs where the agent binds no reader (a graph built by hand).
+UNREADABLE: Final = (
+    "What each ended run produced is kept, but this agent cannot read it: its developer binds "
+    "the harness's readers (h.harness_tools())."
+)
 #: What a call says that reached its bound.
 LOOKED_SAID: Final = "Only your {count} newest runs were looked at: an older one may be left out."
 
 SPEC: Final = ToolSpec(
     name=LIST_RUNS,
-    description="The user's runs in any of their chats and how each stands (running, waiting "
-    "and on what, done, failed and why), with the start of each one's answer, its steps, what "
-    "it spent and who approved what, from the run store.",
+    description="What the user asked in each of their runs, in any chat, what it did and "
+    "produced, and how it stands (running, waiting and on what, done, failed and why): the "
+    "start of its answer, its steps, what it spent and who approved what, from the run store. "
+    "What is set to run later: list_schedules.",
     input_schema={
         "type": "object",
         "properties": {
@@ -174,6 +180,7 @@ SPEC: Final = ToolSpec(
             "this_chat": {"type": "boolean"},
             "skill": {"type": "string", "description": "A skill they used."},
             "page": {"type": "integer", "minimum": 1},
+            "oldest_first": {"type": "boolean"},
         },
         "required": [],
     },
@@ -214,11 +221,14 @@ async def _said(runtime: Runtime, reader: _Reader, status: str | None) -> dict[s
     said: dict[str, Any] = {}
     if reader.open_whole:  # every open run was read: their count is exact
         said["open"] = _open_count(reader.found)
-    said["order"] = ORDER
+    said["order"] = ORDER_OLDEST if reader.wanted.oldest else ORDER
     at_work = _at_work(runtime)
     said["runs"] = [await _shown(runtime, r, at_work) for r in page]
     if any(r.final for r in page):  # their addresses given: the readers offered
-        runtime.runs_told = True
+        if past_runs.readable(runtime):
+            runtime.runs_told = True
+        else:  # a graph built by hand with no reader of the harness's: nothing it can read
+            said["read"] = UNREADABLE
     if more is not None:
         said["more"] = more
     return said
@@ -252,6 +262,7 @@ class _Wanted:
     this_chat: bool = False
     skill: str | None = None
     page: int = 1
+    oldest: bool = False
 
     @property
     def narrowed(self) -> bool:
@@ -273,7 +284,13 @@ class _Wanted:
             return f"page is a whole number from 1, not {page!r}."
         skill = args.get("skill") or None
         return cls(days["since"], days["until"], bool(args.get("this_chat")),
-                   None if skill is None else str(skill), page)  # fmt: skip
+                   None if skill is None else str(skill), page,
+                   bool(args.get("oldest_first")))  # fmt: skip
+
+    def ordered(self, runs: list[RunRecord]) -> list[RunRecord]:
+        """``runs`` newest started first, or oldest first where that is wanted."""
+        newest = _newest(runs)
+        return newest[::-1] if self.oldest else newest
 
     async def holds(self, runtime: Runtime, record: RunRecord) -> bool:
         """Whether ``record`` is wanted: started within the days (the user's zone), of this
@@ -281,7 +298,7 @@ class _Wanted:
         day = record.created_at.astimezone(ZoneInfo(snapshots.zone(runtime) or "UTC")).date()
         if (self.since and day < self.since) or (self.until and day > self.until):
             return False
-        task = _task(runtime, record)
+        task = past_runs.task_of(runtime, record)
         chat = record.thread_id if task is None else task.get("thread")
         if self.this_chat and chat != runtime.thread:
             return False
@@ -318,12 +335,13 @@ class _Reader:
         shown = _newest(opened)[:PAGE]
         room = PAGE - len(shown)
         skip = (self.wanted.page - 1) * PAGE
-        page = _newest(shown + _newest(ended)[skip : skip + room])
+        page = self.wanted.ordered(shown + self.wanted.ordered(ended)[skip : skip + room])
         if len(opened) >= PAGE:  # the open ones fill the page: no ended run was read
             return page, MORE_OPEN.format(page=PAGE)
         if len(ended) > skip + room:
             if self.wanted.narrowed:
-                return page, MORE_PAGE.format(page=self.wanted.page + 1)
+                cut = f"{_looked()} " if self.wanted.oldest and self.bounded else ""
+                return page, cut + MORE_PAGE.format(page=self.wanted.page + 1)
             return page, MORE_FIRED if self.fired else MORE.format(what=status or "ended")
         return page, _looked() if self.bounded else None
 
@@ -335,7 +353,9 @@ class _Reader:
             await self.everything()
             return
         for each in STATUSES[status] if status else (None,):
-            await self.listed(each, keep=PAGE * self.wanted.page + 1)
+            # oldest first: every run within the call's bound (:data:`LOOKED`), then ordered
+            keep = None if self.wanted.oldest else PAGE * self.wanted.page + 1
+            await self.listed(each, keep=keep)
 
     async def everything(self) -> None:
         """Every open run, then the newest started ended ones the page has room for, and one
@@ -427,7 +447,13 @@ PREVIOUS: Final = (
     '{started}, {status}), kept what it produced: read_file(file_path="/runs/{run}") lists '
     "it — its answer, its steps with their results, its files — each at its own address."
 )
-#: The most runs of a schedule's chat a fire's note reads to find its previous fire.
+#: What a run is told as its model first reads a skill a run of the user's used before.
+USED_BEFORE: Final = (
+    "You used the skill {skill} before: run {run} (started {started}, {status}) kept what it "
+    'produced: read_file(file_path="/runs/{run}") lists it — its answer, its steps with their '
+    "results, its files — each at its own address."
+)
+#: The most runs a note reads to find the run it names.
 NOTE_LOOKED: Final = 20
 
 
@@ -441,22 +467,48 @@ async def note(runtime: Runtime) -> str | None:
         return None
     try:
         found = await _fired_by(runtime, fired.schedule_id)
-        if found is None:
-            return None
-        reader = _Reader(runtime, fired=found, left=NOTE_LOOKED)
-        await reader.listed(None, keep=1, ended=True)
     except Exception as exc:
         runtime.events.warning("runs", f"the schedule's previous fire: {type(exc).__name__}")
         return None
-    if not reader.found:
+    if found is None:
         return None
-    [last] = reader.found
+    last = await _previous(runtime, _Reader(runtime, fired=found, left=NOTE_LOOKED), "fire")
+    if last is None:
+        return None
+    schedule = _scheduled(last).get("schedule", fired.schedule_id)
+    return PREVIOUS.format(schedule=schedule, **_told(runtime, last))
+
+
+async def skill_note(runtime: Runtime | None, skill: str) -> str:
+    """What a run is told as its model first reads a skill (``skills``: ``load_skill``, or a
+    framework's read of its ``SKILL.md``) that one of the user's runs used before
+    (:data:`USED_BEFORE`): that run's addresses, a schedule's fire or a chat's run alike — the
+    newest of the :data:`NOTE_LOOKED` newest runs of the user's that used it (each run's
+    record read). Empty for none, outside a run, or a run that cannot read it."""
+    if runtime is None or not past_runs.readable(runtime):
+        return ""
+    reader = _Reader(runtime, wanted=_Wanted(skill=skill), left=NOTE_LOOKED)
+    last = await _previous(runtime, reader, "use of the skill")
+    return "" if last is None else "\n\n" + USED_BEFORE.format(skill=skill, **_told(runtime, last))
+
+
+async def _previous(runtime: Runtime, reader: _Reader, what: str) -> RunRecord | None:
+    """The newest ended run ``reader`` finds; ``None`` for none, or when the store cannot say
+    (a warning: the run goes on)."""
+    try:
+        await reader.listed(None, keep=1, ended=True)
+    except Exception as exc:
+        runtime.events.warning("runs", f"the previous {what}: {type(exc).__name__}")
+        return None
+    return reader.found[0] if reader.found else None
+
+
+def _told(runtime: Runtime, last: RunRecord) -> dict[str, str]:
+    """An earlier run as a note names it — its id, when it started, how it ended — the run
+    told of it offered the readers from then on (``Runtime.runs_told``)."""
     runtime.runs_told = True
     started = snapshots.said_at(last.created_at, snapshots.zone(runtime))
-    schedule = _scheduled(last).get("schedule", fired.schedule_id)
-    return PREVIOUS.format(
-        schedule=schedule, run=last.run_id, started=started, status=SAID[last.status]
-    )
+    return {"run": last.run_id, "started": started, "status": SAID[last.status]}
 
 
 def _listings(runtime: Runtime) -> list[tuple[str, bool]]:
@@ -471,7 +523,7 @@ def _listings(runtime: Runtime) -> list[tuple[str, bool]]:
 def _whose(runtime: Runtime, record: RunRecord, fired: _Fired | None = None) -> bool:
     """Whether ``record`` is the asking user's, of their tenant (``identity.run_user``: whom the
     listing asked the store for, checked again), and a run of this agent no other run started,
-    or a background task it started (:func:`_task`) — or, for a schedule's runs (``fired``),
+    or a background task it started (``past_runs.task_of``) — or, for a schedule's runs (``fired``),
     a top-level run of its agent that it fired (the fire's metadata names it)."""
     if record.tenant_id != runtime.tenant or run_user(record) != runtime.user:
         return False
@@ -481,8 +533,7 @@ def _whose(runtime: Runtime, record: RunRecord, fired: _Fired | None = None) -> 
             and record.parent_run_id is None
             and record.metadata.get(SCHEDULE_ID) == fired.schedule_id
         )
-    own = record.agent_id == runtime.agent.id and record.parent_run_id is None
-    return own or _task(runtime, record) is not None
+    return past_runs.ours(runtime, record)
 
 
 @dataclass(frozen=True)
@@ -507,21 +558,13 @@ async def _fired_by(runtime: Runtime, schedule_id: str) -> _Fired | None:
     return _Fired(schedule_id, found.agent_id, thread if isinstance(thread, str) else None)
 
 
-def _task(runtime: Runtime, record: RunRecord) -> Mapping[str, Any] | None:
-    """Where the background task ``record`` came from (its :data:`BACKGROUND`: the sub-agent's
-    name, the chat), when this agent started it; ``None`` for any other run."""
-    origin = record.metadata.get(BACKGROUND)
-    started = isinstance(origin, Mapping) and origin.get("agent") == runtime.agent.id
-    return origin if started else None
-
-
 async def _shown(
     runtime: Runtime, record: RunRecord, at_work: Mapping[str, Runtime]
 ) -> dict[str, Any]:
     """One run as the tool says it: what it is, how it stands, how far along (``at_work``: the
     attempts under way in this process, :func:`_at_work`) or how it ended; a background task,
     its name and the chat it was started in, not what it was asked."""
-    task = _task(runtime, record)
+    task = past_runs.task_of(runtime, record)
     chat = record.thread_id if task is None else task.get("thread")
     return {
         "id": record.run_id,
@@ -530,7 +573,7 @@ async def _shown(
         **({"this_chat": True} if chat == runtime.thread else {}),
         "status": SAID[record.status],
         **(
-            {"asked": _words(_question(record.input))}
+            {"asked": _words(past_runs.question(record.input))}
             if task is None
             else {"background_task": task.get("name")}
         ),
@@ -732,12 +775,6 @@ def _progress(at_work: Mapping[str, Runtime], run_id: str) -> dict[str, Any]:
         **({"warnings": warned} if warned else {}),
         **({"sub_agents": inside} if inside else {}),
     }
-
-
-def _question(input: Any) -> str:
-    """What the user asked the run (a notification's own text)."""
-    told = notification_in(input)
-    return told.content if told is not None else text_of(input)
 
 
 def _words(text: str) -> str:

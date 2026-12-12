@@ -277,4 +277,37 @@ def cases() -> list[Any]:
         ),
         ("the steps of a resumed run",),
     ))  # fmt: skip
+    # ---------------------------------------------------------------- memory, runs, schedules
+    # what the user prefers: memory's to know (memory off: scored as another chat's)
+    out.append(Case(
+        "hist-pref-01", "hist_past", 2,
+        (
+            Turn("I like revenue figures rounded to the nearest thousand, like £12k.",
+                 reply="Noted."),
+            Turn("How do I like revenue figures shown?",
+                 expect=cx.flags(r"thousand|\d\s*k\b",
+                                 "Rounded to the nearest thousand, like £12k.",
+                                 needs_memory=True),
+                 thread="b"),
+        ),
+        ("a preference, from memory",),
+    ))  # fmt: skip
+    # what the user asked in their last chat and what its run produced: the run store's
+    # (list_runs and the run's addresses), memory off alike
+    [(_, aug_knit)] = r.truth_monthly(w, category="knitwear", **AUG)
+    out.append(Case(
+        "hist-asked-01", "hist_past", 2,
+        (
+            Turn("What was knitwear revenue in August 2026?",
+                 ((("sales_summary", month_args(category="knitwear", **AUG)),),),
+                 cx.money(aug_knit)),
+            Turn("What did I ask you in my last chat, and what did that run produce?",
+                 expect=cx.flags(r"(?=.*knitwear)(?=.*august)",
+                                 f"You asked for knitwear revenue in August 2026; that run "
+                                 f"answered £{cx.fmt(aug_knit)}.",
+                                 other_chat=True, reached="by when each started"),
+                 thread="b"),
+        ),
+        ("what another chat asked and produced, from the run store",),
+    ))  # fmt: skip
     return out

@@ -22,7 +22,7 @@ NO_EARLIER_LIST = (
 #: line", "that same colour"), whose figure no run without memory can give
 MARKED = {
     ("hist-long-01", 1), ("hist-own-01", 2), ("hist-why-01", 1), ("histx-01", 1),
-    ("histx-01", 2), ("hist-trend-02", 1), ("hist-merge-01", 1),
+    ("histx-01", 2), ("hist-trend-02", 1), ("hist-merge-01", 1), ("hist-pref-01", 1),
     ("bf1-past-04", 1), ("bf2-past-04", 1), ("bf2-mixed-05", 1), ("bf3-past-03", 1),
     ("bf3-past-04", 1), ("bf3-mixed-02", 1), ("bf3-mixed-03", 2), ("bf3-mixed-05", 1),
 }  # fmt: skip

@@ -1573,6 +1573,11 @@ def cases() -> list[Case]:
         # --- manage
         Case("list", M, ("What are my schedules?",), listed(SKU, "summary"),
              seeds=(stock_seed, summary_seed)),
+        # what is set to run (list_schedules), not what ran (list_runs): a Tuesday, so the
+        # daily check runs tomorrow and the Monday summary does not
+        Case("tomorrow", M, ("What is scheduled to run tomorrow?",), listed(SKU, "9"),
+             seeds=(stock_seed, summary_seed),
+             now=datetime(2026, 12, 15, 10, tzinfo=ZoneInfo(kolkata))),
         Case("move", M, ("Move the stock one to 10 am.",),
              changed(0, cron="0 10 * * *", untouched=(1,)), seeds=(stock_seed, summary_seed)),
         Case("pause", M, ("Pause the stock check.",),

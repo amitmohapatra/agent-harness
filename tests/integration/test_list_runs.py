@@ -558,6 +558,7 @@ async def test_the_page_is_the_newest_started_said_so_even_when_older_runs_ended
         "this_chat",
         "skill",
         "page",
+        "oldest_first",
     }
 
 

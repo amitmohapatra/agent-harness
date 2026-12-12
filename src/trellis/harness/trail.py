@@ -21,11 +21,12 @@ import json
 import logging
 import re
 from collections.abc import Mapping, Sequence
+from datetime import UTC, datetime
 from typing import TYPE_CHECKING, Any, Final
 
 from trellis.harness.events import PREVIEW_CHARS
 from trellis.harness.files import part
-from trellis.harness.journal import Journal
+from trellis.harness.journal import RAN, UNTIMED, Journal, call_key
 from trellis.harness.redaction import DEFAULT as REDACTOR
 
 if TYPE_CHECKING:
@@ -91,24 +92,27 @@ def record_of(
     budget: int = BUDGET,
 ) -> bytes:
     """The record of the run ``journal`` holds, ended as ``stopped`` says, as stored: with
-    ``facts`` (``tools.past_runs.about``), each tool's kind, the skills used and the files'
-    paths."""
+    ``facts`` (``tools.past_runs.about``), each tool's kind, the tools it was offered, the
+    skills used and the files' paths (each with the step that made it, where known)."""
     facts = facts or {}
     said: dict[str, Any] = {
         "stopped": masked(dict(stopped)),
         "spent": dict(spent),
         "decisions": masked(journal.decisions),
         "budget": budget,
+        "offered": facts.get("offered", []),
+        "offered_left": facts.get("offered_left", 0),
         "steps": [],
     }
     size = steps_size = dropped = 0  # the results' characters, the steps' own
-    for index, (call, outcome) in enumerate(journal.trajectory):
+    taken = steps_of(journal)
+    for index, (call, outcome) in enumerate(taken):
         step = _step(call, outcome, facts.get("kinds", {}).get(call.tool, UNKNOWN), journal)
         output = journal.whole.get(id(outcome), outcome.output)
         result, step["size"] = _result(output, budget - size)
         steps_size += len(json.dumps(step, default=str))
         if steps_size > STEPS_CHARS:
-            said["steps_dropped"] = len(journal.trajectory) - index
+            said["steps_dropped"] = len(taken) - index
             break
         if result is None:
             step["dropped"] = True
@@ -120,14 +124,25 @@ def record_of(
     if dropped:
         said["results_dropped"] = dropped
     said["skills"] = _used(facts.get("skills", {}), facts.get("read", ()), said["steps"])
-    said["files"] = _files(journal, part(str(facts.get("conversation", run_id))), run_id)
+    made = {call_key(c.tool, c.args): n for n, (c, _) in enumerate(taken[: len(said["steps"])], 1)}
+    said["files"] = _files(journal, part(str(facts.get("conversation", run_id))), run_id, made)
     return json.dumps(said, default=str).encode()
 
 
+def steps_of(journal: Journal) -> list[tuple[ToolCall, ToolOutcome]]:
+    """The run's steps in order: its trajectory, and the calls its framework ran itself
+    (``Seen.observed``, this process's) each after the steps the trajectory held then."""
+    taken = list(journal.trajectory)
+    for at, call, outcome in reversed(journal.seen.observed):
+        taken.insert(at, (call, outcome))
+    return taken
+
+
 def _step(call: ToolCall, outcome: ToolOutcome, kind: str, journal: Journal) -> dict[str, Any]:
-    """A step's own facts, masked: its tool and kind, arguments, how it ended and how long it
-    took, its artifacts, the child run it started, and whether only its preview is kept (a
-    step of an earlier attempt)."""
+    """A step's own facts, masked: its tool and kind, arguments, how it ended, when it started
+    and how long it took (and how that is known: ``journal.Seen.timing``; a step of an earlier
+    attempt, as its outcome says), its artifacts, the child run it started, and whether only
+    its preview is kept (a step of an earlier attempt)."""
     step = masked(
         {
             "tool": call.tool,
@@ -138,7 +153,11 @@ def _step(call: ToolCall, outcome: ToolOutcome, kind: str, journal: Journal) -> 
             "artifacts": [a.artifact_id for a in outcome.artifacts],
         }
     )
-    step["latency_ms"] = outcome.latency_ms
+    untimed = (None, outcome.latency_ms, UNTIMED if outcome.latency_ms is None else RAN)
+    started, step["latency_ms"], step["timing"] = journal.seen.timing.get(id(outcome), untimed)
+    step["started_at"] = (
+        None if started is None else datetime.fromtimestamp(started, UTC).isoformat()
+    )
     if (child := outcome.metadata.get("child_run")) is not None:
         step["child_run"] = child
     if id(outcome) not in journal.whole and _previewed(outcome.output):
@@ -158,13 +177,18 @@ def _result(output: Any, room: int) -> tuple[str | None, int]:
     return result, len(result)
 
 
-def _files(journal: Journal, conversation: str, run_id: str) -> list[dict[str, Any]]:
-    """The files the run kept, each at its address (``/files/<chat>/<run>/<name>``)."""
+def _files(
+    journal: Journal, conversation: str, run_id: str, made: Mapping[str, int]
+) -> list[dict[str, Any]]:
+    """The files the run kept, each at its address (``/files/<chat>/<run>/<name>``) and with
+    the step that made it (``made``: each step by its call's key), where the harness knows it
+    (``Runtime.save_file``); ``None`` where it does not."""
     return [
         {
             "path": f"/files/{conversation}/{run_id}/{f['name']}",
             "type": f.get("content_type"),
             "size": f.get("size"),
+            "step": made.get(f.get("call") or ""),
         }
         for f in journal.files
     ]

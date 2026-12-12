@@ -605,19 +605,34 @@ async def test_each_variant_wraps_its_own_agent_so_runs_on_one_store_stay_apart(
 
 
 async def test_the_spend_cap_stops_the_run(tmp_path: Path, offline: None) -> None:
-    out = tmp_path / "cap"
     # the scripted model reports each request's own size in and 50 out: the run stops at the
-    # call that reaches the cap, so it spends less than the cap and that one call
+    # call that reaches the cap, so it spends less than the cap and that one call. The cap is
+    # set from what the first case's calls cost when run alone (however long the tools'
+    # schemas make each request): reached at its last call, so the run stops after it
+    price = prices.PRICES["claude-haiku-5-5"]
+
+    def costs(out: Path) -> list[float]:
+        sent = [json.loads(x) for x in out.with_suffix(".requests.jsonl").read_text().splitlines()]
+        return [
+            prices.dollars(price, input_tokens=q["input_tokens"], output_tokens=50) for q in sent
+        ]
+
+    alone = tmp_path / "alone"
+    await cx.bench(
+        _args(alone, cases="multihop-01", price="claude-haiku-5-5"), progress=lambda _: None
+    )
+    first = costs(alone)
+    cap = round(sum(first[:-1]) + first[-1] / 2, 6)
+    out = tmp_path / "cap"
     report = await cx.bench(
-        _args(out, cases=PICK, price="claude-haiku-5-5", max_usd=0.0016), progress=lambda _: None
+        _args(out, cases=PICK, price="claude-haiku-5-5", max_usd=cap), progress=lambda _: None
     )
     assert report["stopped"] and "spend cap" in report["stopped"]
     assert report["long_calls"] == 0  # no prompt of the scripted model's is past 100,000
-    sent = [json.loads(x) for x in out.with_suffix(".requests.jsonl").read_text().splitlines()]
-    price = prices.PRICES["claude-haiku-5-5"]
-    calls = [prices.dollars(price, input_tokens=q["input_tokens"], output_tokens=50) for q in sent]
+    calls = costs(out)
     assert len(set(calls)) > 1  # priced by what each request held, not one constant
-    assert report["usd"] >= 0.0016 and report["usd"] < 0.0016 + 2 * max(calls)
+    assert len(calls) == len(first) > 1  # stopped after the first case's last call
+    assert report["usd"] >= cap and report["usd"] < cap + 2 * max(calls)
     kept = out.with_suffix(".jsonl").read_text().splitlines()
     assert len(kept) < 7 and all(not json.loads(x)["stopped"] for x in kept)
 
@@ -1621,9 +1636,9 @@ def test_the_history_set_picks_its_own_cases_and_the_suites_of_the_same_kinds() 
     own = [c for c in every if c.category.startswith("hist_")]
     assert {c.category for c in own} == set(history.CATEGORIES) <= set(cx.CATEGORIES)
     got = cx.picked("history", every)
-    assert [c.id for c in got if c in own] == [c.id for c in own] and len(own) == 10
+    assert [c.id for c in got if c in own] == [c.id for c in own] and len(own) == 12
     assert sorted(c.id for c in got if c not in own) == sorted(history.REUSED)
-    assert len(got) == 22 and cx.picked("breakfix", every) == [
+    assert len(got) == 24 and cx.picked("breakfix", every) == [
         c for c in every if c.category.startswith("bf_")
     ]
 

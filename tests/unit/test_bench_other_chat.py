@@ -13,7 +13,7 @@ from benchmark.cost import complex as cx
 
 #: the turns that ask about another chat by name, beside explain-07 and explain-08
 ASKED_OF = {
-    ("advconv-10", 2), ("bf1-past-01", 2), ("bf1-past-02", 2), ("bf1-mixed-01", 2),
+    ("advconv-10", 2), ("hist-asked-01", 1), ("bf1-past-01", 2), ("bf1-past-02", 2), ("bf1-mixed-01", 2),
     ("bf1-mixed-02", 1), ("bf1-mixed-04", 1), ("bf1-mixed-06", 1), ("bf2-past-01", 3),
     ("bf2-past-02", 2), ("bf2-past-03", 2), ("bf2-explain-01", 1), ("bf2-mixed-01", 2),
     ("bf2-mixed-03", 1), ("bf3-past-01", 3), ("bf3-explain-02", 1), ("bf3-mixed-01", 2),

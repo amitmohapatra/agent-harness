@@ -55,6 +55,7 @@ from trellis.harness.journal import (
     approval_read,
     call_key,
     calling_ident,
+    calling_key,
     content_key,
 )
 from trellis.runs import LeaseLostError, ValidationError
@@ -1142,8 +1143,9 @@ class Runtime:
                 ],
             },
         )
-        kept = self.replay.journal.files
-        kept[:] = [f for f in kept if f["name"] != name] + [stored.model_dump()]
+        kept, making = self.replay.journal.files, calling_key()  # the call that made it, if any
+        made_by = {"call": making} if making is not None else {}
+        kept[:] = [f for f in kept if f["name"] != name] + [{**stored.model_dump(), **made_by}]
         announced = stored.model_dump(exclude={"name"})
         self.events.custom(FILE_EVENT, file=stored.name, **announced)
         return stored

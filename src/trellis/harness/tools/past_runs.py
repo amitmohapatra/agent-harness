@@ -21,20 +21,26 @@ from __future__ import annotations
 
 import json
 import re
+from collections.abc import Mapping
 from typing import Any, Final
 
-from trellis.contracts import RunRecord
+from trellis.contracts import RunRecord, ToolSpec
 from trellis.harness import snapshots, trail
-from trellis.harness.conversation import BACKGROUND
-from trellis.harness.identity import turn_user
+from trellis.harness.conversation import BACKGROUND, text_of
+from trellis.harness.history import notification_in
+from trellis.harness.identity import run_user
+from trellis.harness.journal import OBSERVED, RAN
+from trellis.harness.redaction import DEFAULT as REDACTOR
 from trellis.harness.runtime import Runtime, current
 from trellis.harness.tools import results, stored
 
 #: Where the model reads an earlier run's.
 PREFIX: Final = "/runs"
 _PATH: Final = re.compile(
-    r"^/runs/(?P<run>[\w-]+)(?:/(?P<what>answer|steps|results/(?P<n>\d+)))?/?$"
+    r"^/runs/(?P<run>[\w-]+)(?:/(?P<what>question|answer|steps|results/(?P<n>\d+)))?/?$"
 )
+#: The most runs a child run's address is followed up to one the reader may read.
+PARENTS: Final = 4
 #: The most characters of a step's result shown in ``/runs/<run>/steps`` (its address holds it
 #: whole), and of its decisions in the manifest.
 SHOWN: Final = 300
@@ -44,8 +50,8 @@ NOT_KEPT: Final = (
     "go of it (past its retention). list_runs lists your runs."
 )
 NO_PATH: Final = (
-    "Error: {path} is no run's address: /runs/<run>, /runs/<run>/answer, /runs/<run>/steps or "
-    "/runs/<run>/results/<n>."
+    "Error: {path} is no run's address: /runs/<run>, /runs/<run>/question, /runs/<run>/answer, "
+    "/runs/<run>/steps or /runs/<run>/results/<n>."
 )
 NOT_ENDED: Final = "Error: run {run} has not ended: what it did is kept once it ends."
 NO_RECORD: Final = (
@@ -58,8 +64,17 @@ DROPPED: Final = (
     "Error: step {n}'s result of run {run} was not kept: past that run's history budget of "
     "{budget} characters (its earlier steps' results came first)."
 )
+#: The most tools a run's record names as offered to it.
+OFFERED: Final = 200
 #: The harness's readers, offered beside a run's own tools (``results.READERS``).
 _READERS: Final = frozenset(r[0] for r in results.READERS)
+#: How each step's time is known, said after it (``journal.Seen.timing``).
+TIMED: Final = {RAN: "", OBSERVED: " (seen by the harness from its call to its result)"}
+#: What a run's record holds to explain it from, and what it does not.
+WHY: Final = (
+    "Its model's reasoning is not kept: why it did something is read from what it did — its "
+    "steps, their results, what it was offered and what was approved or refused."
+)
 HOW_READ: Final = (
     'Each address is read with read_file(file_path="..."); a result or file that is a table '
     'is also queried with query_result(file_path="...", sql=...), another run\'s beside it '
@@ -69,12 +84,16 @@ HOW_READ: Final = (
 
 def about(runtime: Runtime, read: set[str]) -> dict[str, Any]:
     """What a run's record (``trail.record_of``) says of it beyond its journal, from where the
-    run knows it: each tool's kind (:func:`kind_of`), the skills it was given and their
-    versions, those its model ``read`` (``sandbox.skills_read``), and its conversation (where
-    its files are kept)."""
-    names = {c.tool for c, _ in runtime.replay.journal.trajectory}
+    run knows it: the tools it was offered (its own and its framework's, the first
+    :data:`OFFERED` by name) and each one's kind (:func:`kind_of`), the skills it was given and
+    their versions, those its model ``read`` (``sandbox.skills_read``), and its conversation
+    (where its files are kept)."""
+    offered = sorted({*runtime.toolbox, *runtime.native})
+    used = {c.tool for c, _ in trail.steps_of(runtime.replay.journal)}
     return {
-        "kinds": {name: kind_of(runtime, name) for name in names},
+        "kinds": {name: kind_of(runtime, name) for name in used},
+        "offered": [{"tool": n, "kind": kind_of(runtime, n)} for n in offered[:OFFERED]],
+        "offered_left": max(0, len(offered) - OFFERED),
         "skills": dict(runtime.skill_versions),
         "read": sorted(read),
         "conversation": runtime.conversation,
@@ -82,22 +101,30 @@ def about(runtime: Runtime, read: set[str]) -> dict[str, Any]:
 
 
 def kind_of(runtime: Runtime, name: str) -> str:
-    """What tool ``name`` is in ``runtime``'s run, from its spec: an MCP server's (named), an
-    OpenAPI operation, another agent over A2A, the memory service's, a sub-agent, one of the
-    harness's own, the framework's own, else the agent's own."""
+    """What tool ``name`` is in ``runtime``'s run, from its spec: an MCP server's tool (the
+    server and its own name for it), an OpenAPI operation (its operation id), another agent
+    over A2A, the memory service's, a sub-agent, one of the harness's own, the framework's
+    own, else the agent's own."""
     tool = runtime.toolbox.get(name)
     if tool is None:
         if name in runtime.native:
             return "framework's own"
         return "harness" if name in _READERS else trail.UNKNOWN
-    spec = tool.spec
-    if spec.source == "mcp":
-        return f"mcp ({spec.server})" if spec.server else "mcp"
-    if spec.source != "local":
-        return str(spec.source)
+    if tool.spec.source != "local":
+        return _sourced(tool.spec)
     if tool.resumable:
         return "sub-agent"
     return "harness" if tool.feature is not None or tool.confined else "agent's own"
+
+
+def _sourced(spec: ToolSpec) -> str:
+    """The kind of a tool from elsewhere: an MCP server's (the server, and its own name for the
+    tool), an OpenAPI operation (its operation id), another agent's over A2A, memory's."""
+    if spec.source == "mcp" and spec.server:
+        return f"mcp (server {spec.server}, tool {spec.name.removeprefix(f'{spec.server}-')})"
+    if spec.source == "openapi":
+        return f"openapi (operation {spec.name})"
+    return str(spec.source)
 
 
 def is_run_path(path: str) -> bool:
@@ -125,13 +152,45 @@ def addresses(run_id: str) -> dict[str, str]:
 
 
 async def record_of(runtime: Runtime, run_id: str) -> RunRecord | None:
-    """Run ``run_id`` when it is the reading run's user's, of its tenant; else ``None``."""
+    """Run ``run_id`` when the reading run may read it, as ``list_runs`` lists runs
+    (:func:`ours`), or it is a child run (a sub-agent's call's) of one it may read, followed up
+    at most :data:`PARENTS` runs; else ``None``."""
     if runtime.user is None:
         return None
-    found = await runtime.agent.harness.runs.get(run_id, tenant=runtime.tenant)
-    if found is None or found.tenant_id != runtime.tenant or turn_user(found) != runtime.user:
-        return None
-    return found
+    runs = runtime.agent.harness.runs
+    found = above = await runs.get(run_id, tenant=runtime.tenant)
+    for _ in range(PARENTS + 1):
+        if above is None:
+            return None
+        if ours(runtime, above):
+            return found
+        if above.parent_run_id is None or not _users(runtime, above):
+            return None
+        above = await runs.get(above.parent_run_id, tenant=runtime.tenant)
+    return None
+
+
+def ours(runtime: Runtime, record: RunRecord) -> bool:
+    """Whether ``record`` is the reading run's user's, of its tenant, and a run of its agent no
+    other run started or a background task its agent started (:func:`task_of`): a run
+    ``list_runs`` lists."""
+    if not _users(runtime, record):
+        return False
+    own = record.agent_id == runtime.agent.id and record.parent_run_id is None
+    return own or task_of(runtime, record) is not None
+
+
+def _users(runtime: Runtime, record: RunRecord) -> bool:
+    """Whether ``record`` is the reading run's user's (whom it acts for), of its tenant."""
+    return record.tenant_id == runtime.tenant and run_user(record) == runtime.user
+
+
+def task_of(runtime: Runtime, record: RunRecord) -> Mapping[str, Any] | None:
+    """Where the background task ``record`` came from (its :data:`BACKGROUND`: the sub-agent's
+    name, the chat), when this agent started it; ``None`` for any other run."""
+    origin = record.metadata.get(BACKGROUND)
+    started = isinstance(origin, Mapping) and origin.get("agent") == runtime.agent.id
+    return origin if started else None
 
 
 async def text(path: str) -> tuple[str, dict[str, Any]] | str:
@@ -143,6 +202,8 @@ async def text(path: str) -> tuple[str, dict[str, Any]] | str:
     runtime, record, what = found
     run_id = record.run_id
     made = {"run": run_id, "saved_at": record.updated_at.isoformat()}
+    if what == "question":
+        return question(record.input), {**made, "source": "what it was asked"}
     if what == "answer":
         if record.output is None:
             return NO_ANSWER.format(run=run_id)
@@ -202,6 +263,14 @@ async def read(path: str, offset: int = 0, limit: int = results.READ_LINES) -> s
     return results.page(found[0], path, offset, limit)
 
 
+def question(given: Any) -> str:
+    """What the user asked a run (a notification's own text), masked as every kept value is,
+    whole."""
+    told = notification_in(given)
+    asked = told.content if told is not None else text_of(given)
+    return str(REDACTOR.redact_whole(asked))
+
+
 def started(record: RunRecord) -> str:
     """How a run started, from its record: a schedule's fire (named, and when), a sub-agent's
     call (its parent run), a background task, or a message."""
@@ -219,14 +288,16 @@ def started(record: RunRecord) -> str:
 
 def manifest(runtime: Runtime, record: RunRecord, kept: dict[str, Any] | None) -> str:
     """A run in a few lines: what it is and every address that holds something of it."""
-    lines = [_header(runtime, record)]
+    asked = question(record.input)
+    clipped = asked if len(asked) <= SHOWN else f"{asked[:SHOWN]}…"
+    lines = [_header(runtime, record), f"It was asked: {clipped}"]
     if record.error is not None:
         lines.append(f"Its error: {record.error.message[:SHOWN]}")
     if kept is not None:
         lines.extend(_facts(kept))
     lines.append("Its addresses:")
     lines.extend(_addressed(record, kept))
-    lines.append(HOW_READ)
+    lines.extend((WHY, HOW_READ))
     return "\n".join(lines)
 
 
@@ -251,6 +322,7 @@ def _facts(kept: dict[str, Any]) -> list[str]:
         f"Spent: {int(spent.get('tokens') or 0)} tokens, "
         f"${round(float(spent.get('cost') or 0.0), 6)}.",
         f"Skills it used (as the harness saw them read): {skills or 'none'}.",
+        _offered(kept),
     ]
     if kept.get("decisions"):
         decided = json.dumps(kept["decisions"], default=str)[:DECISIONS_CHARS]
@@ -258,24 +330,42 @@ def _facts(kept: dict[str, Any]) -> list[str]:
     return lines
 
 
+def _offered(kept: dict[str, Any]) -> str:
+    """The tools the run was offered, each with its kind, and those it did not call."""
+    offered, used = kept.get("offered") or [], {s["tool"] for s in kept["steps"]}
+    named = ", ".join(f"{o['tool']} [{o['kind']}]" for o in offered)
+    left = f" and {kept['offered_left']} more" if kept.get("offered_left") else ""
+    unused = ", ".join(o["tool"] for o in offered if o["tool"] not in used)
+    return (
+        f"Tools it was offered: {named or 'none recorded'}{left}. Not called: {unused or 'none'}."
+    )
+
+
 def _addressed(record: RunRecord, kept: dict[str, Any] | None) -> list[str]:
     """Each address that holds something of the run, and what was not kept."""
     run = record.run_id
+    lines = [f"- {PREFIX}/{run}/question: what it was asked, whole"]
     if record.output is None:
-        lines = ["- no answer"]
+        lines.append("- no answer")
     else:
         chars = len(trail.text_of(record.output))
-        lines = [f"- {PREFIX}/{run}/answer: its whole answer ({chars} chars)"]
+        lines.append(f"- {PREFIX}/{run}/answer: its whole answer ({chars} chars)")
     if kept is None:
         return [*lines, f"- its steps are not kept ({NO_RECORD.format(run=run)[7:]})"]
     steps = kept["steps"]
     lines.append(f"- {PREFIX}/{run}/steps: its {len(steps)} tool calls, in order")
     lines.extend(f"- {_result_line(run, n, s)}" for n, s in enumerate(steps, start=1))
     lines.extend(
-        f"- {f['path']}: a file it kept ({f.get('type')}, {f.get('size')} bytes)"
+        f"- {f['path']}: a file it kept ({f.get('type')}, {f.get('size')} bytes; {_maker(f)})"
         for f in kept.get("files", [])
     )
     return [*lines, *_cut(kept)]
+
+
+def _maker(kept_file: dict[str, Any]) -> str:
+    """Which step made a file the run kept, where the harness knows it."""
+    step = kept_file.get("step")
+    return "the step that made it is not known" if step is None else f"made by step {step}"
 
 
 def _result_line(run: str, n: int, step: dict[str, Any]) -> str:
@@ -300,18 +390,21 @@ def _cut(kept: dict[str, Any]) -> list[str]:
 
 def _steps(run: str, kept: dict[str, Any]) -> str:
     """A run's steps, one block each (:func:`_block`), and what was not kept."""
-    blocks = [_block(run, n, s, kept.get("budget")) for n, s in enumerate(kept["steps"], start=1)]
+    files = kept.get("files", [])
+    blocks = [
+        _block(run, n, s, kept.get("budget"), [f["path"] for f in files if f.get("step") == n])
+        for n, s in enumerate(kept["steps"], start=1)
+    ]
     blocks.extend(_cut(kept))
     return "\n".join(blocks) if blocks else "It made no tool calls."
 
 
-def _block(run: str, n: int, step: dict[str, Any], budget: Any) -> str:
-    """Step ``n``: its tool and kind, how it ended and how long it took, its arguments, its
-    result (its address; a short one shown), and the child run it started."""
-    took = step.get("latency_ms")
+def _block(run: str, n: int, step: dict[str, Any], budget: Any, files: list[str]) -> str:
+    """Step ``n``: its tool and kind, how it ended, when it started and how long it took (and
+    how that is known), its arguments, its result (its address; a short one shown), the files
+    it made and the child run it started."""
     lines = [
-        f"{n}. {step['tool']} [{step.get('kind', trail.UNKNOWN)}] {step['status']}, "
-        f"{'time unknown' if took is None else f'{took} ms'}",
+        f"{n}. {step['tool']} [{step.get('kind', trail.UNKNOWN)}] {step['status']}, {_took(step)}",
         f"   arguments: {json.dumps(step['args'], default=str, ensure_ascii=False)}",
     ]
     if "output" in step:
@@ -323,6 +416,18 @@ def _block(run: str, n: int, step: dict[str, Any], budget: Any) -> str:
             lines.append(f"   (only its first {len(output) - 1} characters were kept)")
     else:
         lines.append(f"   result: not kept (past the history budget of {budget})")
+    lines.extend(f"   made the file {path}" for path in files)
     if step.get("child_run"):
         lines.append(f"   started the run {step['child_run']}: {PREFIX}/{step['child_run']}")
     return "\n".join(lines)
+
+
+def _took(step: dict[str, Any]) -> str:
+    """When a step started and how long it took, and how the harness knows it
+    (``journal.Seen.timing``): timed as it ran it, or seen from its call to its result."""
+    took = step.get("latency_ms")
+    if took is None:
+        return "time unknown"
+    how = TIMED.get(step.get("timing") or RAN, "")
+    at = f"started {step['started_at']}, " if step.get("started_at") else ""
+    return f"{at}{took} ms{how}"

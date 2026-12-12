@@ -582,6 +582,7 @@ async def observed(
         outcome = await _after_it_ran(runtime, call, outcome)
     action = action or "run"
     outcome.latency_ms = round(max(0.0, time.time() - started) * 1000, 3)
+    runtime.replay.record_observed(call, outcome, started)  # a step of the run's record
     start_time = int(started * 1e9)
     with tool_span(
         spec.name, ref, args, source=spec.source, action=action, start_time=start_time
@@ -651,6 +652,7 @@ async def _called(
     tool_call = ToolCall(
         tool=tool.name, args=args, task=runtime.task, step=step, idempotency_key=call_id or key
     )
+    runtime.replay.began(tool_call)  # when its step began (``Replay.record_step``)
     # its id on the stream and in the transcript: its framework's, else what the call is (not
     # when in its attempt it ran: an attempt that goes on from a checkpoint counts from 0 again)
     ref = call_id or idempotency_key

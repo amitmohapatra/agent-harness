@@ -66,9 +66,11 @@ import asyncio
 import contextlib
 import hashlib
 import json
+import time
 from collections import defaultdict
 from collections.abc import Callable, Iterator, Sequence
 from contextvars import ContextVar
+from dataclasses import dataclass, field
 from datetime import datetime
 from typing import TYPE_CHECKING, Any, Final
 
@@ -194,6 +196,12 @@ _APPROVED: ContextVar[list[ToolCall] | None] = ContextVar("trellis_approvals_rea
 _CALLING: ContextVar[str | None] = ContextVar("trellis_calling", default=None)
 #: That call's identity, as its framework names it (its call id): :meth:`Replay.calling`.
 _IDENT: ContextVar[str | None] = ContextVar("trellis_call_ident", default=None)
+
+
+def calling_key() -> str | None:
+    """The key of the harness call the code running now decides or runs (:meth:`Replay.calling`),
+    if any: the call a file it keeps was made by (``Runtime.save_file``)."""
+    return _CALLING.get()
 
 
 def calling_ident() -> str | None:
@@ -350,6 +358,29 @@ class SessionNote(BaseModel):
     taken: int = 0
     dropped: int = 0
     holds: bool = True
+
+
+#: How a step's time is known (``Seen.timing``): the harness ran the tool and timed it; the
+#: harness saw the call made and its result come (its framework ran it); or neither.
+RAN: Final = "ran"
+OBSERVED: Final = "observed"
+UNTIMED: Final = "unknown"
+
+
+@dataclass
+class Seen:
+    """What a run keeps of its steps for its record past its end (``trail.py``), in this
+    process only — a step an earlier attempt took has what the journal keeps alone: each
+    step's whole result where the trajectory keeps a preview (``whole``), by the id of its
+    outcome there; when it started, how long it took and how that is known (``timing``:
+    :data:`RAN`, :data:`OBSERVED`, :data:`UNTIMED`); the calls its framework ran itself
+    (``observed``: each with how many steps the trajectory held then); and when the harness saw
+    each call made (``called_at``, by its idempotency key, until its step is recorded)."""
+
+    whole: dict[int, Any] = field(default_factory=dict)
+    timing: dict[int, tuple[float | None, float | None, str]] = field(default_factory=dict)
+    observed: list[tuple[int, ToolCall, ToolOutcome]] = field(default_factory=list)
+    called_at: dict[str, float] = field(default_factory=dict)
 
 
 class Journal(BaseModel):
@@ -510,10 +541,8 @@ class Journal(BaseModel):
     #: the segments the run store holds, and the journal they make: what a save adds to
     #: (a constant default: a default factory costs pydantic a signature look-up per journal)
     _segments: tuple[PayloadRef, ...] = PrivateAttr(default=())
-    #: a step's whole result where its trajectory keeps a preview (``Replay.record_step``), by
-    #: the id of its outcome there, in this process only: what the run keeps past its end
-    #: (``trail.py``); a step an earlier attempt took has its preview alone
-    _whole: dict[int, Any] | None = PrivateAttr(default=None)
+    #: what the run keeps of its steps past its end, in this process only (:class:`Seen`)
+    _seen: Seen | None = PrivateAttr(default=None)
     _saved: dict[str, Any] | None = PrivateAttr(default=None)
     #: the segments and journal of the last whole save while a spending save's segment
     #: follows them (:meth:`save_spending`), which the next spending save replaces
@@ -522,11 +551,16 @@ class Journal(BaseModel):
     )
 
     @property
+    def seen(self) -> Seen:
+        """What the run keeps of its steps past its end (:class:`Seen`)."""
+        if self._seen is None:
+            self._seen = Seen()
+        return self._seen
+
+    @property
     def whole(self) -> dict[int, Any]:
-        """The steps' whole results where the trajectory keeps previews (:attr:`_whole`)."""
-        if self._whole is None:
-            self._whole = {}
-        return self._whole
+        """The steps' whole results where the trajectory keeps previews (``Seen.whole``)."""
+        return self.seen.whole
 
     # ------------------------------------------------------------------ persistence
     @classmethod
@@ -1082,9 +1116,24 @@ class Replay:
         run's task, which every call repeats; the outcome's output as the stream previews
         it)."""
         kept = outcome.model_copy(update={"output": preview(outcome.output)})
-        if kept.output is not outcome.output:  # what the run keeps past its end (``trail.py``)
-            self.journal.whole[id(kept)] = outcome.output
+        seen = self.journal.seen  # what the run keeps past its end (``trail.py``)
+        if kept.output is not outcome.output:
+            seen.whole[id(kept)] = outcome.output
+        began = seen.called_at.pop(call.idempotency_key or call.tool, None)
+        seen.timing[id(kept)] = _timed(outcome.latency_ms, began, time.time())
         self.journal.trajectory.append((call.model_copy(update={"task": None}), kept))
+
+    def began(self, call: ToolCall) -> None:
+        """The harness saw ``call`` made: when its step began (:meth:`record_step`)."""
+        self.journal.seen.called_at.setdefault(call.idempotency_key or call.tool, time.time())
+
+    def record_observed(self, call: ToolCall, outcome: ToolOutcome, started: float) -> None:
+        """A call its framework ran itself (``tools.bridge.observed``), for the run's record
+        alone — not its trajectory — after the steps it holds now, timed from when the harness
+        saw it begin (``started``) to its result."""
+        seen = self.journal.seen
+        seen.observed.append((len(self.journal.trajectory), call, outcome))
+        seen.timing[id(outcome)] = (started, outcome.latency_ms, OBSERVED)
 
     def passed(self, step: str | None) -> None:
         """The run's graph moved past ``step`` (a checkpoint id) and the steps before it: their
@@ -1160,3 +1209,15 @@ class Replay:
         tags = self.journal.steps.setdefault(f"{kind}:{key}", [])
         tags.extend([None] * (index + 1 - len(tags)))
         tags[index] = step
+
+
+def _timed(
+    latency_ms: float | None, began: float | None, now: float
+) -> tuple[float | None, float | None, str]:
+    """A step's start, duration and how they are known: timed as the harness ran it
+    (``latency_ms``), else from when the harness saw it made (``began``) to now, else neither."""
+    if latency_ms is not None:
+        return (began if began is not None else now - latency_ms / 1000), latency_ms, RAN
+    if began is not None:
+        return began, round((now - began) * 1000, 3), OBSERVED
+    return None, None, UNTIMED

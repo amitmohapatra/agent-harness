@@ -41,10 +41,13 @@
       },
       {
         "function": {
-          "description": "The user's runs in any of their chats and how each stands (running, waiting and on what, done, failed and why), with the start of each one's answer, its steps, what it spent and who approved what, from the run store.",
+          "description": "What the user asked in each of their runs, in any chat, what it did and produced, and how it stands (running, waiting and on what, done, failed and why): the start of its answer, its steps, what it spent and who approved what, from the run store. What is set to run later: list_schedules.",
           "name": "list_runs",
           "parameters": {
             "properties": {
+              "oldest_first": {
+                "type": "boolean"
+              },
               "page": {
                 "minimum": 1,
                 "type": "integer"
@@ -418,10 +421,13 @@
       },
       {
         "function": {
-          "description": "The user's runs in any of their chats and how each stands (running, waiting and on what, done, failed and why), with the start of each one's answer, its steps, what it spent and who approved what, from the run store.",
+          "description": "What the user asked in each of their runs, in any chat, what it did and produced, and how it stands (running, waiting and on what, done, failed and why): the start of its answer, its steps, what it spent and who approved what, from the run store. What is set to run later: list_schedules.",
           "name": "list_runs",
           "parameters": {
             "properties": {
+              "oldest_first": {
+                "type": "boolean"
+              },
               "page": {
                 "minimum": 1,
                 "type": "integer"
