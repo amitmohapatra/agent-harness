@@ -5,6 +5,17 @@ tested with are in [docs/versioning.md](docs/versioning.md).
 
 ## 0.7.0 — any provider: one route strategy, an auth strategy, a model's profile (unreleased)
 
+### Fixed: an OpenAI handoff whose arguments are not a JSON object is decided as any handoff
+
+A handoff whose model wrote arguments that are not a JSON object (`"not json"`, `[1]`) was made
+without the decision point: the run's hooks, the catalog's rules, a person, the budget and the
+journal never saw it (a hook denying it did not stop it), and a typed handoff was handed `{}`
+in their place, accepting its defaults where the SDK alone refuses the text. It now goes
+through the decision point as a handoff of no arguments, as every handoff does: refused there,
+the run ends `POLICY_DENIED`; made, an untyped handoff hands off as the SDK's alone does (it
+ignores its arguments), and a typed one's own input check reads the model's text, failing the
+run as it fails the SDK's.
+
 ### Fixed: a call a person rejected that a resumed session is told of is on the run's record
 
 Every call the decision point refuses is a step of the run's trajectory, but a call a person
