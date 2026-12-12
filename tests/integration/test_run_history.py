@@ -1029,11 +1029,13 @@ async def test_each_steps_kind_is_on_the_record_of_every_arm(
         await asked_in(h, monkeypatch)
         monkeypatch.setattr(past_runs, "current", own_runs.current)
         steps = await past_runs.read(f"/runs/{done.run_id}/steps")
+        found = await past_runs.read(f"/runs/{done.run_id}/results/4")
     own = OWN[adapter][0]
     assert f"1. {MCP_NOTE} [mcp (server ledger, tool note)] ok" in steps, steps
     assert "2. get_order [openapi (operation get_order)] ok" in steps, steps
     assert f"3. {own} [framework's own] ok" in steps, steps
     assert "4. helper [sub-agent] ok" in steps, steps
+    assert "the helper found: north" in found, found  # the sub-agent's result, read back
 
 
 @pytest.mark.parametrize("adapter", EVERY_ARM)
