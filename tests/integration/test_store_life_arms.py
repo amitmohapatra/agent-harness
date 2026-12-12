@@ -21,39 +21,24 @@ from typing import Any, Final
 
 import pytest
 
-from tests.support.adapters import BUILDERS, Built
+from tests.support.adapters import ARMS as MORE
+from tests.support.adapters import BUILDERS, options_of
 from tests.support.arm import arm
-from tests.support.planned import Call, PlannedChat, PlannedModel
+from tests.support.planned import Call
 from tests.support.shared_runs import FileRuns
-from trellis import Harness, ReAct, Settings, sandbox, tool
+from trellis import Harness, Settings, sandbox, tool
 from trellis.contracts import RunStatus
 from trellis.harness import trail
 from trellis.harness.files import scope
 from trellis.harness.identity import conversation_key
-from trellis.harness.sandbox import default_files
 from trellis.harness.sandbox.local import LABELS, LocalFolders
 from trellis.harness.tools import base as tool_base
 
-
-async def _react_deep(h: Harness, tools: list[Any], tmp: Path, plan: list[Call], **_: Any) -> Built:
-    """ReAct with Deep Agents' files (the benchmark's ``react-deep``)."""
-    return ReAct(system_prompt="You work.", model=PlannedChat(plan), backend=default_files()), tools
-
-
-async def _sandbox_agent(
-    h: Harness, tools: list[Any], tmp: Path, plan: list[Call], **_: Any
-) -> Built:
-    """The OpenAI Agents SDK's ``SandboxAgent``, its shell the SDK's own local sandbox."""
-    from agents.sandbox import SandboxAgent
-    from agents.sandbox.capabilities import Shell
-
-    model = PlannedModel(plan)
-    return SandboxAgent(
-        name="box", instructions="You work.", model=model, capabilities=[Shell()]
-    ), tools
-
-
-ARMS: Final = {**BUILDERS, "react-deep": _react_deep, "openai-sandbox-agent": _sandbox_agent}
+ARMS: Final = {
+    **BUILDERS,
+    "react-deep": MORE["react-deep"],
+    "openai-sandbox-agent": MORE["openai-sandbox"],
+}
 #: What the run writes for its user, and the large result it reads.
 WRITE: Final = "mkdir -p outputs && printf 'n\\n1\\n' > outputs/report.txt"
 ROWS: Final = "sku,stock\n" + "".join(f"S{i:04d},{i}\n" for i in range(6_000))
@@ -65,20 +50,10 @@ def stock() -> str:
     return ROWS
 
 
-def _options(name: str) -> dict[str, Any]:
-    if name != "openai-sandbox-agent":
-        return {}
-    from agents import RunConfig
-    from agents.sandbox import SandboxRunConfig
-    from agents.sandbox.sandboxes.unix_local import UnixLocalSandboxClient
-
-    return {"run_config": RunConfig(sandbox=SandboxRunConfig(client=UnixLocalSandboxClient()))}
-
-
 async def _agent(h: Harness, name: str, tmp: Path, plan: list[Call], more: list[Any]) -> Any:
     folders = sandbox(LocalFolders(tmp / "runs"))
     target, tools = await ARMS[name](h, [stock, *more, folders.tools()], tmp, plan)
-    return arm(h.wrap(target, id=f"life-{name}", framework_options=_options(name)), tools)
+    return arm(h.wrap(target, id=f"life-{name}", framework_options=options_of(target)), tools)
 
 
 def _left_here(tmp: Path) -> list[str]:
