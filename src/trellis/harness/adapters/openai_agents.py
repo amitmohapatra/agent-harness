@@ -443,8 +443,9 @@ class OpenAIAgentsAdapter(Keeps):
 
     async def native(self, target: Any) -> list[ToolSpec]:
         """The tools of every agent the run can reach (:func:`reachable`: ``target``, the agents
-        it hands off to and the agents its agent tools run): their function and hosted tools,
-        the handoffs themselves (``transfer_to_...``), and their MCP servers' tools — listed
+        it hands off to and the agents its agent tools run): their function and hosted tools, a
+        ``SandboxAgent``'s capabilities' (:func:`_made`), the handoffs themselves
+        (``transfer_to_...``), and their MCP servers' tools — listed
         from each server (a server that cannot list them now, not connected, is left out and
         said once). The harness's own tools are not among them."""
         if self._static is None:
@@ -1284,22 +1285,19 @@ def reachable(target: Any) -> list[Any]:
 
 
 def _specs(agent: Any) -> list[ToolSpec]:
-    """One agent's own tools, as specs: its function tools (the harness's left out), its
-    hosted tools (a hosted MCP server's allowed tools by name, from it), its handoffs."""
+    """One agent's own tools, as specs: its function tools (the harness's left out) and its
+    sandbox capabilities' (:func:`_made`), its hosted tools (a hosted MCP server's allowed tools
+    by name, from it), its handoffs."""
     from agents import Agent, FunctionTool, Handoff, HostedMCPTool
 
-    from trellis.harness.tools.convert.openai_agents import AGENT_TOOL, MADE
+    from trellis.harness.tools.convert.openai_agents import AGENT_TOOL, MADE, told
 
     found: list[ToolSpec] = []
-    for tool in agent.tools:
+    for tool in [*agent.tools, *_made(agent)]:
         if isinstance(tool, FunctionTool):
             if getattr(tool.on_invoke_tool, MADE, False):
                 continue  # the harness's own
-            spec = ToolSpec(
-                name=tool.name,
-                description=tool.description or tool.name,
-                input_schema=tool.params_json_schema or {"type": "object"},
-            )
+            spec = told(tool)
             found.append(helper(spec) if getattr(tool, AGENT_TOOL, False) else spec)
         elif isinstance(tool, HostedMCPTool):
             config = dict(tool.tool_config)
@@ -1318,6 +1316,49 @@ def _specs(agent: Any) -> list[ToolSpec]:
             schema = handoff.input_json_schema or None
         found.append(helper(ToolSpec(name=name, description=said or name, input_schema=schema)))
     return found
+
+
+class _Unstarted:
+    """What a sandbox capability is bound to while its tools are made before the run
+    (:func:`_made`), in the place of the sandbox the SDK makes and binds inside the run: a pty,
+    as the SDK's own sandboxes have (``write_stdin``); nothing else — a capability that needs
+    more of it is left out."""
+
+    def supports_pty(self) -> bool:
+        return True
+
+
+def _made(agent: Any) -> list[Any]:
+    """A ``SandboxAgent``'s capabilities' tools, as the SDK makes them (``Capability.tools()``,
+    on a copy of each bound to :class:`_Unstarted`), each marked its capability's
+    (``CAPABILITY_TOOL``); none for any other agent. A capability whose tools cannot be made
+    before its sandbox is (:func:`_unmade`) is left out of the run's tool set — its tools are
+    governed all the same as the SDK makes them in the run (:func:`governed_capability`)."""
+    from trellis.harness.tools.convert.openai_agents import CAPABILITY_TOOL
+
+    made: list[Any] = []
+    for capability in getattr(agent, "capabilities", None) or ():
+        bound = capability.clone()
+        try:
+            bound.bind(_Unstarted())
+            tools = bound.tools()
+        except Exception as exc:
+            _unmade(type(capability).__name__, type(exc).__name__)
+            continue
+        for tool in tools:
+            with contextlib.suppress(AttributeError, TypeError):
+                setattr(tool, CAPABILITY_TOOL, type(capability))
+        made.extend(tools)
+    return made
+
+
+@functools.lru_cache(maxsize=SAID_ONCE)  # said once per capability and reason
+def _unmade(capability: str, reason: str) -> None:
+    log.info(
+        "a sandbox capability's tools could not be made before its sandbox is: they are left "
+        "out of the tool hints and the catalog, and governed as the SDK makes them in the run",
+        extra={"capability": capability, "reason": reason},
+    )
 
 
 #: The MCP servers whose tools could not be listed for the run's tool set (said once each).

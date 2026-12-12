@@ -8,6 +8,7 @@ middleware of the harness's in the agent."""
 from __future__ import annotations
 
 import json
+import logging
 import types
 from pathlib import Path
 from typing import Any
@@ -304,6 +305,74 @@ async def test_an_openai_agents_own_tools_handoffs_and_mcp_tools_are_its_tool_se
         by_name["find"].side_effects == "read" and by_name["erase"].side_effects == "irreversible"
     )
     assert by_name["issues"].server == "gh"
+
+
+async def test_a_sandbox_agents_capabilities_tools_are_its_own_as_the_sdk_makes_them(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    """A ``SandboxAgent``'s capabilities' tools are of its tool set, as each capability makes
+    them (``Capability.tools()``) with their risk; one that cannot make them before its sandbox
+    exists is left out, said once — the rest still listed."""
+    from agents.sandbox import SandboxAgent
+    from agents.sandbox.capabilities import Capability, Filesystem, Shell
+
+    from trellis.harness.adapters.openai_agents import OpenAIAgentsAdapter
+
+    class Sandboxed(Capability):  # needs the sandbox itself to make its tool
+        type: str = "sandboxed"
+
+        def tools(self) -> list[Any]:
+            assert self.session is not None
+            self.session.read  # noqa: B018 - more than the stand-in has
+            raise AssertionError("not reached")
+
+    target = SandboxAgent(name="box", capabilities=[Shell(), Filesystem(), Sandboxed()])
+    with caplog.at_level(logging.INFO, logger="trellis.harness"):
+        specs = await OpenAIAgentsAdapter().native(target)
+        await OpenAIAgentsAdapter().native(target)
+    risks = {s.name: s.side_effects for s in specs}
+    assert set(risks) == {"apply_patch", "exec_command", "view_image", "write_stdin"}
+    assert (risks["exec_command"], risks["write_stdin"], risks["view_image"]) == (
+        "write",
+        "write",
+        "read",
+    )
+    unmade = [r for r in caplog.records if "could not be made" in r.getMessage()]
+    assert [getattr(r, "capability", None) for r in unmade] == ["Sandboxed"]
+    assert target.capabilities[0].session is None  # the agent's own capability is not bound
+
+
+@pytest.mark.host_execution
+async def test_a_sandbox_agents_shell_is_published_as_its_own_and_decided_once(
+    memory_harness: Harness, memory_service: FakeMemoryService
+) -> None:
+    """The ``SandboxAgent``'s shell is published to the catalog as the framework's own, with
+    its risk, and its call is decided once — as a write, announced."""
+    from agents import RunConfig
+    from agents.sandbox import SandboxAgent, SandboxRunConfig
+    from agents.sandbox.capabilities import Shell
+    from agents.sandbox.sandboxes.unix_local import UnixLocalSandboxClient
+
+    from trellis.contracts import RunEventType
+    from trellis.harness.events import DECISION, NOTICE
+
+    model = ScriptedModel([("exec_command", {"cmd": "echo hi"}), "done"])
+    target = SandboxAgent(name="box", instructions="Work.", model=model, capabilities=[Shell()])
+    config = RunConfig(sandbox=SandboxRunConfig(client=UnixLocalSandboxClient()))
+    agent = memory_harness.wrap(target, id="boxed", framework_options={"run_config": config})
+    events = [e async for e in agent.stream("go", user="u")]
+    assert events[-1].type is RunEventType.RUN_FINISHED, events[-1]
+    decided = [
+        e.data
+        for e in events
+        if e.type is RunEventType.CUSTOM
+        and e.data.get("name") in (DECISION, NOTICE)
+        and e.data.get("tool") == "exec_command"
+    ]
+    assert [(d["name"], d.get("side_effects")) for d in decided] == [(NOTICE, "write")]
+    await memory_harness.writes.drain()
+    told = published(memory_service)["exec_command"]
+    assert (told["source"], told["side_effects"]) == ("local", "write"), told
 
 
 async def test_an_openai_agents_mcp_server_calls_are_governed(

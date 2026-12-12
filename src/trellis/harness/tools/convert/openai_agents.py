@@ -36,12 +36,18 @@ from trellis.harness.bridges.helpers import Helpers, Kind, text_of
 from trellis.harness.journal import content_key
 from trellis.harness.runtime import Paused, Runtime, current
 from trellis.harness.tools import bridge, results
-from trellis.harness.tools.base import FIX_ARGUMENTS, SideEffects, Tool, arguments_of, not_run
+from trellis.harness.tools.base import (
+    FIX_ARGUMENTS,
+    UNDECLARED,
+    SideEffects,
+    Tool,
+    arguments_of,
+    not_run,
+)
 from trellis.harness.tools.convert.openai_local import (
     Carried,
     given_shell,
     run_here,
-    spec_of,
     with_fields,
 )
 
@@ -251,16 +257,21 @@ def shell_of_sandbox(tool: Any) -> bool:
 
 def own_spec(runtime: Runtime, tool: FunctionTool) -> ToolSpec:
     """An agent's own ``FunctionTool`` as the run's tool set has it (an agent tool: a helper,
-    read), else — a sandbox capability's tool — its risk (:data:`CAPABILITY_SIDE_EFFECTS`),
-    else undeclared (``openai_local.spec_of``): what the tool says of itself."""
-    said: dict[str, Any] = {
-        "description": tool.description or tool.name,
-        "input_schema": tool.params_json_schema,
-    }
+    read), else what the tool says of itself (:func:`told`)."""
+    return runtime.native.get(tool.name) or told(tool)
+
+
+def told(tool: FunctionTool) -> ToolSpec:
+    """What a ``FunctionTool`` says of itself, as a spec: its description, its schema and — a
+    sandbox capability's tool (:data:`CAPABILITY_TOOL`) — its risk
+    (:data:`CAPABILITY_SIDE_EFFECTS`), else undeclared."""
     risk = CAPABILITY_SIDE_EFFECTS.get(tool.name) if getattr(tool, CAPABILITY_TOOL, False) else None
-    if risk is not None:
-        said["side_effects"] = risk
-    return spec_of(runtime, tool.name, **said)
+    return ToolSpec(
+        name=tool.name,
+        description=tool.description or tool.name,
+        input_schema=tool.params_json_schema or {"type": "object"},
+        side_effects=risk or UNDECLARED,
+    )
 
 
 class PastItsOwnLimit(TimeoutError):

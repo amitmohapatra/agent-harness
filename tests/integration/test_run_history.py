@@ -995,9 +995,7 @@ def test_a_steps_time_is_measured_where_it_can_be_and_unknown_only_where_it_cann
     assert journal._timed(None, None, 100.5) == (None, None, UNTIMED)
 
 
-#: every arm but the ``SandboxAgent``, whose shell's step the record names ``unknown`` today:
-#: its capabilities' tools are not among the framework's own the adapter lists
-#: (``adapters/openai_agents.py:444``, ``native``: agents' tools alone) — a fault, reported
+#: every arm
 KINDS_ARMS: Final = EVERY_ARM
 
 
@@ -1038,7 +1036,9 @@ async def test_each_steps_kind_is_on_the_record_of_every_arm(
     assert f"3. {own} [framework's own] ok" in steps, steps
     assert "4. helper [sub-agent] ok" in steps, steps
     assert "the helper found: north" in found, found  # the sub-agent's result, read back
-    said = {"seal": "sealed a", "Write": "Write ran"}.get(own, "stamped a")
+    said = {"seal": "sealed a", "Write": "Write ran", "exec_command": "exited with code 0"}.get(
+        own, "stamped a"
+    )
     assert said in own_result, own_result  # the framework's own tool's result, read back
 
 

@@ -222,8 +222,8 @@ async def test_the_frameworks_own_tools_the_harness_lists(
     arm: str, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """``Agent.native_tools`` on every arm: Claude Code's and Kimi Code's built-ins (less the
-    ones turned off), Deep Agents' own; none for a hand-built graph's or an OpenAI agent's
-    beyond their own tools — never a harness tool."""
+    ones turned off), Deep Agents' own, a ``SandboxAgent``'s capabilities'; none for a
+    hand-built graph's or an OpenAI agent's beyond their own tools — never a harness tool."""
     from trellis.harness.agent import Agent
 
     listed: list[set[str]] = []
