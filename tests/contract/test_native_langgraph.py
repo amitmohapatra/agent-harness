@@ -62,7 +62,10 @@ from trellis.harness.snapshots import EARLIER, NOTE
 SYSTEM = "You run a shop. Answer in one line."
 TURNS = ["How many JEANS-32 are in stock?", "Should we reorder?"]
 REPLIES = [("stock", {"sku": "JEANS-32"}), "7 in stock.", "Yes, reorder."]
-DAY = r"It is now \w{3} \d{4}-\d{2}-\d{2} \(UTC; the user's zone is not known\)\."
+#: The day and the hour the harness says after the instructions, the run offered ``schedule_task``.
+DAY = (
+    r"It is now \w{3} \d{4}-\d{2}-\d{2}, \d{2}:00-\d{2}:59 \(UTC; the user's zone is not known\)\."
+)
 GRAPHS = ("langchain", "langchain-middleware", "deepagents", "deepagents-middleware")
 #: The per-turn note's part, memory off: marked off as the run's own (``history.NOTED_WITH``).
 NOTED = re.compile(".*".join(map(re.escape, NOTED_WITH.split("{context}"))), re.DOTALL)

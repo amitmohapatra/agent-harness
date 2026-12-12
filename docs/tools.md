@@ -491,7 +491,7 @@ the day it is. The harness says it in the model's instructions, one line after t
 
 ```text
 It is now Wed 2026-11-11 (Asia/Kolkata, the user's zone).
-It is now Wed 2026-11-11 (UTC; the user's zone is not known).
+It is now Wed 2026-11-11, 14:00-14:59 (UTC; the user's zone is not known).
 ```
 
 It is to the day, in the zone the user's app sends (AG-UI `forwardedProps.timezone`:
@@ -499,15 +499,19 @@ It is to the day, in the zone the user's app sends (AG-UI `forwardedProps.timezo
 every model call of a run reads the same line, and the instructions before it are the same from
 day to day, as a prompt cache keeps them; instructions given as content blocks keep their
 blocks, the day one more after them, set apart by a blank line as Deep Agents sets apart a
-block it adds (a provider joins the blocks as they are). It states the date and nothing else. `schedule_task`'s
-description says the hour too, in the same words ([runs.md](runs.md)).
+block it adds (a provider joins the blocks as they are). It states the date and nothing else,
+but where the run is offered `schedule_task`: then the hour too, so "tomorrow at 9" has a date
+([runs.md](runs.md)). The instructions then change once an hour; the tools never do: a tool's
+definition says no time, and stays the same for a conversation (a framework that keeps a
+session lists a tool once — Kimi Code keeps the first definition and only says it "has an
+update" —, and a prompt cache starts over from a changed tool).
 
 | Target | The day |
 |---|---|
 | `ReAct` (on `create_agent` and on Deep Agents), a `create_agent` or `create_deep_agent` graph of yours (with the harness's `middleware()` or without) | after the system prompt |
 | OpenAI Agents | after each agent's `instructions` (the run's `call_model_input_filter`, after your own) |
-| Claude Agent SDK | Claude Code says it itself ("Today's date is ...", with the first prompt, with a preset and with a prompt of your own): the harness adds none |
-| Kimi Code | Kimi says it itself (a reminder at the start of the conversation and when the date changes): the harness adds none |
+| Claude Agent SDK | Claude Code says it itself ("Today's date is ...", with the first prompt, with a preset and with a prompt of your own): the harness adds none, but the day and the hour in the turn's context where the run is offered `schedule_task` |
+| Kimi Code | Kimi says it itself (a reminder at the start of the conversation and when the date changes): the harness adds none, but the day and the hour in the turn's note where the run is offered `schedule_task` |
 | A hand-built `StateGraph`, a function | none: its model is called in your own code, which the harness does not reach |
 
 Claude Code and Kimi Code say the day of the machine they run on, not of the user's zone.

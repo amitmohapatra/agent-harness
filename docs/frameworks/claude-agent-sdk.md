@@ -539,11 +539,11 @@ turn the session runs by itself (a finished task's notification) is never a user
   other worker's turn ended in, from the run store, as on a server that kept none.
 * A later turn is served by the process when it brings the same options, hooks and tools
   with the same schemas — not the same wording: a tool's description may change between
-  turns (`schedule_task` says the hour it is), and the process keeps the wording it listed
-  as it started (so `schedule_task` says the hour that process started in). Claude Code says
-  the date once a session (and again when the day changes), so each turn the process serves
-  is told the day and the hour it is with its prompt (the context hook's text, after
-  memory's), whatever time has passed since its first.
+  turns (`ask_user` names the app's own controls), and the process keeps the wording it listed
+  as it started. The day and the hour it is are never in a tool's description: each turn
+  offered `schedule_task` is told them in its note (the context hook's text, after memory's;
+  with memory off, a session that holds the line is not told it again), whatever time has
+  passed since the process's first.
 * Your own hooks go on running between the turns, as Claude Code runs them (seen with the
   bundled CLI, 2.1.325): a background subagent's `SubagentStop`, then, for the turn the
   session runs by itself once a task ended, `UserPromptSubmit` (the task's notification as

@@ -866,12 +866,13 @@ class ClaudeAdapter(Keeps):
         # run at work there) is forked: the turn goes on here, in a process of its own
         held = session is not None and await shared.held_elsewhere(runtime, self.live, carried=True)
         kept = key is not None and not _own_process(target) and not held
-        context = _dated(native_input.context, run, kept=kept)
         # a first attempt resumes only the conversation's session (``Runtime.continued``):
         # the turn's own prompt; a later one, the run's own session after a pause
         first = session is None or runtime.attempt == 1 or native_input.unsent or bool(turns)
         limited = _limited(target, turns, kept)
-        options = _options(limited, context, run, session, steps, kept=kept, resumed=not first)
+        options = _options(
+            limited, native_input.context, run, session, steps, kept=kept, resumed=not first
+        )
         options = dataclasses.replace(options, fork_session=options.fork_session or held)
         prompt = native_input.prompt if first else _resumed(native_input, run)
         steps.waiting()
@@ -1051,19 +1052,6 @@ async def _settled(messages: AsyncIterator[Any], steps: Steps, spending: Spendin
                     return
                 if isinstance(message, AssistantMessage):
                     spending.replied(message)
-
-
-def _dated(context: str | None, run: Invocation, *, kept: bool) -> str | None:
-    """The context a turn's prompt is given: memory's — and, a turn a live session may serve
-    that is offered ``schedule_task``, the day and hour it is (``schedules.now_said``): the
-    process keeps the tool's wording from its first turn (the hour then), and Claude Code
-    says the date once a session, again only when the day changes."""
-    from trellis.harness.schedules import SCHEDULE_TOOLS, now_said
-
-    if not kept or not any(t.name == SCHEDULE_TOOLS[0] for t in run.tools):
-        return context
-    now = now_said(run.runtime)
-    return f"{context}\n\n{now}" if context else now
 
 
 def _own_process(options: Any) -> bool:

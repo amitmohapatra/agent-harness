@@ -17,8 +17,8 @@ conversation that replays it in a later turn says so.
   own model step (``tools.bridge.same``) and run (the journal), never across turns.
 * **today** — the dates all of these carry mean something only against the day it is, which
   the run's model is told once, in its instructions (:func:`today`: the run's start, to the
-  day), where its framework does not say it itself; ``schedule_task`` says the hour too
-  (:func:`said`, the one wording of when it is).
+  day — the hour too where it is offered ``schedule_task``), where its framework does not say
+  it itself (:func:`said`, the one wording of when it is).
 """
 
 from __future__ import annotations
@@ -111,7 +111,12 @@ def said_at(when: datetime, zone: str | None) -> str:
 
 def today(runtime: Any) -> str:
     """The day it is, as ``runtime``'s model is told in its instructions: the day its run
-    started (``Runtime.started_at``), so every model call of the run reads the same line."""
+    started (``Runtime.started_at``), so every model call of the run reads the same line — and
+    the hour, where the run is offered ``schedule_task`` (``schedules.now_said``)."""
+    from trellis.harness.schedules import SCHEDULE_TOOLS, now_said  # noqa: PLC0415 - a cycle
+
+    if SCHEDULE_TOOLS[0] in runtime.toolbox:
+        return now_said(runtime)
     return said(runtime.started_at or now(), zone(runtime))
 
 

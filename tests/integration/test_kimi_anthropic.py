@@ -8,7 +8,9 @@ a call failed on its resume."""
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import json
+import signal
 import socket
 from collections.abc import AsyncIterator
 from pathlib import Path
@@ -136,6 +138,7 @@ class MessagesEndpoint:
         app = Starlette(routes=[Route("/v1/messages", self._messages, methods=["POST"])])
         config = uvicorn.Config(app, host="127.0.0.1", port=port, log_level="error")
         self._server = uvicorn.Server(config)
+        self._server.capture_signals = contextlib.nullcontext  # type: ignore[method-assign]
         self._task = asyncio.create_task(self._server.serve())
         while not self._server.started:  # noqa: ASYNC110 - uvicorn offers no event to await
             await asyncio.sleep(0.05)
@@ -144,6 +147,16 @@ class MessagesEndpoint:
     async def __aexit__(self, *exc: object) -> None:
         self._server.should_exit = True
         await self._task
+
+
+async def test_the_endpoint_leaves_the_processs_signal_handlers_alone() -> None:
+    """The endpoint serves in the test's own loop without taking SIGTERM: sse_starlette's
+    shutdown watcher adopts the server that holds it, and once that server stops it ends every
+    later server-sent stream in the process, unfinished (an A2A call after it failed
+    ``AssertionError: ``, httpx's ASGI transport finding no response)."""
+    before = signal.getsignal(signal.SIGTERM)
+    async with MessagesEndpoint():
+        assert signal.getsignal(signal.SIGTERM) == before
 
 
 async def test_a_call_made_with_no_arguments_is_resent_as_one_after_a_resume(

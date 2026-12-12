@@ -27,7 +27,9 @@ it then, its list numbered as the session holds it: the session may be the one t
 which holds none of what turns served since were given. A wait the session was told of that no
 longer waits is said to have ended (``conversation.WAIT_ENDED``), once: a wait left unsaid would
 still wait there. With memory on nothing here applies: the note is memory's, new each question,
-and goes as it always did.
+and goes as it always did. The day and the hour it is are a part of the note where the run is
+offered ``schedule_task`` (``schedules.now_said``), memory on or off: a session is told them
+again only once the hour has changed, memory off.
 """
 
 from __future__ import annotations
@@ -37,6 +39,7 @@ from typing import TYPE_CHECKING, Final
 
 from trellis.harness import chats, conversation
 from trellis.harness.journal import SessionNote
+from trellis.harness.schedules import SCHEDULE_TOOLS, now_said
 
 if TYPE_CHECKING:
     from trellis.harness.runtime import Runtime
@@ -85,7 +88,8 @@ def given(
     (:data:`conversation.WAIT_ENDED`). All of it with memory on, to a session that took no
     note, and to one that dropped what it held since: ``dropped``, how many times it had by its
     framework's own count (``None``: not known — every turn), and to a turn ``resumed`` after a
-    pause."""
+    pause. A run offered ``schedule_task`` is told the day and the hour with it (:func:`_dated`)."""
+    context = _dated(runtime, context)
     if runtime.run_memory is not None:
         return Note(context)
     last = session_note(runtime, session)
@@ -99,6 +103,15 @@ def given(
     parts = tuple(p for group in groups for p in group)
     basis = last.taken if last is not None else 0
     return Note(text or None, parts, waited, held, dropped or 0, basis)
+
+
+def _dated(runtime: Runtime, context: str | None) -> str | None:
+    """``context`` and, where the run is offered ``schedule_task``, the day and the hour it is
+    after it (``schedules.now_said``): the frameworks say the date themselves, and the tool's
+    definition says no time."""
+    if SCHEDULE_TOOLS[0] not in runtime.toolbox:
+        return context
+    return "\n\n".join(p for p in (context, now_said(runtime)) if p)
 
 
 def _waits(runtime: Runtime, last: SessionNote | None) -> tuple[list[str], tuple[str, ...]]:

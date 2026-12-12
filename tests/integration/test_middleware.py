@@ -456,7 +456,7 @@ async def test_any_other_prompt_is_rendered_into_the_instructions(harness: Harne
     agent = harness.wrap(graph(model, hooks, system_prompt="You sell."), id="persona")
     assert (await agent.run("x", user="u")).answer == "done"
     sent = model.seen[0]
-    assert sent[0].content == dated("Answer as a pirate.\n\nYou sell.")
+    assert sent[0].content == dated("Answer as a pirate.\n\nYou sell.", hour=False)
     assert [m.content for m in sent[1:]] == ["An example.", "x"]
     unfilled = ModelHooks(prompt=stored("persona"))
     agent = harness.wrap(graph(ScriptedChatModel(turns=["x"]), unfilled), id="vars")

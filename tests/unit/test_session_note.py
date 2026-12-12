@@ -25,6 +25,7 @@ def runtime(*, memory: bool = False, awaited: list[str] | None = None) -> Any:
         replay=SimpleNamespace(journal=Journal(session="s1")),
         agent=SimpleNamespace(session_notes={}),
         awaited=awaited,
+        toolbox={},  # no ``schedule_task``: no hour said with the note
     )
 
 

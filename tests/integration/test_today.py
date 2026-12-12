@@ -1,8 +1,11 @@
 """What day it is: memories and earlier conversations carry dates, and a model told no "today"
 has nothing to measure them against. The harness says the day in the model's instructions — to
-the day, in the user's zone when their app gives it, else in UTC said as not theirs — the same
-line for every model call of a run (the run's start), after the instructions that never change.
-Where the framework says the date itself (Claude Code, Kimi Code), the harness adds none."""
+the day, and the hour where the run is offered ``schedule_task`` (never in the tool's own
+definition, which stays the same for a conversation), in the user's zone when their app gives
+it, else in UTC said as not theirs — the same line for every model call of a run (the run's
+start), after the instructions that never change.
+Where the framework says the date itself (Claude Code, Kimi Code), the harness adds no day line,
+but where the run is offered ``schedule_task``: the turn's note says the day and the hour."""
 
 from __future__ import annotations
 
@@ -26,6 +29,7 @@ from tests.support.chat_model import ScriptedChatModel
 from tests.support.kimi import PlannedEndpoint, kimi_target, needs_kimi, text_of
 from tests.support.models import ScriptedChat
 from tests.support.openai_model import ScriptedModel
+from tests.support.today import dated
 from trellis import Harness, ReAct, current, middleware, tool
 from trellis.contracts import RunStatus
 from trellis.harness import middleware as ours
@@ -35,8 +39,10 @@ from trellis.harness.sandbox import DELIVERS_HERE
 
 #: late on the 11th in UTC, early on the 12th in Kolkata
 NOW = datetime(2026, 11, 11, 23, 30, tzinfo=UTC)
-IN_UTC = "It is now Wed 2026-11-11 (UTC; the user's zone is not known)."
-IN_KOLKATA = "It is now Thu 2026-11-12 (Asia/Kolkata, the user's zone)."
+IN_UTC = "It is now Wed 2026-11-11, 23:00-23:59 (UTC; the user's zone is not known)."
+IN_KOLKATA = "It is now Thu 2026-11-12, 05:00-05:59 (Asia/Kolkata, the user's zone)."
+#: A run offered no ``schedule_task``: the day alone.
+DAY_IN_UTC = "It is now Wed 2026-11-11 (UTC; the user's zone is not known)."
 
 
 @pytest.fixture
@@ -74,7 +80,7 @@ async def test_react_is_told_the_day_after_its_instructions_the_same_all_run(
     result = await agent.run("what day is it?", user="u1")
     assert result.status is RunStatus.SUCCESS, result.error
     first, second = (instructions(body) for body in model.requests)
-    # the instructions, which never change, then the day: one line, to the day
+    # the instructions, which never change, then the day and the hour: one line
     assert first.startswith("You answer.") and first.endswith(f"\n\n{IN_UTC}")
     assert first.count("It is now") == 1
     # the run's start: the same text for every call of the run, though a day went by
@@ -82,17 +88,14 @@ async def test_react_is_told_the_day_after_its_instructions_the_same_all_run(
     # in the instructions, not in the user's turn beside the memory context
     said = [text_of(m["content"]) for m in model.requests[-1]["messages"] if m["role"] == "user"]
     assert not any("It is now" in text for text in said)
-    # ``schedule_task`` keeps its hour, as it is when the tools are listed
+    # ``schedule_task``'s own definition says no time: it stays the same for a conversation
     described = [
         t["function"]["description"]
         for body in model.requests
         for t in body["tools"]
         if t["function"]["name"] == "schedule_task"
     ]
-    assert (
-        "It is now Wed 2026-11-11, 23:00-23:59 (UTC; the user's zone is not known)."
-        in (described[0])
-    )
+    assert described and not any("It is now" in d for d in described)
 
 
 async def test_the_day_is_the_users_when_their_app_says_their_zone(
@@ -127,7 +130,9 @@ async def test_a_create_agent_graph_is_told_the_day_once(
     [system] = [m for m in model.seen[0] if isinstance(m, SystemMessage)]
     # what a run whose results the harness keeps is told (``middleware()``), then the day
     kept = f"{ours.KEPT_SAID}\n\n" if given == "middleware" else ""
-    assert system.text == f"You help.\n\n{kept}{IN_UTC}"
+    # the hour too where the graph is offered the harness's ``schedule_task`` (``middleware()``)
+    day = IN_UTC if given == "middleware" else DAY_IN_UTC
+    assert system.text == f"You help.\n\n{kept}{day}"
 
 
 async def test_instructions_given_as_blocks_keep_their_blocks(clock: list[datetime]) -> None:
@@ -139,16 +144,16 @@ async def test_instructions_given_as_blocks_keep_their_blocks(clock: list[dateti
     given = request([], [])
     given = given.override(system_message=SystemMessage(content=blocks))  # type: ignore[arg-type]
     assert current() is None and ours._dated(given, None) is given
-    run: Any = type("Run", (), {"started_at": NOW, "frontend": None})()
+    run: Any = type("Run", (), {"started_at": NOW, "frontend": None, "toolbox": {}})()
     system = ours._dated(given, run).system_message
     assert system is not None
-    assert system.content == [*blocks, {"type": "text", "text": f"\n\n{IN_UTC}"}]
+    assert system.content == [*blocks, {"type": "text", "text": f"\n\n{DAY_IN_UTC}"}]
     assert ours._dated(ours._dated(given, run), run).system_message == system  # said once
     bare = ours._dated(given.override(system_message=None), run).system_message
-    assert bare is not None and bare.content == IN_UTC
+    assert bare is not None and bare.content == DAY_IN_UTC
     empty = given.override(system_message=SystemMessage(content=[]))  # type: ignore[arg-type]
     none_given = ours._dated(empty, run).system_message
-    assert none_given is not None and none_given.content == [{"type": "text", "text": IN_UTC}]
+    assert none_given is not None and none_given.content == [{"type": "text", "text": DAY_IN_UTC}]
 
 
 async def test_a_deep_agent_of_your_own_is_told_the_day_apart_from_its_instructions(
@@ -209,13 +214,18 @@ async def test_kimi_code_says_the_date_itself_so_the_harness_adds_none(
     harness: Harness, tmp_path: Path
 ) -> None:
     """Kimi Code discloses the date to its model itself (a reminder at the start of the
-    conversation, as its own prompt says): the harness adds no line of its own. Pinned on Kimi
-    itself, so a Kimi that stops saying the date fails here."""
+    conversation, as its own prompt says): the harness adds no line of its own — but, to a run
+    offered ``schedule_task``, the day and the hour in the user's zone, once, in the turn's note
+    (the tool's own definition says no time). Pinned on Kimi itself, so a Kimi that stops saying the date
+    fails here."""
     async with PlannedEndpoint().serving() as endpoint:
         agent = harness.wrap(kimi_target(endpoint, tmp_path), id="today-kimi")
-        result = await agent.run("what day is it?", user="u1")
+        result = await agent.run("what day is it?", user="u1", without={"runs"})
+        alone = endpoint.said()
+        await agent.run("what day is it?", user="u1")
     assert result.status is RunStatus.SUCCESS, result.error
     said = endpoint.said()
-    assert "It is now" not in said
+    assert "It is now" not in alone
+    assert said.count("It is now") == 1 and f"{dated()}" in said
     assert "The current date is disclosed through reminders" in said
     assert f"{datetime.now().astimezone():%Y-%m-%d}" in said  # Kimi's own, the host's day

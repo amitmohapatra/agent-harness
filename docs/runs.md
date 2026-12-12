@@ -587,10 +587,13 @@ with its tools bound takes them when it is built, with the harness's other tools
 - **When, in whose zone.** A schedule is in the user's zone: the one they name, else the one
   their app sends (AG-UI `forwardedProps.timezone`, e.g. the browser's
   `Intl.DateTimeFormat().resolvedOptions().timeZone`: [surfaces.md](surfaces.md)), else UTC.
-  `schedule_task`'s description says the day and the hour in that zone ("It is now Tue
-  2026-11-03, 14:00-14:59 (Asia/Kolkata, the user's zone)"), so "tomorrow at 9" has a date; the
-  hour, not the minute, so the tools' text stays the same for an hour, as a prompt cache keeps
-  it. With no zone known the model may ask for it.
+  A run offered `schedule_task` is told the day and the hour in that zone ("It is now Tue
+  2026-11-03, 14:00-14:59 (Asia/Kolkata, the user's zone)"), so "tomorrow at 9" has a date:
+  after its instructions, where the harness says the day, and to Claude Code and Kimi Code,
+  which say the date themselves, in the turn's note; the hour, not the minute, so (memory off)
+  a session that holds the line is not told it again within the hour. The tool's description says no time: a tool's definition stays the same for a
+  conversation (a framework that keeps a session lists it once, and a prompt cache starts over
+  from a changed one). With no zone known the model may ask for it.
 - **When it schedules.** On a request for something later or on a repeat, not on a question
   that only mentions a time or a habit ("do we restock every Monday?"); it asks nothing the run
   can work out itself (which figures a summary has; no time said is 9:00, said in the reply).

@@ -7,13 +7,14 @@ makes no schedule, and outside a run a call is refused."""
 
 from __future__ import annotations
 
+import re
 from pathlib import Path
 from typing import Any
 
 import pytest
 from deepagents import create_deep_agent
 from langchain.agents import create_agent
-from langchain_core.messages import ToolMessage
+from langchain_core.messages import SystemMessage, ToolMessage
 from langchain_core.tools import tool as langchain_tool
 from langgraph.checkpoint.memory import InMemorySaver
 from langgraph.graph import START, MessagesState, StateGraph
@@ -161,8 +162,9 @@ async def test_the_gateways_mcp_tools_come_first_and_are_off_without_mcp() -> No
 
 async def test_a_create_agent_graph_is_offered_them_in_the_runs_words(harness: Harness) -> None:
     """Bound when the graph was built, they say what they say to every other target at each
-    model call: ``schedule_task`` when it is in the user's zone, ``ask_user`` the app's own
-    controls (the run's words, as ``Agent.tools_for`` gives them)."""
+    model call: ``ask_user`` the app's own controls (the run's words, as ``Agent.tools_for``
+    gives them); ``schedule_task`` says no time — the instructions say the day and the hour in
+    the user's zone after them."""
     model = ScriptedChatModel(turns=["hi"])
     agent = harness.wrap(create_agent(model, tools=await harness.harness_tools()), id="said")
     picker = {"name": "pick_date", "description": "A date picker."}
@@ -170,7 +172,9 @@ async def test_a_create_agent_graph_is_offered_them_in_the_runs_words(harness: H
     record = await agent._opened("hi", user="ada", thread="t1", tenant=None, app=app)
     assert (await pipeline.attempt(agent, record, "hi")).answer == "hi"
     said = model.described[-1]
-    assert "(Asia/Kolkata, the user's zone)" in said["schedule_task"]
+    assert "It is now" not in said["schedule_task"]
+    [system] = [m for m in model.seen[-1] if isinstance(m, SystemMessage)]
+    assert re.search(r", \d{2}:00-\d{2}:59 \(Asia/Kolkata, the user's zone\)\.$", system.text)
     assert said[ASK_USER].startswith(APPS.format(tools="pick_date"))
 
 

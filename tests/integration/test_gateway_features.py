@@ -180,7 +180,10 @@ async def test_a_graphs_model_gets_the_prompt_through_the_harness_middleware(
     assert (await agent.run("triage this", user="ada")).answer == "triaged"
     [sent] = fake.completions
     # a model of yours is not the harness's to route: the prompt is its instructions
-    assert completion(sent)["messages"][0] == {"role": "system", "content": dated("You triage.")}
+    assert completion(sent)["messages"][0] == {
+        "role": "system",
+        "content": dated("You triage.", hour=False),
+    }
     chats = [dict(s.attributes or {}) for s in spans.get_finished_spans() if "chat" in s.name]
     assert [c["trellis.prompt.version"] for c in chats] == [3]
 

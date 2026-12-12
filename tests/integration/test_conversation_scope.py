@@ -88,7 +88,7 @@ async def test_a_graphs_own_checkpointer_keeps_each_users_conversation_apart(
     await agent.run("what is the secret?", user="bob", thread=THREAD)
     # each message's own words: its last part (the run's context comes first)
     told_bob = [own_words(m.content) for m in model.seen[1]]
-    assert told_bob == [dated(), "what is the secret?"]  # ada's thread is not bob's
+    assert told_bob == [dated(hour=False), "what is the secret?"]  # ada's thread is not bob's
     assert chats.FIRST in str(model.seen[1][-1].content)  # his first message, told so
     for user, said in (("ada", "ada's secret is tides"), ("bob", "what is the secret?")):
         key = await harness.conversation(user=user, thread=THREAD)

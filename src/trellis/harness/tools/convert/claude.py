@@ -105,7 +105,7 @@ def listing(server: McpSdkServerConfig) -> tuple[tuple[str, str], ...]:
     """What ``server`` (one :func:`convert` made) offers: each tool's name and input schema
     (as JSON) — what a CLI process that lists it once must have for good to serve a later
     turn. Not the descriptions: a tool's wording may change from one turn to the next (the
-    hour ``schedule_task`` says it is), and the process keeps the wording it listed."""
+    app's own controls ``ask_user`` names), and the process keeps the wording it listed."""
     return tuple(
         (t.name, json.dumps(t.input_schema, sort_keys=True, default=str))
         for t in _SERVED[server["instance"]]
