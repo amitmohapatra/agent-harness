@@ -15,6 +15,7 @@
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import json
 import os
 import signal
@@ -64,6 +65,8 @@ class Served:
         self.server = uvicorn.Server(
             uvicorn.Config(app, host="127.0.0.1", port=self.port, log_level="error")
         )
+        # an in-loop server that took SIGTERM would be adopted by sse_starlette's exit watcher
+        self.server.capture_signals = contextlib.nullcontext  # type: ignore[method-assign]
         self.task: asyncio.Task[None] | None = None
 
     async def __aenter__(self) -> Served:
