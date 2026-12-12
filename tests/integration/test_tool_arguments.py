@@ -19,13 +19,15 @@ from langchain.agents import create_agent
 from langchain_core.messages import AIMessage, BaseMessage, ToolMessage
 from langchain_core.outputs import ChatGeneration, ChatResult
 
+from tests.support.adapters import options_of
 from tests.support.arm import arm, native_tools
 from tests.support.chat_model import ScriptedChatModel
 from tests.support.models import ScriptedChat
 from tests.support.openai_model import ScriptedModel
-from trellis import Harness, ReAct, tool
+from trellis import Harness, ReAct, middleware, tool
 from trellis.contracts import RunEventType, RunStatus
 from trellis.harness.middleware import ModelHooks
+from trellis.harness.sandbox import default_files
 from trellis.harness.tools.convert.openai_agents import FIX_ARGUMENTS, arguments_of
 
 ran: list[str] = []
@@ -131,10 +133,44 @@ def _deepagents(raw: str) -> _LangChain:
     )
 
 
+class _OpenaiSandbox(_Openai):
+    """The SDK's ``SandboxAgent`` (its shell on this machine: :func:`options_of`)."""
+
+    async def target(self, h: Harness) -> tuple[Any, list[Any]]:
+        from agents.sandbox import SandboxAgent
+        from agents.sandbox.capabilities import Shell
+
+        return SandboxAgent(name="stock", model=self.model, capabilities=[Shell()]), [stock]
+
+
+class _ReactDeep(_React):
+    """``ReAct`` on Deep Agents' files."""
+
+    async def target(self, h: Harness) -> tuple[Any, list[Any]]:
+        return ReAct(system_prompt="s", model=self.model, backend=default_files()), [stock]
+
+
+class _Middleware(_LangChain):
+    """``create_agent`` with ``trellis.middleware()``: the run's tools per model call."""
+
+    async def target(self, h: Harness) -> tuple[Any, list[Any]]:
+        return create_agent(self.model, tools=[], middleware=middleware()), [stock]
+
+
+def _middleware(raw: str) -> _LangChain:
+    return _Middleware(raw, create_agent)
+
+
+#: Not a hand-built graph: a call its provider could not parse is an ``invalid_tool_call``,
+#: which LangGraph's ``tools_condition`` does not route to the ``ToolNode`` (it reads
+#: ``tool_calls`` alone: ``langgraph/prebuilt/tool_node.py:1657``) — it never reaches a tool.
 ADAPTERS = [
     pytest.param(_Openai, id="openai_agents"),
+    pytest.param(_OpenaiSandbox, id="openai-sandbox", marks=pytest.mark.host_execution),
     pytest.param(_React, id="react"),
+    pytest.param(_ReactDeep, id="react-deep"),
     pytest.param(_langgraph, id="langgraph"),
+    pytest.param(_middleware, id="middleware"),
     pytest.param(_deepagents, id="deepagents"),
 ]
 
@@ -149,7 +185,8 @@ async def test_arguments_that_are_not_an_object_are_an_error_the_model_reads(
     refused = broken in getattr(case, "streamed", {})
     problem = getattr(case, "streamed", {}).get(broken, problem)
     target, tools = await case.target(harness)
-    events = [e async for e in arm(harness.wrap(target, id="args"), tools).stream("A-1?", user="u")]
+    wrapped = harness.wrap(target, id="args", framework_options=options_of(target))
+    events = [e async for e in arm(wrapped, tools).stream("A-1?", user="u")]
     finished = events[-1]
     assert finished.type is RunEventType.RUN_FINISHED and finished.error is None, finished
     assert finished.data.get("result") == "42 units"
