@@ -11,7 +11,7 @@ from typing import Any
 
 import pytest
 
-from tests.integration.test_every_call_decided import ADAPTERS, target_of
+from tests.integration.test_every_call_decided import EVERY_ARM, target_of
 from tests.integration.test_tools_as_listed import BUILT_WITH, NAMED, Shelf, built
 from tests.support.adapters import ARMS, BUILDERS, MORE_ARMS, options_of
 from tests.support.arm import arm
@@ -20,13 +20,6 @@ from trellis.contracts import RunStatus, ToolCall, ToolOutcome, ToolStatus
 from trellis.harness.tools import bridge
 
 pytestmark = pytest.mark.usefixtures("writes_unasked")
-
-#: every arm: ``create_agent`` with ``trellis.middleware()`` and a ``SandboxAgent`` besides
-REFUSING = (
-    *ADAPTERS,
-    "middleware",
-    pytest.param("openai-sandbox", marks=pytest.mark.host_execution),
-)
 
 
 class Kept(Hooks):
@@ -47,7 +40,7 @@ def refused(kept: Kept) -> list[tuple[ToolCall, ToolOutcome]]:
     return [(c, o) for c, o in kept.trajectory if c.tool.endswith(NAMED)]
 
 
-@pytest.mark.parametrize("adapter", REFUSING)
+@pytest.mark.parametrize("adapter", EVERY_ARM)
 async def test_a_call_whose_arguments_do_not_fit_is_a_step_of_the_trajectory(
     harness: Harness, adapter: str, tmp_path: Path
 ) -> None:
@@ -62,7 +55,7 @@ async def test_a_call_whose_arguments_do_not_fit_is_a_step_of_the_trajectory(
     assert shelf.ran == []
 
 
-@pytest.mark.parametrize("adapter", REFUSING)
+@pytest.mark.parametrize("adapter", EVERY_ARM)
 async def test_a_call_a_hook_denies_is_a_step_of_the_trajectory(
     harness: Harness, adapter: str, tmp_path: Path
 ) -> None:
@@ -300,7 +293,7 @@ def breaks(q: str) -> str:
     raise RuntimeError(f"the ledger is down for {q}")
 
 
-@pytest.mark.parametrize("adapter", REFUSING)
+@pytest.mark.parametrize("adapter", EVERY_ARM)
 async def test_a_tool_that_raises_is_an_error_step_the_run_goes_on_from(
     harness: Harness, adapter: str, tmp_path: Path
 ) -> None:

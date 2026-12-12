@@ -30,7 +30,7 @@ from langchain_core.messages import HumanMessage, ToolMessage
 from langchain_core.tools import tool as lc_tool
 from langgraph.checkpoint.memory import InMemorySaver
 
-from tests.integration.test_every_call_decided import ADAPTERS, target_of
+from tests.integration.test_every_call_decided import EVERY_ARM, target_of
 from tests.support import resume_worker
 from tests.support.arm import Watching, arm, declaring, native_tools
 from tests.support.chat_model import ScriptedChatModel, own_words
@@ -862,14 +862,6 @@ async def worker_process(store: Path, ledger: Path, calls: Path, *, die: bool = 
         env=env,
     )
     return await asyncio.wait_for(process.wait(), timeout=90)
-
-
-#: every arm, as the decision point's tests build it (Kimi Code: its scripted stand-in)
-EVERY_ARM = (
-    *ADAPTERS,
-    "middleware",
-    pytest.param("openai-sandbox", marks=pytest.mark.host_execution),
-)
 
 
 @pytest.mark.parametrize("adapter", EVERY_ARM)

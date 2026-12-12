@@ -46,6 +46,14 @@ ADAPTERS: Final = (
     "claude",
     "kimi",
 )
+#: every arm, as :func:`target_of` builds it: :data:`ADAPTERS` (its ``langgraph``: the harness's
+#: tools converted once, no middleware; Kimi Code: its scripted stand-in), ``create_agent`` with
+#: ``trellis.middleware()``, and the OpenAI Agents SDK's ``SandboxAgent`` (a shell here)
+EVERY_ARM: Final = (
+    *ADAPTERS,
+    "middleware",
+    pytest.param("openai-sandbox", marks=pytest.mark.host_execution),
+)
 #: the MCP server's ``note`` (not destructive: a write), as the harness names it
 MCP_NOTE: Final = "ledger-note"
 
@@ -123,6 +131,7 @@ OWN: Final[dict[str, Call]] = {
     "react": ("stamp", {"text": "a"}),
     "react-deep": ("stamp", {"text": "a"}),
     "langgraph": ("stamp", {"text": "a"}),
+    "middleware": ("stamp", {"text": "a"}),
     "graph": ("stamp", {"text": "a"}),
     "deepagents": ("stamp", {"text": "a"}),
     "openai": ("seal", {"text": "a"}),
@@ -236,7 +245,7 @@ def undecided(events: list[Any]) -> list[str]:
     return missing
 
 
-@pytest.mark.parametrize("adapter", [*ADAPTERS, "openai-sandbox"])
+@pytest.mark.parametrize("adapter", EVERY_ARM)
 async def test_every_call_of_every_source_has_a_decision_entry(
     harness: Harness, adapter: str, tmp_path: Path
 ) -> None:

@@ -17,7 +17,7 @@ from agents import function_tool
 from langchain.agents import create_agent
 from opentelemetry.sdk.trace.export.in_memory_span_exporter import InMemorySpanExporter
 
-from tests.integration.test_every_call_decided import ADAPTERS, target_of
+from tests.integration.test_every_call_decided import EVERY_ARM, target_of
 from tests.support.adapters import ARMS, BUILDERS, MORE_ARMS, options_of
 from tests.support.arm import arm, native_tools
 from tests.support.chat_model import ScriptedChatModel
@@ -496,14 +496,6 @@ async def test_any_framework_calls_a_child_and_answers_its_question(
     assert kid.status is RunStatus.SUCCESS and kid.output == "painted the door blue"
 
 
-#: every arm, as the decision point's tests build it (Kimi Code: its scripted stand-in)
-DECIDED = (
-    *ADAPTERS,
-    "middleware",
-    pytest.param("openai-sandbox", marks=pytest.mark.host_execution),
-)
-
-
 class Denies(Hooks):
     """Denies every call of the sub-agent ``helper``; the run's trajectory at its end."""
 
@@ -522,7 +514,7 @@ async def finder(message: str, agent: Runtime) -> str:
     return f"the helper found: {message}"
 
 
-@pytest.mark.parametrize("adapter", DECIDED)
+@pytest.mark.parametrize("adapter", EVERY_ARM)
 async def test_a_sub_agents_call_is_decided_at_the_decision_point_on_every_arm(
     harness: Harness, adapter: str, tmp_path: Path
 ) -> None:
@@ -543,7 +535,7 @@ async def test_a_sub_agents_call_is_decided_at_the_decision_point_on_every_arm(
     assert outcome.metadata.get(bridge.REFUSED) == "Denied", outcome
 
 
-@pytest.mark.parametrize("adapter", DECIDED)
+@pytest.mark.parametrize("adapter", EVERY_ARM)
 async def test_a_sub_agents_run_is_read_from_its_parents_step_on_every_arm(
     adapter: str, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
