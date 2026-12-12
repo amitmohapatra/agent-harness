@@ -17,7 +17,7 @@ import pytest
 from claude_agent_sdk import ClaudeAgentOptions
 from deepagents.backends import StateBackend
 
-from tests.support.adapters import BUILDERS, SYSTEM, Built, _saw
+from tests.support.adapters import ARMS, BUILDERS, SYSTEM, Built, _saw, options_of
 from tests.support.arm import arm
 from tests.support.memory import FakeMemoryService
 from tests.support.planned import FINAL, Call, PlannedChat, PlannedChatModel, _Planned
@@ -56,7 +56,7 @@ async def _react_deep(
     return ReAct(system_prompt=system, model=model, backend=StateBackend()), tools
 
 
-FRAMEWORKS = {**BUILDERS, "react_deep": _react_deep}
+FRAMEWORKS = {**BUILDERS, "react_deep": _react_deep, "openai-sandbox": ARMS["openai-sandbox"]}
 
 
 def _replanned(target: Any, seen: list[Any], plan: list[Call], new: list[Call]) -> None:
@@ -86,14 +86,20 @@ def _read(model: Any) -> str:
     )
 
 
-@pytest.mark.parametrize("framework", sorted(FRAMEWORKS))
+@pytest.mark.parametrize(
+    "framework",
+    [
+        pytest.param(n, marks=pytest.mark.host_execution) if n == "openai-sandbox" else n
+        for n in sorted(FRAMEWORKS)
+    ],
+)
 async def test_a_fired_run_is_audited_remembered_and_reads_its_chat(
     memory_harness: Harness, memory_service: FakeMemoryService, tmp_path: Path, framework: str
 ) -> None:
     h, seen = memory_harness, []
     plan: list[Call] = [("schedule_task", WATCH)]
     target, tools = await FRAMEWORKS[framework](h, [stock], tmp_path, plan, seen=seen)
-    agent = arm(h.wrap(target, id="desk"), tools)
+    agent = arm(h.wrap(target, id="desk", framework_options=options_of(target)), tools)
     said = await agent.run(ASKED, user="ada", thread=THREAD)
     assert said.status is RunStatus.SUCCESS, said.error
     runs = h.runs
