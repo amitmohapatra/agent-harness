@@ -22,7 +22,7 @@ from deepagents.backends import StateBackend
 from langchain.agents import create_agent
 from langchain_core.tools import tool as lc_tool
 
-from tests.support.adapters import CLI
+from tests.support.adapters import CLI, options_of
 from tests.support.arm import arm, declaring, native_tools
 from tests.support.planned import Call, PlannedChat, PlannedChatModel, PlannedModel
 from trellis import Harness, ReAct, mcp, stdio, tool
@@ -127,6 +127,7 @@ OWN: Final[dict[str, Call]] = {
     "openai": ("seal", {"text": "a"}),
     "claude": ("Write", {"file_path": "note.txt", "content": "a"}),
     "kimi": ("Write", {"path": "note.txt", "content": "a"}),
+    "openai-sandbox": ("exec_command", {"cmd": "echo a"}),
 }
 
 
@@ -141,7 +142,8 @@ async def built(h: Harness, adapter: str, tmp: Path, plan: list[Call]) -> Any:
     """The agent of ``adapter`` with a harness tool, the MCP server's tools and its own tool,
     its model making ``plan``'s calls in order."""
     sources = [jot, peek, ledger(tmp)]
-    return arm(h.wrap(await target_of(h, adapter, tmp, plan, sources), id="w"), sources)
+    target = await target_of(h, adapter, tmp, plan, sources)
+    return arm(h.wrap(target, id="w", framework_options=options_of(target)), sources)
 
 
 async def target_of(
@@ -158,11 +160,24 @@ async def target_of(
         if adapter == "deepagents":
             return create_deep_agent(model=model, tools=given)
         return create_agent(model, tools=given)
+    if adapter in ("openai", "openai-sandbox"):
+        return openai_agent(adapter, plan)
+    return cli(h, adapter, tmp, plan, sources)
+
+
+def openai_agent(adapter: str, plan: list[Call]) -> Any:
+    """An OpenAI Agents SDK agent, its own tool ``seal`` — or, a ``SandboxAgent``, its
+    sandbox's shell."""
     if adapter == "openai":
         return OpenAIAgent(
             name="w", instructions="You work.", model=PlannedModel(plan), tools=[seal]
         )
-    return cli(h, adapter, tmp, plan, sources)
+    from agents.sandbox import SandboxAgent
+    from agents.sandbox.capabilities import Shell
+
+    return SandboxAgent(
+        name="w", instructions="You work.", model=PlannedModel(plan), capabilities=[Shell()]
+    )
 
 
 def cli(h: Harness, adapter: str, tmp: Path, plan: list[Call], sources: list[Any]) -> Any:
@@ -209,7 +224,7 @@ def undecided(events: list[Any]) -> list[str]:
     return missing
 
 
-@pytest.mark.parametrize("adapter", ADAPTERS)
+@pytest.mark.parametrize("adapter", [*ADAPTERS, "openai-sandbox"])
 async def test_every_call_of_every_source_has_a_decision_entry(
     harness: Harness, adapter: str, tmp_path: Path
 ) -> None:
