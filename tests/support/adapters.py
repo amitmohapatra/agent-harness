@@ -276,6 +276,63 @@ async def _kimi(
     return kimi_target(endpoint, tmp / f"kimi-{uuid.uuid4().hex[:6]}", skills=skills), tools
 
 
+async def _react_deep(
+    h: Harness,
+    tools: list[Any],
+    tmp: Path,
+    plan: list[Call],
+    *,
+    system: str = SYSTEM,
+    seen: list[Any] | None = None,
+    stall: float = 0.0,
+    skills: Any = None,
+) -> Built:
+    """``ReAct`` on Deep Agents' files (the benchmark's ``react-deep``: a backend given)."""
+    from trellis.harness.sandbox import default_files
+
+    model = PlannedChat(plan, stall=stall)
+    _saw(seen, model)
+    return ReAct(system_prompt=system, model=model, backend=default_files(), skills=skills), tools
+
+
+async def _sandbox_agent(
+    h: Harness,
+    tools: list[Any],
+    tmp: Path,
+    plan: list[Call],
+    *,
+    system: str = SYSTEM,
+    seen: list[Any] | None = None,
+    stall: float = 0.0,
+    skills: Any = None,
+) -> Built:
+    """The OpenAI Agents SDK's ``SandboxAgent`` as the benchmark's ``openai-sandbox`` arm builds
+    it (``benchmark.cost.complex.sandbox_agent``): the SDK's ``Shell`` (its default capabilities
+    that run on Chat Completions) and its ``Skills`` where given; its sandbox client is given on
+    ``h.wrap`` (:func:`options_of`)."""
+    from agents.sandbox import SandboxAgent
+    from agents.sandbox.capabilities import Shell
+
+    model = PlannedModel(plan, stall=stall)
+    _saw(seen, model)
+    capabilities = [Shell(), *([sk.openai(skills)] if skills is not None else [])]
+    return SandboxAgent(
+        name="worker", instructions=system, model=model, capabilities=capabilities
+    ), tools
+
+
+def options_of(name: str) -> dict[str, Any]:
+    """What arm ``name``'s agent is wrapped with besides (``framework_options``): the
+    ``SandboxAgent``'s sandbox, the SDK's own on this machine; nothing for any other arm."""
+    if name != "openai-sandbox":
+        return {}
+    from agents import RunConfig
+    from agents.sandbox import SandboxRunConfig
+    from agents.sandbox.sandboxes.unix_local import UnixLocalSandboxClient
+
+    return {"run_config": RunConfig(sandbox=SandboxRunConfig(client=UnixLocalSandboxClient()))}
+
+
 def bound_skills(skills: Any) -> list[Any]:
     """The skill tools a graph that binds its tools is given ``skills`` with
     (``skills.tools``); none without skills."""
@@ -304,3 +361,17 @@ BUILDERS: Final[dict[str, Builder]] = {
     "claude_agent_sdk": _claude,
     "kimi": _kimi,
 }
+#: :data:`BUILDERS` and the benchmark's two arms it has no row for: ``ReAct`` on Deep Agents'
+#: files and the OpenAI Agents SDK's ``SandboxAgent`` (wrapped with :func:`options_of`, its
+#: shell on this machine: a test of it allows host commands).
+ARMS: Final[dict[str, Builder]] = {
+    **BUILDERS,
+    "react-deep": _react_deep,
+    "openai-sandbox": _sandbox_agent,
+}
+#: The two arms :data:`ARMS` adds, as test parameters (the ``SandboxAgent``'s marked
+#: ``host_execution``: the ``harness`` fixture then allows its shell here).
+MORE_ARMS: Final = [
+    "react-deep",
+    pytest.param("openai-sandbox", marks=pytest.mark.host_execution),
+]

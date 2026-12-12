@@ -14,7 +14,7 @@ from typing import Any
 import pytest
 from pydantic import TypeAdapter
 
-from tests.support.adapters import BUILDERS
+from tests.support.adapters import ARMS, BUILDERS, MORE_ARMS, options_of
 from tests.support.arm import arm
 from tests.support.memory import FakeMemoryService
 from tests.support.planned import Call
@@ -88,7 +88,7 @@ def pay(amount: int) -> str:
     return f"paid {amount}"
 
 
-@pytest.mark.parametrize("framework", list(BUILDERS))
+@pytest.mark.parametrize("framework", [*BUILDERS, *MORE_ARMS])
 async def test_a_hook_and_the_catalog_rule_by_arguments_on_every_adapter(
     memory_harness: Harness, memory_service: FakeMemoryService, framework: str, tmp_path: Path
 ) -> None:
@@ -98,8 +98,12 @@ async def test_a_hook_and_the_catalog_rule_by_arguments_on_every_adapter(
     memory_service.catalog = {"pay": {"side_effects": "write", "approve_when": "amount > 20"}}
     rule = Threshold()
     plan: list[Call] = [("pay", {"amount": a}) for a in (5, 50, 500)]
-    target, tools = await BUILDERS[framework](memory_harness, [pay], tmp_path, plan)
-    agent = arm(memory_harness.wrap(target, id=f"payer-{framework}", hooks=[rule]), tools)
+    target, tools = await ARMS[framework](memory_harness, [pay], tmp_path, plan)
+    options = options_of(framework)
+    wrapped = memory_harness.wrap(
+        target, id=f"payer-{framework}", hooks=[rule], framework_options=options
+    )
+    agent = arm(wrapped, tools)
     first = await agent.run("pay three", user="ada")
     assert first.interrupt is not None, first
     assert first.interrupt.question == f"Approve pay? amount > 20. {THREE}"  # the catalog's rule
@@ -184,13 +188,14 @@ async def test_governed_asks_by_arguments_with_a_hook() -> None:
 # --------------------------------------------------------------------------- remember, comment
 
 
-@pytest.mark.parametrize("framework", list(BUILDERS))
+@pytest.mark.parametrize("framework", [*BUILDERS, *MORE_ARMS])
 async def test_an_irreversible_tool_asks_at_every_call_even_when_remembered(
     harness: Harness, framework: str, tmp_path: Path
 ) -> None:
     plan: list[Call] = [("wire", {"amount": 50}), ("wire", {"amount": 60})]
-    target, tools = await BUILDERS[framework](harness, [wire], tmp_path, plan)
-    agent = arm(harness.wrap(target, id=f"wires-{framework}"), tools)
+    target, tools = await ARMS[framework](harness, [wire], tmp_path, plan)
+    options = options_of(framework)
+    agent = arm(harness.wrap(target, id=f"wires-{framework}", framework_options=options), tools)
     first = await agent.run("wire twice", user="ada")
     assert first.interrupt is not None, first
     assert first.interrupt.question == "Approve wire? wire is irreversible. Allow once, or deny."

@@ -15,7 +15,7 @@ import pytest
 from pydantic import BaseModel
 
 import trellis
-from tests.support.adapters import BUILDERS
+from tests.support.adapters import ARMS, BUILDERS, MORE_ARMS, options_of
 from tests.support.arm import arm
 from tests.support.planned import Call, Reworded
 from trellis import Harness, Hooks, Rewrite, Runtime, Settings, ask_user, tool
@@ -140,13 +140,16 @@ class Address(BaseModel):
     zip: int
 
 
-@pytest.mark.parametrize("framework", list(BUILDERS))
+@pytest.mark.parametrize("framework", [*BUILDERS, *MORE_ARMS])
 async def test_a_choice_of_labelled_options_with_several_picks_on_every_adapter(
     harness: Harness, framework: str, tmp_path: Path
 ) -> None:
     plan: list[Call] = [("pick_plans", {"customer": "acme"})]
-    target, tools = await BUILDERS[framework](harness, [pick_plans], tmp_path, plan)
-    agent = arm(harness.wrap(target, id=f"plans-{framework}"), tools)
+    target, tools = await ARMS[framework](harness, [pick_plans], tmp_path, plan)
+    agent = arm(
+        harness.wrap(target, id=f"plans-{framework}", framework_options=options_of(framework)),
+        tools,
+    )
     paused = await agent.run("offer plans to acme", user="ada")
     asked = paused.interrupt
     assert asked is not None and asked.reason is InterruptReason.CHOICE, paused
@@ -166,7 +169,7 @@ async def test_a_choice_of_labelled_options_with_several_picks_on_every_adapter(
 
 
 @pytest.mark.usefixtures("attended")
-@pytest.mark.parametrize("framework", list(BUILDERS))
+@pytest.mark.parametrize("framework", [*BUILDERS, *MORE_ARMS])
 async def test_a_question_is_asked_once_though_the_model_words_its_call_anew(
     harness: Harness, framework: str, tmp_path: Path
 ) -> None:
@@ -174,9 +177,14 @@ async def test_a_question_is_asked_once_though_the_model_words_its_call_anew(
     tells its model to repeat the paused call (Claude, Kimi), has the model make ``ask_user``
     again — with other words. It is the call the person answered: not asked again."""
     plan = [asking(framework, "Which day?", "What day should it be?", ("Friday", "Monday"))]
-    target, tools = await BUILDERS[framework](harness, asks(framework), tmp_path, plan)
+    target, tools = await ARMS[framework](harness, asks(framework), tmp_path, plan)
     hooked = Answers()
-    agent = arm(harness.wrap(target, id=f"once-{framework}", hooks=[hooked]), tools)
+    agent = arm(
+        harness.wrap(
+            target, id=f"once-{framework}", hooks=[hooked], framework_options=options_of(framework)
+        ),
+        tools,
+    )
     paused = await agent.run("book the room", user="ada")
     assert paused.interrupt is not None and asked_of(framework, paused) == "Which day?", paused
     done = await agent.resume(
@@ -242,7 +250,7 @@ async def test_a_question_made_again_is_decided_once(
     assert len(hooked.decisions) == 1, hooked.decisions
 
 
-@pytest.mark.parametrize("framework", list(BUILDERS))
+@pytest.mark.parametrize("framework", [*BUILDERS, *MORE_ARMS])
 async def test_an_answer_is_for_the_call_the_person_saw(
     harness: Harness, framework: str, tmp_path: Path
 ) -> None:
@@ -251,8 +259,10 @@ async def test_an_answer_is_for_the_call_the_person_saw(
     saw at that place, not the one now there."""
     drinks = Reworded({"drinks": ["tea", "coffee"]}, again={"drinks": ["coffee", "tea"]})
     plan: list[Call] = [("pick_drink", drinks)]
-    target, tools = await BUILDERS[framework](harness, [pick_drink], tmp_path, plan)
-    agent = arm(harness.wrap(target, id=f"saw-{framework}"), tools)
+    target, tools = await ARMS[framework](harness, [pick_drink], tmp_path, plan)
+    agent = arm(
+        harness.wrap(target, id=f"saw-{framework}", framework_options=options_of(framework)), tools
+    )
     paused = await agent.run("order a drink", user="ada")
     asked = paused.interrupt
     seen = [Option(value="0", label="tea"), Option(value="1", label="coffee")]
@@ -263,7 +273,7 @@ async def test_an_answer_is_for_the_call_the_person_saw(
 
 
 @pytest.mark.usefixtures("attended")
-@pytest.mark.parametrize("framework", list(BUILDERS))
+@pytest.mark.parametrize("framework", [*BUILDERS, *MORE_ARMS])
 async def test_two_questions_are_each_asked_once_though_both_calls_are_worded_anew(
     harness: Harness, framework: str, tmp_path: Path
 ) -> None:
@@ -271,9 +281,14 @@ async def test_two_questions_are_each_asked_once_though_both_calls_are_worded_an
     and one that goes on in its session only the second: each reads its own answer."""
     plan = [asking(framework, "Which day?", "What day?", ("Friday", "Monday")),
             asking(framework, "Which room?", "What room?", ("Blue", "Green"))]  # fmt: skip
-    target, tools = await BUILDERS[framework](harness, asks(framework), tmp_path, plan)
+    target, tools = await ARMS[framework](harness, asks(framework), tmp_path, plan)
     hooked = Answers()
-    agent = arm(harness.wrap(target, id=f"twice-{framework}", hooks=[hooked]), tools)
+    agent = arm(
+        harness.wrap(
+            target, id=f"twice-{framework}", hooks=[hooked], framework_options=options_of(framework)
+        ),
+        tools,
+    )
     first = await agent.run("book the room", user="ada")
     assert first.interrupt is not None and asked_of(framework, first) == "Which day?", first
     second = await agent.resume(

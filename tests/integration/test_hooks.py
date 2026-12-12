@@ -19,7 +19,7 @@ from langchain.agents import create_agent
 from langchain.agents.middleware import AgentMiddleware
 from langchain_core.messages import BaseMessage, HumanMessage
 
-from tests.support.adapters import BUILDERS
+from tests.support.adapters import ARMS, BUILDERS, MORE_ARMS, options_of
 from tests.support.arm import arm, native_tools
 from tests.support.chat_model import ScriptedChatModel
 from tests.support.planned import Call, PlannedChat, PlannedChatModel, PlannedModel
@@ -86,13 +86,17 @@ def results(events: list[Any]) -> dict[str, tuple[str, Any]]:
 
 
 @pytest.mark.usefixtures("writes_unasked")  # the hooks' verdicts, not the write's approval
-@pytest.mark.parametrize("framework", list(BUILDERS))
+@pytest.mark.parametrize("framework", [*BUILDERS, *MORE_ARMS])
 async def test_a_hook_denies_rewrites_and_checks_calls_on_every_adapter(
     harness: Harness, framework: str, tmp_path: Path
 ) -> None:
     plan: list[Call] = [("quote", {"sku": "secret"}), ("pay", {"amount": 500})]
-    target, tools = await BUILDERS[framework](harness, [quote, pay], tmp_path, plan)
-    agent = arm(harness.wrap(target, id=f"guarded-{framework}", hooks=[Guard()]), tools)
+    target, tools = await ARMS[framework](harness, [quote, pay], tmp_path, plan)
+    options = options_of(framework)
+    agent = arm(
+        harness.wrap(target, id=f"guarded-{framework}", hooks=[Guard()], framework_options=options),
+        tools,
+    )
     events = [e async for e in agent.stream("pay for the secret", user="u")]
     finished = events[-1]
     assert finished.outcome is not None and finished.outcome.value == "success", finished
@@ -103,7 +107,7 @@ async def test_a_hook_denies_rewrites_and_checks_calls_on_every_adapter(
     assert seen["pay"] == ("ok", "paid 100 (checked)")
 
 
-@pytest.mark.parametrize("framework", list(BUILDERS))
+@pytest.mark.parametrize("framework", [*BUILDERS, *MORE_ARMS])
 async def test_a_hook_asks_a_person_and_its_decision_is_journaled_on_every_adapter(
     harness: Harness, framework: str, tmp_path: Path
 ) -> None:
@@ -116,8 +120,12 @@ async def test_a_hook_asks_a_person_and_its_decision_is_journaled_on_every_adapt
             return Ask("Quote A for this customer?", assignee="role:sales")
 
     hooks = Asking()
-    target, tools = await BUILDERS[framework](harness, [quote], tmp_path, [("quote", {"sku": "A"})])
-    agent = arm(harness.wrap(target, id=f"asking-{framework}", hooks=[hooks]), tools)
+    target, tools = await ARMS[framework](harness, [quote], tmp_path, [("quote", {"sku": "A"})])
+    options = options_of(framework)
+    agent = arm(
+        harness.wrap(target, id=f"asking-{framework}", hooks=[hooks], framework_options=options),
+        tools,
+    )
     paused = await agent.run("quote A", user="u")
     assert paused.status is RunStatus.PAUSED and paused.interrupt is not None, paused
     assert paused.interrupt.question == (

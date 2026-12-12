@@ -13,7 +13,7 @@ import pytest
 from langchain_core.utils.function_calling import convert_to_openai_tool
 from pydantic import Field
 
-from tests.support.adapters import BUILDERS
+from tests.support.adapters import ARMS, BUILDERS, MORE_ARMS, options_of
 from tests.support.arm import arm, native_tools
 from tests.support.memory import FakeMemoryService
 from tests.support.planned import Call, PlannedChatModel
@@ -80,14 +80,19 @@ async def test_an_unknown_feature_is_refused_on_wrap_and_on_run(harness: Harness
         await harness.wrap(fn, id="b").run("x", user="u", without={"record"})  # type: ignore[arg-type]
 
 
-@pytest.mark.parametrize("framework", list(BUILDERS))
+@pytest.mark.parametrize("framework", [*BUILDERS, *MORE_ARMS])
 async def test_a_run_without_memory_reaches_no_memory_on_every_adapter(
     framework: str, memory_service: FakeMemoryService, tmp_path: Path
 ) -> None:
     plan: list[Call] = [("stock", {"sku": "A-1"})]
-    async with Harness(config=Settings(), memory=memory_service.client()) as h:
-        target, tools = await BUILDERS[framework](h, [stock], tmp_path, plan)
-        agent = arm(h.wrap(target, id=f"stock-{framework}"), tools)
+    async with Harness(
+        config=Settings(host_execution="allow") if framework == "openai-sandbox" else Settings(),
+        memory=memory_service.client(),
+    ) as h:
+        target, tools = await ARMS[framework](h, [stock], tmp_path, plan)
+        agent = arm(
+            h.wrap(target, id=f"stock-{framework}", framework_options=options_of(framework)), tools
+        )
         memory_service.calls.clear()  # a graph's memory tools were listed when it was built
         alone = await agent.run("How many A-1?", user="ada", without={"memory"})
         await h.writes.drain()

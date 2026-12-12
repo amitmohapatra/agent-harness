@@ -17,7 +17,7 @@ import httpx
 import pytest
 from fastapi import FastAPI
 
-from tests.support.adapters import BUILDERS
+from tests.support.adapters import ARMS, BUILDERS, MORE_ARMS, options_of
 from tests.support.arm import arm
 from tests.support.chat_model import ScriptedChatModel
 from tests.support.planned import Call
@@ -73,7 +73,7 @@ async def test_a_run_past_its_time_limit_ends_timeout(harness: Harness) -> None:
     assert (await agent.run("0", user="u", run_timeout=5)).answer == "done"
 
 
-@pytest.mark.parametrize("framework", list(BUILDERS))
+@pytest.mark.parametrize("framework", [*BUILDERS, *MORE_ARMS])
 async def test_an_agents_time_limit_ends_its_runs_on_every_adapter(
     harness: Harness, framework: str, tmp_path: Path
 ) -> None:
@@ -84,8 +84,13 @@ async def test_an_agents_time_limit_ends_its_runs_on_every_adapter(
         return "waited"
 
     plan: list[Call] = [("wait", {"seconds": 5})]
-    target, tools = await BUILDERS[framework](harness, [wait], tmp_path, plan)
-    agent = arm(harness.wrap(target, id=f"slow-{framework}", run_timeout=0.3), tools)
+    target, tools = await ARMS[framework](harness, [wait], tmp_path, plan)
+    agent = arm(
+        harness.wrap(
+            target, id=f"slow-{framework}", run_timeout=0.3, framework_options=options_of(framework)
+        ),
+        tools,
+    )
     result = await agent.run("wait", user="u")
     assert result.status is RunStatus.TIMEOUT and result.error is not None
     assert result.error.message == "the run worked past its time limit of 0.3s"
@@ -362,7 +367,7 @@ async def test_a_run_stopped_twice_ends_once_with_the_first_reason(harness: Harn
     assert events[-1].data["reason"] == "the first reason"
 
 
-@pytest.mark.parametrize("framework", list(BUILDERS))
+@pytest.mark.parametrize("framework", [*BUILDERS, *MORE_ARMS])
 async def test_a_run_cancelled_in_its_process_has_its_end_in_the_runs_log_on_every_adapter(
     framework: str, tmp_path: Path
 ) -> None:
@@ -382,9 +387,14 @@ async def test_a_run_cancelled_in_its_process_has_its_end_in_the_runs_log_on_eve
 
     runs = LoggedRuns()
     events: list[RunEvent] = []
-    async with Harness(config=Settings(), runs=runs) as h:
-        target, tools = await BUILDERS[framework](h, [wait], tmp_path, [("wait", {"seconds": 60})])
-        agent = arm(h.wrap(target, id=f"cancel-{framework}"), tools)
+    async with Harness(
+        config=Settings(host_execution="allow") if framework == "openai-sandbox" else Settings(),
+        runs=runs,
+    ) as h:
+        target, tools = await ARMS[framework](h, [wait], tmp_path, [("wait", {"seconds": 60})])
+        agent = arm(
+            h.wrap(target, id=f"cancel-{framework}", framework_options=options_of(framework)), tools
+        )
 
         async def watch() -> None:
             async for event in agent.stream("wait", user="u"):
@@ -603,7 +613,7 @@ async def test_a_call_a_framework_leaves_running_ends_with_the_attempt(harness: 
     assert result.data["status"] == "timeout"
 
 
-@pytest.mark.parametrize("framework", list(BUILDERS))
+@pytest.mark.parametrize("framework", [*BUILDERS, *MORE_ARMS])
 @pytest.mark.parametrize("cut", ["paused", "cancelled", "timeout"])
 async def test_a_call_cut_short_still_ends_on_the_stream_on_every_adapter(
     harness: Harness, framework: str, cut: str, tmp_path: Path
@@ -624,8 +634,10 @@ async def test_a_call_cut_short_still_ends_on_the_stream_on_every_adapter(
         return "waited"
 
     plan: list[Call] = [("wait", {"seconds": 30})]
-    target, tools = await BUILDERS[framework](harness, [wait], tmp_path, plan)
-    agent = arm(harness.wrap(target, id=f"cut-{framework}"), tools)
+    target, tools = await ARMS[framework](harness, [wait], tmp_path, plan)
+    agent = arm(
+        harness.wrap(target, id=f"cut-{framework}", framework_options=options_of(framework)), tools
+    )
     events: list[Any] = []
 
     async def watch() -> None:
