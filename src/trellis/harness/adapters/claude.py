@@ -481,6 +481,10 @@ class ClaudeInput:
     denied: bool = False
     #: the person answered a question that call asked while it ran (not its approval)
     asked: bool = False
+    #: why they denied it, when they said
+    why: str | None = None
+    #: which occurrence of that call it is (``Pending.occurrence``)
+    occurrence: int | None = None
     #: the run paused before its prompt was sent — on the question of a background
     #: subagent's run of its conversation (``live.Keeper.asks``): it is sent now
     unsent: bool = False
@@ -633,15 +637,7 @@ class ClaudeAdapter(Keeps):
         pending: Pending,
         resolution: InterruptResolution,
     ) -> Any:
-        answered = shared.background_answer(pending, resolution)
-        if answered is not None:
-            return dataclasses.replace(native_input, unsent=True, background_answer=answered)
-        return dataclasses.replace(
-            native_input,
-            answered=pending.call,
-            denied=resolution.decision is InterruptDecision.REJECT,
-            asked=pending.interrupt.tool_call is None,
-        )
+        return shared.resumed_input(native_input, pending, resolution)
 
     def check_options(self, options: Mapping[str, Any]) -> None:
         from claude_agent_sdk import ClaudeAgentOptions
@@ -1608,7 +1604,14 @@ def _resumed(native_input: ClaudeInput, run: Invocation) -> str:
         return RESUMED
     harness = any(t.name == call.tool for t in run.tools)
     name = named(call.tool) if harness else call.tool
-    return resumed_call(call, name, denied=native_input.denied, asked=native_input.asked)
+    return resumed_call(
+        call,
+        name,
+        denied=native_input.denied,
+        asked=native_input.asked,
+        why=native_input.why,
+        occurrence=native_input.occurrence,
+    )
 
 
 class Steps:

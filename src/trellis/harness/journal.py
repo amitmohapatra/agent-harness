@@ -296,6 +296,11 @@ class Pending(BaseModel):
     #: The framework's serialised run, when it resumes from one (an OpenAI Agents
     #: ``RunState`` paused on a ``needs_approval`` tool).
     native_state: dict[str, Any] | None = None
+    #: Which occurrence, by its content, the call the pause asked about is (as the decision
+    #: point counts it: :meth:`Replay.content_occurrence`): its rejection told as the session
+    #: resumes is on record as that one (``bridge.rejected_on_resume``). ``None`` in a journal
+    #: from before it: counted as the session resumes.
+    occurrence: int | None = None
 
     @property
     def call(self) -> ToolCall | None:
@@ -908,6 +913,16 @@ class Replay:
             self._made = self.journal.place
         at, self._made = self._made, self._made + 1
         return self._paused_at(tool, args, at) or Made(tool=tool, args=args, at=at)
+
+    def content_occurrence(self) -> int | None:
+        """Which occurrence, by its content, the call the code inside :meth:`calling` decides
+        is (as the decision point's record of a call it refuses counts it); ``None`` outside a
+        call."""
+        calling = _CALLING.get()
+        if calling is None:
+            return None
+        with self.by_content():
+            return self.occurrence(calling)
 
     def paused_call(self, tool: str, args: dict[str, Any]) -> Made | None:
         """The call an answered pause came from within that a call of ``tool`` made now, before

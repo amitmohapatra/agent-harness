@@ -7,6 +7,8 @@ from __future__ import annotations
 import json
 from typing import TYPE_CHECKING, Final
 
+from trellis.harness.tools import bridge
+
 if TYPE_CHECKING:
     from trellis.contracts import ToolCall
 
@@ -49,9 +51,21 @@ RESUMED_DENIED: Final = (
 )
 
 
-def resumed_call(call: ToolCall, name: str, *, denied: bool, asked: bool) -> str:
+def resumed_call(
+    call: ToolCall,
+    name: str,
+    *,
+    denied: bool,
+    asked: bool,
+    why: str | None = None,
+    occurrence: int | None = None,
+) -> str:
     """What a session resumed after a person answered about ``call`` is told (``name``: the
     tool as its agent calls it): the call was denied, or asked them a question, or was
-    approved."""
+    approved. A call denied (its approval rejected, ``why``: their reason; ``occurrence``: which
+    of its identical calls, ``Pending.occurrence``) is told so and not made again: its
+    rejection is on the run's record from here (``bridge.rejected_on_resume``)."""
+    if denied and not asked:
+        bridge.rejected_on_resume(call, why, occurrence)
     told = RESUMED_DENIED if denied else RESUMED_ASKED if asked else RESUMED_CALL
     return told.format(tool=name, args=json.dumps(call.args, default=str))

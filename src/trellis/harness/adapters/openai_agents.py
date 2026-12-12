@@ -1183,10 +1183,12 @@ def _handed(handoff: Any, copied: Callable[[Any], Any], agent_id: str) -> Any:
 
     Each handoff is a call at the decision point (``openai_local.through``: the run's hooks,
     the catalog's rules, a person when it asks, the budget, the journal and the trajectory),
-    under its tool name, with the arguments the model wrote; the handoff is made where the call
-    runs. The SDK has no way for a handoff to tell its model it was not made — what its invoke
-    raises ends the run — so a handoff that is not to be made (denied, rejected, past the
-    budget, refused) ends the run with ``PolicyDeniedError`` saying why (:func:`_not_handed`).
+    under its tool name, with the arguments the model wrote (none when they are not a JSON
+    object: a typed handoff's own input check reads its text, as the SDK's alone does, an untyped
+    one hands off); the handoff is made where the call runs. The SDK has no way for a handoff
+    to tell its model it was not made — what its invoke raises ends the run — so a handoff
+    that is not to be made (denied, rejected, past the budget, refused) ends the run with
+    ``PolicyDeniedError`` saying why (:func:`_not_handed`).
     A handoff made before a resume (the journal's record) is made again, as decided then."""
     from agents import Agent
 
@@ -1200,20 +1202,20 @@ def _handed(handoff: Any, copied: Callable[[Any], Any], agent_id: str) -> Any:
     async def invoke(context: Any, input_json: str | None = None) -> Any:
         handed: list[Any] = []
         args = arguments_of(input_json or "{}")
+        # not an object: the handoff decided on as one of none; its own input check (a typed
+        # one's) reads the model's text, as the SDK's alone does, an untyped one ignores it
+        shown = args if isinstance(args, dict) else {}
 
         async def run(given: dict[str, Any]) -> dict[str, Any]:
-            said = input_json if given == args else json.dumps(given)  # a hook's, an approver's
+            said = input_json if given == shown else json.dumps(given)  # a hook's, an approver's
             returned = await original(context, said)
             # the copy is held here (the SDK's handle on it is weak), the one ``copied`` gives
             handed.append(governed_target if returned is target else copied(returned))
             return {"assistant": handed[-1].name}  # what the SDK tells the model
 
-        if isinstance(args, str):  # not an object: the handoff's own input check says so
-            await run({})
-        else:
-            await through(name, args, run, on_refusal=functools.partial(_not_handed, name))
-            if not handed:  # its record from before a resume: made again, as decided then
-                await run(args)
+        await through(name, shown, run, on_refusal=functools.partial(_not_handed, name))
+        if not handed:  # its record from before a resume: made again, as decided then
+            await run(shown)
         return handed[-1]
 
     made = dataclasses.replace(handoff, on_invoke_handoff=invoke)

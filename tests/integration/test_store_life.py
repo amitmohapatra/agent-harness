@@ -461,6 +461,45 @@ async def test_a_conversation_folder_past_its_budget_fails_its_turn_and_the_next
     assert "big.bin" not in again.answer
 
 
+async def test_a_turn_in_a_folder_of_its_own_is_not_measured_against_the_budget(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """D (5b): a turn of a CLI that works in a folder the developer gave (its ``cwd``) is not
+    measured as its conversation's: with no conversation's folder (none made), and beside one
+    an earlier turn of the conversation filled past its budget, which is left as it is."""
+    folders = LocalFolders(tmp_path / "runs", limits=Limits(workspace_mib=1))
+    monkeypatch.setitem(sandbox_module._DEFAULT, "default", sandbox(folders))
+    given = tmp_path / "mine"
+    given.mkdir()
+    runtime: Any = SimpleNamespace(
+        tenant="acme",
+        user="ada",
+        conversation="acme/ada/t1",
+        run_id="run_own",
+        framework_options={"cwd": str(given)},
+    )
+    await sandbox_module.folder_within_budget(runtime)  # no conversation's folder
+    ref = SandboxRef(provider=folders.name, id=sandbox_module._conversation_id(runtime))
+    box = await folders.create(ref, SandboxSpec())
+    (box.home / "big.bin").write_bytes(b"x" * (2 * 1024 * 1024))
+    await sandbox_module.folder_within_budget(runtime)
+    assert (box.home / "big.bin").exists()
+
+
+async def test_a_folder_that_cannot_be_measured_is_said_and_not_cleared(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    """D (5b): a run's folder whose size ``du`` cannot say is not past its budget: a warning
+    names it, and it is kept as it is."""
+    folders = LocalFolders(tmp_path / "runs", limits=Limits(workspace_mib=1))
+    box = await folders.create(_left("r1"), SandboxSpec())
+    failed = ExecResult(exit_code=1, stdout="", stderr="du: cannot read")
+    monkeypatch.setattr(box, "exec", lambda *_, **__: asyncio.sleep(0, failed))
+    with caplog.at_level(logging.WARNING):
+        assert await box.over_budget() is None
+    assert any("was not measured: exit 1" in r.getMessage() for r in caplog.records)
+
+
 # ------------------------------------------- 6c: kept results' files in a CLI's own folder
 @pytest.mark.usefixtures("writes_unasked")
 async def test_a_kept_results_file_in_a_given_folder_goes_once_its_runs_ended(
@@ -834,3 +873,19 @@ def test_kimi_sessions_idle_past_the_keep_days_are_removed_as_a_run_of_the_user_
         home
     )
     assert not old.exists() and fresh.is_dir() and (home / "config.toml").exists()
+
+
+def test_a_kimi_session_that_cannot_be_read_is_left_for_the_next_start(tmp_path: Path) -> None:
+    """A session a file of which cannot be read as the user's run starts (one gone while it
+    was looked at: a link to nothing) is not removed: left for the next start."""
+    import os
+
+    from trellis.harness.adapters.acp import stale_sessions_removed
+
+    old = tmp_path / "sessions" / "ws" / "s-old"
+    old.mkdir(parents=True)
+    (old / "gone").symlink_to(tmp_path / "nowhere")
+    long_ago = time.time() - (IDLE_DAYS + 1) * 86_400
+    os.utime(old, (long_ago, long_ago))
+    stale_sessions_removed(tmp_path)
+    assert old.is_dir()

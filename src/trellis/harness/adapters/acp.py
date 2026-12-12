@@ -99,7 +99,6 @@ from typing import Any, ClassVar, Final, cast
 
 from trellis.contracts import (
     ConfigurationError,
-    InterruptDecision,
     InterruptResolution,
     ToolCall,
     ToolError,
@@ -155,7 +154,7 @@ from trellis.harness.history import Called, Said, Speaker, marked
 from trellis.harness.hooks import Hooks
 from trellis.harness.journal import Pending, call_key
 from trellis.harness.prompts import GatewayHeaders
-from trellis.harness.runtime import Paused, Runtime, reason_of
+from trellis.harness.runtime import Paused, Runtime
 from trellis.harness.sandbox.base import IDLE_DAYS, made_runnable, runnable, within_budget
 from trellis.harness.skills import given_set
 from trellis.harness.tools import bridge, results
@@ -861,8 +860,9 @@ async def asked_for(runtime: Runtime, profile: Profile) -> list[str]:
     harness decides each call (``bridge.permitted``), decided as the configuration is written:
     the harness's own policy's (:data:`KIMI_ASKED`: the network, the file searches it checks,
     commands, skills), those the tenant's tool catalog has a rule for (read now), and — the run
-    has a ``before_tool`` or ``after_tool`` hook — every one, so the hook sees each call."""
-    names = sorted(profile.builtins)
+    has a ``before_tool`` or ``after_tool`` hook — every one, so the hook sees each call. Never
+    its question tool: its question is decided once, as it is asked (``create_elicitation``)."""
+    names = sorted(set(profile.builtins) - profile.questions)
     hooks = runtime.agent.hooks.hooks
     if any(_tool_hooked(h) for h in hooks):
         return [*KIMI_ASKED, *(n for n in names if n not in KIMI_ASKED)]
@@ -1076,6 +1076,8 @@ class ACPInput:
     asked: bool = False
     #: why they denied it, when they said
     why: str | None = None
+    #: which occurrence of that call it is (``Pending.occurrence``)
+    occurrence: int | None = None
     #: the run paused before its prompt was sent — on the question of a background
     #: sub-agent's run of its conversation (``live.Keeper.asks``): it is sent now
     unsent: bool = False
@@ -1239,17 +1241,7 @@ class ACPAdapter(Keeps):
         pending: Pending,
         resolution: InterruptResolution,
     ) -> Any:
-        answered = shared.background_answer(pending, resolution)
-        if answered is not None:
-            return dataclasses.replace(native_input, unsent=True, background_answer=answered)
-        denied = resolution.decision is InterruptDecision.REJECT
-        return dataclasses.replace(
-            native_input,
-            answered=pending.call,
-            denied=denied,
-            asked=pending.interrupt.tool_call is None,
-            why=reason_of(resolution) if denied else None,
-        )
+        return shared.resumed_input(native_input, pending, resolution)
 
     def check_options(self, options: Mapping[str, Any]) -> None:
         unknown = [key for key in options if key not in OPTIONS]
@@ -1942,8 +1934,15 @@ class Attempt(_Records):
             return RESUMED
         harness = call.tool in self.runtime.toolbox
         name = f"{HARNESS_PREFIX}{call.tool}" if harness else call.tool
-        said = resumed_call(call, name, denied=native_input.denied, asked=native_input.asked)
         why = native_input.why
+        said = resumed_call(
+            call,
+            name,
+            denied=native_input.denied,
+            asked=native_input.asked,
+            why=why,
+            occurrence=native_input.occurrence,
+        )
         return f"{said} {DENIED_WHY.format(why=why)}" if why else said
 
     async def _turn(self, prompt: Any) -> AsyncGenerator[Any, None]:

@@ -1047,7 +1047,9 @@ async def test_an_acp_agents_permission_request_is_one_question(
                 questions=len(calls),
                 ran=len(run),
                 harness_tool=False,
-                rejected=0,  # pinned: Kimi is told the denial on resume; it is not remade
+                # Kimi is told the denial on resume and does not make the call again: it is
+                # on record as it is told (``bridge.rejected_on_resume``)
+                rejected=decisions.count("reject"),
             )
             ran = [c.body["args"] for c in memory_service.named("record_tool")]
             assert ran == run

@@ -93,7 +93,9 @@ governed from the moment it hands off, but its tools are not of the run's tool s
 
 Each handoff is itself a call at the decision point, whatever its shape (an `Agent`, a
 `handoff(...)`, one built by hand; a `SandboxAgent`'s too): under its tool name
-(`transfer_to_billing`) and with the arguments the model wrote, it meets the run's
+(`transfer_to_billing`) and with the arguments the model wrote (none when what it wrote is not a
+JSON object: an untyped handoff ignores it and hands off, a typed one's own input check reads it
+and fails the run as it fails the SDK's alone), it meets the run's
 `before_tool` and `after_tool` hooks, the catalog's rules (a person asked when they ask), the
 run's budget, and is a step of the run's trajectory naming its shape (`spec_digest`); a run
 resumed past it makes it again as decided. The SDK has no way for a handoff to tell its model

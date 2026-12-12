@@ -14,6 +14,7 @@ from typing import Any, Final
 
 import pytest
 from agents import Agent, Handoff, function_tool, handoff
+from pydantic import BaseModel
 
 from tests.support.arm import declaring
 from tests.support.openai_model import ScriptedModel
@@ -198,4 +199,92 @@ async def test_a_sandbox_agents_handoff_is_hooked(h: Harness) -> None:
     result = await agent.run("refund o1", user="u1")
     assert seen.before == ["transfer_to_billing"], seen.before
     assert result.error is not None and result.error.code == "POLICY_DENIED", result.error
+    assert ran == []
+
+
+class Why(BaseModel):
+    reason: str = ""
+
+
+async def _noted(context: Any, data: Why) -> None:
+    """A typed handoff's own hook: what its model wrote, as its input check reads it."""
+
+
+def _typed(to: Agent[Any], strict: bool) -> Handoff[Any, Any]:
+    typed = handoff(to, on_handoff=_noted, input_type=Why)
+    loose = {"input_json_schema": Why.model_json_schema(), "strict_json_schema": False}
+    return typed if strict else dataclasses.replace(typed, **loose)  # its field not required
+
+
+#: What a model writes as a handoff's arguments that is not a JSON object.
+NOT_OBJECTS: Final[list[str]] = ["not json", "[1]"]
+
+
+@pytest.mark.parametrize("written", NOT_OBJECTS)
+@pytest.mark.parametrize("shape", list(SHAPES))
+async def test_a_handoff_whose_arguments_are_no_object_is_decided_all_the_same(
+    h: Harness, shape: str, written: str
+) -> None:
+    """A handoff whose arguments are not a JSON object goes through the decision point as any
+    does, as a handoff of none: a hook that denies it ends the run; the agent never runs."""
+    seen = Seen(deny="transfer_to_billing")
+    model = ScriptedModel([("transfer_to_billing", written), ("refund", {"order": "o1"}), "done"])
+    agent = h.wrap(_desk(shape, model), id="desk", hooks=[seen])
+    result = await agent.run("refund o1", user="u1")
+    assert seen.before == ["transfer_to_billing"], seen.before
+    assert result.error is not None and result.error.code == "POLICY_DENIED", result.error
+    assert ran == []
+
+
+@pytest.mark.parametrize("written", NOT_OBJECTS)
+@pytest.mark.parametrize("shape", list(SHAPES))
+async def test_an_untyped_handoff_whose_arguments_are_no_object_hands_off_as_the_sdks(
+    h: Harness, shape: str, written: str
+) -> None:
+    """An untyped handoff ignores its arguments, the SDK's alone as the run's: it hands off,
+    decided on and on the run's trajectory as a handoff of none."""
+    from agents import Runner
+
+    script = [("transfer_to_billing", written), ("refund", {"order": "o1"}), "done"]
+    bare = await Runner.run(_desk(shape, ScriptedModel(script)), "refund o1")
+    assert (bare.last_agent.name, bare.final_output, ran) == ("billing", "done", ["o1"])
+    ran.clear()
+    seen = Seen()
+    agent = h.wrap(_desk(shape, ScriptedModel(script)), id="desk", hooks=[seen])
+    result = await agent.run("refund o1", user="u1")
+    assert result.status is RunStatus.SUCCESS and result.answer == "done", result.error
+    assert ran == ["o1"] and seen.before == ["transfer_to_billing", "refund"], seen.before
+    [call] = [c for c, _ in seen.trajectory if c.tool == "transfer_to_billing"]
+    assert call.args == {}, call
+
+
+@pytest.mark.parametrize("strict", [True, False], ids=["strict", "loose"])
+@pytest.mark.parametrize("written", NOT_OBJECTS)
+async def test_a_typed_handoff_whose_arguments_are_no_object_is_not_made_as_the_sdks(
+    h: Harness, written: str, strict: bool
+) -> None:
+    """A typed handoff whose arguments are not a JSON object is not made, as the SDK's alone
+    is not: decided on as a handoff of none, its schema's required fields refuse it (``strict``:
+    each of its fields is required) as they refuse an object without them; else its own input
+    check reads what its model wrote and fails the run as it fails the SDK's — never handed off
+    on defaults."""
+    from agents import Runner
+    from agents.exceptions import ModelBehaviorError
+
+    script = [("transfer_to_billing", written), ("refund", {"order": "o1"}), "done"]
+    model = ScriptedModel(script)
+    billing = Agent(name="billing", model=model, tools=[refund])
+    with pytest.raises(ModelBehaviorError) as bare:
+        triage = Agent(name="triage", model=model, handoffs=[_typed(billing, strict)])
+        await Runner.run(triage, "refund o1")
+    seen = Seen()
+    model = ScriptedModel(script)
+    billing = Agent(name="billing", model=model, tools=[refund])
+    triage = Agent(name="triage", model=model, handoffs=[_typed(billing, strict)])
+    result = await h.wrap(triage, id="desk", hooks=[seen]).run("refund o1", user="u1")
+    assert result.status is RunStatus.ERROR and result.error is not None, result
+    said = "missing required argument(s): reason" if strict else str(bare.value)
+    assert said in result.error.message, (bare.value, result.error)
+    # a call whose arguments do not fit is refused before the hooks are shown it
+    assert seen.before == ([] if strict else ["transfer_to_billing"]), seen.before
     assert ran == []

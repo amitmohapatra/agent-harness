@@ -27,6 +27,38 @@ child run of another agent through its parent's step); another agent's, user's o
 or one past retention, reads `not kept`
 ([docs/runs.md](docs/runs.md#what-earlier-runs-produced)).
 
+### Fixed: an OpenAI handoff whose arguments are not a JSON object is decided as any handoff
+
+A handoff whose model wrote arguments that are not a JSON object (`"not json"`, `[1]`) was made
+without the decision point: the run's hooks, the catalog's rules, a person, the budget and the
+journal never saw it (a hook denying it did not stop it), and a typed handoff was handed `{}`
+in their place, accepting its defaults where the SDK alone refuses the text. It now goes
+through the decision point as a handoff of no arguments, as every handoff does: refused there,
+the run ends `POLICY_DENIED`; made, an untyped handoff hands off as the SDK's alone does (it
+ignores its arguments), and a typed one's own input check reads the model's text, failing the
+run as it fails the SDK's.
+
+### Fixed: a call a person rejected that a resumed session is told of is on the run's record
+
+Every call the decision point refuses is a step of the run's trajectory, but a call a person
+rejected whose session is told so as it resumes (an ACP agent's such as Kimi Code's, Claude
+Code's resumed without its live session: "the person denied it. That call will not run") was
+not: the agent does not make it again, so the decision point never saw it. It is now recorded,
+refused (`ApprovalRejected`, with the person's reason), as the session is told
+(`bridge.rejected_on_resume`) — under the same mark as the decision point's, for the occurrence
+of the call the run paused on (`Pending.occurrence`, kept with the pause), so a call made again
+all the same is on the record once. A journal from before keeps no occurrence: counted as the
+session resumes.
+
+### Fixed: Kimi's own question is decided once in a run with a tool hook
+
+Since a run with a `before_tool` or `after_tool` hook has Kimi ask about every built-in
+(`acp.asked_for`), its `AskUserQuestion` was asked about too: a permission request decided by
+the hooks before the question itself was. The hooks saw the question twice, and a question
+made again after the resume in other words was rejected unasked ('Tool "AskUserQuestion" was
+not run because the user rejected the approval request'). Its question tool is no longer
+among the tools Kimi asks about: it is decided once, as it asks (`create_elicitation`).
+
 ### Changed: a chat's turn asks the run store 15 requests, not 21
 
 A chat's turn listed its earlier turns once an ending (answered, cut short, cancelled,
