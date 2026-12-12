@@ -19,11 +19,12 @@ import pytest
 from fastapi import FastAPI, Request
 from openpyxl import load_workbook
 
+from tests.support.adapters import ARMS, BUILDERS, MORE_ARMS, options_of
 from tests.support.arm import arm
 from tests.support.images import png
 from tests.support.models import ScriptedChat
 from tests.support.sandbox import FakeSandboxes
-from trellis import Harness, ReAct, Settings, sandbox, tool
+from trellis import Harness, ReAct, Settings, current, sandbox, tool
 from trellis.harness import sandbox as sandbox_module
 from trellis.harness.agui.sse import decode
 from trellis.harness.journal import content_key
@@ -322,3 +323,51 @@ async def test_a_picture_is_shown_where_it_is_and_any_other_file_is_saved(
     assert got.headers["content-type"].startswith(kind)
     assert got.headers["content-disposition"] == f'{shown}; filename="{name}"'
     assert got.headers["x-content-type-options"] == "nosniff"
+
+
+#: what each arm's run keeps for its user
+REPORT: Final = "sku,qty\nA-1,3\n"
+
+
+@tool(side_effects="read")
+async def keep_report() -> str:
+    """Keep the stock report as a file for the user."""
+    runtime = current()
+    assert runtime is not None
+    await runtime.save_file("report.csv", REPORT.encode(), source="keep_report")
+    return "report.csv kept"
+
+
+@pytest.mark.parametrize("where", ["kept", "sandbox"])
+@pytest.mark.parametrize("framework", [*BUILDERS, *MORE_ARMS])
+async def test_a_file_a_run_keeps_is_downloaded_over_agui_on_every_arm(
+    tmp_path: Path, framework: str, where: str
+) -> None:
+    """A run keeps a file for its user — a harness tool saving it (no sandbox), or written to
+    ``outputs/`` in a sandbox — on every arm: its ``file`` event names it with its link, and
+    its user downloads it there over AG-UI; another user does not."""
+    if where == "kept":
+        sources: list[Any] = [keep_report]
+        plan: list[Any] = [("keep_report", {})]
+    else:
+        sources = [sandbox(FakeSandboxes()).tools()]
+        plan = [("sandbox_write", {"path": "outputs/report.csv", "content": REPORT})]
+    config = Settings(files_url=tmp_path.as_uri(), host_execution="allow")
+    async with Harness(config=config) as harness:
+        app = FastAPI()
+        target, tools = await ARMS[framework](harness, sources, tmp_path, plan)
+        wrapped = harness.wrap(
+            target, id=f"keeps-{framework}", framework_options=options_of(target)
+        )
+        arm(wrapped, tools).serve_chat(app, identity=user_of)
+        async with httpx.AsyncClient(
+            transport=httpx.ASGITransport(app=app), base_url="http://agui", headers={"x-user": "u1"}
+        ) as client:
+            run_id, events = await asked(client, "Keep the stock report for me")
+            assert events[-1]["outcome"] == {"type": "success"}, events[-1]
+            [file] = [f for f in announced(events) if f["file"] == "report.csv"]
+            assert file["url"] == f"{PATH}/runs/{run_id}/files/report.csv", file
+            got = await client.get(file["url"])
+            other = await client.get(file["url"], headers={"x-user": "u2"})
+    assert got.status_code == 200 and got.text == REPORT, got.status_code
+    assert other.status_code == 404
