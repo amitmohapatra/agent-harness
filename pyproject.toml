@@ -94,6 +94,9 @@ all = [
 [dependency-groups]
 dev = [
   "trellis-harness[all]",
+  # benchmark/cost's SandboxAgent arm on Docker (and its tests): the client the OpenAI Agents
+  # SDK's Docker sandbox drives (its `docker` extra's requirement)
+  "docker>=6.1",
   "pytest>=9.1",
   "pytest-asyncio>=1.4",
   "pytest-cov>=7.0",
