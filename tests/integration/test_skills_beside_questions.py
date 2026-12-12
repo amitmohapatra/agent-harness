@@ -20,11 +20,14 @@ from agents import Agent, SQLiteSession
 from langchain.agents import create_agent
 from langchain_core.messages import BaseMessage, HumanMessage, SystemMessage
 
+from tests.integration.test_fired_runs_everywhere import _read
+from tests.support.adapters import ARMS, BUILDERS, MORE_ARMS, options_of
+from tests.support.arm import arm
 from tests.support.chat_model import ScriptedChatModel
 from tests.support.memory import FakeMemoryService
 from tests.support.openai_model import ScriptedModel
 from tests.support.skills import SkillStore
-from trellis import Harness, ReAct, Settings, middleware, tool
+from trellis import Harness, Hooks, ReAct, Settings, middleware, tool
 from trellis import skills as sk
 from trellis.contracts import RunStatus
 from trellis.harness.history import ASKED_WITH, NOTED_WITH
@@ -321,3 +324,36 @@ async def test_an_openai_agent_with_a_session_of_its_own_is_told_its_skills_once
     assert "## This conversation" in listed.split("It is now", 1)[1]
     assert HEADING not in json.dumps(model.inputs)
     assert HEADING not in json.dumps(await own.get_items())
+
+
+class SkillsRead(Hooks):
+    """The skills the run's model read, as the harness saw them (``sandbox.skills_read``)."""
+
+    def __init__(self) -> None:
+        self.read: set[str] | None = None
+
+    async def on_run_end(self, run: Any, result: Any) -> None:
+        from trellis.harness.sandbox import skills_read
+
+        self.read = skills_read(run)
+
+
+@pytest.mark.parametrize("framework", [*BUILDERS, *MORE_ARMS])
+async def test_a_question_no_skill_fits_reads_no_skill_on_every_arm(
+    harness: Harness, framework: str, tmp_path: Path
+) -> None:
+    """Skills given, a question none of them is for: the model is told the skills it has and
+    reads none — the run answers with no skill read, the question reaching it as asked."""
+    seen: list[Any] = []
+    skills = combine(store_of(SKILLS))
+    target, tools = await ARMS[framework](harness, [], tmp_path, [], seen=seen, skills=skills)
+    hooks = SkillsRead()
+    wrapped = harness.wrap(
+        target, id=f"plain-{framework}", hooks=[hooks], framework_options=options_of(target)
+    )
+    done = await arm(wrapped, tools).run("What is the capital of France?", user="ada")
+    assert done.status is RunStatus.SUCCESS, done.error
+    assert hooks.read == set(), hooks.read
+    if seen:  # a function target has no model
+        sent = _read(seen[0])
+        assert "What is the capital of France?" in sent, sent[-2000:]
