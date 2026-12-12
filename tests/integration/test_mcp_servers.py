@@ -249,3 +249,32 @@ async def test_every_framework_takes_the_servers_tools_in_its_own_form(harness: 
     tools = await native_tools(harness, local(), framework="openai_agents")
     sdk_agent = harness.wrap(OpenAIAgent(name="o", model=sdk, tools=tools), id="o")
     assert (await sdk_agent.run("x", user="u")).answer == "read too"
+
+
+def _every_arm() -> tuple[Any, ...]:
+    from tests.integration.test_every_call_decided import EVERY_ARM
+
+    return EVERY_ARM
+
+
+@pytest.mark.usefixtures("writes_unasked")
+@pytest.mark.parametrize("adapter", _every_arm())
+async def test_a_server_over_http_is_called_on_every_arm(
+    harness: Harness, http_server: str, adapter: str, tmp_path: Path
+) -> None:
+    """A server over HTTP, with its token: each arm's model calls its tool, and the note it
+    reads is the call's result on the run's stream — on every arm."""
+    from tests.integration.test_every_call_decided import target_of
+    from tests.support.adapters import options_of
+    from trellis.contracts import RunEventType
+
+    box = mcp(http_server, name="box", headers={"Authorization": "Bearer t0k"})
+    target = await target_of(
+        harness, adapter, tmp_path, [("box-read_note", {"path": "b.md"})], [box]
+    )
+    agent = arm(harness.wrap(target, id="boxed", framework_options=options_of(target)), [box])
+    events = [e async for e in agent.stream("read b", user="u", thread="t")]
+    assert events[-1].data.get("status", RunStatus.SUCCESS.value) == RunStatus.SUCCESS.value
+    [read] = [e.data for e in events
+              if e.type is RunEventType.TOOL_CALL_RESULT and e.data["tool"] == "box-read_note"]  # fmt: skip
+    assert read["status"] == "ok" and "note at b.md" in str(read), read
