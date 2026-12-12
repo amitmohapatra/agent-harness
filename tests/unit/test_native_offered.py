@@ -95,7 +95,7 @@ async def test_every_arm_is_offered_no_duplicate_but_the_known_ones(
     # the shell: the framework's own where it has one, else the harness's (rule B)
     shell = {"react": "execute", "react-deep": "execute", "deepagents": "execute",
              "langgraph": "sandbox_exec", "graph": "sandbox_exec", "openai": "sandbox_exec",
-             "claude": "Bash", "kimi": "Bash"}[arm]  # fmt: skip
+             "claude": "Bash", "kimi": "Bash", "openai-sandbox": "exec_command"}[arm]  # fmt: skip
     assert shell in names, sorted(names)
     if arm in CLIS:
         assert not names & CLI_REPLACED, sorted(names & CLI_REPLACED)

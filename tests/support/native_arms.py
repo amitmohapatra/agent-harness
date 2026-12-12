@@ -9,15 +9,19 @@ from collections.abc import Mapping
 from pathlib import Path
 from typing import Any, Final
 
+import pytest
+
 from benchmark.cost import complex as cx
 from benchmark.cost import run as runner
 
-#: Each arm of the round: its adapter and variant (a CLI's: :data:`CLIS`).
+#: Each arm of the round: its adapter and variant (a CLI's: :data:`CLIS`); the OpenAI arm as
+#: the SDK's ``SandboxAgent`` too, scripted on the SDK's Unix-local client (this machine).
 ARMS: Final[Mapping[str, tuple[str, str]]] = {
     "react": ("react", "main"), "react-deep": ("react", "deep"),
     "langgraph": ("langgraph", "main"), "graph": ("graph", "main"),
     "deepagents": ("deepagents", "main"), "openai": ("openai", "main"),
     "claude": ("claude", "main"), "kimi": ("kimi", "main"),
+    "openai-sandbox": ("openai", cx.SANDBOX_AGENT),
 }  # fmt: skip
 CLIS: Final = ("claude", "kimi")
 IN_PROCESS: Final = tuple(arm for arm in ARMS if arm not in CLIS)
@@ -75,10 +79,13 @@ async def run_arm(
 
         h.wrap = with_ours  # type: ignore[method-assign]
     try:
-        return await cx.run_case(
-            h, case, model=model, history="thread", window=None, max_steps=12,
-            run_seconds=60, spend=cx.Spend(None, None), tag=f"native-{arm}",
-            adapter=adapter, variant=variant, trace=trace, adapt=adapt,
-        )  # fmt: skip
+        with pytest.MonkeyPatch.context() as env:
+            if variant == cx.SANDBOX_AGENT:  # scripted: the SDK's client on this machine
+                env.setenv(cx.SANDBOX_CLIENT_ENV, "unix-local")
+            return await cx.run_case(
+                h, case, model=model, history="thread", window=None, max_steps=12,
+                run_seconds=60, spend=cx.Spend(None, None), tag=f"native-{arm}",
+                adapter=adapter, variant=variant, trace=trace, adapt=adapt,
+            )  # fmt: skip
     finally:
         await h.aclose()

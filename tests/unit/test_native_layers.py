@@ -61,7 +61,7 @@ async def _budgeted(arm: str, limit: Budget) -> dict[str, Any]:
 #: query's result (a run of one query is not stopped by it: nothing is called after), Kimi
 #: Code's never (its usage records carry no cost: no pricing of the harness's own).
 STOPS: Final[dict[str, dict[str, bool]]] = {
-    **{arm: {"tokens": True, "cost": True} for arm in (*LANGCHAIN, "openai")},
+    **{arm: {"tokens": True, "cost": True} for arm in (*LANGCHAIN, "openai", "openai-sandbox")},
     "claude": {"tokens": True, "cost": False},
     "kimi": {"tokens": True, "cost": False},
 }

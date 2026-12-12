@@ -65,6 +65,10 @@ EXPECTED: Final[dict[tuple[str, str], tuple[list[str], int]]] = {
     ("openai", "native-handoff"): (["stock_level", "transfer_to_report_writer"], 1),
     ("openai", "native-agent-tool"): (["stock_level", "ask_report_writer"], 1),
     ("openai", "hitl-ask"): (["ask_user", "stock_level"], 2),
+    # the benchmark's SandboxAgent is built without the case's handoffs (``complex.py``,
+    # ``target_of``: ``sandbox_agent``); its handoff hooked: ``test_openai_handoffs_decided``
+    ("openai-sandbox", "layers-large"): (["sales_rows", "query_result"], 1),
+    ("openai-sandbox", "hitl-ask"): (["ask_user", "stock_level"], 2),
     ("claude", "native-plan"): (["TodoWrite", "stock_level", "stock_level"], 1),
     ("claude", "native-subagent"): (["Agent", "stock_level"], 1),
     ("claude", "native-files"): (["stock_level", "Write", "Read"], 1),
