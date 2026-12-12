@@ -21,7 +21,7 @@ import pytest
 import respx
 
 from tests.integration.test_credentials import DOC as ORDERS
-from tests.integration.test_every_call_decided import ADAPTERS, target_of
+from tests.integration.test_every_call_decided import ADAPTERS, EVERY_ARM, target_of
 from tests.integration.test_fired_runs_everywhere import _read
 from tests.integration.test_mcp_servers import SERVER
 from tests.integration.test_react_provider_tools import SEARCH, ProviderChat, searched
@@ -1034,3 +1034,38 @@ async def test_each_steps_kind_is_on_the_record_of_every_arm(
     assert "2. get_order [openapi (operation get_order)] ok" in steps, steps
     assert f"3. {own} [framework's own] ok" in steps, steps
     assert "4. helper [sub-agent] ok" in steps, steps
+
+
+@pytest.mark.parametrize("adapter", EVERY_ARM)
+async def test_list_runs_narrows_by_chat_and_day_and_pages_on_every_arm(
+    adapter: str, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A run of the user's in one chat (as the store keeps it); in another, the arm's model lists their runs by this
+    chat, by today, before today and on the second page: each answer, kept with its run, says
+    only what it was asked for — on every arm."""
+    from tests.integration.test_list_runs import AGENT, USER, asked_in, tenant
+    from tests.support.own_runs import started
+
+    today = date.today().isoformat()
+    yesterday = (date.today() - timedelta(days=1)).isoformat()
+    plan: list[Call] = [("list_runs", {"this_chat": True}),
+                        ("list_runs", {"since": today, "until": today}),
+                        ("list_runs", {"until": yesterday}), ("list_runs", {"page": 2})]  # fmt: skip
+    async with Harness(config=settings(tmp_path)) as h:
+        here = await tenant(h)
+        first = await started(h.runs, asked="north", thread="a", tenant=here, agent_id=AGENT,
+                              user=USER)  # fmt: skip
+        await h.runs.finish(first.run_id, RunStatus.SUCCESS, output="found north", tenant=here)
+        target = await target_of(h, adapter, tmp_path, plan, [])
+        wrapped = h.wrap(target, id=AGENT, framework_options=options_of(target))
+        done = await arm(wrapped, []).run("my runs?", user=USER, thread="b", run_timeout=30)
+        assert done.status is RunStatus.SUCCESS, done.error
+        await asked_in(h, monkeypatch)
+        monkeypatch.setattr(past_runs, "current", own_runs.current)
+        this_chat, by_day, before, paged = [
+            await past_runs.read(f"/runs/{done.run_id}/results/{n}") for n in (1, 2, 3, 4)
+        ]
+    assert own_runs.NO_RUNS in this_chat, this_chat  # chat b had no run before
+    assert f'"id": "{first.run_id}"' in by_day, by_day
+    assert own_runs.NO_RUNS in before and first.run_id not in before, before
+    assert first.run_id not in paged, paged
