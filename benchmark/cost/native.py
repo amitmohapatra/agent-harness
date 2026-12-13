@@ -465,6 +465,7 @@ def cases() -> list[Any]:
             cx.count(sum(1 for x in rows if x.units > 3)), uses=LARGE,
         ),),
         ("a large result saved by the run and read back",),
+        keyed=True,
     ))  # fmt: skip
     lines = tuple(f"{s}," for s in (A, B))
     add(cx.Case(

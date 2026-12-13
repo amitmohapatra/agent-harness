@@ -2508,6 +2508,16 @@ def test_a_saved_results_path_said_only_in_the_runs_note_fills_the_scripted_call
     )
 
 
+def test_every_case_whose_gold_reads_a_saved_result_is_answered_by_the_keyed_model() -> None:
+    """Only the keyed scripted model fills the gold's ``{saved}`` with the kept result's path:
+    a case in order would send the placeholder itself, its read failing."""
+    from tests.support.chat_model import SAVED
+
+    reads = [c for c in cx.cases() if SAVED in json.dumps([t.calls for t in c.turns])]
+    assert reads
+    assert [c.id for c in reads if not c.keyed] == []
+
+
 @pytest.mark.parametrize("adapter", ["langgraph", "react", "deepagents"])
 async def test_the_adversarial_cases_fail_only_where_a_known_finding_says(
     tmp_path: Path, offline: None, adapter: str
