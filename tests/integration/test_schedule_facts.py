@@ -111,10 +111,13 @@ async def test_the_facts_every_schedule_question_needs_and_the_users_limits(sent
     )
 
 
-async def test_the_least_time_said_is_the_one_in_force(harness: Harness) -> None:
-    """The user's own limits (``Harness(schedule_limits=)``) and the run store's floor are
-    what the run is told, not the deployment's defaults; limits that cannot be read are not
-    said, with a warning."""
+async def test_the_least_time_said_is_the_users_and_the_same_every_turn(harness: Harness) -> None:
+    """The user's own limits (``Harness(schedule_limits=)``) are what the run is told, not the
+    deployment's defaults — the same text every turn, whether or not the run store's floor was
+    read within the last minute (a changed text restarts a prompt cache, and leaves two limits
+    in a CLI's session): the user's least time is true as a least, and the tools say the
+    store's larger floor when it is reached. Limits that cannot be read are not said, with a
+    warning."""
     told: list[str] = []
 
     async def chat(input: str, agent: Runtime) -> str:
@@ -130,9 +133,9 @@ async def test_the_least_time_said_is_the_one_in_force(harness: Harness) -> None
     agent = harness.wrap(chat, id="facts-limits")
     await agent.run("hi", user="u1")
     _has(told[-1], "at least 2 hours apart", "at most 2 schedules")
-    harness.schedule_floors["default"] = (3 * 3600.0, float("inf"))  # the run store's
+    harness.schedule_floors["default"] = (3 * 3600.0, float("inf"))  # the run store's, read
     await agent.run("hi", user="u1")
-    _has(told[-1], "at least 3 hours apart")
+    assert told[1] == told[0]
     events = [e async for e in agent.stream("hi", user="broken")]
     assert "limits:" not in told[-1] and "only their own schedules" in told[-1]
     said = [e.data["message"] for e in events if e.data.get("name") == "warning"]

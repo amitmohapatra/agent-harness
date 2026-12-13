@@ -188,8 +188,8 @@ FACTS: Final = (
     "schedule is not done unattended: the run skips it and says so, or waits for the user "
     "where they chose that. Tell the user times as days and clock times, never as a cron."
 )
-#: And the limits in force for the run's user (:func:`limits`: theirs, the deployment's, the
-#: run store's least time between runs), where they were read (:func:`held`).
+#: And the limits in force for the run's user (theirs, else the deployment's), where they were
+#: read (:func:`held`): the same text every turn.
 LIMITS: Final = (
     "The user's limits: runs of a schedule at least {every} apart; at most {most} schedules; "
     "each run at most {timeout} and {calls} tool calls; {failures} failed runs in a row pause "
@@ -440,20 +440,17 @@ def dated(runtime: Runtime) -> str:
 async def held(runtime: Runtime) -> None:
     """The limits in force for the run's user kept on the run, where it is offered a schedule
     tool, so what it is told of schedules says them (:func:`told`) — with no call to the run
-    store: the user's own (``Harness(schedule_limits=)``) else the settings', and the least
-    time between runs no less than the store's floor where that is known without asking it
-    (:func:`_floor_known`) — else theirs, still true as a least: the tools keep to the larger,
-    and say it when it is reached. Limits the deployment's hook cannot give
-    are not said, with a warning: the run goes on."""
+    store: the user's own (``Harness(schedule_limits=)``) else the settings'. The run store's
+    floor is never mixed in: the text stays the same from turn to turn (a changed one restarts
+    a prompt cache, and leaves two limits in a CLI's session), and the user's least time is
+    true as a least — the tools keep to the larger, and say it when it is reached. Limits the
+    deployment's hook cannot give are not said, with a warning: the run goes on."""
     if not any(name in runtime.toolbox for name in SCHEDULE_TOOLS):
         return
     try:
-        given = await _given(runtime)
+        runtime.schedule_limits = await _given(runtime)
     except Exception as exc:  # the deployment's own hook: whatever its code raises
         runtime.events.warning("runs", f"the schedule limits: {type(exc).__name__}")
-        return
-    least = max(float(given.min_interval or 0), _floor_known(runtime))
-    runtime.schedule_limits = dataclasses.replace(given, min_interval=least)
 
 
 # --------------------------------------------------------------------------- fired runs
@@ -1713,15 +1710,6 @@ async def _given(runtime: Runtime) -> ScheduleLimits:
             for f in dataclasses.fields(ScheduleLimits)
         }
     )
-
-
-def _floor_known(runtime: Runtime) -> float:
-    """agent-runs' least time between a schedule's runs as far as it is known without asking
-    it: the one read within a :data:`FLOOR_KEPT` (:func:`_service_floor`), else 0."""
-    kept = runtime.agent.harness.schedule_floors.get(runtime.tenant)
-    if kept is not None and time_module.monotonic() - kept[1] < FLOOR_KEPT:
-        return kept[0]
-    return 0.0
 
 
 async def _service_floor(runtime: Runtime) -> float:
