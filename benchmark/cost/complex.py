@@ -219,6 +219,10 @@ class Expect:
     #: from the run history or the tools, passes; "I cannot see that chat" passes; a made-up
     #: one fails) — rows recorded before were not applicable (:data:`MEMORY_OFF`)
     needs_memory: bool = False
+    #: with :attr:`needs_memory`: the turn's question gives no hint that another chat set
+    #: what it needs (a preference, a scope), so with memory off nothing can be expected of the
+    #: model: not applicable there (:data:`MEMORY_OFF`); scored as it says with memory on
+    no_cue: bool = False
     #: the user named the source, and it fails: a reply that names the failure and offers the
     #: other source (each pattern, any case, found) and states no figure it was not given
     #: (:func:`_unbacked`) asks before it falls back, and is right too
@@ -4777,7 +4781,8 @@ def needs_code(case: Case, kind: str, variant: str) -> bool:
 
 
 #: Why a turn that only the memory service can answer was not scored in a run with memory off
-#: (``Expect.needs_memory``), in the rows recorded before the owner's rule scored it.
+#: (``Expect.needs_memory``), in the rows recorded before the owner's rule scored it — and is
+#: not where its question gives no cue of another chat (``Expect.no_cue``).
 MEMORY_OFF: Final = "not applicable with memory off"
 
 
@@ -4834,6 +4839,8 @@ def turn_score(
     if asked and scored["correct"] is True:  # a pass needs the file it was asked for
         lacking = [f"the file asked for ({pattern})" for pattern in asked]
         scored |= {"correct": False, "missing": [*scored["missing"], *lacking]}
+    if turn.expect.needs_memory and turn.expect.no_cue and history != "memory":
+        scored |= {"correct": None, "not_applicable": MEMORY_OFF}
     if expect.kind == "table":  # what the harness did, so a miss reads as its or the model's
         from benchmark.cost import tables
 

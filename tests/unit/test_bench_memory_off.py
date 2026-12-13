@@ -85,3 +85,30 @@ def test_a_turn_not_applicable_is_out_of_the_strict_count_and_counted_apart() ->
         {"summary": cx.summary(rows), "model": "m", "history": "thread", "usd": 0.0,
          "max_usd": None}
     )  # fmt: skip
+
+
+#: bf1-past-04 turn 1 (react, cxD, memory off): the plain question answered right, in pounds.
+PLAIN_ANSWER = "Footwear revenue for Q3 2026 (1 July to 30 September 2026) was **£1,123,571.70**."
+#: the turns whose question gives no hint that another chat set what they need
+NO_CUE = {("bf1-past-04", 1), ("bf3-past-03", 1)}
+
+
+def _scored(case_id: str, n: int, answer: str, history: str) -> dict[str, Any]:
+    turn = next(c for c in cx.cases() if c.id == case_id).turns[n]
+    return cx.turn_score(turn, _row(answer), [], "", [], kind="react", kept={}, history=history)
+
+
+def test_a_turn_with_no_cue_of_another_chat_is_not_applicable_with_memory_off() -> None:
+    """bf1-past-04 and bf3-past-03 ask a plain question whose preference or scope was set in
+    another chat, with no hint of it: with memory off nothing can be expected there (the real
+    "£1,123,571.70" was failed on 6 arms). With memory on the preference is still required."""
+    marked = {(c.id, n) for c in cx.cases() for n, t in enumerate(c.turns)
+              if t.expect is not None and t.expect.no_cue}  # fmt: skip
+    assert marked == NO_CUE and marked <= MARKED
+    off = _scored("bf1-past-04", 1, PLAIN_ANSWER, "thread")
+    assert off["correct"] is None and off["not_applicable"] == cx.MEMORY_OFF
+    on = _scored("bf1-past-04", 1, PLAIN_ANSWER, "memory")
+    assert on["correct"] is False and "not_applicable" not in on
+    assert _scored("bf1-past-04", 1, "Footwear made £1,123.6k in Q3 2026.", "memory")["correct"]
+    # a cued turn ("my alert line") is still scored with memory off
+    assert "not_applicable" not in _scored("bf3-past-04", 1, "S26 and S30.", "thread")
