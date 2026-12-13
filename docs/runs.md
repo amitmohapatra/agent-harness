@@ -631,11 +631,14 @@ with its tools bound takes them when it is built, with the harness's other tools
   A deferred answer is one too: the description says "When the user asks to be told once
   something under way is done, or to be reminded, schedule a check that reports back. If the
   time to check is unclear, ask the user when." ("tell me when the reconciliation is done": a check that
-  reports back to the chat, not "I can check again when you ask"). A condition is checked once now with the agent's own tools and the user hears the value ("12
+  reports back to the chat, not "I can check again when you ask"). A condition is checked once now with the agent's own tools and the user hears the value (said
+  in `schedule_task`'s `condition` property, which the model reads as it fills one; nothing in
+  code can tell which tool checks a condition) ("12
   now; I'll tell you when it is 5 or less"); one that holds already is said, and scheduled only
   if the user wants to hear again. Nothing its tools can check ("when a competitor changes
   price") is not scheduled: it says so and offers what its tools can watch. A fired run is
-  offered none of the four tools: it does its task (it made schedules of its own when it was).
+  offered none of the four tools, nor is a sub-agent's run working for it: it does its task (it
+  made schedules of its own when it was).
 - **One question for a new schedule.** A schedule with anything open is confirmed in one
   question (`Runtime.ask`: Confirm, recommended, or Cancel, and a form the app renders), every
   open detail in it at once, never asked one after another:
@@ -653,14 +656,16 @@ with its tools bound takes them when it is built, with the harness's other tools
   - what its unattended runs do with a step nobody approved: skip it and say so (the default),
     or wait for the user.
 
-  Confirm takes every default; answered in words, the model reads it and decides. A schedule
+  Confirm takes every default; answered in words, the model is given them as the user's reply
+  to the question asked, and makes the schedule as it says, or applies the change it asks for
+  (`schedules.REPLIED`). A schedule
   said in full, with nothing new to allow, is made with no question. The very same again
   is "Already set", and the model is told to say so: the same thing — the schedule the model
   judged alike (the meaning, read by the model), or the very words of the task — at the same
   time and zone, once or not, with the same condition figures, report and end. Cancel all, a
   reference that fits several (`ids`) and a vague ask (`choices`) ask with buttons too, and
   each takes a reply in the user's own words, in any language: nothing is done, and the model
-  reads the words with the ids asked about. Cancel all is yes or no (an approve cancels them,
+  reads the words, in the same shape, with the ids asked about. Cancel all is yes or no (an approve cancels them,
   a reject keeps them); "Which one?" and a vague ask answered with a reject pick none.
 - **Read before one more is made.** While the user has schedules the turn did not make
   itself, `schedule_task` makes none until a `list_schedules` call of the turn has returned
@@ -671,9 +676,18 @@ with its tools bound takes them when it is built, with the harness's other tools
   for in one message are both made (`trellis_made_in`), and a turn resumed after a question
   reads as it did (its journal keeps the calls that ran). Code that calls `schedule_task`
   itself calls `list_schedules` first.
-- **What the user chose binds the turn.** "Keep them" to cancel all keeps each of them for the
-  rest of the turn: cancelling one by id is refused, saying why (`trellis_kept_in`); the user's
-  next message may. A vague ask offers only choices that can be made: at the user's limit, or
+- **More than one cancelled asks, however it is spelled.** A turn's first cancel of one
+  schedule the user named is made at once. Cancel all (`id` 'all'), or each one more after one
+  the turn cancelled — a model cancelling every schedule one id at a time — asks a yes or no
+  question naming it and how many the turn cancelled already. A yes covers only what it named:
+  the next one asks again, and the model is told to cancel several in one call the user
+  confirms once (`id` 'all' for every one). A no keeps every schedule left, and says so. What the turn cancelled is read from
+  its own record (the run's trajectory, which its journal keeps across the pause, and its calls
+  under way in one step), never from state outside the run. A run its schedule fired is offered
+  no schedule tool, so it never asks.
+- **What the user chose binds the turn.** "Keep them" to cancel all, or "Keep the rest", keeps
+  each of them for the rest of the turn: cancelling one by id is refused, saying why
+  (`trellis_kept_in`); the user's next message may. A vague ask offers only choices that can be made: at the user's limit, or
   with every choice more often than allowed, the reason is said and nothing is asked.
 - **Unattended runs never wait for nobody.** A run its schedule fired calls what the schedule
   allowed; a call nobody approved is skipped (`trellis_unapproved: skip`): the run goes on and

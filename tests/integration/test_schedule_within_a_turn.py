@@ -282,3 +282,114 @@ async def test_told_twice_in_a_turn_the_listing_is_offered_once() -> None:
         done = await agent.run("add one", user="ada", thread="t1")
         assert str(done.answer) == "\n".join([UNREAD.format(count=1, s="")] * 2)
         assert fitted == [("list_schedules",)]
+
+
+THIRD = {"task": "list suppliers", "when": "0 7 * * 1"}
+
+
+@pytest.mark.parametrize("second", ["update", NEITHER])
+async def test_cancelling_one_by_one_asks_about_each_after_the_first(second: str) -> None:
+    """A confirmation is decided by what the cancels do, not by how they are spelled, and covers
+    exactly what it names: a turn that cancels the user's schedules one id at a time makes its
+    first at once (one the user named) and asks about each after it, naming it and how many
+    went already (a model cancelled every schedule by id and no question was asked). Each
+    answer tells the model to cancel several in one call the user confirms once. A no keeps
+    every schedule left for the turn (``KEPT``), and says so."""
+    chat = Chat()
+    async with Harness(config=Settings()) as h:
+        agent = h.wrap(chat, id="desk")
+        a, b, c = await seeded(h, "desk", WATCH, OTHER, THIRD)
+        chat.calls.extend(("cancel_schedule", {"id": i}) for i in (c, b, a))
+        run = await agent.run("cancel them all", user="ada", thread="t1")
+        assert run.status is RunStatus.PAUSED and run.interrupt is not None, run.answer
+        question = run.interrupt.question
+        assert question.startswith("Cancel this schedule too? send the revenue summary"), question
+        assert question.endswith(". Already cancelled in this turn: 1."), question
+        assert set(local(h)._schedules) == {a, b}  # the first, at once
+        run = await agent.resume(
+            run.interrupt.interrupt_id, "answer", answer="update", reviewer="ada"
+        )
+        assert set(local(h)._schedules) == {a}  # the yes covered the one it named
+        assert run.status is RunStatus.PAUSED and run.interrupt is not None, run.answer
+        question = run.interrupt.question
+        assert question.startswith("Cancel this schedule too? check stock of SKU-1"), question
+        assert question.endswith(". Already cancelled in this turn: 2."), question
+        done = await agent.resume(
+            run.interrupt.interrupt_id, "answer", answer=second, reviewer="ada"
+        )
+        assert done.status is RunStatus.SUCCESS, done.error
+        assert chat.said[1] == f"Cancelled {b}: {OTHER['task']}. {schedules.SEVERAL}"
+        if second == NEITHER:
+            assert chat.said[2] == (
+                "Nothing cancelled: the user chose to keep it, and every schedule left is kept "
+                f"this turn. {schedules.SEVERAL}"
+            )
+            assert local(h)._schedules[a].metadata[KEPT] == run.run_id
+        else:
+            assert chat.said[2] == f"Cancelled {a}: {WATCH['task']}. {schedules.SEVERAL}"
+            assert not local(h)._schedules
+
+
+async def test_cancel_all_after_one_says_so_and_words_cancel_nothing() -> None:
+    """Cancel all, after one cancelled in the turn, is the same question saying so; answered in
+    the user's own words, nothing is cancelled and the model reads the reply."""
+    chat = Chat()
+    async with Harness(config=Settings()) as h:
+        agent = h.wrap(chat, id="desk")
+        a, b, c = await seeded(h, "desk", WATCH, OTHER, THIRD)
+        chat.calls.extend([("cancel_schedule", {"id": c}), ("cancel_schedule", {"id": "all"})])
+        run = await agent.run("cancel them all", user="ada", thread="t1")
+        assert run.interrupt is not None
+        assert run.interrupt.question == (
+            "Cancel all 2 of your schedules? Already cancelled in this turn: 1."
+        )
+        run = await agent.resume(
+            run.interrupt.interrupt_id, "answer", answer="only the stock one", reviewer="ada"
+        )
+        assert run.status is RunStatus.SUCCESS, run.error
+        assert "the user's reply to this question" in chat.said[1]
+        assert set(local(h)._schedules) == {a, b}
+
+
+async def test_two_cancels_made_at_once_ask_about_the_second() -> None:
+    """Cancels a framework makes at once in one step: the second is asked about, not made
+    beside the first before either is on the run's record."""
+
+    async def chat(input: str, agent: Runtime) -> str:
+        said = await asyncio.gather(
+            *(agent.tools.call("cancel_schedule", id=i) for i in ids), return_exceptions=True
+        )
+        return "; ".join(text_of(s) for s in said if not isinstance(s, BaseException))
+
+    async with Harness(config=Settings()) as h:
+        agent = h.wrap(chat, id="desk")
+        ids = await seeded(h, "desk", WATCH, OTHER)
+        run = await agent.run("cancel both", user="ada", thread="t1")
+        assert run.status is RunStatus.PAUSED and run.interrupt is not None, run.answer
+        assert run.interrupt.question.startswith("Cancel this schedule too?")
+        assert len(local(h)._schedules) == 1
+
+
+async def test_two_questions_in_one_step_are_asked_one_after_the_other() -> None:
+    """Three cancels made at once: the first is made, the other two each ask, one at a time
+    (the run pauses on one question; resumed, the other is asked), each naming its own."""
+
+    async def chat(input: str, agent: Runtime) -> str:
+        said = await asyncio.gather(
+            *(agent.tools.call("cancel_schedule", id=i) for i in ids), return_exceptions=True
+        )
+        return "; ".join(text_of(s) for s in said if not isinstance(s, BaseException))
+
+    async with Harness(config=Settings()) as h:
+        agent = h.wrap(chat, id="desk")
+        ids = await seeded(h, "desk", WATCH, OTHER, THIRD)
+        run = await agent.run("cancel all three", user="ada", thread="t1")
+        named = []
+        while run.status is RunStatus.PAUSED and run.interrupt is not None:
+            named.append(run.interrupt.question.split("? ")[1].split(",")[0])
+            run = await agent.resume(
+                run.interrupt.interrupt_id, "answer", answer="update", reviewer="ada"
+            )
+        assert run.status is RunStatus.SUCCESS, run.error
+        assert named == [OTHER["task"], THIRD["task"]]
+        assert not local(h)._schedules

@@ -42,6 +42,43 @@ to answer. It is now decided by the rule every other target is offered it by
 (`Runtime.may_ask`): at the call (`bridge._off`), a run that may not ask refuses it, the model
 told to act on a stated assumption or say what it left undecided (`bridge.UNASKED`), and a
 `create_agent` graph's model is not offered it ([docs/interrupts.md](docs/interrupts.md)).
+### Fixed: a sub-agent working for a fired run is offered no schedule tool
+
+A run its schedule fired is refused the schedule tools, but a sub-agent's run inside it was
+not (its own fired state is empty): it could make a schedule unattended, or pause the fired run
+on a cancel question nobody was there to answer. The refusal (`bridge.FIRED`) now goes by the
+root run's fired state, as the run's question deadline and the schedule's allowed writes do.
+
+### Changed: the rule to check a condition first is in `schedule_task`'s `condition`
+
+"Check it once now with your tools and tell the user the value" sat in `schedule_task`'s
+description, and models on four adapters scheduled a condition without checking it. It is now
+said once, in the `condition` property a model reads as it fills one (two tokens more); the
+description keeps the other condition rules. Code does not enforce it: which tool checks a
+condition only the model knows.
+
+### Fixed: cancelling the user's schedules one id at a time asks, as cancel all does
+
+Only `cancel_schedule(id="all")` asked the user; a single id was cancelled at once, so a model
+that cancelled every schedule id by id in one turn removed them all with no question (seen
+live). The question is now decided by what the turn's cancels do: its first cancel of one
+schedule is made at once, as before; cancel all, or each one more after one the turn
+cancelled, asks ("Cancel this schedule too? ... Already cancelled in this turn: 1."), through
+the same path as cancel all. A yes covers only what the question named, and the model is told
+to cancel several in one call the user confirms once (`id` 'all' for every one); a no keeps
+every schedule left for the turn (`trellis_kept_in`), and the tool says so. The turn's cancels are read from its own
+record (`Runtime.cancelling` and its trajectory), so a resumed turn asks the same question and
+calls made at once in one step are counted.
+
+### Fixed: a schedule question answered in words reaches the model as the user's reply
+
+A confirmation answered in the user's own words reached the model as a bare note ("Nothing
+scheduled yet: the user answered in their own words: ..."), without the question asked: models
+on three adapters read it as injected text and kept their own 09:00 over the 20:30 the user
+typed. Every schedule question (confirm, pick, cancel) now gives the words in one shape
+(`schedules.REPLIED`): the question asked, the user's reply as written, that it is their reply
+and not a note, and what it is for — make the schedule as it says or apply the change it asks
+for; act on it by the ids asked about. Code still reads nothing of the words.
 
 ### Fixed: a run offered the schedule tools is told where a schedule runs and where its reply goes
 

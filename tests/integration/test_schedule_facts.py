@@ -161,6 +161,22 @@ async def test_list_schedules_says_when_to_read_the_users_schedules(harness: Har
     _has(described["schedule_task"], "Read list_schedules first in this turn")
 
 
+def test_the_check_now_rule_is_where_a_model_fills_a_condition() -> None:
+    """Said only in ``schedule_task``'s description, the rule to check a condition first was
+    skipped live (list_schedules, then schedule_task, on four adapters): it is said once, in
+    the ``condition`` property a model reads as it fills one; the description keeps the other
+    condition rules."""
+    [made] = [t.spec for t in schedules.schedule_tools() if t.name == "schedule_task"]
+    assert made.input_schema is not None
+    condition = made.input_schema["properties"]["condition"]["description"]
+    assert condition == (
+        "Report only when this holds. Check it once now with your tools and tell the user the "
+        "value before scheduling."
+    )
+    assert "check it once now" not in made.description.lower()
+    _has(made.description, "holds already: say so", "If no tool of yours can check it")
+
+
 def test_each_schedule_tools_first_sentence_is_whole_in_a_fitted_window() -> None:
     """A window that compacts a tool's description keeps its first sentence, at most
     ``FIT_DESCRIPTION`` characters: each schedule tool's says what it is for whole."""

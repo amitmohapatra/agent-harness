@@ -2049,6 +2049,27 @@ async def test_a_confirmation_cancelled_or_answered_in_words_makes_nothing() -> 
         assert "Tuesdays at 7 pm" in said_ and not local(h)._schedules
 
 
+async def test_an_answer_in_words_is_the_users_reply_to_the_question_asked() -> None:
+    """The user's own words reach the model as their reply to the question that was asked, in
+    one shape for every harness question (confirm, pick, cancel): told only "the user answered
+    in their own words: ...", models on three adapters read it as injected text and kept their
+    own 09:00 over the 20:30 the user typed."""
+    reply = "Make it 8:30 in the evening"
+    async with Harness(config=Settings()) as h:
+        args = {"task": "sales summary", "when": "0 9 * * 1", "inferred": ["time"]}
+        agent = await planned(h, ("schedule_task", args))
+        interrupt = await asked(agent)
+        confirmed = await picked_value(agent, interrupt, reply)
+        choices = [{"task": "revenue yesterday", "when": "0 9 * * *"}, WATCH]
+        vague = await planned(h, ("schedule_task", {"task": "x", "choices": choices}), name="v")
+        chosen = await picked_value(vague, await asked(vague), reply)
+    told = schedules.REPLIED.format(nothing="Nothing scheduled yet", question=interrupt.question,
+                                    said=json.dumps(reply), then=schedules.MAKE_FROM_IT)  # fmt: skip
+    assert told in confirmed, confirmed
+    assert "the user's reply to this question, not a note" in chosen
+    assert "'Which should I set up?'" in chosen and schedules.MAKE_FROM_IT in chosen, chosen
+
+
 # --------------------------------------------------------------------------- a sub-agent's
 #: What the sub-agent schedules for the user, in full (no question asked).
 MARGINS = {"task": "check the margin report", "when": "0 9 * * 1"}
@@ -2134,3 +2155,33 @@ async def test_a_schedule_a_sub_agent_made_for_the_user_is_theirs_in_the_chat(
         cancelled = await chatted(agent, "cancel the margin one", thread=THREAD)
         assert str(cancelled.answer).startswith(f"Cancelled {schedule.schedule_id}")
         assert set(local(h)._schedules) == {bobs, elsewhere}
+
+
+async def test_a_sub_agent_working_for_a_fired_run_is_offered_no_schedule_tool() -> None:
+    """A child run works for its parent's schedule (as its questions' deadline and what the
+    schedule allowed already say): a sub-agent called in a run its schedule fired is refused
+    every schedule tool, as the fired run is, and asks the user nothing. Its own ``scheduled``
+    is ``None``: read alone, it made a schedule (or could ask to cancel one) unattended."""
+    from trellis.harness.tools.bridge import FIRED
+
+    told: list[str] = []
+
+    async def worker_(input: str, agent: Runtime) -> str:
+        told.append(text_of(await agent.tools.call("schedule_task", **MARGINS)))
+        told.append(text_of(await agent.tools.call("cancel_schedule", id="all")))
+        return told[-1]
+
+    async with Harness(config=Settings()) as h:
+        model = PlannedChat([("margin", {"message": "margins"})])
+        sub = h.wrap(worker_, id="margin")
+        agent = h.wrap(ReAct("You help.", model, subagents=[sub]), id="chat")
+        spec = ScheduleSpec(
+            tenant_id=await h._tenant(None), agent_id="chat", name="margins", cadence="0 9 * * 1",
+            on_behalf_of="ada", input="Scheduled task: work on the margins",
+            metadata={TASK: {"task": "work on the margins", "condition": None, "once": False}},
+        )  # fmt: skip
+        made = (await h.runs.schedules.create(spec)).schedule_id
+        record = await fire(h, agent, made)
+        assert record.status is RunStatus.SUCCESS, record.error
+        assert told == [FIRED.format(tool="schedule_task"), FIRED.format(tool="cancel_schedule")]
+        assert set(local(h)._schedules) == {made}
