@@ -5,6 +5,17 @@ tested with are in [docs/versioning.md](docs/versioning.md).
 
 ## 0.7.0 — any provider: one route strategy, an auth strategy, a model's profile (unreleased)
 
+### Fixed: one rule says which files the user is given, naming no tool
+
+Where the user's files go was said in a different wording to each adapter. One text now says
+it (`sandbox.GIVEN`, naming no tool) and every other starts from it: the shell the harness
+gives or turns on (`DELIVERED`: commands start in the working folder), `sandbox().tools()` and
+`ReAct(backend=sandbox())` (`DELIVERS`); Claude Code's and Kimi Code's line is as it was. The
+harness's own shell says it stops a command after 120 seconds, and `sandbox_read` that it
+reads at most 256 KiB. The command tool's description no longer names `query_result` before a
+run is offered it: a kept result's own note says how to use it. The docs no longer advise
+binding `sandbox().tools()` beside an SDK's own sandbox: the framework's own is used.
+
 ### Fixed: one path names one file for a Deep Agent's file tools and its commands
 
 On the shell the harness gives a Deep Agents graph (`ReAct`'s, and the `execute` it turns on in

@@ -12,7 +12,7 @@ sandbox behind every way:
 | `ReAct` | `ReAct(backend=sandbox())`: Deep Agents' `execute` runs a command there, and its file tools (`ls`, `read_file`, `write_file`, `edit_file`, `delete`, `glob`, `grep`) work on its files |
 | Deep Agents (your own graph) | `create_deep_agent(model, **sandbox().deep_agent())`: the same, as its `backend=` |
 | plain function, LangGraph | `sandbox().tools()`: three tools — run a shell command, read a file, write a file — `await agent.tools.use(sandbox().tools())` |
-| OpenAI Agents SDK, Claude Agent SDK | their own sandbox ([below](#native-sandboxes-theirs-or-ours)); `sandbox().tools()` only where every command must be the harness's (governed by the catalog, journaled) |
+| OpenAI Agents SDK, Claude Agent SDK | their own sandbox, used as it is ([below](#native-sandboxes-theirs-or-ours)): the harness adds no shell or file tool beside a framework's own (`sandbox.code_for`) |
 | Kimi Code | `kimi(sandbox=sandbox())`: Kimi's `Bash` and file writes go to the run's sandbox through ACP's terminal and file capabilities. Its reads are **not** isolated: Kimi's `Read` finds a file on the host first (and reads text that is not UTF-8 there), its `Glob`, `Grep` and `ReadMediaFile` read the host ([frameworks/kimi.md](frameworks/kimi.md#native-or-ours-sandbox-skills-hooks)) |
 
 Every call is a harness tool call, so it is governed, journaled, recorded, redacted and bounded
@@ -291,8 +291,8 @@ Kept results are bound at `/large_tool_results` (an empty mount point the layer 
 | `ReAct(backend=sandbox())`, `create_deep_agent(**sandbox().deep_agent())` | yes (`execute` and the file tools) |
 | a function or LangGraph agent with `sandbox().tools()`, any framework given those tools | yes |
 | Kimi Code, `kimi(sandbox=sandbox())` | its `Bash` and file writes: yes (its working folder is the sandbox's working directory); its own reads are not isolated (they look on the host) |
-| Claude Agent SDK's own `Bash` (its `SandboxSettings`) | no: the CLI's own sandbox on the machine it runs on; give it `sandbox().tools()` for commands the layer runs |
-| OpenAI Agents SDK's `SandboxAgent` and its clients | no: the SDK's own sandbox (Docker, Unix-local, hosted); give it a hosted or Docker client, or `sandbox().tools()` |
+| Claude Agent SDK's own `Bash` (its `SandboxSettings`) | no: the CLI's own sandbox on the machine it runs on |
+| OpenAI Agents SDK's `SandboxAgent` and its clients | no: the SDK's own sandbox (Docker, Unix-local, hosted); give it a hosted or Docker client |
 | Deep Agents with a backend of its own (`LocalShellBackend`) | no: the library's own shell on the host, run as it is (announced and recorded); `TRELLIS_HOST_EXECUTION=deny` switches it off; `sandbox()` isolates it |
 | LangChain's host `ShellToolMiddleware` | no: the library's own shell on the host, run as it is; `TRELLIS_HOST_EXECUTION=deny` switches it off; `DockerExecutionPolicy` isolates it |
 | Claude Code's and an unsandboxed Kimi's own shell on the host | no: they run as the service's user, as today (announced and recorded); `TRELLIS_HOST_EXECUTION=deny` switches them off; a sandbox (Claude's own, `kimi(sandbox=sandbox())`) isolates them |
@@ -618,9 +618,9 @@ ref travel in checkpoints and snapshots).
 ## Native sandboxes: theirs or ours
 
 Prefer the framework's own sandbox on the OpenAI Agents SDK, Deep Agents and the Claude Agent
-SDK: its tools are the ones the framework's model is built to use. `sandbox()` is for `ReAct`,
-plain-function and LangGraph agents, which have none, and wherever every command must be
-governed by the catalog and journaled (a replay does not run it again). A framework's own tools
+SDK: its tools are the ones the framework's model is built to use, and the harness adds no
+shell or file tool of its own beside them. `sandbox()` is for `ReAct`, plain-function and
+LangGraph agents, which have none, as their backend or tools. A framework's own tools
 do not pass the harness's bridge: no catalog, journal, timeout, record or lifecycle of the
 harness's, except where the framework asks permission or gives a seam for its tools (below:
 an OpenAI `SandboxAgent`'s capability tools are governed there).
@@ -649,8 +649,8 @@ children their capabilities. The harness's CI, until a user namespace can be mad
 bwrap's, loads that profile, then sets the sysctl, then unloads `bwrap-userns-restrict`, and
 fails before the tests run when none was enough (`.github/actions/setup/action.yml`).
 
-The two can coexist (a framework's sandbox for its own tools, `sandbox()` for the harness's),
-but they are two sandboxes that do not share files; prefer one.
+Use one: a framework's own sandbox for its own tools. Tools of `sandbox()` bound beside them
+by hand would work in a second sandbox that shares no file with the first.
 
 The frameworks' own shells on this machine — Claude Code's and Kimi Code's, Deep Agents'
 `LocalShellBackend`, the `UnixLocalSandboxClient`, LangChain's `ShellToolMiddleware` on the

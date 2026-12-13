@@ -374,6 +374,37 @@ async def test_the_working_folders_paths_need_the_runs_code(
     assert boxes.made() and not any("Error" in r for r in results(model))
 
 
+@pytest.mark.parametrize(
+    "kind", ["graph", "react", "deep agent", "graph with sandbox()", "react on sandbox()"]
+)
+async def test_a_harness_tool_is_named_only_where_offered_and_the_rule_said_once(
+    harness: Harness, boxes: FakeSandboxes, kind: str
+) -> None:
+    """What a run is told names a harness sandbox tool only where it is offered (a framework's
+    own shell or file tools are described in their own words), names ``query_result`` only
+    once it is offered, and says the one rule of the user's files (``sandbox.GIVEN``) once."""
+    from deepagents import create_deep_agent
+
+    model = ScriptedChatModel(turns=["hi"])
+    if kind == "graph":
+        target: Any = graph(model)
+    elif kind == "react":
+        target = ReAct("s", model)
+    elif kind == "deep agent":
+        target = create_deep_agent(model=model, tools=[])
+    elif kind == "graph with sandbox()":
+        target = graph(model)
+        setattr(target, TOOLS_ATTRIBUTE, [sandbox(FakeSandboxes()).tools()])
+    else:
+        target = ReAct("s", model, backend=sandbox(FakeSandboxes()))
+    done = await harness.wrap(target, id=f"told-{kind}".replace(" ", "-")).run("go", user="ada")
+    assert done.status is RunStatus.SUCCESS, done.error
+    told = offered(model)
+    for name in (EXEC, "sandbox_read", "sandbox_write", "query_result"):
+        assert name in told or not any(name in d for d in told.values()), (name, kind)
+    assert sum(d.count(sandbox_module.GIVEN) for d in told.values()) == 1, told
+
+
 async def test_a_deep_agent_of_your_own_is_told_where_the_users_files_go(
     harness: Harness, folders: LocalFolders
 ) -> None:
