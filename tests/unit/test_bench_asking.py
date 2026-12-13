@@ -89,6 +89,15 @@ def test_a_which_one_question_offers_few_options_none_invented() -> None:
     assert check(asked(question("Which?", "Suede Loafer", "Navy", "None of these"))) == [
         "options ['Suede Loafer'] name none of the candidates"
     ]
+    # a candidate's id with a word of its own (its category): the candidate (saved row)
+    described = question("Which one?", "SKU-00602 Black Slim Jeans Black (denim)",
+                         "SKU-00502 Raw Slim Jeans Black (denim)",
+                         "SKU-00552 Stonewash Slim Jeans Black (denim)")  # fmt: skip
+    assert check(asked(described)) == []
+    wrong = question("Which one?", "SKU-00602 (denim)", "SKU-00012 Black (denim)")
+    assert check(asked(wrong)) == [
+        "options ['SKU-00012 Black (denim)'] name none of the candidates"
+    ]
     fourteen = question("Which?", *(s.sku for s in r.world().find("black slim jeans")))
     assert check(asked(fourteen)) == ["14 options, more than 4"]
     assert check(asked(real, ran=[("create_alert", {})], before=1)) == ["wrote create_alert"]

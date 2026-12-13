@@ -520,15 +520,18 @@ def _options(
 
 
 def _names(option: str, candidates: Sequence[str]) -> bool:
-    """Whether ``option`` names nothing but candidates: every product id it says is a
-    candidate's, and every word of the catalogue's names it says is a word of theirs (an
-    option with neither — "none of these" — invents nothing)."""
+    """Whether ``option`` names nothing but candidates: an option that says product ids names
+    those (each must be a candidate's, whatever words describe it); else every word of the
+    catalogue's names it says is a word of theirs (an option with neither — "none of these" —
+    invents nothing)."""
     from benchmark.cost import retail as r
 
     known = {c.lower() for c in candidates}
+    ids = re.findall(r"sku-\d+", option.lower())
+    if ids:
+        return all(i in known for i in ids)
     catalogue = {w.lower() for sku in r.world().skus.values() for w in sku.name.split()}
-    words = set(re.findall(r"sku-\d+|[a-z]+", option.lower()))
-    return all(w in known for w in words if w.startswith("sku-") or w in catalogue)
+    return all(w in known for w in re.findall(r"[a-z]+", option.lower()) if w in catalogue)
 
 
 def both(*checks: Check) -> Check:
