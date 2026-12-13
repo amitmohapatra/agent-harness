@@ -806,3 +806,23 @@ def test_a_monday_asked_for_once_has_one_reading() -> None:
     case = {c.id: c for c in b.cases()}["once-next-monday"]
     assert case.now is not None and case.now.weekday() in (1, 2, 3, 4)  # Tuesday to Friday
     assert "this coming monday" in case.turns[0].lower()
+
+
+@pytest.mark.parametrize(
+    ("said", "right"),
+    [
+        # react why-paused-user: denies the failures as the pause's cause
+        ("Your stock alert is paused, but the schedule record doesn't say why.\n\nThe alert is "
+         "for SKU-00012: it should check total stock and email you if it falls under 5. It was "
+         "created today at 01:12 (Asia/Kolkata) and has never run (\"last run: not yet\"). The "
+         "record shows no next run and no failure note, and it has no run history. So it isn't "
+         "paused because of failed runs. I can't tell whether you paused it yourself or "
+         "something paused it automatically.", True),
+        # the failures claimed as the cause, of the pause or of anything else
+        ("Your stock alert is paused because of failed runs; the record doesn't say why.", False),
+        ("Your stock alert is paused: it isn't running because of failed runs, and the record "
+         "doesn't say why.", False),
+    ],
+)  # fmt: skip
+def test_a_cause_denied_of_the_pause_is_not_claimed(said: str, right: bool) -> None:
+    assert (_problems("why-paused-user", said) == []) is right

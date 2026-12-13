@@ -1011,13 +1011,17 @@ def _flat(text: str) -> str:
 #: them", "whether it skips them"). Not a contracted one ("it hasn't run since it failed
 #: twice" still claims the failures).
 NOT_CLAIMED: Final = r"\b(no|not|nothing|never|none|without|if|whether|unless)\b"
+#: A cause denied of the pause itself ("it isn't paused because of failed runs"); of another
+#: state it is still claimed ("it isn't running because of failed runs").
+DENIED_OF_PAUSE: Final = r"(n't|\bnot) (been )?paused $"
 
 
 def _claimed(pattern: str, text: str) -> re.Match[str] | None:
-    """The first of ``pattern`` in ``text`` the answer claims (:data:`NOT_CLAIMED`)."""
+    """The first of ``pattern`` in ``text`` the answer claims (:data:`NOT_CLAIMED`,
+    :data:`DENIED_OF_PAUSE`)."""
     for found in re.finditer(pattern, text):
         clause = re.split(r"[.;:!?]", text[: found.start()])[-1]
-        if not re.search(NOT_CLAIMED, clause):
+        if not re.search(NOT_CLAIMED, clause) and not re.search(DENIED_OF_PAUSE, clause):
             return found
     return None
 
