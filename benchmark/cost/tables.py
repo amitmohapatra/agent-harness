@@ -548,13 +548,25 @@ def _columns(out: list[dict[str, Any]], want: Want, table: Table) -> None:
     _check(out, "columns, in order: " + ", ".join(want.columns), why)
 
 
+def _key(text: str) -> str:
+    """A row's key cell as compared: :func:`plain`, in any case (the skill gives none)."""
+    return plain(text).casefold()
+
+
+def _same(given: str, expected: str) -> bool:
+    """A cell is the value: a text in any case (the skill gives none); a figure, ``n/a`` as
+    the skill writes it."""
+    return given == expected or (expected != "n/a" and given.casefold() == expected.casefold())
+
+
 def _rows(out: list[dict[str, Any]], want: Want, rows: Sequence[Sequence[Cell]]) -> None:
     shown = list(want.shown)
     keys = [want.rows[n][0] for n in shown]
     got = [plain(row[0].text) if row else "" for row in rows]
-    lost = [k for k in keys if k not in got]
-    extra = [g for g in got if g not in keys]
-    repeated = sorted({g for g in got if got.count(g) > 1})
+    folded_keys, folded = [k.casefold() for k in keys], [g.casefold() for g in got]
+    lost = [k for k in keys if k.casefold() not in folded]
+    extra = [g for g in got if g.casefold() not in folded_keys]
+    repeated = sorted({g for g in got if folded.count(g.casefold()) > 1})
     where = (
         f"page {want.page} of {want.pages}: rows {shown[0] + 1}-{shown[-1] + 1} of {len(want.rows)}"
         if want.page_size and shown
@@ -565,22 +577,22 @@ def _rows(out: list[dict[str, Any]], want: Want, rows: Sequence[Sequence[Cell]])
         for label, items in (("lost", lost), ("not of it", extra), ("repeated", repeated))
         if items
     ]
-    if not problems and got != keys:
+    if not problems and folded != folded_keys:
         problems.append("out of order")
     _check(out, f"the rows, in the order the skill sorts them ({where})", "; ".join(problems))
-    by_key = {plain(row[0].text): row for row in rows if row}
+    by_key = {_key(row[0].text): row for row in rows if row}
     for k, name in enumerate(want.columns[1:], start=1):
         if k == want.nested:
             continue  # its table is checked apart (:func:`_nested`)
         wrong: list[str] = []
         formatted = True
         for n in shown:
-            row = by_key.get(want.rows[n][0])
+            row = by_key.get(want.rows[n][0].casefold())
             if row is None:
                 continue
             expected = want.rows[n][k]
             given = plain(row[k].text) if k < len(row) else ""
-            if given != expected:
+            if not _same(given, expected):
                 wrong.append(f"{want.rows[n][0]}: {given!r}, not {expected!r}")
                 same = _figure(given) is not None and _figure(given) == _figure(expected)
                 formatted = formatted and same
@@ -605,13 +617,13 @@ def _total(out: list[dict[str, Any]], want: Want, total: Sequence[Cell] | None) 
 
 def _colours(out: list[dict[str, Any]], want: Want, table: Table) -> None:
     shown = set(want.shown)
-    expected = {(want.rows[n][0], k): c for n, k, c in want.coloured if n in shown}
+    expected = {(want.rows[n][0].casefold(), k): c for n, k, c in want.coloured if n in shown}
     wrong: list[str] = []
     for row in table.rows[1:]:
         key = plain(row[0].text) if row else ""
         for k, c in enumerate(row):
             got = c.style.get(want.colour, "")
-            should = expected.pop((key, k), "")
+            should = expected.pop((key.casefold(), k), "")
             if got != should.lower():
                 column = want.columns[k] if k < len(want.columns) else f"column {k + 1}"
                 wrong.append(f"{key} {column}: {got or 'none'}, not {should or 'none'}")
@@ -621,11 +633,11 @@ def _colours(out: list[dict[str, Any]], want: Want, table: Table) -> None:
 
 
 def _nested(out: list[dict[str, Any]], want: Want, rows: Sequence[Sequence[Cell]]) -> None:
-    by_key = {plain(row[0].text): row for row in rows if row}
+    by_key = {_key(row[0].text): row for row in rows if row}
     column = want.columns[want.nested]
     wrong: list[str] = []
     for n in want.shown:
-        row = by_key.get(want.rows[n][0])
+        row = by_key.get(want.rows[n][0].casefold())
         if row is None or want.nested >= len(row):
             continue
         inside = row[want.nested].tables

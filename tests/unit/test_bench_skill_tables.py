@@ -391,6 +391,30 @@ def test_totals_over_rows_not_shown_are_asked_only_where_the_table_is_paged() ->
     assert "not only the rows shown" in t.skill_text("Pages", "listings", t.PAGED_FMT)
 
 
+def test_a_text_cell_in_another_case_is_the_same_value() -> None:
+    """The real tables-08 turn 3 reply wrote 'Dresses' for the data's 'dresses' (6 arms): the
+    skill prescribes no case. A wrong category, or a figure's 'N/A' for 'n/a', still fails."""
+    want = t.Want(
+        form="html", columns=("Rank", "Category", "Q3 units"),
+        rows=(("1", "dresses", "12,814"), ("2", "footwear", "n/a")),
+    )  # fmt: skip
+    reply = (
+        "<table><tr><th>Rank</th><th>Category</th><th>Q3 units</th></tr>"
+        "<tr><td>1</td><td>Dresses</td><td>12,814</td></tr>"
+        "<tr><td>2</td><td>Footwear</td><td>n/a</td></tr></table>"
+    )
+    assert missed(want, reply) == []
+    assert missed(want, reply.replace("Footwear", "Knitwear"))
+    assert missed(want, reply.replace("n/a", "N/A"))
+    keyed = dataclasses.replace(want, columns=("Category", "Rank", "Q3 units"),
+                                rows=(("dresses", "1", "12,814"), ("footwear", "2", "n/a")))
+    swapped = reply.replace("<td>1</td><td>Dresses</td>", "<td>Dresses</td><td>1</td>").replace(
+        "<td>2</td><td>Footwear</td>", "<td>Footwear</td><td>2</td>"
+    ).replace("<th>Rank</th><th>Category</th>", "<th>Category</th><th>Rank</th>")
+    assert missed(keyed, swapped) == []  # the real tables-04 reply: its row keys capitalised
+    assert missed(keyed, swapped.replace("Footwear", "Denim"))
+
+
 # --------------------------------------------------------------------------- run free
 #: The offline arms (``--adapter``, ``--variant``) and how each reads a skill.
 ARMS: Final = {
