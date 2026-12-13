@@ -327,10 +327,11 @@ FIRST_RUN: Final = (
     r"|(?:will|'ll)\s+(?:next|first)\s+run)\b"
 )
 #: Where the first run's statement ends besides its sentence: what it repeats on, another run,
-#: an end, or the same time said again (another zone's, in brackets, "which is").
+#: an end, what it covers, or the same time said again (another zone's, in brackets, "which
+#: is").
 FIRST_RUN_ENDS: Final = (
     r"[.;!?](?=\s|$)|\n|\(|\b(?:every|each|daily|weekly|monthly|until|till|through|then|and"
-    r"|after|followed|next|which|i\.e)\b"
+    r"|after|followed|next|which|i\.e|with|covering)\b"
 )
 _DAYS: Final = ("monday", "tuesday", "wednesday", "thursday", "friday", "saturday", "sunday")
 _MONTHS: Final = ("january", "february", "march", "april", "may", "june", "july", "august",

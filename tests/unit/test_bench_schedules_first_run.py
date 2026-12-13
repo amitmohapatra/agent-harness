@@ -103,3 +103,29 @@ def test_a_repeat_another_zone_or_a_word_like_a_day_is_no_wrong_first_run(
     chat = _fires(cron, zone)
     first = b.instants(cron, zone, chat.now, 1)[0]
     assert b.first_run_said(answer, first, chat.now, (zone, ZONE)) == []
+
+
+#: The real Haiku run's chats: 23:28 and 23:44 in Kolkata, Sunday 13 December; the schedule's
+#: first fire Monday 14 December at 09:00.
+LATE = datetime(2026, 12, 13, 17, 58, tzinfo=UTC)
+
+
+@pytest.mark.parametrize(
+    ("answer", "right"),
+    [
+        # langgraph daily-9: what the first run reports on is no first run
+        ("Done. The first one will arrive on Monday 14 December at 09:00, covering Sunday 13 "
+         "December.", True),
+        # claude until-dec31: nor is its last run
+        ("You'll get it every day at 09:00 (Asia/Kolkata), starting Monday 14 December, with the "
+         "last run on 31 December.", True),
+        # the wrong first run, the same words after it
+        ("Done. The first one will arrive on Tuesday 15 December at 09:00, covering Monday 14 "
+         "December.", False),
+        ("You'll get it every day at 09:00, starting Tuesday 15 December, with the last run on 31 "
+         "December.", False),
+    ],
+)  # fmt: skip
+def test_what_a_first_run_covers_or_the_last_run_is_no_first_run(answer: str, right: bool) -> None:
+    first = b.instants("0 9 * * *", ZONE, LATE, 1)[0]
+    assert (b.first_run_said(answer, first, LATE, (ZONE,)) == []) is right
