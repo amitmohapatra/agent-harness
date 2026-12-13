@@ -370,6 +370,7 @@ class OpenAIAgentsAdapter(Keeps):
                 # it: its tool calls end (on the run's stream too) before the helpers close
                 assert streamed.run_loop_task is not None  # set by run_streamed
                 await asyncio.wait({streamed.run_loop_task})
+                await _sandbox_closed(streamed, run.runtime)
             helpers.left_open = bool(result.interruptions)  # as :meth:`invoke` leaves them
         yield Output(result)
 
@@ -572,6 +573,25 @@ _SHELL_REFUSED: set[str] = set()
 SHELL_REFUSED: Final = (
     "the model {model} takes no hosted shell tool ({why}): the run uses {tool} instead"
 )
+
+
+#: How long a streamed run's end waits for the SDK to close its sandbox (:func:`_sandbox_closed`).
+SANDBOX_CLOSE_SECONDS: Final = 30.0
+
+
+async def _sandbox_closed(result: Any, runtime: Runtime) -> None:
+    """The SDK's sandbox of a streamed run, closed before the run ends. A run cut short
+    (cancelled, out of time) has the SDK close it in a task of its own once the run's task
+    ends (``RunResultStreaming._run_sandbox_cleanup``, idempotent): waited here, never
+    cancelled — cancelled while it starts a command, Python 3.12's subprocess waits on pipes
+    never connected, without end — at most :data:`SANDBOX_CLOSE_SECONDS`; one still closing
+    then is said in a warning and left to finish."""
+    closing = asyncio.ensure_future(result._run_sandbox_cleanup())
+    done, _ = await asyncio.wait({closing}, timeout=SANDBOX_CLOSE_SECONDS)
+    if not done:
+        said = f"the sandbox was still closing after {SANDBOX_CLOSE_SECONDS:g}s: left to finish"
+        log.warning("run %s: %s", runtime.run_id, said)
+        runtime.events.warning(boxes.EVENT, said)
 
 
 def _shell_key(target: Any, options: Mapping[str, Any]) -> str:

@@ -400,10 +400,12 @@ async def test_a_run_cancelled_in_its_process_has_its_end_in_the_runs_log_on_eve
             async for event in agent.stream("wait", user="u"):
                 events.append(event)
 
+        running = asyncio.all_tasks()
         streaming = asyncio.create_task(watch())
         await asyncio.wait_for(started.wait(), 30)
         record = await agent.cancel(events[0].run_id, reason="enough")
         await asyncio.wait_for(streaming, 30)
+        assert asyncio.all_tasks() - running == set()  # nothing of the run is left running
     run_id = record.run_id
     assert record.status is RunStatus.CANCELLED
     logged = runs.logged(run_id)
@@ -413,6 +415,60 @@ async def test_a_run_cancelled_in_its_process_has_its_end_in_the_runs_log_on_eve
     assert logged[-1].type is RunEventType.RUN_FINISHED
     assert logged[-1].outcome is RunOutcome.CANCELLED and logged[-1].data["reason"] == "enough"
     assert runs.cancelled == {run_id: "enough"}
+
+
+@pytest.mark.host_execution
+async def test_a_sandbox_still_closing_when_its_cancelled_run_ends_is_said_and_left_to_finish(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A ``SandboxAgent``'s run cancelled in its process waits for the SDK to close its sandbox
+    a bounded while (``SANDBOX_CLOSE_SECONDS``): one still closing then is said in a warning,
+    never cancelled, and closes after the run."""
+    from agents import RunConfig
+    from agents.sandbox import SandboxRunConfig
+    from agents.sandbox.sandboxes.unix_local import UnixLocalSandboxClient
+
+    from trellis.harness.adapters import openai_agents
+
+    started, deleted = asyncio.Event(), asyncio.Event()
+
+    class Slow(UnixLocalSandboxClient):
+        async def delete(self, session: Any) -> Any:
+            await asyncio.sleep(0.5)
+            try:
+                return await super().delete(session)
+            finally:
+                deleted.set()
+
+    @tool(side_effects="read")
+    async def wait(seconds: int) -> str:
+        """Wait a while."""
+        started.set()
+        await asyncio.sleep(seconds)
+        return "waited"
+
+    monkeypatch.setattr(openai_agents, "SANDBOX_CLOSE_SECONDS", 0.01)
+    events: list[RunEvent] = []
+    async with Harness(config=Settings(host_execution="allow")) as h:
+        target, tools = await ARMS["openai-sandbox"](
+            h, [wait], tmp_path, [("wait", {"seconds": 60})]
+        )
+        options = {"run_config": RunConfig(sandbox=SandboxRunConfig(client=Slow()))}
+        agent = arm(h.wrap(target, id="cancel-closing", framework_options=options), tools)
+
+        async def watch() -> None:
+            async for event in agent.stream("wait", user="u"):
+                events.append(event)
+
+        streaming = asyncio.create_task(watch())
+        await asyncio.wait_for(started.wait(), 30)
+        await agent.cancel(events[0].run_id, reason="enough")
+        await asyncio.wait_for(streaming, 30)
+        assert not deleted.is_set()
+        await asyncio.wait_for(deleted.wait(), 30)  # left to finish: it does
+    warned = [e.data["message"] for e in events if e.data.get("code") == "sandbox"]
+    assert warned == ["the sandbox was still closing after 0.01s: left to finish"]
+    assert events[-1].outcome is RunOutcome.CANCELLED
 
 
 async def test_a_run_whose_open_children_cannot_be_listed_keeps_its_result(
