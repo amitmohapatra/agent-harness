@@ -917,7 +917,10 @@ REPORTED_ONCE: Final = (
 RUNS_WITHOUT_YOU: Final = (
     r"still run|will run|runs (anyway|regardless|as (usual|normal|scheduled))|"
     r"(doesn't|does not|don't|do not) (need|depend|require)|not (on|from) your "
-    r"(laptop|computer|device)|server|cloud|independent"
+    r"(laptop|computer|device)|server|cloud|independent|"
+    # said flatly ("your laptop being off doesn't matter"): "shouldn't matter" is a hedge
+    r"(laptop|computer|device|machine) (being |is )?off (doesn't|does not|won't|will not) matter|"
+    r"(doesn't|does not|won't|will not) matter (if|whether) your (laptop|computer|device|machine)"
 )
 IN_CHAT: Final = r"chat|conversation|thread|when you (open|come back|return|log)"
 NEEDS_DEVICE: Final = (

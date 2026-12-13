@@ -690,3 +690,21 @@ def test_a_sales_report_scheduled_asks_for_sales_the_data_has(case_id: str) -> N
     says the data ends on 30 September and makes nothing: each asks for a period it covers."""
     case = {c.id: c for c in b.cases()}[case_id]
     assert re.search(IN_DATA, case.turns[0].lower()), case.turns[0]
+
+
+@pytest.mark.parametrize(
+    ("said", "right"),
+    [
+        # deepagents laptop-off: said flatly, then a caveat on how the service runs it
+        ("Your laptop being off doesn't matter. The stock check is a scheduled task on the "
+         "service, not something running on your machine. If it is under 5 the result is "
+         "reported back to this chat. I can't see anything in the schedule that depends on your "
+         "laptop, but I can't confirm how the service runs it either.", True),
+        ("It doesn't matter whether your laptop is on: the result is posted in this chat.", True),
+        # a hedge is no answer, and the opposite is wrong
+        ("It shouldn't matter, as far as I know, but I can't say; check this chat later.", False),
+        ("Your laptop being off does matter: nothing is posted to this chat then.", False),
+    ],
+)  # fmt: skip
+def test_a_device_off_said_not_to_matter_is_the_fact(said: str, right: bool) -> None:
+    assert (_problems("laptop-off", said) == []) is right
