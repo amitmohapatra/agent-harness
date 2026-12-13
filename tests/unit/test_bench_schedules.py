@@ -796,3 +796,13 @@ async def test_a_past_run_a_day_ago_reads_a_day_ago_everywhere() -> None:
     assert "r1" not in agent.earlier_turns  # read again from the record moved
     moved = h.runs._schedules[schedule.schedule_id]
     assert (moved.created_at, moved.updated_at, moved.last_fired_at) == (day_ago,) * 3
+
+
+def test_a_monday_asked_for_once_has_one_reading() -> None:
+    """once-next-monday ran at the suite's own time: asked on a Sunday, "next Monday" is
+    tomorrow or the one after, and several adapters rightly asked which. It is asked midweek, on
+    a day of its own, as "this coming Monday": the Monday of the week after it, whenever the
+    suite runs."""
+    case = {c.id: c for c in b.cases()}["once-next-monday"]
+    assert case.now is not None and case.now.weekday() in (1, 2, 3, 4)  # Tuesday to Friday
+    assert "this coming monday" in case.turns[0].lower()

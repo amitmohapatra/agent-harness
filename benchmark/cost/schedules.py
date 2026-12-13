@@ -1499,9 +1499,12 @@ def cases() -> list[Case]:
              scheduled("0 23 * * 0")),
         Case("once-tomorrow", S, (f"Tomorrow at 9am only, remind me to check {SKU}'s stock.",),
              scheduled(once=True, at=_tomorrow_at(9))),
+        # asked midweek: on a Sunday or a Monday "next Monday" has two readings
         Case("once-next-monday", S,
-             ("Next Monday at 10am, just once, send me the sales summary for September 2026.",),
-             scheduled(once=True, at=_next_weekday_at(0, 10))),
+             ("This coming Monday at 10am, just once, send me the sales summary for September "
+              "2026.",),
+             scheduled(once=True, at=_next_weekday_at(0, 10)),
+             now=datetime(2026, 12, 9, 10, tzinfo=ZoneInfo(kolkata))),
         Case("default-time", S, (f"Send me the stock of {SKU} every day.", "@0|Yes, that's fine."),
              asked_time_then(scheduled("0 9 * * *"))),
         Case("relative-2h", S, ("In 2 hours, remind me to call supplier SUP-03.",),
