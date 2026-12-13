@@ -292,9 +292,10 @@ async def test_cancelling_one_by_one_asks_about_each_after_the_first(second: str
     """A confirmation is decided by what the cancels do, not by how they are spelled, and covers
     exactly what it names: a turn that cancels the user's schedules one id at a time makes its
     first at once (one the user named) and asks about each after it, naming it and how many
-    went already (a model cancelled every schedule by id and no question was asked). Each
-    answer tells the model to cancel several in one call the user confirms once. A no keeps
-    every schedule left for the turn (``KEPT``), and says so."""
+    went already (a model cancelled every schedule by id and no question was asked). A yes
+    tells the model it covered that one alone, and that every one left goes with one question
+    (id 'all'); a no keeps every schedule left for the turn (``KEPT``), and says so — nothing
+    of cancelling more."""
     chat = Chat()
     async with Harness(config=Settings()) as h:
         agent = h.wrap(chat, id="desk")
@@ -322,7 +323,7 @@ async def test_cancelling_one_by_one_asks_about_each_after_the_first(second: str
         if second == NEITHER:
             assert chat.said[2] == (
                 "Nothing cancelled: the user chose to keep it, and every schedule left is kept "
-                f"this turn. {schedules.SEVERAL}"
+                "this turn."
             )
             assert local(h)._schedules[a].metadata[KEPT] == run.run_id
         else:
@@ -469,3 +470,24 @@ async def test_a_journal_that_kept_no_record_counts_every_cancel_call_on_its_tra
         assert run.status is RunStatus.PAUSED and run.interrupt is not None, run.answer
         assert run.interrupt.question.endswith(". Already cancelled in this turn: 1.")
         assert set(local(h)._schedules) == {ids[1]}
+
+
+async def test_one_more_cancel_answered_in_words_tells_nothing_of_cancelling_more() -> None:
+    """What the model is told of cancelling more (``SEVERAL``) is said after a yes alone: an
+    answer in the user's own words cancels nothing and is the reply the model reads, with no
+    advice to cancel the rest. What it says is true: id 'all' is the one call for every one."""
+    assert "id 'all'" in schedules.SEVERAL
+    chat = Chat()
+    async with Harness(config=Settings()) as h:
+        agent = h.wrap(chat, id="desk")
+        a, b = await seeded(h, "desk", WATCH, OTHER)
+        chat.calls.extend(("cancel_schedule", {"id": i}) for i in (b, a))
+        run = await agent.run("cancel both", user="ada", thread="t1")
+        assert run.status is RunStatus.PAUSED and run.interrupt is not None, run.answer
+        done = await agent.resume(
+            run.interrupt.interrupt_id, "answer", answer="wait, which ones?", reviewer="ada"
+        )
+        assert done.status is RunStatus.SUCCESS, done.error
+        assert "the user's reply to this question" in chat.said[1], chat.said
+        assert schedules.SEVERAL not in chat.said[1]
+        assert set(local(h)._schedules) == {a}

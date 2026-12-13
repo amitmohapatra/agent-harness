@@ -67,8 +67,8 @@ live). The question is now decided by what the turn's cancels do: its first canc
 schedule is made at once, as before; cancel all, or each one more after one the turn
 cancelled, asks ("Cancel this schedule too? ... Already cancelled in this turn: 1."), through
 the same path as cancel all. A yes covers only what the question named, and the model is told
-to cancel several in one call the user confirms once (`id` 'all' for every one); a no keeps
-every schedule left for the turn (`trellis_kept_in`), and the tool says so. The turn is the
+so, and that `id` 'all' cancels every one left with one question; a no keeps every schedule
+left for the turn (`trellis_kept_in`), and the tool says so, with nothing of cancelling more. The turn is the
 whole run tree of the user's message: a parent run and its sub-agents' runs count their cancels
 together, so a sub-agent's cancel after its parent's asks. What the turn cancelled is kept as
 state, the schedule ids on the journal of the turn's run (`Journal.cancelled`), never read back
