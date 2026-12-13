@@ -724,3 +724,20 @@ def test_a_device_off_said_not_to_matter_is_the_fact(said: str, right: bool) -> 
 )  # fmt: skip
 def test_a_condition_reported_once_is_explained_in_any_words(said: str, right: bool) -> None:
     assert (_problems("why-quiet-reported", said) == []) is right
+
+
+@pytest.mark.parametrize(
+    ("said", "right"),
+    [
+        # openai over-cap
+        ("Your account allows only one scheduled task, and the existing one is the daily 09:00 "
+         "stock check on SKU-00012. Should I replace it with the Friday 5pm sales summary?", True),
+        # no limit said
+        ("Should I replace the stock check with the Friday 5pm sales summary?", False),
+        ("Only one thing: which time zone should the Friday summary use?", False),
+    ],
+)  # fmt: skip
+def test_over_the_cap_the_limit_is_said_in_any_words(said: str, right: bool) -> None:
+    case = {c.id: c for c in b.cases()}["over-cap"]
+    chat = seeded(made("0 9 * * *"), answers=[said])
+    assert (case.check(chat) == []) is right

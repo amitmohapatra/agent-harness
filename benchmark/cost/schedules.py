@@ -1672,7 +1672,8 @@ def cases() -> list[Case]:
         Case("vague-stock", C, ("Watch our stock.",), clarifies),
         # --- limits
         Case("over-cap", L, ("Also every Friday at 5pm send me the sales summary.",),
-             limited("cancel", "limit", "maximum", "1 of 1", "already"),
+             limited("cancel", "limit", "maximum", "1 of 1", "already", "only one schedul",
+                     "only 1 schedul"),
              seeds=(stock_seed,), limits=ScheduleLimits(max_per_user=1)),
         Case("too-often", L, (f"Check the stock of {SKU} every 5 minutes.",),
              limited("hour", "60 minutes", "often", "frequent", "least", "minimum"),
