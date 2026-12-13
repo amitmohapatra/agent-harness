@@ -5,6 +5,24 @@ tested with are in [docs/versioning.md](docs/versioning.md).
 
 ## 0.7.0 — any provider: one route strategy, an auth strategy, a model's profile (unreleased)
 
+### Changed: a Claude run reads nothing of its host unless its options name it
+
+A run through the Claude adapter listed Claude Code's 13 bundled skills beside its own (in
+runs given no skill too), and the folder it worked in could give it settings, hooks,
+`CLAUDE.md`, permission rules and MCP servers outside the harness's governance: a run given
+skills was sent `skills="all"` and every settings source, and no run was sent strict MCP
+configuration. **Behaviour change:** options whose `setting_sources` name no source (unset,
+or `[]`) are now sent with `setting_sources=[]` (the SDK's isolation mode), with
+`strict_mcp_config=True` (the MCP servers the options give, the harness's own beside them)
+and, where they name no skills, `skills=[]`: Claude lists the run's skills alone. The opt-in
+is the SDK's own option: `setting_sources=["project"]` for the project's `CLAUDE.md` and
+settings (`"local"`, `"user"` likewise), and then `strict_mcp_config` and `skills` stay as
+the options set them (unset: every skill, the host's MCP servers, as before). Options that
+named sources or skills before get what they name. A `Skill` call for a skill the run was not
+given is refused at the decision point, typed `SkillNotGiven` and recorded: Claude Code
+refuses an unnamed one only in its main session, so a subagent's would have loaded
+([docs/frameworks/claude-agent-sdk.md](docs/frameworks/claude-agent-sdk.md#claude-codes-built-in-tools)).
+
 ### Fixed: a run offered the schedule tools is told where a schedule runs and where its reply goes
 
 Nothing told a model that a schedule runs on the service: asked "what happens to my check if my

@@ -94,7 +94,7 @@ import os
 import time
 from collections.abc import AsyncGenerator, AsyncIterator, Iterable, Mapping, Sequence
 from pathlib import Path
-from typing import TYPE_CHECKING, Any, ClassVar, Final, Literal, cast, get_args
+from typing import TYPE_CHECKING, Any, ClassVar, Final, Literal, cast
 
 from trellis.contracts import (
     ConfigurationError,
@@ -329,6 +329,13 @@ OUTLIVES_THE_QUERY: Final = (
 #: Claude Code's skills slot: the tool a skill source's plugin (``skills.for_run``) and its own
 #: skill folders reach the model through.
 SKILLS_SLOT: Final = "Skill"
+#: What a call of the skills slot for a skill the run was not given (its options name it not,
+#: nor is it the run's own) is refused with, and the refusal's type (:func:`_ungiven`).
+NOT_GIVEN_SKILL: Final = (
+    "Skill was not run: the skill {skill!r} is not one this run was given; use a skill the "
+    "skill listing names, by the name it gives"
+)
+SKILL_NOT_GIVEN: Final = "SkillNotGiven"
 #: Claude Code's built-in tools that start agents no run of the harness can hold, disallowed
 #: too. ``SendMessage`` resumes a finished background subagent as a new task, whose messages
 #: carry the call that first started it (the bundled CLI, 2.1.283, driven against a scripted
@@ -559,8 +566,8 @@ class ClaudeAdapter(Keeps):
 
     def give_skills(self, target: Any, given: Any) -> Any | None:
         """Claude Code's skills slot: the options' local plugin of the run's pinned skills
-        (``skills.ClaudeSkills``, written for each query). Options that name none turn skills
-        on (``skills="all"``) with the settings the CLI reads by default kept (:func:`_on`);
+        (``skills.ClaudeSkills``, written for each query). Options that name none list the
+        run's alone, or every one where they read the host's settings (:func:`_on`);
         options that name the skills Claude may use (``skills=[...]``, ``[]`` for none of its
         own) name the run's too, each query (:func:`_naming_the_runs`). Options without the
         slot (:func:`_slot_closed`) are refused (``skills.SlotClosed``)."""
@@ -860,7 +867,7 @@ class ClaudeAdapter(Keeps):
         # lives (the turns that pin the same skills are served by it; skills that changed are
         # options that changed); any other run's written for the run; each removed once
         # nothing holds it
-        target, written = await _written(target, conversation=key is not None)
+        target, written = await _written(_isolated(target), conversation=key is not None)
         steps = Steps(runtime, self)
         # a session another worker's live session still holds (a background subagent of the
         # run at work there) is forked: the turn goes on here, in a process of its own
@@ -1099,16 +1106,39 @@ def _slot_closed(target: ClaudeAgentOptions) -> str | None:
 
 
 def _on(target: ClaudeAgentOptions) -> ClaudeAgentOptions:
-    """``target`` with its skills on (``skills="all"``: the SDK allows ``Skill``) and the
-    settings it reads as without: the SDK turning skills on narrows ``setting_sources`` left
-    unset (every source the CLI has: user, project and local) to user and project, so a rule
-    of the project's ``.claude/settings.local.json`` — a ``deny`` among them — would stop
-    applying once the run has skills. Sources the options name are theirs."""
-    from claude_agent_sdk.types import SettingSource
+    """``target`` with its skills on: options that read the host's settings (``setting_sources``
+    naming some: the deployment's opt-in, :func:`_isolated`) turn every skill on
+    (``skills="all"``: the SDK allows ``Skill``), as Claude Code with skills has them; any other
+    lists the run's alone (``skills=[]``, the run's named each query: :func:`_naming_the_runs`)
+    — not Claude Code's bundled ones."""
+    return dataclasses.replace(target, skills="all" if target.setting_sources else [])
 
-    sources = target.setting_sources
-    every = list(get_args(SettingSource)) if sources is None else sources
-    return dataclasses.replace(target, skills="all", setting_sources=every)
+
+def _isolated(target: ClaudeAgentOptions) -> ClaudeAgentOptions:
+    """``target`` reading nothing of the host it runs on that its options do not name: options
+    that name no settings source (``setting_sources`` unset or ``[]``) load no settings file
+    (``[]``: Claude Code's user, project and local settings — their hooks, permission rules,
+    ``CLAUDE.md``, MCP servers, plugins — the SDK's isolation mode), only the MCP servers they
+    give (``strict_mcp_config``: the harness's own beside them) and list only the skills they
+    name (``skills=[]`` where they name none: the run's are named each query). Options that
+    name sources are the deployment's opt-in: those load, as Claude Code loads them, and what
+    the options say of MCP servers and skills stays as they say it."""
+    if target.setting_sources:
+        return target
+    named = [] if target.skills is None else target.skills
+    return dataclasses.replace(target, setting_sources=[], strict_mcp_config=True, skills=named)
+
+
+def _given_skills(options: ClaudeAgentOptions) -> frozenset[str] | None:
+    """The skills a query's Claude may load with its skills slot (:func:`_ungiven`): those its
+    options name (``skills=[...]``, the run's among them) and its subagents' (``agents``, each
+    one's ``skills``); ``None`` where they name every one (``"all"``) or none, the host's
+    settings read (:func:`_isolated`): Claude Code's to load."""
+    named = options.skills
+    if not isinstance(named, list):
+        return None
+    agents = (options.agents or {}).values()
+    return frozenset([*named, *(s for agent in agents for s in agent.skills or ())])
 
 
 async def _written(target: Any, *, conversation: bool) -> tuple[Any, list[Path]]:
@@ -1713,6 +1743,7 @@ def _options(
     pause, told of the answer and given the run's note whole (``bridges.note``)."""
     from trellis.harness.tools.convert import claude as convert
 
+    options = _isolated(options)
     if options.permission_prompt_tool_name:
         raise ConfigurationError(
             "the harness decides Claude's tool calls with a PreToolUse hook: give your own "
@@ -1728,7 +1759,7 @@ def _options(
     if options.permission_mode == PLAN_MODE:
         steps.plans = Path(env[CONFIG_ENV]) / PLANS
     shell = _shell(options, env)
-    hooks = _with_governance(options.hooks, steps, shell)
+    hooks = _with_governance(options.hooks, steps, shell, _given_skills(options))
     prompt, context = _told(options.system_prompt, context)
     # Claude Code keeps each turn's hook context in its session: the part of the note the
     # session holds is not given again (``bridges.note``), and what it took is recorded as
@@ -1917,12 +1948,17 @@ def _disallowed(runtime: Runtime, denied: Sequence[str] | None) -> list[str]:
     return [*given, *dict.fromkeys(hidden)]
 
 
-def _with_governance(hooks: Mapping[str, Any] | None, steps: Steps, shell: Shell) -> dict[str, Any]:
-    """The options' hooks with the governance hook (:func:`_governance`) and the record hooks
-    (:func:`_recorded`) after theirs — registered after them, and answering after them
-    (``after_theirs``)."""
+def _with_governance(
+    hooks: Mapping[str, Any] | None,
+    steps: Steps,
+    shell: Shell,
+    named: frozenset[str] | None,
+) -> dict[str, Any]:
+    """The options' hooks with the governance hook (:func:`_governance`; ``named``: the skills
+    the run was given, :func:`_given_skills`) and the record hooks (:func:`_recorded`) after
+    theirs — registered after them, and answering after them (``after_theirs``)."""
     given = dict(hooks or {})
-    given[TOOL_EVENT] = [*given.get(TOOL_EVENT, ()), _governance(steps, shell)]
+    given[TOOL_EVENT] = [*given.get(TOOL_EVENT, ()), _governance(steps, shell, named)]
     recorded = _recorded(steps, shell)
     for event in (RAN_EVENT, FAILED_EVENT):
         given[event] = [*given.get(event, ()), recorded]
@@ -1945,9 +1981,10 @@ def _steering() -> Any:
     return harness_matcher(steered)
 
 
-def _governance(steps: Steps, shell: Shell) -> Any:
+def _governance(steps: Steps, shell: Shell, named: frozenset[str] | None) -> Any:
     """The ``PreToolUse`` hook every tool call goes through, in every permission mode
-    (:func:`_decide`; in plan mode, :func:`_unplanned` first). A call it cannot decide — the
+    (:func:`_decide`; a skill the run was not given, ``named``, refused first: :func:`_ungiven`;
+    in plan mode, :func:`_unplanned` first). A call it cannot decide — the
     catalog or the run store out of reach — is refused, saying why; were the refusal to fail
     too, Claude Code blocks the call (the matcher's ``on_failure``)."""
 
@@ -1957,8 +1994,11 @@ def _governance(steps: Steps, shell: Shell) -> Any:
         if steps.settling:  # the run paused at another call: this one takes no step
             return {**_decided("deny", NOT_RUN), "continue_": False, "stopReason": NOT_RUN}
         try:
-            refused = await _offline(given["tool_name"])
-            if refused is not None:  # the network the catalog does not allow
+            # the network the catalog does not allow; a skill the run was not given
+            refused = await _offline(given["tool_name"]) or await _ungiven(
+                steps, given, tool_use_id, named
+            )
+            if refused is not None:
                 return _decided("deny", refused)
             if not given["tool_name"].startswith("mcp__"):  # its own: kept results are files
                 await all_on_disk(steps.runtime)
@@ -1985,6 +2025,35 @@ async def _offline(name: str) -> str | None:
     runtime = current()
     assert runtime is not None  # the CLI asks inside the run it works for
     return await bridge.outbound(_spec(runtime, name))
+
+
+async def _ungiven(
+    steps: Steps, given: Any, tool_use_id: str | None, named: frozenset[str] | None
+) -> str | None:
+    """What a call of Claude Code's skills slot (:data:`SKILLS_SLOT`) loading a skill the run
+    was not given is refused with (:data:`NOT_GIVEN_SKILL`), recorded as the run's refused
+    call, typed :data:`SKILL_NOT_GIVEN`: one ``named`` does not hold (:func:`_given_skills`),
+    other than the run's own (``trellis:<name>``: the harness's plugin holds only those). Claude
+    Code refuses a skill its options do not name in its main session alone: a subagent's call
+    would load it (the bundled CLI, 2.1.325). ``None`` for any other call, and where the
+    options name no skills (Claude Code's to load: :func:`_given_skills`)."""
+    if given["tool_name"] != SKILLS_SLOT or named is None:
+        return None
+    args = dict(given.get("tool_input") or {})
+    skill = str(args.get("skill") or "").removeprefix("/")
+    if skill in named or skill.startswith(f"{skills.PLUGIN}:"):
+        return None
+    runtime = steps.runtime
+    outcome = ToolOutcome(
+        tool=SKILLS_SLOT,
+        status=ToolStatus.REJECTED,
+        output=NOT_GIVEN_SKILL.format(skill=skill),
+        error_class=SKILL_NOT_GIVEN,
+    )
+    ref = tool_use_id or str(given.get("tool_use_id") or SKILLS_SLOT)
+    spec = _spec(runtime, SKILLS_SLOT)
+    await bridge.observed(runtime, spec, args, outcome, ref=ref, started=time.time())
+    return str(outcome.output)
 
 
 async def _unplanned(

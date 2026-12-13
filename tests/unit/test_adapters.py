@@ -268,7 +268,12 @@ async def test_the_stream_yields_only_the_assistant_text(monkeypatch: pytest.Mon
     assert sent.verbatim_prompts  # the user's text, as written
     # no peer's messages; the worker's copies of transcripts kept a week (``TRANSCRIPT_DAYS``)
     assert sent.settings == '{"crossSessionInbound": "refuse", "cleanupPeriodDays": 7}'
+    # nothing of the host: no settings file, the MCP servers given alone, no skill of its own
+    assert (sent.setting_sources, sent.strict_mcp_config, sent.skills) == ([], True, [])
     unchanged = {
+        "setting_sources": None,
+        "strict_mcp_config": False,
+        "skills": None,
         "settings": None,
         "hooks": None,
         "can_use_tool": None,

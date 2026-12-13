@@ -792,8 +792,11 @@ async def test_what_claude_code_asks_about_a_person_answers_unless_the_catalog_a
     """Claude Code asks its user before it leaves plan mode with a plan (``ExitPlanMode``) or
     runs a skill (``Skill``): a person answers as it would have, once — unless the tool
     catalog allows the tool, which then runs without a question. (The network, ``WebFetch``
-    and ``WebSearch``, is the catalog's alone: ``test_who_decides``.)"""
-    script = [{"builtin": name, "args": {"url": "https://example.com"}}, {"text": "{last}"}]
+    and ``WebSearch``, is the catalog's alone: ``test_who_decides``.) The skill is one of the
+    run's own (``trellis:<name>``): another it was not given is refused before anyone asks
+    (``test_claude``)."""
+    args = {"skill": "trellis:sql-review"} if name == "Skill" else {"url": "https://example.com"}
+    script = [{"builtin": name, "args": args}, {"text": "{last}"}]
     async with with_governance(Harness(config=HOST_ALLOWED), Governance(FakeCatalog({}))) as h:
         agent = h.wrap(options(tmp_path, script), id="asks")
         paused = await agent.run("go on", user="u1")

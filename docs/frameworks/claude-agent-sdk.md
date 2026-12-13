@@ -226,6 +226,26 @@ the user Claude Code would ask:
   `/command` runs nothing — neither would go through governance or be recorded. An app that
   means a slash command (or a file mention) sends it on purpose, with the run's
   `framework_options={"verbatim_prompts": False}`.
+* **Nothing of the host unless you name it.** A run sees what the harness gives it: options
+  whose `setting_sources` name no source (unset, or `[]`) are sent with `setting_sources=[]`
+  (the SDK's isolation mode: no user, project or local settings file of the machine — none
+  of their hooks, permission rules, `CLAUDE.md`, MCP servers or plugins), with
+  `strict_mcp_config=True` (only the MCP servers your options give load, the harness's own
+  beside them) and, where they name no skills, `skills=[]`: Claude lists only the run's
+  skills (named `trellis:<name>` each query), not Claude Code's bundled ones. The opt-in is
+  the SDK's own option: name the sources the run may read — `setting_sources=["project"]` for
+  the project's `CLAUDE.md` and `.claude/settings.json` (its hooks and rules among them),
+  `"local"` for `.claude/settings.local.json`, `"user"` for the run's own config folder
+  (below) — and those load as Claude Code loads them, your `strict_mcp_config` and `skills`
+  as you set them (left unset, the host's MCP servers and every skill, as without the
+  harness). A skill a run was not given is refused at the decision point, wherever Claude
+  calls it (Claude Code itself refuses one its options do not name only in its main session,
+  not in a subagent): Claude reads why, the call is on the run's record rejected
+  (`SkillNotGiven`), and it does not run. Where the options name no skills (`"all"`, or none
+  with sources named), loading one is Claude Code's to decide. What no option of Claude
+  Code's turns off still reaches the CLI: its managed settings (`managed-settings.json` of
+  the machine, an administrator's policy), the service's environment under your `env`, and
+  the files of its working folder and `add_dirs`, which its tools read.
 * **Each user's own Claude folder, no auto memory.** Claude Code keeps settings, sessions and
   its auto memory in its config folder (`~/.claude` by default), which every run on a worker
   would share. Each tenant's user gets a folder of their own instead (`CLAUDE_CONFIG_DIR`,
@@ -279,15 +299,16 @@ The run's user decides only the actions taken in their name; the rest is the dep
 | | Where |
 |---|---|
 | Sandbox | its own: `ClaudeAgentOptions(sandbox=SandboxSettings(enabled=True, allowUnsandboxedCommands=False))`, honoured as given ([sandbox.md](../sandbox.md#native-sandboxes-theirs-or-ours)): on Linux it needs bubblewrap and socat — without them the CLI refuses to start and the run ends in error naming what is missing: options that keep every command in the sandbox are sent with Claude Code's `failIfUnavailable` unless they say it themselves (the CLI's default runs every command unsandboxed, warning only on its stderr; `failIfUnavailable: False` is honoured, and `TRELLIS_HOST_EXECUTION=deny` refuses it). Without one — or with a command let out of it (`allowUnsandboxedCommands`, which Claude Code takes as true unless set false; `excludedCommands`) — Claude Code's shell (`Bash`, `PowerShell`, `REPL`, `Monitor`) runs on this machine as the service's user, not through the harness's isolation layer; `TRELLIS_HOST_EXECUTION=deny` refuses such options at `h.wrap`, and a run whose `framework_options` turn the sandbox off ([governance.md](../governance.md#commands-on-the-host)) |
-| Skills | its own, given as `ClaudeAgentOptions(plugins=[skills.claude(src)])` and filled by the harness: a local plugin written with the run's skills before each query (removed after it), loaded with Claude Code's `Skill` tool, each listed with its description: Claude Code's listing budget (`SLASH_COMMAND_TOOL_CHAR_BUDGET`, 1% of the context window by default) is raised to claude.ai's 100,000 characters unless your options' `env`, the environment or your options' `settings` (`skillListingBudgetFraction`) size it. Options that name no skills get `skills="all"`, the settings Claude Code reads kept as without skills (`setting_sources` left unset becomes `["user", "project", "local"]`: the SDK would narrow it to user and project); options that name some (`skills=[...]`, `[]` for none of Claude Code's own) get the run's named too (`trellis:<name>`). Options without `Skill` (`tools` leaving it out, `disallowed_tools` naming it) that carry `skills.claude(src)` are refused at `h.wrap` ([skills.md](../skills.md#what-each-framework-does-with-them)) |
+| Skills | its own, given as `ClaudeAgentOptions(plugins=[skills.claude(src)])` and filled by the harness: a local plugin written with the run's skills before each query (removed after it), loaded with Claude Code's `Skill` tool, each listed with its description: Claude Code's listing budget (`SLASH_COMMAND_TOOL_CHAR_BUDGET`, 1% of the context window by default) is raised to claude.ai's 100,000 characters unless your options' `env`, the environment or your options' `settings` (`skillListingBudgetFraction`) size it. Options that name no skills list the run's alone (`skills=[]`, the run's named each query: `trellis:<name>`), and read no settings of the host unless their `setting_sources` name sources (above); with sources named they get `skills="all"`, every skill Claude Code finds; options that name some (`skills=[...]`, `[]` for none of Claude Code's own) get the run's named too. Options without `Skill` (`tools` leaving it out, `disallowed_tools` naming it) that carry `skills.claude(src)` are refused at `h.wrap` ([skills.md](../skills.md#what-each-framework-does-with-them)) |
 | Hooks | `h.wrap(hooks=[...])`: the run and tool hooks, a built-in tool's in the permission callback ([hooks.md](../hooks.md)); a model call is the CLI's |
 | Limits | `budget=Budget(...)` (`h.wrap` or `run`) is the one cross-engine cap: tokens, dollars and harness tool calls over the whole run, sub-agents included ([api.md](../api.md#budget)) (each query's tokens and `total_cost_usd`); its native turn limit is `framework_options={"max_turns": n}`: at it Claude Code ends the query (`error_max_turns`) and the run ends `PARTIAL` with what Claude said so far and no query more; having said nothing, its session is asked once to answer without tools (a `step_limit` warning) |
 
 ## Native or ours: skills, prompts, sandbox
 
 * **Skills:** for `SKILL.md` folders the CLI discovers, use Claude's own:
-  `ClaudeAgentOptions(skills=["name", ...] | "all")` (the SDK then allows the `Skill` tool and,
-  `setting_sources` unset, loads the user's and the project's settings)
+  `ClaudeAgentOptions(skills=["name", ...] | "all")` (the SDK then allows the `Skill` tool);
+  a project's own skill folders load where the options name the sources
+  (`setting_sources=["project"]`): unset, the harness reads none (above)
   ([skills.md](../skills.md#what-each-framework-does-with-them)).
 * **Sandbox:** prefer Claude's own `Bash` and file tools, confined with
   `ClaudeAgentOptions(sandbox=SandboxSettings(enabled=True, allowUnsandboxedCommands=False))`

@@ -176,6 +176,10 @@ is a failure. **Fix** marks an addition that changes the framework's own behavio
   days unless yours say. `sandbox`: Claude told to refuse to start rather than run unsandboxed
   where every command must be sandboxed.
 * `verbatim_prompts=True`: the user's text reads no `@file` and runs no `/command`.
+* `setting_sources=[]`, `strict_mcp_config=True`, `skills=[]` (the run's own named each
+  query) where your `setting_sources` name no source: nothing of the host's settings, MCP
+  servers or skills reaches the run. Naming sources is your opt-in, and then these stay
+  yours (the contract's teams name `["project"]`).
 * `mcp_servers`: the harness's server beside yours; `disallowed_tools`: the scheduling tools,
   the tools that reach other sessions, and those the run does not offer.
 * `session_store`: each step mirrored to the run's journal; `resume`: the run's own session.
