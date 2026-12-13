@@ -74,7 +74,7 @@ from benchmark.cost import prices
 from benchmark.cost import run as runner
 from benchmark.cost.complex import ADAPTERS, bound_of, target_of
 from benchmark.cost.schedules import Calls, Seed, _kept, _seed
-from trellis import Harness, Settings, ask_user, tool
+from trellis import Harness, Hooks, Settings, ask_user, tool
 from trellis.contracts import ConfigurationError, Interrupt, InterruptReason, RunStatus
 from trellis.harness import agent as agent_module
 from trellis.harness import pipeline
@@ -263,8 +263,9 @@ class Chat:
     #: Claude's is asked as ``ask_user``): a question asked so is asked with it
     own: str | None = None
     #: whether the run is offered a question tool that takes an open question: the harness's
-    #: ``ask_user`` (:func:`offers_ask_user`). A framework's own (Claude's and Kimi's
-    #: ``AskUserQuestion``) takes only 2-4 options: there an open question is asked in the reply
+    #: ``ask_user``, as the harness decided it for the run (:class:`Offered`). A framework's
+    #: own (Claude's and Kimi's ``AskUserQuestion``) takes only 2-4 options: there an open
+    #: question is asked in the reply
     asks_open: bool = True
 
     def questions(self) -> list[Interrupt]:
@@ -938,17 +939,15 @@ def chosen(every: Sequence[Case], wanted: str, memory: str) -> tuple[list[Case],
     return [c for c in picked if c.id not in left_out], left_out
 
 
-def offers_ask_user(agent: Any, ask: str, case: Case) -> bool:
-    """Whether ``case``'s run is offered the harness's ``ask_user``, as the harness decides it
-    (``Agent._one_ask``, ``Agent.tools_for``): only in a run a person reads (a front end's, not
-    fired); in a target whose tools are fixed, where it is bound (``Adapter.binds``); else the
-    one the agent declares, or, offered by itself, where the framework has no question tool of
-    its own (``Adapter.asks``) and the run is not without it."""
-    if case.plain or case.fired:
-        return False
-    if agent.adapter.fixed_tools:
-        return bool(agent.adapter.binds(agent.target, {ASK_USER}))
-    return ask == "declared" or (ask == "auto" and not agent.adapter.asks(agent.target))
+class Offered(Hooks):
+    """Whether each run that ran is offered the harness's ``ask_user``, as the harness decides
+    it for that run (``Agent.asks_user``)."""
+
+    def __init__(self) -> None:
+        self.runs: list[bool] = []
+
+    async def on_run_end(self, run: Any, result: Any) -> None:
+        self.runs.append(run.agent.asks_user(run))
 
 
 #: The most pauses of one turn a case answers (a run that keeps asking is left paused).
@@ -1059,16 +1058,13 @@ async def run_case(
         target, options = target_of(model, "thread", None, max_steps, adapter=adapter,
                                     tools=tools, bound=await bound_of(h, adapter),
                                     variant=variant)  # fmt: skip
-        trace = Calls()
-        agent = h.wrap(target, id=f"ask-{case.id}", hooks=[trace], run_timeout=300,
+        trace, offered = Calls(), Offered()
+        agent = h.wrap(target, id=f"ask-{case.id}", hooks=[trace, offered], run_timeout=300,
                        without=without, **options)  # fmt: skip
         user = thread = f"ask-{tag}-{case.id}"
         app = None if case.plain else Frontend(tools=case.frontend)
         # an agent's own question tool asked with no component (Kimi's): asked with it
-        chat = Chat(
-            own="AskUserQuestion" if agent.adapter.asks(agent.target) else None,
-            asks_open=offers_ask_user(agent, ask, case),
-        )
+        chat = Chat(own="AskUserQuestion" if agent.adapter.asks(agent.target) else None)
         replies = list(case.replies)
         started = time.monotonic()
         with runner.metered(adapter=adapter) as meter:
@@ -1092,6 +1088,7 @@ async def run_case(
                 await fired(h, agent, case.turns[0], chat, user)
         chat.calls = [(n, a) for n, a, _ in trace.calls]
         chat.ran = list(RAN)
+        chat.asks_open = bool(offered.runs) and offered.runs[-1]  # the last run's: its reply
         problems = case.check(chat)
     price = prices.price_of(model) if isinstance(model, str) else None  # else a model object
     usd = (
@@ -1114,6 +1111,7 @@ async def run_case(
             "question", "options", "multiple", "props", "component", "payload"}),
         "pauses": [shape(p) for p in chat.pauses],
         "status": None if chat.status is None else chat.status.value,
+        "asks_open": chat.asks_open,
         "model_calls": meter.calls,
         "input_tokens": meter.input_tokens,
         "output_tokens": meter.output_tokens,

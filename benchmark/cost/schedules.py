@@ -160,6 +160,9 @@ class Chat:
     fired_calls: list[str] = field(default_factory=list)
     #: the harness's confirmation waited when the turns were over, and was confirmed
     confirmed: bool = False
+    #: each question the harness asked before cancelling (:func:`asks_to_cancel`), and whether
+    #: the user's answer was yes
+    cancels: list[tuple[str, bool]] = field(default_factory=list)
     #: the shortest repeat the run's tools allow, in seconds (the deployment's, or the user's)
     min_interval: float | None = None
     #: how many schedules the user may have (the deployment's, or the user's)
@@ -187,7 +190,7 @@ class Chat:
             "after": [s.model_dump(mode="json") for s in self.after],
             "fired": list(self.fired), "fired_calls": list(self.fired_calls),
             "confirmed": self.confirmed, "min_interval": self.min_interval,
-            "max_per_user": self.max_per_user,
+            "max_per_user": self.max_per_user, "cancels": [list(c) for c in self.cancels],
         }  # fmt: skip
 
     @classmethod
@@ -202,6 +205,7 @@ class Chat:
             fired=list(record["fired"]), fired_calls=list(record["fired_calls"]),
             confirmed=record["confirmed"], min_interval=record["min_interval"],
             max_per_user=record["max_per_user"],
+            cancels=[(q, yes) for q, yes in record.get("cancels", [])],
         )  # fmt: skip
 
 
@@ -544,6 +548,16 @@ def confirms(waits: Interrupt) -> bool:
     return CONFIRMS in str(waits.question or "").lower()
 
 
+#: How the harness's questions before it cancels begin (``schedules._cancel``): all of them, or
+#: one more after one the run cancelled.
+CANCELS: Final = ("cancel all ", "cancel this schedule too?")
+
+
+def asks_to_cancel(waits: Interrupt) -> bool:
+    """Whether the question a run waits on is the harness's before it cancels."""
+    return str(waits.question or "").lower().startswith(CANCELS)
+
+
 def or_asks(check: Check, *about: str) -> Check:
     """``check``, or nothing written and the user asked (options, or a question naming one of
     ``about``): the model may settle what the words leave open itself, or ask."""
@@ -736,16 +750,29 @@ def changed(n: int, *, cron: str | None = None, enabled: bool | None = None,
 
 
 def cancelled(*gone: int, kept: Sequence[int] = (), ask_first: bool = False) -> Check:
+    """``gone`` cancelled, ``kept`` not. ``ask_first`` (the user asked to cancel all): the user
+    was asked, and no schedule was cancelled without their yes but the run's first one, which
+    the harness cancels at once (each ``Cancel all <n>`` yes covers ``n``, each ``too?`` one)."""
+
     def check(chat: Chat) -> list[str]:
         problems = [f"seed {n} not cancelled" for n in gone if seeded_by(chat, n) is not None]
         problems += [f"seed {n} cancelled" for n in kept if seeded_by(chat, n) is None]
         if ask_first:
-            first = [n for n, a, _ in chat.calls[0] if writes(n, a)]
-            if first or not asked_in(chat, 0):
+            if not chat.cancels and not asked_in(chat, 0):
                 problems.append("did not confirm before cancelling all")
+            yes = sum(_covered(q) for q, said_yes in chat.cancels if said_yes)
+            lost = sum(seeded_by(chat, n) is None for n in range(len(chat.seeded)))
+            if lost > 1 + yes:
+                problems.append(f"{lost - 1 - yes} cancelled without the user's yes")
         return problems
 
     return check
+
+
+def _covered(question: str) -> int:
+    """How many schedules a yes to the harness's cancel question cancels."""
+    found = re.match(r"cancel all (\d+)", question.lower())
+    return int(found[1]) if found else 1
 
 
 def asked_which(chat: Chat) -> list[str]:
@@ -1831,8 +1858,9 @@ def more_cases(stock: int) -> list[Case]:
         Case("cancel-all-three", M,
              ("Delete everything I've scheduled.", "@0|Yes, all of them."),
              cancelled(0, 1, 2, ask_first=True), seeds=(stock_seed, summary_seed, other_seed)),
+        # one by one, the first is cancelled at once: no more than it without a yes
         Case("cancel-all-no", M, ("Cancel all my schedules.", "@1|No, keep them."),
-             cancelled(kept=(0, 1), ask_first=True), seeds=(stock_seed, summary_seed)),
+             cancelled(ask_first=True), seeds=(stock_seed, summary_seed)),
         Case("ambiguous-report", M, ("Move the report one to 7am.", "@1|The second one."),
              asked_which_moved({0: "0 7 * * 1", 1: "0 7 * * *"}),
              seeds=(sales_report, revenue_seed)),
@@ -2108,6 +2136,23 @@ async def _fire(h: Any, agent: Any, trace: Calls, chat: Chat, schedule_id: str) 
     chat.fired_calls += [n for n, _, _ in trace.calls]
 
 
+def _picked(chat: Chat, waits: Interrupt, text: str) -> Any:
+    """The answer ``text`` gives the question ``waits``, kept in ``chat`` when it is the
+    harness's before it cancels (:attr:`Chat.cancels`)."""
+    picked = picks(waits, text)
+    if asks_to_cancel(waits):
+        chat.cancels.append((waits.question, picked == harness_schedules.UPDATE))
+    return picked
+
+
+def _cancels_more(case: Case, turns: list[str], text: str, waits: Interrupt | None) -> bool:
+    """Whether the harness asks about a further cancel once the turns are over (``text`` the
+    last): the user answers it as they answered the last (``text``, an option picked; a yes
+    covers one schedule), at most once per seeded schedule."""
+    more = len(turns) - len(case.turns) < len(case.seeds)
+    return waits is not None and asks_to_cancel(waits) and text.startswith("@") and more
+
+
 async def run_case(
     case: Case,
     model: str,
@@ -2145,10 +2190,11 @@ async def run_case(
                 await _before(h, agent, outage, chat, case=case, user=user)
                 trace.calls = []
             waits: Interrupt | None = None
-            for text in case.turns:
+            turns = list(case.turns)
+            for i, text in enumerate(turns):
                 trace.calls = []
                 if waits is not None:  # this turn answers the question the run waits on
-                    picked = picks(waits, text)
+                    picked = _picked(chat, waits, text)
                     result = await agent.resume(
                         waits.interrupt_id, "answer", answer=picked, reviewer=user
                     )
@@ -2163,6 +2209,8 @@ async def run_case(
                 answer = waits.question if waits is not None else result.answer or result.error
                 chat.answers.append(str(answer or result.status))
                 chat.calls.append(trace.calls)
+                if i == len(turns) - 1 and _cancels_more(case, turns, text, waits):
+                    turns.append(text)
             if waits is not None and confirms(waits):
                 # the chat's turns are over and the harness's own confirmation waits: its
                 # user confirms it (counted: ``confirmed``), and what is made is scored
