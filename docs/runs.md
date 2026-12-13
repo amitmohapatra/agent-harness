@@ -616,8 +616,8 @@ with its tools bound takes them when it is built, with the harness's other tools
   or a condition behaves is said by the tool that owns it). Then the user's limits in force
   (`LIMITS`: how many schedules, each run's time and tool calls, failures before a pause,
   days before it asks to be kept, and the least time between runs — theirs or the
-  deployment's, or the run store's floor where that is known without asking the store (read
-  by a schedule tool within `FLOOR_KEPT`), the largest: true as a least either way),
+  deployment's, true as a least: the tools keep to the run store's larger floor and say it
+  when it is reached; the floor is never mixed into the text, which stays the same every turn),
   as each attempt starts (`schedules.held`), with no call to the run store. Limits the
   deployment's hook cannot give are not said, with a warning, and the tools still keep to
   them. The text is the same for every run, so a prompt cache keeps it, and it is counted
@@ -680,11 +680,13 @@ with its tools bound takes them when it is built, with the harness's other tools
   schedule the user named is made at once. Cancel all (`id` 'all'), or each one more after one
   the turn cancelled — a model cancelling every schedule one id at a time — asks a yes or no
   question naming it and how many the turn cancelled already. A yes covers only what it named:
-  the next one asks again, and the model is told to cancel several in one call the user
-  confirms once (`id` 'all' for every one). A no keeps every schedule left, and says so. What the turn cancelled is read from
-  its own record (the run's trajectory, which its journal keeps across the pause, and its calls
-  under way in one step), never from state outside the run. A run its schedule fired is offered
-  no schedule tool, so it never asks.
+  the next one asks again, and the model is told so, and that `id` 'all' cancels every one
+  left with one question. A no keeps every schedule left, and says so, with nothing of
+  cancelling more. The turn is the user's message's whole run tree: a parent run and its
+  sub-agents' runs count their cancels together. What the turn cancelled is kept as state, the
+  schedule ids on the journal of the turn's run (`Journal.cancelled`), saved across a pause and
+  never read back from the tool's words. A run its schedule fired, and a sub-agent's run working
+  for it (`Runtime.fired`), is offered no schedule tool, so it never asks.
 - **What the user chose binds the turn.** "Keep them" to cancel all, or "Keep the rest", keeps
   each of them for the rest of the turn: cancelling one by id is refused, saying why
   (`trellis_kept_in`); the user's next message may. A vague ask offers only choices that can be made: at the user's limit, or
