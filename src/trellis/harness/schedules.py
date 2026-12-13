@@ -119,6 +119,11 @@ MADE_IN: Final = "trellis_made_in"
 #: The schedule metadata key of the run in which the user chose to keep it when asked to cancel
 #: all (:data:`KEPT_SAID`): that run cancels none of them one by one.
 KEPT: Final = "trellis_kept_in"
+#: What a run is told after it asked to cancel one more schedule: a yes covers only that one.
+SEVERAL: Final = (
+    "To cancel several schedules, make one call the user confirms once: id 'all' when they "
+    "want every one gone."
+)
 #: What a run is told that cancels, one by one, a schedule the user chose to keep in it.
 KEPT_SAID: Final = (
     "Not cancelled: {id} is one the user chose to keep in this turn, when asked to cancel "
@@ -1559,17 +1564,19 @@ async def _cancel_schedule(args: dict[str, Any]) -> Any:
 async def _cancel(runtime: Runtime, these: list[Schedule], *, every: bool) -> str:
     """``these`` cancelled, by what the run's cancels do, however they are spelled: the run's
     first cancel of one schedule is made at once (one the user named); every other — all of
-    them (``id`` 'all'), or one more after one this run cancelled — asks the user once, a yes
-    or no question naming them and how many the run cancelled already. An approve is yes, a
-    reject no (as :func:`_decided` reads one). A yes cancels them, and the run's later cancels
-    of one are made (the user said yes to more than one); a no keeps every schedule left, and
-    the rest of the run cancels none of them (:data:`KEPT`). Answered in their own words, in
-    any language, nothing is cancelled or kept: the model reads the reply (:func:`_unpicked`).
-    A run its schedule fired is offered no schedule tool (``bridge.FIRED``): it never asks."""
+    them (``id`` 'all'), or one more after one this run cancelled — asks the user, a yes or no
+    question naming what it cancels and how many the run cancelled already. An approve is yes,
+    a reject no (as :func:`_decided` reads one). A yes covers only what the question named: a
+    further cancel of one asks again, and the model is told to cancel several in one call the
+    user confirms once (:data:`SEVERAL`). A no keeps every schedule left, and the rest of the
+    run cancels none of them (:data:`KEPT`). Answered in their own words, in any language,
+    nothing is cancelled or kept: the model reads the reply (:func:`_unpicked`). A run its
+    schedule fired, or a child run working for one, is offered no schedule tool
+    (``bridge.FIRED``): it never asks."""
     if not these:
         return "You have no schedules."
     done = _cancelled(runtime)
-    if not every and len(done) != 1:
+    if not every and not done:
         return await _cancelled_now(runtime, these, every=False)
     if every:
         question = f"Cancel all {len(these)} of your schedules?"
@@ -1583,10 +1590,17 @@ async def _cancel(runtime: Runtime, these: list[Schedule], *, every: bool) -> st
         question += f" Already cancelled in this turn: {len(done)}."
     sure = await runtime.ask(question, options=options, expects=WORDS)
     yes, no = sure == UPDATE or sure is True, sure == NEITHER or sure is False
-    if not (yes or no):
-        return _unpicked("Nothing cancelled", question, sure, these)
     if yes:
-        return await _cancelled_now(runtime, these, every=every)
+        said = await _cancelled_now(runtime, these, every=every)
+    elif no:
+        said = await _kept(runtime, every=every)
+    else:
+        said = _unpicked("Nothing cancelled", question, sure, these)
+    return said if every else f"{said} {SEVERAL}"
+
+
+async def _kept(runtime: Runtime, *, every: bool) -> str:
+    """Every schedule the user has left, kept for the rest of the run (:data:`KEPT`)."""
     store = runtime.agent.harness.runs.schedules
     for schedule in await _mine(runtime):
         if schedule.metadata.get(KEPT) != runtime.run_id:
@@ -1595,7 +1609,11 @@ async def _cancel(runtime: Runtime, these: list[Schedule], *, every: bool) -> st
                 ScheduleUpdate(metadata={KEPT: runtime.run_id}),
                 tenant=runtime.tenant,
             )
-    return "Nothing cancelled: the user chose to keep them all."
+    if every:
+        return "Nothing cancelled: the user chose to keep them all."
+    return (
+        "Nothing cancelled: the user chose to keep it, and every schedule left is kept this turn."
+    )
 
 
 async def _cancelled_now(runtime: Runtime, these: list[Schedule], *, every: bool) -> str:
