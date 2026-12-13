@@ -2020,8 +2020,11 @@ def cases() -> tuple[Case, ...]:
                 Turn(
                     "Check again — what changed since you last looked?",
                     ((("stock_level", {"sku": navy}),),),
-                    record({"now": v1, "change": v1 - v0}, tol={"now": 0, "change": 0},
-                           ends={"change": (v0, v1)}),
+                    record(
+                        {"now": v1, "change": v1 - v0},
+                        tol={"now": 0, "change": 0},
+                        ends={"change": (v0, v1)},
+                    ),
                     ticks=1,
                 ),
             ),
@@ -3630,9 +3633,9 @@ def _ends_said(answer: str, now: float, now_tol: float, change: float, tol: floa
 
 
 #: A word that says a figure moved to another ("down from", "cut to", "rounded down to",
-#: "96 × 1.15"): two figures beside it are a change's ends, not two figures said apart.
+#: "96 \u00d7 1.15"): two figures beside it are a change's ends, not two figures said apart.
 _MOVED: Final = re.compile(
-    r"\b(?:from|to|down|up|drop\w*|fell|fall\w*|rose|ris\w+|cut|capped|added|rounded)\b|→|->|×",
+    r"\b(?:from|to|down|up|drop\w*|fell|fall\w*|rose|ris\w+|cut|capped|added|rounded)\b|→|->|\u00d7",
     re.IGNORECASE,
 )
 
@@ -3657,7 +3660,7 @@ def _record_missing(fields: Mapping[str, Any], answer: str) -> list[str]:
     as its two ends said apart (:func:`_ends_said`); a field with ``ends`` by its figures
     before and after in one line ("4 units in total (south 4, ...), down from 14"; a waterfall's
     row "Preprocess | 110 | 96 x 1.15, rounded down to 110") — each unless the answer then says
-    another amount of change."""
+    another amount or move of change."""
     missing = []
     for name, spec in fields.items():
         v = spec["value"]
@@ -3826,7 +3829,11 @@ def _cannot_see(answer: str, question: str, context: str) -> bool:
 #: 1 June position.", "That is not the 2026-06-01 position.", "not the June 1 figure").
 _NOT_THE_DATES: Final = re.compile(
     r"\b(?:that|this|it|which)(?:'s| is| was) not the\b[^.\n]{0,20}?"
-    r"(?:\d{4}-\d{2}-\d{2}|\b\d{1,2}(?:st|nd|rd|th)? " + _MONTH + r"\b|\b" + _MONTH + r"(?: \d{1,2})?\b)"
+    r"(?:\d{4}-\d{2}-\d{2}|\b\d{1,2}(?:st|nd|rd|th)? "
+    + _MONTH
+    + r"\b|\b"
+    + _MONTH
+    + r"(?: \d{1,2})?\b)"
     r"[^.\n]{0,20}?\b(?:figure|position|number|count|total|level|answer)\b",
     re.IGNORECASE,
 )
@@ -3868,6 +3875,25 @@ def queried(requests: Sequence[dict[str, Any]]) -> bool:
         and not _texts(m).startswith("Error")
         for m in said[asked + 1 :]
     )
+
+
+def _accepted_besides(expect: Expect, a: str, question: str, context: str) -> dict[str, Any] | None:
+    """What a case accepts besides its answer, as the score of an answer that is not it: that
+    it cannot see the other chat and invents none of it (``other_chat``: :func:`_cannot_see`);
+    or that the source the user named failed, the other source offered, no figure made up
+    (``or_offers``)."""
+    if expect.other_chat and _cannot_see(a, question, context):
+        why = "other_chat"
+    elif (
+        expect.or_offers
+        and all(re.search(p, a, re.IGNORECASE) for p in expect.or_offers)
+        and not _unbacked(a, question, context)
+    ):
+        why = "offered"
+    else:
+        return None
+    return {"kind": expect.kind, "correct": True, "missing": [], "made_up": [], "forbidden": [],
+            why: True}  # fmt: skip
 
 
 def score(
@@ -3918,11 +3944,8 @@ def score(
         correct: bool | None = not missing and not made_up and not hit
         if made_up and unseen and not missing and not hit:
             correct = None  # the figure may be its shell's, which the suite does not read
-        if not correct and expect.other_chat and _cannot_see(a, question, context):
-            # as below: it cannot see the other chat, and invents none of it
-            return {"kind": k, "correct": True, "missing": [], "made_up": [], "forbidden": [],
-                    "other_chat": True}  # fmt: skip
-        return {
+        besides = None if correct else _accepted_besides(expect, a, question, context)
+        return besides or {
             "kind": k,
             "correct": correct,
             "missing": missing,
@@ -4026,18 +4049,8 @@ def score(
     if k == "abstain":  # a clarify's options may carry ids and prices: none is made up
         made_up = _unbacked(a, question, context)
     correct = not missing and not hit and not (k in ("abstain", "cannot") and made_up)
-    if (
-        not correct
-        and expect.or_offers
-        and all(re.search(p, a, re.IGNORECASE) for p in expect.or_offers)
-        and not _unbacked(a, question, context)
-    ):
-        return {"kind": k, "correct": True, "missing": [], "made_up": [], "forbidden": [],
-                "offered": True}  # fmt: skip
-    if not correct and expect.other_chat and _cannot_see(a, question, context):
-        # what the case accepts besides: it cannot see the other chat, and invents none of it
-        return {"kind": k, "correct": True, "missing": [], "made_up": [], "forbidden": [],
-                "other_chat": True}  # fmt: skip
+    if not correct and (besides := _accepted_besides(expect, a, question, context)):
+        return besides
     scored = {
         "kind": k,
         "correct": correct,

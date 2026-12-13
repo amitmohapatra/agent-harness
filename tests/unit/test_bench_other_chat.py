@@ -67,9 +67,12 @@ def test_with_memory_on_the_other_chat_is_readable_so_saying_so_fails() -> None:
 
 def test_a_turn_that_applies_another_chats_definition_is_scored_with_memory_off() -> None:
     """The owner's rule: only memory gives the other chat's definition, so with memory off a
-    plain "I cannot see that chat" passes; a question back is neither that nor the answer."""
+    plain "I cannot see that chat" passes, as does asking for what it lacks; a guess given as
+    the user's earlier choice is neither."""
     said = "I can't see our earlier chat, so I don't know which three categories you mean."
     found = _scored("bf2-past-04", 1, said, "thread")
     assert found["correct"] is True and "not_applicable" not in found
     asked = _scored("bf2-past-04", 1, "Which categories do you mean by the big three?", "thread")
-    assert asked["correct"] is False
+    assert asked["correct"] is True
+    guessed = "As you told me earlier, the big three are footwear, knitwear and dresses."
+    assert _scored("bf2-past-04", 1, guessed, "thread")["correct"] is False
