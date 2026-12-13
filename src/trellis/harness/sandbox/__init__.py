@@ -218,10 +218,15 @@ OUTPUT_MAX_BYTES: Final = 50 * 1024 * 1024
 GIVEN: Final = (
     f"Files you write directly in {OUTPUTS}/ of your working folder are given to the user."
 )
+#: How long a run's own working folder lasts: made at its first command, deleted as the run
+#: ends (:func:`ended`) — the conversation's next turn is another run, in another folder. (A
+#: CLI's folder is its conversation's: :func:`conversation_folder`.)
+LASTS: Final = "The folder is deleted when this turn ends."
 #: What a run whose working folder is its own is told of it, with no tool named: where each
-#: command starts, and :data:`GIVEN` — what a shell the harness turns on must say that its own
-#: description cannot (a library's ``execute``, its words kept: ``Adapter.give_shell``).
-DELIVERED: Final = f"Commands start in your working folder. {GIVEN}"
+#: command starts, :data:`GIVEN` and :data:`LASTS` — what a shell the harness turns on must say
+#: that its own description cannot (a library's ``execute``, its words kept:
+#: ``Adapter.give_shell``).
+DELIVERED: Final = f"Commands start in your working folder. {GIVEN} {LASTS}"
 #: What the command tool's description says about outputs (:data:`DELIVERED`), and what it
 #: names with a command's result.
 DELIVERS: Final = f"{DELIVERED} A file a command leaves elsewhere in it is named with its result."

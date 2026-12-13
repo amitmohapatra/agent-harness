@@ -405,6 +405,32 @@ async def test_a_harness_tool_is_named_only_where_offered_and_the_rule_said_once
     assert sum(d.count(sandbox_module.GIVEN) for d in told.values()) == 1, told
 
 
+async def test_the_working_folder_lasts_one_turn_and_says_so(
+    harness: Harness, folders: LocalFolders
+) -> None:
+    """A framework agent's working folder is its run's: deleted as the run ends, and the
+    conversation's next turn works in another. Every shell the harness gives or turns on says so
+    in the one rule (``sandbox.DELIVERED``), so nothing outside ``outputs/`` is counted on."""
+    pwd = ("execute", {"command": "pwd"})
+    model = ScriptedChatModel(turns=[pwd, "one", pwd, "two"])
+    agent = harness.wrap(ReAct("s", model), id="one-turn")
+    for asked in ("first", "second"):
+        done = await agent.run(asked, user="ada", thread="t1")
+        assert done.status is RunStatus.SUCCESS, done.error
+    folders_seen = [
+        line
+        for seen in model.seen
+        for m in seen
+        if isinstance(m, ToolMessage)
+        for line in str(m.content).splitlines()
+        if line.startswith(str(folders.root))
+    ]
+    assert len(set(folders_seen)) == 2  # one folder a turn
+    assert not list(folders.root.glob("trellis-*"))  # each gone with its turn
+    assert sandbox_module.LASTS in sandbox_module.DELIVERED
+    assert offered(model)["execute"].count(sandbox_module.LASTS) == 1
+
+
 async def test_a_deep_agent_of_your_own_is_told_where_the_users_files_go(
     harness: Harness, folders: LocalFolders
 ) -> None:

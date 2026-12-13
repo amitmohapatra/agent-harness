@@ -5,6 +5,14 @@ tested with are in [docs/versioning.md](docs/versioning.md).
 
 ## 0.7.0 — any provider: one route strategy, an auth strategy, a model's profile (unreleased)
 
+### Fixed: a run is told its working folder lasts this turn
+
+A `ReAct`, Deep Agents, LangGraph, function or OpenAI agent's working folder is its run's,
+deleted as the run ends; the conversation's next turn works in a new one. Nothing said so: a
+model wrote a script under `/tmp` that named its folder and ran it the next turn. The rule
+every shell the harness gives or turns on says (`sandbox.DELIVERED`) now ends with it
+(`sandbox.LASTS`). Claude Code and Kimi Code keep one folder per conversation, as before.
+
 ### Fixed: one rule says which files the user is given, naming no tool
 
 Where the user's files go was said in a different wording to each adapter. One text now says
