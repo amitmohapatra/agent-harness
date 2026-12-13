@@ -2490,6 +2490,24 @@ def test_a_saved_results_path_a_cli_is_told_fills_the_scripted_call() -> None:
     )
 
 
+def test_a_saved_results_path_said_only_in_the_runs_note_fills_the_scripted_call() -> None:
+    """A later turn whose history is the run's note (``ReAct`` with no known window: the
+    steps of earlier turns, each call with its arguments) names the kept result's path there,
+    not in a tool message: the scripted gold's ``{saved}`` takes it, as a model reads it."""
+    from langchain_core.messages import HumanMessage
+
+    from tests.support.chat_model import KeyedChatModel
+
+    note = (
+        '<context>\n1. "Compare": query_result(file_path="/large_tool_results/4c49", '
+        'sql="SELECT 1") ok, returned "1"\n</context>\nq'
+    )
+    keyed = KeyedChatModel(turns=[], script=[("q", [("t", {"p": "{saved}"}), "a"])])
+    assert keyed.invoke([HumanMessage(note)], tools=["t"]).tool_calls[0]["args"]["p"] == (
+        "/large_tool_results/4c49"
+    )
+
+
 @pytest.mark.parametrize("adapter", ["langgraph", "react", "deepagents"])
 async def test_the_adversarial_cases_fail_only_where_a_known_finding_says(
     tmp_path: Path, offline: None, adapter: str

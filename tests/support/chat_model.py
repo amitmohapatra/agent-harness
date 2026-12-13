@@ -15,7 +15,6 @@ from langchain_core.messages import (
     AIMessageChunk,
     BaseMessage,
     HumanMessage,
-    ToolMessage,
 )
 from langchain_core.messages.tool import tool_call_chunk
 from langchain_core.messages.utils import count_tokens_approximately
@@ -211,10 +210,12 @@ def _no_tools(kwargs: dict[str, Any]) -> bool:
 def _with_path(turn: Turn, messages: list[BaseMessage]) -> Turn:
     if isinstance(turn, str):
         return turn
+    # a tool's message names it, or the run's note of earlier turns' calls (a user or system
+    # message, where a turn's history is that note), as a model reads either
     found = [
         p.rstrip(".:")
         for m in messages
-        if isinstance(m, ToolMessage)
+        if not isinstance(m, AIMessage)
         for p in _SAVED_PATH.findall(_said(m.content))
     ]
     path = found[-1] if found else SAVED
