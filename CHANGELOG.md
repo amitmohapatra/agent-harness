@@ -68,9 +68,13 @@ schedule is made at once, as before; cancel all, or each one more after one the 
 cancelled, asks ("Cancel this schedule too? ... Already cancelled in this turn: 1."), through
 the same path as cancel all. A yes covers only what the question named, and the model is told
 to cancel several in one call the user confirms once (`id` 'all' for every one); a no keeps
-every schedule left for the turn (`trellis_kept_in`), and the tool says so. The turn's cancels are read from its own
-record (`Runtime.cancelling` and its trajectory), so a resumed turn asks the same question and
-calls made at once in one step are counted.
+every schedule left for the turn (`trellis_kept_in`), and the tool says so. The turn is the
+whole run tree of the user's message: a parent run and its sub-agents' runs count their cancels
+together, so a sub-agent's cancel after its parent's asks. What the turn cancelled is kept as
+state, the schedule ids on the journal of the turn's run (`Journal.cancelled`), never read back
+from the tool's words: a resumed turn, in any process, asks the same question, and calls made at
+once in one step are counted. A journal saved before the record was kept counts every
+`cancel_schedule` call on its trajectory, so the next cancel asks.
 
 ### Fixed: a schedule question answered in words reaches the model as the user's reply
 

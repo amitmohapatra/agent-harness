@@ -393,3 +393,79 @@ async def test_two_questions_in_one_step_are_asked_one_after_the_other() -> None
         assert run.status is RunStatus.SUCCESS, run.error
         assert named == [OTHER["task"], THIRD["task"]]
         assert not local(h)._schedules
+
+
+async def test_a_sub_agents_cancel_after_its_parents_asks() -> None:
+    """The question is decided by what the user's turn does, across its whole run tree: the
+    parent run cancels one schedule at once, and its sub-agent's cancel of another, in the same
+    turn, asks — each run counting only its own would have cancelled both unasked. Answered,
+    the record the turn's run keeps holds both."""
+    from tests.support.planned import PlannedChat
+    from trellis import ReAct
+
+    async def margins(input: str, agent: Runtime) -> str:
+        return text_of(await agent.tools.call("cancel_schedule", id=b))
+
+    async with Harness(config=Settings()) as h:
+        [a] = await seeded(h, "chat", WATCH)
+        [b] = await seeded(h, "margin", OTHER)
+        model = PlannedChat([("cancel_schedule", {"id": a}), ("margin", {"message": "margins"})])
+        sub = h.wrap(margins, id="margin")
+        agent = h.wrap(ReAct("You help.", model, subagents=[sub]), id="chat")
+        run = await agent.run("cancel both", user="ada", thread="t1")
+        assert run.status is RunStatus.PAUSED and run.interrupt is not None, run.answer
+        question = run.interrupt.question
+        assert question.startswith("Cancel this schedule too? send the revenue summary"), question
+        assert question.endswith(". Already cancelled in this turn: 1."), question
+        assert set(local(h)._schedules) == {b}
+        done = await agent.resume(
+            run.interrupt.interrupt_id, "answer", answer="update", reviewer="ada"
+        )
+        assert done.status is RunStatus.SUCCESS, done.error
+        assert not local(h)._schedules
+
+
+async def test_the_turns_cancels_are_kept_as_ids_not_read_from_the_tools_words(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """What the turn cancelled is kept as state (``Journal.cancelled``), saved with the run's
+    journal across a pause: a tool output the trajectory keeps in other words (redacted,
+    wrapped) changes no count, so the resumed turn's next cancel asks, saying both went."""
+    from trellis.harness import journal
+
+    monkeypatch.setattr(journal, "preview", lambda output: "[kept elsewhere]")
+    chat = Chat()
+    async with Harness(config=Settings()) as h:
+        agent = h.wrap(chat, id="desk")
+        a, b, c = await seeded(h, "desk", WATCH, OTHER, THIRD)
+        chat.calls.extend(("cancel_schedule", {"id": i}) for i in (c, b, a))
+        run = await agent.run("cancel them all", user="ada", thread="t1")
+        assert run.status is RunStatus.PAUSED and run.interrupt is not None, run.answer
+        run = await agent.resume(
+            run.interrupt.interrupt_id, "answer", answer="update", reviewer="ada"
+        )
+        assert run.status is RunStatus.PAUSED and run.interrupt is not None, run.answer
+        question = run.interrupt.question
+        assert question.startswith("Cancel this schedule too? check stock of SKU-1"), question
+        assert question.endswith(". Already cancelled in this turn: 2."), question
+        assert set(local(h)._schedules) == {a}
+
+
+async def test_a_journal_that_kept_no_record_counts_every_cancel_call_on_its_trajectory() -> None:
+    """A journal saved before the turn's record was kept (``Journal.cancelled`` ``None``)
+    counts every ``cancel_schedule`` call on its trajectory, by its arguments: the next cancel
+    asks (it fails closed), rather than going ahead as the turn's first."""
+
+    async def chat(input: str, agent: Runtime) -> str:
+        said = [text_of(await agent.tools.call("cancel_schedule", id=ids[0]))]
+        agent.replay.journal.cancelled = None  # as a journal saved before the record was
+        said.append(text_of(await agent.tools.call("cancel_schedule", id=ids[1])))
+        return "\n".join(said)
+
+    async with Harness(config=Settings()) as h:
+        agent = h.wrap(chat, id="desk")
+        ids = await seeded(h, "desk", WATCH, OTHER)
+        run = await agent.run("cancel both", user="ada", thread="t1")
+        assert run.status is RunStatus.PAUSED and run.interrupt is not None, run.answer
+        assert run.interrupt.question.endswith(". Already cancelled in this turn: 1.")
+        assert set(local(h)._schedules) == {ids[1]}

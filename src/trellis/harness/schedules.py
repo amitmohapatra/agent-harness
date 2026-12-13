@@ -1563,23 +1563,24 @@ async def _cancel_schedule(args: dict[str, Any]) -> Any:
     schedule = await _which(runtime, args, "cancel")
     if isinstance(schedule, str):
         return schedule
-    if schedule.metadata.get(KEPT) == runtime.run_id:
+    if schedule.metadata.get(KEPT) == runtime.root().run_id:
         return KEPT_SAID.format(id=schedule.schedule_id)
     return await _cancel(runtime, [schedule], every=False)
 
 
 async def _cancel(runtime: Runtime, these: list[Schedule], *, every: bool) -> str:
-    """``these`` cancelled, by what the run's cancels do, however they are spelled: the run's
-    first cancel of one schedule is made at once (one the user named); every other — all of
-    them (``id`` 'all'), or one more after one this run cancelled — asks the user, a yes or no
-    question naming what it cancels and how many the run cancelled already. An approve is yes,
-    a reject no (as :func:`_decided` reads one). A yes covers only what the question named: a
-    further cancel of one asks again, and the model is told to cancel several in one call the
-    user confirms once (:data:`SEVERAL`). A no keeps every schedule left, and the rest of the
-    run cancels none of them (:data:`KEPT`). Answered in their own words, in any language,
-    nothing is cancelled or kept: the model reads the reply (:func:`_unpicked`). A run its
-    schedule fired, or a child run working for one, is offered no schedule tool
-    (``bridge.FIRED``): it never asks."""
+    """``these`` cancelled, by what the user's turn cancels do, however they are spelled and in
+    whichever run of the turn's tree (the run itself, its sub-agents': :func:`_cancelled`): the
+    turn's first cancel of one schedule is made at once (one the user named); every other — all
+    of them (``id`` 'all'), or one more after one the turn cancelled — asks the user, a yes or
+    no question naming what it cancels and how many the turn cancelled already. An approve is
+    yes, a reject no (as :func:`_decided` reads one). A yes covers only what the question named:
+    a further cancel of one asks again, and the model is told to cancel several in one call
+    the user confirms once (:data:`SEVERAL`). A no keeps every schedule left, and the rest
+    of the turn cancels none of them (:data:`KEPT`). Answered in their own words, in any
+    language, nothing is cancelled or kept: the model reads the reply (:func:`_unpicked`). A
+    run working for a fired run is offered no schedule tool (``Runtime.fired``): it never
+    asks."""
     if not these:
         return "You have no schedules."
     done = _cancelled(runtime)
@@ -1607,13 +1608,15 @@ async def _cancel(runtime: Runtime, these: list[Schedule], *, every: bool) -> st
 
 
 async def _kept(runtime: Runtime, *, every: bool) -> str:
-    """Every schedule the user has left, kept for the rest of the run (:data:`KEPT`)."""
+    """Every schedule the user has left, kept for the rest of the turn (:data:`KEPT`: by the
+    run the turn is, so its sub-agents' runs keep them too)."""
     store = runtime.agent.harness.runs.schedules
+    turn = runtime.root().run_id
     for schedule in await _mine(runtime):
-        if schedule.metadata.get(KEPT) != runtime.run_id:
+        if schedule.metadata.get(KEPT) != turn:
             await store.update(
                 schedule.schedule_id,
-                ScheduleUpdate(metadata={KEPT: runtime.run_id}),
+                ScheduleUpdate(metadata={KEPT: turn}),
                 tenant=runtime.tenant,
             )
     if every:
@@ -1624,36 +1627,39 @@ async def _kept(runtime: Runtime, *, every: bool) -> str:
 
 
 async def _cancelled_now(runtime: Runtime, these: list[Schedule], *, every: bool) -> str:
-    """``these`` cancelled, noted as this run's (:func:`_cancelled`) before the first await."""
+    """``these`` cancelled, their ids on the turn's record (:func:`_cancelled`) before the
+    first await."""
     said = (
         f"Cancelled all {len(these)}: " + "; ".join(_label(s) for s in these)
         if every
         else f"Cancelled {these[0].schedule_id}: {these[0].metadata[TASK]['task']}."
     )
-    runtime.cancelling.add(_cancel_of(said))
+    _cancelled(runtime).extend(s.schedule_id for s in these)
     store = runtime.agent.harness.runs.schedules
     for schedule in these:
         await store.delete(schedule.schedule_id, tenant=runtime.tenant)
     return said
 
 
-def _cancelled(runtime: Runtime) -> set[str]:
-    """What this run's ``cancel_schedule`` calls cancelled (``Cancelled <id>``, ``Cancelled all
-    <n>``): those on its trajectory, which its journal keeps across a pause (a run resumed with
-    the user's answer asks the same question), and those of this attempt not on it yet (calls a
-    framework makes at once, in one step)."""
-    return runtime.cancelling | {
-        _cancel_of(str(outcome.output))
-        for call, outcome in runtime.replay.journal.trajectory
-        if call.tool == "cancel_schedule"
-        and outcome.status is ToolStatus.OK
-        and str(outcome.output).startswith("Cancelled ")
-    }
-
-
-def _cancel_of(said: str) -> str:
-    """What a cancel's reply says it cancelled: its words before the first colon."""
-    return said.split(":", 1)[0]
+def _cancelled(runtime: Runtime) -> list[str]:
+    """What the user's turn cancelled: the schedule ids kept on the journal of the run the turn
+    is (``Journal.cancelled``, ``Runtime.root``), for every run of its tree — saved with that
+    journal, so a turn resumed with the user's answer, in this process or another, asks the
+    same question. A journal that keeps none yet starts its record here: empty, or — one saved
+    before the record was kept — with every ``cancel_schedule`` call on the trajectory of the
+    run and of the turn's run, by the id it was called with: one that cancelled nothing counts
+    too, so the next cancel asks rather than going ahead unasked."""
+    root = runtime.root()
+    journal = root.replay.journal
+    if journal.cancelled is None:
+        runs = dict.fromkeys([root, runtime])  # each trajectory once
+        journal.cancelled = [
+            str(call.args.get("id"))
+            for run in runs
+            for call, outcome in run.replay.journal.trajectory
+            if call.tool == "cancel_schedule" and outcome.status is ToolStatus.OK
+        ]
+    return journal.cancelled
 
 
 _RUN: Final = {

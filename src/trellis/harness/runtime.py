@@ -439,9 +439,6 @@ class Runtime:
     #: the background tasks this attempt started (``background.start``: their ids), counted
     #: with the conversation's unfinished ones before its task list says them
     tasks_started: set[str] = field(default_factory=set, repr=False)
-    #: the schedules this attempt's ``cancel_schedule`` calls went ahead with, before their
-    #: calls are on the run's trajectory (``schedules._cancelled``)
-    cancelling: set[str] = field(default_factory=set, repr=False)
     #: what the person allowed for this conversation in its runs (``conversation.allowed``),
     #: once read in this attempt
     #: — each with the shape of the tool it was allowed for (``None``: not known)
@@ -562,7 +559,7 @@ class Runtime:
         run (a sub-agent's) its root's — the one answer every decision of what a run working
         for a fired run is offered, told and refused reads (``Agent.tools_for``,
         ``schedules.told``, ``tools.bridge``)."""
-        return self._root().scheduled
+        return self.root().scheduled
 
     @property
     def may_ask(self) -> bool:
@@ -862,7 +859,7 @@ class Runtime:
         its sub-agents' runs work inside, and only while its attempt goes on. In a task of
         its own, the attempt not held up; the replies accounted while one is under way go
         with the next (one at a time)."""
-        root = self._root()
+        root = self.root()
         if root.worker_id is None or root.lease_seconds is None or root.lease_lost:
             return
         if root._spending_closed or self._elsewhere(self.spent_more):  # a sync node's thread
@@ -879,7 +876,7 @@ class Runtime:
         failed (the next carries them). Once a save found the lease lost, the call does not
         run (``LeaseLostError``). A call that does more than read saves the whole journal
         before it runs (:meth:`saved_start`)."""
-        root = self._root()
+        root = self.root()
         self._lease_held()
         counted = root._spent_count
         while root._spent_carried < counted:
@@ -900,7 +897,7 @@ class Runtime:
             told.set_result(None)
 
     def _lease_held(self) -> None:
-        root = self._root()
+        root = self.root()
         if root.lease_lost:
             raise LeaseLostError(
                 f"{root.worker_id} lost the lease on {root.run_id}: nothing written",
@@ -968,7 +965,9 @@ class Runtime:
         self._spending_warned = True
         self._unsaved(why)
 
-    def _root(self) -> Runtime:
+    def root(self) -> Runtime:
+        """The run this one works inside: its parent's root, for a child run (a sub-agent's);
+        itself, for a run of its own — what the user's turn is."""
         root = self
         while root.parent is not None:
             root = root.parent
@@ -982,7 +981,7 @@ class Runtime:
         it would run the call again. ``False`` then: the call must not run. A save refused for
         good (one that will not pass) is a warning, as for any save, and the call runs; an
         in-process run saves no progress (nobody resumes it elsewhere)."""
-        root = self._root()
+        root = self.root()
         began, slept = time.monotonic(), 0.0
         wait, longest = START_RETRY_SECONDS
         while True:
