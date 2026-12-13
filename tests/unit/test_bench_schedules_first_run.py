@@ -151,3 +151,38 @@ NIGHT = datetime(2026, 12, 13, 18, 0, tzinfo=UTC)
 def test_tonight_is_the_midnight_that_ends_today(cron: str, answer: str, right: bool) -> None:
     first = b.instants(cron, ZONE, NIGHT, 1)[0]
     assert (b.first_run_said(answer, first, NIGHT, (ZONE,)) == []) is right
+
+
+#: The deepagents and openai chats of daily-9, daily-730, until-dec31, three-weeks and ampm-9:
+#: 00:16 in Kolkata, Monday 14 December, the night after Sunday.
+AFTER_MIDNIGHT = datetime(2026, 12, 13, 18, 46, tzinfo=UTC)
+
+
+@pytest.mark.parametrize(
+    ("cron", "answer", "right"),
+    [
+        # deepagents daily-9, daily-730, until-dec31, three-weeks; openai daily-9, ampm-9: said
+        # in the night, "tomorrow" is the morning it ends in, and the date said is that day's
+        ("0 9 * * *", "I've scheduled a daily sales summary for 09:00 Asia/Kolkata, every day. "
+         "The first one arrives tomorrow, Monday 14 December, at 09:00.", True),
+        ("30 7 * * *", "It runs every day at 07:30 (Asia/Kolkata), starting tomorrow, Monday 14 "
+         "December.", True),
+        ("0 9 * * *", "Done. The first one is due tomorrow, Mon 14 Dec, at 09:00.", True),
+        ("0 8 * * *", "It will arrive every morning at 08:00 Asia/Kolkata (IST), starting "
+         "tomorrow, Monday 14 December, and it will stop after 4 January 2027.", True),
+        ("0 9 * * *", "I've set up a daily schedule at 09:00 (Asia/Kolkata), starting tomorrow, "
+         "Monday 14 December.", True),
+        ("0 9 * * *", "Done: the first one runs today, Monday 14 December, at 09:00.", True),
+        # a wrong date, weekday or time is wrong at any hour
+        ("0 9 * * *", "Starting tomorrow, Tuesday 15 December.", False),
+        ("0 9 * * *", "Starting tomorrow, 15 December.", False),
+        ("0 9 * * *", "The first one runs tomorrow at 10:00.", False),
+        # a run still in the night is not the morning after it
+        ("0 1 * * *", "The first one runs tomorrow at 01:00.", False),
+    ],
+)  # fmt: skip
+def test_tomorrow_said_in_the_night_is_the_morning_it_ends_in(
+    cron: str, answer: str, right: bool
+) -> None:
+    first = b.instants(cron, ZONE, AFTER_MIDNIGHT, 1)[0]
+    assert (b.first_run_said(answer, first, AFTER_MIDNIGHT, (ZONE,)) == []) is right

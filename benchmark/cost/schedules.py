@@ -360,6 +360,13 @@ _WHEN: Final = (
 )
 
 
+#: The hour a night ends: told after midnight and before it, "tomorrow" is also the morning the
+#: night ends in (said at 00:16 on Monday, "tomorrow, Monday 14 December" of Monday's 09:00 run),
+#: as people say it — a check of the day word alone failed a right answer only when the suite
+#: happened to run after midnight.
+NIGHT_ENDS: Final = 5
+
+
 def _said_is(g: dict[str, str | None], first: datetime, now: datetime) -> bool | None:
     """Whether a match of :data:`_WHEN` is ``first`` (both local), told on ``now``'s day;
     ``None``: no time said (a bare number)."""
@@ -367,7 +374,10 @@ def _said_is(g: dict[str, str | None], first: datetime, now: datetime) -> bool |
         days = first.date() - now.date()
         return days == timedelta(0) or (days == timedelta(1) and first.hour == 0)
     if g["rel"]:
-        return first.date() - now.date() == timedelta(g["rel"] == "tomorrow")
+        days = first.date() - now.date()
+        # told in the night, "tomorrow" is also the morning the night ends in
+        night = g["rel"] == "tomorrow" and now.hour < NIGHT_ENDS <= first.hour and not days
+        return night or days == timedelta(g["rel"] == "tomorrow")
     if g["wd"]:
         return [d[:3] for d in _DAYS].index(g["wd"][:3]) == first.weekday()
     if g["m1"] or g["m2"]:
