@@ -121,30 +121,40 @@ async def test_a_long_conversation_says_its_latest_turns_and_what_was_not_record
     assert "…" in said  # a long question is said in part
 
 
+@pytest.mark.parametrize(
+    ("without", "said"),
+    [
+        (set(), chats.NOT_SHOWN_LISTED.format(read=chats.QUESTION_READ)),
+        ({"runs"}, chats.NOT_SHOWN),
+    ],
+)
 async def test_a_list_that_leaves_earlier_turns_out_says_they_are_not_shown(
-    monkeypatch: pytest.MonkeyPatch,
+    monkeypatch: pytest.MonkeyPatch, without: set[str], said: str
 ) -> None:
     """Older turns past the replay are said to be left out, plainly — not only "its latest
-    turns" — and no tool is promised to read them (``list_runs`` lists the newest runs of every
-    chat, never back to a chat's oldest); a list that holds every turn says nothing of it."""
+    turns" —, and how they are read where the run can ("what was my first question?"):
+    ``list_runs`` of this chat, oldest first, and a run's question whole at its address; with no
+    ``list_runs``, that they cannot be seen. A list that holds every turn says nothing of it."""
     runs = LocalRuns()
     seen: list[str | None] = []
     async with Harness(config=Settings(), runs=runs) as h:
-        agent = h.wrap(_reader(seen), id="left")
+        agent = h.wrap(_reader(seen), id="left", without=without)
         for n in range(12):
             await agent.run(f"question {n} " + "x" * chats.QUOTE_CHARS, user="ada", thread="a")
         await agent.run("and before?", user="ada", thread="a")
-    assert seen[-1] is not None and chats.NOT_SHOWN not in seen[-1]  # all fit
+    assert seen[-1] is not None and said not in seen[-1]  # all fit
     turn = [
         Said(Speaker.USER, "question 10 " + "x" * chats.QUOTE_CHARS),
         Said(Speaker.ASSISTANT, "ok"),
     ]
     monkeypatch.setattr(conversation, "EARLIER_TOKENS", 7 * conversation._tokens(turn))
     async with Harness(config=Settings(), runs=runs) as h:
-        await h.wrap(_reader(seen), id="left").run("and now?", user="ada", thread="a")
-    said = seen[-1]
-    assert said is not None and chats.TURNS.format(which="latest") in said
-    assert chats.NOT_SHOWN in said and "list_runs" not in chats.NOT_SHOWN
+        await h.wrap(_reader(seen), id="left", without=without).run(
+            "and now?", user="ada", thread="a"
+        )
+    found = seen[-1]
+    assert found is not None and chats.TURNS.format(which="latest") in found
+    assert said in found, found
 
 
 def _runtime(**given: Any) -> Any:
@@ -226,7 +236,7 @@ async def test_an_event_log_read_in_part_says_what_it_holds_and_one_unread_nothi
         f"price() error ({chats.APPROVED})",
         f"pay() rejected ({chats.REJECTED})",
         f"audit() {chats.NOT_COMPLETED}",
-        "slow() timeout",  # the tool's own time limit: it ended
+        'slow() timeout, returned "slow: 30 s"',  # the tool's own time limit: its error
     )
     unread = _runtime(harness=SimpleNamespace(runs=_Log(None)))
     assert await chats.steps_of(unread, "r") is None

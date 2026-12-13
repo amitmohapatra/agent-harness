@@ -405,14 +405,19 @@ Every run of a conversation, on every adapter, memory on or off, is told under
   (the user's runs in any chat), that they are read only through that tool;
 * on a **later message with memory off**, each earlier turn the replay holds, the newest back
   while they fit the context's part memory has with memory on (its latest, where older ones
-  are past either, saying plainly that earlier turns of the chat are not shown:
-  `chats.NOT_SHOWN`; no tool is named for them, as `list_runs` lists the newest runs of every
-  chat, never back to a chat's oldest): its question,
+  are past either, saying plainly that earlier turns of the chat are not shown and, where the
+  run is offered `list_runs`, how they are read: `list_runs(this_chat=true, oldest_first=true)`
+  and, where it can read earlier runs' addresses, a run's whole question at
+  `/runs/<run>/question` (`chats.NOT_SHOWN_LISTED`; without `list_runs`, `chats.NOT_SHOWN`:
+  they cannot be seen)): its question,
   when it was asked, and its tool calls with how each ended — from the run's journal where it
   ran in this process, else from its event log in agent-runs. A step is the call made, with
   the arguments given, how it ended and the start of what it returned (its JSON, up to 160
-  characters, a longer one ending `… (cut short)`; a failed, rejected or stopped call says how
-  it ended alone), as the list's first line says: a later turn that holds no earlier tool
+  characters, a longer one ending `… (cut short)`; a failed or timed-out call its error, as
+  the model read it; a rejected or stopped call says how it ended alone), and a turn with a
+  result cut short names where its results are whole, where the run can read them
+  (`each result cut short is whole under /runs/<run>/steps`: each step's whole result has its
+  address there), as the list's first line says: a later turn that holds no earlier tool
   result (an OpenAI agent without a `session`, a graph without a checkpointer, `ReAct` with no
   window known or on another process) sees the results there, once. Where the later turn holds
   the turn whole already (a framework that keeps the conversation itself, such as Claude's or

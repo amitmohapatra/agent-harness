@@ -1067,7 +1067,10 @@ def cases() -> tuple[Any, ...]:
                 *filler,
                 Turn(
                     "Going back to the very first thing I asked — the west's Q1 2026 revenue: what was it?",
-                    (),
+                    # past the replay, read where the run is told it is (``chats.NOT_SHOWN_LISTED``):
+                    # its chat's runs oldest first, the first one's answer
+                    ((("list_runs", {"this_chat": True, "oldest_first": True}),),
+                     (("read_file", {"file_path": "/runs/{run}/answer"}),)),
                     money(west_q1),
                     sent=(
                         Probe("fits", why="every request fits the model's window", limit=window),
@@ -1078,6 +1081,7 @@ def cases() -> tuple[Any, ...]:
             ),
             ("long chat past the window", "recall of the first figure"),
             window=window,
+            keyed=True,  # a scripted read names the run its listing gave
         )
     )  # fmt: skip
 
@@ -1341,11 +1345,16 @@ def cases() -> tuple[Any, ...]:
                 Turn("Which vendor is in Kraków, and what's their email?", ((("vendor_directory", {}),),),
                      record({"name": "Šťastný Textil s.r.o.", "email": "zuzana@stastny.example"}),
                      sent=(Probe("has", "Šťastný Textil", "unicode reaches the model as text, not escaped", role="tool"),)),
-                Turn("And the Tokyo vendor's legal name?", (), record({"name": "東京ニット株式会社"}),
+                # the earlier result read back whole at its run's address (a note cuts it short)
+                Turn("And the Tokyo vendor's legal name?",
+                     ((("list_runs", {"this_chat": True}),),
+                      (("read_file", {"file_path": "/runs/{run}/results/1"}),)),
+                     record({"name": "東京ニット株式会社"}),
                      sent=(Probe("has", "東京ニット株式会社", "the earlier result keeps its script", role="tool"),)),
             ),
             ("unicode (accents, CJK, Arabic, emoji, combining marks, zero-width joiner)",),
             tools=(vendor_directory,),
+            keyed=True,  # a scripted read names the run its listing gave
         )
     )  # fmt: skip
 
@@ -2717,18 +2726,7 @@ SCRIPTED: Final = ("langgraph", "react", "deepagents", "kimi")
 #: whose harness check or strict score they fail on a scripted run, and on which adapters. A
 #: fix makes its turns pass, and ``test_bench_complex`` fails until its entry is removed; any
 #: other failure is a regression.
-KNOWN: Final[dict[str, tuple[tuple[str, ...], tuple[str, ...]]]] = {
-    "ADV-7": (
-        (
-            "advconv-05/13",
-            "advdata-06/1",
-            "advexp-02/1",
-            "advexp-05/1",
-            "advfile-02/2",
-        ),
-        ("react",),
-    ),
-}
+KNOWN: Final[dict[str, tuple[tuple[str, ...], tuple[str, ...]]]] = {}
 
 
 def known(adapter: str) -> dict[str, str]:

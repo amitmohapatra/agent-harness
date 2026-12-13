@@ -80,7 +80,7 @@ from benchmark.cost import retail as r
 from benchmark.cost import run as runner
 from trellis import Harness, Hooks, current
 from trellis.contracts import RunStatus, ToolCall, ToolOutcome
-from trellis.harness import figures, middleware, pipeline
+from trellis.harness import chats, figures, middleware, pipeline
 from trellis.harness.tools.ask import ASK_USER
 
 Call = tuple[str, dict[str, Any]]
@@ -227,7 +227,8 @@ class Probe:
 
     * ``has`` / ``lacks`` — some request holds ``pattern`` (a regular expression, any case) /
       none does, in its messages (of ``role`` only, when given: ``user``, ``assistant``,
-      ``tool``, ``system``; an assistant's tool calls count as its text);
+      ``tool``, ``system``; an assistant's tool calls count as its text; a tool's, the earlier
+      steps the run's note says too: ``_said_as``);
     * ``nonblank`` — every user message of every request has text (a provider refuses an
       empty or blank one: the thread could never be continued);
     * ``answered`` — every tool call of every request has its result right after it (a
@@ -3961,6 +3962,20 @@ def _role(message: dict[str, Any]) -> str:
     return str(message.get("role") or "")
 
 
+def _said_as(message: dict[str, Any], role: str | None) -> str:
+    """What ``message`` said as ``role`` (any, ``None``): its text where it is of that role;
+    as a tool, also the earlier turns' steps the run's note says (``chats.HEADING``'s list: each
+    call, how it ended and what it returned), the replayed results of a history with no
+    session — never a question the note quotes, nor anything else of the message."""
+    text = _texts(message)
+    if role is None or _role(message) == role:
+        return text
+    if role != "tool" or chats.HEADING not in text:
+        return ""
+    listed = text[text.index(chats.HEADING) :].splitlines()
+    return "\n".join(f.said[len(f.turn) :] for f in map(chats.listed, listed) if f is not None)
+
+
 def _unanswered(messages: Sequence[dict[str, Any]]) -> list[str]:
     """The ids of a request's tool calls with no result in the messages right after theirs."""
     missing: list[str] = []
@@ -4095,8 +4110,7 @@ def checked(
                 for q in seen
                 # not the answer's own draft, sent back for its figures, nor the word on it
                 for msg in _not_drafts(_of_turn(turn, q.get("messages") or [], p.own))
-                if p.role is None or _role(msg) == p.role
-                for m in [pattern.search(_EMPHASIS.sub("", _texts(msg)))]
+                for m in [pattern.search(_EMPHASIS.sub("", _said_as(msg, p.role)))]
                 if m
             ]
             ok = bool(hits) if p.kind == "has" else not hits

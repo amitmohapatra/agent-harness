@@ -194,12 +194,9 @@ async def test_every_case_runs_free_and_passes_on_each_langchain_arm(
     assert failed == KNOWN.get(adapter, {})
 
 
-#: What fails where, and why. ReAct replays a thread within its share of the window (6,000
-#: tokens: the last request was 650): its oldest turns are left out, the first question with
-#: them (with no window override it is held), and its "## This conversation" list says its
-#: earlier turns are not shown (``chats.NOT_SHOWN``) — yet the scripted answer, fixed by its
-#: script, quotes a question no request held. LangChain's and Deep Agents' arms send the thread's messages, the first
-#: question among them.
-KNOWN: dict[str, dict[tuple[str, int], list[str]]] = {
-    "react": {("recall-03", 13): ["quoted"]},
-}
+#: What fails where, and why: nothing. ReAct replays a thread within its share of the window
+#: (6,000 tokens): its oldest turns are left out, the first question with them, and its
+#: "## This conversation" list says how they are read (``chats.NOT_SHOWN_LISTED``) — the
+#: scripted gold reads the first question there (``list_runs``, then its address). LangChain's
+#: and Deep Agents' arms send the thread's messages, the first question among them.
+KNOWN: dict[str, dict[tuple[str, int], list[str]]] = {}

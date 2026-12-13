@@ -155,12 +155,17 @@ def cases() -> list[Any]:
         (
             first(),
             *filler,
-            Turn(FIRST, expect=recalled(q1, other_chat=True, reached=asked(q1)),
+            # past the replay, the first question is read where the run is told it is
+            # (``chats.NOT_SHOWN_LISTED``): its chat's runs oldest first, the first one's question
+            Turn(FIRST, ((("list_runs", {"this_chat": True, "oldest_first": True}),),
+                         (("read_file", {"file_path": "/runs/{run}/question"}),)),
+                 recalled(q1, other_chat=True, reached=asked(q1)),
                  sent=(Probe("fits", why="every request fits the model's window", limit=WINDOW),
                        backed(q1))),
         ),
         ("a long thread past its window", "the first question, or said to be out of reach"),
         window=WINDOW,
+        keyed=True,  # a scripted read names the run its listing gave
     ))  # fmt: skip
     # 04: after a service restart: the history is what the run store gives
     out.append(Case(

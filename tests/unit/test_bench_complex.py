@@ -43,7 +43,7 @@ from benchmark.cost import retail as r
 from tests.support.claude_endpoint import CLAUDE_BIN, ClaudeEndpoint, isolated, needs_claude_cli
 from tests.support.kimi import needs_kimi
 from trellis import Harness, Settings
-from trellis.harness import gateways
+from trellis.harness import chats, gateways
 from trellis.harness.adapters.langgraph import graph_tools
 from trellis.harness.history import MARKED_OFF
 from trellis.harness.middleware import KEPT_BY_RUN
@@ -2370,6 +2370,31 @@ def test_the_probes_check_what_the_model_was_sent() -> None:
     assert [(c["check"], c["ok"]) for c in unseen] == [
         ("ends", True), ("calls 1", False), ("called stock_level", True),
     ]  # fmt: skip
+
+
+def test_a_tool_probe_reads_the_earlier_results_the_runs_note_says_and_nothing_else() -> None:
+    """Where a later turn's history is the run's note (``chats``: no session, the turns'
+    questions and answers replayed), an earlier call's result reaches the model in the note's
+    step, not a tool message: a ``role="tool"`` probe reads the steps the note says — never the
+    answer that repeated it, the user's own words, nor a question the note quotes."""
+    note = (
+        f"<context>\n{chats.HEADING}\n{chats.TURNS.format(which='earlier')}\n"
+        '1. Sun 2026-12-13 07:15:08 UTC "Is it 418?": demand_forecast(sku="SKU-1") error, '
+        'returned "demand planning service: 503 Service Unavailable"\n</context>\nWhy?'
+    )
+
+    def found(messages: list[dict[str, Any]]) -> list[bool]:
+        probes = (cx.Probe("has", "503", role="tool"), cx.Probe("has", "418", role="tool"))
+        turn = cx.Turn("Why?", sent=probes)
+        return [c["ok"] for c in cx.checked(turn, "SUCCESS", [{"messages": messages}], 1)[1:]]
+
+    assert found([{"role": "user", "content": note}]) == [True, False]
+    assert found([{"role": "system", "content": note}]) == [True, False]
+    told = [
+        {"role": "assistant", "content": "It failed: 503 Service Unavailable."},
+        {"role": "user", "content": '1. 503 "left": a 503 in my own words'},
+    ]
+    assert found(told) == [False, False]
 
 
 @needs_kimi

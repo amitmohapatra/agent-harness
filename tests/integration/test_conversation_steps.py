@@ -11,8 +11,9 @@ was sent at the next turn:
 * a turn that was cancelled, failed or ran out of time says its steps and how it ended, the
   step it cut short as not completed (F-37);
 * a step is the call made, with the arguments given, how it ended and the start of what it
-  returned (``chats.RESULT_CHARS``, a longer one cut short and saying so), as the list's first
-  line says (``chats.TURNS``) — a failed call's ending alone, and nothing of a result the later
+  returned (``chats.RESULT_CHARS``, a longer one cut short and saying so, its run's address
+  where it is whole named), as the list's first line says (``chats.TURNS``) — a failed call's
+  error as what it returned, and nothing of a result the later
   turn holds already (ReAct replaying whole turns in this process, Claude's own session:
   ``test_claude_background_session``); on OpenAI Agents, a Deep Agents graph and ReAct served
   by another process the result is in the request once, in the list."""
@@ -41,6 +42,7 @@ from trellis.contracts import RunStatus
 from trellis.harness import chats, conversation, figures, frontend, snapshots
 from trellis.harness.adapters.base import TOOLS_ATTRIBUTE
 from trellis.harness.automatic import JournalBackend
+from trellis.harness.tools import past_runs
 
 KINDS: Final = ["react", "react_deepagents", "deepagents", "openai_agents"]
 #: the kinds a LangChain chat model of the tests drives (``ScriptedChatModel``): a Deep Agents
@@ -428,9 +430,14 @@ async def test_a_long_result_is_said_to_the_cap_and_says_it_was_cut_short(
 ) -> None:
     """A result longer than ``chats.RESULT_CHARS`` is said to there, with a plain mark that it
     goes on (``chats.CUT_SHORT``)."""
-    model = _model(kind, turns=[[("rows", {"n": 1})], "40 rows.", "Yes."])
+    model = _model(kind, turns=[[("rows", {"n": 1})], "40 rows."])
     agent = await _agent(harness, kind, model, [rows])
-    await _ran(agent, "Read report 1.")
+    first = await _ran(agent, "Read report 1.")
+    # told where the whole result is, the model reads it there: the run's steps, then the step's
+    steps = past_runs.addresses(first.run_id)["steps"]
+    whole = f"{past_runs.PREFIX}/{first.run_id}/results/1"
+    reads = [[("read_file", {"file_path": steps})], [("read_file", {"file_path": whole})]]
+    _again(kind, model, *reads, "Yes: row 39 is the last.")
     await _ran(agent, "Did you read it all?")
     listed = _listed(kind, model)
     start = 'rows(n=1) ok, returned "'
@@ -438,18 +445,32 @@ async def test_a_long_result_is_said_to_the_cap_and_says_it_was_cut_short(
     said = listed[listed.index(start) + len(start) - 1 :]
     assert said.index(chats.CUT_SHORT) == chats.RESULT_CHARS, said
     assert said.startswith('"row 0 of report 1: SKU-0 140 units in Hartford\\nrow 1'), said
+    assert chats.WHOLE.format(at=steps) in listed, listed
+    sent = "\n".join(_sent(kind, model))
+    assert f"whole at {whole}" in sent and "row 39 of report 1" in sent, sent
 
 
-@pytest.mark.parametrize("kind", KINDS)
-async def test_a_failed_call_says_how_it_ended_and_no_result(harness: Harness, kind: str) -> None:
-    """A call that failed says how it ended, as ever, and nothing of a result."""
-    model = _model(kind, turns=[[("failing", {"n": 1})], "It failed.", "It failed."])
-    agent = await _agent(harness, kind, model, [failing])
-    await _ran(agent, "Check item 1.")
-    await _ran(agent, "Did the check pass?")
+@pytest.mark.parametrize("kind", [*KINDS, "react_elsewhere"])
+async def test_a_failed_call_says_how_it_ended_and_its_error(harness: Harness, kind: str) -> None:
+    """A later "why did that fail?" is answered from the call's error: the step says
+    how it ended and the error it returned, as the model read it then (a short one whole) — in
+    the process that ran it, and read from the event log by another (``react_elsewhere``)."""
+    turns = [[("failing", {"n": 1})], "It failed.", "It failed: secret-failure-1."]
+    if kind == "react_elsewhere":
+        store = LoggedRuns()
+        async with Harness(config=Settings(), runs=store) as one:
+            first = await _agent(one, kind, _model(kind, turns=turns[:2]), [failing])
+            await _ran(first, "Check item 1.")
+        async with Harness(config=Settings(), runs=store) as two:
+            model = _model(kind, turns=turns[2:])
+            await _ran(await _agent(two, kind, model, [failing]), "Why did the check fail?")
+    else:
+        model = _model(kind, turns=turns)
+        agent = await _agent(harness, kind, model, [failing])
+        await _ran(agent, "Check item 1.")
+        await _ran(agent, "Why did the check fail?")
     listed = _listed(kind, model)
-    assert "failing(n=1) error" in listed, listed
-    assert "returned" not in listed.split("\n", 2)[2] and "secret-failure" not in listed, listed
+    assert 'failing(n=1) error, returned "failing failed: secret-failure-1"' in listed, listed
 
 
 #: Each decision a person makes of a call, and the step the list then says. OpenAI Agents'

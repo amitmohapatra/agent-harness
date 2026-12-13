@@ -47,7 +47,7 @@ from tests.support.sandbox import FakeSandboxes
 from trellis import Harness, ReAct, Settings, current, mcp, openapi, sandbox, stdio, tool
 from trellis import skills as sk
 from trellis.contracts import RunRecord, RunStatus
-from trellis.harness import conversation, journal, own_runs, trail
+from trellis.harness import chats, conversation, journal, own_runs, trail
 from trellis.harness.conversation import BACKGROUND
 from trellis.harness.journal import OBSERVED, RAN, UNTIMED
 from trellis.harness.runs import LocalRuns
@@ -758,6 +758,10 @@ async def test_the_users_questions_are_recalled_past_the_replay_in_either_order(
     if not agent.adapter.sessions:  # a framework's own session of the chat (Claude Code's, an
         # ACP agent's) holds its earlier turns: the harness replays none into it
         assert "question-b1-zq" not in sent.split('"order": ')[0]  # no longer replayed
+        # and told how to read it: its chat's runs oldest first, and a run's question whole
+        told = sent.split('"order": ')[0]
+        assert chats.NOT_SHOWN_LISTED.format(read="").removesuffix(".") in told, told
+        assert (chats.QUESTION_READ in told) is (name != "graph"), told  # (no reader bound)
     at = [m.start() for m in re.finditer(r'\{"(open": "[^"]*", ")?order": ', sent)]
     listed = [list(q) for q in dict.fromkeys(_asked(sent, n) for n in at)]
     newest, oldest = [q for _, q in reversed(CHATS)], [q for _, q in CHATS]

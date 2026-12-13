@@ -21,8 +21,10 @@ never from a guess about the question's words (``Agent.chats_said``, under :data
   memory on (:func:`facts_budget`; its *latest* turns where older ones are past either): when
   each was asked and its tool calls — as the run's journal had them where it ran in this
   process (``Agent.results``), else from its event log (agent-runs), read once a run: each the
-  call made, how it ended and the start of what it returned (:data:`RESULT_CHARS`; none for a
-  call that did not end ``ok``), as the list's first line says — the result left out of a turn
+  call made, how it ended and the start of what it returned (:data:`RESULT_CHARS`: a failed
+  call's error; none for a call that ended otherwise; where one is cut short, the run's
+  address that holds it whole, :data:`WHOLE`), as the list's first line says — the result
+  left out of a turn
   the run is sent whole already (:func:`_held`: its framework keeps the conversation, or the
   replay holds that turn's tool results). With memory on, memory's context carries the
   conversation and the steps behind its answers itself.
@@ -92,11 +94,18 @@ TIMES: Final = (
     "their steps."
 )
 #: Said after the first lines when older turns of the chat are past the list (the replay's
-#: budget or its listing's pages): no tool reads them back (``list_runs`` lists the newest runs
-#: of every chat), so none is named.
+#: budget or its listing's pages), to a run not offered :data:`RUNS_TOOL`: nothing reads them.
 NOT_SHOWN: Final = (
     "Earlier turns of this chat are not shown here: you cannot see what they asked or answered."
 )
+#: ... and to a run offered it, which reads them back ("what was my first question?"): its
+#: chat's runs oldest first, and — where it can read an earlier run's addresses
+#: (``tools.past_runs``) — a run's whole question (:data:`QUESTION_READ`, as ``{read}``).
+NOT_SHOWN_LISTED: Final = (
+    "Earlier turns of this chat are not shown here: list_runs(this_chat=true, "
+    "oldest_first=true) lists them, oldest first, each with what it asked{read}."
+)
+QUESTION_READ: Final = '; read_file(file_path="/runs/<run>/question") reads a run\'s question whole'
 NO_CALLS: Final = "no tool calls"
 UNRECORDED: Final = "steps not recorded here"
 #: The most characters of a message, and of one call, said here.
@@ -109,6 +118,12 @@ CALL_CHARS: Final = 200
 RESULT_CHARS: Final = 160
 RETURNED: Final = "returned {result}"
 CUT_SHORT: Final = "… (cut short)"
+#: How a call's end says what it returned: one that ended ok its result, one that failed its
+#: error (a later "why did that fail?" is answered from it); any other none (how it ended says).
+SAYS_OUTPUT: Final = frozenset({ToolStatus.OK, ToolStatus.ERROR, ToolStatus.TIMEOUT})
+#: Said after a turn's steps when a result of them is cut short and the run can read earlier
+#: runs (``tools.past_runs``): the run's steps, each with its whole result's own address.
+WHOLE: Final = "each result cut short is whole under {at}"
 #: A shortened turn's steps (:func:`_within`): how many of the rest are not said.
 LEFT_OUT: Final = "{left} steps left out here for space"
 #: What a step a person decided says (the run store's answered approvals: ``resolutions``).
@@ -169,6 +184,8 @@ class EarlierTurn:
     decided: bool = False
     #: the run's history holds it whole (``_held``): its steps are the ones a person decided
     held: bool = False
+    #: where its results cut short are read whole (:data:`WHOLE`), ``None``: none is
+    whole: str | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -188,6 +205,9 @@ class Facts:
     listed: bool = False
     #: the results the list says, each its tool and when it was fetched (:func:`stale`)
     results: tuple[tuple[str, datetime], ...] = ()
+    #: a later one: how turns past the list are read (:data:`NOT_SHOWN`'s place: ``None``,
+    #: nothing reads them; else :data:`NOT_SHOWN_LISTED`'s ``read``)
+    reread: str | None = None
 
 
 #: What :func:`early` reads: whether the user's other conversations can be read, and the
@@ -237,6 +257,7 @@ async def facts(runtime: Runtime, early: asyncio.Task[Read] | None = None) -> Fa
             turns=said,
             latest=ended.older or len(said) < len(turns),
             results=_results(read[len(read) - len(said) :]),
+            reread=_reread(runtime),
         )
     readable, previous = await early if early is not None else await _previous_read(runtime)
     listed = RUNS_TOOL in runtime.toolbox
@@ -254,8 +275,11 @@ async def _read(
     the newest back while they fit ``budget`` with no step said — an older one would not be
     said, whatever its steps were shortened to. A turn the run holds whole already (``held``)
     says only the steps a person decided, without their results: the history has the rest."""
+    from trellis.harness.tools import past_runs  # noqa: PLC0415 - it imports the runtime
+
     found: list[EarlierTurn] = []
     used = _head(())
+    readable = past_runs.readable(runtime)
     for t in reversed(turns):
         turn = EarlierTurn(_question(t.input), t.created_at, (), t.status)
         used += _cost(len(turns), turn, zone)
@@ -266,7 +290,11 @@ async def _read(
         whole = held(t.run_id)
         if whole:  # its steps are in the history: those a person decided are not
             steps = Steps(steps.marked if steps is not None else (), decided=decided)
-        found.append(dataclasses.replace(turn, steps=steps, decided=decided, held=whole))
+        cut = readable and any(CUT_SHORT in s for s in steps or ())
+        at = past_runs.addresses(t.run_id)["steps"] if cut else None
+        if cut:  # its address given: the readers offered (``results.kept``)
+            runtime.runs_told = True
+        found.append(dataclasses.replace(turn, steps=steps, decided=decided, held=whole, whole=at))
     return found[::-1]
 
 
@@ -285,6 +313,19 @@ def stale(runtime: Runtime, found: Facts) -> list[str]:
     """The tools whose results the list says (:attr:`Facts.results`) past their age
     (``snapshots.aged``): what the run's freshness note names for them (``Agent.push``)."""
     return snapshots.aged(found.results, functools.partial(snapshots.declared_max_age, runtime))
+
+
+def _reread(runtime: Runtime) -> str | None:
+    """How the run reads its chat's turns past the list (:attr:`Facts.reread`): offered
+    :data:`RUNS_TOOL` — a target whose tools are fixed when it is built (a graph built by hand)
+    only where it binds it (``Adapter.binds``: ``h.harness_tools()``)."""
+    from trellis.harness.tools import past_runs  # noqa: PLC0415 - it imports the runtime
+
+    adapter, target = runtime.agent.adapter, runtime.agent.target
+    fixed = adapter.fixed_tools and adapter.binds(target, {RUNS_TOOL})
+    if RUNS_TOOL not in runtime.toolbox and not fixed:
+        return None
+    return QUESTION_READ if past_runs.readable(runtime) else ""
 
 
 def _held(runtime: Runtime, turns: Sequence[conversation.Turn]) -> Callable[[str], bool]:
@@ -352,10 +393,13 @@ def _steps_said(steps: tuple[str, ...], shown: int | None) -> str:
     return "; ".join([*steps[:shown], LEFT_OUT.format(left=len(steps) - shown)])
 
 
-def _heading(turns: Sequence[EarlierTurn], latest: bool) -> list[str]:
+def _heading(
+    turns: Sequence[EarlierTurn], latest: bool, reread: str | None = QUESTION_READ
+) -> list[str]:
     """The list's first lines for ``turns`` — the one place they are chosen: :data:`TURNS`
     where a turn's steps are said, with :data:`HELD_TOO` where others are in the history whole;
-    :data:`TIMES` where every one is; :data:`NOT_SHOWN` where older turns are left out (``latest``);
+    :data:`TIMES` where every one is; where older turns are left out (``latest``),
+    :data:`NOT_SHOWN`, or how they are read (``reread``: :data:`NOT_SHOWN_LISTED`);
     :data:`DECISIONS` where a step said carries a person's
     decision. ``()``: the most they take, for a list not read yet."""
     which = "latest" if latest else "earlier"
@@ -363,7 +407,8 @@ def _heading(turns: Sequence[EarlierTurn], latest: bool) -> list[str]:
     lines = [TURNS.format(which=which), *([HELD_TOO] if held else [])]
     if turns and all(t.held for t in turns):
         lines = [TIMES.format(which=which)]
-    lines += [NOT_SHOWN] if latest else []
+    if latest:
+        lines.append(NOT_SHOWN if reread is None else NOT_SHOWN_LISTED.format(read=reread))
     return lines + ([DECISIONS] if any(t.decided for t in turns) or not turns else [])
 
 
@@ -427,6 +472,8 @@ def _line(n: int, turn: EarlierTurn, zone: str | None) -> str:
     if not (turn.held and not turn.steps):  # (a turn held whole: no step of it but decided)
         done = UNRECORDED if turn.steps is None else _steps_said(turn.steps, turn.shown)
         line = f"{line}: {done}"
+    if turn.whole is not None:
+        line = f"{line}; {WHOLE.format(at=turn.whole)}"
     ending = ENDINGS.get(turn.ended)
     return line if ending is None else f"{line} — {ending}"
 
@@ -439,7 +486,7 @@ def tokens(text: str) -> int:
 def said(found: Facts, zone: str | None) -> str:
     """``found`` as the run's context says it, under :data:`HEADING`, times in ``zone``."""
     if not found.first:
-        lines = _heading(found.turns, found.latest)
+        lines = _heading(found.turns, found.latest, found.reread)
         lines += [_line(n, turn, zone) for n, turn in enumerate(found.turns, 1)]
         return "\n".join((HEADING, *lines))
     if not found.readable:
@@ -545,7 +592,11 @@ def _as_said(steps: Sequence[_Step]) -> Steps:
     return Steps(
         tuple(map(_said, steps)),
         decided=bool(decided),
-        shown=[(s.tool, s.fetched) for s in steps if s.returned is not None],
+        shown=[
+            (s.tool, s.fetched)
+            for s in steps
+            if s.returned is not None and str(s.status) == ToolStatus.OK.value
+        ],
         marked=[_said(dataclasses.replace(s, returned=None)) for s in decided],
     )
 
@@ -722,9 +773,10 @@ def _returned(status: Any, output: Any) -> str | None:
     """The start of what a call returned, as said: its JSON (a text quoted), cut at
     :data:`RESULT_CHARS` with :data:`CUT_SHORT`. The record holds the output's start as the
     stream previews it (``events.preview``), never the stub a large one was read as: such a
-    result says its start, cut short, as any long one. Nothing for a call that did not end
-    ``ok`` (failed, rejected, stopped: how it ended says it) or returned nothing."""
-    if str(status) != ToolStatus.OK.value or output is None:
+    result says its start, cut short, as any long one; a failed call's, its error. Nothing for
+    a call that ended otherwise (rejected, stopped: how it ended says it, :data:`SAYS_OUTPUT`)
+    or returned nothing."""
+    if str(status) not in SAYS_OUTPUT or output is None:
         return None
     said = json.dumps(output, ensure_ascii=False, default=str)
     return said if len(said) <= RESULT_CHARS else f"{said[:RESULT_CHARS]}{CUT_SHORT}"
@@ -760,14 +812,18 @@ __all__ = [
     "NONE_BEFORE",
     "NOT_COMPLETED",
     "NOT_SHOWN",
+    "NOT_SHOWN_LISTED",
     "PREVIOUS",
+    "QUESTION_READ",
     "REJECTED",
     "RESULT_CHARS",
     "RETURNED",
+    "SAYS_OUTPUT",
     "TIMES",
     "TURNS",
     "UNREADABLE",
     "UNREADABLE_LISTED",
+    "WHOLE",
     "EarlierTurn",
     "Facts",
     "Previous",
