@@ -1061,8 +1061,7 @@ def folder_said(runtime: Runtime) -> str | None:
     ``None`` for none."""
     agent = runtime.agent
     folder = agent.adapter.workdir(agent.target, runtime.framework_options)
-    here = folder / OUTPUTS if folder is not None else None
-    if here is None or not here.is_dir():
+    if folder is None or not (here := folder / OUTPUTS).is_dir():
         return None
     told = _FOLDER_SAID.setdefault(runtime, set())
     nested, over = [], []
