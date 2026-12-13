@@ -3279,3 +3279,20 @@ async def test_a_chats_own_local_plugin_reaches_its_process_unchanged_and_is_nev
     assert isinstance(adapter, ClaudeAdapter)
     await adapter.live.close(conversation_key("default", "u1", "t1"), "a test closed it")
     assert on_disk(str(own))
+
+
+async def test_a_background_subagent_is_refused_a_skill_the_run_was_not_given(
+    harness: Harness, tmp_path: Path
+) -> None:
+    """Claude Code refuses a skill its options do not name in its main session only: a
+    subagent's ``Skill`` call of one the run was not given (Claude Code's bundled ``dataviz``)
+    is refused at the harness's decision point, for the subagent's own run, and does not run."""
+    scripts = [[BACKGROUND, {"text": "started it"}], [{"text": "4"}]]
+    agent = harness.wrap(options(tmp_path, scripts), id="subagent-skill")
+    first = await agent.run("research the market", user="u1", thread="t1")
+    child = await child_of(harness, first.run_id)
+    said = await calls(tmp_path, {"builtin": "Skill", "args": {"skill": "dataviz"}})
+    assert said["ok"] is False and "not one this run was given" in said["result"], said
+    assert built_ins(tmp_path) == []
+    (tmp_path / "tasks" / "t1.done").write_text("the market is growing")
+    await when(harness, child.run_id, RunStatus.SUCCESS)
