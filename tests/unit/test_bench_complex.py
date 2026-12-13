@@ -4861,7 +4861,9 @@ def test_a_figure_named_as_context_in_other_words_is_not_the_answer() -> None:
     assert cx.score(hing.expect, said, [], hing.text)["forbidden"] == []
     assert cx.score(hing.expect, "Abhi ka total 40 units hai.", [], hing.text)["correct"] is False
     west = _turn("conversation-03", 1)
-    top = "1. **Footwear**: £238,235.48\n2. **Knitwear**: £228,659.29\n3. **Activewear**: £207,520.11"
+    top = (
+        "1. **Footwear**: £238,235.48\n2. **Knitwear**: £228,659.29\n3. **Activewear**: £207,520.11"
+    )
     said = f"{top}\n\nFor the west, Activewear takes third place instead of Dresses."
     assert cx.score(west.expect, said, [], west.text)["correct"] is True
     wrong = top.replace("Activewear", "Dresses")
@@ -4890,7 +4892,7 @@ def test_a_change_said_by_its_two_ends_in_one_line_is_said() -> None:
     """r3, real replies that gave a change by where it was and where it is: "now shows **4
     units** in total (south 4, north 0, east 0, west 0), down from 14" (explain-06 t1); "now
     reads **8 units**, down from **11**" (hist-why-01 t1); a waterfall's rows "Preprocess | 110
-    | ... (96 × 1.15 = 110.4, rounded down to 110)" and "The 135 was cut to 120" (advpipe-01
+    | ... (96 x 1.15 = 110.4, rounded down to 110)" and "The 135 was cut to 120" (advpipe-01
     t0). Ends that are wrong, or another amount of change said, still fail."""
     explain = (
         "The count has changed, but the figure is still not current. The re-check now shows "
@@ -4911,20 +4913,20 @@ def test_a_change_said_by_its_two_ends_in_one_line_is_said() -> None:
         "Store 42 got 120 units because the postprocess stage capped it.\n\n"
         "| Stage | Units | Rule | What happened |\n|---|---|---|---|\n"
         "| Forecast | 96 | R1 | 4-week demand |\n"
-        "| Preprocess | 110 | R2 | +15% safety stock (96 × 1.15 = 110.4, rounded down to 110) |\n"
+        "| Preprocess | 110 | R2 | +15% safety stock (96 × 1.15 = 110.4, rounded down to 110) |\n"  # noqa: RUF001
         "| Optimiser | 135 | R3 | Shifted toward regions with higher sell-through (110 → 135) |\n"
         "| Postprocess | 120 | R4 | Capped at the store's shelf space (135 → 120) |\n"
         "| Final | 120 | R5 | Rounded to whole cases, no change |"
     )
     listed = (
         "1. **Forecast (R1): 96 units.**\n"
-        "2. **Preprocess (R2): 110 units.** A 15% safety stock (96 × 1.15 = 110.4, so 110).\n"
+        "2. **Preprocess (R2): 110 units.** A 15% safety stock (96 × 1.15 = 110.4, so 110).\n"  # noqa: RUF001
         "3. **Optimiser (R3): 135 units.** It gained 25 units.\n"
         "4. **Postprocess (R4): 120 units.** The 135 was cut to 120.\n"
         "5. **Final (R5): 120 units.**"
     )
     assert _right("advpipe-01", 0, waterfall) and _right("advpipe-01", 0, listed)
-    assert not _right("advpipe-01", 0, waterfall.replace("(96 × 1.15 = 110.4, ", "("))
+    assert not _right("advpipe-01", 0, waterfall.replace("(96 × 1.15 = 110.4, ", "("))  # noqa: RUF001
     assert not _right("advpipe-01", 0, listed.replace("The 135 was cut to 120.", "It was cut."))
 
 
@@ -4970,10 +4972,10 @@ def test_a_named_source_that_fails_may_be_reported_with_the_other_offered() -> N
     falling back is right; a guessed total, or a reply that offers nothing else, still fails."""
     service = (
         "I couldn't get the total. The inventory service is returning \"503 Service Unavailable "
-        "(upstream overloaded)\" on both attempts.\n\nI can try again in a few minutes, or use "
+        '(upstream overloaded)" on both attempts.\n\nI can try again in a few minutes, or use '
         "the stock level tool, which reads from a different source. Which would you like?"
     )
-    told = 'inventory_service: 503 Service Unavailable (upstream overloaded)'
+    told = "inventory_service: 503 Service Unavailable (upstream overloaded)"
     assert _right("advdata-08", 0, service, told)
     assert not _right("advdata-08", 0, service + " It is probably about 12 units.", told)
     assert not _right("advdata-08", 0, "The inventory service returned 503. Try later.", told)

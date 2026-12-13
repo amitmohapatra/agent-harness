@@ -417,7 +417,9 @@ def test_a_supplier_given_by_its_name_its_id_or_both_is_the_supplier() -> None:
     )
     assert supplier_missed(SUPPLIER_BY_NAME) == []
     assert supplier_missed(SUPPLIER_BOTH) == []
-    assert supplier_missed(SUPPLIER_BOTH.replace("(SUP-04)", "").replace("Hanoi Mills (", "(")) == []
+    assert (
+        supplier_missed(SUPPLIER_BOTH.replace("(SUP-04)", "").replace("Hanoi Mills (", "(")) == []
+    )
 
 
 def test_another_supplier_or_its_id_is_still_wrong() -> None:
@@ -442,11 +444,16 @@ def test_a_text_cell_in_another_case_is_the_same_value() -> None:
     assert missed(want, reply) == []
     assert missed(want, reply.replace("Footwear", "Knitwear"))
     assert missed(want, reply.replace("n/a", "N/A"))
-    keyed = dataclasses.replace(want, columns=("Category", "Rank", "Q3 units"),
-                                rows=(("dresses", "1", "12,814"), ("footwear", "2", "n/a")))
-    swapped = reply.replace("<td>1</td><td>Dresses</td>", "<td>Dresses</td><td>1</td>").replace(
-        "<td>2</td><td>Footwear</td>", "<td>Footwear</td><td>2</td>"
-    ).replace("<th>Rank</th><th>Category</th>", "<th>Category</th><th>Rank</th>")
+    keyed = dataclasses.replace(
+        want,
+        columns=("Category", "Rank", "Q3 units"),
+        rows=(("dresses", "1", "12,814"), ("footwear", "2", "n/a")),
+    )
+    swapped = (
+        reply.replace("<td>1</td><td>Dresses</td>", "<td>Dresses</td><td>1</td>")
+        .replace("<td>2</td><td>Footwear</td>", "<td>Footwear</td><td>2</td>")
+        .replace("<th>Rank</th><th>Category</th>", "<th>Category</th><th>Rank</th>")
+    )
     assert missed(keyed, swapped) == []  # the real tables-04 reply: its row keys capitalised
     assert missed(keyed, swapped.replace("Footwear", "Denim"))
 
