@@ -5,6 +5,18 @@ tested with are in [docs/versioning.md](docs/versioning.md).
 
 ## 0.7.0 — any provider: one route strategy, an auth strategy, a model's profile (unreleased)
 
+### Fixed: one path names one file for a Deep Agent's file tools and its commands
+
+On the shell the harness gives a Deep Agents graph (`ReAct`'s, and the `execute` it turns on in
+a `create_deep_agent` graph of your own), `execute` ran in the run's working folder while
+`write_file` kept every path in the graph's state: a script written at the `outputs/` path the
+harness had told the model was not there for the next command. The working folder's paths —
+`/outputs/` (a relative `outputs/` is one) and the folder's whole path on this machine — are now
+routes of Deep Agents' own `CompositeBackend` to that folder (`CodeBackend.routed`: Deep Agents'
+`BaseSandbox` there), governed as the sandbox's calls are; every other path stays in the
+graph's state. A path in another run's folder is refused, saying where to write. Deep Agents'
+list of the routes its shell cannot reach leaves those routes out.
+
 ### Fixed: a run offered the schedule tools is told where a schedule runs and where its reply goes
 
 Nothing told a model that a schedule runs on the service: asked "what happens to my check if my

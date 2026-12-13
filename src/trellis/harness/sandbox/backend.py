@@ -27,12 +27,15 @@ from __future__ import annotations
 
 import asyncio
 import math
+import posixpath
 import shlex
 import sys
 import time
 from collections.abc import Awaitable, Callable
+from pathlib import Path
 from typing import Any, Final
 
+from deepagents.backends.composite import CompositeBackend
 from deepagents.backends.protocol import (
     DeleteResult,
     EditResult,
@@ -58,7 +61,7 @@ from langgraph.types import Command
 from trellis.contracts import ConfigurationError, ToolError
 from trellis.harness.automatic import JournalBackend
 from trellis.harness.runtime import Runtime, current
-from trellis.harness.sandbox.base import audited, hint, in_workdir, recorded
+from trellis.harness.sandbox.base import OUTPUTS_PATH, audited, hint, in_workdir, recorded
 from trellis.harness.sandbox.local import Folder
 from trellis.harness.tools.base import REMOTE_TIMEOUT_SECONDS
 from trellis.harness.tools.results import EXECUTE
@@ -262,6 +265,13 @@ class CodeBackend(JournalBackend, SandboxBackendProtocol):
     def id(self) -> str:
         return "trellis-code"
 
+    def routed(self) -> Any:
+        """This backend as Deep Agents' own ``CompositeBackend``: its files the graph's state,
+        but for the paths of the working folder its ``execute`` runs in, each routed there
+        (:func:`folder_routes`) — so one path names one file for its file tools and its
+        commands."""
+        return CompositeBackend(self, folder_routes())
+
     def execute(self, command: str, *, timeout: int | None = None) -> ExecuteResponse:
         raise ConfigurationError(ASYNC_ONLY)
 
@@ -291,6 +301,127 @@ class CodeBackend(JournalBackend, SandboxBackendProtocol):
                 command, timeout=timeout
             )
         return await _told(code, runtime, box, command, ran)
+
+
+class Elsewhere(ToolError):
+    """A path :class:`FolderRoute` does not keep: past the run's own working folder, or in a run
+    with no folder (no code). Answered as Deep Agents answers a file tool's error, saying where
+    to write; nothing is stored elsewhere."""
+
+
+class FolderRoute(SandboxBackend):
+    """A route of Deep Agents' own ``CompositeBackend`` (:meth:`CodeBackend.routed`) to the working
+    folder :class:`CodeBackend`'s ``execute`` runs in (``sandbox.code_of``): Deep Agents'
+    ``BaseSandbox`` there, so a path in that folder names one file for the file tools and the
+    commands. The composite hands it each path without the route's ``prefix``, put back here. A
+    path past the run's own folder (another run's) is refused (:class:`Elsewhere`); one listed
+    before the folder is made, or from the root of every run's folder, lists nothing."""
+
+    #: the shell's own folder: Deep Agents' list of the routes its shell cannot reach leaves
+    #: it out (``middleware._skills_in_shell``), read with no import of it
+    trellis_folder = True
+
+    def __init__(self, prefix: str) -> None:
+        self.prefix = prefix.rstrip("/")
+
+    @property
+    def source(self) -> Any:  # type: ignore[override] - the run's, read per call
+        from trellis.harness.sandbox import code_of  # noqa: PLC0415 - it imports this
+
+        code = code_of(current())
+        if code is None:
+            raise Elsewhere(NO_CODE, source="tools")
+        return code
+
+    @property
+    def call_timeout(self) -> float:  # type: ignore[override] - the run's code's
+        return float(self.source.call_timeout)
+
+    async def _placed(self, path: str) -> str:
+        named = f"{self.prefix}{path}"
+        box = await self.source.opened(_running(self))
+        if not isinstance(box, Folder):
+            return named
+        placed, home = posixpath.normpath(box.placed(named)), box.home.as_posix()
+        if placed != home and not placed.startswith(f"{home}/"):
+            raise Elsewhere(
+                f"Error: {named} is not in this run's working folder: write in {home}/",
+                source="tools",
+            )
+        return f"{placed}/" if named.endswith("/") else placed  # its listing named as asked
+
+    async def _answered[R](self, kind: Callable[..., R], result: Awaitable[R], path: str) -> R:
+        """``result`` of the file tool given ``path`` (the composite's, without the route's
+        prefix), its error naming the path as the model did; a path this route does not keep
+        (:class:`Elsewhere`) answered as a ``kind`` error."""
+        try:
+            done = await result
+        except Elsewhere as exc:
+            return kind(error=str(exc))
+        error = getattr(done, "error", None)
+        if error:
+            done.error = error.replace(f"'{path}'", f"'{self.prefix}{path}'")  # type: ignore[attr-defined]
+        return done
+
+    def _unmade(self, path: str) -> bool:
+        """Whether listing ``path`` finds nothing of the run: its folder is not made yet, or
+        ``path`` is the root of every run's folder (this route's, unless it is ``/outputs``)."""
+        runtime = current()
+        made = runtime is not None and runtime.replay.journal.sandbox is not None
+        return not made or (path == "/" and self.prefix != OUTPUTS_PATH)
+
+    async def aread(self, file_path: str, offset: int = 0, limit: int = 2000) -> ReadResult:
+        return await self._answered(ReadResult, super().aread(file_path, offset, limit), file_path)
+
+    async def awrite(self, file_path: str, content: str) -> WriteResult:
+        return await self._answered(WriteResult, super().awrite(file_path, content), file_path)
+
+    async def aedit(
+        self, file_path: str, old_string: str, new_string: str, replace_all: bool = False
+    ) -> EditResult:
+        edited = super().aedit(file_path, old_string, new_string, replace_all)
+        return await self._answered(EditResult, edited, file_path)
+
+    async def adelete(self, file_path: str) -> DeleteResult:
+        return await self._answered(DeleteResult, super().adelete(file_path), file_path)
+
+    async def als(self, path: str) -> LsResult:
+        if self._unmade(path):
+            return LsResult(entries=[])
+        return await self._answered(LsResult, super().als(path), path)
+
+    async def aglob(self, pattern: str, path: str | None = None) -> GlobResult:
+        where = path or "/"
+        if self._unmade(where):
+            return GlobResult(matches=[])
+        return await self._answered(GlobResult, super().aglob(pattern, where), where)
+
+    async def agrep(
+        self,
+        pattern: str,
+        path: str | None = None,
+        glob: str | None = None,
+        *,
+        max_count: int | None = None,
+    ) -> GrepResult:
+        where = path or "/"
+        if self._unmade(where):
+            return GrepResult(matches=[])
+        found = super().agrep(pattern, where, glob, max_count=max_count)
+        return await self._answered(GrepResult, found, where)
+
+
+def folder_routes() -> dict[str, Any]:
+    """Deep Agents ``CompositeBackend`` routes of the paths of the working folder
+    :class:`CodeBackend`'s ``execute`` runs in, each there (:class:`FolderRoute`):
+    ``/outputs/`` (a relative ``outputs/`` is one), and the folder's whole path where its
+    provider keeps the runs' folders under a root of this machine (``local.LocalFolders``)."""
+    from trellis.harness.sandbox import default_sandbox  # noqa: PLC0415 - it imports this
+
+    source = default_sandbox()
+    root = getattr(source.provider_for(), "root", None) if source is not None else None
+    prefixes = [OUTPUTS_PATH, *([Path(root).as_posix()] if root is not None else [])]
+    return {f"{p}/": FolderRoute(p) for p in prefixes}
 
 
 async def _own_shell(box: Folder, command: str, seconds: float) -> ExecuteResponse:
@@ -450,6 +581,8 @@ def _error_of(exc: ToolError) -> FileOperationError:
 __all__ = [
     "CodeBackend",
     "CodeCard",
+    "Elsewhere",
+    "FolderRoute",
     "JournalBackend",
     "SandboxBackend",
     "SandboxCard",

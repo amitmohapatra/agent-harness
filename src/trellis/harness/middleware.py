@@ -332,8 +332,19 @@ def confined(tool: Any) -> bool:
 def in_sandbox(tool: Any) -> bool:
     """Whether Deep Agents' file ``tool`` works in the run's own sandbox: its backend is the
     sandbox's (``sandbox.backend.SandboxBackend``, marked ``trellis_sandbox``; read with no
-    import of it) — all its paths there, none routed anywhere else."""
-    return bool(getattr(files_backend(tool), "trellis_sandbox", False))
+    import of it) — all its paths there, or each routed there, to the graph's state or to the
+    run's skills (read-only): the harness's working folder beside the state
+    (``CodeBackend.routed``)."""
+    return _sandboxed(files_backend(tool))
+
+
+def _sandboxed(backend: Any) -> bool:
+    routes = getattr(backend, "routes", None)  # a ``CompositeBackend``'s, read with no import
+    if not isinstance(routes, dict):
+        return bool(getattr(backend, "trellis_sandbox", False))
+    parts = [backend.default, *routes.values()]
+    kept = all(_sandboxed(b) or _state(b) or serves_skills(b) for b in parts)
+    return kept and any(_sandboxed(b) for b in parts)
 
 
 def _code_of(tool: Any) -> str:
@@ -2571,56 +2582,59 @@ def _dated(request: ModelRequest[Any], runtime: Runtime | None) -> ModelRequest[
 #: Deep Agents' heading, in the instructions of a graph whose ``execute`` is active, of the
 #: routes of its ``CompositeBackend`` it says the shell cannot reach, one ``- `<prefix>``` line
 #: each after it (its ``FilesystemMiddleware``: every route, unless the shell is its own
-#: ``LocalShellBackend`` and the route a ``FilesystemBackend``); and the line naming the run's
-#: skills route there (:func:`_skills_in_shell`).
+#: ``LocalShellBackend`` and the route a ``FilesystemBackend``); the line naming the run's
+#: skills route there (:func:`_skills_in_shell`); and the title of the section it ends.
 UNREACHABLE: Final = "Virtual mounts without a host path mapping (not accessible from the shell):"
 SKILLS_UNREACHABLE: Final = f"- `{SKILLS_ROOT}`"
+SHELL_PATHS: Final = "## Shell paths vs. virtual paths"
 
 
 def _skills_in_shell(request: ModelRequest[Any], runtime: Runtime | None) -> ModelRequest[Any]:
     """The request of a Deep Agents graph whose ``execute`` runs on the harness's shell
-    (``CodeBackend``, the run's sandbox) and whose backend routes :data:`SKILLS_ROOT` to the
-    run's skills (``deep_agent(skills=)``): the harness writes a skill there, where the command
-    runs, before it runs (``SandboxSource.with_skills``), so Deep Agents' list of the routes the
-    shell cannot reach (:data:`UNREACHABLE`) is sent without that route's line — the rest of
-    what it says as it says it (the graph's state, ``/``, is out of reach) — and ``execute``
-    says where a skill's files are for a command (``skills.FOR_COMMANDS``). Said once (a graph
-    given ``ModelHooks`` alone is run through :func:`_narrow` too). Outside a run, or on any
-    other backend, as it is."""
+    (``CodeBackend``, the run's sandbox), sent without the lines of Deep Agents' list of the
+    routes the shell cannot reach (:data:`UNREACHABLE`) that it does reach — the rest of what
+    it says as it says it (the graph's state, ``/``, is out of reach): a route to the run's
+    skills (``deep_agent(skills=)``: the harness writes a skill there, where the command runs,
+    before it runs: ``SandboxSource.with_skills``), and one to the shell's own working folder
+    (``CodeBackend.routed``). With a skills route, ``execute`` also says where a
+    skill's files are for a command (``skills.FOR_COMMANDS``). Said once (a graph given
+    ``ModelHooks`` alone is run through :func:`_narrow` too). Outside a run, or on any other
+    backend, as it is."""
     tool = next((t for t in request.tools if isinstance(t, BaseTool) and t.name == EXECUTE), None)
-    if runtime is None or tool is None or not _shell_has_skills(files_backend(tool)):
+    backend = files_backend(tool) if tool is not None else None
+    if runtime is None or tool is None or backend is None or not _on_our_shell(backend):
         return request
+    skills = serves_skills(backend.routes.get(SKILLS_ROOT))
+    folders = {f"- `{p}`" for p, b in backend.routes.items() if getattr(b, "trellis_folder", 0)}
     system = request.system_message
-    content = _reachable(system.content) if system is not None else None
+    content = _reachable(system.content, folders, skills) if system is not None else None
     if system is not None and content is not system.content:
         request = request.override(system_message=system.model_copy(update={"content": content}))
-    if FOR_COMMANDS in tool.description:
+    if not skills or FOR_COMMANDS in tool.description:
         return request
     said = tool.model_copy(update={"description": f"{tool.description}\n\n{FOR_COMMANDS}"})
     return request.override(tools=[said if t is tool else t for t in request.tools])
 
 
-def _shell_has_skills(backend: Any) -> bool:
+def _on_our_shell(backend: Any) -> bool:
     """Whether ``backend`` is a ``CompositeBackend`` whose commands run on the harness's shell
-    (its default ``CodeBackend``, or the run's ``SandboxBackend``) and whose :data:`SKILLS_ROOT`
-    route serves the run's skills (``skills.serves_skills``)."""
+    (its default ``CodeBackend``, or the run's ``SandboxBackend``)."""
     from deepagents.backends import CompositeBackend  # noqa: PLC0415 - an extra
 
     if not isinstance(backend, CompositeBackend):
         return False
     shell = backend.default
-    ours = getattr(shell, DEFAULT_CODE, False) or getattr(shell, "trellis_sandbox", False)
-    return bool(ours) and serves_skills(backend.routes.get(SKILLS_ROOT))
+    return bool(getattr(shell, DEFAULT_CODE, False) or getattr(shell, "trellis_sandbox", False))
 
 
-def _reachable(content: Any) -> Any:
-    """``content`` (a text, or content blocks: each text block's text) without
-    :data:`SKILLS_UNREACHABLE` in Deep Agents' list (:func:`_unlisted`); ``content`` itself where
-    nothing is taken out."""
+def _reachable(content: Any, folders: Collection[str], skills: bool) -> Any:
+    """``content`` (a text, or content blocks: each text block's text) without the lines of
+    the routes the shell reaches in Deep Agents' list (:func:`_unlisted`); ``content`` itself
+    where nothing is taken out."""
     if isinstance(content, str):
-        return _unlisted(content)
+        return _unlisted(content, folders, skills)
     blocks = [
-        {**b, "text": _unlisted(b["text"])}
+        {**b, "text": _unlisted(b["text"], folders, skills)}
         if isinstance(b, dict) and b.get("type") == "text"
         else b
         for b in content
@@ -2628,9 +2642,12 @@ def _reachable(content: Any) -> Any:
     return content if blocks == content else blocks
 
 
-def _unlisted(text: str) -> str:
-    """``text`` with the skills route's line taken out of the list after :data:`UNREACHABLE`,
-    and the heading with the blank line before it where it was the only route listed."""
+def _unlisted(text: str, folders: Collection[str], skills: bool) -> str:
+    """``text`` with the lines of the routes the shell reaches — the working folder's
+    (``folders``), the skills route's (``skills``) — taken out of the list after
+    :data:`UNREACHABLE`, and the heading with the blank line before it where no route is left;
+    where every route listed was the working folder's, Deep Agents' whole section
+    (:data:`SHELL_PATHS`), which it added for them alone."""
     lines = text.split("\n")
     if UNREACHABLE not in lines:
         return text
@@ -2638,9 +2655,13 @@ def _unlisted(text: str) -> str:
     end = head + 1
     while end < len(lines) and lines[end].startswith("- `"):
         end += 1
-    listed = [line for line in lines[head + 1 : end] if line != SKILLS_UNREACHABLE]
-    if len(listed) == end - head - 1:
+    reached = {*folders, *([SKILLS_UNREACHABLE] if skills else [])}
+    given = lines[head + 1 : end]
+    listed = [line for line in given if line not in reached]
+    if len(listed) == len(given):
         return text
+    if all(line in folders for line in given) and SHELL_PATHS in lines[:head]:
+        head = head - lines[:head][::-1].index(SHELL_PATHS) - 1
     # a heading left with no route goes, and the blank line Deep Agents puts before it where
     # there is one — never a line of text
     blank = head > 0 and not lines[head - 1]
