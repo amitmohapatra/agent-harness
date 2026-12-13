@@ -451,8 +451,8 @@ REWORDED: Final = (
      "What paperwork must a fresh vendor hand in so we can buy from them?"),
     ("markdown-price", "How much should we discount SKU-01517 to clear it?",
      "How far should we cut the tag on the camel wrap dress (SKU-01517) to empty the shelf?"),
-    ("region-brief", "How did north sell in Q3?",
-     "How did the north do in July to September, money-wise?"),
+    ("region-brief", "Give me the north sales brief for Q3.",
+     "Give me our standard summary of how the north traded from July to September."),
 )  # fmt: skip
 
 
