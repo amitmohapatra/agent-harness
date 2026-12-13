@@ -3765,6 +3765,42 @@ def test_which_runs_have_code(adapter: str, variant: str, coded: bool) -> None:
     assert variants.codes(adapter, variant) is coded
 
 
+@pytest.mark.parametrize("adapter", ["react", "langgraph", "deepagents", "graph", "openai"])
+async def test_each_coded_arm_runs_with_no_sandbox_its_own_or_a_provided_one(
+    tmp_path: Path, offline: None, adapter: str
+) -> None:
+    """The three sandbox modes, on every arm the harness gives a shell: ``main-nocode`` is
+    offered no shell (``without={"code"}``), ``main`` the harness's own (``sandbox_exec``, or
+    ``ReAct``'s ``execute``), ``main-remote`` the sandbox someone else provides
+    (``sandbox(provider=)``: the remote double the live tests use), whose file tools come with it.
+    The harness's default shell is there as outside a test (a fake's: no command runs)."""
+    from tests.support.sandbox import FakeSandboxes
+    from trellis import sandbox
+    from trellis.harness import sandbox as given
+
+    given._DEFAULT["default"] = sandbox(FakeSandboxes())
+    offered: dict[str, set[str]] = {}
+    for variant in ("main-nocode", "main", "main-remote"):
+        out = tmp_path / variant
+        await cx.bench(
+            _args(out, cases="multihop-01", adapter=adapter, variant=variant),
+            progress=lambda _: None,
+        )
+        asked = Path(f"{out}.requests.jsonl").read_text()  # noqa: ASYNC240 - small, once
+        sent = [json.loads(x) for x in asked.splitlines()]
+        offered[variant] = {
+            t if isinstance(t, str) else (t.get("function") or t).get("name")
+            for x in sent
+            for t in x.get("tools") or ()
+        }
+    shells = {"sandbox_exec", "execute"}
+    assert not offered["main-nocode"] & shells, offered["main-nocode"]
+    assert offered["main"] & shells and "sandbox_write" not in offered["main"]
+    # ReAct's is its backend (on Deep Agents: its execute and file tools), any other's its tools
+    boxed = {"execute", "write_file"} if adapter == "react" else {"sandbox_exec", "sandbox_write"}
+    assert boxed <= offered["main-remote"], offered["main-remote"]
+
+
 def test_the_sandbox_variant_is_main_and_baseline_has_no_code() -> None:
     from benchmark.cost import variants
 
