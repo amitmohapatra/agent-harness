@@ -52,6 +52,7 @@ from trellis.contracts import InterruptDecision, RunEventType, RunStatus, ToolSt
 from trellis.harness import conversation, frontend, snapshots
 from trellis.harness.history import Speaker, notification_in
 from trellis.harness.runlog import event_log
+from trellis.harness.tools import past_runs
 
 if TYPE_CHECKING:
     from trellis.harness.runtime import Runtime
@@ -275,8 +276,6 @@ async def _read(
     the newest back while they fit ``budget`` with no step said — an older one would not be
     said, whatever its steps were shortened to. A turn the run holds whole already (``held``)
     says only the steps a person decided, without their results: the history has the rest."""
-    from trellis.harness.tools import past_runs  # noqa: PLC0415 - it imports the runtime
-
     found: list[EarlierTurn] = []
     used = _head(())
     readable = past_runs.readable(runtime)
@@ -319,8 +318,6 @@ def _reread(runtime: Runtime) -> str | None:
     """How the run reads its chat's turns past the list (:attr:`Facts.reread`): offered
     :data:`RUNS_TOOL` — a target whose tools are fixed when it is built (a graph built by hand)
     only where it binds it (``Adapter.binds``: ``h.harness_tools()``)."""
-    from trellis.harness.tools import past_runs  # noqa: PLC0415 - it imports the runtime
-
     adapter, target = runtime.agent.adapter, runtime.agent.target
     fixed = adapter.fixed_tools and adapter.binds(target, {RUNS_TOOL})
     if RUNS_TOOL not in runtime.toolbox and not fixed:
