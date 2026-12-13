@@ -123,8 +123,14 @@ async def test_keep_them_binds_the_rest_of_the_turn_and_not_the_next() -> None:
                              KEPT_SAID.format(id=a)]  # fmt: skip
         assert set(local(h)._schedules) == {a, b}
         assert {s.metadata[KEPT] for s in local(h)._schedules.values()} == {paused.run_id}
-        later = await said(agent, chat, "ada", ("cancel_schedule", {"id": a}))
-        assert later.startswith(f"Cancelled {a}"), later
+        chat.calls.append(("cancel_schedule", {"id": a}))
+        later = await agent.run("cancel the stock one", user="ada", thread="t1")
+        assert later.interrupt is not None, later.answer  # the next turn's: asked, not refused
+        assert later.interrupt.question.startswith("Cancel this schedule? "), later.interrupt
+        done = await agent.resume(
+            later.interrupt.interrupt_id, "answer", answer="update", reviewer="ada"
+        )
+        assert chat.said[-1].startswith(f"Cancelled {a}"), chat.said
         assert set(local(h)._schedules) == {b}
 
 
@@ -287,48 +293,77 @@ async def test_told_twice_in_a_turn_the_listing_is_offered_once() -> None:
 THIRD = {"task": "list suppliers", "when": "0 7 * * 1"}
 
 
-@pytest.mark.parametrize("second", ["update", NEITHER])
-async def test_cancelling_one_by_one_asks_about_each_after_the_first(second: str) -> None:
-    """A confirmation is decided by what the cancels do, not by how they are spelled, and covers
-    exactly what it names: a turn that cancels the user's schedules one id at a time makes its
-    first at once (one the user named) and asks about each after it, naming it and how many
-    went already (a model cancelled every schedule by id and no question was asked). A yes
-    tells the model it covered that one alone, and that every one left goes with one question
-    (id 'all'); a no keeps every schedule left for the turn (``KEPT``), and says so — nothing
-    of cancelling more."""
+@pytest.mark.parametrize("answer", ["update", NEITHER])
+async def test_one_cancel_of_several_asks_first_and_a_yes_covers_it_alone(answer: str) -> None:
+    """A user with more than one schedule is asked before any one goes, naming it — a
+    cancelled schedule cannot be brought back, and after "cancel all my schedules" a model
+    cancelling one by one would have deleted the first unasked. A yes cancels the one named
+    and tells the model it covered that one alone (``SEVERAL``); a no cancels none and keeps
+    every schedule left for the turn (``KEPT``)."""
     chat = Chat()
     async with Harness(config=Settings()) as h:
         agent = h.wrap(chat, id="desk")
         a, b, c = await seeded(h, "desk", WATCH, OTHER, THIRD)
-        chat.calls.extend(("cancel_schedule", {"id": i}) for i in (c, b, a))
-        run = await agent.run("cancel them all", user="ada", thread="t1")
+        chat.calls.append(("cancel_schedule", {"id": b}))
+        run = await agent.run("cancel the revenue summary", user="ada", thread="t1")
         assert run.status is RunStatus.PAUSED and run.interrupt is not None, run.answer
         question = run.interrupt.question
-        assert question.startswith("Cancel this schedule too? send the revenue summary"), question
-        assert question.endswith(". Already cancelled in this turn: 1."), question
-        assert set(local(h)._schedules) == {a, b}  # the first, at once
-        run = await agent.resume(
-            run.interrupt.interrupt_id, "answer", answer="update", reviewer="ada"
-        )
-        assert set(local(h)._schedules) == {a}  # the yes covered the one it named
-        assert run.status is RunStatus.PAUSED and run.interrupt is not None, run.answer
-        question = run.interrupt.question
-        assert question.startswith("Cancel this schedule too? check stock of SKU-1"), question
-        assert question.endswith(". Already cancelled in this turn: 2."), question
+        assert question.startswith(f"Cancel this schedule? {OTHER['task']}"), question
+        assert "Already cancelled" not in question, question
+        assert [o.value for o in run.interrupt.options] == ["update", NEITHER]
+        assert set(local(h)._schedules) == {a, b, c}  # nothing before the answer
         done = await agent.resume(
-            run.interrupt.interrupt_id, "answer", answer=second, reviewer="ada"
+            run.interrupt.interrupt_id, "answer", answer=answer, reviewer="ada"
         )
         assert done.status is RunStatus.SUCCESS, done.error
-        assert chat.said[1] == f"Cancelled {b}: {OTHER['task']}. {schedules.SEVERAL}"
-        if second == NEITHER:
-            assert chat.said[2] == (
-                "Nothing cancelled: the user chose to keep it, and every schedule left is kept "
-                "this turn."
-            )
-            assert local(h)._schedules[a].metadata[KEPT] == run.run_id
+        if answer == NEITHER:
+            assert set(local(h)._schedules) == {a, b, c}
+            assert local(h)._schedules[b].metadata[KEPT] == run.run_id
         else:
-            assert chat.said[2] == f"Cancelled {a}: {WATCH['task']}. {schedules.SEVERAL}"
-            assert not local(h)._schedules
+            assert set(local(h)._schedules) == {a, c}
+            assert chat.said[0] == f"Cancelled {b}: {OTHER['task']}. {schedules.SEVERAL}"
+
+
+async def test_cancelling_one_by_one_asks_about_each_and_deletes_none_before_its_yes() -> None:
+    """A turn cancelling the user's three schedules one id at a time asks about each, naming it
+    and how many went already, and deletes none before its own yes — the last too, once the
+    others went (the user had more than one): told nothing of cancelling more after it."""
+    chat = Chat()
+    async with Harness(config=Settings()) as h:
+        agent = h.wrap(chat, id="desk")
+        ids = await seeded(h, "desk", WATCH, OTHER, THIRD)
+        order = list(reversed(ids))
+        chat.calls.extend(("cancel_schedule", {"id": i}) for i in order)
+        run = await agent.run("cancel them all", user="ada", thread="t1")
+        asked = []
+        while run.status is RunStatus.PAUSED and run.interrupt is not None:
+            question = run.interrupt.question
+            asked.append(question)
+            left = set(ids) - set(order[: len(asked) - 1])
+            assert set(local(h)._schedules) == left, question  # none before its own yes
+            run = await agent.resume(
+                run.interrupt.interrupt_id, "answer", answer="update", reviewer="ada"
+            )
+        assert run.status is RunStatus.SUCCESS, run.error
+        assert [q.split("? ")[0] for q in asked] == ["Cancel this schedule"] * 3
+        assert asked[1].endswith(". Already cancelled in this turn: 1.")
+        assert asked[2].endswith(". Already cancelled in this turn: 2.")
+        assert not local(h)._schedules
+        assert schedules.SEVERAL in chat.said[1] and schedules.SEVERAL not in chat.said[2]
+
+
+async def test_the_users_only_schedule_is_cancelled_at_once() -> None:
+    """A cancel asks nothing where the schedule is the user's only one: it is what they asked
+    for, and there is no rest to keep."""
+    chat = Chat()
+    async with Harness(config=Settings()) as h:
+        agent = h.wrap(chat, id="desk")
+        [a] = await seeded(h, "desk", WATCH)
+        chat.calls.append(("cancel_schedule", {"id": a}))
+        done = await agent.run("cancel it", user="ada", thread="t1")
+        assert done.status is RunStatus.SUCCESS and done.interrupt is None, done
+        assert chat.said[0] == f"Cancelled {a}: {WATCH['task']}."
+        assert not local(h)._schedules
 
 
 async def test_cancel_all_after_one_says_so_and_words_cancel_nothing() -> None:
@@ -341,6 +376,10 @@ async def test_cancel_all_after_one_says_so_and_words_cancel_nothing() -> None:
         chat.calls.extend([("cancel_schedule", {"id": c}), ("cancel_schedule", {"id": "all"})])
         run = await agent.run("cancel them all", user="ada", thread="t1")
         assert run.interrupt is not None
+        run = await agent.resume(
+            run.interrupt.interrupt_id, "answer", answer="update", reviewer="ada"
+        )
+        assert run.interrupt is not None
         assert run.interrupt.question == (
             "Cancel all 2 of your schedules? Already cancelled in this turn: 1."
         )
@@ -352,9 +391,9 @@ async def test_cancel_all_after_one_says_so_and_words_cancel_nothing() -> None:
         assert set(local(h)._schedules) == {a, b}
 
 
-async def test_two_cancels_made_at_once_ask_about_the_second() -> None:
-    """Cancels a framework makes at once in one step: the second is asked about, not made
-    beside the first before either is on the run's record."""
+async def test_two_cancels_made_at_once_ask_about_each() -> None:
+    """Cancels a framework makes at once in one step: each is asked about, one at a time, and
+    neither made beside the other before it is on the run's record."""
 
     async def chat(input: str, agent: Runtime) -> str:
         said = await asyncio.gather(
@@ -367,13 +406,19 @@ async def test_two_cancels_made_at_once_ask_about_the_second() -> None:
         ids = await seeded(h, "desk", WATCH, OTHER)
         run = await agent.run("cancel both", user="ada", thread="t1")
         assert run.status is RunStatus.PAUSED and run.interrupt is not None, run.answer
-        assert run.interrupt.question.startswith("Cancel this schedule too?")
+        assert run.interrupt.question.startswith("Cancel this schedule? ")
+        assert len(local(h)._schedules) == 2
+        run = await agent.resume(
+            run.interrupt.interrupt_id, "answer", answer="update", reviewer="ada"
+        )
+        assert run.status is RunStatus.PAUSED and run.interrupt is not None, run.answer
+        assert run.interrupt.question.endswith(". Already cancelled in this turn: 1.")
         assert len(local(h)._schedules) == 1
 
 
 async def test_two_questions_in_one_step_are_asked_one_after_the_other() -> None:
-    """Three cancels made at once: the first is made, the other two each ask, one at a time
-    (the run pauses on one question; resumed, the other is asked), each naming its own."""
+    """Three cancels made at once: each asks, one at a time (the run pauses on one question;
+    resumed, the next is asked), each naming its own."""
 
     async def chat(input: str, agent: Runtime) -> str:
         said = await asyncio.gather(
@@ -392,15 +437,16 @@ async def test_two_questions_in_one_step_are_asked_one_after_the_other() -> None
                 run.interrupt.interrupt_id, "answer", answer="update", reviewer="ada"
             )
         assert run.status is RunStatus.SUCCESS, run.error
-        assert named == [OTHER["task"], THIRD["task"]]
+        assert named == [WATCH["task"], OTHER["task"], THIRD["task"]]
         assert not local(h)._schedules
 
 
 async def test_a_sub_agents_cancel_after_its_parents_asks() -> None:
     """The question is decided by what the user's turn does, across its whole run tree: the
-    parent run cancels one schedule at once, and its sub-agent's cancel of another, in the same
-    turn, asks — each run counting only its own would have cancelled both unasked. Answered,
-    the record the turn's run keeps holds both."""
+    parent run's cancel of one schedule asks, and its sub-agent's cancel of the last one left,
+    in the same turn, asks too, counting the parent's — a run counting only its own would
+    have taken the last for the user's only one and cancelled it unasked. Answered, the record
+    the turn's run keeps holds both."""
     from tests.support.planned import PlannedChat
     from trellis import ReAct
 
@@ -415,8 +461,13 @@ async def test_a_sub_agents_cancel_after_its_parents_asks() -> None:
         agent = h.wrap(ReAct("You help.", model, subagents=[sub]), id="chat")
         run = await agent.run("cancel both", user="ada", thread="t1")
         assert run.status is RunStatus.PAUSED and run.interrupt is not None, run.answer
+        assert run.interrupt.question.startswith("Cancel this schedule? check stock of SKU-1")
+        run = await agent.resume(
+            run.interrupt.interrupt_id, "answer", answer="update", reviewer="ada"
+        )
+        assert run.status is RunStatus.PAUSED and run.interrupt is not None, run.answer
         question = run.interrupt.question
-        assert question.startswith("Cancel this schedule too? send the revenue summary"), question
+        assert question.startswith("Cancel this schedule? send the revenue summary"), question
         assert question.endswith(". Already cancelled in this turn: 1."), question
         assert set(local(h)._schedules) == {b}
         done = await agent.resume(
@@ -441,21 +492,22 @@ async def test_the_turns_cancels_are_kept_as_ids_not_read_from_the_tools_words(
         a, b, c = await seeded(h, "desk", WATCH, OTHER, THIRD)
         chat.calls.extend(("cancel_schedule", {"id": i}) for i in (c, b, a))
         run = await agent.run("cancel them all", user="ada", thread="t1")
-        assert run.status is RunStatus.PAUSED and run.interrupt is not None, run.answer
-        run = await agent.resume(
-            run.interrupt.interrupt_id, "answer", answer="update", reviewer="ada"
-        )
+        for _ in range(2):
+            assert run.status is RunStatus.PAUSED and run.interrupt is not None, run.answer
+            run = await agent.resume(
+                run.interrupt.interrupt_id, "answer", answer="update", reviewer="ada"
+            )
         assert run.status is RunStatus.PAUSED and run.interrupt is not None, run.answer
         question = run.interrupt.question
-        assert question.startswith("Cancel this schedule too? check stock of SKU-1"), question
+        assert question.startswith("Cancel this schedule? check stock of SKU-1"), question
         assert question.endswith(". Already cancelled in this turn: 2."), question
         assert set(local(h)._schedules) == {a}
 
 
 async def test_a_journal_that_kept_no_record_counts_every_cancel_call_on_its_trajectory() -> None:
     """A journal saved before the turn's record was kept (``Journal.cancelled`` ``None``)
-    counts every ``cancel_schedule`` call on its trajectory, by its arguments: the next cancel
-    asks (it fails closed), rather than going ahead as the turn's first."""
+    counts every ``cancel_schedule`` call on its trajectory, by its arguments: the cancel of the
+    last schedule left asks (it fails closed), rather than taking it for the user's only one."""
 
     async def chat(input: str, agent: Runtime) -> str:
         said = [text_of(await agent.tools.call("cancel_schedule", id=ids[0]))]
@@ -467,6 +519,10 @@ async def test_a_journal_that_kept_no_record_counts_every_cancel_call_on_its_tra
         agent = h.wrap(chat, id="desk")
         ids = await seeded(h, "desk", WATCH, OTHER)
         run = await agent.run("cancel both", user="ada", thread="t1")
+        assert run.status is RunStatus.PAUSED and run.interrupt is not None, run.answer
+        run = await agent.resume(
+            run.interrupt.interrupt_id, "answer", answer="update", reviewer="ada"
+        )
         assert run.status is RunStatus.PAUSED and run.interrupt is not None, run.answer
         assert run.interrupt.question.endswith(". Already cancelled in this turn: 1.")
         assert set(local(h)._schedules) == {ids[1]}
@@ -483,6 +539,10 @@ async def test_one_more_cancel_answered_in_words_tells_nothing_of_cancelling_mor
         a, b = await seeded(h, "desk", WATCH, OTHER)
         chat.calls.extend(("cancel_schedule", {"id": i}) for i in (b, a))
         run = await agent.run("cancel both", user="ada", thread="t1")
+        assert run.status is RunStatus.PAUSED and run.interrupt is not None, run.answer
+        run = await agent.resume(
+            run.interrupt.interrupt_id, "answer", answer="update", reviewer="ada"
+        )
         assert run.status is RunStatus.PAUSED and run.interrupt is not None, run.answer
         done = await agent.resume(
             run.interrupt.interrupt_id, "answer", answer="wait, which ones?", reviewer="ada"

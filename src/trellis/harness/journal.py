@@ -420,9 +420,9 @@ class Journal(BaseModel):
     repeats: list[str] = Field(default_factory=list)
     #: the schedules the turn's ``cancel_schedule`` calls cancelled, by id ("all" where the
     #: user's yes named none: ``schedules._cancelled_now``), on the journal of the run the
-    #: turn is (``Runtime.root``) for every run of its tree: its first cancel is made at once,
-    #: every other asks. ``None``: none kept (a journal saved before it was), read from the
-    #: calls on the trajectory instead (``schedules._cancelled``)
+    #: turn is (``Runtime.root``) for every run of its tree: counted with the user's schedules
+    #: left, a cancel asks unless they had only the one. ``None``: none kept (a journal saved
+    #: before it was), read from the calls on the trajectory instead (``schedules._cancelled``)
     cancelled: list[str] | None = None
     #: the tools a reviewer approved for the rest of the run (``remember="run"``; ``"<tool> for
     #: <assignee>"`` when the approval was asked of someone): their later calls asked of the

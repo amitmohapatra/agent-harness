@@ -110,22 +110,25 @@ said once, in the `condition` property a model reads as it fills one (two tokens
 description keeps the other condition rules. Code does not enforce it: which tool checks a
 condition only the model knows.
 
-### Fixed: cancelling the user's schedules one id at a time asks, as cancel all does
+### Fixed: a cancel asks first whenever the user has more than one schedule
 
 Only `cancel_schedule(id="all")` asked the user; a single id was cancelled at once, so a model
 that cancelled every schedule id by id in one turn removed them all with no question (seen
-live). The question is now decided by what the turn's cancels do: its first cancel of one
-schedule is made at once, as before; cancel all, or each one more after one the turn
-cancelled, asks ("Cancel this schedule too? ... Already cancelled in this turn: 1."), through
-the same path as cancel all. A yes covers only what the question named, and the model is told
-so, and that `id` 'all' cancels every one left with one question; a no keeps every schedule
-left for the turn (`trellis_kept_in`), and the tool says so, with nothing of cancelling more. The turn is the
-whole run tree of the user's message: a parent run and its sub-agents' runs count their cancels
-together, so a sub-agent's cancel after its parent's asks. What the turn cancelled is kept as
-state, the schedule ids on the journal of the turn's run (`Journal.cancelled`), never read back
-from the tool's words: a resumed turn, in any process, asks the same question, and calls made at
-once in one step are counted. A journal saved before the record was kept counts every
-`cancel_schedule` call on its trajectory, so the next cancel asks.
+live), and after "cancel all my schedules" the first one went before the user was asked: a
+cancelled schedule cannot be brought back. The question is now decided by the effect: a cancel
+of one schedule is made at once only where it is the user's only one (their schedules at the
+call, with those the turn cancelled already); cancel all, or a cancel of one of several, asks
+first ("Cancel this schedule? <task, when>." and "Already cancelled in this turn: N." once
+the turn cancelled some), through the same path as cancel all. A yes covers only what the
+question named, and the model is told so, and that `id` 'all' cancels every one left with one
+question, when more are left; a no keeps every schedule left for the turn (`trellis_kept_in`),
+and the tool says so, with nothing of cancelling more. The turn is the whole run tree of the
+user's message: a parent run and its sub-agents' runs count their cancels together. What the
+turn cancelled is kept as state, the schedule ids on the journal of the turn's run
+(`Journal.cancelled`), never read back from the tool's words: a resumed turn, in any process,
+asks the same question, and calls made at once in one step are counted. A journal saved
+before the record was kept counts every `cancel_schedule` call on its trajectory, so the cancel
+of the last one left asks.
 
 ### Fixed: a schedule question answered in words reaches the model as the user's reply
 

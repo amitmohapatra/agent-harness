@@ -858,7 +858,13 @@ async def test_cancel_all_is_confirmed_and_several_that_fit_are_picked_from() ->
         which = await planned(h, ("cancel_schedule", cancel), name="which")
         interrupt = await asked(which)
         assert [o.value for o in interrupt.options] == [a, b]
-        await picked(which, interrupt, b)
+        done = await which.resume(interrupt.interrupt_id, "answer", answer=b, reviewer="ada")
+        # the one picked, of two: confirmed before it goes (a cancel cannot be undone)
+        assert done.interrupt is not None and done.interrupt.question.startswith(
+            "Cancel this schedule? check stock of SKU-2"
+        ), done.answer
+        assert a in local(h)._schedules and b in local(h)._schedules
+        await picked(which, done.interrupt, UPDATE)
         assert a in local(h)._schedules and b not in local(h)._schedules
 
 
