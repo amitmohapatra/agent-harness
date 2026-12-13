@@ -671,11 +671,12 @@ def asked_in(chat: Chat, turn: int = -1) -> bool:
 
 
 def labels(interrupt: Interrupt) -> list[str]:
-    """The options as a person reads them, the recommended one marked."""
-    return [
-        o if isinstance(o, str) else (o.label or o.value) + (" (Recommended)" * bool(o.recommended))
-        for o in interrupt.options
-    ]
+    """The options as a person reads them, the recommended one marked (once: an agent's own
+    question marks it in its label)."""
+    shown = [o if isinstance(o, str) else (o.label or o.value) for o in interrupt.options]
+    best = [not isinstance(o, str) and bool(o.recommended) for o in interrupt.options]
+    mark = "(Recommended)"
+    return [t + f" {mark}" * (b and not t.endswith(mark)) for t, b in zip(shown, best, strict=True)]
 
 
 def said_of(text: str) -> str:

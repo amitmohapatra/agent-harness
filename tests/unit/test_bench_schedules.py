@@ -885,3 +885,17 @@ def test_the_report_one_fits_both_seeds() -> None:
     case = {c.id: c for c in b.cases()}["ambiguous-report"]
     assert len(case.seeds) == 2
     assert all("report" in s.task for s in case.seeds), [s.task for s in case.seeds]
+
+
+def test_an_option_whose_label_is_marked_recommended_is_marked_once() -> None:
+    """Claude's and Kimi's own question marks the option it recommends in its label, and the
+    harness keeps that label and flags it recommended: shown marked once, not twice."""
+    from trellis.contracts import Interrupt
+    from trellis.contracts.runs import Option
+
+    own = Interrupt.model_construct(
+        options=[Option(value="September 2026 (Recommended)", recommended=True), "August 2026"]
+    )
+    flagged = Interrupt.model_construct(options=[Option(value="September 2026", recommended=True)])
+    assert b.labels(own) == ["September 2026 (Recommended)", "August 2026"]
+    assert b.labels(flagged) == ["September 2026 (Recommended)"]
