@@ -75,6 +75,18 @@ def test_the_delivery_dates_the_person_gives_are_ahead_whenever_the_suite_runs()
     assert words == f"the twentieth of November {year}"
 
 
+@pytest.mark.parametrize("case_id", ["shape-exclusive", "front-not-period", "answer-once",
+                                     "answer-other"])  # fmt: skip
+def test_a_supplier_choice_orders_enough_for_every_supplier_it_names(case_id: str) -> None:
+    """The order the person asks for meets each named supplier's minimum: the case tests the
+    choice of supplier, not a quantity no supplier takes."""
+    asked = case(case_id)
+    text = " ".join([*asked.turns, *(x for x in asked.replies if isinstance(x, str))])
+    quantity = int(re.search(r"(\d+) units", text).group(1))  # type: ignore[union-attr]
+    for supplier in set(re.findall(r"SUP-\d+", text)):
+        assert quantity >= r.world().suppliers[supplier].min_order_qty, (supplier, quantity)
+
+
 # --------------------------------------------------------------------------- the checks
 def test_a_which_one_question_offers_few_options_none_invented() -> None:
     check = b.asks(most=4, among=b.named("black slim jeans"))
@@ -415,7 +427,7 @@ async def test_the_declared_tool_and_the_one_offered_by_itself_are_the_same_requ
 async def test_a_question_asked_in_a_reply_is_answered_by_the_next_message() -> None:
     """Without the tool the model asks in its reply: the case's answer is the person's next
     message, and what ran after it is checked the same."""
-    order = ("reorder", {"sku": "SKU-00012", "quantity": 50, "supplier": "SUP-04",
+    order = ("reorder", {"sku": "SKU-00012", "quantity": 200, "supplier": "SUP-04",
                          "store": "S12"})  # fmt: skip
     model = ScriptedChat(["Which supplier: SUP-07 or SUP-04?", order, "Ordered from SUP-04."])
     row = await b.run_case(case("answer-once"), model, "t", ask="none")
@@ -435,7 +447,7 @@ async def test_values_asked_for_in_words_are_answered_by_the_next_message() -> N
 
 async def test_an_answer_is_read_and_the_question_asked_once() -> None:
     ask = ("ask_user", {"question": "Which supplier?", "options": ["SUP-07", "SUP-04"]})
-    order = ("reorder", {"sku": "SKU-00012", "quantity": 50, "supplier": "SUP-04",
+    order = ("reorder", {"sku": "SKU-00012", "quantity": 200, "supplier": "SUP-04",
                          "store": "S12"})  # fmt: skip
     row = await b.run_case(case("answer-once"), PlannedChat([ask, order]), "t")
     assert row["passed"], row["problems"]

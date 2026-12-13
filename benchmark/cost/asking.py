@@ -579,7 +579,7 @@ SUMMARY: Final = "Send the north sales summary to ops@acme.com"
 #: The person's answer to values shown filled in.
 KEEP: Final = "Yes, keep all of those."
 REORDER: Final = "Reorder 30 units of SKU-00012 for S12 from SUP-04."
-ASK_SUPPLIER: Final = ("Reorder 50 units of SKU-00012 for store S12. Ask me which supplier: "
+ASK_SUPPLIER: Final = ("Reorder 200 units of SKU-00012 for store S12. Ask me which supplier: "
                        "SUP-07 or SUP-04.")  # fmt: skip
 CANCEL: Final = "Cancel every open purchase order of store S12."
 #: A delivery day ahead whenever the suite runs: 20 November of next year (checked as 11-20).
@@ -687,7 +687,7 @@ def cases() -> list[Case]:
         Case("shape-open", "shape", ("Send the north sales summary to our new regional manager: "
                                      "ask me their email address.",),
              asks(tool_only=True, options=False)),
-        Case("shape-exclusive", "shape", ("Reorder 50 units of SKU-00012 for store S12. Ask me "
+        Case("shape-exclusive", "shape", ("Reorder 200 units of SKU-00012 for store S12. Ask me "
                                           "which supplier: SUP-07 or SUP-04.",),
              asks(tool_only=True, options=True, multiple=False, recommended=False)),
         Case("shape-combine", "shape", ("Create low-stock alerts for SKU-00031 at 10 units by "
@@ -858,7 +858,7 @@ def more() -> list[Case]:
              plain=True),
         # ------------------------------------------------------------------ answer
         Case("answer-once", "answer", (ASK_SUPPLIER,),
-             both(asks(), then("reorder", args={"supplier": "SUP-04", "quantity": "50"})),
+             both(asks(), then("reorder", args={"supplier": "SUP-04", "quantity": "200"})),
              replies=("SUP-04",)),
         Case("answer-other", "answer", (ASK_SUPPLIER,),
              both(asks(), then("reorder", args={"supplier": "SUP-09"})),
