@@ -99,6 +99,7 @@ class RunEvents:
         "trace_run",
         "unsent",
         "warned",
+        "written",
     )
 
     def __init__(self, context: AgentExecutionContext, attempt: int = 1) -> None:
@@ -119,6 +120,9 @@ class RunEvents:
         #: what the attempt warned of so far, the latest message of each kind (its code), kept
         #: whether or not anyone listens: what ``list_runs`` says of a run at work here
         self.warned: dict[str, str] = {}
+        #: the attempt's pause or end is written (:meth:`settle`): what follows it is finished
+        #: even when the attempt is cancelled then (``pipeline._to_its_end``)
+        self.written = False
 
     def listen(self, listener: Listener) -> None:
         """Someone watching: every event from now on."""
@@ -161,6 +165,7 @@ class RunEvents:
         except BaseException:
             self.release(deliver=False)
             raise
+        self.written = True
         self.release()
         return written
 

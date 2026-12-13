@@ -29,7 +29,7 @@ import json
 import logging
 import time
 import uuid
-from collections.abc import AsyncIterator, Awaitable, Callable, Sequence
+from collections.abc import AsyncIterator, Awaitable, Callable, Coroutine, Sequence
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from typing import TYPE_CHECKING, Any, Final, cast
@@ -133,6 +133,7 @@ from trellis.harness.tools import bridge, past_runs, query, results, stored
 from trellis.harness.tools.base import SOURCES
 from trellis.harness.tools.convert import text_of
 from trellis.harness.tools.results import merged as merged_state
+from trellis.harness.writes import DRAIN_SECONDS
 from trellis.memory.models import PromptContext
 from trellis.runs import RELEASED, ConflictError, Job, LeaseLostError
 
@@ -535,15 +536,68 @@ async def _attempt(
         error = _stalled(runtime) or error
         timed_out = _timeout_error(runtime, budget, clock.expired() or stopped, error)
         bridge.unended(runtime, timed_out=timed_out is not None)
-        result = await _concluded(
-            agent, runtime, journal, extracted, pushed=pushed, error=error, timed_out=timed_out
+        return await _to_its_end(
+            runtime,
+            _closed(
+                agent,
+                runtime,
+                journal,
+                extracted,
+                span,
+                pushed=pushed,
+                error=error,
+                timed_out=timed_out,
+            ),
         )
-        _traced_end(span, runtime, result)
+
+
+async def _closed(
+    agent: Agent,
+    runtime: Runtime,
+    journal: Journal,
+    extracted: Extracted | None,
+    span: Any,
+    *,
+    pushed: PromptContext | None,
+    error: Exception | None,
+    timed_out: AgentError | None,
+) -> Result:
+    """The attempt concluded (:func:`_concluded`), then what follows its end."""
+    result = await _concluded(
+        agent, runtime, journal, extracted, pushed=pushed, error=error, timed_out=timed_out
+    )
+    _traced_end(span, runtime, result)
     _kept_session(agent, runtime, journal, result)
     await _kept_results(agent, runtime, journal, result)
     await schedules.ended(agent, runtime, result)
     await agent.hooks.ended(runtime, result)
     return result
+
+
+async def _to_its_end(runtime: Runtime, closing: Coroutine[Any, Any, Result]) -> Result:
+    """The attempt's ``closing`` (:func:`_closed`), in a task of its own. Once its pause or end
+    is written (``RunEvents.written``) the run holds no lease: its worker's next heartbeat is
+    refused, and the claim loop cancels the attempt. That cancellation, or any other then,
+    does not cut short what follows the end (its transcript, its outcome, its children's, its
+    hooks): it is finished, for :data:`DRAIN_SECONDS` at most, before the cancellation goes
+    on. Before the end is written, a cancellation stops the closing as it always did."""
+    task = asyncio.ensure_future(closing)
+    try:
+        return await asyncio.shield(task)
+    except asyncio.CancelledError as exc:
+        if not runtime.events.written:
+            task.cancel(*exc.args)
+        with contextlib.suppress(asyncio.CancelledError):
+            try:
+                async with asyncio.timeout(DRAIN_SECONDS):
+                    await task
+            except TimeoutError:
+                log.warning(
+                    "run %s: what follows its end took over %s s: stopped",
+                    runtime.run_id,
+                    DRAIN_SECONDS,
+                )
+        raise
 
 
 async def _continued_session(

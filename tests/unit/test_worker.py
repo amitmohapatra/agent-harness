@@ -18,10 +18,13 @@ import pytest
 
 from trellis import Harness, Runtime, Settings
 from trellis.contracts import ConfigurationError, RunStatus
+from trellis.harness import pipeline
+from trellis.harness.hooks import Hooks
 from trellis.harness.pipeline import STOPPED_EARLY, _out_of_time
+from trellis.harness.result import Result
 from trellis.harness.runs import LocalRuns
 from trellis.harness.worker.__main__ import main, serve
-from trellis.runs import RELEASED, Job
+from trellis.runs import RELEASED, Job, LeaseLostError
 from trellis.runs import worker as claim_loop
 
 
@@ -218,6 +221,100 @@ async def test_a_lease_another_worker_took_stops_the_run_and_writes_nothing(
     record = await handle.status()
     assert record.status is RunStatus.RUNNING  # the other worker's run, untouched
     assert f"lease on {handle.id} lost" in caplog.text
+
+
+class Gated(Hooks):
+    """An ``on_run_end`` hook (what follows a run's written end) that says it began, then
+    waits for ``go``."""
+
+    def __init__(self, go: asyncio.Event) -> None:
+        self.began, self.go, self.told = asyncio.Event(), go, list[RunStatus]()
+
+    async def on_run_end(self, run: Runtime, result: Result) -> None:
+        self.began.set()
+        await self.go.wait()
+        self.told.append(result.status)
+
+
+def refusals(runs: LocalRuns, monkeypatch: pytest.MonkeyPatch) -> asyncio.Event:
+    """Set once the run store refused a heartbeat (``LeaseLostError``: the claim loop cancels
+    the run's handler at once)."""
+    refused, heartbeat = asyncio.Event(), runs.heartbeat
+
+    async def counted(*args: Any, **kwargs: Any) -> Any:
+        try:
+            return await heartbeat(*args, **kwargs)
+        except LeaseLostError:
+            refused.set()
+            raise
+
+    monkeypatch.setattr(runs, "heartbeat", counted)
+    return refused
+
+
+async def test_what_follows_a_worker_runs_end_is_finished_when_its_next_heartbeat_is_refused(
+    harness: Harness, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Its end written, the run holds no lease: its worker's next heartbeat is refused and the
+    claim loop cancels its handler. What follows the end (its transcript, its outcome, its
+    hooks) is finished all the same."""
+    hook = Gated(refusals(local(harness), monkeypatch))
+
+    async def after_its_end(seconds: float) -> None:  # the heartbeat's wait: till then
+        await hook.began.wait()
+
+    monkeypatch.setattr(claim_loop, "_sleep", after_its_end)
+    agent = harness.wrap(echo, id="echo", hooks=[hook])
+    handle = await agent.start("x", user="u")
+    assert await harness.worker([agent]).run_once() is True
+    assert hook.told == [RunStatus.SUCCESS]
+    assert (await handle.status()).status is RunStatus.SUCCESS
+
+
+async def test_what_follows_a_worker_runs_end_is_stopped_past_its_bound(
+    harness: Harness, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    hook = Gated(asyncio.Event())  # never goes on
+
+    async def after_its_end(seconds: float) -> None:
+        await hook.began.wait()
+
+    monkeypatch.setattr(claim_loop, "_sleep", after_its_end)
+    monkeypatch.setattr(pipeline, "DRAIN_SECONDS", 0.01)
+    agent = harness.wrap(echo, id="echo", hooks=[hook])
+    handle = await agent.start("x", user="u")
+    with caplog.at_level(logging.WARNING):
+        assert await harness.worker([agent]).run_once() is True
+    assert hook.told == []
+    assert f"run {handle.id}: what follows its end took over" in caplog.text
+    assert (await handle.status()).status is RunStatus.SUCCESS
+
+
+async def test_a_lease_lost_before_a_worker_runs_end_is_written_writes_nothing(
+    harness: Harness, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The lease lost while the run's end is on its way: the end is stopped, as before."""
+    runs = local(harness)
+    refused, finish = refusals(runs, monkeypatch), runs.finish
+    writing = asyncio.Event()
+
+    async def held_up(run_id: str, *args: Any, **kwargs: Any) -> Any:
+        # another worker claims the run as its end is on its way
+        runs._leases[run_id] = ("other-worker", datetime.now(UTC) + timedelta(minutes=1))
+        writing.set()
+        await refused.wait()
+        await asyncio.Event().wait()  # its write: cancelled, never made
+        return await finish(run_id, *args, **kwargs)
+
+    async def while_it_writes(seconds: float) -> None:
+        await writing.wait()
+
+    monkeypatch.setattr(claim_loop, "_sleep", while_it_writes)
+    monkeypatch.setattr(runs, "finish", held_up)
+    agent = harness.wrap(echo, id="echo")
+    handle = await agent.start("x", user="u")
+    assert await harness.worker([agent]).run_once() is True
+    assert (await handle.status()).status is RunStatus.RUNNING  # the other worker's
 
 
 # --------------------------------------------------------------------------- the CLI
