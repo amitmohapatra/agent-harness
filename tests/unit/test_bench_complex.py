@@ -2998,6 +2998,19 @@ def test_the_scripted_model_reports_the_size_of_the_request_it_was_sent() -> Non
         assert all("offered" not in r for r in model.requests)  # what it was bound with, as before
 
 
+def test_a_scripted_model_asked_past_its_script_says_so() -> None:
+    """A call past the script's last turn fails saying how many it planned, as the scripted
+    endpoint does (``tests.support.models.Script``): not a bare ``pop from empty list`` that
+    reads as a harness fault (long-flow-02 on Deep Agents, whose summary asked one more)."""
+    from langchain_core.messages import HumanMessage
+
+    model = cx.scripted_model(cx.cases()[0])
+    for _ in model.turns[:]:
+        model.invoke([HumanMessage("go")])
+    with pytest.raises(IndexError, match=r"the script planned \d+ model calls; another was asked"):
+        model.invoke([HumanMessage("go")])
+
+
 async def test_revoking_an_approval_pauses_to_forget_the_users_words_and_goes_on_approved(
     tmp_path: Path, offline: None, monkeypatch: pytest.MonkeyPatch
 ) -> None:

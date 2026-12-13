@@ -94,6 +94,10 @@ class ScriptedChatModel(BaseChatModel):
         self.seen.append(list(messages))
         self.requests.append(kwargs)
         turn = self._again(messages) if self.repeats else None
+        if turn is None and not self.turns:
+            # an IndexError, as an emptied list raised, saying so (``models.Script.next``)
+            planned = len(self.seen) - 1
+            raise IndexError(f"the script planned {planned} model calls; another was asked")
         if turn is None:
             turn = self.turns.pop(0)
         if isinstance(turn, AIMessage):
