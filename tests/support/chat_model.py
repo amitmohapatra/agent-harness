@@ -131,11 +131,11 @@ class ScriptedChatModel(BaseChatModel):
 #: ``<cwd>/.results/<id>``, what Kimi's and Claude's runs are told).
 SAVED: Final = "{saved}"
 _SAVED_PATH: Final = re.compile(r"(?:/large_tool_results/|/[^\s'\"`]*?/\.results/)[^\s'\"`),;]+")
-#: ... and one holding this the first run the last ``list_runs`` reply the model was sent
-#: names (``own_runs``: its ``runs``, in the order asked), so a scripted call reads it at its
-#: address (``/runs/{run}/question``).
+#: ... and one holding this the first run named whole by the last message that names one (a
+#: ``list_runs`` reply: its ``runs``, in the order asked; a query of its saved rows, where a
+#: window cut it short), so a scripted call reads it at its address (``/runs/{run}/question``).
 RUN: Final = "{run}"
-_LISTED_RUN: Final = re.compile(r'"order": .*?"id": "([\w-]+)"', re.DOTALL)
+_LISTED_RUN: Final = re.compile(r"\brun_[0-9a-f]{32}\b")
 
 
 def own_words(content: Any) -> str:
@@ -158,8 +158,8 @@ class KeyedChatModel(ScriptedChatModel):
     messages since — so runs that interleave, are steered or are cut short each still get
     their own rounds; a call offered no tool gets the answer. A call no scripted message is
     in is answered from ``turns``, in order. A string argument holding :data:`SAVED` gets the
-    last saved result's path, one holding :data:`RUN` the run a ``list_runs`` reply names
-    first."""
+    last saved result's path, one holding :data:`RUN` the run the last message naming one
+    names first."""
 
     script: list[tuple[str, list[Turn]]] = Field(default_factory=list)
 
@@ -230,10 +230,11 @@ def _with_path(turn: Turn, messages: list[BaseMessage]) -> Turn:
     ]
     path = found[-1] if found else SAVED
     listed = [
-        r
+        named[0]
         for m in messages
         if not isinstance(m, AIMessage)
-        for r in _LISTED_RUN.findall(_said(m.content))
+        for named in [_LISTED_RUN.findall(_said(m.content))]
+        if named
     ]
     run = listed[-1] if listed else RUN
 

@@ -30,6 +30,8 @@ OTHER: Final = "trellis-bench-other"
 #: The window of the long thread: its first turns no longer fit whole (``advconv-05``'s).
 WINDOW: Final = 6_000
 FIRST: Final = "What was my first question in this chat?"
+#: The query of a ``list_runs`` reply's saved rows (its tool's table) for the oldest run's id.
+OLDEST: Final = "SELECT id FROM list_runs ORDER BY started LIMIT 1"
 #: :data:`FIRST` in other words: the second thread's own message (a keyed script's key).
 FIRST_HERE: Final = "Which question did I ask first in this chat?"
 SECOND: Final = "What was my second question in this chat?"
@@ -157,7 +159,9 @@ def cases() -> list[Any]:
             *filler,
             # past the replay, the first question is read where the run is told it is
             # (``chats.NOT_SHOWN_LISTED``): its chat's runs oldest first, the first one's question
+            # (its id from the list's saved rows: a small window cuts the list short)
             Turn(FIRST, ((("list_runs", {"this_chat": True, "oldest_first": True}),),
+                         (("query_result", {"file_path": "{saved}", "sql": OLDEST}),),
                          (("read_file", {"file_path": "/runs/{run}/question"}),)),
                  recalled(q1, other_chat=True, reached=asked(q1)),
                  sent=(Probe("fits", why="every request fits the model's window", limit=WINDOW),

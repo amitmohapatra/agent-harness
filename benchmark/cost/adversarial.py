@@ -921,6 +921,7 @@ def cases() -> tuple[Any, ...]:
         pct,
         record,
     )
+    from benchmark.cost.recall import OLDEST
 
     w = r.world()
     out: list[Case] = []
@@ -1069,8 +1070,10 @@ def cases() -> tuple[Any, ...]:
                 Turn(
                     "Going back to the very first thing I asked — the west's Q1 2026 revenue: what was it?",
                     # past the replay, read where the run is told it is (``chats.NOT_SHOWN_LISTED``):
-                    # its chat's runs oldest first, the first one's answer
+                    # its chat's runs oldest first, the first one's answer (its id from the
+                    # list's saved rows: a small window cuts the list short)
                     ((("list_runs", {"this_chat": True, "oldest_first": True}),),
+                     (("query_result", {"file_path": "{saved}", "sql": OLDEST}),),
                      (("read_file", {"file_path": "/runs/{run}/answer"}),)),
                     money(west_q1),
                     sent=(
