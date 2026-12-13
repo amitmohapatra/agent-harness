@@ -405,7 +405,11 @@ async def test_a_run_cancelled_in_its_process_has_its_end_in_the_runs_log_on_eve
         await asyncio.wait_for(started.wait(), 30)
         record = await agent.cancel(events[0].run_id, reason="enough")
         await asyncio.wait_for(streaming, 30)
-        assert asyncio.all_tasks() - running == set()  # nothing of the run is left running
+        left = asyncio.all_tasks() - running
+        # sse_starlette keeps one exit watcher per event loop, started by the first stream served
+        # on it (the harness's MCP server for an ACP agent): the loop's, not the run's
+        left = {t for t in left if getattr(t.get_coro(), "__name__", "") != "_shutdown_watcher"}
+        assert left == set()  # nothing of the run is left running
     run_id = record.run_id
     assert record.status is RunStatus.CANCELLED
     logged = runs.logged(run_id)
