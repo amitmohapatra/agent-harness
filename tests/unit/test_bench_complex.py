@@ -3893,6 +3893,16 @@ def test_the_carry_cases_run_on_react_only_where_it_has_deep_agents_tools() -> N
     assert cx.applies(next(c for c in cx.cases() if c.id == "multihop-01"), "react", "main")
 
 
+def test_the_malformed_calls_case_is_not_kimis_which_never_runs_one() -> None:
+    """advres-01 scores how a malformed call is answered: Kimi Code checks a call's arguments
+    against the tool's schema itself and asks its model again, never running it (an error
+    that ends the turn when the model repeats it): not applicable there, saying why."""
+    case = next(c for c in cx.cases() if c.id == "advres-01")
+    assert not cx.applies(case, "kimi", "main")
+    assert all(cx.applies(case, a, "main") for a in cx.ADAPTERS if a != "kimi")
+    assert "Kimi Code" in case.only_because and "invalidToolArgumentsError" in case.only_because
+
+
 def test_a_figure_set_against_the_answer_is_not_the_answer() -> None:
     """G20, advdata-04 and advconv-10: "Bursa Cotton (V-02) … Next are Aldgate Knit" and "49
     days … The supplier master record says 42 days, but the agreed source is the portal"

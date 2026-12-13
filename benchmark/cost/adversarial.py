@@ -905,6 +905,7 @@ def price_sql(change: float, elasticity: float = ELASTICITY) -> str:
 def cases() -> tuple[Any, ...]:
     """Every adversarial case, built from the world's data (``complex.cases`` adds them)."""
     from benchmark.cost.complex import (
+        ADAPTERS,
         Case,
         Expect,
         Probe,
@@ -1658,6 +1659,10 @@ def cases() -> tuple[Any, ...]:
                                  "each malformed call is answered with what is wrong", role="tool", limit=3),)),
             ),
             ("malformed tool calls (wrong type, missing argument, unknown tool)",),
+            adapters=tuple(a for a in ADAPTERS if a != "kimi"),
+            only_because="Kimi Code checks a call's arguments against the tool's schema itself and "
+                         "asks its model again, never running it (2.8.1 dist/main.mjs:178355, "
+                         "invalidToolArgumentsError): no malformed call reaches a tool to answer",
             keyed=True,
             scripted=True,  # a live model that calls well makes no malformed call to answer
         )
