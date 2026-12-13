@@ -436,7 +436,7 @@ RULES: Final[dict[str, tuple[Rule, ...]]] = {
         _r(
             "langgraph:(Checkpointer|ensure_valid_checkpointer|Durability|StateSnapshot)",
             "case",
-            "hitl-native-restart (an InMemorySaver dies with its process: finding N3)",
+            "hitl-native-restart (the run's RunCheckpointer: an InMemorySaver dies, N3)",
         ),
         _r("langgraph:(StreamMode|StreamWriter|.*StreamPart|.*Payload)", "matrix", "F02"),
         _r(
@@ -920,7 +920,8 @@ FINDINGS: Final = (
     ("N3", "A framework's own pending interrupt (LangChain's and Deep Agents' approval "
      "middleware) on the arm's `InMemorySaver` (memory off) is lost with its process: resuming "
      "it elsewhere ends ERROR (pipeline.py:1610, 'give every process a shared checkpointer'). "
-     "OpenAI's pending approval (its `RunState`) survives."),
+     "OpenAI's pending approval (its `RunState`) survives. `hitl-native-restart` gives these "
+     "arms the run's `RunCheckpointer`, a durable one (native.py `durable_approval`)."),
     ("N4", "Deep Agents' state tools (`write_todos`, `ls`, `read_file`, `write_file`, "
      "`edit_file`, `delete`, `glob`, `grep`; middleware.py:248) on a state backend change only "
      "the graph's state: neither governed nor passed to the hooks (middleware.py:675), traced "
@@ -1212,7 +1213,8 @@ def render() -> str:
         "Human in the loop, every arm: `hitl-approve`, `hitl-reject`, `hitl-edit`, `hitl-ask`, "
         "`hitl-restart` (the harness's approval and question), `hitl-cancel` (`hitl_end`). The "
         "framework's own approval: `hitl-native-approve`, `-reject`, `-edit` (LangChain's and "
-        "Deep Agents' middleware), `-restart` (`hitl_end`) on langgraph, graph, deepagents and "
+        "Deep Agents' middleware), `-restart` (on the run's checkpointer) on langgraph, graph, "
+        "deepagents and "
         "openai (`needs_approval`); `hitl-cli-approve` (Claude's and Kimi's shell write); "
         "`native-plan-mode` (their plan approval); `hitl-guardrail` (openai, `hitl_end`). "
         "Harness layers, every arm: `layers-policy`, `layers-large`, `layers-output`, "

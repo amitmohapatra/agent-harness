@@ -141,7 +141,7 @@ CATEGORIES: Final = (
     "native",
     "hitl",
     # the human-in-the-loop cases whose run may end other than SUCCESS on purpose (a cancel, a
-    # tripwire, a pause an in-memory checkpointer cannot keep past its process)
+    # tripwire)
     "hitl_end",
     "layers",
     # a table a user's skill prescribes, after a long workflow (``benchmark.cost.tables``)

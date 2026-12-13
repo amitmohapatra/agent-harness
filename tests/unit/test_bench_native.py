@@ -47,9 +47,6 @@ LANGCHAIN_OPENAI: Final = {
 OK: Final = (("SUCCESS",), None, True)
 USED: Final = (("SUCCESS",), True, True)
 CANCELLED: Final = (("CANCELLED", "SUCCESS"), None, True)
-#: The framework's own pause, resumed after its process is gone: the graph's ``InMemorySaver``
-#: (the arm as the suite builds it, memory off) died with it (harness finding: not durable).
-LOST: Final = (("ERROR",), None, False)
 TRIPPED: Final = (("ERROR",), None, True)
 GUARDED: Final = (("ERROR",), None, True)
 EVERY_ARM: Final = {
@@ -59,7 +56,7 @@ EVERY_ARM: Final = {
 }  # fmt: skip
 NATIVE_APPROVAL: Final = {
     "hitl-native-approve": OK, "hitl-native-reject": OK, "hitl-native-edit": OK,
-    "hitl-native-restart": LOST,
+    "hitl-native-restart": OK,
 }  # fmt: skip
 EXPECTED: Final[dict[str, dict[str, tuple[Any, ...]]]] = {
     "react": EVERY_ARM,

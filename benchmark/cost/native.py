@@ -188,6 +188,16 @@ def approval_middleware(kind: str, kw: dict[str, Any]) -> dict[str, Any]:
     return kw
 
 
+def durable_approval(kind: str, kw: dict[str, Any]) -> dict[str, Any]:
+    """:func:`approval_middleware`, the graph's pause kept where any process reads it: on the
+    run's own checkpointer (``RunCheckpointer``: in its journal, as ``ReAct``'s pause is), not
+    the arm's ``InMemorySaver``, which dies with its process (finding N3)."""
+    from trellis.harness.middleware import RunCheckpointer
+
+    kw = approval_middleware(kind, kw)
+    return {**kw, "checkpointer": RunCheckpointer()} if "checkpointer" in kw else kw
+
+
 def guardrail(kind: str, kw: dict[str, Any]) -> dict[str, Any]:
     """An OpenAI input guardrail that trips on a request for a password (no model call)."""
     if kind != "openai":
@@ -345,7 +355,7 @@ def cases() -> list[Any]:
         )
         return cx.Case(
             cid,
-            "hitl_end" if ends != ("SUCCESS",) or (decide == "restart" and build) else "hitl",
+            "hitl_end" if ends != ("SUCCESS",) else "hitl",
             1,
             (first, *more),
             (edge,),
@@ -391,7 +401,7 @@ def cases() -> list[Any]:
                   "(an OpenAI approval is approve or reject)",
               edge="the framework's own approval: the call edited"))  # fmt: skip
     add(gated("hitl-native-restart", "restart", cx.flags(r"\bretired\b", f"Retired {A}."),
-              (asks, ran), adapters=native_hitl, build=approval_middleware, why=why_native,
+              (asks, ran), adapters=native_hitl, build=durable_approval, why=why_native,
               edge="the framework's own approval, approved after its process died"))  # fmt: skip
     add(cx.Case(
         "hitl-ask", "hitl", 1,
