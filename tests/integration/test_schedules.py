@@ -21,7 +21,14 @@ from tests.support.arm import arm
 from tests.support.memory import FakeMemoryService
 from tests.support.planned import PlannedChat
 from trellis import Harness, ReAct, Runtime, Settings, tool
-from trellis.contracts import AgentError, ErrorCategory, RunRecord, RunStatus, ScheduleSpec
+from trellis.contracts import (
+    AgentError,
+    ErrorCategory,
+    RunRecord,
+    RunStatus,
+    ScheduleSpec,
+    ToolError,
+)
 from trellis.harness import admission, background, pipeline, schedules, snapshots
 from trellis.harness.budget import BUDGET, Budget
 from trellis.harness.frontend import Frontend
@@ -2160,15 +2167,17 @@ async def test_a_schedule_a_sub_agent_made_for_the_user_is_theirs_in_the_chat(
 async def test_a_sub_agent_working_for_a_fired_run_is_offered_no_schedule_tool() -> None:
     """A child run works for its parent's schedule (as its questions' deadline and what the
     schedule allowed already say): a sub-agent called in a run its schedule fired is refused
-    every schedule tool, as the fired run is, and asks the user nothing. Its own ``scheduled``
-    is ``None``: read alone, it made a schedule (or could ask to cancel one) unattended."""
-    from trellis.harness.tools.bridge import FIRED
-
+    every schedule tool, as the fired run is — it has none (``Runtime.fired``) — and asks the
+    user nothing. Its own ``scheduled`` is ``None``: read alone, it made a schedule (or could
+    ask to cancel one) unattended."""
     told: list[str] = []
 
     async def worker_(input: str, agent: Runtime) -> str:
-        told.append(text_of(await agent.tools.call("schedule_task", **MARGINS)))
-        told.append(text_of(await agent.tools.call("cancel_schedule", id="all")))
+        for name, args in (("schedule_task", MARGINS), ("cancel_schedule", {"id": "all"})):
+            try:
+                told.append(text_of(await agent.tools.call(name, **args)))
+            except ToolError as exc:
+                told.append(str(exc))
         return told[-1]
 
     async with Harness(config=Settings()) as h:
@@ -2183,5 +2192,41 @@ async def test_a_sub_agent_working_for_a_fired_run_is_offered_no_schedule_tool()
         made = (await h.runs.schedules.create(spec)).schedule_id
         record = await fire(h, agent, made)
         assert record.status is RunStatus.SUCCESS, record.error
-        assert told == [FIRED.format(tool="schedule_task"), FIRED.format(tool="cancel_schedule")]
+        assert told == [
+            "no tool 'schedule_task' in this run",
+            "no tool 'cancel_schedule' in this run",
+        ]
         assert set(local(h)._schedules) == {made}
+
+
+async def test_a_sub_agent_working_for_a_fired_run_is_neither_offered_nor_told_of_schedules() -> (
+    None
+):
+    """One answer to "this run works for a fired run" (``Runtime.fired``) decides what a child
+    of a fired run is offered and told as it decides what it is refused: none of the schedule
+    tools, nor ``list_runs``, and nothing of schedules after its instructions."""
+    offered: list[set[str]] = []
+    told: list[str] = []
+
+    async def worker_(input: str, agent: Runtime) -> str:
+        offered.append(set(agent.toolbox))
+        told.append(schedules.dated(agent))
+        return "done"
+
+    async with Harness(config=Settings()) as h:
+        model = PlannedChat([("margin", {"message": "margins"})])
+        sub = h.wrap(worker_, id="margin")
+        agent = h.wrap(ReAct("You help.", model, subagents=[sub]), id="chat")
+        spec = ScheduleSpec(
+            tenant_id=await h._tenant(None), agent_id="chat", name="margins", cadence="0 9 * * 1",
+            on_behalf_of="ada", input="Scheduled task: work on the margins",
+            metadata={TASK: {"task": "work on the margins", "condition": None, "once": False}},
+        )  # fmt: skip
+        made = (await h.runs.schedules.create(spec)).schedule_id
+        record = await fire(h, agent, made)
+        assert record.status is RunStatus.SUCCESS, record.error
+        await sub.run("margins", user="ada")  # the same sub-agent, run by itself: offered them
+    fired, alone = offered
+    assert not fired & {*SCHEDULE_TOOLS, "list_runs"}, fired
+    assert set(SCHEDULE_TOOLS) <= alone
+    assert "About schedules" not in told[0] and "About schedules" in told[1]

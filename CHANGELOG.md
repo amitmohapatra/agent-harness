@@ -46,8 +46,10 @@ told to act on a stated assumption or say what it left undecided (`bridge.UNASKE
 
 A run its schedule fired is refused the schedule tools, but a sub-agent's run inside it was
 not (its own fired state is empty): it could make a schedule unattended, or pause the fired run
-on a cancel question nobody was there to answer. The refusal (`bridge.FIRED`) now goes by the
-root run's fired state, as the run's question deadline and the schedule's allowed writes do.
+on a cancel question nobody was there to answer. What such a run is offered (`tools_for`: no
+schedule tool, no `list_runs`), told (no schedule facts) and refused (`bridge.FIRED`) now all
+read one answer, `Runtime.fired` (the root run's fired state), as the run's question deadline
+and the schedule's allowed writes do.
 
 ### Changed: the rule to check a condition first is in `schedule_task`'s `condition`
 

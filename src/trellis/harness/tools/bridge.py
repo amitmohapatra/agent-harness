@@ -965,10 +965,7 @@ def _off(runtime: Runtime, tool: Tool) -> str | None:
         return None
     if not runtime.uses(tool.feature):
         return f"{tool.name} is off in this run (without {tool.feature})"
-    root = runtime
-    while root.parent is not None:  # a child run works for its parent's schedule
-        root = root.parent
-    if tool.feature == "runs" and root.scheduled is not None:
+    if tool.feature == "runs" and runtime.fired is not None:
         return FIRED.format(tool=tool.name)
     if tool.feature == "ask" and not runtime.may_ask:
         return UNASKED.format(tool=tool.name)
@@ -1233,10 +1230,7 @@ UNATTENDED: Final = (
 def _unattended(runtime: Runtime, tool: str) -> str | None:
     """What a call that would ask a person says instead, in a run its schedule fired that
     skips what nobody approved (its ``unapproved``); ``None``: it asks."""
-    root = runtime
-    while root.parent is not None:  # a child run works for its parent's schedule
-        root = root.parent
-    fired = root.scheduled
+    fired = runtime.fired  # a child run works for its parent's schedule
     if fired is None or getattr(fired, "unapproved", None) != "skip":
         return None
     return UNATTENDED.format(tool=tool)
@@ -1314,10 +1308,7 @@ async def _allowed_beyond(
 ) -> str | None:
     """Why a call the harness runs is allowed beyond this run: by its schedule, for its
     conversation, or always (the memory service keeps no shape: :func:`_fits` of none)."""
-    root = runtime
-    while root.parent is not None:  # a child run works for its parent's schedule
-        root = root.parent
-    fired = root.scheduled
+    fired = runtime.fired  # a child run works for its parent's schedule
     if fired is not None and covered in fired.allowed and _fits(fired.shapes.get(covered), spec):
         return f"{decision.tool} was allowed for this schedule."
     conversation = await allowed(runtime)

@@ -554,7 +554,15 @@ class Runtime:
         :attr:`frontend`), and no schedule fired it. Unknown is no: a run started from code
         (``run``, ``stream``), queued (``start``), fired, called over A2A or by another run
         may pause with nobody to resume it."""
-        return self.frontend is not None and self.scheduled is None
+        return self.frontend is not None and self.fired is None
+
+    @property
+    def fired(self) -> Fired | None:
+        """The schedule whose fire this run works for: the one that fired it, or for a child
+        run (a sub-agent's) its root's — the one answer every decision of what a run working
+        for a fired run is offered, told and refused reads (``Agent.tools_for``,
+        ``schedules.told``, ``tools.bridge``)."""
+        return self._root().scheduled
 
     @property
     def may_ask(self) -> bool:
@@ -1082,10 +1090,8 @@ class Runtime:
     def _answered_by(self) -> datetime | None:
         """When a question or an approval in an unattended run must be answered
         (:data:`UNANSWERED` from now): in a run its schedule fired, ``None`` in any other."""
-        root = self
-        while root.parent is not None:  # a child run waits as its parent's schedule does
-            root = root.parent
-        return None if root.scheduled is None else datetime.now(UTC) + UNANSWERED
+        # a child run waits as its parent's schedule does
+        return None if self.fired is None else datetime.now(UTC) + UNANSWERED
 
     def files_folder(self) -> str:
         """Where this run's files are kept in the store: its tenant, user, conversation and run

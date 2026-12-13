@@ -1404,8 +1404,9 @@ class Agent:
                 tools.extend(await self.harness._pull_tools(runtime.run_memory))
             except Exception as exc:
                 runtime.events.warning("memory_unavailable", f"no memory tools: {exc}")
-        # the agent's own tool of the same name wins; a fired run does its task, no more
-        if not self.adapter.fixed_tools and runtime.scheduled is None:
+        # the agent's own tool of the same name wins; a fired run (and a child working for one)
+        # does its task, no more
+        if not self.adapter.fixed_tools and runtime.fired is None:
             named = {t.name for t in tools}
             built_in = [*schedule_tools(runtime), *runs_tools()]
             tools.extend(t for t in built_in if t.name not in named)

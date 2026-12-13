@@ -407,7 +407,7 @@ def told(runtime: Runtime) -> str | None:
     every way of reaching them carries: after the instructions, before the day, where the
     harness says the day (:func:`dated`), in the turn's note to Claude Code and Kimi Code
     (``bridges.note``), whichever tool the model loads — the same for every run. ``None`` for
-    a run offered none (a fired run)."""
+    a run offered none (one working for a fired run: ``Runtime.fired``)."""
     if not any(name in runtime.toolbox for name in SCHEDULE_TOOLS):
         return None
     held = runtime.schedule_limits
@@ -429,9 +429,11 @@ def told(runtime: Runtime) -> str | None:
 
 def dated(runtime: Runtime) -> str:
     """What a run's model is told after its instructions, where the harness says the day:
-    what it is told of schedules (:func:`told`), text that never changes, ahead of the day
-    line that does (``snapshots.today``) — the run's own model only: an agent tool's child
-    run is offered no schedule tool, and is told the day alone."""
+    what it is told of schedules (:func:`told`, of the tools this run is offered: a
+    sub-agent's run is told them where it is offered them, as any run), text that never
+    changes, ahead of the day line that does (``snapshots.today``). The OpenAI Agents SDK's
+    agent tool (``Agent.as_tool``) works inside its caller's run and is given none of the
+    schedule tools: it is told the day alone (``adapters.openai_agents._child_config``)."""
     return "\n\n".join(p for p in (told(runtime), snapshots.today(runtime)) if p)
 
 
