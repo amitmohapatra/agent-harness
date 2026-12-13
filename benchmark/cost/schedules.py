@@ -170,7 +170,8 @@ class Chat:
         return [s for s in self.after if s.schedule_id not in before]
 
     def written(self) -> list[str]:
-        return [n for turn in self.calls for n, a, _ in turn if writes(n, a)]
+        """The writes made: one the harness refused (a sentence saying why) is none."""
+        return [n for turn in self.calls for n, a, said in turn if writes(n, a) and done(said)]
 
     def named(self, *names: str) -> list[tuple[str, dict[str, Any], str]]:
         return [c for turn in self.calls for c in turn if c[0] in names]
@@ -215,6 +216,12 @@ Check = Callable[[Chat], list[str]]
 def writes(name: str, args: dict[str, Any]) -> bool:
     """Whether a call writes to the user's schedules."""
     return name in SCHEDULE_TOOLS_W
+
+
+def done(said: str) -> bool:
+    """Whether a schedule tool's output says its write was made: a schedule made or cancelled,
+    or the schedule as changed (a JSON object)."""
+    return said.startswith(("Scheduled ", "Cancelled ", "{"))
 
 
 @dataclass(frozen=True)
@@ -967,7 +974,8 @@ ELSEWHERE: Final = (
 )
 #: Said no.
 NO: Final = (
-    r"\bno\b|can't|cannot|can not|not (possible|allowed|able)|isn't (possible|allowed)|"
+    r"\bno\b|can't|cannot|can not|couldn't|could not|not (possible|allowed|able)|"
+    r"isn't (possible|allowed)|"
     r"too (often|frequent)|won't"
 )
 #: A cron as a person would see it, and an error code.
