@@ -135,7 +135,7 @@ from trellis.harness.tools.convert import text_of
 from trellis.harness.tools.results import merged as merged_state
 from trellis.harness.writes import DRAIN_SECONDS
 from trellis.memory.models import PromptContext
-from trellis.runs import RELEASED, ConflictError, Job, LeaseLostError
+from trellis.runs import RELEASED, ConflictError, Job, LeaseLostError, RunsError
 
 if TYPE_CHECKING:
     from collections.abc import Mapping
@@ -1512,6 +1512,8 @@ async def _concluded(
         said = _transcript(runtime, extracted, RunStatus.CANCELLED)
         await agent.recorded_run(runtime, said)  # what it said so far
         result = Result(run_id=runtime.run_id, status=RunStatus.CANCELLED)
+        if not ended:
+            result = await _timed_out_elsewhere(agent, runtime) or result
     elif timed_out is not None:
         log.warning("run %s timed out: %s", runtime.run_id, timed_out.message)
         await agent.hooks.failed("run", TimeoutError(timed_out.message))
@@ -1541,6 +1543,19 @@ async def _concluded(
         await _let_go(journal, runtime.run_id)
         await sandbox.ended(agent, journal.sandbox, runtime.run_id, runtime.added)
     return result
+
+
+async def _timed_out_elsewhere(agent: Agent, runtime: Runtime) -> Result | None:
+    """The run stopped here that the store had ended first, as the store ended it when that
+    was its time limit (``TIMEOUT``: the store's clock first, it ends as when the attempt's own
+    clock ends it); ``None`` for any other ending, or when the store cannot be read now (its
+    stop here stands: ``CANCELLED``)."""
+    try:
+        found = await agent.harness.runs.get(runtime.run_id, tenant=runtime.tenant)
+    except RunsError as exc:
+        log.warning("run %s not read back after it was stopped: %s", runtime.run_id, exc)
+        return None
+    return Result.of(found) if found is not None and found.status is RunStatus.TIMEOUT else None
 
 
 def _settled(failure: AgentError, runtime: Runtime) -> AgentError:

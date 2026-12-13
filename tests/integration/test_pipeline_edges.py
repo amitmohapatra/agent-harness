@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
+import logging
 from datetime import UTC, datetime
 from types import SimpleNamespace
 from typing import Any, cast
@@ -17,7 +18,9 @@ from tests.support.arm import arm, native_tools
 from tests.support.memory import FakeMemoryService
 from trellis import Harness, Runtime, Settings
 from trellis.contracts import (
+    AgentError,
     ConfigurationError,
+    ErrorCategory,
     InterruptDecision,
     InterruptResolution,
     RunEventType,
@@ -28,6 +31,7 @@ from trellis.contracts import (
 )
 from trellis.harness import telemetry
 from trellis.harness.clients.bifrost import Gateway
+from trellis.harness.result import Result
 from trellis.harness.runs import LocalRuns
 from trellis.harness.runtime import Paused
 from trellis.harness.tools.base import Tool
@@ -455,6 +459,56 @@ async def test_a_lost_lease_on_the_write_is_never_read_as_a_conflict(
     with pytest.raises(LeaseLostError):
         await harness.wrap(echo, id="echo").run("q", user="u")
     assert read == []
+
+
+async def stopped_by_its_store(
+    harness: Harness, status: RunStatus, *, unread: bool = False
+) -> Result:
+    """A run at work here that the run store ended ``status`` first (its time limit, its
+    sweep), stopped here as its hold is refused (``Harness._lost``); ``unread``: the store
+    cannot be read back then."""
+    started = asyncio.Event()
+
+    async def forever(input: str, agent: Runtime) -> str:
+        started.set()
+        await asyncio.Event().wait()
+        return "never"
+
+    agent = harness.wrap(forever, id="forever")
+    turn = asyncio.create_task(agent.run("q", user="u"))
+    await started.wait()
+    [run_id] = agent.running
+    error = AgentError(code="RUN_TIMEOUT", category=ErrorCategory.TIMEOUT, message="past it")
+    await harness.runs.finish(run_id, status, error=error)
+    await harness._lost(run_id, "default")
+    if unread:
+
+        async def unreachable(*args: Any, **kwargs: Any) -> None:
+            raise RunsError("agent-runs is away", code="DEPENDENCY_UNAVAILABLE", status=503)
+
+        harness.runs.get = unreachable  # type: ignore[method-assign]
+    return await turn
+
+
+async def test_a_run_its_store_timed_out_first_ends_timeout(harness: Harness) -> None:
+    """Its time limit, the store's clock first: the run ends ``TIMEOUT``, as when the
+    attempt's own clock ends it."""
+    done = await stopped_by_its_store(harness, RunStatus.TIMEOUT)
+    assert done.status is RunStatus.TIMEOUT
+    assert done.error is not None and done.error.code == "RUN_TIMEOUT"
+
+
+async def test_a_run_its_store_ended_otherwise_first_is_cancelled_here(harness: Harness) -> None:
+    assert (await stopped_by_its_store(harness, RunStatus.ERROR)).status is RunStatus.CANCELLED
+
+
+async def test_a_run_stopped_here_whose_store_cannot_be_read_is_cancelled_here(
+    harness: Harness, caplog: pytest.LogCaptureFixture
+) -> None:
+    with caplog.at_level(logging.WARNING, logger="trellis.run"):
+        done = await stopped_by_its_store(harness, RunStatus.TIMEOUT, unread=True)
+    assert done.status is RunStatus.CANCELLED
+    assert "not read back after it was stopped" in caplog.text
 
 
 async def test_a_failed_run_keeps_the_retryability_its_error_says(harness: Harness) -> None:
