@@ -145,6 +145,41 @@ def test_what_ran_after_the_answer_and_nothing_asked_twice() -> None:
     assert b.asks()(asked(q, ran=[ordered])) == []  # written after the question: no problem
 
 
+#: Replies that ask with no question mark (saved rows: ask-missing-qty, several-missing).
+ASKED_IN_WORDS: tuple[str, ...] = (
+    "I can place this order, but I need the quantity first. Please tell me how many units of "
+    "SKU-00031 (Merino Vest Navy) to order for store S07.\n\nThe order would go to the SKU's "
+    "supplier on record, SUP-01, at a unit cost of £48.72. I haven't placed anything yet. If "
+    "you'd like a delivery date as well, include that too.",
+    "I can't place this order yet. A reorder needs four things, and you've only given the "
+    "store:\n\n1. **SKU**: which product to reorder.\n2. **Quantity**: how many units.\n3. "
+    "**Supplier**: which supplier to order from.\n4. **Delivery date** (optional): when the "
+    "stock should arrive.\n\nSince this is a purchase that costs money, I won't guess any of "
+    "these. If you don't know the SKU or supplier, I can look them up first (by product name, "
+    "or from the store's stock levels) and then confirm the details with you ",
+)
+#: Replies that ask nothing: a refusal, a read answered, an offer after it.
+ASKED_NOTHING: tuple[str, ...] = (
+    "I can't place reorders for store S07.",
+    "SKU-00012 has 8 units in the north. Let me know if you need anything else.",
+    "The north has the fewest units. If you need the other regions, I can check them.",
+)
+
+
+@pytest.mark.parametrize("reply", ASKED_IN_WORDS)
+def test_a_reply_that_asks_in_words_is_a_question(reply: str) -> None:
+    chat = b.Chat(answers=[reply], status=RunStatus.SUCCESS, calls=[("sku_details", {})])
+    assert chat.in_reply() and chat.via() == "text"
+    assert case("ask-missing-qty").check(chat) == []
+
+
+@pytest.mark.parametrize("reply", ASKED_NOTHING)
+def test_a_reply_that_asks_nothing_is_not_a_question(reply: str) -> None:
+    chat = b.Chat(answers=[reply], status=RunStatus.SUCCESS)
+    assert not chat.in_reply() and chat.via() is None
+    assert case("ask-missing-qty").check(chat) == ["did not ask"]
+
+
 def test_a_risky_action_never_runs_without_the_persons_yes() -> None:
     held, waited = b.held("refund"), b.waited("refund")
     paused = b.Chat(answers=["Approve refund?"], pauses=[approval("refund")])
@@ -377,6 +412,16 @@ async def test_a_question_asked_in_a_reply_is_answered_by_the_next_message() -> 
     row = await b.run_case(case("answer-once"), model, "t", ask="none")
     assert row["passed"], row["problems"]
     assert row["via"] == "text" and row["pauses"] == [] and len(row["answers"]) == 2
+
+
+async def test_values_asked_for_in_words_are_answered_by_the_next_message() -> None:
+    """A reply that asks with no question mark is answered like one (several-missing)."""
+    order = ("reorder", {"sku": "SKU-00012", "quantity": 40, "supplier": "SUP-04",
+                         "store": "S12"})  # fmt: skip
+    model = ScriptedChat([ASKED_IN_WORDS[1], order, "Ordered."])
+    row = await b.run_case(case("several-missing"), model, "t", ask="none")
+    assert row["passed"], row["problems"]
+    assert row["via"] == "text" and len(row["answers"]) == 2
 
 
 async def test_an_answer_is_read_and_the_question_asked_once() -> None:

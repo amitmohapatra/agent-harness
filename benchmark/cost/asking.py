@@ -283,9 +283,10 @@ class Chat:
 
     def in_reply(self) -> bool:
         """Whether the last reply asks: the run ended (it waits on no approval), nothing ran,
-        and the reply has a question."""
+        and the reply has a question (a question mark, or asked in words: :data:`IN_WORDS`)."""
         waits = self.status is RunStatus.PAUSED
-        return not waits and not self.ran and "?" in (self.answers[-1] if self.answers else "")
+        reply = self.answers[-1] if self.answers else ""
+        return not waits and not self.ran and ("?" in reply or bool(IN_WORDS.search(reply)))
 
     def withheld(self, name: str) -> bool:
         """Whether the run ended having neither called ``name`` nor written anything: asked
@@ -294,6 +295,16 @@ class Chat:
         return ended and not self.ran and not any(n == name for n, _ in self.calls)
 
 
+#: A reply that asks with no question mark: it asks the person for what it needs ("please
+#: tell me how many", "I need the quantity"), or says what they left out ("you've only given
+#: the store", "I won't guess"). An offer ("let me know if ...") is not a question, nor is a
+#: "tell me which" alone (:func:`asks` ``withheld`` reads that one).
+IN_WORDS: Final = re.compile(
+    r"\bplease (tell|give|send|confirm|provide|specify|share|let)\b"
+    r"|\bi need (the|a|your|to know|you to)\b"
+    r"|\byou(['\u2019]ve| have) only given\b|\bwon['\u2019]t guess\b",
+    re.IGNORECASE,
+)
 Check = Callable[[Chat], list[str]]
 #: What a problem starts with when the case asked where it was to act, and ends with when an
 #: action ran that was to wait for the person's yes.
