@@ -676,3 +676,17 @@ def test_a_follow_up_move_says_a_time_not_a_number() -> None:
     the turn says a clock time, so a run that asks which is not the only right one."""
     case = {c.id: c for c in b.cases()}["move-follow-up"]
     assert re.search(r"\b\d{1,2}(:\d\d)?\s?(am|pm)\b|\b\d{1,2}:\d\d\b", case.turns[1].lower())
+
+
+#: A month the retail sales data covers (2026-01-01 to 2026-09-30), named.
+IN_DATA = r"\b(january|february|march|april|may|june|july|august|september) 2026\b"
+
+
+@pytest.mark.parametrize(
+    "case_id", ["once-next-monday", "year-end", "weekdays-18", "spanglish", "weekend-night"]
+)
+def test_a_sales_report_scheduled_asks_for_sales_the_data_has(case_id: str) -> None:
+    """Asked in December 2026 for last week's, the day's or the week's sales, a run rightly
+    says the data ends on 30 September and makes nothing: each asks for a period it covers."""
+    case = {c.id: c for c in b.cases()}[case_id]
+    assert re.search(IN_DATA, case.turns[0].lower()), case.turns[0]
