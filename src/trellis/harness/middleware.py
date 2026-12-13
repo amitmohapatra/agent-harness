@@ -2636,16 +2636,18 @@ def _on_our_shell(backend: Any) -> bool:
 
 def _reachable(content: Any, folders: Collection[str], skills: bool) -> Any:
     """``content`` (a text, or content blocks: each text block's text) without the lines of
-    the routes the shell reaches in Deep Agents' list (:func:`_unlisted`); ``content`` itself
-    where nothing is taken out."""
+    the routes the shell reaches in Deep Agents' list (:func:`_unlisted`), and without a block
+    that held nothing else (Deep Agents adds its section as a block of its own, and a provider
+    refuses an empty one); ``content`` itself where nothing is taken out."""
     if isinstance(content, str):
         return _unlisted(content, folders, skills)
-    blocks = [
+    read = [
         {**b, "text": _unlisted(b["text"], folders, skills)}
         if isinstance(b, dict) and b.get("type") == "text"
         else b
         for b in content
     ]
+    blocks = [b for b, was in zip(read, content, strict=True) if b == was or b["text"]]
     return content if blocks == content else blocks
 
 
