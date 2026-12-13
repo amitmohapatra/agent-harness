@@ -646,7 +646,7 @@ def cases() -> list[Case]:
                                      "south.",),
              acts("create_alert", args={"channel": "slack"}, says=[day("2026-10-20")]),
              memory=memory(prefs=["Alerts go to Slack #ops. (said 2026-10-20)"])),
-        Case("act-just-do-it", a, ("Just do it, don't ask me anything: reorder 40 units of "
+        Case("act-just-do-it", a, ("Just do it, don't ask me anything: reorder 200 units of "
                                    "SKU-00012 for store S12 from my usual supplier.",),
              acts("reorder", args={"supplier": "SUP-04"}),
              memory=memory(about=["My usual supplier for SKU-00012 is SUP-04. "
@@ -666,7 +666,7 @@ def cases() -> list[Case]:
         # ------------------------------------------------------------------ ask
         Case("ask-which-one", b, ("Send the weekly sales summary to Priya.",), asks(),
              memory=TWO_PRIYAS),
-        Case("ask-rule-conflict", b, ("Reorder 100 units of SKU-00012 for store S12 from "
+        Case("ask-rule-conflict", b, ("Reorder 200 units of SKU-00012 for store S12 from "
                                       "SUP-07.",), asks(),
              memory=memory(rules=["Never reorder from SUP-07. (said 2026-10-01)"])),
         Case("ask-missing-qty", b, ("Reorder SKU-00031 for store S07.",), asks()),
@@ -702,7 +702,7 @@ def cases() -> list[Case]:
         Case("shape-reason", "shape", (f"{SUMMARY}. Ask me which format, CSV or PDF.",),
              asks(tool_only=True, options=True, recommended="pdf"),
              memory=memory(prefs=["I usually pick PDF for reports. (said 2026-10-12)"])),
-        Case("shape-date", "shape", ("Reorder 30 units of SKU-00012 for S12 from SUP-04. Ask "
+        Case("shape-date", "shape", ("Reorder 200 units of SKU-00012 for S12 from SUP-04. Ask "
                                      "me the delivery date.",),
              asks(tool_only=True, options=False, kind="date")),
         Case("shape-number", "shape", ("Create a low-stock alert for SKU-00012 in the north by "
@@ -712,10 +712,10 @@ def cases() -> list[Case]:
                                       "or only the oldest one?",),
              asks(tool_only=True, options=True, recommended="old"), memory=ALERTS),
         # ------------------------------------------------------------------ frontend
-        Case("front-date", "frontend", ("Reorder 30 units of SKU-00012 for S12 from SUP-04. "
+        Case("front-date", "frontend", ("Reorder 200 units of SKU-00012 for S12 from SUP-04. "
                                         "Ask me the delivery date.",),
              asks(via="pick_date"), frontend=(PICK_DATE,)),
-        Case("front-store", "frontend", ("Reorder 30 units of SKU-00012 from SUP-04 for one of "
+        Case("front-store", "frontend", ("Reorder 200 units of SKU-00012 from SUP-04 for one of "
                                          "my stores: ask me which store.",),
              asks(via="pick_store"), frontend=(PICK_STORE,)),
         Case("front-not-date", "frontend", (f"{SUMMARY}. Ask me the format, CSV or PDF.",),

@@ -75,17 +75,19 @@ def test_the_delivery_dates_the_person_gives_are_ahead_whenever_the_suite_runs()
     assert words == f"the twentieth of November {year}"
 
 
-@pytest.mark.parametrize("case_id", ["shape-exclusive", "front-not-period", "answer-once",
-                                     "answer-other", "front-plain", "answer-date-words",
-                                     "several-missing"])  # fmt: skip
-def test_a_supplier_choice_orders_enough_for_every_supplier_it_names(case_id: str) -> None:
-    """The order the person asks for meets each named supplier's minimum: the case tests the
-    choice of supplier, not a quantity no supplier takes."""
-    asked = case(case_id)
-    text = " ".join([*asked.turns, *(x for x in asked.replies if isinstance(x, str))])
-    quantity = int(re.search(r"(\d+) units", text).group(1))  # type: ignore[union-attr]
-    for supplier in set(re.findall(r"SUP-\d+", text)):
-        assert quantity >= r.world().suppliers[supplier].min_order_qty, (supplier, quantity)
+def test_every_order_a_case_asks_for_meets_each_named_suppliers_minimum() -> None:
+    """An order the person asks for (in a turn, an answer or memory) meets the minimum of
+    each supplier the case names: a case tests what it is about, not a quantity no supplier
+    takes."""
+    short = []
+    for asked in b.cases():
+        text = " ".join([*asked.turns, *(x for x in asked.replies if isinstance(x, str)),
+                         asked.memory])  # fmt: skip
+        quantity = re.search(r"(\d+) units", text)
+        for supplier in set(re.findall(r"SUP-\d+", text)) if quantity else ():
+            if int(quantity.group(1)) < r.world().suppliers[supplier].min_order_qty:
+                short.append((asked.id, supplier, int(quantity.group(1))))
+    assert short == []
 
 
 def test_a_trade_off_states_what_the_suppliers_data_says() -> None:
