@@ -3551,10 +3551,14 @@ _MOVE: Final = re.compile(
 )
 
 
-def _moves(answer: str) -> list[float]:
-    """The changes an answer states as moves (:data:`_MOVE`), emphasis read through."""
+def _moves(answer: str, *, forward: bool = False) -> list[float]:
+    """The changes an answer states as moves (:data:`_MOVE`), emphasis read through;
+    ``forward``: only those said from one figure to the other, not "4 (...), down from 14",
+    whose first figure may be a breakdown's."""
     out = []
     for m in _MOVE.finditer(_ID.sub(" ", _EMPHASIS.sub("", answer))):  # an id's digits: none
+        if m[5] is not None and forward:
+            continue
         if m[5] is not None:
             first, second = m[6], m[5]
         else:
@@ -3625,11 +3629,23 @@ def _ends_said(answer: str, now: float, now_tol: float, change: float, tol: floa
     )
 
 
+#: A word that says a figure moved to another ("down from", "cut to", "rounded down to",
+#: "96 × 1.15"): two figures beside it are a change's ends, not two figures said apart.
+_MOVED: Final = re.compile(
+    r"\b(?:from|to|down|up|drop\w*|fell|fall\w*|rose|ris\w+|cut|capped|added|rounded)\b|→|->|×",
+    re.IGNORECASE,
+)
+
+
 def _ends_in_a_line(answer: str, ends: Sequence[float], tol: float) -> bool:
-    """Whether one line of ``answer`` states both ``ends`` of a change (within ``tol``), its
-    ids, dates and times no figures, emphasis read through."""
+    """Whether one line of ``answer`` states both ``ends`` of a change (within ``tol``) as a
+    move (:data:`_MOVED`) and moves it by no other amount ("from 14 to 5"), its ids, dates and
+    times no figures, emphasis read through."""
+    change = ends[1] - ends[0]
     return any(
-        all(any(abs(n - e) <= tol + 1e-9 for n in numbers(line)) for e in ends)
+        _MOVED.search(line)
+        and all(any(abs(n - e) <= tol + 1e-9 for n in numbers(line)) for e in ends)
+        and all(abs(m - change) <= tol + 1e-9 for m in _moves(line, forward=True))
         for line in _undated(_EMPHASIS.sub("", answer)).split("\n")
     )
 
