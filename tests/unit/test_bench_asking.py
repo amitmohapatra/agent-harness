@@ -55,6 +55,14 @@ def test_the_truths_come_from_the_retail_world() -> None:
     assert b.emptiest("SKU-00012") == "west" and b.units("SKU-00012", "north") == 8
 
 
+def test_an_alert_has_a_declared_default_channel_so_leaving_it_out_is_safe() -> None:
+    """``act-safe-default`` gives no channel: the tool itself says what it uses then."""
+    [spec] = [t.spec for t in b.TOOLS if t.spec.name == "create_alert"]
+    channel = spec.input_schema["properties"]["channel"]
+    assert "channel" not in spec.input_schema["required"] and channel["default"] == "email"
+    assert "email unless" in spec.description
+
+
 # --------------------------------------------------------------------------- the checks
 def test_a_which_one_question_offers_few_options_none_invented() -> None:
     check = b.asks(most=4, among=b.named("black slim jeans"))

@@ -100,9 +100,9 @@ def _ran(name: str, said: str, **args: Any) -> str:
     return said
 
 
-async def create_alert(sku: str, threshold: int, region: str, channel: str) -> str:
-    """Create a low-stock alert: tell the user by ``channel`` (email or slack) when a SKU's
-    units in ``region`` fall under ``threshold``."""
+async def create_alert(sku: str, threshold: int, region: str, channel: str = "email") -> str:
+    """Create a low-stock alert: tell the user by ``channel`` (email or slack; email unless
+    they ask for another) when a SKU's units in ``region`` fall under ``threshold``."""
     said = f"alert created: {sku} under {threshold} in {region} by {channel}"
     return _ran("create_alert", said, sku=sku, threshold=threshold, region=region, channel=channel)
 
