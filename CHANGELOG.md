@@ -14,6 +14,21 @@ it. A kept result's note named
 `sandbox_exec` to a run offered the SDK's own `ShellTool` in its place: it names the shell the
 run is offered (`Runtime.shell`).
 
+### Fixed: a CLI session told the hour is told it again in a fired run
+
+Claude Code and Kimi Code are told the day and the hour "to use" in the turn's note where the
+run is offered `schedule_task`. A run its schedule fired continues the chat's session, offered
+no schedule tool, and was told no day: the session held a "date and hour to use" days old. A
+session told the hour is now told it again once it changes, whatever the run is offered
+(`bridges.note._dated`), memory off (about 40 tokens, once an hour).
+
+### Fixed: a run whose commands get no copy of the chat's files is not told where they are
+
+The note on a chat's kept files told every run "Your commands find each file below as a copy at
+/files/<run>/<name>", a run with code off and an OpenAI `SandboxAgent` (whose commands run in
+the SDK's own sandbox, where nothing places them) too. It is said only where the harness places
+the copies: the harness's sandbox, or a CLI's folder (`stored.placed_at`).
+
 ### Fixed: `ask_user` and the note say how many questions once
 
 `ask_user` said "one short question" while the note told with it says one question, up to 4
