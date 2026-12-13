@@ -44,6 +44,7 @@ from trellis.harness.adapters.acp import (
     kimi,
     native_spec,
 )
+from trellis.harness.agent import APPROVALS_ASKED, HOW_TO_ASK, WHEN_TO_ASK
 from trellis.harness.bridges import acp_live, live
 from trellis.harness.bridges.resumed import RESUMED_ASKED, RESUMED_CALL, RESUMED_DENIED
 from trellis.harness.budget import Budget
@@ -124,6 +125,18 @@ async def test_a_turn_answers_and_calls_harness_tools(harness: Harness, tmp_path
     # nobody is known to read has no question tool, so no note on when to ask
     assert record["prompts"] == [f"{DELIVERS_HERE}\ntell me about tea"]
     assert record["initialize"][0]["terminal"] is False  # no sandbox: no terminal of ours
+
+
+@pytest.mark.usefixtures("attended")
+async def test_a_run_a_person_reads_is_told_when_to_ask_not_how_to_use_ask_user(
+    harness: Harness, tmp_path: Path
+) -> None:
+    """Kimi's own ``AskUserQuestion`` is the run's ask, ``ask_user`` not offered: the note says
+    when to ask and that approvals are asked for it, nothing of how to use ``ask_user``."""
+    agent = harness.wrap(fake(tmp_path, [{"text": "ok"}]), id="kimi-asks")
+    assert (await agent.run("hi", user="u1")).answer == "ok"
+    [prompt] = recorded(tmp_path)["prompts"]
+    assert f"{WHEN_TO_ASK} {APPROVALS_ASKED}" in prompt and HOW_TO_ASK not in prompt, prompt
 
 
 async def test_the_turns_tool_calls_and_results_are_in_its_transcript(

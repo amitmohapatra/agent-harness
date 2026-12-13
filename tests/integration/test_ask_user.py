@@ -18,7 +18,7 @@ from tests.support.planned import PlannedChat
 from trellis import Harness, Hooks, ReAct, Runtime, Settings, ask_user, tool
 from trellis.contracts import ConfigurationError
 from trellis.harness.agui.sse import decode
-from trellis.harness.tools.ask import EXPECTS
+from trellis.harness.tools.ask import EXPECTS, UNLISTED
 
 PATH = "/agui"
 SAID = [{"id": "m", "role": "user", "content": "Order a shirt"}]
@@ -188,21 +188,39 @@ async def test_the_recommended_option_comes_first_wherever_the_model_listed_it(
     )
 
 
-@pytest.mark.parametrize(
-    "args",
-    [
-        {"recommended": "L"},  # no reason given: nothing is recommended
-        {"recommended": "XL", "why": "it fits most"},  # not one of the options
-    ],
-)
-async def test_no_option_is_recommended_without_a_reason_among_the_options(
-    harness: Harness, args: dict[str, Any]
-) -> None:
-    agent = asking(harness, {"question": "Which size?", "options": ["S", "L"], **args}, "ask-n")
+async def test_no_option_is_recommended_without_a_reason(harness: Harness) -> None:
+    args = {"question": "Which size?", "options": ["S", "L"], "recommended": "L"}
+    agent = asking(harness, args, "ask-n")
     async with served(agent) as http:
         said = [{"id": "m", "role": "user", "content": "Order a shirt"}]
         [entry] = (await post(http, {"messages": said}))[-1]["outcome"]["interrupts"]
     assert entry["metadata"]["options"] == ["S", "L"] and "Recommended" not in entry["message"]
+
+
+#: Options as a model writes them, each a whole label, and a recommendation naming one in part.
+SUPPLIERS = ["SUP-11 Braga Textiles (11 days)", "SUP-04 Lyon Mills (20 days)"]
+
+
+@pytest.mark.parametrize(
+    "args",
+    [
+        {"options": SUPPLIERS, "recommended": "SUP-11", "why": "fastest"},
+        {"fields": [{"name": "supplier", "options": SUPPLIERS, "default": "SUP-11",
+                     "why": "fastest"}, {"name": "units"}]},
+    ],
+    ids=["question", "form"],
+)  # fmt: skip
+async def test_a_recommendation_that_is_none_of_the_options_is_the_calls_error(
+    harness: Harness, args: dict[str, Any]
+) -> None:
+    """Nothing recommended is dropped unsaid: a recommendation (a form field's default) that
+    is none of its options, word for word, asks nobody; the model reads why, and the options
+    to recommend from."""
+    done = await asking(harness, {"question": "Which supplier?", **args}, "ask-stray").run(
+        "Reorder", user="u1"
+    )
+    assert done.interrupt is None, done
+    assert UNLISTED.format(value="SUP-11", options=" | ".join(SUPPLIERS)) in str(done.answer)
 
 
 async def test_ask_user_runs_only_in_a_run() -> None:
@@ -602,3 +620,22 @@ def test_the_sandbox_deep_agents_and_claude_shells_each_ran_a_command() -> None:
         assert event is not None
         said.append(event.content["summary"])  # type: ignore[index]
     assert said[-1] == "used 1 tool · ran 3 commands"
+
+
+def test_ask_user_says_what_it_is_for_whole_and_how_many_is_the_notes_alone() -> None:
+    """One rule in one place: how many questions an ask holds is the note's
+    (``agent.HOW_TO_ASK``, told with ``ask_user``), never the tool's too. Its first sentence
+    says what it is for and when, whole within the 120 characters a fitted window keeps of a
+    description; ``recommended`` says one fact a sentence."""
+    import re
+
+    from trellis.harness.agent import HOW_TO_ASK
+    from trellis.harness.middleware import _first_sentence
+
+    spec = ask_user().tool.spec
+    first = _first_sentence(spec.description)
+    assert first.endswith(".") and first.startswith("Ask the user"), first
+    assert not re.search(r"\b(one|short|single)\b", spec.description), spec.description
+    assert "up to 4 related" in HOW_TO_ASK
+    recommended = (spec.input_schema or {})["properties"]["recommended"]["description"]
+    assert ";" not in recommended and "(" not in recommended, recommended

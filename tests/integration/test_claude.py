@@ -38,7 +38,7 @@ from trellis.harness.adapters.claude import (
     TRANSCRIPT_DAYS,
     native_spec,
 )
-from trellis.harness.agent import ASKING
+from trellis.harness.agent import APPROVALS_ASKED, HOW_TO_ASK, WHEN_TO_ASK
 from trellis.harness.bridges.resumed import RESUMED_ASKED, RESUMED_CALL, RESUMED_DENIED
 from trellis.harness.governance import Governance
 from trellis.harness.governance.catalog import Rule
@@ -698,7 +698,8 @@ async def test_claudes_one_question_keeps_each_options_description(
     harness: Harness, tmp_path: Path
 ) -> None:
     """One question is a choice in the same format: each option with its description, the
-    recommended one first and marked, the run's agent and Claude's tool as who asked."""
+    recommended one first and marked once (its label's own mark not said again), the run's
+    agent and Claude's tool as who asked."""
     asked = {
         "question": "Which format?",
         "header": "Format",
@@ -712,7 +713,7 @@ async def test_claudes_one_question_keeps_each_options_description(
     paused = await agent.run("export it", user="u1")
     assert paused.interrupt is not None
     assert paused.interrupt.question == (
-        "Which format?\n1. CSV (Recommended) (Recommended: you use it most)\n2. PDF: to print\n"
+        "Which format?\n1. CSV (Recommended: you use it most)\n2. PDF: to print\n"
         "(Pick one, or say another.)"
     )
     assert paused.interrupt.options == [
@@ -1387,13 +1388,15 @@ async def test_without_memory_the_context_is_when_to_ask_alone(
     harness: Harness, tmp_path: Path
 ) -> None:
     """No memory: the context hook says only when to ask (Claude has its question tool,
-    ``AskUserQuestion``: ``Agent.push``) and, offered ``schedule_task``, the day and the
-    hour."""
+    ``AskUserQuestion``: ``Agent.push``) and that approvals are asked for it — nothing of how
+    to use ``ask_user``, which it is not offered — and, offered ``schedule_task``, the day and
+    the hour."""
     script = [{"text": "told: {context}"}]
     target = options(tmp_path, script, system_prompt="You help.")  # told of outputs/ there
     result = await harness.wrap(target, id="helper").run("reach me how?", user="u1")
-    told = f"{ASKING}\n\n{noted()}"
+    told = f"{WHEN_TO_ASK} {APPROVALS_ASKED}\n\n{noted()}"
     assert result.answer == f"told: {told}" and started_with(tmp_path)["context"] == told
+    assert HOW_TO_ASK not in told
 
 
 #: Many tools of the run's own: more than a model's tool list carries well.

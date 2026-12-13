@@ -34,14 +34,15 @@ from trellis.harness import budget, chats, snapshots, telemetry
 from trellis.harness.agent import (
     ABSTAIN_NOTES,
     ANSWERING,
-    ASKING,
     BACKGROUND,
     EARLIER_VALUES,
     FITTING,
     HINT_FLOOR,
+    HOW_TO_ASK,
     PARTIAL,
     PARTIAL_SEARCH,
     REMEMBERED,
+    WHEN_TO_ASK,
 )
 from trellis.harness.clients.bifrost import CODE_MODE_TOOLS, Gateway
 from trellis.harness.clients.memory import recorded_output
@@ -190,7 +191,8 @@ async def test_the_note_on_remembered_values_comes_only_with_a_profile(
     result = await agent.run("send the report", user="u")
     assert result.status is RunStatus.SUCCESS, result.error
     sent = pushed(model.requests[0])
-    assert ASKING in sent
+    # when to ask, with every memory context; how to use ask_user only where it is offered
+    assert WHEN_TO_ASK in sent and HOW_TO_ASK not in sent
     assert (REMEMBERED in sent) is profile
     assert with_note(memory_service.context_text) in sent  # the helper the tests share
 
@@ -215,7 +217,7 @@ async def test_values_of_an_earlier_request_are_asked_about_when_memory_entries_
     sent = pushed(model.requests[0])
     assert EARLIER_VALUES in sent and EARLIER_VALUES in REMEMBERED
     assert REMEMBERED not in sent
-    assert sent.index(ASKING) < sent.index(EARLIER_VALUES)
+    assert sent.index(WHEN_TO_ASK) < sent.index(EARLIER_VALUES)
     assert with_note(memory_service.context_text) in sent  # the helper the tests share
 
 
@@ -236,7 +238,7 @@ async def test_the_note_on_answering_from_memory_comes_only_with_memories(
     sent = pushed(model.requests[0])
     assert (ANSWERING in sent) is memories
     if memories:
-        assert sent.index(held) < sent.index(ANSWERING) < sent.index(ASKING)
+        assert sent.index(held) < sent.index(ANSWERING) < sent.index(WHEN_TO_ASK)
     assert with_note(memory_service.context_text) in sent  # the helper the tests share
 
 
@@ -263,7 +265,7 @@ async def test_memory_is_said_to_be_background_to_check_before_use(
     sent = pushed(model.requests[0])
     assert (BACKGROUND in sent) is background
     if background:
-        assert sent.index(context) < sent.index(BACKGROUND) < sent.index(ASKING)
+        assert sent.index(context) < sent.index(BACKGROUND) < sent.index(WHEN_TO_ASK)
     assert with_note(memory_service.context_text) in sent  # the helper the tests share
 
 

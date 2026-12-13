@@ -5,6 +5,44 @@ tested with are in [docs/versioning.md](docs/versioning.md).
 
 ## 0.7.0 — any provider: one route strategy, an auth strategy, a model's profile (unreleased)
 
+### Fixed: `ask_user` and the note say how many questions once
+
+`ask_user` said "one short question" while the note told with it says one question, up to 4
+related: the count is now the note's alone (`agent.HOW_TO_ASK`). Its first sentence says what
+it is for and when ("Ask the user what only they can tell you, and wait for the answer."),
+whole within the 120 characters a fitted window keeps, and `recommended` says one fact a
+sentence (the option, as written in `options`; or a value remembered, shown filled in; only for
+a reason, given in `why`). 624 tokens for its description and schema (was 622).
+
+### Fixed: how to use `ask_user` is told only to a run offered it
+
+The standing note on asking described `ask_user` (one question, up to 4 related; an open
+question with no options; when to recommend) to every run, Claude Code and Kimi Code too,
+whose own `AskUserQuestion` takes only a choice: they were told of a tool they do not have. The
+note is now three parts, composed from what the run is offered (`agent.asking_note`): when to
+ask and when to act (`WHEN_TO_ASK`, sent as before) and that approvals are asked for the model
+(`APPROVALS_ASKED`) to every run the note reaches; how to use `ask_user` (`HOW_TO_ASK`) only
+where it is offered — a framework's own question tool is never described. A graph built with
+`ask_user` bound is told it where the run may ask. 276 tokens for a run offered `ask_user`
+(unchanged), 201 for Claude Code and Kimi Code (was 276).
+
+### Fixed: a recommendation that is none of the options is an error, and is marked once
+
+`ask_user` kept `recommended` (a form field's default) only when it equalled an option word for
+word, and dropped it unsaid otherwise (options written as whole labels, a recommendation naming
+one by its id). It is now the call's error, naming the options to recommend from
+(`ask.UNLISTED`). An option whose label already ends with `(Recommended)` (Claude's and Kimi's
+`AskUserQuestion`) is no longer marked twice in plain chat.
+
+### Fixed: a graph's bound `ask_user` never pauses a run nobody reads
+
+A graph built with `h.harness_tools()` binds `ask_user` when it is built, and nothing decided it
+per run: a plain-chat run was offered it, and a fired run paused on a question nobody was there
+to answer. It is now decided by the rule every other target is offered it by
+(`Runtime.may_ask`): at the call (`bridge._off`), a run that may not ask refuses it, the model
+told to act on a stated assumption or say what it left undecided (`bridge.UNASKED`), and a
+`create_agent` graph's model is not offered it ([docs/interrupts.md](docs/interrupts.md)).
+
 ### Fixed: a run offered the schedule tools is told where a schedule runs and where its reply goes
 
 Nothing told a model that a schedule runs on the service: asked "what happens to my check if my

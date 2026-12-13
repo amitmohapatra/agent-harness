@@ -93,18 +93,24 @@ answer the call's result. Who has it:
 | any other run on Claude Code or Kimi Code whose agent declares no `ask_user` | none: Claude Code is started with `AskUserQuestion` in its `disallowed_tools` (a conversation's kept process an attended turn started is started anew), and Kimi's question is declined, Kimi telling its model so in its own words ("User dismissed the question without answering."); the run never waits on nobody |
 | started from code (`agent.run`, `stream`), queued (`start`), fired by a schedule, called over A2A or by another run | not offered by itself: nobody is known to answer, and a pause there may never be resumed. An agent whose caller answers pauses declares it: `ReAct(tools=[trellis.ask_user()])` (or any agent's tools) |
 | any run whose agent declares `ask_user`, on Claude Code or Kimi Code too | the declared `ask_user`, the run's one ask on every adapter (one UI shape: its `kind` and `fields` typed): their own `AskUserQuestion` is not offered beside it — Claude Code is started with it in its `disallowed_tools`; Kimi Code's is off its model's list (`[tools] disabled` of the run's config, where the team's config has no `[tools]` of its own) and a call of it declined — said once per agent in an info log |
-| a graph built with its tools bound | bound when it is built, with the harness's other tools: `await h.harness_tools()` ([frameworks/langgraph.md](frameworks/langgraph.md#the-harnesss-tools-on-a-graph-you-build)); every run of it may ask; off with `without=["ask"]` |
+| a graph built with its tools bound | bound when it is built, with the harness's other tools: `await h.harness_tools()` ([frameworks/langgraph.md](frameworks/langgraph.md#the-harnesss-tools-on-a-graph-you-build)); decided at the call by the same rule (`Runtime.may_ask`): in a run nobody is known to read, a call of it is refused (`bridge.UNASKED`: act on a stated assumption, or say what was left undecided) and a `create_agent` graph's model is not offered it; off with `without=["ask"]` |
 
 A tool of the agent's own named `ask_user` wins, and one declared is offered once, on every
 adapter (decided in one place, `Agent._one_ask`: `Runtime.asks_natively` says whether the
 framework's own is the run's ask instead). `kind` is
 `text`, `date`, `date_range` or `number`; `options` makes it a choice, `multiple` lets several be
-picked, `recommended` (with `why`) marks one option `Option.recommended`. The model decides each
+picked, `recommended` (with `why`) marks one option `Option.recommended` — one that is none
+of the options, word for word, is the call's error (`ask.UNLISTED`), never dropped unsaid; an
+option's label that ends with `(Recommended)` already is marked once. The model decides each
 question's shape; when to ask at all is the note sent with every memory context and, memory
 on or off, to every run whose model has a question tool (`ask_user`, or — where it is the
-run's one ask — Claude's and Kimi's `AskUserQuestion`), said once (`agent.ASKING`): when several things fit the user's words, ask which one; else ask only when it
-cannot find out itself, the choice is the user's and a wrong guess costs; otherwise act and say
-the assumption. A context with a profile also gets `agent.REMEMBERED`: a remembered rule,
+run's one ask — Claude's and Kimi's `AskUserQuestion`), said once (`agent.asking_note`): when
+several things fit the user's words, ask which one; else ask only when it cannot find out
+itself, the choice is the user's and a wrong guess costs; otherwise act and say the assumption
+(`agent.WHEN_TO_ASK`), and that approvals are asked for it (`agent.APPROVALS_ASKED`). How to use
+`ask_user` — one question, up to 4 related, its shapes and a recommendation's reason
+(`agent.HOW_TO_ASK`) — is told only to a run offered `ask_user`, never of a framework's own
+question tool. A context with a profile also gets `agent.REMEMBERED`: a remembered rule,
 preference or value used is said with its date, a costly or old fill asked about first. A context
 with memory entries and no profile gets the part on the values of an earlier request
 (`agent.EARLIER_VALUES`): what the user asked for in an earlier chat is asked about once, shown
