@@ -5,6 +5,18 @@ tested with are in [docs/versioning.md](docs/versioning.md).
 
 ## 0.7.0 — any provider: one route strategy, an auth strategy, a model's profile (unreleased)
 
+### Fixed: cancelling the user's schedules one id at a time asks, as cancel all does
+
+Only `cancel_schedule(id="all")` asked the user; a single id was cancelled at once, so a model
+that cancelled every schedule id by id in one turn removed them all with no question (seen
+live). The question is now decided by what the turn's cancels do: its first cancel of one
+schedule is made at once, as before; cancel all, or one more after one the turn cancelled,
+asks once ("Cancel this schedule too? ... Already cancelled in this turn: 1."), through the
+same path as cancel all. A yes cancels it and the turn's later cancels; a no keeps every
+schedule left for the turn (`trellis_kept_in`). The turn's cancels are read from its own
+record (`Runtime.cancelling` and its trajectory), so a resumed turn asks the same question and
+calls made at once in one step are counted.
+
 ### Fixed: a schedule question answered in words reaches the model as the user's reply
 
 A confirmation answered in the user's own words reached the model as a bare note ("Nothing

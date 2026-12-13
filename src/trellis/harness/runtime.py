@@ -439,6 +439,9 @@ class Runtime:
     #: the background tasks this attempt started (``background.start``: their ids), counted
     #: with the conversation's unfinished ones before its task list says them
     tasks_started: set[str] = field(default_factory=set, repr=False)
+    #: the schedules this attempt's ``cancel_schedule`` calls went ahead with, before their
+    #: calls are on the run's trajectory (``schedules._cancelled``)
+    cancelling: set[str] = field(default_factory=set, repr=False)
     #: what the person allowed for this conversation in its runs (``conversation.allowed``),
     #: once read in this attempt
     #: — each with the shape of the tool it was allowed for (``None``: not known)

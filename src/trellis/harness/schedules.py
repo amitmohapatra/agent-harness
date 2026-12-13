@@ -1546,51 +1546,89 @@ async def _changed(runtime: Runtime, schedule: Schedule, changes: dict[str, Any]
 
 async def _cancel_schedule(args: dict[str, Any]) -> Any:
     runtime = _runtime()
-    store = runtime.agent.harness.runs.schedules
     if str(args.get("id")).strip().lower() == "all":
-        return await _cancel_all(runtime)
+        return await _cancel(runtime, await _mine(runtime), every=True)
     schedule = await _which(runtime, args, "cancel")
     if isinstance(schedule, str):
         return schedule
     if schedule.metadata.get(KEPT) == runtime.run_id:
         return KEPT_SAID.format(id=schedule.schedule_id)
-    await store.delete(schedule.schedule_id, tenant=runtime.tenant)
-    return f"Cancelled {schedule.schedule_id}: {schedule.metadata[TASK]['task']}."
+    return await _cancel(runtime, [schedule], every=False)
 
 
-async def _cancel_all(runtime: Runtime) -> str:
-    """Every schedule of the user's, cancelled once they say yes. A yes or no question: an
-    approve is yes, a reject no (as :func:`_decided` reads one); a no keeps them, and the
-    rest of the run cancels none of them (:data:`KEPT`). Answered in their own words, in any
-    language, nothing is cancelled or kept: the model reads the words (:func:`_unpicked`)."""
-    store = runtime.agent.harness.runs.schedules
-    mine = await _mine(runtime)
-    if not mine:
+async def _cancel(runtime: Runtime, these: list[Schedule], *, every: bool) -> str:
+    """``these`` cancelled, by what the run's cancels do, however they are spelled: the run's
+    first cancel of one schedule is made at once (one the user named); every other — all of
+    them (``id`` 'all'), or one more after one this run cancelled — asks the user once, a yes
+    or no question naming them and how many the run cancelled already. An approve is yes, a
+    reject no (as :func:`_decided` reads one). A yes cancels them, and the run's later cancels
+    of one are made (the user said yes to more than one); a no keeps every schedule left, and
+    the rest of the run cancels none of them (:data:`KEPT`). Answered in their own words, in
+    any language, nothing is cancelled or kept: the model reads the reply (:func:`_unpicked`).
+    A run its schedule fired is offered no schedule tool (``bridge.FIRED``): it never asks."""
+    if not these:
         return "You have no schedules."
-    question = f"Cancel all {len(mine)} of your schedules?"
-    sure = await runtime.ask(
-        question,
-        options=[
-            Option(value=UPDATE, label=f"Cancel all {len(mine)}"),
-            Option(value=NEITHER, label="Keep them"),
-        ],
-        expects=WORDS,
-    )
+    done = _cancelled(runtime)
+    if not every and len(done) != 1:
+        return await _cancelled_now(runtime, these, every=False)
+    if every:
+        question = f"Cancel all {len(these)} of your schedules?"
+        options = [Option(value=UPDATE, label=f"Cancel all {len(these)}"),
+                   Option(value=NEITHER, label="Keep them")]  # fmt: skip
+    else:
+        question = f"Cancel this schedule too? {_label(these[0])}."
+        options = [Option(value=UPDATE, label="Cancel it"),
+                   Option(value=NEITHER, label="Keep the rest")]  # fmt: skip
+    if done:
+        question += f" Already cancelled in this turn: {len(done)}."
+    sure = await runtime.ask(question, options=options, expects=WORDS)
     yes, no = sure == UPDATE or sure is True, sure == NEITHER or sure is False
     if not (yes or no):
-        return _unpicked("Nothing cancelled", question, sure, mine)
-    if no:
-        for schedule in mine:
-            if schedule.metadata.get(KEPT) != runtime.run_id:
-                await store.update(
-                    schedule.schedule_id,
-                    ScheduleUpdate(metadata={KEPT: runtime.run_id}),
-                    tenant=runtime.tenant,
-                )
-        return "Nothing cancelled: the user chose to keep them all."
-    for schedule in mine:
+        return _unpicked("Nothing cancelled", question, sure, these)
+    if yes:
+        return await _cancelled_now(runtime, these, every=every)
+    store = runtime.agent.harness.runs.schedules
+    for schedule in await _mine(runtime):
+        if schedule.metadata.get(KEPT) != runtime.run_id:
+            await store.update(
+                schedule.schedule_id,
+                ScheduleUpdate(metadata={KEPT: runtime.run_id}),
+                tenant=runtime.tenant,
+            )
+    return "Nothing cancelled: the user chose to keep them all."
+
+
+async def _cancelled_now(runtime: Runtime, these: list[Schedule], *, every: bool) -> str:
+    """``these`` cancelled, noted as this run's (:func:`_cancelled`) before the first await."""
+    said = (
+        f"Cancelled all {len(these)}: " + "; ".join(_label(s) for s in these)
+        if every
+        else f"Cancelled {these[0].schedule_id}: {these[0].metadata[TASK]['task']}."
+    )
+    runtime.cancelling.add(_cancel_of(said))
+    store = runtime.agent.harness.runs.schedules
+    for schedule in these:
         await store.delete(schedule.schedule_id, tenant=runtime.tenant)
-    return f"Cancelled all {len(mine)}: " + "; ".join(_label(s) for s in mine)
+    return said
+
+
+def _cancelled(runtime: Runtime) -> set[str]:
+    """What this run's ``cancel_schedule`` calls cancelled (``Cancelled <id>``, ``Cancelled all
+    <n>``): those on its trajectory, which its journal keeps across a pause (a run resumed with
+    the user's answer asks the same question), and those of this attempt not on it yet (calls a
+    framework makes at once, in one step)."""
+    return runtime.cancelling | {
+        _cancel_of(str(outcome.output))
+        for call, outcome in runtime.replay.journal.trajectory
+        if call.tool == "cancel_schedule"
+        and outcome.status is ToolStatus.OK
+        and str(outcome.output).startswith("Cancelled ")
+    }
+
+
+def _cancel_of(said: str) -> str:
+    """What a cancel's reply says it cancelled: its words before the first colon."""
+    return said.split(":", 1)[0]
 
 
 _RUN: Final = {

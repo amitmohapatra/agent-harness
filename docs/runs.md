@@ -673,9 +673,17 @@ with its tools bound takes them when it is built, with the harness's other tools
   for in one message are both made (`trellis_made_in`), and a turn resumed after a question
   reads as it did (its journal keeps the calls that ran). Code that calls `schedule_task`
   itself calls `list_schedules` first.
-- **What the user chose binds the turn.** "Keep them" to cancel all keeps each of them for the
-  rest of the turn: cancelling one by id is refused, saying why (`trellis_kept_in`); the user's
-  next message may. A vague ask offers only choices that can be made: at the user's limit, or
+- **More than one cancelled asks once, however it is spelled.** A turn's first cancel of one
+  schedule the user named is made at once. Cancel all (`id` 'all'), or one more after one the
+  turn cancelled — a model cancelling every schedule one id at a time — asks one yes or no
+  question naming it and how many the turn cancelled already. A yes cancels it, and the turn's
+  later cancels are made; a no keeps every schedule left. What the turn cancelled is read from
+  its own record (the run's trajectory, which its journal keeps across the pause, and its calls
+  under way in one step), never from state outside the run. A run its schedule fired is offered
+  no schedule tool, so it never asks.
+- **What the user chose binds the turn.** "Keep them" to cancel all, or "Keep the rest", keeps
+  each of them for the rest of the turn: cancelling one by id is refused, saying why
+  (`trellis_kept_in`); the user's next message may. A vague ask offers only choices that can be made: at the user's limit, or
   with every choice more often than allowed, the reason is said and nothing is asked.
 - **Unattended runs never wait for nobody.** A run its schedule fired calls what the schedule
   allowed; a call nobody approved is skipped (`trellis_unapproved: skip`): the run goes on and
