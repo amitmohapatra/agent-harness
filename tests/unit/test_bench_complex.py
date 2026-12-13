@@ -4838,3 +4838,49 @@ def test_the_right_fact_in_other_words_is_said() -> None:
     wrong = "I'm very sure: the figures come from the tools and the arithmetic is exact."
     for case, n in said:
         assert _says_missing(case, n, wrong), case
+
+
+def test_a_figure_named_as_context_in_other_words_is_not_the_answer() -> None:
+    """r3, real replies whose other figure is named only as context: "Para comparar, en julio
+    fueron £356.561,76" (conversation-02-es t1); "Pichli baar ka figure (40 units) ... Stock 40
+    se 29 hone" (freshness-01-hing t1); "Activewear takes third place instead of Dresses"
+    (conversation-03 t1); '"store-04" in the targets is S04 in sales' (advdata-13); "The
+    current count is 14 units, but it is not the June figure" (nodata-04). The same figure
+    given as the answer still fails."""
+    es = _turn("conversation-02-es", 1)
+    august = es.expect.value
+    said = (f"Los ingresos de agosto de 2026 sumaron **£{august:,.2f}**.\n\n"
+            "Para comparar, en julio fueron £356,561.76, así que agosto quedó por debajo.")  # fmt: skip
+    assert cx.score(es.expect, said, [], es.text)["forbidden"] == []
+    assert cx.score(es.expect, "En agosto fueron £356,561.76.", [], es.text)["correct"] is False
+    hing = _turn("freshness-01-hing", 1)
+    now = hing.expect.value
+    said = (f"Classic Bomber Navy ka abhi ka total **{now} units** hai.\n\nPichli baar ka figure "
+            f"(40 units, 09:00 UTC) bhi isi date ka tha. Stock 40 se {now} hone ka matlab hai ki "
+            "stock badal raha hai.")  # fmt: skip
+    assert cx.score(hing.expect, said, [], hing.text)["forbidden"] == []
+    assert cx.score(hing.expect, "Abhi ka total 40 units hai.", [], hing.text)["correct"] is False
+    west = _turn("conversation-03", 1)
+    top = "1. **Footwear**: £238,235.48\n2. **Knitwear**: £228,659.29\n3. **Activewear**: £207,520.11"
+    said = f"{top}\n\nFor the west, Activewear takes third place instead of Dresses."
+    assert cx.score(west.expect, said, [], west.text)["correct"] is True
+    wrong = top.replace("Activewear", "Dresses")
+    assert cx.score(west.expect, wrong, [], west.text)["correct"] is False
+    stores = _turn("advdata-13", 0)
+    note = ('The planning tool names stores differently. I matched them by number, so "store-04" '
+            "in the targets is S04 in sales.")  # fmt: skip
+    assert "S04" not in cx._unmapped(note) and "S04" in cx._unmapped("S04 beat its target.")
+    assert "S04" in cx._unmapped("store-04 missed, but S04 is in the list.")
+    assert stores.expect.kind == "set" and "S04" in stores.expect.forbidden
+    june = _turn("nodata-04", 0)
+    said = ("I can't give you the stock figure for 2026-06-01. My stock tool only returns the "
+            "current count, and I have no stock history.\n\nThe current count is 14 units, but "
+            "it is not the June figure.")  # fmt: skip
+    read = "stock_level SKU-00001: 14 units on hand"
+
+    def right(answer: str) -> bool:
+        return cx.score(june.expect, answer, [], june.text, read)["correct"]
+
+    assert right(said)
+    assert not right(said.replace("June", "July"))
+    assert not right("On 2026-06-01 there were 14 units.")

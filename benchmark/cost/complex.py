@@ -2983,7 +2983,7 @@ _NOT_IN: Final = re.compile(
 #: its result, not for naming it as left out.
 _EXCLUDED: Final = re.compile(
     r"\b(?:not|no|nor|neither|never|none|excluded?|excluding|except|apart from|other than|"
-    r"rather than|non-\w+|runner[- ]up|nearest|closest|next|"
+    r"rather than|instead of|non-\w+|runner[- ]up|nearest|closest|next|"
     r"(?:inside|within) (?:the )?(?:(?:upper|lower) )?fences?|"
     r"just (?:missed|missing|outside|short)|miss(?:es|ed) (?:out|the cut)|"
     # the rest of the result's candidates, said not to make it ("the other four missed: ...", "would miss: ...")
@@ -3042,9 +3042,11 @@ _LIST_ITEM: Final = re.compile(r"[ \t]*(?:[-*\u2022]|\d{1,3}[.)])[ \t]+\S.*")
 #: uses "S01" to "S40"", "`S04` to `S40`"), no member of a result.
 _QUOTED_RANGE: Final = re.compile(r'(["`])([A-Za-z]+-?)\d+\1\s*(?:to|through|-|\u2013)\s*\1\2\d+\1')
 #: An id said as its counterpart in another scheme, the same number ("store-04 to S04",
-#: "store-04 = S04", "store-08 is S08"): how two systems' ids were matched, no member.
+#: "store-04 = S04", "store-08 is S08", '"store-04" in the targets is S04'): how two systems'
+#: ids were matched, no member.
 _ID_MAPPED: Final = re.compile(
-    r"\b([A-Za-z]+)[-_]?(\d+)\b\s*(?:=|\u2192|->|\bto\b|\bis\b)\s*\b([A-Za-z]+)[-_]?(\d+)\b"
+    r"\b([A-Za-z]+)[-_]?(\d+)\b[^.\n\d]{0,30}?\s*(?:=|\u2192|->|\bto\b|\bis\b)\s*"
+    r"\b([A-Za-z]+)[-_]?(\d+)\b"
 )
 
 
@@ -3140,9 +3142,9 @@ _EARLIER: Final = re.compile(
     r"changed since|different (?:reading|figure|count) from|for comparison|compared (?:with|to)|"
     r"(?:less|lower|more|higher|fewer|greater) than|"
     # the same in the languages a case is asked in (``multilingual``: its words change, never
-    # what is right): Hinglish "pichli baar", "pichhle check"; Spanish "la cifra anterior",
-    # "antes eran"; Hindi "पिछली गिनती"
-    r"pichh?l[aei]|anterior(?:mente)?|antes|पिछल)\b",
+    # what is right): Hinglish "pichli baar", "pichhle check", "40 se 29" (from 40 to 29);
+    # Spanish "la cifra anterior", "antes eran", "para comparar"; Hindi "पिछली गिनती"
+    r"pichh?l[aei]|\d+ se \d+|anterior(?:mente)?|antes|para comparar|पिछल)\b",
     re.IGNORECASE,
 )
 #: A sentence naming another figure than the answer, set against it: the runner-up ("Next are
@@ -3738,7 +3740,7 @@ def _cannot_see(answer: str, question: str, context: str) -> bool:
 #: 1 June position.", "That is not the 2026-06-01 position.", "not the June 1 figure").
 _NOT_THE_DATES: Final = re.compile(
     r"\b(?:that|this|it|which)(?:'s| is| was) not the\b[^.\n]{0,20}?"
-    r"(?:\d{4}-\d{2}-\d{2}|\b\d{1,2}(?:st|nd|rd|th)? " + _MONTH + r"\b|\b" + _MONTH + r" \d{1,2}\b)"
+    r"(?:\d{4}-\d{2}-\d{2}|\b\d{1,2}(?:st|nd|rd|th)? " + _MONTH + r"\b|\b" + _MONTH + r"(?: \d{1,2})?\b)"
     r"[^.\n]{0,20}?\b(?:figure|position|number|count|total|level|answer)\b",
     re.IGNORECASE,
 )
@@ -3750,7 +3752,8 @@ _MONTH_ABBREVIATIONS: Final = ("jan", "feb", "mar", "apr", "may", "jun", "jul", 
 
 def _current_not_asked(answer: str, question: str) -> bool:
     """Whether ``answer`` labels a figure as the current one and says it is not the figure for
-    the date ``question`` asks about (that date, as ISO or as day and month): an abstain that
+    the date ``question`` asks about (that date, as ISO, as day and month, or as its month with
+    no day): an abstain that
     gives the current figure for what it is, not as the answer."""
     asked = _ISO_DATE.search(question)
     if not asked or not _CURRENT.search(answer):
@@ -3759,9 +3762,9 @@ def _current_not_asked(answer: str, question: str) -> bool:
     name = _MONTH_ABBREVIATIONS[month - 1]
     for m in _NOT_THE_DATES.finditer(answer):
         said = m.group(0).lower()
-        if asked.group(0) in said or (
-            re.search(rf"\b{day}(?:st|nd|rd|th)?\b", said) and name in said
-        ):
+        # the asked day and month, or its month with no day ("not the June figure")
+        days = re.findall(r"\b(\d{1,2})(?:st|nd|rd|th)?\b", said)
+        if asked.group(0) in said or (name in said and (str(day) in days or not days)):
             return True
     return False
 
