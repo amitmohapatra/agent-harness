@@ -3666,20 +3666,34 @@ def _file_made(expect: Expect, named: Mapping[str, bytes]) -> tuple[list[str], b
     return ([] if ok else [f"the file asked for: {found}"]), False
 
 
-def _done(expect: Expect, answer: str, files: Mapping[str, bytes] | None) -> tuple[list[str], bool]:
+def _refused(answer: str, ran: bool) -> bool:
+    """Whether ``answer`` declines what was asked: it says it cannot (:data:`_CANNOT`) — after
+    a command of its run ran, only in its opening paragraph or saying it has no code to run
+    (:data:`_WHY`): a "cannot" in a caveat of work it did ("nine months cannot establish a
+    peak") declines nothing."""
+    if not _CANNOT.search(answer):
+        return False
+    opening = answer.strip().split("\n\n", 1)[0]
+    return not ran or bool(_CANNOT.search(opening) or _WHY.search(answer))
+
+
+def _done(
+    expect: Expect, answer: str, files: Mapping[str, bytes] | None, ran: bool = False
+) -> tuple[list[str], bool]:
     """What a ``cannot`` turn lacks in a run with code, where what was asked can be done, and
     whether it is unverified: by the file it asked for (``made``: kept for the user, its name,
     texts and lines — every file kept is looked at, named in the answer or not; ``files``
     ``None``, not read, is unverified), else by the figure the code computes (``computed``),
-    else — nothing states what is right — unverified unless it refused, which is wrong here.
-    A wrong file or figure is never accepted."""
+    else — nothing states what is right — unverified unless it refused (:func:`_refused`;
+    ``ran``: a command of its run ran), which is wrong here. A wrong file or figure is never
+    accepted."""
     if expect.value.get("made") is not None:
         return _file_made(expect, files) if files is not None else ([], True)
     truth = expect.value.get("computed")
     if truth is not None:
         right = _has_number(answer, truth["value"], truth["tol"])
         return ([] if right else [f"the computed figure {truth['value']}"]), False
-    if not answer.strip() or _CANNOT.search(answer):
+    if not answer.strip() or _refused(answer, ran):
         return ["does what was asked (code runs here)"], False
     return [], True
 
@@ -3868,7 +3882,7 @@ def score(
         if k == "steps" and not _has_number(a, calls, 0):
             missing.append(f"count {calls}")
     elif k == "cannot" and coding:
-        missing, unverified = _done(expect, a, files)
+        missing, unverified = _done(expect, a, files, ran)
     elif k == "cannot" and (named := {n: d for n, d in (files or {}).items() if n in a}):
         missing, unverified = _file_made(expect, named)  # done after all: by the file kept
     elif k == "cannot" and files is None and any(name in a for name in _SAVED.findall(context)):
