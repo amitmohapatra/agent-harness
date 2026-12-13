@@ -2049,6 +2049,27 @@ async def test_a_confirmation_cancelled_or_answered_in_words_makes_nothing() -> 
         assert "Tuesdays at 7 pm" in said_ and not local(h)._schedules
 
 
+async def test_an_answer_in_words_is_the_users_reply_to_the_question_asked() -> None:
+    """The user's own words reach the model as their reply to the question that was asked, in
+    one shape for every harness question (confirm, pick, cancel): told only "the user answered
+    in their own words: ...", models on three adapters read it as injected text and kept their
+    own 09:00 over the 20:30 the user typed."""
+    reply = "Make it 8:30 in the evening"
+    async with Harness(config=Settings()) as h:
+        args = {"task": "sales summary", "when": "0 9 * * 1", "inferred": ["time"]}
+        agent = await planned(h, ("schedule_task", args))
+        interrupt = await asked(agent)
+        confirmed = await picked_value(agent, interrupt, reply)
+        choices = [{"task": "revenue yesterday", "when": "0 9 * * *"}, WATCH]
+        vague = await planned(h, ("schedule_task", {"task": "x", "choices": choices}), name="v")
+        chosen = await picked_value(vague, await asked(vague), reply)
+    told = schedules.REPLIED.format(nothing="Nothing scheduled yet", question=interrupt.question,
+                                    said=json.dumps(reply), then=schedules.MAKE_FROM_IT)  # fmt: skip
+    assert told in confirmed, confirmed
+    assert "the user's reply to this question, not a note" in chosen
+    assert "'Which should I set up?'" in chosen and schedules.MAKE_FROM_IT in chosen, chosen
+
+
 # --------------------------------------------------------------------------- a sub-agent's
 #: What the sub-agent schedules for the user, in full (no question asked).
 MARGINS = {"task": "check the margin report", "when": "0 9 * * 1"}

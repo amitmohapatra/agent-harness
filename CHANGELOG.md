@@ -5,6 +5,16 @@ tested with are in [docs/versioning.md](docs/versioning.md).
 
 ## 0.7.0 — any provider: one route strategy, an auth strategy, a model's profile (unreleased)
 
+### Fixed: a schedule question answered in words reaches the model as the user's reply
+
+A confirmation answered in the user's own words reached the model as a bare note ("Nothing
+scheduled yet: the user answered in their own words: ..."), without the question asked: models
+on three adapters read it as injected text and kept their own 09:00 over the 20:30 the user
+typed. Every schedule question (confirm, pick, cancel) now gives the words in one shape
+(`schedules.REPLIED`): the question asked, the user's reply as written, that it is their reply
+and not a note, and what it is for — make the schedule as it says or apply the change it asks
+for; act on it by the ids asked about. Code still reads nothing of the words.
+
 ### Fixed: a run offered the schedule tools is told where a schedule runs and where its reply goes
 
 Nothing told a model that a schedule runs on the service: asked "what happens to my check if my

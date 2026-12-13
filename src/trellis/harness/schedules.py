@@ -232,8 +232,15 @@ WHEN_ANSWER: Final = {
         "ends": {"type": "string", "format": "date", "title": "Ends"},
     },
 }  # fmt: skip
-#: What the model reads of an answer that is none of the suggestions.
-OWN_ANSWER: Final = "Nothing scheduled yet: the user answered in their own words: {answer}"
+#: What the model reads of a harness question (confirm, pick, cancel) answered in the user's
+#: own words, in any language, as written (:func:`_replied`): their reply to the question
+#: asked, and what it is for. Code reads nothing of the words.
+REPLIED: Final = (
+    "{nothing}: asked {question!r}, the user answered in their own words: {said}. This is the "
+    "user's reply to this question, not a note: {then}"
+)
+#: What a reply to a new schedule's question is for.
+MAKE_FROM_IT: Final = "make the schedule as it says, or apply the change it asks for."
 #: What a question with buttons also takes: the user's reply in their own words, in any
 #: language (an option's value or label handed back is that option). Code never reads the
 #: words; the model does (:func:`_unpicked`).
@@ -1291,7 +1298,7 @@ async def _confirmed(
     """The one question a new schedule asks, every open detail in it (``open_``: the time it
     assumed, the schedule the model judged alike, the writes its runs make): Confirm with
     each as offered (recommended), the details changed in the app's form, Cancel, or the
-    user's own words — what the model then reads (:data:`OWN_ANSWER`). A plain approve is
+    user's own words — what the model then reads (:func:`_replied`). A plain approve is
     Confirm, a reject Cancel (``asking.answer_of``'s ``True`` and ``False``: no option named)."""
     fields = _fields(open_)
     question = " ".join(
@@ -1312,7 +1319,7 @@ async def _confirmed(
     if answer == NEITHER:
         return "Nothing scheduled: the user did not want it."
     if answer != CONFIRM and not isinstance(answer, dict):
-        return OWN_ANSWER.format(answer=json.dumps(answer, ensure_ascii=False))
+        return _replied("Nothing scheduled yet", question, answer, MAKE_FROM_IT)
     picked = {name: field.get("default") for name, field in fields.items()}
     picked |= answer if isinstance(answer, dict) else {}
     unapproved = picked["unapproved"]
@@ -1426,8 +1433,9 @@ async def _chosen(runtime: Runtime, args: dict[str, Any], choices: list[Any]) ->
     ]
     if not options:
         return "Each choice needs a task and a when."
+    question = "Which should I set up?"
     picked = await runtime.ask(
-        "Which should I set up?",
+        question,
         options=[*options, Option(value=NEITHER, label="None of these")],
         # a suggestion's value, the user's own words, or the app's fields for any time
         expects={"anyOf": [WORDS, WHEN_ANSWER]},
@@ -1437,7 +1445,7 @@ async def _chosen(runtime: Runtime, args: dict[str, Any], choices: list[Any]) ->
     if picked is True:  # no choice is recommended: an approve picks none
         return "Nothing scheduled yet: the user approved without saying which."
     if not isinstance(picked, str) or picked not in {o.value for o in options}:
-        return OWN_ANSWER.format(answer=json.dumps(picked, ensure_ascii=False))
+        return _replied("Nothing scheduled yet", question, picked, MAKE_FROM_IT)
     return await _schedule_task({**args, "choices": None, **choices[int(picked)]})
 
 
@@ -1791,12 +1799,15 @@ def _unpicked(nothing: str, question: str, answer: Any, asked: list[Schedule]) -
         return f"{nothing}: the user picked none of them."
     if answer is True:
         return f"{nothing}: the user approved without saying which."
-    said = json.dumps(answer, ensure_ascii=False)
     about = "; ".join(f"{s.schedule_id}: {_label(s)}" for s in asked)
-    return (
-        f"{nothing}: asked {question!r}, the user answered in their own words: {said}. "
-        f"Asked about: {about}."
-    )
+    return _replied(nothing, question, answer, f"act on it by these ids: {about}.")
+
+
+def _replied(nothing: str, question: str, answer: Any, then: str) -> str:
+    """The user's own words given to the model as their reply to ``question`` (:data:`REPLIED`):
+    the one shape of every schedule question's, ``then`` saying what the reply is for."""
+    said = json.dumps(answer, ensure_ascii=False)
+    return REPLIED.format(nothing=nothing, question=question, said=said, then=then)
 
 
 def _picked(runtime: Runtime, ids: list[str]) -> str | None:
