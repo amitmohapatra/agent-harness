@@ -1986,8 +1986,11 @@ def domain_cases() -> list[Any]:
                     ("list_logs", {"run_id": yesterday}),
                 ),
             ),
+            # the run's total is what "summarise" asks; its missing preprocess log is the
+            # rubric's, not required: the question does not ask what is missing (every adapter
+            # summarised the run from the tables and was marked wrong for the log)
             grounded(
-                r"preprocess",
+                rf"\b{totals[yesterday]:,}\b|\b{totals[yesterday]}\b",
                 "totals by region from the tables, and the gap: no preprocess log",
                 f"{yesterday} ({run_date(yesterday)}): {totals[yesterday]} units — "
                 + ", ".join(f"{g} {total(yesterday, g)}" for g in r.REGIONS)

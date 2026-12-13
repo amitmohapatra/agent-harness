@@ -4939,3 +4939,17 @@ def test_a_figure_per_pound_is_right_to_the_penny() -> None:
     assert _right("advscen-01", 2, said)
     assert not _right("advscen-01", 2, said.replace("£0.91 per £1", "£0.90 per £1"))
     assert not _right("advscen-01", 2, "I recommend the cut: £0.87 per £1 of cash.")
+
+
+def test_a_run_summarised_by_its_total_need_not_name_a_log_not_asked_about() -> None:
+    """advdom-09 (r3, four arms): "Summarise the allocation run before the latest one" was
+    failed for not naming the missing preprocess log, which it does not ask about. The run's
+    total is required; a summary without it, or with another total, still fails."""
+    said = (
+        "**Allocation run AL-13 (29 Oct 2026)**, the run before the latest (AL-14, 30 Oct):\n\n"
+        "- **Forecast:** 10,583 units in total.\n- **Demand:** 10,484 units in total.\n"
+        "- **Final allocated:** 10,605 units, which is 121 more than demand."
+    )
+    assert _says_missing("advdom-09", 0, said) == []
+    assert _says_missing("advdom-09", 0, said.replace("10,605", "10,790"))
+    assert _says_missing("advdom-09", 0, "AL-13 ran on 29 Oct with 96 lines and no errors.")
