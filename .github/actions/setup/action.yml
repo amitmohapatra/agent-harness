@@ -74,8 +74,15 @@ runs:
       # turn until one can be made (docs/sandbox.md): the bwrap profile Claude Code's sandboxing
       # page gives, the sysctl, then Ubuntu's bwrap-userns-restrict profile unloaded; checked.
       run: |
-        sudo apt-get update -q && sudo apt-get install -y -q ripgrep bubblewrap socat
-        rg --version && bwrap --version && command -v socat
+        # each on a line of its own: a failed one ends the step (in an `a && b` list it would
+        # not), so a runner without ripgrep fails here and not in forty Kimi tests. A source
+        # that is not Ubuntu's (the image's Microsoft one has answered 403) does not stop the
+        # install: what the install needs is checked by the three lines after it.
+        sudo apt-get update -q || echo "::warning::apt-get update failed for a source"
+        sudo apt-get install -y -q ripgrep bubblewrap socat
+        rg --version
+        bwrap --version
+        command -v socat
         sw=/proc/sys/kernel/apparmor_restrict_unprivileged_userns
         nested() { bwrap --unshare-user --dev-bind / / unshare --user --map-root-user true 2>&1; }
         echo "apparmor_restrict_unprivileged_userns: $(cat "$sw" 2>/dev/null || echo absent)"
