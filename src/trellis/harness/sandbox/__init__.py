@@ -212,21 +212,27 @@ OUTPUTS_BESIDE: Final = "Not in {folder}/, so not given to the user: {files}."
 BESIDE_NAMED: Final = 20
 #: The largest output file kept; a larger one is left, said in a warning.
 OUTPUT_MAX_BYTES: Final = 50 * 1024 * 1024
-#: What the command tool's description says about outputs.
-DELIVERS: Final = (
-    f"Files you write in {OUTPUTS}/ (its working directory's) are given to the user when you "
-    "finish: only those directly in it. A file a command leaves elsewhere under the working "
-    "directory is named with its result; one written outside the working directory is not "
-    "seen, and is not given to the user."
+#: The one rule of which files the user is given (:func:`delivered`), naming no tool: every
+#: text that says where the user's files go — on every adapter, whichever tool writes them —
+#: is this, or starts from it.
+GIVEN: Final = (
+    f"Files you write directly in {OUTPUTS}/ of your working folder are given to the user."
 )
-#: What the command tool's description says of the run's data: where code finds it, and what
-#: is the query's — facts the model chooses by.
-STARTS: Final = (
-    "A result this run saved, and a query_result's result of more than one row, is a file "
-    "here at the path its note names: code starts from that file, for what a query cannot "
-    "make (a chart, a formatted workbook, a script, a model of its own). A count, a sum, a "
-    "filter, a ranking or a join over saved rows is query_result's: exact over every row."
-)
+#: How long a run's own working folder lasts: made at its first command, deleted as the run
+#: ends (:func:`ended`) — the conversation's next turn is another run, in another folder. (A
+#: CLI's folder is its conversation's: :func:`conversation_folder`.)
+LASTS: Final = "The folder is deleted when this turn ends."
+#: What a run whose working folder is its own is told of it, with no tool named: where each
+#: command starts, :data:`GIVEN` and :data:`LASTS` — what a shell the harness turns on must say
+#: that its own description cannot (a library's ``execute``, its words kept:
+#: ``Adapter.give_shell``).
+DELIVERED: Final = f"Commands start in your working folder. {GIVEN} {LASTS}"
+#: What the command tool's description says about outputs (:data:`DELIVERED`), and what it
+#: names with a command's result.
+DELIVERS: Final = f"{DELIVERED} A file a command leaves elsewhere in it is named with its result."
+#: What the command tool's description says of the run's data, naming no tool the run may not
+#: be offered yet (``query_result`` is, once a result is kept: its note says how to use it).
+STARTS: Final = "A result this run saved is a file here, at the path its note names."
 #: What an agent working in a folder of its own on this machine (Claude Code's, Kimi Code's:
 #: ``Adapter.workdir``) is told with its context: the same ``outputs/``, kept the same way —
 #: for a file meant for the user that they named no place for; one they placed goes where
@@ -241,17 +247,13 @@ DELIVERS_HERE: Final = (
 )
 
 
-#: Which of the files a command writes the user is given: the one thing a shell the harness
-#: turns on must say that its own description cannot (a library's ``execute``, its words kept:
-#: ``Adapter.give_shell``).
-DELIVERED: Final = f"Only files you write directly in {OUTPUTS}/ are given to the user."
 #: What the shell the harness gives an agent by itself says (:func:`code_for`:
 #: ``sandbox_exec``, ``ReAct``'s ``execute``): what the model needs, in as few words as the
 #: other tools take — a kept result's note names its file there (``tools.results.CODE``), and a
 #: failed command's result says what went wrong (``base.hint``).
 CODE: Final = (
-    "Run a shell command in your working folder (sh -c; python3 too): its exit code and output. "
-    f"{DELIVERED}"
+    f"Run a shell command (sh -c; python3 too; stopped after {REMOTE_TIMEOUT_SECONDS:g} s): its "
+    f"exit code and output. {DELIVERED}"
 )
 #: What the harness's own ``sandbox_exec`` answers in a run whose agent it did not give it
 #: (:func:`gives_exec`): one bound by hand (``h.harness_tools()``) to an agent whose framework
@@ -292,7 +294,12 @@ class SandboxSource:
                 confined=True,
             ),
             Tool(
-                _spec(READ, "Read a text file of your sandbox.", path, side_effects="read"),
+                _spec(
+                    READ,
+                    f"Read a text file of your sandbox, at most {READ_BYTES // 1024} KiB.",
+                    path,
+                    side_effects="read",
+                ),
                 self._read,
                 timeout=timeout,
             ),

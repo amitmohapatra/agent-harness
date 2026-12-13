@@ -79,6 +79,36 @@ typed. Every schedule question (confirm, pick, cancel) now gives the words in on
 (`schedules.REPLIED`): the question asked, the user's reply as written, that it is their reply
 and not a note, and what it is for — make the schedule as it says or apply the change it asks
 for; act on it by the ids asked about. Code still reads nothing of the words.
+### Fixed: a run is told its working folder lasts this turn
+
+A `ReAct`, Deep Agents, LangGraph, function or OpenAI agent's working folder is its run's,
+deleted as the run ends; the conversation's next turn works in a new one. Nothing said so: a
+model wrote a script under `/tmp` that named its folder and ran it the next turn. The rule
+every shell the harness gives or turns on says (`sandbox.DELIVERED`) now ends with it
+(`sandbox.LASTS`). Claude Code and Kimi Code keep one folder per conversation, as before.
+
+### Fixed: one rule says which files the user is given, naming no tool
+
+Where the user's files go was said in a different wording to each adapter. One text now says
+it (`sandbox.GIVEN`, naming no tool) and every other starts from it: the shell the harness
+gives or turns on (`DELIVERED`: commands start in the working folder), `sandbox().tools()` and
+`ReAct(backend=sandbox())` (`DELIVERS`); Claude Code's and Kimi Code's line is as it was. The
+harness's own shell says it stops a command after 120 seconds, and `sandbox_read` that it
+reads at most 256 KiB. The command tool's description no longer names `query_result` before a
+run is offered it: a kept result's own note says how to use it. The docs no longer advise
+binding `sandbox().tools()` beside an SDK's own sandbox: the framework's own is used.
+
+### Fixed: one path names one file for a Deep Agent's file tools and its commands
+
+On the shell the harness gives a Deep Agents graph (`ReAct`'s, and the `execute` it turns on in
+a `create_deep_agent` graph of your own), `execute` ran in the run's working folder while
+`write_file` kept every path in the graph's state: a script written at the `outputs/` path the
+harness had told the model was not there for the next command. The working folder's paths —
+`/outputs/` (a relative `outputs/` is one) and the folder's whole path on this machine — are now
+routes of Deep Agents' own `CompositeBackend` to that folder (`CodeBackend.routed`: Deep Agents'
+`BaseSandbox` there), governed as the sandbox's calls are; every other path stays in the
+graph's state. A path in another run's folder is refused, saying where to write. Deep Agents'
+list of the routes its shell cannot reach leaves those routes out.
 
 ### Fixed: a run offered the schedule tools is told where a schedule runs and where its reply goes
 
