@@ -876,3 +876,12 @@ def test_every_time_names_the_schedule_it_changes() -> None:
 )  # fmt: skip
 def test_a_cause_the_same_sentence_denies_is_not_claimed(said: str, right: bool) -> None:
     assert (_problems("why-paused-user", said) == []) is right
+
+
+def test_the_report_one_fits_both_seeds() -> None:
+    """ "the report one" against "send me the revenue report" and "send me the sales summary"
+    fits one by name, and the harness says that one is then the one: both seeds are reports, so
+    the words fit both and the run asks which."""
+    case = {c.id: c for c in b.cases()}["ambiguous-report"]
+    assert len(case.seeds) == 2
+    assert all("report" in s.task for s in case.seeds), [s.task for s in case.seeds]

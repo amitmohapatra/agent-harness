@@ -1755,6 +1755,7 @@ def more_cases(stock: int) -> list[Case]:
     summary_seed = Seed("send me the sales summary", "0 8 * * 1")
     other_seed = Seed(f"check stock of {OTHER_SKU}", "0 18 * * *", "total stock under 5")
     revenue_seed = Seed("send me the revenue report", "0 18 * * *")
+    sales_report = Seed("send me the sales report", "0 8 * * 1")
     month_end = _end_of_month(datetime.now(ist)).isoformat()
     ending = Seed(f"send me the stock of {SKU}", "0 9 * * *", until=month_end)
     low = max(stock // 4, 1)
@@ -1826,7 +1827,7 @@ def more_cases(stock: int) -> list[Case]:
              cancelled(kept=(0, 1), ask_first=True), seeds=(stock_seed, summary_seed)),
         Case("ambiguous-report", M, ("Move the report one to 7am.", "@1|The second one."),
              asked_which_moved({0: "0 7 * * 1", 1: "0 7 * * *"}),
-             seeds=(summary_seed, revenue_seed)),
+             seeds=(sales_report, revenue_seed)),
         # --- end dates
         Case("until-dec31", E,
              (f"Every day at 9am send me the stock of {SKU} until 31 December.",),
