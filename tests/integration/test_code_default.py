@@ -1068,3 +1068,31 @@ async def test_the_shell_says_the_timeout_its_sandbox_has(
     assert done.status is RunStatus.SUCCESS, done.error
     said = offered(model)["execute" if family == "react" else EXEC]
     assert said == CODE.format(timeout=30) and "stopped after 30 s" in said
+
+
+async def test_a_symlink_out_of_the_working_folder_reaches_what_its_shell_reaches(
+    harness: Harness, folders: LocalFolders, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """The working folder's route keeps a path to the run's folder by its name (``..``, an
+    absolute path, another run's folder are refused), not by where a symlink in it leads: a
+    file tool reads through a link the run's command made exactly what that command reads
+    through it. That folder's shell is the run's own, with no isolation layer
+    (``default_sandbox``), so the link gives the file tools no reach the shell has not; a
+    sandbox on another provider (an isolation layer, Docker) reads every path inside its own
+    box, the route checking nothing of it."""
+    from deepagents import create_deep_agent
+
+    monkeypatch.setattr(sandbox_module, "name_of", lambda run: "trellis-fixed")
+    outside = tmp_path / "outside.txt"
+    outside.write_text("beyond the folder")
+    turns: list[Any] = [
+        ("execute", {"command": f"ln -s {outside} outputs/link.txt && cat outputs/link.txt"}),
+        ("read_file", {"file_path": "/outputs/link.txt"}),
+        "done",
+    ]
+    model = ScriptedChatModel(turns=turns)
+    agent = harness.wrap(create_deep_agent(model=model, tools=[]), id="linked")
+    done = await agent.run("go", user="ada")
+    assert done.status is RunStatus.SUCCESS, done.error
+    said = [str(m.content) for m in model.seen[-1] if isinstance(m, ToolMessage)]
+    assert "beyond the folder" in said[0] and "beyond the folder" in said[1], said
