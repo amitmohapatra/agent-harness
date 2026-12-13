@@ -159,10 +159,14 @@ defaults; agent teams and Kimi swarm; Kimi process pooling; HostSandbox removal.
 
 ## Other hand-overs in the repository (read them too)
 
-- `docs/research/handoff/SANDBOX-HANDOFF.md`: the Docker sandbox for many tenants (owner's
-  decisions, the security walls, tasks in build order, final check).
+- `docs/research/handoff/SANDBOX-HANDOFF.md`: the Docker sandbox for many tenants. **This is a
+  build job, not a check: nothing in its section 7 is built yet** (no `TRELLIS_SANDBOX_*`
+  setting exists in `src`). It has its own fixed decisions (section 2), walls (section 5),
+  final check (section 11) and stop rules (section 13); its note of 2026-12-09 says which
+  parts no longer exist. No paid model run belongs to that job.
 - `docs/agents/handoff.md`: where the platform stands and the phase-wise plan.
-- `docs/research/handoff/REMAINING.md` and `TEST_PLAN.md`: remaining items and the test plan.
+- `docs/research/handoff/REMAINING.md` (updated 2026-11-15, older than this round: check an
+  item against `main` before acting on it) and `TEST_PLAN.md`.
 
 ## How to run the suites CI does not run
 
