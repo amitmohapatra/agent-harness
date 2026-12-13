@@ -4766,6 +4766,16 @@ class Heard:
         return said
 
 
+#: Why a case that needs code (``Case.coding``) is not run on an arm without it.
+NEEDS_CODE: Final = "needs code to run: a variant with code"
+
+
+def needs_code(case: Case, kind: str, variant: str) -> bool:
+    """Whether ``case`` needs code that an arm of ``kind`` built as ``variant`` has not: not
+    applicable there, live (:func:`run_case`) and when a recorded run is scored again."""
+    return case.coding and not variants.codes(kind, variant)
+
+
 #: Why a turn that only the memory service can answer was not scored in a run with memory off
 #: (``Expect.needs_memory``), in the rows recorded before the owner's rule scored it.
 MEMORY_OFF: Final = "not applicable with memory off"
@@ -5597,8 +5607,8 @@ async def run_case(
         return found | {"not_applicable": case.only_because or f"only {case.adapters}"}, []
     coding = variants.codes(kind, variant)
     scripted = not isinstance(model, str)
-    if case.coding and not coding:
-        return found | {"not_applicable": "needs code to run: a variant with code"}, []
+    if needs_code(case, kind, variant):
+        return found | {"not_applicable": NEEDS_CODE}, []
     if not coding:  # the harness's shell off on every arm, as ReAct's own variants say it
         without = {*without, "code"}
     remote = remote_sandbox() if variant == REMOTE else None
