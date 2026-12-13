@@ -39,7 +39,7 @@ from typing import TYPE_CHECKING, Final
 
 from trellis.harness import chats, conversation
 from trellis.harness.journal import SessionNote
-from trellis.harness.schedules import SCHEDULE_TOOLS, now_said
+from trellis.harness.schedules import SCHEDULE_TOOLS, now_said, told
 
 if TYPE_CHECKING:
     from trellis.harness.runtime import Runtime
@@ -106,12 +106,12 @@ def given(
 
 
 def _dated(runtime: Runtime, context: str | None) -> str | None:
-    """``context`` and, where the run is offered ``schedule_task``, the day and the hour it is
-    after it (``schedules.now_said``): the frameworks say the date themselves, and the tool's
-    definition says no time."""
-    if SCHEDULE_TOOLS[0] not in runtime.toolbox:
-        return context
-    return "\n\n".join(p for p in (context, now_said(runtime)) if p)
+    """``context`` and, where the run is offered a schedule tool, what it is told of schedules
+    (``schedules.told``: a paragraph of its own, given once a session) — and, where it is
+    offered ``schedule_task``, the day and the hour it is after it (``schedules.now_said``):
+    the frameworks say the date themselves, and the tool's definition says no time."""
+    hour = now_said(runtime) if SCHEDULE_TOOLS[0] in runtime.toolbox else None
+    return "\n\n".join(p for p in (context, told(runtime), hour) if p) or context
 
 
 def _waits(runtime: Runtime, last: SessionNote | None) -> tuple[list[str], tuple[str, ...]]:

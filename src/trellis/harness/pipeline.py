@@ -1242,6 +1242,7 @@ async def _worked(
     tools = await agent.tools_for(runtime)
     runtime.toolbox = {t.name: t for t in tools}
     runtime.native = await agent.native_tools(runtime)
+    await schedules.held(runtime)  # the limits it is told, where it is offered a schedule tool
     if stored.looks(runtime):
         # the memory context, and — read meanwhile — the files kept for the run's user
         pushed, files, fired = await asyncio.gather(

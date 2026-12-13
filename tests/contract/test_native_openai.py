@@ -483,7 +483,11 @@ async def test_requests_are_the_sdks_own_with_listed_additions(
             assert added == HARNESS_TOOLS
         assert {n: given["tools"][n] for n in kept["tools"]} == kept["tools"]
         assert given["system"].startswith(f"{kept['system']}\n\n")
-        day, _, note = given["system"].removeprefix(f"{kept['system']}\n\n").partition("\n\n")
+        rest = given["system"].removeprefix(f"{kept['system']}\n\n")
+        if "schedule_task" in given["tools"]:  # what it is told of schedules, before the day
+            facts, _, rest = rest.partition("\n\n")
+            assert facts.startswith("About schedules: "), facts
+        day, _, note = rest.partition("\n\n")
         said = DAY.fullmatch(day)
         assert said is not None and bool(said.group(1)) == ("schedule_task" in given["tools"])
         assert note == (context if own else "")

@@ -78,7 +78,7 @@ from trellis.contracts import (
     ToolStatus,
 )
 from trellis.harness import sandbox as boxes
-from trellis.harness import snapshots
+from trellis.harness import schedules, snapshots
 from trellis.harness.adapters.base import (
     Code,
     Extracted,
@@ -1474,7 +1474,10 @@ def _options(runtime: Runtime, target: Any, native_input: Any) -> dict[str, Any]
     if runtime.run_memory is not None and kept is MEMORY_THREAD:
         options["session"] = MemorySession(runtime)
     skills = runtime.skills_said
-    told = _dated(runtime, _instructed(_told_unknown_tools(options, given), skills))
+    # what it is told of schedules, then the day (``schedules.dated``): the run's own agent's
+    told = _instructed(
+        _instructed(_told_unknown_tools(options, given), skills), schedules.dated(runtime)
+    )
     if _yours(runtime):
         asked = _instructed(told, apart(runtime.pushed_context or "", skills))
     else:

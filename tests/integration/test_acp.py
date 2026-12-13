@@ -20,7 +20,7 @@ from tests.support.arm import arm
 from tests.support.kimi import kimi_home_of
 from tests.support.memory import FakeMemoryService
 from tests.support.sandbox import FakeSandboxes
-from tests.support.today import dated
+from tests.support.today import noted
 from trellis import Deny, Harness, Hooks, Rewrite, current, tool
 from trellis.contracts import (
     ConfigurationError,
@@ -1301,7 +1301,7 @@ async def test_a_session_the_agent_no_longer_holds_is_run_again_from_its_prompt(
     # from the prompt, the journal's
     # nobody known to read the run: no question tool, no note on when to ask — the day and the
     # hour alone, offered ``schedule_task``
-    told = marked(dated(), memory=False)
+    told = marked(noted(), memory=False)
     assert recorded(tmp_path)["prompts"][-1] == f"{DELIVERS_HERE}\n{told}\nrefund o4"
 
 

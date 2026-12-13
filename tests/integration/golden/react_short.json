@@ -2,7 +2,7 @@
   {
     "messages": [
       {
-        "content": "You answer stock questions.\n\nA tool result too large to read is kept whole: query_result ranks, sums or counts all its rows exactly.\n\nIt is now <day, hour> (UTC; the user's zone is not known).",
+        "content": "You answer stock questions.\n\nA tool result too large to read is kept whole: query_result ranks, sums or counts all its rows exactly.\n\nAbout schedules: they run on the service, not on the user's device: a run happens with their device off or the chat closed, and its reply is posted in the chat the schedule was set in (one set outside a chat posts in none). Each user sees and changes only their own schedules. A step of a run that needs approval the user did not allow when setting the schedule is not done unattended: the run skips it and says so, or waits for the user where they chose that. Tell the user times as days and clock times, never as a cron. The user's limits: runs of a schedule at least 1 hour apart; at most 5 schedules; each run at most 10 minutes and 30 tool calls; 3 failed runs in a row pause a schedule; one unchanged for 90 days is paused, asking whether it is still needed.\n\nIt is now <day, hour> (UTC; the user's zone is not known).",
         "role": "system"
       },
       {
@@ -90,7 +90,7 @@
       },
       {
         "function": {
-          "description": "The user's scheduled tasks: read them when the user refers to one ('the stock one', 'my reports'). A reference that fits one is that one; one that fits several: pass all their ids to update_schedule or cancel_schedule, and the user picks. Each user's scheduled tasks are their own: no other user sees or changes them.",
+          "description": "The user's scheduled tasks: read them when the user asks what is set or refers to one ('the stock one', 'my reports'). A reference that fits one is that one; one that fits several: pass all their ids to update_schedule or cancel_schedule, and the user picks. Says each one's next run, last run, and why it is paused or failing.",
           "name": "list_schedules",
           "parameters": {
             "properties": {},
@@ -182,7 +182,7 @@
       },
       {
         "function": {
-          "description": "Run a task later or on a timetable when the user asks for that ('every Monday...', 'tomorrow at 9...', 'tell me when...'), not when a question only mentions a time or a habit; the reply comes back to this chat. An ask to be told when something still under way is done, or to be reminded: schedule a check that reports back, or ask the user when if the time is unclear. A condition: first check it once now with your tools and tell the user the value; one that holds already: say so, and schedule only if they want to hear again. If no tool of yours can check it, do not schedule: say so and offer two or three things your tools can watch, by name. A vague ask ('keep an eye on sales'): call with choices, 2-3 concrete schedules your tools can run, the best first; the user picks one. With no time said, use 09:00 and list time in inferred. One schedule can run at several times or days ('0 9,17 * * *', '0 9 * * 1,4'). Runs at most every 1 hour. A condition reports as report says. Read list_schedules first in this turn (while the user has any, none is made before); one doing the same thing, perhaps at another time or value: pass its id as alike, and the user is asked to update it or keep both. The very same again is not made twice. Tell the user when it runs as days and times in their zone, never the cron.",
+          "description": "Run a task later or on a timetable when the user asks ('every Monday...', 'tomorrow at 9...', 'tell me when...'). Not when a question only mentions a time or a habit; the reply comes back to this chat. An ask to be told when something still under way is done, or to be reminded: schedule a check that reports back, or ask the user when if the time is unclear. A condition: first check it once now with your tools and tell the user the value; one that holds already: say so, and schedule only if they want to hear again. If no tool of yours can check it, do not schedule: say so and offer two or three things your tools can watch, by name. A vague ask ('keep an eye on sales'): call schedule_task with choices, 2-3 concrete schedules your tools can run, the best first; the user picks one. With no time said, use 09:00 and list time in inferred. One schedule can run at several times or days ('0 9,17 * * *', '0 9 * * 1,4'). A condition reports as report says. Read list_schedules first in this turn (while the user has any, none is made before); one doing the same thing, perhaps at another time or value: pass its id as alike, and the user is asked to update it or keep both. The very same again is not made twice.",
           "name": "schedule_task",
           "parameters": {
             "properties": {
@@ -228,7 +228,7 @@
                 "type": "number"
               },
               "inferred": {
-                "description": "Only what the user's message leaves out and you filled in: the user confirms it in one question, with everything else still open. What they said is never listed: a time they gave ('at 9am', '17:00') is not an assumed time, days they gave ('weekdays', 'every day', 'on Mondays') are not assumed days, and their own time zone, when you pass no timezone, is not an assumed zone. Leave it out when they said when in full.",
+                "description": "Never list what the user said: a time they gave ('at 9am', '17:00') is not an assumed time, days they gave ('weekdays', 'every day', 'on Mondays') are not assumed days, and their own time zone, when you pass no timezone, is not an assumed zone. Only what the user's message leaves out and you filled in: the user confirms it in one question, with everything else still open. Leave it out when they said when in full.",
                 "items": {
                   "enum": [
                     "time",
@@ -242,11 +242,11 @@
                 "type": "array"
               },
               "once": {
-                "description": "Run once, then end.",
+                "description": "Run once, then end (a failed run pauses it).",
                 "type": "boolean"
               },
               "report": {
-                "description": "For a condition: until_clears (default) reports when it holds, then not again until it stopped holding; every_time each run it holds; once the first time it holds, then the schedule ends.",
+                "description": "For a condition (a run says nothing while it does not hold): until_clears (default) reports when it holds, then not again until it stopped holding; every_time each run it holds; once the first time it holds, then the schedule ends.",
                 "enum": [
                   "until_clears",
                   "every_time",
@@ -304,7 +304,7 @@
       },
       {
         "function": {
-          "description": "Change one of the user's scheduled tasks (an id from list_schedules): its time, task or condition, or pause or resume it.",
+          "description": "Change, pause or resume one of the user's scheduled tasks (an id from list_schedules): its time, task or condition. Its zone and once cannot change.",
           "name": "update_schedule",
           "parameters": {
             "properties": {
@@ -332,7 +332,7 @@
                 "type": "array"
               },
               "report": {
-                "description": "For a condition: until_clears (default) reports when it holds, then not again until it stopped holding; every_time each run it holds; once the first time it holds, then the schedule ends.",
+                "description": "For a condition (a run says nothing while it does not hold): until_clears (default) reports when it holds, then not again until it stopped holding; every_time each run it holds; once the first time it holds, then the schedule ends.",
                 "enum": [
                   "until_clears",
                   "every_time",
@@ -362,7 +362,7 @@
   {
     "messages": [
       {
-        "content": "You answer stock questions.\n\nA tool result too large to read is kept whole: query_result ranks, sums or counts all its rows exactly.\n\nIt is now <day, hour> (UTC; the user's zone is not known).",
+        "content": "You answer stock questions.\n\nA tool result too large to read is kept whole: query_result ranks, sums or counts all its rows exactly.\n\nAbout schedules: they run on the service, not on the user's device: a run happens with their device off or the chat closed, and its reply is posted in the chat the schedule was set in (one set outside a chat posts in none). Each user sees and changes only their own schedules. A step of a run that needs approval the user did not allow when setting the schedule is not done unattended: the run skips it and says so, or waits for the user where they chose that. Tell the user times as days and clock times, never as a cron. The user's limits: runs of a schedule at least 1 hour apart; at most 5 schedules; each run at most 10 minutes and 30 tool calls; 3 failed runs in a row pause a schedule; one unchanged for 90 days is paused, asking whether it is still needed.\n\nIt is now <day, hour> (UTC; the user's zone is not known).",
         "role": "system"
       },
       {
@@ -470,7 +470,7 @@
       },
       {
         "function": {
-          "description": "The user's scheduled tasks: read them when the user refers to one ('the stock one', 'my reports'). A reference that fits one is that one; one that fits several: pass all their ids to update_schedule or cancel_schedule, and the user picks. Each user's scheduled tasks are their own: no other user sees or changes them.",
+          "description": "The user's scheduled tasks: read them when the user asks what is set or refers to one ('the stock one', 'my reports'). A reference that fits one is that one; one that fits several: pass all their ids to update_schedule or cancel_schedule, and the user picks. Says each one's next run, last run, and why it is paused or failing.",
           "name": "list_schedules",
           "parameters": {
             "properties": {},
@@ -562,7 +562,7 @@
       },
       {
         "function": {
-          "description": "Run a task later or on a timetable when the user asks for that ('every Monday...', 'tomorrow at 9...', 'tell me when...'), not when a question only mentions a time or a habit; the reply comes back to this chat. An ask to be told when something still under way is done, or to be reminded: schedule a check that reports back, or ask the user when if the time is unclear. A condition: first check it once now with your tools and tell the user the value; one that holds already: say so, and schedule only if they want to hear again. If no tool of yours can check it, do not schedule: say so and offer two or three things your tools can watch, by name. A vague ask ('keep an eye on sales'): call with choices, 2-3 concrete schedules your tools can run, the best first; the user picks one. With no time said, use 09:00 and list time in inferred. One schedule can run at several times or days ('0 9,17 * * *', '0 9 * * 1,4'). Runs at most every 1 hour. A condition reports as report says. Read list_schedules first in this turn (while the user has any, none is made before); one doing the same thing, perhaps at another time or value: pass its id as alike, and the user is asked to update it or keep both. The very same again is not made twice. Tell the user when it runs as days and times in their zone, never the cron.",
+          "description": "Run a task later or on a timetable when the user asks ('every Monday...', 'tomorrow at 9...', 'tell me when...'). Not when a question only mentions a time or a habit; the reply comes back to this chat. An ask to be told when something still under way is done, or to be reminded: schedule a check that reports back, or ask the user when if the time is unclear. A condition: first check it once now with your tools and tell the user the value; one that holds already: say so, and schedule only if they want to hear again. If no tool of yours can check it, do not schedule: say so and offer two or three things your tools can watch, by name. A vague ask ('keep an eye on sales'): call schedule_task with choices, 2-3 concrete schedules your tools can run, the best first; the user picks one. With no time said, use 09:00 and list time in inferred. One schedule can run at several times or days ('0 9,17 * * *', '0 9 * * 1,4'). A condition reports as report says. Read list_schedules first in this turn (while the user has any, none is made before); one doing the same thing, perhaps at another time or value: pass its id as alike, and the user is asked to update it or keep both. The very same again is not made twice.",
           "name": "schedule_task",
           "parameters": {
             "properties": {
@@ -608,7 +608,7 @@
                 "type": "number"
               },
               "inferred": {
-                "description": "Only what the user's message leaves out and you filled in: the user confirms it in one question, with everything else still open. What they said is never listed: a time they gave ('at 9am', '17:00') is not an assumed time, days they gave ('weekdays', 'every day', 'on Mondays') are not assumed days, and their own time zone, when you pass no timezone, is not an assumed zone. Leave it out when they said when in full.",
+                "description": "Never list what the user said: a time they gave ('at 9am', '17:00') is not an assumed time, days they gave ('weekdays', 'every day', 'on Mondays') are not assumed days, and their own time zone, when you pass no timezone, is not an assumed zone. Only what the user's message leaves out and you filled in: the user confirms it in one question, with everything else still open. Leave it out when they said when in full.",
                 "items": {
                   "enum": [
                     "time",
@@ -622,11 +622,11 @@
                 "type": "array"
               },
               "once": {
-                "description": "Run once, then end.",
+                "description": "Run once, then end (a failed run pauses it).",
                 "type": "boolean"
               },
               "report": {
-                "description": "For a condition: until_clears (default) reports when it holds, then not again until it stopped holding; every_time each run it holds; once the first time it holds, then the schedule ends.",
+                "description": "For a condition (a run says nothing while it does not hold): until_clears (default) reports when it holds, then not again until it stopped holding; every_time each run it holds; once the first time it holds, then the schedule ends.",
                 "enum": [
                   "until_clears",
                   "every_time",
@@ -684,7 +684,7 @@
       },
       {
         "function": {
-          "description": "Change one of the user's scheduled tasks (an id from list_schedules): its time, task or condition, or pause or resume it.",
+          "description": "Change, pause or resume one of the user's scheduled tasks (an id from list_schedules): its time, task or condition. Its zone and once cannot change.",
           "name": "update_schedule",
           "parameters": {
             "properties": {
@@ -712,7 +712,7 @@
                 "type": "array"
               },
               "report": {
-                "description": "For a condition: until_clears (default) reports when it holds, then not again until it stopped holding; every_time each run it holds; once the first time it holds, then the schedule ends.",
+                "description": "For a condition (a run says nothing while it does not hold): until_clears (default) reports when it holds, then not again until it stopped holding; every_time each run it holds; once the first time it holds, then the schedule ends.",
                 "enum": [
                   "until_clears",
                   "every_time",

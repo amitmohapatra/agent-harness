@@ -134,7 +134,7 @@ from trellis.harness.runtime import (
     reason_of,
     run_of,
 )
-from trellis.harness.schedules import schedule_tools
+from trellis.harness.schedules import schedule_tools, told
 from trellis.harness.subagents import child_run
 from trellis.harness.telemetry import metrics, output, retrieval_span, trace_hex
 from trellis.harness.tools import ask, query
@@ -1821,7 +1821,10 @@ class Agent:
             # replay set Deep Agents' summarization off on every turn
             named = {s.name for s in specs}
             tools += [t for t in bound_tools(self.target) if getattr(t, "name", None) not in named]
-        said = [SystemMessage(self.instructions or ""), HumanMessage(runtime.task)]
+        # what it is told after its instructions too: of schedules (``told``; the day line
+        # after it is a few tokens, left uncounted as it always was)
+        instructed = "\n\n".join(p for p in (self.instructions, told(runtime)) if p)
+        said = [SystemMessage(instructed), HumanMessage(runtime.task)]
         holds = count_tokens_approximately(said, tools=tools)
         # the pushed context's: memory's and the front end's (:meth:`push`) — with memory off,
         # the conversation's earlier turns said in memory's part (``chats.facts_budget``)

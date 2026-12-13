@@ -78,7 +78,7 @@ class Chat:
     async def __call__(self, input: str, agent: Runtime) -> str:
         self.inputs.append(input)
         self.toolboxes.append(set(agent.toolbox))
-        self.told.append(snapshots.today(agent))
+        self.told.append(schedules.dated(agent))  # what its model is told after instructions
         if input.startswith("Scheduled task:"):
             self.zones.append(snapshots.zone(agent))
             answer = self.fired.popleft()
@@ -155,9 +155,9 @@ async def test_a_chats_tools_are_defined_alike_each_turn_and_it_is_told_the_hour
     assert {*SCHEDULE_TOOLS, "list_runs", "ask_user"} <= set(defined[0])
     assert defined[1:] == [defined[0]] * 2
     hours = ("Sat 2026-12-12, 20:00-20:59", "Sat 2026-12-12, 21:00-21:59", "Sun 2026-12-13, 20:00")
-    assert [
-        said.startswith(f"It is now {hour}") for hour, said in zip(hours, told, strict=True)
-    ] == [True] * 3
+    assert [f"It is now {hour}" in said for hour, said in zip(hours, told, strict=True)] == [
+        True
+    ] * 3
 
 
 async def test_a_fired_run_is_offered_no_schedule_tools_and_a_chat_the_day_and_hour() -> None:
@@ -784,6 +784,37 @@ async def test_a_task_the_model_judges_alike_at_another_time_is_asked_about() ->
         assert [s.cadence for s in local(h)._schedules.values()] == ["0 9 * * 1"]
 
 
+@pytest.mark.parametrize(
+    ("more", "same"),
+    [({}, True), ({"report": "every_time"}, False), ({"end_at": "2099-12-31"}, False)],
+    ids=["same", "another-report", "an-end"],
+)
+async def test_one_the_model_judges_alike_that_is_the_same_schedule_is_already_set(
+    more: dict[str, Any], same: bool
+) -> None:
+    """The same schedule asked in other words: the model judges it does the same thing
+    (``alike``, the meaning, never code's reading of the words), and what makes a schedule —
+    its time, zone, once, the figures of its condition, how it reports, its end — is that one's:
+    already set, nothing asked or made. Another report or end is a change: the user is asked."""
+    async with Harness(config=Settings()) as h:
+        [had] = await seeded(h, "desk", WATCH)
+        reworded = {
+            "task": "Tell me if the SKU-1 stock is low",
+            "when": "0 9 * * *",
+            "condition": "stock of SKU-1 below 5",
+            "alike": had,
+            **more,
+        }
+        agent = await planned(h, ("schedule_task", reworded))
+        result = await agent.run("schedule it", user="ada")
+        if same:
+            assert result.status is RunStatus.SUCCESS, result.error
+            assert "Already set, nothing changed" in str(result.answer)
+        else:
+            assert result.status is RunStatus.PAUSED, result.answer
+        assert [s.schedule_id for s in local(h)._schedules.values()] == [had]
+
+
 async def test_alike_words_the_model_did_not_judge_alike_are_made_with_no_rule_of_code() -> None:
     """No word-overlap rule decides (handoff 2.5: the model judges): without alike, a task in
     words like one the user has is made, and an alike that names no schedule of theirs asks
@@ -929,7 +960,8 @@ async def test_list_schedules_says_the_last_run_and_its_failures() -> None:
 async def test_list_schedules_says_a_schedule_has_not_run_yet_and_whose_it_is() -> None:
     """ "When did my sales summary last run?" of one that never has: the listing said nothing
     of a last run, so every model answered that it could not see one. It says "not yet"; and
-    the tool says a user's schedules are theirs ("Who else can see my schedules?")."""
+    a run offered the tools is told a user's schedules are theirs ("Who else can see my
+    schedules?"), whichever tool it loads (``schedules.told``)."""
     chat = Chat()
     async with Harness(config=Settings()) as h:
         agent = h.wrap(chat, id="desk")
@@ -937,8 +969,7 @@ async def test_list_schedules_says_a_schedule_has_not_run_yet_and_whose_it_is() 
         await said(agent, chat, "ada", ("schedule_task", args))
         listed = await said(agent, chat, "ada", ("list_schedules", {}))
         assert '"last_run": "not yet"' in listed, listed
-    described = next(t for t in schedule_tools() if t.name == "list_schedules").spec.description
-    assert "no other user" in described
+        assert "sees and changes only their own schedules" in chat.told[-1]
 
 
 async def test_a_failed_one_time_run_is_paused_and_said_not_deleted() -> None:
@@ -1003,8 +1034,9 @@ async def test_a_condition_reports_as_the_user_asked(
 
 def test_the_schedule_tool_says_its_rules_as_facts_from_the_settings() -> None:
     """What schedule_task's description says is true of this deployment, as facts the model
-    decides by (handoff 2.x): the default time and the shortest repeat from the settings, the
-    last day of a month, several times in one schedule, the report rule, and times in words."""
+    decides by (handoff 2.x): the default time from the settings, the last day of a month,
+    several times in one schedule and the report rule. The shortest repeat in force and times
+    in words are what a run offered any schedule tool is told (``schedules.told``)."""
     settings = Settings(schedule_min_interval=3600, schedule_default_time="08:30")
     [schedule] = [t for t in schedule_tools(settings=settings) if t.name == "schedule_task"]
     said = schedule.spec.description
@@ -1012,14 +1044,11 @@ def test_the_schedule_tool_says_its_rules_as_facts_from_the_settings() -> None:
     assert (
         "08:30" in said and "One schedule a request" not in said and "No time said: 9" not in said
     )
-    assert "every 1 hour" in said  # the shortest repeat in force
     assert "0 9,17 * * *" in said and "' L " not in said and "L * *" in when  # last day: L
     assert "A condition reports as report says" in said
-    assert "never the cron" in said
+    assert "never as a cron" in schedules.FACTS and "{every} apart" in schedules.LIMITS
     default = next(t for t in schedule_tools() if t.name == "schedule_task").spec.description
-    assert "09:00" in default and "every 1 hour" in default  # the defaults, said
-    odd = Settings(schedule_min_interval=90)
-    assert "every 90 seconds" in next(iter(schedule_tools(settings=odd))).spec.description
+    assert "09:00" in default  # the default, said
 
 
 async def test_a_schedule_question_takes_any_time_the_user_gives_not_only_its_suggestions() -> None:

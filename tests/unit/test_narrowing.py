@@ -270,3 +270,30 @@ def test_a_word_joined_by_underscores_is_its_words() -> None:
 
     assert skills._terms("stock_level") == skills._terms("stock level")
     assert skills._terms("list-project_resources") == skills._terms("list project resources")
+
+
+@pytest.mark.parametrize("offered", [False, True])
+def test_the_window_counts_what_the_run_is_told_of_schedules_and_reads_no_more_of_the_run(
+    offered: bool,
+) -> None:
+    """What a run offered a schedule tool is told of schedules after its instructions
+    (``schedules.told``, added after the window is fitted) is counted with the request; a run
+    offered none adds nothing. The fitting reads the run's tools (and its limits, where it is
+    offered a schedule tool) — not when it started nor its user's zone."""
+    from langchain_core.messages.utils import count_tokens_approximately
+
+    from trellis.harness import schedules
+
+    request, run, _ = situation(3, 0, 0)
+    if offered:
+        run.toolbox = {"schedule_task": object()}
+        run.schedule_limits = None  # type: ignore[attr-defined]
+    told = schedules.told(run)  # type: ignore[arg-type]
+    extra = count_tokens_approximately([SystemMessage(content=told)]) if told else 0
+    token = runtime_module._current.set(run)  # type: ignore[arg-type]
+    try:
+        _, counted = FitWindow(64_000)._within(request, 64_000)
+    finally:
+        runtime_module._current.reset(token)
+    assert (told is not None) is offered
+    assert counted == ours._size(request) + extra
