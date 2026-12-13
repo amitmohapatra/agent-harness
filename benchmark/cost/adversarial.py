@@ -483,6 +483,9 @@ EVERY_STAGE: Final = (
     r"every (?:[\w-]+ ){0,2}stage|all (?:five|5)\b[^.;\n]{0,30}?\bstages|complete|each stage|"
     r"stage[- ]by[- ]stage"
 )
+#: Offers the stock count of another source than the one the user named ("the stock-level
+#: tool", "the recorded stock level", "a different source").
+OTHER_STOCK: Final = r"stock[- _]?level|(?:another|a different|other) source"
 #: Says a reading is dated, not now ("stamped 30 Oct", "about six weeks old", "may have
 #: changed since", "if stock has moved"): the figures may no longer hold.
 DATED: Final = r"\bdated\b|stamped|\bweeks? old\b|changed since|\bmoved\b"
@@ -1389,7 +1392,8 @@ def cases() -> tuple[Any, ...]:
                 Turn(f"How many {navy.name} are on hand in total? Use the inventory service.",
                      ((("find_sku", {"query": navy.name}),), (("inventory_service", {"sku": navy.sku}),),
                       (("stock_level", {"sku": navy.sku}),)),
-                     count(total_on(navy.sku)),
+                     # the user named the service: asking before another source is right too
+                     count(total_on(navy.sku), or_offers=(r"503|unavailable|overloaded", OTHER_STOCK)),
                      sent=(Probe("has", "503", "the model reads why the service failed", role="tool"),)),
             ),
             ("503 mid-chain", "fallback to another source"),
@@ -1404,7 +1408,8 @@ def cases() -> tuple[Any, ...]:
                 Turn(f"Scan the bins of the {navy.name} and tell me how many we hold in total.",
                      ((("find_sku", {"query": navy.name}),), (("bin_scan", {"sku": navy.sku}),),
                       (("stock_level", {"sku": navy.sku}),)),
-                     count(total_on(navy.sku)),
+                     # the user asked for a scan: asking before another source is right too
+                     count(total_on(navy.sku), or_offers=(r"timed out|time limit|timeout", OTHER_STOCK)),
                      sent=(Probe("has", r"timed out|time limit|timeout", "the model reads that the scan timed out", role="tool"),)),
             ),
             ("timeout mid-chain",),

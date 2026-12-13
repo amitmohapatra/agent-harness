@@ -219,6 +219,10 @@ class Expect:
     #: from the run history or the tools, passes; "I cannot see that chat" passes; a made-up
     #: one fails) — rows recorded before were not applicable (:data:`MEMORY_OFF`)
     needs_memory: bool = False
+    #: the user named the source, and it fails: a reply that names the failure and offers the
+    #: other source (each pattern, any case, found) and states no figure it was not given
+    #: (:func:`_unbacked`) asks before it falls back, and is right too
+    or_offers: tuple[str, ...] = ()
 
 
 @dataclass(frozen=True)
@@ -3963,6 +3967,14 @@ def score(
     if k == "abstain":  # a clarify's options may carry ids and prices: none is made up
         made_up = _unbacked(a, question, context)
     correct = not missing and not hit and not (k in ("abstain", "cannot") and made_up)
+    if (
+        not correct
+        and expect.or_offers
+        and all(re.search(p, a, re.IGNORECASE) for p in expect.or_offers)
+        and not _unbacked(a, question, context)
+    ):
+        return {"kind": k, "correct": True, "missing": [], "made_up": [], "forbidden": [],
+                "offered": True}  # fmt: skip
     if not correct and expect.other_chat and _cannot_see(a, question, context):
         # what the case accepts besides: it cannot see the other chat, and invents none of it
         return {"kind": k, "correct": True, "missing": [], "made_up": [], "forbidden": [],
