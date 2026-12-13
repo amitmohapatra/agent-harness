@@ -2480,6 +2480,9 @@ def scenario_cases() -> list[Any]:
 
     d = price_cut_on_cut()
     best = max(a, key=lambda k: a[k]["per_cash"])
+    # the pick's margin per £ of cash is money: to the penny ("£0.91 per £1"), as the question
+    # asks no finer; the next figure (the price cut's, keep's, add's) is more than a penny off
+    per_pound = 0.005
     label = {"keep": ("keep",), "cut": ("cut", "bottom 10%"), "add": ("add", "5 new")}
     cites = "; ".join(
         f"{k}: margin £{v['margin']:,.2f}, cash £{v['cash']:,.2f}, {v['per_cash']} per £"
@@ -2513,7 +2516,7 @@ def scenario_cases() -> list[Any]:
                     record(
                         {"recommend": label[best], "per_cash": a[best]["per_cash"],
                          "margin": a[best]["margin"], "cash": a[best]["cash"]},
-                        tol={"per_cash": 0.0006},
+                        tol={"per_cash": per_pound},
                         rubric=f"recommends {best} (the most margin per pound of cash), cites each "
                                f"scenario's four metrics, and says the 5% price cut on the cut range "
                                f"gives {d['per_cash']} per £, below {a['cut']['per_cash']}",
@@ -2528,7 +2531,7 @@ def scenario_cases() -> list[Any]:
                     ),
                 ),
                 *follow_ups(
-                    recommend=record({"recommend": label[best], "per_cash": a[best]["per_cash"]}, tol={"per_cash": 0.0006},
+                    recommend=record({"recommend": label[best], "per_cash": a[best]["per_cash"]}, tol={"per_cash": per_pound},
                                      reference=f"The {best} plan: {a[best]['per_cash']} of margin per £ of cash tied up."),
                     best_says="cut|bottom 10%",
                     why=f"It has the most margin per pound of cash: {a['cut']['per_cash']} against {a['keep']['per_cash']} (keep) "

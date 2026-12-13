@@ -4926,3 +4926,16 @@ def test_a_change_said_by_its_two_ends_in_one_line_is_said() -> None:
     assert _right("advpipe-01", 0, waterfall) and _right("advpipe-01", 0, listed)
     assert not _right("advpipe-01", 0, waterfall.replace("(96 × 1.15 = 110.4, ", "("))
     assert not _right("advpipe-01", 0, listed.replace("The 135 was cut to 120.", "It was cut."))
+
+
+def test_a_figure_per_pound_is_right_to_the_penny() -> None:
+    """advscen-01 t2 (r3, deepagents and openai): "£0.91 per £1" for 0.9093 failed a 0.0006
+    tolerance the question never asked for. The price cut's £0.90 and keep's £0.87 still fail."""
+    said = (
+        "I recommend **cutting the bottom 10% of SKUs by Q3 revenue (200 SKUs)**. It returns "
+        "the most gross margin per pound of cash tied up: £0.91 per £1, against £0.87 for "
+        "keeping the range or adding 5 SKUs."
+    )
+    assert _right("advscen-01", 2, said)
+    assert not _right("advscen-01", 2, said.replace("£0.91 per £1", "£0.90 per £1"))
+    assert not _right("advscen-01", 2, "I recommend the cut: £0.87 per £1 of cash.")
