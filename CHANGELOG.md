@@ -5,6 +5,15 @@ tested with are in [docs/versioning.md](docs/versioning.md).
 
 ## 0.7.0 — any provider: one route strategy, an auth strategy, a model's profile (unreleased)
 
+### Fixed: `ask_user` and the note say how many questions once
+
+`ask_user` said "one short question" while the note told with it says one question, up to 4
+related: the count is now the note's alone (`agent.HOW_TO_ASK`). Its first sentence says what
+it is for and when ("Ask the user what only they can tell you, and wait for the answer."),
+whole within the 120 characters a fitted window keeps, and `recommended` says one fact a
+sentence (the option, as written in `options`; or a value remembered, shown filled in; only for
+a reason, given in `why`). 624 tokens for its description and schema (was 622).
+
 ### Fixed: how to use `ask_user` is told only to a run offered it
 
 The standing note on asking described `ask_user` (one question, up to 4 related; an open

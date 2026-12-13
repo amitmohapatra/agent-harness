@@ -620,3 +620,22 @@ def test_the_sandbox_deep_agents_and_claude_shells_each_ran_a_command() -> None:
         assert event is not None
         said.append(event.content["summary"])  # type: ignore[index]
     assert said[-1] == "used 1 tool · ran 3 commands"
+
+
+def test_ask_user_says_what_it_is_for_whole_and_how_many_is_the_notes_alone() -> None:
+    """One rule in one place: how many questions an ask holds is the note's
+    (``agent.HOW_TO_ASK``, told with ``ask_user``), never the tool's too. Its first sentence
+    says what it is for and when, whole within the 120 characters a fitted window keeps of a
+    description; ``recommended`` says one fact a sentence."""
+    import re
+
+    from trellis.harness.agent import HOW_TO_ASK
+    from trellis.harness.middleware import _first_sentence
+
+    spec = ask_user().tool.spec
+    first = _first_sentence(spec.description)
+    assert first.endswith(".") and first.startswith("Ask the user"), first
+    assert not re.search(r"\b(one|short|single)\b", spec.description), spec.description
+    assert "up to 4 related" in HOW_TO_ASK
+    recommended = (spec.input_schema or {})["properties"]["recommended"]["description"]
+    assert ";" not in recommended and "(" not in recommended, recommended

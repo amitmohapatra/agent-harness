@@ -231,7 +231,7 @@ async def ask_question(
     why: str | None = None,
     fields: list[Field] | None = None,
 ) -> Any:
-    """Ask the person you work for one short question and wait for the answer.
+    """Ask the user what only they can tell you, and wait for the answer.
 
     Args:
         question: The question, naming what is missing.
@@ -239,8 +239,8 @@ async def ask_question(
             question.
         kind: The kind of answer: text, date, date_range or number.
         multiple: Only when the choices can be combined.
-        recommended: The option you recommend, or the value you remember (shown filled in);
-            only for a real reason (say it in why).
+        recommended: The option you recommend, as written in options. Or a value you
+            remember, shown filled in. Only for a reason, given in why.
         why: Why you recommend it, or where the value is from, in a few words.
         fields: Only when you need several values at once, or the person is to confirm values
             you remember: one entry a value, its default the remembered value. They answer
