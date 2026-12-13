@@ -351,8 +351,7 @@ async def test_claude_reads_the_runs_skills_as_a_local_plugin_written_for_the_ru
     assert files["skills/sql-review/rules.md"] == "No SELECT *."
     assert not any(p.startswith("skills/gone/") for p in files)
     assert not await asyncio.to_thread(Path(folder).exists)  # removed when the query ended
-    # the run's alone listed (named each query); yours, as you built it
-    assert agent.target.skills == [] and options.skills is None
+    assert agent.target.skills == "all" and options.skills is None  # yours, as you built it
     assert agent.target.plugins == options.plugins  # the plugin given, in its place: no other
 
 
@@ -517,26 +516,24 @@ async def test_claude_options_that_name_skills_name_the_runs_each_turn_of_one_pr
 
 @pytest.mark.host_execution
 @pytest.mark.parametrize(
-    ("sources", "read", "listed"),
-    [(None, "", ["trellis:sql-review"]), (["project"], "project", None)],
-    ids=["unset-none-of-the-hosts", "named"],
+    ("sources", "read"),
+    [(None, "user,project,local"), (["project"], "project")],
+    ids=["unset-every-source", "named"],
 )
-async def test_a_run_given_skills_reads_only_the_settings_its_options_name(
-    harness: Harness, tmp_path: Path, sources: list[str] | None, read: str, listed: Any
+async def test_turning_claudes_skills_on_keeps_the_settings_it_reads(
+    harness: Harness, tmp_path: Path, sources: list[str] | None, read: str
 ) -> None:
-    """A run given skills reads no settings file of its host unless its options name the
-    sources (the SDK would narrow sources left unset to user and project once skills are on):
-    unset, none, and only the run's skills listed; named, those sources, and every skill
-    (``skills="all"``) as Claude Code with skills has them."""
+    """``skills="all"`` (options that name no skills) makes the SDK narrow ``setting_sources``
+    left unset to user and project: the CLI is started reading every source it reads without
+    skills (the project's ``settings.local.json`` too); sources the options name stay theirs."""
     built = BUILDERS["claude_agent_sdk"]
     options, _ = await built(harness, [], tmp_path, [], skills=combine(store_with()))
     record = Path(options.env["FAKE_CLAUDE_RECORD"])
     target = dataclasses.replace(options, setting_sources=sources)
     done = await harness.wrap(target, id="sources").run("go", user="ada")
     assert done.status is RunStatus.SUCCESS, done.error
-    started = json.loads(await asyncio.to_thread(record.read_text))
-    assert f"--setting-sources={read}" in started["argv"], started["argv"]
-    assert started["initialize"].get("skills") == listed
+    argv = json.loads(await asyncio.to_thread(record.read_text))["argv"]
+    assert f"--setting-sources={read}" in argv, argv
 
 
 # --------------------------------------------------------------------------- OpenAI

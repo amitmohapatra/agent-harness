@@ -895,8 +895,6 @@ class Cli:
             not ask
             and (
                 name in allowed
-                # the SDK's ``skills=[...]``: a rule for each skill named, as the real CLI reads it
-                or (name == "Skill" and f"Skill({args.get('skill')})" in allowed)
                 or name == STRUCTURED
                 or mode == "bypassPermissions"
                 or (mode == "acceptEdits" and name in EDITS)

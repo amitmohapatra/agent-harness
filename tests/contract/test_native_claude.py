@@ -586,16 +586,13 @@ async def test_options_that_name_claudes_skills_list_and_load_the_runs_too(
         assert "Check every JOIN." in json.dumps(endpoint.requests[-1]["messages"])
 
 
-async def test_a_deny_rule_of_the_projects_local_settings_holds_where_the_run_reads_it(
+async def test_a_deny_rule_of_the_projects_local_settings_holds_once_the_run_has_skills(
     harness: Harness, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
-    """A run with skills reads the project's settings only where its options name the sources
-    (the deployment's opt-in); then they are Claude Code's own: the SDK turning skills on
-    narrows ``setting_sources`` left unset to user and project, so the project's
-    ``.claude/settings.local.json`` — its ``deny`` of ``Write`` — once stopped applying in a run
-    given skills. Alone, and wrapped with skills and the sources named, ``Write`` is not
-    offered; wrapped with none named, the run reads no settings file of its host (governance
-    decides its ``Write``) and it is."""
+    """The settings Claude Code reads are its own once the run has skills: the SDK turning
+    skills on (``skills="all"``) narrows ``setting_sources`` left unset to user and project, so
+    the project's ``.claude/settings.local.json`` — its ``deny`` of ``Write`` — once stopped
+    applying in a run given skills. Alone and wrapped with skills, ``Write`` is not offered."""
 
     def project_denying_write(name: str) -> Path:
         cwd = tmp_path / name
@@ -604,16 +601,14 @@ async def test_a_deny_rule_of_the_projects_local_settings_holds_where_the_run_re
         (cwd / ".claude" / "settings.local.json").write_text(json.dumps(local))
         return cwd
 
-    every: list[Any] = ["user", "project", "local"]
     offered: dict[str, list[str]] = {}
     with isolated(monkeypatch, tmp_path):
-        for kind in ("alone", "wrapped", "opted-in"):
+        for kind in ("alone", "wrapped"):
             with ClaudeEndpoint() as endpoint:
                 target = ClaudeAgentOptions(
                     model=MODEL, system_prompt=SYSTEM, tools=["Skill", "Write", "Read"],
                     max_turns=2, cwd=project_denying_write(kind),
                     env=endpoint.env(tmp_path / f"config-{kind}"), cli_path=CLAUDE_BIN,
-                    setting_sources=every if kind == "opted-in" else None,
                 )  # fmt: skip
                 if kind == "alone":
                     async with ClaudeSDKClient(options=target) as client:
@@ -622,13 +617,9 @@ async def test_a_deny_rule_of_the_projects_local_settings_holds_where_the_run_re
                             pass
                 else:
                     given = [skills_plugin(skill_store())]  # the run's skills, Claude's way
-                    agent = harness.wrap(dataclasses.replace(target, plugins=given), id=kind)
+                    agent = harness.wrap(dataclasses.replace(target, plugins=given), id="local")
                     done = await agent.run("hello", user="ada")
                     assert done.status is RunStatus.SUCCESS, done.error
                 tools = endpoint.requests[0].get("tools") or []
                 offered[kind] = sorted(t["name"] for t in tools if t["name"] in {"Read", "Write"})
-    assert offered == {
-        "alone": ["Read"],
-        "wrapped": ["Read", "Write"],
-        "opted-in": ["Read"],
-    }, offered
+    assert offered == {"alone": ["Read"], "wrapped": ["Read"]}, offered

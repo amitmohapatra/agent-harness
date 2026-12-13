@@ -8,7 +8,7 @@ from __future__ import annotations
 import asyncio
 import os
 import time
-from dataclasses import dataclass, field, replace
+from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from pathlib import Path
 from types import SimpleNamespace
@@ -416,9 +416,7 @@ async def test_a_skill_never_lists_a_file_out_of_its_folder_and_claudes_plugin_i
         ClaudeAgentOptions(plugins=[other, skills.claude(src)])
     )
     filled = adapter.give_skills(target, found)
-    assert found is src and filled is not None and filled.skills == []  # the run's alone
-    opted = adapter.give_skills(replace(target, setting_sources=["project"]), found)
-    assert opted is not None and opted.skills == "all"  # the host's settings read: every one
+    assert found is src and filled is not None and filled.skills == "all"
     [kept, plugin] = filled.plugins  # the plugin given, where it was: no second one
     assert kept == other and plugin == {"type": "local", "path": ""} and plugin.skills is src
 
