@@ -850,3 +850,10 @@ def test_a_new_condition_names_the_schedule_it_changes() -> None:
     every arm took it so: the turn names the stock check whose condition it changes."""
     case = {c.id: c for c in b.cases()}["new-condition"]
     assert "stock check" in case.turns[0].lower(), case.turns[0]
+
+
+def test_every_time_names_the_schedule_it_changes() -> None:
+    """ "Tell me every time the stock is under 5" names no schedule and no product, and every
+    arm asked which SKU: the turn names the stock check whose reporting it changes."""
+    case = {c.id: c for c in b.cases()}["every-time"]
+    assert "stock check" in case.turns[0].lower(), case.turns[0]
