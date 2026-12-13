@@ -4679,3 +4679,20 @@ def test_after_a_denied_resume_kimis_scripted_model_still_sees_the_paused_call()
     assert _ran(asked) == asked[:1]  # still paused: the call did not run
     denied = [*asked, {"role": "user", "content": RESUMED_DENIED.format(tool="retire_sku")}]
     assert _ran(denied) == denied
+
+
+def test_after_an_approved_resume_kimis_scripted_model_makes_the_paused_call_again() -> None:
+    """The harness's approved resume (``bridges.resumed.RESUMED_CALL``) begins as its denied
+    one does: the paused call is still not run, so the keyed script makes it again (advfile-02
+    turn 0 on Kimi answered "Saved" with no export run)."""
+    from tests.support.kimi import _ran
+    from trellis.harness.bridges.resumed import RESUMED_CALL
+
+    call = {"role": "assistant", "content": "", "tool_calls": [{"id": "c1", "type": "function",
+            "function": {"name": "retire_sku", "arguments": "{}"}}]}  # fmt: skip
+    paused = {"role": "tool", "tool_call_id": "c1", "content": "Waiting for a person's approval."}
+    resumed = {"role": "user", "content": RESUMED_CALL.format(tool="retire_sku")}
+    assert _ran([{"role": "user", "content": "Retire it."}, call, paused, resumed]) == [
+        {"role": "user", "content": "Retire it."},
+        resumed,
+    ]

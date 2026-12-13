@@ -86,10 +86,11 @@ NOT_RUN: Final = (
 #: The harness's prompts after a rejection and an edit (``adapters.acp``) and a denied resume.
 _REJECTED = re.compile(r"^Your call to \S+ was not run: ")
 _DENIED = "the person denied it"
-#: A paused call's result (:data:`NOT_RUN`), and the fixed start of the harness's words when
-#: the person denied it on resume (``bridges.resumed.RESUMED_DENIED``, before its ``{tool}``).
+#: A paused call's result (:data:`NOT_RUN`), and the fixed words of the harness's when the
+#: person denied it on resume (``bridges.resumed.RESUMED_DENIED``, after its first ``{tool}``:
+#: its start is the approved resume's too, ``RESUMED_CALL``).
 _PAUSED = "Waiting for a person's approval."
-_DENIED_START = RESUMED_DENIED.split("{tool}")[0]
+_DENIED_END = RESUMED_DENIED.split("{tool}")[1]
 #: A prompt that tells it the user answered its question in words (``adapters.acp.ANSWERED``):
 #: what they said is the question's result.
 _ANSWERED = "The user answered your question"
@@ -517,7 +518,7 @@ def _not_run(result: str, remade: bool) -> bool:
 def _ran(messages: list[dict[str, Any]]) -> list[dict[str, Any]]:
     """``messages`` less the calls Kimi did not run (their result says so, :data:`NOT_RUN`, or
     there is none) and those results — but a call paused for a person (:data:`_PAUSED`) that a
-    later user message says the person denied (:data:`_DENIED_START`) is kept with its result:
+    later user message says the person denied (:data:`_DENIED_END`) is kept with its result:
     the script goes on past it rather than making it again."""
     results = {
         m.get("tool_call_id"): result_text(m.get("content"))
@@ -543,14 +544,14 @@ def _ran(messages: list[dict[str, Any]]) -> list[dict[str, Any]]:
 
 
 def _denied_after(messages: list[dict[str, Any]]) -> set[Any]:
-    """The calls whose result came before a user message that holds the fixed start of the
+    """The calls whose result came before a user message that holds the words of the
     harness's denied resume (``bridges.resumed.RESUMED_DENIED``)."""
     out: set[Any] = set()
     seen: list[Any] = []
     for m in messages:
         if m.get("role") == "tool":
             seen.append(m.get("tool_call_id"))
-        elif m.get("role") == "user" and _DENIED_START in text_of(m.get("content")):
+        elif m.get("role") == "user" and _DENIED_END in text_of(m.get("content")):
             out.update(seen)
     return out
 
