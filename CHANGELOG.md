@@ -14,6 +14,16 @@ it. A kept result's note named
 `sandbox_exec` to a run offered the SDK's own `ShellTool` in its place: it names the shell the
 run is offered (`Runtime.shell`).
 
+### Changed: where the user's files go is said once, after the instructions
+
+Which files the user is given and that the folder goes with the turn (`sandbox.DELIVERED`) sat
+only in the shell's description (`sandbox_exec`, `ReAct`'s `execute`, Deep Agents' `execute`
+turned on) or the OpenAI `ShellTool`'s first result, and a fitted window cuts a description to
+its first sentence. It is now said once after the run's instructions, before the day, wherever
+the run's commands run in a sandbox of the harness's (`sandbox.worked_in`, through
+`schedules.dated`), and in no tool's description; `Adapter.give_shell` no longer appends it.
+The same 40 tokens a request, moved.
+
 ### Fixed: one rule for which files are given, and a file that will not be is said
 
 Claude Code and Kimi Code were told "Files you write in outputs/ … are given to the user" with

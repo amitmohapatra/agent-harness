@@ -11,6 +11,7 @@ from __future__ import annotations
 
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Any
 
 import pytest
@@ -146,6 +147,10 @@ async def test_instructions_given_as_blocks_keep_their_blocks(clock: list[dateti
     given = given.override(system_message=SystemMessage(content=blocks))  # type: ignore[arg-type]
     assert current() is None and ours._dated(given, None) is given
     run: Any = type("Run", (), {"started_at": NOW, "frontend": None, "toolbox": {}})()
+    # an agent with no sandbox: nothing said of a working folder
+    adapter = SimpleNamespace(boxed=lambda _: False)
+    run.agent = SimpleNamespace(sources=[], code=None, adapter=adapter, target=None)
+    run.uses, run.added = (lambda _: False), ()
     system = ours._dated(given, run).system_message
     assert system is not None
     assert system.content == [*blocks, {"type": "text", "text": f"\n\n{DAY_IN_UTC}"}]

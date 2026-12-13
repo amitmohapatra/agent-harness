@@ -60,7 +60,7 @@ def sdk_shell(helpers: Helpers | None) -> Any:
     runtime = current()
     source = getattr(runtime.agent, "code", None) if runtime is not None else None
     assert runtime is not None and source is not None  # where the run was given the shell
-    made = governed(given_shell(source.command, source.says), helpers)
+    made = governed(given_shell(source.command), helpers)
     runtime.shell = made.name
     return made
 

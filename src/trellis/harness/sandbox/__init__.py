@@ -232,14 +232,14 @@ LASTS: Final = "The folder is deleted when this turn ends."
 #: it lasts (an OpenAI Agents ``SandboxAgent``'s session its app keeps outlives the run).
 WORKS_IN: Final = f"Commands start in your working folder. {GIVEN}"
 #: What a run whose working folder is its own is told of it: :data:`WORKS_IN` and
-#: :data:`LASTS` — what a shell the harness turns on must say that its own description cannot
-#: (a library's ``execute``, its words kept: ``Adapter.give_shell``). Every sandbox the harness
-#: makes for a run (``SandboxSource``: the run's folder, Docker, the shared container, a
-#: provider of yours) is deleted as the run ends (:func:`ended`).
+#: :data:`LASTS` — once, after its instructions (:func:`worked_in`), never in a tool's
+#: description (a fitted window cuts one to its first sentence), whichever shell runs its
+#: commands there. Every sandbox the harness makes for a run (``SandboxSource``: the run's
+#: folder, Docker, the shared container, a provider of yours) is deleted as the run ends
+#: (:func:`ended`).
 DELIVERED: Final = f"{WORKS_IN} {LASTS}"
-#: What the command tool's description says about outputs (:data:`DELIVERED`), and what it
-#: names with a command's result.
-DELIVERS: Final = f"{DELIVERED} A file a command leaves elsewhere in it is named with its result."
+#: What the command tool's description says it names with a command's result.
+DELIVERS: Final = f"A file a command leaves outside {OUTPUTS}/ is named with its result."
 #: What the command tool's description says of the run's data, naming no tool the run may not
 #: be offered yet (``query_result`` is, once a result is kept: its note says how to use it).
 STARTS: Final = "A result this run saved is a file here, at the path its note names."
@@ -263,7 +263,7 @@ DELIVERS_HERE: Final = (
 #: ``call_timeout`` (``SandboxSource.code_said``).
 CODE: Final = (
     "Run a shell command (sh -c; python3 too; stopped after {timeout:g} s): its exit code and "
-    f"output. {DELIVERED}"
+    "output."
 )
 #: What the harness's own ``sandbox_exec`` answers in a run whose agent it did not give it
 #: (:func:`gives_exec`): one bound by hand (``h.harness_tools()``) to an agent whose framework
@@ -566,11 +566,6 @@ class SandboxSource:
         told = {"hint": why, OUTPUTS: kept}
         return result.model_dump() | {k: v for k, v in told.items() if v is not None}
 
-    #: which of the files a command writes the user is given (:data:`DELIVERED`): what a
-    #: framework's own shell the harness turns on is told, where it has no description of
-    #: its own to say it in
-    says = DELIVERED
-
     async def command(self, command: str) -> dict[str, Any]:
         """One command of the current run, as ``sandbox_exec`` answers it (its exit code,
         output, hint and what the user gets of what it wrote): what a framework's own shell
@@ -872,7 +867,7 @@ def code_for(agent: Agent) -> tuple[SandboxSource | None, list[SandboxTools]]:
     if source is None:
         return None, []
     if agent.codes == "none":
-        turned_on = agent.adapter.give_shell(agent.target, default_files, DELIVERED)
+        turned_on = agent.adapter.give_shell(agent.target, default_files)
         if turned_on is False:
             return None, []
         if turned_on:
@@ -892,6 +887,21 @@ def offered(runtime: Runtime, specs: list[ToolSpec]) -> list[ToolSpec]:
     if runtime.agent.codes != "default" or code_of(runtime) is not None:
         return specs
     return [s for s in specs if s.name != "execute"]
+
+
+def worked_in(runtime: Runtime) -> str | None:
+    """What a run whose commands run in a sandbox of the harness's is told after its
+    instructions (:data:`DELIVERED`: which files the user is given, and that the folder goes
+    with the run), whichever shell runs them there — the one the harness gives it by itself
+    (:func:`code_of`: ``sandbox_exec``, ``ReAct``'s ``execute``, a framework's own turned on),
+    a ``sandbox()`` among its tools, or the backend its framework's shell runs on
+    (``Adapter.boxed``: ``ReAct(backend=sandbox())``); ``None`` for any other run (Claude Code
+    and Kimi Code are told of their folder as they start: :data:`DELIVERS_HERE`; an OpenAI
+    ``SandboxAgent`` after its sandbox's own words)."""
+    agent = runtime.agent
+    if code_of(runtime) is None and _source(agent, runtime.added) is None:
+        return DELIVERED if agent.adapter.boxed(agent.target) else None
+    return DELIVERED
 
 
 def given_code(host_execution: str) -> list[Tool]:

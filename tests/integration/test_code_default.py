@@ -386,7 +386,8 @@ async def test_a_harness_tool_is_named_only_where_offered_and_the_rule_said_once
 ) -> None:
     """What a run is told names a harness sandbox tool only where it is offered (a framework's
     own shell or file tools are described in their own words), names ``query_result`` only
-    once it is offered, and says the one rule of the user's files (``sandbox.GIVEN``) once."""
+    once it is offered, and says the one rule of the user's files (``sandbox.GIVEN``) once:
+    after the run's instructions, in no tool's description."""
     from deepagents import create_deep_agent
 
     model = ScriptedChatModel(turns=["hi"])
@@ -406,15 +407,19 @@ async def test_a_harness_tool_is_named_only_where_offered_and_the_rule_said_once
     told = offered(model)
     for name in (EXEC, "sandbox_read", "sandbox_write", "query_result"):
         assert name in told or not any(name in d for d in told.values()), (name, kind)
-    assert sum(d.count(sandbox_module.GIVEN) for d in told.values()) == 1, told
+    assert not any(sandbox_module.GIVEN in d for d in told.values()), told
+    system = str(model.seen[0][0].content)
+    assert system.count(sandbox_module.GIVEN) == 1, system
 
 
 async def test_the_working_folder_lasts_one_turn_and_says_so(
     harness: Harness, folders: LocalFolders
 ) -> None:
     """A framework agent's working folder is its run's: deleted as the run ends, and the
-    conversation's next turn works in another. Every shell the harness gives or turns on says so
-    in the one rule (``sandbox.DELIVERED``), so nothing outside ``outputs/`` is counted on."""
+    conversation's next turn works in another. A run whose shell the harness gives or turns on
+    is told so in the one rule (``sandbox.DELIVERED``), once, after its instructions — never in
+    the shell's description, which a fitted window cuts to its first sentence — so nothing
+    outside ``outputs/`` is counted on."""
     pwd = ("execute", {"command": "pwd"})
     model = ScriptedChatModel(turns=[pwd, "one", pwd, "two"])
     agent = harness.wrap(ReAct("s", model), id="one-turn")
@@ -432,17 +437,19 @@ async def test_the_working_folder_lasts_one_turn_and_says_so(
     assert len(set(folders_seen)) == 2  # one folder a turn
     assert not list(folders.root.glob("trellis-*"))  # each gone with its turn
     assert sandbox_module.LASTS in sandbox_module.DELIVERED
-    assert offered(model)["execute"].count(sandbox_module.LASTS) == 1
+    system = str(model.seen[0][0].content)
+    assert system.count(sandbox_module.DELIVERED) == 1, system
+    assert sandbox_module.LASTS not in offered(model)["execute"]
 
 
 async def test_a_deep_agent_of_your_own_is_told_where_the_users_files_go(
     harness: Harness, folders: LocalFolders
 ) -> None:
-    """The library's ``execute`` keeps its own description, and says after it the one thing
-    only the harness knows: which files the user is given (``sandbox.DELIVERED``) — said
-    once, in the graph and in its helpers. Told nothing, a model wrote the chart it was asked
-    for in ``/tmp`` and answered that it could not hand it over (``bf1-mixed-05`` on Deep
-    Agents)."""
+    """The library's ``execute`` keeps its own description, and the run is told the one thing
+    only the harness knows — which files the user is given (``sandbox.DELIVERED``) — once,
+    after its instructions, never in a description of the graph's or its helpers'. Told
+    nothing, a model wrote the chart it was asked for in ``/tmp`` and answered that it could
+    not hand it over (``bf1-mixed-05`` on Deep Agents)."""
     from deepagents import create_deep_agent
     from deepagents.middleware.filesystem import EXECUTE_TOOL_DESCRIPTION
 
@@ -456,11 +463,12 @@ async def test_a_deep_agent_of_your_own_is_told_where_the_users_files_go(
     await agent.run("go", user="ada")
     said = offered(model)["execute"]
     assert said.startswith(EXECUTE_TOOL_DESCRIPTION[:60])  # the library's own words, kept
-    assert said.count(sandbox_module.DELIVERED) == 1 and said.endswith(sandbox_module.DELIVERED)
-    assert sandbox_module.DELIVERED in sandbox_module.CODE  # the words ReAct's shell says
+    system = str(model.seen[0][0].content)
+    assert system.count(sandbox_module.DELIVERED) == 1, system
     shells = [t for t in graph_tools(built) if getattr(t, "name", None) == "execute"]
     assert len(shells) > 1  # the helpers' too
-    assert all(t.description.count(sandbox_module.DELIVERED) == 1 for t in shells)
+    assert not any(sandbox_module.GIVEN in t.description for t in shells)
+    assert sandbox_module.GIVEN not in sandbox_module.CODE  # nor ReAct's shell's
 
 
 async def test_a_deep_agents_sub_agents_run_its_own_execute_too(
@@ -676,7 +684,8 @@ async def test_an_openai_agent_runs_the_sdks_own_shell(
 ) -> None:
     """An OpenAI agent with no shell of its own, on a model that takes the SDK's hosted tools,
     is given the SDK's own ``ShellTool`` — the library's tool, in the run's working folder —
-    in place of the harness's ``sandbox_exec``: governed and recorded as one it brings."""
+    in place of the harness's ``sandbox_exec``: governed and recorded as one it brings, its
+    run told where its files go once, after its instructions."""
     from tests.integration.test_openai_agents_features import shell_call, shell_said
     from trellis.harness.sandbox import DELIVERED
 
@@ -688,8 +697,8 @@ async def test_an_openai_agent_runs_the_sdks_own_shell(
     assert "shell" in model.tools[0] and EXEC not in model.tools[0]
     assert boxes.commands[-2:] == ["echo openai", "echo again"] and len(boxes.made()) == 1
     said = shell_said(model)
-    assert len(said) == 2 and said[0].count(DELIVERED) == 1  # where its files go: said once
-    assert DELIVERED not in said[1]
+    assert len(said) == 2 and not any(DELIVERED in s for s in said)
+    assert str(model.system[0]).count(DELIVERED) == 1  # where its files go: said once
 
 
 async def test_an_agent_handed_off_to_runs_the_same_shell(

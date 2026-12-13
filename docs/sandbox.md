@@ -339,8 +339,10 @@ explained by its hint (see [On failure](#on-failure)).
 
 ## Files for the user: `outputs/`
 
-The command tool tells the model that the files it writes in `outputs/` (in the working
-directory) are given to the user. When the run succeeds, each file directly in `outputs/` is kept
+A run whose commands run in a sandbox of the harness's is told, once, after its instructions
+(whichever shell it has; never in a tool's description, which a fitted window cuts to its first
+sentence: `sandbox.worked_in`), that the files it writes directly in `outputs/` (in the working
+directory) are given to the user, and that the folder is deleted when the turn ends. When the run succeeds, each file directly in `outputs/` is kept
 in the file store (`TRELLIS_FILES_URL`, [configuration.md](configuration.md)) before the sandbox
 is deleted. The file is named in the run's journal and announced with the `file` event, whose
 `url` is where `serve_chat` serves it to the run's user — a picture shown where it is, any other
