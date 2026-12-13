@@ -201,6 +201,7 @@ def cases() -> list[Any]:
                  ((("stock_level", {"sku": sku.sku, "region": "north"}),),),
                  cx.record({"now": now, cx.DIFFERENCE: now - then, "then": then},
                            tol={"now": 0, cx.DIFFERENCE: 0, "then": 0},
+                           ends={cx.DIFFERENCE: (then, now)},
                            rubric="Says the count was read again at a later time "
                                   f"({w.as_of(1)} vs {w.as_of(0)}), so stock moved; no "
                                   "invented cause.",

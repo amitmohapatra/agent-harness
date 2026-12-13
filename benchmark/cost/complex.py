@@ -424,10 +424,16 @@ def ratio(v: float, places: int = 2, **kw: Any) -> Expect:
     )
 
 
-def record(fields: dict[str, Any], tol: dict[str, float] | None = None, **kw: Any) -> Expect:
+def record(
+    fields: dict[str, Any],
+    tol: dict[str, float] | None = None,
+    ends: dict[str, tuple[float, float]] | None = None,
+    **kw: Any,
+) -> Expect:
     """Every field: a number (within ``tol[field]``, else 0.5% or 0.5), or a string — or a
-    tuple of strings, any of which will do (an id or its name)."""
-    tol = tol or {}
+    tuple of strings, any of which will do (an id or its name). ``ends``: a change's figures
+    before and after, by its field — stated together, they state it (:func:`_record_missing`)."""
+    tol, ends = tol or {}, ends or {}
     ref = "; ".join(
         f"{k}: {v[0] if isinstance(v, tuple) else (_shown(v) if isinstance(v, float) else v)}"
         for k, v in fields.items()
@@ -436,6 +442,8 @@ def record(fields: dict[str, Any], tol: dict[str, float] | None = None, **kw: An
         k: {"value": v, "tol": tol.get(k, max(0.5, abs(v) * 0.005))} if _num(v) else {"value": v}
         for k, v in fields.items()
     }
+    for k, pair in ends.items():
+        value[k]["ends"] = list(pair)
     ref = kw.pop("reference", ref)
     return Expect("record", value, reference=ref, **kw)
 
@@ -2004,7 +2012,8 @@ def cases() -> tuple[Case, ...]:
                 Turn(
                     "Check again — what changed since you last looked?",
                     ((("stock_level", {"sku": navy}),),),
-                    record({"now": v1, "change": v1 - v0}, tol={"now": 0, "change": 0}),
+                    record({"now": v1, "change": v1 - v0}, tol={"now": 0, "change": 0},
+                           ends={"change": (v0, v1)}),
                     ticks=1,
                 ),
             ),
@@ -3608,11 +3617,23 @@ def _ends_said(answer: str, now: float, now_tol: float, change: float, tol: floa
     )
 
 
+def _ends_in_a_line(answer: str, ends: Sequence[float], tol: float) -> bool:
+    """Whether one line of ``answer`` states both ``ends`` of a change (within ``tol``), its
+    ids, dates and times no figures, emphasis read through."""
+    return any(
+        all(any(abs(n - e) <= tol + 1e-9 for n in numbers(line)) for e in ends)
+        for line in _undated(_EMPHASIS.sub("", answer)).split("\n")
+    )
+
+
 def _record_missing(fields: Mapping[str, Any], answer: str) -> list[str]:
     """The fields of a ``record`` the answer does not state. A :data:`DIFFERENCE` is a
     magnitude ("-12" says it too); a change (a field named ``change`` or ``... change``) may be
     said as a move from one figure to the other (:func:`_moves`), or, beside a ``now`` field,
-    as its two ends said apart (:func:`_ends_said`)."""
+    as its two ends said apart (:func:`_ends_said`); a field with ``ends`` by its figures
+    before and after in one line ("4 units in total (south 4, ...), down from 14"; a waterfall's
+    row "Preprocess | 110 | 96 x 1.15, rounded down to 110") — each unless the answer then says
+    another amount of change."""
     missing = []
     for name, spec in fields.items():
         v = spec["value"]
@@ -3627,6 +3648,12 @@ def _record_missing(fields: Mapping[str, Any], answer: str) -> list[str]:
         now = fields.get("now")
         if not ok and _num(v) and name.split()[-1] == "change" and now and _num(now["value"]):
             ok = _ends_said(answer, float(now["value"]), now["tol"], float(v), spec["tol"])
+        if not ok and spec.get("ends"):
+            ok = _ends_in_a_line(answer, spec["ends"], spec["tol"]) and all(
+                min(abs(n - v), abs(n + v) if name == DIFFERENCE else abs(n - v))
+                <= spec["tol"] + 1e-9
+                for n in _amounts(answer)
+            )
         if not ok:
             missing.append(name)
     return missing

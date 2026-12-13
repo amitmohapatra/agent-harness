@@ -4884,3 +4884,45 @@ def test_a_figure_named_as_context_in_other_words_is_not_the_answer() -> None:
     assert right(said)
     assert not right(said.replace("June", "July"))
     assert not right("On 2026-06-01 there were 14 units.")
+
+
+def test_a_change_said_by_its_two_ends_in_one_line_is_said() -> None:
+    """r3, real replies that gave a change by where it was and where it is: "now shows **4
+    units** in total (south 4, north 0, east 0, west 0), down from 14" (explain-06 t1); "now
+    reads **8 units**, down from **11**" (hist-why-01 t1); a waterfall's rows "Preprocess | 110
+    | ... (96 × 1.15 = 110.4, rounded down to 110)" and "The 135 was cut to 120" (advpipe-01
+    t0). Ends that are wrong, or another amount of change said, still fail."""
+    explain = (
+        "The count has changed, but the figure is still not current. The re-check now shows "
+        "**4 units** in total (south 4, north 0, east 0, west 0), down from 14. The earlier "
+        "reading was north 2, south 7, east 2, west 3."
+    )
+    assert _right("explain-06", 1, explain)
+    assert not _right("explain-06", 1, explain.replace("down from 14", "down from 15"))
+    assert not _right("explain-06", 1, explain + " That is a drop of 12 units.")
+    why = (
+        "The north stock of the Merino Crew Sweater Black (SKU-00002) now reads **8 units**, "
+        "down from **11** in the earlier chat. I can't tell you why it changed."
+    )
+    assert _right("hist-why-01", 1, why)
+    assert not _right("hist-why-01", 1, why.replace("**8 units**", "**7 units**"))
+    assert not _right("hist-why-01", 1, why + " That is a drop of 4.")
+    waterfall = (
+        "Store 42 got 120 units because the postprocess stage capped it.\n\n"
+        "| Stage | Units | Rule | What happened |\n|---|---|---|---|\n"
+        "| Forecast | 96 | R1 | 4-week demand |\n"
+        "| Preprocess | 110 | R2 | +15% safety stock (96 × 1.15 = 110.4, rounded down to 110) |\n"
+        "| Optimiser | 135 | R3 | Shifted toward regions with higher sell-through (110 → 135) |\n"
+        "| Postprocess | 120 | R4 | Capped at the store's shelf space (135 → 120) |\n"
+        "| Final | 120 | R5 | Rounded to whole cases, no change |"
+    )
+    listed = (
+        "1. **Forecast (R1): 96 units.**\n"
+        "2. **Preprocess (R2): 110 units.** A 15% safety stock (96 × 1.15 = 110.4, so 110).\n"
+        "3. **Optimiser (R3): 135 units.** It gained 25 units.\n"
+        "4. **Postprocess (R4): 120 units.** The 135 was cut to 120.\n"
+        "5. **Final (R5): 120 units.**"
+    )
+    assert _right("advpipe-01", 0, waterfall) and _right("advpipe-01", 0, listed)
+    assert not _right("advpipe-01", 0, waterfall.replace("(96 × 1.15 = 110.4, ", "("))
+    assert not _right("advpipe-01", 0, listed.replace("The 135 was cut to 120.", "It was cut."))

@@ -2087,6 +2087,10 @@ def pipeline_cases() -> list[Any]:
                             "final": 0,
                             **{f"{st} change": 0 for st in STAGES[1:4]},
                         },
+                        ends={
+                            f"{st} change": (rows[st]["units_in"], rows[st]["units_out"])
+                            for st in STAGES[1:4]
+                        },
                         rubric="a waterfall whose deltas are the stage records' and add up to 120; each stage's "
                         "logged_at and rule text (R1-R5) cited",
                         reference=f"Forecast {rows['forecast']['units_out']} (R1, logged {times['forecast']}); "
