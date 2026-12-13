@@ -1410,7 +1410,7 @@ class Agent:
             named = {t.name for t in tools}
             built_in = [*schedule_tools(runtime), *runs_tools()]
             tools.extend(t for t in built_in if t.name not in named)
-            if runtime.attended and ASK_USER not in named and not runtime.asks_natively:
+            if ASK_USER not in named and runtime.asks_with_ask_user:
                 tools.append(ask.for_run(runtime))
         tools = [t for t in tools if t.feature is None or runtime.uses(t.feature)]
         if runtime.frontend is not None and runtime.frontend.tools:
@@ -1578,7 +1578,7 @@ class Agent:
         if ASK_USER in runtime.toolbox:
             return True
         bound = self.adapter.fixed_tools and self.adapter.binds(self.target, {ASK_USER})
-        return bound and runtime.may_ask
+        return bound and runtime.asks_with_ask_user
 
     async def recalled(self, runtime: Runtime) -> None:
         """With memory off (or unreachable where it replays the conversation), the

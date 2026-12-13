@@ -2224,7 +2224,7 @@ def _offers(runtime: Runtime, tool: BaseTool | dict[str, Any]) -> bool:
     feature = (getattr(tool, "metadata", None) or {}).get(converted.FEATURE)
     if feature is not None and not runtime.uses(feature):
         return False
-    if feature == "ask" and not runtime.may_ask:  # as ``Agent.tools_for`` offers it
+    if feature == "ask" and not runtime.asks_with_ask_user:  # as ``Agent.tools_for`` offers it
         return False
     if feature == "code" and not gives_exec(runtime):  # bound by hand beside a shell of its own
         return False

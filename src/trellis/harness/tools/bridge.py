@@ -967,7 +967,7 @@ def _off(runtime: Runtime, tool: Tool) -> str | None:
         return f"{tool.name} is off in this run (without {tool.feature})"
     if tool.feature == "runs" and runtime.fired is not None:
         return FIRED.format(tool=tool.name)
-    if tool.feature == "ask" and not runtime.may_ask:
+    if tool.feature == "ask" and not runtime.asks_with_ask_user:
         return UNASKED.format(tool=tool.name)
     return None
 

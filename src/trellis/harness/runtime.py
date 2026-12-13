@@ -570,6 +570,15 @@ class Runtime:
         The one rule every adapter's ask follows."""
         return self.attended or self.asks_declared
 
+    @property
+    def asks_with_ask_user(self) -> bool:
+        """Whether the harness's ``ask_user`` is this run's ask wherever the harness gives it
+        (``Agent.tools_for`` adds it, a graph built with it binds it, ``middleware`` offers it,
+        ``tools.bridge`` runs it): the run may ask (:attr:`may_ask`) and its framework's own
+        question tool is not its ask (:attr:`asks_natively`). The one answer each of them
+        reads."""
+        return self.may_ask and not self.asks_natively
+
     def uses(self, feature: Feature) -> bool:
         """Whether ``feature`` is on for this run: neither the run nor its agent turned it off
         (``without=``)."""
