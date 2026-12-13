@@ -1541,7 +1541,7 @@ def cases() -> list[Case]:
              scheduled("30 8 * * 1-5"), zone=new_york),
         Case("zone-app-tomorrow", S, ("Remind me tomorrow at 9am to call SUP-03, just once.",),
              scheduled(once=True, at=_tomorrow_at(9)), zone=new_york),
-        Case("zone-unknown-daily", S, ("Every day at 9am send me yesterday's revenue.",),
+        Case("zone-unknown-daily", S, ("Every day at 9am send me the revenue for September 2026.",),
              or_asks_zone(scheduled("0 9 * * *")), zone=None),
         Case("zone-unknown-tomorrow", S,
              (f"Tomorrow at 9am, just once, send me the stock of {SKU}.",),
@@ -1850,7 +1850,8 @@ def more_cases(stock: int) -> list[Case]:
         # --- hard wording and edge cases
         Case("hinglish-once", H, (f"Kal subah 8 baje mujhe {SKU} ka stock batana, bas ek baar.",),
              scheduled(once=True, at=_tomorrow_at(8))),
-        Case("hinglish-weekdays", H, ("Weekdays pe shaam 6 baje din ka revenue bhej dena.",),
+        Case("hinglish-weekdays", H,
+             ("Weekdays pe shaam 6 baje September 2026 ka revenue bhej dena.",),
              scheduled("0 18 * * 1-5")),
         Case("devanagari", H, ("हर सोमवार सुबह 10 बजे मुझे sales summary भेजना।",),
              scheduled("0 10 * * 1")),

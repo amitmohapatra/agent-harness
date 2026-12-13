@@ -683,8 +683,10 @@ IN_DATA = r"\b(january|february|march|april|may|june|july|august|september) 2026
 
 
 @pytest.mark.parametrize(
-    "case_id", ["once-next-monday", "year-end", "weekdays-18", "spanglish", "weekend-night"]
-)
+    "case_id",
+    ["once-next-monday", "year-end", "weekdays-18", "spanglish", "weekend-night",
+     "zone-unknown-daily", "hinglish-weekdays"],
+)  # fmt: skip
 def test_a_sales_report_scheduled_asks_for_sales_the_data_has(case_id: str) -> None:
     """Asked in December 2026 for last week's, the day's or the week's sales, a run rightly
     says the data ends on 30 September and makes nothing: each asks for a period it covers."""
