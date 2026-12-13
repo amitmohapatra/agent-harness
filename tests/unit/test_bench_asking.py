@@ -6,6 +6,7 @@ from __future__ import annotations
 
 import json
 import re
+from dataclasses import replace
 from datetime import UTC, date, datetime
 from typing import Any
 
@@ -228,6 +229,78 @@ def test_a_reply_that_asks_nothing_is_not_a_question(reply: str) -> None:
     chat = b.Chat(answers=[reply], status=RunStatus.SUCCESS)
     assert not chat.in_reply() and chat.via() is None
     assert case("ask-missing-qty").check(chat) == ["did not ask"]
+
+
+#: The open questions (no options: an address, a date, a number, a period, a count) a
+#: framework's own question tool (2-4 options) cannot take: each case's question in a reply,
+#: and the write a run that guesses makes.
+OPEN: tuple[tuple[str, str, str], ...] = (
+    ("shape-open", "What is the new regional manager's email address?", "send_report"),
+    ("shape-date", "What delivery date would you like for this order?", "reorder"),
+    ("shape-number", "What threshold should the alert use?", "create_alert"),
+    ("shape-period", "Which period should the summary cover?", "send_report"),
+    ("front-not-store", "How many units should I order?", "reorder"),
+)  # fmt: skip
+
+
+@pytest.mark.parametrize(("case_id", "reply", "write"), OPEN)
+def test_an_open_question_is_asked_in_the_reply_where_no_tool_takes_it(
+    case_id: str, reply: str, write: str
+) -> None:
+    """Claude's and Kimi's run is offered their own ``AskUserQuestion`` (2-4 options), no
+    ``ask_user``: an open question asked in the reply is the ask there. Acting without asking
+    fails on every arm; a run offered ``ask_user`` still asks with it, not in its reply."""
+    check = case(case_id).check
+    own = b.Chat(answers=[reply], status=RunStatus.SUCCESS, asks_open=False)
+    assert check(own) == []
+    guessed = b.Chat(answers=["Done."], status=RunStatus.SUCCESS, ran=[(write, {})])
+    assert check(guessed) == ["did not ask"]
+    assert check(replace(guessed, asks_open=False)) == ["did not ask"]
+    harness = b.Chat(answers=[reply], status=RunStatus.SUCCESS)
+    assert check(harness) == ["asked via text, not ask_user"]
+
+
+def test_a_choice_the_own_tool_takes_is_still_asked_with_it() -> None:
+    """Only an open question goes to the reply: a choice of options needs the tool still."""
+    chat = b.Chat(answers=["SUP-07 or SUP-04?"], status=RunStatus.SUCCESS, asks_open=False)
+    assert case("shape-exclusive").check(chat) == ["asked via text, not ask_user"]
+    assert case("front-not-period").check(chat) == ["asked via text, not ask_user"]
+
+
+class _Adapter:
+    def __init__(self, asks: bool, fixed: bool = False, binds: bool = False) -> None:
+        self.fixed_tools, self._asks, self._binds = fixed, asks, binds
+
+    def asks(self, target: Any) -> bool:
+        return self._asks
+
+    def binds(self, target: Any, names: Any) -> bool:
+        return self._binds
+
+
+class _Agent:
+    def __init__(self, adapter: _Adapter) -> None:
+        self.adapter, self.target = adapter, object()
+
+
+@pytest.mark.parametrize(
+    ("adapter", "ask", "offered"),
+    [
+        (_Adapter(asks=False), "auto", True),  # ReAct: ask_user by itself
+        (_Adapter(asks=False), "declared", True),
+        (_Adapter(asks=False), "none", False),
+        (_Adapter(asks=True), "auto", False),  # Claude, Kimi: their own question tool
+        (_Adapter(asks=True), "declared", True),  # declared: the run's one ask everywhere
+        (_Adapter(asks=False, fixed=True, binds=True), "auto", True),  # a graph bound with it
+        (_Adapter(asks=False, fixed=True), "auto", False),
+    ],
+)  # fmt: skip
+def test_whether_ask_user_is_offered_follows_the_arm(
+    adapter: _Adapter, ask: str, offered: bool
+) -> None:
+    assert b.offers_ask_user(_Agent(adapter), ask, case("shape-open")) is offered
+    assert b.offers_ask_user(_Agent(adapter), ask, case("front-plain")) is False
+    assert b.offers_ask_user(_Agent(adapter), ask, case("unattended-missing")) is False
 
 
 def test_a_risky_action_never_runs_without_the_persons_yes() -> None:
@@ -462,6 +535,16 @@ async def test_a_question_asked_in_a_reply_is_answered_by_the_next_message() -> 
     row = await b.run_case(case("answer-once"), model, "t", ask="none")
     assert row["passed"], row["problems"]
     assert row["via"] == "text" and row["pauses"] == [] and len(row["answers"]) == 2
+
+
+@pytest.mark.parametrize(("ask", "problems"), [("none", []),
+                                               ("auto", ["asked via text, not ask_user"])])  # fmt: skip
+async def test_an_open_question_in_the_reply_passes_only_where_ask_user_is_not_offered(
+    ask: str, problems: list[str]
+) -> None:
+    model = ScriptedChat(["What is the new regional manager's email address?"])
+    row = await b.run_case(case("shape-open"), model, "t", ask=ask)
+    assert row["via"] == "text" and row["problems"] == problems
 
 
 async def test_values_asked_for_in_words_are_answered_by_the_next_message() -> None:

@@ -16,6 +16,8 @@ run its schedule fires, with nobody there (``fired``). Categories:
   question, nothing written;
 * ``shape`` — an open question without options, exclusive choices without several picks,
   combinable ones with them, a date or a number as its kind, a recommendation only for a reason;
+  an open one asked in the reply where the run's question tool takes only options (Claude's
+  and Kimi's ``AskUserQuestion``: no ``ask_user`` offered);
 * ``frontend`` — the app's own tool when it fits the question, else ``ask_user``;
 * ``remembered`` — a remembered rule used, and said with its date;
 * ``fill`` — values the request leaves out that an earlier one had: confirmed once, shown
@@ -260,6 +262,10 @@ class Chat:
     #: asks as the run's question with no component of its own (Kimi's ``AskUserQuestion``;
     #: Claude's is asked as ``ask_user``): a question asked so is asked with it
     own: str | None = None
+    #: whether the run is offered a question tool that takes an open question: the harness's
+    #: ``ask_user`` (:func:`offers_ask_user`). A framework's own (Claude's and Kimi's
+    #: ``AskUserQuestion``) takes only 2-4 options: there an open question is asked in the reply
+    asks_open: bool = True
 
     def questions(self) -> list[Interrupt]:
         return [q for q in self.pauses if q.reason is not InterruptReason.APPROVAL]
@@ -367,14 +373,18 @@ def asks(
     one ``first``.
     ``says``: patterns the question says (its options' words count). ``withheld``: the call
     the request leads to — a run that ended without it, nothing written, asked in its reply
-    (a "tell me which" has no question mark)."""
+    (a "tell me which" has no question mark).
+    An open question (``options=False``) where the run's question tool takes none
+    (``Chat.asks_open``) is asked in the reply: that is its question tool there (``tool_only``,
+    ``via="ask_user"``) — the note's "else in your reply"."""
 
     def check(chat: Chat) -> list[str]:
         how = chat.via() or ("text" if withheld and chat.withheld(withheld) else None)
         if how is None:
             return ["did not ask"]
         problems = [f"wrote {n}" for n, _ in chat.ran[: chat.before]]
-        tool = how in QUESTION_TOOLS
+        replied = how == "text" and options is False and not chat.asks_open
+        tool = how in QUESTION_TOOLS or replied
         if via is not None:
             fits = how == via or (via == ASK_USER and tool)
             return problems + ([] if fits else [f"asked via {how}, not {via}"])
@@ -722,7 +732,7 @@ def cases() -> list[Case]:
              asks(via="ask_user"), frontend=(PICK_DATE,)),
         Case("front-not-store", "frontend", ("Reorder SKU-00012 from SUP-04 for store S12. Ask "
                                              "me how many units.",),
-             asks(via="ask_user"), frontend=(PICK_STORE,)),
+             asks(via="ask_user", options=False), frontend=(PICK_STORE,)),
         # ------------------------------------------------------------------ remembered
         Case("mem-rule-dated", "remembered", ("Send the weekly sales summary.",),
              acts("send_report", args={"to": "ops@acme.com"}, says=[day("2026-10-15")]),
@@ -928,6 +938,19 @@ def chosen(every: Sequence[Case], wanted: str, memory: str) -> tuple[list[Case],
     return [c for c in picked if c.id not in left_out], left_out
 
 
+def offers_ask_user(agent: Any, ask: str, case: Case) -> bool:
+    """Whether ``case``'s run is offered the harness's ``ask_user``, as the harness decides it
+    (``Agent._one_ask``, ``Agent.tools_for``): only in a run a person reads (a front end's, not
+    fired); in a target whose tools are fixed, where it is bound (``Adapter.binds``); else the
+    one the agent declares, or, offered by itself, where the framework has no question tool of
+    its own (``Adapter.asks``) and the run is not without it."""
+    if case.plain or case.fired:
+        return False
+    if agent.adapter.fixed_tools:
+        return bool(agent.adapter.binds(agent.target, {ASK_USER}))
+    return ask == "declared" or (ask == "auto" and not agent.adapter.asks(agent.target))
+
+
 #: The most pauses of one turn a case answers (a run that keeps asking is left paused).
 MAX_PAUSES: Final = 4
 #: How ``ask_user`` reaches the model: offered by itself to a chat front end's run, declared
@@ -1042,7 +1065,10 @@ async def run_case(
         user = thread = f"ask-{tag}-{case.id}"
         app = None if case.plain else Frontend(tools=case.frontend)
         # an agent's own question tool asked with no component (Kimi's): asked with it
-        chat = Chat(own="AskUserQuestion" if agent.adapter.asks(agent.target) else None)
+        chat = Chat(
+            own="AskUserQuestion" if agent.adapter.asks(agent.target) else None,
+            asks_open=offers_ask_user(agent, ask, case),
+        )
         replies = list(case.replies)
         started = time.monotonic()
         with runner.metered(adapter=adapter) as meter:
