@@ -58,8 +58,8 @@ def test_the_sentence_is_the_harness_own_words_about_its_tool() -> None:
     """One declarative sentence about when the tool is for a deferred answer: no list of a
     user's phrases to match."""
     assert LATER == (
-        "When the user asks to be told once something under way is done, or to be reminded, "
-        "schedule a check that reports back. If the time to check is unclear, ask the user when."
+        "An ask to be told when something still under way is done, or to be reminded: "
+        "schedule a check that reports back, or ask the user when if the time is unclear."
     )
 
 

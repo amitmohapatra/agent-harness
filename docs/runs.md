@@ -610,19 +610,21 @@ with its tools bound takes them when it is built, with the harness's other tools
   tool's description only once it searches for it): after the instructions before the day
   line, and in the turn's note to Claude Code and Kimi Code (`schedules.told`, one text,
   `schedules.FACTS`): a schedule runs on the service, with the user's device off or the chat
-  closed, and its reply is posted in the chat it was set in (in no chat for a run that is
-  none's: `NO_CHAT`); each user sees only their own; it keeps its zone and runs on every day
-  its schedule names, holidays included; what a condition does; how a one-time schedule ends;
-  that a step nobody approved is skipped and said, or waits where the user chose that; what
-  `list_schedules` shows; times in words, never a cron. Then the user's limits in force
-  (`LIMITS`: the least time between runs — theirs, the deployment's or the run store's floor,
-  the largest —, how many schedules, each run's time and tool calls, failures before a pause,
-  days before it asks to be kept), read as each attempt starts (`schedules.held`): limits
-  that cannot be read are not said, with a warning, and the tools still keep to them. The
-  tools' descriptions say what each does, when to use it and what it returns;
-  `list_schedules` says to read the user's schedules before making, changing or cancelling
-  one and when asked what is set (the request carries no count of them: that would be a store
-  read every turn).
+  closed, and its reply is posted in the chat it was set in (in none for one set outside a
+  chat); each user sees only their own; a step nobody approved is skipped and said, or waits
+  where the user chose that; times in words, never a cron — only what no tool says (how a run
+  or a condition behaves is said by the tool that owns it). Then the user's limits in force
+  (`LIMITS`: how many schedules, each run's time and tool calls, failures before a pause,
+  days before it asks to be kept, and the least time between runs — theirs or the
+  deployment's, and the run store's floor, the largest — only where that floor is known
+  without asking the store: none to read, or read by a schedule tool within `FLOOR_KEPT`),
+  as each attempt starts (`schedules.held`), with no call to the run store. Limits the
+  deployment's hook cannot give are not said, with a warning, and the tools still keep to
+  them. The text is the same for every run, so a prompt cache keeps it, and it is counted
+  where the window is fitted (`FitWindow`, `Agent.conversation_budget`). `list_schedules`'
+  first sentence says when to read the user's schedules; the rule to read them before one is
+  made is said once, by `schedule_task` (the request carries no count of them: that would be
+  a store read every turn).
 - **When it schedules.** On a request for something later or on a repeat, not on a question
   that only mentions a time or a habit ("do we restock every Monday?"); it asks nothing the run
   can work out itself (which figures a summary has; no time said is 9:00, said in the reply).

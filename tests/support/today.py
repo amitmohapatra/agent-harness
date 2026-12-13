@@ -10,21 +10,19 @@ from trellis.harness.middleware import KEPT_SAID
 from trellis.harness.settings import Settings
 
 
-def dated(instructions: str = "", *, hour: bool = True, chat: bool = False) -> str:
+def dated(instructions: str = "", *, hour: bool = True) -> str:
     """``instructions`` as the model is sent them: the day it is after them
     (``snapshots.today``), in UTC — a test's run has no app that says its user's zone — and the
     hour, where the run is offered ``schedule_task`` (``hour``: a graph built by hand that binds
     none of the harness's tools is told the day alone), with what it is told of schedules
-    before it (``schedules.told``: the default limits; ``chat``, a run of a thread's)."""
+    before it (``schedules.told``: the default limits)."""
     day = snapshots.said(snapshots.now(), None, hour=hour)
-    return "\n\n".join(
-        part for part in (instructions, told(chat=chat) if hour else "", day) if part
-    )
+    return "\n\n".join(part for part in (instructions, told() if hour else "", day) if part)
 
 
-def told(*, chat: bool = False) -> str:
+def told() -> str:
     """What a run offered the schedule tools is told of them, at the default limits
-    (``schedules.told``); ``chat``: a run of a thread's."""
+    (``schedules.told``)."""
     settings = Settings()
     held = schedules.ScheduleLimits(
         **{
@@ -34,8 +32,6 @@ def told(*, chat: bool = False) -> str:
     )
     run = SimpleNamespace(
         toolbox=dict.fromkeys(schedules.SCHEDULE_TOOLS),
-        conversation="thread" if chat else "run",
-        run_id="run",
         schedule_limits=held,
     )
     said = schedules.told(run)  # type: ignore[arg-type]
@@ -47,3 +43,10 @@ def kept_dated(instructions: str = "") -> str:
     """``instructions`` as a run whose results the harness keeps sends them, its tools offered:
     what it is told of a large result (``middleware.KEPT_SAID``), then the day."""
     return dated("\n\n".join(part for part in (instructions, KEPT_SAID) if part))
+
+
+def noted() -> str:
+    """What the turn's note to Claude Code or Kimi Code says after its context, the run offered
+    the schedule tools (``bridges.note``): what it is told of schedules, then the day and the
+    hour, as the one to use (``schedules.USE_THIS``: those CLIs say the machine's date too)."""
+    return f"{dated()} {schedules.USE_THIS}"

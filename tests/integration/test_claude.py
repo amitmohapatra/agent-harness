@@ -23,7 +23,7 @@ from claude_agent_sdk import (
 from tests.support.arm import arm, with_governance
 from tests.support.catalog import FakeCatalog
 from tests.support.memory import MEMORY_TOOLS, FakeMemoryService, pushed
-from tests.support.today import dated
+from tests.support.today import noted
 from trellis import Deny, Harness, Hooks, Rewrite, Settings, current, tool
 from trellis.contracts import (
     Option,
@@ -760,7 +760,7 @@ async def test_an_unattended_claude_run_is_told_nothing_of_asking(
     its folder's ``outputs/`` and, offered ``schedule_task``, the day and the hour."""
     script = [{"text": "told: {context}"}]
     result = await harness.wrap(options(tmp_path, script), id="quiet").run("hi", user="u1")
-    assert result.answer == f"told: {DELIVERS_HERE}\n\n{dated()}"
+    assert result.answer == f"told: {DELIVERS_HERE}\n\n{noted()}"
 
 
 async def test_claudes_permission_prompt_is_the_clis_own_title_and_description(
@@ -969,7 +969,7 @@ async def test_what_claude_saves_in_its_outputs_folder_is_kept_for_its_user(
     # no system prompt of its own stays none (the SDK's default): told with the context (its
     # outputs/ and the hour; a run nobody is known to read gets no note on when to ask)
     started = started_with(tmp_path)
-    told = f"{boxes.DELIVERS_HERE}\n\n{dated()}"
+    told = f"{boxes.DELIVERS_HERE}\n\n{noted()}"
     assert started["system_prompt"] == "" and started["context"] == told
     await harness.aclose()
 
@@ -1376,7 +1376,7 @@ async def test_the_context_goes_with_the_prompt_as_a_hook_adds_it(
     assert started["system_prompt"] == f"You help.\n\n{DELIVERS_HERE}"  # the team's first
     # Claude's built-in tools are the agent's tools too, sorted: the context carries their hints
     rendered = pushed(memory_service.context_text + "\n\n## Tools\n- Agent (confidence 0.90)")
-    assert started["context"] == f"{rendered}\n\n{dated()}"  # memory's, then the hour
+    assert started["context"] == f"{rendered}\n\n{noted()}"  # memory's, then the hour
     [asked] = memory_service.named("context")
     available = asked.body["tools"]["available"]
     assert available == sorted(available) and {"Read", "Bash", "Skill"} <= set(available)
@@ -1392,7 +1392,7 @@ async def test_without_memory_the_context_is_when_to_ask_alone(
     script = [{"text": "told: {context}"}]
     target = options(tmp_path, script, system_prompt="You help.")  # told of outputs/ there
     result = await harness.wrap(target, id="helper").run("reach me how?", user="u1")
-    told = f"{ASKING}\n\n{dated()}"
+    told = f"{ASKING}\n\n{noted()}"
     assert result.answer == f"told: {told}" and started_with(tmp_path)["context"] == told
 
 

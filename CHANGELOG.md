@@ -13,28 +13,29 @@ Claude Code, which reads a tool's description only once it searches for it, neve
 line that said the reply comes back to the chat. A run offered any schedule tool is now told,
 once, in one text (`schedules.told`): after its instructions, before the day line, and in the
 turn's note to Claude Code and Kimi Code — a schedule runs on the service, with the user's
-device off or the chat closed, and its reply is posted in the chat it was set in (in no chat,
-said so, for a run that is none's) ([docs/runs.md](docs/runs.md#schedules)).
+device off or the chat closed, and its reply is posted in the chat it was set in (in none for
+one set outside a chat) ([docs/runs.md](docs/runs.md#schedules)). The text is the same for every
+run (a prompt cache keeps it) and is counted where the window is fitted (`FitWindow`,
+`Agent.conversation_budget`); an agent tool's child run is told the day alone.
 
-### Fixed: the facts every schedule question needs are in one text every adapter carries
+### Fixed: the facts no tool says are in one text every adapter carries
 
-What a condition does, how a one-time schedule ends, who sees a schedule, its zone, holidays,
-what an unattended run does with a step nobody approved, what `list_schedules` shows, times in
-words — some only in `schedule_task`'s description, some nowhere — are said in that same text,
-with the user's limits in force: the least time between runs (theirs, the deployment's or the
-run store's floor, the largest: the description said the deployment's alone), how many
-schedules, each run's time and tool calls, failures before a pause, days before it asks to be
-kept, read as each attempt starts. The four descriptions are rewritten as short facts: what
-each tool does, when to use it, what it returns; `update_schedule` takes `schedule_task`'s
-`when` text and says its zone and once do not change; `cancel_schedule` says only `all` asks.
+Who sees a schedule, what an unattended run does with a step nobody approved and times in words
+are said in that same text, with the user's limits in force: how many schedules, each run's time
+and tool calls, failures before a pause, days before it asks to be kept, and the least time
+between runs (theirs or the deployment's, and the run store's floor, the largest) where that
+floor is known without asking the store — no run-service call as a run starts. How a run or a
+condition behaves stays with the tool that owns it (`report`, `once`, `list_schedules`). Each
+schedule tool's first sentence says what it is for whole, within the 120 characters a fitted
+window keeps; `update_schedule` says its zone and once do not change.
 
 ### Fixed: the tools say to read the user's schedules before one is made, changed or cancelled
 
 The request never says the user has schedules, and `list_schedules` said to read them only when
 the user refers to one: asked "tell me every time it is under 5", a model made nothing or asked
-which stock, unaware a schedule already watches it. `list_schedules` now says what it returns
-and to read them before making, changing, pausing or cancelling one and when asked what is
-set. No count of them is told: that would be a store read every turn.
+which stock, unaware a schedule already watches it. `list_schedules` now says, first, to read
+them when asked what is set, and what it returns; `schedule_task` alone says to read them before
+one is made. No count of them is told: that would be a store read every turn.
 
 ### Fixed: Claude Code and Kimi Code are told which of two dates to use
 

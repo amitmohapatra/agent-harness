@@ -112,7 +112,7 @@ async def test_the_day_is_the_users_when_their_app_says_their_zone(
     }
     async with served(agent) as http:
         assert (await http.post(f"{PATH}/run", json=body)).status_code == 200
-    told = f"{ours.KEPT_SAID}\n\n{schedule_facts(chat=True)}"  # what it is told of schedules
+    told = f"{ours.KEPT_SAID}\n\n{schedule_facts()}"  # what it is told of schedules
     assert instructions(model.requests[0]) == f"You answer.\n\n{told}\n\n{IN_KOLKATA}"
 
 

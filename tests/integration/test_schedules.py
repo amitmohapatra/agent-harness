@@ -78,7 +78,7 @@ class Chat:
     async def __call__(self, input: str, agent: Runtime) -> str:
         self.inputs.append(input)
         self.toolboxes.append(set(agent.toolbox))
-        self.told.append(snapshots.today(agent))
+        self.told.append(schedules.dated(agent))  # what its model is told after instructions
         if input.startswith("Scheduled task:"):
             self.zones.append(snapshots.zone(agent))
             answer = self.fired.popleft()
@@ -1045,8 +1045,8 @@ def test_the_schedule_tool_says_its_rules_as_facts_from_the_settings() -> None:
         "08:30" in said and "One schedule a request" not in said and "No time said: 9" not in said
     )
     assert "0 9,17 * * *" in said and "' L " not in said and "L * *" in when  # last day: L
-    assert "Pass report to say how a condition reports" in said
-    assert "never as a cron" in schedules.FACTS and "{every} apart" in schedules.LIMITS
+    assert "A condition reports as report says" in said
+    assert "never as a cron" in schedules.FACTS and "{every} apart" in schedules.APART
     default = next(t for t in schedule_tools() if t.name == "schedule_task").spec.description
     assert "09:00" in default  # the default, said
 

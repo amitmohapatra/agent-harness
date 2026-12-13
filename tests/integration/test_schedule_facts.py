@@ -6,6 +6,7 @@ descriptions it reads only once it searches for them."""
 
 from __future__ import annotations
 
+import re
 from pathlib import Path
 from typing import Any
 
@@ -16,7 +17,9 @@ from tests.integration.test_claude import options, started_with
 from tests.support.models import ScriptedChat
 from tests.support.openai_model import ScriptedModel
 from trellis import Harness, ReAct, Runtime
-from trellis.harness import schedules, snapshots
+from trellis.contracts import RunStatus
+from trellis.harness import schedules
+from trellis.harness.middleware import FIT_DESCRIPTION
 
 
 async def _react(harness: Harness, _: Path) -> str:
@@ -38,7 +41,7 @@ async def _function(harness: Harness, _: Path) -> str:
     told: list[str] = []
 
     async def chat(input: str, agent: Runtime) -> str:
-        told.append(snapshots.today(agent))
+        told.append(schedules.dated(agent))
         return "ok"
 
     await harness.wrap(chat, id="facts-fn").run("will it run?", user="u1")
@@ -57,7 +60,7 @@ SENT = {"react": _react, "openai-agents": _openai, "function": _function, "claud
 @pytest.fixture(params=list(SENT))
 async def sent(request: pytest.FixtureRequest, harness: Harness, tmp_path: Path) -> str:
     """What the model is told beside its instructions on each adapter kind, the schedule tools
-    offered (a function target: the text the harness hands it, ``snapshots.today``)."""
+    offered (a function target: the text the harness hands it, ``schedules.dated``)."""
     return await SENT[request.param](harness, tmp_path)
 
 
@@ -75,11 +78,12 @@ async def test_where_a_run_happens_and_where_its_reply_goes(sent: Any) -> None:
 
 async def test_a_run_in_no_chat_is_told_its_schedules_post_in_none(harness: Harness) -> None:
     """What a run sets is posted in its chat (``thread_id`` in the schedule's metadata) only
-    when it is a chat's: one that is none's is told its schedules' replies are posted in none."""
+    when it is a chat's: every run is told, in the one text that stays the same from run to run
+    (a prompt cache keeps it), that one set outside a chat is posted in none."""
     told: list[str] = []
 
     async def chat(input: str, agent: Runtime) -> str:
-        told.append(snapshots.today(agent))
+        told.append(schedules.dated(agent))
         return "ok"
 
     agent = harness.wrap(chat, id="facts-thread")
@@ -87,25 +91,17 @@ async def test_a_run_in_no_chat_is_told_its_schedules_post_in_none(harness: Harn
     await agent.run("hi", user="u1")
     in_chat, in_none = told
     _has(in_chat, "posted in the chat")
-    assert "in no chat" not in in_chat
-    _has(in_none, "in no chat")
+    _has(in_none, "one set outside a chat posts in none")
 
 
 async def test_the_facts_every_schedule_question_needs_and_the_users_limits(sent: Any) -> None:
-    """Said once, whichever tool the model loads: who sees them, the zone, holidays, what a
-    condition does, how a one-time schedule ends, what a run does unattended, where to look,
-    and the user's limits — the least time between runs the one the tools keep to."""
+    """Said once, whichever tool the model loads, only what no tool says: who sees them, what a
+    run does unattended, times in words, and the user's limits — the least time between runs
+    the one the tools keep to. How a run or a condition behaves is the tools' to say."""
     _has(
         sent,
         "only their own schedules",
-        "keeps the zone",
-        "holidays included",
-        "replies only when the condition holds",
-        "not again until it has stopped holding",
-        "one-time schedule ends after its run",
-        "checked again until the condition holds",
         "not done unattended",
-        "list_schedules shows",
         "never as a cron",
         "at least 1 hour apart",
         "at most 5 schedules",
@@ -122,7 +118,7 @@ async def test_the_least_time_said_is_the_one_in_force(harness: Harness) -> None
     told: list[str] = []
 
     async def chat(input: str, agent: Runtime) -> str:
-        told.append(snapshots.today(agent))
+        told.append(schedules.dated(agent))
         return "ok"
 
     async def theirs(user: str, tenant: str) -> schedules.ScheduleLimits:
@@ -138,33 +134,64 @@ async def test_the_least_time_said_is_the_one_in_force(harness: Harness) -> None
     await agent.run("hi", user="u1")
     _has(told[-1], "at least 3 hours apart")
     events = [e async for e in agent.stream("hi", user="broken")]
-    assert "limits:" not in told[-1] and "list_schedules shows" in told[-1]
+    assert "limits:" not in told[-1] and "only their own schedules" in told[-1]
     said = [e.data["message"] for e in events if e.data.get("name") == "warning"]
     assert said == ["the schedule limits: RuntimeError"], said
 
 
 async def test_list_schedules_says_when_to_read_the_users_schedules(harness: Harness) -> None:
-    """The request never says the user has schedules: the tool that reads them says to read
-    them before one is made, changed or cancelled and when asked what is set, and what each
-    reads back — on every adapter that lists its description."""
+    """The request never says the user has schedules: the tool that reads them says, in its
+    first sentence, when to read them, then what a reference that fits several does and what
+    each reads back; the rule to read them before one is made is said once, by schedule_task."""
     model = ScriptedChat(["ok"])
     agent = harness.wrap(ReAct(system_prompt="You answer.", model=model), id="facts-list")
     await agent.run("tell me every time the stock is under 5", user="u1")
-    [described] = [
-        t["function"]["description"]
-        for t in model.requests[0]["tools"]
-        if t["function"]["name"] == "list_schedules"
-    ]
+    described = {
+        t["function"]["name"]: t["function"]["description"] for t in model.requests[0]["tools"]
+    }
+    listing = described["list_schedules"]
     _has(
-        described,
-        "before making a schedule",
-        "before changing, pausing or cancelling one",
+        listing.split(". ")[0],
+        "scheduled tasks",
         "asks what is set",
-        "not in this conversation until you read them",
-        "next run",
-        "last run",
-        "why it is paused or failing",
+        "refers to one",
     )
+    _has(listing, "pass all their ids", "next run", "last run", "why it is paused or failing")
+    assert "before mak" not in listing
+    _has(described["schedule_task"], "Read list_schedules first in this turn")
+
+
+def test_each_schedule_tools_first_sentence_is_whole_in_a_fitted_window() -> None:
+    """A window that compacts a tool's description keeps its first sentence, at most
+    ``FIT_DESCRIPTION`` characters: each schedule tool's says what it is for whole."""
+    for tool in schedules.schedule_tools():
+        first = re.split(r"(?<=[.!?])\s", tool.spec.description, maxsplit=1)[0]
+        assert len(first) <= FIT_DESCRIPTION, (tool.name, first)
+
+
+async def test_a_run_offered_the_tools_asks_the_run_store_nothing_as_it_starts(
+    harness: Harness, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """What a run is told of the user's limits costs no call to the run store: its least time
+    between runs is said only where the store's floor is known without asking it (none to read,
+    or read lately by a schedule tool); otherwise that one limit is left out."""
+    asked: list[str | None] = []
+
+    async def policy(*, tenant: str | None = None) -> Any:
+        asked.append(tenant)
+        raise AssertionError("the run store was asked as the run started")
+
+    monkeypatch.setattr(harness.runs.schedules, "policy", policy, raising=False)
+    told: list[str] = []
+
+    async def chat(input: str, agent: Runtime) -> str:
+        told.append(schedules.dated(agent))
+        return "ok"
+
+    done = await harness.wrap(chat, id="facts-unasked").run("hi", user="u1")
+    assert done.status is RunStatus.SUCCESS, done.error
+    assert asked == []
+    assert " apart" not in told[-1] and "at most 5 schedules" in told[-1], told[-1]
 
 
 async def test_a_cli_that_says_its_own_date_is_told_which_date_to_use(

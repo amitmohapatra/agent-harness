@@ -142,6 +142,7 @@ from trellis.harness import (
     budget,
     compat,
     figures,
+    schedules,
     snapshots,
     task_tools,
 )
@@ -2551,15 +2552,16 @@ def _skills_after(request: ModelRequest[Any], skills: str | None) -> ModelReques
 
 
 def _dated(request: ModelRequest[Any], runtime: Runtime | None) -> ModelRequest[Any]:
-    """The request with the day it is said after its instructions (``snapshots.today``: the
-    run's start, the same line for every call of the run), so the instructions before it are
+    """The request with the day it is said after its instructions (``schedules.dated``: what
+    it is told of schedules, then the day of the run's start, the same for every call of the
+    run), so the instructions before it are
     the same from day to day, as a prompt cache keeps them — instructions given as content
     blocks keep their blocks, the day one more after them, set apart (:func:`after`).
     Said once (a graph given ``ModelHooks`` alone is run through :func:`_narrow` too). Outside
     a run, as it is."""
     if runtime is None:
         return request
-    system, day = request.system_message, snapshots.today(runtime)
+    system, day = request.system_message, schedules.dated(runtime)
     if system is not None and system.text.endswith(day):
         return request
     given = system.content if system is not None else ""
@@ -3976,11 +3978,12 @@ class FitWindow(AgentMiddleware):
         """The request fitted to ``budget`` (counted tokens), and its count — of what the model
         is sent (:meth:`_sent`)."""
         shown, summarized = self._sent(request)
-        size = _size(shown)
+        room = _dated_size(request)  # said after this counts it (``ModelHooks``, ``_narrow``)
+        size = _size(shown) + room
         if size <= budget:
             return request, size
-        fitted = self._fitted(shown, budget, refit=refit)
-        return _in_place(fitted, summarized), _size(fitted)
+        fitted = self._fitted(shown, budget - room, refit=refit)
+        return _in_place(fitted, summarized), _size(fitted) + room
 
     def _budget(self, request: ModelRequest[Any], said_now: int | None = None) -> int | None:
         """What the request may hold: the window's share (:data:`FIT_SHARE`), and no more than
@@ -4269,6 +4272,20 @@ def _size(request: ModelRequest[Any]) -> int:
     system = [request.system_message] if request.system_message is not None else []
     loaded = [t for t in request.tools if not _deferred(t)]
     return count_tokens_approximately([*system, *request.messages], tools=loaded)
+
+
+def _dated_size(request: ModelRequest[Any]) -> int:
+    """The tokens the run's model is told after its instructions once the window is fitted
+    (:func:`_dated`, by the stack after :class:`FitWindow`): counted with the request, so what
+    is sent fits; 0 outside a run or where the instructions already end with it."""
+    runtime = current()
+    if runtime is None:
+        return 0
+    said = schedules.dated(runtime)
+    system = request.system_message
+    if system is not None and system.text.endswith(said):
+        return 0
+    return count_tokens_approximately([SystemMessage(content=said)])
 
 
 def _deferred(tool: BaseTool | dict[str, Any]) -> bool:

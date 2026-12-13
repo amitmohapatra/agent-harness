@@ -428,7 +428,8 @@ class Runtime:
     #: the chat schedule that fired this run (``schedules.py``): whether it is delivered
     scheduled: Fired | None = None
     #: the schedule limits in force for the run's user, read as an attempt starts where it is
-    #: offered a schedule tool (``schedules.held``): what it is told of them (``schedules.told``)
+    #: offered a schedule tool (``schedules.held``): what it is told of them (``schedules.told``);
+    #: ``min_interval`` ``None`` where the run store's floor is not known without asking it
     schedule_limits: ScheduleLimits | None = None
     #: the run is a turn of a chat's own for a background task's outcome
     #: (``background.notify``): its input, the notification it gives the model
