@@ -2230,3 +2230,36 @@ async def test_a_sub_agent_working_for_a_fired_run_is_neither_offered_nor_told_o
     assert not fired & {*SCHEDULE_TOOLS, "list_runs"}, fired
     assert set(SCHEDULE_TOOLS) <= alone
     assert "About schedules" not in told[0] and "About schedules" in told[1]
+
+
+async def test_a_react_sub_agent_working_for_a_fired_run_is_offered_no_schedule_tool() -> None:
+    """What a framework's model is offered, not only the toolbox: a ``ReAct`` sub-agent's
+    model working for a fired run is offered none of the schedule tools nor ``list_runs``, and
+    told nothing of schedules; run by itself in a chat, it is offered them."""
+    from tests.support.chat_model import ScriptedChatModel
+
+    @tool(side_effects="read")
+    def margins() -> str:
+        """The margins."""
+        return "12%"
+
+    child_model = ScriptedChatModel(turns=["margins are fine", "alone"])
+    async with Harness(config=Settings()) as h:
+        child = ReAct("You check.", child_model, tools=[margins])
+        sub = h.wrap(child, id="margin", description="Checks margins.")
+        model = PlannedChat([("margin", {"message": "margins"})])
+        agent = h.wrap(ReAct("You help.", model, subagents=[sub]), id="chat")
+        spec = ScheduleSpec(
+            tenant_id=await h._tenant(None), agent_id="chat", name="margins", cadence="0 9 * * 1",
+            on_behalf_of="ada", input="Scheduled task: work on the margins",
+            metadata={TASK: {"task": "work on the margins", "condition": None, "once": False}},
+        )  # fmt: skip
+        made = (await h.runs.schedules.create(spec)).schedule_id
+        record = await fire(h, agent, made)
+        assert record.status is RunStatus.SUCCESS, record.error
+        await sub.run("margins", user="ada")
+    fired, alone = child_model.described[0], child_model.described[-1]
+    assert "margins" in fired and not {*SCHEDULE_TOOLS, "list_runs"} & set(fired), fired
+    assert set(SCHEDULE_TOOLS) <= set(alone)
+    told = str(child_model.seen[0][0].content)
+    assert "About schedules" not in told, told

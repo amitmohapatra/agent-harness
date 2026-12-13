@@ -2180,8 +2180,10 @@ def _offered(request: ModelRequest[Any], runtime: Runtime | None) -> ModelReques
     built, so a part turned off afterwards (``h.wrap(without=)``, a run's
     ``without=``) would still be offered (a call of it is refused: it is off), and so would a
     tool held back at its stall (``Runtime.offers``), a ``sandbox_exec`` bound beside the
-    framework's own shell (``sandbox.gives_exec``) and ``ask_user`` in a run that may not ask
-    (``Runtime.may_ask``) — the harness's and the graph's own tools of
+    framework's own shell (``sandbox.gives_exec``), ``ask_user`` in a run that may not ask
+    (``Runtime.may_ask``) and the schedule tools and ``list_runs`` in a run working for a
+    fired one (``Runtime.fired``, as ``Agent.tools_for`` reads it) — the harness's and the
+    graph's own tools of
     the run's set alike; a tool outside the set (the graph's state tools) stays."""
     if runtime is None:
         return request
@@ -2225,6 +2227,8 @@ def _offers(runtime: Runtime, tool: BaseTool | dict[str, Any]) -> bool:
     if feature is not None and not runtime.uses(feature):
         return False
     if feature == "ask" and not runtime.asks_with_ask_user:  # as ``Agent.tools_for`` offers it
+        return False
+    if feature == "runs" and runtime.fired is not None:  # a fired run does its task, no more
         return False
     if feature == "code" and not gives_exec(runtime):  # bound by hand beside a shell of its own
         return False

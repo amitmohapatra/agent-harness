@@ -137,6 +137,26 @@ async def test_a_run_a_schedule_fired_makes_no_schedule(harness: Harness) -> Non
     assert len(harness.runs._schedules) == 1  # type: ignore[attr-defined]
 
 
+async def test_a_create_agent_graph_is_offered_no_bound_schedule_tool_in_a_fired_run(
+    harness: Harness,
+) -> None:
+    """What a ``create_agent`` graph's model is offered of the harness's tools it was built
+    with is decided by the rule every other target is offered them by (``Runtime.fired``, as
+    ``Agent.tools_for`` reads it): in a chat, the schedule tools and ``list_runs``; in a run
+    its schedule fired, none of them — not offered tools it would be refused
+    (``bridge.FIRED``)."""
+    model = ScriptedChatModel(turns=[("schedule_task", WATCH), "scheduled", "checked"])
+    agent = harness.wrap(create_agent(model, tools=await harness.harness_tools()), id="desk")
+    await agent.run("check SKU-1 every day at 9", user="ada", thread="t1")
+    assert {*SCHEDULE_TOOLS, *RUNS_TOOLS} <= set(model.described[0])
+    [made] = harness.runs._schedules.values()  # type: ignore[attr-defined]
+    fired = await harness.runs.schedules.fire(made.schedule_id)
+    assert await harness.worker([agent]).run_once() is True
+    record = await harness.runs.get(fired.run_id)
+    assert record is not None and record.status is RunStatus.SUCCESS, record
+    assert not {*SCHEDULE_TOOLS, *RUNS_TOOLS} & set(model.described[-1]), model.described[-1]
+
+
 async def test_a_run_nobody_reads_is_refused_its_bound_ask_and_never_pauses(
     harness: Harness,
 ) -> None:

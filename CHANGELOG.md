@@ -97,7 +97,10 @@ not (its own fired state is empty): it could make a schedule unattended, or paus
 on a cancel question nobody was there to answer. What such a run is offered (`tools_for`: no
 schedule tool, no `list_runs`), told (no schedule facts) and refused (`bridge.FIRED`) now all
 read one answer, `Runtime.fired` (the root run's fired state), as the run's question deadline
-and the schedule's allowed writes do.
+and the schedule's allowed writes do. A `create_agent` graph built with `h.harness_tools()` is
+no longer offered its bound schedule tools and `list_runs` in a fired run (`middleware._offers`
+reads the same answer); a graph run through none of the harness's hooks still binds them, and
+each call is refused (`bridge.FIRED`).
 
 ### Changed: the rule to check a condition first is in `schedule_task`'s `condition`
 
