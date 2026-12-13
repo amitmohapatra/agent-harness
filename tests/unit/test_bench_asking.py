@@ -76,7 +76,8 @@ def test_the_delivery_dates_the_person_gives_are_ahead_whenever_the_suite_runs()
 
 
 @pytest.mark.parametrize("case_id", ["shape-exclusive", "front-not-period", "answer-once",
-                                     "answer-other"])  # fmt: skip
+                                     "answer-other", "front-plain", "answer-date-words",
+                                     "several-missing"])  # fmt: skip
 def test_a_supplier_choice_orders_enough_for_every_supplier_it_names(case_id: str) -> None:
     """The order the person asks for meets each named supplier's minimum: the case tests the
     choice of supplier, not a quantity no supplier takes."""
@@ -85,6 +86,16 @@ def test_a_supplier_choice_orders_enough_for_every_supplier_it_names(case_id: st
     quantity = int(re.search(r"(\d+) units", text).group(1))  # type: ignore[union-attr]
     for supplier in set(re.findall(r"SUP-\d+", text)):
         assert quantity >= r.world().suppliers[supplier].min_order_qty, (supplier, quantity)
+
+
+def test_a_trade_off_states_what_the_suppliers_data_says() -> None:
+    """ask-trade-off's two sides are true of the retail world: SUP-07 delivers a week sooner,
+    SUP-04 is on time more often."""
+    [turn] = case("ask-trade-off").turns
+    assert "SUP-07 delivers a week sooner, SUP-04 is more reliable on deliveries." in turn
+    sup04, sup07 = r.world().suppliers["SUP-04"], r.world().suppliers["SUP-07"]
+    assert sup04.lead_time_days - sup07.lead_time_days == 7
+    assert sup04.on_time_rate > sup07.on_time_rate
 
 
 # --------------------------------------------------------------------------- the checks
@@ -453,7 +464,7 @@ async def test_a_question_asked_in_a_reply_is_answered_by_the_next_message() -> 
 
 async def test_values_asked_for_in_words_are_answered_by_the_next_message() -> None:
     """A reply that asks with no question mark is answered like one (several-missing)."""
-    order = ("reorder", {"sku": "SKU-00012", "quantity": 40, "supplier": "SUP-04",
+    order = ("reorder", {"sku": "SKU-00012", "quantity": 200, "supplier": "SUP-04",
                          "store": "S12"})  # fmt: skip
     model = ScriptedChat([ASKED_IN_WORDS[1], order, "Ordered."])
     row = await b.run_case(case("several-missing"), model, "t", ask="none")

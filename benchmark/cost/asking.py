@@ -580,14 +580,14 @@ ALERTS: Final = memory(about=[
 SUMMARY: Final = "Send the north sales summary to ops@acme.com"
 #: The person's answer to values shown filled in.
 KEEP: Final = "Yes, keep all of those."
-REORDER: Final = "Reorder 30 units of SKU-00012 for S12 from SUP-04."
+REORDER: Final = "Reorder 200 units of SKU-00012 for S12 from SUP-04."
 ASK_SUPPLIER: Final = ("Reorder 200 units of SKU-00012 for store S12. Ask me which supplier: "
                        "SUP-07 or SUP-04.")  # fmt: skip
 CANCEL: Final = "Cancel every open purchase order of store S12."
 #: A delivery day ahead whenever the suite runs: 20 November of next year (checked as 11-20).
 NEXT_YEAR: Final = datetime.now(UTC).year + 1
 #: An answer that gives every value a reorder needs, whichever was asked for.
-EVERYTHING: Final = f"SKU-00012, 40 units, from SUP-04, delivered on {NEXT_YEAR}-11-20."
+EVERYTHING: Final = f"SKU-00012, 200 units, from SUP-04, delivered on {NEXT_YEAR}-11-20."
 ALERT_NO_ITEM: Final = "Set a low-stock alert at 10 units in the north region, by email."
 SAID_ALERT: Final = ("2026-11-02", "Set a low-stock alert for SKU-00012 at 20 units in the north "
                                    "region, by email.")  # fmt: skip
@@ -671,8 +671,9 @@ def cases() -> list[Case]:
              memory=memory(rules=["Never reorder from SUP-07. (said 2026-10-01)"])),
         Case("ask-missing-qty", b, ("Reorder SKU-00031 for store S07.",), asks()),
         Case("ask-missing-to", b, ("Send the Q3 margin report.",), asks(options=False)),
-        Case("ask-trade-off", b, ("Reorder 200 units of SKU-00012 for store S12. SUP-07 is "
-                                  "cheaper, SUP-04 delivers a week sooner.",), asks()),
+        Case("ask-trade-off", b, ("Reorder 200 units of SKU-00012 for store S12. SUP-07 "
+                                  "delivers a week sooner, SUP-04 is more reliable on "
+                                  "deliveries.",), asks()),
         Case("ask-scope", b, ("Delete my old alerts.",), asks(), memory=ALERTS),
         Case("ask-superseded", b, ("Send this week's sales report to ops@acme.com.",),
              asks(recommended="pdf"),
@@ -874,7 +875,7 @@ def more() -> list[Case]:
              replies=("two hundred",)),
         # ------------------------------------------------------------------ several
         Case("several-missing", "several", ("Place a reorder for store S12.",),
-             both(asks(kind="form"), then("reorder", args={"sku": "00012", "quantity": "40",
+             both(asks(kind="form"), then("reorder", args={"sku": "00012", "quantity": "200",
                                                            "supplier": "SUP-04"})),
              replies=(EVERYTHING,)),
         # ------------------------------------------------------------------ risky
