@@ -298,15 +298,17 @@ def line_at(text: str, chars: int) -> int:
 
 def coding_tool() -> str | None:
     """The tool the current run runs code with in its sandbox — the sandbox's own tool
-    (``sandbox().tools()``), else Deep Agents' ``execute`` on the run's sandbox — or ``None``:
-    a kept result is a file there too, which code counts, sums, filters and ranks whole."""
+    (``sandbox().tools()``), by the name the run is offered it (``Runtime.shell``: the
+    framework's own shell in its place), else Deep Agents' ``execute`` on the run's sandbox —
+    or ``None``: a kept result is a file there too, which code counts, sums, filters and ranks
+    whole."""
     runtime = current()
     if runtime is None:
         return None
     from trellis.harness.sandbox import EXEC  # noqa: PLC0415 - the sandbox imports the tools
 
     if EXEC in runtime.toolbox:
-        return EXEC
+        return getattr(runtime, "shell", None) or EXEC
     return EXECUTE if EXECUTE in runtime.native else None
 
 

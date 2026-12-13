@@ -623,6 +623,7 @@ def _without_shell(runtime: Runtime, shell: tuple[str, str] | None) -> None:
     assert shell is not None
     model, tool = shell
     _SHELL_REFUSED.add(model)
+    runtime.shell = None  # the harness's own shell is offered now
     said = SHELL_REFUSED.format(model=model, why="its request was refused", tool=tool)
     log.warning("run %s: %s", runtime.run_id, said)
     runtime.events.warning("openai_shell", said)

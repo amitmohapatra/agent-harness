@@ -56,11 +56,13 @@ from trellis.harness.tools.convert.openai_local import (
 def sdk_shell(helpers: Helpers | None) -> Any:
     """The SDK's own ``ShellTool`` on the working folder the harness gives the current run's
     agent (``Agent.code``, a ``SandboxSource``: ``openai_local.given_shell``), governed as a
-    shell the agent brings is."""
+    shell the agent brings is — the name the run's shell is offered by (``Runtime.shell``)."""
     runtime = current()
     source = getattr(runtime.agent, "code", None) if runtime is not None else None
-    assert source is not None  # asked for where the run was given the harness's shell
-    return governed(given_shell(source.command, source.says), helpers)
+    assert runtime is not None and source is not None  # where the run was given the shell
+    made = governed(given_shell(source.command, source.says), helpers)
+    runtime.shell = made.name
+    return made
 
 
 __all__ = [

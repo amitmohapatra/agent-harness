@@ -5,6 +5,15 @@ tested with are in [docs/versioning.md](docs/versioning.md).
 
 ## 0.7.0 — any provider: one route strategy, an auth strategy, a model's profile (unreleased)
 
+### Fixed: one registry of the frameworks' shells
+
+Whether a run has a shell was read from two lists: `tools.export.CODE_TOOLS` lacked the OpenAI
+Agents SDK's shells and Kimi Code's `Shell` that `telemetry.SHELLS` named, so `query_result`
+offered `save_as` beside a shell. `telemetry.SHELLS` is the one registry; `CODE_TOOLS` reads
+it. A kept result's note named
+`sandbox_exec` to a run offered the SDK's own `ShellTool` in its place: it names the shell the
+run is offered (`Runtime.shell`).
+
 ### Fixed: `ask_user` and the note say how many questions once
 
 `ask_user` said "one short question" while the note told with it says one question, up to 4

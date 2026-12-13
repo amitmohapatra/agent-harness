@@ -19,12 +19,14 @@ from decimal import Decimal
 from typing import Any, Final
 
 from trellis.harness.runtime import Runtime
+from trellis.harness.telemetry import SHELLS
 
-#: The tools that run code able to write a file, by the name each framework gives it: the
-#: harness's sandbox (``sandbox_exec``), Deep Agents' ``execute`` on a sandbox backend, Claude
-#: Code's ``Bash``, OpenAI's hosted code interpreter. Bifrost's Code Mode runs Starlark with no
-#: file system: it computes, it writes no file.
-CODE_TOOLS: Final = ("sandbox_exec", "execute", "Bash", "code_interpreter")
+#: The tools that run code able to write a file, by the name each framework gives it: every
+#: shell (``telemetry.SHELLS``: the harness's sandbox, Deep Agents' ``execute``, Claude Code's
+#: ``Bash``, Kimi Code's ``Shell``, OpenAI Agents' shells), and OpenAI's hosted code
+#: interpreter. Bifrost's Code Mode runs Starlark with no file system: it computes, it writes
+#: no file.
+CODE_TOOLS: Final = (*SHELLS, "code_interpreter")
 #: The formats, by a file name's extension; Excel only with openpyxl installed (the extra).
 CSV: Final = "csv"
 XLSX: Final = "xlsx"

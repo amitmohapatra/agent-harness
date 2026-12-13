@@ -1095,3 +1095,22 @@ async def test_a_symlink_out_of_the_working_folder_reaches_what_its_shell_reache
     assert done.status is RunStatus.SUCCESS, done.error
     said = [str(m.content) for m in model.seen[-1] if isinstance(m, ToolMessage)]
     assert "beyond the folder" in said[0] and "beyond the folder" in said[1], said
+
+
+async def test_an_openai_agent_with_the_sdks_own_shell_is_told_a_kept_result_is_a_file_there(
+    harness: Harness, boxes: FakeSandboxes
+) -> None:
+    """The SDK's ``ShellTool`` the harness gives runs in the run's sandbox, which holds every
+    kept result (``SandboxSource.with_results``): the result's note says the file is there for
+    that shell, as it says it for ``sandbox_exec``."""
+    from tests.integration.test_large_data import KEPT, inventory
+    from tests.support.arm import arm
+    from trellis.harness.tools import results
+
+    model = ScriptedModel([("inventory", {}), "done"])
+    agent = arm(harness.wrap(Agent(name="analyst", model=model), id="openai-kept"), [inventory])
+    done = await agent.run("go", user="ada")
+    assert done.status is RunStatus.SUCCESS, done.error
+    assert "shell" in model.tools[0]
+    [stub] = model.outputs()
+    assert results.CODE.format(path=KEPT, tool="shell") in str(stub), str(stub)[:1_000]

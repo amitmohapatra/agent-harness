@@ -335,6 +335,10 @@ class Runtime:
     #: results as files (``tools.query.told_path``): a CLI's (Claude Code's, Kimi Code's) — ``None``
     #: for an agent with no file tools of its own there
     results_folder: str | None = None
+    #: the name the run's model is offered the harness's shell by where its framework's own
+    #: shell takes ``sandbox_exec``'s place, run in the same sandbox (the OpenAI Agents SDK's
+    #: ``ShellTool``: ``tools.convert.openai_agents.sdk_shell``) — ``None`` otherwise
+    shell: str | None = None
     #: the run's agent declares ``ask_user`` (``ReAct(tools=[ask_user()])``): its model may ask
     #: though nobody is known to read the run (:attr:`may_ask`) — set by ``Agent.tools_for``
     asks_declared: bool = False
