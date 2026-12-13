@@ -70,9 +70,10 @@ from trellis.contracts import (
     ToolOutcome,
     ToolSpec,
 )
+from trellis.harness import agent as agent_notes
 from trellis.harness import telemetry
 from trellis.harness.a2a import client as a2a_client
-from trellis.harness.agent import ABSTAIN_NOTES, ASKING, FITTING
+from trellis.harness.agent import ABSTAIN_NOTES, ASKING, FITTING, HOW_TO_ASK
 from trellis.harness.clients import bifrost
 from trellis.harness.credentials import Target
 from trellis.harness.events import WARNING
@@ -914,17 +915,19 @@ async def abstains(w: World) -> None:
 
 
 async def asking_note(w: World) -> None:
-    """When and how to ask: the note reaches the model with the memory context, and — memory
-    on or off — wherever the model has a question tool (``ask_user``, offered by itself to a
-    chat front end's run; Claude's and Kimi's own ``AskUserQuestion``, in a run a person reads:
-    a chat front end's), said once; with neither, never."""
+    """When to ask: the note reaches the model with the memory context, and — memory on or
+    off — wherever the model has a question tool (``ask_user``, offered by itself to a chat
+    front end's run; Claude's and Kimi's own ``AskUserQuestion``, in a run a person reads: a
+    chat front end's), said once; with neither, never. How to use ``ask_user`` only where it is
+    offered (``agent.asking_note``)."""
     d = Desk()
     o = (await w.go([d.lookup()], [("lookup", {"topic": "contact"})])).succeeded()
-    offered = (w.adapter in ("claude", "kimi") and w.mode == "agui") or any(
-        "ask_user" in names for names in w.models.offered()
-    )
+    asks_user = any("ask_user" in names for names in w.models.offered())
+    offered = (w.adapter in ("claude", "kimi") and w.mode == "agui") or asks_user
     if w.on or offered:
-        assert json.dumps(ASKING)[1:-1] in w.said() or ASKING in w.said(), "no note arrived"
+        note = agent_notes.asking_note(asks_user)
+        assert json.dumps(note)[1:-1] in w.said() or note in w.said(), "no note arrived"
+        assert (HOW_TO_ASK in w.said() or json.dumps(HOW_TO_ASK)[1:-1] in w.said()) is asks_user
         assert _first_said(w).count("## Asking the user") == 1, "said more than once"
     else:
         assert "## Asking the user" not in w.said()

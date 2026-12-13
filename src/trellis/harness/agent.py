@@ -330,7 +330,9 @@ def told_once(context: str, note: str | None) -> str:
 _NOTE_START: Final = snapshots.NOTE.split("{", 1)[0]
 #: How the line of what the conversation still waits on begins (said once: ``waiting_noted``).
 _WAITING_START: Final = conversation.WAITING.split("{", 1)[0]
-ASKING: Final = (
+#: When to ask and when to act: behaviour, whatever the run asks with — no tool of the
+#: harness's named, nothing a run without ``ask_user`` cannot do.
+WHEN_TO_ASK: Final = (
     "## Asking the user\n"
     "Most turns ask nothing. When several things fit the user's words and they mean one (a "
     "product, a person, a period), ask which one: do not pick one or answer for each. "
@@ -339,14 +341,21 @@ ASKING: Final = (
     "something they have or a rule they set, a missing value with no safe default); and a "
     "wrong guess costs (a different result, money or time, hard to undo). Otherwise act, and "
     "say the assumption you made. Never ask to confirm what their request or a rule already "
-    "settles: approvals are asked for you.\n"
-    "One question (up to 4 related); never what they decided; nothing after 'just do it'. "
-    "Ask with the app's tool when one fits, else your question tool, else in your reply. An "
-    "open question has no options; options only for a few known choices, several picks only "
-    "when they combine; recommend one only for a reason (their earlier choice or newest "
-    "instruction, the safer choice for money, a delete or a send, the best by the data) and "
-    "say why."
+    "settles, never what they decided, nothing after 'just do it'. Ask with the app's tool "
+    "when one fits, else your question tool, else in your reply."
 )
+#: What the harness's governance does for the model: it asks the user's approval itself.
+APPROVALS_ASKED: Final = "Approvals are asked for you."
+#: How to use the harness's own ``ask_user``: said only to a run it is offered to
+#: (:func:`asking_note`), never of a framework's own question tool.
+HOW_TO_ASK: Final = (
+    "One question (up to 4 related). An open question has no options; options only for a few "
+    "known choices, several picks only when they combine; recommend one only for a reason "
+    "(their earlier choice or newest instruction, the safer choice for money, a delete or a "
+    "send, the best by the data) and say why."
+)
+#: The note a run offered ``ask_user`` gets (:func:`asking_note`).
+ASKING: Final = f"{WHEN_TO_ASK} {APPROVALS_ASKED}\n{HOW_TO_ASK}"
 #: The values of an earlier request: the part of the note below that comes with the memory
 #: entries too (:data:`MEMORIES`). What the user asked for in an earlier chat reaches a new one
 #: as an entry with no profile, and told nothing of it the model wrote with those values and
@@ -430,13 +439,22 @@ def reading_notes(context: str, *, recall: bool, note: str | None) -> tuple[str 
     return background_note(context), answering_note(context)
 
 
-def asking_notes(context: str) -> str:
-    """The notes on asking a memory context gets: when to ask, always; how to use remembered
-    rules, preferences and values, with the profile that holds them; the values of an earlier
-    request alone, with memory entries and no profile."""
+def asking_note(asks_user: bool) -> str:
+    """The note on asking, composed from what the run is offered: when to ask
+    (:data:`WHEN_TO_ASK`) and what governance does (:data:`APPROVALS_ASKED`) for every run; how
+    to use ``ask_user`` (:data:`HOW_TO_ASK`) only where it is offered (``asks_user``) — never
+    for a framework's own question tool. Nothing where the note is off (:data:`ASKING` empty)."""
+    return ASKING if asks_user else ASKING and f"{WHEN_TO_ASK} {APPROVALS_ASKED}"
+
+
+def asking_notes(context: str, *, asks_user: bool = False) -> str:
+    """The notes on asking a memory context gets: when to ask, always (:func:`asking_note`);
+    how to use remembered rules, preferences and values, with the profile that holds them; the
+    values of an earlier request alone, with memory entries and no profile."""
+    asking = asking_note(asks_user)
     earlier = f"{USING}{EARLIER_VALUES}" if MEMORIES in context else ""
     remembered = REMEMBERED if PROFILE in context else earlier
-    return f"{ASKING}\n\n{remembered}" if remembered and ASKING else ASKING
+    return f"{asking}\n\n{remembered}" if remembered and asking else asking
 
 
 def conversation_budget(window: int | None, *, holds: int, context: int) -> int | None:
@@ -1439,7 +1457,7 @@ class Agent:
         conversation's earlier turns (:meth:`recalled`) — and after it the front end's
         context and state (``frontend.rendered``), which take at most
         :data:`~trellis.harness.frontend.SHARE` of the context's token budget, the memory
-        context the rest; and when to ask (:data:`ASKING`) where the model has a question
+        context the rest; and when to ask (:func:`asking_note`) where the model has a question
         tool (:meth:`offers_a_question`) and the memory context did not say it already —
         once, memory on or off."""
         app, used = frontend.rendered(
@@ -1464,9 +1482,10 @@ class Agent:
             runtime.context = "\n\n".join(p for p in (runtime.pushed_context, said) if p)
         if app:
             runtime.context = "\n\n".join(p for p in (runtime.pushed_context, app) if p)
-        if ASKING not in (runtime.pushed_context or "") and self.offers_a_question(runtime):
+        asking = asking_note(self.asks_user(runtime))
+        if asking not in (runtime.pushed_context or "") and self.offers_a_question(runtime):
             # when to ask reaches the model wherever it has a question tool, memory or none
-            runtime.context = "\n\n".join(p for p in (runtime.pushed_context, ASKING) if p)
+            runtime.context = "\n\n".join(p for p in (runtime.pushed_context, asking) if p)
         return pushed
 
     async def earlier_stale(self, runtime: Runtime) -> list[str]:
@@ -1546,10 +1565,19 @@ class Agent:
         return await conversation.earlier(runtime, whole=True)
 
     def offers_a_question(self, runtime: Runtime) -> bool:
-        """Whether the run's model has a question tool: ``ask_user`` among the run's tools, or
+        """Whether the run's model has a question tool: ``ask_user`` (:meth:`asks_user`), or
         its framework's own where that is the run's ask (``Runtime.asks_natively``: Claude's
         and Kimi's ``AskUserQuestion``, which any other run does not offer or declines)."""
-        return ASK_USER in runtime.toolbox or runtime.asks_natively
+        return self.asks_user(runtime) or runtime.asks_natively
+
+    def asks_user(self, runtime: Runtime) -> bool:
+        """Whether the run's model is offered the harness's ``ask_user``: among the run's tools,
+        or bound in a graph built with it (``Adapter.binds``: ``h.harness_tools()``) where the
+        run may ask — elsewhere a call of it is refused (``bridge._off``)."""
+        if ASK_USER in runtime.toolbox:
+            return True
+        bound = self.adapter.fixed_tools and self.adapter.binds(self.target, {ASK_USER})
+        return bound and runtime.may_ask
 
     async def recalled(self, runtime: Runtime) -> None:
         """With memory off (or unreachable where it replays the conversation), the
@@ -1719,7 +1747,7 @@ class Agent:
             note,
             snapshots.note(stale),
             *reading_notes(pushed.rendered, recall=recall, note=note),
-            asking_notes(pushed.rendered),
+            asking_notes(pushed.rendered, asks_user=self.asks_user(runtime)),
         )
         rendered = "\n\n".join(part for part in parts if part)
         runtime.context = rendered or None

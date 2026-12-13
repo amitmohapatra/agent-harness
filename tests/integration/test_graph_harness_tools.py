@@ -162,6 +162,33 @@ async def test_a_create_agent_graph_is_offered_its_bound_ask_only_where_the_run_
     assert ASK_USER not in model.described[-1] and "schedule_task" in model.described[-1]
 
 
+@pytest.mark.parametrize("attended", [True, False])
+async def test_a_graph_bound_ask_user_is_described_only_where_the_run_may_ask(
+    harness: Harness, attended: bool, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """How to use ``ask_user`` reaches a graph built with it bound where it is offered there —
+    a run that may ask — and nowhere else, as its call is decided (``bridge._off``)."""
+    from trellis.harness.agent import HOW_TO_ASK, WHEN_TO_ASK
+    from trellis.harness.runtime import Runtime
+
+    if attended:
+        monkeypatch.setattr(Runtime, "attended", property(lambda r: r.scheduled is None))
+    model = ScriptedChatModel(turns=["hi"])
+    agent = harness.wrap(by_hand(model, await harness.harness_tools()), id=f"told-{attended}")
+    told: list[str] = []
+    real = type(agent).push
+
+    async def push(self: Any, runtime: Any) -> Any:
+        pushed = await real(self, runtime)
+        told.append(runtime.context or "")
+        return pushed
+
+    monkeypatch.setattr(type(agent), "push", push)
+    await agent.run("hi", user="ada")
+    [context] = told
+    assert (WHEN_TO_ASK in context) is attended and (HOW_TO_ASK in context) is attended, context
+
+
 async def test_outside_a_run_a_call_is_refused(memory_harness: Harness) -> None:
     for found in await memory_harness.harness_tools():
         with pytest.raises(ToolError, match="runs inside a Harness run"):

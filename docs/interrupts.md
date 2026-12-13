@@ -104,9 +104,13 @@ of the options, word for word, is the call's error (`ask.UNLISTED`), never dropp
 option's label that ends with `(Recommended)` already is marked once. The model decides each
 question's shape; when to ask at all is the note sent with every memory context and, memory
 on or off, to every run whose model has a question tool (`ask_user`, or — where it is the
-run's one ask — Claude's and Kimi's `AskUserQuestion`), said once (`agent.ASKING`): when several things fit the user's words, ask which one; else ask only when it
-cannot find out itself, the choice is the user's and a wrong guess costs; otherwise act and say
-the assumption. A context with a profile also gets `agent.REMEMBERED`: a remembered rule,
+run's one ask — Claude's and Kimi's `AskUserQuestion`), said once (`agent.asking_note`): when
+several things fit the user's words, ask which one; else ask only when it cannot find out
+itself, the choice is the user's and a wrong guess costs; otherwise act and say the assumption
+(`agent.WHEN_TO_ASK`), and that approvals are asked for it (`agent.APPROVALS_ASKED`). How to use
+`ask_user` — one question, up to 4 related, its shapes and a recommendation's reason
+(`agent.HOW_TO_ASK`) — is told only to a run offered `ask_user`, never of a framework's own
+question tool. A context with a profile also gets `agent.REMEMBERED`: a remembered rule,
 preference or value used is said with its date, a costly or old fill asked about first. A context
 with memory entries and no profile gets the part on the values of an earlier request
 (`agent.EARLIER_VALUES`): what the user asked for in an earlier chat is asked about once, shown

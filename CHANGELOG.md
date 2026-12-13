@@ -5,6 +5,18 @@ tested with are in [docs/versioning.md](docs/versioning.md).
 
 ## 0.7.0 — any provider: one route strategy, an auth strategy, a model's profile (unreleased)
 
+### Fixed: how to use `ask_user` is told only to a run offered it
+
+The standing note on asking described `ask_user` (one question, up to 4 related; an open
+question with no options; when to recommend) to every run, Claude Code and Kimi Code too,
+whose own `AskUserQuestion` takes only a choice: they were told of a tool they do not have. The
+note is now three parts, composed from what the run is offered (`agent.asking_note`): when to
+ask and when to act (`WHEN_TO_ASK`, sent as before) and that approvals are asked for the model
+(`APPROVALS_ASKED`) to every run the note reaches; how to use `ask_user` (`HOW_TO_ASK`) only
+where it is offered — a framework's own question tool is never described. A graph built with
+`ask_user` bound is told it where the run may ask. 276 tokens for a run offered `ask_user`
+(unchanged), 201 for Claude Code and Kimi Code (was 276).
+
 ### Fixed: a recommendation that is none of the options is an error, and is marked once
 
 `ask_user` kept `recommended` (a form field's default) only when it equalled an option word for
