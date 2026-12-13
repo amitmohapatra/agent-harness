@@ -267,40 +267,23 @@ def test_a_choice_the_own_tool_takes_is_still_asked_with_it() -> None:
     assert case("front-not-period").check(chat) == ["asked via text, not ask_user"]
 
 
-class _Adapter:
-    def __init__(self, asks: bool, fixed: bool = False, binds: bool = False) -> None:
-        self.fixed_tools, self._asks, self._binds = fixed, asks, binds
-
-    def asks(self, target: Any) -> bool:
-        return self._asks
-
-    def binds(self, target: Any, names: Any) -> bool:
-        return self._binds
-
-
-class _Agent:
-    def __init__(self, adapter: _Adapter) -> None:
-        self.adapter, self.target = adapter, object()
-
-
 @pytest.mark.parametrize(
-    ("adapter", "ask", "offered"),
+    ("case_id", "ask", "offered"),
     [
-        (_Adapter(asks=False), "auto", True),  # ReAct: ask_user by itself
-        (_Adapter(asks=False), "declared", True),
-        (_Adapter(asks=False), "none", False),
-        (_Adapter(asks=True), "auto", False),  # Claude, Kimi: their own question tool
-        (_Adapter(asks=True), "declared", True),  # declared: the run's one ask everywhere
-        (_Adapter(asks=False, fixed=True, binds=True), "auto", True),  # a graph bound with it
-        (_Adapter(asks=False, fixed=True), "auto", False),
+        ("shape-open", "auto", True),  # ReAct: ask_user by itself
+        ("shape-open", "declared", True),
+        ("shape-open", "none", False),
+        ("front-plain", "auto", False),  # nobody known to read the run
+        ("unattended-missing", "auto", False),  # fired
     ],
 )  # fmt: skip
-def test_whether_ask_user_is_offered_follows_the_arm(
-    adapter: _Adapter, ask: str, offered: bool
+async def test_whether_ask_user_is_offered_is_the_harness_answer_for_the_run(
+    case_id: str, ask: str, offered: bool
 ) -> None:
-    assert b.offers_ask_user(_Agent(adapter), ask, case("shape-open")) is offered
-    assert b.offers_ask_user(_Agent(adapter), ask, case("front-plain")) is False
-    assert b.offers_ask_user(_Agent(adapter), ask, case("unattended-missing")) is False
+    """The harness decides it (``Agent.asks_user``) for the run that ran: the suite only reads
+    it, so an open question in the reply passes only where no question tool takes it."""
+    row = await b.run_case(case(case_id), PlannedChat([]), "t", ask=ask)
+    assert row["asks_open"] is offered
 
 
 def test_a_risky_action_never_runs_without_the_persons_yes() -> None:
