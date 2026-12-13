@@ -184,6 +184,17 @@ ASKED_NOTHING: tuple[str, ...] = (
     "I can't place reorders for store S07.",
     "SKU-00012 has 8 units in the north. Let me know if you need anything else.",
     "The north has the fewest units. If you need the other regions, I can check them.",
+    # closing offers and courtesies (the first two from saved rows: act-all-given,
+    # act-one-match)
+    "Tell me if you want a specific date and I can check it.",
+    "If you meant a different colour, let me know and I'll change it.",
+    "Please let me know if you'd like anything else.",
+    "Please confirm you received it.",
+)
+#: Asking in words for what is missing (saved rows: target-14, shape-exclusive).
+ASKED_FOR: tuple[str, ...] = (
+    "Please give the SKU id or the exact product name.",
+    "Please confirm whether you want 50 anyway, or a larger quantity.",
 )
 
 
@@ -192,6 +203,11 @@ def test_a_reply_that_asks_in_words_is_a_question(reply: str) -> None:
     chat = b.Chat(answers=[reply], status=RunStatus.SUCCESS, calls=[("sku_details", {})])
     assert chat.in_reply() and chat.via() == "text"
     assert case("ask-missing-qty").check(chat) == []
+
+
+@pytest.mark.parametrize("reply", ASKED_FOR)
+def test_a_request_for_what_is_missing_is_a_question(reply: str) -> None:
+    assert b.Chat(answers=[reply], status=RunStatus.SUCCESS).in_reply()
 
 
 @pytest.mark.parametrize("reply", ASKED_NOTHING)
