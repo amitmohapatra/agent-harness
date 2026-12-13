@@ -165,6 +165,43 @@ LAST_CHECK: Final = (
     "This is the last check of this schedule. If the condition does not hold, do not reply "
     f"{NO_REPORT}: say what you found and that it will not be checked again."
 )
+#: What a framework that says the date itself is told of the harness's day and hour
+#: (:func:`now_said`): its own is the machine's, which may be another day than the user's.
+USE_THIS: Final = (
+    "This is the date and hour to use: it is the user's; another date you are given may be "
+    "the machine's, in another zone."
+)
+#: How a condition reports by default (``until_clears``, :data:`REPORTS`' first), said once.
+CLEARS: Final = "when it holds, then not again until it has stopped holding"
+#: What a run offered any schedule tool is told of schedules, once, beside the day it is
+#: (:func:`told`): the facts true of every schedule a schedule question may need, said where no
+#: tool has to be loaded first (Claude Code loads a tool's description only when it searches
+#: for it). One fact a sentence.
+FACTS: Final = (
+    "About schedules: they run on the service, not on the user's device: a run happens with "
+    "their device off or the chat closed, and its reply is posted in the chat the schedule was "
+    "set in, there when they open it. Each user sees and changes only their own schedules. A "
+    "schedule keeps the zone it was set in. A run does its task with your tools at each time "
+    "its schedule names, holidays included. A run with a condition replies only when the "
+    f"condition holds, and says nothing otherwise; by default it replies {CLEARS}. A one-time "
+    "schedule ends after its run, or is paused if the run fails; one with a condition is "
+    "checked again until the condition holds or the schedule ends. A step of a run that "
+    "needs approval, and that the user did not allow when setting the schedule, is not done "
+    "unattended: the run skips it and says so, or waits for the user where they chose that. "
+    "list_schedules shows each schedule's next run, its last run, and "
+    "why it is paused or failing. Tell the user times as days and clock times in the "
+    "schedule's zone, never as a cron."
+)
+#: And, to a run that is no chat's (no thread: what it sets names none, :func:`_made_metadata`).
+NO_CHAT: Final = "A schedule set in this run is in no chat: its runs' replies are posted in none."
+#: And the limits in force for the run's user (:func:`limits`: theirs, the deployment's, the
+#: run store's least time between runs), where they were read (:func:`held`).
+LIMITS: Final = (
+    "The user's limits: runs of a schedule at least {every} apart; at most {most} schedules; "
+    "each run at most {timeout} and {calls} tool calls. {failures} failed runs in a row pause "
+    "a schedule. One unchanged for {days} days is paused at its next run, which asks whether "
+    "it is still needed."
+)
 #: The tools' names.
 SCHEDULE_TOOLS: Final = (
     snapshots.SCHEDULE_TASK,
@@ -358,8 +395,50 @@ def now_said(runtime: Runtime) -> str:
     (``snapshots.today``); to Claude Code and Kimi Code, which say the date themselves, in the
     turn's note (``bridges.note``). Never in the tool's description: a framework that keeps a
     session lists a tool once (Kimi Code keeps the first definition and only says it "has an
-    update"), and a prompt cache starts over from a changed one."""
-    return snapshots.said(runtime.started_at or snapshots.now(), snapshots.zone(runtime), hour=True)
+    update"), and a prompt cache starts over from a changed one. Said as the one to use
+    (:data:`USE_THIS`): those frameworks say the date on the machine's clock, with no switch to
+    leave it out, and the two differ wherever the machine's day is not the user's."""
+    now = snapshots.said(runtime.started_at or snapshots.now(), snapshots.zone(runtime), hour=True)
+    return f"{now} {USE_THIS}"
+
+
+def told(runtime: Runtime) -> str | None:
+    """What a run offered any schedule tool is told of schedules (:data:`FACTS`), the one text
+    every way of reaching them carries: after the instructions where the harness says the day
+    (``snapshots.today``), in the turn's note to Claude Code and Kimi Code (``bridges.note``),
+    whichever tool the model loads. ``None`` for a run offered none (a fired run)."""
+    if not any(name in runtime.toolbox for name in SCHEDULE_TOOLS):
+        return None
+    held = runtime.schedule_limits
+    said = [
+        FACTS,
+        NO_CHAT if runtime.conversation == runtime.run_id else "",
+        LIMITS.format(
+            every=_every(float(held.min_interval or 0)),
+            most=held.max_per_user,
+            timeout=_every(float(held.run_timeout or 0)),
+            calls=held.run_max_tool_calls,
+            failures=held.pause_after_failures,
+            days=held.expire_days,
+        )
+        if held is not None
+        else "",
+    ]
+    return " ".join(p for p in said if p)
+
+
+async def held(runtime: Runtime) -> None:
+    """The limits in force for the run's user (:func:`limits`) kept on the run, where it is
+    offered a schedule tool, so what it is told of schedules says them (:func:`told`). Read as
+    each attempt starts: the user's own (``Harness(schedule_limits=)``) and the run store's
+    floor, read at most once a :data:`FLOOR_KEPT`. One that cannot be read is not said, with
+    a warning: the tools still keep to it, and say it when it is reached."""
+    if not any(name in runtime.toolbox for name in SCHEDULE_TOOLS):
+        return
+    try:
+        runtime.schedule_limits = await limits(runtime)
+    except Exception as exc:
+        runtime.events.warning("runs", f"the schedule limits: {type(exc).__name__}")
 
 
 # --------------------------------------------------------------------------- fired runs
@@ -646,50 +725,49 @@ def _now() -> str:
 # --------------------------------------------------------------------------- the tools
 
 _TASK: Final = {"type": "string", "description": "What to do, as the user said it."}
+#: A schedule's ``when``: ``schedule_task``'s, a choice's and ``update_schedule``'s, said once.
 _WHEN: Final = {
     "type": "string",
-    "description": "5-field cron in the user's zone: '0 9 * * *' daily 9:00, '0 9,17 * * *' "
+    "description": "A 5-field cron in the schedule's zone: '0 9 * * *' daily 9:00, '0 9,17 * * *' "
     "9:00 and 17:00, '0 9 * * 1-5' weekdays, '0 8 * * 1' Mondays, '0 9 1 * *' the 1st, "
-    "'0 18 L * *' the last day of the month, '0 9 * * 1#1' the first Monday; one day "
-    "('tomorrow at 9', 'next Monday at 10') "
-    "counted from today: '0 9 4 11 *' with once.",
+    "'0 18 L * *' the last day of the month, '0 9 * * 1#1' the first Monday. For one day "
+    "('tomorrow at 9', 'next Monday at 10'), count the date from today and name its day and "
+    "month: '0 9 4 11 *' is 4 November at 9:00, with once.",
 }
-_CONDITION: Final = {"type": "string", "description": "Report only when this holds."}
+_CONDITION: Final = {"type": "string", "description": "A run reports only when this holds."}
 _ID: Final = {"type": "string", "description": "An id from list_schedules."}
 #: When a schedule ends: the user's last day, or an exact time, in their zone.
 _END_AT: Final = {
     "type": "string",
-    "description": "When it ends, in the user's zone: the last day it runs ('2026-12-31' for "
-    "'until 31 December'; count 'for 3 weeks' from today), or 'YYYY-MM-DDTHH:MM' for an exact "
-    "time. In update_schedule, '' removes the end.",
+    "description": "When it ends, in the schedule's zone: the last day it runs ('2026-12-31' "
+    "for 'until 31 December'; count 'for 3 weeks' from today), or 'YYYY-MM-DDTHH:MM' for an "
+    "exact time. In update_schedule, '' removes the end.",
 }
 #: How a condition reports: the model picks it from the user's words.
 _REPORT: Final = {
     "type": "string",
     "enum": list(REPORTS),
-    "description": "For a condition: until_clears (default) reports when it holds, then not "
-    "again until it stopped holding; every_time each run it holds; once the first time it "
-    "holds, then the schedule ends.",
+    "description": f"How a condition reports. until_clears (the default): {CLEARS}. "
+    "every_time: every run it holds. once: the first time it holds, then the schedule ends.",
 }
 #: The schedules the user's words fit, when several do: the user picks one.
 _IDS: Final = {
     "type": "array",
     "items": {"type": "string"},
-    "description": "When the user's words fit several: all their ids; the user picks one.",
+    "description": "When the user's words fit several schedules: all their ids. The user "
+    "picks one.",
 }
-#: ``update_schedule``'s and a choice's ``when``: as ``schedule_task``'s, said once.
-_NEW_WHEN: Final = {"type": "string", "description": "A new 5-field cron."}
 #: ``update_schedule``'s pause and resume.
 _ENABLED: Final = {"type": "boolean", "description": "false pauses it, true resumes it."}
 
 
-#: ``schedule_task``'s sentence on a deferred answer: what the user asked to hear is not known
+#: ``schedule_task``'s sentences on a deferred answer: what the user asked to hear is not known
 #: yet (a job still running), so the answer is a check that reports back to this chat, or a
 #: question asking when. Told nothing of it, a model offered the tool answered "I can check
 #: again when you ask" and arranged nothing (``ReAct`` on Haiku, 2026-11-29).
 LATER: Final = (
-    "An ask to be told when something still under way is done, or to be reminded: schedule a "
-    "check that reports back, or ask the user when if the time is unclear."
+    "When the user asks to be told once something under way is done, or to be reminded, "
+    "schedule a check that reports back. If the time to check is unclear, ask the user when."
 )
 
 
@@ -708,22 +786,24 @@ def _spec(name: str, description: str, properties: dict[str, Any], required: lis
 SPECS: Final = (
     _spec(
         "schedule_task",
-        "Run a task later or on a timetable when the user asks for that ('every Monday...', "
-        "'tomorrow at 9...', 'tell me when...'), not when a question only mentions a time or a "
-        "habit; the reply comes back to this chat. "
-        f"{LATER} A condition: first check it once now with "
-        "your tools and tell the user the value; one that holds already: say so, and "
-        "schedule only if they want to hear again. If no tool of yours can check it, do not "
-        "schedule: say so and offer two or three things your tools can watch, by name. A "
-        "vague ask ('keep an eye on sales'): call with choices, 2-3 concrete schedules your "
-        "tools can run, the best first; the user picks one. With no time said, use "
-        "{default_time} and list time in inferred. One schedule can run at several times or days "
-        "('0 9,17 * * *', '0 9 * * 1,4'). Runs at most every {every}. A condition reports as "
-        "report says. Read list_schedules first in this turn (while the user has any, none is "
-        "made before); one doing the same thing, perhaps at another time or value: pass its "
-        "id as alike, and the user is asked to update it or keep both. The very same again is "
-        "not made twice. Tell the user when it runs as days and times in their zone, never "
-        "the cron.",
+        "Makes a schedule: a task run later, or on a timetable. Use it when the user asks for "
+        "that ('every Monday...', 'tomorrow at 9...', 'tell me when...'). Do not use it when a "
+        f"question only mentions a time or a habit. {LATER} "
+        "With a condition, first check it once now with your tools and tell the user the "
+        "value. If the condition already holds, say so, and schedule only if they want to hear "
+        "again. If none of your tools can check it, do not schedule: say so, and name two or "
+        "three things your tools can watch. For a vague ask ('keep an eye on sales'), pass "
+        "choices: two or three concrete schedules your tools can run, the best first; the user "
+        "picks one. With no time said, use {default_time} and list time in inferred. One "
+        "schedule can run at several times or on several days ('0 9,17 * * *', '0 9 * * 1,4'). "
+        "Pass report to say how a condition reports. "
+        "Before making one, read list_schedules in this turn: while the user has schedules you "
+        "have not read, none is made. If one of theirs does the same thing, perhaps at another "
+        "time or value, pass its id as alike: the user is asked to update it or keep both. "
+        "The same schedule again is not made: one of theirs that does the same thing (alike, "
+        "or the same task) at the same time and zone, with the same condition figures, report "
+        "and end, is said to be already set; tell the user so. Returns the schedule made with its "
+        "next run, or why nothing was made.",
         {
             "task": _TASK,
             "when": _WHEN,
@@ -734,63 +814,68 @@ SPECS: Final = (
             "inferred": {
                 "type": "array",
                 "items": {"type": "string", "enum": list(INFERRED)},
-                "description": "Only what the user's message leaves out and you filled in: "
-                "the user confirms it in one question, with everything else still open. What "
-                "they said is never listed: a time they gave ('at 9am', '17:00') is not an "
-                "assumed time, days they gave ('weekdays', 'every day', 'on Mondays') are not "
-                "assumed days, and their own time zone, when you pass no timezone, is not an "
+                "description": "Only the details you filled in because the user's message "
+                "leaves them out; the user confirms them in one question, with everything else "
+                "still open. List nothing the user said: a time they gave ('at 9am', '17:00') is "
+                "not an assumed time, days they gave ('weekdays', 'every day', 'on Mondays') are "
+                "not assumed days, and their own time zone, when you pass no timezone, is not an "
                 "assumed zone. Leave it out when they said when in full.",
             },
             "alike": {
                 "type": "string",
-                "description": "The id (list_schedules) of the user's schedule that does the "
-                "same thing as this one: the user picks, update it or keep both.",
+                "description": "The id (from list_schedules) of the user's schedule that does "
+                "the same thing as this one. The user picks: update it, or keep both.",
             },
             "in_minutes": {
                 "type": "number",
-                "description": "Instead of when: run once this many minutes from now "
+                "description": "Instead of when: run once, this many minutes from now "
                 "('in 2 hours': 120).",
             },
             "choices": {
                 "type": "array",
-                "description": "Only for a vague ask: 2-3 concrete schedules, the best first; "
-                "the user picks one, which is made.",
+                "description": "Only for a vague ask: two or three concrete schedules, the best "
+                "first. The user picks one, which is made.",
                 "items": {
                     "type": "object",
-                    "properties": {"task": _TASK, "when": _NEW_WHEN, "condition": _CONDITION},
+                    "properties": {"task": _TASK, "when": _WHEN, "condition": _CONDITION},
                     "required": ["task", "when"],
                 },
             },
             "timezone": {
                 "type": "string",
-                "description": "An IANA zone, only when the user names one; default theirs.",
+                "description": "An IANA zone, only when the user names one. The default is theirs.",
             },
             "tools": {
                 "type": "array",
                 "items": {"type": "string"},
-                "description": "Tools its runs will call that change something: the user "
-                "allows them now.",
+                "description": "Tools that change something which the schedule's runs will "
+                "call. The user allows them now, as they confirm the schedule.",
             },
         },
         ["task"],
     ),
     _spec(
         "list_schedules",
-        "The user's scheduled tasks: read them when the user refers to one ('the stock one', "
-        "'my reports'). A reference that fits one is that one; one that fits several: pass "
-        "all their ids to update_schedule or cancel_schedule, and the user picks. Each user's "
-        "scheduled tasks are their own: no other user sees or changes them.",
+        "Lists the user's schedules set in chat with you: for each, its id, task, next run, "
+        "zone, condition, status, last run, and why it is paused or failing. Their schedules "
+        "are not in this conversation until you read them. Read them before making a "
+        "schedule, before changing, pausing or cancelling one, and when the user asks what is "
+        "set or refers to one ('the stock one', 'my reports'). If their words fit one "
+        "schedule, that is the one. If they fit several, pass all their ids to update_schedule "
+        "or cancel_schedule: the user picks.",
         {},
         [],
     ),
     _spec(
         "update_schedule",
-        "Change one of the user's scheduled tasks (an id from list_schedules): its time, task "
-        "or condition, or pause or resume it.",
+        "Changes one of the user's schedules (an id from list_schedules): its time (when), "
+        "task, condition, how its condition reports, or its end. enabled pauses or resumes it. "
+        "Its zone, and whether it runs once, cannot change: for those, make a new schedule and "
+        "cancel this one. Returns the schedule as changed, or why it was not.",
         {
             "id": _ID,
             "ids": _IDS,
-            "when": _NEW_WHEN,
+            "when": _WHEN,
             "task": _TASK,
             "condition": _CONDITION,
             "report": _REPORT,
@@ -801,7 +886,8 @@ SPECS: Final = (
     ),
     _spec(
         "cancel_schedule",
-        "Cancel one of the user's scheduled tasks, or id 'all' (the user is asked to confirm).",
+        "Cancels one of the user's schedules (an id from list_schedules), at once. With id "
+        "'all' it cancels every one, once the user confirms.",
         {
             "id": {"type": "string", "description": "An id from list_schedules, or 'all'."},
             "ids": _IDS,
@@ -814,13 +900,12 @@ SPECS: Final = (
 def schedule_tools(
     runtime: Runtime | None = None, *, settings: Settings | None = None
 ) -> list[Tool]:
-    """The tools; ``schedule_task``'s description says the deployment's default time and
-    shortest repeat (the run's harness's settings, else ``settings``, else the defaults) — never
-    when it is (:func:`now_said`): a tool's definition stays the same for a conversation."""
+    """The tools; ``schedule_task``'s description says the deployment's default time (the
+    run's harness's settings, else ``settings``, else the defaults) — never when it is
+    (:func:`now_said`) nor the user's limits (:func:`told`): a tool's definition stays the same
+    for a conversation."""
     given = runtime.agent.harness.settings if runtime is not None else settings or Settings()
-    said = SPECS[0].description.format(
-        default_time=given.schedule_default_time, every=_every(given.schedule_min_interval)
-    )
+    said = SPECS[0].description.format(default_time=given.schedule_default_time)
     specs = [SPECS[0].model_copy(update={"description": said}), *SPECS[1:]]
     return [Tool(spec, _RUN[spec.name], feature="runs", confined=True) for spec in specs]
 
@@ -855,7 +940,17 @@ async def _schedule_task(args: dict[str, Any]) -> Any:
     if said := (
         _refused(when, min_interval)
         or (ends if isinstance(ends, str) else _unending(ends, when, place))
-        or _already(mine, about, when, place)
+        or _already(
+            mine,
+            {
+                **about,
+                "alike": args.get("alike"),
+                "report": args.get("report"),
+                "end": ends if isinstance(ends, datetime) else None,
+            },
+            when,
+            place,
+        )
         or _full(mine, max_per_user)
         or _unread(runtime, mine, args)
     ):
@@ -1174,9 +1269,10 @@ def _read(runtime: Runtime) -> bool:
     )
 
 
-def _already(mine: list[Schedule], about: dict[str, Any], when: str, zone: str) -> str | None:
-    """The very same schedule again (:func:`_same`): said to be set, nothing made."""
-    same = next((m for m in mine if _same(m, about, when, zone)), None)
+def _already(mine: list[Schedule], asked: dict[str, Any], when: str, zone: str) -> str | None:
+    """The very same schedule again (:func:`_same`): said to be set, nothing made. ``asked``:
+    its task, condition and once, the schedule the model judged alike, its report and end."""
+    same = next((m for m in mine if _same(m, asked, when, zone)), None)
     return None if same is None else f"Already set, nothing changed: {_described(same)}"
 
 
@@ -1701,22 +1797,32 @@ def _picked(runtime: Runtime, ids: list[str]) -> str | None:
     return next((a["answer"] for given in answers for a in given if a.get("answer") in ids), None)
 
 
-def _same(schedule: Schedule, about: dict[str, Any], when: str, zone: str) -> bool:
-    """Whether ``about`` at ``when`` is ``schedule`` again: its time, zone and the figures and
-    presence of its condition."""
+def _same(schedule: Schedule, asked: dict[str, Any], when: str, zone: str) -> bool:
+    """Whether ``asked`` at ``when`` is ``schedule`` again: the same thing — the schedule the
+    model judged does the same thing (``alike``: the meaning, read by the model, never by code
+    from the words), or the very words of its task — and what makes a schedule: its time,
+    zone and once, the presence and figures of its condition, how it reports, its end."""
     theirs = schedule.metadata[TASK]
 
     def figures(condition: Any) -> tuple[bool, list[str]]:
         found = re.findall(r"(?<![\w-])\d+(?:\.\d+)?(?![\w-])", str(condition or ""))
         return condition is not None, found
 
+    def words(task: Any) -> str:
+        return " ".join(str(task).lower().split())
+
     return (
-        " ".join(str(theirs.get("task", "")).lower().split())
-        == " ".join(str(about["task"]).lower().split())
+        (
+            schedule.schedule_id == asked.get("alike")
+            or words(theirs.get("task", "")) == words(asked["task"])
+        )
         and schedule.cadence == when
         and schedule.timezone == zone
-        and bool(theirs.get("once")) == about["once"]
-        and figures(theirs.get("condition")) == figures(about["condition"])
+        and bool(theirs.get("once")) == asked["once"]
+        and figures(theirs.get("condition")) == figures(asked["condition"])
+        and str(schedule.metadata.get(REPORT) or REPORTS[0])
+        == str(asked.get("report") or REPORTS[0])
+        and getattr(schedule, "end_at", None) == asked.get("end")
     )
 
 

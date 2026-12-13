@@ -5,6 +5,51 @@ tested with are in [docs/versioning.md](docs/versioning.md).
 
 ## 0.7.0 — any provider: one route strategy, an auth strategy, a model's profile (unreleased)
 
+### Fixed: a run offered the schedule tools is told where a schedule runs and where its reply goes
+
+Nothing told a model that a schedule runs on the service: asked "what happens to my check if my
+laptop is off?" or "where will its results show up?", models said they could not tell, and
+Claude Code, which reads a tool's description only once it searches for it, never saw the one
+line that said the reply comes back to the chat. A run offered any schedule tool is now told,
+once, in one text (`schedules.told`): after its instructions, before the day line, and in the
+turn's note to Claude Code and Kimi Code — a schedule runs on the service, with the user's
+device off or the chat closed, and its reply is posted in the chat it was set in (in no chat,
+said so, for a run that is none's) ([docs/runs.md](docs/runs.md#schedules)).
+
+### Fixed: the facts every schedule question needs are in one text every adapter carries
+
+What a condition does, how a one-time schedule ends, who sees a schedule, its zone, holidays,
+what an unattended run does with a step nobody approved, what `list_schedules` shows, times in
+words — some only in `schedule_task`'s description, some nowhere — are said in that same text,
+with the user's limits in force: the least time between runs (theirs, the deployment's or the
+run store's floor, the largest: the description said the deployment's alone), how many
+schedules, each run's time and tool calls, failures before a pause, days before it asks to be
+kept, read as each attempt starts. The four descriptions are rewritten as short facts: what
+each tool does, when to use it, what it returns; `update_schedule` takes `schedule_task`'s
+`when` text and says its zone and once do not change; `cancel_schedule` says only `all` asks.
+
+### Fixed: the tools say to read the user's schedules before one is made, changed or cancelled
+
+The request never says the user has schedules, and `list_schedules` said to read them only when
+the user refers to one: asked "tell me every time it is under 5", a model made nothing or asked
+which stock, unaware a schedule already watches it. `list_schedules` now says what it returns
+and to read them before making, changing, pausing or cancelling one and when asked what is
+set. No count of them is told: that would be a store read every turn.
+
+### Fixed: Claude Code and Kimi Code are told which of two dates to use
+
+Both say the date themselves on the machine's clock, with no option to leave it out; where the
+machine's day is not the user's, Claude asked which of the two to use. The turn's note now says
+its day and hour are the user's, the ones to use (`schedules.USE_THIS`).
+
+### Fixed: the same schedule asked in other words is already set
+
+`schedule_task` caught the very same schedule again only in the very same words: the same
+check, reworded, asked to update the schedule to itself. One the model judges does the same
+thing (`alike`), at the same time and zone, once or not, with the same condition figures,
+report and end, is "Already set" — the meaning read by the model, never by code from the words;
+another report or end is a change, and asked about.
+
 ### Added: a later run reads what earlier runs produced, at `/runs/<run>/…`
 
 On every adapter, a run reads what any earlier run of its user produced, in this chat or

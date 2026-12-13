@@ -62,8 +62,10 @@ from trellis.harness.snapshots import EARLIER, NOTE
 SYSTEM = "You run a shop. Answer in one line."
 TURNS = ["How many JEANS-32 are in stock?", "Should we reorder?"]
 REPLIES = [("stock", {"sku": "JEANS-32"}), "7 in stock.", "Yes, reorder."]
-#: The day and the hour the harness says after the instructions, the run offered ``schedule_task``.
+#: The day and the hour the harness says after the instructions, the run offered ``schedule_task``,
+#: after what it is told of schedules (``schedules.told``: a paragraph of its own).
 DAY = (
+    r"About schedules: [^\n]+\n\n"
     r"It is now \w{3} \d{4}-\d{2}-\d{2}, \d{2}:00-\d{2}:59 \(UTC; the user's zone is not known\)\."
 )
 GRAPHS = ("langchain", "langchain-middleware", "deepagents", "deepagents-middleware")

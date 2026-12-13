@@ -58,8 +58,8 @@ def test_the_sentence_is_the_harness_own_words_about_its_tool() -> None:
     """One declarative sentence about when the tool is for a deferred answer: no list of a
     user's phrases to match."""
     assert LATER == (
-        "An ask to be told when something still under way is done, or to be reminded: "
-        "schedule a check that reports back, or ask the user when if the time is unclear."
+        "When the user asks to be told once something under way is done, or to be reminded, "
+        "schedule a check that reports back. If the time to check is unclear, ask the user when."
     )
 
 
@@ -113,7 +113,8 @@ async def test_a_turn_without_the_schedule_tools_is_sent_nothing_of_it(
 ) -> None:
     """Without the schedule tools the request is the same but for the feature's five tools (the
     four schedule tools and ``list_runs``) and the hour beside the day after the instructions
-    (said where ``schedule_task`` is offered, never in its definition): the sentence lives in
+    (said where ``schedule_task`` is offered, never in its definition) and what a run offered
+    them is told of schedules before it (``schedules.told``): the sentence lives in
     ``schedule_task``'s description alone."""
     offered = (await _chat(harness, deep=deep, without=set()))[0]
     bare = (await _chat(harness, deep=deep, without={"runs"}))[0]
@@ -125,7 +126,9 @@ async def test_a_turn_without_the_schedule_tools_is_sent_nothing_of_it(
     assert kept == bare["tools"]
     said, hour = _texts(offered), re.compile(r", HH:MM-HH:MM \(")
     assert sum(len(hour.findall(text)) for _, text in said) == 1
-    assert [(role, hour.sub(" (", text)) for role, text in said] == _texts(bare)
+    told = re.compile(r"About schedules: [^\n]+\n\n")
+    assert sum(len(told.findall(text)) for _, text in said) == 1
+    assert [(role, told.sub("", hour.sub(" (", text))) for role, text in said] == _texts(bare)
 
 
 def _texts(body: dict[str, Any]) -> list[Any]:

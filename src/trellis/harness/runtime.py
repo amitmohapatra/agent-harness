@@ -72,7 +72,7 @@ if TYPE_CHECKING:
     from trellis.harness.governance.decision import Decision
     from trellis.harness.prompts import ResolvedPrompt
     from trellis.harness.sandbox.base import Sandbox
-    from trellis.harness.schedules import Fired
+    from trellis.harness.schedules import Fired, ScheduleLimits
     from trellis.harness.tools.base import Tool
     from trellis.memory import MemoryContext
     from trellis.memory.models import ToolHints
@@ -427,6 +427,9 @@ class Runtime:
     frontend: Frontend | None = None
     #: the chat schedule that fired this run (``schedules.py``): whether it is delivered
     scheduled: Fired | None = None
+    #: the schedule limits in force for the run's user, read as an attempt starts where it is
+    #: offered a schedule tool (``schedules.held``): what it is told of them (``schedules.told``)
+    schedule_limits: ScheduleLimits | None = None
     #: the run is a turn of a chat's own for a background task's outcome
     #: (``background.notify``): its input, the notification it gives the model
     notification: Said | None = None

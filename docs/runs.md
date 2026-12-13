@@ -586,7 +586,7 @@ with its tools bound takes them when it is built, with the harness's other tools
 |---|---|
 | `schedule_task(task, when=None, condition=None, once=False, report=None, end_at=None, in_minutes=None, choices=None, timezone=None)` | `when` is a 5-field cron the model writes in the user's zone (`0 9 * * *` daily at 9, `0 9,17 * * *` at 9 and 17, `0 9 * * 1-5` weekdays, `0 8 * * 1` Mondays, `0 9 1 * *` the 1st, `0 9 4 11 *` with `once` for one day), checked with `croniter`; `in_minutes` instead is once, that many minutes from now ("in 2 hours"), rounded up to the next whole minute; `once=True` ends the schedule after its run (a run that fails pauses it instead, said in the error, so the user can run it again); `end_at` when it ends, in the user's zone: their last day (`2026-12-31` for "until 31 December": its runs that day still happen, none after; agent-runs keeps it as the instant that day ends) or an exact `YYYY-MM-DDTHH:MM`, a past one said back; `report` for a condition: `until_clears` (default: when it holds, then not again until it has stopped holding), `every_time` (each run it holds) or `once` (the first time it holds, then the schedule ends); `timezone` only when the user names one; `choices` (a vague ask): 2-3 concrete schedules, the best first, the user picks one with a button, or gives any time of their own: the question carries an answer schema the app renders from the user's settings (`WHEN_ANSWER`: how often, the days, the time, a date, when it ends), and an answer that is none of the suggestions, in words or those fields, goes back to the model as the user's own (nothing is made in its place) |
 | `list_schedules()` | the user's schedules set in chat with this agent or one of its sub-agents (one a background task or a call in the foreground made: see **Whose** below): id, task, when it runs (how it repeats in words and its next run, in its zone: `every Monday at 09:00 (Europe/Berlin), next Mon 24 Nov, 09:00`; a shape words do not say, such as every 15 minutes, by its next two runs "and so on"; never its cron, which stays inside, nor two dates alone, which models read as a schedule that runs on those two days), condition, active or paused, when it was `created` and its `last_run` (each in its zone, to the second, as `list_runs` says when a run started: `Mon 2026-11-02 14:30:07 Asia/Kolkata`; `not yet` for one that has not run), newest made first across the chat agent's and its sub-agents' schedules; where there is one: when it `ends` (in words in its zone), `failed_runs_in_a_row`, why a paused one is `paused_because`, what its last run is `waiting` for (a person's answer: its next tick starts no other run meanwhile), why its last run failed (`last_run_error`, the run record's own error, so it is said with memory off too), what its last run did (`last_run_details`: what `list_runs` says of a run from the store, `own_runs.details` — the start of its answer, its steps, spend and approvals; a run that succeeded says what it found), `fire_error` (why agent-runs could not fire it), and for a condition how it `reports` and whether it was `reported` (why a watch went quiet) |
-| `update_schedule(id, ids=None, when=None, task=None, condition=None, enabled=None)` | `enabled=False` pauses, `True` resumes; `ids`: the schedules the user's words fit, when several do: the user picks one |
+| `update_schedule(id, ids=None, when=None, task=None, condition=None, report=None, end_at=None, enabled=None)` | `enabled=False` pauses, `True` resumes; `when` as `schedule_task`'s (one text for both); its zone and whether it runs once do not change (the description says to make a new one and cancel this); `ids`: the schedules the user's words fit, when several do: the user picks one |
 | `cancel_schedule(id, ids=None)` | deletes it; `id="all"` deletes them all once the user confirms; `ids` as `update_schedule`'s |
 
 - **When, in whose zone.** A schedule is in the user's zone: the one they name, else the one
@@ -596,15 +596,39 @@ with its tools bound takes them when it is built, with the harness's other tools
   2026-11-03, 14:00-14:59 (Asia/Kolkata, the user's zone)"), so "tomorrow at 9" has a date:
   after its instructions, where the harness says the day, and to Claude Code and Kimi Code,
   which say the date themselves, in the turn's note; the hour, not the minute, so (memory off)
-  a session that holds the line is not told it again within the hour. The tool's description says no time: a tool's definition stays the same for a
+  a session that holds the line is not told it again within the hour. Those two say their date
+  on the machine's clock, with no option to leave it out (Claude Code 2.1.325 adds "Today's
+  date is ..." to every session's context, whatever the system prompt; the SDK's
+  `exclude_dynamic_sections` moves per-user sections into the first message, it drops none),
+  so the note says the harness's line is the date and
+  hour to use (`schedules.USE_THIS`): the two differ wherever the machine's day is not the
+  user's. The tool's description says no time: a tool's definition stays the same for a
   conversation (a framework that keeps a session lists it once, and a prompt cache starts over
   from a changed one). With no zone known the model may ask for it.
+- **What a run offered the tools is told.** Every run offered a schedule tool is told the facts
+  a schedule question needs, once, where no tool has to be loaded first (Claude Code reads a
+  tool's description only once it searches for it): after the instructions before the day
+  line, and in the turn's note to Claude Code and Kimi Code (`schedules.told`, one text,
+  `schedules.FACTS`): a schedule runs on the service, with the user's device off or the chat
+  closed, and its reply is posted in the chat it was set in (in no chat for a run that is
+  none's: `NO_CHAT`); each user sees only their own; it keeps its zone and runs on every day
+  its schedule names, holidays included; what a condition does; how a one-time schedule ends;
+  that a step nobody approved is skipped and said, or waits where the user chose that; what
+  `list_schedules` shows; times in words, never a cron. Then the user's limits in force
+  (`LIMITS`: the least time between runs — theirs, the deployment's or the run store's floor,
+  the largest —, how many schedules, each run's time and tool calls, failures before a pause,
+  days before it asks to be kept), read as each attempt starts (`schedules.held`): limits
+  that cannot be read are not said, with a warning, and the tools still keep to them. The
+  tools' descriptions say what each does, when to use it and what it returns;
+  `list_schedules` says to read the user's schedules before making, changing or cancelling
+  one and when asked what is set (the request carries no count of them: that would be a store
+  read every turn).
 - **When it schedules.** On a request for something later or on a repeat, not on a question
   that only mentions a time or a habit ("do we restock every Monday?"); it asks nothing the run
   can work out itself (which figures a summary has; no time said is 9:00, said in the reply).
-  A deferred answer is one too: the description says "An ask to be told when something still
-  under way is done, or to be reminded: schedule a check that reports back, or ask the user
-  when if the time is unclear." ("tell me when the reconciliation is done": a check that
+  A deferred answer is one too: the description says "When the user asks to be told once
+  something under way is done, or to be reminded, schedule a check that reports back. If the
+  time to check is unclear, ask the user when." ("tell me when the reconciliation is done": a check that
   reports back to the chat, not "I can check again when you ask"). A condition is checked once now with the agent's own tools and the user hears the value ("12
   now; I'll tell you when it is 5 or less"); one that holds already is said, and scheduled only
   if the user wants to hear again. Nothing its tools can check ("when a competitor changes
@@ -629,7 +653,9 @@ with its tools bound takes them when it is built, with the harness's other tools
 
   Confirm takes every default; answered in words, the model reads it and decides. A schedule
   said in full, with nothing new to allow, is made with no question. The very same again
-  (task, time, zone, once and the condition's figures) is "Already set". Cancel all, a
+  is "Already set", and the model is told to say so: the same thing — the schedule the model
+  judged alike (the meaning, read by the model), or the very words of the task — at the same
+  time and zone, once or not, with the same condition figures, report and end. Cancel all, a
   reference that fits several (`ids`) and a vague ask (`choices`) ask with buttons too, and
   each takes a reply in the user's own words, in any language: nothing is done, and the model
   reads the words with the ids asked about. Cancel all is yes or no (an approve cancels them,

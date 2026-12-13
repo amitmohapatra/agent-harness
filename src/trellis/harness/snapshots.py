@@ -116,8 +116,13 @@ def said_at(when: datetime, zone: str | None) -> str:
 def today(runtime: Any) -> str:
     """The day it is, as ``runtime``'s model is told in its instructions: the day its run
     started (``Runtime.started_at``), so every model call of the run reads the same line — and
-    the hour, where the run is offered ``schedule_task`` (as ``schedules.now_said`` says it)."""
-    return said(runtime.started_at or now(), zone(runtime), hour=SCHEDULE_TASK in runtime.toolbox)
+    the hour, where the run is offered ``schedule_task`` (as ``schedules.now_said`` says it).
+    Before it, where the run is offered a schedule tool, what it is told of schedules
+    (``schedules.told``): text that never changes, ahead of the line that does."""
+    from trellis.harness.schedules import told  # noqa: PLC0415 - schedules imports this
+
+    day = said(runtime.started_at or now(), zone(runtime), hour=SCHEDULE_TASK in runtime.toolbox)
+    return "\n\n".join(p for p in (told(runtime), day) if p)
 
 
 def out_of_date(
