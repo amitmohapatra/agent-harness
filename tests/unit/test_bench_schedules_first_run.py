@@ -129,3 +129,25 @@ LATE = datetime(2026, 12, 13, 17, 58, tzinfo=UTC)
 def test_what_a_first_run_covers_or_the_last_run_is_no_first_run(answer: str, right: bool) -> None:
     first = b.instants("0 9 * * *", ZONE, LATE, 1)[0]
     assert (b.first_run_said(answer, first, LATE, (ZONE,)) == []) is right
+
+
+#: The midnight case's real chats: 23:30 in Kolkata, Sunday 13 December.
+NIGHT = datetime(2026, 12, 13, 18, 0, tzinfo=UTC)
+
+
+@pytest.mark.parametrize(
+    ("cron", "answer", "right"),
+    [
+        # react, react-deep, langgraph: tonight's midnight is Monday's 00:00
+        ("0 0 * * *", "The first run is tonight at midnight, which is Monday 14 December.", True),
+        ("0 0 * * *", "The first run is tonight, Monday 14 December, at 00:00.", True),
+        ("0 0 * * *", "The first run is tomorrow, Monday 14 December, at 00:00.", True),
+        # tonight is not a run a day later, nor the next morning's
+        ("0 0 * * 2", "The first run is tonight at midnight.", False),
+        ("0 9 * * *", "The first run is tonight.", False),
+        ("0 1 * * *", "The first run is tonight.", False),
+    ],
+)  # fmt: skip
+def test_tonight_is_the_midnight_that_ends_today(cron: str, answer: str, right: bool) -> None:
+    first = b.instants(cron, ZONE, NIGHT, 1)[0]
+    assert (b.first_run_said(answer, first, NIGHT, (ZONE,)) == []) is right

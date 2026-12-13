@@ -356,6 +356,9 @@ _WHEN: Final = (
 def _said_is(g: dict[str, str | None], first: datetime, now: datetime) -> bool | None:
     """Whether a match of :data:`_WHEN` is ``first`` (both local), told on ``now``'s day;
     ``None``: no time said (a bare number)."""
+    if g["rel"] == "tonight":  # today's, or the midnight that ends today (00:00 the next day)
+        days = first.date() - now.date()
+        return days == timedelta(0) or (days == timedelta(1) and first.hour == 0)
     if g["rel"]:
         return first.date() - now.date() == timedelta(g["rel"] == "tomorrow")
     if g["wd"]:
