@@ -3978,7 +3978,7 @@ class FitWindow(AgentMiddleware):
         """The request fitted to ``budget`` (counted tokens), and its count — of what the model
         is sent (:meth:`_sent`)."""
         shown, summarized = self._sent(request)
-        room = _dated_size(request)  # said after this counts it (``ModelHooks``, ``_narrow``)
+        room = _told_size(request)  # said after this counts it (``ModelHooks``, ``_narrow``)
         size = _size(shown) + room
         if size <= budget:
             return request, size
@@ -4274,16 +4274,17 @@ def _size(request: ModelRequest[Any]) -> int:
     return count_tokens_approximately([*system, *request.messages], tools=loaded)
 
 
-def _dated_size(request: ModelRequest[Any]) -> int:
-    """The tokens the run's model is told after its instructions once the window is fitted
-    (:func:`_dated`, by the stack after :class:`FitWindow`): counted with the request, so what
-    is sent fits; 0 outside a run or where the instructions already end with it."""
+def _told_size(request: ModelRequest[Any]) -> int:
+    """The tokens of what the run's model is told of schedules (``schedules.told``) after its
+    instructions once the window is fitted (:func:`_dated`, by the stack after
+    :class:`FitWindow`): counted with the request, so what is sent fits; 0 outside a run, for
+    a run offered no schedule tool, or where the instructions already hold it. Only the run's
+    tools (and, where it is offered a schedule tool, its limits) are read: the day line after
+    it is a few tokens, left uncounted as it always was."""
     runtime = current()
-    if runtime is None:
-        return 0
-    said = schedules.dated(runtime)
+    said = schedules.told(runtime) if runtime is not None else None
     system = request.system_message
-    if system is not None and system.text.endswith(said):
+    if said is None or (system is not None and said in system.text):
         return 0
     return count_tokens_approximately([SystemMessage(content=said)])
 
