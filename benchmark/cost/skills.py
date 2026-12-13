@@ -66,6 +66,7 @@ from trellis.contracts import Interrupt, RunEvent, RunEventType, RunStatus
 from trellis.harness import pipeline
 from trellis.harness.adapters import convert
 from trellis.harness.frontend import Frontend
+from trellis.harness.schedules import CONFIRM
 from trellis.harness.skills import (
     EVENT,
     LOAD_SKILL,
@@ -1195,6 +1196,15 @@ async def _chatted(
         chat.read.append(skills_read(made, shelf.names))
         chat.pinned.append(seen.pinned())
         chat.warnings.append(seen.warnings())
+    if waits is not None and sched.confirms(waits):
+        # the turns are over and the harness's own confirmation of a new schedule waits: its
+        # user confirms it, as the scheduling set's does (``confirmed``), and what is made counts
+        result = await agent.resume(
+            waits.interrupt_id, "answer", answer=CONFIRM, reviewer=users[case.turns[-1].user]
+        )
+        chat.confirmed = True
+        chat.statuses[-1] = result.status.value
+        chat.answers[-1] += "\n" + str(result.answer or result.error or result.status)
 
 
 async def run_case(
