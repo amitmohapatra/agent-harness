@@ -818,6 +818,9 @@ class Case:
     waiting: tuple[Change, ...] = ()
     #: the user's zone, as their app says it
     zone: str | None = None
+    #: the model calls a run is given (the adapter's step limit): what the skill's procedure
+    #: needs, made one call at a time as it says
+    max_steps: int = 12
 
 
 def cases() -> list[Case]:
@@ -917,7 +920,9 @@ def cases() -> list[Case]:
              (Turn("By our reorder procedure, how many units of each of SKU-00374, SKU-00571 "
                    "and SKU-00858 should we reorder?"),),
              every(*(line(f"REORDER {k} {reorder(k)}")
-                     for k in ("SKU-00374", "SKU-00571", "SKU-00858")))),
+                     for k in ("SKU-00374", "SKU-00571", "SKU-00858"))),
+             # one call at a time, as the skill says: its read, four for each SKU, the answer
+             max_steps=14),
         Case("tools-compute", T,
              (Turn("Take the 3 footwear SKUs with the highest revenue in Q3 2026 (July to "
                    "September) and give me each one's clearance price."),),
@@ -1200,7 +1205,6 @@ async def run_case(
     adapter: str = "react",
     variant: str = "main",
     crowd_of: int = 0,
-    max_steps: int = 12,
 ) -> dict[str, Any]:
     """One case's chat on ``adapter`` (``variant``: how ``react`` is built), scored, its skills
     given on ``h.wrap``. ``crowd_of``: that many skills for other teams' work (:func:`crowd`)
@@ -1242,7 +1246,7 @@ async def run_case(
         )
         bound = [*shelved, *await cx.bound_of(h, adapter)]
         target, options = cx.target_of(
-            model, "thread", None, max_steps, adapter=adapter, wire=wire, tools=TOOLS,
+            model, "thread", None, case.max_steps, adapter=adapter, wire=wire, tools=TOOLS,
             bound=bound or (), variant=variant, skilled=True, skills=given,
         )  # fmt: skip
         seen = Seen()
