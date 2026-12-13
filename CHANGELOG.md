@@ -33,7 +33,10 @@ ask and when to act (`WHEN_TO_ASK`, sent as before) and that approvals are asked
 (`APPROVALS_ASKED`) to every run the note reaches; how to use `ask_user` (`HOW_TO_ASK`) only
 where it is offered — a framework's own question tool is never described. A graph built with
 `ask_user` bound is told it where the run may ask. 276 tokens for a run offered `ask_user`
-(unchanged), 201 for Claude Code and Kimi Code (was 276).
+(unchanged), 201 for Claude Code and Kimi Code (was 276). With memory on the note on asking came
+with every memory context, a fired run's too: when to ask now comes only to a run offered a
+question tool, memory on as off (`Agent.offers_a_question`, one check for both); the note on
+remembered values stays with the profile or entries that hold them.
 
 ### Fixed: a recommendation that is none of the options is an error, and is marked once
 
