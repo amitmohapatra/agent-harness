@@ -1,0 +1,375 @@
+ROUND 2 PLAN (not run). Haiku 5.5 only (claude-haiku-5-5), memory off only, 9 arms.
+A=${A2A_HOME:?set A2A_HOME}
+Tooling checked at /home/user/wt-score @ 582ec5b1 (branch score-fix; the sandbox-agent arm landed in
+137e9ba1, its image fixed in 3ebe0231, the skills suite on it in 7eb1c4f7, the deliverables category
+in 582ec5b1); round 1's tooling is in $A/bin-r1/.
+
+0 SET UP (once, in the shell that runs everything below)
+  export CHECKOUT=<the checkout to measure>          # every launcher cds there; PYTHONPATH=$CHECKOUT/src:$CHECKOUT
+  export EXPECT_SHA=<its commit, 8+ chars>           # wave.sh/run_freeconv.sh refuse another HEAD or a dirty tree
+  export LIMIT=48                                    # batch.sh: refuses a batch whose caps exceed 48 - ledger
+  export PATH=$(echo $PATH | tr ':' '\n' | grep -v node22 | paste -sd:)
+  cd $CHECKOUT && git rev-parse HEAD                 # must start with $EXPECT_SHA
+  The orchestrator removes $A/STOP (wave.sh and run_freeconv.sh refuse while it is there; a scripted run does not check it).
+  Docker: the openai-sandbox arm needs a running Docker daemon (see SANDBOX and BLOCKERS).
+  Every NAME starts with r2- (wave.sh refuses another): no round-1 folder is resumed or mixed in.
+  The ledger still sums every folder under $A/out: round 1's $2.6003 is counted.
+  Before each step: df -Pm /home/user (wave.sh refuses under 600 MB free; see DISK).
+
+ARMS (adapter / variant; common.sh arm_of)
+  react (react main)   react-deep (react deep)   langgraph   graph   deepagents   openai
+  claude (Claude Code CLI)   kimi (Kimi Code CLI, KIMI_BIN_DEFAULT=/home/user/kimi281/bin/kimi, 2.8.1)
+  openai-sandbox (openai sandbox-agent: the OpenAI Agents SDK's SandboxAgent in Docker; complex and skills)
+  At most 3 processes at once (wave.sh refuses 4); claude never beside kimi (wave.sh refuses).
+  batch.sh runs three waves:  (react, langgraph, claude)  (graph, react-deep, kimi)
+                              (deepagents, openai, openai-sandbox)  — an arm given no cap is left out.
+
+  FRESH FOLDERS PER CASE (claude, kimi). The runner reuses one folder for every case of a process:
+    the CLI's working folder is $CLAUDE_RUN_ROOT/cwd and $KIMI_RUN_ROOT/cwd (complex.py:5118-5130,
+    work_folder/_working, at 137e9ba1; claude's cwd at complex.py:5037, the "cwd" of its options;
+    kimi's root and cwd at complex.py:5155-5156, KIMI_CODE_HOME=<root>/home at 5178), the same for
+    every case run in one process. (Claude's config folder is per case already: the user id is
+    f"{t.user or runner.USER}-{tag}-{case.id}" at complex.py:5470 and the folder is
+    config_folder(tenant, user), src/trellis/harness/adapters/claude.py:1834-1840, used at 1802.)
+    FIXED IN THE LAUNCHER: common.sh drive() runs claude and kimi ONE PROCESS PER CASE (ids from
+    percase.py todo), and after each case moves $R/claude and $R/kimi to $R/cases/<id>/, so the
+    next case starts with none, at the SAME path (the CLI's prompt, and so its cache, is the same
+    for every case). Each case gets the cap the earlier cases left (percase.py left); one shared
+    deadline (TMO). Checked on real Kimi 2.8.1, scripted (free): 3 cases -> 3 processes, one
+    out folder, 3 rows, run.json over all 3, $R/cases/{multihop-01,cando-05,tables-02}/kimi/cwd
+    each its own; a relaunch ran "0 cases to run"; accept.py read the 3 rows; kimi processes 0.
+    freeconv sets the roots per cell itself (freeconv.py:1725-1726): no change needed there.
+
+SUITES AND CATEGORIES
+  CA=multihop,aggregate,formula,stats,whatif,nodata,conflict,edge,planning,cantdo,ambiguity,cando,multilingual
+  CB=conversation,explain,freshness,hist_analytics,hist_past,hist_explain,carry
+  CC=adv_conversation,adv_explain,adv_data,adv_workflow,adv_resource,adv_scenario,adv_files,adv_pipeline,adv_domain
+  CD=bf_past,bf_analytics,bf_explain,bf_mixed,bf_cantdo,bf_clarify,bf_derive
+  CE=long_chain,long_data,long_multi,long_flow
+  NHL=native,hitl,layers        HE=hitl_end (wave.sh alone: its own processes, never with other categories)
+  ST=skill_tables (MAXSTEPS=60)
+  SBX=cando,adv_files,adv_pipeline,native,layers   (+ skill_tables with MAXSTEPS=60)
+
+SANDBOX: what turns it on, per suite
+  There is no flag that turns a sandbox ON. variants.codes(adapter, variant) (benchmark/cost/
+  variants.py:211-279): react, langgraph, deepagents, graph, openai (CODED) have the harness's
+  code tools unless the variant is in NO_CODE (baseline, main-nocode, permissions); claude and kimi
+  (OWN_SHELL) always have their own shell. So EVERY main-variant run of every suite below already
+  runs with code ON, in the harness's default sandbox (sandbox.default_sandbox: LocalFolders, a
+  working folder on this machine, not isolated). `--variant main-nocode` is the only OFF switch
+  (not run in this round). The "sandbox" ReAct capability is an alias of main.
+  The ISOLATED sandbox pass is the openai-sandbox arm: `--adapter openai --variant sandbox-agent`
+  (commit 137e9ba1), the SDK's SandboxAgent with the SDK's default capabilities its Chat
+  Completions route serves (Shell; Filesystem's apply_patch is a hosted tool and Compaction sends
+  context_management: both Responses-only, refused on chat completions, so left out) plus the
+  SDK's own Skills capability (skills.openai) where a case has skills, in a container of the
+  SDK's DockerSandboxClient (image python:3.12-slim, fixed: complex.SANDBOX_IMAGE).
+  Env: TRELLIS_BENCH_SANDBOX_CLIENT=docker (default) | unix-local (scripted only: SBX_LOCAL=1).
+  It covers the complex suite (categories SBX + skill_tables + deliverables) and the skills suite
+  (--variant sandbox-agent, 7eb1c4f7):
+    cando (files and figures the code computes), adv_files, adv_pipeline (files/code paths),
+    skill_tables (skills through the SDK's Skills capability, long workflows, kept results),
+    native and layers (the rows that apply to openai: the others are not applicable and drop out).
+  Not on it: skills, schedules, asking (their runners take --variant main|deep only; the skills
+  suite has no scripted openai path to prove it free), freeconv (its own adapter set), the other
+  complex categories (no file or code to do: same as openai main). openai main runs every SBX
+  case in batches A, C, NHL and ST, so openai vs openai-sandbox is a like-for-like comparison.
+
+CAPS (USD, a process each; soft: checked before each case/call, one case of overshoot possible)
+  Method: A = 1.5x round 1's measured spend; B = 2x measured; C, D, E, NHL, HE, ST = margin x
+  (round-1 cost a model call on batch A) x (scripted model calls of that group at 137e9ba1)
+  x context factor (C 1.5, D 1.0, E 3.0, NHL 1.0, HE 1.0, ST 3.0), margin 1.5 for C, E, ST and
+  2 for D, NHL, HE; claude: react's calls at claude's cost a call; openai-sandbox: openai's.
+  skills/schedules/asking: 2x round 1's pilot cost a case (skills 2 cases, schedules 3) x cases
+  (75 / 134 / 51). Script: ${A2A_SCRATCH:?set A2A_SCRATCH}/score/caps.py
+  arm             skills schedules asking    A     B     C     D     E    NHL   HE    ST   SBX   sum
+  react             0.20   0.25    0.10    0.25  0.10  0.45  0.35  0.55  0.05  0.05  0.10   -    2.45
+  react-deep        0.25   0.40    0.15    0.25  0.15  0.50  0.40  0.60  0.10  0.05  0.15   -    3.00
+  langgraph         0.30   0.25    0.10    0.25  0.10  0.45  0.35  0.55  0.05  0.05  0.15   -    2.60
+  graph             0.55   0.60    0.25    0.55  0.30  1.30  0.70  1.30  0.15  0.05  0.30   -    6.05
+  deepagents        0.25   0.35    0.15    0.25  0.15  0.60  0.40  0.60  0.10  0.05  0.15   -    3.05
+  openai            0.45   0.55    0.25    0.60  0.30  1.30  0.75  1.35  0.15  0.05  0.35   -    6.10
+  claude            0.35   0.65    0.25    0.35  0.20  0.75  0.55  0.90  0.10  0.05  0.20   -    4.35
+  kimi              0.55   0.85    0.35    0.30  0.20  0.70  0.40  0.75  0.10  0.05  0.20   -    4.45
+  openai-sandbox     -      -       -       -     -     -     -     -     -     -     -   1.05   1.05
+  sum               2.90   3.90    1.60    2.80  1.50  6.05  3.90  6.60  0.80  0.40  1.60  1.05  33.10
+  freeconv: 5 cells 2.50 (0.50 a cell) + kimi 0.60 + claude 0.50 (only with PROXY_BASE) = 3.60
+  ALL CAPS 36.70 (every process run to its cap).   ROOM 45.40 = 48 - 2.6003 already spent.
+  EXPECTED spend (A, B as measured; the rest cap / margin): complex 15.19, every suite 21.19.
+  RESERVE 7.75 = provider-failure reruns (15% of complex) 2.28 + three repeats of the failed turns
+    5.47 (3 x 12% of complex: round 1 failed 80 of 1290 cxA/cxB turns, 6.2%; C and E are harder).
+  CAPS + RESERVE 44.45 <= 45.40 (worst case fits);  EXPECTED + RESERVE 28.94.
+  batch.sh refuses a batch whose caps exceed LIMIT - ledger at its start (exit 10).
+  "Three repeats" (owner's decision 2026-12-10): three passes over the failed/borderline cases, to
+  tell model variance from harness faults, AFTER complex's own provider rerun (RERUNS below).
+  LIMIT OF THE COMPARISON (not of the harness): the openai-sandbox arm runs without Filesystem and
+  Compaction because every arm runs on the same Haiku endpoint's Chat Completions route.
+
+ORDER (each line waits; run them one after another)
+  1 skills     NAME=r2-full $A/bin/batch.sh skills - react:0.20 langgraph:0.30 claude:0.35 graph:0.55 react-deep:0.25 kimi:0.55 deepagents:0.25 openai:0.45
+  2 schedules  ("-": the 134 memory-off ids in $A/bin/schedules_off_cases.txt)
+               NAME=r2-full $A/bin/batch.sh schedules - react:0.25 langgraph:0.25 claude:0.65 graph:0.60 react-deep:0.40 kimi:0.85 deepagents:0.35 openai:0.55
+  3 asking     (run_asking.sh passes --memory off: 51 cases)
+               NAME=r2-full $A/bin/batch.sh asking - react:0.10 langgraph:0.10 claude:0.25 graph:0.25 react-deep:0.15 kimi:0.35 deepagents:0.15 openai:0.25
+  4 complex A  NAME=r2-cxA $A/bin/batch.sh complex $CA react:0.25 langgraph:0.25 claude:0.35 graph:0.55 react-deep:0.25 kimi:0.30 deepagents:0.25 openai:0.60
+  5 complex B  NAME=r2-cxB $A/bin/batch.sh complex $CB react:0.10 langgraph:0.10 claude:0.20 graph:0.30 react-deep:0.15 kimi:0.20 deepagents:0.15 openai:0.30
+  6 complex C  NAME=r2-cxC $A/bin/batch.sh complex $CC react:0.45 langgraph:0.45 claude:0.75 graph:1.30 react-deep:0.50 kimi:0.70 deepagents:0.60 openai:1.30
+  7 complex D  NAME=r2-cxD $A/bin/batch.sh complex $CD react:0.35 langgraph:0.35 claude:0.55 graph:0.70 react-deep:0.40 kimi:0.40 deepagents:0.40 openai:0.75
+  8 complex E  NAME=r2-cxE $A/bin/batch.sh complex $CE react:0.55 langgraph:0.55 claude:0.90 graph:1.30 react-deep:0.60 kimi:0.75 deepagents:0.60 openai:1.35
+  9 freeconv   NAME=r2-fc  TMO=28800 $A/bin/run_freeconv.sh react,react-deep,deepagents,openai,openai-session 2.50 - --parallel 2
+               NAME=r2-fc  TMO=28800 $A/bin/run_freeconv.sh kimi 0.60 -            (alone: never beside claude)
+               claude only with the metering proxy: PROXY_BASE=http://host:port NAME=r2-fc $A/bin/run_freeconv.sh claude 0.50 -
+               (run_freeconv.sh now makes wave.sh's checks itself: STOP, EXPECT_SHA, clean tree, r2- NAME, 600 MB)
+ 10 complex native,hitl,layers
+               NAME=r2-nhl $A/bin/batch.sh complex $NHL react:0.05 langgraph:0.05 claude:0.10 graph:0.15 react-deep:0.10 kimi:0.10 deepagents:0.10 openai:0.15
+ 11 hitl_end   wave.sh alone, three waves (each its own processes):
+               NAME=r2-he $A/bin/wave.sh complex hitl_end react:0.05 langgraph:0.05 claude:0.05
+               NAME=r2-he $A/bin/wave.sh complex hitl_end graph:0.05 react-deep:0.05 kimi:0.05
+               NAME=r2-he $A/bin/wave.sh complex hitl_end deepagents:0.05 openai:0.05
+ 12 skill_tables
+               NAME=r2-st MAXSTEPS=60 $A/bin/batch.sh complex skill_tables react:0.10 langgraph:0.15 claude:0.20 graph:0.30 react-deep:0.15 kimi:0.20 deepagents:0.15 openai:0.35
+ 13 sandbox pass (Docker; openai-sandbox alone, one process at a time)
+               NAME=r2-sbx $A/bin/wave.sh complex cando,adv_files,adv_pipeline,native,layers openai-sandbox:0.70
+               NAME=r2-sbxst MAXSTEPS=60 $A/bin/wave.sh complex skill_tables openai-sandbox:0.35
+  Exit codes (wave/batch): 0 accepted, 4 provider failures only, 5 another problem (stop and
+  read $A/log and accept's line), 6 a process outlived WAIT, 7 STOP, 8 checkout moved, 9 disk,
+  10 headroom (batch: LIMIT - ledger < the batch's caps).
+
+AFTER EACH WAVE (wave.sh does it): accept.py per process; run.jsonl and run.replaced.jsonl
+  gzipped (requests gzipped as each process ends); ledger; keep.sh (rows, reports, Claude
+  sessions to /var/tmp/a2a-keep: same disk; requests only with KEEP_REQUESTS=1); then a CLI
+  arm's $R/cases/ and $R/xdg-data/ packed to <dir>-<utc>.tgz (ledger.py reads Claude's sessions
+  from the packed xdg-data too: checked equal, $0.2237 / 348 replies on complex-claude-cxA).
+  A relaunch (same NAME) unzips the rows first (common.sh ready_out), unpacks the packed
+  xdg-data (common.sh drive, so accept.py and blockers.py read every case's sessions) and refuses
+  a folder whose run.json is of another commit than EXPECT_SHA. A process still alive after WAIT
+  is neither gzipped nor packed (wave.sh exit 6).
+
+A CAP CUT A RUN ("stopped: spend cap" in run.json): complex resumes in its folder and carries
+  its spend: relaunch the same NAME with a higher cap, e.g. NAME=r2-cxD $A/bin/wave.sh complex $CD graph:1.20
+  (claude/kimi: percase.py runs only the cases not yet in run.jsonl). skills/schedules/asking
+  append rows: relaunch only the missing ids (accept.py lists them) under the same NAME for a
+  claude/kimi arm (one process per case appends), else under a NEW NAME (r2-full2).
+
+PROVIDER FAILURES AND THE THREE-REPEAT RERUN (after step 13, every arm alike)
+  complex: each case a provider failed is run again up to MOST_ATTEMPTS=3 runs in all
+  (complex.py:4486-4487; the replaced runs kept in run.replaced.jsonl, their spend counted):
+    for B in "r2-cxA:$CA" "r2-cxB:$CB" "r2-cxC:$CC" "r2-cxD:$CD" "r2-cxE:$CE" "r2-nhl:$NHL" "r2-st:skill_tables"; do
+      N=${B%%:*}; C=${B#*:}; MS=12; [ "$N" = r2-st ] && MS=60
+      NAME=$N MAXSTEPS=$MS RUNNER_FLAGS=--rerun-provider-failed $A/bin/batch.sh complex "$C" <the batch's arm:cap list, each cap = cap + spent so far (ledger)>
+    done
+    (run it up to three times: each pass reruns the cases still provider-failed under 3 attempts)
+  THEN the three repeats, NOT with --rerun-failed in place: complex.py (bench, ~6054-6075) drops a
+  failed case's rows AND its requests from run.jsonl before rerunning (only provider reruns are kept,
+  in run.replaced.jsonl), so in place it loses the first result and its spend (ledger.py sums the
+  rows: an UNDERCOUNT), and a later pass skips the cases that now pass: neither three samples nor
+  the original. Instead, three new NAMEs on the same cases:
+    F=<comma list of the failed/borderline case ids of batch N, from report.py / smoke_bad.py>
+    for R in 1 2 3; do NAME=$N-rep$R MAXSTEPS=$MS $A/bin/batch.sh complex "$F" <arm:cap list>; done
+  (each its own out folder; the original batch's rows untouched; the ledger counts all four).
+
+REPORT
+  cd $CHECKOUT
+  $A/bin/r2view.sh $A/view-r2 'complex-*-r2-*' 'schedules-*-r2-*'      # symlinks only, nothing copied
+  PYTHONPATH=$CHECKOUT/src:$CHECKOUT .venv/bin/python -m benchmark.cost.recorded report $A/view-r2 r2 --out $A/report-r2
+    (turns.csv, turns.jsonl, summary.md; reads rows plain or gzipped; complex and schedules only:
+     recorded.SUITES) and with --rescored each score this checkout gives.
+  skills, asking, freeconv and the by-category view: CHECKOUT=$CHECKOUT .venv/bin/python $A/bin/report.py
+  LEDGER: CHECKOUT=$CHECKOUT .venv/bin/python $A/bin/ledger.py --limit 48
+
+SMOKE (free: scripted model, no key, no network, no spend) — run before step 1, at $EXPECT_SHA
+  complex, every group, one arm:  CHECKOUT=$CHECKOUT $A/bin/smoke.sh <arm>
+    arms react react-deep langgraph graph deepagents openai openai-sandbox kimi
+    (no node22 on PATH; kimi = the real Kimi Code 2.8.1 on the scripted endpoint, serial, ~30 min,
+     then pgrep -c -f '[k]imi-code' must be 0; openai-sandbox in the SDK's Unix-local sandbox)
+    -> $A/smoke/<arm>.txt and .bad.txt; compare with SMOKE BASELINE.
+  the launcher path end to end (free): CHECKOUT=$CHECKOUT EXPECT_SHA=$EXPECT_SHA SCRIPTED=1 NAME=r2-smoke \
+      $A/bin/run_complex.sh <arm> 1 multihop-01,cando-05,tables-02     (SBX_LOCAL=1 for openai-sandbox;
+      refused for claude), then rm -rf $A/out/complex-<arm>-r2-smoke $A/run/complex-<arm>-r2-smoke
+  claude (never --scripted in complex.py, never the real CLI): the repo's fake Claude CLI only —
+    cd $CHECKOUT && PYTHONPATH=$CHECKOUT/src:$CHECKOUT NO_GCE_CHECK=True .venv/bin/python $A/bin/cli_tables.py claude <empty dir>
+    (skill_tables 02/05/06 through freeconv.fake_claude, scored and checked harness side; every
+     line SUCCESS, correct true, answer_is_scripts true), plus freeconv's claude cell below.
+    The same script with `kimi` runs them on the real Kimi 2.8.1 (PATH=/home/user/kimibin:...,
+    KIMI_DISABLE_TELEMETRY=1 KIMI_CODE_NO_AUTO_UPDATE=1).
+  skills, schedules, asking (no --scripted runner): their scripted unit tests
+    .venv/bin/python -m pytest -q -n 2 tests/unit/test_bench_skills.py tests/unit/test_bench_schedules.py \
+      tests/unit/test_bench_schedules_first_run.py tests/unit/test_bench_asking.py tests/unit/test_bench_memory_off.py
+  freeconv (claude through freeconv's own fake CLI; kimi alone, real 2.8.1):
+    SCRIPTED=1 NAME=r2-smoke $A/bin/run_freeconv.sh react,react-deep,deepagents,openai,openai-session,claude 1 - --parallel 2
+    SCRIPTED=1 NAME=r2-smoke $A/bin/run_freeconv.sh kimi 1 -
+  SMOKE BASELINE (react and openai re-run at the tip 784e395e/137e9ba1, the other non-CLI arms at
+  c40d11d7; for those six arms the lists are identical at the task base 0edcd426. openai-sandbox
+  and kimi are new in this round, so they have no base to compare with):
+    react, react-deep: advconv-05#13 advdata-06#1 advexp-02#1 advexp-05#1 advfile-02#2 advscen-01#7
+      advscen-02#5/#6 advscen-03#5/#6 histx-01#2 (sent) histx-03#2 (score); react-deep also
+      long-flow-02#0 ERROR "pop from empty list"
+    langgraph, graph, deepagents: hitl-native-restart#0 ERROR "checkpointer no longer holds the pause",
+      histx-01#2, histx-03#2; graph also advres-02/03 "Recursion limit of 25"
+    openai: the adv list above without advconv-05, advres-03#0 PARTIAL (max_turns), histx-01/03
+    openai-sandbox (SBX + skill_tables): advfile-02#2 only (as openai)
+    kimi (real 2.8.1, smoke.sh kimi at 784e395e, identical to the run at c40d11d7; kimi processes 0
+      after every group): histx-01#2/03#2; advdata-02#0 (/large_tool_results/, O-88412), advdata-11#0,
+      advdata-12#0, advpipe-02#0, advscen-01#1/#6/#7, advscen-02#0/#5/#6, advscen-03#5/#6 (the scripted
+      answer does not hold what the turn checks once Kimi keeps a result itself); plus the scripted gold calls Kimi
+      2.8.1 validates away before running them (scripted only; a real model reads Kimi's schemas):
+      cando-01#0 cando-05#0 cando-01-hi#0 layers-output#0 (query_result save_as/file_name not in
+      Kimi's schema), advres-01#0 (/sku must be string: the case's bad argument, refused by Kimi
+      itself), native-plan-mode#0 (ExitPlanMode has no `plan`), hitl-cli-approve#0 (Write takes
+      `path`, not `file_path`), hitl-reject#0 PAUSED.
+    freeconv: every cell passes every turn (react/react-deep/claude 59, deepagents/openai 50,
+      openai-session 23, kimi 59).
+
+DISK (stop rule: wave.sh refuses under 600 MB free; projection against 850 MB)
+  Round 1 real, per process: rows 0.15-0.26 MB raw a batch (gzip ~4.7x), requests gz 0.8-2.7 MB
+  (A), 0.09-0.9 (B); claude run folder 21 MB (A) / 10 (B), kimi 10 / 7, almost all xdg-data
+  (packed: claude 4.3 MB, kimi 0.16 MB for A).
+  Projection for round 2 (rows gz + requests gz + packed CLI folders):
+    LangChain/openai arm (6): requests A 1.5 + B 0.4 + C 3.4 + D 1.8 + E 3.8 + NHL/HE 0.3 + ST 0.5
+      = 11.7 MB + rows 1.2 = ~13 MB each -> 78 MB; openai-sandbox ~3 MB
+    claude: rows 1.2 + packed folders ~4.3 x (1 + .5 + 2 + 1.2 + 1.5 + .6) = ~31 MB
+    kimi: rows 1.2 + packed ~1.5 = ~3 MB (wire logs kept by kimi_watch: ~1 MB)
+    skills/schedules/asking/freeconv: ~15 MB all arms; keep.sh copies of rows: ~10 MB
+    TOTAL ~140 MB at rest; transient peak during a C or E wave with claude: +40 MB unpacked.
+  Against 850 MB free: ends near 710 MB. Against today's free space (556-605 MB on 2026-12-10):
+  BELOW the 600 MB stop rule before step 1 — see BLOCKERS.
+
+WALL CLOCK (3 at once; round 1: ~11 s wall a turn per arm; claude/kimi one process per case adds
+  ~5-10 s a case): skills ~1 h, schedules ~1.5 h, asking ~40 min, complex A-E 8-13 h, freeconv
+  3-5 h (+ kimi 1-2 h alone), NHL/HE/ST ~1.5 h, sandbox ~30 min. Total ~17-25 h.
+
+BLOCKERS (to clear before step 1)
+  - Disk: 556-605 MB free on 2026-12-10 (other folders, not this round's): under the 600 MB rule.
+  - Docker: needed by step 13 (openai-sandbox) and by every deliverables-docker case. It ran
+    2026-12-10 (29.9.2, python:3.12-slim pulled; all docker checks below passed then) and was DOWN
+    again after the machine restart on 2026-12-11 ~02:00 ("Cannot connect to the Docker daemon").
+    PRE-CHECK before step 13 and before any batch with deliverables: `docker info >/dev/null && echo ok`.
+    Without it the openai-sandbox arm refuses at start and the deliverables-docker rows fail.
+  - freeconv's claude cell needs PROXY_BASE = the metering proxy's http://host:port (run_freeconv.sh
+    sets LLM_BASE_URL=$PROXY_BASE/x/v1; freeconv.claude_route needs a /<job>/v1 base). Not in the repo
+    (HANDOFF); none found on this machine (unverified: `ss -ltn` printed nothing). If none is given:
+    run freeconv without the claude cell (as planned) or the orchestrator starts one and gives it.
+  - $A/STOP is held by the orchestrator.
+  - Kimi 2.8.1 rejects some scripted gold arguments (SMOKE BASELINE): scripted only, not a paid-run
+    blocker, but the kimi smoke is not all-green.
+
+DELIVERABLES (582ec5b1; --cases deliverables, category of the complex suite)
+  Cases: deliver-{docker,local}-{execute,sandbox_exec,Bash,exec_command}; each arm gets the 2 of its
+  shell (react/react-deep/deepagents: execute; langgraph/graph/openai: sandbox_exec; openai-sandbox:
+  exec_command; claude/kimi: Bash, local only: deliver-docker-Bash is N/A with the reason "the arm is
+  built without their sandboxed mode"). 3 turns: make the 4 files (csv, xlsx, pdf, png) + manifest
+  in outputs/; next run of the chat told where the chart is kept; a 2nd chat of the same user makes
+  its own (rows reversed) and the 1st chat's files are re-fetched unchanged.
+  "on" = docker: the harness's SharedDockerSandbox (openai-sandbox: the SDK's Docker client);
+  "off" = local: the run's own folder (openai-sandbox: Unix-local client, allowed live for this case).
+  Writers: the local shell's python3 has matplotlib/openpyxl/reportlab; python:3.12-slim has stdlib
+  only, so the docker rows are written with the stdlib (zip OOXML, hand-built pdf, zlib png).
+  Check (row "delivered", checks "delivered"): written (manifest), listed (AG-UI file event: name,
+  size = manifest, content type, url), fetched 200 at the url as the run's user, same SHA-256 as the
+  manifest, well formed (csv/xlsx cells, pdf 1 page + text, png 320x200), 404 as another user, and
+  every earlier run of the case still as written.
+  Free results (scripted): local passes on all 8 non-claude arms incl. kimi (real Kimi 2.8.1) and
+  openai-sandbox at 582ec5b1; docker passed on react, react-deep, deepagents, langgraph, graph, openai
+  and openai-sandbox before the restart (code before two non-functional edits); claude: the fake CLI
+  (Bash run for real) passes every delivered check in tests/unit/test_bench_deliverables.py.
+  Run in the round with the SBX group or alone: NAME=r2-dlv MAXSTEPS=60 $A/bin/batch.sh complex
+  deliverables <arm:cap list> (8 non-N/A cases total, tiny caps: 0.05 per arm suffices for 6 turns).
+  FINDINGS (harness, no src change): (1) a thread's next run gets a new sandbox, so it cannot open the
+  earlier run's outputs/ (docs/sandbox.md Limits); it is told /files/<run>/chart.png instead, which
+  read_file reads as text only; (2) the tenant's shared container (trellis-pool-...) stays up after
+  the process ends (documented); (3) no delivery was lost on any arm in either mode.
+
+KIMI SCRIPTED FAILURES, ROOT CAUSES (job 4; scripted only, the paid round does not see them)
+  advdata-02#0 advdata-11#0 advdata-12#0 advpipe-02#0 advscen-01#1 advscen-02#0: Kimi 2.8.1 saves a
+    large MCP result itself (cwd/.results/<id>); the harness passes the whole result (2.6 MB) over MCP,
+    so no /large_tool_results/ path exists and the gold query_result {saved} fails. Gold not valid for
+    Kimi + harness finding (no harness paging of Kimi's MCP results). Paid: requests unseen for CLI
+    arms (complex.py unseen), so the failing role=tool probes are not made: no mis-score.
+  advscen-01#6: Kimi cut the earlier tool data from its request; the scripted answer quotes 45.58
+    anyway: the check is right; scripted gold.
+  advscen-01#7 advscen-02#6 advscen-03#6 (all arms): the saved path is only in the conversation
+    note, not a ToolMessage; tests/support's _with_path reads ToolMessages only: test-support limit.
+  advscen-02#5 advscen-03#5 (all arms): the follow-up request carries no earlier tool result (thread
+    history keeps text): a HARNESS finding that also fires in the paid round on non-CLI arms.
+  histx-01#2 histx-03#2 (all arms): the scripted gold is memory-on (a figure / memory_forget from
+    another chat); with memory off it is unsent: needs a check of round 1's real memory-off rows.
+  hitl-cli-approve: Kimi 2.8.1 refuses the relative path (absolute required): gold path form.
+  cando-01/05/01-hi, layers-output: query_result save_as/file_name not in Kimi's schema: scripted only.
+  advres-01: deliberate bad argument. hitl-reject: ends PAUSED: UNEXPLAINED (needs a trace).
+  So Kimi's scripted run is NOT a clean gate: hitl-reject, hitl-cli-approve, 3 cando, layers-output,
+  advres-01 stay red. Fixed: Write/ExitPlanMode argument names (cf74e419).
+
+DRY RUN OF THE TAIL (job 5, 2026-12-10, free, NAME=r2-dry-1, complex conflict, cf74e419)
+  wave.sh got STOP_SCRIPTED_OK=1 (honoured only with SCRIPTED=1; checked: paid and override-less
+  calls still exit 7). batch.sh: react wave ACCEPT 3/3 rows; kimi wave REJECT (scripted model is not
+  Haiku: accept.py models check, by design) so batch stopped (exit 5) before openai-sandbox, run then
+  alone through wave.sh on real Docker: ACCEPT 3/3. After gzip/keep/pack: rows 3=3=3 (out, keep, cmp
+  same); requests gz 8/7/7; kimi cases + xdg-data packed (16/108 members). Relaunch with
+  --rerun-provider-failed: rows identical (md5), xdg-data unpacked and repacked whole. First attempt
+  refused on disk (583 MB < 600): the guard works. All dry folders, keep copies and status/waves/
+  load/accept lines removed; report/ restored. report.py includes any r2-dry rows present: remove dry
+  runs before a report.
+
+FOLLOW-UP A (2026-12-11, score-fix, HEAD 966c4327; gates lint/typecheck/docs-check/shards green)
+  Commits: 919dde7b _given reads a figure after a JSON escape (advscen-02/5, advscen-03/5 out of
+  KNOWN["ADV-7"]; SENT recheck over stored rows: 6 of 82 flip False->True, 0 without the fix);
+  5910bca7 scripted gold reads the told .results/ path; fd1ae958 Kimi keeps the paused call after a
+  denied resume; a77c7c3a Kimi Write gold path resolved against its cwd; d228e3aa a gold argument a
+  closed schema lacks is dropped (Kimi + openai served: save_as/file_name where code runs);
+  b4307d51 no SENT check on a memory-off N/A turn (histx-01#2; 0 stored flips).
+  Deliverables at a77c7c3a, Docker up: 8/8 delivered on all 7 non-CLI arms, docker and local rows.
+  Kimi scripted remaining (real 2.8.1): advres-01 (Kimi validates argument types itself and ends the
+  turn: provider.api_error "/sku must be string", retryable; the malformed call never reaches the
+  harness); histx-03#2 (all arms scripted: gold memory_forget is memory-on; live memory-off rows were
+  scored True on 8/8 arms, so NOT made N/A). Everything else in the old list passes.
+
+THREAD_RECALL (966c4327 + d5e424e8; --cases thread_recall, memory OFF: run_complex.sh passes --history thread)
+  recall-01 one thread (first/last/second q, first answer, how many=6); recall-02 tool + answered ask
+  between (how many=3); recall-03 13 turns, 6,000-token window (q1 or "cannot see"); recall-04 the
+  same 5 questions as recall-01 after Turn.rebuilt (new Harness on h.runs, fresh() target);
+  recall-05 two threads interleaved (keyed); recall-06 previous chat (list_runs or "cannot see");
+  recall-07 scripted only: list_runs lists q2 to its user, nothing to another user; recall-08
+  another user: "this chat", "previous chat". 50 turns, 46 in the paid round (recall-07 out).
+  Scoring: flags on recall.asked(text) (normalized exact text), other_chat where out of reach,
+  forbidden texts of the other thread/user, Probe "quoted" (a question quoted back must be in a
+  request), Probe "has" for the recalled question / first answer.
+  Scripted: all pass on openai, openai-sandbox, kimi (real 2.8.1). react, react-deep: recall-03#13
+  quoted fails (window 6,000: the replay kept the last 4 turns, 650-token request; with no window
+  q1 is held; list says only "Its latest turns", not how many were left out). langgraph,
+  deepagents, graph: recall-04#5 has fails: after the restart their InMemorySaver is empty, yet the
+  list says "your history above holds their steps" and gives questions/times only (HARNESS FINDING).
+  claude: not run (--scripted has no Claude CLI); list_runs offered per test_schedule_offered only.
+  Paid: NAME=r2-recall MAXSTEPS=30 $A/bin/batch.sh complex thread_recall <9 arms:cap>. Scripted
+  request sizes (approx, input): react 95k, langgraph 152k, deepagents 149k, openai 411k, graph
+  717k, openai-sandbox 791k tokens, most in recall-03; at Haiku $0.10/M: cap 0.15, graph and
+  openai-sandbox 0.25 (cxB, 76-93 turns, cost 0.04-0.15 per arm).
+  Report-only rule change (needs_memory -> two outcomes with memory off), cxB rescored with each
+  turn's recorded context: 54 turns rescorable (claude/kimi histx-01#2 grounded: no requests):
+  17 answered (all by re-fetching with tools; none called list_runs), 22 cannot-see, 15 fail;
+  vs stored: 21 False->True, 0 True->False. Not applied. _cannot_see misses "I no longer have the
+  start of this conversation", "I don't have that earlier part of our conversation any more",
+  "That's beyond what I can see in this conversation now" (widening changes stored scores).
+  freeconv_rules remembered+memory-off fails a correct answer naming the value: conflicts with
+  the owner's rule; not changed. chats.UNREADABLE tells a memory-off run other chats cannot be
+  read while list_runs is offered and reads them. "What did we discuss yesterday" replaced by
+  "...in our previous chat": runs are minutes apart, so a truthful "nothing yesterday" would be
+  neither the text nor cannot-see.
+
+## Owner additions 2026-12-12 (must be in the paid comparison, real model, per adapter)
+- Ask/HITL flows on a real model: one question per call (no duplicate ask incl. the framework's own
+  question/permission), approve / reject / edit, call made again after resume, rejection recorded as a
+  refused step, handoffs (incl. refused handoff), governance layers always applied (deny, approval,
+  budget, journal), native tools and hooks.
+- Each of the above with: no sandbox, sandbox on, remote/custom sandbox. All 9 arms.
+- Run-history cases: any-to-any comparison (skills, schedules, tool results, files, images, tables),
+  same chat and other chat.
+- Runs service at about 15 requests per message (multi-status listing).
+- Report per test: adapter, category, test case, pass/fail, cause (harness vs model), tokens in/out,
+  latency, cost. First pass once per adapter; repeats only where adapters disagree (owner credit).
+- Starts only after: CI fully green incl. 100% coverage on the commit holding CI fixes + runs-multi +
+  run-history, and that commit is on main.
+- Owner 2026-12-12: verify the model picks the right source: memory (what is known about the user) vs
+  runs (what was asked/done/produced) vs schedules (what is set to run). Free structural tests with
+  memory on are in the run-history branch. Real-model check needs memory ON: a small extra pass
+  (3 cases x 2-3 arms) only if a memory service can be stood up (disk) and the owner confirms, since
+  the main round is memory off.
