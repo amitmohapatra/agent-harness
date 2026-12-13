@@ -453,9 +453,9 @@ async def _told(
 
 class CodeCard(AgentMiddleware):
     """``ReAct`` on :class:`CodeBackend`: Deep Agents' ``execute`` described in a few words
-    (``sandbox.CODE``, with the run's sandbox's own timeout, in place of its own), and left out where the run has none
-    (``without=["code"]``, a deployment that says ``deny``: ``sandbox.code_of``) — in the
-    graph and in each of its helpers."""
+    (``sandbox.CODE``, with the run's sandbox's own timeout, in place of its own), and left
+    out where the run has none (``without=["code"]``, a deployment that says ``deny``:
+    ``sandbox.code_of``) — in the graph and in each of its helpers."""
 
     #: given to the graph's helpers too (``react._carded``)
     helpers = True

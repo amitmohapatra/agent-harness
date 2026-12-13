@@ -1574,11 +1574,11 @@ async def _cancel(runtime: Runtime, these: list[Schedule], *, every: bool) -> st
     no question naming what it cancels and how many the turn cancelled already. An approve is
     yes, a reject no (as :func:`_decided` reads one). A yes covers only what the question named:
     a further cancel of one asks again, and the model, told so after a yes to one more, is
-    told how every one left goes with one question (:data:`SEVERAL`). A no keeps every schedule left, and the rest
-    of the turn cancels none of them (:data:`KEPT`). Answered in their own words, in any
-    language, nothing is cancelled or kept: the model reads the reply (:func:`_unpicked`). A
-    run working for a fired run is offered no schedule tool (``Runtime.fired``): it never
-    asks."""
+    told how every one left goes with one question (:data:`SEVERAL`). A no keeps every
+    schedule left, and the rest of the turn cancels none of them (:data:`KEPT`). Answered in
+    their own words, in any language, nothing is cancelled or kept: the model reads the reply
+    (:func:`_unpicked`). A run working for a fired run is offered no schedule tool
+    (``Runtime.fired``): it never asks."""
     if not these:
         return "You have no schedules."
     done = _cancelled(runtime)

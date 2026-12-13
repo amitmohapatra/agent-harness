@@ -30,7 +30,6 @@ from trellis.harness.sandbox.backend import NO_CODE, CodeBackend
 from trellis.harness.sandbox.local import LocalFolders
 from trellis.harness.tools.base import REMOTE_TIMEOUT_SECONDS
 
-
 #: What the shell the harness gives by itself says, at the default timeout.
 SAID = CODE.format(timeout=REMOTE_TIMEOUT_SECONDS)
 
