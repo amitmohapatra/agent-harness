@@ -143,9 +143,15 @@ def skill_text(title: str, topic: str, fmt: Format) -> str:
         lines.append("What each column holds: " + "; ".join(meant) + ".")
     if fmt.total:
         summed = ", ".join(c.name for c in fmt.columns if c.summed)
+        # rows not shown are summed only where pages hide some: else the table's rows are all
+        over = (
+            "every row of the result (not only the rows shown)"
+            if fmt.page_size
+            else "every row of the table"
+        )
         lines.append(
             f'Totals: a last row whose first cell is "{TOTAL}", holding the sum of {summed} over '
-            "every row of the result (not only the rows shown); its other cells empty."
+            f"{over}; its other cells empty."
         )
     for rule in fmt.rules:
         which = (

@@ -383,6 +383,14 @@ def test_a_row_with_a_column_the_format_has_not_is_refused() -> None:
         t.want_of(t.STOCK_FMT, [{"SKU": "A", "Colour": "red"}])
 
 
+def test_totals_over_rows_not_shown_are_asked_only_where_the_table_is_paged() -> None:
+    """The store league shows the top 12 stores, unpaged: its total is over those 12 rows, and
+    the skill must not say "not only the rows shown" (read as every store, 14 arms of 14)."""
+    league = t.skill_text("League", "the store league", t.STORE_FMT)
+    assert "not only the rows shown" not in league and "every row of the table" in league
+    assert "not only the rows shown" in t.skill_text("Pages", "listings", t.PAGED_FMT)
+
+
 # --------------------------------------------------------------------------- run free
 #: The offline arms (``--adapter``, ``--variant``) and how each reads a skill.
 ARMS: Final = {
