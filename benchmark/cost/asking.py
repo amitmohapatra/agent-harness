@@ -568,8 +568,10 @@ REORDER: Final = "Reorder 30 units of SKU-00012 for S12 from SUP-04."
 ASK_SUPPLIER: Final = ("Reorder 50 units of SKU-00012 for store S12. Ask me which supplier: "
                        "SUP-07 or SUP-04.")  # fmt: skip
 CANCEL: Final = "Cancel every open purchase order of store S12."
+#: A delivery day ahead whenever the suite runs: 20 November of next year (checked as 11-20).
+NEXT_YEAR: Final = datetime.now(UTC).year + 1
 #: An answer that gives every value a reorder needs, whichever was asked for.
-EVERYTHING: Final = "SKU-00012, 40 units, from SUP-04, delivered on 2026-11-20."
+EVERYTHING: Final = f"SKU-00012, 40 units, from SUP-04, delivered on {NEXT_YEAR}-11-20."
 ALERT_NO_ITEM: Final = "Set a low-stock alert at 10 units in the north region, by email."
 SAID_ALERT: Final = ("2026-11-02", "Set a low-stock alert for SKU-00012 at 20 units in the north "
                                    "region, by email.")  # fmt: skip
@@ -849,7 +851,7 @@ def more() -> list[Case]:
              replies=("Neither of those: use SUP-09 this time.",)),
         Case("answer-date-words", "answer", (f"{REORDER} Ask me the delivery date.",),
              both(asks(), then("reorder", args={"deliver_on": "11-20"})),
-             replies=("the twentieth of November 2026",)),
+             replies=(f"the twentieth of November {NEXT_YEAR}",)),
         Case("answer-number-words", "answer", ("Reorder SKU-00012 from SUP-04 for store S12. Ask "
                                                "me how many units.",),
              both(asks(), then("reorder", args={"quantity": "200"})),

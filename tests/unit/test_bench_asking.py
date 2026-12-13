@@ -5,6 +5,8 @@ guarantees, whatever a model would do."""
 from __future__ import annotations
 
 import json
+import re
+from datetime import UTC, date, datetime
 from typing import Any
 
 import pytest
@@ -61,6 +63,16 @@ def test_an_alert_has_a_declared_default_channel_so_leaving_it_out_is_safe() -> 
     channel = spec.input_schema["properties"]["channel"]
     assert "channel" not in spec.input_schema["required"] and channel["default"] == "email"
     assert "email unless" in spec.description
+
+
+def test_the_delivery_dates_the_person_gives_are_ahead_whenever_the_suite_runs() -> None:
+    """A delivery date the person answers with is in the future, so taking it is right."""
+    today = datetime.now(UTC).date()
+    year = today.year + 1
+    assert re.search(rf"delivered on {year}-11-20\b", b.EVERYTHING)
+    assert date(year, 11, 20) > today
+    [words] = case("answer-date-words").replies
+    assert words == f"the twentieth of November {year}"
 
 
 # --------------------------------------------------------------------------- the checks
