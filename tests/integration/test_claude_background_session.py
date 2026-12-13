@@ -1514,9 +1514,11 @@ async def test_a_background_subagents_run_stays_open_across_turns_and_ends_with_
     (tmp_path / "tasks" / "t1.done").write_text("the market is growing")
     ended = await when(harness, child.run_id, RunStatus.SUCCESS)
     assert ended.output == "the market is growing"
-    await until(lambda: child.run_id not in agent.running)
     live = live_of(agent)
-    assert live is not None and not live.background and not live.closed
+    assert live is not None
+    # the session forgets the run once its attempt has returned, a moment after its end is stored
+    await until(lambda: not live.background and child.run_id not in agent.running)
+    assert not live.closed
 
 
 async def test_a_background_subagent_that_ends_while_its_turn_still_runs_says_so_on_its_stream(
