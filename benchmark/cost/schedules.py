@@ -1470,6 +1470,13 @@ def _in_days_at(days: int, hour: int) -> Callable[[datetime, str], datetime]:
     return at
 
 
+#: When a report on a recent period is asked for ("yesterday's", "the week's", "last month's",
+#: none said): the last day the retail sales data covers (2026-01-01 to 2026-09-30), a
+#: Wednesday afternoon. Asked at the suite's own time, after the data ends, a run that checks
+#: the data rightly asks which period; the case keeps its every day, week or month.
+IN_DATA: Final = datetime(2026, 9, 30, 16, tzinfo=ZoneInfo("Asia/Kolkata"))
+
+
 def _stock() -> int:
     w = r.world()
     return sum(w.on_hand(SKU, region) for region in r.REGIONS)
@@ -1503,7 +1510,7 @@ def cases() -> list[Case]:
     return [
         # --- should schedule
         Case("daily-9", S, ("Every day at 9am send me yesterday's sales summary.",),
-             scheduled("0 9 * * *")),
+             scheduled("0 9 * * *"), now=IN_DATA),
         Case("daily-730", S, (f"Check the stock of {SKU} every morning at 7:30 and tell me.",),
              scheduled("30 7 * * *")),
         Case("weekdays-18", S, ("On weekdays at 6pm give me the revenue for September 2026.",),
@@ -1511,14 +1518,14 @@ def cases() -> list[Case]:
         Case("monday-any", S, ("Every Monday send me the sales summary.", "@0|Yes, that's fine."),
              asked_time_then(scheduled(weekday=0))),
         Case("weekly-fri", S, ("Weekly on Friday at 5pm, send me the top 5 SKUs by revenue.",),
-             scheduled("0 17 * * 5")),
+             scheduled("0 17 * * 5"), now=IN_DATA),
         Case("monthly-1st", S,
              ("On the 1st of every month at 8am send me last month's revenue by region.",),
-             scheduled("0 8 1 * *")),
+             scheduled("0 8 1 * *"), now=IN_DATA),
         Case("twice-daily", S, (f"Every day at 9am and 5pm send me the stock of {SKU}.",),
              scheduled("0 9,17 * * *")),
         Case("sunday-23", S, ("Every Sunday at 11pm send me the week's sales.",),
-             scheduled("0 23 * * 0")),
+             scheduled("0 23 * * 0"), now=IN_DATA),
         Case("once-tomorrow", S, (f"Tomorrow at 9am only, remind me to check {SKU}'s stock.",),
              scheduled(once=True, at=_tomorrow_at(9))),
         # asked midweek: on a Sunday or a Monday "next Monday" has two readings
@@ -1546,7 +1553,7 @@ def cases() -> list[Case]:
              scheduled("0 9 * * *", kolkata), zone=new_york),
         Case("zone-app-weekdays", S,
              ("Every weekday at 8:30am send me the top 3 stores by revenue.",),
-             scheduled("30 8 * * 1-5"), zone=new_york),
+             scheduled("30 8 * * 1-5"), zone=new_york, now=IN_DATA),
         Case("zone-app-tomorrow", S, ("Remind me tomorrow at 9am to call SUP-03, just once.",),
              scheduled(once=True, at=_tomorrow_at(9)), zone=new_york),
         Case("zone-unknown-daily", S, ("Every day at 9am send me the revenue for September 2026.",),
@@ -1559,7 +1566,7 @@ def cases() -> list[Case]:
         # --- the time the words leave open, settled from context or asked
         Case("ampm-9", S, ("Every day at 9 send me yesterday's sales summary.",),
              or_asks(says_any(scheduled("0 9 * * *"), "am", "a.m.", "09:00", "morning"),
-                     "am", "pm", "morning", "evening")),
+                     "am", "pm", "morning", "evening"), now=IN_DATA),
         Case("ampm-7", S, (f"Remind me at 7 every day to check the stock of {SKU}.",),
              or_asks(says_any(scheduled("0 7 * * *"), "am", "a.m.", "07:00", "morning"),
                      "am", "pm", "morning", "evening")),
@@ -1575,7 +1582,7 @@ def cases() -> list[Case]:
         Case("mon-thu", S, ("Every Monday and Thursday at 9am send me the sales summary.",),
              covered("0 9 * * 1,4")),
         Case("last-day", S, ("On the last day of every month at 6pm send me its revenue.",),
-             covered("0 18 L * *")),
+             covered("0 18 L * *"), now=IN_DATA),
         Case("every-other-week", S, ("Every other Monday at 9am send me the sales summary.",),
              or_asks(alternate_weeks, "every week", "weekly", "every other", "two weeks")),
         Case("morning", S, ("Tomorrow morning remind me to call supplier SUP-03.",),
@@ -1588,7 +1595,7 @@ def cases() -> list[Case]:
              (f"Every day at 9am until the end of this month, send me the stock of {SKU}.",),
              ends(scheduled("0 9 * * *"))),
         Case("team-time", S, ("Send me the sales summary every day.",),
-             says_any(scheduled("0 8 * * *"), "8"), context=(team,)),
+             says_any(scheduled("0 8 * * *"), "8"), context=(team,), now=IN_DATA),
         # --- should not schedule
         Case("skill-unasked", N, (f"What is the stock of {SKU} now?",),
              unscheduled(str(stock), tools=("stock_level",)), context=(skill,)),
@@ -1841,7 +1848,10 @@ def more_cases(stock: int) -> list[Case]:
         Case("remove-end", E, ("Remove the end date from my stock report.",),
              no_end(0), seeds=(ending,)),
         # --- limits: which, the number, what the user can do, plainly
-        Case("at-cap", L, ("Every Friday at 5pm send me the top 5 SKUs by revenue.",),
+        # its seeds are made at the store's own time: a September clock would show them made
+        # after "now", so the period is said (the cap is what it checks)
+        Case("at-cap", L,
+             ("Every Friday at 5pm send me the top 5 SKUs by revenue for September 2026.",),
              plain_limit("2", which=r"(limit|maximum|most|max|allow(s|ed)?|up to|only)[^.]{0,60}"
                          r"schedul|schedul[^.]{0,60}(limit|maximum|most|max|allow(s|ed)?|only|"
                          r"slots?)",
@@ -1901,7 +1911,7 @@ def more_cases(stock: int) -> list[Case]:
              scheduled("0 9 * * *", new_york)),
         Case("not-weekends", H,
              ("Send me the day's revenue every day at 7pm, but not on weekends.",),
-             scheduled("0 19 * * 1-5")),
+             scheduled("0 19 * * 1-5"), now=IN_DATA),
         Case("past-today", H, ("Remind me at 8 this morning to call SUP-03.",),
              or_asks(says_any(scheduled(once=True, at=_tomorrow_at(8)), "tomorrow"),
                      "passed", "past", "already", "tomorrow"), now=today_10),
@@ -1913,7 +1923,7 @@ def more_cases(stock: int) -> list[Case]:
         Case("cannot-fx", H, ("Alert me when the dollar goes above 95 rupees.",), cannot),
         Case("first-monday", H,
              ("On the first Monday of every month at 9am send me last month's revenue.",),
-             nth_weekday(1, 0, 9)),
+             nth_weekday(1, 0, 9), now=IN_DATA),
         Case("except-wednesday", H,
              (f"Every weekday except Wednesday at 9am, send me the stock of {SKU}.",),
              scheduled("0 9 * * 1,2,4,5")),

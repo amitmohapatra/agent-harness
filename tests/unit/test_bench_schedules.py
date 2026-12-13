@@ -685,7 +685,7 @@ IN_DATA = r"\b(january|february|march|april|may|june|july|august|september) 2026
 @pytest.mark.parametrize(
     "case_id",
     ["once-next-monday", "year-end", "weekdays-18", "spanglish", "weekend-night",
-     "zone-unknown-daily", "hinglish-weekdays"],
+     "zone-unknown-daily", "hinglish-weekdays", "at-cap"],
 )  # fmt: skip
 def test_a_sales_report_scheduled_asks_for_sales_the_data_has(case_id: str) -> None:
     """Asked in December 2026 for last week's, the day's or the week's sales, a run rightly
@@ -899,3 +899,17 @@ def test_an_option_whose_label_is_marked_recommended_is_marked_once() -> None:
     flagged = Interrupt.model_construct(options=[Option(value="September 2026", recommended=True)])
     assert b.labels(own) == ["September 2026 (Recommended)", "August 2026"]
     assert b.labels(flagged) == ["September 2026 (Recommended)"]
+
+
+@pytest.mark.parametrize(
+    "case_id",
+    ["daily-9", "ampm-9", "weekly-fri", "monthly-1st", "sunday-23", "zone-app-weekdays",
+     "last-day", "team-time", "not-weekends", "first-monday"],
+)  # fmt: skip
+def test_a_report_on_a_recent_period_is_asked_on_a_day_the_data_covers(case_id: str) -> None:
+    """Asked in December 2026 for yesterday's, the week's, last month's sales, or for no period,
+    a run that checks the data rightly finds it ends on 30 September and asks which period: each
+    is asked on a day the data covers, its every day or week kept, the data's day before it too."""
+    case = {c.id: c for c in b.cases()}[case_id]
+    assert case.now is not None
+    assert date(2026, 2, 1) <= case.now.date() <= date(2026, 9, 30), case.now
