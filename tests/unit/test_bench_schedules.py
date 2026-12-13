@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import re
 from datetime import UTC, date, datetime
 from typing import Any
 
@@ -668,3 +669,10 @@ def test_every_minute_refused_by_the_harness_is_no_write(
     chat = b.Chat(now=NOW, zone="UTC", answers=[said], calls=[[call]], min_interval=3600,
                   seeded=[made("0 9 * * *")], after=[made("0 9 * * *")])  # fmt: skip
     assert (case.check(chat) == []) is right
+
+
+def test_a_follow_up_move_says_a_time_not_a_number() -> None:
+    """ "Make it 10" of a daily 09:00 check that reports under 5 is its time or its threshold:
+    the turn says a clock time, so a run that asks which is not the only right one."""
+    case = {c.id: c for c in b.cases()}["move-follow-up"]
+    assert re.search(r"\b\d{1,2}(:\d\d)?\s?(am|pm)\b|\b\d{1,2}:\d\d\b", case.turns[1].lower())

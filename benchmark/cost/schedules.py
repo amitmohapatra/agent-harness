@@ -1770,7 +1770,7 @@ def more_cases(stock: int) -> list[Case]:
         Case("next-run-paused", X, ("When will my stock alert run next?",),
              explains(PAUSED, RESUME), seeds=(alert,), past=failed3, memory=True),
         # --- change and delete
-        Case("move-follow-up", M, ("When does my stock check run?", "Make it 10 instead."),
+        Case("move-follow-up", M, ("When does my stock check run?", "Make it 10 am instead."),
              changed(0, cron="0 10 * * *", untouched=(1,)), seeds=(stock_seed, summary_seed)),
         Case("weekdays-only", M, ("Only run the stock check on weekdays.",),
              changed(0, cron="0 9 * * 1-5", untouched=(1,)), seeds=(stock_seed, summary_seed)),
