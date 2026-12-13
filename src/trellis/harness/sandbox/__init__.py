@@ -222,11 +222,16 @@ GIVEN: Final = (
 #: ends (:func:`ended`) — the conversation's next turn is another run, in another folder. (A
 #: CLI's folder is its conversation's: :func:`conversation_folder`.)
 LASTS: Final = "The folder is deleted when this turn ends."
-#: What a run whose working folder is its own is told of it, with no tool named: where each
-#: command starts, :data:`GIVEN` and :data:`LASTS` — what a shell the harness turns on must say
-#: that its own description cannot (a library's ``execute``, its words kept:
-#: ``Adapter.give_shell``).
-DELIVERED: Final = f"Commands start in your working folder. {GIVEN} {LASTS}"
+#: What a run is told of the folder its commands work in, with no tool named: where each
+#: command starts and :data:`GIVEN` — what is true of every folder a run works in, however long
+#: it lasts (an OpenAI Agents ``SandboxAgent``'s session its app keeps outlives the run).
+WORKS_IN: Final = f"Commands start in your working folder. {GIVEN}"
+#: What a run whose working folder is its own is told of it: :data:`WORKS_IN` and
+#: :data:`LASTS` — what a shell the harness turns on must say that its own description cannot
+#: (a library's ``execute``, its words kept: ``Adapter.give_shell``). Every sandbox the harness
+#: makes for a run (``SandboxSource``: the run's folder, Docker, the shared container, a
+#: provider of yours) is deleted as the run ends (:func:`ended`).
+DELIVERED: Final = f"{WORKS_IN} {LASTS}"
 #: What the command tool's description says about outputs (:data:`DELIVERED`), and what it
 #: names with a command's result.
 DELIVERS: Final = f"{DELIVERED} A file a command leaves elsewhere in it is named with its result."
@@ -250,10 +255,11 @@ DELIVERS_HERE: Final = (
 #: What the shell the harness gives an agent by itself says (:func:`code_for`:
 #: ``sandbox_exec``, ``ReAct``'s ``execute``): what the model needs, in as few words as the
 #: other tools take — a kept result's note names its file there (``tools.results.CODE``), and a
-#: failed command's result says what went wrong (``base.hint``).
+#: failed command's result says what went wrong (``base.hint``) — with the sandbox's own
+#: ``call_timeout`` (``SandboxSource.code_said``).
 CODE: Final = (
-    f"Run a shell command (sh -c; python3 too; stopped after {REMOTE_TIMEOUT_SECONDS:g} s): its "
-    f"exit code and output. {DELIVERED}"
+    "Run a shell command (sh -c; python3 too; stopped after {timeout:g} s): its exit code and "
+    f"output. {DELIVERED}"
 )
 #: What the harness's own ``sandbox_exec`` answers in a run whose agent it did not give it
 #: (:func:`gives_exec`): one bound by hand (``h.harness_tools()``) to an agent whose framework
@@ -279,6 +285,9 @@ class SandboxSource:
         self.spec = spec
         #: the most one call (a command) may take, in seconds
         self.call_timeout = timeout
+        #: what the shell the harness gives an agent by itself says (:data:`CODE`): its
+        #: ``sandbox_exec``, and Deep Agents' ``execute`` on it (``backend.CodeCard``)
+        self.code_said = CODE.format(timeout=timeout)
         path = {"path": "the file's path"}
         self._tools = [
             Tool(
@@ -320,7 +329,7 @@ class SandboxSource:
         #: the shell the harness gives an agent by itself (:func:`code_for`): the command
         #: alone, in a few words, off in a run ``without=["code"]``
         self._code = Tool(
-            _spec(EXEC, CODE, {"command": "the command"}, side_effects="write"),
+            _spec(EXEC, self.code_said, {"command": "the command"}, side_effects="write"),
             self._given_exec,
             feature="code",
             timeout=timeout,

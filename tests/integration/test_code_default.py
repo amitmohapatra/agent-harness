@@ -28,6 +28,11 @@ from trellis.harness.sandbox import CODE, EXEC, NOT_GIVEN, SandboxSource
 from trellis.harness.sandbox import backend as backend_module
 from trellis.harness.sandbox.backend import NO_CODE, CodeBackend
 from trellis.harness.sandbox.local import LocalFolders
+from trellis.harness.tools.base import REMOTE_TIMEOUT_SECONDS
+
+
+#: What the shell the harness gives by itself says, at the default timeout.
+SAID = CODE.format(timeout=REMOTE_TIMEOUT_SECONDS)
 
 
 @pytest.fixture
@@ -164,7 +169,7 @@ async def test_on_windows_reacts_command_runs_in_the_folders_sh(
         "multiply", user="ada"
     )
     assert done.status is RunStatus.SUCCESS, done.error
-    assert offered(model)["execute"] == CODE
+    assert offered(model)["execute"] == SAID
     [result] = results(model)
     assert "42" in result and "for the user: pair.csv" in result
     assert "No such file" not in result and "Exit code" not in result
@@ -177,7 +182,7 @@ async def test_a_middleware_graph_runs_a_real_command_in_the_runs_own_folder(
     model = ScriptedChatModel(turns=[(EXEC, {"command": "echo $((6 * 7))"}), "42"])
     done = await harness.wrap(graph(model), id="graph").run("multiply", user="ada")
     assert done.status is RunStatus.SUCCESS, done.error
-    assert offered(model)[EXEC] == CODE and any("42" in r for r in results(model))
+    assert offered(model)[EXEC] == SAID and any("42" in r for r in results(model))
 
 
 # --------------------------------------------------------------------------- each family
@@ -190,7 +195,7 @@ async def test_react_runs_code_in_its_backend_made_at_the_first_command(
     assert boxes.calls == [] and boxes.probes == []  # nothing made at wrap
     done = await agent.run("say hi in the shell", user="ada")
     assert done.status is RunStatus.SUCCESS, done.error
-    assert offered(model)["execute"] == CODE
+    assert offered(model)["execute"] == SAID
     assert EXEC not in offered(model)  # one code tool: Deep Agents' own
     assert any("hi" in r for r in results(model))
     [made] = boxes.made()
@@ -216,7 +221,7 @@ async def test_react_on_deep_agents_runs_code_in_its_backend_too(
         "go", user="ada"
     )
     assert done.status is RunStatus.SUCCESS, done.error
-    assert offered(model)["execute"] == CODE
+    assert offered(model)["execute"] == SAID
     assert any("deep" in r for r in results(model)) and boxes.made()
 
 
@@ -228,7 +233,7 @@ async def test_a_middleware_graph_is_offered_sandbox_exec(
     assert agent.codes == "none" and agent.code is not None
     done = await agent.run("go", user="ada")
     assert done.status is RunStatus.SUCCESS, done.error
-    assert offered(model)[EXEC] == CODE
+    assert offered(model)[EXEC] == SAID
     assert any("graph" in r for r in results(model)) and boxes.made()
 
 
@@ -1045,3 +1050,21 @@ async def test_a_tool_of_the_runs_own_stays_beside_the_default(
         return str(await agent.tools.call("lookup", q="x"))
 
     assert (await harness.wrap(work, id="kept").run("go", user="ada")).answer == "first"
+
+
+@pytest.mark.parametrize("family", ["react", "graph"])
+async def test_the_shell_says_the_timeout_its_sandbox_has(
+    harness: Harness, monkeypatch: pytest.MonkeyPatch, family: str
+) -> None:
+    """The shell the harness gives an agent by itself says when a command is stopped: its
+    sandbox's own ``call_timeout``, not the default's — ``ReAct``'s ``execute`` and a graph's
+    ``sandbox_exec`` alike."""
+    monkeypatch.setitem(
+        sandbox_module._DEFAULT, "default", sandbox(FakeSandboxes(), call_timeout=30)
+    )
+    model = ScriptedChatModel(turns=["hi"])
+    target = ReAct("s", model) if family == "react" else graph(model)
+    done = await harness.wrap(target, id=f"timed-{family}").run("go", user="ada")
+    assert done.status is RunStatus.SUCCESS, done.error
+    said = offered(model)["execute" if family == "react" else EXEC]
+    assert said == CODE.format(timeout=30) and "stopped after 30 s" in said

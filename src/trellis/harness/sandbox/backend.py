@@ -453,7 +453,7 @@ async def _told(
 
 class CodeCard(AgentMiddleware):
     """``ReAct`` on :class:`CodeBackend`: Deep Agents' ``execute`` described in a few words
-    (``sandbox.CODE``, in place of its own), and left out where the run has none
+    (``sandbox.CODE``, with the run's sandbox's own timeout, in place of its own), and left out where the run has none
     (``without=["code"]``, a deployment that says ``deny``: ``sandbox.code_of``) — in the
     graph and in each of its helpers."""
 
@@ -465,10 +465,11 @@ class CodeCard(AgentMiddleware):
         request: ModelRequest[Any],
         handler: Callable[[ModelRequest[Any]], Awaitable[ModelResponse[Any]]],
     ) -> ModelResponse[Any]:
-        from trellis.harness.sandbox import CODE, code_of  # noqa: PLC0415 - it imports this
+        from trellis.harness.sandbox import code_of  # noqa: PLC0415 - it imports this
 
-        coded = code_of(current()) is not None
-        tools = [_described(t, CODE) for t in request.tools if coded or not _executes(t)]
+        code = code_of(current())
+        said = "" if code is None else code.code_said
+        tools = [_described(t, said) for t in request.tools if code is not None or not _executes(t)]
         return await handler(request.override(tools=tools))
 
 

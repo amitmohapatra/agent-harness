@@ -805,9 +805,19 @@ def _governing(kind: type) -> type:
             if not issubclass(kind, Shell):
                 return own
             # which of the files its commands write the user is given, as a library's shell
-            # is told after its own words (``sandbox.DELIVERED``)
-
-            return "\n".join(said for said in (own, boxes.DELIVERED) if said)
+            # is told after its own words (``sandbox.DELIVERED``); that the folder goes with
+            # the turn only where the SDK made the session (it deletes it as the run ends): one
+            # the app keeps (``SandboxRunConfig(session=...)``) outlives the run
+            runtime = current()
+            assert runtime is not None  # the SDK asks inside the run
+            given = _sandbox_of(runtime.framework_options.get("run_config"))
+            kept = (
+                given.get("session")
+                if isinstance(given, Mapping)
+                else getattr(given, "session", None)
+            )
+            said = boxes.WORKS_IN if kept is not None else boxes.DELIVERED
+            return "\n".join(part for part in (own, said) if part)
 
     from agents.sandbox.capabilities.shell import Shell
 

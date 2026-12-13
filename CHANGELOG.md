@@ -91,7 +91,12 @@ A `ReAct`, Deep Agents, LangGraph, function or OpenAI agent's working folder is 
 deleted as the run ends; the conversation's next turn works in a new one. Nothing said so: a
 model wrote a script under `/tmp` that named its folder and ran it the next turn. The rule
 every shell the harness gives or turns on says (`sandbox.DELIVERED`) now ends with it
-(`sandbox.LASTS`). Claude Code and Kimi Code keep one folder per conversation, as before.
+(`sandbox.LASTS`): every sandbox the harness makes for a run, on any provider, is deleted as
+the run ends. An OpenAI `SandboxAgent` is told so only where the SDK made its session: one the
+app keeps (`SandboxRunConfig(session=...)`) outlives the run, and its model is told where its
+files go alone (`sandbox.WORKS_IN`). Claude Code and Kimi Code keep one folder per
+conversation, as before. The shell the harness gives an agent by itself says when a command is
+stopped with its own sandbox's `call_timeout`, not the default's.
 
 ### Fixed: one rule says which files the user is given, naming no tool
 
