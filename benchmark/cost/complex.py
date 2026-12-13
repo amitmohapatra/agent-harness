@@ -81,6 +81,7 @@ from benchmark.cost import run as runner
 from trellis import Harness, Hooks, current
 from trellis.contracts import RunStatus, ToolCall, ToolOutcome
 from trellis.harness import chats, figures, middleware, pipeline
+from trellis.harness.sandbox import EXEC
 from trellis.harness.tools.ask import ASK_USER
 
 Call = tuple[str, dict[str, Any]]
@@ -4806,6 +4807,12 @@ KIMI_ROOT: Final = "build/kimi"
 #: shell, file tools and ``Skills`` capability (``sandbox`` is ``ReAct``'s alias of ``main``,
 #: ``variants.CAPABILITIES``: so not that name).
 SANDBOX_AGENT: Final = "sandbox-agent"
+#: Every arm but ``claude`` given a sandbox someone else provides (``sandbox(provider=)``, the
+#: remote double the live tests use: :func:`remote_sandbox`) in place of the harness's own:
+#: its three tools beside the agent's, ``ReAct``'s backend (``ReAct(backend=)``: on Deep
+#: Agents, as ``deep``), Kimi's ``Bash`` and writes in it (``kimi(sandbox=)``).
+#: Claude Code's shell has no such slot (only its own ``SandboxSettings``: ``host.py``).
+REMOTE: Final = "main-remote"
 #: The SDK's default sandbox capabilities its Chat Completions model refuses (agents 0.x):
 #: ``Filesystem``'s ``apply_patch`` is a hosted tool ("Hosted tools are not supported with the
 #: ChatCompletions API"), ``Compaction`` sends the Responses API's ``context_management``
@@ -4922,6 +4929,7 @@ def target_of(
     stand_in: bool = False,
     build: Callable[[str, dict[str, Any]], dict[str, Any]] | None = None,
     shell: str = "",
+    sandbox: Any = None,
 ) -> tuple[Any, dict[str, Any]]:
     """The agent under test, built as each framework's team builds it, with the retail tools
     declared for the harness to run (``TOOLS_ATTRIBUTE``): ``react`` — ``ReAct`` as built;
@@ -4952,7 +4960,8 @@ def target_of(
     ``stand_in``: a ``claude`` target on the scripted model is built only for a caller that puts
     a scripted Claude CLI in the real one's place (:func:`adapted`); otherwise it is refused.
     ``build``: a case's change to what the agent is built with (``Case.build``). ``shell``: the
-    case's own shell (``Case.shell``), which the ``SandboxAgent``'s client follows."""
+    case's own shell (``Case.shell``), which the ``SandboxAgent``'s client follows. ``sandbox``:
+    the :data:`REMOTE` variant's (:func:`remote_sandbox`)."""
     from trellis import skills as sk
 
     def built(kw: dict[str, Any]) -> dict[str, Any]:
@@ -4964,14 +4973,18 @@ def target_of(
     skilled = skilled or skills is not None
     if variant == SANDBOX_AGENT and kind != "openai":
         raise SystemExit(f"the {SANDBOX_AGENT} variant is the openai adapter's")
+    if variant == REMOTE and kind == "claude":
+        raise SystemExit(f"the {REMOTE} variant has no claude: its shell takes no sandbox()")
+    boxed = [sandbox.tools()] if sandbox is not None else []
     if kind == "react":
-        from benchmark.cost.variants import VARIANTS, Setup
+        from benchmark.cost.variants import VARIANTS, Setup, capable
 
         setup = Setup(
             system=system, model=model, window=window, max_steps=max_steps, tools=tuple(tools),
             skills=skills,
         )  # fmt: skip
-        return VARIANTS[variant].build(setup)
+        # ReAct's sandbox is its backend (so on Deep Agents)
+        return capable(setup, backend=sandbox) if sandbox else VARIANTS[variant].build(setup)
     if kind in ("langgraph", "deepagents"):
         from langgraph.checkpoint.memory import InMemorySaver
 
@@ -5020,7 +5033,7 @@ def target_of(
                 "model": chat, "tools": [], "system_prompt": system, "middleware": stack,
                 "subagents": [general], "checkpointer": saver, "name": "complex", **route,
             }))  # fmt: skip
-        setattr(graph, TOOLS_ATTRIBUTE, list(tools))
+        setattr(graph, TOOLS_ATTRIBUTE, [*tools, *boxed])
         return graph, {}
     if kind == "graph":
         from langchain.agents import create_agent
@@ -5031,6 +5044,8 @@ def target_of(
 
         chat = routed_chat_model(model) if isinstance(model, str) else model
         own = convert("langchain", [t.tool for t in tools]) or []
+        # the provided sandbox's tools bound as its own, in place of the harness's shell
+        own += convert("langchain", sandbox._tools) if sandbox is not None else []
         named = {t.name for t in own}
         # the skill tools right after its own, then the harness's (``bound``)
         skill_tools = sk.tools(skills) if skills is not None else []
@@ -5038,6 +5053,8 @@ def target_of(
             "model": chat, "tools": [*own, *skill_tools, *(t for t in bound if t.name not in named)],
             "system_prompt": system, "checkpointer": InMemorySaver(), "name": "complex",
         }))  # fmt: skip
+        if boxed:
+            setattr(graph, TOOLS_ATTRIBUTE, boxed)  # the sandbox the harness makes per run
         return graph, {"framework_options": {"recursion_limit": 2 * max_steps + 1}}
     if kind == "openai":
         import httpx
@@ -5109,7 +5126,7 @@ def target_of(
                 "model_settings": ModelSettings(max_tokens=reply_limit(model)),
                 "tools": sk.function_tools(skills) if skills is not None else [],
             }))  # fmt: skip
-        setattr(agent, TOOLS_ATTRIBUTE, list(tools))
+        setattr(agent, TOOLS_ATTRIBUTE, [*tools, *boxed])
         return agent, {"framework_options": given}
     if kind == "claude":
         from claude_agent_sdk import ClaudeAgentOptions
@@ -5130,7 +5147,9 @@ def target_of(
         setattr(options, TOOLS_ATTRIBUTE, list(tools))
         return options, {}
     if kind == "kimi":
-        return kimi_target(model, tools, max_steps=max_steps, system=system, skills=skills), {}
+        return kimi_target(
+            model, tools, max_steps=max_steps, system=system, skills=skills, sandbox=sandbox
+        ), {}
     raise SystemExit(f"no adapter {kind!r}: one of {', '.join(ADAPTERS)}")
 
 
@@ -5194,6 +5213,22 @@ def sandbox_client(*, scripted: bool, shell: str = "") -> tuple[Any, Any]:
     return DockerSandboxClient(daemon), DockerSandboxClientOptions(image=SANDBOX_IMAGE)
 
 
+def remote_sandbox() -> Any:
+    """The :data:`REMOTE` variant's sandbox: ``sandbox()`` on the remote double
+    (``tests.support.remote_sandbox``), its disk a folder of the process's own, removed at exit."""
+    import atexit
+    import shutil
+    import tempfile
+
+    from tests.support.remote_sandbox import RemoteSandboxes
+
+    from trellis import sandbox
+
+    root = Path(tempfile.mkdtemp(prefix="trellis-remote-"))
+    atexit.register(shutil.rmtree, root, ignore_errors=True)
+    return sandbox(RemoteSandboxes(root))
+
+
 def adapted(target: Any, adapt: Callable[[Any], Any] | None, model: Any, kind: str) -> Any:
     """``target`` changed by ``adapt`` before it is wrapped (a scripted CLI put in the real
     one's place): a ``claude`` target on the scripted model with no CLI of its own put in is
@@ -5227,6 +5262,7 @@ def kimi_target(
     max_steps: int | None = None,
     system: str = r.SYSTEM,
     skills: Any = None,
+    sandbox: Any = None,
 ) -> Any:
     """Kimi Code (``kimi()``) on the ``LLM_*`` endpoint's model: Anthropic's own API through
     Kimi's ``anthropic`` provider, any other endpoint through its ``openai`` one; or the scripted
@@ -5235,7 +5271,7 @@ def kimi_target(
     own. ``max_steps``: Kimi's own step limit per turn (``KIMI_LOOP_MAX_STEPS_PER_TURN``), the
     suite's step limit as every other adapter is given it in its own slot. ``system``: the
     instructions that AGENTS.md holds (the retail suite's unless given). ``skills``: its
-    skills (``kimi(skills=)``)."""
+    skills (``kimi(skills=)``). ``sandbox``: where its ``Bash`` and writes go (``kimi(sandbox=)``)."""
     import os
     from urllib.parse import urlsplit
 
@@ -5271,7 +5307,7 @@ def kimi_target(
     }
     agent = kimi(
         model=name, cwd=str(cwd), env=env, command=os.environ.get("KIMI_BIN", "kimi"),
-        skills=skills,
+        skills=skills, sandbox=sandbox,
     )  # fmt: skip
     object.__setattr__(agent, TOOLS_ATTRIBUTE, list(tools))  # a frozen dataclass
     return agent
@@ -5507,9 +5543,12 @@ async def run_case(
     scripted = not isinstance(model, str)
     if case.coding and not coding:
         return found | {"not_applicable": "needs code to run: a variant with code"}, []
+    if not coding:  # the harness's shell off on every arm, as ReAct's own variants say it
+        without = {*without, "code"}
+    remote = remote_sandbox() if variant == REMOTE else None
     if case.shell:  # its commands run for real, the scripted model's too
         deliverables.install(case.shell)
-    elif coding:
+    elif coding and remote is None:
         deliverables.install("")  # the harness's own, not an earlier deliverables case's
         variants.give_code(model)  # the scripted model's shell is a fake: no command is run
     if case.scripted and not scripted:
@@ -5522,11 +5561,12 @@ async def run_case(
         model = await scripted_endpoint(model, wire if kind == "kimi" else [])
     #: a CLI calling a real model itself: what it sends is not seen (only what it was given)
     unseen = kind in CLIS and isinstance(model, str)
-    bound = await bound_of(h, kind)
+    bound = [t for t in await bound_of(h, kind) if coding or t.name != EXEC]
     target, options = target_of(
         model, history, case.window or window, max_steps, adapter=kind, wire=wire,
         tools=(*base_tools, *case.tools), bound=bound, variant=variant, skills=skills,
         system=system, stand_in=adapt is not None, build=case.build, shell=case.shell,
+        sandbox=remote,
     )  # fmt: skip
     target = adapted(target, adapt, model, kind)
 
@@ -5536,6 +5576,7 @@ async def run_case(
             model, history, case.window or window, max_steps, adapter=kind, wire=wire,
             tools=(*base_tools, *case.tools), bound=bound, variant=variant, skills=skills,
             system=system, stand_in=adapt is not None, build=case.build, shell=case.shell,
+            sandbox=remote,
         )  # fmt: skip
         return adapted(again, adapt, model, kind)
 
@@ -6322,6 +6363,7 @@ def arguments(argv: Sequence[str] | None = None) -> argparse.Namespace:
             PLANNED,
             PLANNED_THREADED,
             SANDBOX_AGENT,
+            REMOTE,
             *variants.CAPABILITIES,
         ),
         default="main",

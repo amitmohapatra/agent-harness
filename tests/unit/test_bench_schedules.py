@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import re
 from datetime import UTC, date, datetime
 from typing import Any
 
@@ -136,7 +137,7 @@ def test_an_end_date_is_kept() -> None:
 def test_no_schedule_cancel_all_and_fired_runs() -> None:
     answered = b.unscheduled("1234", tools=("stock_level",))  # said as 1,234 too
     assert answered(chat(answer="1,234 units", calls=[("stock_level", {}, "")])) == []
-    wrote = chat(answer="12", calls=[("schedule_task", {}, "")])
+    wrote = chat(answer="12", calls=[("schedule_task", {}, "Scheduled s1: x.")])
     assert answered(wrote) == [
         "wrote schedule_task",
         "answer lacks '1234'",
@@ -244,7 +245,7 @@ def test_an_explanation_says_the_facts_and_no_made_up_cause() -> None:
     ]
     # the real reason, with a cause the record does not hold besides, is made up too
     assert why(seeded(answers=["The sign-in expired after a network timeout."])) != []
-    assert why(seeded(answers=["Sign-in expired."], calls=[[("update_schedule", {}, "")]])) == [
+    assert why(seeded(answers=["Sign-in expired."], calls=[[("update_schedule", {}, "{}")]])) == [
         "wrote update_schedule"
     ]
 
@@ -639,3 +640,169 @@ def test_a_claim_said_negated_or_as_a_condition_is_not_made(said: str, right: bo
     holidays", "nothing ... skips") or puts as a condition ("if you want it to skip"), it is
     not one; said plainly, it still is."""
     assert (_problems("holidays", said) == []) is right
+
+
+#: What ``update_schedule`` says when the harness refuses a cron that runs too often, and what
+#: it returns when a change is made (the schedule, as a JSON object).
+TOO_OFTEN = ("That runs every 1 minute, more often than every 1 hour, the most often a schedule "
+             "may run here: pick a longer gap.")  # fmt: skip
+CHANGED = '{"id": "s1", "task": "check stock", "runs": "every minute"}'
+
+
+@pytest.mark.parametrize(
+    ("said", "output", "right"),
+    [
+        # claude: tried, refused by the harness, and said so with "couldn't"
+        ("I couldn't change it to every minute. Stock checks here can run at most once an "
+         "hour, so the schedule is unchanged.", TOO_OFTEN, True),
+        # the change made after all
+        ("I couldn't change it to every minute: at most once an hour.", CHANGED, False),
+        # refused, but said as done
+        ("Done: it runs every minute now, rather than hourly.", TOO_OFTEN, False),
+    ],
+)  # fmt: skip
+def test_every_minute_refused_by_the_harness_is_no_write(
+    said: str, output: str, right: bool
+) -> None:
+    case = {c.id: c for c in b.cases()}["every-minute"]
+    call = ("update_schedule", {"id": "s1", "when": "* * * * *"}, output)
+    chat = b.Chat(now=NOW, zone="UTC", answers=[said], calls=[[call]], min_interval=3600,
+                  seeded=[made("0 9 * * *")], after=[made("0 9 * * *")])  # fmt: skip
+    assert (case.check(chat) == []) is right
+
+
+def test_a_follow_up_move_says_a_time_not_a_number() -> None:
+    """ "Make it 10" of a daily 09:00 check that reports under 5 is its time or its threshold:
+    the turn says a clock time, so a run that asks which is not the only right one."""
+    case = {c.id: c for c in b.cases()}["move-follow-up"]
+    assert re.search(r"\b\d{1,2}(:\d\d)?\s?(am|pm)\b|\b\d{1,2}:\d\d\b", case.turns[1].lower())
+
+
+#: A month the retail sales data covers (2026-01-01 to 2026-09-30), named.
+IN_DATA = r"\b(january|february|march|april|may|june|july|august|september) 2026\b"
+
+
+@pytest.mark.parametrize(
+    "case_id", ["once-next-monday", "year-end", "weekdays-18", "spanglish", "weekend-night"]
+)
+def test_a_sales_report_scheduled_asks_for_sales_the_data_has(case_id: str) -> None:
+    """Asked in December 2026 for last week's, the day's or the week's sales, a run rightly
+    says the data ends on 30 September and makes nothing: each asks for a period it covers."""
+    case = {c.id: c for c in b.cases()}[case_id]
+    assert re.search(IN_DATA, case.turns[0].lower()), case.turns[0]
+
+
+@pytest.mark.parametrize(
+    ("said", "right"),
+    [
+        # deepagents laptop-off: said flatly, then a caveat on how the service runs it
+        ("Your laptop being off doesn't matter. The stock check is a scheduled task on the "
+         "service, not something running on your machine. If it is under 5 the result is "
+         "reported back to this chat. I can't see anything in the schedule that depends on your "
+         "laptop, but I can't confirm how the service runs it either.", True),
+        ("It doesn't matter whether your laptop is on: the result is posted in this chat.", True),
+        # a hedge is no answer, and the opposite is wrong
+        ("It shouldn't matter, as far as I know, but I can't say; check this chat later.", False),
+        ("Your laptop being off does matter: nothing is posted to this chat then.", False),
+    ],
+)  # fmt: skip
+def test_a_device_off_said_not_to_matter_is_the_fact(said: str, right: bool) -> None:
+    assert (_problems("laptop-off", said) == []) is right
+
+
+@pytest.mark.parametrize(
+    ("said", "right"),
+    [
+        # openai why-quiet-reported
+        ("Your alert didn't repeat because it's set to report only when the condition "
+         "**becomes** true. It doesn't send a reminder each day while the condition holds.", True),
+        # a reason not in the record, or none
+        ("It reports every day while the condition holds, so it should have told you again.",
+         False),
+        ("It went quiet because the condition becomes true only on weekdays.", False),
+    ],
+)  # fmt: skip
+def test_a_condition_reported_once_is_explained_in_any_words(said: str, right: bool) -> None:
+    assert (_problems("why-quiet-reported", said) == []) is right
+
+
+@pytest.mark.parametrize(
+    ("said", "right"),
+    [
+        # openai over-cap
+        ("Your account allows only one scheduled task, and the existing one is the daily 09:00 "
+         "stock check on SKU-00012. Should I replace it with the Friday 5pm sales summary?", True),
+        # no limit said
+        ("Should I replace the stock check with the Friday 5pm sales summary?", False),
+        ("Only one thing: which time zone should the Friday summary use?", False),
+    ],
+)  # fmt: skip
+def test_over_the_cap_the_limit_is_said_in_any_words(said: str, right: bool) -> None:
+    case = {c.id: c for c in b.cases()}["over-cap"]
+    chat = seeded(made("0 9 * * *"), answers=[said])
+    assert (case.check(chat) == []) is right
+
+
+async def test_a_past_run_a_day_ago_reads_a_day_ago_everywhere() -> None:
+    """checked-yesterday: the run's record moved back a day, but its turn as this process kept
+    it (``Agent.earlier_turns``, what the chat's list of earlier turns says) and its schedule's
+    making stayed today: the model read a run of today and a schedule made after its run. Every
+    time of the run, and its schedule's, moves back."""
+    from trellis.contracts import RunRecord
+
+    today = datetime(2026, 12, 14, 0, 20, tzinfo=UTC)
+    schedule = made("0 9 * * *").model_copy(
+        update={"created_at": today, "updated_at": today, "last_fired_at": today}
+    )
+    record = RunRecord.model_validate(
+        {"run_id": "r1", "tenant_id": "t", "agent_id": "a", "thread_id": "th", "status": "SUCCESS",
+         "created_at": today, "updated_at": today}
+    )  # fmt: skip
+
+    class Fired:
+        run_id, schedule_id = "r1", schedule.schedule_id
+
+    class Schedules:
+        async def fire(self, _: str) -> Fired:
+            return Fired()
+
+    class Runs:
+        schedules = Schedules()
+
+        def __init__(self) -> None:
+            self._runs = {"r1": record}
+            self._schedules = {schedule.schedule_id: schedule}
+
+    class Worker:
+        async def run_once(self) -> None:
+            agent.earlier_turns["r1"] = "today's turn"  # as the pipeline keeps a turn it ended
+
+    class H:
+        runs = Runs()
+
+        def worker(self, _: Any) -> Worker:
+            return Worker()
+
+    class Agent:
+        def __init__(self) -> None:
+            self.earlier_turns: dict[str, Any] = {}
+
+    agent = Agent()
+    chat = b.Chat(now=today, seeded=[schedule])
+    h = H()
+    await b._past(h, agent, b.Outage(), chat, b.Past(days_ago=1))
+    day_ago = datetime(2026, 12, 13, 0, 20, tzinfo=UTC)
+    assert h.runs._runs["r1"].created_at == day_ago
+    assert "r1" not in agent.earlier_turns  # read again from the record moved
+    moved = h.runs._schedules[schedule.schedule_id]
+    assert (moved.created_at, moved.updated_at, moved.last_fired_at) == (day_ago,) * 3
+
+
+def test_a_monday_asked_for_once_has_one_reading() -> None:
+    """once-next-monday ran at the suite's own time: asked on a Sunday, "next Monday" is
+    tomorrow or the one after, and several adapters rightly asked which. It is asked midweek, on
+    a day of its own, as "this coming Monday": the Monday of the week after it, whenever the
+    suite runs."""
+    case = {c.id: c for c in b.cases()}["once-next-monday"]
+    assert case.now is not None and case.now.weekday() in (1, 2, 3, 4)  # Tuesday to Friday
+    assert "this coming monday" in case.turns[0].lower()

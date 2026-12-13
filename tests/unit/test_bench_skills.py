@@ -478,6 +478,68 @@ async def test_a_skills_script_runs_by_the_folder_the_model_was_told(
     assert printed in ran, ran
 
 
+@pytest.mark.usefixtures("offline")
+@pytest.mark.parametrize(("adapter", "variant"), SCRIPTED)
+async def test_a_run_that_makes_the_skills_calls_one_at_a_time_has_the_steps_to_finish(
+    adapter: str, variant: str
+) -> None:
+    """``tools-chain``: the reorder skill says one tool call at a time — its read and four
+    calls for each of three SKUs, then the answer: fourteen model calls, each given."""
+    case = next(c for c in b.cases() if c.id == "tools-chain")
+    skus = ("SKU-00374", "SKU-00571", "SKU-00858")
+    w = r.world()
+    read = (
+        ("read_file", {"file_path": f"{SKILLS_ROOT}reorder-quantity/SKILL.md"})
+        if adapter == "deepagents"
+        else ("load_skill", {"name": "reorder-quantity"})
+    )
+    calls = [
+        call
+        for k in skus
+        for call in (
+            ("stock_level", {"sku": k}),
+            ("sales_summary", {"group_by": "sku", "metric": "units", "sku": k, **SEP}),
+            ("sku_details", {"sku": k}),
+            ("supplier_info", {"supplier": w.skus[k].supplier}),
+        )
+    ]
+    answer = "\n".join(f"REORDER {k} {b.reorder(k)}" for k in skus)
+    model = ScriptedChatModel(turns=[read, *calls, answer], spends=(1000, 50))
+    row = await b.run_case(case, model, "t", adapter=adapter, variant=variant)
+    assert row["passed"], (adapter, variant, row["problems"])
+    assert row["model_calls"] == 14
+
+
+@pytest.mark.usefixtures("offline")
+@pytest.mark.parametrize("asked", [True, False])
+@pytest.mark.parametrize("adapter", ["react", "langgraph", "openai"])
+async def test_a_stock_watch_is_made_whether_the_harness_asks_to_confirm_it_or_not(
+    adapter: str, asked: bool
+) -> None:
+    """``schedule``: the time is the skill's, not the user's, so a model may mark it assumed
+    and the harness asks "Set up this schedule? ..." in the case's one turn; its user confirms
+    it, as the scheduling set's does, and the schedule is counted. Made unasked, it passes
+    too."""
+    from benchmark.cost import schedules as sched
+
+    case = next(c for c in b.cases() if c.id == "schedule")
+    stock = sched._stock()
+    watch = {"task": f"check stock of {sched.SKU}", "when": "0 9 * * 1",
+             "condition": f"total stock of {sched.SKU} under 15",
+             **({"inferred": ["time"]} if asked else {})}  # fmt: skip
+    model = ScriptedChatModel(turns=[
+        ("load_skill", {"name": "stock-watch"}),
+        ("stock_level", {"sku": sched.SKU}),
+        ("schedule_task", watch),
+        # the OpenAI Agents SDK, resumed, asks its model again, which repeats the paused call
+        *([("schedule_task", watch)] if asked and adapter == "openai" else []),
+        f"{sched.SKU} has {stock} units now; I'll check it every Monday at 09:00.",
+    ], spends=(1000, 50))  # fmt: skip
+    row = await b.run_case(case, model, "t", adapter=adapter)
+    assert row["passed"], (adapter, asked, row["problems"])
+    assert len(row["made"]) == 1
+
+
 async def test_a_change_the_skill_asks_for_waits_for_its_approval_and_an_edit_meanwhile_is_not_read(
     offline: None,
 ) -> None:

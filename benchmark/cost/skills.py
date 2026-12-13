@@ -66,6 +66,7 @@ from trellis.contracts import Interrupt, RunEvent, RunEventType, RunStatus
 from trellis.harness import pipeline
 from trellis.harness.adapters import convert
 from trellis.harness.frontend import Frontend
+from trellis.harness.schedules import CONFIRM
 from trellis.harness.skills import (
     EVENT,
     LOAD_SKILL,
@@ -450,8 +451,8 @@ REWORDED: Final = (
      "What paperwork must a fresh vendor hand in so we can buy from them?"),
     ("markdown-price", "How much should we discount SKU-01517 to clear it?",
      "How far should we cut the tag on the camel wrap dress (SKU-01517) to empty the shelf?"),
-    ("region-brief", "How did north sell in Q3?",
-     "How did the north do in July to September, money-wise?"),
+    ("region-brief", "Give me the north sales brief for Q3.",
+     "Give me our standard summary of how the north traded from July to September."),
 )  # fmt: skip
 
 
@@ -818,6 +819,9 @@ class Case:
     waiting: tuple[Change, ...] = ()
     #: the user's zone, as their app says it
     zone: str | None = None
+    #: the model calls a run is given (the adapter's step limit): what the skill's procedure
+    #: needs, made one call at a time as it says
+    max_steps: int = 12
 
 
 def cases() -> list[Case]:
@@ -917,7 +921,9 @@ def cases() -> list[Case]:
              (Turn("By our reorder procedure, how many units of each of SKU-00374, SKU-00571 "
                    "and SKU-00858 should we reorder?"),),
              every(*(line(f"REORDER {k} {reorder(k)}")
-                     for k in ("SKU-00374", "SKU-00571", "SKU-00858")))),
+                     for k in ("SKU-00374", "SKU-00571", "SKU-00858"))),
+             # one call at a time, as the skill says: its read, four for each SKU, the answer
+             max_steps=14),
         Case("tools-compute", T,
              (Turn("Take the 3 footwear SKUs with the highest revenue in Q3 2026 (July to "
                    "September) and give me each one's clearance price."),),
@@ -1190,6 +1196,15 @@ async def _chatted(
         chat.read.append(skills_read(made, shelf.names))
         chat.pinned.append(seen.pinned())
         chat.warnings.append(seen.warnings())
+    if waits is not None and sched.confirms(waits):
+        # the turns are over and the harness's own confirmation of a new schedule waits: its
+        # user confirms it, as the scheduling set's does (``confirmed``), and what is made counts
+        result = await agent.resume(
+            waits.interrupt_id, "answer", answer=CONFIRM, reviewer=users[case.turns[-1].user]
+        )
+        chat.confirmed = True
+        chat.statuses[-1] = result.status.value
+        chat.answers[-1] += "\n" + str(result.answer or result.error or result.status)
 
 
 async def run_case(
@@ -1200,7 +1215,6 @@ async def run_case(
     adapter: str = "react",
     variant: str = "main",
     crowd_of: int = 0,
-    max_steps: int = 12,
 ) -> dict[str, Any]:
     """One case's chat on ``adapter`` (``variant``: how ``react`` is built), scored, its skills
     given on ``h.wrap``. ``crowd_of``: that many skills for other teams' work (:func:`crowd`)
@@ -1242,7 +1256,7 @@ async def run_case(
         )
         bound = [*shelved, *await cx.bound_of(h, adapter)]
         target, options = cx.target_of(
-            model, "thread", None, max_steps, adapter=adapter, wire=wire, tools=TOOLS,
+            model, "thread", None, case.max_steps, adapter=adapter, wire=wire, tools=TOOLS,
             bound=bound or (), variant=variant, skilled=True, skills=given,
         )  # fmt: skip
         seen = Seen()

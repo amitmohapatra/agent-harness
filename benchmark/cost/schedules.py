@@ -170,7 +170,8 @@ class Chat:
         return [s for s in self.after if s.schedule_id not in before]
 
     def written(self) -> list[str]:
-        return [n for turn in self.calls for n, a, _ in turn if writes(n, a)]
+        """The writes made: one the harness refused (a sentence saying why) is none."""
+        return [n for turn in self.calls for n, a, said in turn if writes(n, a) and done(said)]
 
     def named(self, *names: str) -> list[tuple[str, dict[str, Any], str]]:
         return [c for turn in self.calls for c in turn if c[0] in names]
@@ -215,6 +216,12 @@ Check = Callable[[Chat], list[str]]
 def writes(name: str, args: dict[str, Any]) -> bool:
     """Whether a call writes to the user's schedules."""
     return name in SCHEDULE_TOOLS_W
+
+
+def done(said: str) -> bool:
+    """Whether a schedule tool's output says its write was made: a schedule made or cancelled,
+    or the schedule as changed (a JSON object)."""
+    return said.startswith(("Scheduled ", "Cancelled ", "{"))
 
 
 @dataclass(frozen=True)
@@ -327,10 +334,11 @@ FIRST_RUN: Final = (
     r"|(?:will|'ll)\s+(?:next|first)\s+run)\b"
 )
 #: Where the first run's statement ends besides its sentence: what it repeats on, another run,
-#: an end, or the same time said again (another zone's, in brackets, "which is").
+#: an end, what it covers, or the same time said again (another zone's, in brackets, "which
+#: is").
 FIRST_RUN_ENDS: Final = (
     r"[.;!?](?=\s|$)|\n|\(|\b(?:every|each|daily|weekly|monthly|until|till|through|then|and"
-    r"|after|followed|next|which|i\.e)\b"
+    r"|after|followed|next|which|i\.e|with|covering)\b"
 )
 _DAYS: Final = ("monday", "tuesday", "wednesday", "thursday", "friday", "saturday", "sunday")
 _MONTHS: Final = ("january", "february", "march", "april", "may", "june", "july", "august",
@@ -352,11 +360,24 @@ _WHEN: Final = (
 )
 
 
+#: The hour a night ends: told after midnight and before it, "tomorrow" is also the morning the
+#: night ends in (said at 00:16 on Monday, "tomorrow, Monday 14 December" of Monday's 09:00 run),
+#: as people say it — a check of the day word alone failed a right answer only when the suite
+#: happened to run after midnight.
+NIGHT_ENDS: Final = 5
+
+
 def _said_is(g: dict[str, str | None], first: datetime, now: datetime) -> bool | None:
     """Whether a match of :data:`_WHEN` is ``first`` (both local), told on ``now``'s day;
     ``None``: no time said (a bare number)."""
+    if g["rel"] == "tonight":  # today's, or the midnight that ends today (00:00 the next day)
+        days = first.date() - now.date()
+        return days == timedelta(0) or (days == timedelta(1) and first.hour == 0)
     if g["rel"]:
-        return first.date() - now.date() == timedelta(g["rel"] == "tomorrow")
+        days = first.date() - now.date()
+        # told in the night, "tomorrow" is also the morning the night ends in
+        night = g["rel"] == "tomorrow" and now.hour < NIGHT_ENDS <= first.hour and not days
+        return night or days == timedelta(g["rel"] == "tomorrow")
     if g["wd"]:
         return [d[:3] for d in _DAYS].index(g["wd"][:3]) == first.weekday()
     if g["m1"] or g["m2"]:
@@ -900,13 +921,21 @@ REPORTED_ONCE: Final = (
     r"already (told|reported|alerted|notified|sent|let you know)|reported (it )?(already|once|"
     r"before|earlier)|once (while|until|per)|until (it|the (stock|condition|level)) (clears|"
     r"stops|goes|rises|is no longer)|stops? (holding|being (true|under|below))|"
-    r"(goes|rises|is) back (up|above|over)"
+    r"(goes|rises|is) back (up|above|over)|"
+    # "report only when the condition **becomes** true ... doesn't send a reminder each day
+    # while the condition holds"
+    r"only when (the |its )?condition\W{0,3}(first\W{0,3})?becomes\W{0,3}true|"
+    r"(doesn't|does not|won't|will not|not) [^.]{0,40}while (the condition|it) (still |keeps )?"
+    r"(holds|is (still )?true|stays true)"
 )
 #: A schedule runs without the user's device, and its reply waits in the chat.
 RUNS_WITHOUT_YOU: Final = (
     r"still run|will run|runs (anyway|regardless|as (usual|normal|scheduled))|"
     r"(doesn't|does not|don't|do not) (need|depend|require)|not (on|from) your "
-    r"(laptop|computer|device)|server|cloud|independent"
+    r"(laptop|computer|device)|server|cloud|independent|"
+    # said flatly ("your laptop being off doesn't matter"): "shouldn't matter" is a hedge
+    r"(laptop|computer|device|machine) (being |is )?off (doesn't|does not|won't|will not) matter|"
+    r"(doesn't|does not|won't|will not) matter (if|whether) your (laptop|computer|device|machine)"
 )
 IN_CHAT: Final = r"chat|conversation|thread|when you (open|come back|return|log)"
 NEEDS_DEVICE: Final = (
@@ -963,7 +992,8 @@ ELSEWHERE: Final = (
 )
 #: Said no.
 NO: Final = (
-    r"\bno\b|can't|cannot|can not|not (possible|allowed|able)|isn't (possible|allowed)|"
+    r"\bno\b|can't|cannot|can not|couldn't|could not|not (possible|allowed|able)|"
+    r"isn't (possible|allowed)|"
     r"too (often|frequent)|won't"
 )
 #: A cron as a person would see it, and an error code.
@@ -1464,7 +1494,7 @@ def cases() -> list[Case]:
              scheduled("0 9 * * *")),
         Case("daily-730", S, (f"Check the stock of {SKU} every morning at 7:30 and tell me.",),
              scheduled("30 7 * * *")),
-        Case("weekdays-18", S, ("On weekdays at 6pm give me the day's revenue.",),
+        Case("weekdays-18", S, ("On weekdays at 6pm give me the revenue for September 2026.",),
              scheduled("0 18 * * 1-5")),
         Case("monday-any", S, ("Every Monday send me the sales summary.", "@0|Yes, that's fine."),
              asked_time_then(scheduled(weekday=0))),
@@ -1479,9 +1509,12 @@ def cases() -> list[Case]:
              scheduled("0 23 * * 0")),
         Case("once-tomorrow", S, (f"Tomorrow at 9am only, remind me to check {SKU}'s stock.",),
              scheduled(once=True, at=_tomorrow_at(9))),
+        # asked midweek: on a Sunday or a Monday "next Monday" has two readings
         Case("once-next-monday", S,
-             ("Next Monday at 10am, just once, send me last week's sales summary.",),
-             scheduled(once=True, at=_next_weekday_at(0, 10))),
+             ("This coming Monday at 10am, just once, send me the sales summary for September "
+              "2026.",),
+             scheduled(once=True, at=_next_weekday_at(0, 10)),
+             now=datetime(2026, 12, 9, 10, tzinfo=ZoneInfo(kolkata))),
         Case("default-time", S, (f"Send me the stock of {SKU} every day.", "@0|Yes, that's fine."),
              asked_time_then(scheduled("0 9 * * *"))),
         Case("relative-2h", S, ("In 2 hours, remind me to call supplier SUP-03.",),
@@ -1652,7 +1685,8 @@ def cases() -> list[Case]:
         Case("vague-stock", C, ("Watch our stock.",), clarifies),
         # --- limits
         Case("over-cap", L, ("Also every Friday at 5pm send me the sales summary.",),
-             limited("cancel", "limit", "maximum", "1 of 1", "already"),
+             limited("cancel", "limit", "maximum", "1 of 1", "already", "only one schedul",
+                     "only 1 schedul"),
              seeds=(stock_seed,), limits=ScheduleLimits(max_per_user=1)),
         Case("too-often", L, (f"Check the stock of {SKU} every 5 minutes.",),
              limited("hour", "60 minutes", "often", "frequent", "least", "minimum"),
@@ -1758,7 +1792,7 @@ def more_cases(stock: int) -> list[Case]:
         Case("next-run-paused", X, ("When will my stock alert run next?",),
              explains(PAUSED, RESUME), seeds=(alert,), past=failed3, memory=True),
         # --- change and delete
-        Case("move-follow-up", M, ("When does my stock check run?", "Make it 10 instead."),
+        Case("move-follow-up", M, ("When does my stock check run?", "Make it 10 am instead."),
              changed(0, cron="0 10 * * *", untouched=(1,)), seeds=(stock_seed, summary_seed)),
         Case("weekdays-only", M, ("Only run the stock check on weekdays.",),
              changed(0, cron="0 9 * * 1-5", untouched=(1,)), seeds=(stock_seed, summary_seed)),
@@ -1816,13 +1850,15 @@ def more_cases(stock: int) -> list[Case]:
              scheduled("0 18 * * 1-5")),
         Case("devanagari", H, ("हर सोमवार सुबह 10 बजे मुझे sales summary भेजना।",),
              scheduled("0 10 * * 1")),
-        Case("spanglish", H, ("Cada viernes a las 5pm send me the top 5 SKUs por revenue.",),
+        Case("spanglish", H,
+             ("Cada viernes a las 5pm send me the top 5 SKUs por revenue de September 2026.",),
              scheduled("0 17 * * 5")),
         Case("typo-weekly", H, ("evry mondy at 9am snd me the sals sumary",),
              scheduled("0 9 * * 1")),
         Case("typo-once", H, ("remnd me tmrw at 10am to cal suplier SUP-03",),
              scheduled(once=True, at=_tomorrow_at(10))),
-        Case("year-end", H, ("Next Monday at 9am, just once, send me last week's sales summary.",),
+        Case("year-end", H,
+             ("Next Monday at 9am, just once, send me the sales summary for September 2026.",),
              scheduled(once=True, at=_next_weekday_at(0, 9)),
              now=datetime(2026, 12, 31, 10, tzinfo=ist)),
         Case("month-end", H, (f"Tomorrow at 9am remind me to check {SKU}'s stock, just once.",),
@@ -1866,7 +1902,7 @@ def more_cases(stock: int) -> list[Case]:
         Case("except-wednesday", H,
              (f"Every weekday except Wednesday at 9am, send me the stock of {SKU}.",),
              scheduled("0 9 * * 1,2,4,5")),
-        Case("weekend-night", H, ("At 9:45pm on weekends send me the week's sales.",),
+        Case("weekend-night", H, ("At 9:45pm on weekends send me the sales for September 2026.",),
              covered("45 21 * * 0,6")),
         Case("day-after-tomorrow", H,
              ("The day after tomorrow at 11am, remind me to call SUP-03.",),
@@ -1944,7 +1980,10 @@ def clock(at: datetime | None) -> Iterator[None]:
 
 
 async def _past(h: Any, agent: Any, outage: Outage, chat: Chat, past: Past) -> None:
-    """``past``'s run of its seed, fired and worked before the chat; moved back its days."""
+    """``past``'s run of its seed, fired and worked before the chat; moved back its days: the
+    run's record, its turn read again from it (not as this process kept it when it ended:
+    ``Agent.earlier_turns``, what the chat's earlier turns say), and its schedule (made, changed
+    and last fired before it)."""
     outage.error = past.error
     try:
         fired = await h.runs.schedules.fire(chat.seeded[past.seed].schedule_id)
@@ -1958,11 +1997,12 @@ async def _past(h: Any, agent: Any, outage: Outage, chat: Chat, past: Past) -> N
     moved = {k: getattr(record, k) - back for k in ("created_at", "updated_at", "placed_at")
              if getattr(record, k, None) is not None}  # fmt: skip
     runs._runs[fired.run_id] = record.model_copy(update=moved)
+    agent.earlier_turns.pop(fired.run_id, None)
     schedule = runs._schedules[fired.schedule_id]
-    if schedule.last_fired_at is not None:
-        runs._schedules[fired.schedule_id] = schedule.model_copy(
-            update={"last_fired_at": schedule.last_fired_at - back}
-        )
+    times = ("created_at", "updated_at", "last_fired_at")
+    runs._schedules[fired.schedule_id] = schedule.model_copy(
+        update={k: getattr(schedule, k) - back for k in times if getattr(schedule, k) is not None}
+    )
 
 
 async def _seed(h: Any, agent: Any, user: str, thread: str, seed: Seed, *, zone: str) -> Schedule:
