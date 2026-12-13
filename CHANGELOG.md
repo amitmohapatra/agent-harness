@@ -5,6 +5,14 @@ tested with are in [docs/versioning.md](docs/versioning.md).
 
 ## 0.7.0 — any provider: one route strategy, an auth strategy, a model's profile (unreleased)
 
+### Fixed: a recommendation that is none of the options is an error, and is marked once
+
+`ask_user` kept `recommended` (a form field's default) only when it equalled an option word for
+word, and dropped it unsaid otherwise (options written as whole labels, a recommendation naming
+one by its id). It is now the call's error, naming the options to recommend from
+(`ask.UNLISTED`). An option whose label already ends with `(Recommended)` (Claude's and Kimi's
+`AskUserQuestion`) is no longer marked twice in plain chat.
+
 ### Fixed: a graph's bound `ask_user` never pauses a run nobody reads
 
 A graph built with `h.harness_tools()` binds `ask_user` when it is built, and nothing decided it

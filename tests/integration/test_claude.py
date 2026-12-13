@@ -698,7 +698,8 @@ async def test_claudes_one_question_keeps_each_options_description(
     harness: Harness, tmp_path: Path
 ) -> None:
     """One question is a choice in the same format: each option with its description, the
-    recommended one first and marked, the run's agent and Claude's tool as who asked."""
+    recommended one first and marked once (its label's own mark not said again), the run's
+    agent and Claude's tool as who asked."""
     asked = {
         "question": "Which format?",
         "header": "Format",
@@ -712,7 +713,7 @@ async def test_claudes_one_question_keeps_each_options_description(
     paused = await agent.run("export it", user="u1")
     assert paused.interrupt is not None
     assert paused.interrupt.question == (
-        "Which format?\n1. CSV (Recommended) (Recommended: you use it most)\n2. PDF: to print\n"
+        "Which format?\n1. CSV (Recommended: you use it most)\n2. PDF: to print\n"
         "(Pick one, or say another.)"
     )
     assert paused.interrupt.options == [

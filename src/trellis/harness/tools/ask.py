@@ -108,6 +108,11 @@ SEVERAL: Final = "{count} questions:"
 #: The mark Claude's and Kimi's ``AskUserQuestion`` end the label of the option they
 #: recommend with: that option is the recommended one, its description why.
 RECOMMENDED: Final = "(Recommended)"
+#: What ``ask_user`` answers when what it recommends (a form field's default) is none of its
+#: options: nothing recommended is dropped unsaid (:meth:`Field.unlisted`).
+UNLISTED: Final = (
+    "ask_user: {value} is none of the options; recommend one of them, word for word: {options}"
+)
 
 
 class Field(BaseModel):
@@ -137,6 +142,14 @@ class Field(BaseModel):
     def best(self) -> str | None:
         """The option recommended: the default, when it is one of them and says why."""
         return self.default if self.default in self.options and self.why else None
+
+    def unlisted(self) -> list[Any]:
+        """What of its default is none of its options, where it has options: a choice's
+        recommendation (several, of several picks) is one of them, word for word."""
+        if not self.options or self.default is None:
+            return []
+        given = self.default if isinstance(self.default, list) else [self.default]
+        return [v for v in given if v not in self.options]
 
     @property
     def expects(self) -> dict[str, Any]:
@@ -243,6 +256,10 @@ async def ask_question(
             why=why or "",
         )
     ]
+    for one in asked:
+        if unlisted := one.unlisted():
+            said = UNLISTED.format(value=unlisted[0], options=" | ".join(one.options))
+            raise ToolError(said, source="tools")
     return await ask_fields(question, asked)
 
 
@@ -263,7 +280,7 @@ async def ask_fields(question: str, fields: Sequence[Field], *, tool: str = ASK_
     [one] = fields
     picks, best = one.picks, one.best
     numbered = "\n".join(
-        f"{n}. " + (p + SAID["recommended"].format(why=one.why) if p == best else one.said(p))
+        f"{n}. " + (_marked(p, one.why) if p == best else one.said(p))
         for n, p in enumerate(picks, 1)
     )
     said = SAID["multiple" if one.multiple else "options"].format(options=numbered)
@@ -280,6 +297,12 @@ async def ask_fields(question: str, fields: Sequence[Field], *, tool: str = ASK_
         props={"kind": one.kind, "options": picks, **about},
         source=source,
     )
+
+
+def _marked(pick: str, why: str) -> str:
+    """The recommended option as plain chat reads it: marked once, with why — the mark its
+    label may end with already (:data:`RECOMMENDED`: Claude's and Kimi's) not said again."""
+    return pick.removesuffix(RECOMMENDED).rstrip() + SAID["recommended"].format(why=why)
 
 
 async def ask_own(tool: str, questions: Sequence[Mapping[str, Any]]) -> dict[str, Any] | str:

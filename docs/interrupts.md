@@ -99,7 +99,9 @@ A tool of the agent's own named `ask_user` wins, and one declared is offered onc
 adapter (decided in one place, `Agent._one_ask`: `Runtime.asks_natively` says whether the
 framework's own is the run's ask instead). `kind` is
 `text`, `date`, `date_range` or `number`; `options` makes it a choice, `multiple` lets several be
-picked, `recommended` (with `why`) marks one option `Option.recommended`. The model decides each
+picked, `recommended` (with `why`) marks one option `Option.recommended` — one that is none
+of the options, word for word, is the call's error (`ask.UNLISTED`), never dropped unsaid; an
+option's label that ends with `(Recommended)` already is marked once. The model decides each
 question's shape; when to ask at all is the note sent with every memory context and, memory
 on or off, to every run whose model has a question tool (`ask_user`, or — where it is the
 run's one ask — Claude's and Kimi's `AskUserQuestion`), said once (`agent.ASKING`): when several things fit the user's words, ask which one; else ask only when it
