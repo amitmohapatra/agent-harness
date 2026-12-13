@@ -616,8 +616,8 @@ with its tools bound takes them when it is built, with the harness's other tools
   or a condition behaves is said by the tool that owns it). Then the user's limits in force
   (`LIMITS`: how many schedules, each run's time and tool calls, failures before a pause,
   days before it asks to be kept, and the least time between runs — theirs or the
-  deployment's, and the run store's floor, the largest — only where that floor is known
-  without asking the store: none to read, or read by a schedule tool within `FLOOR_KEPT`),
+  deployment's, or the run store's floor where that is known without asking the store (read
+  by a schedule tool within `FLOOR_KEPT`), the largest: true as a least either way),
   as each attempt starts (`schedules.held`), with no call to the run store. Limits the
   deployment's hook cannot give are not said, with a warning, and the tools still keep to
   them. The text is the same for every run, so a prompt cache keeps it, and it is counted

@@ -184,15 +184,12 @@ FACTS: Final = (
     "where they chose that. Tell the user times as days and clock times, never as a cron."
 )
 #: And the limits in force for the run's user (:func:`limits`: theirs, the deployment's, the
-#: run store's least time between runs), where they were read (:func:`held`): the least time
-#: (:data:`APART`) only where the run store's is known without asking it.
+#: run store's least time between runs), where they were read (:func:`held`).
 LIMITS: Final = (
-    "The user's limits: {apart}at most {most} schedules; each run at most {timeout} and "
-    "{calls} tool calls; {failures} failed runs in a row pause a schedule; one unchanged for "
-    "{days} days is paused, asking whether it is still needed."
+    "The user's limits: runs of a schedule at least {every} apart; at most {most} schedules; "
+    "each run at most {timeout} and {calls} tool calls; {failures} failed runs in a row pause "
+    "a schedule; one unchanged for {days} days is paused, asking whether it is still needed."
 )
-#: The least time between a schedule's runs, in :data:`LIMITS`.
-APART: Final = "runs of a schedule at least {every} apart; "
 #: The tools' names.
 SCHEDULE_TOOLS: Final = (
     snapshots.SCHEDULE_TASK,
@@ -405,9 +402,7 @@ def told(runtime: Runtime) -> str | None:
     said = [
         FACTS,
         LIMITS.format(
-            apart=""
-            if held.min_interval is None
-            else APART.format(every=_every(float(held.min_interval))),
+            every=_every(float(held.min_interval or 0)),
             most=held.max_per_user,
             timeout=_every(float(held.run_timeout or 0)),
             calls=held.run_max_tool_calls,
@@ -432,9 +427,9 @@ async def held(runtime: Runtime) -> None:
     """The limits in force for the run's user kept on the run, where it is offered a schedule
     tool, so what it is told of schedules says them (:func:`told`) — with no call to the run
     store: the user's own (``Harness(schedule_limits=)``) else the settings', and the least
-    time between runs only where the store's floor is known without asking it
-    (:func:`_floor_known`); else that is left out (``min_interval`` ``None``), as the tools
-    still keep to it and say it when it is reached. Limits the deployment's hook cannot give
+    time between runs no less than the store's floor where that is known without asking it
+    (:func:`_floor_known`) — else theirs, still true as a least: the tools keep to the larger,
+    and say it when it is reached. Limits the deployment's hook cannot give
     are not said, with a warning: the run goes on."""
     if not any(name in runtime.toolbox for name in SCHEDULE_TOOLS):
         return
@@ -443,8 +438,7 @@ async def held(runtime: Runtime) -> None:
     except Exception as exc:  # the deployment's own hook: whatever its code raises
         runtime.events.warning("runs", f"the schedule limits: {type(exc).__name__}")
         return
-    floor = _floor_known(runtime)
-    least = None if floor is None else max(float(given.min_interval or 0), floor)
+    least = max(float(given.min_interval or 0), _floor_known(runtime))
     runtime.schedule_limits = dataclasses.replace(given, min_interval=least)
 
 
@@ -1644,15 +1638,13 @@ async def _given(runtime: Runtime) -> ScheduleLimits:
     )
 
 
-def _floor_known(runtime: Runtime) -> float | None:
-    """agent-runs' least time between a schedule's runs where it is known without asking it:
-    0 where the store has none to read (``LocalRuns``), the one read within a
-    :data:`FLOOR_KEPT` (:func:`_service_floor`); ``None`` otherwise."""
-    harness = runtime.agent.harness
-    kept = harness.schedule_floors.get(runtime.tenant)
+def _floor_known(runtime: Runtime) -> float:
+    """agent-runs' least time between a schedule's runs as far as it is known without asking
+    it: the one read within a :data:`FLOOR_KEPT` (:func:`_service_floor`), else 0."""
+    kept = runtime.agent.harness.schedule_floors.get(runtime.tenant)
     if kept is not None and time_module.monotonic() - kept[1] < FLOOR_KEPT:
         return kept[0]
-    return 0.0 if getattr(harness.runs.schedules, "policy", None) is None else None
+    return 0.0
 
 
 async def _service_floor(runtime: Runtime) -> float:

@@ -1046,7 +1046,7 @@ def test_the_schedule_tool_says_its_rules_as_facts_from_the_settings() -> None:
     )
     assert "0 9,17 * * *" in said and "' L " not in said and "L * *" in when  # last day: L
     assert "A condition reports as report says" in said
-    assert "never as a cron" in schedules.FACTS and "{every} apart" in schedules.APART
+    assert "never as a cron" in schedules.FACTS and "{every} apart" in schedules.LIMITS
     default = next(t for t in schedule_tools() if t.name == "schedule_task").spec.description
     assert "09:00" in default  # the default, said
 

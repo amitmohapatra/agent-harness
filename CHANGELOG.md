@@ -23,8 +23,9 @@ run (a prompt cache keeps it) and is counted where the window is fitted (`FitWin
 Who sees a schedule, what an unattended run does with a step nobody approved and times in words
 are said in that same text, with the user's limits in force: how many schedules, each run's time
 and tool calls, failures before a pause, days before it asks to be kept, and the least time
-between runs (theirs or the deployment's, and the run store's floor, the largest) where that
-floor is known without asking the store — no run-service call as a run starts. How a run or a
+between runs (theirs or the deployment's, or the run store's floor where that is known without
+asking the store, the largest: true as a least either way) — no run-service call as a run
+starts. How a run or a
 condition behaves stays with the tool that owns it (`report`, `once`, `list_schedules`). Each
 schedule tool's first sentence says what it is for whole, within the 120 characters a fitted
 window keeps; `update_schedule` says its zone and once do not change.

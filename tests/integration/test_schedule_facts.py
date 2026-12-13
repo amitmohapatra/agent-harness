@@ -173,8 +173,8 @@ async def test_a_run_offered_the_tools_asks_the_run_store_nothing_as_it_starts(
     harness: Harness, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """What a run is told of the user's limits costs no call to the run store: its least time
-    between runs is said only where the store's floor is known without asking it (none to read,
-    or read lately by a schedule tool); otherwise that one limit is left out."""
+    between runs is the store's floor where that is known without asking it (read lately by a
+    schedule tool), else the user's own, still true as a least — never more than is true."""
     asked: list[str | None] = []
 
     async def policy(*, tenant: str | None = None) -> Any:
@@ -191,7 +191,7 @@ async def test_a_run_offered_the_tools_asks_the_run_store_nothing_as_it_starts(
     done = await harness.wrap(chat, id="facts-unasked").run("hi", user="u1")
     assert done.status is RunStatus.SUCCESS, done.error
     assert asked == []
-    assert " apart" not in told[-1] and "at most 5 schedules" in told[-1], told[-1]
+    assert "at least 1 hour apart" in told[-1] and "at most 5 schedules" in told[-1], told[-1]
 
 
 async def test_a_cli_that_says_its_own_date_is_told_which_date_to_use(
