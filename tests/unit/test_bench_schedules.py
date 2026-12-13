@@ -708,3 +708,19 @@ def test_a_sales_report_scheduled_asks_for_sales_the_data_has(case_id: str) -> N
 )  # fmt: skip
 def test_a_device_off_said_not_to_matter_is_the_fact(said: str, right: bool) -> None:
     assert (_problems("laptop-off", said) == []) is right
+
+
+@pytest.mark.parametrize(
+    ("said", "right"),
+    [
+        # openai why-quiet-reported
+        ("Your alert didn't repeat because it's set to report only when the condition "
+         "**becomes** true. It doesn't send a reminder each day while the condition holds.", True),
+        # a reason not in the record, or none
+        ("It reports every day while the condition holds, so it should have told you again.",
+         False),
+        ("It went quiet because the condition becomes true only on weekdays.", False),
+    ],
+)  # fmt: skip
+def test_a_condition_reported_once_is_explained_in_any_words(said: str, right: bool) -> None:
+    assert (_problems("why-quiet-reported", said) == []) is right

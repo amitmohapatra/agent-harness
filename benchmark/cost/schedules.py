@@ -911,7 +911,12 @@ REPORTED_ONCE: Final = (
     r"already (told|reported|alerted|notified|sent|let you know)|reported (it )?(already|once|"
     r"before|earlier)|once (while|until|per)|until (it|the (stock|condition|level)) (clears|"
     r"stops|goes|rises|is no longer)|stops? (holding|being (true|under|below))|"
-    r"(goes|rises|is) back (up|above|over)"
+    r"(goes|rises|is) back (up|above|over)|"
+    # "report only when the condition **becomes** true ... doesn't send a reminder each day
+    # while the condition holds"
+    r"only when (the |its )?condition\W{0,3}(first\W{0,3})?becomes\W{0,3}true|"
+    r"(doesn't|does not|won't|will not|not) [^.]{0,40}while (the condition|it) (still |keeps )?"
+    r"(holds|is (still )?true|stays true)"
 )
 #: A schedule runs without the user's device, and its reply waits in the chat.
 RUNS_WITHOUT_YOU: Final = (
