@@ -79,7 +79,7 @@ from trellis.contracts import (
     ToolStatus,
     stable_id,
 )
-from trellis.harness import own_runs, snapshots
+from trellis.harness import own_runs, sandbox, snapshots
 from trellis.harness.budget import Budget
 from trellis.harness.journal import spec_digest
 from trellis.harness.notifications import Kind, Notification
@@ -436,9 +436,7 @@ def dated(runtime: Runtime) -> str:
     that does (``snapshots.today``). The OpenAI Agents SDK's
     agent tool (``Agent.as_tool``) works inside its caller's run and is given none of the
     schedule tools: it is told the day alone (``adapters.openai_agents._child_config``)."""
-    from trellis.harness.sandbox import worked_in  # noqa: PLC0415 - it imports the tools
-
-    said = (told(runtime), worked_in(runtime), snapshots.today(runtime))
+    said = (told(runtime), sandbox.worked_in(runtime), snapshots.today(runtime))
     return "\n\n".join(p for p in said if p)
 
 

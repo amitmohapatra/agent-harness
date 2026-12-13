@@ -107,7 +107,7 @@ from trellis.contracts import (
     ToolStatus,
     stable_id,
 )
-from trellis.harness import budget, children, conversation, skills
+from trellis.harness import budget, children, conversation, sandbox, skills
 from trellis.harness.adapters.base import (
     HELPER,
     Extracted,
@@ -2325,7 +2325,6 @@ def _recorded(steps: Steps, shell: Shell) -> Any:
     moved (``Shell.ran``); a file its file tools wrote directly in the folder it works in is
     the user's too (:func:`_wrote`); and a file one of its calls left in its ``outputs/`` that
     is not given to the user is said after the call (``sandbox.folder_said``)."""
-    from trellis.harness.sandbox import folder_said
     from trellis.harness.tools.convert.claude import bare
 
     async def post_tool_use(given: Any, tool_use_id: str | None, hook: Any) -> SyncHookJSONOutput:
@@ -2365,7 +2364,7 @@ def _recorded(steps: Steps, shell: Shell) -> Any:
         with helpers.working(working):
             await bridge.observed(steps.runtime, spec, args, outcome, ref=call_id, started=started)
         # a file its call left in its outputs/ that is not the user's: said, as a sandbox's is
-        said = None if failed else folder_said(steps.runtime)
+        said = None if failed else sandbox.folder_said(steps.runtime)
         if said is None:
             return {}
         return {"hookSpecificOutput": {"hookEventName": RAN_EVENT, "additionalContext": said}}
