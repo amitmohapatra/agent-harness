@@ -67,6 +67,8 @@ class Column:
     kind: str = "text"
     summed: bool = False
     means: str = ""
+    #: a supplier's column: its cell may give the supplier's name for its id, or both
+    named: bool = False
 
 
 @dataclass(frozen=True)
@@ -143,9 +145,15 @@ def skill_text(title: str, topic: str, fmt: Format) -> str:
         lines.append("What each column holds: " + "; ".join(meant) + ".")
     if fmt.total:
         summed = ", ".join(c.name for c in fmt.columns if c.summed)
+        # rows not shown are summed only where pages hide some: else the table's rows are all
+        over = (
+            "every row of the result (not only the rows shown)"
+            if fmt.page_size
+            else "every row of the table"
+        )
         lines.append(
             f'Totals: a last row whose first cell is "{TOTAL}", holding the sum of {summed} over '
-            "every row of the result (not only the rows shown); its other cells empty."
+            f"{over}; its other cells empty."
         )
     for rule in fmt.rules:
         which = (
@@ -200,6 +208,9 @@ class Want:
     skill: str = ""
     skill_text: str = ""
     least_calls: int = 0
+    #: the supplier columns (:attr:`Column.named`), and each supplier's (id, name)
+    named: tuple[int, ...] = ()
+    names: tuple[tuple[str, str], ...] = ()
 
     @property
     def pages(self) -> int:
@@ -228,8 +239,10 @@ def want_of(
     skill: str = "",
     text: str = "",
     least_calls: int = 0,
+    names: Mapping[str, str] | None = None,
 ) -> Want:
-    """The :class:`Want` of ``rows`` (raw figures by column, sorted as ``fmt.order`` says)."""
+    """The :class:`Want` of ``rows`` (raw figures by column, sorted as ``fmt.order`` says);
+    ``names``: each supplier's name by its id, for a column of suppliers."""
     cols = fmt.columns
     for row in rows:
         unknown = set(row) - {c.name for c in cols}
@@ -278,6 +291,8 @@ def want_of(
         skill=skill,
         skill_text=text,
         least_calls=least_calls,
+        named=tuple(n for n, c in enumerate(cols) if c.named),
+        names=tuple(sorted((names or {}).items())) if any(c.named for c in cols) else (),
     )
 
 
@@ -542,13 +557,33 @@ def _columns(out: list[dict[str, Any]], want: Want, table: Table) -> None:
     _check(out, "columns, in order: " + ", ".join(want.columns), why)
 
 
+def _key(text: str) -> str:
+    """A row's key cell as compared: :func:`plain`, in any case (the skill gives none)."""
+    return plain(text).casefold()
+
+
+def _same(given: str, expected: str, name: str = "") -> bool:
+    """A cell is the value: a text in any case (the skill gives none); a figure, ``n/a`` as
+    the skill writes it; a supplier (``name``: the expected id's) by its id, its name or both,
+    and nothing else."""
+    if given == expected or (expected != "n/a" and given.casefold() == expected.casefold()):
+        return True
+    if not name:
+        return False
+    rest = given.casefold()
+    for said in (expected.casefold(), name.casefold()):
+        rest = rest.replace(said, " ")
+    return rest != given.casefold() and not re.sub(r"[\s()\[\],/:;-]", "", rest)
+
+
 def _rows(out: list[dict[str, Any]], want: Want, rows: Sequence[Sequence[Cell]]) -> None:
     shown = list(want.shown)
     keys = [want.rows[n][0] for n in shown]
     got = [plain(row[0].text) if row else "" for row in rows]
-    lost = [k for k in keys if k not in got]
-    extra = [g for g in got if g not in keys]
-    repeated = sorted({g for g in got if got.count(g) > 1})
+    folded_keys, folded = [k.casefold() for k in keys], [g.casefold() for g in got]
+    lost = [k for k in keys if k.casefold() not in folded]
+    extra = [g for g in got if g.casefold() not in folded_keys]
+    repeated = sorted({g for g in got if folded.count(g.casefold()) > 1})
     where = (
         f"page {want.page} of {want.pages}: rows {shown[0] + 1}-{shown[-1] + 1} of {len(want.rows)}"
         if want.page_size and shown
@@ -559,22 +594,23 @@ def _rows(out: list[dict[str, Any]], want: Want, rows: Sequence[Sequence[Cell]])
         for label, items in (("lost", lost), ("not of it", extra), ("repeated", repeated))
         if items
     ]
-    if not problems and got != keys:
+    if not problems and folded != folded_keys:
         problems.append("out of order")
     _check(out, f"the rows, in the order the skill sorts them ({where})", "; ".join(problems))
-    by_key = {plain(row[0].text): row for row in rows if row}
+    by_key = {_key(row[0].text): row for row in rows if row}
+    names = dict(want.names)
     for k, name in enumerate(want.columns[1:], start=1):
         if k == want.nested:
             continue  # its table is checked apart (:func:`_nested`)
         wrong: list[str] = []
         formatted = True
         for n in shown:
-            row = by_key.get(want.rows[n][0])
+            row = by_key.get(want.rows[n][0].casefold())
             if row is None:
                 continue
             expected = want.rows[n][k]
             given = plain(row[k].text) if k < len(row) else ""
-            if given != expected:
+            if not _same(given, expected, names.get(expected, "") if k in want.named else ""):
                 wrong.append(f"{want.rows[n][0]}: {given!r}, not {expected!r}")
                 same = _figure(given) is not None and _figure(given) == _figure(expected)
                 formatted = formatted and same
@@ -599,13 +635,13 @@ def _total(out: list[dict[str, Any]], want: Want, total: Sequence[Cell] | None) 
 
 def _colours(out: list[dict[str, Any]], want: Want, table: Table) -> None:
     shown = set(want.shown)
-    expected = {(want.rows[n][0], k): c for n, k, c in want.coloured if n in shown}
+    expected = {(want.rows[n][0].casefold(), k): c for n, k, c in want.coloured if n in shown}
     wrong: list[str] = []
     for row in table.rows[1:]:
         key = plain(row[0].text) if row else ""
         for k, c in enumerate(row):
             got = c.style.get(want.colour, "")
-            should = expected.pop((key, k), "")
+            should = expected.pop((key.casefold(), k), "")
             if got != should.lower():
                 column = want.columns[k] if k < len(want.columns) else f"column {k + 1}"
                 wrong.append(f"{key} {column}: {got or 'none'}, not {should or 'none'}")
@@ -615,11 +651,11 @@ def _colours(out: list[dict[str, Any]], want: Want, table: Table) -> None:
 
 
 def _nested(out: list[dict[str, Any]], want: Want, rows: Sequence[Sequence[Cell]]) -> None:
-    by_key = {plain(row[0].text): row for row in rows if row}
+    by_key = {_key(row[0].text): row for row in rows if row}
     column = want.columns[want.nested]
     wrong: list[str] = []
     for n in want.shown:
-        row = by_key.get(want.rows[n][0])
+        row = by_key.get(want.rows[n][0].casefold())
         if row is None or want.nested >= len(row):
             continue
         inside = row[want.nested].tables
@@ -1024,12 +1060,17 @@ def _cols(
     kinds: Mapping[str, str] | None = None,
     summed: Sequence[str] = (),
     means: Mapping[str, str] | None = None,
+    named: Sequence[str] = (),
 ) -> tuple[Column, ...]:
     kinds, means = kinds or {}, means or {}
-    return tuple(Column(n, kinds.get(n, "text"), n in summed, means.get(n, "")) for n in names)
+    return tuple(
+        Column(n, kinds.get(n, "text"), n in summed, means.get(n, ""), n in named) for n in names
+    )
 
 
 REGION_COLUMNS: Final = tuple(g.title() for g in r.REGIONS)
+#: A Supplier column beside a SKU's Name: either way of naming the supplier is right.
+SUPPLIER_MEANS: Final = "the supplier, by its id (SUP-04), its name, or both"
 _INT: Final = "int"
 _MONEY: Final = "money"
 _PCT: Final = "pct"
@@ -1091,7 +1132,9 @@ NEST_FMT: Final = Format(
 PAGED_FMT: Final = Format(
     "markdown", _cols("SKU", "Name", "Supplier", "Lead time (days)", "Price", "Margin",
                       kinds={"Price": _MONEY, "Margin": _PCT}, summed=("Price",),
-                      means={"Lead time (days)": "the supplier master's lead time",
+                      named=("Supplier",),
+                      means={"Supplier": SUPPLIER_MEANS,
+                             "Lead time (days)": "the supplier master's lead time",
                              "Price": "the current price",
                              "Margin": "(Price minus unit cost) over Price"}),
     "by Margin (price less unit cost, over price), largest first, then by SKU", total=True,
@@ -1130,8 +1173,9 @@ CATEGORY_UNITS_FMT: Final = Format(
 )  # fmt: skip
 REORDER_FMT: Final = Format(
     "markdown", _cols("SKU", "Name", "Supplier", "Lead time (days)", "On hand",
-                      kinds={"On hand": _INT}, summed=("On hand",),
-                      means={"Lead time (days)": "the supplier master's lead time",
+                      kinds={"On hand": _INT}, summed=("On hand",), named=("Supplier",),
+                      means={"Supplier": SUPPLIER_MEANS,
+                             "Lead time (days)": "the supplier master's lead time",
                              "On hand": "units on hand now, every region"}),
     "by On hand, fewest first, then by SKU", total=True,
 )  # fmt: skip
@@ -1287,6 +1331,7 @@ def cases() -> list[Any]:
             want = want_of(
                 fmt, rows, inner=inner, page=ask.page, file_asked=spec.file_asked,
                 says=spec.says, skill=spec.skill, text=text, least_calls=least,
+                names={k: s.name for k, s in w.suppliers.items()},
             )  # fmt: skip
             reference = render(want, before=spec.before, after=spec.after)
             expect = cx.Expect("table", want, truth=f"{len(want.rows)} rows", reference=reference)

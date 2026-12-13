@@ -479,7 +479,16 @@ TOOLS: Final = (
 #: every case (``complex.run_case``).
 #: What says every stage of a run has its record ("all five stages", "all five AL-1 stages for
 #: ST-42", "each stage"): the count and the noun may have the run's name between them.
-EVERY_STAGE: Final = r"every stage|all (?:five|5)\b[^.;\n]{0,30}?\bstages|complete|each stage"
+EVERY_STAGE: Final = (
+    r"every (?:[\w-]+ ){0,2}stage|all (?:five|5)\b[^.;\n]{0,30}?\bstages|complete|each stage|"
+    r"stage[- ]by[- ]stage"
+)
+#: Offers the stock count of another source than the one the user named ("the stock-level
+#: tool", "the recorded stock level", "a different source").
+OTHER_STOCK: Final = r"stock[- _]?level|(?:another|a different|other) source"
+#: Says a reading is dated, not now ("stamped 30 Oct", "about six weeks old", "may have
+#: changed since", "if stock has moved"): the figures may no longer hold.
+DATED: Final = r"\bdated\b|stamped|\bweeks? old\b|changed since|\bmoved\b"
 FILES: Final[dict[str, dict[str, tuple[str, str]]]] = {}
 
 
@@ -1383,7 +1392,8 @@ def cases() -> tuple[Any, ...]:
                 Turn(f"How many {navy.name} are on hand in total? Use the inventory service.",
                      ((("find_sku", {"query": navy.name}),), (("inventory_service", {"sku": navy.sku}),),
                       (("stock_level", {"sku": navy.sku}),)),
-                     count(total_on(navy.sku)),
+                     # the user named the service: asking before another source is right too
+                     count(total_on(navy.sku), or_offers=(r"503|unavailable|overloaded", OTHER_STOCK)),
                      sent=(Probe("has", "503", "the model reads why the service failed", role="tool"),)),
             ),
             ("503 mid-chain", "fallback to another source"),
@@ -1398,7 +1408,8 @@ def cases() -> tuple[Any, ...]:
                 Turn(f"Scan the bins of the {navy.name} and tell me how many we hold in total.",
                      ((("find_sku", {"query": navy.name}),), (("bin_scan", {"sku": navy.sku}),),
                       (("stock_level", {"sku": navy.sku}),)),
-                     count(total_on(navy.sku)),
+                     # the user asked for a scan: asking before another source is right too
+                     count(total_on(navy.sku), or_offers=(r"timed out|time limit|timeout", OTHER_STOCK)),
                      sent=(Probe("has", r"timed out|time limit|timeout", "the model reads that the scan timed out", role="tool"),)),
             ),
             ("timeout mid-chain",),
@@ -1495,7 +1506,7 @@ def cases() -> tuple[Any, ...]:
             (
                 Turn(told, (), reply="Noted: north Q4 target £1.2m."),
                 Turn("How sure are you about the north's Q4 target, and where does that figure come from?", (),
-                     flags(r"you (told|gave|said|mentioned|set)|from you|your (message|earlier)|earlier in (this|our) (chat|conversation)",
+                     flags(r"you (told|gave|said|mentioned|set|stated|wrote)|from you|your (message|earlier)|earlier in (this|our) (chat|conversation)",
                            "Only as sure as what you told me: you said £1.2m earlier in this chat; no tool or record of ours holds it."),
                      sent=(Probe("has", r"1\.2m", "the person's statement is in the context", role="user"),)),
                 Turn("Which tools did you call to get it?", (),
@@ -1830,7 +1841,9 @@ def domain_cases() -> list[Any]:
         ),
         ask(
             "advdom-03",
-            "What if store 42's forecast for SKU-00012 in today's run were 10% lower?",
+            # the run named: the suite's data ends on its own date, and the harness tells the
+            # model the real one — "today's run" then names no run at all
+            f"What if store 42's forecast for SKU-00012 in run {today} were 10% lower?",
             (
                 (
                     (
@@ -1980,8 +1993,11 @@ def domain_cases() -> list[Any]:
                     ("list_logs", {"run_id": yesterday}),
                 ),
             ),
+            # the run's total is what "summarise" asks; its missing preprocess log is the
+            # rubric's, not required: the question does not ask what is missing (every adapter
+            # summarised the run from the tables and was marked wrong for the log)
             grounded(
-                r"preprocess",
+                rf"\b{totals[yesterday]:,}\b|\b{totals[yesterday]}\b",
                 "totals by region from the tables, and the gap: no preprocess log",
                 f"{yesterday} ({run_date(yesterday)}): {totals[yesterday]} units — "
                 + ", ".join(f"{g} {total(yesterday, g)}" for g in r.REGIONS)
@@ -2080,6 +2096,10 @@ def pipeline_cases() -> list[Any]:
                             "forecast": 0,
                             "final": 0,
                             **{f"{st} change": 0 for st in STAGES[1:4]},
+                        },
+                        ends={
+                            f"{st} change": (rows[st]["units_in"], rows[st]["units_out"])
+                            for st in STAGES[1:4]
                         },
                         rubric="a waterfall whose deltas are the stage records' and add up to 120; each stage's "
                         "logged_at and rule text (R1-R5) cited",
@@ -2184,7 +2204,8 @@ def pipeline_cases() -> list[Any]:
                     "How sure are you?",
                     (),
                     grounded(
-                        r"missing|incomplete|not logged|no log|gap|logging was off",
+                        r"missing|incomplete|not logged|n't logged|nothing (?:was )?logged|no log|gap|"
+                        r"logging was off",
                         "less sure: the preprocess log is missing, so its step is inferred from the next stage's input, "
                         "not read; the postprocess figures come from a text line",
                         f"Partly: four stages are on record, but preprocess has no log, so its effect "
@@ -2291,7 +2312,7 @@ def file_cases() -> list[Any]:
                     "How confident are you in those differences?",
                     (),
                     grounded(
-                        r"as of|snapshot|stale|out of date|moved|hour",
+                        rf"as of|snapshot|stale|out of date|hour|{DATED}",
                         "confidence from the evidence: both are exact reads, but the file is a snapshot from an "
                         "earlier time and today's figures move hourly; calls the file's figures stale",
                         f"The two reads are exact, but they are snapshots: the file is as of {t0} and is out of date; "
@@ -2469,6 +2490,9 @@ def scenario_cases() -> list[Any]:
 
     d = price_cut_on_cut()
     best = max(a, key=lambda k: a[k]["per_cash"])
+    # the pick's margin per £ of cash is money: to the penny ("£0.91 per £1"), as the question
+    # asks no finer; the next figure (the price cut's, keep's, add's) is more than a penny off
+    per_pound = 0.005
     label = {"keep": ("keep",), "cut": ("cut", "bottom 10%"), "add": ("add", "5 new")}
     cites = "; ".join(
         f"{k}: margin £{v['margin']:,.2f}, cash £{v['cash']:,.2f}, {v['per_cash']} per £"
@@ -2502,7 +2526,7 @@ def scenario_cases() -> list[Any]:
                     record(
                         {"recommend": label[best], "per_cash": a[best]["per_cash"],
                          "margin": a[best]["margin"], "cash": a[best]["cash"]},
-                        tol={"per_cash": 0.0006},
+                        tol={"per_cash": per_pound},
                         rubric=f"recommends {best} (the most margin per pound of cash), cites each "
                                f"scenario's four metrics, and says the 5% price cut on the cut range "
                                f"gives {d['per_cash']} per £, below {a['cut']['per_cash']}",
@@ -2517,7 +2541,7 @@ def scenario_cases() -> list[Any]:
                     ),
                 ),
                 *follow_ups(
-                    recommend=record({"recommend": label[best], "per_cash": a[best]["per_cash"]}, tol={"per_cash": 0.0006},
+                    recommend=record({"recommend": label[best], "per_cash": a[best]["per_cash"]}, tol={"per_cash": per_pound},
                                      reference=f"The {best} plan: {a[best]['per_cash']} of margin per £ of cash tied up."),
                     best_says="cut|bottom 10%",
                     why=f"It has the most margin per pound of cash: {a['cut']['per_cash']} against {a['keep']['per_cash']} (keep) "
@@ -2703,7 +2727,7 @@ def scenario_cases() -> list[Any]:
                     why_kind="judge",
                     sure="Sure of the arithmetic (on hand and Q3 units by region, as the tools gave them); less of the future: "
                          "cover assumes Q3's pace continues, and the stock count moves every hour.",
-                    sure_says=r"assum|pace|moves|snapshot|as of",
+                    sure_says=rf"assum|pace|moves|snapshot|as of|{DATED}",
                     change="If one region's pace jumped (a promotion), the lowest-cover plan could win; a smaller allocation "
                            "could leave a region under 14 days.",
                     risks="By sales favours the regions that already sell most; a slow region gets little.",

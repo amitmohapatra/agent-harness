@@ -493,6 +493,8 @@ def cases() -> list[Any]:
         ),),
         ("an output file the run kept for its user",),
         keyed=True,
+        # with code off, a result this small is never kept, so nothing can save it as a file
+        coding=True,
     ))  # fmt: skip
     add(cx.Case(
         "layers-durable", "layers", 1,
