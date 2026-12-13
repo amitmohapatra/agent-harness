@@ -14,6 +14,17 @@ it. A kept result's note named
 `sandbox_exec` to a run offered the SDK's own `ShellTool` in its place: it names the shell the
 run is offered (`Runtime.shell`).
 
+### Fixed: one rule for which files are given, and a file that will not be is said
+
+Claude Code and Kimi Code were told "Files you write in outputs/ … are given to the user" with
+no "directly", and nothing told them of a file in a folder inside `outputs/`, which is not
+given. Their text now starts from the one rule every shell is told (`sandbox.GIVEN`; 70 tokens,
+was 73). After a call of Claude's own that left a file in a folder inside `outputs/`, or one
+there past 50 MiB, Claude is told which and why, once each (`sandbox.folder_said`), as a
+sandbox's command is; a sandbox's command that leaves a file past 50 MiB is told so too
+(`OUTPUTS_OVER`, 17 tokens), where it was only a warning to the user as the run ended. Kimi
+Code's calls pass no seam the harness answers after: it is not told.
+
 ### Fixed: a CLI session told the hour is told it again in a fired run
 
 Claude Code and Kimi Code are told the day and the hour "to use" in the turn's note where the

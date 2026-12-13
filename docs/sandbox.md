@@ -420,6 +420,8 @@ says it was saved:
   /workspace/outputs/, so not given to the user: /mnt/outputs/chart.svg.").
 - A command that left a new file directly in the working directory, beside the kept folder, is
   told so, once per file ("Not in /workspace/outputs/, so not given to the user: chart.png.").
+- A file directly in the kept folder past 50 MiB is told so, once ("Past the 50 MiB a file may
+  be, so not given to the user: big.bin."), and is not among the files listed as the user's.
   A file the sandbox started with is not named, nor one already told of when it was written
   by its path.
 
@@ -449,10 +451,13 @@ cleared (the CLI's own commands are not measured as they run). Never this proces
 own shells, unsandboxed, as the service's user, unless the deployment says
 `TRELLIS_HOST_EXECUTION=deny` ([governance.md](governance.md#commands-on-the-host)). Its
 `outputs/` is the user's the same way (`sandbox.delivered`, one implementation): Claude is told
-so after its system prompt, Kimi in a block before its prompt — "Files you write in outputs/ of
-your working directory are given to the user when you finish. Write a file the user names, or
-gives a path or folder for, exactly there (a bare name is in your working directory); use
-outputs/ for a file you make to give the user that they named no place for." — so a file the
+so after its system prompt, Kimi in a block before its prompt — "Files you write directly in
+outputs/ of your working folder are given to the user. Write a file the user names, or gives a
+path or folder for, exactly there (a bare name is in your working folder); use outputs/ for a
+file you make to give the user that they named no place for." — the rule every shell is told
+(`sandbox.GIVEN`); after a call of its own that left a file in a folder inside `outputs/`, or
+one there past 50 MiB, Claude is told which and why, once each (`sandbox.folder_said`; Kimi
+Code's calls pass no seam the harness can answer after, so it is not told) — so a file the
 user names (`hello.txt`: the working folder) is written where they said, as the SDK's own
 `Write` does without the harness; when the run succeeds each file
 directly in that `outputs/` is kept, announced and served as above, then removed from the folder

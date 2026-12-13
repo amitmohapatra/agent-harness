@@ -2323,7 +2323,9 @@ def _recorded(steps: Steps, shell: Shell) -> Any:
     the bridge's. Either way the stall watch goes on once no call runs. A shell command of
     Claude's own (not a subagent's: the CLI keeps their folder) is where the shell may have
     moved (``Shell.ran``); a file its file tools wrote directly in the folder it works in is
-    the user's too (:func:`_wrote`)."""
+    the user's too (:func:`_wrote`); and a file one of its calls left in its ``outputs/`` that
+    is not given to the user is said after the call (``sandbox.folder_said``)."""
+    from trellis.harness.sandbox import folder_said
     from trellis.harness.tools.convert.claude import bare
 
     async def post_tool_use(given: Any, tool_use_id: str | None, hook: Any) -> SyncHookJSONOutput:
@@ -2362,7 +2364,11 @@ def _recorded(steps: Steps, shell: Shell) -> Any:
         working = await _working(helpers, given)
         with helpers.working(working):
             await bridge.observed(steps.runtime, spec, args, outcome, ref=call_id, started=started)
-        return {}
+        # a file its call left in its outputs/ that is not the user's: said, as a sandbox's is
+        said = None if failed else folder_said(steps.runtime)
+        if said is None:
+            return {}
+        return {"hookSpecificOutput": {"hookEventName": RAN_EVENT, "additionalContext": said}}
 
     return harness_matcher(post_tool_use)
 

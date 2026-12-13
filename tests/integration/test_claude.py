@@ -128,10 +128,10 @@ async def test_a_query_answers_and_calls_harness_tools(harness: Harness, tmp_pat
 #: What docs/sandbox.md says Claude (and Kimi) is told of its working folder's ``outputs/``.
 SANDBOX_DOCS = Path(__file__).resolve().parents[2] / "docs" / "sandbox.md"
 TOLD_OF_OUTPUTS = (
-    "Files you write in outputs/ of your working directory are given to the user when you "
-    "finish. Write a file the user names, or gives a path or folder for, exactly there (a bare "
-    "name is in your working directory); use outputs/ for a file you make to give the user that "
-    "they named no place for."
+    "Files you write directly in outputs/ of your working folder are given to the user. Write a "
+    "file the user names, or gives a path or folder for, exactly there (a bare name is in your "
+    "working folder); use outputs/ for a file you make to give the user that they named no "
+    "place for."
 )
 
 
@@ -2196,3 +2196,37 @@ async def test_claudes_question_call_with_no_question_is_its_tool_error(
     assert done.status is RunStatus.SUCCESS and done.interrupt is None, done
     assert "AskUserQuestion asks no question" in str(done.answer)
     assert built_ins(tmp_path) == []
+
+
+async def test_claude_is_told_of_a_file_in_its_outputs_folder_that_will_not_be_given(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """One rule for every adapter (``sandbox.GIVEN``: only a file directly in ``outputs/``,
+    within the size kept): after a call of Claude's own that left a file in a folder inside
+    ``outputs/``, or one past the size kept, Claude is told which, and why — once each — as a
+    sandbox's command is (``SandboxSource.outputs_said``); a file it may give is not named."""
+    import trellis.harness.sandbox as boxes
+    from trellis import Settings
+
+    monkeypatch.setattr(boxes, "OUTPUT_MAX_BYTES", 8)
+    work = tmp_path / "work"
+    work.mkdir()
+    made = "mkdir -p outputs/sub && echo x > outputs/sub/x.txt && head -c 9 /dev/zero > outputs/big.bin"
+    script = [
+        {"builtin": "Bash", "args": {"command": made}, "run": True},
+        {"builtin": "Bash", "args": {"command": "echo 1 > outputs/ok.csv"}, "run": True},
+        {"text": "saved"},
+    ]
+    harness = Harness(
+        config=Settings(host_execution="allow", files_url=f"memory://claude-left-{id(tmp_path)}")
+    )
+    agent = harness.wrap(options(tmp_path, script, cwd=str(work)), id="left")
+    assert (await agent.run("save it", user="u1")).status is RunStatus.SUCCESS
+    added = [json.loads(line) for line in (tmp_path / "cli.json.added").read_text().splitlines()]
+    folder = f"{work}/{boxes.OUTPUTS}"
+    assert added == [
+        boxes.OUTPUTS_BESIDE.format(folder=folder, files="outputs/sub/x.txt")
+        + " "
+        + boxes.OUTPUTS_OVER.format(files="big.bin")
+    ], added
+    await harness.aclose()

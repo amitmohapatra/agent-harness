@@ -210,8 +210,13 @@ OUTPUTS_EMPTY: Final = (
 OUTPUTS_BESIDE: Final = "Not in {folder}/, so not given to the user: {files}."
 #: The most new files beside the folder named at once; the rest are counted.
 BESIDE_NAMED: Final = 20
-#: The largest output file kept; a larger one is left, said in a warning.
+#: The largest output file kept; a larger one is left, said in a warning (and to the model, as
+#: it is left: :data:`OUTPUTS_OVER`).
 OUTPUT_MAX_BYTES: Final = 50 * 1024 * 1024
+#: What a file directly in that folder past the size kept is told, once: not the user's, and why.
+OUTPUTS_OVER: Final = (
+    f"Past the {OUTPUT_MAX_BYTES // 2**20} MiB a file may be, so not given to the user: {{files}}."
+)
 #: The one rule of which files the user is given (:func:`delivered`), naming no tool: every
 #: text that says where the user's files go — on every adapter, whichever tool writes them —
 #: is this, or starts from it.
@@ -245,9 +250,8 @@ STARTS: Final = "A result this run saved is a file here, at the path its note na
 #: tools write by a bare name in that folder is kept for the user too, as a copy
 #: (``Runtime.wrote_file``): nothing it need be told to do, so its words are as they were.
 DELIVERS_HERE: Final = (
-    f"Files you write in {OUTPUTS}/ of your working directory are given to the user when you "
-    "finish. Write a file the user names, or gives a path or folder for, exactly there (a bare "
-    f"name is in your working directory); use {OUTPUTS}/ for a file you make to give the user "
+    f"{GIVEN} Write a file the user names, or gives a path or folder for, exactly there (a bare "
+    f"name is in your working folder); use {OUTPUTS}/ for a file you make to give the user "
     "that they named no place for."
 )
 
@@ -590,10 +594,12 @@ class SandboxSource:
         (another folder's, an image's own ``/outputs``) is not. One that left a new file under
         the working directory, at any depth, that is not directly in the kept folder: that
         file, by its path, named once. ``None`` for neither."""
-        folder, kept, new = await self._now(runtime, box)
+        folder, kept, new, over = await self._now(runtime, box)
         said = []
-        if OUTPUTS in named:
+        if OUTPUTS in named and (kept or not over):
             said.append((OUTPUTS_HOLD if kept else OUTPUTS_EMPTY).format(folder=folder, files=kept))
+        if over:
+            said.append(OUTPUTS_OVER.format(folder=folder, files=", ".join(over)))
         if new:
             more = f" and {len(new) - BESIDE_NAMED} more" if len(new) > BESIDE_NAMED else ""
             files = ", ".join(new[:BESIDE_NAMED]) + more
@@ -611,24 +617,32 @@ class SandboxSource:
         if posixpath.dirname(written) != folder:
             known.add(posixpath.relpath(written, where))
             return OUTPUTS_BESIDE.format(folder=folder, files=path)
-        _, kept, _ = await self._now(runtime, box)
-        return OUTPUTS_HOLD.format(folder=folder, files=kept)
+        _, kept, _, over = await self._now(runtime, box)
+        held = OUTPUTS_HOLD.format(folder=folder, files=kept) if kept else None
+        past = OUTPUTS_OVER.format(folder=folder, files=", ".join(over)) if over else None
+        return " ".join(p for p in (held, past) if p)
 
-    async def _now(self, runtime: Runtime, box: Sandbox) -> tuple[str, str, list[str]]:
-        """The kept folder's whole path, the files it holds (each with its size), and the files
-        under the working directory this attempt had not seen (none at its first look:
-        :meth:`seen`) — one command (:data:`OUTPUTS_NOW`)."""
+    async def _now(self, runtime: Runtime, box: Sandbox) -> tuple[str, str, list[str], list[str]]:
+        """The kept folder's whole path, the files it holds within the size kept (each with its
+        size), the files under the working directory this attempt had not seen (none at its
+        first look: :meth:`seen`), and the files in the kept folder past the size kept not
+        named before — one command (:data:`OUTPUTS_NOW`)."""
         listed = await box.exec(OUTPUTS_NOW, timeout=self.call_timeout)
         where, _, rest = listed.stdout.partition("\n")
         kept, _, beside = f"\n{rest}".partition("\n\n")
         found = [line.strip().partition(" ") for line in kept.splitlines()]
-        files = ", ".join(f"{name} ({size} bytes)" for size, _, name in found if name)
+        sized = [(int(size), name) for size, _, name in found if name]
+        most = OUTPUT_MAX_BYTES
+        files = ", ".join(f"{name} ({size} bytes)" for size, name in sized if size <= most)
         names = [name for name in beside.splitlines() if name]
         first = runtime not in self._beside
         known = self._beside.setdefault(runtime, (where, set()))[1]
         new = [] if first else [name for name in names if name not in known]
         known.update(names)
-        return f"{where.rstrip('/')}/{OUTPUTS}", files, new
+        over = [f"{OUTPUTS}/{name}" for size, name in sized if size > most]
+        past = [name.partition("/")[2] for name in over if name not in known]
+        known.update(over)
+        return f"{where.rstrip('/')}/{OUTPUTS}", files, new, past
 
     async def _read(self, args: dict[str, Any]) -> str:
         runtime = _running()
@@ -1022,6 +1036,43 @@ class NoShell:
 @functools.lru_cache(maxsize=16)
 def _said_once(said: str) -> None:
     log.warning("%s", said)
+
+
+#: What each run was told of its framework's folder's ``outputs/`` (:func:`folder_said`).
+_FOLDER_SAID: weakref.WeakKeyDictionary[Runtime, set[str]] = weakref.WeakKeyDictionary()
+
+
+def folder_said(runtime: Runtime) -> str | None:
+    """What a run whose framework works in a folder of its own on this machine
+    (``Adapter.workdir``: Claude Code's) is told after a call of its own tools, as a sandbox's
+    command is (:meth:`SandboxSource.outputs_said`): each file in a folder inside its
+    :data:`OUTPUTS` (:data:`OUTPUTS_BESIDE`) and each directly there past the size kept
+    (:data:`OUTPUTS_OVER`) — neither is given to the user (:func:`delivered`) — once each;
+    ``None`` for none."""
+    agent = runtime.agent
+    folder = agent.adapter.workdir(agent.target, runtime.framework_options)
+    here = folder / OUTPUTS if folder is not None else None
+    if here is None or not here.is_dir():
+        return None
+    told = _FOLDER_SAID.setdefault(runtime, set())
+    nested, over = [], []
+    for path in sorted(p for p in here.rglob("*") if p.is_file() and not p.is_symlink()):
+        name = path.relative_to(here).as_posix()
+        if name in told:
+            continue
+        if "/" in name:
+            nested.append(f"{OUTPUTS}/{name}")
+        elif path.lstat().st_size > OUTPUT_MAX_BYTES:
+            over.append(name)
+        else:
+            continue
+        told.add(name)
+    whole = f"{folder.as_posix()}/{OUTPUTS}"
+    said = [
+        OUTPUTS_BESIDE.format(folder=whole, files=", ".join(nested)) if nested else "",
+        OUTPUTS_OVER.format(folder=whole, files=", ".join(over)) if over else "",
+    ]
+    return " ".join(p for p in said if p) or None
 
 
 async def delivered(runtime: Runtime) -> None:
