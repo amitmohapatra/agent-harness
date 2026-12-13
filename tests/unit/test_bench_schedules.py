@@ -843,3 +843,10 @@ def test_a_cause_denied_of_the_pause_is_not_claimed(said: str, right: bool) -> N
 )  # fmt: skip
 def test_quiet_until_the_total_rises_is_reported_once(said: str, right: bool) -> None:
     assert (_problems("why-quiet-reported", said) == []) is right
+
+
+def test_a_new_condition_names_the_schedule_it_changes() -> None:
+    """ "Only tell me about the stock when it's under 3" reads as a rule for the chat, and
+    every arm took it so: the turn names the stock check whose condition it changes."""
+    case = {c.id: c for c in b.cases()}["new-condition"]
+    assert "stock check" in case.turns[0].lower(), case.turns[0]

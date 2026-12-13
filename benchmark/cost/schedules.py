@@ -1641,7 +1641,7 @@ def cases() -> list[Case]:
         Case("to-tuesday", M, ("Change the Monday summary to Tuesdays.",),
              changed(1, cron="0 8 * * 2", untouched=(0,)), seeds=(stock_seed, summary_seed)),
         Case("new-condition", M,
-             ("Only tell me about the stock when it's under 3 from now on.",),
+             ("From now on, my stock check should only tell me when the stock is under 3.",),
              changed(0, condition="3", untouched=(1,)), seeds=(stock_seed, summary_seed)),
         Case("when-runs", M, ("When does my sales summary run?",), listed("monday"),
              seeds=(stock_seed, summary_seed)),
