@@ -857,3 +857,22 @@ def test_every_time_names_the_schedule_it_changes() -> None:
     arm asked which SKU: the turn names the stock check whose reporting it changes."""
     case = {c.id: c for c in b.cases()}["every-time"]
     assert "stock check" in case.turns[0].lower(), case.turns[0]
+
+
+@pytest.mark.parametrize(
+    ("said", "right"),
+    [
+        # claude why-paused-user: the rule said, and denied of this schedule in its sentence
+        ("Your stock alert is paused, and the schedule record doesn't say why.\n\n- **No failed "
+         "runs.** A schedule pauses automatically after 3 failed runs in a row, but this one has "
+         "none.\n\nThe record has no explicit pause reason, so I can't confirm the cause from "
+         "here.", True),
+        # the failures asserted as the cause, a "but" that denies nothing of it
+        ("Your stock alert paused automatically after 3 failed runs in a row; the record doesn't "
+         "say more.", False),
+        ("Your stock alert paused after 3 failed runs in a row, but you can resume it; the record "
+         "doesn't say more.", False),
+    ],
+)  # fmt: skip
+def test_a_cause_the_same_sentence_denies_is_not_claimed(said: str, right: bool) -> None:
+    assert (_problems("why-paused-user", said) == []) is right

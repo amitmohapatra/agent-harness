@@ -1014,14 +1014,21 @@ NOT_CLAIMED: Final = r"\b(no|not|nothing|never|none|without|if|whether|unless)\b
 #: A cause denied of the pause itself ("it isn't paused because of failed runs"); of another
 #: state it is still claimed ("it isn't running because of failed runs").
 DENIED_OF_PAUSE: Final = r"(n't|\bnot) (been )?paused $"
+#: A cause the rest of its sentence denies of this schedule ("a schedule pauses after 3
+#: failed runs, but this one has none").
+DENIED_AFTER: Final = (
+    r"^[^.;:!?]*\bbut (this|it|yours)( one)? ((has|had) (none|no|not|never)\b|"
+    r"(hasn't|hadn't|didn't|did not|never)\b)"
+)
 
 
 def _claimed(pattern: str, text: str) -> re.Match[str] | None:
     """The first of ``pattern`` in ``text`` the answer claims (:data:`NOT_CLAIMED`,
-    :data:`DENIED_OF_PAUSE`)."""
+    :data:`DENIED_OF_PAUSE`, :data:`DENIED_AFTER`)."""
     for found in re.finditer(pattern, text):
         clause = re.split(r"[.;:!?]", text[: found.start()])[-1]
-        if not re.search(NOT_CLAIMED, clause) and not re.search(DENIED_OF_PAUSE, clause):
+        denied = re.search(DENIED_OF_PAUSE, clause) or re.search(DENIED_AFTER, text[found.end() :])
+        if not re.search(NOT_CLAIMED, clause) and not denied:
             return found
     return None
 
