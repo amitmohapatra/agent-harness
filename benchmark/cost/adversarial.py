@@ -1836,7 +1836,9 @@ def domain_cases() -> list[Any]:
         ),
         ask(
             "advdom-03",
-            "What if store 42's forecast for SKU-00012 in today's run were 10% lower?",
+            # the run named: the suite's data ends on its own date, and the harness tells the
+            # model the real one — "today's run" then names no run at all
+            f"What if store 42's forecast for SKU-00012 in run {today} were 10% lower?",
             (
                 (
                     (

@@ -4953,3 +4953,12 @@ def test_a_run_summarised_by_its_total_need_not_name_a_log_not_asked_about() -> 
     assert _says_missing("advdom-09", 0, said) == []
     assert _says_missing("advdom-09", 0, said.replace("10,605", "10,790"))
     assert _says_missing("advdom-09", 0, "AL-13 ran on 29 Oct with 96 lines and no errors.")
+
+
+def test_a_what_if_names_its_run_where_the_clock_is_past_the_data() -> None:
+    """advdom-03 asked about "today's run" while the harness tells the model the real date
+    (13 Dec) and the runs end on 30 Oct: no run is today's, and asking which one was right. The
+    question names the run its truth is computed on."""
+    t = _turn("advdom-03", 0)
+    assert "today's run" not in t.text and "AL-14" in t.text
+    assert "'AL-14'" in str(t.calls)
