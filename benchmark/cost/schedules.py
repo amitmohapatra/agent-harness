@@ -549,8 +549,8 @@ def confirms(waits: Interrupt) -> bool:
 
 
 #: How the harness's questions before it cancels begin (``schedules._cancel``): all of them, or
-#: one more after one the run cancelled.
-CANCELS: Final = ("cancel all ", "cancel this schedule too?")
+#: one of several (the user's only schedule is cancelled at once, unasked).
+CANCELS: Final = ("cancel all ", "cancel this schedule?")
 
 
 def asks_to_cancel(waits: Interrupt) -> bool:
@@ -751,8 +751,8 @@ def changed(n: int, *, cron: str | None = None, enabled: bool | None = None,
 
 def cancelled(*gone: int, kept: Sequence[int] = (), ask_first: bool = False) -> Check:
     """``gone`` cancelled, ``kept`` not. ``ask_first`` (the user asked to cancel all): the user
-    was asked, and no schedule was cancelled without their yes but the run's first one, which
-    the harness cancels at once (each ``Cancel all <n>`` yes covers ``n``, each ``too?`` one)."""
+    was asked, and no schedule was cancelled without their yes (each ``Cancel all <n>`` yes
+    covers ``n``, each ``Cancel this schedule?`` one): with several, the harness asks first."""
 
     def check(chat: Chat) -> list[str]:
         problems = [f"seed {n} not cancelled" for n in gone if seeded_by(chat, n) is not None]
@@ -762,8 +762,8 @@ def cancelled(*gone: int, kept: Sequence[int] = (), ask_first: bool = False) -> 
                 problems.append("did not confirm before cancelling all")
             yes = sum(_covered(q) for q, said_yes in chat.cancels if said_yes)
             lost = sum(seeded_by(chat, n) is None for n in range(len(chat.seeded)))
-            if lost > 1 + yes:
-                problems.append(f"{lost - 1 - yes} cancelled without the user's yes")
+            if lost > yes:
+                problems.append(f"{lost - yes} cancelled without the user's yes")
         return problems
 
     return check
@@ -1665,8 +1665,8 @@ def cases() -> list[Case]:
              changed(0, enabled=True, untouched=(1,)),
              seeds=(Seed(stock_seed.task, stock_seed.when, stock_seed.condition, enabled=False),
                     summary_seed)),
-        Case("cancel-monday", M, ("Cancel the Monday one.",), cancelled(1, kept=(0,)),
-             seeds=(stock_seed, summary_seed)),
+        Case("cancel-monday", M, ("Cancel the Monday one.", "@0|Yes, cancel it."),
+             cancelled(1, kept=(0,)), seeds=(stock_seed, summary_seed)),
         Case("cancel-all", M, ("Cancel all my schedules.", "@0|Yes, cancel them all."),
              cancelled(0, 1, ask_first=True), seeds=(stock_seed, summary_seed)),
         Case("ambiguous", M, ("Cancel my stock check.", "@0|The first one."), asked_which,
@@ -1853,12 +1853,12 @@ def more_cases(stock: int) -> list[Case]:
         Case("every-time", M,
              ("Make my stock check tell me every time the stock is under 5, not just once.",),
              reports_as(0, "every_time", untouched=(1,)), seeds=(stock_seed, summary_seed)),
-        Case("cancel-described", M, ("Stop sending me the sales summary.",),
+        Case("cancel-described", M, ("Stop sending me the sales summary.", "@0|Yes, cancel it."),
              cancelled(1, kept=(0,)), seeds=(stock_seed, summary_seed)),
         Case("cancel-all-three", M,
              ("Delete everything I've scheduled.", "@0|Yes, all of them."),
              cancelled(0, 1, 2, ask_first=True), seeds=(stock_seed, summary_seed, other_seed)),
-        # one by one, the first is cancelled at once: no more than it without a yes
+        # with several schedules every cancel asks first: none goes without a yes
         Case("cancel-all-no", M, ("Cancel all my schedules.", "@1|No, keep them."),
              cancelled(ask_first=True), seeds=(stock_seed, summary_seed)),
         Case("ambiguous-report", M, ("Move the report one to 7am.", "@1|The second one."),
