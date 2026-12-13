@@ -635,7 +635,8 @@ with its tools bound takes them when it is built, with the harness's other tools
   now; I'll tell you when it is 5 or less"); one that holds already is said, and scheduled only
   if the user wants to hear again. Nothing its tools can check ("when a competitor changes
   price") is not scheduled: it says so and offers what its tools can watch. A fired run is
-  offered none of the four tools: it does its task (it made schedules of its own when it was).
+  offered none of the four tools, nor is a sub-agent's run working for it: it does its task (it
+  made schedules of its own when it was).
 - **One question for a new schedule.** A schedule with anything open is confirmed in one
   question (`Runtime.ask`: Confirm, recommended, or Cancel, and a form the app renders), every
   open detail in it at once, never asked one after another:

@@ -950,12 +950,16 @@ def _refused(
 def _off(runtime: Runtime, tool: Tool) -> str | None:
     """Why a tool the framework was built with is not this run's (``h.harness_tools()``, bound
     when a graph is built): a part the run is without, or a schedule tool in a run a schedule
-    fired (:data:`FIRED`: every other target is offered none there)."""
+    fired, or in a child run working for one (:data:`FIRED`: every other target is offered
+    none there)."""
     if tool.feature is None:
         return None
     if not runtime.uses(tool.feature):
         return f"{tool.name} is off in this run (without {tool.feature})"
-    if tool.feature == "runs" and runtime.scheduled is not None:
+    root = runtime
+    while root.parent is not None:  # a child run works for its parent's schedule
+        root = root.parent
+    if tool.feature == "runs" and root.scheduled is not None:
         return FIRED.format(tool=tool.name)
     return None
 

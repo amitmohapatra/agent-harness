@@ -5,6 +5,13 @@ tested with are in [docs/versioning.md](docs/versioning.md).
 
 ## 0.7.0 — any provider: one route strategy, an auth strategy, a model's profile (unreleased)
 
+### Fixed: a sub-agent working for a fired run is offered no schedule tool
+
+A run its schedule fired is refused the schedule tools, but a sub-agent's run inside it was
+not (its own fired state is empty): it could make a schedule unattended, or pause the fired run
+on a cancel question nobody was there to answer. The refusal (`bridge.FIRED`) now goes by the
+root run's fired state, as the run's question deadline and the schedule's allowed writes do.
+
 ### Fixed: cancelling the user's schedules one id at a time asks, as cancel all does
 
 Only `cancel_schedule(id="all")` asked the user; a single id was cancelled at once, so a model

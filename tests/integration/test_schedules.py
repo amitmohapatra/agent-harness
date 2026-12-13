@@ -2155,3 +2155,33 @@ async def test_a_schedule_a_sub_agent_made_for_the_user_is_theirs_in_the_chat(
         cancelled = await chatted(agent, "cancel the margin one", thread=THREAD)
         assert str(cancelled.answer).startswith(f"Cancelled {schedule.schedule_id}")
         assert set(local(h)._schedules) == {bobs, elsewhere}
+
+
+async def test_a_sub_agent_working_for_a_fired_run_is_offered_no_schedule_tool() -> None:
+    """A child run works for its parent's schedule (as its questions' deadline and what the
+    schedule allowed already say): a sub-agent called in a run its schedule fired is refused
+    every schedule tool, as the fired run is, and asks the user nothing. Its own ``scheduled``
+    is ``None``: read alone, it made a schedule (or could ask to cancel one) unattended."""
+    from trellis.harness.tools.bridge import FIRED
+
+    told: list[str] = []
+
+    async def worker_(input: str, agent: Runtime) -> str:
+        told.append(text_of(await agent.tools.call("schedule_task", **MARGINS)))
+        told.append(text_of(await agent.tools.call("cancel_schedule", id="all")))
+        return told[-1]
+
+    async with Harness(config=Settings()) as h:
+        model = PlannedChat([("margin", {"message": "margins"})])
+        sub = h.wrap(worker_, id="margin")
+        agent = h.wrap(ReAct("You help.", model, subagents=[sub]), id="chat")
+        spec = ScheduleSpec(
+            tenant_id=await h._tenant(None), agent_id="chat", name="margins", cadence="0 9 * * 1",
+            on_behalf_of="ada", input="Scheduled task: work on the margins",
+            metadata={TASK: {"task": "work on the margins", "condition": None, "once": False}},
+        )  # fmt: skip
+        made = (await h.runs.schedules.create(spec)).schedule_id
+        record = await fire(h, agent, made)
+        assert record.status is RunStatus.SUCCESS, record.error
+        assert told == [FIRED.format(tool="schedule_task"), FIRED.format(tool="cancel_schedule")]
+        assert set(local(h)._schedules) == {made}
