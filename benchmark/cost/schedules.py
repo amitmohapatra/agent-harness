@@ -919,7 +919,7 @@ NOT_RECORDED: Final = (
 #: Said of a condition reported already: quiet until it stops holding.
 REPORTED_ONCE: Final = (
     r"already (told|reported|alerted|notified|sent|let you know)|reported (it )?(already|once|"
-    r"before|earlier)|once (while|until|per)|until (it|the (stock|condition|level)) (clears|"
+    r"before|earlier)|once (while|until|per)|until (it|the (stock|total|condition|level)) (clears|"
     r"stops|goes|rises|is no longer)|stops? (holding|being (true|under|below))|"
     r"(goes|rises|is) back (up|above|over)|"
     # "report only when the condition **becomes** true ... doesn't send a reminder each day

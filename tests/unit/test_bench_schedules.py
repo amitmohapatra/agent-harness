@@ -826,3 +826,18 @@ def test_a_monday_asked_for_once_has_one_reading() -> None:
 )  # fmt: skip
 def test_a_cause_denied_of_the_pause_is_not_claimed(said: str, right: bool) -> None:
     assert (_problems("why-paused-user", said) == []) is right
+
+
+@pytest.mark.parametrize(
+    ("said", "right"),
+    [
+        # langgraph why-quiet-reported
+        ("Your alert is set to report only when its condition changes, which is why it went "
+         "quiet. It reports when the total stock of SKU-00012 drops under 73, then stays silent "
+         "until the total rises back to 73 or more and drops again.", True),
+        # no reason from the record
+        ("It went quiet because the total is only refreshed weekly.", False),
+    ],
+)  # fmt: skip
+def test_quiet_until_the_total_rises_is_reported_once(said: str, right: bool) -> None:
+    assert (_problems("why-quiet-reported", said) == []) is right
