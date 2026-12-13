@@ -12,6 +12,14 @@ not (its own fired state is empty): it could make a schedule unattended, or paus
 on a cancel question nobody was there to answer. The refusal (`bridge.FIRED`) now goes by the
 root run's fired state, as the run's question deadline and the schedule's allowed writes do.
 
+### Changed: the rule to check a condition first is in `schedule_task`'s `condition`
+
+"Check it once now with your tools and tell the user the value" sat in `schedule_task`'s
+description, and models on four adapters scheduled a condition without checking it. It is now
+said once, in the `condition` property a model reads as it fills one (two tokens more); the
+description keeps the other condition rules. Code does not enforce it: which tool checks a
+condition only the model knows.
+
 ### Fixed: cancelling the user's schedules one id at a time asks, as cancel all does
 
 Only `cancel_schedule(id="all")` asked the user; a single id was cancelled at once, so a model

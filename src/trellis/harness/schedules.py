@@ -747,6 +747,12 @@ _WHEN: Final = {
     "counted from today: '0 9 4 11 *' with once.",
 }
 _CONDITION: Final = {"type": "string", "description": "Report only when this holds."}
+#: ``schedule_task``'s condition: what a model reads as it fills one says to check it first.
+_NEW_CONDITION: Final = {
+    "type": "string",
+    "description": "Report only when this holds. Check it once now with your tools and tell "
+    "the user the value before scheduling.",
+}
 _ID: Final = {"type": "string", "description": "An id from list_schedules."}
 #: When a schedule ends: the user's last day, or an exact time, in their zone.
 _END_AT: Final = {
@@ -803,8 +809,7 @@ SPECS: Final = (
         "Run a task later or on a timetable when the user asks ('every Monday...', "
         "'tomorrow at 9...', 'tell me when...'). Not when a question only mentions a time or a "
         "habit; the reply comes back to this chat. "
-        f"{LATER} A condition: first check it once now with "
-        "your tools and tell the user the value; one that holds already: say so, and "
+        f"{LATER} A condition that holds already: say so, and "
         "schedule only if they want to hear again. If no tool of yours can check it, do not "
         "schedule: say so and offer two or three things your tools can watch, by name. A "
         "vague ask ('keep an eye on sales'): call schedule_task with choices, 2-3 concrete "
@@ -817,7 +822,7 @@ SPECS: Final = (
         {
             "task": _TASK,
             "when": _WHEN,
-            "condition": _CONDITION,
+            "condition": _NEW_CONDITION,
             "once": {
                 "type": "boolean",
                 "description": "Run once, then end (a failed run pauses it).",

@@ -631,7 +631,9 @@ with its tools bound takes them when it is built, with the harness's other tools
   A deferred answer is one too: the description says "When the user asks to be told once
   something under way is done, or to be reminded, schedule a check that reports back. If the
   time to check is unclear, ask the user when." ("tell me when the reconciliation is done": a check that
-  reports back to the chat, not "I can check again when you ask"). A condition is checked once now with the agent's own tools and the user hears the value ("12
+  reports back to the chat, not "I can check again when you ask"). A condition is checked once now with the agent's own tools and the user hears the value (said
+  in `schedule_task`'s `condition` property, which the model reads as it fills one; nothing in
+  code can tell which tool checks a condition) ("12
   now; I'll tell you when it is 5 or less"); one that holds already is said, and scheduled only
   if the user wants to hear again. Nothing its tools can check ("when a competitor changes
   price") is not scheduled: it says so and offers what its tools can watch. A fired run is
