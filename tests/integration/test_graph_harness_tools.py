@@ -3,7 +3,8 @@ the schedule tools with ``list_runs`` and ``ask_user`` — as LangChain tools fo
 by hand, bound to its model and put in its ``ToolNode`` when it is built. Each call is the run's that makes it:
 ``ask_user`` pauses the run and its answer is the call's result, ``schedule_task`` makes the
 run's user a schedule, a part the run is without answers that it is off, a run a schedule fired
-makes no schedule, and outside a run a call is refused."""
+makes no schedule, a run nobody is known to read asks nothing, and outside a run a call is
+refused."""
 
 from __future__ import annotations
 
@@ -34,7 +35,7 @@ from trellis.harness.sandbox.local import LocalFolders
 from trellis.harness.schedules import SCHEDULE_TOOLS
 from trellis.harness.skills import combine
 from trellis.harness.tools.ask import APPS, ASK_USER
-from trellis.harness.tools.bridge import FIRED
+from trellis.harness.tools.bridge import FIRED, UNASKED
 
 WATCH = {"task": "check stock of SKU-1", "when": "0 9 * * *"}
 
@@ -70,6 +71,7 @@ async def test_they_are_the_memory_tools_the_schedule_tools_and_ask_user(
     assert [t.name for t in await memory_harness.harness_tools()] == [*MEMORY_TOOLS, *named]
 
 
+@pytest.mark.usefixtures("attended")
 @pytest.mark.parametrize("saver", [InMemorySaver, None], ids=["checkpointed", "re-run"])
 async def test_ask_user_in_a_tool_node_pauses_the_run_and_its_answer_is_the_result(
     harness: Harness, saver: Any
@@ -133,6 +135,31 @@ async def test_a_run_a_schedule_fired_makes_no_schedule(harness: Harness) -> Non
     assert record is not None and record.status is RunStatus.SUCCESS
     assert results(model) == [FIRED.format(tool="schedule_task")]
     assert len(harness.runs._schedules) == 1  # type: ignore[attr-defined]
+
+
+async def test_a_run_nobody_reads_is_refused_its_bound_ask_and_never_pauses(
+    harness: Harness,
+) -> None:
+    """Bound when the graph was built, ``ask_user`` is decided at the call by the rule every
+    other target is offered it by (``Runtime.may_ask``): a run nobody is known to read (here,
+    one run from code) does not pause on it; the model reads why, and what to do instead."""
+    model = ScriptedChatModel(turns=[(ASK_USER, {"question": "Which?"}), "done"])
+    agent = harness.wrap(by_hand(model, await harness.harness_tools()), id="nobody")
+    done = await agent.run("go", user="ada")
+    assert done.status is RunStatus.SUCCESS and done.interrupt is None, done
+    assert results(model) == [UNASKED.format(tool=ASK_USER)]
+
+
+async def test_a_create_agent_graph_is_offered_its_bound_ask_only_where_the_run_may_ask(
+    harness: Harness,
+) -> None:
+    """The same rule decides what a ``create_agent`` graph's model is offered of what it was
+    built with: no ``ask_user`` in a run nobody is known to read, as ``Agent.tools_for`` offers
+    every other target none there."""
+    model = ScriptedChatModel(turns=["hi"])
+    agent = harness.wrap(create_agent(model, tools=await harness.harness_tools()), id="unread")
+    assert (await agent.run("hi", user="ada")).answer == "hi"
+    assert ASK_USER not in model.described[-1] and "schedule_task" in model.described[-1]
 
 
 async def test_outside_a_run_a_call_is_refused(memory_harness: Harness) -> None:

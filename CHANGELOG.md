@@ -5,6 +5,15 @@ tested with are in [docs/versioning.md](docs/versioning.md).
 
 ## 0.7.0 — any provider: one route strategy, an auth strategy, a model's profile (unreleased)
 
+### Fixed: a graph's bound `ask_user` never pauses a run nobody reads
+
+A graph built with `h.harness_tools()` binds `ask_user` when it is built, and nothing decided it
+per run: a plain-chat run was offered it, and a fired run paused on a question nobody was there
+to answer. It is now decided by the rule every other target is offered it by
+(`Runtime.may_ask`): at the call (`bridge._off`), a run that may not ask refuses it, the model
+told to act on a stated assumption or say what it left undecided (`bridge.UNASKED`), and a
+`create_agent` graph's model is not offered it ([docs/interrupts.md](docs/interrupts.md)).
+
 ### Fixed: a run offered the schedule tools is told where a schedule runs and where its reply goes
 
 Nothing told a model that a schedule runs on the service: asked "what happens to my check if my
