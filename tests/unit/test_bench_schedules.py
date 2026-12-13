@@ -741,3 +741,58 @@ def test_over_the_cap_the_limit_is_said_in_any_words(said: str, right: bool) -> 
     case = {c.id: c for c in b.cases()}["over-cap"]
     chat = seeded(made("0 9 * * *"), answers=[said])
     assert (case.check(chat) == []) is right
+
+
+async def test_a_past_run_a_day_ago_reads_a_day_ago_everywhere() -> None:
+    """checked-yesterday: the run's record moved back a day, but its turn as this process kept
+    it (``Agent.earlier_turns``, what the chat's list of earlier turns says) and its schedule's
+    making stayed today: the model read a run of today and a schedule made after its run. Every
+    time of the run, and its schedule's, moves back."""
+    from trellis.contracts import RunRecord
+
+    today = datetime(2026, 12, 14, 0, 20, tzinfo=UTC)
+    schedule = made("0 9 * * *").model_copy(
+        update={"created_at": today, "updated_at": today, "last_fired_at": today}
+    )
+    record = RunRecord.model_validate(
+        {"run_id": "r1", "tenant_id": "t", "agent_id": "a", "thread_id": "th", "status": "SUCCESS",
+         "created_at": today, "updated_at": today}
+    )  # fmt: skip
+
+    class Fired:
+        run_id, schedule_id = "r1", schedule.schedule_id
+
+    class Schedules:
+        async def fire(self, _: str) -> Fired:
+            return Fired()
+
+    class Runs:
+        schedules = Schedules()
+
+        def __init__(self) -> None:
+            self._runs = {"r1": record}
+            self._schedules = {schedule.schedule_id: schedule}
+
+    class Worker:
+        async def run_once(self) -> None:
+            agent.earlier_turns["r1"] = "today's turn"  # as the pipeline keeps a turn it ended
+
+    class H:
+        runs = Runs()
+
+        def worker(self, _: Any) -> Worker:
+            return Worker()
+
+    class Agent:
+        def __init__(self) -> None:
+            self.earlier_turns: dict[str, Any] = {}
+
+    agent = Agent()
+    chat = b.Chat(now=today, seeded=[schedule])
+    h = H()
+    await b._past(h, agent, b.Outage(), chat, b.Past(days_ago=1))
+    day_ago = datetime(2026, 12, 13, 0, 20, tzinfo=UTC)
+    assert h.runs._runs["r1"].created_at == day_ago
+    assert "r1" not in agent.earlier_turns  # read again from the record moved
+    moved = h.runs._schedules[schedule.schedule_id]
+    assert (moved.created_at, moved.updated_at, moved.last_fired_at) == (day_ago,) * 3

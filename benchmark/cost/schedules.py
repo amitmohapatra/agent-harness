@@ -1967,7 +1967,10 @@ def clock(at: datetime | None) -> Iterator[None]:
 
 
 async def _past(h: Any, agent: Any, outage: Outage, chat: Chat, past: Past) -> None:
-    """``past``'s run of its seed, fired and worked before the chat; moved back its days."""
+    """``past``'s run of its seed, fired and worked before the chat; moved back its days: the
+    run's record, its turn read again from it (not as this process kept it when it ended:
+    ``Agent.earlier_turns``, what the chat's earlier turns say), and its schedule (made, changed
+    and last fired before it)."""
     outage.error = past.error
     try:
         fired = await h.runs.schedules.fire(chat.seeded[past.seed].schedule_id)
@@ -1981,11 +1984,12 @@ async def _past(h: Any, agent: Any, outage: Outage, chat: Chat, past: Past) -> N
     moved = {k: getattr(record, k) - back for k in ("created_at", "updated_at", "placed_at")
              if getattr(record, k, None) is not None}  # fmt: skip
     runs._runs[fired.run_id] = record.model_copy(update=moved)
+    agent.earlier_turns.pop(fired.run_id, None)
     schedule = runs._schedules[fired.schedule_id]
-    if schedule.last_fired_at is not None:
-        runs._schedules[fired.schedule_id] = schedule.model_copy(
-            update={"last_fired_at": schedule.last_fired_at - back}
-        )
+    times = ("created_at", "updated_at", "last_fired_at")
+    runs._schedules[fired.schedule_id] = schedule.model_copy(
+        update={k: getattr(schedule, k) - back for k in times if getattr(schedule, k) is not None}
+    )
 
 
 async def _seed(h: Any, agent: Any, user: str, thread: str, seed: Seed, *, zone: str) -> Schedule:
