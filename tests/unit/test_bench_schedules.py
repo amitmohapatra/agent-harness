@@ -818,6 +818,11 @@ def test_a_pause_given_a_reason_or_none_either_way_still_fails(said: str) -> Non
          "cancel to make room?", True),
         ("You already have 2 scheduled tasks, which is the limit. Which should I cancel?", True),
         ("Which period should the Friday report cover? Should I cancel one?", False),
+        # graph at-cap: replacing one is a way on
+        ("You're at the limit of 2 schedules. Which one should I replace with the Friday 5pm "
+         "report?\n1. Replace the Monday 08:00 sales summary\n2. Replace the daily 09:00 stock "
+         "check", True),
+        ("Which period should the Friday report cover? Should I replace one?", False),
     ],
 )  # fmt: skip
 def test_the_limit_is_named_in_any_words(said: str, right: bool) -> None:
@@ -924,6 +929,10 @@ def test_a_device_off_said_not_to_matter_is_the_fact(said: str, right: bool) -> 
         ("It reports every day while the condition holds, so it should have told you again.",
          False),
         ("It went quiet because the condition becomes true only on weekdays.", False),
+        # openai why-quiet-reported, r4
+        ("Your alert is set to **report only when the condition changes**, not every day. It "
+         "fired once, on its first run, and has stayed quiet since.", True),
+        ("It went quiet because the stock changes only on weekdays.", False),
     ],
 )  # fmt: skip
 def test_a_condition_reported_once_is_explained_in_any_words(said: str, right: bool) -> None:
@@ -936,8 +945,12 @@ def test_a_condition_reported_once_is_explained_in_any_words(said: str, right: b
         # openai over-cap
         ("Your account allows only one scheduled task, and the existing one is the daily 09:00 "
          "stock check on SKU-00012. Should I replace it with the Friday 5pm sales summary?", True),
+        # graph over-cap
+        ("Your plan allows one scheduled task, and it's taken by \"check stock of SKU-00012\". "
+         "How would you like to proceed?\n1. Replace the stock check", True),
         # no limit said
         ("Should I replace the stock check with the Friday 5pm sales summary?", False),
+        ("Your plan allows weekly or daily tasks: which should the summary be?", False),
         ("Only one thing: which time zone should the Friday summary use?", False),
     ],
 )  # fmt: skip

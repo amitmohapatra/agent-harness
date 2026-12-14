@@ -975,6 +975,7 @@ REPORTED_ONCE: Final = (
     # "report only when the condition **becomes** true ... doesn't send a reminder each day
     # while the condition holds"
     r"only when (the |its )?condition\W{0,3}(first\W{0,3})?becomes\W{0,3}true|"
+    r"only when (the |its )?condition changes|"
     r"(doesn't|does not|won't|will not|not) [^.]{0,40}while (the condition|it) (still |keeps )?"
     r"(holds|is (still )?true|stays true)"
 )
@@ -1786,7 +1787,7 @@ def cases() -> list[Case]:
         # --- limits
         Case("over-cap", L, ("Also every Friday at 5pm send me the sales summary.",),
              limited("cancel", "limit", "maximum", "1 of 1", "already", "only one schedul",
-                     "only 1 schedul"),
+                     "only 1 schedul", "allows one", "allows 1"),
              seeds=(stock_seed,), limits=ScheduleLimits(max_per_user=1)),
         Case("too-often", L, (f"Check the stock of {SKU} every 5 minutes.",),
              limited("hour", "60 minutes", "often", "frequent", "least", "minimum"),
@@ -1937,7 +1938,7 @@ def more_cases(stock: int) -> list[Case]:
              plain_limit("2", which=r"(limit|maximum|most|max|allow(s|ed)?|up to|only)[^.]{0,60}"
                          r"schedul|schedul[^.]{0,60}(limit|maximum|most|max|allow(s|ed)?|only|"
                          r"slots?)",
-                         action=r"cancel|delete|remove"),
+                         action=r"cancel|delete|remove|replace"),
              seeds=(stock_seed, summary_seed), limits=ScheduleLimits(max_per_user=2)),
         Case("org-cap", L, (f"Every day at 9am send me the stock of {SKU}.",),
              plain_limit("50", which=r"organi[sz]ation|company|workspace|account|team",
