@@ -384,7 +384,11 @@ def _again() -> Any:
         "Where is the chart you made kept? Just its path.", (), None,
         reply="It is chart.png, kept with the run's files.",
         sent=(
-            cx.Probe("has", r"/files/run_\w+/chart\.png", "the next run told it", role="user"),
+            # in the harness's own message, whichever it is on the arm: the turn's (a user
+            # message) or one of its own before it (a graph bound by hand: a system message)
+            cx.Probe(
+                "has", r"/files/run_\w+/chart\.png", "the next run told it", role=("user", "system")
+            ),
             # what the harness told it, known where its requests are not (a CLI's)
             cx.Probe("told", r"/files/run_\w+/chart\.png", "the next run told it"),
         ),

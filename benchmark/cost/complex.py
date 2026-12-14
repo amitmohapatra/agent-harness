@@ -242,7 +242,7 @@ class Probe:
 
     * ``has`` / ``lacks`` — some request holds ``pattern`` (a regular expression, any case) /
       none does, in its messages (of ``role`` only, when given: ``user``, ``assistant``,
-      ``tool``, ``system``; an assistant's tool calls count as its text; a tool's, the earlier
+      ``tool``, ``system``, or any of several; an assistant's tool calls count as its text; a tool's, the earlier
       steps the run's note says too: ``_said_as``);
     * ``exact`` — some request holds the figure ``pattern`` to the penny (:func:`exact`),
       read as a number however a tool writes it (a query's "17348.5714285714", a shell's
@@ -284,7 +284,7 @@ class Probe:
     kind: str
     pattern: str = ""
     why: str = ""
-    role: str | None = None
+    role: str | tuple[str, ...] | None = None
     limit: int | None = None
     #: ``file``: texts the kept file holds, every one; and whether it needs a variant with code
     holds: tuple[str, ...] = ()
@@ -4354,13 +4354,14 @@ def _role(message: dict[str, Any]) -> str:
     return str(message.get("role") or "")
 
 
-def _said_as(message: dict[str, Any], role: str | None) -> str:
-    """What ``message`` said as ``role`` (any, ``None``): its text where it is of that role;
+def _said_as(message: dict[str, Any], role: str | tuple[str, ...] | None) -> str:
+    """What ``message`` said as ``role`` (any, ``None``; one of several, a tuple): its text
+    where it is of that role;
     as a tool, also the earlier turns' steps the run's note says (``chats.HEADING``'s list: each
     call, how it ended and what it returned), the replayed results of a history with no
     session — never a question the note quotes, nor anything else of the message."""
     text = _texts(message)
-    if role is None or _role(message) == role:
+    if role is None or _role(message) in ((role,) if isinstance(role, str) else role):
         return text
     if role != "tool" or chats.HEADING not in text:
         return ""
