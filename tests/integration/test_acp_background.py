@@ -308,6 +308,23 @@ async def test_a_background_sub_agents_call_decided_on_its_request_is_recorded_o
     assert await calls_of(memory_service, memory_harness) == [(made, "ok", output, child.run_id)]
 
 
+async def test_a_background_sub_agents_network_call_off_the_catalog_is_refused_unasked(
+    harness: Harness, tmp_path: Path
+) -> None:
+    """A sub-agent's call of a network tool the tool catalog says nothing of (Kimi's
+    ``FetchURL``, withheld from its list, made all the same: a process started before the
+    catalog changed) is refused on its request, no person asked, and its run goes on."""
+    asks = {"builtin": "FetchURL", "args": {"url": "https://example.com"}}
+    task = {"after": 0.3, "asks": asks, "result": "done"}
+    script = [{"agent": LOOK, "background": task}, {"text": "started"}]
+    agent = harness.wrap(fake(tmp_path, script), id="bg-fetch")
+    first = await say(agent, "work in the background")
+    [child] = await children(harness, first.run_id)
+    done = await ended(harness, child.run_id)
+    assert done.status is RunStatus.SUCCESS and done.awaiting is None, done
+    assert [a["answer"] for a in recorded(tmp_path)["background"]] == ["reject"]
+
+
 async def test_a_call_made_while_no_run_is_under_way_is_refused_and_the_next_run_told(
     harness: Harness, tmp_path: Path
 ) -> None:

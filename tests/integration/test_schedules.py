@@ -380,6 +380,19 @@ async def test_a_schedule_tool_says_the_relative_day_of_the_users_now_line(
         assert listed.count("next today, Mon 14 Dec, 09:00") == 2, listed
 
 
+def test_a_schedule_said_outside_a_run_says_its_day_against_utc(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Outside a run no model is told an "It is now" line: no time is told
+    (``_now_told``), and a run's day is said against UTC's, as by :func:`runs_said`'s
+    default — today for UTC, though it is still Sunday in New York."""
+    monkeypatch.setattr(snapshots, "now", lambda: LATE_SUNDAY)
+    assert schedules._now_told() is None
+    assert schedules._said({"task": "report"}, "0 9 * * *", NYC) == (
+        "report, every day at 09:00 (America/New_York), next today, Mon 14 Dec, 09:00"
+    )
+
+
 @pytest.mark.parametrize(
     ("when", "said_"),
     [

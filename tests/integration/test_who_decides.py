@@ -29,9 +29,10 @@ from tests.support.adapters import CLI
 from tests.support.memory import FakeMemoryService
 from tests.support.sandbox import FakeSandboxes
 from trellis import Deny, Harness, Hooks, Settings, sandbox
-from trellis.contracts import ConfigurationError, RunEventType, RunStatus, ToolCall
+from trellis.contracts import ConfigurationError, RunEventType, RunOutcome, RunStatus, ToolCall
 from trellis.harness.adapters.acp import KIMI, ACPAgent
 from trellis.harness.adapters.claude import SANDBOX_NETWORK
+from trellis.harness.budget import SPENT, Budget
 from trellis.harness.events import DECISION, NOTICE
 from trellis.harness.governance.decision import ALWAYS, CONVERSATION, DENY, ONCE
 from trellis.harness.tools import bridge
@@ -307,6 +308,26 @@ async def test_claude_sandbox_network_out_the_catalog_allows_is_refused_by_a_hoo
     assert connections(events) == [("REJECT", None)]  # a hook's: no arguments of the call
     [refused] = [e for e in events if e.data.get("tool") == SANDBOX_NETWORK]
     assert "no network here" in refused.data["reason"] and "args" not in refused.data
+
+
+async def test_claude_sandbox_network_out_past_the_runs_budget_is_refused_and_recorded(
+    tmp_path: Path,
+) -> None:
+    """With the catalog's word on it, a sandboxed command's connection past the run's budget is
+    refused as any call is (``BUDGET_EXCEEDED``): the command does not connect, and the refusal
+    is recorded once, its host named, with the budget's reason."""
+    service = FakeMemoryService()
+    service.catalog[SANDBOX_NETWORK] = {"name": SANDBOX_NETWORK, "side_effects": "read"}
+    async with Harness(config=Settings(), memory=service.client()) as h:
+        agent = h.wrap(claude(tmp_path, {"network": "example.com"}), id="spent")
+        spent = Budget(max_tool_calls=0)
+        events = [e async for e in agent.stream("fetch", user="ada", budget=spent)]
+    done = events[-1]
+    assert done.outcome is RunOutcome.PARTIAL, done
+    assert done.data["result"] == "done: could not connect to example.com", done.data
+    assert connections(events) == [("REJECT", "example.com")]
+    [refused] = [e for e in events if e.data.get("tool") == SANDBOX_NETWORK]
+    assert SPENT in refused.data["reason"] and "max_tool_calls 0" in refused.data["reason"]
 
 
 async def test_claude_mcp_servers_and_permission_modes_are_the_deployments(

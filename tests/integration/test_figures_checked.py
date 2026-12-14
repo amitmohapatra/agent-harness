@@ -321,3 +321,22 @@ async def test_a_refusal_of_the_re_ask_itself_leaves_the_first_answer(
     assert done.outcome is not None and done.outcome.value == "success", done
     assert done.data["result"] == first and len(model.seen) == 3
     assert warned(events).count("refused") == 1
+
+
+async def test_a_refusal_with_no_answer_sent_back_ends_the_run_as_the_provider_refused_it(
+    harness: Harness,
+) -> None:
+    """A refusal while the run holds no answer sent back for its figures has no first answer
+    to fall back on: it ends the run as the provider refused it (``ModelRefusalError``), with no
+    answer and no ``refused`` warning."""
+    model = ScriptedChatModel(turns=[REFUSED])
+    agent = harness.wrap(
+        ReAct(model=model, tools=[sales], system_prompt="You analyse sales."),
+        id="refused-first",
+    )
+    events = [e async for e in agent.stream("what would east need?", user="ada")]
+    done = events[-1]
+    assert done.outcome is not None and done.outcome.value == "error", done
+    assert done.error is not None and done.error.code == "ModelRefusalError", done.error
+    assert "result" not in done.data and len(model.seen) == 1
+    assert warned(events) == []
