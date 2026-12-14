@@ -48,6 +48,16 @@ def test_a_damaged_or_wrong_file_is_not_well_formed(tmp_path: Path) -> None:
     assert d.delivered(None, "chart.png") == (False, "no file event checked")
 
 
+def test_the_sales_files_hold_the_worlds_own_units_by_region() -> None:
+    """The turn calls them "the sales files": an arm that checks ``sales_summary`` by region
+    finds the same units, so it has no reason to refuse to write them."""
+    from benchmark.cost import retail
+
+    found = json.loads(retail.sales_summary.fn("region", "units"))
+    assert dict(d.ROWS) == {r["key"]: r["value"] for r in found["rows"]}
+    assert sum(r["value"] for r in found["rows"]) == d.TOTAL
+
+
 def test_a_case_after_a_deliverables_case_has_the_harnesss_own_default_shell_again() -> None:
     from trellis.harness import sandbox as given
 

@@ -25,8 +25,12 @@ import zipfile
 from collections.abc import Mapping, Sequence
 from typing import Any, Final
 
-#: what every file holds: each region's units
-ROWS: Final = (("north", 42), ("south", 17), ("east", 29), ("west", 35))
+from benchmark.cost import retail
+
+#: what every file holds: each region's units, the world's own (``sales_summary`` by region):
+#: the turn calls them the sales files, so an arm that checks them finds the same figures
+_UNITS: Final = retail.grouped(retail.selected(retail.world()), retail.world(), "region", "units")
+ROWS: Final = tuple((r, int(_UNITS[r])) for r in retail.REGIONS)
 TOTAL: Final = sum(n for _, n in ROWS)
 #: the files, by name: each one's kind (the checks :func:`well_formed` makes)
 FILES: Final = ("sales.csv", "sales.xlsx", "report.pdf", "chart.png")
