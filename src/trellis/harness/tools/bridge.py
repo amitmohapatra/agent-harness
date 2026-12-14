@@ -565,6 +565,7 @@ async def observed(
     *,
     ref: str,
     started: float,
+    decided: dict[str, Any] | None = None,
 ) -> None:
     """A call its framework ran itself and reported once it ran — a provider's hosted tool (an
     OpenAI agent's file search, web search, code interpreter: run inside the model's step),
@@ -577,7 +578,9 @@ async def observed(
     (``Journal.used``) — so that made again it is not run twice (:func:`permitted`): whole
     while a subagent works in the foreground (``Helpers.begun_again``: started again after a
     pause, it makes its calls again and reads their results), else as the stream previews it
-    (``events.preview``: bounded) — the transcript has the rest."""
+    (``events.preview``: bounded) — the transcript has the rest. ``decided``: the arguments
+    it was decided with before it ran, where its framework showed them otherwise than it
+    reports them (a Kimi sub-agent's call, decided with what Kimi shows its own user of it)."""
     call = ToolCall(
         tool=spec.name, args=args, task=runtime.task, step=next_number(runtime), idempotency_key=ref
     )
@@ -585,7 +588,7 @@ async def observed(
     # governance's word on it before it ran (``permitted``), its hooks' after it ran; a call
     # nothing decided before it ran (a provider's hosted tool, inside the model's step) ran as
     # its framework ran it, and no hook saw it begin
-    action = runtime.governed.pop(key, None)
+    action = runtime.governed.pop(call_key(spec.name, decided) if decided else key, None)
     if action is not None:
         outcome = await _after_it_ran(runtime, call, outcome)
     action = action or "run"
