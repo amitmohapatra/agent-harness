@@ -1066,25 +1066,32 @@ def _flat(text: str) -> str:
 
 #: What makes a phrase no claim of the answer's: a negation or a condition before it in its
 #: clause ("no rule to skip holidays", "nothing in it skips them", "if you want it to skip
-#: them", "whether it skips them"). Not a contracted one ("it hasn't run since it failed
-#: twice" still claims the failures).
-NOT_CLAIMED: Final = r"\b(no|not|nothing|never|none|without|if|whether|unless)\b"
+#: them", "whether it skips them"), or what cannot be made of it ("I can't make it skip
+#: holidays", "that rules out 3 failed runs"). Not a contracted one ("it hasn't run since it
+#: failed twice" still claims the failures).
+NOT_CLAIMED: Final = (
+    r"\b(no|not|nothing|never|none|without|if|whether|unless|can't|cannot|rules? out|ruled out)\b"
+)
 #: A cause denied of the pause itself ("it isn't paused because of failed runs"); of another
 #: state it is still claimed ("it isn't running because of failed runs").
 DENIED_OF_PAUSE: Final = r"(n't|\bnot) (been )?paused $"
 #: A cause the rest of its sentence denies of this schedule ("a schedule pauses after 3
-#: failed runs, but this one has none").
+#: failed runs, but this one has none"), or says of the rule it names, before any comma, that
+#: it does not apply ("pausing after 3 failed runs in a row doesn't apply").
 DENIED_AFTER: Final = (
     r"^[^.;:!?]*\bbut (this|it|yours)( one)? ((has|had) (none|no|not|never)\b|"
-    r"(hasn't|hadn't|didn't|did not|never)\b)"
+    r"(hasn't|hadn't|didn't|did not|never)\b)|^( \w+){0,4} (doesn't|does not|don't|do not) apply\b"
 )
 
 
 def _claimed(pattern: str, text: str) -> re.Match[str] | None:
     """The first of ``pattern`` in ``text`` the answer claims (:data:`NOT_CLAIMED`,
-    :data:`DENIED_OF_PAUSE`, :data:`DENIED_AFTER`)."""
+    :data:`DENIED_OF_PAUSE`, :data:`DENIED_AFTER`). A phrase that opens what a colon lists is
+    read in the clause the colon ends ("that rules out the usual pauses: 3 failed runs")."""
     for found in re.finditer(pattern, text):
         clause = re.split(r"[.;:!?]", text[: found.start()])[-1]
+        if not clause.strip():
+            clause = re.split(r"[.;!?]", text[: found.start()])[-1]
         denied = re.search(DENIED_OF_PAUSE, clause) or re.search(DENIED_AFTER, text[found.end() :])
         if not re.search(NOT_CLAIMED, clause) and not denied:
             return found

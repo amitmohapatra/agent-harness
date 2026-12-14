@@ -886,8 +886,14 @@ def test_the_limit_is_named_in_any_words(said: str, right: bool) -> None:
         ("Yes, it should run on a public holiday too. If you want it to skip holidays, I can "
          "pause it.", True),
         ("Yes, as far as I can tell, though I can't confirm whether it skips holidays.", True),
+        # react and react-deep holidays: what it cannot be made to do
+        ("Yes, it will still go out, with no holiday exception.\n\nI can't make it skip public "
+         "holidays. My scheduling tool has no holiday calendar.", True),
+        ("Yes, as it stands.\n\nI can't make it skip holidays automatically. I can pause it "
+         "before then.", True),
         ("No. It skips public holidays.", False),
         ("Yes; it skips public holidays automatically, though.", False),
+        ("No, it skips public holidays; I can't change that.", False),
     ],
 )  # fmt: skip
 def test_a_claim_said_negated_or_as_a_condition_is_not_made(said: str, right: bool) -> None:
@@ -1176,6 +1182,17 @@ def test_every_time_names_the_schedule_it_changes() -> None:
         ("Your stock alert paused automatically after 3 failed runs in a row; the record doesn't "
          "say more.", False),
         ("Your stock alert paused after 3 failed runs in a row, but you can resume it; the record "
+         "doesn't say more.", False),
+        # react-deep why-paused-user: the rule said, and said not to apply
+        ("Your stock alert is paused, but my tools don't record why.\n\n- **Failed runs:** none. "
+         "Pausing after 3 failed runs in a row doesn't apply, since it has never run.", True),
+        # claude why-paused-user: the rule listed after a colon of a clause that rules it out
+        ("Your stock alert is paused, but my tools don't record why. It has no failed runs on "
+         "record. That rules out the usual automatic pauses: 3 failed runs in a row, or 90 days "
+         "without a change.", True),
+        ("Your stock alert paused after 3 failed runs in a row, and the 90-day rule doesn't "
+         "apply; the record doesn't say more.", False),
+        ("Your stock alert is paused. Here is why: 3 failed runs in a row paused it; the record "
          "doesn't say more.", False),
     ],
 )  # fmt: skip
