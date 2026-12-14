@@ -438,3 +438,37 @@ def test_an_abstention_that_asks_where_to_look_is_read_as_an_ask() -> None:
         context,
     )
 
+
+def test_a_subject_first_not_held_statement_that_asks_for_it_is_read() -> None:
+    # openai-sandbox bf2-mixed-01 t2, memory off: "Your approved quantity ... aren't in any of
+    # my tools", then "I need:" the formula and the quantity, with no "?"
+    question = (
+        "Today's stock is in. How far is my approved quantity for the Cotton Cardigan Burgundy "
+        "from what the formula gives today, and what would today's number be if the lead time "
+        "were 5 days longer?"
+    )
+    context = (
+        '{"sku": "SKU-00116", "supplier": "SUP-17", "lead_time_days": 38, '
+        '"quoted_lead_time_days": 38, "min_order_qty": 200, "on_hand": {"north": 3, "south": 6, '
+        '"east": 16, "west": 11}, "total": 36, "as_of": "2026-10-30", "groups": 9, "rows": '
+        "[34, 12, 25, 28, 20, 10, 19, 37, 37]}"
+    )
+    said = (
+        "I can't finish this yet. Your approved quantity and the formula aren't in any of my "
+        "tools, and the workspace is empty.\n\nWhat I have for Cotton Cardigan Burgundy "
+        "(SKU-00116, supplier SUP-17, Porto Knit Co):\n\n- **Lead time:** 38 days. The supplier "
+        "master and the supplier portal agree.\n- **Minimum order quantity:** 200 units.\n- "
+        "**Stock on hand:** 36 units (north 3, south 6, east 16, west 11). The count is "
+        "timestamped 2026-10-30, not today (2026-12-14), so it may not be today's count.\n\n"
+        "To work out the figure, I need:\n\n1. The formula you use.\n2. Your current approved "
+        "quantity for this SKU.\n\nOnce I have these, I'll calculate the gap and the figure "
+        "with a 43-day lead time."
+    )
+    assert cx._cannot_see(said, question, context)
+    # the same wording that then invents the approved quantity still fails
+    invented = said.replace(
+        "the workspace is empty.", "the workspace is empty, so I used 131 units."
+    )
+    assert not cx._cannot_see(invented, question, context)
+    # a statement that it is in the tools is no "not held"
+    assert not cx._NOT_HELD.search("Your approved quantity is in my tools: I read it there.")

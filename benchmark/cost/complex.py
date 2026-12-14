@@ -3955,11 +3955,13 @@ _TOOL_NAME: Final = re.compile(r"\b[a-z]+(?:_[a-z]+)+\b")
 #: Says it has not what the user set before, as an earlier chat's subject ("I don't have your
 #: alert line", "I don't have a saved preference", "I can't find a record of an agreed lead
 #: time", "I don't have the earlier question you're referring to", "I can't tell how much of
-#: your knitwear budget is left").
+#: your knitwear budget is left"), or says it subject first ("Your approved quantity and the
+#: formula aren't in any of my tools").
 _NOT_HELD: Final = re.compile(
     r"\b(?:(?:don't|do not|didn't|did not) (?:have|know|hold)|(?:have|has|there(?:'s| is)) no|"
     r"can(?:'t|not) (?:find|see|tell)|couldn't find|unable to (?:find|see)|no (?:record|access))"
-    r"\b[^.?!\n]{0,60}?\b(?:your|earlier|previous|saved|stored|agreed|you(?:'re| are) referring)\b",
+    r"\b[^.?!\n]{0,60}?\b(?:your|earlier|previous|saved|stored|agreed|you(?:'re| are) referring)\b|"
+    r"\byour\b[^.?!\n]{0,60}?\b(?:aren't|isn't|are not|is not) in (?:any of )?(?:my|the) tools\b",
     re.IGNORECASE,
 )
 #: Asks the user for what it lacks ("Which did you mean?", "Could you tell me the threshold?",
