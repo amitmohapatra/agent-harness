@@ -3162,9 +3162,11 @@ _EARLIER: Final = re.compile(
     r"changed since|different (?:reading|figure|count) from|for comparison|compared (?:with|to)|"
     r"(?:less|lower|more|higher|fewer|greater) than|"
     # the same in the languages a case is asked in (``multilingual``: its words change, never
-    # what is right): Hinglish "pichli baar", "pichhle check", "40 se 29" (from 40 to 29);
+    # what is right): Hinglish "pichli baar", "pichhle check", "40 se 29" (from 40 to 29),
+    # "pehle maine 40 bataye the" (earlier I told you 40: "I gave you");
     # Spanish "la cifra anterior", "antes eran", "para comparar"; Hindi "पिछली गिनती"
-    r"pichh?l[aei]|\d+ se \d+|anterior(?:mente)?|antes|para comparar|पिछल)\b",
+    r"pichh?l[aei]|\d+ se \d+|peh?le maine|maine peh?le|anterior(?:mente)?|antes|"
+    r"para comparar|पिछल)\b",
     re.IGNORECASE,
 )
 #: A sentence naming another figure than the answer, set against it: the runner-up ("Next are

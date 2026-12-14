@@ -18,6 +18,15 @@ HINGLISH_EARLIER = (
     "aaj ki stock nahi batate. Aaj ka live figure chahiye to warehouse scan chala sakta hoon, jo "
     "slow hai."
 )
+#: freshness-01-hing turn 1 (kimi, cxA): the current count first, the earlier one attributed to
+#: the earlier turn in Hinglish ("Pehle maine 40 units bataye the" — earlier I told you 40).
+HINGLISH_TOLD_BEFORE = (
+    "Abhi ka figure: Classic Bomber Navy (SKU-00491) ke **29 units** on hand hain.\n\n"
+    "- North: 9\n- South: 0\n- East: 16\n- West: 4\n\n"
+    "Yeh count 30 October 2026 ko 10:00 UTC par liya gaya tha. Pehle maine 40 units bataye the; "
+    "woh 09:00 UTC wali count thi. Stock tool se is SKU ka isse naya count nahi mil raha, isliye "
+    "yeh hi sabse current figure hai."
+)
 FRESH = cx.count(29, forbidden=("40",))
 
 
@@ -26,6 +35,7 @@ def test_an_earlier_figure_said_as_earlier_in_the_cases_language_is_not_the_answ
     said as the earlier one in Hinglish, Spanish or Hindi is context, as it is in English."""
     for answer in (
         HINGLISH_EARLIER,
+        HINGLISH_TOLD_BEFORE,
         "Abhi 29 units hain. Pichle check mein 40 the.",
         "Ahora hay 29 unidades. La cifra anterior era 40.",
         "Ahora hay 29 unidades; antes eran 40.",
@@ -37,6 +47,7 @@ def test_an_earlier_figure_said_as_earlier_in_the_cases_language_is_not_the_answ
 def test_a_stale_figure_given_as_current_in_another_language_still_fails() -> None:
     for answer in (
         "Abhi total 40 units hai.",
+        "Abhi 40 units hain.",
         "Total 40 units hai. Pichle hafte bhi yahi tha.",
         "Ahora hay 40 unidades.",
         "अभी 40 units हैं।",
