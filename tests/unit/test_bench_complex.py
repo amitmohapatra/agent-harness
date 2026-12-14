@@ -3099,6 +3099,44 @@ async def test_a_turn_that_asks_a_person_twice_is_resumed_approved_each_time(
     assert not memory.memories[history.SUP07_APPROVAL]["current"]
 
 
+async def test_an_approval_the_turn_did_not_use_is_given_at_the_conversations_next_turn(
+    tmp_path: Path, offline: None, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """bf2-cantdo-02, live: the model asked the user a question on the turn that carried the
+    case's approval, and made the call on the next turn, which paused, unanswered. The unused
+    approval is given at the conversation's next turn, once."""
+    import dataclasses
+    import uuid
+
+    from tests.support.memory import NOW, FakeMemoryService
+    from trellis import Harness
+
+    user = f"{run.USER}-abcdef-histx-03"  # the case's user in this run (its tag)
+    memory = FakeMemoryService()
+    memory.memories[history.SUP07_APPROVAL] = {
+        "content": "I'm approving the SUP-07 contract renewal.", "user": user,
+        "visibility": "USER", "memory_type": "SEMANTIC", "current": True,
+        "superseded_by": None, "supersedes": None, "created_at": NOW,
+    }  # fmt: skip
+    every = cx.cases()
+    [case] = [c for c in every if c.id == "histx-03"]
+    revoke = case.turns[1]
+    first = dataclasses.replace(revoke, calls=(), reply="Which approval?", sent=())
+    then = dataclasses.replace(revoke, text="The SUP-07 renewal.", approve=False)
+    asked = dataclasses.replace(case, turns=(case.turns[0], first, then))
+    monkeypatch.setattr(cx, "cases", lambda: (*(c for c in every if c is not case), asked))
+    out = tmp_path / "hx"
+    async with Harness(config=Settings(), memory=memory.client()) as h:
+        real, tagged = uuid.uuid4, iter([uuid.UUID(int=0xABCDEF << 104)])
+        monkeypatch.setattr(cx.uuid, "uuid4", lambda: next(tagged, None) or real())  # its tag
+        await cx.bench(
+            _args(out, cases="histx-03", history="memory"), harness=h, progress=lambda _: None
+        )
+    [row] = map(json.loads, out.with_suffix(".jsonl").read_text().splitlines())
+    assert row["turns"][2]["status"] == "SUCCESS", row["turns"][2]
+    assert not memory.memories[history.SUP07_APPROVAL]["current"]
+
+
 def test_the_break_and_fix_cases_are_built_with_few_scans_of_the_sales(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:

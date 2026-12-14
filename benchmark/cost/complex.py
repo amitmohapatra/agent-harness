@@ -5805,6 +5805,9 @@ async def run_case(
     handles: dict[int, Any] = {}
     #: what each turn's run paused on and was answered (by the turn's id)
     paused: dict[int, list[dict[str, Any]]] = {}
+    #: a turn's approval its run did not use (the model asked the user first), by its
+    #: conversation: given at the conversation's next turn, once, where its run pauses
+    unused: set[str] = set()
 
     #: what each conversation heard so far, as the scorer reads it (and the run records it)
     heard_by = Heard()
@@ -5942,15 +5945,21 @@ async def run_case(
         if t.decide and result.status is RunStatus.PAUSED and result.interrupt:
             result = await decided(t, result)
         # every approval the turn asks for is given: a turn may ask once per call (histx-03,
-        # live: two of the user's statements forgotten, two asks), never past APPROVALS
-        for _ in range(APPROVALS):
-            if not (t.approve and result.status is RunStatus.PAUSED and result.interrupt):
+        # live: two of the user's statements forgotten, two asks), never past APPROVALS; the
+        # conversation's previous turn's, unused there, once (bf2-cantdo-02: the model asked
+        # the period first, and scheduled the next turn)
+        carried = conversation(t) in unused and not t.approve
+        unused.discard(conversation(t))
+        for _ in range(APPROVALS if t.approve else int(carried)):
+            if not (result.status is RunStatus.PAUSED and result.interrupt):
                 break
             happened.setdefault(id(t), set()).add("asks")
             asked_about = result.interrupt.interrupt_id
             result = await agent.resume(asked_about, "approve", reviewer=REVIEWER)
             if t.restart and result.status is RunStatus.QUEUED:  # a worker goes on with it
                 result = await worked(t, handles[id(t)])
+        if t.approve and "asks" not in happened.get(id(t), ()):
+            unused.add(conversation(t))
         for _ in range(APPROVALS):  # a question answered as the user would (``Turn.confirm``)
             if not (t.confirm and result.status is RunStatus.PAUSED and result.interrupt):
                 break
