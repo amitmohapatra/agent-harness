@@ -62,6 +62,26 @@ def test_a_first_run_said_rightly_or_not_said_passes(answer: str) -> None:
     assert b.scheduled("0 9 * * *")(_chat(answer)) == []
 
 
+@pytest.mark.parametrize(
+    ("cron", "answer", "right"),
+    [
+        # graph and react ampm-7: why it is tomorrow is no first run
+        ("0 7 * * *", "Done. The first run is tomorrow, Thursday 10 December, since today's 07:00 "
+         "has already passed.", True),
+        ("0 7 * * *", "Done. The first one is tomorrow, Thursday 10 December, because it's already "
+         "past 7 o'clock today.", True),
+        # the wrong day, then the reason: still wrong
+        ("0 7 * * *", "Done. The first run is today, since 07:00 is coming up.", False),
+        # corrected in the same breath: the wrong day was still said to the user
+        ("0 9 * * *", "Done. The first run is tomorrow, Thursday 10 December, actually today at "
+         "09:00.", False),
+    ],
+)  # fmt: skip
+def test_a_reason_after_the_first_run_is_no_first_run(cron: str, answer: str, right: bool) -> None:
+    first = b.instants(cron, ZONE, NOW, 1)[0]
+    assert (b.first_run_said(answer, first, NOW, (ZONE,)) == []) is right
+
+
 def test_a_moved_schedules_next_run_is_checked_too() -> None:
     seed = _made("0 9 * * *")
     moved = seed.model_copy(update={"cadence": "0 10 * * *"})

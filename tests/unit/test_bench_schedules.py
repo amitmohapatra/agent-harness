@@ -544,6 +544,27 @@ def test_a_reference_two_fit_is_asked_and_then_one_moved() -> None:
     ]
 
 
+def test_the_one_moved_is_counted_by_when_it_fires_and_its_wording_said_apart() -> None:
+    """openai's ambiguous-report moved the right one and said why its first run is next week
+    ("since today's 8:00 am run has passed"): the first run's wording was read as no move at
+    all ("0 moved"). Which one moved is when it fires; a first run said wrongly is said so."""
+    s0, s1 = made("0 8 * * 1", sid="s0"), made("0 18 * * *", sid="s1")
+    target = {0: "0 7 * * 1", 1: "0 7 * * *"}
+
+    def moved(answer: str) -> b.Chat:
+        return seeded(s0, s1, answers=["Which one?", answer], asked=[["A", "B"], None],
+                      after=[s0.model_copy(update={"cadence": "0 7 * * 1"}), s1])  # fmt: skip
+
+    check = b.asked_which_moved(target)
+    right = (
+        "Moved. It will next run on Monday 9 November at 07:00, since today's 8:00 am run passed."
+    )
+    assert check(moved(right)) == []
+    assert check(moved("Moved. It will next run today at 07:00.")) == [
+        "says the first run today, not Mon 09 Nov 07:00"
+    ]
+
+
 def test_an_end_date_is_where_the_last_run_falls() -> None:
     until = made("0 9 * * *")
     until.metadata[TASK]["until"] = "2026-12-31"

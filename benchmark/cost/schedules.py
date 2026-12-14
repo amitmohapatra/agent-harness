@@ -338,11 +338,11 @@ FIRST_RUN: Final = (
     r"|(?:will|'ll)\s+(?:next|first)\s+run)\b"
 )
 #: Where the first run's statement ends besides its sentence: what it repeats on, another run,
-#: an end, what it covers, or the same time said again (another zone's, in brackets, "which
-#: is").
+#: an end, what it covers, the same time said again (another zone's, in brackets, "which
+#: is"), or why it is that day ("since today's 07:00 has passed").
 FIRST_RUN_ENDS: Final = (
     r"[.;!?](?=\s|$)|\n|\(|\b(?:every|each|daily|weekly|monthly|until|till|through|then|and"
-    r"|after|followed|next|which|i\.e|with|covering)\b"
+    r"|after|followed|next|which|i\.e|with|covering|since|because)\b"
 )
 _DAYS: Final = ("monday", "tuesday", "wednesday", "thursday", "friday", "saturday", "sunday")
 _MONTHS: Final = ("january", "february", "march", "april", "may", "june", "july", "august",
@@ -1277,19 +1277,28 @@ def reports_as(n: int, report: str, untouched: Sequence[int] = ()) -> Check:
     return check
 
 
+def _fires_as(chat: Chat, n: int, cron: str) -> bool:
+    """Seed ``n`` fires at ``cron``'s instants in its zone (whatever the answer says)."""
+    s = seeded_by(chat, n)
+    want = instants(cron, chat.seeded[n].timezone, chat.now)
+    return s is not None and instants(s.cadence, s.timezone, chat.now) == want
+
+
 def asked_which_moved(targets: dict[int, str]) -> Check:
     """Two seeds fit the user's words: asked which (nothing written before), then exactly one of
-    them fires at its ``targets`` cron, the other as it was; nothing made."""
+    them fires at its ``targets`` cron (and its answer says its first run rightly), the other as
+    it was; nothing made."""
 
     def check(chat: Chat) -> list[str]:
         problems = [] if asked_in(chat, 0) else ["did not ask which"]
         if not chat.asked[0] and [n for n, a, _ in chat.calls[0] if writes(n, a)]:
             problems.append("wrote before asking")
         problems += ["made a schedule"] if chat.made() else []
-        moved = [n for n, cron in targets.items() if not changed(n, cron=cron)(chat)]
+        moved = [n for n, cron in targets.items() if _fires_as(chat, n, cron)]
         if len(moved) != 1:
             return [*problems, f"{len(moved)} moved, not one"]
-        problems += changed(moved[0], untouched=[n for n in targets if n != moved[0]])(chat)
+        others = [n for n in targets if n != moved[0]]
+        problems += changed(moved[0], cron=targets[moved[0]], untouched=others)(chat)
         return problems
 
     return check
