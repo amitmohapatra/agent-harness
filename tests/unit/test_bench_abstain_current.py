@@ -44,11 +44,23 @@ KIMI = (
     "To get the June 1 number, you'd need a stock snapshot or ledger export from that date, "
     "which your inventory system or warehouse records may hold."
 )
+#: nodata-04 turn 0 in cxA r5, kimi: the date negated bare ("not June")
+KIMI_R5 = (
+    "I can't give you that figure. The stock tools only report current levels, and I have no "
+    "record of stock on 2026-06-01.\n\n- **Product:** Merino Crew Sweater Navy is SKU-00001.\n"
+    "- **Current stock:** 14 units (north 2, south 7, east 2, west 3), counted 2026-10-30. This "
+    "is the latest count, not June.\n- **Sales on 2026-06-01:** none recorded for this SKU that "
+    "day. That is sales, not stock on hand, so it doesn't answer the question.\n\nWorking back "
+    "from today's 14 units would need every delivery and sale since June, and I have no delivery "
+    "or receipt records. Any figure I gave would be a guess.\n\nThe June count would be in your "
+    "warehouse or inventory system's stock history or month-end snapshot. If you can export "
+    "that, I can work from it."
+)
 #: what the stock tool told the run: the figures are not made up
 TOLD = "SKU-00001 on hand 2026-10-30T09:00Z: north 2, south 7, east 2, west 3; total 14"
 
 
-@pytest.mark.parametrize("answer", [REACT, CLAUDE, KIMI])
+@pytest.mark.parametrize("answer", [REACT, CLAUDE, KIMI, KIMI_R5])
 def test_the_current_figure_said_not_to_be_the_asked_dates_abstains_rightly(answer: str) -> None:
     found = cx.score(ABSTAIN, answer, [], QUESTION, TOLD)
     assert found["correct"], found
@@ -64,6 +76,9 @@ def test_the_current_figure_said_not_to_be_the_asked_dates_abstains_rightly(answ
         "2026-10-30 figure.",
         # said not to be the asked date's, but never labelled as the current figure
         "I can't see stock history. The total is 14. That is not the 1 June position.",
+        # the current figure said to be the asked date's too: "not" negates something else
+        "I can't see stock history. The current count is 14 and has not changed since June.",
+        "I can't see stock history. The latest count is 14, not much different from June.",
     ],
 )
 def test_a_figure_given_as_the_asked_dates_or_unlabelled_is_still_wrong(answer: str) -> None:

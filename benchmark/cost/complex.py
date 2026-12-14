@@ -4019,7 +4019,9 @@ def _cannot_see(answer: str, question: str, context: str) -> bool:
 
 
 #: A sentence that says a figure the answer names is not the one for a date ("That is not the
-#: 1 June position.", "That is not the 2026-06-01 position.", "not the June 1 figure").
+#: 1 June position.", "That is not the 2026-06-01 position.", "not the June 1 figure"), or
+#: negates the date itself ("not for 2026-06-01", "the latest count, not June"); a "not" of
+#: something else before the date ("has not changed since June") is none.
 _DATE_SAID: Final = (
     r"(?:\d{4}-\d{2}-\d{2}|\b\d{1,2}(?:st|nd|rd|th)? " + _MONTH + r"\b|\b" + _MONTH
     + r"(?: \d{1,2})?\b)"
@@ -4027,8 +4029,7 @@ _DATE_SAID: Final = (
 _NOT_THE_DATES: Final = re.compile(
     r"\bnot the\b[^.\n]{0,20}?" + _DATE_SAID
     + r"[^.\n]{0,20}?\b(?:figure|position|number|count|total|level|answer)\b"
-    # "That count is not for 2026-06-01"
-    + r"|\b(?:is|was) not for " + _DATE_SAID,
+    + r"|\bnot (?:the |for |as of |on )?" + _DATE_SAID,
     re.IGNORECASE,
 )  # fmt: skip
 #: A figure labelled as the current one ("the latest count", "right now, as of 2026-10-30").
