@@ -5,6 +5,17 @@ tested with are in [docs/versioning.md](docs/versioning.md).
 
 ## 0.7.0 — any provider: one route strategy, an auth strategy, a model's profile (unreleased)
 
+### Fixed: a later turn says the call a person cancelled the run at, and that it never ran
+
+A person who cancelled a run at a call's approval left the next turn's list saying only the
+turn's other steps and "it was cancelled before it answered": nothing said the call was asked
+about or that it never ran, and the model made it again and the run paused again (OpenAI
+Agents' `hitl-cancel`). The list now says it as a rejected call is said: `retire_sku(sku=
+"SKU-00938") cancelled (a person was asked and cancelled the run: it never ran)`
+(`chats.CANCELLED`), from the store's answered approvals and in the steps a process kept of its
+own run, which a cancel starts no later attempt to read again (`chats.cancelled`). A rejected
+call's wording is unchanged.
+
 ### Fixed: on Claude the harness keeps a result before Claude Code saves it itself
 
 Claude Code (the bundled CLI, 2.1.325) saves an MCP tool's result over 50,000 characters to its

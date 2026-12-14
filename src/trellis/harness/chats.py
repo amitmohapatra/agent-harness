@@ -131,10 +131,17 @@ LEFT_OUT: Final = "{left} steps left out here for space"
 APPROVED: Final = "a person approved it"
 EDITED: Final = "a person approved it with changes"
 REJECTED: Final = "a person rejected it"
+CANCELLED: Final = "a person was asked and cancelled the run: it never ran"
 DECIDED: Final = {
     InterruptDecision.APPROVE: APPROVED,
     InterruptDecision.EDIT: EDITED,
     InterruptDecision.REJECT: REJECTED,
+    InterruptDecision.CANCEL: CANCELLED,
+}
+#: How a call a person's decision kept from running ends, said where it has no step.
+NEVER_RAN: Final = {
+    InterruptDecision.REJECT: ToolStatus.REJECTED,
+    InterruptDecision.CANCEL: ToolStatus.CANCELLED,
 }
 #: Said once under the list's first line when a step in it carries a person's decision: a
 #: person is asked before the step runs, outside the tool, so its result never shows it.
@@ -637,6 +644,22 @@ async def ran(runtime: Runtime) -> None:
     runtime.agent.results.steps[runtime.run_id] = _as_said(steps)
 
 
+def cancelled(agent: Any, record: Any) -> None:
+    """The steps this process kept of the run ``record`` (:func:`ran`), which a person cancelled
+    when asked about its call: that call said last, never run (:data:`CANCELLED`). A cancel
+    starts no later attempt, which would read the decision from the store; a run whose steps
+    this process does not keep reads it there (:func:`steps_of`)."""
+    kept = agent.results.steps.get(record.run_id)
+    call = record.awaiting.tool_call if record.awaiting is not None else None
+    if kept is None or call is None:
+        return
+    decision = InterruptDecision.CANCEL
+    said = _said(_Step(call.tool, call.args, NEVER_RAN[decision].value, DECIDED[decision]))
+    agent.results.steps[record.run_id] = Steps(
+        (*kept, said), decided=True, shown=kept.shown, marked=(*kept.marked, said)
+    )
+
+
 async def steps_of(runtime: Runtime, run_id: str, *, answered: bool = True) -> Steps | None:
     """The tool calls run ``run_id`` of this conversation made, each with how it ended and what
     a person decided of it: as this process kept them (:func:`ran`), else from its event log
@@ -732,9 +755,9 @@ async def _decisions(runs: Any, run_id: str, tenant: str) -> list[tuple[str, Any
 def _decided(steps: list[_Step], decisions: Sequence[tuple[str, Any, Any]]) -> list[_Step]:
     """``steps`` with what a person decided of each they were asked about (``decisions``, in
     the order answered): the decided call is the first step with its tool and arguments after
-    the one decided before it. A rejected call never ran, and has no step where the journal
-    keeps the run's calls: it is said right after the call decided before it — at the end
-    when none was."""
+    the one decided before it. A rejected call never ran, nor one whose run a person cancelled
+    when asked about it, and has no step where the journal keeps the run's calls: it is said
+    right after the call decided before it — at the end when none was."""
     found = list(steps)
     at = 0
     for tool, args, decision in decisions:
@@ -745,9 +768,9 @@ def _decided(steps: list[_Step], decisions: Sequence[tuple[str, Any, Any]]) -> l
         )
         if n is not None:
             found[n] = dataclasses.replace(found[n], decided=said)
-        elif decision is InterruptDecision.REJECT:
+        elif decision in NEVER_RAN:
             n = at if at else len(found)
-            found.insert(n, _Step(tool, args, ToolStatus.REJECTED.value, said))
+            found.insert(n, _Step(tool, args, NEVER_RAN[decision].value, said))
         else:  # approved with changes: the call made is not the one asked about
             continue
         at = n + 1

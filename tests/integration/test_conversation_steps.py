@@ -242,6 +242,27 @@ async def test_the_next_request_says_which_step_a_person_approved_and_which_they
 
 
 @pytest.mark.parametrize("kind", KINDS)
+async def test_a_call_cancelled_while_awaiting_approval_is_said_asked_and_never_run(
+    harness: Harness, kind: str
+) -> None:
+    """A person cancelled the run at a call's approval: the next turn's list said only the
+    turn's other steps and "it was cancelled before it answered", never the call asked about,
+    and the model made it again (``hitl-cancel`` on OpenAI Agents): it says the call was asked
+    about, cancelled by the person, and never run."""
+    plan = [("count", {"n": 1}), ("post_count", {"n": 24})]
+    model = _model(kind, plan=plan)
+    agent = await _agent(harness, kind, model, [count, post_count])
+    paused = await _ran(agent, "Count item 1 and post the count 24.", RunStatus.PAUSED)
+    done = await agent.resume(paused.interrupt.interrupt_id, "cancel", reviewer="ada")
+    assert done.status is RunStatus.CANCELLED, done.error
+    _again(kind, model, "It was not posted.")
+    await _ran(agent, "Was the count posted?")
+    listed = _listed(kind, model)
+    assert f"post_count(n=24) cancelled ({chats.CANCELLED})" in listed, listed
+    assert "it was cancelled before it answered" in listed and "ada" not in listed, listed
+
+
+@pytest.mark.parametrize("kind", KINDS)
 async def test_the_list_says_each_step_is_the_call_made_and_the_start_of_what_it_returned(
     harness: Harness, kind: str
 ) -> None:
