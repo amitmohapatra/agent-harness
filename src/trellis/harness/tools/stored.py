@@ -213,9 +213,12 @@ async def note(runtime: Runtime) -> str | None:
                 lines.append(f"- and {counted}" + (': read_file(file_path="/files")' * listing))
             # the instant the run started, as its day line says (``snapshots.today``): one now
             now = runtime.started_at or snapshots.now()
-            said = [HEAD.format(now=when(now.isoformat())), reads(offered), LISTS * listing]
-            head = " ".join(p for p in said if p)
             where = placed_at(runtime) if given else None
+            # a framework that opens them itself, in its own folder: read_file for the rest
+            own = where is not None and query.workdir(runtime) is not None
+            told = reads(offered - {results.READ_FILE} if own else offered)
+            said = [HEAD.format(now=when(now.isoformat())), told, LISTS * listing]
+            head = " ".join(p for p in said if p)
             if where is not None:  # where its commands find them, in the same line
                 head = f"{head} {PLACED.format(where=where)}"
             return "\n".join([head, *lines])
@@ -268,9 +271,7 @@ def placed_at(runtime: Runtime) -> str | None:
     run in the harness's sandbox (``results.coding_tool``), :data:`PREFIX`; ``None`` for a run
     whose commands nothing places them for (code off; a framework's own sandbox: an OpenAI
     ``SandboxAgent``'s)."""
-    agent = runtime.agent
-    workdir = getattr(agent.adapter, "workdir", None)  # an adapter of the harness's has one
-    folder = None if workdir is None else workdir(agent.target, runtime.framework_options)
+    folder = query.workdir(runtime)
     if folder is not None:
         return f"{folder.as_posix()}/{query.FILES_FOLDER}"
     return PREFIX if results.coding_tool() is not None else None

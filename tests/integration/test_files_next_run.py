@@ -175,6 +175,7 @@ async def test_a_clis_next_run_finds_the_chart_the_last_run_kept_in_its_folder(
     told = _told(tmp_path / "record-2.json")
     assert f"{stored.PREFIX}/{first.run_id}/chart.png" in told
     assert f"{work}/{query.FILES_FOLDER}/<run>/<name>" in told  # the folder its tools open
+    assert stored.READ_ONE not in told  # its own tools open the copy: no read_file for it
     assert list(work.rglob("chart.png")) == []  # the copy went with the run: the store's alone
 
 

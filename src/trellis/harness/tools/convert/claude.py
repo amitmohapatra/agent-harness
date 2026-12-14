@@ -9,9 +9,10 @@ framework's: the SDK runs the call in its tool server's task group, which it wou
 end for the rest of the process's life while the CLI went on, every later call failing.
 
 A result longer than ``tools.results.MAX_CHARS`` is kept in the run and the model reads a
-preview naming where; the server's ``read_file`` pages it. The CLI lists a server's tools once,
-when its session starts (the SDK carries no ``list_changed``), so ``read_file`` is listed from
-the start: before a result was kept it finds nothing to read.
+preview naming where: a file in the CLI's folder its own ``Read`` opens. The server's
+``read_file`` reads what that cannot (``results.READ_FILE_OWN_DESCRIPTION``: an earlier run, other
+chats' files). The CLI lists a server's tools once, when its session starts (the SDK carries no
+``list_changed``), so ``read_file`` is listed from the start.
 
 Claude Code defers every MCP server's tools behind its own tool search (``ToolSearch``: the
 model is told their names, and loads the ones it needs before it calls one) unless the

@@ -4,7 +4,8 @@ and opened by the tool that would open it, where that tool runs — Claude Code'
 ``Read`` in the CLI's folder on this machine, Kimi Code's ``Bash`` and ``Read`` there too, or in
 the run's sandbox when it is given one (its ``Grep`` on this machine all the same), the
 harness's ``sandbox_exec`` in the sandbox a Claude run is given, and ``read_file`` the
-harness's own. Each case with no sandbox (a plain folder of the run's) and with a sandbox
+harness's own (still answering a told path, though a CLI is told to open it with its own
+tools: ``test_cli_own_read.py``). Each case with no sandbox (a plain folder of the run's) and with a sandbox
 provider (the in-process double, and the local folders). The scripted CLIs
 (``tests/support/fake_claude_cli.py``, ``tests/support/fake_acp_agent.py``) run here; no
 model, no real CLI."""

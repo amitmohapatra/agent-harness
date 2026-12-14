@@ -345,7 +345,7 @@ WORKFLOW: Final = "workflow"
 AGENT_KEYS: Final = ("agent_id", "agent_type")
 #: Claude Code's own limit on an MCP tool's result (``MAX_MCP_OUTPUT_TOKENS``, 25,000 tokens by
 #: default: about 50,000 characters of a CSV), raised so the harness keeps a large result first
-#: (over ``results.MAX_CHARS``, 80,000 characters, read with ``read_file`` and ``query_result``):
+#: (over ``results.MAX_CHARS``, 80,000 characters, a file its Read opens, and ``query_result``'s):
 #: a result the CLI saves to its own session's file is one neither reads, nor the journal holds
 #: for a resume on another worker. A team's own limit (the options' ``env``, the process's) stays.
 MCP_OUTPUT_ENV: Final = "MAX_MCP_OUTPUT_TOKENS"
