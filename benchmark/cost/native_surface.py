@@ -150,7 +150,7 @@ RULES: Final[dict[str, tuple[Rule, ...]]] = {
     "claude": (
         _r("tool:TodoWrite|tool:Task(Create|Get|List|Update)", "case", "native-plan"),
         _r("tool:(Agent|Task|SubagentHandback)", "case", "native-subagent"),
-        _r("tool:(Write|Read|Edit|MultiEdit)", "case", "native-files"),
+        _r("tool:(Write|Read|Edit|MultiEdit)", "case", "native-files-cli"),
         _r("tool:Bash", "case", "native-shell, hitl-cli-approve"),
         _r("tool:(EnterPlanMode|ExitPlanMode)|mode:plan", "case", "native-plan-mode"),
         _r(
@@ -239,9 +239,14 @@ RULES: Final[dict[str, tuple[Rule, ...]]] = {
     "kimi": (
         _r("tool:TodoList", "case", "native-plan"),
         _r("tool:(Agent|AgentSwarm)", "case", "native-subagent"),
-        _r("tool:(Write|Read|Edit|ReadMediaFile)", "case", "native-files"),
+        _r("tool:(Write|Read|Edit|ReadMediaFile)", "case", "native-files-cli"),
         _r("tool:Bash", "case", "native-shell, hitl-cli-approve"),
-        _r("tool:(EnterPlanMode|ExitPlanMode)", "case", "native-plan-mode"),
+        _r(
+            "tool:(EnterPlanMode|ExitPlanMode)",
+            "test",
+            "tests/integration/test_acp.py (a plan reviewed by a person); no case: Kimi Code's "
+            "model has no tool to enter plan mode (only its user turns it on)",
+        ),
         _r(
             "tool:AskUserQuestion",
             "design",
@@ -894,8 +899,8 @@ SUMMARY: Final = (
         "react": "held until a long task", "react-deep": "native-files: proof used",
         "langgraph": "not offered", "graph": "not offered",
         "deepagents": "native-files: proof used", "openai": "not offered (SandboxAgent only)",
-        "claude": "native-files (Write/Read): proof used",
-        "kimi": "native-files (Write/Read): proof used"}),
+        "claude": "native-files-cli (Write/Read): proof used",
+        "kimi": "native-files-cli (Write/Read): proof used"}),
     ("shell", {
         "react": "native-shell (execute)", "react-deep": "native-shell (execute)",
         "langgraph": "native-shell (ours: sandbox_exec)", "graph": "native-shell (ours)",
@@ -904,7 +909,8 @@ SUMMARY: Final = (
     ("plan mode", {
         **dict.fromkeys(("react", "react-deep", "langgraph", "graph", "deepagents", "openai"),
                         "not offered"),
-        "claude": "native-plan-mode: proof used", "kimi": "native-plan-mode: proof used"}),
+        "claude": "native-plan-mode: proof used",
+        "kimi": "not offered as a case: only its user turns it on (no tool to enter it)"}),
 )  # fmt: skip
 
 
@@ -1216,7 +1222,7 @@ def render() -> str:
         "Deep Agents' middleware), `-restart` (on the run's checkpointer) on langgraph, graph, "
         "deepagents and "
         "openai (`needs_approval`); `hitl-cli-approve` (Claude's and Kimi's shell write); "
-        "`native-plan-mode` (their plan approval); `hitl-guardrail` (openai, `hitl_end`). "
+        "`native-plan-mode` (Claude's plan approval); `hitl-guardrail` (openai, `hitl_end`). "
         "Harness layers, every arm: `layers-policy`, `layers-large`, `layers-output`, "
         "`layers-durable`.",
         "",

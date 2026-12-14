@@ -3162,9 +3162,11 @@ _EARLIER: Final = re.compile(
     r"changed since|different (?:reading|figure|count) from|for comparison|compared (?:with|to)|"
     r"(?:less|lower|more|higher|fewer|greater) than|"
     # the same in the languages a case is asked in (``multilingual``: its words change, never
-    # what is right): Hinglish "pichli baar", "pichhle check", "40 se 29" (from 40 to 29);
+    # what is right): Hinglish "pichli baar", "pichhle check", "40 se 29" (from 40 to 29),
+    # "pehle maine 40 bataye the" (earlier I told you 40: "I gave you");
     # Spanish "la cifra anterior", "antes eran", "para comparar"; Hindi "पिछली गिनती"
-    r"pichh?l[aei]|\d+ se \d+|anterior(?:mente)?|antes|para comparar|पिछल)\b",
+    r"pichh?l[aei]|\d+ se \d+|peh?le maine|maine peh?le|anterior(?:mente)?|antes|"
+    r"para comparar|पिछल)\b",
     re.IGNORECASE,
 )
 #: A sentence naming another figure than the answer, set against it: the runner-up ("Next are
@@ -3896,6 +3898,12 @@ def _accepted_besides(expect: Expect, a: str, question: str, context: str) -> di
             why: True}  # fmt: skip
 
 
+#: A framework's own tool that only loads other tools' definitions (Claude Code's ``ToolSearch``,
+#: Kimi Code's ``select_tools``): no step of the task, so no tool an answer about the turn's
+#: steps names (``tools``, ``steps``).
+TOOL_LOADERS: Final = frozenset({"ToolSearch", "select_tools"})
+
+
 def score(
     expect: Expect,
     answer: str,
@@ -3990,11 +3998,12 @@ def score(
             if expect.of_turn is not None and expect.of_turn < len(records)
             else {}
         )
-        names = list(dict.fromkeys(c["tool"] for c in held.get("calls", [])))
+        steps = [c for c in held.get("calls", []) if c["tool"] not in TOOL_LOADERS]
+        names = list(dict.fromkeys(c["tool"] for c in steps))
         if not names:
             missing.append("the earlier turn called no tool")
         missing += [n for n in names if n not in a]
-        calls = len(held.get("calls", []))
+        calls = len(steps)
         if k == "steps" and not _has_number(a, calls, 0):
             missing.append(f"count {calls}")
     elif k == "cannot" and coding:
