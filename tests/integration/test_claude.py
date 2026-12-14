@@ -44,9 +44,10 @@ from trellis.harness.governance import Governance
 from trellis.harness.governance.catalog import Rule
 from trellis.harness.journal import content_key
 from trellis.harness.sandbox import DELIVERS_HERE
-from trellis.harness.tools import query
+from trellis.harness.tools import query, results
 from trellis.harness.tools.base import Tool
 from trellis.harness.tools.convert import NOT_RUN, WAITING
+from trellis.harness.tools.convert import claude as convert_claude
 from trellis.harness.tools.convert.claude import _schema
 from trellis.harness.tools.query import KEPT_FOLDER
 
@@ -258,6 +259,31 @@ async def test_a_tool_result_over_a_mebibyte_reaches_claude_as_a_preview(
     assert result.status is RunStatus.SUCCESS and f"at this path: {told}\n" in result.answer
     assert "x" * (1024 * 1024 + 1) in seen
     assert len(result.answer) < 25_000
+
+
+async def test_a_result_claude_code_would_save_itself_is_kept_by_the_harness_first(
+    harness: Harness, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Claude Code saves an MCP tool's result longer than its own cut (50,000 characters) to a
+    file of its session's that neither ``read_file`` nor ``query_result`` reads: one between
+    that and ``results.MAX_CHARS`` (Claude's ``bf2-mixed-03``: 66,662 characters) is kept by
+    the harness, and Claude reads the harness's stub, under its cut."""
+    rows = "sku,units\n" + "\n".join(f"S{n:05d},{n % 97}" for n in range(6_000))
+    assert convert_claude.MOST < len(rows) < results.MAX_CHARS
+
+    @tool(side_effects="read")
+    def sales_rows() -> str:
+        """Sales rows, as CSV."""
+        return rows
+
+    script = [{"tool": "sales_rows", "args": {}}, {"text": "{last}"}]
+    told = told_at(content_key("result", rows))
+    seen = held_while_running(monkeypatch, told)
+    result = await arm(harness.wrap(options(tmp_path, script), id="mid"), [sales_rows]).run(
+        "sales", user="u"
+    )
+    assert result.status is RunStatus.SUCCESS and results.EVICTED in result.answer
+    assert seen == [rows] and len(result.answer) < convert_claude.MOST
 
 
 async def test_an_approval_stops_the_cli_and_a_resume_continues_its_session(

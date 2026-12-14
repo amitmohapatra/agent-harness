@@ -13,6 +13,11 @@ preview naming where; the server's ``read_file`` pages it. The CLI lists a serve
 when its session starts (the SDK carries no ``list_changed``), so ``read_file`` is listed from
 the start: before a result was kept it finds nothing to read.
 
+Claude Code saves an MCP tool's result longer than its own cut (:data:`MOST`, shorter than
+``tools.results.MAX_CHARS``) to a file of its session's, which neither ``read_file`` nor
+``query_result`` reads and the journal does not hold: the harness keeps one that long first,
+as it does for Kimi Code (``adapters.acp.Profile.results``).
+
 Claude Code defers every MCP server's tools behind its own tool search (``ToolSearch``: the
 model is told their names, and loads the ones it needs before it calls one) unless the
 server's config says ``alwaysLoad``. The harness's server says nothing of it:
@@ -46,6 +51,12 @@ from trellis.harness.tools.convert import SERVER, WAITING
 
 #: What the CLI is told about a call the process's own end stopped (the attempt ends with it).
 STOPPED: Final = "The worker running this call stopped before it finished; it did not complete."
+#: The longest MCP tool result Claude Code hands its model whole: past it, it saves the result
+#: to its session's ``tool-results`` folder and the model reads a 2,000-byte preview (the
+#: bundled CLI, 2.1.325: an MCP tool's ``maxResultSizeChars`` of 100,000 under its default
+#: ceiling of 50,000 characters, unless the server's ``_meta`` names another; its remote
+#: configuration may name one per tool). The harness keeps a result this long first.
+MOST: Final = 50_000
 
 
 #: The key of a ``tools/call`` request's ``_meta`` under which Claude Code names the tool call
@@ -155,7 +166,7 @@ def _one(tool: Tool) -> Any:
                 raise
             runtime.stopped_by = exc  # the attempt ends with it (``ClaudeAdapter``)
             return {"content": [{"type": "text", "text": STOPPED}], "is_error": True}
-        content = [{"type": "text", "text": results.readable(outcome.output, tool.name)}]
+        content = [{"type": "text", "text": results.readable(outcome.output, tool.name, MOST)}]
         return {"content": content, "is_error": not outcome.ok}
 
     return sdk_tool(tool.name, tool.spec.description or tool.name, _schema(tool))(handler)

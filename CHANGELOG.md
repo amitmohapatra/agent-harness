@@ -5,6 +5,16 @@ tested with are in [docs/versioning.md](docs/versioning.md).
 
 ## 0.7.0 — any provider: one route strategy, an auth strategy, a model's profile (unreleased)
 
+### Fixed: on Claude the harness keeps a result before Claude Code saves it itself
+
+Claude Code (the bundled CLI, 2.1.325) saves an MCP tool's result over 50,000 characters to its
+session's `tool-results/toolu_*.json` and hands its model a preview; the harness kept a result
+only over `results.MAX_CHARS` (80,000), so one between the two (Claude's `bf2-mixed-03`: a
+66,662-character `sales_rows`) was saved where `query_result` refused it twice and the model
+fetched it again. Claude's tool server now keeps a result over Claude Code's own cut
+(`convert.claude.MOST`, 50,000), as Kimi Code's does (`Profile.results`): the model reads the
+harness's stub and path.
+
 ### Fixed: `query_result(results=[…])` takes a kept result by the path its model was told
 
 A CLI's model is told a kept result at a file in its own folder (`.results/<id>`,
