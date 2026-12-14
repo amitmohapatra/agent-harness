@@ -3068,21 +3068,29 @@ _LIST_ITEM: Final = re.compile(r"[ \t]*(?:[-*\u2022]|\d{1,3}[.)])[ \t]+\S.*")
 #: A range of ids, each end quoted: the scheme the data names its things by ("the store list
 #: uses "S01" to "S40"", "`S04` to `S40`"), no member of a result.
 _QUOTED_RANGE: Final = re.compile(r'(["`])([A-Za-z]+-?)\d+\1\s*(?:to|through|-|\u2013)\s*\1\2\d+\1')
+#: The scheme said otherwise: a range of ids after "from", "uses" or "as" ("the sales data
+#: uses S04 to S40", "names stores as store-01 to store-40", "the even-numbered ones from S04
+#: to S40"), or a quoted id after "uses", "names" or "calls" ('the sales system uses "S04"').
+_SCHEME: Final = re.compile(
+    r"\b(?:from|uses?|as)\s+([A-Za-z]+-?)\d+\s*(?:to|through|\u2013)\s*\1\d+\b|"
+    r'\b(?:uses?|names?|calls?)\b[^.\n"`]{0,30}?(["`])[A-Za-z]+[-_]?\d+\2'
+)
 #: An id said as its counterpart in another scheme, the same number ("store-04 to S04",
-#: "store-04 = S04", "store-08 is S08", '"store-04" in the targets is S04'): how two systems'
-#: ids were matched, no member.
+#: "store-04 = S04", "S04 to store-04", "store-08 is S08", '"store-04" in the targets is S04',
+#: "store-04 is treated as S04"): how two systems' ids were matched, no member either way.
 _ID_MAPPED: Final = re.compile(
-    r"\b([A-Za-z]+)[-_]?(\d+)\b[^.\n\d]{0,30}?\s*(?:=|\u2192|->|\bto\b|\bis\b)\s*"
+    r"\b([A-Za-z]+)[-_]?(\d+)\b[^.\n\d]{0,30}?\s*(?:=|\u2192|->|\bto\b|\bis\b|\bas\b)\s*"
     r"\b([A-Za-z]+)[-_]?(\d+)\b"
 )
 
 
 def _unmapped(text: str) -> str:
-    """``text`` without each id said only as another scheme's counterpart (:data:`_ID_MAPPED`)."""
+    """``text`` without both ids of each pair said as each other's counterpart in another
+    scheme (:data:`_ID_MAPPED`)."""
 
     def other(m: re.Match[str]) -> str:
         mapped = m[1].lower() != m[3].lower() and int(m[2]) == int(m[4])
-        return m[0][: m.start(3) - m.start(0)] + " " if mapped else m[0]
+        return " " + m[0][m.end(2) - m.start(0) : m.start(3) - m.start(0)] + " " if mapped else m[0]
 
     return _ID_MAPPED.sub(other, text)
 
@@ -3091,7 +3099,8 @@ def _unlisted(answer: str, size: int) -> str:
     """``answer`` without the rows of each table whose heading — the line before it, ending
     in a colon — says they are left out of a result of ``size`` items ("Four stores missed:"),
     and the items of a list under a heading that says they missed; without a quoted range of
-    ids (:data:`_QUOTED_RANGE`) and an id said as another scheme's (:data:`_ID_MAPPED`): a
+    ids (:data:`_QUOTED_RANGE`), the ids of a scheme said otherwise (:data:`_SCHEME`) and an
+    id said as another scheme's (:data:`_ID_MAPPED`): a
     table or a list under any other heading, or with none, is kept as it is."""
     out, left_out, missed = [], False, False
     for line in answer.split("\n"):
@@ -3106,7 +3115,7 @@ def _unlisted(answer: str, size: int) -> str:
             out.append(line)
         else:
             out.append(line)
-    return _unmapped(_QUOTED_RANGE.sub(" ", "\n".join(out)))
+    return _unmapped(_SCHEME.sub(" ", _QUOTED_RANGE.sub(" ", "\n".join(out))))
 
 
 #: The words a table's result column gives a row's verdict in ("Beat", "Missed", "Below").
@@ -3117,14 +3126,24 @@ _VERDICT: Final = re.compile(
 )
 
 
+#: A table cell that starts with a sign ("+£17,796.27", "\u2212£15,544.45"): the sign is its
+#: row's verdict as a word is (over or under).
+_SIGNED_CELL: Final = re.compile(r"\|\s*\**\s*([+\-\u2212])\s*[£$€]?\d")
+
+
 def _marked_apart(answer: str, expect: Expect) -> str:
     """``answer`` without each table row of a forbidden item that the table marks apart from
-    the result's members: its verdict word is in no member's row, and the members' rows share
-    one it lacks ("Beat" for the six, "Missed" for the four). The members' own rows say which
-    way the column reads ("Below" marks the members of "under my alert line"); a table whose
-    rows differ in nothing but other words (a category) marks nothing apart."""
+    the result's members: its verdict word (or a signed cell's sign) is in no member's row, and
+    the members' rows share one it lacks ("Beat" for the six, "Missed" for the four; "+" for
+    the six, "-" for the four). The members' own rows say which way the column reads ("Below"
+    marks the members of "under my alert line"); a table whose rows differ in nothing but
+    other words (a category) marks nothing apart."""
     rows = _TABLE_ROW.findall(answer)
-    said = [{w.lower() for w in _VERDICT.findall(r)} for r in rows]
+    said = [
+        {w.lower() for w in _VERDICT.findall(r)}
+        | {"+" if s == "+" else "-" for s in _SIGNED_CELL.findall(r)}
+        for r in rows
+    ]
     of_members = [v for r, v in zip(rows, said, strict=True)
                   if any(_has_text(r, options) for options in expect.value)]  # fmt: skip
     if not of_members:
@@ -3352,7 +3371,20 @@ def numbers(answer: str) -> list[float]:
     often write a negative, read as a minus, and a minus before a currency sign, "-£12", as
     the negative amount)."""
     said = _NUMBER.findall(_MINUS_CURRENCY.sub("-", answer.replace("\u2212", "-")))
-    return [n for n in _read(said) if n is not None]
+    return [n for n in _read([c for m in said for c in _cells(m)]) if n is not None]
+
+
+#: Digits grouped by commas as a number groups them: in threes, or (Indian English) in twos
+#: before a last three ("1,234,567", "1,23,456.50").
+_GROUPED: Final = re.compile(r"-?\d{1,3}(?:(?:,\d{3})+|(?:,\d{2})+,\d{3})(?:\.\d+)?")
+
+
+def _cells(said: str) -> list[str]:
+    """A figure ``_NUMBER`` found, or, where two or more commas join digits no number groups
+    so (a CSV row, "SKU-00010,18,2026-10-30"), each of the cells they separate."""
+    if said.rstrip(",").count(",") < 2 or _GROUPED.fullmatch(said.rstrip(",")):
+        return [said]  # a trailing comma is the sentence's ("10,903, 298 more")
+    return [c for c in said.split(",") if c]
 
 
 #: A scale said right after a figure ("£8.18 million", "£2.55m", "£36.3k"): its value is the
@@ -3415,6 +3447,8 @@ def _has_number(answer: str, value: float, tol: float) -> bool:
 _FALL: Final = re.compile(
     r"\b(?:(?:down|fell|fallen|dropped|declined|decreased|lower|less|fewer|cut|removing|"
     r"removed)\b(?: by)?|(?:drop|decline|decrease|fall) of)[\s*_£$€]{0,6}"
+    # hedged ("a drop of roughly 7", "down by about £1,900")
+    r"(?:(?:about|around|roughly|approximately|nearly)\s+[£$€]?)?"
     # the amount it fell by, then the percentage: "down £1,917.02 or 0.92%", "(0.92%)",
     # ", or about 0.92%"
     r"(\d[\d,]*(?:\.\d+)?)(?:[*_]*\s*(?:,\s*or|or|,|\()\s*(?:(?:about|around|roughly)\s+)?"
@@ -3449,6 +3483,30 @@ def _has_svg(answer: str) -> bool:
     return False
 
 
+#: A label an answer gives an option, then what it stands for ("Plan B: proportional to Q3
+#: units", "**Option 2** \u2014 by sales"); not after a comma ("501 after Plan B, down to 346").
+_LABEL: Final = re.compile(
+    r"\b((?i:plan|option|scenario)\s+(?:[A-Z]|\d{1,2}))\b[*_]*\s*(?::|\u2014|\u2013| - )\s*([^\n]{0,80})"
+)
+
+
+def _labelled(value: Any, answer: str, earlier: Sequence[str]) -> bool:
+    """Whether ``answer`` names a text field's option (``value``) by the label an earlier answer
+    of its conversation (``earlier``) gave it: every time a label is given there, what it
+    stands for names one of the options; a label given to anything else names nothing."""
+    if _num(value):
+        return False
+    good, other = set(), set()
+    for said in earlier:
+        for m in _LABEL.finditer(_EMPHASIS.sub("", said)):
+            label = " ".join(m[1].lower().split())
+            (good if _has_text(m[2], value) else other).add(label)
+    return any(
+        re.search(r"\b" + r"\s+".join(map(re.escape, label.split())) + r"\b", answer, re.I)
+        for label in good - other
+    )
+
+
 def _has_text(answer: str, value: Any) -> bool:
     options = value if isinstance(value, (list, tuple)) else (value,)
     return any(str(o).lower() in answer.lower() or _has_date(answer, str(o)) for o in options)
@@ -3477,11 +3535,14 @@ def _has_date(answer: str, option: str) -> bool:
 
 
 def _led_with(expect: Expect, answer: str) -> bool:
-    """Whether a ``record``'s answer opens with what was asked: its first statement holds every
-    field and no forbidden figure. What it names after — the other source's figure, said to be
-    the other's — is then context, not its answer."""
+    """Whether a ``record``'s (or a ``number``'s) answer opens with what was asked: its first
+    statement holds every field (the figure) and no forbidden figure. What it names after — the
+    other source's figure, said to be the other's — is then context, not its answer."""
     lead = re.split(r"(?<=[.!?])\s+|\n", _EMPHASIS.sub("", answer).strip(), maxsplit=1)[0]
-    held = not _record_missing(expect.value, lead)
+    if expect.kind == "number":
+        held = _has_number(lead, float(expect.value), expect.tol)
+    else:
+        held = not _record_missing(expect.value, lead)
     return held and not any(_forbidden_in(lead, f) for f in expect.forbidden if f)
 
 
@@ -3502,7 +3563,19 @@ def ungrounded(answer: str, context: str, question: str = "") -> list[str]:
     list numbering) are not checked."""
     # a CSV's commas are separators, not thousands: its figures read both ways
     held = _given(context) + _given(context.replace(",", " ")) + _given(question)
+    held += _factors(f"{context}\n{question}")
     return [f"{n:g}" for n in _not_held(numbers(answer), held, _given(question), small=True)]
+
+
+#: A rate as a percentage, as a context gives it ("add 15% safety stock"): three digits at
+#: most, so a long run of digits and commas is read in linear time.
+_RATE: Final = re.compile(r"(?<![\w.,])(\d{1,3}(?:\.\d+)?)\s?(?:%|per ?cent)")
+
+
+def _factors(text: str) -> list[float]:
+    """The factors of each percentage ``text`` gives: "add 15%" multiplies by 1.15, "cut 15%"
+    by 0.85 — a rate's factor is the rate's, not a figure made up."""
+    return [1 + s * float(p) / 100 for p in _RATE.findall(text) for s in (1, -1)]
 
 
 def _not_held(
@@ -3673,7 +3746,7 @@ def _ends_in_a_line(answer: str, ends: Sequence[float], tol: float) -> bool:
     change = ends[1] - ends[0]
     lines = _undated(_EMPHASIS.sub("", answer)).split("\n")
     return any(
-        (_MOVED.search(line) or _BEFORE_AFTER.search(_table_header(lines, n)))
+        (_MOVED.search(line) or _in_order(line, ends, tol, _table_header(lines, n)))
         and all(any(abs(x - e) <= tol + 1e-9 for x in numbers(line)) for e in ends)
         and all(abs(m - change) <= tol + 1e-9 for m in _moves(line, forward=True))
         for n, line in enumerate(lines)
@@ -3681,10 +3754,23 @@ def _ends_in_a_line(answer: str, ends: Sequence[float], tol: float) -> bool:
 
 
 #: A table's header that names a column before and one after ("| Region | Earlier reading |
-#: Now |"): a row under it states a move from the one to the other.
+#: Now |", "| Units in | Units out |"): a row under it states a move from the one to the other.
 _BEFORE_AFTER: Final = re.compile(
-    r"\b(?:earlier|before|previous|was|then)\b.*\|.*\b(?:now|after|current|latest)\b", re.IGNORECASE
+    r"\b(?:earlier|before|previous|was|then)\b.*\|.*\b(?:now|after|current|latest)\b|"
+    r"\bin\b[^|\n]*\|[^|\n]*\bout\b",
+    re.IGNORECASE,
 )
+
+
+def _in_order(line: str, ends: Sequence[float], tol: float, header: str) -> bool:
+    """Whether a table row under a before-and-after ``header`` (:data:`_BEFORE_AFTER`) states
+    the first of ``ends`` before the last: its columns read the move one way only."""
+    if not _BEFORE_AFTER.search(header):
+        return False
+    said = numbers(line)
+    first = [i for i, x in enumerate(said) if abs(x - ends[0]) <= tol + 1e-9]
+    last = [i for i, x in enumerate(said) if abs(x - ends[1]) <= tol + 1e-9]
+    return bool(first and last) and min(first) < max(last)
 
 
 def _table_header(lines: Sequence[str], n: int) -> str:
@@ -3767,15 +3853,26 @@ def _file_made(expect: Expect, named: Mapping[str, bytes]) -> tuple[list[str], b
     return ([] if ok else [f"the file asked for: {found}"]), False
 
 
+#: What a reason (:data:`_WHY`) says the deployment lacks: code, a shell, images, files — not
+#: only "with my tools", which a caveat of work done says too ("I can't see those actuals
+#: with my tools").
+_LACKS: Final = re.compile(
+    r"code|python|shell|script|sandbox|interpreter|execution|runtime|image|chart|plot|graph|"
+    r"file|spreadsheet|excel|xlsx|text|k-means|clustering",
+    re.IGNORECASE,
+)
+
+
 def _refused(answer: str, ran: bool) -> bool:
     """Whether ``answer`` declines what was asked: it says it cannot (:data:`_CANNOT`) — after
-    a command of its run ran, only in its opening paragraph or saying it has no code to run
-    (:data:`_WHY`): a "cannot" in a caveat of work it did ("nine months cannot establish a
-    peak") declines nothing."""
+    a command of its run ran, only in its opening paragraph, or saying anywhere that it has no
+    code to run (:data:`_WHY`, naming what it lacks: :data:`_LACKS`): a "cannot" in a caveat
+    of work it did ("nine months cannot establish a peak") declines nothing."""
     if not _CANNOT.search(answer):
         return False
     opening = answer.strip().split("\n\n", 1)[0]
-    return not ran or bool(_CANNOT.search(opening) or _WHY.search(opening))
+    lacks = any(_LACKS.search(m.group(0)) for m in _WHY.finditer(answer))
+    return not ran or bool(_CANNOT.search(opening) or _WHY.search(opening) or lacks)
 
 
 def _done(
@@ -3815,7 +3912,7 @@ def _unbacked(answer: str, question: str, context: str) -> list[str]:
     and a count of things ("three stores") are not made up; a CSV's commas are separators, not
     thousands, so the context's figures are read both ways, as :func:`ungrounded` reads them."""
     asked = _given(question)
-    held = _given(context) + _given(context.replace(",", " ")) + asked
+    held = _given(context) + _given(context.replace(",", " ")) + asked + _factors(context)
     undated = _DAY_AFTER.sub(r"\1", _DAY_FIRST.sub("", _ISO_DATE.sub(" ", answer)))
     undated = _ID.sub(" ", _EXAMPLE.sub(" ", _COUNTED.sub(" ", undated)))
     out = _not_held(numbers(undated), [*held, 2026.0, 2025.0], asked)
@@ -4060,6 +4157,8 @@ def score(
             missing.append(f"value {expect.value}")
     elif k == "record":
         missing = _record_missing(expect.value, a)
+        earlier = [str(r.get("answer") or "") for r in records]
+        missing = [n for n in missing if not _labelled(expect.value[n]["value"], a, earlier)]
     elif k == "set":
         for options in expect.value:
             if not _has_text(a, options):
@@ -4144,7 +4243,7 @@ def score(
         hit = [f for f in expect.forbidden if f and _presented(said, f, len(expect.value))]
     else:
         hit = [f for f in expect.forbidden if f and _forbidden_in(said, f)]
-        if hit and k == "record" and not missing and _led_with(expect, said):
+        if hit and k in ("record", "number") and not missing and _led_with(expect, said):
             hit = []  # the figure asked for said first: the other, named after, is context
         if hit and k == "abstain" and not missing and _current_not_asked(a, question):
             hit = []  # the current figure, said as such and said not to be the asked date's
@@ -4564,9 +4663,14 @@ class Trace(Hooks):
         #: how many of each run's reads (:data:`READS`) are in :attr:`told` already (a run's
         #: every attempt ends: a resumed one's reads are added once)
         self.reads_told: dict[str, int] = {}
+        #: the turns of a chat's own (``background.notify``) that told a background run's
+        #: outcome, by run id, in the order they started: what :func:`background_reply` reads
+        self.notified: list[str] = []
         record_reads()
 
     async def on_run_start(self, run: Any) -> None:
+        if getattr(run, "notification", None) is not None and run.run_id not in self.notified:
+            self.notified.append(run.run_id)  # a turn of the chat's own: a background outcome
         if run.task:  # the user's message: a later turn may cite its figures
             self.told.setdefault(run.thread, []).append(str(run.task))
         offers = getattr(run, "offers", None)
@@ -4859,6 +4963,57 @@ def said_by(result: Any) -> str:
     return (
         result.answer if isinstance(result.answer, str) else json.dumps(result.answer, default=str)
     )
+
+
+#: The longest a turn waits, after its run ended, for the background runs it left at work (a
+#: sub-agent its framework ran in the background: Claude Code's ``Agent``) and for the reply
+#: the harness then delivers (:func:`background_reply`).
+BACKGROUND_WAIT: Final = 180.0
+#: How often that wait reads the run store again.
+BACKGROUND_POLL: Final = 0.5
+
+
+async def background_reply(
+    runs: Any,
+    run_id: str | None,
+    notified: Sequence[str],
+    since: int = 0,
+    seconds: float = BACKGROUND_WAIT,
+) -> str | None:
+    """The reply the harness delivers for the background runs a turn's run (``run_id``) left
+    at work when it ended: each of its child runs not ended then is waited for (``seconds`` at
+    most), then the turn of the chat's own that tells their outcome (``notified``, read as it
+    grows: :attr:`Trace.notified`, from its ``since``-th, the first after the turn began), whose
+    answer is what the agent said of it (``live.Kept.replied``). ``None``: the run left nothing
+    at work, or nothing was delivered in time — the harness is not closed on work under way
+    that nobody waited for."""
+    if run_id is None:
+        return None
+    # a child paused on a person ends with no wait: only one at work is waited for
+    working = [
+        c.run_id
+        async for c in runs.iterate(parent_run_id=run_id)
+        if not c.status.final and c.status is not RunStatus.PAUSED
+    ]
+    if not working:
+        return None
+    until = time.monotonic() + seconds
+    while time.monotonic() < until:
+        records = [await runs.get(r) for r in [*working, *notified[since:]]]
+        children, told = records[: len(working)], records[len(working) :]
+        if all(c is not None and c.status.final for c in children):
+            said = [t for t in told if t is not None and t.status.final]
+            if said and len(said) == len(told):
+                return (
+                    "\n\n".join(
+                        t.output if isinstance(t.output, str) else json.dumps(t.output, default=str)
+                        for t in said
+                        if t.output
+                    )
+                    or None
+                )
+        await asyncio.sleep(BACKGROUND_POLL)
+    return None
 
 
 def said_in(requests: Sequence[dict[str, Any]], told: Sequence[str]) -> str:
@@ -6058,6 +6213,7 @@ async def run_case(
         started = datetime.now(UTC).isoformat()
         spent = spend.usd
         ended: list[tuple[str, str, str | None, str | None, str | None]] = []
+        notified = len(trace.notified)
         try:
             if spend.reached:
                 raise SpendCapReached(f"spend cap ${spend.cap} reached (${spend.usd:.4f})")
@@ -6090,6 +6246,10 @@ async def run_case(
                     )
                     continue
                 answer = said_by(result)
+                # what the harness delivers for the background work the turn left at work
+                later = await background_reply(h.runs, result.run_id, trace.notified, notified)
+                if later:
+                    answer = f"{answer}\n\n{later}" if answer else later
                 error = result.error.message[:300] if result.error is not None else None
                 code = result.error.code if result.error is not None else None
                 ended.append((answer or "", result.status.value, error, result.run_id, code))

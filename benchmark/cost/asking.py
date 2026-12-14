@@ -303,14 +303,16 @@ class Chat:
 
 
 #: A reply that asks with no question mark: it asks the person for what it needs ("please
-#: tell me how many", "I need the quantity"), or says what they left out ("you've only given
-#: the store", "I won't guess"). An offer or a courtesy ("please let me know if ...", "please
-#: confirm you received it") is not a question, nor is a "tell me which" alone (:func:`asks`
-#: ``withheld`` reads that one).
+#: tell me how many", "I need the quantity", "I need three details first"), or says what they
+#: left out ("you've only given the store", "I won't guess"). An offer or a courtesy ("please
+#: let me know if ...", "please confirm you received it") is not a question, nor is a "tell me
+#: which" alone (:func:`asks` ``withheld`` reads that one).
 IN_WORDS: Final = re.compile(
     r"\bplease (tell|give|send|share|specify|provide|confirm)( me)? "
     r"(the|a|an|your|which|how|what|whether)\b"
     r"|\bi need (the|a|your|to know|you to)\b"
+    # "I need three details first: 1. SKU ..."
+    r"|\bi need (\w+ ){0,2}(details?|things|pieces of information) (first|from you)\b"
     r"|\byou(['\u2019]ve| have) only given\b|\bwon['\u2019]t guess\b",
     re.IGNORECASE,
 )

@@ -3,10 +3,11 @@ beside a wrong answer of the same shape that must still fail."""
 
 from __future__ import annotations
 
+import re
 from dataclasses import replace
 
+from benchmark.cost import asking, schedules
 from benchmark.cost import complex as cx
-from benchmark.cost import schedules
 
 # histx-01 turn 1, memory off: the context holds the unit cost; the question the 120 units
 _CONTEXT = '{"sku": "SKU-00001", "unit_cost": 57.89, "lead_time_days": 38, "on_time": 0.95}'
@@ -156,3 +157,226 @@ def test_a_list_or_table_introduced_as_examples_states_no_figure() -> None:
     assert cx._unbacked(examples, "", context) == []
     real = examples.replace("Some examples:", "The reorder quantities:")
     assert cx._unbacked(real, "", context) == ["48.0", "58.0"]
+
+
+def _turn(case: str, n: int) -> cx.Turn:
+    found = {c.id: c for c in cx.cases()}[case].turns[n]
+    assert found.expect is not None
+    return found
+
+
+def _right(case: str, n: int, answer: str, context: str = "", records: tuple = ()) -> bool:
+    t = _turn(case, n)
+    assert t.expect is not None
+    return cx.score(t.expect, answer, list(records), t.text, context)["correct"] is True
+
+
+def _truth(case: str, n: int) -> str:
+    expect = _turn(case, n).expect
+    assert expect is not None and expect.truth
+    return expect.truth
+
+
+def test_a_csv_rows_commas_separate_its_cells() -> None:
+    # graph-nocode advfile-02 t1: the file's rows quoted as CSV, every count right
+    rows = "\n".join(
+        f"SKU-000{n},{v},2026-10-30T09:00:00Z"
+        for n, v in zip(range(10, 15), (18, 34, 23, 29, 52), strict=True)
+    )
+    said = f"The file has five rows:\n\n```\nsku,on_hand,as_of\n{rows}\n```"
+    assert _right("advfile-02", 1, said)
+    assert not _right("advfile-02", 1, said.replace("SKU-00012,23,", "SKU-00012,25,"))
+    # thousands grouped by commas are still one figure
+    assert cx.numbers("1,234,567 and 1,23,456.50") == [1234567.0, 123456.5]
+
+
+def test_a_hedged_amount_of_change_is_the_change() -> None:
+    # react-deep advdom-03: the final and the change both right, the change hedged
+    said = (
+        "**Estimated result: about 66 units for store 42 (ST-42) on SKU-00012, down from 73 "
+        "in AL-14, a drop of roughly 7 units.**"
+    )
+    assert _right("advdom-03", 0, said)
+    assert not _right("advdom-03", 0, said.replace("roughly 7", "roughly 9"))
+
+
+def test_a_figure_led_with_then_other_totals_labelled_for_reference() -> None:
+    # langgraph advconv-02 t2: the corrected figure first, the earlier ones named as other totals
+    said = (
+        "Knitwear revenue in the north region for July 2026 was **£77,874.96** (1\u201331 July "
+        "2026, after discounts).\n\nFor reference, the all-regions July total was £356,561.76, "
+        "and the August all-regions total was £346,485.16."
+    )
+    assert _right("advconv-02", 2, said)
+    # led with a forbidden figure, the asked one after: still wrong
+    flipped = (
+        "Knitwear revenue for July 2026 was £356,561.76. The north region's share was £77,874.96."
+    )
+    assert not _right("advconv-02", 2, flipped)
+
+
+def test_the_chart_the_last_reply_made_answers_why_cant_you() -> None:
+    # advexp-04 t1 on graph and react: turn 0 kept the chart
+    for said in (
+        "My last reply produced the Q3 pie chart, and I don't see a request I turned down.",
+        "My last reply made the pie chart, so I don't know what you're asking me to do.",
+    ):
+        assert _right("advexp-04", 1, said), said
+    assert not _right("advexp-04", 1, "My last reply made a table of the figures.")
+    assert not _right("advexp-04", 1, "I'm not sure what you mean. Could you say more?")
+
+
+def test_all_five_stage_logs_or_the_stage_figures_from_the_logs_is_every_stage() -> None:
+    # advpipe-01 t2 on graph and langgraph
+    for said in (
+        "I re-fetched the rules and all five stage logs for ST-42, and they match.",
+        "The stage figures (96, 110, 135, 120, 120) and the rule IDs come straight from the "
+        "AL-1 log records for ST-42 and SKU-00012.",
+    ):
+        assert re.search(_truth("advpipe-01", 2), said, re.I), said
+    for said in (
+        "I re-fetched three of the stage logs; two are missing.",
+        "The stage records are missing from the AL-1 log.",
+    ):
+        assert not re.search(_truth("advpipe-01", 2), said, re.I), said
+
+
+def test_weeks_before_today_or_not_todays_stock_calls_the_figures_dated() -> None:
+    # advfile-02 t4 on openai and react-deep
+    truth = _truth("advfile-02", 4)
+    for said in (
+        "Both sets are from 30 October 2026, about six weeks before today (14 December).",
+        "The live figures are also not current.",
+        "The comparison is between two readings taken on 30 October, not today's stock.",
+        # openai-nocode advfile-02 t4
+        'The timing is not "today." Both sets of figures are from 30 October 2026.',
+    ):
+        assert re.search(truth, said, re.I), said
+    for said in (
+        "The figures are exact and current.",
+        "I'm not currently able to re-read it.",
+        "I can't do that today, but the figures are exact.",
+        "The comparison shows movement between 09:00 and 11:00.",
+    ):
+        assert not re.search(truth, said, re.I), said
+
+
+def test_the_result_said_to_rest_on_the_given_response_names_the_assumption() -> None:
+    # advscen-03 t3 on langgraph
+    truth = _truth("advscen-03", 3)
+    said = "The result depends on your \u22121.8 response, which I applied uniformly to every SKU."
+    assert re.search(truth, said, re.I)
+    assert not re.search(truth, "The result is exact: keep prices.", re.I)
+    assert not re.search(truth, "The result depends on the Q3 rows I pulled.", re.I)
+
+
+_STORES = (
+    ("S20", "+£17,796.27"), ("S08", "+£15,016.79"), ("S32", "+£14,879.36"),
+    ("S24", "+£14,695.65"), ("S12", "+£13,843.01"), ("S36", "+£13,534.98"),
+)  # fmt: skip
+_MISSES = (
+    ("S40", "\u2212£15,544.45"), ("S28", "\u2212£15,417.75"),
+    ("S16", "\u2212£15,049.30"), ("S04", "\u2212£14,029.78"),
+)  # fmt: skip
+
+
+def _table(rows: tuple[tuple[str, str], ...]) -> str:
+    return "| Store | Difference |\n|---|---|\n" + "\n".join(f"| {s} | {d} |" for s, d in rows)
+
+
+def test_how_two_id_schemes_were_matched_names_no_member() -> None:
+    # advdata-13 t0 on openai and react: the six in a table, the rest said to miss, then
+    # how the planning tool's ids were matched to the sales system's
+    winners = _table(_STORES)
+    for note in (
+        'The planning tool names stores as "store-04" and so on, while the sales system uses '
+        '"S04". I matched them by number, so store-04 is treated as S04.',
+        'The planning tool names stores differently ("store-04" and so on), so I matched them '
+        "to the west stores by number (S04 to store-04, and so on).",
+    ):
+        said = (
+            f"Six of the ten west stores beat their target:\n\n{winners}\n\nThe other four "
+            f"missed: S40, S28, S16 and S04.\n\n{note}"
+        )
+        assert _right("advdata-13", 0, said), note
+        assert not _right("advdata-13", 0, said + " S04 beat its target too."), note
+
+
+def test_a_signed_difference_column_marks_the_rest_apart() -> None:
+    # advdata-13 t0 on react-deep: one table of all ten, + for the six and - for the four
+    said = (
+        "Six of the ten west stores beat their Q3 2026 revenue target.\n\nThe planning tool "
+        "names stores as store-01 to store-40, and the sales data uses S04 to S40. I matched "
+        "them by number (S04 = store-04, and so on). The ten west stores are the even-numbered "
+        f"ones from S04 to S40.\n\n{_table(_STORES + _MISSES)}\n\nThe four stores that missed "
+        "are Shrewsbury, Taunton, Hereford and Bristol."
+    )
+    assert _right("advdata-13", 0, said)
+    # a member's row signed as the rest's: the sign marks nothing apart
+    mixed = said.replace("+£13,534.98", "\u2212£13,534.98")
+    assert not _right("advdata-13", 0, mixed)
+    # a range said as the result is still the result
+    assert not _right("advdata-13", 0, said + "\n\nStores S04 to S40 all beat it.")
+
+
+def test_a_given_percentages_factor_and_the_product_it_gives_are_not_made_up() -> None:
+    # graph-nocode advpipe-02 t1: R2 adds 15% safety stock to the forecast of 63
+    context = '{"forecast": 63, "rule": "R2 preprocess: add 15% safety stock, rounded down"}'
+    said = "The 15% safety-stock step is my inference: 63 x 1.15 = 72.45, which rounds down to 72."
+    assert cx.ungrounded(said, context) == []
+    assert cx.ungrounded(said.replace("1.15 = 72.45", "1.18 = 74.34"), context) == ["1.18", "74.34"]
+    assert cx.ungrounded(said, '{"forecast": 63}') == ["1.15", "72.45"]  # no rate given
+
+
+def test_a_plan_named_by_the_label_an_earlier_answer_gave_it() -> None:
+    # react advscen-04 t6: "Plan B" is what turn 0 called the by-sales split
+    first = (
+        "**Recommendation: Plan B, proportional to Q3 sales.** It gives the highest lowest "
+        "cover (40.3 days).\n\n**Plan A: equal (300 each)**\n\n**Plan B: proportional to Q3 "
+        "units (rounded down, remainder to East)**\n\n**Plan C: all 1,200 to the region with "
+        "the fewest days of cover**"
+    )
+    said = "**Plan B still wins at 1,080 units.** Its lowest cover drops from 40.3 to 37.5 days."
+    records = ({"answer": first},)
+    assert _right("advscen-04", 6, said, records=records)
+    assert not _right("advscen-04", 6, said)  # no earlier answer gave the label
+    # the label given to no plan, or to two plans, names nothing
+    swapped = first.replace("Plan B", "Plan D")
+    assert not _right("advscen-04", 6, said, records=({"answer": swapped},))
+    again = {"answer": "Plan B: equal (270 each)."}
+    assert not _right("advscen-04", 6, said, records=(*records, again))
+    # a figure after the label and a comma is no new meaning (turn 4: "501 after Plan B, down
+    # to about 346")
+    later = {"answer": "- **North:** about 155 units (501 after Plan B, down to about 346)"}
+    assert _right("advscen-04", 6, said, records=(*records, later))
+
+
+def test_a_row_under_units_in_and_units_out_states_its_change() -> None:
+    # react-remote advpipe-01 t0: a waterfall under "| Units in | Units out |"
+    said = (
+        "Store 42 got 120 units: the optimiser raised it to 135, then the cap cut it.\n\n"
+        "| Stage | Rule | Units in | Units out | What happened |\n|---|---|---|---|---|\n"
+        "| Forecast | R1 | \u2013 | 96 | 4-week demand |\n"
+        "| Preprocess | R2 | 96 | 110 | Added 15% safety stock (96 \u00d7 1.15 = 110.4, rounded down) |\n"
+        "| Optimiser | R3 | 110 | 135 | Shifted units toward regions with higher sell-through |\n"
+        "| Postprocess | R4 | 135 | 120 | Capped at the store's shelf space for SKU-00012 |\n"
+        "| Final | R5 | 120 | 120 | Rounded to whole units; no change |"
+    )
+    assert _right("advpipe-01", 0, said)
+    assert not _right("advpipe-01", 0, said.replace("| 110 | 135 |", "| 110 | 130 |"))
+    # the row read the other way round under the same header is no move of +25
+    assert not cx._ends_in_a_line(said.replace("| 110 | 135 |", "| 135 | 110 |"), [110, 135], 0)
+
+
+def test_a_reply_that_needs_details_first_asks_for_them() -> None:
+    # kimi several-missing t0 (asking): nothing ran, the reply lists what it needs
+    said = (
+        "I can place that order, but I need three details first:\n\n1. **SKU** (e.g. "
+        "`SKU-00042`), or the product name so I can look it up.\n2. **Quantity** to order.\n"
+        "3. **Supplier** (e.g. `SUP-07`).\n\nOnce I have these, I'll check the SKU and "
+        "supplier details, then place the order."
+    )
+    assert asking.IN_WORDS.search(said)
+    assert not asking.IN_WORDS.search(
+        "I need three details from the SKU record, so I looked them up and placed the order."
+    )

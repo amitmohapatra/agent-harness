@@ -5035,3 +5035,59 @@ def test_every_shell_the_harness_lists_counts_as_code_run() -> None:
     harness's own lists, so a shell it lists counts with no second edit here."""
     assert {*SHELLS, *CAPABILITY_SHELLS} <= cx.RAN_CODE
     assert "exec_command" in cx.RAN_CODE
+
+
+class _Record:
+    def __init__(self, run_id: str, status: Any, output: Any = None) -> None:
+        self.run_id, self.status, self.output = run_id, status, output
+
+
+class _Runs:
+    """A run store stand-in: a turn's child runs and the records ``get`` reads, changed by the
+    test as the harness would change them."""
+
+    def __init__(self, children: dict[str, list[_Record]]) -> None:
+        self.children = children
+        self.records = {c.run_id: c for cs in children.values() for c in cs}
+
+    async def iterate(self, *, parent_run_id: str) -> Any:
+        for child in self.children.get(parent_run_id, []):
+            yield child
+
+    async def get(self, run_id: str) -> Any:
+        return self.records.get(run_id)
+
+
+async def test_a_turn_waits_for_its_background_run_and_scores_the_delivered_reply(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """native-subagent on Claude Code: the CLI ran the sub-agent in the background, so the
+    turn ended "it's running in the background" and the harness was closed on it. The turn
+    now waits (bounded) for the child run left at work, then for the turn of the chat's own
+    that tells its outcome, and its answer is the turn's too."""
+    from trellis.contracts import RunStatus
+
+    monkeypatch.setattr(cx, "BACKGROUND_POLL", 0.01)
+    child = _Record("run_child", RunStatus.RUNNING)
+    runs = _Runs({"run_turn": [child]})
+    notified: list[str] = []
+
+    async def harness_delivers() -> None:
+        await asyncio.sleep(0.05)
+        child.status = RunStatus.SUCCESS
+        runs.records["run_told"] = _Record("run_told", RunStatus.RUNNING)
+        notified.append("run_told")
+        await asyncio.sleep(0.05)
+        runs.records["run_told"].status = RunStatus.SUCCESS
+        runs.records["run_told"].output = "SKU-00012 has 156 units on hand."
+
+    task = asyncio.create_task(harness_delivers())
+    said = await cx.background_reply(runs, "run_turn", notified, 0, seconds=5)
+    await task
+    assert said == "SKU-00012 has 156 units on hand."
+    # nothing left at work (a child that ended, or one paused on a person): no wait
+    done = _Runs({"run_turn": [_Record("a", RunStatus.SUCCESS), _Record("b", RunStatus.PAUSED)]})
+    assert await cx.background_reply(done, "run_turn", [], 0, seconds=5) is None
+    # still at work when the wait runs out: nothing is made up
+    stuck = _Runs({"run_turn": [_Record("c", RunStatus.RUNNING)]})
+    assert await cx.background_reply(stuck, "run_turn", [], 0, seconds=0.1) is None
