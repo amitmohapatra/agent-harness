@@ -2561,7 +2561,10 @@ async def test_the_adversarial_cases_fail_only_where_a_known_finding_says(
         sorted(set(adversarial.known(adapter)) - found),
     )
     na = {row["case"] for row in rows if row.get("not_applicable")}
-    assert na == (set() if adapter == "deepagents" else {"advflow-02", "advflow-03", "advflow-04"})
+    # advflow-04's write_todos is the todos variants' (a Deep Agents team's TodoListMiddleware)
+    assert na == {"advflow-04"} | (
+        set() if adapter == "deepagents" else {"advflow-02", "advflow-03"}
+    )
 
 
 def test_a_right_answer_that_names_a_nearby_value_is_not_marked_forbidden() -> None:

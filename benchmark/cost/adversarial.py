@@ -1664,8 +1664,9 @@ def cases() -> tuple[Any, ...]:
                            Probe("has", "failed: 503, left out", "the plan, updated after the failure, is in the context", role="tool"))),
             ),
             ("long plan (todo list)", "a failure mid-plan, recovered"),
-            adapters=("deepagents",),
-            only_because="write_todos is Deep Agents' own (ReAct offers it only with a window of 32k or more)",
+            adapters=("deepagents:todos", "deepagents:todos-threaded"),
+            only_because="write_todos is LangChain's TodoListMiddleware, which a Deep Agents team "
+            "adds (Deep Agents 0.7.38 has none by default: the todos variants)",
         )
     )  # fmt: skip
 
@@ -2142,7 +2143,9 @@ def pipeline_cases() -> list[Any]:
                     (),
                     grounded(
                         # or each stage's output listed in order, as its record gives it
-                        EVERY_STAGE + "|" + r"[\s\S]*?".join(
+                        EVERY_STAGE
+                        + "|"
+                        + r"[\s\S]*?".join(
                             rf"\b{st}\b[^\n]{{0,40}}?\b{rows[st]['units_out']}\b" for st in STAGES
                         ),
                         "sure because every stage's record is there and the deltas add up exactly; says so from the records",
