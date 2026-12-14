@@ -8,7 +8,104 @@
 > Docker providers from scratch, or ask the owner first. The Docker sandbox, the per-run disk
 > budget and `/outputs` in every provider are unchanged.
 
+> **Status on 2026-12-14** is in section 0: which sandbox each framework uses today, what a live
+> comparison of nine adapters showed, which tasks of section 7 exist, and what remains. Read it
+> before section 7.
+
 **One shared container by default, packages from a requirements file or wheel folder, cleanup, and files kept for later turns.**
+
+## 0. Status on 2026-12-14
+
+Each line says how it is known: **code** (read in the source), **live** (seen in a run on a real
+small model, 2026-12-13 and 14), or **not tested**.
+
+### The rule
+
+Where a framework has its own sandbox, shell or file tools, the harness uses those and adds
+none of its own beside them. `sandbox()` is for a framework that has none. The harness always
+owns the boundary: which files reach the user (`outputs/`), kept results, runs, governance.
+([sandbox.md](../../sandbox.md#native-sandboxes-theirs-or-ours) has the full table.)
+
+### Which sandbox each framework uses
+
+| Agent | Where its commands run | Whose shell | Known how |
+|---|---|---|---|
+| `ReAct` with no backend | the harness's sandbox (the run's own folder by default) | Deep Agents' `execute`, on the backend the harness gives it | live |
+| `ReAct(backend=sandbox())` | that sandbox | Deep Agents' `execute` | live |
+| A `create_deep_agent` graph of your own | the backend you gave; with one that runs no command, the harness turns `execute` on in its sandbox | Deep Agents' `execute` | live |
+| A LangGraph graph, a plain function | the harness's sandbox | the harness's `sandbox_exec` (they have no shell) | live |
+| OpenAI Agents SDK agent | the harness's sandbox | the SDK's own shell tool where the agent has one, else `sandbox_exec` | live |
+| OpenAI `SandboxAgent` | the SDK's own sandbox (`RunConfig(sandbox=...)`: Docker or local) | the SDK's `exec_command` | live, Docker client |
+| Claude Code | the machine the CLI runs on, in its conversation's folder | its own `Bash` and file tools | live |
+| Claude Code with `SandboxSettings` | the same machine, `Bash` confined by the CLI | its own | code; **not tested** live |
+| Kimi Code | the machine the CLI runs on | its own | live |
+| Kimi Code, `kimi(sandbox=sandbox())` | shell and file writes in that sandbox; its reads look on the host | its own, routed over ACP | code; **not tested** live |
+
+What was seen live on every one of the nine arms tested: a CSV, a workbook, a PDF and a chart
+written to `outputs/` by a command were given to the user and fetched over AG-UI with the
+same bytes; the next turn was told where they are kept. The files were made by a script the
+test supplies: a PDF the model writes by itself is **not tested** (the default image has no
+PDF library).
+
+### What a sandbox does and does not give, today
+
+- **The run's own folder (`LocalFolders`, the default with no Docker daemon) isolates nothing.**
+  Live: a command's `find /` listed other runs' files under the machine's `/tmp`. It gives a
+  working folder and `outputs/`, no wall.
+- **A Docker container per run, and the shared container per tenant, isolate.** Code and the
+  tests of section 4; **not tested** in the live comparison.
+- **Claude Code and Kimi Code inherit the machine.** Whatever is installed there, they can run;
+  `TRELLIS_HOST_EXECUTION=deny` refuses them at `h.wrap` unless their commands are confined.
+  A Claude Code that must run in Docker or on another machine needs the CLI itself to run
+  there: a design was written during the comparison (the CLI started inside the sandbox, its
+  stream carried out); it is not in this repository and nothing of it is built.
+- **Tenant and user isolation of the container sandboxes (walls W1 to W12) is deferred** by the
+  owner (2026-12-13): section 7 part A is not started.
+
+### What the comparison changed in the sandbox code
+
+All on `main` or in the pull request that carries this note:
+
+- One rule says which files the user is given, said once after the instructions, in no tool
+  description; a file that will not be given (a sub-folder of `outputs/`, over 50 MiB) is said
+  to the model (not to Kimi Code: it gives the harness no hook after a call).
+- On a Deep Agents graph working in the harness's folder, `/outputs/` and the folder's own path
+  are routes to that folder (`CodeBackend.routed`), so a file `write_file` makes is there for
+  the next command; Deep Agents still keeps its own large results in the graph's state.
+- A kept result and this chat's kept files are files in Claude Code's and Kimi Code's folder,
+  and they are told to open them with their own tools; `read_file` on those two is described
+  only for what their tools cannot open (an earlier run, other chats' files, a workbook as
+  rows, a file that could not be placed).
+- The harness keeps a tool result over 50,000 characters on Claude Code, the size at which the
+  CLI (2.1.325) would save it to a file of its own that no harness reader opens.
+
+### Section 7, task by task
+
+Checked by searching the source for each task's names on 2026-12-14.
+
+| Part | State |
+|---|---|
+| A (shared container, per-tenant share, caps) | not started: no `TRELLIS_SANDBOX_CONTAINERS`, no `UID_RANGE` |
+| B (idle pools, sweeps, orphaned workspaces) | not started: no `sweep_pools` |
+| P (image from a requirements file, wheels, installs in a run, private registry) | not started: no `TRELLIS_SANDBOX_IMAGE`, no `TRELLIS_SANDBOX_REQUIREMENTS` |
+| F1 (earlier kept files in a later turn's sandbox) | built: `SandboxSource.with_files`, and the copies in a CLI's folder |
+| F2 (kept files expire) | not started: no `TRELLIS_FILES_KEEP_DAYS` |
+| Q (real-Docker tests in CI, a disk budget for a container per run) | not started |
+
+### What remains, in the order it matters
+
+1. **Isolation between tenants and users** (part A, then B): the owner's later decision. Until
+   then a deployment that needs a wall uses a container per run (`sandbox(DockerSandbox())`).
+2. **Libraries** (part P): today the only way is an image with them built in
+   (`sandbox(image=...)`); the model is told the image's packages.
+3. **Claude Code in a sandbox of the harness's**: write that design down here and build it, or decide that Claude
+   Code's own `SandboxSettings` is the answer and add a comparison arm for it.
+4. **A real remote sandbox** (E2B, Daytona, Modal, a provider of yours): the comparison's
+   "remote" arms use a local-folder stand-in.
+5. **Smaller gaps found live:** a failed run's `outputs/` are dropped and the user is not told;
+   Kimi Code is not told when a file it wrote will not be given; `telemetry.SHELLS` does not
+   list the `SandboxAgent`'s `exec_command`; a working folder lasts one turn on the framework
+   arms and a conversation on the CLIs.
 
 You are building new sandbox behaviour in the harness (Python package `trellis.harness`). This document is everything you need. Read sections 1 to 6 fully before you write code. Then build the tasks in section 7 one at a time, in the order given.
 
