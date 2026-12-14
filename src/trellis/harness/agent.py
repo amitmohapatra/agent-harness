@@ -1222,8 +1222,7 @@ class Agent:
             await background.abandoned(self, record.awaiting, reason_of(resolution))
             await sandbox.ended(self, journal.sandbox, record.run_id)
             self._unwatched(record.run_id)
-            if resolution.decision is InterruptDecision.CANCEL:  # the call asked about: not run
-                chats.cancelled(self, record)
+            chats.cancelled(self, record)  # the call it was asked about, said never run
         if resumed.status is not RunStatus.RUNNING:
             # cancelled, or back on the queue for a worker (a run that came from the queue)
             return Result(run_id=record.run_id, status=resumed.status)
