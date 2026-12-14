@@ -411,8 +411,10 @@ def test_a_call_whose_run_a_person_cancelled_when_asked_is_said_never_run() -> N
     chats.cancelled(agent, record)
     kept = agent.results.steps["r"]
     assert list(kept) == ["stock() ok", said] and kept.decided and kept.marked == (said,)
-    for other in (SimpleNamespace(run_id="r2", awaiting=record.awaiting),
-                  SimpleNamespace(run_id="r", awaiting=None)):
+    for other in (
+        SimpleNamespace(run_id="r2", awaiting=record.awaiting),
+        SimpleNamespace(run_id="r", awaiting=None),
+    ):
         chats.cancelled(agent, other)
     assert agent.results.steps == {"r": kept}
 
