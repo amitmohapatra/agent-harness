@@ -230,7 +230,9 @@ memory search and recall see the real data. Masking of your own is a hook:
 conversation, always, or by the schedule that fired the run: `remembered: true` —; or a call
 let run unasked, its decision entry: a read, `side_effects: "read"`, a call of a graph's own
 state its hooks let through, `state: true`, one approved in its framework's own gate,
-`framework: true`, one an unattended run skipped, `REJECT` with `unattended: true` — so every
+`framework: true`, one an unattended run skipped, `REJECT` with `unattended: true` —; or a
+call a `before_tool` hook denied, `REJECT` with `hook: true` and the hook's `reason`, said
+once, when the hooks decide it — so every
 tool call has an entry, a `decision` or a `tool_notice`; `custom`,
 what a LangGraph graph's node wrote to its `custom` stream mode, in `value`),
 `INTERRUPT`, `RUN_ERROR`, `RUN_FINISHED`. Every `RUN_FINISHED` (whatever its outcome) says

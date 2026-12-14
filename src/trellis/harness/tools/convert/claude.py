@@ -26,7 +26,8 @@ harness's server's config says nothing of it: Claude Code's search takes the har
 as it takes a team's servers', and what memory adds (its context, the hints naming the tools
 that fit, its ``tool_search``) is on top of it: nothing of Claude Code's is taken away. The
 tools the app declared (its own controls: a way to ask, as Claude Code's own question tool is,
-which it never defers) are listed loaded (:func:`loading`), described to the model up front.
+which it never defers) and those the agent's builder declared are listed loaded
+(:func:`loading`), described to the model up front; the harness's own stay deferred.
 
 A CLI process that serves several turns of a conversation (``bridges.claude_live``) lists the
 server once, for all of them, while each turn has its own tools (bound to its run): that

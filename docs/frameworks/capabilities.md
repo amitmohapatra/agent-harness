@@ -26,7 +26,11 @@ wrapped against a scripted model, its requests compared), **C** read in the inst
 before code relies on it.
 
 **Versions read:** langchain 1.5.0, langgraph 1.2.22, deepagents 0.7.38, openai-agents 0.24.0,
-claude-agent-sdk 0.2.182 with its bundled Claude Code CLI 2.1.325, Kimi Code 2.6.2.
+claude-agent-sdk 0.2.182 with its bundled Claude Code CLI 2.1.325, Kimi Code 2.6.2. The
+harness now runs Kimi Code 2.8.1 (`compat.BINARIES`, `>=2.8.1,<2.9`): the Kimi cells graded C
+were read in 2.6.2 and are not read again in 2.8.1; a T cell rests on the tests, which run
+2.8.1. What is known to differ in 2.8.1 is said where it is described (the project reminder,
+below; the rest in the CHANGELOG's "Kimi Code 2.8.1 (was 2.6.2)").
 
 ## The harness's own pieces
 
@@ -114,8 +118,10 @@ Columns: **Claude** (Agent SDK with Claude Code), **Kimi** (Kimi Code over ACP),
   replaced through Deep Agents' own `SkillsMiddleware(system_prompt=...)` if ordinary questions
   still go to skills; a graph you build keeps its default.
 * **Tool search.** The harness turns on no framework's experimental one. Claude Code defers MCP
-  tools behind its `ToolSearch` unless a server says `alwaysLoad`; the harness sets no
-  `alwaysLoad`. With memory on, memory's `tool_search` is offered on top (memory work, parked).
+  tools behind its `ToolSearch` unless a server or a tool's `_meta` says `alwaysLoad`; the
+  harness's server sets none in its config, and lists only the app's own tools and those the
+  agent's builder declared with `_meta` `anthropic/alwaysLoad` (the harness's own stay behind
+  the search). With memory on, memory's `tool_search` is offered on top (memory work, parked).
   With memory off, `ReAct` and a graph with `middleware()` are offered `FitWindow`'s own
   `tool_search` only on a call whose window holds a tool back (none of the framework's own:
   Deep Agents and `create_agent` have no tool search); a call that fits is sent as the
@@ -228,10 +234,11 @@ alone (an ACP client that allows what Kimi asks) and wrapped, for a team home wi
 what each turn's process, `initialize`, session and prompt are given, and every request of a
 turn of Kimi's `Bash` and two more compared, the alone run with the listed changes (its
 schedule tools off, resumed a turn at a time). Kimi's own reminders are compared as a set, and
-its project's reminder apart: once the session's folder is bound, Kimi reads the folder's
-`AGENTS.md` files in the background (not awaited) and adds the reminder when that ends, at once
-if its agent loop is idle, else at the loop's next quiet point (after the first tool result).
-So the test checks it is said once, kept from then on, and the same alone and wrapped. Step
+its project's reminder apart: in 2.6.2, once the session's folder is bound, Kimi reads the
+folder's `AGENTS.md` files in the background (not awaited) and adds the reminder when that
+ends, at once if its agent loop is idle, else at the loop's next quiet point (after the first
+tool result); 2.8.1 opens the session bound to its folder and adds none. So the test checks it
+is said at most once, kept from then on, and the same alone and wrapped. Step
 1's tests pass: a line of the note is stored once (the lines that mark a note off, once with
 each prompt that gives one), and a turn of Kimi's own calls is not said to have none. Kimi's
 own `/compact` is tested on the real binary: the user's messages kept whole (each line once
