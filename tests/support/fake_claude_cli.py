@@ -142,6 +142,8 @@ from pathlib import Path
 from typing import Any
 
 SERVER = os.environ.get("FAKE_CLAUDE_SERVER", "trellis")
+#: The ``_meta`` key under which a listed MCP tool is always loaded (the bundled CLI, 2.1.325).
+ALWAYS_LOAD = "anthropic/alwaysLoad"
 #: What a dynamic workflow's agents are named in their hooks (``agent_type``), and the task a
 #: workflow is (``task_type``), as the bundled CLI (2.1.283) sends them.
 WORKFLOW_AGENT = "workflow-subagent"
@@ -842,9 +844,12 @@ class Cli:
 
     def described(self) -> dict[str, str]:
         """The tools the ``trellis`` server lists, each with its description."""
+        return {t["name"]: t.get("description") or "" for t in self.tools()}
+
+    def tools(self) -> list[dict[str, Any]]:
+        """The tools the ``trellis`` server lists, as its ``tools/list`` answers."""
         self.ready()
-        listed = self.mcp("tools/list", {})["result"]["tools"]
-        return {t["name"]: t.get("description") or "" for t in listed}
+        return self.mcp("tools/list", {})["result"]["tools"]
 
     def call_tool(
         self, name: str, args: dict[str, Any], server: str, tool_id: str
@@ -1045,7 +1050,8 @@ class Cli:
         record = os.environ.get("FAKE_CLAUDE_RECORD")
         if record:
             servers = json.loads(argument("--mcp-config") or "{}").get("mcpServers", {})
-            described = self.described() if SERVER in servers else {}
+            listed = self.tools() if SERVER in servers else []
+            described = {t["name"]: t.get("description") or "" for t in listed}
             said = {
                 "pid": os.getpid(),
                 "session": session,
@@ -1055,6 +1061,10 @@ class Cli:
                 "mcp_config": argument("--mcp-config"),
                 "tools": list(described),
                 "described": described,
+                # the tools its listing marks loaded, never deferred behind the tool search
+                "always_load": [
+                    t["name"] for t in listed if (t.get("_meta") or {}).get(ALWAYS_LOAD) is True
+                ],
                 "permission_prompt_tool": argument("--permission-prompt-tool"),
                 "resume": argument("--resume") if first else None,
                 "prompt": prompt,

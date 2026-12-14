@@ -33,6 +33,7 @@ from trellis.contracts import (
     ToolCall,
     ToolSpec,
 )
+from trellis.harness import pipeline
 from trellis.harness.adapters import claude as claude_adapter
 from trellis.harness.adapters.claude import (
     TRANSCRIPT_DAYS,
@@ -40,6 +41,7 @@ from trellis.harness.adapters.claude import (
 )
 from trellis.harness.agent import APPROVALS_ASKED, HOW_TO_ASK, WHEN_TO_ASK
 from trellis.harness.bridges.resumed import RESUMED_ASKED, RESUMED_CALL, RESUMED_DENIED
+from trellis.harness.frontend import Frontend
 from trellis.harness.governance import Governance
 from trellis.harness.governance.catalog import Rule
 from trellis.harness.journal import content_key
@@ -1669,6 +1671,28 @@ async def test_the_harness_tools_are_left_to_claude_codes_own_tool_search(
     servers = json.loads(started["mcp_config"])["mcpServers"]
     assert servers["trellis"] == {"type": "sdk", "name": "trellis"}
     assert servers["erp"] == erp
+
+
+@pytest.mark.parametrize("thread", [None, "t1"])
+async def test_the_apps_own_tools_are_listed_loaded_and_the_harnesss_left_to_tool_search(
+    harness: Harness, tmp_path: Path, thread: str | None
+) -> None:
+    """The tools the app declared (its front end's: its own controls, a way to ask, as Claude
+    Code's own question tool is) are listed with Claude Code's own per-tool switch, ``_meta``
+    ``anthropic/alwaysLoad``: described to the model up front, never deferred. The harness's
+    and the agent's tools are left to Claude Code's tool search as they are, the server's
+    config says nothing of it — a query's process and a conversation's live one alike."""
+    picker = {"name": "pick_date", "description": "Show the person a date picker in the app."}
+    target = options(tmp_path, [{"text": "done"}])
+    agent = arm(harness.wrap(target, id="app-tools"), [tool(refund.fn, side_effects="write")])
+    app = Frontend(tools=(picker,))
+    record = await agent._opened("go", user="u1", thread=thread, tenant=None, app=app)
+    assert (await pipeline.attempt(agent, record, "go")).answer == "done"
+    started = started_with(tmp_path)
+    assert {"pick_date", "refund", "read_file"} <= set(started["tools"])
+    assert started["always_load"] == ["pick_date"]
+    servers = json.loads(started["mcp_config"])["mcpServers"]
+    assert servers["trellis"] == {"type": "sdk", "name": "trellis"}
 
 
 async def test_with_memory_claude_codes_tool_search_takes_every_tool_as_it_is(

@@ -21,10 +21,12 @@ as it does for Kimi Code (``adapters.acp.Profile.results``).
 
 Claude Code defers every MCP server's tools behind its own tool search (``ToolSearch``: the
 model is told their names, and loads the ones it needs before it calls one) unless the
-server's config says ``alwaysLoad``. The harness's server says nothing of it:
-Claude Code's search takes the harness's tools as it takes a team's servers', and what memory
-adds (its context, the hints naming the tools that fit, its ``tool_search``) is on top of it:
-nothing of Claude Code's is taken away.
+server's config, or the tool's own ``_meta`` (:data:`ALWAYS_LOAD`), says ``alwaysLoad``. The
+harness's server's config says nothing of it: Claude Code's search takes the harness's tools
+as it takes a team's servers', and what memory adds (its context, the hints naming the tools
+that fit, its ``tool_search``) is on top of it: nothing of Claude Code's is taken away. The
+tools the app declared (its own controls: a way to ask, as Claude Code's own question tool is,
+which it never defers) are listed loaded (:func:`loading`), described to the model up front.
 
 A CLI process that serves several turns of a conversation (``bridges.claude_live``) lists the
 server once, for all of them, while each turn has its own tools (bound to its run): that
@@ -37,12 +39,13 @@ from __future__ import annotations
 import asyncio
 import json
 import weakref
-from collections.abc import Awaitable, Callable, Sequence
+from collections.abc import Awaitable, Callable, Collection, Sequence
 from contextvars import ContextVar
 from typing import Any, Final, cast
 
 from claude_agent_sdk import McpSdkServerConfig, create_sdk_mcp_server
 from claude_agent_sdk import tool as sdk_tool
+from mcp.server.context import ServerMiddleware
 
 from trellis.harness.runtime import Paused, current
 from trellis.harness.tools import bridge, results
@@ -65,6 +68,9 @@ MOST: Final = 50_000
 CALL_META: Final = "claudecode/toolUseId"
 #: The tool call the request being served is (:func:`named_call`); ``None``: not said.
 _CALL: ContextVar[str | None] = ContextVar("claude_tool_call", default=None)
+#: The key of a listed tool's ``_meta`` under which Claude Code loads it, never deferring it
+#: behind its tool search (the bundled CLI, 2.1.325; the SDK sets none of it).
+ALWAYS_LOAD: Final = "anthropic/alwaysLoad"
 
 
 async def named_call(ctx: Any, call_next: Callable[[Any], Awaitable[Any]]) -> Any:
@@ -99,6 +105,8 @@ Handler = Callable[[dict[str, Any]], Awaitable[dict[str, Any]]]
 #: The SDK tools each server made here serves, by the server's instance (the config itself
 #: goes to the CLI as JSON, less the instance: it carries nothing else).
 _SERVED: weakref.WeakKeyDictionary[Any, list[Any]] = weakref.WeakKeyDictionary()
+#: The tools each server made here lists loaded (:func:`loading`), by the server's instance.
+_LOADED: weakref.WeakKeyDictionary[Any, frozenset[str]] = weakref.WeakKeyDictionary()
 
 
 def convert(tools: Sequence[Tool]) -> McpSdkServerConfig:
@@ -111,6 +119,35 @@ def _server(served: list[Any]) -> McpSdkServerConfig:
     server["instance"].middleware.append(named_call)
     _SERVED[server["instance"]] = served
     return server
+
+
+def loading(server: McpSdkServerConfig, names: Collection[str]) -> McpSdkServerConfig:
+    """``server`` (one :func:`convert` made) listing its tools ``names`` (the app's own)
+    loaded: their ``_meta`` says :data:`ALWAYS_LOAD`, as its ``tools/list`` answers."""
+    loaded = frozenset(names)
+    if loaded:
+        _LOADED[server["instance"]] = loaded
+        server["instance"].middleware.append(_listed_loaded(loaded))
+    return server
+
+
+def _listed_loaded(loaded: frozenset[str]) -> ServerMiddleware[Any]:
+    """The middleware of a server listing the tools ``loaded`` loaded: a request's answer
+    reaches it as it goes on the wire (a dict, ``_meta`` as such)."""
+
+    async def middleware(ctx: Any, call_next: Callable[[Any], Awaitable[Any]]) -> Any:
+        answer = await call_next(ctx)
+        if ctx.method != "tools/list":
+            return answer
+        tools = [
+            {**t, "_meta": {**(t.get("_meta") or {}), ALWAYS_LOAD: True}}
+            if t["name"] in loaded
+            else t
+            for t in answer["tools"]
+        ]
+        return {**answer, "tools": tools}
+
+    return middleware
 
 
 def listing(server: McpSdkServerConfig) -> tuple[tuple[str, str], ...]:
@@ -143,8 +180,9 @@ def tool_handler(tool: Tool) -> Handler:
 def relayed(
     server: McpSdkServerConfig, call: Callable[[str, dict[str, Any]], Awaitable[dict[str, Any]]]
 ) -> McpSdkServerConfig:
-    """A server that lists what ``server`` lists and hands each call to ``call`` (the tool's
-    name, its arguments): the one a CLI process serving several turns is given."""
+    """A server that lists what ``server`` lists (the tools it lists loaded too) and hands
+    each call to ``call`` (the tool's name, its arguments): the one a CLI process serving
+    several turns is given."""
 
     def relay(tool: Any) -> Any:
         async def relayed_call(args: dict[str, Any]) -> dict[str, Any]:
@@ -152,7 +190,8 @@ def relayed(
 
         return sdk_tool(tool.name, tool.description, tool.input_schema)(relayed_call)
 
-    return _server([relay(t) for t in _SERVED[server["instance"]]])
+    made = _server([relay(t) for t in _SERVED[server["instance"]]])
+    return loading(made, _LOADED.get(server["instance"], ()))
 
 
 def _one(tool: Tool) -> Any:

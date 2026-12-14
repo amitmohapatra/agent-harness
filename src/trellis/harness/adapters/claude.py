@@ -1760,8 +1760,13 @@ def _options(
     if run.native_tools is not None:
         servers = configured_servers(options.mcp_servers)
         # Claude Code's own tool search takes the harness's tools as it takes a team's servers'
-        # (no ``alwaysLoad``): what memory adds — its context, its hints — is on top of it
-        changes["mcp_servers"] = {**servers, convert.SERVER: run.native_tools}
+        # (no ``alwaysLoad``): what memory adds — its context, its hints — is on top of it; the
+        # app's own tools are listed loaded (``convert.loading``)
+        apps = [t["name"] for t in runtime.frontend.tools] if runtime.frontend else ()
+        changes["mcp_servers"] = {
+            **servers,
+            convert.SERVER: convert.loading(run.native_tools, apps),
+        }
     changes["disallowed_tools"] = _disallowed(runtime, options.disallowed_tools)
     if session is not None:
         changes["resume"] = session
