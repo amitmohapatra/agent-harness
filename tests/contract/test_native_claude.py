@@ -119,6 +119,7 @@ TURNED_OFF = frozenset({
     "CronCreate", "CronDelete", "CronList", "ScheduleWakeup", "RemoteTrigger",  # outlive the query
     "SendMessage", "ListAgents", "TeamCreate", "TeamDelete",  # reach agents no run holds
     "AskUserQuestion",  # where it is not the run's one ask: unattended, or ask_user declared
+    "WebFetch", "WebSearch",  # where the run's commands reach no network: offered, then refused
 })  # fmt: skip
 
 

@@ -89,6 +89,8 @@ HOME_ENV = "KIMI_CODE_HOME"
 LINKED = ("credentials", "skills", "agents", "plugins", "AGENTS.md", "mcp.json")
 #: Kimi's schedule tools, off in the run's config (where the team's says nothing of [tools]).
 CRON = ["CronCreate", "CronDelete", "CronList"]
+#: With the web tools, off where the run's commands reach no network (offered, then refused).
+OFF = [*CRON, "FetchURL", "WebSearch"]
 #: The settings it may add after the team's config: the schedule tools off, an MCP call held
 #: while a person decides, ``ask`` rules so governance decides each call.
 ADDED_CONFIG = frozenset({"tools", "mcp", "permission"})
@@ -330,7 +332,7 @@ async def test_what_kimi_is_told_is_listed(
         assert config.startswith(TEAM_CONFIG)
         added = tomllib.loads(config[len(TEAM_CONFIG) :])
         assert set(added) <= ADDED_CONFIG
-        assert added["tools"] == {"disabled": CRON}
+        assert added["tools"] == {"disabled": OFF}
         assert {rule["decision"] for rule in added["permission"]["rules"]} == {"ask"}
     for init in of(sent, "initialize"):
         assert init == {"protocol_version": PROTOCOL_VERSION, "client_capabilities": FORMS}
@@ -364,7 +366,7 @@ async def test_requests_are_kimis_own_with_listed_additions(
     # the listed changes made by the team alone: its schedule tools off, a process a turn
     mine = tmp_path / "alone-home"
     shutil.copytree(home, mine)
-    (mine / "config.toml").write_text(f"{TEAM_CONFIG}\n[tools]\ndisabled = {json.dumps(CRON)}\n")
+    (mine / "config.toml").write_text(f"{TEAM_CONFIG}\n[tools]\ndisabled = {json.dumps(OFF)}\n")
     with heard(monkeypatch) as said:
         their_end, alone_end = PlannedEndpoint(plan), PlannedEndpoint(plan)
         async with their_end.serving():
