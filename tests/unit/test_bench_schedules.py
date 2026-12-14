@@ -293,6 +293,54 @@ async def test_a_scripted_run_writes_every_model_request_it_sent(
     assert all(q["messages"] and q["tools"] and q["model"] == "scripted" for q in lines)
 
 
+async def test_a_setup_that_fails_its_premise_is_unscored_and_the_suite_goes_on(
+    tmp_path: Any, monkeypatch: Any
+) -> None:
+    """The seeded runs of why-quiet-reported are the model's own: one that did not report
+    (``PremiseNotSeeded``) stopped the whole suite. That case's row says why it could not run
+    and counts neither way; the next case runs and is scored; the exit status says so."""
+    import argparse
+    import json
+
+    async def run_case(case: b.Case, *_: Any, **__: Any) -> dict[str, Any]:
+        if case.id == "why-quiet-reported":
+            raise b.PremiseNotSeeded("seed 0's past run did not report")
+        return {"case": case.id, "category": case.category, "passed": True, "problems": [],
+                "model_calls": 1, "input_tokens": 1, "output_tokens": 1, "seconds": 1.0,
+                "usd": 0.0}  # fmt: skip
+
+    monkeypatch.setattr(b, "run_case", run_case)
+    out = tmp_path / "run"
+    args = argparse.Namespace(cases="why-quiet-reported,why-quiet", repeats=1, tag="t",
+                              max_usd=None, adapter="react", variant="main", model="m",
+                              out=str(out))  # fmt: skip
+    report = await b.bench(args)
+    rows = [json.loads(x) for x in (tmp_path / "run.jsonl").read_text().splitlines()]
+    reason = "setup: seed 0's past run did not report"
+    assert {r["case"]: r.get("not_applicable") for r in rows} == {
+        "why-quiet": None,
+        "why-quiet-reported": reason,
+    }
+    assert (report["passed"], report["cases"]) == (1, 1)
+    assert report["not_applicable"] == {"why-quiet-reported": reason}
+    assert "why-quiet-reported" not in report["failed"]
+
+
+def test_a_suite_with_a_case_that_could_not_run_exits_non_zero(monkeypatch: Any) -> None:
+    async def bench(_: Any) -> dict[str, Any]:
+        return {"not_applicable": {"why-quiet-reported": "setup: seed 0's past run did not report"}}
+
+    monkeypatch.setattr(b, "arguments", lambda _: None)
+    monkeypatch.setattr(b, "bench", bench)
+    assert b.main([]) == 1
+    monkeypatch.setattr(b, "bench", lambda _: _report({"not_applicable": {}}))
+    assert b.main([]) == 0
+
+
+async def _report(report: dict[str, Any]) -> dict[str, Any]:
+    return report
+
+
 @pytest.mark.parametrize("case_id", ["cancel-monday", "cancel-described"])
 async def test_cancel_one_of_several_is_asked_and_the_yes_cancels_it(case_id: str) -> None:
     case = case_of(case_id)

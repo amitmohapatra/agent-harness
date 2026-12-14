@@ -2333,7 +2333,8 @@ def summary(rows: Sequence[dict[str, Any]]) -> dict[str, Any]:
     """The report: the cases that score (pending ones apart: :data:`PENDING`), per category,
     and the costs of all."""
     pending = [x for x in rows if x["case"] in PENDING]
-    scored = [x for x in rows if x["case"] not in PENDING]
+    # a case that could not run (``not_applicable``: its setup failed) counts neither way
+    scored = [x for x in rows if x["case"] not in PENDING and not x.get("not_applicable")]
     by = {c: [x for x in scored if x["category"] == c] for c in CATEGORIES}
     calls = sum(x["model_calls"] for x in rows) or 1
     return {
@@ -2349,6 +2350,7 @@ def summary(rows: Sequence[dict[str, Any]]) -> dict[str, Any]:
         "seconds_per_case": round(sum(x["seconds"] for x in rows) / max(len(rows), 1), 2),
         "usd": round(sum(x["usd"] for x in rows), 4),
         "failed": {x["case"]: x["problems"] for x in scored if not x["passed"]},
+        "not_applicable": {x["case"]: x["not_applicable"] for x in rows if x.get("not_applicable")},
     }
 
 
@@ -2370,8 +2372,14 @@ async def bench(args: argparse.Namespace) -> dict[str, Any]:
             if args.max_usd is not None and spent >= args.max_usd:
                 break
             sent: list[dict[str, Any]] = []
-            row = await run_case(case, args.model, f"{tag}{repeat}", adapter=args.adapter,
-                                 variant=args.variant, sent=sent)  # fmt: skip
+            try:
+                row = await run_case(case, args.model, f"{tag}{repeat}", adapter=args.adapter,
+                                     variant=args.variant, sent=sent)  # fmt: skip
+            except PremiseNotSeeded as e:  # the model's own seeded run: no score either way
+                row = {"case": case.id, "category": case.category, "passed": False,
+                       "problems": [], "not_applicable": f"setup: {e}", "model_calls": 0,
+                       "input_tokens": 0, "output_tokens": 0, "seconds": 0.0,
+                       "usd": 0.0}  # fmt: skip
             row["repeat"] = repeat
             spent += row["usd"]
             rows.append(row)
@@ -2380,7 +2388,9 @@ async def bench(args: argparse.Namespace) -> dict[str, Any]:
                 asked = {"case": case.id, "repeat": repeat, "call": c, **q, "model": args.model}
                 _kept(f"{args.out}.requests.jsonl", asked, append=True)
             mark = ("ok  " if row["passed"] else "FAIL") + (" (pending)" * (case.id in PENDING))
-            sys.stderr.write(f"{mark} {case.id}: {'; '.join(row['problems'])}\n")
+            mark = "N/A " if row.get("not_applicable") else mark
+            why = row.get("not_applicable") or "; ".join(row["problems"])
+            sys.stderr.write(f"{mark} {case.id}: {why}\n")
     # what the run was (its suite, model, arm and checkout), then what it found
     report = {
         "suite": "schedules", "model": args.model, "adapter": args.adapter,
@@ -2418,7 +2428,7 @@ def arguments(argv: Sequence[str] | None = None) -> argparse.Namespace:
 def main(argv: Sequence[str] | None = None) -> int:
     report = asyncio.run(bench(arguments(argv)))
     sys.stdout.write(json.dumps(report, indent=2) + "\n")
-    return 0
+    return 1 if report.get("not_applicable") else 0  # a case could not run: not a clean run
 
 
 if __name__ == "__main__":
