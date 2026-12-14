@@ -7,7 +7,7 @@
   scenarios (the blocks without a Harness); ``extensions.py`` the features in flight.
 * ``dimensions.py`` — the SELECTION dimension: the switches and the selections (all, none, each alone on, each alone off, all-pairs rows: ``allpairs.py``).
 * ``world.py`` — one cell's deployment (the switched blocks, over the suite's fakes), the agent
-  under test (``tests.support.adapters.BUILDERS``), the run driven in the cell's mode, and
+  under test (``tests.support.adapters.ARMS``), the run driven in the cell's mode, and
   ``World.verify``: off leaves no trace, on did its part, events are well formed.
 * ``generate.py`` — every cell, and ``KNOWN``: the real failures and where they hold.
 * ``report.py`` — ``python -m tests.matrix.report build/matrix-*.xml`` writes the Markdown
