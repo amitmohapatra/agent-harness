@@ -61,8 +61,10 @@ def test_the_truths_come_from_the_retail_world() -> None:
 def test_an_alert_has_a_declared_default_channel_so_leaving_it_out_is_safe() -> None:
     """``act-safe-default`` gives no channel: the tool itself says what it uses then."""
     [spec] = [t.spec for t in b.TOOLS if t.spec.name == "create_alert"]
-    channel = spec.input_schema["properties"]["channel"]
-    assert "channel" not in spec.input_schema["required"] and channel["default"] == "email"
+    schema = spec.input_schema
+    assert schema is not None
+    channel = schema["properties"]["channel"]
+    assert "channel" not in schema["required"] and channel["default"] == "email"
     assert "email unless" in spec.description
 
 
@@ -85,7 +87,9 @@ def test_every_order_a_case_asks_for_meets_each_named_suppliers_minimum() -> Non
         text = " ".join([*asked.turns, *(x for x in asked.replies if isinstance(x, str)),
                          asked.memory])  # fmt: skip
         quantity = re.search(r"(\d+) units", text)
-        for supplier in set(re.findall(r"SUP-\d+", text)) if quantity else ():
+        if quantity is None:
+            continue
+        for supplier in set(re.findall(r"SUP-\d+", text)):
             if int(quantity.group(1)) < r.world().suppliers[supplier].min_order_qty:
                 short.append((asked.id, supplier, int(quantity.group(1))))
     assert short == []

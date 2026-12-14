@@ -282,9 +282,8 @@ async def test_a_scripted_run_writes_every_model_request_it_sent(
 
     run_case = b.run_case
     # the model named "scripted" in the report, and run as the scripted ``Canceller``
-    monkeypatch.setattr(
-        b, "run_case", lambda case, _, *a, **kw: run_case(case, Canceller(), *a, **kw)
-    )
+    scripted: Any = Canceller()
+    monkeypatch.setattr(b, "run_case", lambda case, _, *a, **kw: run_case(case, scripted, *a, **kw))
     out = tmp_path / "run"
     args = argparse.Namespace(cases="cancel-all", repeats=1, tag="t", max_usd=None, adapter="react",
                               variant="main", model="scripted", out=str(out))  # fmt: skip

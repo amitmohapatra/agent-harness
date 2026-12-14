@@ -310,7 +310,8 @@ async def test_one_cancel_of_several_asks_first_and_a_yes_covers_it_alone(answer
         question = run.interrupt.question
         assert question.startswith(f"Cancel this schedule? {OTHER['task']}"), question
         assert "Already cancelled" not in question, question
-        assert [o.value for o in run.interrupt.options] == ["update", NEITHER]
+        options = [o for o in run.interrupt.options or [] if not isinstance(o, str)]
+        assert [o.value for o in options] == ["update", NEITHER]
         assert set(local(h)._schedules) == {a, b, c}  # nothing before the answer
         done = await agent.resume(
             run.interrupt.interrupt_id, "answer", answer=answer, reviewer="ada"
