@@ -2523,7 +2523,7 @@ class ModelHooks(AgentMiddleware):
         if prompt is not None:
             request = self._prompted(request, prompt)
         request = _held_named(runtime, _dated(_skills_after(request, skills), runtime))
-        request = _paired(_skills_in_shell(request, runtime))
+        request = _paired(_skills_in_shell(_shell_unsaid(request), runtime))
         name = _model_name(request.model)
         extra = prompt.attributes() if prompt is not None else None
         with model_span(name or "model", lambda: _said(request), extra=extra) as span:
@@ -2648,6 +2648,31 @@ def _dated(request: ModelRequest[Any], runtime: Runtime | None) -> ModelRequest[
 UNREACHABLE: Final = "Virtual mounts without a host path mapping (not accessible from the shell):"
 SKILLS_UNREACHABLE: Final = f"- `{SKILLS_ROOT}`"
 SHELL_PATHS: Final = "## Shell paths vs. virtual paths"
+#: Deep Agents' whole section on shell paths, the blank lines before it: from its title to its
+#: text's last line, and the lists of its routes after it (each a line ending in ``:`` and its
+#: ``- `` lines).
+SHELL_SECTION: Final = re.compile(
+    rf"\n*{re.escape(SHELL_PATHS)}\n.*?"
+    + re.escape(
+        "Do not assume that a path returned by a file tool can be used directly in a shell command."
+    )
+    + r"(?:\n\n[^\n]*:(?:\n- `[^\n]*)+)*",
+    re.DOTALL,
+)
+
+
+def _shell_unsaid(request: ModelRequest[Any]) -> ModelRequest[Any]:
+    """The request of a Deep Agents graph that offers no ``execute`` without Deep Agents'
+    section on shell paths (:data:`SHELL_SECTION`), which names it: Deep Agents says it where
+    it is given ``execute``, and the harness may take ``execute`` out after it (commands off,
+    held back to fit the window). As it is where ``execute`` is offered or nothing says it."""
+    system = request.system_message
+    if system is None or any(_named(t) == EXECUTE for t in request.tools):
+        return request
+    content = _texts(system.content, lambda text: SHELL_SECTION.sub("", text, count=1))
+    if content is system.content:
+        return request
+    return request.override(system_message=system.model_copy(update={"content": content}))
 
 
 def _skills_in_shell(request: ModelRequest[Any], runtime: Runtime | None) -> ModelRequest[Any]:
@@ -2699,12 +2724,17 @@ def _reachable(content: Any, folders: Collection[str], skills: bool) -> Any:
     the routes the shell reaches in Deep Agents' list (:func:`_unlisted`), and without a block
     that held nothing else (Deep Agents adds its section as a block of its own, and a provider
     refuses an empty one); ``content`` itself where nothing is taken out."""
+    return _texts(content, lambda text: _unlisted(text, folders, skills))
+
+
+def _texts(content: Any, edit: Callable[[str], str]) -> Any:
+    """``content`` (a text, or content blocks: each text block's text) edited by ``edit``,
+    without a block it left empty (a provider refuses an empty one); ``content`` itself where
+    nothing is changed."""
     if isinstance(content, str):
-        return _unlisted(content, folders, skills)
+        return edit(content)
     read = [
-        {**b, "text": _unlisted(b["text"], folders, skills)}
-        if isinstance(b, dict) and b.get("type") == "text"
-        else b
+        {**b, "text": edit(b["text"])} if isinstance(b, dict) and b.get("type") == "text" else b
         for b in content
     ]
     blocks = [b for b, was in zip(read, content, strict=True) if b == was or b["text"]]

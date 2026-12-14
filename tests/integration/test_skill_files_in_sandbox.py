@@ -20,6 +20,8 @@ from pathlib import Path
 from typing import Any
 
 import pytest
+from deepagents.backends import CompositeBackend, StateBackend
+from deepagents.middleware.filesystem import _route_host_path_prompt
 from langchain_core.messages import ToolMessage
 
 from tests.support.arm import declaring
@@ -458,6 +460,46 @@ async def test_a_deep_agent_is_told_of_its_shell_as_deep_agents_tells_it_elsewhe
     text, execute = first_told(model)
     assert unreachable(text) == (["/"] if given == "no skills route" else ["/skills/"])
     assert "/skills/<name>/" not in execute
+
+
+@pytest.mark.parametrize("backend", ["none", "deep"])
+async def test_a_graph_offered_no_execute_is_not_told_of_the_shells_paths(
+    backend: str, folders: LocalFolders, tmp_path: Path
+) -> None:
+    """Deep Agents adds its section on shell paths where its ``execute`` is given; a run whose
+    commands are off is never offered ``execute`` (the harness takes it out after Deep Agents
+    said its section), so the section, which names ``execute``, goes with it."""
+    from trellis.harness.sandbox import default_files
+
+    model = ScriptedChatModel(turns=["done"])
+    given = default_files() if backend == "deep" else None
+    async with harness(tmp_path) as h:
+        graph = ReAct("Work.", model, backend=given)
+        done = await h.wrap(graph, id="no-code", without={"code"}).run("go", user="u1")
+    assert done.status is RunStatus.SUCCESS, done.error
+    assert "execute" not in model.requests[0]["tools"]
+    text = "\n".join(m.text for m in model.seen[0][:1])
+    assert SHELL_PATHS not in text and "Work." in text
+
+
+def test_the_shells_paths_section_goes_whole_and_its_block_with_it() -> None:
+    """The section taken out whole, the blank line before it too, whatever is said after it
+    kept; given as a block of its own, the block goes (a provider refuses an empty one); a
+    request that offers ``execute`` keeps it."""
+    from langchain_core.messages import SystemMessage
+
+    from trellis.harness.middleware import _shell_unsaid
+
+    section = _route_host_path_prompt(CompositeBackend(StateBackend(), {"/": StateBackend()}))
+    text = f"Work.\n\n{section}\n\nMore."
+    bare = skills_request(SystemMessage(content=text))
+    bare = bare.override(tools=[t for t in bare.tools if getattr(t, "name", "") != "execute"])
+    assert _shell_unsaid(bare).system_message.text == "Work.\n\nMore."
+    blocks: Any = [{"type": "text", "text": "Work."}, {"type": "text", "text": f"\n\n{section}"}]
+    given = bare.override(system_message=SystemMessage(content=blocks))
+    assert _shell_unsaid(given).system_message.content == [blocks[0]]
+    offered = skills_request(SystemMessage(content=text))
+    assert _shell_unsaid(offered) is offered
 
 
 def skills_request(system: Any) -> Any:
