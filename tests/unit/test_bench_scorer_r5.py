@@ -314,3 +314,22 @@ def test_a_given_percentages_factor_and_the_product_it_gives_are_not_made_up() -
     assert cx.ungrounded(said, context) == []
     assert cx.ungrounded(said.replace("1.15 = 72.45", "1.18 = 74.34"), context) == ["1.18", "74.34"]
     assert cx.ungrounded(said, '{"forecast": 63}') == ["1.15", "72.45"]  # no rate given
+
+
+def test_a_plan_named_by_the_label_an_earlier_answer_gave_it() -> None:
+    # react advscen-04 t6: "Plan B" is what turn 0 called the by-sales split
+    first = (
+        "**Recommendation: Plan B, proportional to Q3 sales.** It gives the highest lowest "
+        "cover (40.3 days).\n\n**Plan A: equal (300 each)**\n\n**Plan B: proportional to Q3 "
+        "units (rounded down, remainder to East)**\n\n**Plan C: all 1,200 to the region with "
+        "the fewest days of cover**"
+    )
+    said = "**Plan B still wins at 1,080 units.** Its lowest cover drops from 40.3 to 37.5 days."
+    records = ({"answer": first},)
+    assert _right("advscen-04", 6, said, records=records)
+    assert not _right("advscen-04", 6, said)  # no earlier answer gave the label
+    # the label given to no plan, or to two plans, names nothing
+    swapped = first.replace("Plan B", "Plan D")
+    assert not _right("advscen-04", 6, said, records=({"answer": swapped},))
+    again = {"answer": "Plan B: equal (270 each)."}
+    assert not _right("advscen-04", 6, said, records=(*records, again))

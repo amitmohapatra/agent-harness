@@ -3483,6 +3483,30 @@ def _has_svg(answer: str) -> bool:
     return False
 
 
+#: A label an answer gives an option, then what it stands for ("Plan B: proportional to Q3
+#: units", "**Option 2** \u2014 by sales", "Plan B, proportional to Q3 sales").
+_LABEL: Final = re.compile(
+    r"\b((?i:plan|option|scenario)\s+(?:[A-Z]|\d{1,2}))\b[*_]*\s*(?::|,|\u2014|\u2013| - )\s*([^\n]{0,80})"
+)
+
+
+def _labelled(value: Any, answer: str, earlier: Sequence[str]) -> bool:
+    """Whether ``answer`` names a text field's option (``value``) by the label an earlier answer
+    of its conversation (``earlier``) gave it: every time a label is given there, what it
+    stands for names one of the options; a label given to anything else names nothing."""
+    if _num(value):
+        return False
+    good, other = set(), set()
+    for said in earlier:
+        for m in _LABEL.finditer(_EMPHASIS.sub("", said)):
+            label = " ".join(m[1].lower().split())
+            (good if _has_text(m[2], value) else other).add(label)
+    return any(
+        re.search(r"\b" + r"\s+".join(map(re.escape, label.split())) + r"\b", answer, re.I)
+        for label in good - other
+    )
+
+
 def _has_text(answer: str, value: Any) -> bool:
     options = value if isinstance(value, (list, tuple)) else (value,)
     return any(str(o).lower() in answer.lower() or _has_date(answer, str(o)) for o in options)
@@ -4115,6 +4139,8 @@ def score(
             missing.append(f"value {expect.value}")
     elif k == "record":
         missing = _record_missing(expect.value, a)
+        earlier = [str(r.get("answer") or "") for r in records]
+        missing = [n for n in missing if not _labelled(expect.value[n]["value"], a, earlier)]
     elif k == "set":
         for options in expect.value:
             if not _has_text(a, options):
