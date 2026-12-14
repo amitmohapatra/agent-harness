@@ -156,3 +156,28 @@ def test_a_list_or_table_introduced_as_examples_states_no_figure() -> None:
     assert cx._unbacked(examples, "", context) == []
     real = examples.replace("Some examples:", "The reorder quantities:")
     assert cx._unbacked(real, "", context) == ["48.0", "58.0"]
+
+
+def _turn(case: str, n: int) -> cx.Turn:
+    found = {c.id: c for c in cx.cases()}[case].turns[n]
+    assert found.expect is not None
+    return found
+
+
+def _right(case: str, n: int, answer: str, context: str = "", records: tuple = ()) -> bool:
+    t = _turn(case, n)
+    assert t.expect is not None
+    return cx.score(t.expect, answer, list(records), t.text, context)["correct"] is True
+
+
+def test_a_csv_rows_commas_separate_its_cells() -> None:
+    # graph-nocode advfile-02 t1: the file's rows quoted as CSV, every count right
+    rows = "\n".join(
+        f"SKU-000{n},{v},2026-10-30T09:00:00Z"
+        for n, v in zip(range(10, 15), (18, 34, 23, 29, 52), strict=True)
+    )
+    said = f"The file has five rows:\n\n```\nsku,on_hand,as_of\n{rows}\n```"
+    assert _right("advfile-02", 1, said)
+    assert not _right("advfile-02", 1, said.replace("SKU-00012,23,", "SKU-00012,25,"))
+    # thousands grouped by commas are still one figure
+    assert cx.numbers("1,234,567 and 1,23,456.50") == [1234567.0, 123456.5]

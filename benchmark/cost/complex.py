@@ -3352,7 +3352,20 @@ def numbers(answer: str) -> list[float]:
     often write a negative, read as a minus, and a minus before a currency sign, "-£12", as
     the negative amount)."""
     said = _NUMBER.findall(_MINUS_CURRENCY.sub("-", answer.replace("\u2212", "-")))
-    return [n for n in _read(said) if n is not None]
+    return [n for n in _read([c for m in said for c in _cells(m)]) if n is not None]
+
+
+#: Digits grouped by commas as a number groups them: in threes, or (Indian English) in twos
+#: before a last three ("1,234,567", "1,23,456.50").
+_GROUPED: Final = re.compile(r"-?\d{1,3}(?:(?:,\d{3})+|(?:,\d{2})+,\d{3})(?:\.\d+)?")
+
+
+def _cells(said: str) -> list[str]:
+    """A figure ``_NUMBER`` found, or, where two or more commas join digits no number groups
+    so (a CSV row, "SKU-00010,18,2026-10-30"), each of the cells they separate."""
+    if said.count(",") < 2 or _GROUPED.fullmatch(said):
+        return [said]
+    return [c for c in said.split(",") if c]
 
 
 #: A scale said right after a figure ("£8.18 million", "£2.55m", "£36.3k"): its value is the
