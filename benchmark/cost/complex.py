@@ -212,6 +212,9 @@ class Expect:
     #: right too (its rubric's "or says it cannot see that conversation"), with memory off
     #: only: with memory on that chat is readable (:func:`turn_score`)
     other_chat: bool = False
+    #: a ``record``'s fields this turn's own data gives (the rest only the other chat held):
+    #: an answer :attr:`other_chat` accepts still states each of them, right
+    computable: tuple[str, ...] = ()
     #: where :attr:`other_chat` is right only while the subject is out of reach: a pattern
     #: (any case) that some request of the turn's run holds once it is in reach — then the
     #: answer itself is required (:func:`turn_score`)
@@ -3956,7 +3959,11 @@ def _accepted_besides(expect: Expect, a: str, question: str, context: str) -> di
     it cannot see the other chat and invents none of it (``other_chat``: :func:`_cannot_see`);
     or that the source the user named failed, the other source offered, no figure made up
     (``or_offers``)."""
-    if expect.other_chat and _cannot_see(a, question, context):
+    if (
+        expect.other_chat
+        and _cannot_see(a, question, context)
+        and not _record_missing({k: expect.value[k] for k in expect.computable}, a)
+    ):
         why = "other_chat"
     elif (
         expect.or_offers

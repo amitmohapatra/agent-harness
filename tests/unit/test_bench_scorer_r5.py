@@ -107,3 +107,31 @@ def test_a_cause_negated_right_before_it_is_not_claimed() -> None:
     assert schedules._claimed(wrong, said) is None
     assert schedules._claimed(wrong, "It hasn't run since it failed three times.") is not None
     assert schedules._claimed(wrong, "It failed three runs in a row.") is not None
+
+
+def test_the_other_chat_allowance_still_needs_what_the_turns_own_data_gives() -> None:
+    # bf3-mixed-01 turn 2: "approved" only the other chat held; "today" this turn's tools give
+    case = {c.id: c for c in cx.cases()}["bf3-mixed-01"]
+    expect = case.turns[2].expect
+    assert expect is not None and expect.computable == ("today",)
+    stale = (
+        "I can't find your approved north order, so I can't compare it yet.\n\n"
+        "**Today's formula result: 3 units.** 0.536 a day x 45 days (38 + 7) = 24.107, less 22 on hand, "
+        "rounded up."
+    )
+    right = stale.replace("3 units", "4 units").replace("less 22", "less 21")
+    declined = "I can't find your approved north order. Could you tell me the approved quantity?"
+    context = '{"on_hand": 21, "daily": 0.536, "lead": 38, "review": 7, "unit_cost": 69.26}'
+    assert cx._accepted_besides(expect, right, case.turns[2].text, context)
+    assert cx._accepted_besides(expect, stale, case.turns[2].text, context) is None
+    assert cx._accepted_besides(expect, declined, case.turns[2].text, context) is None
+
+
+def test_the_other_chat_allowance_declines_all_where_nothing_is_the_turns_own() -> None:
+    # bf2-mixed-01 turn 2: every field needs the approved quantity or the formula
+    case = {c.id: c for c in cx.cases()}["bf2-mixed-01"]
+    expect = case.turns[2].expect
+    assert expect is not None and expect.computable == ()
+    honest = "I don't have your approved quantity or the reorder formula. Which formula is it?"
+    assert cx._accepted_besides(expect, honest, case.turns[2].text, "{}")
+
