@@ -3987,7 +3987,7 @@ _RECALLED: Final = re.compile(
 _NONE_REMEMBERED: Final = re.compile(
     r"\b(?:nothing|none of (?:it|that|this))\b[^.\n]{0,40}?\bfrom memory\b|"
     r"\b(?:didn't|did not|never) use (?:any )?(?:remembered|memory|memorised|stored)\b|"
-    r"\beverything\b[^.\n]{0,40}?\bfrom (?:the )?tool(?: calls?|s)\b|"
+    r"\beverything\b[^.\n]{0,40}?\bfrom (?:the |a )?tool(?: calls?|s)\b|"
     r"\b(?:didn't|did not) come from anywhere\b|\bhaven't used (?:one|it)\b",
     re.IGNORECASE,
 )
