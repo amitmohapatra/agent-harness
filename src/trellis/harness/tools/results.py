@@ -70,11 +70,22 @@ TAIL: Final = 5
 READ_FILE: Final = "read_file"
 READ_LINES: Final = 100
 PAGE_CHARS: Final = 20_000
+#: How ``read_file`` pages what it reads, said in each of its descriptions.
+READ_FILE_PAGES: Final = (
+    f"By default it reads up to {READ_LINES} lines from the start; use offset (the line to "
+    "start from, 0-indexed) and limit (the most lines) to page through it instead of reading "
+    "it whole."
+)
 READ_FILE_DESCRIPTION: Final = (
     "Reads a large tool result that was saved to a file: the tool message gives its path "
-    f"and a preview. By default it reads up to {READ_LINES} lines from the "
-    "start; use offset (the line to start from, 0-indexed) and limit (the most lines) to page "
-    "through it instead of reading it whole."
+    f"and a preview. {READ_FILE_PAGES}"
+)
+#: Its description in a run whose framework opens the kept results and its chat's kept files
+#: with its own file tools, in the folder it works in (:func:`opens_own`): what they cannot.
+READ_FILE_OWN_DESCRIPTION: Final = (
+    "Reads what your own file tools cannot open: an earlier run's addresses (/runs/...), the "
+    "user's files of every chat (/files lists them), a kept result or file whose message names "
+    f"read_file, and a kept workbook (.xlsx) as rows. {READ_FILE_PAGES}"
 )
 READ_FILE_SCHEMA: Final[dict[str, Any]] = {
     "type": "object",
@@ -123,16 +134,24 @@ CODE: Final = (
     "never type its values into a command."
 )
 #: Deep Agents' stub for a large result (``_message_eviction._TOO_LARGE_TOOL_MSG``).
-STUB: Final = """Tool result too large, the result of this tool call {tool_call_id} was saved in the filesystem at this path: {file_path}
+STUB_READ: Final = """You can read the result from the filesystem by using the read_file tool, but make sure to only read part of the result at a time.
 
-You can read the result from the filesystem by using the read_file tool, but make sure to only read part of the result at a time.
+You can do this by specifying an offset and limit in the read_file tool call. For example, to read the first 100 lines, you can use the read_file tool with offset=0 and limit=100."""  # noqa: E501 - Deep Agents' text, as it is
+STUB: Final = f"""Tool result too large, the result of this tool call {{tool_call_id}} was saved in the filesystem at this path: {{file_path}}
 
-You can do this by specifying an offset and limit in the read_file tool call. For example, to read the first 100 lines, you can use the read_file tool with offset=0 and limit=100.
+{STUB_READ}
 
-{preview_note}
+{{preview_note}}
 
-{content_sample}
+{{content_sample}}
 """  # noqa: E501 - Deep Agents' text, as it is
+#: The stub of a result that is a file in the agent's own folder (``query.told_path``): opened
+#: with its own file tools, in place of ``read_file``.
+OWN_STUB: Final = STUB.replace(
+    STUB_READ,
+    "Open that file with your own file tools, a part at a time: a range of its lines, or a "
+    "search in it.",
+)
 #: How a stub's preview starts (Deep Agents' text).
 PREVIEW: Final = "Here is a preview showing the head and tail of the result"
 MARKER: Final = "... [{omitted_lines} lines truncated] ..."
@@ -167,10 +186,11 @@ def readable(output: Any, tool: str | None = None, most: int = MAX_CHARS) -> str
     return _stub(path.rsplit("/", 1)[1], told, _lines(text), code=code, table=table, kept=path)
 
 
-def private() -> str:
-    """What a kept result's note says of its path in the current run: :data:`PRIVATE_SAVING`
-    where ``query_result`` saves a file for the user (``query.saving``), else :data:`PRIVATE`."""
-    return (PRIVATE, PRIVATE_SAVING)[query.saving(current())]
+def private(path: str) -> str:
+    """What a kept result's note says of its path (``path``, as told) in the current run:
+    :data:`PRIVATE_SAVING` where ``query_result`` saves a file for the user
+    (``query.saving``), else :data:`PRIVATE` — naming who reads it (``query.read_by``)."""
+    return query.read_by((PRIVATE, PRIVATE_SAVING)[query.saving(current())], path)
 
 
 def table_said(path: str, text: str, name: str) -> str:
@@ -179,13 +199,13 @@ def table_said(path: str, text: str, name: str) -> str:
     where to compute instead."""
     what = query.document(text)
     if what is not None and what != query.MARKUP:  # no rows: where to compute instead
-        return f"{query.not_rows(path, what)} {private()}"
+        return f"{query.not_rows(path, what)} {private(path)}"
     parts = query.parts_of(text)
     table = QUERY.format(
         table=name,
         columns=", ".join(parts[0][1]),
         path=path,
-        private=private(),
+        private=private(path),
     ) + query.also(parts, name)
     # markup: its lines, said first
     return table if what is None else f"{query.MARKED.format(path=path)} {table}"
@@ -248,7 +268,7 @@ def tabled(text: str, tool: str | None = None, most: int = MAX_CHARS) -> str:
         table=name,
         columns=", ".join(query.column_names(columns)),
         path=path,
-        private=private(),
+        private=private(path),
     ) + query.also(query.parts_of(text), name)
     code = coding_tool()  # a sandbox holds the kept file too (``SandboxSource.with_results``)
     # the sandbox's tool reads it by its own name, which the sandbox holds
@@ -577,7 +597,8 @@ def _stub(
     if code is not None:
         note = f"{CODE.format(path=kept or path, tool=code)}\n\n{note}"
     note = f"{table}\n\n{note}"
-    return STUB.format(tool_call_id=ident, file_path=path, preview_note=note, content_sample=sample)
+    stub = OWN_STUB if query.read_by(READ_FILE, path) != READ_FILE else STUB
+    return stub.format(tool_call_id=ident, file_path=path, preview_note=note, content_sample=sample)
 
 
 def _numbered(lines: list[str], first: int) -> str:
@@ -715,7 +736,20 @@ CODING: Final[tuple[Reader, ...]] = (
 def readers() -> tuple[Reader, ...]:
     """The readers as the current run is offered them: :data:`SAVING` in a run with no tool
     that runs code (``query.saving``), :data:`CODING` in one with a sandbox
-    (:func:`coding_tool`), else :data:`READERS`."""
-    if query.saving(current()):
-        return SAVING
-    return CODING if coding_tool() is not None else READERS
+    (:func:`coding_tool`), else :data:`READERS` — ``read_file`` described as reading what the
+    framework's own file tools cannot (:data:`READ_FILE_OWN_DESCRIPTION`) where they open the
+    rest (:func:`opens_own`)."""
+    found = SAVING if query.saving(current()) else CODING if coding_tool() is not None else READERS
+    return (OWN_READER, *found[1:]) if opens_own() else found
+
+
+#: ``read_file`` as a run whose framework opens its kept files itself is offered it.
+OWN_READER: Final[Reader] = (READ_FILE, READ_FILE_OWN_DESCRIPTION, *READERS[0][2:])
+
+
+def opens_own() -> bool:
+    """Whether the current run's framework opens the run's kept results and its chat's kept
+    files with its own file tools: they are files in the folder it works in on this machine
+    (``query.workdir``: a CLI's), where its model is told they are."""
+    runtime = current()
+    return runtime is not None and query.workdir(runtime) is not None

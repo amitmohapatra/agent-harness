@@ -12,11 +12,11 @@ waits (:data:`WAITING`), and one that comes once the run paused at another (Kimi
 message's calls one after the other, and the turn's cancel may land late) is not run and says
 so (``convert.NOT_RUN``). A result longer than ``tools.results.MAX_CHARS`` — or than the
 agent's own cut, where it keeps a shorter one itself (:attr:`Tools.most`: Kimi Code's 50,000
-characters) — is kept in the run and the model reads a preview naming where; the server's
-``read_file`` pages it (listed from the start: an agent lists a server's tools once, when its
-session starts). A call still under way when the attempt ends (the run cancelled, out of time,
-or paused at another call) is cancelled there, as an in-process tool is: it never runs on past
-the run's end.
+characters) — is kept in the run and the model reads a preview naming where (a file the
+agent's own ``Read`` opens); the server's ``read_file`` reads what that cannot (listed from
+the start: an agent lists a server's tools once, when its session starts). A call still under
+way when the attempt ends (the run cancelled, out of time, or paused at another call) is
+cancelled there, as an in-process tool is: it never runs on past the run's end.
 """
 
 from __future__ import annotations

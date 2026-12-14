@@ -955,11 +955,17 @@ FINDINGS: Final = (
      "the harness's readers (`read_file`, `query_result`) as the graph's own; they are known "
      "by identity now (middleware.py `own_reader`), never listed or published as native "
      "(tests/unit/test_native_layers.py)."),
-    ("D1", "Duplicate (rule B): on Claude Code and Kimi Code the harness offers its `read_file` "
-     "and `query_result` beside their own Read, having raised Claude Code's own MCP result "
-     "limit (adapters/claude.py:349-350) and set Kimi's (adapters/acp.py:444) so the harness "
-     "keeps a large result first (every arm's offered tools scanned: "
-     "tests/unit/test_native_offered.py)."),
+    ("D1", "Narrowed (rule B): on Claude Code and Kimi Code (in a folder of this machine) a "
+     "kept result and the chat's kept files are files there, and the stub, the notes and the "
+     "files note name them for their own Read, never `read_file`. `read_file` is still offered "
+     "beside Read for what Read cannot open (tools/results.py `READ_FILE_OWN_DESCRIPTION`): an "
+     "earlier run's addresses (`/runs/...`), the `/files` listing and other chats' files, a "
+     "result or file not placed in the folder, a workbook as rows; the CLIs list a server's "
+     "tools once a session, and `list_runs` can give a run's address in any run. "
+     "`query_result` stays (no CLI computes over rows). Claude Code's own MCP result limit "
+     "stays raised (adapters/claude.py:349-350) and Kimi's set (adapters/acp.py:444) so the "
+     "harness keeps a large result first (every arm's offered tools scanned: "
+     "tests/unit/test_native_offered.py; tests/integration/test_cli_own_read.py)."),
     ("D2", "Closed: a team's declared `ask_user` on Claude Code and Kimi Code asks with their "
      "own AskUserQuestion, never offered beside it (agent.py `_one_ask`): one ask tool on every "
      "arm (tests/unit/test_native_offered.py, tests/integration/test_one_ask.py)."),
@@ -1067,7 +1073,8 @@ REPLACED: Final = (
      "offered tools of every arm in tests/unit/test_native_offered.py)", "none"),
     ("large results", "the harness keeps a large result on every arm (layers-large); on "
      "react-deep and deepagents Deep Agents' own read_file reads it (no second read_file)",
-     "D1 (claude, kimi: read_file and query_result beside their own Read)"),
+     "D1 (claude, kimi: their own Read opens it; read_file kept for earlier runs and other "
+     "chats' files, query_result beside Read)"),
     ("sandbox / shell", "claude and kimi: their own shell, no sandbox_exec; react, react-deep, "
      "deepagents: Deep Agents' execute, no sandbox_exec; a graph with LangChain's "
      "ShellToolMiddleware: no sandbox_exec (adapters/langgraph.py:253)", "none"),
