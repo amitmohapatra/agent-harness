@@ -77,8 +77,8 @@ from trellis.contracts import (
     ToolSpec,
     ToolStatus,
 )
+from trellis.harness import budget, schedules, snapshots
 from trellis.harness import sandbox as boxes
-from trellis.harness import schedules, snapshots
 from trellis.harness.adapters.base import (
     Code,
     Extracted,
@@ -492,6 +492,7 @@ class OpenAIAgentsAdapter(Keeps):
         runtime = run.runtime
         options = _options(runtime, target, native_input)
         hooks = _hooks(options.pop("hooks", None))
+        options = _answered_at_limit(runtime, options, hooks)
         return await _gated(run), hooks, options, _turn(runtime, native_input)
 
     def _own_shell(self, target: Any, run: Invocation) -> tuple[str, str] | None:
@@ -1507,10 +1508,11 @@ def _coerced(config: Any) -> Any:
 
 @dataclass(frozen=True, slots=True)
 class TurnLimit:
-    """A run the SDK stopped at its turn limit (``MaxTurnsExceeded``), as its outcome: what it
-    did up to there (``new_items``, the SDK's ``run_data``) and no final output of the SDK's —
-    the run ends ``PARTIAL`` (:func:`_at_turn_limit`), its answer the last thing its model
-    said, if it said anything."""
+    """A run the SDK stopped at its turn limit (``MaxTurnsExceeded``) with no answer of its
+    closing call (:func:`_answered_at_limit`), as its outcome: what it did up to there
+    (``new_items``, the SDK's ``run_data``) and no final output of the SDK's — the run ends
+    ``PARTIAL`` (:func:`_at_turn_limit`), its answer the last thing its model said, if it said
+    anything."""
 
     final_output: Any
     new_items: list[Any]
@@ -1519,21 +1521,86 @@ class TurnLimit:
 
 def _at_turn_limit(runtime: Runtime, error: Any, options: Mapping[str, Any]) -> TurnLimit:
     """The SDK's outcome of a run that reached its ``max_turns`` (``error``: its
-    ``MaxTurnsExceeded``; an ``error_handlers`` entry of the run's own answers it before this),
-    as the harness ends it: ``PARTIAL`` — the turn limit is the run's budget of turns, said as
-    a ``step_limit`` warning (as Claude's and Kimi's own limits are) and the budget's — with no
-    model call of the harness's, its answer the last message the model wrote (``None`` when it
-    wrote none)."""
+    ``MaxTurnsExceeded``) and was not answered at it (:func:`_answered_at_limit`), as the
+    harness ends it: ``PARTIAL`` (:func:`_limited`), its answer the last message the model
+    wrote (``None`` when it wrote none)."""
+    items = list(error.run_data.new_items)  # the SDK's, set wherever it raises the error
+    said = [s.content for s in said_in(items) if s.role is Speaker.ASSISTANT and s.content]
+    _limited(runtime, options)
+    return TurnLimit(final_output=said[-1] if said else None, new_items=items)
+
+
+def _limited(runtime: Runtime, options: Mapping[str, Any]) -> None:
+    """A run stopped at its ``max_turns``, said: the turn limit is the
+    run's budget of turns, a ``step_limit`` warning (as Claude's and Kimi's own limits are) and
+    the budget's — the run ends ``PARTIAL``."""
     from agents.run_config import DEFAULT_MAX_TURNS
 
     limit = options.get("max_turns", DEFAULT_MAX_TURNS)
-    items = list(error.run_data.new_items)  # the SDK's, set wherever it raises the error
-    said = [s.content for s in said_in(items) if s.role is Speaker.ASSISTANT and s.content]
     stopped = f"its turn limit (max_turns={limit}) was reached"
     log.warning("run %s stopped: the turn limit (%s) was reached", runtime.run_id, limit)
     runtime.events.warning("step_limit", f"stopped: {stopped}")
     runtime.budget_spent = stopped
-    return TurnLimit(final_output=said[-1] if said else None, new_items=items)
+
+
+def _answered_at_limit(runtime: Runtime, options: dict[str, Any], hooks: Any) -> dict[str, Any]:
+    """The options with a run that reaches its ``max_turns`` answering: the SDK's own
+    ``error_handlers["max_turns"]`` — unless the run gives its own, which answers it as in the
+    SDK — makes one call more of the model, told the limit is reached (``budget.LIMIT``, as
+    ``ReAct``'s step limit tells it) and offered no tool, and its reply is the run's answer
+    (``PARTIAL``: :func:`_limited`). The SDK stops a run there only after a reply that called
+    tools, so the run has no answer yet, as Claude's and Kimi's limits ask theirs once more when
+    nothing answers. That call is made as the run's next one would be: the instructions its last
+    call was given before the run's input filter (a ``SandboxAgent``'s as its sandbox made
+    them), everything the run said and did, its filter, model route and hooks; a reply that
+    still calls a tool is not run, and the run ends as at the limit (:func:`_at_turn_limit`),
+    as it does with no call where the run's budget is spent (``budget.reached``)."""
+    from agents import Agent, RunConfig, Runner
+    from agents.exceptions import MaxTurnsExceeded, ModelBehaviorError
+    from agents.run_config import DEFAULT_MAX_TURNS
+
+    theirs = options.get("error_handlers") or {}
+    if "max_turns" in theirs:
+        return options
+    config = options.get("run_config") or RunConfig()
+    given: Any = config.call_model_input_filter  # the harness's own, always (:func:`_options`)
+    instructions: list[str | None] = [None]
+
+    async def kept(data: Any) -> Any:  # the instructions as the SDK gives the run's call
+        instructions[0] = data.model_data.instructions
+        filtered = given(data)
+        return await filtered if inspect.isawaitable(filtered) else filtered
+
+    async def answered(data: Any) -> Any:
+        if budget.reached(runtime) is not None:
+            return None  # its budget spent: no call more (:func:`_at_turn_limit`)
+        agent = data.run_data.last_agent
+        closing = Agent(
+            name=agent.name,
+            instructions=instructions[0],
+            model=agent.model,
+            model_settings=dataclasses.replace(agent.model_settings, tool_choice=None),
+            output_type=agent.output_type,
+        )
+        limit = options.get("max_turns", DEFAULT_MAX_TURNS)
+        told: Any = {"role": "user", "content": budget.LIMIT.format(limit=limit)}
+        try:
+            result = await Runner.run(
+                closing,
+                [*data.run_data.history, told],
+                hooks=hooks,
+                max_turns=1,
+                context=options.get("context"),
+                run_config=dataclasses.replace(config, sandbox=None),
+            )
+        except (MaxTurnsExceeded, ModelBehaviorError):
+            return None  # it called a tool: ended at the limit (:func:`_at_turn_limit`)
+        _limited(runtime, options)
+        return result.final_output
+
+    handled = {**theirs, "max_turns": answered}
+    kept_config = dataclasses.replace(config, call_model_input_filter=kept)
+    return {**options, "run_config": kept_config, "error_handlers": handled}
 
 
 def _told_unknown_tools(options: dict[str, Any], given: Any) -> dict[str, Any]:

@@ -2442,18 +2442,17 @@ TIGHT: Final[dict[str, tuple[dict[str, Any], str]]] = {
     "kimi": ({"env": {"KIMI_LOOP_MAX_STEPS_PER_TURN": "1"}}, "the step limit (1) was reached"),
 }
 #: The adapters whose run ends ``PARTIAL`` at the framework's limit with what the agent said
-#: (decision D1(b), docs/research/handoff/DECISIONS.md: "return what the library produced as
-#: PARTIAL, no extra call"): Claude Code ends the query at ``max_turns``, the OpenAI SDK raises
-#: ``MaxTurnsExceeded``, Kimi ends the turn at its step limit. The others' limit is an error the
-#: run fails with.
+#: (decision D1, docs/research/handoff/DECISIONS.md): Claude Code ends the query at
+#: ``max_turns``, the OpenAI SDK raises ``MaxTurnsExceeded``, Kimi ends the turn at its step
+#: limit. The others' limit is an error the run fails with.
 PARTIAL_AT_LIMIT: Final = frozenset({"claude", "openai_agents", "openai_sandbox", "kimi"})
 #: Of those, the ones whose run answers when the agent said nothing before the limit (the plan's
-#: one step is a call with no text). The OpenAI SDK's run ends there, no model call past it
-#: (openai-agents.md, Limits). Claude's and Kimi's are asked once more, in the same session, to
-#: answer without tools, so a run does not end with no answer (claude-agent-sdk.md, kimi.md):
-#: the planned Kimi answers ("Done. " and the last result it read); the scripted Claude CLI
-#: calls again and meets the limit, so it says nothing.
-ANSWERED_AT_LIMIT: Final = frozenset({"kimi"})
+#: one step is a call with no text): each is asked once more to answer without tools, so a run
+#: does not end with no answer — the OpenAI SDK's through its ``error_handlers["max_turns"]``
+#: (openai-agents.md, Limits), Claude's and Kimi's in the same session (claude-agent-sdk.md,
+#: kimi.md). The planned OpenAI model (its sandbox agent's too) and Kimi answer ("Done. " and the
+#: last result read); the scripted Claude CLI calls again and meets the limit, so it says nothing.
+ANSWERED_AT_LIMIT: Final = frozenset({"openai_agents", "openai_sandbox", "kimi"})
 ROOMY: Final[dict[str, dict[str, Any]]] = {
     "react": {"recursion_limit": 50},
     "react_deep": {"recursion_limit": 50},
