@@ -383,6 +383,81 @@ def test_a_row_with_a_column_the_format_has_not_is_refused() -> None:
         t.want_of(t.STOCK_FMT, [{"SKU": "A", "Colour": "red"}])
 
 
+def test_totals_over_rows_not_shown_are_asked_only_where_the_table_is_paged() -> None:
+    """The store league shows the top 12 stores, unpaged: its total is over those 12 rows, and
+    the skill must not say "not only the rows shown" (read as every store, 14 arms of 14)."""
+    league = t.skill_text("League", "the store league", t.STORE_FMT)
+    assert "not only the rows shown" not in league and "every row of the table" in league
+    assert "not only the rows shown" in t.skill_text("Pages", "listings", t.PAGED_FMT)
+
+
+#: The real replies' tables-09 tables (r3, the graph and deepagents arms), two rows of each.
+SUPPLIER_BY_NAME: Final = """| SKU | Name | Supplier | Lead time (days) | On hand |
+|---|---|---|---|---|
+| SKU-00012 | Merino Cardigan Black | Lyon Mills | 42 | 23 |
+| SKU-00077 | Cashmere Turtleneck Camel | Hanoi Mills | 34 | 43 |
+"""
+SUPPLIER_BOTH: Final = """| SKU | Name | Supplier | Lead time (days) | On hand |
+|---|---|---|---|---|
+| SKU-00012 | Merino Cardigan Black | Lyon Mills (SUP-04) | 42 | 23 |
+| SKU-00077 | Cashmere Turtleneck Camel | Hanoi Mills (SUP-24) | 34 | 43 |
+"""
+
+
+def supplier_missed(answer: str) -> list[str]:
+    want = next(c for c in CASES if c.id == "tables-09").turns[0].expect.value
+    two = dataclasses.replace(want, rows=tuple(x for x in want.rows if x[0] in
+                                               ("SKU-00012", "SKU-00077")), total=())  # fmt: skip
+    return [m for m in missed(two, answer) if "Supplier" in m]
+
+
+def test_a_supplier_given_by_its_name_its_id_or_both_is_the_supplier() -> None:
+    assert "the supplier, by its id (SUP-04), its name, or both" in t.skill_text(
+        "Reorder", "reorder lists", t.REORDER_FMT
+    )
+    assert supplier_missed(SUPPLIER_BY_NAME) == []
+    assert supplier_missed(SUPPLIER_BOTH) == []
+    assert (
+        supplier_missed(SUPPLIER_BOTH.replace("(SUP-04)", "").replace("Hanoi Mills (", "(")) == []
+    )
+
+
+def test_another_supplier_or_its_id_is_still_wrong() -> None:
+    """Hanoi Mills is the name of SUP-09 and SUP-24: SUP-09's id fails a row of SUP-24's."""
+    assert supplier_missed(SUPPLIER_BOTH.replace("SUP-24", "SUP-09"))
+    assert supplier_missed(SUPPLIER_BY_NAME.replace("Lyon Mills", "Biella Mills"))
+    assert supplier_missed(SUPPLIER_BOTH.replace("Lyon Mills (SUP-04)", "Lyon Mills, Hanoi"))
+
+
+def test_a_text_cell_in_another_case_is_the_same_value() -> None:
+    """The real tables-08 turn 3 reply wrote 'Dresses' for the data's 'dresses' (6 arms): the
+    skill prescribes no case. A wrong category, or a figure's 'N/A' for 'n/a', still fails."""
+    want = t.Want(
+        form="html", columns=("Rank", "Category", "Q3 units"),
+        rows=(("1", "dresses", "12,814"), ("2", "footwear", "n/a")),
+    )  # fmt: skip
+    reply = (
+        "<table><tr><th>Rank</th><th>Category</th><th>Q3 units</th></tr>"
+        "<tr><td>1</td><td>Dresses</td><td>12,814</td></tr>"
+        "<tr><td>2</td><td>Footwear</td><td>n/a</td></tr></table>"
+    )
+    assert missed(want, reply) == []
+    assert missed(want, reply.replace("Footwear", "Knitwear"))
+    assert missed(want, reply.replace("n/a", "N/A"))
+    keyed = dataclasses.replace(
+        want,
+        columns=("Category", "Rank", "Q3 units"),
+        rows=(("dresses", "1", "12,814"), ("footwear", "2", "n/a")),
+    )
+    swapped = (
+        reply.replace("<td>1</td><td>Dresses</td>", "<td>Dresses</td><td>1</td>")
+        .replace("<td>2</td><td>Footwear</td>", "<td>Footwear</td><td>2</td>")
+        .replace("<th>Rank</th><th>Category</th>", "<th>Category</th><th>Rank</th>")
+    )
+    assert missed(keyed, swapped) == []  # the real tables-04 reply: its row keys capitalised
+    assert missed(keyed, swapped.replace("Footwear", "Denim"))
+
+
 # --------------------------------------------------------------------------- run free
 #: The offline arms (``--adapter``, ``--variant``) and how each reads a skill.
 ARMS: Final = {

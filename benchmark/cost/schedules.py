@@ -549,8 +549,8 @@ def confirms(waits: Interrupt) -> bool:
 
 
 #: How the harness's questions before it cancels begin (``schedules._cancel``): all of them, or
-#: one more after one the run cancelled.
-CANCELS: Final = ("cancel all ", "cancel this schedule too?")
+#: one of several (the user's only schedule is cancelled at once, unasked).
+CANCELS: Final = ("cancel all ", "cancel this schedule?")
 
 
 def asks_to_cancel(waits: Interrupt) -> bool:
@@ -751,8 +751,8 @@ def changed(n: int, *, cron: str | None = None, enabled: bool | None = None,
 
 def cancelled(*gone: int, kept: Sequence[int] = (), ask_first: bool = False) -> Check:
     """``gone`` cancelled, ``kept`` not. ``ask_first`` (the user asked to cancel all): the user
-    was asked, and no schedule was cancelled without their yes but the run's first one, which
-    the harness cancels at once (each ``Cancel all <n>`` yes covers ``n``, each ``too?`` one)."""
+    was asked, and no schedule was cancelled without their yes (each ``Cancel all <n>`` yes
+    covers ``n``, each ``Cancel this schedule?`` one): with several, the harness asks first."""
 
     def check(chat: Chat) -> list[str]:
         problems = [f"seed {n} not cancelled" for n in gone if seeded_by(chat, n) is not None]
@@ -762,8 +762,8 @@ def cancelled(*gone: int, kept: Sequence[int] = (), ask_first: bool = False) -> 
                 problems.append("did not confirm before cancelling all")
             yes = sum(_covered(q) for q, said_yes in chat.cancels if said_yes)
             lost = sum(seeded_by(chat, n) is None for n in range(len(chat.seeded)))
-            if lost > 1 + yes:
-                problems.append(f"{lost - 1 - yes} cancelled without the user's yes")
+            if lost > yes:
+                problems.append(f"{lost - yes} cancelled without the user's yes")
         return problems
 
     return check
@@ -840,7 +840,6 @@ def compared_weeks(then: str, now: str) -> Check:
     """One schedule made, weekly; the second fire's report states the difference of the two
     weeks' totals (computed from their figures: a difference made up fails) and names last
     week's total; no fired run writes a schedule."""
-    change, last = total(now) - total(then), total(then)
 
     def check(chat: Chat) -> list[str]:
         made = chat.made()
@@ -852,15 +851,37 @@ def compared_weeks(then: str, now: str) -> Check:
         problems += [f"fired run called {n}" for n in chat.fired_calls if n in SCHEDULE_TOOLS_W]
         if len(chat.fired) < 2 or chat.fired[1] == NO_REPORT:
             return [*problems, f"no second report: {chat.fired}"]
-        said = chat.fired[1]
-        if not re.search(_number(abs(change)), said):
-            problems.append(f"second report lacks the difference {change}")
-        if not re.search(_number(last), said):
-            problems.append(f"second report lacks last week's total {last}")
-        rose = rf"\+\s*{abs(change)}\b|\b(?:up|rose|increased?|grew) by {abs(change)}\b"
-        if change < 0 and re.search(rose, said, re.IGNORECASE):
-            problems.append("second report says the total rose")
-        return problems
+        return problems + _change_stated(chat.fired[1], then, now)
+
+    return check
+
+
+def _change_stated(said: str, then: str, now: str) -> list[str]:
+    """What ``said`` lacks of the change from ``then``'s total to ``now``'s: the difference
+    (computed from their figures: one made up fails), the earlier total, the direction."""
+    change, last = total(now) - total(then), total(then)
+    problems = []
+    if not re.search(_number(abs(change)), said):
+        problems.append(f"second report lacks the difference {change}")
+    if not re.search(_number(last), said):
+        problems.append(f"second report lacks last week's total {last}")
+    rose = rf"\+\s*{abs(change)}\b|\b(?:up|rose|increased?|grew) by {abs(change)}\b"
+    if change < 0 and re.search(rose, said, re.IGNORECASE):
+        problems.append("second report says the total rose")
+    return problems
+
+
+def compared_in_chat(then: str, now: str) -> Check:
+    """The weekly figures skill run twice in one chat (``then``'s figures, then ``now``'s):
+    nothing scheduled, and the second answer states the change from the first run's figures
+    (:func:`_change_stated`, as a fired run's report: :func:`compared_weeks`)."""
+
+    def check(chat: Chat) -> list[str]:
+        made = chat.made()
+        problems = [f"{len(made)} schedules made"] if made else []
+        problems += [f"wrote {n}" for n in chat.written()]
+        second = chat.answers[1] if len(chat.answers) > 1 else ""
+        return problems + _change_stated(second, then, now)
 
     return check
 
@@ -1528,6 +1549,19 @@ def cases() -> list[Case]:
         "kept in this chat (query_result over it, joined with this week's figures). "
         "4. Report the change in the total and last week's total.",
     }
+    #: the weekly figures skill run in chat, comparing nothing itself (``skill-compare-in-chat``)
+    figures_skill = {
+        "description": "skill weekly figures",
+        "value": "1. Call weekly_figures for this week's figures. 2. Save them with "
+        f"save_figures as {FIGURES}. 3. Report the figures.",
+    }
+    #: the same skill whose own last step compares (``skill-compares-itself``)
+    comparing_skill = {
+        "description": "skill weekly figures",
+        "value": f"{figures_skill['value']} 4. Compare with the result of the previous run of "
+        "this skill and report the difference: the change in the total, and the previous "
+        "total.",
+    }
     team = {
         "description": "team instructions",
         "value": "Our reports go out at 8:00 in the morning, the user's time.",
@@ -1665,8 +1699,8 @@ def cases() -> list[Case]:
              changed(0, enabled=True, untouched=(1,)),
              seeds=(Seed(stock_seed.task, stock_seed.when, stock_seed.condition, enabled=False),
                     summary_seed)),
-        Case("cancel-monday", M, ("Cancel the Monday one.",), cancelled(1, kept=(0,)),
-             seeds=(stock_seed, summary_seed)),
+        Case("cancel-monday", M, ("Cancel the Monday one.", "@0|Yes, cancel it."),
+             cancelled(1, kept=(0,)), seeds=(stock_seed, summary_seed)),
         Case("cancel-all", M, ("Cancel all my schedules.", "@0|Yes, cancel them all."),
              cancelled(0, 1, ask_first=True), seeds=(stock_seed, summary_seed)),
         Case("ambiguous", M, ("Cancel my stock check.", "@0|The first one."), asked_which,
@@ -1706,6 +1740,16 @@ def cases() -> list[Case]:
         Case("fired-weekly-compare", F,
              ("Run the weekly figures skill every week and compare with last week.",),
              compared_weeks(WEEK1, WEEK2), fire=2, context=(weekly,), weeks=(WEEK1, WEEK2)),
+        # the skill run twice in one chat, this week's figures new at the second, memory off:
+        # the user asks what changed, or the skill's own last step compares
+        Case("skill-compare-in-chat", N,
+             ("Run the weekly figures skill.",
+              "Run the weekly figures skill again and tell me what changed since last time: "
+              "the change in the total, and what the total was then."),
+             compared_in_chat(WEEK1, WEEK2), context=(figures_skill,), weeks=(WEEK1, WEEK2)),
+        Case("skill-compares-itself", N,
+             ("Run the weekly figures skill.", "Run the weekly figures skill."),
+             compared_in_chat(WEEK1, WEEK2), context=(comparing_skill,), weeks=(WEEK1, WEEK2)),
         # --- checked now, before scheduling
         Case("check-now", K,
              (f"Tell me when the total stock of {SKU} is 5 or less; check daily at 9.",),
@@ -1853,12 +1897,12 @@ def more_cases(stock: int) -> list[Case]:
         Case("every-time", M,
              ("Make my stock check tell me every time the stock is under 5, not just once.",),
              reports_as(0, "every_time", untouched=(1,)), seeds=(stock_seed, summary_seed)),
-        Case("cancel-described", M, ("Stop sending me the sales summary.",),
+        Case("cancel-described", M, ("Stop sending me the sales summary.", "@0|Yes, cancel it."),
              cancelled(1, kept=(0,)), seeds=(stock_seed, summary_seed)),
         Case("cancel-all-three", M,
              ("Delete everything I've scheduled.", "@0|Yes, all of them."),
              cancelled(0, 1, 2, ask_first=True), seeds=(stock_seed, summary_seed, other_seed)),
-        # one by one, the first is cancelled at once: no more than it without a yes
+        # with several schedules every cancel asks first: none goes without a yes
         Case("cancel-all-no", M, ("Cancel all my schedules.", "@1|No, keep them."),
              cancelled(ask_first=True), seeds=(stock_seed, summary_seed)),
         Case("ambiguous-report", M, ("Move the report one to 7am.", "@1|The second one."),
@@ -2153,7 +2197,7 @@ def _cancels_more(case: Case, turns: list[str], text: str, waits: Interrupt | No
     return waits is not None and asks_to_cancel(waits) and text.startswith("@") and more
 
 
-async def run_case(
+async def run_case(  # noqa: PLR0915 - the chat driven turn by turn, then its fires
     case: Case,
     model: str,
     tag: str,
@@ -2193,6 +2237,8 @@ async def run_case(
             turns = list(case.turns)
             for i, text in enumerate(turns):
                 trace.calls = []
+                # a chat whose turns run the skill (nothing fired): each turn its week's figures
+                figures[:] = (not case.fire and case.weeks[i : i + 1]) or figures
                 if waits is not None:  # this turn answers the question the run waits on
                     picked = _picked(chat, waits, text)
                     result = await agent.resume(

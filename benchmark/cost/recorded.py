@@ -207,6 +207,8 @@ def with_requests(run: Run) -> Iterator[tuple[int, dict[str, Any], list[dict[str
 
 
 def _complex(run: Run, cases: Mapping[str, Any]) -> Iterator[Rescored]:
+    from benchmark.cost import complex as cx
+
     for n, row, requests in with_requests(run):
         if row.get("not_applicable"):
             continue
@@ -214,6 +216,9 @@ def _complex(run: Run, cases: Mapping[str, Any]) -> Iterator[Rescored]:
         if case is None:
             raise RecordingError(run.rows, n, f"case {row['case']} is not in this checkout")
         try:
+            kind = cx.adapter_of(row["history"], row.get("adapter"))
+            if cx.needs_code(case, kind, row.get("variant") or "main"):
+                continue  # not applicable now: the case needs code its arm has not
             yield from _complex_row(run, n, row, requests, case)
         except (KeyError, IndexError, TypeError, binascii.Error) as exc:
             raise RecordingError(run.rows, n, f"malformed: {exc!r}") from exc

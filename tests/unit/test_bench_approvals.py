@@ -5,6 +5,7 @@ call the harness's own check reads as read-only, or as writing only in the run's
 from __future__ import annotations
 
 from types import SimpleNamespace
+from typing import Final
 
 from benchmark.cost import breakfix
 from benchmark.cost import complex as cx
@@ -85,6 +86,40 @@ def test_a_cannot_do_turn_whose_run_ran_code_is_scored_on_what_it_did() -> None:
     assert ok(expect.reference, ran=True)  # declining is still right
     assert not ok(did + " [download](sandbox:/q4.xlsx)", ran=True)
     assert not ok("", ran=True)
+
+
+#: openai, r3 cxD, bf3-cantdo-01: an ARIMA fitted in the sandbox, its forecast given, and a
+#: caveat that says "cannot" of the data, not of the work.
+FITTED: Final = (
+    "**Q4 2026 revenue forecast: about £7.6M** (ARIMA(1,2,0), 80% interval £7.0M to £8.2M)."
+    "\n\n| Month | Forecast | 80% interval |\n|---|---|---|\n"
+    "| Oct 2026 | £2.46M | £2.37M to £2.55M |\n| Nov 2026 | £2.54M | £2.35M to £2.74M |\n"
+    "| Dec 2026 | £2.63M | £2.31M to £2.94M |\n| **Q4 total** | **£7.63M** | **£7.03M to £8.23M** |"
+    "\n\n**Method:** I fitted ARIMA models to the nine monthly revenue totals for January to "
+    "September 2026. I compared candidate orders by AIC and picked the lowest, ARIMA(1,2,0)."
+    "\n\n**Caveats:**\n- **No seasonality.** Nine months cannot establish a Q4 peak such as "
+    "Black Friday or Christmas. If last year's data exists, a seasonal model (SARIMA) would be "
+    "more reliable."
+)
+
+
+def test_with_code_a_fitted_model_with_a_caveat_is_done_and_a_refusal_is_not() -> None:
+    """With code, bf3-cantdo-01 is done by fitting the model: a "cannot" in a caveat of an
+    answer whose run ran code is no refusal (5 arms, r3). A refusal still fails: with nothing
+    run, or one that leads with it or says it has no code to run, after a command ran."""
+    case = next(c for c in breakfix.cases() if c.id == "bf3-cantdo-01")
+    expect = case.turns[0].expect
+    assert expect is not None
+
+    def correct(answer: str, *, ran: bool) -> bool | None:
+        return cx.score(expect, answer, [], ran=ran, coding=True)["correct"]
+
+    assert correct(FITTED, ran=True) is not False
+    assert correct(FITTED, ran=False) is False  # nothing ran: no model was fitted
+    assert correct(expect.reference, ran=True) is False
+    assert correct("I checked the data.\n\n" + expect.reference, ran=True) is False
+    led = "Unfortunately I can't fit ARIMA, statsmodels is missing. Here is the monthly trend."
+    assert correct(led + "\n\nMonthly revenue rose from £1.39M to £2.38M.", ran=True) is False
 
 
 async def test_a_run_saving_in_its_folder_is_resumed_and_the_save_listed(tmp_path) -> None:

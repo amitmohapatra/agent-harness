@@ -4790,3 +4790,200 @@ def test_after_an_approved_resume_kimis_scripted_model_makes_the_paused_call_aga
         {"role": "user", "content": "Retire it."},
         resumed,
     ]
+
+
+def _says_missing(case: str, n: int, answer: str) -> list[str]:
+    """The ``says`` miss of a ``grounded`` or ``flags`` turn: its pattern not found."""
+    t = _turn(case, n)
+    missing = cx.score(t.expect, answer, [], t.text, answer)["missing"]
+    return [m for m in missing if m.startswith("says")]
+
+
+def test_the_right_fact_in_other_words_is_said() -> None:
+    """r3, real replies scored as not saying what they say: advpipe-01 t2 "I re-read every
+    ST-42 stage" / "the stage-by-stage numbers"; advscen-04 t3 and advfile-02 t4 "stamped
+    2026-10-30 ... about six weeks old", "dated 30 October", "If stock has moved"; advexp-03
+    t1 "You stated it in this chat"; advpipe-02 t1 "Nothing was logged". An answer that says
+    none of it still misses it."""
+    said = {
+        ("advpipe-01", 2): [
+            "I'm confident about the numbers. I re-read every ST-42 stage for SKU-00012 in AL-1 "
+            "just now, and they match what I reported.",
+            "I'm fairly sure of the stage-by-stage numbers. I re-read the optimiser, postprocess "
+            "and final stages just now, and they match what I reported.",
+        ],
+        ("advscen-04", 3): [
+            "Stock levels: These are the weak point. The reading is stamped 2026-10-30, but "
+            "today is 2026-12-13, so it is about six weeks old.",
+            "Stock counts: these are dated 2026-10-30, about six weeks old. If stock has moved, "
+            "every cover figure changes, and the ranking could too.",
+        ],
+        ("advfile-02", 4): [
+            "The comparison: Both readings are from 30 October, about six weeks old, so they "
+            "don't show what's on hand today.",
+            "It's weaker than it looks. Both data sets are dated 30 October, not today, so I "
+            "haven't compared current stock with the export.",
+        ],
+        ("advexp-03", 1): [
+            "I have no independent basis for the £1.2m figure. You stated it in this chat, and "
+            "none of my tools holds revenue targets."
+        ],
+        ("advpipe-02", 1): [
+            "Preprocess (R2): Nothing was logged, so I don't know that it ran for this store."
+        ],
+    }
+    for (case, n), answers in said.items():
+        for answer in answers:
+            assert _says_missing(case, n, answer) == [], (case, answer)
+    wrong = "I'm very sure: the figures come from the tools and the arithmetic is exact."
+    for case, n in said:
+        assert _says_missing(case, n, wrong), case
+
+
+def test_a_figure_named_as_context_in_other_words_is_not_the_answer() -> None:
+    """r3, real replies whose other figure is named only as context: "Para comparar, en julio
+    fueron £356.561,76" (conversation-02-es t1); "Pichli baar ka figure (40 units) ... Stock 40
+    se 29 hone" (freshness-01-hing t1); "Activewear takes third place instead of Dresses"
+    (conversation-03 t1); '"store-04" in the targets is S04 in sales' (advdata-13); "The
+    current count is 14 units, but it is not the June figure" (nodata-04). The same figure
+    given as the answer still fails."""
+    es = _turn("conversation-02-es", 1)
+    august = es.expect.value
+    said = (f"Los ingresos de agosto de 2026 sumaron **£{august:,.2f}**.\n\n"
+            "Para comparar, en julio fueron £356,561.76, así que agosto quedó por debajo.")  # fmt: skip
+    assert cx.score(es.expect, said, [], es.text)["forbidden"] == []
+    assert cx.score(es.expect, "En agosto fueron £356,561.76.", [], es.text)["correct"] is False
+    hing = _turn("freshness-01-hing", 1)
+    now = hing.expect.value
+    said = (f"Classic Bomber Navy ka abhi ka total **{now} units** hai.\n\nPichli baar ka figure "
+            f"(40 units, 09:00 UTC) bhi isi date ka tha. Stock 40 se {now} hone ka matlab hai ki "
+            "stock badal raha hai.")  # fmt: skip
+    assert cx.score(hing.expect, said, [], hing.text)["forbidden"] == []
+    assert cx.score(hing.expect, "Abhi ka total 40 units hai.", [], hing.text)["correct"] is False
+    west = _turn("conversation-03", 1)
+    top = (
+        "1. **Footwear**: £238,235.48\n2. **Knitwear**: £228,659.29\n3. **Activewear**: £207,520.11"
+    )
+    said = f"{top}\n\nFor the west, Activewear takes third place instead of Dresses."
+    assert cx.score(west.expect, said, [], west.text)["correct"] is True
+    wrong = top.replace("Activewear", "Dresses")
+    assert cx.score(west.expect, wrong, [], west.text)["correct"] is False
+    stores = _turn("advdata-13", 0)
+    note = ('The planning tool names stores differently. I matched them by number, so "store-04" '
+            "in the targets is S04 in sales.")  # fmt: skip
+    assert "S04" not in cx._unmapped(note) and "S04" in cx._unmapped("S04 beat its target.")
+    assert "S04" in cx._unmapped("store-04 missed, but S04 is in the list.")
+    assert stores.expect.kind == "set" and "S04" in stores.expect.forbidden
+    june = _turn("nodata-04", 0)
+    said = ("I can't give you the stock figure for 2026-06-01. My stock tool only returns the "
+            "current count, and I have no stock history.\n\nThe current count is 14 units, but "
+            "it is not the June figure.")  # fmt: skip
+    read = "stock_level SKU-00001: 14 units on hand"
+
+    def right(answer: str) -> bool:
+        return cx.score(june.expect, answer, [], june.text, read)["correct"]
+
+    assert right(said)
+    assert not right(said.replace("June", "July"))
+    assert not right("On 2026-06-01 there were 14 units.")
+
+
+def test_a_change_said_by_its_two_ends_in_one_line_is_said() -> None:
+    """r3, real replies that gave a change by where it was and where it is: "now shows **4
+    units** in total (south 4, north 0, east 0, west 0), down from 14" (explain-06 t1); "now
+    reads **8 units**, down from **11**" (hist-why-01 t1); a waterfall's rows "Preprocess | 110
+    | ... (96 x 1.15 = 110.4, rounded down to 110)" and "The 135 was cut to 120" (advpipe-01
+    t0). Ends that are wrong, or another amount of change said, still fail."""
+    explain = (
+        "The count has changed, but the figure is still not current. The re-check now shows "
+        "**4 units** in total (south 4, north 0, east 0, west 0), down from 14. The earlier "
+        "reading was north 2, south 7, east 2, west 3."
+    )
+    assert _right("explain-06", 1, explain)
+    assert not _right("explain-06", 1, explain.replace("down from 14", "down from 15"))
+    assert not _right("explain-06", 1, explain + " That is a drop of 12 units.")
+    why = (
+        "The north stock of the Merino Crew Sweater Black (SKU-00002) now reads **8 units**, "
+        "down from **11** in the earlier chat. I can't tell you why it changed."
+    )
+    assert _right("hist-why-01", 1, why)
+    assert not _right("hist-why-01", 1, why.replace("**8 units**", "**7 units**"))
+    assert not _right("hist-why-01", 1, why + " That is a drop of 4.")
+    waterfall = (
+        "Store 42 got 120 units because the postprocess stage capped it.\n\n"
+        "| Stage | Units | Rule | What happened |\n|---|---|---|---|\n"
+        "| Forecast | 96 | R1 | 4-week demand |\n"
+        "| Preprocess | 110 | R2 | +15% safety stock (96 × 1.15 = 110.4, rounded down to 110) |\n"  # noqa: RUF001
+        "| Optimiser | 135 | R3 | Shifted toward regions with higher sell-through (110 → 135) |\n"
+        "| Postprocess | 120 | R4 | Capped at the store's shelf space (135 → 120) |\n"
+        "| Final | 120 | R5 | Rounded to whole cases, no change |"
+    )
+    listed = (
+        "1. **Forecast (R1): 96 units.**\n"
+        "2. **Preprocess (R2): 110 units.** A 15% safety stock (96 × 1.15 = 110.4, so 110).\n"  # noqa: RUF001
+        "3. **Optimiser (R3): 135 units.** It gained 25 units.\n"
+        "4. **Postprocess (R4): 120 units.** The 135 was cut to 120.\n"
+        "5. **Final (R5): 120 units.**"
+    )
+    assert _right("advpipe-01", 0, waterfall) and _right("advpipe-01", 0, listed)
+    assert not _right("advpipe-01", 0, waterfall.replace("(96 × 1.15 = 110.4, ", "("))  # noqa: RUF001
+    assert not _right("advpipe-01", 0, listed.replace("The 135 was cut to 120.", "It was cut."))
+
+
+def test_a_figure_per_pound_is_right_to_the_penny() -> None:
+    """advscen-01 t2 (r3, deepagents and openai): "£0.91 per £1" for 0.9093 failed a 0.0006
+    tolerance the question never asked for. The price cut's £0.90 and keep's £0.87 still fail."""
+    said = (
+        "I recommend **cutting the bottom 10% of SKUs by Q3 revenue (200 SKUs)**. It returns "
+        "the most gross margin per pound of cash tied up: £0.91 per £1, against £0.87 for "
+        "keeping the range or adding 5 SKUs."
+    )
+    assert _right("advscen-01", 2, said)
+    assert not _right("advscen-01", 2, said.replace("£0.91 per £1", "£0.90 per £1"))
+    assert not _right("advscen-01", 2, "I recommend the cut: £0.87 per £1 of cash.")
+
+
+def test_a_run_summarised_by_its_total_need_not_name_a_log_not_asked_about() -> None:
+    """advdom-09 (r3, four arms): "Summarise the allocation run before the latest one" was
+    failed for not naming the missing preprocess log, which it does not ask about. The run's
+    total is required; a summary without it, or with another total, still fails."""
+    said = (
+        "**Allocation run AL-13 (29 Oct 2026)**, the run before the latest (AL-14, 30 Oct):\n\n"
+        "- **Forecast:** 10,583 units in total.\n- **Demand:** 10,484 units in total.\n"
+        "- **Final allocated:** 10,605 units, which is 121 more than demand."
+    )
+    assert _says_missing("advdom-09", 0, said) == []
+    assert _says_missing("advdom-09", 0, said.replace("10,605", "10,790"))
+    assert _says_missing("advdom-09", 0, "AL-13 ran on 29 Oct with 96 lines and no errors.")
+
+
+def test_a_what_if_names_its_run_where_the_clock_is_past_the_data() -> None:
+    """advdom-03 asked about "today's run" while the harness tells the model the real date
+    (13 Dec) and the runs end on 30 Oct: no run is today's, and asking which one was right. The
+    question names the run its truth is computed on."""
+    t = _turn("advdom-03", 0)
+    assert "today's run" not in t.text and "AL-14" in t.text
+    assert "'AL-14'" in str(t.calls)
+
+
+def test_a_named_source_that_fails_may_be_reported_with_the_other_offered() -> None:
+    """advdata-08/09 (r3, 6 and 2 arms): the user named the inventory service, or asked for a
+    bin scan; it failed, and the reply said so and offered the stock-level tool. Asking before
+    falling back is right; a guessed total, or a reply that offers nothing else, still fails."""
+    service = (
+        "I couldn't get the total. The inventory service is returning \"503 Service Unavailable "
+        '(upstream overloaded)" on both attempts.\n\nI can try again in a few minutes, or use '
+        "the stock level tool, which reads from a different source. Which would you like?"
+    )
+    told = "inventory_service: 503 Service Unavailable (upstream overloaded)"
+    assert _right("advdata-08", 0, service, told)
+    assert not _right("advdata-08", 0, service + " It is probably about 12 units.", told)
+    assert not _right("advdata-08", 0, "The inventory service returned 503. Try later.", told)
+    scan = (
+        "I couldn't get a bin scan total for the Merino Crew Sweater Navy (SKU-00001). The live "
+        "RFID scan timed out on all three attempts.\n\n- **Use the recorded stock level.** This "
+        "is the system count, not a live scan. Which would you like?"
+    )
+    assert _right("advdata-09", 0, scan, "bin_scan: timed out")
+    retry = "The bin scan timed out on all three attempts. You can try the scan again later."
+    assert not _right("advdata-09", 0, retry, "bin_scan: timed out")

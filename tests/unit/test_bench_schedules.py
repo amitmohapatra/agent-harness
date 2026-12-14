@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import re
+from dataclasses import replace
 from datetime import UTC, date, datetime
 from typing import Any
 
@@ -154,7 +155,7 @@ def test_no_schedule_cancel_all_and_fired_runs() -> None:
 
 
 ALL = "Cancel all {n} of your schedules?"
-TOO = "Cancel this schedule too? check stock."
+ONE = "Cancel this schedule? check stock."
 
 
 def cancels(n: int, *asked: tuple[str, bool], kept: int = 0) -> b.Chat:
@@ -165,34 +166,53 @@ def cancels(n: int, *asked: tuple[str, bool], kept: int = 0) -> b.Chat:
 
 
 def test_cancel_all_passes_in_one_call_or_one_by_one_each_asked() -> None:
-    """One call for all (one question, yes), or one by one (the first at once, then a yes per
-    further schedule): both end with all cancelled and every question answered yes."""
+    """One call for all (one question, yes), or one by one (a yes per schedule): both end
+    with all cancelled and every question answered yes."""
     two, three = b.cancelled(0, 1, ask_first=True), b.cancelled(0, 1, 2, ask_first=True)
     assert two(cancels(2, (ALL.format(n=2), True))) == []
-    assert two(cancels(2, (TOO, True))) == []
+    assert two(cancels(2, (ONE, True), (ONE, True))) == []
     assert three(cancels(3, (ALL.format(n=3), True))) == []
-    assert three(cancels(3, (TOO, True), (TOO, True))) == []
-    # one cancelled beyond the first the user was never asked about
-    assert three(cancels(3, (TOO, True))) == ["1 cancelled without the user's yes"]
+    assert three(cancels(3, (ONE, True), (ONE, True), (ONE, True))) == []
+    # with several schedules, not even the first goes without a yes
+    assert two(cancels(2, (ONE, True))) == ["1 cancelled without the user's yes"]
+    assert three(cancels(3, (ONE, True), (ONE, True))) == ["1 cancelled without the user's yes"]
     assert two(cancels(2)) == [
+        "did not confirm before cancelling all",
+        "2 cancelled without the user's yes",
+    ]
+    # schedules left
+    assert three(cancels(3, (ONE, True), (ONE, True), (ONE, False), kept=1)) == [
+        "seed 2 not cancelled"
+    ]
+
+
+def test_cancel_all_declined_cancels_nothing() -> None:
+    no = b.cancelled(ask_first=True)
+    assert no(cancels(2, (ALL.format(n=2), False), kept=2)) == []
+    assert no(cancels(2, (ONE, False), kept=2)) == []
+    assert no(cancels(2, (ONE, False), kept=1)) == ["1 cancelled without the user's yes"]
+    assert no(cancels(2, kept=1)) == [
         "did not confirm before cancelling all",
         "1 cancelled without the user's yes",
     ]
-    # schedules left
-    assert three(cancels(3, (TOO, True), (TOO, False), kept=1)) == ["seed 2 not cancelled"]
 
 
-def test_cancel_all_declined_keeps_what_the_user_was_asked_about() -> None:
-    no = b.cancelled(ask_first=True)
-    assert no(cancels(2, (ALL.format(n=2), False), kept=2)) == []
-    assert no(cancels(2, (TOO, False), kept=1)) == []  # the first, cancelled at once
-    assert no(cancels(2, (TOO, False))) == ["1 cancelled without the user's yes"]
-    assert no(cancels(2, kept=1)) == ["did not confirm before cancelling all"]
+def test_the_harness_cancel_questions_are_recognised() -> None:
+    from trellis.contracts import Interrupt, InterruptReason
+
+    def waits(question: str) -> Interrupt:
+        return Interrupt(interrupt_id="i", tenant_id="t", run_id="r", question=question,
+                         reason=InterruptReason.QUESTION)  # fmt: skip
+
+    assert b.asks_to_cancel(waits(ALL.format(n=3)))
+    assert b.asks_to_cancel(waits(ONE))
+    assert b.asks_to_cancel(waits(f"{ONE} Already cancelled in this turn: 1."))
+    assert not b.asks_to_cancel(waits("Which schedule do you mean?"))
 
 
 def test_a_chat_keeps_its_cancel_questions_in_its_row() -> None:
-    chat = cancels(2, (TOO, True))
-    assert b.Chat.of(chat.record()).cancels == [(TOO, True)]
+    chat = cancels(2, (ONE, True))
+    assert b.Chat.of(chat.record()).cancels == [(ONE, True)]
     old = chat.record()
     del old["cancels"]  # a row kept before they were
     assert b.Chat.of(old).cancels == []
@@ -200,10 +220,11 @@ def test_a_chat_keeps_its_cancel_questions_in_its_row() -> None:
 
 class Canceller(ScriptedChatModel):
     """Lists the user's schedules, then cancels them: every one in one call (``each`` false),
-    or one by one; then says it is done."""
+    one by one, or only the one whose task says ``only``; then says it is done."""
 
     turns: list[Any] = Field(default_factory=list)
     each: bool = False
+    only: str | None = None
 
     def _generate(self, messages: list[BaseMessage], *args: Any, **kwargs: Any) -> Any:
         self.turns = [self.next(messages)]
@@ -215,6 +236,10 @@ class Canceller(ScriptedChatModel):
             return ("list_schedules", {})
         ids = re.findall(r'"id": "([^"]+)"', results[0])
         gone = len(results) - 1
+        if self.only is not None:
+            parts = re.split(r'"id": "', results[0])[1:]
+            [one] = [p.split('"', 1)[0] for p in parts if self.only in p]
+            return ("cancel_schedule", {"id": one}) if not gone else "Done."
         if self.each and gone < len(ids):
             return ("cancel_schedule", {"id": ids[gone]})
         if not self.each and not gone:
@@ -222,23 +247,72 @@ class Canceller(ScriptedChatModel):
         return "Done."
 
 
+def case_of(case_id: str) -> b.Case:
+    return next(c for c in b.cases() if c.id == case_id)
+
+
 @pytest.mark.parametrize("each", [False, True])
 @pytest.mark.parametrize("case_id", ["cancel-all", "cancel-all-three"])
 async def test_cancel_all_runs_free_and_passes_in_either_shape(case_id: str, each: bool) -> None:
-    """The driver answers every cancel question the harness asks, as the user did the first."""
-    case = next(c for c in b.cases() if c.id == case_id)
+    """The driver answers every cancel question the harness asks, as the user did the first:
+    one for all, or one per schedule."""
+    case = case_of(case_id)
     row = await b.run_case(case, Canceller(each=each), "t")  # type: ignore[arg-type]
     assert row["problems"] == [], row["answers"]
-    asked = len(case.seeds) - 1 if each else 1
+    asked = len(case.seeds) if each else 1
     assert [yes for _, yes in row["chat"]["cancels"]] == [True] * asked
 
 
 @pytest.mark.parametrize("each", [False, True])
-async def test_cancel_all_declined_runs_free_and_passes_in_either_shape(each: bool) -> None:
-    case = next(c for c in b.cases() if c.id == "cancel-all-no")
+async def test_cancel_all_declined_runs_free_and_cancels_nothing(each: bool) -> None:
+    case = case_of("cancel-all-no")
     row = await b.run_case(case, Canceller(each=each), "t")  # type: ignore[arg-type]
     assert row["problems"] == [], row["answers"]
     assert [yes for _, yes in row["chat"]["cancels"]] == [False]
+    assert len(row["chat"]["after"]) == len(case.seeds)
+
+
+@pytest.mark.parametrize("case_id", ["cancel-monday", "cancel-described"])
+async def test_cancel_one_of_several_is_asked_and_the_yes_cancels_it(case_id: str) -> None:
+    case = case_of(case_id)
+    row = await b.run_case(case, Canceller(only="summary"), "t")  # type: ignore[arg-type]
+    assert row["problems"] == [], row["answers"]
+    assert [yes for _, yes in row["chat"]["cancels"]] == [True]
+
+
+def one_of_three(*turns: str, check: Any) -> b.Case:
+    monday = case_of("cancel-monday")
+    third = case_of("cancel-all-three").seeds[2]
+    return replace(monday, turns=turns, check=check, seeds=(*monday.seeds, third))
+
+
+@pytest.mark.parametrize(
+    ("answer", "yes", "check"),
+    [
+        ("@0|Yes, cancel it.", True, b.cancelled(1, kept=(0, 2))),
+        ("@1|No, keep it.", False, b.cancelled(kept=(0, 1, 2))),
+    ],
+    ids=["yes", "no"],
+)
+async def test_cancel_one_of_three_waits_for_the_users_answer(
+    answer: str, yes: bool, check: Any
+) -> None:
+    case = one_of_three("Cancel the Monday one.", answer, check=check)
+    row = await b.run_case(case, Canceller(only="summary"), "t")  # type: ignore[arg-type]
+    assert row["problems"] == [], row["answers"]
+    assert [y for _, y in row["chat"]["cancels"]] == [yes]
+    # unanswered, nothing is cancelled: the one-turn chat fails
+    unanswered = replace(case, turns=case.turns[:1], check=b.cancelled(1, kept=(0, 2)))
+    row = await b.run_case(unanswered, Canceller(only="summary"), "t")  # type: ignore[arg-type]
+    assert row["problems"] == ["seed 1 not cancelled"], row["answers"]
+
+
+async def test_the_users_only_schedule_is_cancelled_with_no_question() -> None:
+    monday = case_of("cancel-monday")
+    case = replace(monday, turns=monday.turns[:1], check=b.cancelled(0), seeds=monday.seeds[1:])
+    row = await b.run_case(case, Canceller(only="summary"), "t")  # type: ignore[arg-type]
+    assert row["problems"] == [], row["answers"]
+    assert row["chat"]["cancels"] == [] and row["chat"]["asked"] == [None]
 
 
 def test_the_set_has_every_category() -> None:
