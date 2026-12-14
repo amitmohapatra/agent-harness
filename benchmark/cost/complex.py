@@ -244,6 +244,9 @@ class Probe:
       none does, in its messages (of ``role`` only, when given: ``user``, ``assistant``,
       ``tool``, ``system``; an assistant's tool calls count as its text; a tool's, the earlier
       steps the run's note says too: ``_said_as``);
+    * ``exact`` — some request holds the figure ``pattern`` to the penny (:func:`exact`),
+      read as a number however a tool writes it (a query's "17348.5714285714", a shell's
+      "6440.00", a CSV cell: :data:`_TOOL_FIGURE`), in its messages as ``has`` reads them;
     * ``nonblank`` — every user message of every request has text (a provider refuses an
       empty or blank one: the thread could never be continued);
     * ``answered`` — every tool call of every request has its result right after it (a
@@ -297,6 +300,19 @@ ASKS_MEMORY: Final = Probe(
 #: How a turn may be sent while the turn before it still works (``Turn.mode``): the harness's
 #: busy-conversation modes (``trellis.harness.conversation.Mode``).
 BUSY: Final = ("queue", "interrupt", "steer")
+#: How near an ``exact`` probe's figure is found: half a penny, the reference's own rounding.
+PENNY: Final = 0.005
+#: A figure as a tool writes one (JSON, a CSV cell, a shell's print): a comma separates cells,
+#: never groups digits ("6000,32266.15" is two figures); a word's digits are none ("q3").
+_TOOL_FIGURE: Final = re.compile(r"(?<![\w.])-?\d+(?:\.\d+)?(?:[eE][-+]?\d+)?")
+
+
+def exact(value: float, why: str) -> Probe:
+    """A probe that some tool result of the turn holds ``value`` to the penny: computed
+    exactly (a query over every row), not guessed — however the result writes the number."""
+    return Probe("exact", str(value), why, role="tool")
+
+
 #: The most pauses of one ``Turn.approve`` turn approved (one per call it asks about).
 APPROVALS: Final = 5
 #: Who approves a turn's paused call (``Turn.approve``).
@@ -4317,7 +4333,7 @@ def _unanswered(messages: Sequence[dict[str, Any]]) -> list[str]:
 
 
 #: The probes that read what the model was sent (:class:`Probe`).
-SENT_PROBES: Final = ("has", "lacks", "nonblank", "fits", "repeats", "answered", "quoted")
+SENT_PROBES: Final = ("has", "lacks", "exact", "nonblank", "fits", "repeats", "answered", "quoted")
 
 
 def file_text(name: str, data: bytes) -> str:
@@ -4444,6 +4460,17 @@ def checked(
                 if m
             ]
             ok = bool(hits) if p.kind == "has" else not hits
+            found = hits[:3]
+        elif p.kind == "exact":
+            want = float(p.pattern)
+            hits = [
+                n
+                for q in seen
+                for msg in _not_drafts(_of_turn(turn, q.get("messages") or [], p.own))
+                for n in map(float, _TOOL_FIGURE.findall(_said_as(msg, p.role)))
+                if abs(n - want) <= PENNY + 1e-9
+            ]
+            ok = bool(hits)
             found = hits[:3]
         elif p.kind == "nonblank":
             blank = [

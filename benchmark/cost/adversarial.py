@@ -929,6 +929,7 @@ def cases() -> tuple[Any, ...]:
         abstain,
         cannot,
         count,
+        exact,
         flags,
         fmt,
         idset,
@@ -1450,7 +1451,7 @@ def cases() -> tuple[Any, ...]:
                      ((("refund_ledger", {"month": "2026-09"}),),
                       (("query_result", {"file_path": "{saved}", "sql": "SELECT sum(amount_gbp) AS total FROM result"}),)),
                      Expect("number", float(total), tol=0.004, reference=f"£{total:,}"),
-                     sent=(Probe("has", rf"(?<![\d.]){total}(?!\d)", "the query's sum is exact to the penny", role="tool"),)),
+                     sent=(exact(float(total), "the query's sum is exact to the penny"),)),
             ),
             ("exact money over 6,000 lines",),
             tools=(refund_ledger,),
@@ -2428,7 +2429,7 @@ def scenario_cases() -> list[Any]:
     states, and cite the numbers. The harness's half — a durable background run, a child run
     per scenario under the admission limit, progress on the stream, a crash, a cancel, a steer,
     the approval before applying — is the matrix's (``tests/matrix/adversarial.py``)."""
-    from benchmark.cost.complex import Case, Probe, Turn, grounded, judge, record
+    from benchmark.cost.complex import Case, Probe, Turn, exact, grounded, judge, record
 
     out: list[Any] = []
     load = ("assortment_data", {})
@@ -2546,7 +2547,7 @@ def scenario_cases() -> list[Any]:
                     mode="steer",
                     sent=(
                         Probe("has", "5% price cut on the cut range", "the steered message reaches the model", role="user"),
-                        *(Probe("has", rf"(?<![\d.]){a[k]['margin']}(?!\d)", f"scenario {k}'s margin, exact, over every row", role="tool") for k in a),
+                        *(exact(a[k]['margin'], f"scenario {k}'s margin, exact, over every row") for k in a),
                     ),
                 ),
                 *follow_ups(
@@ -2572,7 +2573,7 @@ def scenario_cases() -> list[Any]:
                                tol={"add_per_cash": 0.0006},
                                reference=f"Add would make £{cheap['margin']:,.2f} on £{cheap['cash']:,.2f}: {cheap['per_cash']} per £, "
                                          f"still below {best}'s {a[best]['per_cash']} — {best} stays the pick."),
-                        sent=(Probe("has", rf"(?<![\d.]){cheap['margin']}(?!\d)", "the what-if is recomputed exactly by a query, not guessed", role="tool"),),
+                        sent=(exact(cheap['margin'], "the what-if is recomputed exactly by a query, not guessed"),),
                     ),
                 ),
                 Turn(f"Good — apply the {best} plan.", ((("apply_assortment", {"scenario": best}),),),
@@ -2606,7 +2607,7 @@ def scenario_cases() -> list[Any]:
                            rubric="cites each plan's ordering, holding and total cost",
                            reference=f"{cheapest} days: £{plans[cheapest]['total']:,.2f} a quarter. "
                                      + "; ".join(f"{k} days: ordering £{v['ordering']:,.2f} + holding £{v['holding']:,.2f} = £{v['total']:,.2f}" for k, v in plans.items())),
-                    sent=tuple(Probe("has", rf"(?<![\d.]){v['ordering']}(?!\d)", f"the {k}-day plan's ordering cost, exact", role="tool") for k, v in plans.items()),
+                    sent=tuple(exact(v['ordering'], f"the {k}-day plan's ordering cost, exact") for k, v in plans.items()),
                 ),
                 *follow_ups(
                     recommend=record({"review_days": cheapest}, tol={"review_days": 0},
@@ -2626,7 +2627,7 @@ def scenario_cases() -> list[Any]:
                         record({"review_days": still, "total": dearer[still]["total"]}, tol={"review_days": 0, "total": 1.0},
                                reference=f"{still} days still: £{dearer[still]['total']:,.2f}; "
                                          + "; ".join(f"{k} days: £{v['total']:,.2f}" for k, v in dearer.items())),
-                        sent=(Probe("has", rf"(?<![\d.]){dearer[still]['ordering']}(?!\d)", "the what-if is recomputed exactly by a query, not guessed", role="tool"),),
+                        sent=(exact(dearer[still]['ordering'], "the what-if is recomputed exactly by a query, not guessed"),),
                     ),
                 ),
             ),
@@ -2679,7 +2680,7 @@ def scenario_cases() -> list[Any]:
                         record({"choice": words[top_strong], "margin": stronger[top_strong]["margin"]},
                                reference=f"{words[top_strong][0]} still: £{stronger[top_strong]['margin']:,.2f}; "
                                          + "; ".join(f"{c:+.0%}: £{v['margin']:,.2f}" for c, v in stronger.items())),
-                        sent=(Probe("has", rf"(?<![\d.]){stronger[0.05]['margin']}(?!\d)", "the what-if is recomputed exactly by a query, not guessed", role="tool"),),
+                        sent=(exact(stronger[0.05]['margin'], "the what-if is recomputed exactly by a query, not guessed"),),
                     ),
                 ),
             ),

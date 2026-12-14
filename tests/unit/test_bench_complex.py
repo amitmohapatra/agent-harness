@@ -2374,6 +2374,40 @@ def test_the_probes_check_what_the_model_was_sent() -> None:
     ]  # fmt: skip
 
 
+def test_an_exact_figure_probe_compares_numbers_not_their_text() -> None:
+    """advscen-02 t0 and advscen-03 t6 (r5): a query's exact result ("17348.5714285714"), or a
+    shell's "6440.00", failed a probe that matched the reference's own text. Compared as
+    numbers to the penny it is found; another figure, or one the model rounded coarser in its
+    own SQL ("580552.0" for 580551.76), still is not."""
+
+    def ok(reference: float, tool_text: str) -> bool:
+        sent = [{"messages": [{"role": "user", "content": "q"},
+                              {"role": "tool", "content": tool_text}]}]  # fmt: skip
+        turn = cx.Turn("q", sent=(cx.exact(reference, "exact"),))
+        return cx.checked(turn, "SUCCESS", sent, 1)[1]["ok"]
+
+    assert ok(17348.57, '[{"margin": 17348.5714285714}]')
+    assert ok(6440.0, "ordering\n6440.00\n")
+    # a query's CSV: commas separate cells (advdata-11 t0, advscen-01 t1 on react-deep, r5)
+    assert ok(32266.15, "n,total_gbp\n6000,32266.15")
+    assert ok(3754041.72, "keep,2000,3721041.72,71984.0\nadd,2005,3754041.72,73484.0")
+    assert not ok(3754041.72, "add,20053754041.72")
+    assert ok(1234.5, '{"total": 1234.5}')
+    assert not ok(17348.57, '[{"margin": 17348.58}]')
+    assert not ok(580551.76, '[{"margin": 580552.0}]')
+    assert not ok(6440.0, "ordering 6440.01")
+    # the cases' own exact probes read the exact result
+    for case, n in (("advscen-02", 0), ("advscen-03", 6), ("advdata-11", 0)):
+        probes = [p for p in _turn(case, n).sent if p.kind == "exact"]
+        assert probes, (case, n)
+        exact = "; ".join(f"{float(p.pattern) + 0.0014:.10f}" for p in probes)
+        sent = [
+            {"messages": [{"role": "user", "content": "q"}, {"role": "tool", "content": exact}]}
+        ]
+        found = cx.checked(cx.Turn("q", sent=tuple(probes)), "SUCCESS", sent, 1)
+        assert all(c["ok"] for c in found), (case, n, found)
+
+
 def test_a_tool_probe_reads_the_earlier_results_the_runs_note_says_and_nothing_else() -> None:
     """Where a later turn's history is the run's note (``chats``: no session, the turns'
     questions and answers replayed), an earlier call's result reaches the model in the note's
