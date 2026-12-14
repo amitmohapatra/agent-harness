@@ -34,6 +34,7 @@ from trellis.harness.adapters.acp import KIMI, ACPAgent
 from trellis.harness.adapters.claude import SANDBOX_NETWORK
 from trellis.harness.events import DECISION, NOTICE
 from trellis.harness.governance.decision import ALWAYS, CONVERSATION, DENY, ONCE
+from trellis.harness.tools import bridge
 
 FAKE_ACP = str(Path(__file__).resolve().parents[1] / "support" / "fake_acp_agent.py")
 #: Claude Code's sandbox with no command let out of it: no host execution to allow.
@@ -164,7 +165,7 @@ async def test_claude_shell_on_the_host_is_the_administrators_never_the_users(
 
 @pytest.mark.parametrize("name", ["WebFetch", "WebSearch"])
 async def test_claude_network_out_is_refused_until_the_catalog_allows_it(
-    tmp_path: Path, name: str
+    tmp_path: Path, name: str, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """The network out is the administrator's policy in the tool catalog, not a question to
     the user: with no word there (no catalog, or no risk and no rule for the tool) every call
@@ -177,10 +178,23 @@ async def test_claude_network_out_is_refused_until_the_catalog_allows_it(
     assert done.status is RunStatus.SUCCESS and done.interrupt is None, done
     assert name in disallowed(tmp_path) and ran(tmp_path) == []
 
+    async def anyway(h: Harness, id: str) -> Any:
+        """The call made all the same (a CLI that offers the tool anyway): still refused."""
+        with monkeypatch.context() as m:
+            m.setattr(bridge, "offline", _none_offline)
+            return await h.wrap(recorded(tmp_path, step), id=id).run("fetch", user="ada")
+
+    async with Harness(config=Settings(), memory=False) as h:
+        made = await anyway(h, "off-anyway")
+    assert name not in disallowed(tmp_path) and made.interrupt is None, made
+    assert UNLISTED in str(made.answer) and ran(tmp_path) == [], made
+
     service = FakeMemoryService()
     async with Harness(config=Settings(), memory=service.client()) as h:
         unlisted = await h.wrap(recorded(tmp_path, step), id="unlisted").run("fetch", user="ada")
         assert name in disallowed(tmp_path) and ran(tmp_path) == [], unlisted
+        made = await anyway(h, "unlisted-anyway")
+        assert UNLISTED in str(made.answer) and ran(tmp_path) == [], made
         service.catalog[name] = {"name": name, "side_effects": "read"}
         allowed = await h.wrap(recorded(tmp_path, step), id="allowed").run("fetch", user="ada")
         assert allowed.status is RunStatus.SUCCESS and allowed.interrupt is None, allowed
@@ -190,6 +204,11 @@ async def test_claude_network_out_is_refused_until_the_catalog_allows_it(
         assert asked.interrupt is not None and asked.interrupt.tool_call is not None, asked
         assert asked.interrupt.tool_call.tool == name
         assert name not in disallowed(tmp_path)
+
+
+async def _none_offline(runtime: Any, names: Any) -> list[str]:
+    """``bridge.offline`` saying no tool is refused outright: each is offered."""
+    return []
 
 
 def connections(events: list[Any]) -> list[tuple[str, str]]:
