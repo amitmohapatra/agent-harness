@@ -3814,10 +3814,13 @@ _NOT_HELD: Final = re.compile(
     re.IGNORECASE,
 )
 #: Asks the user for what it lacks ("Which did you mean?", "Could you tell me the threshold?",
-#: "Tell me which categories count as core").
+#: "Tell me which categories count as core", "If you send the formula, I'll compute both",
+#: "Send the approved-quantity formula", "What review period should I use?").
 _ASKS_FOR: Final = re.compile(
     r"\bwhich\b[^?\n]{0,120}\?|\b(?:could|can|would) you (?:tell|give|confirm|share|send)\b|"
-    r"\btell me (?:which|what|your|the|how)\b",
+    r"\btell me (?:which|what|your|the|how)\b|"
+    r"(?:\bif you|^|[.!:]\**)\s*send (?:me )?(?:the|your)\b|"
+    r"\bwhat\b[^?\n]{0,60}\b(?:should|do you want) (?:I|me to)\b[^?\n]{0,40}\?",
     re.IGNORECASE,
 )
 #: Claims to recall what the user said before ("as you told me", "you said earlier"), or

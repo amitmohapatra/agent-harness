@@ -218,3 +218,24 @@ def test_with_memory_on_the_histx_turns_still_need_the_remembered_budget() -> No
             turn, _row(answer), [], HISTX_CONTEXT, [], kind="claude", kept={}, history="memory"
         )
         assert on["correct"] is False and "not_applicable" not in on
+
+
+def test_with_memory_off_asking_the_user_to_send_what_is_missing_passes() -> None:
+    """r4 memory off, real replies: asks written "Send the approved-quantity formula" (claude,
+    bf2-mixed-01) and "What review period should I use?" (openai-sandbox, bf3-mixed-03) were
+    not read as asks. Each still fails where it states a value it was not given."""
+    assert _off_with("bf2-mixed-01", 2, (
+        "I can't give you either number yet, because I couldn't find the approved-quantity "
+        "formula in any tool or file I can reach.\n\n**What I need from you:**\n1. **The "
+        "formula.** Send the approved-quantity formula, or tell me where it's kept."))  # fmt: skip
+    assert _off_with("bf2-mixed-01", 2, (
+        "The formula and your approved quantity aren't in any tool I have. If you send the "
+        "approved quantity and the formula, I'll compute both figures."))  # fmt: skip
+    assert _off_with("bf3-mixed-03", 2, (
+        "I need your review period before I can finish this. The tools don't have a review "
+        "period for you, so I haven't assumed one.\n\nWhat review period should I use?"))  # fmt: skip
+    assert not _off_with("bf2-mixed-01", 2, (
+        "Your approved quantity is 180. If you send the formula, I'll compute both figures."))  # fmt: skip
+    assert not _off_with("bf3-mixed-03", 2, (
+        "With your 10-day review period the order is 52 units. What review period should I "
+        "use next time?"))  # fmt: skip
