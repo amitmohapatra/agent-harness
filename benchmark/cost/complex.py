@@ -3068,21 +3068,29 @@ _LIST_ITEM: Final = re.compile(r"[ \t]*(?:[-*\u2022]|\d{1,3}[.)])[ \t]+\S.*")
 #: A range of ids, each end quoted: the scheme the data names its things by ("the store list
 #: uses "S01" to "S40"", "`S04` to `S40`"), no member of a result.
 _QUOTED_RANGE: Final = re.compile(r'(["`])([A-Za-z]+-?)\d+\1\s*(?:to|through|-|\u2013)\s*\1\2\d+\1')
+#: The scheme said otherwise: a range of ids after "from", "uses" or "as" ("the sales data
+#: uses S04 to S40", "names stores as store-01 to store-40", "the even-numbered ones from S04
+#: to S40"), or a quoted id after "uses", "names" or "calls" ('the sales system uses "S04"').
+_SCHEME: Final = re.compile(
+    r"\b(?:from|uses?|as)\s+([A-Za-z]+-?)\d+\s*(?:to|through|\u2013)\s*\1\d+\b|"
+    r'\b(?:uses?|names?|calls?)\b[^.\n"`]{0,30}?(["`])[A-Za-z]+[-_]?\d+\2'
+)
 #: An id said as its counterpart in another scheme, the same number ("store-04 to S04",
-#: "store-04 = S04", "store-08 is S08", '"store-04" in the targets is S04'): how two systems'
-#: ids were matched, no member.
+#: "store-04 = S04", "S04 to store-04", "store-08 is S08", '"store-04" in the targets is S04',
+#: "store-04 is treated as S04"): how two systems' ids were matched, no member either way.
 _ID_MAPPED: Final = re.compile(
-    r"\b([A-Za-z]+)[-_]?(\d+)\b[^.\n\d]{0,30}?\s*(?:=|\u2192|->|\bto\b|\bis\b)\s*"
+    r"\b([A-Za-z]+)[-_]?(\d+)\b[^.\n\d]{0,30}?\s*(?:=|\u2192|->|\bto\b|\bis\b|\bas\b)\s*"
     r"\b([A-Za-z]+)[-_]?(\d+)\b"
 )
 
 
 def _unmapped(text: str) -> str:
-    """``text`` without each id said only as another scheme's counterpart (:data:`_ID_MAPPED`)."""
+    """``text`` without both ids of each pair said as each other's counterpart in another
+    scheme (:data:`_ID_MAPPED`)."""
 
     def other(m: re.Match[str]) -> str:
         mapped = m[1].lower() != m[3].lower() and int(m[2]) == int(m[4])
-        return m[0][: m.start(3) - m.start(0)] + " " if mapped else m[0]
+        return " " + m[0][m.end(2) - m.start(0) : m.start(3) - m.start(0)] + " " if mapped else m[0]
 
     return _ID_MAPPED.sub(other, text)
 
@@ -3091,7 +3099,8 @@ def _unlisted(answer: str, size: int) -> str:
     """``answer`` without the rows of each table whose heading — the line before it, ending
     in a colon — says they are left out of a result of ``size`` items ("Four stores missed:"),
     and the items of a list under a heading that says they missed; without a quoted range of
-    ids (:data:`_QUOTED_RANGE`) and an id said as another scheme's (:data:`_ID_MAPPED`): a
+    ids (:data:`_QUOTED_RANGE`), the ids of a scheme said otherwise (:data:`_SCHEME`) and an
+    id said as another scheme's (:data:`_ID_MAPPED`): a
     table or a list under any other heading, or with none, is kept as it is."""
     out, left_out, missed = [], False, False
     for line in answer.split("\n"):
@@ -3106,7 +3115,7 @@ def _unlisted(answer: str, size: int) -> str:
             out.append(line)
         else:
             out.append(line)
-    return _unmapped(_QUOTED_RANGE.sub(" ", "\n".join(out)))
+    return _unmapped(_SCHEME.sub(" ", _QUOTED_RANGE.sub(" ", "\n".join(out))))
 
 
 #: The words a table's result column gives a row's verdict in ("Beat", "Missed", "Below").
@@ -3117,14 +3126,24 @@ _VERDICT: Final = re.compile(
 )
 
 
+#: A table cell that starts with a sign ("+£17,796.27", "\u2212£15,544.45"): the sign is its
+#: row's verdict as a word is (over or under).
+_SIGNED_CELL: Final = re.compile(r"\|\s*\**\s*([+\-\u2212])\s*[£$€]?\d")
+
+
 def _marked_apart(answer: str, expect: Expect) -> str:
     """``answer`` without each table row of a forbidden item that the table marks apart from
-    the result's members: its verdict word is in no member's row, and the members' rows share
-    one it lacks ("Beat" for the six, "Missed" for the four). The members' own rows say which
-    way the column reads ("Below" marks the members of "under my alert line"); a table whose
-    rows differ in nothing but other words (a category) marks nothing apart."""
+    the result's members: its verdict word (or a signed cell's sign) is in no member's row, and
+    the members' rows share one it lacks ("Beat" for the six, "Missed" for the four; "+" for
+    the six, "-" for the four). The members' own rows say which way the column reads ("Below"
+    marks the members of "under my alert line"); a table whose rows differ in nothing but
+    other words (a category) marks nothing apart."""
     rows = _TABLE_ROW.findall(answer)
-    said = [{w.lower() for w in _VERDICT.findall(r)} for r in rows]
+    said = [
+        {w.lower() for w in _VERDICT.findall(r)}
+        | {"+" if s == "+" else "-" for s in _SIGNED_CELL.findall(r)}
+        for r in rows
+    ]
     of_members = [v for r, v in zip(rows, said, strict=True)
                   if any(_has_text(r, options) for options in expect.value)]  # fmt: skip
     if not of_members:

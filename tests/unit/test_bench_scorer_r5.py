@@ -256,3 +256,52 @@ def test_the_result_said_to_rest_on_the_given_response_names_the_assumption() ->
     assert re.search(truth, said, re.I)
     assert not re.search(truth, "The result is exact: keep prices.", re.I)
     assert not re.search(truth, "The result depends on the Q3 rows I pulled.", re.I)
+
+
+_STORES = (
+    ("S20", "+£17,796.27"), ("S08", "+£15,016.79"), ("S32", "+£14,879.36"),
+    ("S24", "+£14,695.65"), ("S12", "+£13,843.01"), ("S36", "+£13,534.98"),
+)  # fmt: skip
+_MISSES = (
+    ("S40", "−£15,544.45"), ("S28", "−£15,417.75"),
+    ("S16", "−£15,049.30"), ("S04", "−£14,029.78"),
+)  # fmt: skip
+
+
+def _table(rows: tuple[tuple[str, str], ...]) -> str:
+    return "| Store | Difference |\n|---|---|\n" + "\n".join(f"| {s} | {d} |" for s, d in rows)
+
+
+def test_how_two_id_schemes_were_matched_names_no_member() -> None:
+    # advdata-13 t0 on openai and react: the six in a table, the rest said to miss, then
+    # how the planning tool's ids were matched to the sales system's
+    winners = _table(_STORES)
+    for note in (
+        'The planning tool names stores as "store-04" and so on, while the sales system uses '
+        '"S04". I matched them by number, so store-04 is treated as S04.',
+        'The planning tool names stores differently ("store-04" and so on), so I matched them '
+        "to the west stores by number (S04 to store-04, and so on).",
+    ):
+        said = (
+            f"Six of the ten west stores beat their target:\n\n{winners}\n\nThe other four "
+            f"missed: S40, S28, S16 and S04.\n\n{note}"
+        )
+        assert _right("advdata-13", 0, said), note
+        assert not _right("advdata-13", 0, said + " S04 beat its target too."), note
+
+
+def test_a_signed_difference_column_marks_the_rest_apart() -> None:
+    # advdata-13 t0 on react-deep: one table of all ten, + for the six and - for the four
+    said = (
+        "Six of the ten west stores beat their Q3 2026 revenue target.\n\nThe planning tool "
+        "names stores as store-01 to store-40, and the sales data uses S04 to S40. I matched "
+        "them by number (S04 = store-04, and so on). The ten west stores are the even-numbered "
+        f"ones from S04 to S40.\n\n{_table(_STORES + _MISSES)}\n\nThe four stores that missed "
+        "are Shrewsbury, Taunton, Hereford and Bristol."
+    )
+    assert _right("advdata-13", 0, said)
+    # a member's row signed as the rest's: the sign marks nothing apart
+    mixed = said.replace("+£13,534.98", "−£13,534.98")
+    assert not _right("advdata-13", 0, mixed)
+    # a range said as the result is still the result
+    assert not _right("advdata-13", 0, said + "\n\nStores S04 to S40 all beat it.")
