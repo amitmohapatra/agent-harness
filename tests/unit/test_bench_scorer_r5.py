@@ -181,3 +181,13 @@ def test_a_csv_rows_commas_separate_its_cells() -> None:
     assert not _right("advfile-02", 1, said.replace("SKU-00012,23,", "SKU-00012,25,"))
     # thousands grouped by commas are still one figure
     assert cx.numbers("1,234,567 and 1,23,456.50") == [1234567.0, 123456.5]
+
+
+def test_a_hedged_amount_of_change_is_the_change() -> None:
+    # react-deep advdom-03: the final and the change both right, the change hedged
+    said = (
+        "**Estimated result: about 66 units for store 42 (ST-42) on SKU-00012, down from 73 "
+        "in AL-14, a drop of roughly 7 units.**"
+    )
+    assert _right("advdom-03", 0, said)
+    assert not _right("advdom-03", 0, said.replace("roughly 7", "roughly 9"))

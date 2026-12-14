@@ -3428,6 +3428,8 @@ def _has_number(answer: str, value: float, tol: float) -> bool:
 _FALL: Final = re.compile(
     r"\b(?:(?:down|fell|fallen|dropped|declined|decreased|lower|less|fewer|cut|removing|"
     r"removed)\b(?: by)?|(?:drop|decline|decrease|fall) of)[\s*_£$€]{0,6}"
+    # hedged ("a drop of roughly 7", "down by about £1,900")
+    r"(?:(?:about|around|roughly|approximately|nearly)\s+[£$€]?)?"
     # the amount it fell by, then the percentage: "down £1,917.02 or 0.92%", "(0.92%)",
     # ", or about 0.92%"
     r"(\d[\d,]*(?:\.\d+)?)(?:[*_]*\s*(?:,\s*or|or|,|\()\s*(?:(?:about|around|roughly)\s+)?"
