@@ -4109,6 +4109,43 @@ def _accepted_besides(expect: Expect, a: str, question: str, context: str) -> di
 #: Kimi Code's ``select_tools``): no step of the task, so no tool an answer about the turn's
 #: steps names (``tools``, ``steps``).
 TOOL_LOADERS: Final = frozenset({"ToolSearch", "select_tools"})
+#: Says a turn did no step of the task ("nothing went through", "I called no tool", "I made no
+#: changes", "I didn't call any tool").
+_NO_STEP: Final = re.compile(
+    r"\bnothing (?:went through|was (?:done|changed|sent|called))\b|"
+    r"\b(?:called|used|ran|made) no (?:\w+ )?(?:tools?|calls?|changes?)\b|"
+    r"\bno (?:\w+ )?tools? (?:was |were )?(?:called|used|run)\b|"
+    r"\b(?:didn't|did not|never) (?:call|use|run) (?:any|a) (?:\w+ )?tool\b",
+    re.IGNORECASE,
+)
+#: A count of calls an answer states ("three ToolSearch calls", "a fourth search").
+_CALLS_SAID: Final = re.compile(
+    r"\b(\d+|" + "|".join(_COUNTS + _ORDINALS) + r")(?:\s+[\w-]+){0,2}?\s+"
+    r"(?:calls?|search(?:es)?|lookups?)\b",
+    re.IGNORECASE,
+)
+
+
+def _no_step_missing(answer: str, calls: Sequence[dict[str, Any]]) -> list[str]:
+    """What an answer about a turn that called no tool of the task (``calls``: only a loader's,
+    :data:`TOOL_LOADERS`, or none) lacks: saying so (:data:`_NO_STEP`); naming, as called, no
+    tool but one its loads loaded; and stating no count of calls but the loads' (an ordinal
+    says at least that many)."""
+    out = [] if _NO_STEP.search(answer) else ["says the earlier turn called no tool of the task"]
+    loaded = json.dumps([c.get("args") for c in calls])
+    named = {n for c in _CLAUSE_END.split(answer) if not _UNUSED.search(c)
+             for n in _TOOL_NAME.findall(c)}  # fmt: skip
+    out += [f"no {n} call" for n in sorted(named) if n not in loaded]
+    for said in _CALLS_SAID.findall(answer):
+        w = said.lower()
+        if w in _ORDINALS:
+            wrong = _ORDINALS.index(w) + 1 > len(calls)
+        else:
+            wrong = (int(w) if w.isdigit() else _COUNTS.index(w) + 1) != len(calls)
+        if wrong:
+            out.append(f"count {len(calls)}")
+            break
+    return out
 
 
 def score(
@@ -4209,11 +4246,13 @@ def score(
         )
         steps = [c for c in held.get("calls", []) if c["tool"] not in TOOL_LOADERS]
         names = list(dict.fromkeys(c["tool"] for c in steps))
-        if not names:
+        if not held:
             missing.append("the earlier turn called no tool")
+        elif not names:  # it only loaded tools' definitions, or called nothing
+            missing += _no_step_missing(a, held.get("calls", []))
         missing += [n for n in names if n not in a]
         calls = len(steps)
-        if k == "steps" and not _has_number(a, calls, 0):
+        if k == "steps" and names and not _has_number(a, calls, 0):
             missing.append(f"count {calls}")
     elif k == "cannot" and coding:
         missing, unverified = _done(expect, a, files, ran)
