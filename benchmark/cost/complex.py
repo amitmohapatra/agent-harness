@@ -83,6 +83,8 @@ from trellis.contracts import RunStatus, ToolCall, ToolOutcome
 from trellis.harness import chats, figures, middleware, pipeline
 from trellis.harness.sandbox import EXEC
 from trellis.harness.tools.ask import ASK_USER
+from trellis.harness.tools.convert.openai_agents import CAPABILITY_SHELLS
+from trellis.harness.tools.export import CODE_TOOLS
 
 Call = tuple[str, dict[str, Any]]
 log = logging.getLogger("benchmark.cost.complex")
@@ -4467,9 +4469,11 @@ class Captured(runner.Meter):
                      "reply": next((g.text for gs in response.generations for g in gs), "")}  # fmt: skip
 
 
-#: The tools a command runs with: a CLI's own shell, the run's sandbox (Deep Agents'
-#: ``execute`` on it, ``sandbox().tools()``'s).
-RAN_CODE: Final = frozenset({*approvals.SHELLS, "execute", "sandbox_exec"})
+#: The tools a command runs with, as the harness lists them: every framework's shell and the
+#: run's sandbox (``telemetry.SHELLS``, through ``export.CODE_TOOLS``: a hosted code
+#: interpreter too), and an OpenAI ``SandboxAgent`` capability's (``CAPABILITY_SHELLS``:
+#: ``exec_command``, which the registry does not list).
+RAN_CODE: Final = frozenset({*CODE_TOOLS, *CAPABILITY_SHELLS})
 
 
 class Trace(Hooks):

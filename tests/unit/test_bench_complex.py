@@ -50,6 +50,8 @@ from trellis.harness.middleware import KEPT_BY_RUN
 from trellis.harness.own_runs import RUNS_TOOLS
 from trellis.harness.runs import LocalRuns
 from trellis.harness.schedules import SCHEDULE_TOOLS
+from trellis.harness.telemetry import SHELLS
+from trellis.harness.tools.convert.openai_agents import CAPABILITY_SHELLS
 from trellis.harness.writes import Writes
 
 
@@ -4987,3 +4989,11 @@ def test_a_named_source_that_fails_may_be_reported_with_the_other_offered() -> N
     assert _right("advdata-09", 0, scan, "bin_scan: timed out")
     retry = "The bin scan timed out on all three attempts. You can try the scan again later."
     assert not _right("advdata-09", 0, retry, "bin_scan: timed out")
+
+
+def test_every_shell_the_harness_lists_counts_as_code_run() -> None:
+    """A forecast an OpenAI ``SandboxAgent`` computed with its ``exec_command`` was scored a
+    refusal (``bf3-cantdo-01``): the names were listed here by hand and missed it. They are the
+    harness's own lists, so a shell it lists counts with no second edit here."""
+    assert {*SHELLS, *CAPABILITY_SHELLS} <= cx.RAN_CODE
+    assert "exec_command" in cx.RAN_CODE
