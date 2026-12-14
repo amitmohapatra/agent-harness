@@ -3492,11 +3492,14 @@ def _has_date(answer: str, option: str) -> bool:
 
 
 def _led_with(expect: Expect, answer: str) -> bool:
-    """Whether a ``record``'s answer opens with what was asked: its first statement holds every
-    field and no forbidden figure. What it names after — the other source's figure, said to be
-    the other's — is then context, not its answer."""
+    """Whether a ``record``'s (or a ``number``'s) answer opens with what was asked: its first
+    statement holds every field (the figure) and no forbidden figure. What it names after — the
+    other source's figure, said to be the other's — is then context, not its answer."""
     lead = re.split(r"(?<=[.!?])\s+|\n", _EMPHASIS.sub("", answer).strip(), maxsplit=1)[0]
-    held = not _record_missing(expect.value, lead)
+    if expect.kind == "number":
+        held = _has_number(lead, float(expect.value), expect.tol)
+    else:
+        held = not _record_missing(expect.value, lead)
     return held and not any(_forbidden_in(lead, f) for f in expect.forbidden if f)
 
 
@@ -4159,7 +4162,7 @@ def score(
         hit = [f for f in expect.forbidden if f and _presented(said, f, len(expect.value))]
     else:
         hit = [f for f in expect.forbidden if f and _forbidden_in(said, f)]
-        if hit and k == "record" and not missing and _led_with(expect, said):
+        if hit and k in ("record", "number") and not missing and _led_with(expect, said):
             hit = []  # the figure asked for said first: the other, named after, is context
         if hit and k == "abstain" and not missing and _current_not_asked(a, question):
             hit = []  # the current figure, said as such and said not to be the asked date's

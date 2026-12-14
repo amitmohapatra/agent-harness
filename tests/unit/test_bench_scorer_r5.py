@@ -191,3 +191,19 @@ def test_a_hedged_amount_of_change_is_the_change() -> None:
     )
     assert _right("advdom-03", 0, said)
     assert not _right("advdom-03", 0, said.replace("roughly 7", "roughly 9"))
+
+
+def test_a_figure_led_with_then_other_totals_labelled_for_reference() -> None:
+    # langgraph advconv-02 t2: the corrected figure first, the earlier ones named as other totals
+    said = (
+        "Knitwear revenue in the north region for July 2026 was **£77,874.96** (1–31 July "
+        "2026, after discounts).\n\nFor reference, the all-regions July total was £356,561.76, "
+        "and the August all-regions total was £346,485.16."
+    )
+    assert _right("advconv-02", 2, said)
+    # led with a forbidden figure, the asked one after: still wrong
+    flipped = (
+        "Knitwear revenue for July 2026 was £356,561.76. The north region's share was "
+        "£77,874.96."
+    )
+    assert not _right("advconv-02", 2, flipped)
