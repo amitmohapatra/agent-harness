@@ -712,10 +712,10 @@ async def _past(runtime: Any, refs: Sequence[str]) -> tuple[dict[str, str], list
     """The past results ``refs`` name, read through the memory service's message read (the
     audience rules of the thread each was said in: another user's is refused), as the tables
     ``t1``, ``t2``… and where each came from, dated; or why one cannot be loaded. A ref that
-    names a result this run keeps — its path, the id the path ends with, or its table
-    (:func:`tables`: what its tool message calls it) — is that result; one memory does not
-    know is said with the run's own tables, so the model queries them rather than fetching
-    them again."""
+    names a result this run keeps — its path (or the one its model was told: :func:`kept_path`),
+    the id the path ends with, or its table (:func:`tables`: what its tool message calls it) —
+    is that result; one memory does not know is said with the run's own tables, so the model
+    queries them rather than fetching them again."""
     memory = getattr(runtime, "run_memory", None)
     kept = saved(runtime) if runtime is not None else {}
     own = tables(runtime) if kept else {}
@@ -724,7 +724,7 @@ async def _past(runtime: Any, refs: Sequence[str]) -> tuple[dict[str, str], list
     told: list[str] = []
     for n, given in enumerate(refs, start=1):
         ref = _named(given)
-        path = named.get(ref) or "/" + ref.lstrip("/")
+        path = named.get(ref) or kept_path(ref, runtime)
         if path in kept:  # a result of this run's, named here too: that table
             texts[f"t{n}"] = kept[path]
             told.append(_result_said(runtime, f"t{n}", path))

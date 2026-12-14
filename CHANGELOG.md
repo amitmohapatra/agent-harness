@@ -5,6 +5,15 @@ tested with are in [docs/versioning.md](docs/versioning.md).
 
 ## 0.7.0 — any provider: one route strategy, an auth strategy, a model's profile (unreleased)
 
+### Fixed: `query_result(results=[…])` takes a kept result by the path its model was told
+
+A CLI's model is told a kept result at a file in its own folder (`.results/<id>`,
+`tools.query.told_path`); `query_result` took that path as `file_path` but not in `results=`,
+where it went to memory and, in a run with none, was refused "past results are read from
+memory, which this run does not have" (Claude's `bf2-mixed-03`). `results=` now maps each ref
+through `kept_path` as `file_path` does, so the told path is that result's table; a path that
+names nothing is refused as before.
+
 ### Fixed: a schedule's next run today or tomorrow says which
 
 Told "It is now Mon 2026-12-14, 07:00-07:59" and "every day at 07:30 (Asia/Kolkata), next Mon

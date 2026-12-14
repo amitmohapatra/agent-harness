@@ -239,3 +239,26 @@ def test_an_earlier_turns_kept_path_given_as_a_result_is_said_to_be_that_turns(
         f"t2 is an earlier turn's result {path} (run run_before), fetched 2026-10-01 09:00 UTC"
         in said
     ), said
+
+
+def test_a_kept_result_named_by_the_path_the_model_was_told_is_that_table(
+    run: Run, tmp_path: Any
+) -> None:
+    """A CLI's model is told its kept result at a file in its own folder (``told_path``):
+    named in ``results`` by that path, as ``file_path`` takes it, it is that result — never
+    "past results are read from memory" (Claude's ``bf2-mixed-03``, a run with no memory);
+    the result's own name too; a path that names nothing is still refused."""
+    run.run_memory = None  # type: ignore[assignment]
+    folder = tmp_path / query.KEPT_FOLDER
+    run.results_folder = str(folder)  # type: ignore[attr-defined]
+    first, second = results.keep(MONDAY), results.keep(TODAY)
+    assert first is not None and second is not None
+    told = query.told_path(second, run)
+    assert told.startswith(str(folder)), told
+    sql = "SELECT result.units - t1.stock AS gap FROM result JOIN t1 USING (sku) WHERE sku = 'S1'"
+    for given in (told, second):
+        said = ask(file_path=query.told_path(first, run), sql=sql, results=[given])
+        assert said.endswith("gap\n97"), said
+        assert f"t1 is this run's result {second}" in said, said
+    said = ask(sql="SELECT 1", results=[f"{folder}/nothing"])
+    assert said == "Error: past results are read from memory, which this run does not have."
