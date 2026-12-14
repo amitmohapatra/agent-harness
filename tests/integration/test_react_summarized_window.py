@@ -15,7 +15,7 @@ from langchain_core.messages import HumanMessage, convert_to_messages
 from langchain_core.messages.utils import count_tokens_approximately
 from langchain_core.tools import tool as lc_tool
 
-from tests.support.arm import arm
+from tests.support.arm import arm, declaring
 from tests.support.memory import FakeMemoryService
 from tests.support.models import Script, ScriptedChat, Turn
 from trellis import Harness, ReAct, tool
@@ -366,3 +366,37 @@ async def test_react_without_a_backend_leaves_older_turns_out_whole(
     assert not any(m.get("tool_calls") for m in last[:4])  # older turns' calls left out
     broken = [(n, unanswerable(b)) for n, b in enumerate(server.requests) if unanswerable(b)]
     assert not broken, broken
+
+
+@lc_tool
+def stock_dump(n: int) -> str:
+    """The stock of a store, a line per item."""
+    return "\n".join(f"store {n} item {k}: {k * 7} units in bay {k % 40}" for k in range(1_300))
+
+
+async def test_a_result_cleared_in_a_step_over_the_budget_is_read_back_whole(
+    memory_harness: Harness,
+) -> None:
+    """One step's results each under Deep Agents' eviction limit, together over its budget:
+    the run's clearing marked the step's older results, and Deep Agents' own overflow handling
+    then offloads every result of the step as it is given them and puts its stub in the
+    graph's state in their place. Given the marks, it saved a mark as the result and the
+    whole result was nowhere: read back, it was the mark pointing to itself."""
+    server = Steps(0)
+    server.turns = [
+        [("stock_dump", {"n": k}) for k in range(5)],
+        ("read_file", {"file_path": "/large_tool_results/call_1", "offset": 0, "limit": 5}),
+        "done",
+    ]
+    target = ReAct(
+        system_prompt="You count stock.",
+        model=ScriptedChat(script=server),
+        tools=[stock_dump],
+        context_window=WINDOW,
+        backend=JournalBackend(),
+    )
+    agent = arm(declaring(memory_harness, stock_dump="read").wrap(target, id="stock"), [])
+    done = await agent.run("count the stock", user="u")
+    assert done.answer == "done", done.error
+    read = [m for m in server.requests[-1]["messages"] if m.get("role") == "tool"][-1]
+    assert "store 0 item 0: 0 units" in str(read["content"]), read["content"]

@@ -3924,7 +3924,11 @@ class StateKept(AgentMiddleware):
     hold. That summarization keeps its cut as an index of the state, counted in what it is
     sent: the note ahead put the first summary's cut one message later, and every later call
     was sent the results of the step the summary kept without the message that called them
-    (a provider refuses that). ``ModelHooks`` after it sends the note again."""
+    (a provider refuses that). ``ModelHooks`` after it sends the note again. The latest step's
+    results go as the state holds them, never a result the run cleared (:func:`_cleared`):
+    over its budget, that summarization offloads each of them as it is sent it and puts its
+    stub in the state in its place — sent the mark, it saved the mark, and the result was
+    nowhere."""
 
     async def awrap_model_call(
         self,
@@ -3932,7 +3936,12 @@ class StateKept(AgentMiddleware):
         handler: Callable[[ModelRequest[Any]], Awaitable[ModelResponse[Any]]],
     ) -> ModelResponse[Any]:
         messages = [m for m in request.messages if m.id != CONTEXT_MESSAGE_ID]
-        if len(messages) < len(request.messages):
+        held = {m.id: m for m in request.state.get("messages", []) if isinstance(m, ToolMessage)}
+        step = len(messages)
+        while step and isinstance(messages[step - 1], ToolMessage):
+            step -= 1
+        messages[step:] = [held.get(m.id, m) if _cleared(m) else m for m in messages[step:]]
+        if any(a is not b for a, b in itertools.zip_longest(messages, request.messages)):
             request = request.override(messages=messages)
         return await handler(request)
 
