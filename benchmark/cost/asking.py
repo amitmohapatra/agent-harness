@@ -1076,9 +1076,11 @@ async def run_case(
     RAN.clear()
     async with Harness(config=config, memory=service.client(), gateway=False) as h:
         tools = [*r.TOOLS, *TOOLS, *ALSO.get(case.category, ()), *declared]
+        # a graph built by hand binds no memory tool where memory is off (none is its to call)
+        off = {t.name for t in (await h.handed_out())["memory"]} if memory == "off" else set()
+        bound = [t for t in await bound_of(h, adapter) if t.name not in off]
         target, options = target_of(model, "thread", None, max_steps, adapter=adapter,
-                                    tools=tools, bound=await bound_of(h, adapter),
-                                    variant=variant)  # fmt: skip
+                                    tools=tools, bound=bound, variant=variant)  # fmt: skip
         trace, offered = Calls(), Offered()
         agent = h.wrap(target, id=f"ask-{case.id}", hooks=[trace, offered], run_timeout=300,
                        without=without, **options)  # fmt: skip
