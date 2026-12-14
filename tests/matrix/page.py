@@ -37,6 +37,10 @@ NAMES: Final = {
     "langgraph": ("LangGraph", "frameworks/langgraph.md"),
     "deepagents": ("Deep Agents", "frameworks/deepagents.md"),
     "openai_agents": ("OpenAI Agents", "frameworks/openai-agents.md"),
+    "openai_sandbox": (
+        "OpenAI SandboxAgent",
+        "frameworks/openai-agents.md#native-or-ours-skills-prompts-sandbox",
+    ),
     "claude": ("Claude Agent SDK", "frameworks/claude-agent-sdk.md"),
     "kimi": ("Kimi Code (ACP)", "frameworks/kimi.md"),
 }

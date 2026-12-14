@@ -44,7 +44,7 @@ from opentelemetry.sdk.trace.export.in_memory_span_exporter import InMemorySpanE
 from tests.matrix.dimensions import SWITCHES
 from tests.matrix.model import Feature, Selection
 from tests.matrix.models import ModelLog
-from tests.support.adapters import ARMS, SYSTEM
+from tests.support.adapters import ARMS, SYSTEM, options_of
 from tests.support.arm import arm, native_tools, with_governance
 from tests.support.catalog import FakeCatalog
 from tests.support.gateway import URL as GATEWAY_URL
@@ -486,6 +486,8 @@ class World:
             wrap["hooks"] = [*wrap.get("hooks", ()), self.recorder]
         if "judges" in self.switched:
             wrap["judges"] = [*wrap.get("judges", ()), self.judge]
+        if given := options_of(built):  # a SandboxAgent's sandbox client
+            wrap["framework_options"] = {**given, **wrap.get("framework_options", {})}
         if name is None:
             self._agents += 1
             name = f"{self.feature.id.lower()}.{self.adapter}.{self._agents}"
@@ -926,7 +928,11 @@ def _own_code(agent: Agent) -> bool:
 
 
 #: The adapters whose builder (``tests.support.adapters.ARMS``) has another name.
-BUILT_AS: Final = {"claude": "claude_agent_sdk", "react_deep": "react-deep"}
+BUILT_AS: Final = {
+    "claude": "claude_agent_sdk",
+    "react_deep": "react-deep",
+    "openai_sandbox": "openai-sandbox",
+}
 #: The adapters whose tools are bound when the target is built.
 FIXED: Final = frozenset({"langgraph", "deepagents"})
 #: The rows whose agents the harness gives its own shell (``sandbox.default_sandbox``): the
