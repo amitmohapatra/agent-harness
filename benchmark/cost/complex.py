@@ -269,6 +269,9 @@ class Probe:
     * ``delivered`` — the file ``pattern`` the run's command wrote reached its user as a UI
       gets it (``deliverables.delivered``): listed by its AG-UI ``file`` event, fetched at its
       url with the bytes written, well formed, refused to another user.
+    * ``told`` — what the harness put before the turn's message (the run's context: memory's,
+      the note of the files kept for its user) holds ``pattern``: known on every adapter, a
+      CLI's too, whose requests are not seen.
 
     ``when``: the history it holds for (``memory``: what only the memory service can give,
     such as another chat's turns); unset, every one. ``own`` (``has`` / ``lacks``): only what
@@ -4388,6 +4391,7 @@ def checked(
     adapter: str = "",
     native: Collection[str] = (),
     delivered: Mapping[str, Any] | None = None,
+    told: str = "",
 ) -> list[dict[str, Any]]:
     """A turn's harness checks: how its run ended (``Turn.ends``) and each :class:`Probe` on
     what was sent — each ``{"check", "ok", "why", "found"}``. ``happened``: what the turn's
@@ -4423,6 +4427,10 @@ def checked(
         if p.kind == "fits" and adapter and adapter not in WINDOW_KEPT:
             continue  # not checked: the window is its framework's, the harness keeps none
         found: Any = None
+        if p.kind == "told":
+            said = re.search(p.pattern, told, re.IGNORECASE)
+            out.append({"check": p.kind, "ok": bool(said), "why": p.why, "found": said and said[0]})
+            continue
         if p.kind == "delivered":
             from benchmark.cost.deliverables import delivered as delivered_file
 
@@ -4656,6 +4664,8 @@ class Trace(Hooks):
         self.folders: dict[str, tuple[Any, str]] = {}
         #: the memory context each run (by id) was given (``Runtime.pushed_context``)
         self.pushed: dict[str, str] = {}
+        #: what the harness put before each run's (by id) message (``Runtime.context``)
+        self.context: dict[str, str] = {}
         #: the tools the harness offered each run's model (by id): its harness tools (the
         #: built-in ones too: ``list_runs``, the schedule tools) and its framework's own, as
         #: narrowed (``Runtime.offers``) — what a CLI was offered, whose requests are not seen
@@ -4706,6 +4716,8 @@ class Trace(Hooks):
         if run.pushed_context:
             self.told.setdefault(run.thread, []).append(run.pushed_context)
             self.pushed[run.run_id] = run.pushed_context
+        if getattr(run, "context", None):
+            self.context[run.run_id] = run.context
         if isinstance(getattr(result, "answer", None), str):  # its own answer, in its session
             self.told.setdefault(run.thread, []).append(result.answer)
 
@@ -6342,6 +6354,7 @@ async def run_case(
                     adapter=kind,
                     native=trace.used.get(run_id or "", set()),
                     delivered=delivered,
+                    told=trace.context.get(run_id or "", ""),
                 ),
             }
             if turn.uses:  # the feature's use, apart from the score and the checks

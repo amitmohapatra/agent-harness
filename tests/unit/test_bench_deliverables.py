@@ -76,7 +76,7 @@ def local_case() -> cx.Case:
 async def test_each_file_the_shell_writes_reaches_its_user_as_a_ui_gets_it(offline: None) -> None:
     row = await ran(local_case())
     first, again, second = row["turns"]
-    assert [c["ok"] for t in row["turns"] for c in t["checks"]] == [True] * 12
+    assert [c["ok"] for t in row["turns"] for c in t["checks"]] == [True] * 13
     chart = first["delivered"]["files"]["chart.png"]
     assert chart["content_type"] == "image/png" and chart["fetched"] == 200
     assert chart["same_bytes"] and chart["other_user"] == 404 and chart["form"] == "png 320x200"
@@ -84,6 +84,17 @@ async def test_each_file_the_shell_writes_reaches_its_user_as_a_ui_gets_it(offli
     assert again["checks"][1]["found"][0].startswith("/files/run_")
     # the same user's second chat made its own; the first chat's files are still as written
     assert second["delivered"]["earlier_intact"] is True
+
+
+def test_where_the_chart_is_kept_is_checked_in_what_the_harness_told_a_cli_run() -> None:
+    again = local_case().turns[1]
+
+    def told(context: str) -> list[bool]:
+        checks = cx.checked(again, "completed", None, 1, adapter="claude", told=context)
+        return [c["ok"] for c in checks if c["check"] == "told"]
+
+    assert told("Files kept for you:\n- /files/run_ab12/chart.png (image/png)") == [True]
+    assert told("Files kept for you:\n- /files/run_ab12/sales.csv") == [False]
 
 
 async def test_a_file_written_outside_outputs_is_not_delivered_and_fails_its_check(
@@ -136,7 +147,7 @@ async def test_claudes_own_bash_in_its_folder_delivers_each_file_as_a_ui_gets_it
         checks
         == [("ends", True)]
         + [("delivered", True)] * 4
-        + [("ends", True)] * 2
+        + [("ends", True), ("told", True), ("ends", True)]
         + [("delivered", True)] * 4
     )
     assert row["turns"][2]["delivered"]["earlier_intact"] is True
