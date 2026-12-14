@@ -453,8 +453,6 @@ def asking_notes(context: str, *, asks_user: bool = False, offers: bool = False)
     how to use remembered rules, preferences and values, with the profile that holds them; the
     values of an earlier request alone, with memory entries and no profile."""
     asking = asking_note(asks_user)
-    if not asking:
-        return ""
     earlier = f"{USING}{EARLIER_VALUES}" if MEMORIES in context else ""
     remembered = REMEMBERED if PROFILE in context else earlier
     return "\n\n".join(part for part in (asking if offers else "", remembered) if part)
