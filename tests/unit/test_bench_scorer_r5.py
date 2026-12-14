@@ -342,3 +342,20 @@ def test_a_plan_named_by_the_label_an_earlier_answer_gave_it() -> None:
     # to about 346")
     later = {"answer": "- **North:** about 155 units (501 after Plan B, down to about 346)"}
     assert _right("advscen-04", 6, said, records=(*records, later))
+
+
+def test_a_row_under_units_in_and_units_out_states_its_change() -> None:
+    # react-remote advpipe-01 t0: a waterfall under "| Units in | Units out |"
+    said = (
+        "Store 42 got 120 units: the optimiser raised it to 135, then the cap cut it.\n\n"
+        "| Stage | Rule | Units in | Units out | What happened |\n|---|---|---|---|---|\n"
+        "| Forecast | R1 | – | 96 | 4-week demand |\n"
+        "| Preprocess | R2 | 96 | 110 | Added 15% safety stock (96 × 1.15 = 110.4, rounded down) |\n"
+        "| Optimiser | R3 | 110 | 135 | Shifted units toward regions with higher sell-through |\n"
+        "| Postprocess | R4 | 135 | 120 | Capped at the store's shelf space for SKU-00012 |\n"
+        "| Final | R5 | 120 | 120 | Rounded to whole units; no change |"
+    )
+    assert _right("advpipe-01", 0, said)
+    assert not _right("advpipe-01", 0, said.replace("| 110 | 135 |", "| 110 | 130 |"))
+    # the row read the other way round under the same header is no move of +25
+    assert not cx._ends_in_a_line(said.replace("| 110 | 135 |", "| 135 | 110 |"), [110, 135], 0)

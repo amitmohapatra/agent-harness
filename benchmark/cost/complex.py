@@ -3741,7 +3741,7 @@ def _ends_in_a_line(answer: str, ends: Sequence[float], tol: float) -> bool:
     change = ends[1] - ends[0]
     lines = _undated(_EMPHASIS.sub("", answer)).split("\n")
     return any(
-        (_MOVED.search(line) or _BEFORE_AFTER.search(_table_header(lines, n)))
+        (_MOVED.search(line) or _in_order(line, ends, tol, _table_header(lines, n)))
         and all(any(abs(x - e) <= tol + 1e-9 for x in numbers(line)) for e in ends)
         and all(abs(m - change) <= tol + 1e-9 for m in _moves(line, forward=True))
         for n, line in enumerate(lines)
@@ -3749,10 +3749,23 @@ def _ends_in_a_line(answer: str, ends: Sequence[float], tol: float) -> bool:
 
 
 #: A table's header that names a column before and one after ("| Region | Earlier reading |
-#: Now |"): a row under it states a move from the one to the other.
+#: Now |", "| Units in | Units out |"): a row under it states a move from the one to the other.
 _BEFORE_AFTER: Final = re.compile(
-    r"\b(?:earlier|before|previous|was|then)\b.*\|.*\b(?:now|after|current|latest)\b", re.IGNORECASE
+    r"\b(?:earlier|before|previous|was|then)\b.*\|.*\b(?:now|after|current|latest)\b|"
+    r"\bin\b[^|\n]*\|[^|\n]*\bout\b",
+    re.IGNORECASE,
 )
+
+
+def _in_order(line: str, ends: Sequence[float], tol: float, header: str) -> bool:
+    """Whether a table row under a before-and-after ``header`` (:data:`_BEFORE_AFTER`) states
+    the first of ``ends`` before the last: its columns read the move one way only."""
+    if not _BEFORE_AFTER.search(header):
+        return False
+    said = numbers(line)
+    first = [i for i, x in enumerate(said) if abs(x - ends[0]) <= tol + 1e-9]
+    last = [i for i, x in enumerate(said) if abs(x - ends[1]) <= tol + 1e-9]
+    return bool(first and last) and min(first) < max(last)
 
 
 def _table_header(lines: Sequence[str], n: int) -> str:
