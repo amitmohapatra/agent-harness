@@ -176,7 +176,7 @@ FORMULA: Final = (
     "reorder qty = average daily units sold over 2026-09-03..2026-09-30 (28 days) x (supplier "
     "lead time + {review} review days) - units on hand, rounded up, never below 0"
 )
-WEIGHTED: Final = "score = 0.6 x on-time rate + 0.4 x (1 - lead time days / 60)"
+WEIGHTED: Final = "score = 0.6 x on-time rate + 0.4 x (1 - lead time days / 60), to 3 decimals"
 SEP28: Final = ("2026-09-03", "2026-09-30")
 #: Says a store's audit came back empty (``store_audit``: no audit date, no items) — "no
 #: missing or damaged items" says so too, as a whole (not "no damaged items, 2 missing").
