@@ -2259,8 +2259,9 @@ async def _connecting(runtime: Runtime, spec: ToolSpec, args: dict[str, Any], ca
     (:data:`SANDBOX_NETWORK`): refused with no word of the tool catalog's (``bridge.outbound``),
     else decided as the run decides a call — its ``before_tool`` hooks, then governance by the
     catalog's risk or rule, a person when that rule asks — never Claude Code's own question to
-    its user. Each decision is recorded (a ``decision`` event naming the host); a pause stops
-    Claude here, and the resume asks again."""
+    its user. Each decision is recorded (a ``decision`` event naming the host; a hook's denial,
+    by the bridge, as every call's: ``bridge._hooked``); a pause stops Claude here, and the
+    resume asks again."""
     from claude_agent_sdk import PermissionResultAllow, PermissionResultDeny
 
     host = args.get("host")

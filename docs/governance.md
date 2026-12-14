@@ -35,7 +35,7 @@ tool records, and traced.
 | `Write`, `Edit` of any other file | the user | the one rule: allow once, for this conversation, always (with memory), deny |
 | the shell (`Bash`) in the sandbox | the deployment | runs unasked, announced and recorded: the framework's own permission question is not the user's |
 | the shell on the host | the administrator | runs as Claude Code or Kimi runs it — as the service's user, without the harness's isolation — unasked and announced; `TRELLIS_HOST_EXECUTION=deny` switches it off ([below](#commands-on-the-host)) |
-| the network out: Claude's `WebFetch`, `WebSearch`, and a command in Claude Code's sandbox connecting to a host outside the sandbox's `network.allowedDomains` (`SandboxNetworkAccess`, asked for each connection); Kimi's `FetchURL`, `WebSearch` | the administrator, in the catalog | **refused by default**: until the catalog gives the tool a risk (`read`: runs unasked) or an `approve_when` (asks when it holds); with memory off there is no catalog, and they are refused. An approval for the conversation covers the tool's later calls, whatever host or URL they name: hosts a team opens for Claude Code's sandbox go in its `network.allowedDomains` |
+| the network out: Claude's `WebFetch`, `WebSearch`, and a command in Claude Code's sandbox connecting to a host outside the sandbox's `network.allowedDomains` (`SandboxNetworkAccess`, asked for each connection); Kimi's `FetchURL`, `WebSearch` | the administrator, in the catalog | **refused by default**: until the catalog gives the tool a risk (`read`: runs unasked) or an `approve_when` (asks when it holds); with memory off there is no catalog, and they are refused. Claude's `WebFetch`, `WebSearch` and Kimi's `FetchURL`, `WebSearch` the catalog refuses every call of are not offered to the model (Claude's `disallowed_tools`, Kimi's `[tools] disabled`); a call made anyway is refused. An approval for the conversation covers the tool's later calls, whatever host or URL they name: hosts a team opens for Claude Code's sandbox go in its `network.allowedDomains` |
 | an MCP server's tool | the administrator chooses the servers; the user the actions in their name | the one rule, by what the tool says ([below](#one-rule-every-adapter-and-every-way-a-tool-arrives)) |
 
 The network is closed by default because a fetch can carry what the run read to any host, and a
@@ -487,7 +487,8 @@ reads, or is its shell (in its sandbox, or on the host unless the deployment say
 announced, never the user's), or writes a file inside the folder it works in (its `Write`,
 `Edit`, `MultiEdit` there: the run's own work, as its shell's — a path that leaves the folder,
 its `..` and links followed, is a person's), or reaches the network as the catalog allows
-(`WebFetch`, `WebSearch`: refused until the catalog gives them a risk or an `approve_when`).
+(`WebFetch`, `WebSearch`: not offered, and refused if called, until the catalog gives them a
+risk or an `approve_when`).
 In its default permission mode Claude Code asks before `Write` and `Edit`, so outside that
 folder they ask as any write; a team that sets
 `acceptEdits` or `bypassPermissions` has chosen to let them through, as Kimi lets its own

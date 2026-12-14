@@ -5,6 +5,163 @@ tested with are in [docs/versioning.md](docs/versioning.md).
 
 ## 0.7.0 — any provider: one route strategy, an auth strategy, a model's profile (unreleased)
 
+### Fixed: a request that would send a tool result without its call is never sent
+
+Deep Agents' first summary, its cut one message late (below), had every later model call of a
+`ReAct` on Deep Agents send a step's results without the assistant message that called them,
+and Anthropic refused each request (a 400, "unexpected tool_use_id"; `react-deep` cxE
+`long-flow-02`). Where `ModelHooks` finalizes a LangChain model request (`ReAct`, a graph with
+`middleware()`), a request whose tool result answers no call of the assistant message before it
+is now never sent: the run fails with a `ModelError` naming the step and the call
+(`details`: `step`, `tool_call_id`; `middleware._paired`). No existing flow sends such a
+request: the integration suite passes with the check.
+
+### Fixed: Deep Agents' summarization counts its cut in the graph's state, and keeps a cleared result whole
+
+On `ReAct` over Deep Agents the run's note (a system message the graph's state does not hold)
+was sent ahead of the messages, and Deep Agents' summarization keeps its cut as an index of the
+state, counted in the list it is sent: the first summary's cut landed one message later in the
+state, and every later call was sent the results of the step the summary kept without the
+call that made them (the 400 above, `react-deep` cxE `long-flow-02`). And when one step's
+results were each under Deep Agents' eviction limit but together over its budget, its overflow
+handling saved what it was sent of each: the run had cleared the older ones from what the model
+is sent (`ThisTurnsResults`), so Deep Agents saved the clearing's mark at
+`/large_tool_results/<id>` and put a stub naming it in the state in the result's place, and the
+result was reachable nowhere (reproduced with a scripted model). `StateKept`, placed just
+before the summarization, now sends it the messages as the state holds them: without the run's
+note (`ModelHooks` after it sends the note again, as before), and the latest step's results
+whole, never the run's cleared mark, so Deep Agents' own offload saves the result itself. Every
+backend alike.
+
+### Fixed: a request is fitted as it is sent once a summary's question is put back
+
+On `ReAct` over Deep Agents, when Deep Agents' summary covered the run's question, `ModelHooks`
+put the question back ahead of the summary after `FitWindow` had fitted the call, and the
+request went out over the window (36,216 tokens against 32,000). `FitWindow` now hands the
+stack after it its fit of the call, and the request with the question put back is fitted where
+it is final (`middleware._FIT`). When the instructions, the user's message and the
+conversation's summary alone are over the budget, nothing is left to leave out: the call fails
+with `ContextTooLarge` before the request is sent, never sent over the window.
+
+### Changed: a hook's denial is the call's `decision` entry on the run's stream
+
+A `before_tool` hook's `Deny` left no `decision` entry on the run's stream, only the call's
+rejected `TOOL_CALL_RESULT`, on every adapter, though every other way a call is decided has
+one, and `test_every_call_decided` made no denied call. The shared hook step
+(`bridge._hooked`) now says a denial as the call's decision, once, when the hooks decide it: a
+`decision` entry with `tool`, `decision: "REJECT"`, `hook: true` and the hook's `reason`
+([observability.md](docs/observability.md#events)). Claude Code's sandbox connection
+(`SandboxNetworkAccess`), which recorded a hook's denial itself, leaves it to the bridge, so the
+call has one entry.
+
+### Changed: on Claude the app's tools and the agent's declared tools are listed loaded
+
+Claude Code defers every MCP tool behind its `ToolSearch` unless the server's config or the
+tool's own `_meta` says `anthropic/alwaysLoad`, and the harness's server said nothing of it: the
+app's front-end tools (its own controls, such as `pick_date`) and the tools the agent's builder
+declared (the retail tools, whose descriptions carry the defaults the model needs) reached the
+model as bare names: given a bare `pick_date`, it asked the user in its own words instead. Those tools are now listed
+with `_meta["anthropic/alwaysLoad"] = true` in the server's `tools/list` answer, a middleware
+of the server (`convert.claude.loading`, the same for a conversation's live process through
+`convert.relayed`): the model is told them whole, up front (the bundled CLI, 2.1.325, reads the
+key). The harness's own tools stay behind the tool search, the server's config sets no
+`alwaysLoad`, and a team's own servers in `mcp_servers` are not touched
+([claude-agent-sdk.md](docs/frameworks/claude-agent-sdk.md)).
+
+### Fixed: a framework's own network tool the tool catalog refuses is not offered
+
+Claude Code's `WebFetch` and `WebSearch`, and Kimi Code's `FetchURL` and `WebSearch`, were
+offered to the model and then refused at every call when the tool catalog has no risk and no
+`approve_when` for them (with memory off there is no catalog): models seeing them promised to
+check a website or the weather, read "was not run", and gave a worse answer than arms with no
+web tools. The catalog decides such a tool by the tool alone, never by a call's arguments, so
+the answer is known before the model is called: `bridge.offline` names the ones it would
+refuse, and each adapter takes them off the model's list with its existing mechanism — Claude's
+`disallowed_tools`, Kimi's `[tools] disabled` (where the team's config has no `[tools]` of its
+own). A catalog that gives the tool a risk or an `approve_when` keeps it offered and decided at
+call time, as before; a call made anyway is still refused.
+
+### Fixed: a Kimi sub-agent's call reaches the run's `after_tool` hooks
+
+A Kimi sub-agent's own call was decided on Kimi's permission request with what Kimi shows its
+user of it (a command with its folder and language), but recorded with the arguments the
+sub-agent's log gives (the command alone): `bridge.observed` looked the decision up by the
+recorded arguments, found none, and skipped the call's `after_tool` hooks (one `before_tool`,
+no `after_tool`, in the stitching audit), leaving the decision behind. The log's call now
+carries what its request was decided with (`acp_live.Ran.asked`), and `observed` looks the
+decision up by that (`decided=`). Foreground and background sub-agents alike.
+
+### Fixed: a tool source a start hook adds is offered on every adapter
+
+A tool source given with `trellis.current().tools.use(...)` in a hook's `on_run_start` joined
+the run's toolbox, but the attempt's tool list was taken before the hooks ran, so an OpenAI
+Agents SDK agent (a `SandboxAgent` too), Claude Code and Kimi were never offered it: accepted,
+then silently dropped (an `openapi(...)` source in the stitching audit). The attempt now hands
+the adapter the toolbox as it stands once the run's start hooks have run
+(`test_tools_used_at_start.py`).
+
+### Changed: the matrix has a column for `ReAct` on Deep Agents and one for the OpenAI SandboxAgent
+
+`ReAct(backend=...)` (Deep Agents under it) and the OpenAI Agents SDK's `SandboxAgent` are
+targets of their own, but the matrix ran neither. Both are columns now, built by the existing
+`react-deep` and `openai-sandbox` arms (`tests/support/adapters.py` `ARMS`, from which the
+matrix builds every target): a scenario that builds its own agent builds it with a backend, or
+as a `SandboxAgent`; F73 runs `ReAct`'s sandbox as its backend. Not applicable, with the
+existing reasons: on `ReAct` on Deep Agents F35 (its approvals are the harness's), F26r and F26q
+(Deep Agents keeps a large result itself), F41f; on the SandboxAgent F97 (its own shell, the
+SDK's `Shell` capability), F65 and F65f (the framework keeps its own context), F41f. F70's
+limit on the SandboxAgent is `max_turns`, `PARTIAL` as on the OpenAI agent
+([matrix.md](docs/matrix.md)).
+
+### Fixed: the run's note is sent as the window's fit left it
+
+`FitWindow` leaves the memory context's lowest-ranked items out to fit the window, but
+`ModelHooks` after it then sent the run's note again from its cache, whole: a fitted request
+went to the model over the window (33,578 tokens to a 32,000-token window, a long question
+beside a context near its cap, after Deep Agents' summary). The note the stack after
+`FitWindow` sends is now the one `FitWindow` sent (`middleware._FITTED_NOTE`).
+
+### Fixed: a kept result is said to be in a sandbox only where the harness put it there
+
+A Deep Agents graph whose `execute` runs on a sandbox of the team's own (not the run's: not
+`ReAct`'s backend, not `sandbox().deep_agent()`) was told a result the run keeps is "also the
+file /large_tool_results/<id> in your sandbox … Read that file in code with execute": the
+harness writes kept results into its own sandboxes only, and the command found no such file.
+`results.coding_tool`, which chooses the tool the note names, names `execute` only where it
+runs where the harness puts the files (the default shell's folder, the run's sandbox).
+
+### Fixed: a result Deep Agents saved is in the sandbox for every call that reaches it
+
+A Deep Agents graph whose files are its state, with the run's sandbox tools beside it
+(`sandbox_exec`), was told a result Deep Agents saved is "also the file
+/large_tool_results/<id> in your sandbox … Read that file in code with sandbox_exec", but the
+file was never written there: the graph's saved results joined the run's only around Deep
+Agents' own `execute`. They now join them around every call of a governed tool node, the one
+place every call is decided, so whatever runs code or reads a file in the sandbox
+(`execute`, `sandbox_exec`, `sandbox_read`) is given each at the path its stub names, as the
+run's own are.
+
+### Fixed: a graph bound with `h.harness_tools()` is offered `query_result` as the run offers it
+
+A `create_agent` graph built with `h.harness_tools()` bound and no `middleware()` (the
+benchmark's former `graph` arm) kept the plain `query_result` it was built with: the per-call
+choice of readers (`results.readers()`: with `save_as` where the run has no tool that runs
+code) reached only the readers the harness adds itself, which skip a name already bound. So a
+run with no code tool was never offered `save_as`, and the model told the user "I can't create
+an Excel file" (`graph-nocode` `cando-01`). Its model calls now offer a bound harness reader as
+`results.readers()` gives it (`middleware._read_now`), the one choice every other LangChain
+stack uses. A hand-built `StateGraph` binds its tools in its own node code and keeps what it
+bound.
+
+### Fixed: a refusal after the figures check leaves the first answer
+
+After an answer is sent back for its figures (`figures_checked`), the provider may refuse the
+model's next reply (a `refusal` stop). Deep Agents' `ModelRefusalMiddleware` raised it, so the
+run ended `ERROR` with no answer although the harness held the first one (`deepagents` cxC
+`advscen-01` turn 4), and a `create_agent` graph returned the refused fragment as the run's
+answer. While an answer is held, a refusal of the reply now leaves that answer the run's, as it
+was, with a `refused` warning (`middleware.REFUSED_AFTER`, in `StallGuard`).
+
 ### Fixed: the files note says its times in the user's zone, as the rest of the request does
 
 A Kolkata user's request in r5 said `It is now Mon 2026-12-14 (Asia/Kolkata, the user's zone).`

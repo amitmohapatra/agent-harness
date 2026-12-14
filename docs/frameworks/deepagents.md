@@ -206,6 +206,21 @@ call; one without waits as `"queue"`, said once ([runs.md](../runs.md#a-message-
 
 ## Limits
 
+* **Not supported through the public API.** The harness's tool sources (`openapi(...)`,
+  `mcp(...)`, `a2a(...)`, `sandbox().tools()`) are not LangChain tools: given to
+  `create_deep_agent(tools=)`, LangChain refuses them when the graph is built (its own
+  `ValueError`). They reach a run through `ReAct(tools=)`, a function target, or
+  `trellis.current().tools.use(...)` in a hook's `on_run_start`; a sandbox through its backend
+  (`**sandbox().deep_agent()`). A graph wrapped without `middleware()` gets no prompt cache,
+  no fitting of its history to the window, no figures check of its answer and no answer at its
+  step limit (LangGraph's `recursion_limit` ends the run with an error)
+  ([langgraph.md](langgraph.md#limits)).
+* A result the run keeps is said to be "in your sandbox" only where the harness writes it
+  there (the default shell's working folder, `sandbox().deep_agent()`, `ReAct`'s backend):
+  on a sandbox backend of your own the note does not say so, and names no command to read
+  it with, as nothing is written there. A result Deep Agents itself saved in the graph's state
+  (`/large_tool_results/<id>`) is placed in the run's sandbox before any call that runs code or
+  reads a file there (`execute`, `sandbox_exec`, `sandbox_read`).
 * Tools are bound when the graph is built, as for `create_agent`: give it the harness's
   middleware (`create_deep_agent(..., middleware=[ModelHooks()])`) to hide from the model the
   tools of a part turned off later; without it they are offered, and a call is refused

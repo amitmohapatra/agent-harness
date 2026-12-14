@@ -59,13 +59,19 @@ memory on, the memory tools — reach Claude as one more in-process MCP server n
 path or its JSON text); the harness's permission callback lets them through: the bridge is
 their check. Claude Code defers every MCP server's tools behind its own tool search
 (`ToolSearch`: the model is told each tool's name and loads the ones it needs) unless the
-server's config says `alwaysLoad`. The harness's server says nothing of it: Claude Code's
-search takes the harness's tools as it takes your own servers', however many the run has. Memory's tool
+server's config, or the tool's own `_meta`, says `anthropic/alwaysLoad`. The harness's
+server's config says nothing of it: Claude Code's search takes the harness's own tools as it
+takes your own servers', however many the run has. The tools on it that are the app's (its
+front end's own controls, such as a date picker) or that your agent's builder declared
+(served on the harness's server for you, their descriptions carrying what the model needs)
+are listed with `_meta` `anthropic/alwaysLoad` (seen with the bundled CLI, 2.1.325): the model
+is told them whole, up front. Your own servers in `mcp_servers` are not touched. Memory's tool
 hints disallow none: the query's `disallowed_tools` are the options' own, then only the
 built-ins no run can serve (those whose work outlives the query, `OUTLIVES_THE_QUERY`:
 `CronCreate`, `CronDelete`, `CronList`, `ScheduleWakeup`, ...; the agents no run holds,
-`UNHELD_AGENTS`: `SendMessage`, `ListAgents`, `TeamCreate`, `TeamDelete`; and `AskUserQuestion`
-where it is not the run's one ask: nobody reads the run, or its agent declares `ask_user`). `Skill` is
+`UNHELD_AGENTS`: `SendMessage`, `ListAgents`, `TeamCreate`, `TeamDelete`; `AskUserQuestion`
+where it is not the run's one ask: nobody reads the run, or its agent declares `ask_user`; and
+`WebFetch`, `WebSearch` while the tool catalog has no word on them, below). `Skill` is
 never disallowed by the hints: it is how the run's skills
 (a skill source's plugin, your own skill folders) reach Claude.
 
@@ -105,7 +111,7 @@ the user Claude Code would ask:
   announced and recorded — in Claude Code's sandbox when the team gave one, else on this
   machine as the service's user, without the harness's isolation — the deployment's, never the
   user's ([below](#who-decides-what)); `TRELLIS_HOST_EXECUTION=deny` switches it off. `WebFetch` and `WebSearch` are the tool catalog's
-  (below), and so is a command in its sandbox connecting to a host the sandbox does not allow
+  (below; not offered while it has no word on them), and so is a command in its sandbox connecting to a host the sandbox does not allow
   (`SandboxNetworkAccess`). Any other asks a person, who picks as for a harness tool: allow once, for this
   conversation, always (with a memory service), deny — allow once or deny for an irreversible
   tool. What Claude Code would keep for its session ("don't ask again"), the run keeps: a tool
@@ -156,10 +162,18 @@ the user Claude Code would ask:
   `PushNotification`, `SendUserFile`, `SendFeedback`, `ShareOnboardingGuide`,
   `EndConversation`). Claude Code asks its user before `ExitPlanMode` (the plan's approval)
   and `Skill`: a person answers there too, as Claude Code would have asked, unless the tool
-  catalog has a rule for the tool that lets it run. `WebFetch` and `WebSearch` reach the
-  network outside the deployment: the tool catalog alone decides them — refused (Claude reads
-  why) until an administrator gives them a risk (`read`: they run unasked) or an
-  `approve_when` there; with memory off there is no catalog, and they are refused. The harness
+  catalog has a rule for the tool that lets it run. A run with skills turns them on
+  (`skills="all"`, or the options' own `skills=[...]`), and the SDK then allows `Skill` in
+  Claude Code's own rules: Claude Code does not ask, and the call is decided as any read, by
+  the run's hooks and governance (it runs; a catalog risk such as `irreversible` has a person
+  approve it). A person answers Claude Code's own question about `Skill` only where the
+  options do not turn skills on. `WebFetch` and `WebSearch` reach the
+  network outside the deployment: the tool catalog alone decides them. While it has no risk
+  and no `approve_when` for one (with memory off there is no catalog), it refuses every call,
+  so the tool is not offered: it is added to the query's `disallowed_tools`, after your own.
+  Given a risk (`read`: it runs unasked) or an `approve_when` by an administrator, it is
+  offered again and each call decided as the catalog says. A call made anyway (a process
+  started before the catalog changed) is refused, Claude reading why. The harness
   publishes them with no risk of its own, so the catalog's is the administrator's. So is
   `SandboxNetworkAccess`, what Claude Code asks when a command in its sandbox connects to a host
   outside the sandbox's `network.allowedDomains` (`{"host": ...}`, once for each connection):
@@ -270,7 +284,7 @@ The run's user decides only the actions taken in their name; the rest is the dep
 | `Write`, `Edit` of any other file (a path that leaves the folder, its `..` and links followed) | the user, under the one rule | asked: allow once, for this conversation, always (with memory), deny |
 | its shell in its sandbox | the deployment | runs unasked, announced (`tool_notice`) and recorded |
 | its shell on the host (no sandbox, or one that lets a command out) | the deployment | runs as the service's user, **without the harness's isolation**, unasked and announced; `TRELLIS_HOST_EXECUTION=deny` refuses it at `h.wrap`. To isolate it, give Claude Code its own sandbox (below) |
-| `WebFetch`, `WebSearch` | the administrator, in the tool catalog | refused until the catalog gives the tool a risk or an `approve_when` |
+| `WebFetch`, `WebSearch` | the administrator, in the tool catalog | not offered (`disallowed_tools`) until the catalog gives the tool a risk or an `approve_when`; a call made anyway is refused |
 | a command in its sandbox connecting to a host outside the sandbox's `network.allowedDomains` (Claude Code asks with `SandboxNetworkAccess`, for each connection) | the administrator, in the tool catalog | refused (the command's connection fails; Claude reads why) until the catalog gives `SandboxNetworkAccess` a risk or an `approve_when` (its argument is `host`); a `before_tool` hook may refuse it still. Each answer is a `decision` event naming the host. Hosts in `allowedDomains` connect unasked: list there the hosts a team opens. A person's "allow for this conversation" covers the tool's later connections to any host, as an approval covers a tool's later calls |
 | MCP servers, `allowed_tools`, a `permission_mode` that lets calls through (`acceptEdits`, `bypassPermissions`, `dontAsk`, `auto`), the CLI's own flags (`extra_args`), its `settings` | the deployment | on the options you wrap or `h.wrap(framework_options=)`; a run's own `framework_options` that change them are refused (`default` and `plan` it may choose) |
 
@@ -608,6 +622,11 @@ its folder, on its machine: such options keep their session there, not in the ru
 
 ## Limits
 
+* **Not supported through the public API.** The harness's tool sources (`openapi(...)`,
+  `mcp(...)`, `a2a(...)`, `sandbox().tools()`) cannot be put in `ClaudeAgentOptions`: its
+  tools are Claude Code's names and its `mcp_servers`. Add them as the run starts with
+  `trellis.current().tools.use(...)` in a hook's `on_run_start`: they are served on the
+  harness's server with the rest of the run's tools.
 * A built-in that ran is not journaled (above).
 * `ClaudeSDKClient`'s own controls (`set_permission_mode`, `set_model`, `rewind_files`,
   `get_mcp_status`, `reconnect_mcp_server`, `toggle_mcp_server`, `get_context_usage`,

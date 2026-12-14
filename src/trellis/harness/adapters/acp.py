@@ -302,6 +302,7 @@ KIMI_BUILTINS: Final[dict[str, SideEffects]] = {
 #: or an ``approve_when``), never a question to the run's user; they declare no risk of the
 #: harness's (:func:`_risk`), so the catalog's is an administrator's. Kimi's own policy
 #: runs them unasked: a run's Kimi is configured to ask about them (:data:`KIMI_ASKED`).
+#: Refused for every call, they are not offered (``bridge.offline``: :func:`hidden_for`).
 KIMI_NETWORK: Final = frozenset({"FetchURL", "WebSearch"})
 #: What Kimi Code is called when a person is asked about a call it asks about.
 KIMI_CODE: Final = "Kimi Code"

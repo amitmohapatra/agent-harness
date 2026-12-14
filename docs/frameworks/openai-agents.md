@@ -325,6 +325,13 @@ after yours) ([runs.md](../runs.md#a-message-to-a-busy-conversation-mode)).
 
 ## Limits
 
+* **Not supported through the public API.** The harness's tool sources (`openapi(...)`,
+  `mcp(...)`, `a2a(...)`, `sandbox().tools()`) are not the SDK's tools: an `Agent(tools=[...])`
+  given one is built, and its run ends in error (an untyped `AttributeError`: the source has
+  no tool's `name`).
+  Add them as the run starts with `trellis.current().tools.use(...)` in a hook's
+  `on_run_start`: the agent (a `SandboxAgent` too) is offered them with the rest of the run's
+  tools ([tools.md](../tools.md)).
 * A resume after a harness approval re-runs the conversation: the model is asked again for the
   steps before the pause (their tool calls replay from the journal).
 * No background agents: openai-agents 0.24 has no background run, no background agent tool or
