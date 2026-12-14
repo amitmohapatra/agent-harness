@@ -56,7 +56,11 @@ calls it makes none). `sandbox()` given to an agent is the isolated one where a 
 answers. The tool is one command, described in a few words (`sandbox.CODE`: 93 tokens for
 `sandbox_exec` with its schema, 139 for ReAct's `execute`). The files a command writes in
 `outputs/` are given to the user, and the run's kept results are files it reads there, as in
-any sandbox. Each command is
+any sandbox of the harness's — a result a Deep Agents graph saved in its state
+(`/large_tool_results/<id>`) too, placed before any call that runs code or reads a file there
+(`execute`, `sandbox_exec`, `sandbox_read`). A Deep Agents backend of your own gets none: the
+model is not told a kept result is in its sandbox there ([tools.md](tools.md#large-results)).
+Each command is
 the run's own call — governed, journaled and recorded, never a person's approval
 ([governance.md](governance.md)).
 

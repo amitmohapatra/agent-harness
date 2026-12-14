@@ -319,7 +319,7 @@ a function target.
 | `remaining()` | the seconds the code may still take, or `None` |
 | `uses(feature)` | whether the run has that part on (`without=`) |
 | `await tools.call(tool, **args)` | a tool call through the harness: a tool of the run by name, or a tool itself (`tool(fn)`, `mcp(...)`, `a2a(url)`...: it joins the run first) |
-| `await tools.use(*sources)` | a function target's own tools added to the run (`sandbox().tools()`, `mcp(...)`...): the names they add |
+| `await tools.use(*sources)` | a function target's own tools added to the run (`sandbox().tools()`, `mcp(...)`...): the names they add; in a hook's `on_run_start`, any target's, offered with the run's tools |
 | `await tools.hints(task)` | the memory service's tool hints for `task` |
 | `await ask(question, *, expects, form, table, diff, options, multiple, ui_schema, component, props, assignee, deadline, escalate_to)` | pause the run and return the answer on resume ([interrupts.md](interrupts.md#asking)) |
 | `log(message, **fields)` | a log line and a `log` event |

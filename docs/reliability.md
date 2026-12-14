@@ -105,7 +105,10 @@ falls back (the virtual key's fallbacks), so attempts never multiply. On the
 `openai-compatible` and `provider-sdk` routes the client keeps its own default retries (the
 harness adds none). All of it happens *inside* `call_timeout`, and what is left of the
 run bounds it. A model error left is a `ModelError`, retryable for those causes (a queued run
-is queued again, its graph continuing from its checkpoint).
+is queued again, its graph continuing from its checkpoint). Where `ModelHooks` runs (`ReAct`,
+a graph with `middleware()`), a request that would send a tool result without the call before
+it, which a provider refuses (Anthropic's "unexpected tool_use_id"), is never sent: the run
+fails with a `ModelError` naming the step and the call (`details`: `step`, `tool_call_id`).
 
 **On failure.** The run fails `ERROR` with a `ModelTimeout` (code `MODEL_TIMEOUT`, category
 `TIMEOUT`) that says `"the model did not answer within 30s: the step stalled"`, `retryable`

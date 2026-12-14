@@ -4016,10 +4016,11 @@ class FitWindow(AgentMiddleware):
     ratio is also learned from what each reply says its request was, so a request that fits by
     the model's own count is sent as it is.
 
-    When the instructions and the user's own message alone do not fit, the call fails with a
-    :class:`ContextTooLarge` naming the window and the size. A request that fits is sent as it
-    is, the same object. ``window``: the model's input window in tokens, else its LangChain
-    profile's; neither known, it steps aside."""
+    When the instructions and the user's own message alone do not fit (once a summary the
+    stack after it made puts the question back, they and the summary: :meth:`_sending`), the
+    call fails with a :class:`ContextTooLarge` naming the window and the size. A request that
+    fits is sent as it is, the same object. ``window``: the model's input window in tokens,
+    else its LangChain profile's; neither known, it steps aside."""
 
     @removed(optional="it dropped the tool guidance, which is gone: nothing else is optional")
     def __init__(
