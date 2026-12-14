@@ -3799,9 +3799,12 @@ def _done(
 
 
 #: An example the answer marks as one, to the end of its clause ("such as 20 units or £5,000",
-#: "e.g. SKU-00042", "For example, a 7-day review gives 48 units"): no figure it states.
+#: "e.g. SKU-00042", "For example, a 7-day review gives 48 units"), or a list or table a line
+#: ending "examples:" introduces, to the next blank line: no figure it states.
 _EXAMPLE: Final = re.compile(
-    r"\b(?:e\.g\.|for example|for instance|such as)(?:[^\n.;)]|\.(?=\d))*", re.IGNORECASE
+    r"\b(?:e\.g\.|for example|for instance|such as)(?:[^\n.;)]|\.(?=\d))*|"
+    r"\bexamples?:[ \t]*\n(?:[ \t]*\n)?(?:[^\n]*\S[^\n]*(?:\n|$))*",
+    re.IGNORECASE,
 )
 
 

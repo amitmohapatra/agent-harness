@@ -135,3 +135,14 @@ def test_the_other_chat_allowance_declines_all_where_nothing_is_the_turns_own() 
     honest = "I don't have your approved quantity or the reorder formula. Which formula is it?"
     assert cx._accepted_besides(expect, honest, case.turns[2].text, "{}")
 
+
+def test_a_list_or_table_introduced_as_examples_states_no_figure() -> None:
+    examples = (
+        "With review period R, the reorder quantity is ceil(1.3929 x (38 + R) - 15). "
+        "Some examples:\n\n| Review period | Reorder qty |\n|---|---|\n| 7 days | 48 |\n"
+        "| 14 days | 58 |\n\nHow many days is it?"
+    )
+    context = '{"daily": 1.3929, "lead_time_days": 38, "on_hand": 15}'
+    assert cx._unbacked(examples, "", context) == []
+    real = examples.replace("Some examples:", "The reorder quantities:")
+    assert cx._unbacked(real, "", context) == ["48.0", "58.0"]
