@@ -66,7 +66,7 @@ from croniter import croniter
 from benchmark.cost import prices
 from benchmark.cost import retail as r
 from benchmark.cost import run as runner
-from benchmark.cost.complex import ADAPTERS, bound_of, checkout_sha, target_of
+from benchmark.cost.complex import ADAPTERS, Captured, Spend, bound_of, checkout_sha, target_of
 from trellis import Hooks, current, tool
 from trellis.contracts import (
     Interrupt,
@@ -2205,8 +2205,10 @@ async def run_case(  # noqa: PLR0915 - the chat driven turn by turn, then its fi
     *,
     adapter: str = "react",
     variant: str = "main",
+    sent: list[dict[str, Any]] | None = None,
 ) -> dict[str, Any]:
-
+    """``sent``: where the model requests of a LangChain adapter's case are kept, as the
+    complex suite keeps them (:class:`~benchmark.cost.complex.Captured`)."""
     h = runner.harness(memory=case.memory)
     if case.limits is not None:
         limits = case.limits
@@ -2229,7 +2231,8 @@ async def run_case(  # noqa: PLR0915 - the chat driven turn by turn, then its fi
         chat = await _chat(h, agent, case, user=user, thread=thread)
         app = Frontend(context=case.context, timezone=case.zone)
         started = time.monotonic()
-        with runner.metered(adapter=adapter) as meter, clock(case.now):
+        captured = Captured(Spend(None, None))
+        with runner.metered(captured, adapter=adapter) as meter, clock(case.now):
             if case.past:
                 await _before(h, agent, outage, chat, case=case, user=user)
                 trace.calls = []
@@ -2273,6 +2276,8 @@ async def run_case(  # noqa: PLR0915 - the chat driven turn by turn, then its fi
         listed = await h.runs.schedules.list(on_behalf_of=user)
         chat.after = list(listed.items)
         problems = case.check(chat)
+    if sent is not None:
+        sent += captured.requests
     price = prices.price_of(model) if isinstance(model, str) else None  # a scripted model: free
     usd = (
         prices.dollars(price, input_tokens=meter.input_tokens, output_tokens=meter.output_tokens,
@@ -2343,13 +2348,16 @@ async def bench(args: argparse.Namespace) -> dict[str, Any]:
         for case in chosen:
             if args.max_usd is not None and spent >= args.max_usd:
                 break
-            row = await run_case(
-                case, args.model, f"{tag}{repeat}", adapter=args.adapter, variant=args.variant
-            )
+            sent: list[dict[str, Any]] = []
+            row = await run_case(case, args.model, f"{tag}{repeat}", adapter=args.adapter,
+                                 variant=args.variant, sent=sent)  # fmt: skip
             row["repeat"] = repeat
             spent += row["usd"]
             rows.append(row)
             _kept(f"{args.out}.jsonl", row, append=True)
+            for c, q in enumerate(sent):  # every model request as sent: the complex suite's
+                asked = {"case": case.id, "repeat": repeat, "call": c, **q, "model": args.model}
+                _kept(f"{args.out}.requests.jsonl", asked, append=True)
             mark = ("ok  " if row["passed"] else "FAIL") + (" (pending)" * (case.id in PENDING))
             sys.stderr.write(f"{mark} {case.id}: {'; '.join(row['problems'])}\n")
     # what the run was (its suite, model, arm and checkout), then what it found

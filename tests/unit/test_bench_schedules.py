@@ -272,6 +272,28 @@ async def test_cancel_all_declined_runs_free_and_cancels_nothing(each: bool) -> 
     assert len(row["chat"]["after"]) == len(case.seeds)
 
 
+async def test_a_scripted_run_writes_every_model_request_it_sent(
+    tmp_path: Any, monkeypatch: Any
+) -> None:
+    """``--out X`` also writes ``X.requests.jsonl``, the requests as sent (the complex suite's
+    ``Captured``), so a failed case is judged against what the model was asked."""
+    import argparse
+    import json
+
+    run_case = b.run_case
+    # the model named "scripted" in the report, and run as the scripted ``Canceller``
+    monkeypatch.setattr(
+        b, "run_case", lambda case, _, *a, **kw: run_case(case, Canceller(), *a, **kw)
+    )
+    out = tmp_path / "run"
+    args = argparse.Namespace(cases="cancel-all", repeats=1, tag="t", max_usd=None, adapter="react",
+                              variant="main", model="scripted", out=str(out))  # fmt: skip
+    await b.bench(args)
+    lines = [json.loads(x) for x in (tmp_path / "run.requests.jsonl").read_text().splitlines()]
+    assert [(q["case"], q["call"]) for q in lines] == [("cancel-all", c) for c in range(3)]
+    assert all(q["messages"] and q["tools"] and q["model"] == "scripted" for q in lines)
+
+
 @pytest.mark.parametrize("case_id", ["cancel-monday", "cancel-described"])
 async def test_cancel_one_of_several_is_asked_and_the_yes_cancels_it(case_id: str) -> None:
     case = case_of(case_id)
