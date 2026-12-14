@@ -5,6 +5,16 @@ tested with are in [docs/versioning.md](docs/versioning.md).
 
 ## 0.7.0 — any provider: one route strategy, an auth strategy, a model's profile (unreleased)
 
+### Fixed: `list_runs` by a skill no run recorded no longer says the user has no runs
+
+`list_runs(skill=…)` keeps a run only when its record names the skill (loaded through the
+harness); a skill the run was only given as text is not recorded, so a live run's
+`list_runs(skill="weekly figures", status="done")` answered "You have no done runs." and the
+model told a user with a done run in the chat that this was their first. With a skill and
+nothing found it now says `No done run of yours recorded using the skill weekly figures:
+called without skill, list_runs lists your runs.` (`own_runs.NONE_WITH_SKILL`), with the
+bound's note where the reader reached it, and the parameter reads "A skill their runs loaded."
+
 ### Fixed: one registry of the frameworks' shells
 
 Whether a run has a shell was read from two lists: `tools.export.CODE_TOOLS` lacked the OpenAI

@@ -496,6 +496,19 @@ async def test_with_none_it_says_so_and_never_lists_the_asking_run() -> None:
         assert await listed(h, lister) == "You have no cancelled runs."
 
 
+async def test_a_skill_no_run_recorded_says_so_not_that_the_user_has_no_runs() -> None:
+    async with Harness(config=Settings()) as h:
+        here = await tenant(h)
+        scope = {"tenant": here, "agent_id": AGENT, "user": USER}
+        done = await started(h.runs, asked="The weekly figures", thread="chat-w", **scope)
+        await h.runs.finish(done.run_id, RunStatus.SUCCESS, tenant=here)
+        said = await listed(h, Lister(skill="weekly figures", status="done"))
+    assert said == (
+        "No done run of yours recorded using the skill weekly figures: called without skill, "
+        "list_runs lists your runs."
+    )
+
+
 async def test_a_status_narrows_the_list() -> None:
     async with Harness(config=Settings()) as h:
         here = await tenant(h)

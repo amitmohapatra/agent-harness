@@ -1189,4 +1189,5 @@ async def test_list_runs_narrows_by_skill_on_every_arm(
         monkeypatch.setattr(past_runs, "current", own_runs.current)
         alpha, beta = [await past_runs.read(f"/runs/{done.run_id}/results/{n}") for n in (1, 2)]
     assert f'"id": "{first.run_id}"' in alpha, alpha
-    assert own_runs.NO_RUNS in beta and first.run_id not in beta, beta
+    no_beta = own_runs.NONE_WITH_SKILL.format(status="", skill="beta")
+    assert no_beta in beta and first.run_id not in beta, beta

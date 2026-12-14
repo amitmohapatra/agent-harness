@@ -61,7 +61,7 @@
                 "type": "string"
               },
               "skill": {
-                "description": "A skill they used.",
+                "description": "A skill their runs loaded.",
                 "type": "string"
               },
               "status": {
@@ -441,7 +441,7 @@
                 "type": "string"
               },
               "skill": {
-                "description": "A skill they used.",
+                "description": "A skill their runs loaded.",
                 "type": "string"
               },
               "status": {
