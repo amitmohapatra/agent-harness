@@ -1372,11 +1372,15 @@ def _graph_results(
         and (text := _state_file(held, str(p))) is not None
         and (runtime is None or _kept_copy(runtime, text) is None)
     }
+    if not files:  # none saved: no message is read (every tool call asks, ``_for_commands``)
+        return {}, {}
+    ids = {p[len(prefix) :] for p in files}
     calls = {
         str(c["id"]): _table(m, c)
         for m in held.get("messages") or ()
         if isinstance(m, AIMessage)
         for c in m.tool_calls
+        if str(c["id"]) in ids
     }
     tools = {p: calls[p[len(prefix) :]] for p in files if p[len(prefix) :] in calls}
     return files, tools
