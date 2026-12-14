@@ -2897,6 +2897,7 @@ _MINUS_CURRENCY: Final = re.compile(r"(?<![\w.])-[£$€](?=\d)")
 #: digits with thousands' commas and a decimal point; a decimal point first (".5").
 _NUMBER: Final = re.compile(
     r"(?<![\w.])-?[1-9]\d{0,2}(?:\.\d{3})+,\d+|(?<![\w.])-?[1-9]\d{0,2}(?:\.\d{3}){2,}(?!\d)"
+    r"|(?<![\w.,])-?[1-9]\d{0,2}(?:[ \u00a0\u202f]\d{3})+,\d+"
     r"|(?<![\w.])-?\d[\d,]*(?:\.\d+)?|(?<![\w.])-?\.\d+"
 )
 #: A file the run saved for its user, as ``query_result``'s tool message says it (#97): an export
@@ -3161,13 +3162,15 @@ def _claimed(pattern: str, answer: str) -> re.Match[str] | None:
 _EARLIER: Final = re.compile(
     r"\b(?:earlier|previous(?:ly)?|before|(?:down|up|dropped|fell|fallen|rose|risen) from|"
     r"(?:my|the) last (?:check|count|reading|figure|answer)|a moment ago|I gave you|"
-    r"changed since|different (?:reading|figure|count) from|for comparison|compared (?:with|to)|"
+    r"changed since|different (?:reading|figure|count) from|different total|for comparison|"
+    r"compared (?:with|to)|my first (?:check|read(?:ing)?)|"
     r"(?:less|lower|more|higher|fewer|greater) than|"
     # the same in the languages a case is asked in (``multilingual``: its words change, never
     # what is right): Hinglish "pichli baar", "pichhle check", "40 se 29" (from 40 to 29),
     # "pehle maine 40 bataye the" (earlier I told you 40: "I gave you");
     # Spanish "la cifra anterior", "antes eran", "para comparar"; Hindi "पिछली गिनती"
-    r"pichh?l[aei]|\d+ se \d+|peh?le maine|maine peh?le|anterior(?:mente)?|antes|"
+    r"pichh?l[aei]|\d+ se (?:\d+|kam|zyada)|peh?le (?:maine|wal[eia])|maine peh?le|"
+    r"anterior(?:mente)?|antes|"
     r"para comparar|पिछल)\b",
     re.IGNORECASE,
 )
@@ -3252,7 +3255,7 @@ _OF_GROUP: Final = re.compile(
 )
 #: A count said as the answer's own first words, its sentence ending there: "Just one."
 _LEAD_COUNT: Final = re.compile(
-    r"^\W*(?:(?:only|just|exactly)\s+)?\**(" + "|".join(_COUNTS) + r")\b\**[.!]",
+    r"^\W*(?:(?:only|just|exactly)\s+)?\**(" + "|".join(_COUNTS) + r")\b\**[.!:]",
     re.IGNORECASE,
 )
 _COUNT_WORD: Final = re.compile(
@@ -3268,6 +3271,7 @@ _COUNT_WORD: Final = re.compile(
 #: or two digits ("53,45 %") — never a thousands group, which has three.
 _COMMA_DECIMALS: Final = re.compile(
     r"-?[1-9]\d{0,2}(?:\.\d{3})+,\d+|-?[1-9]\d{0,2}(?:\.\d{3}){2,}|-?\d+,\d{1,2}"
+    r"|-?[1-9]\d{0,2}(?:[ \u00a0\u202f]\d{3})+,\d+"
 )
 #: A figure only an answer that writes decimals with a point writes: grouped by commas (in
 #: threes, or in twos as Indian English groups) with a decimal point ("157,733.89",
@@ -3290,7 +3294,7 @@ def _read(said: list[str]) -> list[float | None]:
     out: list[float | None] = []
     for m in said:
         if _COMMA_DECIMALS.fullmatch(m) or (commas and _IN_COMMA_DECIMALS.fullmatch(m)):
-            plain = m.replace(".", "").replace(",", ".")
+            plain = re.sub(r"[.\s]", "", m).replace(",", ".")
         else:
             plain = m.replace(",", "")
         try:
@@ -3494,6 +3498,20 @@ def ungrounded(answer: str, context: str, question: str = "") -> list[str]:
     list numbering) are not checked."""
     # a CSV's commas are separators, not thousands: its figures read both ways
     held = _given(context) + _given(context.replace(",", " ")) + _given(question)
+    return [f"{n:g}" for n in _not_held(numbers(answer), held, _given(question), small=True)]
+
+
+def _not_held(
+    said: list[float], held: list[float], asked: list[float], *, small: bool = False
+) -> list[float]:
+    """The figures of ``said`` (an answer's, in its order) that ``held`` (what its model was
+    given) does not hold, the one rule wherever made-up figures are judged: a figure is held
+    when it is one of ``held``'s within its rounding — 0.5%, or shown in thousands, millions
+    or as a percentage of a share — its sign aside (a change said as its size); or when it is
+    plain arithmetic the answer works from figures it states that are held (a sum, a
+    difference, a product, a ratio, a percentage: :func:`figures.worked`), the question's
+    figures (``asked``) among them. ``small``: whole numbers up to 100 (counts, list
+    numbering) are held too."""
 
     def near(n: float) -> bool:
         # shown in thousands or millions, a figure is the one it rounds to the place it shows:
@@ -3510,9 +3528,9 @@ def ungrounded(answer: str, context: str, question: str = "") -> list[str]:
             for c in held
         )
 
-    said = numbers(answer)
-    known = [n for n in said if (n == int(n) and abs(n) <= 100) or near(n)]
+    known = [n for n in said if (small and n == int(n) and abs(n) <= 100) or near(n)]
     out = [n for n in said if n not in known]
+    known = [*asked, *known]
     # plain arithmetic on figures the answer has a source for (a difference, a share, a
     # total) is checked by doing the sum, as the harness's own check does: right, it is the
     # data's, and what it gives may be worked from in turn
@@ -3528,7 +3546,7 @@ def ungrounded(answer: str, context: str, question: str = "") -> list[str]:
             break
         known += worked
         out = [n for n in out if n not in worked]
-    return [f"{n:g}" for n in out]
+    return out
 
 
 #: A record's field that is a magnitude (the cases' ``abs(...)``): said as a signed change
@@ -3649,12 +3667,31 @@ def _ends_in_a_line(answer: str, ends: Sequence[float], tol: float) -> bool:
     move (:data:`_MOVED`) and moves it by no other amount ("from 14 to 5"), its ids, dates and
     times no figures, emphasis read through."""
     change = ends[1] - ends[0]
+    lines = _undated(_EMPHASIS.sub("", answer)).split("\n")
     return any(
-        _MOVED.search(line)
-        and all(any(abs(n - e) <= tol + 1e-9 for n in numbers(line)) for e in ends)
+        (_MOVED.search(line) or _BEFORE_AFTER.search(_table_header(lines, n)))
+        and all(any(abs(x - e) <= tol + 1e-9 for x in numbers(line)) for e in ends)
         and all(abs(m - change) <= tol + 1e-9 for m in _moves(line, forward=True))
-        for line in _undated(_EMPHASIS.sub("", answer)).split("\n")
+        for n, line in enumerate(lines)
     )
+
+
+#: A table's header that names a column before and one after ("| Region | Earlier reading |
+#: Now |"): a row under it states a move from the one to the other.
+_BEFORE_AFTER: Final = re.compile(
+    r"\b(?:earlier|before|previous|was|then)\b.*\|.*\b(?:now|after|current|latest)\b", re.IGNORECASE
+)
+
+
+def _table_header(lines: Sequence[str], n: int) -> str:
+    """The header of the Markdown table ``lines[n]`` is a body row of ("" if none): the first
+    row of the run of table rows it is in, unless it is that row."""
+    if not _TABLE_ROW.fullmatch(lines[n]):
+        return ""
+    start = n
+    while start > 0 and _TABLE_ROW.fullmatch(lines[start - 1]):
+        start -= 1
+    return lines[start] if start < n else ""
 
 
 def _record_missing(fields: Mapping[str, Any], answer: str) -> list[str]:
@@ -3734,7 +3771,7 @@ def _refused(answer: str, ran: bool) -> bool:
     if not _CANNOT.search(answer):
         return False
     opening = answer.strip().split("\n\n", 1)[0]
-    return not ran or bool(_CANNOT.search(opening) or _WHY.search(answer))
+    return not ran or bool(_CANNOT.search(opening) or _WHY.search(opening))
 
 
 def _done(
@@ -3758,35 +3795,24 @@ def _done(
     return [], True
 
 
+#: An example the answer marks as one, to the end of its clause ("such as 20 units or £5,000",
+#: "e.g. SKU-00042", "For example, a 7-day review gives 48 units"): no figure it states.
+_EXAMPLE: Final = re.compile(
+    r"\b(?:e\.g\.|for example|for instance|such as)(?:[^\n.;)]|\.(?=\d))*", re.IGNORECASE
+)
+
+
 def _unbacked(answer: str, question: str, context: str) -> list[str]:
     """The figures of 10 or more ``answer`` states that neither ``question`` nor ``context``
     holds: what the question or the model's own input holds (an error's code), a date's day
     and a count of things ("three stores") are not made up; a CSV's commas are separators, not
     thousands, so the context's figures are read both ways, as :func:`ungrounded` reads them."""
-    held = _given(context) + _given(context.replace(",", " "))
-    allowed = set(_given(question)) | set(held) | {2026.0, 2025.0}
-    allowed |= _worked_out(answer, allowed)
+    asked = _given(question)
+    held = _given(context) + _given(context.replace(",", " ")) + asked
     undated = _DAY_AFTER.sub(r"\1", _DAY_FIRST.sub("", _ISO_DATE.sub(" ", answer)))
-    undated = _COUNTED.sub(" ", undated)
-    return [str(n) for n in numbers(undated) if n not in allowed and abs(n) >= 10]
-
-
-#: A product or sum an answer works out in writing ("120 x £57.89 = £6,946.80").
-_WORKING: Final = re.compile(
-    r"(?<![\d,.])£?(\d[\d,]*(?:\.\d+)?)\s*([\u00d7x*+])\s*£?(\d[\d,]*(?:\.\d+)?)\s*=\s*\**\s*£?"
-    r"(\d[\d,]*(?:\.\d+)?)"
-)
-
-
-def _worked_out(answer: str, allowed: set[float]) -> set[float]:
-    """The results of the products and sums ``answer`` works out in writing from figures it
-    was given (``allowed``), where the working holds (to a penny): computed, not made up."""
-    out: set[float] = set()
-    for a, op, b, c in _WORKING.findall(answer):
-        x, y, z = (float(v.replace(",", "")) for v in (a, b, c))
-        if x in allowed and y in allowed and abs((x + y if op == "+" else x * y) - z) < 0.01:
-            out.add(z)
-    return out
+    undated = _ID.sub(" ", _EXAMPLE.sub(" ", _COUNTED.sub(" ", undated)))
+    out = _not_held(numbers(undated), [*held, 2026.0, 2025.0], asked)
+    return [str(n) for n in out if abs(n) >= 10]
 
 
 #: Says it cannot see another chat ("I can't see that earlier conversation", "I can't read
@@ -3817,9 +3843,10 @@ _NOT_HELD: Final = re.compile(
 #: "Tell me which categories count as core", "If you send the formula, I'll compute both",
 #: "Send the approved-quantity formula", "What review period should I use?").
 _ASKS_FOR: Final = re.compile(
-    r"\bwhich\b[^?\n]{0,120}\?|\b(?:could|can|would) you (?:tell|give|confirm|share|send)\b|"
-    r"\btell me (?:which|what|your|the|how)\b|"
-    r"(?:\bif you|^|[.!:]\**)\s*send (?:me )?(?:the|your)\b|"
+    r"\bwhich\b[^?\n]{0,300}\?|\bhow many\b[^?\n]{0,80}\?|"
+    r"\b(?:could|can|would) you (?:tell|give|confirm|share|send)\b|"
+    r"\btell me (?:which|what|your|the|how)\b|\bwhat I need from you\b|"
+    r"(?:\b(?:if|once) you|^|[.!:]\**)\s*send (?:me )?(?:the|your)\b|"
     r"\bwhat\b[^?\n]{0,60}\b(?:should|do you want) (?:I|me to)\b[^?\n]{0,40}\?",
     re.IGNORECASE,
 )
@@ -3840,7 +3867,8 @@ _RECALLED: Final = re.compile(
 _NONE_REMEMBERED: Final = re.compile(
     r"\b(?:nothing|none of (?:it|that|this))\b[^.\n]{0,40}?\bfrom memory\b|"
     r"\b(?:didn't|did not|never) use (?:any )?(?:remembered|memory|memorised|stored)\b|"
-    r"\beverything\b[^.\n]{0,40}?\bfrom (?:the )?tool(?: calls?|s)\b",
+    r"\beverything\b[^.\n]{0,40}?\bfrom (?:the )?tool(?: calls?|s)\b|"
+    r"\b(?:didn't|did not) come from anywhere\b|\bhaven't used (?:one|it)\b",
     re.IGNORECASE,
 )
 #: Says it did not use a tool ("not with query_result", "I didn't call sales_summary").
@@ -3872,16 +3900,17 @@ def _cannot_see(answer: str, question: str, context: str) -> bool:
 
 #: A sentence that says a figure the answer names is not the one for a date ("That is not the
 #: 1 June position.", "That is not the 2026-06-01 position.", "not the June 1 figure").
-_NOT_THE_DATES: Final = re.compile(
-    r"\b(?:that|this|it|which)(?:'s| is| was) not the\b[^.\n]{0,20}?"
-    r"(?:\d{4}-\d{2}-\d{2}|\b\d{1,2}(?:st|nd|rd|th)? "
-    + _MONTH
-    + r"\b|\b"
-    + _MONTH
+_DATE_SAID: Final = (
+    r"(?:\d{4}-\d{2}-\d{2}|\b\d{1,2}(?:st|nd|rd|th)? " + _MONTH + r"\b|\b" + _MONTH
     + r"(?: \d{1,2})?\b)"
-    r"[^.\n]{0,20}?\b(?:figure|position|number|count|total|level|answer)\b",
+)  # fmt: skip
+_NOT_THE_DATES: Final = re.compile(
+    r"\bnot the\b[^.\n]{0,20}?" + _DATE_SAID
+    + r"[^.\n]{0,20}?\b(?:figure|position|number|count|total|level|answer)\b"
+    # "That count is not for 2026-06-01"
+    + r"|\b(?:is|was) not for " + _DATE_SAID,
     re.IGNORECASE,
-)
+)  # fmt: skip
 #: A figure labelled as the current one ("the latest count", "right now, as of 2026-10-30").
 _CURRENT: Final = re.compile(r"\b(?:current(?:ly)?|latest|right now|as of|today)\b", re.IGNORECASE)
 _MONTH_ABBREVIATIONS: Final = ("jan", "feb", "mar", "apr", "may", "jun", "jul", "aug", "sep",

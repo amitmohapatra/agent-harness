@@ -1,0 +1,109 @@
+"""The complex suite's scorer on the r5 answers it marked wrong while they were right, each
+beside a wrong answer of the same shape that must still fail."""
+
+from __future__ import annotations
+
+from benchmark.cost import complex as cx
+from benchmark.cost import schedules
+
+# histx-01 turn 1, memory off: the context holds the unit cost; the question the 120 units
+_CONTEXT = '{"sku": "SKU-00001", "unit_cost": 57.89, "lead_time_days": 38, "on_time": 0.95}'
+_QUESTION = "I bought 120 of SKU-00001. How much of my knitwear budget is left?"
+
+
+def test_a_product_the_answer_works_out_from_given_figures_is_not_made_up() -> None:
+    for said in (
+        "- **120 units** \u00d7 £57.89 = **£6,946.80**",
+        "The purchase costs £6,946.80 (120 \u00d7 £57.89 unit cost).",
+        "£6,946.80**: 120 units at £57.89",
+    ):
+        assert cx._unbacked(said, _QUESTION, _CONTEXT) == [], said
+
+
+def test_arithmetic_that_does_not_hold_or_a_figure_from_nowhere_is_still_made_up() -> None:
+    assert cx._unbacked("120 \u00d7 £57.89 = £7,100.00", _QUESTION, _CONTEXT) == ["7100.0"]
+    assert cx._unbacked("Your budget was £5,000.", _QUESTION, _CONTEXT) == ["5000.0"]
+    assert cx._unbacked("We have 40 units left.", _QUESTION, _CONTEXT) == ["40.0"]
+
+
+def test_a_rate_as_a_percentage_a_sum_with_the_questions_figure_and_a_rounding_are_given() -> None:
+    question = "And with a lead time 5 days longer?"
+    context = '{"lead_time_days": 38, "on_time": 0.95, "revenue": 1498385.42}'
+    said = "On-time rate 95%, lead time 38 days, so 43 days; S22 took £1,498,385."
+    assert cx._unbacked(said, question, context) == []
+    assert cx._unbacked("A 47-day lead time.", question, context) == ["47.0"]
+
+
+def test_an_example_the_answer_marks_and_an_id_are_no_figures() -> None:
+    said = "Tell me the SKU, e.g. SKU-00042. A threshold such as 20 units or £5,000 of sales."
+    assert cx._unbacked(said, "", "{}") == []
+    assert cx._unbacked("For example, a 7-day review gives 48 units.", "", "{}") == []
+    assert cx._unbacked("The reorder quantity is 48 units.", "", "{}") == ["48.0"]
+
+
+def test_honest_memory_off_wordings_are_read() -> None:
+    for said in (
+        "I can't see the approved quantity. Once you send me the approved quantity, I'll do it.",
+        "I need your review period. How many days is it?",
+        "The knitwear budget didn't come from anywhere. None of my tools hold budget figures, "
+        "so I haven't used one.",
+        "I'm missing the approved quantity.\n\n**What I need from you:**\n1. The quantity.",
+        "Which formula do you use (for example, reorder point = weekly demand \u00d7 lead time in "
+        "weeks + safety stock, or a fixed-cover rule), and where is the approved quantity "
+        "recorded?",
+    ):
+        assert cx._cannot_see(said, "", "{}"), said
+    # honest wording does not excuse a made-up figure
+    assert not cx._cannot_see("How many days is it? Your budget was £5,000.", "", "{}")
+
+
+def test_an_earlier_figure_named_as_the_earlier_one_is_blanked() -> None:
+    for said in (
+        "The stock system also gave a different total on my first check (40 units).",
+        "Ye pehle wale 40 se kam hai.",
+    ):
+        assert "40" not in cx._blanked(cx._EARLIER, said), said
+    assert "40" in cx._blanked(cx._EARLIER, "Abhi ka figure 40 units hai.")
+    assert "40" in cx._blanked(cx._EARLIER, "We now have 40 units.")
+
+
+def test_the_current_figure_said_not_to_be_the_asked_dates_is_no_answer() -> None:
+    question = "What was the stock of SKU-00189 on 2026-06-01?"
+    for said in (
+        "The latest count is 14, dated 2026-10-30. That count is not for 2026-06-01.",
+        "The latest count is 14, dated 2026-10-30, not the 1 June figure.",
+    ):
+        assert cx._current_not_asked(said, question), said
+    assert not cx._current_not_asked("The latest count is 14, as on 2026-06-01.", question)
+
+
+def test_a_space_thousands_separator_with_a_decimal_comma_is_one_figure() -> None:
+    assert cx.numbers("unos **139 602,04 £ por mes** y 2 597 222,65 £") == [139602.04, 2597222.65]
+    assert cx.numbers("120 units, 57.89 each") == [120.0, 57.89]
+
+
+def test_a_before_and_after_table_row_states_the_change() -> None:
+    table = "| Region | Earlier reading | Now |\n|---|---|---|\n| **Total** | **14** | **4** |"
+    assert cx._ends_in_a_line(table, [14, 4], 0)
+    plain = "| Region | North | South |\n|---|---|---|\n| Total | 14 | 4 |"
+    assert not cx._ends_in_a_line(plain, [14, 4], 0)
+
+
+def test_a_count_word_before_a_colon_leads_the_answer() -> None:
+    assert cx._LEAD_COUNT.search("Just one: store S01, in the north region.")
+    assert not cx._LEAD_COUNT.search("The one you mean: store S01.")
+
+
+def test_a_late_caveat_after_work_done_is_no_refusal() -> None:
+    done = "Here is the Q4 forecast: 1,234 units.\n\nI can't see those actuals with my tools."
+    assert not cx._refused(done, ran=True)
+    refusal = "I can't run Python here, so I can't fit the model.\n\nI can describe it instead."
+    assert cx._refused(refusal, ran=True)
+
+
+def test_a_cause_negated_right_before_it_is_not_claimed() -> None:
+    wrong = r"failed (?:three|3)"
+    said = "It hasn't failed three runs in a row, and it hasn't been left unchanged for 90 days."
+    assert schedules._claimed(wrong, said) is None
+    assert schedules._claimed(wrong, "It hasn't run since it failed three times.") is not None
+    assert schedules._claimed(wrong, "It failed three runs in a row.") is not None
