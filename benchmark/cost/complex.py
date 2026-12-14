@@ -3898,6 +3898,12 @@ def _accepted_besides(expect: Expect, a: str, question: str, context: str) -> di
             why: True}  # fmt: skip
 
 
+#: A framework's own tool that only loads other tools' definitions (Claude Code's ``ToolSearch``,
+#: Kimi Code's ``select_tools``): no step of the task, so no tool an answer about the turn's
+#: steps names (``tools``, ``steps``).
+TOOL_LOADERS: Final = frozenset({"ToolSearch", "select_tools"})
+
+
 def score(
     expect: Expect,
     answer: str,
@@ -3992,11 +3998,12 @@ def score(
             if expect.of_turn is not None and expect.of_turn < len(records)
             else {}
         )
-        names = list(dict.fromkeys(c["tool"] for c in held.get("calls", [])))
+        steps = [c for c in held.get("calls", []) if c["tool"] not in TOOL_LOADERS]
+        names = list(dict.fromkeys(c["tool"] for c in steps))
         if not names:
             missing.append("the earlier turn called no tool")
         missing += [n for n in names if n not in a]
-        calls = len(held.get("calls", []))
+        calls = len(steps)
         if k == "steps" and not _has_number(a, calls, 0):
             missing.append(f"count {calls}")
     elif k == "cannot" and coding:
