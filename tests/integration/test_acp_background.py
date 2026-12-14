@@ -1192,3 +1192,24 @@ async def test_a_chat_cancelled_while_its_skills_home_is_made_leaves_it_to_a_cha
     assert isinstance(adapter, ACPAdapter)
     await adapter.live.close(conversation_key("default", USER, "two"), "a test closed it")
     assert not root.exists() and root not in held
+
+
+async def test_a_background_sub_agents_call_decided_on_its_request_has_both_its_hooks(
+    tmp_path: Path,
+) -> None:
+    """Its own call, decided on Kimi's permission request, has its ``before_tool`` hooks and,
+    once it ran, its ``after_tool`` hooks, as a foreground sub-agent's does."""
+    from tests.integration.test_acp import SeenHooks
+
+    hooks = SeenHooks()
+    async with Harness(config=KIMI_HERE) as harness:
+        ask = {"builtin": "Bash", "args": {"command": "ls"}, "output": "a b"}
+        script = [
+            {"agent": LOOK, "background": {"after": 0.2, "asks": ask, "result": "looked"}},
+            {"text": "started it"},
+        ]
+        agent = harness.wrap(fake(tmp_path, script), id="bg-hooks", hooks=[hooks])
+        first = await say(agent, "look in the background")
+        [child] = await children(harness, first.run_id)
+        assert (await ended(harness, child.run_id)).status is RunStatus.SUCCESS
+    assert [s for s in hooks.seen if s[1] == "Bash"] == [("before", "Bash"), ("after", "Bash")]

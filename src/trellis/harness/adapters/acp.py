@@ -1741,7 +1741,15 @@ class _Records:
     shell: Shell
     boxed: Sandboxed | None
 
-    async def _observed(self, call: _Call, ref: str, output: Any, *, failed: bool) -> None:
+    async def _observed(
+        self,
+        call: _Call,
+        ref: str,
+        output: Any,
+        *,
+        failed: bool,
+        decided: dict[str, Any] | None = None,
+    ) -> None:
         """``call``, which the agent ran itself (``ref``: its id), ended with ``output``:
         recorded as the run's, with its duration (``tools.bridge.observed``) — an MCP server's
         tool joins the agent's tool set (``ACPAdapter.observed``), and a file it wrote directly
@@ -1755,13 +1763,15 @@ class _Records:
             error_class="ACPToolError" if failed else None,
         )
         spec = self.runtime.native.get(call.name) or native_spec(call.name, self.profile)
-        await bridge.observed(self.runtime, spec, call.args, outcome, ref=ref, started=call.started)
+        await bridge.observed(
+            self.runtime, spec, call.args, outcome, ref=ref, started=call.started, decided=decided
+        )
 
     async def ran(self, call: Ran) -> None:
         """A call a sub-agent ran itself, as its own log tells it (``acp_live.Ran``): recorded
         as an attempt records a call ACP showed it end (:meth:`_observed`)."""
         made = _Call(name=call.name, args=call.args, started=call.started)
-        await self._observed(made, call.ref, call.output, failed=call.failed)
+        await self._observed(made, call.ref, call.output, failed=call.failed, decided=call.asked)
 
     async def _wrote(self, call: _Call, failed: bool) -> None:
         """A call the agent ran that wrote a file directly in the folder it works in

@@ -578,6 +578,7 @@ async def observed(
     *,
     ref: str,
     started: float,
+    decided: dict[str, Any] | None = None,
 ) -> None:
     """A call its framework ran itself and reported once it ran — a provider's hosted tool (an
     OpenAI agent's file search, web search, code interpreter: run inside the model's step),
@@ -590,7 +591,9 @@ async def observed(
     (``Journal.used``) — so that made again it is not run twice (:func:`permitted`): whole
     while a subagent works in the foreground (``Helpers.begun_again``: started again after a
     pause, it makes its calls again and reads their results), else as the stream previews it
-    (``events.preview``: bounded) — the transcript has the rest."""
+    (``events.preview``: bounded) — the transcript has the rest. ``decided``: the arguments
+    it was decided with before it ran, where its framework showed them otherwise than it
+    reports them (a Kimi sub-agent's call, decided with what Kimi shows its own user of it)."""
     call = ToolCall(
         tool=spec.name, args=args, task=runtime.task, step=next_number(runtime), idempotency_key=ref
     )
@@ -598,7 +601,7 @@ async def observed(
     # governance's word on it before it ran (``permitted``), its hooks' after it ran; a call
     # nothing decided before it ran (a provider's hosted tool, inside the model's step) ran as
     # its framework ran it, and no hook saw it begin
-    action = runtime.governed.pop(key, None)
+    action = runtime.governed.pop(call_key(spec.name, decided) if decided else key, None)
     if action is not None:
         outcome = await _after_it_ran(runtime, call, outcome)
     action = action or "run"
@@ -1089,7 +1092,8 @@ def rejected_on_resume(call: ToolCall, reason: str | None, occurrence: int | Non
 async def _hooked(runtime: Runtime, call: ToolCall, key: str) -> tuple[ToolCall, Deny | Ask | None]:
     """What the run's ``before_tool`` hooks decide about this occurrence of the call: its
     arguments (rewritten, perhaps) and a denial or a question. Journaled: a re-run reads it
-    rather than asking the hooks again."""
+    rather than asking the hooks again. A denial is the call's decision: its ``decision``
+    entry on the run's stream, said when the hooks decide it."""
     hooks = runtime.agent.hooks
     if not hooks:
         return call, None
@@ -1101,6 +1105,9 @@ async def _hooked(runtime: Runtime, call: ToolCall, key: str) -> tuple[ToolCall,
         kept = {"args": hooked.args, "verdict": noted(verdict)}
         with runtime.replay.by_content():
             runtime.replay.record_call(journaled, kept, stepped=True)
+        if isinstance(verdict, Deny):  # what was refused and why, as a notice says its call
+            refused = {"args": hooked.args, "reason": verdict.reason}
+            runtime.events.custom(DECISION, tool=call.tool, decision="REJECT", hook=True, **refused)
     return call.model_copy(update={"args": kept["args"]}), read(kept["verdict"])
 
 
