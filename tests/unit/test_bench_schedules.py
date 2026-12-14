@@ -1015,6 +1015,48 @@ async def test_a_past_run_a_day_ago_reads_a_day_ago_everywhere() -> None:
     assert (moved.created_at, moved.updated_at, moved.last_fired_at) == (day_ago,) * 3
 
 
+@pytest.mark.parametrize("reported", [True, False])
+async def test_a_past_run_that_must_report_and_did_not_fails_the_setup(reported: bool) -> None:
+    """langgraph why-quiet-reported: both seeded runs answered NO_REPORT, so the record said
+    "reported": false and the user's "it told me once" never held; the model was scored on a
+    premise the setup did not make. A past run that must report and did not fails the setup,
+    naming its seed."""
+    schedule = made("0 9 * * *", condition="under 5")
+
+    class Fired:
+        run_id, schedule_id = "r1", schedule.schedule_id
+
+    class Schedules:
+        async def fire(self, _: str) -> Fired:
+            return Fired()
+
+    class Runs:
+        schedules = Schedules()
+
+        def __init__(self) -> None:
+            self._schedules = {schedule.schedule_id: schedule}
+
+    class Worker:
+        async def run_once(self) -> None:
+            about = {**schedule.metadata, b.harness_schedules.REPORTED: reported}
+            H.runs._schedules[schedule.schedule_id] = schedule.model_copy(
+                update={"metadata": about}
+            )
+
+    class H:
+        runs = Runs()
+
+        def worker(self, _: Any) -> Worker:
+            return Worker()
+
+    chat = b.Chat(now=NOW, seeded=[schedule])
+    if reported:
+        await b._past(H(), None, b.Outage(), chat, b.Past(reports=True))
+        return
+    with pytest.raises(b.PremiseNotSeeded, match="seed 0"):
+        await b._past(H(), None, b.Outage(), chat, b.Past(reports=True))
+
+
 def test_a_monday_asked_for_once_has_one_reading() -> None:
     """once-next-monday ran at the suite's own time: asked on a Sunday, "next Monday" is
     tomorrow or the one after, and several adapters rightly asked which. It is asked midweek, on

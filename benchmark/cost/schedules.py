@@ -135,11 +135,18 @@ class Past:
     (raised as the run starts, as an ``on_run_start`` hook ends a run: the harness records it
     as it records any failure — the run ``ERROR`` with its error, its turn in the chat, the
     schedule's ``trellis_failures``, paused at the third), else run by the model; ``days_ago``
-    moves the run and the schedule's last fire that many days back in the run store."""
+    moves the run and the schedule's last fire that many days back in the run store;
+    ``reports``: the case's premise is that it reported (its condition held), else the setup
+    fails (:class:`PremiseNotSeeded`)."""
 
     error: str | None = None
     days_ago: int = 0
     seed: int = 0
+    reports: bool = False
+
+
+class PremiseNotSeeded(RuntimeError):
+    """A past run the case's premise needs did not do what it says (a report not made)."""
 
 
 @dataclass
@@ -1884,7 +1891,7 @@ def more_cases(stock: int) -> list[Case]:
              ("My stock alert told me once and then went quiet. Why didn't it tell me again?",),
              explains(REPORTED_ONCE, wrong=FAILED_CLAIMS),
              seeds=(Seed(alert.task, "0 9 * * *", f"total stock of {SKU} is under {stock + 50}"),),
-             past=(Past(), Past())),
+             past=(Past(reports=True), Past())),
         Case("checked-yesterday", X, ("What did my stock check find yesterday?",),
              from_record(str(stock), SKU),
              seeds=(Seed(f"tell me the total stock of {SKU}", "0 9 * * *"),),
@@ -2098,6 +2105,9 @@ async def _past(h: Any, agent: Any, outage: Outage, chat: Chat, past: Past) -> N
         await h.worker([agent]).run_once()
     finally:
         outage.error = None
+    about = h.runs._schedules[fired.schedule_id].metadata
+    if past.reports and not about.get(harness_schedules.REPORTED):
+        raise PremiseNotSeeded(f"seed {past.seed}'s past run did not report: the case's premise")
     if not past.days_ago:
         return
     back, runs = timedelta(days=past.days_ago), h.runs
