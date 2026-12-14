@@ -282,6 +282,11 @@ class Toolbox:
         settings = runtime.agent.harness.settings
         self._listings.ttl, self._listings.retry = settings.tools_ttl, settings.tools_retry
 
+    def own(self) -> list[str]:
+        """The names of its sources' tools as :meth:`tools` last listed them (none of the
+        gateway's)."""
+        return [t.name for t in self._listing.local] if self._listing is not None else []
+
     def hidden(self, *, code_mode: bool = True) -> list[str]:
         """The tools behind Code Mode's meta-tools, as :meth:`tools` last built them: the hints
         may name them, and a run reaches them through the meta-tools."""

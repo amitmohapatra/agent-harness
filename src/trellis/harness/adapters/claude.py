@@ -1762,8 +1762,10 @@ async def _options(
         servers = configured_servers(options.mcp_servers)
         # Claude Code's own tool search takes the harness's tools as it takes a team's servers'
         # (no ``alwaysLoad``): what memory adds — its context, its hints — is on top of it; the
-        # app's own tools are listed loaded (``convert.loading``)
-        apps = [t["name"] for t in runtime.frontend.tools] if runtime.frontend else ()
+        # app's own tools and those the agent's builder declared are listed loaded
+        # (``convert.loading``)
+        front = [t["name"] for t in runtime.frontend.tools] if runtime.frontend else []
+        apps = [*front, *runtime.agent.declared(runtime)]
         changes["mcp_servers"] = {
             **servers,
             convert.SERVER: convert.loading(run.native_tools, apps),

@@ -122,8 +122,9 @@ def _server(served: list[Any]) -> McpSdkServerConfig:
 
 
 def loading(server: McpSdkServerConfig, names: Collection[str]) -> McpSdkServerConfig:
-    """``server`` (one :func:`convert` made) listing its tools ``names`` (the app's own)
-    loaded: their ``_meta`` says :data:`ALWAYS_LOAD`, as its ``tools/list`` answers."""
+    """``server`` (one :func:`convert` made) listing its tools ``names`` (the app's and the
+    agent's own) loaded: their ``_meta`` says :data:`ALWAYS_LOAD`, as its ``tools/list``
+    answers."""
     loaded = frozenset(names)
     if loaded:
         _LOADED[server["instance"]] = loaded
