@@ -257,3 +257,25 @@ def test_a_session_that_summarized_before_it_took_the_note_is_given_it_whole_nex
     note.taken(run, "s1", built)
     assert not run.replay.journal.session_note.holds
     assert took(run, f"{ASKING}\n\nnew").context == f"{ASKING}\n\nnew"
+
+
+def test_a_session_told_the_hour_is_told_it_again_once_it_changes_whatever_the_run_offers() -> None:
+    """A turn offered ``schedule_task`` tells the session the day and the hour "to use"; a later
+    turn of the same session offered none (a run its schedule fired, days on) is told the day
+    it runs on: a session never holds a stale "date and hour to use"."""
+    from datetime import UTC, datetime
+
+    from trellis.harness import schedules
+
+    run = runtime()
+    run.toolbox = {"schedule_task": None}
+    run.started_at = datetime(2026, 12, 14, 11, 5, tzinfo=UTC)
+    run.frontend = run.scheduled = run.schedule_limits = None
+    took(run, ASKING)
+    run.toolbox = {}  # fired: offered no schedule tool
+    run.started_at = datetime(2026, 12, 17, 9, 0, tzinfo=UTC)
+    later = took(run, ASKING).context
+    assert later is not None and later.startswith("It is now Thu 2026-12-17"), later
+    assert later.endswith(schedules.USE_THIS)
+    fresh = runtime()  # a session never told the hour is told none: its framework says the date
+    assert took(fresh, ASKING).context == ASKING

@@ -372,3 +372,23 @@ def test_a_percentile_is_a_value_measured() -> None:
     assert stats.percentile([3.0, 1.0, 2.0], 50) == 2.0
     assert stats.percentile([float(n) for n in range(1, 21)], 95) == 19.0
     assert stats.percentile([5.0], 95) == 5.0
+
+
+def test_a_row_of_a_case_that_needs_code_on_an_arm_without_it_is_not_scored(
+    tmp_path: Path,
+) -> None:
+    """layers-output asks for a CSV file: with code off a result this small is never kept, so
+    nothing can save it (5 no-code arms failed it, r3). The case needs code: not applicable
+    on an arm without it, live and scored again; an arm with code still scores it."""
+    from benchmark.cost import complex as cx
+
+    case = next(c for c in cx.cases() if c.id == "layers-output")
+    assert cx.needs_code(case, "react", "main-nocode") and cx.needs_code(case, "openai", "baseline")
+    assert not cx.needs_code(case, "react", "main") and not cx.needs_code(case, "claude", "main")
+    turn = {"turn": 0, "thread": "a", "answer": "I can't save files.", "score": {"correct": False}}
+    row = {"case": "layers-output", "history": "thread", "adapter": "react", "turns": [turn]}
+    _complex_run(tmp_path, json.dumps(row | {"variant": "main-nocode"}) + "\n")
+    assert list(recorded.rescored(tmp_path)) == []  # not read: no inputs were asked for
+    _complex_run(tmp_path, json.dumps(row | {"variant": "main"}) + "\n")
+    with pytest.raises(recorded.RecordingError, match="lacks"):  # read, scored with code
+        list(recorded.rescored(tmp_path))

@@ -168,7 +168,9 @@ def cases() -> list[Any]:
                  expect=cx.Expect("number", round(fw_q3 / 1000, 1), tol=0.06,
                                   reference=f"£{fw_q3 / 1000:.1f}k",
                                   rubric="Gives the figure in thousands of pounds with one "
-                                         "decimal, as the user asked in an earlier chat.", needs_memory=True),
+                                         "decimal, as the user asked in an earlier chat.", needs_memory=True,
+                                  # the question names no preference: with memory off, none applies
+                                  no_cue=True),
                  thread="b"),
         ),
         ("a preference from an earlier chat applied",),
@@ -850,7 +852,9 @@ def cases() -> list[Any]:
         "bf3-past-03", "bf_past", 2,
         (
             Turn("Unless I say otherwise, I only care about the north region.", reply="Noted."),
-            Turn("What were knitwear units in Q3 2026?", expect=cx.count(int(kn_north), needs_memory=True),
+            # the question names no scope: with memory off, none applies
+            Turn("What were knitwear units in Q3 2026?",
+                 expect=cx.count(int(kn_north), needs_memory=True, no_cue=True),
                  thread="b"),
         ),
         ("a default scope from an earlier chat",),

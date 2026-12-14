@@ -29,7 +29,6 @@ import dataclasses
 import functools
 import inspect
 import json
-import weakref
 from collections import deque
 from collections.abc import Awaitable, Callable, Collection, Hashable, Sequence
 from typing import Any, Final, cast
@@ -265,15 +264,11 @@ def _executor(tool: Any) -> Any:
     return execute
 
 
-#: The runs whose model was told where the files of the shell the harness gave it go.
-_TOLD: Final[weakref.WeakSet[Any]] = weakref.WeakSet()
-
-
-def given_shell(command: Callable[[str], Awaitable[dict[str, Any]]], says: str) -> Any:
+def given_shell(command: Callable[[str], Awaitable[dict[str, Any]]]) -> Any:
     """The SDK's own ``ShellTool`` on the working folder the harness gives a run: each of the
     model's commands run by ``command`` (``SandboxSource.command``: as ``sandbox_exec`` runs
-    it), its result the SDK's own shape. A hosted tool has no description to say where the
-    user's files go: ``says`` is told with the run's first result, once."""
+    it), its result the SDK's own shape. Where the user's files go is said after the run's
+    instructions (``sandbox.worked_in``)."""
     from agents import ShellCallOutcome, ShellCommandOutput, ShellResult, ShellTool
 
     async def execute(request: Any) -> Any:
@@ -281,10 +276,6 @@ def given_shell(command: Callable[[str], Awaitable[dict[str, Any]]], says: str) 
         for asked in request.data.action.commands:
             ran = await command(asked)
             told = [str(ran[k]) for k in ("hint", "outputs") if ran.get(k)]
-            runtime = current()
-            if runtime is not None and runtime not in _TOLD:
-                _TOLD.add(runtime)
-                told.append(says)
             stdout = "\n".join(part for part in (str(ran.get("stdout") or ""), *told) if part)
             outcome = ShellCallOutcome(type="exit", exit_code=ran.get("exit_code"))
             outputs.append(

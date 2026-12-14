@@ -124,8 +124,10 @@ zone; `ask_user` pauses the run (LangGraph's `interrupt` with a checkpointer, a 
 journal without one) and the answer is the call's result. A part the run is without
 (`without=["mcp"]`, `["memory"]`, `["runs"]`, `["ask"]`) answers that it is off in this
 run, and a schedule tool answers so in a run a schedule fired (it does its task, no more).
-Called outside a run, each is refused (`ToolError`). `ask_user` is bound, so every run of the
-graph may ask, not only a chat front end's: bind the tools without it where nobody answers.
+Called outside a run, each is refused (`ToolError`). `ask_user` pauses only a run that may
+ask (`Runtime.may_ask`: a chat front end's), as every other target is offered it: in any other
+run a call is refused, the model told to act on a stated assumption or say what it left
+undecided, and a `create_agent` graph's model is not offered it.
 What the tools say is said when they are bound, so a hand-built graph's model reads neither the
 hour in the user's zone (`schedule_task`'s) nor the app's own controls (`ask_user`'s); a
 `create_agent` graph is offered them in the run's words at each model call (the harness runs a

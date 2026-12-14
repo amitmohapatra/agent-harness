@@ -396,6 +396,29 @@ def test_a_rejected_call_with_no_step_and_none_decided_before_it_is_said_last() 
     ]
 
 
+def test_a_call_whose_run_a_person_cancelled_when_asked_is_said_never_run() -> None:
+    """A person cancelled the run at a call's approval: the call never ran and has no step; it
+    is said as a rejected one is, cancelled — in the steps read from the store and in those
+    this process kept (``chats.cancelled``); with no call asked about, or no steps kept,
+    nothing is added."""
+    steps = [chats._Step("stock", {}, "ok")]
+    found = chats._decided(steps, [("retire", {"sku": "S1"}, InterruptDecision.CANCEL)])
+    said = f'retire(sku="S1") cancelled ({chats.CANCELLED})'
+    assert [chats._said(s) for s in found] == ["stock() ok", said]
+    call = SimpleNamespace(tool="retire", args={"sku": "S1"})
+    record = SimpleNamespace(run_id="r", awaiting=SimpleNamespace(tool_call=call))
+    agent = SimpleNamespace(results=SimpleNamespace(steps={"r": chats._as_said(steps)}))
+    chats.cancelled(agent, record)
+    kept = agent.results.steps["r"]
+    assert list(kept) == ["stock() ok", said] and kept.decided and kept.marked == (said,)
+    for other in (
+        SimpleNamespace(run_id="r2", awaiting=record.awaiting),
+        SimpleNamespace(run_id="r", awaiting=None),
+    ):
+        chats.cancelled(agent, other)
+    assert agent.results.steps == {"r": kept}
+
+
 class _NoResolutions(LocalRuns):
     """A run store that cannot list a run's answered interrupts now."""
 

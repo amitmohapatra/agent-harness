@@ -78,7 +78,7 @@ from trellis.contracts import (
     ToolStatus,
 )
 from trellis.harness import sandbox as boxes
-from trellis.harness import snapshots
+from trellis.harness import schedules, snapshots
 from trellis.harness.adapters.base import (
     Code,
     Extracted,
@@ -623,6 +623,7 @@ def _without_shell(runtime: Runtime, shell: tuple[str, str] | None) -> None:
     assert shell is not None
     model, tool = shell
     _SHELL_REFUSED.add(model)
+    runtime.shell = None  # the harness's own shell is offered now
     said = SHELL_REFUSED.format(model=model, why="its request was refused", tool=tool)
     log.warning("run %s: %s", runtime.run_id, said)
     runtime.events.warning("openai_shell", said)
@@ -805,9 +806,19 @@ def _governing(kind: type) -> type:
             if not issubclass(kind, Shell):
                 return own
             # which of the files its commands write the user is given, as a library's shell
-            # is told after its own words (``sandbox.DELIVERED``)
-
-            return "\n".join(said for said in (own, boxes.DELIVERED) if said)
+            # is told after its own words (``sandbox.DELIVERED``); that the folder goes with
+            # the turn only where the SDK made the session (it deletes it as the run ends): one
+            # the app keeps (``SandboxRunConfig(session=...)``) outlives the run
+            runtime = current()
+            assert runtime is not None  # the SDK asks inside the run
+            given = _sandbox_of(runtime.framework_options.get("run_config"))
+            kept = (
+                given.get("session")
+                if isinstance(given, Mapping)
+                else getattr(given, "session", None)
+            )
+            said = boxes.WORKS_IN if kept is not None else boxes.DELIVERED
+            return "\n".join(part for part in (own, said) if part)
 
     from agents.sandbox.capabilities.shell import Shell
 
@@ -1474,7 +1485,10 @@ def _options(runtime: Runtime, target: Any, native_input: Any) -> dict[str, Any]
     if runtime.run_memory is not None and kept is MEMORY_THREAD:
         options["session"] = MemorySession(runtime)
     skills = runtime.skills_said
-    told = _dated(runtime, _instructed(_told_unknown_tools(options, given), skills))
+    # what it is told of schedules, then the day (``schedules.dated``): the run's own agent's
+    told = _instructed(
+        _instructed(_told_unknown_tools(options, given), skills), schedules.dated(runtime)
+    )
     if _yours(runtime):
         asked = _instructed(told, apart(runtime.pushed_context or "", skills))
     else:

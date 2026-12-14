@@ -150,7 +150,7 @@ RULES: Final[dict[str, tuple[Rule, ...]]] = {
     "claude": (
         _r("tool:TodoWrite|tool:Task(Create|Get|List|Update)", "case", "native-plan"),
         _r("tool:(Agent|Task|SubagentHandback)", "case", "native-subagent"),
-        _r("tool:(Write|Read|Edit|MultiEdit)", "case", "native-files"),
+        _r("tool:(Write|Read|Edit|MultiEdit)", "case", "native-files-cli"),
         _r("tool:Bash", "case", "native-shell, hitl-cli-approve"),
         _r("tool:(EnterPlanMode|ExitPlanMode)|mode:plan", "case", "native-plan-mode"),
         _r(
@@ -239,9 +239,14 @@ RULES: Final[dict[str, tuple[Rule, ...]]] = {
     "kimi": (
         _r("tool:TodoList", "case", "native-plan"),
         _r("tool:(Agent|AgentSwarm)", "case", "native-subagent"),
-        _r("tool:(Write|Read|Edit|ReadMediaFile)", "case", "native-files"),
+        _r("tool:(Write|Read|Edit|ReadMediaFile)", "case", "native-files-cli"),
         _r("tool:Bash", "case", "native-shell, hitl-cli-approve"),
-        _r("tool:(EnterPlanMode|ExitPlanMode)", "case", "native-plan-mode"),
+        _r(
+            "tool:(EnterPlanMode|ExitPlanMode)",
+            "test",
+            "tests/integration/test_acp.py (a plan reviewed by a person); no case: Kimi Code's "
+            "model has no tool to enter plan mode (only its user turns it on)",
+        ),
         _r(
             "tool:AskUserQuestion",
             "design",
@@ -894,8 +899,8 @@ SUMMARY: Final = (
         "react": "held until a long task", "react-deep": "native-files: proof used",
         "langgraph": "not offered", "graph": "not offered",
         "deepagents": "native-files: proof used", "openai": "not offered (SandboxAgent only)",
-        "claude": "native-files (Write/Read): proof used",
-        "kimi": "native-files (Write/Read): proof used"}),
+        "claude": "native-files-cli (Write/Read): proof used",
+        "kimi": "native-files-cli (Write/Read): proof used"}),
     ("shell", {
         "react": "native-shell (execute)", "react-deep": "native-shell (execute)",
         "langgraph": "native-shell (ours: sandbox_exec)", "graph": "native-shell (ours)",
@@ -904,7 +909,8 @@ SUMMARY: Final = (
     ("plan mode", {
         **dict.fromkeys(("react", "react-deep", "langgraph", "graph", "deepagents", "openai"),
                         "not offered"),
-        "claude": "native-plan-mode: proof used", "kimi": "native-plan-mode: proof used"}),
+        "claude": "native-plan-mode: proof used",
+        "kimi": "not offered as a case: only its user turns it on (no tool to enter it)"}),
 )  # fmt: skip
 
 
@@ -949,11 +955,17 @@ FINDINGS: Final = (
      "the harness's readers (`read_file`, `query_result`) as the graph's own; they are known "
      "by identity now (middleware.py `own_reader`), never listed or published as native "
      "(tests/unit/test_native_layers.py)."),
-    ("D1", "Duplicate (rule B): on Claude Code and Kimi Code the harness offers its `read_file` "
-     "and `query_result` beside their own Read, having raised Claude Code's own MCP result "
-     "limit (adapters/claude.py:349-350) and set Kimi's (adapters/acp.py:444) so the harness "
-     "keeps a large result first (every arm's offered tools scanned: "
-     "tests/unit/test_native_offered.py)."),
+    ("D1", "Narrowed (rule B): on Claude Code and Kimi Code (in a folder of this machine) a "
+     "kept result and the chat's kept files are files there, and the stub, the notes and the "
+     "files note name them for their own Read, never `read_file`. `read_file` is still offered "
+     "beside Read for what Read cannot open (tools/results.py `READ_FILE_OWN_DESCRIPTION`): an "
+     "earlier run's addresses (`/runs/...`), the `/files` listing and other chats' files, a "
+     "result or file not placed in the folder, a workbook as rows; the CLIs list a server's "
+     "tools once a session, and `list_runs` can give a run's address in any run. "
+     "`query_result` stays (no CLI computes over rows). Claude Code's own MCP result limit "
+     "stays raised (adapters/claude.py:349-350) and Kimi's set (adapters/acp.py:444) so the "
+     "harness keeps a large result first (every arm's offered tools scanned: "
+     "tests/unit/test_native_offered.py; tests/integration/test_cli_own_read.py)."),
     ("D2", "Closed: a team's declared `ask_user` on Claude Code and Kimi Code asks with their "
      "own AskUserQuestion, never offered beside it (agent.py `_one_ask`): one ask tool on every "
      "arm (tests/unit/test_native_offered.py, tests/integration/test_one_ask.py)."),
@@ -1061,7 +1073,8 @@ REPLACED: Final = (
      "offered tools of every arm in tests/unit/test_native_offered.py)", "none"),
     ("large results", "the harness keeps a large result on every arm (layers-large); on "
      "react-deep and deepagents Deep Agents' own read_file reads it (no second read_file)",
-     "D1 (claude, kimi: read_file and query_result beside their own Read)"),
+     "D1 (claude, kimi: their own Read opens it; read_file kept for earlier runs and other "
+     "chats' files, query_result beside Read)"),
     ("sandbox / shell", "claude and kimi: their own shell, no sandbox_exec; react, react-deep, "
      "deepagents: Deep Agents' execute, no sandbox_exec; a graph with LangChain's "
      "ShellToolMiddleware: no sandbox_exec (adapters/langgraph.py:253)", "none"),
@@ -1216,7 +1229,7 @@ def render() -> str:
         "Deep Agents' middleware), `-restart` (on the run's checkpointer) on langgraph, graph, "
         "deepagents and "
         "openai (`needs_approval`); `hitl-cli-approve` (Claude's and Kimi's shell write); "
-        "`native-plan-mode` (their plan approval); `hitl-guardrail` (openai, `hitl_end`). "
+        "`native-plan-mode` (Claude's plan approval); `hitl-guardrail` (openai, `hitl_end`). "
         "Harness layers, every arm: `layers-policy`, `layers-large`, `layers-output`, "
         "`layers-durable`.",
         "",

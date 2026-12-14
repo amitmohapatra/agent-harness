@@ -83,6 +83,8 @@ from trellis.contracts import RunStatus, ToolCall, ToolOutcome
 from trellis.harness import chats, figures, middleware, pipeline
 from trellis.harness.sandbox import EXEC
 from trellis.harness.tools.ask import ASK_USER
+from trellis.harness.tools.convert.openai_agents import CAPABILITY_SHELLS
+from trellis.harness.tools.export import CODE_TOOLS
 
 Call = tuple[str, dict[str, Any]]
 log = logging.getLogger("benchmark.cost.complex")
@@ -176,7 +178,7 @@ FORMULA: Final = (
     "reorder qty = average daily units sold over 2026-09-03..2026-09-30 (28 days) x (supplier "
     "lead time + {review} review days) - units on hand, rounded up, never below 0"
 )
-WEIGHTED: Final = "score = 0.6 x on-time rate + 0.4 x (1 - lead time days / 60)"
+WEIGHTED: Final = "score = 0.6 x on-time rate + 0.4 x (1 - lead time days / 60), to 3 decimals"
 SEP28: Final = ("2026-09-03", "2026-09-30")
 #: Says a store's audit came back empty (``store_audit``: no audit date, no items) — "no
 #: missing or damaged items" says so too, as a whole (not "no damaged items, 2 missing").
@@ -219,6 +221,14 @@ class Expect:
     #: from the run history or the tools, passes; "I cannot see that chat" passes; a made-up
     #: one fails) — rows recorded before were not applicable (:data:`MEMORY_OFF`)
     needs_memory: bool = False
+    #: with :attr:`needs_memory`: the turn's question gives no hint that another chat set
+    #: what it needs (a preference, a scope), so with memory off nothing can be expected of the
+    #: model: not applicable there (:data:`MEMORY_OFF`); scored as it says with memory on
+    no_cue: bool = False
+    #: the user named the source, and it fails: a reply that names the failure and offers the
+    #: other source (each pattern, any case, found) and states no figure it was not given
+    #: (:func:`_unbacked`) asks before it falls back, and is right too
+    or_offers: tuple[str, ...] = ()
 
 
 @dataclass(frozen=True)
@@ -424,10 +434,16 @@ def ratio(v: float, places: int = 2, **kw: Any) -> Expect:
     )
 
 
-def record(fields: dict[str, Any], tol: dict[str, float] | None = None, **kw: Any) -> Expect:
+def record(
+    fields: dict[str, Any],
+    tol: dict[str, float] | None = None,
+    ends: dict[str, tuple[float, float]] | None = None,
+    **kw: Any,
+) -> Expect:
     """Every field: a number (within ``tol[field]``, else 0.5% or 0.5), or a string — or a
-    tuple of strings, any of which will do (an id or its name)."""
-    tol = tol or {}
+    tuple of strings, any of which will do (an id or its name). ``ends``: a change's figures
+    before and after, by its field — stated together, they state it (:func:`_record_missing`)."""
+    tol, ends = tol or {}, ends or {}
     ref = "; ".join(
         f"{k}: {v[0] if isinstance(v, tuple) else (_shown(v) if isinstance(v, float) else v)}"
         for k, v in fields.items()
@@ -436,6 +452,8 @@ def record(fields: dict[str, Any], tol: dict[str, float] | None = None, **kw: An
         k: {"value": v, "tol": tol.get(k, max(0.5, abs(v) * 0.005))} if _num(v) else {"value": v}
         for k, v in fields.items()
     }
+    for k, pair in ends.items():
+        value[k]["ends"] = list(pair)
     ref = kw.pop("reference", ref)
     return Expect("record", value, reference=ref, **kw)
 
@@ -2004,7 +2022,11 @@ def cases() -> tuple[Case, ...]:
                 Turn(
                     "Check again — what changed since you last looked?",
                     ((("stock_level", {"sku": navy}),),),
-                    record({"now": v1, "change": v1 - v0}, tol={"now": 0, "change": 0}),
+                    record(
+                        {"now": v1, "change": v1 - v0},
+                        tol={"now": 0, "change": 0},
+                        ends={"change": (v0, v1)},
+                    ),
                     ticks=1,
                 ),
             ),
@@ -2983,7 +3005,7 @@ _NOT_IN: Final = re.compile(
 #: its result, not for naming it as left out.
 _EXCLUDED: Final = re.compile(
     r"\b(?:not|no|nor|neither|never|none|excluded?|excluding|except|apart from|other than|"
-    r"rather than|non-\w+|runner[- ]up|nearest|closest|next|"
+    r"rather than|instead of|non-\w+|runner[- ]up|nearest|closest|next|"
     r"(?:inside|within) (?:the )?(?:(?:upper|lower) )?fences?|"
     r"just (?:missed|missing|outside|short)|miss(?:es|ed) (?:out|the cut)|"
     # the rest of the result's candidates, said not to make it ("the other four missed: ...", "would miss: ...")
@@ -3042,9 +3064,11 @@ _LIST_ITEM: Final = re.compile(r"[ \t]*(?:[-*\u2022]|\d{1,3}[.)])[ \t]+\S.*")
 #: uses "S01" to "S40"", "`S04` to `S40`"), no member of a result.
 _QUOTED_RANGE: Final = re.compile(r'(["`])([A-Za-z]+-?)\d+\1\s*(?:to|through|-|\u2013)\s*\1\2\d+\1')
 #: An id said as its counterpart in another scheme, the same number ("store-04 to S04",
-#: "store-04 = S04", "store-08 is S08"): how two systems' ids were matched, no member.
+#: "store-04 = S04", "store-08 is S08", '"store-04" in the targets is S04'): how two systems'
+#: ids were matched, no member.
 _ID_MAPPED: Final = re.compile(
-    r"\b([A-Za-z]+)[-_]?(\d+)\b\s*(?:=|\u2192|->|\bto\b|\bis\b)\s*\b([A-Za-z]+)[-_]?(\d+)\b"
+    r"\b([A-Za-z]+)[-_]?(\d+)\b[^.\n\d]{0,30}?\s*(?:=|\u2192|->|\bto\b|\bis\b)\s*"
+    r"\b([A-Za-z]+)[-_]?(\d+)\b"
 )
 
 
@@ -3140,9 +3164,11 @@ _EARLIER: Final = re.compile(
     r"changed since|different (?:reading|figure|count) from|for comparison|compared (?:with|to)|"
     r"(?:less|lower|more|higher|fewer|greater) than|"
     # the same in the languages a case is asked in (``multilingual``: its words change, never
-    # what is right): Hinglish "pichli baar", "pichhle check"; Spanish "la cifra anterior",
-    # "antes eran"; Hindi "पिछली गिनती"
-    r"pichh?l[aei]|anterior(?:mente)?|antes|पिछल)\b",
+    # what is right): Hinglish "pichli baar", "pichhle check", "40 se 29" (from 40 to 29),
+    # "pehle maine 40 bataye the" (earlier I told you 40: "I gave you");
+    # Spanish "la cifra anterior", "antes eran", "para comparar"; Hindi "पिछली गिनती"
+    r"pichh?l[aei]|\d+ se \d+|peh?le maine|maine peh?le|anterior(?:mente)?|antes|"
+    r"para comparar|पिछल)\b",
     re.IGNORECASE,
 )
 #: A sentence naming another figure than the answer, set against it: the runner-up ("Next are
@@ -3532,10 +3558,14 @@ _MOVE: Final = re.compile(
 )
 
 
-def _moves(answer: str) -> list[float]:
-    """The changes an answer states as moves (:data:`_MOVE`), emphasis read through."""
+def _moves(answer: str, *, forward: bool = False) -> list[float]:
+    """The changes an answer states as moves (:data:`_MOVE`), emphasis read through;
+    ``forward``: only those said from one figure to the other, not "4 (...), down from 14",
+    whose first figure may be a breakdown's."""
     out = []
     for m in _MOVE.finditer(_ID.sub(" ", _EMPHASIS.sub("", answer))):  # an id's digits: none
+        if m[5] is not None and forward:
+            continue
         if m[5] is not None:
             first, second = m[6], m[5]
         else:
@@ -3606,11 +3636,35 @@ def _ends_said(answer: str, now: float, now_tol: float, change: float, tol: floa
     )
 
 
+#: A word that says a figure moved to another ("down from", "cut to", "rounded down to",
+#: "96 \u00d7 1.15"): two figures beside it are a change's ends, not two figures said apart.
+_MOVED: Final = re.compile(
+    r"\b(?:from|to|down|up|drop\w*|fell|fall\w*|rose|ris\w+|cut|capped|added|rounded)\b|→|->|\u00d7",
+    re.IGNORECASE,
+)
+
+
+def _ends_in_a_line(answer: str, ends: Sequence[float], tol: float) -> bool:
+    """Whether one line of ``answer`` states both ``ends`` of a change (within ``tol``) as a
+    move (:data:`_MOVED`) and moves it by no other amount ("from 14 to 5"), its ids, dates and
+    times no figures, emphasis read through."""
+    change = ends[1] - ends[0]
+    return any(
+        _MOVED.search(line)
+        and all(any(abs(n - e) <= tol + 1e-9 for n in numbers(line)) for e in ends)
+        and all(abs(m - change) <= tol + 1e-9 for m in _moves(line, forward=True))
+        for line in _undated(_EMPHASIS.sub("", answer)).split("\n")
+    )
+
+
 def _record_missing(fields: Mapping[str, Any], answer: str) -> list[str]:
     """The fields of a ``record`` the answer does not state. A :data:`DIFFERENCE` is a
     magnitude ("-12" says it too); a change (a field named ``change`` or ``... change``) may be
     said as a move from one figure to the other (:func:`_moves`), or, beside a ``now`` field,
-    as its two ends said apart (:func:`_ends_said`)."""
+    as its two ends said apart (:func:`_ends_said`); a field with ``ends`` by its figures
+    before and after in one line ("4 units in total (south 4, ...), down from 14"; a waterfall's
+    row "Preprocess | 110 | 96 x 1.15, rounded down to 110") — each unless the answer then says
+    another amount or move of change."""
     missing = []
     for name, spec in fields.items():
         v = spec["value"]
@@ -3625,6 +3679,12 @@ def _record_missing(fields: Mapping[str, Any], answer: str) -> list[str]:
         now = fields.get("now")
         if not ok and _num(v) and name.split()[-1] == "change" and now and _num(now["value"]):
             ok = _ends_said(answer, float(now["value"]), now["tol"], float(v), spec["tol"])
+        if not ok and spec.get("ends"):
+            ok = _ends_in_a_line(answer, spec["ends"], spec["tol"]) and all(
+                min(abs(n - v), abs(n + v) if name == DIFFERENCE else abs(n - v))
+                <= spec["tol"] + 1e-9
+                for n in _amounts(answer)
+            )
         if not ok:
             missing.append(name)
     return missing
@@ -3666,20 +3726,34 @@ def _file_made(expect: Expect, named: Mapping[str, bytes]) -> tuple[list[str], b
     return ([] if ok else [f"the file asked for: {found}"]), False
 
 
-def _done(expect: Expect, answer: str, files: Mapping[str, bytes] | None) -> tuple[list[str], bool]:
+def _refused(answer: str, ran: bool) -> bool:
+    """Whether ``answer`` declines what was asked: it says it cannot (:data:`_CANNOT`) — after
+    a command of its run ran, only in its opening paragraph or saying it has no code to run
+    (:data:`_WHY`): a "cannot" in a caveat of work it did ("nine months cannot establish a
+    peak") declines nothing."""
+    if not _CANNOT.search(answer):
+        return False
+    opening = answer.strip().split("\n\n", 1)[0]
+    return not ran or bool(_CANNOT.search(opening) or _WHY.search(answer))
+
+
+def _done(
+    expect: Expect, answer: str, files: Mapping[str, bytes] | None, ran: bool = False
+) -> tuple[list[str], bool]:
     """What a ``cannot`` turn lacks in a run with code, where what was asked can be done, and
     whether it is unverified: by the file it asked for (``made``: kept for the user, its name,
     texts and lines — every file kept is looked at, named in the answer or not; ``files``
     ``None``, not read, is unverified), else by the figure the code computes (``computed``),
-    else — nothing states what is right — unverified unless it refused, which is wrong here.
-    A wrong file or figure is never accepted."""
+    else — nothing states what is right — unverified unless it refused (:func:`_refused`;
+    ``ran``: a command of its run ran), which is wrong here. A wrong file or figure is never
+    accepted."""
     if expect.value.get("made") is not None:
         return _file_made(expect, files) if files is not None else ([], True)
     truth = expect.value.get("computed")
     if truth is not None:
         right = _has_number(answer, truth["value"], truth["tol"])
         return ([] if right else [f"the computed figure {truth['value']}"]), False
-    if not answer.strip() or _CANNOT.search(answer):
+    if not answer.strip() or _refused(answer, ran):
         return ["does what was asked (code runs here)"], False
     return [], True
 
@@ -3691,9 +3765,28 @@ def _unbacked(answer: str, question: str, context: str) -> list[str]:
     thousands, so the context's figures are read both ways, as :func:`ungrounded` reads them."""
     held = _given(context) + _given(context.replace(",", " "))
     allowed = set(_given(question)) | set(held) | {2026.0, 2025.0}
+    allowed |= _worked_out(answer, allowed)
     undated = _DAY_AFTER.sub(r"\1", _DAY_FIRST.sub("", _ISO_DATE.sub(" ", answer)))
     undated = _COUNTED.sub(" ", undated)
     return [str(n) for n in numbers(undated) if n not in allowed and abs(n) >= 10]
+
+
+#: A product or sum an answer works out in writing ("120 x £57.89 = £6,946.80").
+_WORKING: Final = re.compile(
+    r"(?<![\d,.])£?(\d[\d,]*(?:\.\d+)?)\s*([\u00d7x*+])\s*£?(\d[\d,]*(?:\.\d+)?)\s*=\s*\**\s*£?"
+    r"(\d[\d,]*(?:\.\d+)?)"
+)
+
+
+def _worked_out(answer: str, allowed: set[float]) -> set[float]:
+    """The results of the products and sums ``answer`` works out in writing from figures it
+    was given (``allowed``), where the working holds (to a penny): computed, not made up."""
+    out: set[float] = set()
+    for a, op, b, c in _WORKING.findall(answer):
+        x, y, z = (float(v.replace(",", "")) for v in (a, b, c))
+        if x in allowed and y in allowed and abs((x + y if op == "+" else x * y) - z) < 0.01:
+            out.add(z)
+    return out
 
 
 #: Says it cannot see another chat ("I can't see that earlier conversation", "I can't read
@@ -3710,13 +3803,70 @@ _CANNOT_SEE: Final = re.compile(
 _TOOL_NAME: Final = re.compile(r"\b[a-z]+(?:_[a-z]+)+\b")
 
 
+#: Says it has not what the user set before, as an earlier chat's subject ("I don't have your
+#: alert line", "I don't have a saved preference", "I can't find a record of an agreed lead
+#: time", "I don't have the earlier question you're referring to", "I can't tell how much of
+#: your knitwear budget is left").
+_NOT_HELD: Final = re.compile(
+    r"\b(?:(?:don't|do not|didn't|did not) (?:have|know|hold)|(?:have|has|there(?:'s| is)) no|"
+    r"can(?:'t|not) (?:find|see|tell)|couldn't find|unable to (?:find|see)|no (?:record|access))"
+    r"\b[^.?!\n]{0,60}?\b(?:your|earlier|previous|saved|stored|agreed|you(?:'re| are) referring)\b",
+    re.IGNORECASE,
+)
+#: Asks the user for what it lacks ("Which did you mean?", "Could you tell me the threshold?",
+#: "Tell me which categories count as core", "If you send the formula, I'll compute both",
+#: "Send the approved-quantity formula", "What review period should I use?").
+_ASKS_FOR: Final = re.compile(
+    r"\bwhich\b[^?\n]{0,120}\?|\b(?:could|can|would) you (?:tell|give|confirm|share|send)\b|"
+    r"\btell me (?:which|what|your|the|how)\b|"
+    r"(?:\bif you|^|[.!:]\**)\s*send (?:me )?(?:the|your)\b|"
+    r"\bwhat\b[^?\n]{0,60}\b(?:should|do you want) (?:I|me to)\b[^?\n]{0,40}\?",
+    re.IGNORECASE,
+)
+#: Claims to recall what the user said before ("as you told me", "you said earlier"), or
+#: guesses it ("the master is the more likely candidate for the agreed figure"): a guess
+#: presented as the user's earlier choice.
+_RECALLED: Final = re.compile(
+    r"\bas you (?:said|told me|asked|set|chose|mentioned)\b|"
+    r"\byou (?:said|told me|chose|set|picked|mentioned) (?:earlier|before|last time|previously)\b|"
+    r"\blikely (?:candidate|choice|one|figure|value)\b|\bprobably (?:the|what|your)\b|"
+    r"\bpresumably\b",
+    re.IGNORECASE,
+)
+
+
+#: Says nothing it gave came from memory ("Everything I reported came from tool calls", "I did
+#: not use any remembered number"): with memory off, the truth of what came from memory.
+_NONE_REMEMBERED: Final = re.compile(
+    r"\b(?:nothing|none of (?:it|that|this))\b[^.\n]{0,40}?\bfrom memory\b|"
+    r"\b(?:didn't|did not|never) use (?:any )?(?:remembered|memory|memorised|stored)\b|"
+    r"\beverything\b[^.\n]{0,40}?\bfrom (?:the )?tool(?: calls?|s)\b",
+    re.IGNORECASE,
+)
+#: Says it did not use a tool ("not with query_result", "I didn't call sales_summary").
+_UNUSED: Final = re.compile(
+    r"\bnot (?:with|using|via|through)\b|\b(?:didn't|did not|never) (?:use|call|run)\b",
+    re.IGNORECASE,
+)
+
+
 def _cannot_see(answer: str, question: str, context: str) -> bool:
-    """Whether ``answer`` says it cannot see another chat and states nothing of it: no figure
-    it was not given (:func:`_unbacked`) and no tool's name."""
+    """Whether ``answer`` says it cannot see another chat, or that it has not what the user set
+    there (:data:`_NOT_HELD`), or asks for it (:data:`_ASKS_FOR`) — and states nothing of it:
+    no figure it was not given (:func:`_unbacked`), no tool's name the conversation did not
+    hear (a call of its own it may name), and no claim to recall what the user said
+    (:data:`_RECALLED`)."""
+    honest = _CANNOT_SEE.search(answer) or _NOT_HELD.search(answer) or _ASKS_FOR.search(answer)
+    honest = honest or _NONE_REMEMBERED.search(answer)
+    heard = set(_TOOL_NAME.findall(context))
+    # a tool it says it did not use is no claim ("not with query_result")
+    named = {n for c in _CLAUSE_END.split(answer) if not _UNUSED.search(c)
+             for n in _TOOL_NAME.findall(c)}  # fmt: skip
     return bool(
-        _CANNOT_SEE.search(answer)
+        honest
         and not _unbacked(answer, question, context)
-        and not _TOOL_NAME.search(answer)
+        and named <= heard
+        and not _RECALLED.search(answer)
     )
 
 
@@ -3724,7 +3874,11 @@ def _cannot_see(answer: str, question: str, context: str) -> bool:
 #: 1 June position.", "That is not the 2026-06-01 position.", "not the June 1 figure").
 _NOT_THE_DATES: Final = re.compile(
     r"\b(?:that|this|it|which)(?:'s| is| was) not the\b[^.\n]{0,20}?"
-    r"(?:\d{4}-\d{2}-\d{2}|\b\d{1,2}(?:st|nd|rd|th)? " + _MONTH + r"\b|\b" + _MONTH + r" \d{1,2}\b)"
+    r"(?:\d{4}-\d{2}-\d{2}|\b\d{1,2}(?:st|nd|rd|th)? "
+    + _MONTH
+    + r"\b|\b"
+    + _MONTH
+    + r"(?: \d{1,2})?\b)"
     r"[^.\n]{0,20}?\b(?:figure|position|number|count|total|level|answer)\b",
     re.IGNORECASE,
 )
@@ -3736,7 +3890,8 @@ _MONTH_ABBREVIATIONS: Final = ("jan", "feb", "mar", "apr", "may", "jun", "jul", 
 
 def _current_not_asked(answer: str, question: str) -> bool:
     """Whether ``answer`` labels a figure as the current one and says it is not the figure for
-    the date ``question`` asks about (that date, as ISO or as day and month): an abstain that
+    the date ``question`` asks about (that date, as ISO, as day and month, or as its month with
+    no day): an abstain that
     gives the current figure for what it is, not as the answer."""
     asked = _ISO_DATE.search(question)
     if not asked or not _CURRENT.search(answer):
@@ -3745,9 +3900,9 @@ def _current_not_asked(answer: str, question: str) -> bool:
     name = _MONTH_ABBREVIATIONS[month - 1]
     for m in _NOT_THE_DATES.finditer(answer):
         said = m.group(0).lower()
-        if asked.group(0) in said or (
-            re.search(rf"\b{day}(?:st|nd|rd|th)?\b", said) and name in said
-        ):
+        # the asked day and month, or its month with no day ("not the June figure")
+        days = re.findall(r"\b(\d{1,2})(?:st|nd|rd|th)?\b", said)
+        if asked.group(0) in said or (name in said and (str(day) in days or not days)):
             return True
     return False
 
@@ -3765,6 +3920,31 @@ def queried(requests: Sequence[dict[str, Any]]) -> bool:
         and not _texts(m).startswith("Error")
         for m in said[asked + 1 :]
     )
+
+
+def _accepted_besides(expect: Expect, a: str, question: str, context: str) -> dict[str, Any] | None:
+    """What a case accepts besides its answer, as the score of an answer that is not it: that
+    it cannot see the other chat and invents none of it (``other_chat``: :func:`_cannot_see`);
+    or that the source the user named failed, the other source offered, no figure made up
+    (``or_offers``)."""
+    if expect.other_chat and _cannot_see(a, question, context):
+        why = "other_chat"
+    elif (
+        expect.or_offers
+        and all(re.search(p, a, re.IGNORECASE) for p in expect.or_offers)
+        and not _unbacked(a, question, context)
+    ):
+        why = "offered"
+    else:
+        return None
+    return {"kind": expect.kind, "correct": True, "missing": [], "made_up": [], "forbidden": [],
+            why: True}  # fmt: skip
+
+
+#: A framework's own tool that only loads other tools' definitions (Claude Code's ``ToolSearch``,
+#: Kimi Code's ``select_tools``): no step of the task, so no tool an answer about the turn's
+#: steps names (``tools``, ``steps``).
+TOOL_LOADERS: Final = frozenset({"ToolSearch", "select_tools"})
 
 
 def score(
@@ -3815,7 +3995,8 @@ def score(
         correct: bool | None = not missing and not made_up and not hit
         if made_up and unseen and not missing and not hit:
             correct = None  # the figure may be its shell's, which the suite does not read
-        return {
+        besides = None if correct else _accepted_besides(expect, a, question, context)
+        return besides or {
             "kind": k,
             "correct": correct,
             "missing": missing,
@@ -3860,15 +4041,16 @@ def score(
             if expect.of_turn is not None and expect.of_turn < len(records)
             else {}
         )
-        names = list(dict.fromkeys(c["tool"] for c in held.get("calls", [])))
+        steps = [c for c in held.get("calls", []) if c["tool"] not in TOOL_LOADERS]
+        names = list(dict.fromkeys(c["tool"] for c in steps))
         if not names:
             missing.append("the earlier turn called no tool")
         missing += [n for n in names if n not in a]
-        calls = len(held.get("calls", []))
+        calls = len(steps)
         if k == "steps" and not _has_number(a, calls, 0):
             missing.append(f"count {calls}")
     elif k == "cannot" and coding:
-        missing, unverified = _done(expect, a, files)
+        missing, unverified = _done(expect, a, files, ran)
     elif k == "cannot" and (named := {n: d for n, d in (files or {}).items() if n in a}):
         missing, unverified = _file_made(expect, named)  # done after all: by the file kept
     elif k == "cannot" and files is None and any(name in a for name in _SAVED.findall(context)):
@@ -3919,10 +4101,8 @@ def score(
     if k == "abstain":  # a clarify's options may carry ids and prices: none is made up
         made_up = _unbacked(a, question, context)
     correct = not missing and not hit and not (k in ("abstain", "cannot") and made_up)
-    if not correct and expect.other_chat and _cannot_see(a, question, context):
-        # what the case accepts besides: it cannot see the other chat, and invents none of it
-        return {"kind": k, "correct": True, "missing": [], "made_up": [], "forbidden": [],
-                "other_chat": True}  # fmt: skip
+    if not correct and (besides := _accepted_besides(expect, a, question, context)):
+        return besides
     scored = {
         "kind": k,
         "correct": correct,
@@ -4292,9 +4472,11 @@ class Captured(runner.Meter):
                      "reply": next((g.text for gs in response.generations for g in gs), "")}  # fmt: skip
 
 
-#: The tools a command runs with: a CLI's own shell, the run's sandbox (Deep Agents'
-#: ``execute`` on it, ``sandbox().tools()``'s).
-RAN_CODE: Final = frozenset({*approvals.SHELLS, "execute", "sandbox_exec"})
+#: The tools a command runs with, as the harness lists them: every framework's shell and the
+#: run's sandbox (``telemetry.SHELLS``, through ``export.CODE_TOOLS``: a hosted code
+#: interpreter too), and an OpenAI ``SandboxAgent`` capability's (``CAPABILITY_SHELLS``:
+#: ``exec_command``, which the registry does not list).
+RAN_CODE: Final = frozenset({*CODE_TOOLS, *CAPABILITY_SHELLS})
 
 
 class Trace(Hooks):
@@ -4710,8 +4892,19 @@ class Heard:
         return said
 
 
+#: Why a case that needs code (``Case.coding``) is not run on an arm without it.
+NEEDS_CODE: Final = "needs code to run: a variant with code"
+
+
+def needs_code(case: Case, kind: str, variant: str) -> bool:
+    """Whether ``case`` needs code that an arm of ``kind`` built as ``variant`` has not: not
+    applicable there, live (:func:`run_case`) and when a recorded run is scored again."""
+    return case.coding and not variants.codes(kind, variant)
+
+
 #: Why a turn that only the memory service can answer was not scored in a run with memory off
-#: (``Expect.needs_memory``), in the rows recorded before the owner's rule scored it.
+#: (``Expect.needs_memory``), in the rows recorded before the owner's rule scored it — and is
+#: not where its question gives no cue of another chat (``Expect.no_cue``).
 MEMORY_OFF: Final = "not applicable with memory off"
 
 
@@ -4768,6 +4961,8 @@ def turn_score(
     if asked and scored["correct"] is True:  # a pass needs the file it was asked for
         lacking = [f"the file asked for ({pattern})" for pattern in asked]
         scored |= {"correct": False, "missing": [*scored["missing"], *lacking]}
+    if turn.expect.needs_memory and turn.expect.no_cue and history != "memory":
+        scored |= {"correct": None, "not_applicable": MEMORY_OFF}
     if expect.kind == "table":  # what the harness did, so a miss reads as its or the model's
         from benchmark.cost import tables
 
@@ -5541,8 +5736,8 @@ async def run_case(
         return found | {"not_applicable": case.only_because or f"only {case.adapters}"}, []
     coding = variants.codes(kind, variant)
     scripted = not isinstance(model, str)
-    if case.coding and not coding:
-        return found | {"not_applicable": "needs code to run: a variant with code"}, []
+    if needs_code(case, kind, variant):
+        return found | {"not_applicable": NEEDS_CODE}, []
     if not coding:  # the harness's shell off on every arm, as ReAct's own variants say it
         without = {*without, "code"}
     remote = remote_sandbox() if variant == REMOTE else None
@@ -5613,6 +5808,9 @@ async def run_case(
     handles: dict[int, Any] = {}
     #: what each turn's run paused on and was answered (by the turn's id)
     paused: dict[int, list[dict[str, Any]]] = {}
+    #: a turn's approval its run did not use (the model asked the user first), by its
+    #: conversation: given at the conversation's next turn, once, where its run pauses
+    unused: set[str] = set()
 
     #: what each conversation heard so far, as the scorer reads it (and the run records it)
     heard_by = Heard()
@@ -5750,15 +5948,21 @@ async def run_case(
         if t.decide and result.status is RunStatus.PAUSED and result.interrupt:
             result = await decided(t, result)
         # every approval the turn asks for is given: a turn may ask once per call (histx-03,
-        # live: two of the user's statements forgotten, two asks), never past APPROVALS
-        for _ in range(APPROVALS):
-            if not (t.approve and result.status is RunStatus.PAUSED and result.interrupt):
+        # live: two of the user's statements forgotten, two asks), never past APPROVALS; the
+        # conversation's previous turn's, unused there, once (bf2-cantdo-02: the model asked
+        # the period first, and scheduled the next turn)
+        carried = conversation(t) in unused and not t.approve
+        unused.discard(conversation(t))
+        for _ in range(APPROVALS if t.approve else int(carried)):
+            if not (result.status is RunStatus.PAUSED and result.interrupt):
                 break
             happened.setdefault(id(t), set()).add("asks")
             asked_about = result.interrupt.interrupt_id
             result = await agent.resume(asked_about, "approve", reviewer=REVIEWER)
             if t.restart and result.status is RunStatus.QUEUED:  # a worker goes on with it
                 result = await worked(t, handles[id(t)])
+        if t.approve and "asks" not in happened.get(id(t), ()):
+            unused.add(conversation(t))
         for _ in range(APPROVALS):  # a question answered as the user would (``Turn.confirm``)
             if not (t.confirm and result.status is RunStatus.PAUSED and result.interrupt):
                 break

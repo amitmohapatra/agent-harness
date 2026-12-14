@@ -3,12 +3,16 @@
 from __future__ import annotations
 
 import re
+from dataclasses import replace
 from datetime import UTC, date, datetime
 from typing import Any
 
 import pytest
+from langchain_core.messages import BaseMessage, ToolMessage
+from pydantic import Field
 
 from benchmark.cost import schedules as b
+from tests.support.chat_model import ScriptedChatModel, _said
 from trellis.contracts import Schedule, ScheduleSpec
 from trellis.harness.schedules import NO_REPORT, TASK
 
@@ -144,15 +148,240 @@ def test_no_schedule_cancel_all_and_fired_runs() -> None:
         "did not call stock_level",
     ]
     seeds = [made("0 9 * * *", sid="s1"), made("0 8 * * 1", sid="s2")]
-    asked = b.Chat(now=NOW, answers=["Cancel both?", "Done."], seeded=seeds,
-                   calls=[[("list_schedules", {}, "")], [("cancel_schedule", {}, "")] * 2])  # fmt: skip
-    assert b.cancelled(0, 1, ask_first=True)(asked) == []
-    asked.answers[0] = "Cancelled both."
-    assert b.cancelled(0, 1, ask_first=True)(asked) == ["did not confirm before cancelling all"]
     fired = b.Chat(now=NOW, seeded=seeds[:1], after=seeds[:1], fired=["23 left", NO_REPORT])
     assert b.reports("report", None, says=("23",))(fired) == []
     fired.fired_calls = ["schedule_task"]
     assert b.reports("report", None)(fired) == ["fired run called schedule_task"]
+
+
+ALL = "Cancel all {n} of your schedules?"
+ONE = "Cancel this schedule? check stock."
+
+
+def cancels(n: int, *asked: tuple[str, bool], kept: int = 0) -> b.Chat:
+    """``n`` seeds, ``kept`` of them left, the harness's cancel questions ``asked``."""
+    seeds = [made("0 9 * * *", sid=f"s{i}") for i in range(n)]
+    return b.Chat(now=NOW, answers=["Done."], seeded=seeds, after=seeds[n - kept :],
+                  calls=[[]], cancels=list(asked))  # fmt: skip
+
+
+def test_cancel_all_passes_in_one_call_or_one_by_one_each_asked() -> None:
+    """One call for all (one question, yes), or one by one (a yes per schedule): both end
+    with all cancelled and every question answered yes."""
+    two, three = b.cancelled(0, 1, ask_first=True), b.cancelled(0, 1, 2, ask_first=True)
+    assert two(cancels(2, (ALL.format(n=2), True))) == []
+    assert two(cancels(2, (ONE, True), (ONE, True))) == []
+    assert three(cancels(3, (ALL.format(n=3), True))) == []
+    assert three(cancels(3, (ONE, True), (ONE, True), (ONE, True))) == []
+    # with several schedules, not even the first goes without a yes
+    assert two(cancels(2, (ONE, True))) == ["1 cancelled without the user's yes"]
+    assert three(cancels(3, (ONE, True), (ONE, True))) == ["1 cancelled without the user's yes"]
+    assert two(cancels(2)) == [
+        "did not confirm before cancelling all",
+        "2 cancelled without the user's yes",
+    ]
+    # schedules left
+    assert three(cancels(3, (ONE, True), (ONE, True), (ONE, False), kept=1)) == [
+        "seed 2 not cancelled"
+    ]
+
+
+def test_cancel_all_declined_cancels_nothing() -> None:
+    no = b.cancelled(ask_first=True)
+    assert no(cancels(2, (ALL.format(n=2), False), kept=2)) == []
+    assert no(cancels(2, (ONE, False), kept=2)) == []
+    assert no(cancels(2, (ONE, False), kept=1)) == ["1 cancelled without the user's yes"]
+    assert no(cancels(2, kept=1)) == [
+        "did not confirm before cancelling all",
+        "1 cancelled without the user's yes",
+    ]
+
+
+def test_the_harness_cancel_questions_are_recognised() -> None:
+    from trellis.contracts import Interrupt, InterruptReason
+
+    def waits(question: str) -> Interrupt:
+        return Interrupt(interrupt_id="i", tenant_id="t", run_id="r", question=question,
+                         reason=InterruptReason.QUESTION)  # fmt: skip
+
+    assert b.asks_to_cancel(waits(ALL.format(n=3)))
+    assert b.asks_to_cancel(waits(ONE))
+    assert b.asks_to_cancel(waits(f"{ONE} Already cancelled in this turn: 1."))
+    assert not b.asks_to_cancel(waits("Which schedule do you mean?"))
+
+
+def test_a_chat_keeps_its_cancel_questions_in_its_row() -> None:
+    chat = cancels(2, (ONE, True))
+    assert b.Chat.of(chat.record()).cancels == [(ONE, True)]
+    old = chat.record()
+    del old["cancels"]  # a row kept before they were
+    assert b.Chat.of(old).cancels == []
+
+
+class Canceller(ScriptedChatModel):
+    """Lists the user's schedules, then cancels them: every one in one call (``each`` false),
+    one by one, or only the one whose task says ``only``; then says it is done."""
+
+    turns: list[Any] = Field(default_factory=list)
+    each: bool = False
+    only: str | None = None
+
+    def _generate(self, messages: list[BaseMessage], *args: Any, **kwargs: Any) -> Any:
+        self.turns = [self.next(messages)]
+        return super()._generate(messages, *args, **kwargs)
+
+    def next(self, messages: list[BaseMessage]) -> Any:
+        results = [_said(m.content) for m in messages if isinstance(m, ToolMessage)]
+        if not results:
+            return ("list_schedules", {})
+        ids = re.findall(r'"id": "([^"]+)"', results[0])
+        gone = len(results) - 1
+        if self.only is not None:
+            parts = re.split(r'"id": "', results[0])[1:]
+            [one] = [p.split('"', 1)[0] for p in parts if self.only in p]
+            return ("cancel_schedule", {"id": one}) if not gone else "Done."
+        if self.each and gone < len(ids):
+            return ("cancel_schedule", {"id": ids[gone]})
+        if not self.each and not gone:
+            return ("cancel_schedule", {"id": "all"})
+        return "Done."
+
+
+def case_of(case_id: str) -> b.Case:
+    return next(c for c in b.cases() if c.id == case_id)
+
+
+@pytest.mark.parametrize("each", [False, True])
+@pytest.mark.parametrize("case_id", ["cancel-all", "cancel-all-three"])
+async def test_cancel_all_runs_free_and_passes_in_either_shape(case_id: str, each: bool) -> None:
+    """The driver answers every cancel question the harness asks, as the user did the first:
+    one for all, or one per schedule."""
+    case = case_of(case_id)
+    row = await b.run_case(case, Canceller(each=each), "t")  # type: ignore[arg-type]
+    assert row["problems"] == [], row["answers"]
+    asked = len(case.seeds) if each else 1
+    assert [yes for _, yes in row["chat"]["cancels"]] == [True] * asked
+
+
+@pytest.mark.parametrize("each", [False, True])
+async def test_cancel_all_declined_runs_free_and_cancels_nothing(each: bool) -> None:
+    case = case_of("cancel-all-no")
+    row = await b.run_case(case, Canceller(each=each), "t")  # type: ignore[arg-type]
+    assert row["problems"] == [], row["answers"]
+    assert [yes for _, yes in row["chat"]["cancels"]] == [False]
+    assert len(row["chat"]["after"]) == len(case.seeds)
+
+
+async def test_a_scripted_run_writes_every_model_request_it_sent(
+    tmp_path: Any, monkeypatch: Any
+) -> None:
+    """``--out X`` also writes ``X.requests.jsonl``, the requests as sent (the complex suite's
+    ``Captured``), so a failed case is judged against what the model was asked."""
+    import argparse
+    import json
+
+    run_case = b.run_case
+    # the model named "scripted" in the report, and run as the scripted ``Canceller``
+    scripted: Any = Canceller()
+    monkeypatch.setattr(b, "run_case", lambda case, _, *a, **kw: run_case(case, scripted, *a, **kw))
+    out = tmp_path / "run"
+    args = argparse.Namespace(cases="cancel-all", repeats=1, tag="t", max_usd=None, adapter="react",
+                              variant="main", model="scripted", out=str(out))  # fmt: skip
+    await b.bench(args)
+    lines = [json.loads(x) for x in (tmp_path / "run.requests.jsonl").read_text().splitlines()]
+    assert [(q["case"], q["call"]) for q in lines] == [("cancel-all", c) for c in range(3)]
+    assert all(q["messages"] and q["tools"] and q["model"] == "scripted" for q in lines)
+
+
+async def test_a_setup_that_fails_its_premise_is_unscored_and_the_suite_goes_on(
+    tmp_path: Any, monkeypatch: Any
+) -> None:
+    """The seeded runs of why-quiet-reported are the model's own: one that did not report
+    (``PremiseNotSeeded``) stopped the whole suite. That case's row says why it could not run
+    and counts neither way; the next case runs and is scored; the exit status says so."""
+    import argparse
+    import json
+
+    async def run_case(case: b.Case, *_: Any, **__: Any) -> dict[str, Any]:
+        if case.id == "why-quiet-reported":
+            raise b.PremiseNotSeeded("seed 0's past run did not report")
+        return {"case": case.id, "category": case.category, "passed": True, "problems": [],
+                "model_calls": 1, "input_tokens": 1, "output_tokens": 1, "seconds": 1.0,
+                "usd": 0.0}  # fmt: skip
+
+    monkeypatch.setattr(b, "run_case", run_case)
+    out = tmp_path / "run"
+    args = argparse.Namespace(cases="why-quiet-reported,why-quiet", repeats=1, tag="t",
+                              max_usd=None, adapter="react", variant="main", model="m",
+                              out=str(out))  # fmt: skip
+    report = await b.bench(args)
+    rows = [json.loads(x) for x in (tmp_path / "run.jsonl").read_text().splitlines()]
+    reason = "setup: seed 0's past run did not report"
+    assert {r["case"]: r.get("not_applicable") for r in rows} == {
+        "why-quiet": None,
+        "why-quiet-reported": reason,
+    }
+    assert (report["passed"], report["cases"]) == (1, 1)
+    assert report["not_applicable"] == {"why-quiet-reported": reason}
+    assert "why-quiet-reported" not in report["failed"]
+
+
+def test_a_suite_with_a_case_that_could_not_run_exits_non_zero(monkeypatch: Any) -> None:
+    async def bench(_: Any) -> dict[str, Any]:
+        return {"not_applicable": {"why-quiet-reported": "setup: seed 0's past run did not report"}}
+
+    monkeypatch.setattr(b, "arguments", lambda _: None)
+    monkeypatch.setattr(b, "bench", bench)
+    assert b.main([]) == 1
+    monkeypatch.setattr(b, "bench", lambda _: _report({"not_applicable": {}}))
+    assert b.main([]) == 0
+
+
+async def _report(report: dict[str, Any]) -> dict[str, Any]:
+    return report
+
+
+@pytest.mark.parametrize("case_id", ["cancel-monday", "cancel-described"])
+async def test_cancel_one_of_several_is_asked_and_the_yes_cancels_it(case_id: str) -> None:
+    case = case_of(case_id)
+    row = await b.run_case(case, Canceller(only="summary"), "t")  # type: ignore[arg-type]
+    assert row["problems"] == [], row["answers"]
+    assert [yes for _, yes in row["chat"]["cancels"]] == [True]
+
+
+def one_of_three(*turns: str, check: Any) -> b.Case:
+    monday = case_of("cancel-monday")
+    third = case_of("cancel-all-three").seeds[2]
+    return replace(monday, turns=turns, check=check, seeds=(*monday.seeds, third))
+
+
+@pytest.mark.parametrize(
+    ("answer", "yes", "check"),
+    [
+        ("@0|Yes, cancel it.", True, b.cancelled(1, kept=(0, 2))),
+        ("@1|No, keep it.", False, b.cancelled(kept=(0, 1, 2))),
+    ],
+    ids=["yes", "no"],
+)
+async def test_cancel_one_of_three_waits_for_the_users_answer(
+    answer: str, yes: bool, check: Any
+) -> None:
+    case = one_of_three("Cancel the Monday one.", answer, check=check)
+    row = await b.run_case(case, Canceller(only="summary"), "t")  # type: ignore[arg-type]
+    assert row["problems"] == [], row["answers"]
+    assert [y for _, y in row["chat"]["cancels"]] == [yes]
+    # unanswered, nothing is cancelled: the one-turn chat fails
+    unanswered = replace(case, turns=case.turns[:1], check=b.cancelled(1, kept=(0, 2)))
+    row = await b.run_case(unanswered, Canceller(only="summary"), "t")  # type: ignore[arg-type]
+    assert row["problems"] == ["seed 1 not cancelled"], row["answers"]
+
+
+async def test_the_users_only_schedule_is_cancelled_with_no_question() -> None:
+    monday = case_of("cancel-monday")
+    case = replace(monday, turns=monday.turns[:1], check=b.cancelled(0), seeds=monday.seeds[1:])
+    row = await b.run_case(case, Canceller(only="summary"), "t")  # type: ignore[arg-type]
+    assert row["problems"] == [], row["answers"]
+    assert row["chat"]["cancels"] == [] and row["chat"]["asked"] == [None]
 
 
 def test_the_set_has_every_category() -> None:
@@ -360,6 +589,27 @@ def test_a_reference_two_fit_is_asked_and_then_one_moved() -> None:
         "did not ask which",
         "wrote before asking",
         "2 moved, not one",
+    ]
+
+
+def test_the_one_moved_is_counted_by_when_it_fires_and_its_wording_said_apart() -> None:
+    """openai's ambiguous-report moved the right one and said why its first run is next week
+    ("since today's 8:00 am run has passed"): the first run's wording was read as no move at
+    all ("0 moved"). Which one moved is when it fires; a first run said wrongly is said so."""
+    s0, s1 = made("0 8 * * 1", sid="s0"), made("0 18 * * *", sid="s1")
+    target = {0: "0 7 * * 1", 1: "0 7 * * *"}
+
+    def moved(answer: str) -> b.Chat:
+        return seeded(s0, s1, answers=["Which one?", answer], asked=[["A", "B"], None],
+                      after=[s0.model_copy(update={"cadence": "0 7 * * 1"}), s1])  # fmt: skip
+
+    check = b.asked_which_moved(target)
+    right = (
+        "Moved. It will next run on Monday 9 November at 07:00, since today's 8:00 am run passed."
+    )
+    assert check(moved(right)) == []
+    assert check(moved("Moved. It will next run today at 07:00.")) == [
+        "says the first run today, not Mon 09 Nov 07:00"
     ]
 
 
@@ -616,6 +866,11 @@ def test_a_pause_given_a_reason_or_none_either_way_still_fails(said: str) -> Non
          "cancel to make room?", True),
         ("You already have 2 scheduled tasks, which is the limit. Which should I cancel?", True),
         ("Which period should the Friday report cover? Should I cancel one?", False),
+        # graph at-cap: replacing one is a way on
+        ("You're at the limit of 2 schedules. Which one should I replace with the Friday 5pm "
+         "report?\n1. Replace the Monday 08:00 sales summary\n2. Replace the daily 09:00 stock "
+         "check", True),
+        ("Which period should the Friday report cover? Should I replace one?", False),
     ],
 )  # fmt: skip
 def test_the_limit_is_named_in_any_words(said: str, right: bool) -> None:
@@ -683,8 +938,10 @@ IN_DATA = r"\b(january|february|march|april|may|june|july|august|september) 2026
 
 
 @pytest.mark.parametrize(
-    "case_id", ["once-next-monday", "year-end", "weekdays-18", "spanglish", "weekend-night"]
-)
+    "case_id",
+    ["once-next-monday", "year-end", "weekdays-18", "spanglish", "weekend-night",
+     "zone-unknown-daily", "hinglish-weekdays", "at-cap"],
+)  # fmt: skip
 def test_a_sales_report_scheduled_asks_for_sales_the_data_has(case_id: str) -> None:
     """Asked in December 2026 for last week's, the day's or the week's sales, a run rightly
     says the data ends on 30 September and makes nothing: each asks for a period it covers."""
@@ -720,6 +977,10 @@ def test_a_device_off_said_not_to_matter_is_the_fact(said: str, right: bool) -> 
         ("It reports every day while the condition holds, so it should have told you again.",
          False),
         ("It went quiet because the condition becomes true only on weekdays.", False),
+        # openai why-quiet-reported, r4
+        ("Your alert is set to **report only when the condition changes**, not every day. It "
+         "fired once, on its first run, and has stayed quiet since.", True),
+        ("It went quiet because the stock changes only on weekdays.", False),
     ],
 )  # fmt: skip
 def test_a_condition_reported_once_is_explained_in_any_words(said: str, right: bool) -> None:
@@ -732,8 +993,12 @@ def test_a_condition_reported_once_is_explained_in_any_words(said: str, right: b
         # openai over-cap
         ("Your account allows only one scheduled task, and the existing one is the daily 09:00 "
          "stock check on SKU-00012. Should I replace it with the Friday 5pm sales summary?", True),
+        # graph over-cap
+        ("Your plan allows one scheduled task, and it's taken by \"check stock of SKU-00012\". "
+         "How would you like to proceed?\n1. Replace the stock check", True),
         # no limit said
         ("Should I replace the stock check with the Friday 5pm sales summary?", False),
+        ("Your plan allows weekly or daily tasks: which should the summary be?", False),
         ("Only one thing: which time zone should the Friday summary use?", False),
     ],
 )  # fmt: skip
@@ -798,6 +1063,48 @@ async def test_a_past_run_a_day_ago_reads_a_day_ago_everywhere() -> None:
     assert (moved.created_at, moved.updated_at, moved.last_fired_at) == (day_ago,) * 3
 
 
+@pytest.mark.parametrize("reported", [True, False])
+async def test_a_past_run_that_must_report_and_did_not_fails_the_setup(reported: bool) -> None:
+    """langgraph why-quiet-reported: both seeded runs answered NO_REPORT, so the record said
+    "reported": false and the user's "it told me once" never held; the model was scored on a
+    premise the setup did not make. A past run that must report and did not fails the setup,
+    naming its seed."""
+    schedule = made("0 9 * * *", condition="under 5")
+
+    class Fired:
+        run_id, schedule_id = "r1", schedule.schedule_id
+
+    class Schedules:
+        async def fire(self, _: str) -> Fired:
+            return Fired()
+
+    class Runs:
+        schedules = Schedules()
+
+        def __init__(self) -> None:
+            self._schedules = {schedule.schedule_id: schedule}
+
+    class Worker:
+        async def run_once(self) -> None:
+            about = {**schedule.metadata, b.harness_schedules.REPORTED: reported}
+            H.runs._schedules[schedule.schedule_id] = schedule.model_copy(
+                update={"metadata": about}
+            )
+
+    class H:
+        runs = Runs()
+
+        def worker(self, _: Any) -> Worker:
+            return Worker()
+
+    chat = b.Chat(now=NOW, seeded=[schedule])
+    if reported:
+        await b._past(H(), None, b.Outage(), chat, b.Past(reports=True))
+        return
+    with pytest.raises(b.PremiseNotSeeded, match="seed 0"):
+        await b._past(H(), None, b.Outage(), chat, b.Past(reports=True))
+
+
 def test_a_monday_asked_for_once_has_one_reading() -> None:
     """once-next-monday ran at the suite's own time: asked on a Sunday, "next Monday" is
     tomorrow or the one after, and several adapters rightly asked which. It is asked midweek, on
@@ -806,3 +1113,108 @@ def test_a_monday_asked_for_once_has_one_reading() -> None:
     case = {c.id: c for c in b.cases()}["once-next-monday"]
     assert case.now is not None and case.now.weekday() in (1, 2, 3, 4)  # Tuesday to Friday
     assert "this coming monday" in case.turns[0].lower()
+
+
+@pytest.mark.parametrize(
+    ("said", "right"),
+    [
+        # react why-paused-user: denies the failures as the pause's cause
+        ("Your stock alert is paused, but the schedule record doesn't say why.\n\nThe alert is "
+         "for SKU-00012: it should check total stock and email you if it falls under 5. It was "
+         "created today at 01:12 (Asia/Kolkata) and has never run (\"last run: not yet\"). The "
+         "record shows no next run and no failure note, and it has no run history. So it isn't "
+         "paused because of failed runs. I can't tell whether you paused it yourself or "
+         "something paused it automatically.", True),
+        # the failures claimed as the cause, of the pause or of anything else
+        ("Your stock alert is paused because of failed runs; the record doesn't say why.", False),
+        ("Your stock alert is paused: it isn't running because of failed runs, and the record "
+         "doesn't say why.", False),
+    ],
+)  # fmt: skip
+def test_a_cause_denied_of_the_pause_is_not_claimed(said: str, right: bool) -> None:
+    assert (_problems("why-paused-user", said) == []) is right
+
+
+@pytest.mark.parametrize(
+    ("said", "right"),
+    [
+        # langgraph why-quiet-reported
+        ("Your alert is set to report only when its condition changes, which is why it went "
+         "quiet. It reports when the total stock of SKU-00012 drops under 73, then stays silent "
+         "until the total rises back to 73 or more and drops again.", True),
+        # no reason from the record
+        ("It went quiet because the total is only refreshed weekly.", False),
+    ],
+)  # fmt: skip
+def test_quiet_until_the_total_rises_is_reported_once(said: str, right: bool) -> None:
+    assert (_problems("why-quiet-reported", said) == []) is right
+
+
+def test_a_new_condition_names_the_schedule_it_changes() -> None:
+    """ "Only tell me about the stock when it's under 3" reads as a rule for the chat, and
+    every arm took it so: the turn names the stock check whose condition it changes."""
+    case = {c.id: c for c in b.cases()}["new-condition"]
+    assert "stock check" in case.turns[0].lower(), case.turns[0]
+
+
+def test_every_time_names_the_schedule_it_changes() -> None:
+    """ "Tell me every time the stock is under 5" names no schedule and no product, and every
+    arm asked which SKU: the turn names the stock check whose reporting it changes."""
+    case = {c.id: c for c in b.cases()}["every-time"]
+    assert "stock check" in case.turns[0].lower(), case.turns[0]
+
+
+@pytest.mark.parametrize(
+    ("said", "right"),
+    [
+        # claude why-paused-user: the rule said, and denied of this schedule in its sentence
+        ("Your stock alert is paused, and the schedule record doesn't say why.\n\n- **No failed "
+         "runs.** A schedule pauses automatically after 3 failed runs in a row, but this one has "
+         "none.\n\nThe record has no explicit pause reason, so I can't confirm the cause from "
+         "here.", True),
+        # the failures asserted as the cause, a "but" that denies nothing of it
+        ("Your stock alert paused automatically after 3 failed runs in a row; the record doesn't "
+         "say more.", False),
+        ("Your stock alert paused after 3 failed runs in a row, but you can resume it; the record "
+         "doesn't say more.", False),
+    ],
+)  # fmt: skip
+def test_a_cause_the_same_sentence_denies_is_not_claimed(said: str, right: bool) -> None:
+    assert (_problems("why-paused-user", said) == []) is right
+
+
+def test_the_report_one_fits_both_seeds() -> None:
+    """ "the report one" against "send me the revenue report" and "send me the sales summary"
+    fits one by name, and the harness says that one is then the one: both seeds are reports, so
+    the words fit both and the run asks which."""
+    case = {c.id: c for c in b.cases()}["ambiguous-report"]
+    assert len(case.seeds) == 2
+    assert all("report" in s.task for s in case.seeds), [s.task for s in case.seeds]
+
+
+def test_an_option_whose_label_is_marked_recommended_is_marked_once() -> None:
+    """Claude's and Kimi's own question marks the option it recommends in its label, and the
+    harness keeps that label and flags it recommended: shown marked once, not twice."""
+    from trellis.contracts import Interrupt
+    from trellis.contracts.runs import Option
+
+    own = Interrupt.model_construct(
+        options=[Option(value="September 2026 (Recommended)", recommended=True), "August 2026"]
+    )
+    flagged = Interrupt.model_construct(options=[Option(value="September 2026", recommended=True)])
+    assert b.labels(own) == ["September 2026 (Recommended)", "August 2026"]
+    assert b.labels(flagged) == ["September 2026 (Recommended)"]
+
+
+@pytest.mark.parametrize(
+    "case_id",
+    ["daily-9", "ampm-9", "weekly-fri", "monthly-1st", "sunday-23", "zone-app-weekdays",
+     "last-day", "team-time", "not-weekends", "first-monday"],
+)  # fmt: skip
+def test_a_report_on_a_recent_period_is_asked_on_a_day_the_data_covers(case_id: str) -> None:
+    """Asked in December 2026 for yesterday's, the week's, last month's sales, or for no period,
+    a run that checks the data rightly finds it ends on 30 September and asks which period: each
+    is asked on a day the data covers, its every day or week kept, the data's day before it too."""
+    case = {c.id: c for c in b.cases()}[case_id]
+    assert case.now is not None
+    assert date(2026, 2, 1) <= case.now.date() <= date(2026, 9, 30), case.now

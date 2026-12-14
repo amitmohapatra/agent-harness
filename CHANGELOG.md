@@ -5,6 +5,286 @@ tested with are in [docs/versioning.md](docs/versioning.md).
 
 ## 0.7.0 — any provider: one route strategy, an auth strategy, a model's profile (unreleased)
 
+### Fixed: a later turn says the call a person cancelled the run at, and that it never ran
+
+A person who cancelled a run at a call's approval left the next turn's list saying only the
+turn's other steps and "it was cancelled before it answered": nothing said the call was asked
+about or that it never ran, and the model made it again and the run paused again (OpenAI
+Agents' `hitl-cancel`). The list now says it as a rejected call is said: `retire_sku(sku=
+"SKU-00938") cancelled (a person was asked and cancelled the run: it never ran)`
+(`chats.CANCELLED`), from the store's answered approvals and in the steps a process kept of its
+own run, which a cancel starts no later attempt to read again (`chats.cancelled`). A rejected
+call's wording is unchanged.
+
+### Fixed: on Claude the harness keeps a result before Claude Code saves it itself
+
+Claude Code (the bundled CLI, 2.1.325) saves an MCP tool's result over 50,000 characters to its
+session's `tool-results/toolu_*.json` and hands its model a preview; the harness kept a result
+only over `results.MAX_CHARS` (80,000), so one between the two (Claude's `bf2-mixed-03`: a
+66,662-character `sales_rows`) was saved where `query_result` refused it twice and the model
+fetched it again. Claude's tool server now keeps a result over Claude Code's own cut
+(`convert.claude.MOST`, 50,000), as Kimi Code's does (`Profile.results`): the model reads the
+harness's stub and path.
+
+### Fixed: `query_result(results=[…])` takes a kept result by the path its model was told
+
+A CLI's model is told a kept result at a file in its own folder (`.results/<id>`,
+`tools.query.told_path`); `query_result` took that path as `file_path` but not in `results=`,
+where it went to memory and, in a run with none, was refused "past results are read from
+memory, which this run does not have" (Claude's `bf2-mixed-03`). `results=` now maps each ref
+through `kept_path` as `file_path` does, so the told path is that result's table; a path that
+names nothing is refused as before.
+
+### Fixed: a schedule's next run today or tomorrow says which
+
+Told "It is now Mon 2026-12-14, 07:00-07:59" and "every day at 07:30 (Asia/Kolkata), next Mon
+14 Dec, 07:30", small models on six adapters told users the daily check starts "tomorrow,
+Monday 14 December": the hour range did not say whether 07:30 was still ahead, nor the date
+that it is today. Where a run (the next or the one after it) falls today or tomorrow in the
+schedule's zone, `runs_said` now says so: `every day at 07:30 (Asia/Kolkata), next today, Mon
+14 Dec, 07:30`, `next tomorrow, Tue 15 Dec, 07:00 (Asia/Kolkata)`, `repeating: next today, Mon
+14 Dec, 12:15, then today, Mon 14 Dec, 12:30, and so on (UTC)`; a later day is said as before.
+It is the text of `schedule_task` and `update_schedule` results, the confirmation question, the
+choices' labels and `list_schedules`, and it reads the harness's clock (`snapshots.now`).
+
+### Changed: Claude Code and Kimi Code open their kept files with their own Read
+
+A kept result, and a file kept for the user in this chat, is already a file in the folder the
+CLI works in, yet its stub ("You can read the result … by using the read_file tool"), a kept
+table's note ("for read_file and query_result") and the files note ("read_file(file_path=...)
+reads one") told the model to use the harness's `read_file` beside the CLI's own `Read`
+(`native-features.md` D1). Where the told path is such a file (`query.read_by`, `results.OWN_STUB`)
+they now name the model's own file tools; where it could not be placed there, `read_file` as
+before. `read_file` stays listed (the CLIs list a server's tools once), described for what
+their tools cannot open (`results.READ_FILE_OWN_DESCRIPTION`: an earlier run's addresses, the
+`/files` listing and other chats' files, a workbook as rows), and still answers a kept path;
+on every other framework, and a sandboxed Kimi, it is described as before.
+
+### Fixed: `list_runs` by a skill no run recorded no longer says the user has no runs
+
+`list_runs(skill=…)` keeps a run only when its record names the skill (loaded through the
+harness); a skill the run was only given as text is not recorded, so a live run's
+`list_runs(skill="weekly figures", status="done")` answered "You have no done runs." and the
+model told a user with a done run in the chat that this was their first. With a skill and
+nothing found it now says `No done run of yours recorded using the skill weekly figures:
+called without skill, list_runs lists your runs.` (`own_runs.NONE_WITH_SKILL`), with the
+bound's note where the reader reached it, and the parameter reads "A skill their runs loaded."
+
+### Fixed: one registry of the frameworks' shells
+
+Whether a run has a shell was read from two lists: `tools.export.CODE_TOOLS` lacked the OpenAI
+Agents SDK's shells and Kimi Code's `Shell` that `telemetry.SHELLS` named, so `query_result`
+offered `save_as` beside a shell. `telemetry.SHELLS` is the one registry; `CODE_TOOLS` reads
+it. A kept result's note named
+`sandbox_exec` to a run offered the SDK's own `ShellTool` in its place: it names the shell the
+run is offered (`Runtime.shell`).
+
+### Changed: where the user's files go is said once, after the instructions
+
+Which files the user is given and that the folder goes with the turn (`sandbox.DELIVERED`) sat
+only in the shell's description (`sandbox_exec`, `ReAct`'s `execute`, Deep Agents' `execute`
+turned on) or the OpenAI `ShellTool`'s first result, and a fitted window cuts a description to
+its first sentence. It is now said once after the run's instructions, before the day, wherever
+the run's commands run in a sandbox of the harness's (`sandbox.worked_in`, through
+`schedules.dated`), and in no tool's description; `Adapter.give_shell` no longer appends it.
+The same 40 tokens a request, moved.
+
+### Fixed: one rule for which files are given, and a file that will not be is said
+
+Claude Code and Kimi Code were told "Files you write in outputs/ … are given to the user" with
+no "directly", and nothing told them of a file in a folder inside `outputs/`, which is not
+given. Their text now starts from the one rule every shell is told (`sandbox.GIVEN`; 70 tokens,
+was 73). After a call of Claude's own that left a file in a folder inside `outputs/`, or one
+there past 50 MiB, Claude is told which and why, once each (`sandbox.folder_said`), as a
+sandbox's command is; a sandbox's command that leaves a file past 50 MiB is told so too
+(`OUTPUTS_OVER`, 17 tokens), where it was only a warning to the user as the run ended. Kimi
+Code's calls pass no seam the harness answers after: it is not told.
+
+### Fixed: a CLI session told the hour is told it again in a fired run
+
+Claude Code and Kimi Code are told the day and the hour "to use" in the turn's note where the
+run is offered `schedule_task`. A run its schedule fired continues the chat's session, offered
+no schedule tool, and was told no day: the session held a "date and hour to use" days old. A
+session told the hour is now told it again once it changes, whatever the run is offered
+(`bridges.note._dated`), memory off (about 40 tokens, once an hour).
+
+### Fixed: a run whose commands get no copy of the chat's files is not told where they are
+
+The note on a chat's kept files told every run "Your commands find each file below as a copy at
+/files/<run>/<name>", a run with code off and an OpenAI `SandboxAgent` (whose commands run in
+the SDK's own sandbox, where nothing places them) too. It is said only where the harness places
+the copies: the harness's sandbox, or a CLI's folder (`stored.placed_at`).
+
+### Fixed: `ask_user` and the note say how many questions once
+
+`ask_user` said "one short question" while the note told with it says one question, up to 4
+related: the count is now the note's alone (`agent.HOW_TO_ASK`). Its first sentence says what
+it is for and when ("Ask the user what only they can tell you, and wait for the answer."),
+whole within the 120 characters a fitted window keeps, and `recommended` says one fact a
+sentence (the option, as written in `options`; or a value remembered, shown filled in; only for
+a reason, given in `why`). 624 tokens for its description and schema (was 622).
+
+### Fixed: how to use `ask_user` is told only to a run offered it
+
+The standing note on asking described `ask_user` (one question, up to 4 related; an open
+question with no options; when to recommend) to every run, Claude Code and Kimi Code too,
+whose own `AskUserQuestion` takes only a choice: they were told of a tool they do not have. The
+note is now three parts, composed from what the run is offered (`agent.asking_note`): when to
+ask and when to act (`WHEN_TO_ASK`, sent as before) and that approvals are asked for the model
+(`APPROVALS_ASKED`) to every run the note reaches; how to use `ask_user` (`HOW_TO_ASK`) only
+where it is offered — a framework's own question tool is never described. A graph built with
+`ask_user` bound is told it where the run may ask. 276 tokens for a run offered `ask_user`
+(unchanged), 201 for Claude Code and Kimi Code (was 276).
+
+### Fixed: a recommendation that is none of the options is an error, and is marked once
+
+`ask_user` kept `recommended` (a form field's default) only when it equalled an option word for
+word, and dropped it unsaid otherwise (options written as whole labels, a recommendation naming
+one by its id). It is now the call's error, naming the options to recommend from
+(`ask.UNLISTED`). An option whose label already ends with `(Recommended)` (Claude's and Kimi's
+`AskUserQuestion`) is no longer marked twice in plain chat.
+
+### Fixed: a graph's bound `ask_user` never pauses a run nobody reads
+
+A graph built with `h.harness_tools()` binds `ask_user` when it is built, and nothing decided it
+per run: a plain-chat run was offered it, and a fired run paused on a question nobody was there
+to answer. It is now decided by the rule every other target is offered it by
+(`Runtime.may_ask`): at the call (`bridge._off`), a run that may not ask refuses it, the model
+told to act on a stated assumption or say what it left undecided (`bridge.UNASKED`), and a
+`create_agent` graph's model is not offered it ([docs/interrupts.md](docs/interrupts.md)).
+### Fixed: a sub-agent working for a fired run is offered no schedule tool
+
+A run its schedule fired is refused the schedule tools, but a sub-agent's run inside it was
+not (its own fired state is empty): it could make a schedule unattended, or pause the fired run
+on a cancel question nobody was there to answer. What such a run is offered (`tools_for`: no
+schedule tool, no `list_runs`), told (no schedule facts) and refused (`bridge.FIRED`) now all
+read one answer, `Runtime.fired` (the root run's fired state), as the run's question deadline
+and the schedule's allowed writes do. A `create_agent` graph built with `h.harness_tools()` is
+no longer offered its bound schedule tools and `list_runs` in a fired run (`middleware._offers`
+reads the same answer); a graph run through none of the harness's hooks still binds them, and
+each call is refused (`bridge.FIRED`).
+
+### Changed: the rule to check a condition first is in `schedule_task`'s `condition`
+
+"Check it once now with your tools and tell the user the value" sat in `schedule_task`'s
+description, and models on four adapters scheduled a condition without checking it. It is now
+said once, in the `condition` property a model reads as it fills one (two tokens more); the
+description keeps the other condition rules. Code does not enforce it: which tool checks a
+condition only the model knows.
+
+### Fixed: a cancel asks first whenever the user has more than one schedule
+
+Only `cancel_schedule(id="all")` asked the user; a single id was cancelled at once, so a model
+that cancelled every schedule id by id in one turn removed them all with no question (seen
+live), and after "cancel all my schedules" the first one went before the user was asked: a
+cancelled schedule cannot be brought back. The question is now decided by the effect: a cancel
+of one schedule is made at once only where it is the user's only one (their schedules at the
+call, with those the turn cancelled already); cancel all, or a cancel of one of several, asks
+first ("Cancel this schedule? <task, when>." and "Already cancelled in this turn: N." once
+the turn cancelled some), through the same path as cancel all. A yes covers only what the
+question named, and the model is told so, and that `id` 'all' cancels every one left with one
+question, when more are left; a no keeps every schedule left for the turn (`trellis_kept_in`),
+and the tool says so, with nothing of cancelling more. The turn is the whole run tree of the
+user's message: a parent run and its sub-agents' runs count their cancels together. What the
+turn cancelled is kept as state, the schedule ids on the journal of the turn's run
+(`Journal.cancelled`), never read back from the tool's words: a resumed turn, in any process,
+asks the same question, and calls made at once in one step are counted. A journal saved
+before the record was kept counts every `cancel_schedule` call on its trajectory, so the cancel
+of the last one left asks.
+
+### Fixed: a schedule question answered in words reaches the model as the user's reply
+
+A confirmation answered in the user's own words reached the model as a bare note ("Nothing
+scheduled yet: the user answered in their own words: ..."), without the question asked: models
+on three adapters read it as injected text and kept their own 09:00 over the 20:30 the user
+typed. Every schedule question (confirm, pick, cancel) now gives the words in one shape
+(`schedules.REPLIED`): the question asked, the user's reply as written, that it is their reply
+and not a note, and what it is for — make the schedule as it says or apply the change it asks
+for; act on it by the ids asked about. Code still reads nothing of the words.
+### Fixed: a run is told its working folder lasts this turn
+
+A `ReAct`, Deep Agents, LangGraph, function or OpenAI agent's working folder is its run's,
+deleted as the run ends; the conversation's next turn works in a new one. Nothing said so: a
+model wrote a script under `/tmp` that named its folder and ran it the next turn. The rule
+every shell the harness gives or turns on says (`sandbox.DELIVERED`) now ends with it
+(`sandbox.LASTS`): every sandbox the harness makes for a run, on any provider, is deleted as
+the run ends. An OpenAI `SandboxAgent` is told so only where the SDK made its session: one the
+app keeps (`SandboxRunConfig(session=...)`) outlives the run, and its model is told where its
+files go alone (`sandbox.WORKS_IN`). Claude Code and Kimi Code keep one folder per
+conversation, as before. The shell the harness gives an agent by itself says when a command is
+stopped with its own sandbox's `call_timeout`, not the default's.
+
+### Fixed: one rule says which files the user is given, naming no tool
+
+Where the user's files go was said in a different wording to each adapter. One text now says
+it (`sandbox.GIVEN`, naming no tool) and every other starts from it: the shell the harness
+gives or turns on (`DELIVERED`: commands start in the working folder), `sandbox().tools()` and
+`ReAct(backend=sandbox())` (`DELIVERS`); Claude Code's and Kimi Code's line is as it was. The
+harness's own shell says it stops a command after 120 seconds, and `sandbox_read` that it
+reads at most 256 KiB. The command tool's description no longer names `query_result` before a
+run is offered it: a kept result's own note says how to use it. The docs no longer advise
+binding `sandbox().tools()` beside an SDK's own sandbox: the framework's own is used.
+
+### Fixed: one path names one file for a Deep Agent's file tools and its commands
+
+On the shell the harness gives a Deep Agents graph (`ReAct`'s, and the `execute` it turns on in
+a `create_deep_agent` graph of your own), `execute` ran in the run's working folder while
+`write_file` kept every path in the graph's state: a script written at the `outputs/` path the
+harness had told the model was not there for the next command. The working folder's paths —
+`/outputs/` (a relative `outputs/` is one) and the folder's whole path on this machine — are now
+routes of Deep Agents' own `CompositeBackend` to that folder (`CodeBackend.routed`: Deep Agents'
+`BaseSandbox` there), governed as the sandbox's calls are; every other path stays in the
+graph's state. A path in another run's folder is refused, saying where to write. Deep Agents'
+list of the routes its shell cannot reach leaves those routes out.
+
+### Fixed: a run offered the schedule tools is told where a schedule runs and where its reply goes
+
+Nothing told a model that a schedule runs on the service: asked "what happens to my check if my
+laptop is off?" or "where will its results show up?", models said they could not tell, and
+Claude Code, which reads a tool's description only once it searches for it, never saw the one
+line that said the reply comes back to the chat. A run offered any schedule tool is now told,
+once, in one text (`schedules.told`): after its instructions, before the day line, and in the
+turn's note to Claude Code and Kimi Code — a schedule runs on the service, with the user's
+device off or the chat closed, and its reply is posted in the chat it was set in (in none for
+one set outside a chat) ([docs/runs.md](docs/runs.md#schedules)). The text is the same for every
+run (a prompt cache keeps it) and is counted where the window is fitted (`FitWindow`,
+`Agent.conversation_budget`); an agent tool's child run is told the day alone.
+
+### Fixed: the facts no tool says are in one text every adapter carries
+
+Who sees a schedule, what an unattended run does with a step nobody approved and times in words
+are said in that same text, with the user's limits in force: how many schedules, each run's time
+and tool calls, failures before a pause, days before it asks to be kept, and the least time
+between runs (theirs or the deployment's: true as a least, the tools keeping to the run
+store's larger floor and saying it when reached) — no run-service call as a run starts, and the
+same text every turn (a floor read in the last minute once changed it, restarting a prompt
+cache and leaving two limits in a CLI's session). How a run or a
+condition behaves stays with the tool that owns it (`report`, `once`, `list_schedules`). Each
+schedule tool's first sentence says what it is for whole, within the 120 characters a fitted
+window keeps; `update_schedule` says its zone and once do not change.
+
+### Fixed: the tools say to read the user's schedules before one is made, changed or cancelled
+
+The request never says the user has schedules, and `list_schedules` said to read them only when
+the user refers to one: asked "tell me every time it is under 5", a model made nothing or asked
+which stock, unaware a schedule already watches it. `list_schedules` now says, first, to read
+them when asked what is set, and what it returns; `schedule_task` alone says to read them before
+one is made. No count of them is told: that would be a store read every turn.
+
+### Fixed: Claude Code and Kimi Code are told which of two dates to use
+
+Both say the date themselves on the machine's clock, with no option to leave it out; where the
+machine's day is not the user's, Claude asked which of the two to use. The turn's note now says
+its day and hour are the user's, the ones to use (`schedules.USE_THIS`).
+
+### Fixed: the same schedule asked in other words is already set
+
+`schedule_task` caught the very same schedule again only in the very same words: the same
+check, reworded, asked to update the schedule to itself. One the model judges does the same
+thing (`alike`), at the same time and zone, once or not, with the same condition figures,
+report and end, is "Already set" — the meaning read by the model, never by code from the words;
+another report or end is a change, and asked about.
+
 ### Added: a later run reads what earlier runs produced, at `/runs/<run>/…`
 
 On every adapter, a run reads what any earlier run of its user produced, in this chat or

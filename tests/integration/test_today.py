@@ -11,6 +11,7 @@ from __future__ import annotations
 
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Any
 
 import pytest
@@ -29,7 +30,7 @@ from tests.support.chat_model import ScriptedChatModel
 from tests.support.kimi import PlannedEndpoint, kimi_target, needs_kimi, text_of
 from tests.support.models import ScriptedChat
 from tests.support.openai_model import ScriptedModel
-from tests.support.today import dated
+from tests.support.today import told as schedule_facts
 from trellis import Harness, ReAct, current, middleware, tool
 from trellis.contracts import RunStatus
 from trellis.harness import middleware as ours
@@ -112,7 +113,8 @@ async def test_the_day_is_the_users_when_their_app_says_their_zone(
     }
     async with served(agent) as http:
         assert (await http.post(f"{PATH}/run", json=body)).status_code == 200
-    assert instructions(model.requests[0]) == f"You answer.\n\n{ours.KEPT_SAID}\n\n{IN_KOLKATA}"
+    told = f"{ours.KEPT_SAID}\n\n{schedule_facts()}"  # what it is told of schedules
+    assert instructions(model.requests[0]) == f"You answer.\n\n{told}\n\n{IN_KOLKATA}"
 
 
 @pytest.mark.parametrize("given", ["middleware", "hooks", "none"])
@@ -131,7 +133,7 @@ async def test_a_create_agent_graph_is_told_the_day_once(
     # what a run whose results the harness keeps is told (``middleware()``), then the day
     kept = f"{ours.KEPT_SAID}\n\n" if given == "middleware" else ""
     # the hour too where the graph is offered the harness's ``schedule_task`` (``middleware()``)
-    day = IN_UTC if given == "middleware" else DAY_IN_UTC
+    day = f"{schedule_facts()}\n\n{IN_UTC}" if given == "middleware" else DAY_IN_UTC
     assert system.text == f"You help.\n\n{kept}{day}"
 
 
@@ -145,6 +147,10 @@ async def test_instructions_given_as_blocks_keep_their_blocks(clock: list[dateti
     given = given.override(system_message=SystemMessage(content=blocks))  # type: ignore[arg-type]
     assert current() is None and ours._dated(given, None) is given
     run: Any = type("Run", (), {"started_at": NOW, "frontend": None, "toolbox": {}})()
+    # an agent with no sandbox: nothing said of a working folder
+    adapter = SimpleNamespace(boxed=lambda _: False)
+    run.agent = SimpleNamespace(sources=[], code=None, adapter=adapter, target=None)
+    run.uses, run.added = (lambda _: False), ()
     system = ours._dated(given, run).system_message
     assert system is not None
     assert system.content == [*blocks, {"type": "text", "text": f"\n\n{DAY_IN_UTC}"}]
@@ -172,7 +178,8 @@ async def test_a_deep_agent_of_your_own_is_told_the_day_apart_from_its_instructi
     [body] = anthropic
     blocks = [b["text"] for b in body["system"]]
     assert len(blocks) >= 2 and blocks[0].startswith("You help."), blocks
-    assert blocks[-1] == f"\n\n{IN_UTC}", blocks  # as the model reads them: set apart
+    # as the model reads them: set apart, what it is told of schedules before the day
+    assert blocks[-1] == f"\n\n{schedule_facts()}\n\n{IN_UTC}", blocks
     assert not "".join(blocks[:-1]).endswith("\n"), blocks
 
 
@@ -184,11 +191,11 @@ async def test_an_openai_agent_is_told_the_day_after_its_instructions(
     agent = arm(harness.wrap(target, id="today-openai"), [waiting(clock)])
     result = await agent.run("what day is it?", user="u1")
     assert result.status is RunStatus.SUCCESS, result.error
-    assert model.system == [f"You answer.\n\n{IN_UTC}"] * 2
+    assert model.system == [f"You answer.\n\n{schedule_facts()}\n\n{IN_UTC}"] * 2
     clock[0] = NOW
     bare = ScriptedModel(["done"])
     await harness.wrap(Agent(name="bare", model=bare), id="today-bare").run("hi", user="u1")
-    assert bare.system == [IN_UTC]  # no instructions of its own: the day alone
+    assert bare.system == [f"{schedule_facts()}\n\n{IN_UTC}"]  # no instructions of its own
 
 
 @pytest.mark.host_execution
@@ -226,6 +233,7 @@ async def test_kimi_code_says_the_date_itself_so_the_harness_adds_none(
     assert result.status is RunStatus.SUCCESS, result.error
     said = endpoint.said()
     assert "It is now" not in alone
-    assert said.count("It is now") == 1 and f"{dated()}" in said
+    day = snapshots.said(snapshots.now(), None, hour=True)
+    assert said.count("It is now") == 1 and day in said and schedule_facts() in said
     assert "The current date is disclosed through reminders" in said
     assert f"{datetime.now().astimezone():%Y-%m-%d}" in said  # Kimi's own, the host's day

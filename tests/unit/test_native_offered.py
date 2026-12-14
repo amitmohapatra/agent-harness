@@ -9,7 +9,9 @@ where no framework tool does its job), on a case that declares the team's own ``
   harness lists (``Runtime.offers``) less those its run's config takes off Kimi's list
   (``[tools] disabled``).
 
-The overlaps found are exactly the known ones (``native-features.md`` D1); no arm is offered a
+The overlaps found are exactly the known ones (``native-features.md`` D1, narrowed: a CLI's
+``read_file`` is described for what its own ``Read`` cannot open, every other arm's as before);
+no arm is offered a
 memory tool (memory off), no CLI the harness's shell, file or search helpers, and no arm two
 ask tools: the declared ``ask_user`` is the one ask on every arm, a CLI's own
 ``AskUserQuestion`` not offered beside it (D2 closed).
@@ -31,6 +33,7 @@ from tests.unit.test_bench_native import (
     cli_roots,  # noqa: F401 - the fixture
     offline,  # noqa: F401 - the fixture
 )
+from trellis.harness.tools import results
 
 CASE: Final = "hitl-ask"
 #: A framework's own tool and the harness helper that does the same job.
@@ -83,8 +86,22 @@ async def _offered(arm: str, tmp: Path) -> set[str]:
 async def test_every_arm_is_offered_no_duplicate_but_the_known_ones(
     arm: str,
     cli_roots: Path,  # noqa: F811 - the fixture
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
+    described: list[str] = []
+    readers = results.readers
+
+    def spied() -> tuple[results.Reader, ...]:
+        found = readers()
+        described.append(found[0][1])
+        return found
+
+    monkeypatch.setattr(results, "readers", spied)
     names = await _offered(arm, cli_roots)
+    # read_file: on a CLI, for what its own Read cannot open; elsewhere as it always was
+    own = results.READ_FILE_OWN_DESCRIPTION if arm in CLIS else results.READ_FILE_DESCRIPTION
+    assert set(described) <= {own}, described
+    assert described or arm not in CLIS
     # one ask tool: the declared ask_user, on every arm
     assert {"ask_user", "stock_level", "schedule_task", "list_runs"} <= names, sorted(names)
     assert "AskUserQuestion" not in names, sorted(names)

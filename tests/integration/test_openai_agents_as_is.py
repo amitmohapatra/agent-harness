@@ -44,7 +44,7 @@ from trellis.harness.adapters.openai_agents import (
 )
 from trellis.harness.gateways import Bifrost
 from trellis.harness.governance.catalog import Rule
-from trellis.harness.sandbox import DELIVERED
+from trellis.harness.sandbox import DELIVERED, LASTS, WORKS_IN
 from trellis.harness.tools import bridge
 
 GOLDEN = Path(__file__).parent / "golden"
@@ -652,13 +652,14 @@ async def test_a_file_a_sandbox_agent_writes_in_outputs_is_given_to_its_user(
         [(folder, name, _)] = await h.files.files("")
         assert name == "report.csv" and folder.endswith(f"/{result.run_id}")
         assert await h.files.read(folder, name) == b"42\n"
-    assert str(model.system[0]).count(DELIVERED) == 1
+    assert str(model.system[0]).count(DELIVERED) == 1  # the SDK's session: gone with the run
 
 
 async def test_a_kept_sandbox_sessions_outputs_are_given_once(tmp_path: Path) -> None:
     """A sandbox session the app keeps for its conversation outlives the run (the SDK does not
     stop it, nor run its pre-stop hooks): its ``outputs/`` are read when the run ends and taken
-    from it, so the conversation's next run does not give them again."""
+    from it, so the conversation's next run does not give them again. Its model is told where
+    its files go, not that the folder goes with the turn: it outlives the run."""
     from agents.sandbox.sandboxes.unix_local import UnixLocalSandboxClient
 
     client = UnixLocalSandboxClient()
@@ -674,6 +675,8 @@ async def test_a_kept_sandbox_sessions_outputs_are_given_once(tmp_path: Path) ->
             second = await agent.run("again", user="u", framework_options=options)
             assert first.status is second.status is RunStatus.SUCCESS
             assert await kept_names(h) == ["report.csv"]  # once, by the first run
+        told = str(model.system[0])
+        assert told.count(WORKS_IN) == 1 and LASTS not in told
         assert [e.path for e in await session.ls("outputs")] == []
         assert [e.path.rsplit("/", 1)[-1] for e in await session.ls(".")].count("beside.txt") == 1
     finally:

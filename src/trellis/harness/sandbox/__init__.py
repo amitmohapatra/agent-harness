@@ -210,23 +210,39 @@ OUTPUTS_EMPTY: Final = (
 OUTPUTS_BESIDE: Final = "Not in {folder}/, so not given to the user: {files}."
 #: The most new files beside the folder named at once; the rest are counted.
 BESIDE_NAMED: Final = 20
-#: The largest output file kept; a larger one is left, said in a warning.
+#: The largest output file kept; a larger one is left, said in a warning (and to the model, as
+#: it is left: :data:`OUTPUTS_OVER`).
 OUTPUT_MAX_BYTES: Final = 50 * 1024 * 1024
-#: What the command tool's description says about outputs.
-DELIVERS: Final = (
-    f"Files you write in {OUTPUTS}/ (its working directory's) are given to the user when you "
-    "finish: only those directly in it. A file a command leaves elsewhere under the working "
-    "directory is named with its result; one written outside the working directory is not "
-    "seen, and is not given to the user."
+#: What a file directly in that folder past the size kept is told, once: not the user's, and why.
+OUTPUTS_OVER: Final = (
+    f"Past the {OUTPUT_MAX_BYTES // 2**20} MiB a file may be, so not given to the user: {{files}}."
 )
-#: What the command tool's description says of the run's data: where code finds it, and what
-#: is the query's — facts the model chooses by.
-STARTS: Final = (
-    "A result this run saved, and a query_result's result of more than one row, is a file "
-    "here at the path its note names: code starts from that file, for what a query cannot "
-    "make (a chart, a formatted workbook, a script, a model of its own). A count, a sum, a "
-    "filter, a ranking or a join over saved rows is query_result's: exact over every row."
+#: The one rule of which files the user is given (:func:`delivered`), naming no tool: every
+#: text that says where the user's files go — on every adapter, whichever tool writes them —
+#: is this, or starts from it.
+GIVEN: Final = (
+    f"Files you write directly in {OUTPUTS}/ of your working folder are given to the user."
 )
+#: How long a run's own working folder lasts: made at its first command, deleted as the run
+#: ends (:func:`ended`) — the conversation's next turn is another run, in another folder. (A
+#: CLI's folder is its conversation's: :func:`conversation_folder`.)
+LASTS: Final = "The folder is deleted when this turn ends."
+#: What a run is told of the folder its commands work in, with no tool named: where each
+#: command starts and :data:`GIVEN` — what is true of every folder a run works in, however long
+#: it lasts (an OpenAI Agents ``SandboxAgent``'s session its app keeps outlives the run).
+WORKS_IN: Final = f"Commands start in your working folder. {GIVEN}"
+#: What a run whose working folder is its own is told of it: :data:`WORKS_IN` and
+#: :data:`LASTS` — once, after its instructions (:func:`worked_in`), never in a tool's
+#: description (a fitted window cuts one to its first sentence), whichever shell runs its
+#: commands there. Every sandbox the harness makes for a run (``SandboxSource``: the run's
+#: folder, Docker, the shared container, a provider of yours) is deleted as the run ends
+#: (:func:`ended`).
+DELIVERED: Final = f"{WORKS_IN} {LASTS}"
+#: What the command tool's description says it names with a command's result.
+DELIVERS: Final = f"A file a command leaves outside {OUTPUTS}/ is named with its result."
+#: What the command tool's description says of the run's data, naming no tool the run may not
+#: be offered yet (``query_result`` is, once a result is kept: its note says how to use it).
+STARTS: Final = "A result this run saved is a file here, at the path its note names."
 #: What an agent working in a folder of its own on this machine (Claude Code's, Kimi Code's:
 #: ``Adapter.workdir``) is told with its context: the same ``outputs/``, kept the same way —
 #: for a file meant for the user that they named no place for; one they placed goes where
@@ -234,24 +250,20 @@ STARTS: Final = (
 #: tools write by a bare name in that folder is kept for the user too, as a copy
 #: (``Runtime.wrote_file``): nothing it need be told to do, so its words are as they were.
 DELIVERS_HERE: Final = (
-    f"Files you write in {OUTPUTS}/ of your working directory are given to the user when you "
-    "finish. Write a file the user names, or gives a path or folder for, exactly there (a bare "
-    f"name is in your working directory); use {OUTPUTS}/ for a file you make to give the user "
+    f"{GIVEN} Write a file the user names, or gives a path or folder for, exactly there (a bare "
+    f"name is in your working folder); use {OUTPUTS}/ for a file you make to give the user "
     "that they named no place for."
 )
 
 
-#: Which of the files a command writes the user is given: the one thing a shell the harness
-#: turns on must say that its own description cannot (a library's ``execute``, its words kept:
-#: ``Adapter.give_shell``).
-DELIVERED: Final = f"Only files you write directly in {OUTPUTS}/ are given to the user."
 #: What the shell the harness gives an agent by itself says (:func:`code_for`:
 #: ``sandbox_exec``, ``ReAct``'s ``execute``): what the model needs, in as few words as the
 #: other tools take — a kept result's note names its file there (``tools.results.CODE``), and a
-#: failed command's result says what went wrong (``base.hint``).
+#: failed command's result says what went wrong (``base.hint``) — with the sandbox's own
+#: ``call_timeout`` (``SandboxSource.code_said``).
 CODE: Final = (
-    "Run a shell command in your working folder (sh -c; python3 too): its exit code and output. "
-    f"{DELIVERED}"
+    "Run a shell command (sh -c; python3 too; stopped after {timeout:g} s): its exit code and "
+    "output."
 )
 #: What the harness's own ``sandbox_exec`` answers in a run whose agent it did not give it
 #: (:func:`gives_exec`): one bound by hand (``h.harness_tools()``) to an agent whose framework
@@ -277,6 +289,9 @@ class SandboxSource:
         self.spec = spec
         #: the most one call (a command) may take, in seconds
         self.call_timeout = timeout
+        #: what the shell the harness gives an agent by itself says (:data:`CODE`): its
+        #: ``sandbox_exec``, and Deep Agents' ``execute`` on it (``backend.CodeCard``)
+        self.code_said = CODE.format(timeout=timeout)
         path = {"path": "the file's path"}
         self._tools = [
             Tool(
@@ -292,7 +307,12 @@ class SandboxSource:
                 confined=True,
             ),
             Tool(
-                _spec(READ, "Read a text file of your sandbox.", path, side_effects="read"),
+                _spec(
+                    READ,
+                    f"Read a text file of your sandbox, at most {READ_BYTES // 1024} KiB.",
+                    path,
+                    side_effects="read",
+                ),
                 self._read,
                 timeout=timeout,
             ),
@@ -313,7 +333,7 @@ class SandboxSource:
         #: the shell the harness gives an agent by itself (:func:`code_for`): the command
         #: alone, in a few words, off in a run ``without=["code"]``
         self._code = Tool(
-            _spec(EXEC, CODE, {"command": "the command"}, side_effects="write"),
+            _spec(EXEC, self.code_said, {"command": "the command"}, side_effects="write"),
             self._given_exec,
             feature="code",
             timeout=timeout,
@@ -546,11 +566,6 @@ class SandboxSource:
         told = {"hint": why, OUTPUTS: kept}
         return result.model_dump() | {k: v for k, v in told.items() if v is not None}
 
-    #: which of the files a command writes the user is given (:data:`DELIVERED`): what a
-    #: framework's own shell the harness turns on is told, where it has no description of
-    #: its own to say it in
-    says = DELIVERED
-
     async def command(self, command: str) -> dict[str, Any]:
         """One command of the current run, as ``sandbox_exec`` answers it (its exit code,
         output, hint and what the user gets of what it wrote): what a framework's own shell
@@ -574,10 +589,12 @@ class SandboxSource:
         (another folder's, an image's own ``/outputs``) is not. One that left a new file under
         the working directory, at any depth, that is not directly in the kept folder: that
         file, by its path, named once. ``None`` for neither."""
-        folder, kept, new = await self._now(runtime, box)
+        folder, kept, new, over = await self._now(runtime, box)
         said = []
-        if OUTPUTS in named:
+        if OUTPUTS in named and (kept or not over):
             said.append((OUTPUTS_HOLD if kept else OUTPUTS_EMPTY).format(folder=folder, files=kept))
+        if over:
+            said.append(OUTPUTS_OVER.format(folder=folder, files=", ".join(over)))
         if new:
             more = f" and {len(new) - BESIDE_NAMED} more" if len(new) > BESIDE_NAMED else ""
             files = ", ".join(new[:BESIDE_NAMED]) + more
@@ -595,24 +612,32 @@ class SandboxSource:
         if posixpath.dirname(written) != folder:
             known.add(posixpath.relpath(written, where))
             return OUTPUTS_BESIDE.format(folder=folder, files=path)
-        _, kept, _ = await self._now(runtime, box)
-        return OUTPUTS_HOLD.format(folder=folder, files=kept)
+        _, kept, _, over = await self._now(runtime, box)
+        held = OUTPUTS_HOLD.format(folder=folder, files=kept) if kept else None
+        past = OUTPUTS_OVER.format(folder=folder, files=", ".join(over)) if over else None
+        return " ".join(p for p in (held, past) if p)
 
-    async def _now(self, runtime: Runtime, box: Sandbox) -> tuple[str, str, list[str]]:
-        """The kept folder's whole path, the files it holds (each with its size), and the files
-        under the working directory this attempt had not seen (none at its first look:
-        :meth:`seen`) — one command (:data:`OUTPUTS_NOW`)."""
+    async def _now(self, runtime: Runtime, box: Sandbox) -> tuple[str, str, list[str], list[str]]:
+        """The kept folder's whole path, the files it holds within the size kept (each with its
+        size), the files under the working directory this attempt had not seen (none at its
+        first look: :meth:`seen`), and the files in the kept folder past the size kept not
+        named before — one command (:data:`OUTPUTS_NOW`)."""
         listed = await box.exec(OUTPUTS_NOW, timeout=self.call_timeout)
         where, _, rest = listed.stdout.partition("\n")
         kept, _, beside = f"\n{rest}".partition("\n\n")
         found = [line.strip().partition(" ") for line in kept.splitlines()]
-        files = ", ".join(f"{name} ({size} bytes)" for size, _, name in found if name)
+        sized = [(int(size), name) for size, _, name in found if name]
+        most = OUTPUT_MAX_BYTES
+        files = ", ".join(f"{name} ({size} bytes)" for size, name in sized if size <= most)
         names = [name for name in beside.splitlines() if name]
         first = runtime not in self._beside
         known = self._beside.setdefault(runtime, (where, set()))[1]
         new = [] if first else [name for name in names if name not in known]
         known.update(names)
-        return f"{where.rstrip('/')}/{OUTPUTS}", files, new
+        over = [f"{OUTPUTS}/{name}" for size, name in sized if size > most]
+        past = [name.partition("/")[2] for name in over if name not in known]
+        known.update(over)
+        return f"{where.rstrip('/')}/{OUTPUTS}", files, new, past
 
     async def _read(self, args: dict[str, Any]) -> str:
         runtime = _running()
@@ -842,7 +867,7 @@ def code_for(agent: Agent) -> tuple[SandboxSource | None, list[SandboxTools]]:
     if source is None:
         return None, []
     if agent.codes == "none":
-        turned_on = agent.adapter.give_shell(agent.target, default_files, DELIVERED)
+        turned_on = agent.adapter.give_shell(agent.target, default_files)
         if turned_on is False:
             return None, []
         if turned_on:
@@ -862,6 +887,21 @@ def offered(runtime: Runtime, specs: list[ToolSpec]) -> list[ToolSpec]:
     if runtime.agent.codes != "default" or code_of(runtime) is not None:
         return specs
     return [s for s in specs if s.name != "execute"]
+
+
+def worked_in(runtime: Runtime) -> str | None:
+    """What a run whose commands run in a sandbox of the harness's is told after its
+    instructions (:data:`DELIVERED`: which files the user is given, and that the folder goes
+    with the run), whichever shell runs them there — the one the harness gives it by itself
+    (:func:`code_of`: ``sandbox_exec``, ``ReAct``'s ``execute``, a framework's own turned on),
+    a ``sandbox()`` among its tools, or the backend its framework's shell runs on
+    (``Adapter.boxed``: ``ReAct(backend=sandbox())``); ``None`` for any other run (Claude Code
+    and Kimi Code are told of their folder as they start: :data:`DELIVERS_HERE`; an OpenAI
+    ``SandboxAgent`` after its sandbox's own words)."""
+    agent = runtime.agent
+    if code_of(runtime) is None and _source(agent, runtime.added) is None:
+        return DELIVERED if agent.adapter.boxed(agent.target) else None
+    return DELIVERED
 
 
 def given_code(host_execution: str) -> list[Tool]:
@@ -1006,6 +1046,42 @@ class NoShell:
 @functools.lru_cache(maxsize=16)
 def _said_once(said: str) -> None:
     log.warning("%s", said)
+
+
+#: What each run was told of its framework's folder's ``outputs/`` (:func:`folder_said`).
+_FOLDER_SAID: weakref.WeakKeyDictionary[Runtime, set[str]] = weakref.WeakKeyDictionary()
+
+
+def folder_said(runtime: Runtime) -> str | None:
+    """What a run whose framework works in a folder of its own on this machine
+    (``Adapter.workdir``: Claude Code's) is told after a call of its own tools, as a sandbox's
+    command is (:meth:`SandboxSource.outputs_said`): each file in a folder inside its
+    :data:`OUTPUTS` (:data:`OUTPUTS_BESIDE`) and each directly there past the size kept
+    (:data:`OUTPUTS_OVER`) — neither is given to the user (:func:`delivered`) — once each;
+    ``None`` for none."""
+    agent = runtime.agent
+    folder = agent.adapter.workdir(agent.target, runtime.framework_options)
+    if folder is None or not (here := folder / OUTPUTS).is_dir():
+        return None
+    told = _FOLDER_SAID.setdefault(runtime, set())
+    nested, over = [], []
+    for path in sorted(p for p in here.rglob("*") if p.is_file() and not p.is_symlink()):
+        name = path.relative_to(here).as_posix()
+        if name in told:
+            continue
+        if "/" in name:
+            nested.append(f"{OUTPUTS}/{name}")
+        elif path.lstat().st_size > OUTPUT_MAX_BYTES:
+            over.append(name)
+        else:
+            continue
+        told.add(name)
+    whole = f"{folder.as_posix()}/{OUTPUTS}"
+    said = [
+        OUTPUTS_BESIDE.format(folder=whole, files=", ".join(nested)) if nested else "",
+        OUTPUTS_OVER.format(folder=whole, files=", ".join(over)) if over else "",
+    ]
+    return " ".join(p for p in said if p) or None
 
 
 async def delivered(runtime: Runtime) -> None:

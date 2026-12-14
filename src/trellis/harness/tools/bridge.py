@@ -195,6 +195,14 @@ MAX_REPEATS: Final = 3
 #: (``Agent.tools_for`` offers it none; a graph built with them bound, ``h.harness_tools()``,
 #: is refused at the call: :func:`_off`).
 FIRED: Final = "{tool} is not for a run a schedule started: do its task, no more"
+#: What the harness's own ``ask_user`` answers in a run that may not ask (``Runtime.may_ask``),
+#: where a graph built with it bound (``h.harness_tools()``) calls it: such a run never pauses
+#: on a question nobody is there to answer (:func:`_off`).
+UNASKED: Final = (
+    "{tool} was not run: nobody is here to answer a question in this run. Act on the likeliest "
+    "reading and say the assumption in your reply; what only the user can decide, leave undone "
+    "and say so."
+)
 #: The ``error_class`` of that call, and the warning on the run's stream (once).
 REPEATED: Final = "Repeated"
 #: The error class of a call not run because its start could not be saved (:func:`_unsaved`).
@@ -949,14 +957,18 @@ def _refused(
 
 def _off(runtime: Runtime, tool: Tool) -> str | None:
     """Why a tool the framework was built with is not this run's (``h.harness_tools()``, bound
-    when a graph is built): a part the run is without, or a schedule tool in a run a schedule
-    fired (:data:`FIRED`: every other target is offered none there)."""
+    when a graph is built): a part the run is without, a schedule tool in a run a schedule
+    fired, or in a child run working for one (:data:`FIRED`: every other target is offered
+    none there), or ``ask_user`` in a run that may not ask (:data:`UNASKED`: every other target
+    is offered none there)."""
     if tool.feature is None:
         return None
     if not runtime.uses(tool.feature):
         return f"{tool.name} is off in this run (without {tool.feature})"
-    if tool.feature == "runs" and runtime.scheduled is not None:
+    if tool.feature == "runs" and runtime.fired is not None:
         return FIRED.format(tool=tool.name)
+    if tool.feature == "ask" and not runtime.asks_with_ask_user:
+        return UNASKED.format(tool=tool.name)
     return None
 
 
@@ -1218,10 +1230,7 @@ UNATTENDED: Final = (
 def _unattended(runtime: Runtime, tool: str) -> str | None:
     """What a call that would ask a person says instead, in a run its schedule fired that
     skips what nobody approved (its ``unapproved``); ``None``: it asks."""
-    root = runtime
-    while root.parent is not None:  # a child run works for its parent's schedule
-        root = root.parent
-    fired = root.scheduled
+    fired = runtime.fired  # a child run works for its parent's schedule
     if fired is None or getattr(fired, "unapproved", None) != "skip":
         return None
     return UNATTENDED.format(tool=tool)
@@ -1299,10 +1308,7 @@ async def _allowed_beyond(
 ) -> str | None:
     """Why a call the harness runs is allowed beyond this run: by its schedule, for its
     conversation, or always (the memory service keeps no shape: :func:`_fits` of none)."""
-    root = runtime
-    while root.parent is not None:  # a child run works for its parent's schedule
-        root = root.parent
-    fired = root.scheduled
+    fired = runtime.fired  # a child run works for its parent's schedule
     if fired is not None and covered in fired.allowed and _fits(fired.shapes.get(covered), spec):
         return f"{decision.tool} was allowed for this schedule."
     conversation = await allowed(runtime)

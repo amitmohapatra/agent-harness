@@ -12,7 +12,7 @@ sandbox behind every way:
 | `ReAct` | `ReAct(backend=sandbox())`: Deep Agents' `execute` runs a command there, and its file tools (`ls`, `read_file`, `write_file`, `edit_file`, `delete`, `glob`, `grep`) work on its files |
 | Deep Agents (your own graph) | `create_deep_agent(model, **sandbox().deep_agent())`: the same, as its `backend=` |
 | plain function, LangGraph | `sandbox().tools()`: three tools — run a shell command, read a file, write a file — `await agent.tools.use(sandbox().tools())` |
-| OpenAI Agents SDK, Claude Agent SDK | their own sandbox ([below](#native-sandboxes-theirs-or-ours)); `sandbox().tools()` only where every command must be the harness's (governed by the catalog, journaled) |
+| OpenAI Agents SDK, Claude Agent SDK | their own sandbox, used as it is ([below](#native-sandboxes-theirs-or-ours)): the harness adds no shell or file tool beside a framework's own (`sandbox.code_for`) |
 | Kimi Code | `kimi(sandbox=sandbox())`: Kimi's `Bash` and file writes go to the run's sandbox through ACP's terminal and file capabilities. Its reads are **not** isolated: Kimi's `Read` finds a file on the host first (and reads text that is not UTF-8 there), its `Glob`, `Grep` and `ReadMediaFile` read the host ([frameworks/kimi.md](frameworks/kimi.md#native-or-ours-sandbox-skills-hooks)) |
 
 Every call is a harness tool call, so it is governed, journaled, recorded, redacted and bounded
@@ -42,7 +42,7 @@ have their own:
 | Agent | Its shell by default |
 |---|---|
 | Claude Code, Kimi Code | their own, as they are |
-| `ReAct` (with no backend given; lean, or on Deep Agents through another capability) | Deep Agents' own `execute`, its command run by Deep Agents' own `LocalShellBackend` in the run's working folder (`CodeBackend`: its files stay the graph's state). On Windows, by that folder's `sh` instead: Deep Agents' shell there is `cmd.exe`, while the model is told `sh -c` and the folder is read with `sh` (`backend.LIBRARY_SHELL`) |
+| `ReAct` (with no backend given; lean, or on Deep Agents through another capability) | Deep Agents' own `execute`, its command run by Deep Agents' own `LocalShellBackend` in the run's working folder (`CodeBackend`: its files stay the graph's state, but for the working folder's paths — `/outputs/`, a relative `outputs/`, and the folder's whole path — which its file tools read and write in that folder, as its commands do: `CodeBackend.routed`; a path in another run's folder is refused, saying where to write). On Windows, by that folder's `sh` instead: Deep Agents' shell there is `cmd.exe`, while the model is told `sh -c` and the folder is read with `sh` (`backend.LIBRARY_SHELL`) |
 | a Deep Agents graph of your own (`create_deep_agent(...)`, with `middleware()` or without), `ReAct(backend=...)` with a backend that runs no command | Deep Agents' own `execute` too: at `h.wrap` its files backend becomes Deep Agents' own `CompositeBackend` — its files where they were, `execute` in the run's working folder. Not with permissions over its files: Deep Agents allows no shell beside them, and none is given |
 | LangGraph `create_agent(..., middleware=middleware())` | `sandbox_exec`, offered per model call (LangChain's own `ShellToolMiddleware` is used when you add it; the harness cannot add it for you: LangChain refuses two) |
 | a graph built by hand | `sandbox_exec` among `h.harness_tools()`, bound when it is built |
@@ -291,8 +291,8 @@ Kept results are bound at `/large_tool_results` (an empty mount point the layer 
 | `ReAct(backend=sandbox())`, `create_deep_agent(**sandbox().deep_agent())` | yes (`execute` and the file tools) |
 | a function or LangGraph agent with `sandbox().tools()`, any framework given those tools | yes |
 | Kimi Code, `kimi(sandbox=sandbox())` | its `Bash` and file writes: yes (its working folder is the sandbox's working directory); its own reads are not isolated (they look on the host) |
-| Claude Agent SDK's own `Bash` (its `SandboxSettings`) | no: the CLI's own sandbox on the machine it runs on; give it `sandbox().tools()` for commands the layer runs |
-| OpenAI Agents SDK's `SandboxAgent` and its clients | no: the SDK's own sandbox (Docker, Unix-local, hosted); give it a hosted or Docker client, or `sandbox().tools()` |
+| Claude Agent SDK's own `Bash` (its `SandboxSettings`) | no: the CLI's own sandbox on the machine it runs on |
+| OpenAI Agents SDK's `SandboxAgent` and its clients | no: the SDK's own sandbox (Docker, Unix-local, hosted); give it a hosted or Docker client |
 | Deep Agents with a backend of its own (`LocalShellBackend`) | no: the library's own shell on the host, run as it is (announced and recorded); `TRELLIS_HOST_EXECUTION=deny` switches it off; `sandbox()` isolates it |
 | LangChain's host `ShellToolMiddleware` | no: the library's own shell on the host, run as it is; `TRELLIS_HOST_EXECUTION=deny` switches it off; `DockerExecutionPolicy` isolates it |
 | Claude Code's and an unsandboxed Kimi's own shell on the host | no: they run as the service's user, as today (announced and recorded); `TRELLIS_HOST_EXECUTION=deny` switches them off; a sandbox (Claude's own, `kimi(sandbox=sandbox())`) isolates them |
@@ -339,8 +339,10 @@ explained by its hint (see [On failure](#on-failure)).
 
 ## Files for the user: `outputs/`
 
-The command tool tells the model that the files it writes in `outputs/` (in the working
-directory) are given to the user. When the run succeeds, each file directly in `outputs/` is kept
+A run whose commands run in a sandbox of the harness's is told, once, after its instructions
+(whichever shell it has; never in a tool's description, which a fitted window cuts to its first
+sentence: `sandbox.worked_in`), that the files it writes directly in `outputs/` (in the working
+directory) are given to the user, and that the folder is deleted when the turn ends. When the run succeeds, each file directly in `outputs/` is kept
 in the file store (`TRELLIS_FILES_URL`, [configuration.md](configuration.md)) before the sandbox
 is deleted. The file is named in the run's journal and announced with the `file` event, whose
 `url` is where `serve_chat` serves it to the run's user — a picture shown where it is, any other
@@ -403,7 +405,8 @@ run's hidden `.files/`, made by the first one written; a local folder with no is
 Claude Code and Kimi Code working in a folder of this machine find them in that folder, at
 `<cwd>/.files/<run>/<name>`, where they are told: written as the turn starts (a read of their
 own asks nobody), each once, and removed as the run ends however it ends, as their kept results'
-`.results/` copies are (a developer's own files there stay; an empty `.files/` stays). A CLI in
+`.results/` copies are (a developer's own files there stay; an empty `.files/` stays); the note
+names no `read_file` for a file placed there, only for one that is not. A CLI in
 a sandbox finds them at `/files/<run>/<name>` there. The OpenAI Agents SDK's `SandboxAgent`
 working in a sandbox of the SDK's own (its `Shell` capability) is not given them: its run reads
 them with `read_file`, or works with the harness's `sandbox_exec`.
@@ -420,6 +423,8 @@ says it was saved:
   /workspace/outputs/, so not given to the user: /mnt/outputs/chart.svg.").
 - A command that left a new file directly in the working directory, beside the kept folder, is
   told so, once per file ("Not in /workspace/outputs/, so not given to the user: chart.png.").
+- A file directly in the kept folder past 50 MiB is told so, once ("Past the 50 MiB a file may
+  be, so not given to the user: big.bin."), and is not among the files listed as the user's.
   A file the sandbox started with is not named, nor one already told of when it was written
   by its path.
 
@@ -449,10 +454,13 @@ cleared (the CLI's own commands are not measured as they run). Never this proces
 own shells, unsandboxed, as the service's user, unless the deployment says
 `TRELLIS_HOST_EXECUTION=deny` ([governance.md](governance.md#commands-on-the-host)). Its
 `outputs/` is the user's the same way (`sandbox.delivered`, one implementation): Claude is told
-so after its system prompt, Kimi in a block before its prompt — "Files you write in outputs/ of
-your working directory are given to the user when you finish. Write a file the user names, or
-gives a path or folder for, exactly there (a bare name is in your working directory); use
-outputs/ for a file you make to give the user that they named no place for." — so a file the
+so after its system prompt, Kimi in a block before its prompt — "Files you write directly in
+outputs/ of your working folder are given to the user. Write a file the user names, or gives a
+path or folder for, exactly there (a bare name is in your working folder); use outputs/ for a
+file you make to give the user that they named no place for." — the rule every shell is told
+(`sandbox.GIVEN`); after a call of its own that left a file in a folder inside `outputs/`, or
+one there past 50 MiB, Claude is told which and why, once each (`sandbox.folder_said`; Kimi
+Code's calls pass no seam the harness can answer after, so it is not told) — so a file the
 user names (`hello.txt`: the working folder) is written where they said, as the SDK's own
 `Write` does without the harness; when the run succeeds each file
 directly in that `outputs/` is kept, announced and served as above, then removed from the folder
@@ -618,9 +626,9 @@ ref travel in checkpoints and snapshots).
 ## Native sandboxes: theirs or ours
 
 Prefer the framework's own sandbox on the OpenAI Agents SDK, Deep Agents and the Claude Agent
-SDK: its tools are the ones the framework's model is built to use. `sandbox()` is for `ReAct`,
-plain-function and LangGraph agents, which have none, and wherever every command must be
-governed by the catalog and journaled (a replay does not run it again). A framework's own tools
+SDK: its tools are the ones the framework's model is built to use, and the harness adds no
+shell or file tool of its own beside them. `sandbox()` is for `ReAct`, plain-function and
+LangGraph agents, which have none, as their backend or tools. A framework's own tools
 do not pass the harness's bridge: no catalog, journal, timeout, record or lifecycle of the
 harness's, except where the framework asks permission or gives a seam for its tools (below:
 an OpenAI `SandboxAgent`'s capability tools are governed there).
@@ -649,8 +657,8 @@ children their capabilities. The harness's CI, until a user namespace can be mad
 bwrap's, loads that profile, then sets the sysctl, then unloads `bwrap-userns-restrict`, and
 fails before the tests run when none was enough (`.github/actions/setup/action.yml`).
 
-The two can coexist (a framework's sandbox for its own tools, `sandbox()` for the harness's),
-but they are two sandboxes that do not share files; prefer one.
+Use one: a framework's own sandbox for its own tools. Tools of `sandbox()` bound beside them
+by hand would work in a second sandbox that shares no file with the first.
 
 The frameworks' own shells on this machine — Claude Code's and Kimi Code's, Deep Agents'
 `LocalShellBackend`, the `UnixLocalSandboxClient`, LangChain's `ShellToolMiddleware` on the

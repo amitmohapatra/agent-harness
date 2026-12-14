@@ -25,6 +25,7 @@ from tests.support.sandbox import FakeSandboxes
 from trellis import Harness, ReAct, sandbox, tool
 from trellis.harness.automatic import JournalBackend
 from trellis.harness.react import CLEARED
+from trellis.harness.sandbox import STARTS
 from trellis.harness.tools import query, results
 
 #: How a result is held, and the rows of the tool's result that make it so: few enough to show
@@ -192,7 +193,9 @@ async def test_with_a_sandbox_a_querys_rows_are_a_file_there_where_code_starts(
     assert results.CODE.format(path=path.group(), tool="execute") in answered
     assert read.startswith(found), read  # the file the note names, read in the sandbox
     said = model.described[-1]
-    assert "sandbox" in said[query.QUERY_RESULT] and query.QUERY_RESULT in said["execute"]
+    # the shell names no tool the run may not be offered yet: the kept result's note does
+    assert "sandbox" in said[query.QUERY_RESULT] and STARTS in said["execute"]
+    assert query.QUERY_RESULT not in said["execute"]
 
     plain = KeyedChatModel(turns=[], script=[(QUESTION, [*turns[:2], "done"])])
     alone = arm(harness.wrap(ReAct("s", plain, context_window=128_000), id="alone"), [sales])

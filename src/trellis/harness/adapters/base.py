@@ -233,7 +233,7 @@ class Keeps:
     def boxed(self, target: Any) -> bool:
         return False  # a shell of the framework's own runs where the framework runs it
 
-    def give_shell(self, target: Any, shell: Callable[[], Any], says: str) -> bool | None:
+    def give_shell(self, target: Any, shell: Callable[[], Any]) -> bool | None:
         return None  # no shell of the framework's own for the harness to turn on
 
     def give_skills(self, target: Any, given: Any) -> Any | None:
@@ -405,12 +405,12 @@ class Adapter(Protocol):
         an agent with none its own code tool (``sandbox.code_for``)."""
         ...
 
-    def give_shell(self, target: Any, shell: Callable[[], Any], says: str) -> bool | None:
+    def give_shell(self, target: Any, shell: Callable[[], Any]) -> bool | None:
         """Turn on, for ``target``, the framework's own shell that it has and that runs
         nothing as it was built — on the working folder the harness gives the run
         (``sandbox.code_for``, which then adds no tool of its own; ``shell`` makes what runs
-        a command there, as the framework takes it; ``says`` is what its model must be told
-        of that folder, after the shell's own description): ``True`` when it is on;
+        a command there, as the framework takes it; what its model must be told of that
+        folder is said after the run's instructions: ``sandbox.worked_in``): ``True`` when it is on;
         ``None`` when the framework has none to turn on; ``False`` when ``target`` must have
         no shell at all (the framework's own rule: a Deep Agent with permissions over its
         files)."""

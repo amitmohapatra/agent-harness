@@ -22,10 +22,16 @@ from trellis.contracts import RunStatus
 from trellis.harness import sandbox as sandbox_module
 from trellis.harness.adapters.acp import kimi
 from trellis.harness.adapters.base import TOOLS_ATTRIBUTE
+from trellis.harness.adapters.langgraph import graph_tools
+from trellis.harness.middleware import confined, scratch
 from trellis.harness.sandbox import CODE, EXEC, NOT_GIVEN, SandboxSource
 from trellis.harness.sandbox import backend as backend_module
 from trellis.harness.sandbox.backend import NO_CODE, CodeBackend
 from trellis.harness.sandbox.local import LocalFolders
+from trellis.harness.tools.base import REMOTE_TIMEOUT_SECONDS
+
+#: What the shell the harness gives by itself says, at the default timeout.
+SAID = CODE.format(timeout=REMOTE_TIMEOUT_SECONDS)
 
 
 @pytest.fixture
@@ -162,7 +168,7 @@ async def test_on_windows_reacts_command_runs_in_the_folders_sh(
         "multiply", user="ada"
     )
     assert done.status is RunStatus.SUCCESS, done.error
-    assert offered(model)["execute"] == CODE
+    assert offered(model)["execute"] == SAID
     [result] = results(model)
     assert "42" in result and "for the user: pair.csv" in result
     assert "No such file" not in result and "Exit code" not in result
@@ -175,7 +181,7 @@ async def test_a_middleware_graph_runs_a_real_command_in_the_runs_own_folder(
     model = ScriptedChatModel(turns=[(EXEC, {"command": "echo $((6 * 7))"}), "42"])
     done = await harness.wrap(graph(model), id="graph").run("multiply", user="ada")
     assert done.status is RunStatus.SUCCESS, done.error
-    assert offered(model)[EXEC] == CODE and any("42" in r for r in results(model))
+    assert offered(model)[EXEC] == SAID and any("42" in r for r in results(model))
 
 
 # --------------------------------------------------------------------------- each family
@@ -188,7 +194,7 @@ async def test_react_runs_code_in_its_backend_made_at_the_first_command(
     assert boxes.calls == [] and boxes.probes == []  # nothing made at wrap
     done = await agent.run("say hi in the shell", user="ada")
     assert done.status is RunStatus.SUCCESS, done.error
-    assert offered(model)["execute"] == CODE
+    assert offered(model)["execute"] == SAID
     assert EXEC not in offered(model)  # one code tool: Deep Agents' own
     assert any("hi" in r for r in results(model))
     [made] = boxes.made()
@@ -214,7 +220,7 @@ async def test_react_on_deep_agents_runs_code_in_its_backend_too(
         "go", user="ada"
     )
     assert done.status is RunStatus.SUCCESS, done.error
-    assert offered(model)["execute"] == CODE
+    assert offered(model)["execute"] == SAID
     assert any("deep" in r for r in results(model)) and boxes.made()
 
 
@@ -226,7 +232,7 @@ async def test_a_middleware_graph_is_offered_sandbox_exec(
     assert agent.codes == "none" and agent.code is not None
     done = await agent.run("go", user="ada")
     assert done.status is RunStatus.SUCCESS, done.error
-    assert offered(model)[EXEC] == CODE
+    assert offered(model)[EXEC] == SAID
     assert any("graph" in r for r in results(model)) and boxes.made()
 
 
@@ -261,14 +267,189 @@ async def test_a_deep_agent_of_your_own_runs_its_own_execute(
         assert not list(folders.root.glob("*/notes.txt"))  # never on this machine's disk
 
 
+def one_path_one_file(root: Path) -> list[Any]:
+    """A script whose file tools write where the harness says the working folder is — by its
+    whole path, by ``/outputs`` and by a relative ``outputs/`` — and whose commands then run
+    what was written; and a write in another run's folder."""
+    home = f"{root}/trellis-fixed"
+    return [
+        ("write_file", {"file_path": f"{home}/outputs/a.py", "content": "print(6 * 7)"}),
+        ("execute", {"command": f"python3 {home}/outputs/a.py"}),
+        ("write_file", {"file_path": "/outputs/b.py", "content": "print(6 * 8)"}),
+        ("execute", {"command": "python3 outputs/b.py"}),
+        ("write_file", {"file_path": "outputs/c.py", "content": "print(6 * 9)"}),
+        ("execute", {"command": "python3 outputs/c.py"}),
+        ("read_file", {"file_path": f"{home}/outputs/a.py"}),
+        ("write_file", {"file_path": f"{root}/trellis-other/x.txt", "content": "no"}),
+        "done",
+    ]
+
+
+@pytest.mark.parametrize("built", ["deep", "react"])
+async def test_one_path_names_one_file_for_every_tool_of_a_run(
+    harness: Harness, folders: LocalFolders, monkeypatch: pytest.MonkeyPatch, built: str
+) -> None:
+    """Deep Agents' file tools and its ``execute`` on the harness's working folder: a path in
+    that folder names the same file for both — the file a ``write_file`` wrote there is the one
+    the next command runs (it went to the graph's state, and the command found nothing). A path
+    in another run's folder is refused, saying where to write; nothing is stored elsewhere."""
+    from deepagents import create_deep_agent
+
+    monkeypatch.setattr(sandbox_module, "name_of", lambda run: "trellis-fixed")
+    model = ScriptedChatModel(turns=one_path_one_file(folders.root))
+    graph = (
+        create_deep_agent(model=model, tools=[])
+        if built == "deep"
+        else ReAct("s", model, backend=sandbox_module.default_files())
+    )
+    agent = harness.wrap(graph, id=f"one-path-{built}")
+    # a write in the folder is a governed call of the run, announced (its sandbox's), never
+    # asked; one in the state stays the graph's scratch
+    writes = [t for t in graph_tools(graph) if t.name == "write_file"]
+    assert writes and all(confined(t) for t in writes)
+    assert all(scratch(t, {"args": {"file_path": "/notes.txt"}}) for t in writes)
+    assert not any(scratch(t, {"args": {"file_path": "/outputs/a.py"}}) for t in writes)
+    done = await agent.run("go", user="ada")
+    assert done.status is RunStatus.SUCCESS, done.error
+    said = [str(m.content) for m in model.seen[-1] if isinstance(m, ToolMessage)]
+    assert any("42" in r for r in said) and any("48" in r for r in said)
+    assert any("54" in r for r in said) and any("print(6 * 7)" in r for r in said)
+    assert any(f"{folders.root}/trellis-fixed/" in r and "working folder" in r for r in said)
+    assert not (folders.root / "trellis-other").exists()
+
+
+async def test_every_file_tool_works_in_the_working_folder_by_its_paths(
+    harness: Harness, folders: LocalFolders, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Each of Deep Agents' file tools on a path of the working folder works there: nothing is
+    listed before the folder is made, nor from the root of every run's folder; a listing of
+    another run's folder is refused, saying where to work."""
+    from deepagents import create_deep_agent
+
+    monkeypatch.setattr(sandbox_module, "name_of", lambda run: "trellis-fixed")
+    root = folders.root
+    turns: list[Any] = [
+        ("ls", {"path": str(root)}),
+        ("glob", {"pattern": "*.py", "path": "/outputs"}),
+        ("grep", {"pattern": "x", "path": "/outputs"}),
+        ("write_file", {"file_path": "/outputs/a.py", "content": "x = 1"}),
+        ("edit_file", {"file_path": "/outputs/a.py", "old_string": "1", "new_string": "2"}),
+        ("ls", {"path": "/outputs"}),
+        ("glob", {"pattern": "*.py", "path": "/outputs"}),
+        ("grep", {"pattern": "x = 2", "path": "/outputs"}),
+        ("ls", {"path": str(root)}),
+        ("ls", {"path": f"{root}/trellis-other"}),
+        ("delete", {"file_path": "/outputs/a.py"}),
+        ("read_file", {"file_path": "/outputs/a.py"}),
+        "done",
+    ]
+    model = ScriptedChatModel(turns=turns)
+    agent = harness.wrap(create_deep_agent(model=model, tools=[]), id="every-tool")
+    done = await agent.run("go", user="ada")
+    assert done.status is RunStatus.SUCCESS, done.error
+    said = [str(m.content) for m in model.seen[-1] if isinstance(m, ToolMessage)]
+    assert said[0] in ("[]", "No files found") or "a.py" not in said[0]
+    assert "a.py" not in said[1] and "x" not in said[2]
+    assert "/outputs/a.py" in said[5] and "/outputs/a.py" in said[6]
+    assert "/outputs/a.py" in said[7] and "trellis-fixed" not in said[8]  # edited, found
+    assert "write in" in said[9] and "trellis-other" in said[9]
+    assert not (root / "trellis-fixed" / "outputs" / "a.py").exists()
+    assert "'/outputs/a.py'" in said[11] and "not_found" in said[11]  # named as asked
+
+
+async def test_the_working_folders_paths_need_the_runs_code(
+    harness: Harness, boxes: FakeSandboxes
+) -> None:
+    """In a run without code, a file tool on the working folder's path answers why; on a
+    sandbox other than a folder of this machine, the path is the sandbox's own."""
+    model = ScriptedChatModel(
+        turns=[("write_file", {"file_path": "/outputs/a.txt", "content": "x"}), "done"]
+    )
+    agent = harness.wrap(ReAct("s", model, backend=sandbox_module.default_files()), id="none")
+    done = await agent.run("go", user="ada", without=["code"])
+    assert done.status is RunStatus.SUCCESS, done.error
+    assert any(NO_CODE in r for r in results(model))
+    model = ScriptedChatModel(
+        turns=[("write_file", {"file_path": "/outputs/a.txt", "content": "x"}), "done"]
+    )
+    agent = harness.wrap(ReAct("s", model, backend=sandbox_module.default_files()), id="boxed")
+    done = await agent.run("go", user="ada")
+    assert done.status is RunStatus.SUCCESS, done.error
+    assert boxes.made() and not any("Error" in r for r in results(model))
+
+
+@pytest.mark.parametrize(
+    "kind", ["graph", "react", "deep agent", "graph with sandbox()", "react on sandbox()"]
+)
+async def test_a_harness_tool_is_named_only_where_offered_and_the_rule_said_once(
+    harness: Harness, boxes: FakeSandboxes, kind: str
+) -> None:
+    """What a run is told names a harness sandbox tool only where it is offered (a framework's
+    own shell or file tools are described in their own words), names ``query_result`` only
+    once it is offered, and says the one rule of the user's files (``sandbox.GIVEN``) once:
+    after the run's instructions, in no tool's description."""
+    from deepagents import create_deep_agent
+
+    model = ScriptedChatModel(turns=["hi"])
+    if kind == "graph":
+        target: Any = graph(model)
+    elif kind == "react":
+        target = ReAct("s", model)
+    elif kind == "deep agent":
+        target = create_deep_agent(model=model, tools=[])
+    elif kind == "graph with sandbox()":
+        target = graph(model)
+        setattr(target, TOOLS_ATTRIBUTE, [sandbox(FakeSandboxes()).tools()])
+    else:
+        target = ReAct("s", model, backend=sandbox(FakeSandboxes()))
+    done = await harness.wrap(target, id=f"told-{kind}".replace(" ", "-")).run("go", user="ada")
+    assert done.status is RunStatus.SUCCESS, done.error
+    told = offered(model)
+    for name in (EXEC, "sandbox_read", "sandbox_write", "query_result"):
+        assert name in told or not any(name in d for d in told.values()), (name, kind)
+    assert not any(sandbox_module.GIVEN in d for d in told.values()), told
+    system = str(model.seen[0][0].content)
+    assert system.count(sandbox_module.GIVEN) == 1, system
+
+
+async def test_the_working_folder_lasts_one_turn_and_says_so(
+    harness: Harness, folders: LocalFolders
+) -> None:
+    """A framework agent's working folder is its run's: deleted as the run ends, and the
+    conversation's next turn works in another. A run whose shell the harness gives or turns on
+    is told so in the one rule (``sandbox.DELIVERED``), once, after its instructions — never in
+    the shell's description, which a fitted window cuts to its first sentence — so nothing
+    outside ``outputs/`` is counted on."""
+    pwd = ("execute", {"command": "pwd"})
+    model = ScriptedChatModel(turns=[pwd, "one", pwd, "two"])
+    agent = harness.wrap(ReAct("s", model), id="one-turn")
+    for asked in ("first", "second"):
+        done = await agent.run(asked, user="ada", thread="t1")
+        assert done.status is RunStatus.SUCCESS, done.error
+    folders_seen = [
+        line
+        for seen in model.seen
+        for m in seen
+        if isinstance(m, ToolMessage)
+        for line in str(m.content).splitlines()
+        if line.startswith(str(folders.root))
+    ]
+    assert len(set(folders_seen)) == 2  # one folder a turn
+    assert not list(folders.root.glob("trellis-*"))  # each gone with its turn
+    assert sandbox_module.LASTS in sandbox_module.DELIVERED
+    system = str(model.seen[0][0].content)
+    assert system.count(sandbox_module.DELIVERED) == 1, system
+    assert sandbox_module.LASTS not in offered(model)["execute"]
+
+
 async def test_a_deep_agent_of_your_own_is_told_where_the_users_files_go(
     harness: Harness, folders: LocalFolders
 ) -> None:
-    """The library's ``execute`` keeps its own description, and says after it the one thing
-    only the harness knows: which files the user is given (``sandbox.DELIVERED``) — said
-    once, in the graph and in its helpers. Told nothing, a model wrote the chart it was asked
-    for in ``/tmp`` and answered that it could not hand it over (``bf1-mixed-05`` on Deep
-    Agents)."""
+    """The library's ``execute`` keeps its own description, and the run is told the one thing
+    only the harness knows — which files the user is given (``sandbox.DELIVERED``) — once,
+    after its instructions, never in a description of the graph's or its helpers'. Told
+    nothing, a model wrote the chart it was asked for in ``/tmp`` and answered that it could
+    not hand it over (``bf1-mixed-05`` on Deep Agents)."""
     from deepagents import create_deep_agent
     from deepagents.middleware.filesystem import EXECUTE_TOOL_DESCRIPTION
 
@@ -282,11 +463,12 @@ async def test_a_deep_agent_of_your_own_is_told_where_the_users_files_go(
     await agent.run("go", user="ada")
     said = offered(model)["execute"]
     assert said.startswith(EXECUTE_TOOL_DESCRIPTION[:60])  # the library's own words, kept
-    assert said.count(sandbox_module.DELIVERED) == 1 and said.endswith(sandbox_module.DELIVERED)
-    assert sandbox_module.DELIVERED in sandbox_module.CODE  # the words ReAct's shell says
+    system = str(model.seen[0][0].content)
+    assert system.count(sandbox_module.DELIVERED) == 1, system
     shells = [t for t in graph_tools(built) if getattr(t, "name", None) == "execute"]
     assert len(shells) > 1  # the helpers' too
-    assert all(t.description.count(sandbox_module.DELIVERED) == 1 for t in shells)
+    assert not any(sandbox_module.GIVEN in t.description for t in shells)
+    assert sandbox_module.GIVEN not in sandbox_module.CODE  # nor ReAct's shell's
 
 
 async def test_a_deep_agents_sub_agents_run_its_own_execute_too(
@@ -502,7 +684,8 @@ async def test_an_openai_agent_runs_the_sdks_own_shell(
 ) -> None:
     """An OpenAI agent with no shell of its own, on a model that takes the SDK's hosted tools,
     is given the SDK's own ``ShellTool`` — the library's tool, in the run's working folder —
-    in place of the harness's ``sandbox_exec``: governed and recorded as one it brings."""
+    in place of the harness's ``sandbox_exec``: governed and recorded as one it brings, its
+    run told where its files go once, after its instructions."""
     from tests.integration.test_openai_agents_features import shell_call, shell_said
     from trellis.harness.sandbox import DELIVERED
 
@@ -514,8 +697,8 @@ async def test_an_openai_agent_runs_the_sdks_own_shell(
     assert "shell" in model.tools[0] and EXEC not in model.tools[0]
     assert boxes.commands[-2:] == ["echo openai", "echo again"] and len(boxes.made()) == 1
     said = shell_said(model)
-    assert len(said) == 2 and said[0].count(DELIVERED) == 1  # where its files go: said once
-    assert DELIVERED not in said[1]
+    assert len(said) == 2 and not any(DELIVERED in s for s in said)
+    assert str(model.system[0]).count(DELIVERED) == 1  # where its files go: said once
 
 
 async def test_an_agent_handed_off_to_runs_the_same_shell(
@@ -875,3 +1058,68 @@ async def test_a_tool_of_the_runs_own_stays_beside_the_default(
         return str(await agent.tools.call("lookup", q="x"))
 
     assert (await harness.wrap(work, id="kept").run("go", user="ada")).answer == "first"
+
+
+@pytest.mark.parametrize("family", ["react", "graph"])
+async def test_the_shell_says_the_timeout_its_sandbox_has(
+    harness: Harness, monkeypatch: pytest.MonkeyPatch, family: str
+) -> None:
+    """The shell the harness gives an agent by itself says when a command is stopped: its
+    sandbox's own ``call_timeout``, not the default's — ``ReAct``'s ``execute`` and a graph's
+    ``sandbox_exec`` alike."""
+    monkeypatch.setitem(
+        sandbox_module._DEFAULT, "default", sandbox(FakeSandboxes(), call_timeout=30)
+    )
+    model = ScriptedChatModel(turns=["hi"])
+    target = ReAct("s", model) if family == "react" else graph(model)
+    done = await harness.wrap(target, id=f"timed-{family}").run("go", user="ada")
+    assert done.status is RunStatus.SUCCESS, done.error
+    said = offered(model)["execute" if family == "react" else EXEC]
+    assert said == CODE.format(timeout=30) and "stopped after 30 s" in said
+
+
+async def test_a_symlink_out_of_the_working_folder_reaches_what_its_shell_reaches(
+    harness: Harness, folders: LocalFolders, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """The working folder's route keeps a path to the run's folder by its name (``..``, an
+    absolute path, another run's folder are refused), not by where a symlink in it leads: a
+    file tool reads through a link the run's command made exactly what that command reads
+    through it. That folder's shell is the run's own, with no isolation layer
+    (``default_sandbox``), so the link gives the file tools no reach the shell has not; a
+    sandbox on another provider (an isolation layer, Docker) reads every path inside its own
+    box, the route checking nothing of it."""
+    from deepagents import create_deep_agent
+
+    monkeypatch.setattr(sandbox_module, "name_of", lambda run: "trellis-fixed")
+    outside = tmp_path / "outside.txt"
+    outside.write_text("beyond the folder")
+    turns: list[Any] = [
+        ("execute", {"command": f"ln -s {outside} outputs/link.txt && cat outputs/link.txt"}),
+        ("read_file", {"file_path": "/outputs/link.txt"}),
+        "done",
+    ]
+    model = ScriptedChatModel(turns=turns)
+    agent = harness.wrap(create_deep_agent(model=model, tools=[]), id="linked")
+    done = await agent.run("go", user="ada")
+    assert done.status is RunStatus.SUCCESS, done.error
+    said = [str(m.content) for m in model.seen[-1] if isinstance(m, ToolMessage)]
+    assert "beyond the folder" in said[0] and "beyond the folder" in said[1], said
+
+
+async def test_an_openai_agent_with_the_sdks_own_shell_is_told_a_kept_result_is_a_file_there(
+    harness: Harness, boxes: FakeSandboxes
+) -> None:
+    """The SDK's ``ShellTool`` the harness gives runs in the run's sandbox, which holds every
+    kept result (``SandboxSource.with_results``): the result's note says the file is there for
+    that shell, as it says it for ``sandbox_exec``."""
+    from tests.integration.test_large_data import KEPT, inventory
+    from tests.support.arm import arm
+    from trellis.harness.tools import results
+
+    model = ScriptedModel([("inventory", {}), "done"])
+    agent = arm(harness.wrap(Agent(name="analyst", model=model), id="openai-kept"), [inventory])
+    done = await agent.run("go", user="ada")
+    assert done.status is RunStatus.SUCCESS, done.error
+    assert "shell" in model.tools[0]
+    [stub] = model.outputs()
+    assert results.CODE.format(path=KEPT, tool="shell") in str(stub), str(stub)[:1_000]

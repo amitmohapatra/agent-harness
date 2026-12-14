@@ -72,7 +72,7 @@ if TYPE_CHECKING:
     from trellis.harness.governance.decision import Decision
     from trellis.harness.prompts import ResolvedPrompt
     from trellis.harness.sandbox.base import Sandbox
-    from trellis.harness.schedules import Fired
+    from trellis.harness.schedules import Fired, ScheduleLimits
     from trellis.harness.tools.base import Tool
     from trellis.memory import MemoryContext
     from trellis.memory.models import ToolHints
@@ -335,6 +335,10 @@ class Runtime:
     #: results as files (``tools.query.told_path``): a CLI's (Claude Code's, Kimi Code's) — ``None``
     #: for an agent with no file tools of its own there
     results_folder: str | None = None
+    #: the name the run's model is offered the harness's shell by where its framework's own
+    #: shell takes ``sandbox_exec``'s place, run in the same sandbox (the OpenAI Agents SDK's
+    #: ``ShellTool``: ``tools.convert.openai_agents.sdk_shell``) — ``None`` otherwise
+    shell: str | None = None
     #: the run's agent declares ``ask_user`` (``ReAct(tools=[ask_user()])``): its model may ask
     #: though nobody is known to read the run (:attr:`may_ask`) — set by ``Agent.tools_for``
     asks_declared: bool = False
@@ -427,6 +431,9 @@ class Runtime:
     frontend: Frontend | None = None
     #: the chat schedule that fired this run (``schedules.py``): whether it is delivered
     scheduled: Fired | None = None
+    #: the schedule limits in force for the run's user, read as an attempt starts where it is
+    #: offered a schedule tool (``schedules.held``): what it is told of them (``schedules.told``)
+    schedule_limits: ScheduleLimits | None = None
     #: the run is a turn of a chat's own for a background task's outcome
     #: (``background.notify``): its input, the notification it gives the model
     notification: Said | None = None
@@ -548,7 +555,15 @@ class Runtime:
         :attr:`frontend`), and no schedule fired it. Unknown is no: a run started from code
         (``run``, ``stream``), queued (``start``), fired, called over A2A or by another run
         may pause with nobody to resume it."""
-        return self.frontend is not None and self.scheduled is None
+        return self.frontend is not None and self.fired is None
+
+    @property
+    def fired(self) -> Fired | None:
+        """The schedule whose fire this run works for: the one that fired it, or for a child
+        run (a sub-agent's) its root's — the one answer every decision of what a run working
+        for a fired run is offered, told and refused reads (``Agent.tools_for``,
+        ``schedules.told``, ``tools.bridge``)."""
+        return self.root().scheduled
 
     @property
     def may_ask(self) -> bool:
@@ -558,6 +573,15 @@ class Runtime:
         question waits for its answer as any pause does, or for its deadline in a fired run.
         The one rule every adapter's ask follows."""
         return self.attended or self.asks_declared
+
+    @property
+    def asks_with_ask_user(self) -> bool:
+        """Whether the harness's ``ask_user`` is this run's ask wherever the harness gives it
+        (``Agent.tools_for`` adds it, a graph built with it binds it, ``middleware`` offers it,
+        ``tools.bridge`` runs it): the run may ask (:attr:`may_ask`) and its framework's own
+        question tool is not its ask (:attr:`asks_natively`). The one answer each of them
+        reads."""
+        return self.may_ask and not self.asks_natively
 
     def uses(self, feature: Feature) -> bool:
         """Whether ``feature`` is on for this run: neither the run nor its agent turned it off
@@ -848,7 +872,7 @@ class Runtime:
         its sub-agents' runs work inside, and only while its attempt goes on. In a task of
         its own, the attempt not held up; the replies accounted while one is under way go
         with the next (one at a time)."""
-        root = self._root()
+        root = self.root()
         if root.worker_id is None or root.lease_seconds is None or root.lease_lost:
             return
         if root._spending_closed or self._elsewhere(self.spent_more):  # a sync node's thread
@@ -865,7 +889,7 @@ class Runtime:
         failed (the next carries them). Once a save found the lease lost, the call does not
         run (``LeaseLostError``). A call that does more than read saves the whole journal
         before it runs (:meth:`saved_start`)."""
-        root = self._root()
+        root = self.root()
         self._lease_held()
         counted = root._spent_count
         while root._spent_carried < counted:
@@ -886,7 +910,7 @@ class Runtime:
             told.set_result(None)
 
     def _lease_held(self) -> None:
-        root = self._root()
+        root = self.root()
         if root.lease_lost:
             raise LeaseLostError(
                 f"{root.worker_id} lost the lease on {root.run_id}: nothing written",
@@ -954,7 +978,9 @@ class Runtime:
         self._spending_warned = True
         self._unsaved(why)
 
-    def _root(self) -> Runtime:
+    def root(self) -> Runtime:
+        """The run this one works inside: its parent's root, for a child run (a sub-agent's);
+        itself, for a run of its own — what the user's turn is."""
         root = self
         while root.parent is not None:
             root = root.parent
@@ -968,7 +994,7 @@ class Runtime:
         it would run the call again. ``False`` then: the call must not run. A save refused for
         good (one that will not pass) is a warning, as for any save, and the call runs; an
         in-process run saves no progress (nobody resumes it elsewhere)."""
-        root = self._root()
+        root = self.root()
         began, slept = time.monotonic(), 0.0
         wait, longest = START_RETRY_SECONDS
         while True:
@@ -1076,10 +1102,8 @@ class Runtime:
     def _answered_by(self) -> datetime | None:
         """When a question or an approval in an unattended run must be answered
         (:data:`UNANSWERED` from now): in a run its schedule fired, ``None`` in any other."""
-        root = self
-        while root.parent is not None:  # a child run waits as its parent's schedule does
-            root = root.parent
-        return None if root.scheduled is None else datetime.now(UTC) + UNANSWERED
+        # a child run waits as its parent's schedule does
+        return None if self.fired is None else datetime.now(UTC) + UNANSWERED
 
     def files_folder(self) -> str:
         """Where this run's files are kept in the store: its tenant, user, conversation and run

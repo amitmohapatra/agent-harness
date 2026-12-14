@@ -23,7 +23,7 @@ from claude_agent_sdk import (
 from tests.support.arm import arm, with_governance
 from tests.support.catalog import FakeCatalog
 from tests.support.memory import MEMORY_TOOLS, FakeMemoryService, pushed
-from tests.support.today import dated
+from tests.support.today import noted
 from trellis import Deny, Harness, Hooks, Rewrite, Settings, current, tool
 from trellis.contracts import (
     Option,
@@ -38,15 +38,16 @@ from trellis.harness.adapters.claude import (
     TRANSCRIPT_DAYS,
     native_spec,
 )
-from trellis.harness.agent import ASKING
+from trellis.harness.agent import APPROVALS_ASKED, HOW_TO_ASK, WHEN_TO_ASK
 from trellis.harness.bridges.resumed import RESUMED_ASKED, RESUMED_CALL, RESUMED_DENIED
 from trellis.harness.governance import Governance
 from trellis.harness.governance.catalog import Rule
 from trellis.harness.journal import content_key
 from trellis.harness.sandbox import DELIVERS_HERE
-from trellis.harness.tools import query
+from trellis.harness.tools import query, results
 from trellis.harness.tools.base import Tool
 from trellis.harness.tools.convert import NOT_RUN, WAITING
+from trellis.harness.tools.convert import claude as convert_claude
 from trellis.harness.tools.convert.claude import _schema
 from trellis.harness.tools.query import KEPT_FOLDER
 
@@ -128,10 +129,10 @@ async def test_a_query_answers_and_calls_harness_tools(harness: Harness, tmp_pat
 #: What docs/sandbox.md says Claude (and Kimi) is told of its working folder's ``outputs/``.
 SANDBOX_DOCS = Path(__file__).resolve().parents[2] / "docs" / "sandbox.md"
 TOLD_OF_OUTPUTS = (
-    "Files you write in outputs/ of your working directory are given to the user when you "
-    "finish. Write a file the user names, or gives a path or folder for, exactly there (a bare "
-    "name is in your working directory); use outputs/ for a file you make to give the user that "
-    "they named no place for."
+    "Files you write directly in outputs/ of your working folder are given to the user. Write a "
+    "file the user names, or gives a path or folder for, exactly there (a bare name is in your "
+    "working folder); use outputs/ for a file you make to give the user that they named no "
+    "place for."
 )
 
 
@@ -258,6 +259,31 @@ async def test_a_tool_result_over_a_mebibyte_reaches_claude_as_a_preview(
     assert result.status is RunStatus.SUCCESS and f"at this path: {told}\n" in result.answer
     assert "x" * (1024 * 1024 + 1) in seen
     assert len(result.answer) < 25_000
+
+
+async def test_a_result_claude_code_would_save_itself_is_kept_by_the_harness_first(
+    harness: Harness, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Claude Code saves an MCP tool's result longer than its own cut (50,000 characters) to a
+    file of its session's that neither ``read_file`` nor ``query_result`` reads: one between
+    that and ``results.MAX_CHARS`` (Claude's ``bf2-mixed-03``: 66,662 characters) is kept by
+    the harness, and Claude reads the harness's stub, under its cut."""
+    rows = "sku,units\n" + "\n".join(f"S{n:05d},{n % 97}" for n in range(6_000))
+    assert convert_claude.MOST < len(rows) < results.MAX_CHARS
+
+    @tool(side_effects="read")
+    def sales_rows() -> str:
+        """Sales rows, as CSV."""
+        return rows
+
+    script = [{"tool": "sales_rows", "args": {}}, {"text": "{last}"}]
+    told = told_at(content_key("result", rows))
+    seen = held_while_running(monkeypatch, told)
+    result = await arm(harness.wrap(options(tmp_path, script), id="mid"), [sales_rows]).run(
+        "sales", user="u"
+    )
+    assert result.status is RunStatus.SUCCESS and results.EVICTED in result.answer
+    assert seen == [rows] and len(result.answer) < convert_claude.MOST
 
 
 async def test_an_approval_stops_the_cli_and_a_resume_continues_its_session(
@@ -698,7 +724,8 @@ async def test_claudes_one_question_keeps_each_options_description(
     harness: Harness, tmp_path: Path
 ) -> None:
     """One question is a choice in the same format: each option with its description, the
-    recommended one first and marked, the run's agent and Claude's tool as who asked."""
+    recommended one first and marked once (its label's own mark not said again), the run's
+    agent and Claude's tool as who asked."""
     asked = {
         "question": "Which format?",
         "header": "Format",
@@ -712,7 +739,7 @@ async def test_claudes_one_question_keeps_each_options_description(
     paused = await agent.run("export it", user="u1")
     assert paused.interrupt is not None
     assert paused.interrupt.question == (
-        "Which format?\n1. CSV (Recommended) (Recommended: you use it most)\n2. PDF: to print\n"
+        "Which format?\n1. CSV (Recommended: you use it most)\n2. PDF: to print\n"
         "(Pick one, or say another.)"
     )
     assert paused.interrupt.options == [
@@ -760,7 +787,7 @@ async def test_an_unattended_claude_run_is_told_nothing_of_asking(
     its folder's ``outputs/`` and, offered ``schedule_task``, the day and the hour."""
     script = [{"text": "told: {context}"}]
     result = await harness.wrap(options(tmp_path, script), id="quiet").run("hi", user="u1")
-    assert result.answer == f"told: {DELIVERS_HERE}\n\n{dated()}"
+    assert result.answer == f"told: {DELIVERS_HERE}\n\n{noted()}"
 
 
 async def test_claudes_permission_prompt_is_the_clis_own_title_and_description(
@@ -969,7 +996,7 @@ async def test_what_claude_saves_in_its_outputs_folder_is_kept_for_its_user(
     # no system prompt of its own stays none (the SDK's default): told with the context (its
     # outputs/ and the hour; a run nobody is known to read gets no note on when to ask)
     started = started_with(tmp_path)
-    told = f"{boxes.DELIVERS_HERE}\n\n{dated()}"
+    told = f"{boxes.DELIVERS_HERE}\n\n{noted()}"
     assert started["system_prompt"] == "" and started["context"] == told
     await harness.aclose()
 
@@ -1376,7 +1403,7 @@ async def test_the_context_goes_with_the_prompt_as_a_hook_adds_it(
     assert started["system_prompt"] == f"You help.\n\n{DELIVERS_HERE}"  # the team's first
     # Claude's built-in tools are the agent's tools too, sorted: the context carries their hints
     rendered = pushed(memory_service.context_text + "\n\n## Tools\n- Agent (confidence 0.90)")
-    assert started["context"] == f"{rendered}\n\n{dated()}"  # memory's, then the hour
+    assert started["context"] == f"{rendered}\n\n{noted()}"  # memory's, then the hour
     [asked] = memory_service.named("context")
     available = asked.body["tools"]["available"]
     assert available == sorted(available) and {"Read", "Bash", "Skill"} <= set(available)
@@ -1387,13 +1414,15 @@ async def test_without_memory_the_context_is_when_to_ask_alone(
     harness: Harness, tmp_path: Path
 ) -> None:
     """No memory: the context hook says only when to ask (Claude has its question tool,
-    ``AskUserQuestion``: ``Agent.push``) and, offered ``schedule_task``, the day and the
-    hour."""
+    ``AskUserQuestion``: ``Agent.push``) and that approvals are asked for it — nothing of how
+    to use ``ask_user``, which it is not offered — and, offered ``schedule_task``, the day and
+    the hour."""
     script = [{"text": "told: {context}"}]
     target = options(tmp_path, script, system_prompt="You help.")  # told of outputs/ there
     result = await harness.wrap(target, id="helper").run("reach me how?", user="u1")
-    told = f"{ASKING}\n\n{dated()}"
+    told = f"{WHEN_TO_ASK} {APPROVALS_ASKED}\n\n{noted()}"
     assert result.answer == f"told: {told}" and started_with(tmp_path)["context"] == told
+    assert HOW_TO_ASK not in told
 
 
 #: Many tools of the run's own: more than a model's tool list carries well.
@@ -2193,3 +2222,37 @@ async def test_claudes_question_call_with_no_question_is_its_tool_error(
     assert done.status is RunStatus.SUCCESS and done.interrupt is None, done
     assert "AskUserQuestion asks no question" in str(done.answer)
     assert built_ins(tmp_path) == []
+
+
+async def test_claude_is_told_of_a_file_in_its_outputs_folder_that_will_not_be_given(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """One rule for every adapter (``sandbox.GIVEN``: only a file directly in ``outputs/``,
+    within the size kept): after a call of Claude's own that left a file in a folder inside
+    ``outputs/``, or one past the size kept, Claude is told which, and why — once each — as a
+    sandbox's command is (``SandboxSource.outputs_said``); a file it may give is not named."""
+    import trellis.harness.sandbox as boxes
+    from trellis import Settings
+
+    monkeypatch.setattr(boxes, "OUTPUT_MAX_BYTES", 8)
+    work = tmp_path / "work"
+    work.mkdir()
+    made = "mkdir -p outputs/sub && echo x > outputs/sub/x.txt && head -c 9 /dev/zero > outputs/big.bin"
+    script = [
+        {"builtin": "Bash", "args": {"command": made}, "run": True},
+        {"builtin": "Bash", "args": {"command": "echo 1 > outputs/ok.csv"}, "run": True},
+        {"text": "saved"},
+    ]
+    harness = Harness(
+        config=Settings(host_execution="allow", files_url=f"memory://claude-left-{id(tmp_path)}")
+    )
+    agent = harness.wrap(options(tmp_path, script, cwd=str(work)), id="left")
+    assert (await agent.run("save it", user="u1")).status is RunStatus.SUCCESS
+    added = [json.loads(line) for line in (tmp_path / "cli.json.added").read_text().splitlines()]
+    folder = f"{work}/{boxes.OUTPUTS}"
+    assert added == [
+        boxes.OUTPUTS_BESIDE.format(folder=folder, files="outputs/sub/x.txt")
+        + " "
+        + boxes.OUTPUTS_OVER.format(files="big.bin")
+    ], added
+    await harness.aclose()

@@ -21,7 +21,14 @@ from tests.support.arm import arm
 from tests.support.memory import FakeMemoryService
 from tests.support.planned import PlannedChat
 from trellis import Harness, ReAct, Runtime, Settings, tool
-from trellis.contracts import AgentError, ErrorCategory, RunRecord, RunStatus, ScheduleSpec
+from trellis.contracts import (
+    AgentError,
+    ErrorCategory,
+    RunRecord,
+    RunStatus,
+    ScheduleSpec,
+    ToolError,
+)
 from trellis.harness import admission, background, pipeline, schedules, snapshots
 from trellis.harness.budget import BUDGET, Budget
 from trellis.harness.frontend import Frontend
@@ -78,7 +85,7 @@ class Chat:
     async def __call__(self, input: str, agent: Runtime) -> str:
         self.inputs.append(input)
         self.toolboxes.append(set(agent.toolbox))
-        self.told.append(snapshots.today(agent))
+        self.told.append(schedules.dated(agent))  # what its model is told after instructions
         if input.startswith("Scheduled task:"):
             self.zones.append(snapshots.zone(agent))
             answer = self.fired.popleft()
@@ -155,9 +162,9 @@ async def test_a_chats_tools_are_defined_alike_each_turn_and_it_is_told_the_hour
     assert {*SCHEDULE_TOOLS, "list_runs", "ask_user"} <= set(defined[0])
     assert defined[1:] == [defined[0]] * 2
     hours = ("Sat 2026-12-12, 20:00-20:59", "Sat 2026-12-12, 21:00-21:59", "Sun 2026-12-13, 20:00")
-    assert [
-        said.startswith(f"It is now {hour}") for hour, said in zip(hours, told, strict=True)
-    ] == [True] * 3
+    assert [f"It is now {hour}" in said for hour, said in zip(hours, told, strict=True)] == [
+        True
+    ] * 3
 
 
 async def test_a_fired_run_is_offered_no_schedule_tools_and_a_chat_the_day_and_hour() -> None:
@@ -211,7 +218,9 @@ async def test_a_task_set_in_chat_is_the_users_in_its_thread_with_the_agents_lim
 
 
 #: A schedule's next runs, as the model and the user read them: the day, the date, the hour.
-NEXT_RUNS = re.compile(r"every Monday at 09:00 \(Europe/Berlin\), next Mon \d{1,2} \w{3}, 09:00")
+NEXT_RUNS = re.compile(
+    r"every Monday at 09:00 \(Europe/Berlin\), next (?:today, |tomorrow, )?Mon \d{1,2} \w{3}, 09:00"
+)
 
 
 async def test_a_schedule_is_said_by_its_next_runs_in_the_users_zone_never_its_cron() -> None:
@@ -236,30 +245,83 @@ def test_a_one_time_run_says_its_one_date_and_its_year_when_not_this_one() -> No
         runs_said("0 9 4 1 *", "UTC", once=True, after=after) == "next Mon 4 Jan 2027, 09:00 (UTC)"
     )
     assert runs_said("0 9 * * *", "Asia/Kolkata", after=after) == (
-        "every day at 09:00 (Asia/Kolkata), next Thu 31 Dec, 09:00"
+        "every day at 09:00 (Asia/Kolkata), next tomorrow, Thu 31 Dec, 09:00"
     )
     assert runs_said("not a cron", "UTC") == "'not a cron' (UTC)"
 
 
 @pytest.mark.parametrize(
+    ("after", "when", "said_"),
+    [
+        # Mon 07:15 in Kolkata: 07:30 is still ahead, today
+        (datetime(2026, 12, 14, 1, 45, tzinfo=UTC), "30 7 * * *", "next today, Mon 14 Dec, 07:30"),
+        # Mon 07:45 in Kolkata: 07:00 has passed, tomorrow
+        (
+            datetime(2026, 12, 14, 2, 15, tzinfo=UTC),
+            "0 7 * * *",
+            "next tomorrow, Tue 15 Dec, 07:00",
+        ),
+        # a later day: its day and date alone
+        (datetime(2026, 12, 14, 2, 15, tzinfo=UTC), "0 9 * * 3", "next Wed 16 Dec, 09:00"),
+        # Sun 20:00 UTC is Mon 01:30 in Kolkata: today is the zone's Monday, not UTC's Sunday
+        (datetime(2026, 12, 13, 20, tzinfo=UTC), "0 7 * * *", "next today, Mon 14 Dec, 07:00"),
+        # just after midnight (Mon 00:05 in Kolkata): the coming midnight is tomorrow's
+        (
+            datetime(2026, 12, 13, 18, 35, tzinfo=UTC),
+            "0 0 * * *",
+            "next tomorrow, Tue 15 Dec, 00:00",
+        ),
+        (datetime(2026, 12, 13, 18, 35, tzinfo=UTC), "30 0 * * *", "next today, Mon 14 Dec, 00:30"),
+    ],
+)
+def test_a_next_run_today_or_tomorrow_in_its_zone_says_so(
+    after: datetime, when: str, said_: str
+) -> None:
+    """Told "next Mon 14 Dec, 07:30" at 07:00-07:59 on Monday, small models told users the daily
+    check starts "tomorrow, Monday 14 December": the run today or tomorrow, in the schedule's
+    zone, says which; a later day says its day and date alone."""
+    assert runs_said(when, "Asia/Kolkata", after=after).endswith(said_)
+    once = runs_said(when, "Asia/Kolkata", once=True, after=after)
+    assert once == f"{said_} (Asia/Kolkata)", once
+
+
+@pytest.mark.parametrize(
     ("when", "said_"),
     [
-        ("0 9 * * *", "every day at 09:00 (UTC), next Thu 31 Dec, 09:00"),
-        ("30 8 * * 1-5", "every weekday (Monday to Friday) at 08:30 (UTC), next Thu 31 Dec"),
-        ("30 8 * * MON-FRI", "every weekday (Monday to Friday) at 08:30 (UTC), next Thu 31 Dec"),
+        ("0 9 * * *", "every day at 09:00 (UTC), next tomorrow, Thu 31 Dec, 09:00"),
+        (
+            "30 8 * * 1-5",
+            "every weekday (Monday to Friday) at 08:30 (UTC), next tomorrow, Thu 31 Dec",
+        ),
+        (
+            "30 8 * * MON-FRI",
+            "every weekday (Monday to Friday) at 08:30 (UTC), next tomorrow, Thu 31 Dec",
+        ),
         ("0 10 * * 0,6", "every Saturday and Sunday at 10:00 (UTC), next Sat 2 Jan 2027"),
         ("0 10 * * 6,7", "every Saturday and Sunday at 10:00 (UTC), next Sat 2 Jan 2027"),
         ("0 9 * * 0-6", "every day at 09:00 (UTC)"),
         ("0 9 * * 1-7", "every day at 09:00 (UTC)"),
-        ("0 17,9 * * 4,1", "every Monday and Thursday at 09:00 and 17:00 (UTC), next Thu 31 Dec"),
+        (
+            "0 17,9 * * 4,1",
+            "every Monday and Thursday at 09:00 and 17:00 (UTC), next tomorrow, Thu 31 Dec",
+        ),
         ("0 9 * * sun", "every Sunday at 09:00 (UTC), next Sun 3 Jan 2027"),
         ("0 9 ? * 1", "every Monday at 09:00 (UTC), next Mon 4 Jan 2027"),
         ("0 7 1 * *", "on day 1 of every month at 07:00 (UTC), next Fri 1 Jan 2027"),
-        ("0 7 31 * *", "on day 31 of every month that has one at 07:00 (UTC), next Thu 31 Dec"),
+        (
+            "0 7 31 * *",
+            "on day 31 of every month that has one at 07:00 (UTC), next tomorrow, Thu 31 Dec",
+        ),
         # a shape not said in words: its next two runs, "and so on" — never two dates alone
-        ("*/15 * * * *", "repeating: next Wed 30 Dec, 12:15, then Wed 30 Dec, 12:30, and so on"),
+        (
+            "*/15 * * * *",
+            "repeating: next today, Wed 30 Dec, 12:15, then today, Wed 30 Dec, 12:30, and so on",
+        ),
         ("0 9 * 1 *", "repeating: next Fri 1 Jan 2027, 09:00, then Sat 2 Jan 2027, 09:00, and"),
-        ("0 9-17 * * *", "repeating: next Wed 30 Dec, 13:00, then Wed 30 Dec, 14:00, and so on"),
+        (
+            "0 9-17 * * *",
+            "repeating: next today, Wed 30 Dec, 13:00, then today, Wed 30 Dec, 14:00, and so on",
+        ),
         # a weekday of the month ('#'), one of them: said in words
         ("0 9 * * 1#2", "on the second Monday of every month at 09:00 (UTC), next Mon 11 Jan 2027"),
         (
@@ -270,7 +332,10 @@ def test_a_one_time_run_says_its_one_date_and_its_year_when_not_this_one() -> No
         ("0 9 * * 5-1", "repeating: "),  # a range across Sunday: not said in words
         ("0 9 1 * 1", "repeating: "),  # a day of the month or a weekday: croniter's either
         # six fields (seconds last, croniter's), as a schedule made elsewhere may hold
-        ("0 9 * * * 30", "repeating: next Thu 31 Dec, 09:00, then Fri 1 Jan 2027, 09:00, and"),
+        (
+            "0 9 * * * 30",
+            "repeating: next tomorrow, Thu 31 Dec, 09:00, then Fri 1 Jan 2027, 09:00, and",
+        ),
     ],
 )
 def test_a_repeating_schedule_is_said_by_how_it_repeats_in_words(when: str, said_: str) -> None:
@@ -784,6 +849,37 @@ async def test_a_task_the_model_judges_alike_at_another_time_is_asked_about() ->
         assert [s.cadence for s in local(h)._schedules.values()] == ["0 9 * * 1"]
 
 
+@pytest.mark.parametrize(
+    ("more", "same"),
+    [({}, True), ({"report": "every_time"}, False), ({"end_at": "2099-12-31"}, False)],
+    ids=["same", "another-report", "an-end"],
+)
+async def test_one_the_model_judges_alike_that_is_the_same_schedule_is_already_set(
+    more: dict[str, Any], same: bool
+) -> None:
+    """The same schedule asked in other words: the model judges it does the same thing
+    (``alike``, the meaning, never code's reading of the words), and what makes a schedule —
+    its time, zone, once, the figures of its condition, how it reports, its end — is that one's:
+    already set, nothing asked or made. Another report or end is a change: the user is asked."""
+    async with Harness(config=Settings()) as h:
+        [had] = await seeded(h, "desk", WATCH)
+        reworded = {
+            "task": "Tell me if the SKU-1 stock is low",
+            "when": "0 9 * * *",
+            "condition": "stock of SKU-1 below 5",
+            "alike": had,
+            **more,
+        }
+        agent = await planned(h, ("schedule_task", reworded))
+        result = await agent.run("schedule it", user="ada")
+        if same:
+            assert result.status is RunStatus.SUCCESS, result.error
+            assert "Already set, nothing changed" in str(result.answer)
+        else:
+            assert result.status is RunStatus.PAUSED, result.answer
+        assert [s.schedule_id for s in local(h)._schedules.values()] == [had]
+
+
 async def test_alike_words_the_model_did_not_judge_alike_are_made_with_no_rule_of_code() -> None:
     """No word-overlap rule decides (handoff 2.5: the model judges): without alike, a task in
     words like one the user has is made, and an alike that names no schedule of theirs asks
@@ -820,7 +916,13 @@ async def test_cancel_all_is_confirmed_and_several_that_fit_are_picked_from() ->
         which = await planned(h, ("cancel_schedule", cancel), name="which")
         interrupt = await asked(which)
         assert [o.value for o in interrupt.options] == [a, b]
-        await picked(which, interrupt, b)
+        done = await which.resume(interrupt.interrupt_id, "answer", answer=b, reviewer="ada")
+        # the one picked, of two: confirmed before it goes (a cancel cannot be undone)
+        assert done.interrupt is not None and done.interrupt.question.startswith(
+            "Cancel this schedule? check stock of SKU-2"
+        ), done.answer
+        assert a in local(h)._schedules and b in local(h)._schedules
+        await picked(which, done.interrupt, UPDATE)
         assert a in local(h)._schedules and b not in local(h)._schedules
 
 
@@ -929,7 +1031,8 @@ async def test_list_schedules_says_the_last_run_and_its_failures() -> None:
 async def test_list_schedules_says_a_schedule_has_not_run_yet_and_whose_it_is() -> None:
     """ "When did my sales summary last run?" of one that never has: the listing said nothing
     of a last run, so every model answered that it could not see one. It says "not yet"; and
-    the tool says a user's schedules are theirs ("Who else can see my schedules?")."""
+    a run offered the tools is told a user's schedules are theirs ("Who else can see my
+    schedules?"), whichever tool it loads (``schedules.told``)."""
     chat = Chat()
     async with Harness(config=Settings()) as h:
         agent = h.wrap(chat, id="desk")
@@ -937,8 +1040,7 @@ async def test_list_schedules_says_a_schedule_has_not_run_yet_and_whose_it_is() 
         await said(agent, chat, "ada", ("schedule_task", args))
         listed = await said(agent, chat, "ada", ("list_schedules", {}))
         assert '"last_run": "not yet"' in listed, listed
-    described = next(t for t in schedule_tools() if t.name == "list_schedules").spec.description
-    assert "no other user" in described
+        assert "sees and changes only their own schedules" in chat.told[-1]
 
 
 async def test_a_failed_one_time_run_is_paused_and_said_not_deleted() -> None:
@@ -1003,8 +1105,9 @@ async def test_a_condition_reports_as_the_user_asked(
 
 def test_the_schedule_tool_says_its_rules_as_facts_from_the_settings() -> None:
     """What schedule_task's description says is true of this deployment, as facts the model
-    decides by (handoff 2.x): the default time and the shortest repeat from the settings, the
-    last day of a month, several times in one schedule, the report rule, and times in words."""
+    decides by (handoff 2.x): the default time from the settings, the last day of a month,
+    several times in one schedule and the report rule. The shortest repeat in force and times
+    in words are what a run offered any schedule tool is told (``schedules.told``)."""
     settings = Settings(schedule_min_interval=3600, schedule_default_time="08:30")
     [schedule] = [t for t in schedule_tools(settings=settings) if t.name == "schedule_task"]
     said = schedule.spec.description
@@ -1012,14 +1115,11 @@ def test_the_schedule_tool_says_its_rules_as_facts_from_the_settings() -> None:
     assert (
         "08:30" in said and "One schedule a request" not in said and "No time said: 9" not in said
     )
-    assert "every 1 hour" in said  # the shortest repeat in force
     assert "0 9,17 * * *" in said and "' L " not in said and "L * *" in when  # last day: L
     assert "A condition reports as report says" in said
-    assert "never the cron" in said
+    assert "never as a cron" in schedules.FACTS and "{every} apart" in schedules.LIMITS
     default = next(t for t in schedule_tools() if t.name == "schedule_task").spec.description
-    assert "09:00" in default and "every 1 hour" in default  # the defaults, said
-    odd = Settings(schedule_min_interval=90)
-    assert "every 90 seconds" in next(iter(schedule_tools(settings=odd))).spec.description
+    assert "09:00" in default  # the default, said
 
 
 async def test_a_schedule_question_takes_any_time_the_user_gives_not_only_its_suggestions() -> None:
@@ -1063,7 +1163,10 @@ async def test_a_vague_ask_is_choices_the_user_picks_one_of() -> None:
         # each button says when it would run, never its cron
         labels = [str(o.label) for o in interrupt.options[:2]]
         assert not [label for label in labels if "* *" in label], labels
-        assert all(re.search(r"next \w{3} \d{1,2} \w{3}, 09:00", label) for label in labels)
+        assert all(
+            re.search(r"next (?:today, |tomorrow, )?\w{3} \d{1,2} \w{3}, 09:00", label)
+            for label in labels
+        )
         assert "Scheduled" in await picked(agent, interrupt, "1")
         assert [s.cadence for s in local(h)._schedules.values()] == ["0 9 * * 1"]
         none = await planned(h, ("schedule_task", {"task": "x", "choices": choices}), name="no")
@@ -2020,6 +2123,27 @@ async def test_a_confirmation_cancelled_or_answered_in_words_makes_nothing() -> 
         assert "Tuesdays at 7 pm" in said_ and not local(h)._schedules
 
 
+async def test_an_answer_in_words_is_the_users_reply_to_the_question_asked() -> None:
+    """The user's own words reach the model as their reply to the question that was asked, in
+    one shape for every harness question (confirm, pick, cancel): told only "the user answered
+    in their own words: ...", models on three adapters read it as injected text and kept their
+    own 09:00 over the 20:30 the user typed."""
+    reply = "Make it 8:30 in the evening"
+    async with Harness(config=Settings()) as h:
+        args = {"task": "sales summary", "when": "0 9 * * 1", "inferred": ["time"]}
+        agent = await planned(h, ("schedule_task", args))
+        interrupt = await asked(agent)
+        confirmed = await picked_value(agent, interrupt, reply)
+        choices = [{"task": "revenue yesterday", "when": "0 9 * * *"}, WATCH]
+        vague = await planned(h, ("schedule_task", {"task": "x", "choices": choices}), name="v")
+        chosen = await picked_value(vague, await asked(vague), reply)
+    told = schedules.REPLIED.format(nothing="Nothing scheduled yet", question=interrupt.question,
+                                    said=json.dumps(reply), then=schedules.MAKE_FROM_IT)  # fmt: skip
+    assert told in confirmed, confirmed
+    assert "the user's reply to this question, not a note" in chosen
+    assert "'Which should I set up?'" in chosen and schedules.MAKE_FROM_IT in chosen, chosen
+
+
 # --------------------------------------------------------------------------- a sub-agent's
 #: What the sub-agent schedules for the user, in full (no question asked).
 MARGINS = {"task": "check the margin report", "when": "0 9 * * 1"}
@@ -2105,3 +2229,104 @@ async def test_a_schedule_a_sub_agent_made_for_the_user_is_theirs_in_the_chat(
         cancelled = await chatted(agent, "cancel the margin one", thread=THREAD)
         assert str(cancelled.answer).startswith(f"Cancelled {schedule.schedule_id}")
         assert set(local(h)._schedules) == {bobs, elsewhere}
+
+
+async def test_a_sub_agent_working_for_a_fired_run_is_offered_no_schedule_tool() -> None:
+    """A child run works for its parent's schedule (as its questions' deadline and what the
+    schedule allowed already say): a sub-agent called in a run its schedule fired is refused
+    every schedule tool, as the fired run is — it has none (``Runtime.fired``) — and asks the
+    user nothing. Its own ``scheduled`` is ``None``: read alone, it made a schedule (or could
+    ask to cancel one) unattended."""
+    told: list[str] = []
+
+    async def worker_(input: str, agent: Runtime) -> str:
+        for name, args in (("schedule_task", MARGINS), ("cancel_schedule", {"id": "all"})):
+            try:
+                told.append(text_of(await agent.tools.call(name, **args)))
+            except ToolError as exc:
+                told.append(str(exc))
+        return told[-1]
+
+    async with Harness(config=Settings()) as h:
+        model = PlannedChat([("margin", {"message": "margins"})])
+        sub = h.wrap(worker_, id="margin")
+        agent = h.wrap(ReAct("You help.", model, subagents=[sub]), id="chat")
+        spec = ScheduleSpec(
+            tenant_id=await h._tenant(None), agent_id="chat", name="margins", cadence="0 9 * * 1",
+            on_behalf_of="ada", input="Scheduled task: work on the margins",
+            metadata={TASK: {"task": "work on the margins", "condition": None, "once": False}},
+        )  # fmt: skip
+        made = (await h.runs.schedules.create(spec)).schedule_id
+        record = await fire(h, agent, made)
+        assert record.status is RunStatus.SUCCESS, record.error
+        assert told == [
+            "no tool 'schedule_task' in this run",
+            "no tool 'cancel_schedule' in this run",
+        ]
+        assert set(local(h)._schedules) == {made}
+
+
+async def test_a_sub_agent_working_for_a_fired_run_is_neither_offered_nor_told_of_schedules() -> (
+    None
+):
+    """One answer to "this run works for a fired run" (``Runtime.fired``) decides what a child
+    of a fired run is offered and told as it decides what it is refused: none of the schedule
+    tools, nor ``list_runs``, and nothing of schedules after its instructions."""
+    offered: list[set[str]] = []
+    told: list[str] = []
+
+    async def worker_(input: str, agent: Runtime) -> str:
+        offered.append(set(agent.toolbox))
+        told.append(schedules.dated(agent))
+        return "done"
+
+    async with Harness(config=Settings()) as h:
+        model = PlannedChat([("margin", {"message": "margins"})])
+        sub = h.wrap(worker_, id="margin")
+        agent = h.wrap(ReAct("You help.", model, subagents=[sub]), id="chat")
+        spec = ScheduleSpec(
+            tenant_id=await h._tenant(None), agent_id="chat", name="margins", cadence="0 9 * * 1",
+            on_behalf_of="ada", input="Scheduled task: work on the margins",
+            metadata={TASK: {"task": "work on the margins", "condition": None, "once": False}},
+        )  # fmt: skip
+        made = (await h.runs.schedules.create(spec)).schedule_id
+        record = await fire(h, agent, made)
+        assert record.status is RunStatus.SUCCESS, record.error
+        await sub.run("margins", user="ada")  # the same sub-agent, run by itself: offered them
+    fired, alone = offered
+    assert not fired & {*SCHEDULE_TOOLS, "list_runs"}, fired
+    assert set(SCHEDULE_TOOLS) <= alone
+    assert "About schedules" not in told[0] and "About schedules" in told[1]
+
+
+async def test_a_react_sub_agent_working_for_a_fired_run_is_offered_no_schedule_tool() -> None:
+    """What a framework's model is offered, not only the toolbox: a ``ReAct`` sub-agent's
+    model working for a fired run is offered none of the schedule tools nor ``list_runs``, and
+    told nothing of schedules; run by itself in a chat, it is offered them."""
+    from tests.support.chat_model import ScriptedChatModel
+
+    @tool(side_effects="read")
+    def margins() -> str:
+        """The margins."""
+        return "12%"
+
+    child_model = ScriptedChatModel(turns=["margins are fine", "alone"])
+    async with Harness(config=Settings()) as h:
+        child = ReAct("You check.", child_model, tools=[margins])
+        sub = h.wrap(child, id="margin", description="Checks margins.")
+        model = PlannedChat([("margin", {"message": "margins"})])
+        agent = h.wrap(ReAct("You help.", model, subagents=[sub]), id="chat")
+        spec = ScheduleSpec(
+            tenant_id=await h._tenant(None), agent_id="chat", name="margins", cadence="0 9 * * 1",
+            on_behalf_of="ada", input="Scheduled task: work on the margins",
+            metadata={TASK: {"task": "work on the margins", "condition": None, "once": False}},
+        )  # fmt: skip
+        made = (await h.runs.schedules.create(spec)).schedule_id
+        record = await fire(h, agent, made)
+        assert record.status is RunStatus.SUCCESS, record.error
+        await sub.run("margins", user="ada")
+    fired, alone = child_model.described[0], child_model.described[-1]
+    assert "margins" in fired and not {*SCHEDULE_TOOLS, "list_runs"} & set(fired), fired
+    assert set(SCHEDULE_TOOLS) <= set(alone)
+    told = str(child_model.seen[0][0].content)
+    assert "About schedules" not in told, told

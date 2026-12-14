@@ -132,6 +132,11 @@ DECIDED: Final[dict[InterruptDecision, str]] = {
 #: What it says with none of the user's runs.
 NO_RUNS: Final = "You have no runs here."
 NONE_SO: Final = "You have no {status} runs."
+#: What it says with none narrowed by a skill: a skill only given as text is not recorded.
+NONE_WITH_SKILL: Final = (
+    "No {status}run of yours recorded using the skill {skill}: called without skill, "
+    "list_runs lists your runs."
+)
 #: The count of open runs with none open.
 NONE_OPEN: Final = "nothing running or waiting"
 #: The run metadata keys a schedule's firing sets (``ScheduleSpec.run_start``).
@@ -178,7 +183,7 @@ SPEC: Final = ToolSpec(
             "since": {"type": "string", "description": "YYYY-MM-DD: started on or after."},
             "until": {"type": "string", "description": "YYYY-MM-DD: started on or before."},
             "this_chat": {"type": "boolean"},
-            "skill": {"type": "string", "description": "A skill they used."},
+            "skill": {"type": "string", "description": "A skill their runs loaded."},
             "page": {"type": "integer", "minimum": 1},
             "oldest_first": {"type": "boolean"},
         },
@@ -211,6 +216,8 @@ async def _list_runs(args: dict[str, Any]) -> Any:
     await reader.read(status)
     if not reader.found:
         none = NONE_SO.format(status=status) if status else NO_RUNS
+        if wanted.skill is not None:
+            none = NONE_WITH_SKILL.format(status=f"{status} " if status else "", skill=wanted.skill)
         return f"{none} {_looked()}" if reader.bounded else none
     return await _said(runtime, reader, status)
 

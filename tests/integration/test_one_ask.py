@@ -35,6 +35,7 @@ from tests.support.planned import Call
 from trellis import Harness, Hooks, Runtime, Settings, ask_user
 from trellis.contracts import RunStatus
 from trellis.harness.adapters.acp import KIMI, ACPAgent
+from trellis.harness.agent import HOW_TO_ASK, WHEN_TO_ASK
 from trellis.harness.tools.ask import ASK_USER
 
 pytestmark = pytest.mark.host_execution
@@ -388,3 +389,40 @@ async def test_an_openai_sandbox_agent_is_offered_one_ask(
     for offered in model.tools:
         asks = [n for n in offered if n in (ASK_USER, *NATIVE.values())]
         assert asks == [ASK_USER], offered
+
+
+class Told(Offered):
+    """The context each attempt of the run is told, beside the tools it is offered."""
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.told: list[str] = []
+
+    async def on_run_start(self, run: Runtime) -> None:
+        await super().on_run_start(run)
+        self.told.append(run.context or "")
+
+
+@pytest.mark.usefixtures("attended")
+@pytest.mark.parametrize("adapter", ARMS)
+async def test_how_to_use_ask_user_is_told_where_it_is_offered_and_nowhere_else(
+    harness: Harness, adapter: str, tmp_path: Path
+) -> None:
+    """Nothing declared, a run a person reads: an adapter with a question tool is told when to
+    ask; how to use ``ask_user`` only where it is offered — every adapter but Claude Code and
+    Kimi Code, whose own ``AskUserQuestion`` is the run's ask and is never described for them,
+    and a graph built by hand binding none (``h.harness_tools()`` bound: its own test)."""
+    told = Told()
+    if adapter in NATIVE:
+        target = cli(adapter, tmp_path, [{"text": "ok"}])
+    elif adapter == "openai-sandbox":
+        target, _ = await BENCH_ARMS[adapter](harness, [], tmp_path, [])
+    else:
+        target = await target_of(harness, adapter, tmp_path, [], [])
+    agent = arm(harness.wrap(target, id=f"told-{adapter}", hooks=[told],
+                             framework_options=options_of(target)), [])  # fmt: skip
+    await agent.run("hi", user="u", thread="t")
+    [tools], [context] = told.tools, told.told
+    assert (ASK_USER in tools) is (adapter not in (*NATIVE, "graph")), tools
+    assert (WHEN_TO_ASK in context) is (adapter != "graph"), context
+    assert (HOW_TO_ASK in context) is (ASK_USER in tools), context

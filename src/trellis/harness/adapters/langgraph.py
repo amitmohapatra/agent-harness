@@ -201,6 +201,8 @@ class LangGraphAdapter(Keeps):
 
         govern_tool_nodes()
         # a Deep Agent's file tools on a disk, a store or a sandbox change real files: governed
+        # (and again once ``give_shell`` routes some of their paths to the harness's folder)
+        self._declare_files = declare_files
         declare_files(target)
 
         per_call = HARNESS_TOOLS in (getattr(target, "channels", None) or {})
@@ -301,16 +303,16 @@ class LangGraphAdapter(Keeps):
         """What the graph's tool nodes run (:func:`graph_tools`) holds one of ``names``."""
         return any(t.name in names for t in graph_tools(target))
 
-    def give_shell(self, target: Any, shell: Callable[[], Any], says: str) -> bool | None:
+    def give_shell(self, target: Any, shell: Callable[[], Any]) -> bool | None:
         """A Deep Agents graph built with a backend that runs no command (its default: the
         state's files) lists ``execute`` all the same: each of its ``FilesystemMiddleware``s
         (its sub-agents' too) is given Deep Agents' own composite backend — its files where
         they were, ``execute`` on the harness's working folder (:func:`shelled`, on the
         backend ``shell`` makes: ``sandbox.backend.CodeBackend``) — so the library's own tool
         runs. Not where it has permissions over its files (Deep Agents refuses a shell beside
-        them: it reads past them). Each ``execute`` keeps the library's description, with
-        ``says`` after it, once: where the files it writes for the user go is the harness's
-        to say."""
+        them: it reads past them). Each ``execute`` keeps the library's description as it is:
+        where the files it writes for the user go is said after the run's instructions
+        (``sandbox.worked_in``)."""
         shells = [(t, o) for t in graph_tools(target) if (o := _idle_owner(t)) is not None]
         owners = {id(o): o for _, o in shells}
         if not owners:
@@ -319,8 +321,7 @@ class LangGraphAdapter(Keeps):
             return False
         for owner in owners.values():
             owner.backend = shelled(owner.backend, shell())
-        for tool, _ in shells:
-            tool.description = f"{tool.description.rstrip()}\n\n{says}"
+        self._declare_files(target)  # its file tools on the shell's folder too: governed there
         self._native = None  # ``execute`` is a tool of the run's now: read again
         return True
 
@@ -1356,14 +1357,17 @@ def shelled(backend: Any, shell: Any) -> Any:
     """``backend`` — a Deep Agents backend that runs no command — as Deep Agents' own
     composite with a shell: its files where they were (its routes kept, every other path its
     own default's, its artifacts' root), and ``execute`` on ``shell``
-    (``LangGraphAdapter.give_shell``)."""
+    (``LangGraphAdapter.give_shell``), with the paths of the shell's own folder routed there
+    where it has them (``CodeBackend.routed``)."""
     from deepagents.backends import CompositeBackend
 
     composite = isinstance(backend, CompositeBackend)
     routes = dict(backend.routes) if composite else {}
     files = backend.default if composite else backend
     root = backend.artifacts_root if composite else "/"
-    return CompositeBackend(shell, {**routes, "/": files}, artifacts_root=root)
+    routed = getattr(shell, "routed", None)
+    own = routed().routes if routed is not None else {}
+    return CompositeBackend(shell, {**own, **routes, "/": files}, artifacts_root=root)
 
 
 def _idle_owner(tool: Any) -> Any | None:

@@ -180,6 +180,20 @@ def test_each_frameworks_tool_that_runs_code_is_known() -> None:
     assert runs_code(SimpleNamespace(toolbox={}, native=set())) is None  # type: ignore[arg-type]
 
 
+def test_every_shell_the_harness_knows_runs_code() -> None:
+    """One registry of the frameworks' shells (``telemetry.SHELLS``) answers whether a run has
+    one: the OpenAI Agents SDK's ``ShellTool`` and Kimi Code's ``Shell`` too — a run with any of
+    them writes its files with code."""
+    from types import SimpleNamespace
+
+    from trellis.harness.telemetry import SHELLS
+    from trellis.harness.tools.export import runs_code
+
+    assert {"shell", "local_shell", "Shell"} <= set(SHELLS)
+    for name in SHELLS:
+        assert runs_code(SimpleNamespace(toolbox={}, native={name})) == name  # type: ignore[arg-type]
+
+
 @pytest.mark.host_execution
 async def test_claude_without_bash_saves_and_with_bash_writes_with_its_code(
     harness: Harness, stored: Path, tmp_path: Path
@@ -197,7 +211,9 @@ async def test_claude_without_bash_saves_and_with_bash_writes_with_its_code(
             cli_path=CLI, system_prompt="s", env={"FAKE_CLAUDE_SCRIPT": json.dumps(script)}, **more
         )
 
-    saving = arm(harness.wrap(options(disallowed_tools=["Bash"]), id="claude-save"), [inventory])
+    # every shell of Claude Code's off (``Monitor`` runs a command too: ``telemetry.SHELLS``)
+    shellless = options(disallowed_tools=["Bash", "Monitor"])
+    saving = arm(harness.wrap(shellless, id="claude-save"), [inventory])
     result = await saving.run("q", user="u")
     assert result.status is RunStatus.SUCCESS, result.error
     assert "Saved query_result.csv for the user" in result.answer, result.answer

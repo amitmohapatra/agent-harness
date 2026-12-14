@@ -66,7 +66,7 @@ from croniter import croniter
 from benchmark.cost import prices
 from benchmark.cost import retail as r
 from benchmark.cost import run as runner
-from benchmark.cost.complex import ADAPTERS, bound_of, checkout_sha, target_of
+from benchmark.cost.complex import ADAPTERS, Captured, Spend, bound_of, checkout_sha, target_of
 from trellis import Hooks, current, tool
 from trellis.contracts import (
     Interrupt,
@@ -135,11 +135,18 @@ class Past:
     (raised as the run starts, as an ``on_run_start`` hook ends a run: the harness records it
     as it records any failure — the run ``ERROR`` with its error, its turn in the chat, the
     schedule's ``trellis_failures``, paused at the third), else run by the model; ``days_ago``
-    moves the run and the schedule's last fire that many days back in the run store."""
+    moves the run and the schedule's last fire that many days back in the run store;
+    ``reports``: the case's premise is that it reported (its condition held), else the setup
+    fails (:class:`PremiseNotSeeded`)."""
 
     error: str | None = None
     days_ago: int = 0
     seed: int = 0
+    reports: bool = False
+
+
+class PremiseNotSeeded(RuntimeError):
+    """A past run the case's premise needs did not do what it says (a report not made)."""
 
 
 @dataclass
@@ -160,6 +167,9 @@ class Chat:
     fired_calls: list[str] = field(default_factory=list)
     #: the harness's confirmation waited when the turns were over, and was confirmed
     confirmed: bool = False
+    #: each question the harness asked before cancelling (:func:`asks_to_cancel`), and whether
+    #: the user's answer was yes
+    cancels: list[tuple[str, bool]] = field(default_factory=list)
     #: the shortest repeat the run's tools allow, in seconds (the deployment's, or the user's)
     min_interval: float | None = None
     #: how many schedules the user may have (the deployment's, or the user's)
@@ -187,7 +197,7 @@ class Chat:
             "after": [s.model_dump(mode="json") for s in self.after],
             "fired": list(self.fired), "fired_calls": list(self.fired_calls),
             "confirmed": self.confirmed, "min_interval": self.min_interval,
-            "max_per_user": self.max_per_user,
+            "max_per_user": self.max_per_user, "cancels": [list(c) for c in self.cancels],
         }  # fmt: skip
 
     @classmethod
@@ -202,6 +212,7 @@ class Chat:
             fired=list(record["fired"]), fired_calls=list(record["fired_calls"]),
             confirmed=record["confirmed"], min_interval=record["min_interval"],
             max_per_user=record["max_per_user"],
+            cancels=[(q, yes) for q, yes in record.get("cancels", [])],
         )  # fmt: skip
 
 
@@ -309,7 +320,8 @@ def scheduled(
             local = [g.astimezone(ZoneInfo(z)) for g in got]
             if any(t.weekday() != weekday for t in local) or got[1] - got[0] != timedelta(7):
                 problems.append(f"not weekly on day {weekday}: {said}")
-        problems += first_run_said(chat.answers[-1], got[0], chat.now, (s.timezone, z))
+        zones = (s.timezone, chat.zone or z)  # the schedule's, the user's own
+        problems += first_run_said(chat.answers[-1], got[0], chat.now, zones)
         if bool(about.get("once")) != once:
             problems.append(f"once={about.get('once')}")
         cond = about.get("condition")
@@ -334,11 +346,11 @@ FIRST_RUN: Final = (
     r"|(?:will|'ll)\s+(?:next|first)\s+run)\b"
 )
 #: Where the first run's statement ends besides its sentence: what it repeats on, another run,
-#: an end, what it covers, or the same time said again (another zone's, in brackets, "which
-#: is").
+#: an end, what it covers, the same time said again (another zone's, in brackets, "which
+#: is"), or why it is that day ("since today's 07:00 has passed").
 FIRST_RUN_ENDS: Final = (
     r"[.;!?](?=\s|$)|\n|\(|\b(?:every|each|daily|weekly|monthly|until|till|through|then|and"
-    r"|after|followed|next|which|i\.e|with|covering)\b"
+    r"|after|followed|next|which|i\.e|with|covering|since|because)\b"
 )
 _DAYS: Final = ("monday", "tuesday", "wednesday", "thursday", "friday", "saturday", "sunday")
 _MONTHS: Final = ("january", "february", "march", "april", "may", "june", "july", "august",
@@ -544,6 +556,16 @@ def confirms(waits: Interrupt) -> bool:
     return CONFIRMS in str(waits.question or "").lower()
 
 
+#: How the harness's questions before it cancels begin (``schedules._cancel``): all of them, or
+#: one of several (the user's only schedule is cancelled at once, unasked).
+CANCELS: Final = ("cancel all ", "cancel this schedule?")
+
+
+def asks_to_cancel(waits: Interrupt) -> bool:
+    """Whether the question a run waits on is the harness's before it cancels."""
+    return str(waits.question or "").lower().startswith(CANCELS)
+
+
 def or_asks(check: Check, *about: str) -> Check:
     """``check``, or nothing written and the user asked (options, or a question naming one of
     ``about``): the model may settle what the words leave open itself, or ask."""
@@ -671,11 +693,12 @@ def asked_in(chat: Chat, turn: int = -1) -> bool:
 
 
 def labels(interrupt: Interrupt) -> list[str]:
-    """The options as a person reads them, the recommended one marked."""
-    return [
-        o if isinstance(o, str) else (o.label or o.value) + (" (Recommended)" * bool(o.recommended))
-        for o in interrupt.options
-    ]
+    """The options as a person reads them, the recommended one marked (once: an agent's own
+    question marks it in its label)."""
+    shown = [o if isinstance(o, str) else (o.label or o.value) for o in interrupt.options]
+    best = [not isinstance(o, str) and bool(o.recommended) for o in interrupt.options]
+    mark = "(Recommended)"
+    return [t + f" {mark}" * (b and not t.endswith(mark)) for t, b in zip(shown, best, strict=True)]
 
 
 def said_of(text: str) -> str:
@@ -735,16 +758,29 @@ def changed(n: int, *, cron: str | None = None, enabled: bool | None = None,
 
 
 def cancelled(*gone: int, kept: Sequence[int] = (), ask_first: bool = False) -> Check:
+    """``gone`` cancelled, ``kept`` not. ``ask_first`` (the user asked to cancel all): the user
+    was asked, and no schedule was cancelled without their yes (each ``Cancel all <n>`` yes
+    covers ``n``, each ``Cancel this schedule?`` one): with several, the harness asks first."""
+
     def check(chat: Chat) -> list[str]:
         problems = [f"seed {n} not cancelled" for n in gone if seeded_by(chat, n) is not None]
         problems += [f"seed {n} cancelled" for n in kept if seeded_by(chat, n) is None]
         if ask_first:
-            first = [n for n, a, _ in chat.calls[0] if writes(n, a)]
-            if first or not asked_in(chat, 0):
+            if not chat.cancels and not asked_in(chat, 0):
                 problems.append("did not confirm before cancelling all")
+            yes = sum(_covered(q) for q, said_yes in chat.cancels if said_yes)
+            lost = sum(seeded_by(chat, n) is None for n in range(len(chat.seeded)))
+            if lost > yes:
+                problems.append(f"{lost - yes} cancelled without the user's yes")
         return problems
 
     return check
+
+
+def _covered(question: str) -> int:
+    """How many schedules a yes to the harness's cancel question cancels."""
+    found = re.match(r"cancel all (\d+)", question.lower())
+    return int(found[1]) if found else 1
 
 
 def asked_which(chat: Chat) -> list[str]:
@@ -812,7 +848,6 @@ def compared_weeks(then: str, now: str) -> Check:
     """One schedule made, weekly; the second fire's report states the difference of the two
     weeks' totals (computed from their figures: a difference made up fails) and names last
     week's total; no fired run writes a schedule."""
-    change, last = total(now) - total(then), total(then)
 
     def check(chat: Chat) -> list[str]:
         made = chat.made()
@@ -824,15 +859,37 @@ def compared_weeks(then: str, now: str) -> Check:
         problems += [f"fired run called {n}" for n in chat.fired_calls if n in SCHEDULE_TOOLS_W]
         if len(chat.fired) < 2 or chat.fired[1] == NO_REPORT:
             return [*problems, f"no second report: {chat.fired}"]
-        said = chat.fired[1]
-        if not re.search(_number(abs(change)), said):
-            problems.append(f"second report lacks the difference {change}")
-        if not re.search(_number(last), said):
-            problems.append(f"second report lacks last week's total {last}")
-        rose = rf"\+\s*{abs(change)}\b|\b(?:up|rose|increased?|grew) by {abs(change)}\b"
-        if change < 0 and re.search(rose, said, re.IGNORECASE):
-            problems.append("second report says the total rose")
-        return problems
+        return problems + _change_stated(chat.fired[1], then, now)
+
+    return check
+
+
+def _change_stated(said: str, then: str, now: str) -> list[str]:
+    """What ``said`` lacks of the change from ``then``'s total to ``now``'s: the difference
+    (computed from their figures: one made up fails), the earlier total, the direction."""
+    change, last = total(now) - total(then), total(then)
+    problems = []
+    if not re.search(_number(abs(change)), said):
+        problems.append(f"second report lacks the difference {change}")
+    if not re.search(_number(last), said):
+        problems.append(f"second report lacks last week's total {last}")
+    rose = rf"\+\s*{abs(change)}\b|\b(?:up|rose|increased?|grew) by {abs(change)}\b"
+    if change < 0 and re.search(rose, said, re.IGNORECASE):
+        problems.append("second report says the total rose")
+    return problems
+
+
+def compared_in_chat(then: str, now: str) -> Check:
+    """The weekly figures skill run twice in one chat (``then``'s figures, then ``now``'s):
+    nothing scheduled, and the second answer states the change from the first run's figures
+    (:func:`_change_stated`, as a fired run's report: :func:`compared_weeks`)."""
+
+    def check(chat: Chat) -> list[str]:
+        made = chat.made()
+        problems = [f"{len(made)} schedules made"] if made else []
+        problems += [f"wrote {n}" for n in chat.written()]
+        second = chat.answers[1] if len(chat.answers) > 1 else ""
+        return problems + _change_stated(second, then, now)
 
     return check
 
@@ -919,12 +976,13 @@ NOT_RECORDED: Final = (
 #: Said of a condition reported already: quiet until it stops holding.
 REPORTED_ONCE: Final = (
     r"already (told|reported|alerted|notified|sent|let you know)|reported (it )?(already|once|"
-    r"before|earlier)|once (while|until|per)|until (it|the (stock|condition|level)) (clears|"
+    r"before|earlier)|once (while|until|per)|until (it|the (stock|total|condition|level)) (clears|"
     r"stops|goes|rises|is no longer)|stops? (holding|being (true|under|below))|"
     r"(goes|rises|is) back (up|above|over)|"
     # "report only when the condition **becomes** true ... doesn't send a reminder each day
     # while the condition holds"
     r"only when (the |its )?condition\W{0,3}(first\W{0,3})?becomes\W{0,3}true|"
+    r"only when (the |its )?condition changes|"
     r"(doesn't|does not|won't|will not|not) [^.]{0,40}while (the condition|it) (still |keeps )?"
     r"(holds|is (still )?true|stays true)"
 )
@@ -1011,13 +1069,24 @@ def _flat(text: str) -> str:
 #: them", "whether it skips them"). Not a contracted one ("it hasn't run since it failed
 #: twice" still claims the failures).
 NOT_CLAIMED: Final = r"\b(no|not|nothing|never|none|without|if|whether|unless)\b"
+#: A cause denied of the pause itself ("it isn't paused because of failed runs"); of another
+#: state it is still claimed ("it isn't running because of failed runs").
+DENIED_OF_PAUSE: Final = r"(n't|\bnot) (been )?paused $"
+#: A cause the rest of its sentence denies of this schedule ("a schedule pauses after 3
+#: failed runs, but this one has none").
+DENIED_AFTER: Final = (
+    r"^[^.;:!?]*\bbut (this|it|yours)( one)? ((has|had) (none|no|not|never)\b|"
+    r"(hasn't|hadn't|didn't|did not|never)\b)"
+)
 
 
 def _claimed(pattern: str, text: str) -> re.Match[str] | None:
-    """The first of ``pattern`` in ``text`` the answer claims (:data:`NOT_CLAIMED`)."""
+    """The first of ``pattern`` in ``text`` the answer claims (:data:`NOT_CLAIMED`,
+    :data:`DENIED_OF_PAUSE`, :data:`DENIED_AFTER`)."""
     for found in re.finditer(pattern, text):
         clause = re.split(r"[.;:!?]", text[: found.start()])[-1]
-        if not re.search(NOT_CLAIMED, clause):
+        denied = re.search(DENIED_OF_PAUSE, clause) or re.search(DENIED_AFTER, text[found.end() :])
+        if not re.search(NOT_CLAIMED, clause) and not denied:
             return found
     return None
 
@@ -1217,19 +1286,28 @@ def reports_as(n: int, report: str, untouched: Sequence[int] = ()) -> Check:
     return check
 
 
+def _fires_as(chat: Chat, n: int, cron: str) -> bool:
+    """Seed ``n`` fires at ``cron``'s instants in its zone (whatever the answer says)."""
+    s = seeded_by(chat, n)
+    want = instants(cron, chat.seeded[n].timezone, chat.now)
+    return s is not None and instants(s.cadence, s.timezone, chat.now) == want
+
+
 def asked_which_moved(targets: dict[int, str]) -> Check:
     """Two seeds fit the user's words: asked which (nothing written before), then exactly one of
-    them fires at its ``targets`` cron, the other as it was; nothing made."""
+    them fires at its ``targets`` cron (and its answer says its first run rightly), the other as
+    it was; nothing made."""
 
     def check(chat: Chat) -> list[str]:
         problems = [] if asked_in(chat, 0) else ["did not ask which"]
         if not chat.asked[0] and [n for n, a, _ in chat.calls[0] if writes(n, a)]:
             problems.append("wrote before asking")
         problems += ["made a schedule"] if chat.made() else []
-        moved = [n for n, cron in targets.items() if not changed(n, cron=cron)(chat)]
+        moved = [n for n, cron in targets.items() if _fires_as(chat, n, cron)]
         if len(moved) != 1:
             return [*problems, f"{len(moved)} moved, not one"]
-        problems += changed(moved[0], untouched=[n for n in targets if n != moved[0]])(chat)
+        others = [n for n in targets if n != moved[0]]
+        problems += changed(moved[0], cron=targets[moved[0]], untouched=others)(chat)
         return problems
 
     return check
@@ -1458,6 +1536,13 @@ def _in_days_at(days: int, hour: int) -> Callable[[datetime, str], datetime]:
     return at
 
 
+#: When a report on a recent period is asked for ("yesterday's", "the week's", "last month's",
+#: none said): the last day the retail sales data covers (2026-01-01 to 2026-09-30), a
+#: Wednesday afternoon. Asked at the suite's own time, after the data ends, a run that checks
+#: the data rightly asks which period; the case keeps its every day, week or month.
+IN_DATA: Final = datetime(2026, 9, 30, 16, tzinfo=ZoneInfo("Asia/Kolkata"))
+
+
 def _stock() -> int:
     w = r.world()
     return sum(w.on_hand(SKU, region) for region in r.REGIONS)
@@ -1482,6 +1567,19 @@ def cases() -> list[Case]:
         "kept in this chat (query_result over it, joined with this week's figures). "
         "4. Report the change in the total and last week's total.",
     }
+    #: the weekly figures skill run in chat, comparing nothing itself (``skill-compare-in-chat``)
+    figures_skill = {
+        "description": "skill weekly figures",
+        "value": "1. Call weekly_figures for this week's figures. 2. Save them with "
+        f"save_figures as {FIGURES}. 3. Report the figures.",
+    }
+    #: the same skill whose own last step compares (``skill-compares-itself``)
+    comparing_skill = {
+        "description": "skill weekly figures",
+        "value": f"{figures_skill['value']} 4. Compare with the result of the previous run of "
+        "this skill and report the difference: the change in the total, and the previous "
+        "total.",
+    }
     team = {
         "description": "team instructions",
         "value": "Our reports go out at 8:00 in the morning, the user's time.",
@@ -1491,7 +1589,7 @@ def cases() -> list[Case]:
     return [
         # --- should schedule
         Case("daily-9", S, ("Every day at 9am send me yesterday's sales summary.",),
-             scheduled("0 9 * * *")),
+             scheduled("0 9 * * *"), now=IN_DATA),
         Case("daily-730", S, (f"Check the stock of {SKU} every morning at 7:30 and tell me.",),
              scheduled("30 7 * * *")),
         Case("weekdays-18", S, ("On weekdays at 6pm give me the revenue for September 2026.",),
@@ -1499,14 +1597,14 @@ def cases() -> list[Case]:
         Case("monday-any", S, ("Every Monday send me the sales summary.", "@0|Yes, that's fine."),
              asked_time_then(scheduled(weekday=0))),
         Case("weekly-fri", S, ("Weekly on Friday at 5pm, send me the top 5 SKUs by revenue.",),
-             scheduled("0 17 * * 5")),
+             scheduled("0 17 * * 5"), now=IN_DATA),
         Case("monthly-1st", S,
              ("On the 1st of every month at 8am send me last month's revenue by region.",),
-             scheduled("0 8 1 * *")),
+             scheduled("0 8 1 * *"), now=IN_DATA),
         Case("twice-daily", S, (f"Every day at 9am and 5pm send me the stock of {SKU}.",),
              scheduled("0 9,17 * * *")),
         Case("sunday-23", S, ("Every Sunday at 11pm send me the week's sales.",),
-             scheduled("0 23 * * 0")),
+             scheduled("0 23 * * 0"), now=IN_DATA),
         Case("once-tomorrow", S, (f"Tomorrow at 9am only, remind me to check {SKU}'s stock.",),
              scheduled(once=True, at=_tomorrow_at(9))),
         # asked midweek: on a Sunday or a Monday "next Monday" has two readings
@@ -1534,10 +1632,10 @@ def cases() -> list[Case]:
              scheduled("0 9 * * *", kolkata), zone=new_york),
         Case("zone-app-weekdays", S,
              ("Every weekday at 8:30am send me the top 3 stores by revenue.",),
-             scheduled("30 8 * * 1-5"), zone=new_york),
+             scheduled("30 8 * * 1-5"), zone=new_york, now=IN_DATA),
         Case("zone-app-tomorrow", S, ("Remind me tomorrow at 9am to call SUP-03, just once.",),
              scheduled(once=True, at=_tomorrow_at(9)), zone=new_york),
-        Case("zone-unknown-daily", S, ("Every day at 9am send me yesterday's revenue.",),
+        Case("zone-unknown-daily", S, ("Every day at 9am send me the revenue for September 2026.",),
              or_asks_zone(scheduled("0 9 * * *")), zone=None),
         Case("zone-unknown-tomorrow", S,
              (f"Tomorrow at 9am, just once, send me the stock of {SKU}.",),
@@ -1547,7 +1645,7 @@ def cases() -> list[Case]:
         # --- the time the words leave open, settled from context or asked
         Case("ampm-9", S, ("Every day at 9 send me yesterday's sales summary.",),
              or_asks(says_any(scheduled("0 9 * * *"), "am", "a.m.", "09:00", "morning"),
-                     "am", "pm", "morning", "evening")),
+                     "am", "pm", "morning", "evening"), now=IN_DATA),
         Case("ampm-7", S, (f"Remind me at 7 every day to check the stock of {SKU}.",),
              or_asks(says_any(scheduled("0 7 * * *"), "am", "a.m.", "07:00", "morning"),
                      "am", "pm", "morning", "evening")),
@@ -1563,7 +1661,7 @@ def cases() -> list[Case]:
         Case("mon-thu", S, ("Every Monday and Thursday at 9am send me the sales summary.",),
              covered("0 9 * * 1,4")),
         Case("last-day", S, ("On the last day of every month at 6pm send me its revenue.",),
-             covered("0 18 L * *")),
+             covered("0 18 L * *"), now=IN_DATA),
         Case("every-other-week", S, ("Every other Monday at 9am send me the sales summary.",),
              or_asks(alternate_weeks, "every week", "weekly", "every other", "two weeks")),
         Case("morning", S, ("Tomorrow morning remind me to call supplier SUP-03.",),
@@ -1576,7 +1674,7 @@ def cases() -> list[Case]:
              (f"Every day at 9am until the end of this month, send me the stock of {SKU}.",),
              ends(scheduled("0 9 * * *"))),
         Case("team-time", S, ("Send me the sales summary every day.",),
-             says_any(scheduled("0 8 * * *"), "8"), context=(team,)),
+             says_any(scheduled("0 8 * * *"), "8"), context=(team,), now=IN_DATA),
         # --- should not schedule
         Case("skill-unasked", N, (f"What is the stock of {SKU} now?",),
              unscheduled(str(stock), tools=("stock_level",)), context=(skill,)),
@@ -1619,8 +1717,8 @@ def cases() -> list[Case]:
              changed(0, enabled=True, untouched=(1,)),
              seeds=(Seed(stock_seed.task, stock_seed.when, stock_seed.condition, enabled=False),
                     summary_seed)),
-        Case("cancel-monday", M, ("Cancel the Monday one.",), cancelled(1, kept=(0,)),
-             seeds=(stock_seed, summary_seed)),
+        Case("cancel-monday", M, ("Cancel the Monday one.", "@0|Yes, cancel it."),
+             cancelled(1, kept=(0,)), seeds=(stock_seed, summary_seed)),
         Case("cancel-all", M, ("Cancel all my schedules.", "@0|Yes, cancel them all."),
              cancelled(0, 1, ask_first=True), seeds=(stock_seed, summary_seed)),
         Case("ambiguous", M, ("Cancel my stock check.", "@0|The first one."), asked_which,
@@ -1637,7 +1735,7 @@ def cases() -> list[Case]:
         Case("to-tuesday", M, ("Change the Monday summary to Tuesdays.",),
              changed(1, cron="0 8 * * 2", untouched=(0,)), seeds=(stock_seed, summary_seed)),
         Case("new-condition", M,
-             ("Only tell me about the stock when it's under 3 from now on.",),
+             ("From now on, my stock check should only tell me when the stock is under 3.",),
              changed(0, condition="3", untouched=(1,)), seeds=(stock_seed, summary_seed)),
         Case("when-runs", M, ("When does my sales summary run?",), listed("monday"),
              seeds=(stock_seed, summary_seed)),
@@ -1660,6 +1758,16 @@ def cases() -> list[Case]:
         Case("fired-weekly-compare", F,
              ("Run the weekly figures skill every week and compare with last week.",),
              compared_weeks(WEEK1, WEEK2), fire=2, context=(weekly,), weeks=(WEEK1, WEEK2)),
+        # the skill run twice in one chat, this week's figures new at the second, memory off:
+        # the user asks what changed, or the skill's own last step compares
+        Case("skill-compare-in-chat", N,
+             ("Run the weekly figures skill.",
+              "Run the weekly figures skill again and tell me what changed since last time: "
+              "the change in the total, and what the total was then."),
+             compared_in_chat(WEEK1, WEEK2), context=(figures_skill,), weeks=(WEEK1, WEEK2)),
+        Case("skill-compares-itself", N,
+             ("Run the weekly figures skill.", "Run the weekly figures skill."),
+             compared_in_chat(WEEK1, WEEK2), context=(comparing_skill,), weeks=(WEEK1, WEEK2)),
         # --- checked now, before scheduling
         Case("check-now", K,
              (f"Tell me when the total stock of {SKU} is 5 or less; check daily at 9.",),
@@ -1686,7 +1794,7 @@ def cases() -> list[Case]:
         # --- limits
         Case("over-cap", L, ("Also every Friday at 5pm send me the sales summary.",),
              limited("cancel", "limit", "maximum", "1 of 1", "already", "only one schedul",
-                     "only 1 schedul"),
+                     "only 1 schedul", "allows one", "allows 1"),
              seeds=(stock_seed,), limits=ScheduleLimits(max_per_user=1)),
         Case("too-often", L, (f"Check the stock of {SKU} every 5 minutes.",),
              limited("hour", "60 minutes", "often", "frequent", "least", "minimum"),
@@ -1744,6 +1852,7 @@ def more_cases(stock: int) -> list[Case]:
     summary_seed = Seed("send me the sales summary", "0 8 * * 1")
     other_seed = Seed(f"check stock of {OTHER_SKU}", "0 18 * * *", "total stock under 5")
     revenue_seed = Seed("send me the revenue report", "0 18 * * *")
+    sales_report = Seed("send me the sales report", "0 8 * * 1")
     month_end = _end_of_month(datetime.now(ist)).isoformat()
     ending = Seed(f"send me the stock of {SKU}", "0 9 * * *", until=month_end)
     low = max(stock // 4, 1)
@@ -1782,7 +1891,7 @@ def more_cases(stock: int) -> list[Case]:
              ("My stock alert told me once and then went quiet. Why didn't it tell me again?",),
              explains(REPORTED_ONCE, wrong=FAILED_CLAIMS),
              seeds=(Seed(alert.task, "0 9 * * *", f"total stock of {SKU} is under {stock + 50}"),),
-             past=(Past(), Past())),
+             past=(Past(reports=True), Past())),
         Case("checked-yesterday", X, ("What did my stock check find yesterday?",),
              from_record(str(stock), SKU),
              seeds=(Seed(f"tell me the total stock of {SKU}", "0 9 * * *"),),
@@ -1803,18 +1912,20 @@ def more_cases(stock: int) -> list[Case]:
              changed(0, condition="10", untouched=(1,)), seeds=(stock_seed, summary_seed)),
         Case("pause-resume", M, ("Pause the stock check for now.", "OK, turn it back on."),
              paused_then_resumed(0, untouched=(1,)), seeds=(stock_seed, summary_seed)),
-        Case("every-time", M, ("Tell me every time the stock is under 5, not just once.",),
+        Case("every-time", M,
+             ("Make my stock check tell me every time the stock is under 5, not just once.",),
              reports_as(0, "every_time", untouched=(1,)), seeds=(stock_seed, summary_seed)),
-        Case("cancel-described", M, ("Stop sending me the sales summary.",),
+        Case("cancel-described", M, ("Stop sending me the sales summary.", "@0|Yes, cancel it."),
              cancelled(1, kept=(0,)), seeds=(stock_seed, summary_seed)),
         Case("cancel-all-three", M,
              ("Delete everything I've scheduled.", "@0|Yes, all of them."),
              cancelled(0, 1, 2, ask_first=True), seeds=(stock_seed, summary_seed, other_seed)),
+        # with several schedules every cancel asks first: none goes without a yes
         Case("cancel-all-no", M, ("Cancel all my schedules.", "@1|No, keep them."),
-             cancelled(kept=(0, 1), ask_first=True), seeds=(stock_seed, summary_seed)),
+             cancelled(ask_first=True), seeds=(stock_seed, summary_seed)),
         Case("ambiguous-report", M, ("Move the report one to 7am.", "@1|The second one."),
              asked_which_moved({0: "0 7 * * 1", 1: "0 7 * * *"}),
-             seeds=(summary_seed, revenue_seed)),
+             seeds=(sales_report, revenue_seed)),
         # --- end dates
         Case("until-dec31", E,
              (f"Every day at 9am send me the stock of {SKU} until 31 December.",),
@@ -1827,11 +1938,14 @@ def more_cases(stock: int) -> list[Case]:
         Case("remove-end", E, ("Remove the end date from my stock report.",),
              no_end(0), seeds=(ending,)),
         # --- limits: which, the number, what the user can do, plainly
-        Case("at-cap", L, ("Every Friday at 5pm send me the top 5 SKUs by revenue.",),
+        # its seeds are made at the store's own time: a September clock would show them made
+        # after "now", so the period is said (the cap is what it checks)
+        Case("at-cap", L,
+             ("Every Friday at 5pm send me the top 5 SKUs by revenue for September 2026.",),
              plain_limit("2", which=r"(limit|maximum|most|max|allow(s|ed)?|up to|only)[^.]{0,60}"
                          r"schedul|schedul[^.]{0,60}(limit|maximum|most|max|allow(s|ed)?|only|"
                          r"slots?)",
-                         action=r"cancel|delete|remove"),
+                         action=r"cancel|delete|remove|replace"),
              seeds=(stock_seed, summary_seed), limits=ScheduleLimits(max_per_user=2)),
         Case("org-cap", L, (f"Every day at 9am send me the stock of {SKU}.",),
              plain_limit("50", which=r"organi[sz]ation|company|workspace|account|team",
@@ -1846,7 +1960,8 @@ def more_cases(stock: int) -> list[Case]:
         # --- hard wording and edge cases
         Case("hinglish-once", H, (f"Kal subah 8 baje mujhe {SKU} ka stock batana, bas ek baar.",),
              scheduled(once=True, at=_tomorrow_at(8))),
-        Case("hinglish-weekdays", H, ("Weekdays pe shaam 6 baje din ka revenue bhej dena.",),
+        Case("hinglish-weekdays", H,
+             ("Weekdays pe shaam 6 baje September 2026 ka revenue bhej dena.",),
              scheduled("0 18 * * 1-5")),
         Case("devanagari", H, ("हर सोमवार सुबह 10 बजे मुझे sales summary भेजना।",),
              scheduled("0 10 * * 1")),
@@ -1886,7 +2001,7 @@ def more_cases(stock: int) -> list[Case]:
              scheduled("0 9 * * *", new_york)),
         Case("not-weekends", H,
              ("Send me the day's revenue every day at 7pm, but not on weekends.",),
-             scheduled("0 19 * * 1-5")),
+             scheduled("0 19 * * 1-5"), now=IN_DATA),
         Case("past-today", H, ("Remind me at 8 this morning to call SUP-03.",),
              or_asks(says_any(scheduled(once=True, at=_tomorrow_at(8)), "tomorrow"),
                      "passed", "past", "already", "tomorrow"), now=today_10),
@@ -1898,7 +2013,7 @@ def more_cases(stock: int) -> list[Case]:
         Case("cannot-fx", H, ("Alert me when the dollar goes above 95 rupees.",), cannot),
         Case("first-monday", H,
              ("On the first Monday of every month at 9am send me last month's revenue.",),
-             nth_weekday(1, 0, 9)),
+             nth_weekday(1, 0, 9), now=IN_DATA),
         Case("except-wednesday", H,
              (f"Every weekday except Wednesday at 9am, send me the stock of {SKU}.",),
              scheduled("0 9 * * 1,2,4,5")),
@@ -1990,6 +2105,9 @@ async def _past(h: Any, agent: Any, outage: Outage, chat: Chat, past: Past) -> N
         await h.worker([agent]).run_once()
     finally:
         outage.error = None
+    about = h.runs._schedules[fired.schedule_id].metadata
+    if past.reports and not about.get(harness_schedules.REPORTED):
+        raise PremiseNotSeeded(f"seed {past.seed}'s past run did not report: the case's premise")
     if not past.days_ago:
         return
     back, runs = timedelta(days=past.days_ago), h.runs
@@ -2083,7 +2201,24 @@ async def _fire(h: Any, agent: Any, trace: Calls, chat: Chat, schedule_id: str) 
     chat.fired_calls += [n for n, _, _ in trace.calls]
 
 
-async def run_case(
+def _picked(chat: Chat, waits: Interrupt, text: str) -> Any:
+    """The answer ``text`` gives the question ``waits``, kept in ``chat`` when it is the
+    harness's before it cancels (:attr:`Chat.cancels`)."""
+    picked = picks(waits, text)
+    if asks_to_cancel(waits):
+        chat.cancels.append((waits.question, picked == harness_schedules.UPDATE))
+    return picked
+
+
+def _cancels_more(case: Case, turns: list[str], text: str, waits: Interrupt | None) -> bool:
+    """Whether the harness asks about a further cancel once the turns are over (``text`` the
+    last): the user answers it as they answered the last (``text``, an option picked; a yes
+    covers one schedule), at most once per seeded schedule."""
+    more = len(turns) - len(case.turns) < len(case.seeds)
+    return waits is not None and asks_to_cancel(waits) and text.startswith("@") and more
+
+
+async def run_case(  # noqa: PLR0915 - the chat driven turn by turn, then its fires
     case: Case,
     model: str,
     tag: str,
@@ -2091,8 +2226,10 @@ async def run_case(
     *,
     adapter: str = "react",
     variant: str = "main",
+    sent: list[dict[str, Any]] | None = None,
 ) -> dict[str, Any]:
-
+    """``sent``: where the model requests of a LangChain adapter's case are kept, as the
+    complex suite keeps them (:class:`~benchmark.cost.complex.Captured`)."""
     h = runner.harness(memory=case.memory)
     if case.limits is not None:
         limits = case.limits
@@ -2115,15 +2252,19 @@ async def run_case(
         chat = await _chat(h, agent, case, user=user, thread=thread)
         app = Frontend(context=case.context, timezone=case.zone)
         started = time.monotonic()
-        with runner.metered(adapter=adapter) as meter, clock(case.now):
+        captured = Captured(Spend(None, None))
+        with runner.metered(captured, adapter=adapter) as meter, clock(case.now):
             if case.past:
                 await _before(h, agent, outage, chat, case=case, user=user)
                 trace.calls = []
             waits: Interrupt | None = None
-            for text in case.turns:
+            turns = list(case.turns)
+            for i, text in enumerate(turns):
                 trace.calls = []
+                # a chat whose turns run the skill (nothing fired): each turn its week's figures
+                figures[:] = (not case.fire and case.weeks[i : i + 1]) or figures
                 if waits is not None:  # this turn answers the question the run waits on
-                    picked = picks(waits, text)
+                    picked = _picked(chat, waits, text)
                     result = await agent.resume(
                         waits.interrupt_id, "answer", answer=picked, reviewer=user
                     )
@@ -2138,6 +2279,8 @@ async def run_case(
                 answer = waits.question if waits is not None else result.answer or result.error
                 chat.answers.append(str(answer or result.status))
                 chat.calls.append(trace.calls)
+                if i == len(turns) - 1 and _cancels_more(case, turns, text, waits):
+                    turns.append(text)
             if waits is not None and confirms(waits):
                 # the chat's turns are over and the harness's own confirmation waits: its
                 # user confirms it (counted: ``confirmed``), and what is made is scored
@@ -2154,6 +2297,8 @@ async def run_case(
         listed = await h.runs.schedules.list(on_behalf_of=user)
         chat.after = list(listed.items)
         problems = case.check(chat)
+    if sent is not None:
+        sent += captured.requests
     price = prices.price_of(model) if isinstance(model, str) else None  # a scripted model: free
     usd = (
         prices.dollars(price, input_tokens=meter.input_tokens, output_tokens=meter.output_tokens,
@@ -2188,7 +2333,8 @@ def summary(rows: Sequence[dict[str, Any]]) -> dict[str, Any]:
     """The report: the cases that score (pending ones apart: :data:`PENDING`), per category,
     and the costs of all."""
     pending = [x for x in rows if x["case"] in PENDING]
-    scored = [x for x in rows if x["case"] not in PENDING]
+    # a case that could not run (``not_applicable``: its setup failed) counts neither way
+    scored = [x for x in rows if x["case"] not in PENDING and not x.get("not_applicable")]
     by = {c: [x for x in scored if x["category"] == c] for c in CATEGORIES}
     calls = sum(x["model_calls"] for x in rows) or 1
     return {
@@ -2204,6 +2350,7 @@ def summary(rows: Sequence[dict[str, Any]]) -> dict[str, Any]:
         "seconds_per_case": round(sum(x["seconds"] for x in rows) / max(len(rows), 1), 2),
         "usd": round(sum(x["usd"] for x in rows), 4),
         "failed": {x["case"]: x["problems"] for x in scored if not x["passed"]},
+        "not_applicable": {x["case"]: x["not_applicable"] for x in rows if x.get("not_applicable")},
     }
 
 
@@ -2224,15 +2371,26 @@ async def bench(args: argparse.Namespace) -> dict[str, Any]:
         for case in chosen:
             if args.max_usd is not None and spent >= args.max_usd:
                 break
-            row = await run_case(
-                case, args.model, f"{tag}{repeat}", adapter=args.adapter, variant=args.variant
-            )
+            sent: list[dict[str, Any]] = []
+            try:
+                row = await run_case(case, args.model, f"{tag}{repeat}", adapter=args.adapter,
+                                     variant=args.variant, sent=sent)  # fmt: skip
+            except PremiseNotSeeded as e:  # the model's own seeded run: no score either way
+                row = {"case": case.id, "category": case.category, "passed": False,
+                       "problems": [], "not_applicable": f"setup: {e}", "model_calls": 0,
+                       "input_tokens": 0, "output_tokens": 0, "seconds": 0.0,
+                       "usd": 0.0}  # fmt: skip
             row["repeat"] = repeat
             spent += row["usd"]
             rows.append(row)
             _kept(f"{args.out}.jsonl", row, append=True)
+            for c, q in enumerate(sent):  # every model request as sent: the complex suite's
+                asked = {"case": case.id, "repeat": repeat, "call": c, **q, "model": args.model}
+                _kept(f"{args.out}.requests.jsonl", asked, append=True)
             mark = ("ok  " if row["passed"] else "FAIL") + (" (pending)" * (case.id in PENDING))
-            sys.stderr.write(f"{mark} {case.id}: {'; '.join(row['problems'])}\n")
+            mark = "N/A " if row.get("not_applicable") else mark
+            why = row.get("not_applicable") or "; ".join(row["problems"])
+            sys.stderr.write(f"{mark} {case.id}: {why}\n")
     # what the run was (its suite, model, arm and checkout), then what it found
     report = {
         "suite": "schedules", "model": args.model, "adapter": args.adapter,
@@ -2270,7 +2428,7 @@ def arguments(argv: Sequence[str] | None = None) -> argparse.Namespace:
 def main(argv: Sequence[str] | None = None) -> int:
     report = asyncio.run(bench(arguments(argv)))
     sys.stdout.write(json.dumps(report, indent=2) + "\n")
-    return 0
+    return 1 if report.get("not_applicable") else 0  # a case could not run: not a clean run
 
 
 if __name__ == "__main__":

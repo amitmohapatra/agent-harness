@@ -1040,3 +1040,42 @@ async def test_a_failed_command_says_what_the_sandbox_knows_about_why(
     agent = arm(harness.wrap(work, id="hints"), [sandbox(FakeSandboxes(), spec=spec).tools()])
     result = await agent.run("x", user="u")
     assert result.answer.get("hint") == hint, result.error
+
+
+def test_the_rule_of_which_files_are_given_is_one_text_on_every_adapter() -> None:
+    """What Claude Code and Kimi Code are told of their ``outputs/`` starts from the one rule
+    every shell's text says (``sandbox.GIVEN``): only a file directly there is given."""
+    from trellis.harness.sandbox import DELIVERED, DELIVERS_HERE, GIVEN
+
+    assert DELIVERS_HERE.startswith(GIVEN) and GIVEN in DELIVERED
+
+
+async def test_a_file_past_the_size_kept_is_said_not_to_be_the_users(
+    harness: Harness, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """A command leaves a file directly in the kept folder past the size kept
+    (``OUTPUT_MAX_BYTES``): the model is told, with the command's result, that it is not given
+    to the user and why — once — and it is not among the files held for them."""
+    from langchain_core.messages import ToolMessage
+
+    import trellis.harness.sandbox as boxes
+    from tests.support.chat_model import ScriptedChatModel
+    from trellis.harness.sandbox.local import LocalFolders
+
+    monkeypatch.setattr(boxes, "OUTPUT_MAX_BYTES", 8)
+    steps = [
+        ("execute", {"command": "echo first"}),
+        ("execute", {"command": "head -c 9 /dev/zero > outputs/big.bin; echo 1 > outputs/a.csv"}),
+        ("execute", {"command": "ls outputs"}),
+        "done",
+    ]
+    model = ScriptedChatModel(turns=steps)
+    agent = arm(
+        harness.wrap(ReAct("s", model, backend=sandbox(LocalFolders(tmp_path))), id="big"), []
+    )
+    assert (await agent.run("make the file", user="u")).answer == "done"
+    made, listed = [m.text for m in model.seen[-1] if isinstance(m, ToolMessage)][1:]
+    over = boxes.OUTPUTS_OVER.format(files="big.bin")
+    held = "/outputs/ for the user: a.csv (2 bytes)."
+    assert over in made and held in made, made
+    assert over not in listed and held in listed, listed

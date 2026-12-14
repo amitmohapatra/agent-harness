@@ -28,7 +28,8 @@ which holds none of what turns served since were given. A wait the session was t
 longer waits is said to have ended (``conversation.WAIT_ENDED``), once: a wait left unsaid would
 still wait there. With memory on nothing here applies: the note is memory's, new each question,
 and goes as it always did. The day and the hour it is are a part of the note where the run is
-offered ``schedule_task`` (``schedules.now_said``), memory on or off: a session is told them
+offered ``schedule_task`` (``schedules.now_said``), memory on or off, and of a run whose session
+was told them (a run its schedule fired in a chat's session), memory off: a session is told them
 again only once the hour has changed, memory off.
 """
 
@@ -39,7 +40,7 @@ from typing import TYPE_CHECKING, Final
 
 from trellis.harness import chats, conversation
 from trellis.harness.journal import SessionNote
-from trellis.harness.schedules import SCHEDULE_TOOLS, now_said
+from trellis.harness.schedules import SCHEDULE_TOOLS, USE_THIS, now_said, told
 
 if TYPE_CHECKING:
     from trellis.harness.runtime import Runtime
@@ -88,15 +89,15 @@ def given(
     (:data:`conversation.WAIT_ENDED`). All of it with memory on, to a session that took no
     note, and to one that dropped what it held since: ``dropped``, how many times it had by its
     framework's own count (``None``: not known — every turn), and to a turn ``resumed`` after a
-    pause. A run offered ``schedule_task`` is told the day and the hour with it (:func:`_dated`)."""
-    context = _dated(runtime, context)
+    pause. A run offered ``schedule_task``, or whose session was told the hour, is told the day
+    and the hour with it (:func:`_dated`)."""
+    last = session_note(runtime, session) if runtime.run_memory is None else None
+    recorded = last.parts if last is not None else []
+    context = _dated(runtime, context, hour_held=any(p.endswith(USE_THIS) for p in recorded))
     if runtime.run_memory is not None:
         return Note(context)
-    last = session_note(runtime, session)
-    recorded = last.parts if last is not None else []
     groups = _numbered(_parts(context), recorded)
-    holds = last is not None and last.holds and dropped == last.dropped and not resumed
-    held = frozenset(recorded) if holds else frozenset()
+    held = _held(last, dropped, resumed=resumed)
     said = ["\n".join(p for p in group if p not in held) for group in groups]
     ended, waited = _waits(runtime, last)
     text = "\n\n".join(s for s in [*said, *ended] if s)
@@ -105,13 +106,25 @@ def given(
     return Note(text or None, parts, waited, held, dropped or 0, basis)
 
 
-def _dated(runtime: Runtime, context: str | None) -> str | None:
-    """``context`` and, where the run is offered ``schedule_task``, the day and the hour it is
-    after it (``schedules.now_said``): the frameworks say the date themselves, and the tool's
-    definition says no time."""
-    if SCHEDULE_TOOLS[0] not in runtime.toolbox:
-        return context
-    return "\n\n".join(p for p in (context, now_said(runtime)) if p)
+def _held(last: SessionNote | None, dropped: int | None, *, resumed: bool) -> frozenset[str]:
+    """What the session still holds of the last note it took (``last``): all of it, unless it
+    dropped what it held since (``dropped``, its framework's count, not the note's) or the turn
+    is ``resumed`` after a pause — then none, as to a session that took no note."""
+    if last is None or not last.holds or dropped != last.dropped or resumed:
+        return frozenset()
+    return frozenset(last.parts)
+
+
+def _dated(runtime: Runtime, context: str | None, *, hour_held: bool = False) -> str | None:
+    """``context`` and, where the run is offered a schedule tool, what it is told of schedules
+    (``schedules.told``: a paragraph of its own, given once a session) — and, where it is
+    offered ``schedule_task``, the day and the hour it is after it (``schedules.now_said``):
+    the frameworks say the date themselves, and the tool's definition says no time. A session
+    told the hour "to use" (``hour_held``) is told it whatever the run is offered (a run its
+    schedule fired, days on, offered no schedule tool), so what it holds is never stale."""
+    offered = SCHEDULE_TOOLS[0] in runtime.toolbox
+    hour = now_said(runtime) if offered or hour_held else None
+    return "\n\n".join(p for p in (context, told(runtime), hour) if p) or context
 
 
 def _waits(runtime: Runtime, last: SessionNote | None) -> tuple[list[str], tuple[str, ...]]:

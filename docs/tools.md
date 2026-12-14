@@ -275,12 +275,19 @@ result's own name: the journal is still where the result is kept, and an earlier
 written again before the CLI's own tools run on another worker. The file is a copy of what the
 run store keeps, so the run removes those it made there as it ends, however it ends (a folder
 you gave too; another run's file there, your own files and the folder itself are left), and a
-later turn's read by the same path writes it again from the store. The harness's `read_file` is
-still the reader to page with, by measurement
-(`test_kimi.py::test_a_kept_result_is_a_file_in_the_workspace_and_pages_smaller_than_kimis_read`):
-Kimi's `Read` returns 100,000 characters at once by default — the whole
-96,899-character result, about 25,000 tokens, in one call — where a `read_file` page is 100
-lines (1,219 characters in that test) and `query_result` computes without reading rows.
+later turn's read by the same path writes it again from the store. Where that file is there
+(their stub, a kept table's note: `results.OWN_STUB`, `query.read_by`) they are told to open it
+with their own file tools, a part at a time, never `read_file` (rule B): Kimi's `Read` takes a
+line and a limit, and with none returns 100,000 characters at once — a whole 96,899-character
+result, about 25,000 tokens
+(`test_kimi.py::test_a_kept_result_is_a_file_in_the_workspace_and_pages_smaller_than_kimis_read`),
+where a `read_file` page is 100 lines and `query_result` computes without reading rows. Their
+`read_file` stays offered for what their own tools cannot open
+(`results.READ_FILE_OWN_DESCRIPTION`): an earlier run's addresses (`/runs/...`), the `/files`
+listing and other chats' files, a result or file not placed in their folder (its message names
+`read_file`), a kept workbook as rows; it still answers a kept path given to it
+(`tests/integration/test_cli_own_read.py`). A sandboxed Kimi's `read_file` is described as on
+every other framework.
 
 A result under 80,000 characters that still does not fit a small window is cut to its head
 and tail by `FitWindow`; the cut is kept the same way and says where the rest is
@@ -424,7 +431,9 @@ keeps no journal, so the record is the file's own.
   together a quarter of the workspace's disk budget). Fetched only when a command or a file
   read runs; gone with the sandbox, or the CLI's copy as the run ends
   ([sandbox.md](sandbox.md#files-for-the-user-outputs)).
-- **`read_file`** reads `/files/<run>/<name>` (another chat's: `/files/<chat>/<run>/<name>`).
+- **`read_file`** reads `/files/<run>/<name>` (another chat's: `/files/<chat>/<run>/<name>`);
+  Claude Code and Kimi Code in a folder of this machine are told to open their copies there
+  instead, and `read_file` only for what is not (a file too large, another chat's).
   CSV is read as it is and Excel as CSV rows (the `xlsx` extra), paged as any kept result.
   The first page starts with how the file was made, from its record. `/files` lists the files
   of every chat, newest first: the 100 newest, saying how many are kept and deleted when

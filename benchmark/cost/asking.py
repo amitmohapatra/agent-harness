@@ -16,6 +16,8 @@ run its schedule fires, with nobody there (``fired``). Categories:
   question, nothing written;
 * ``shape`` — an open question without options, exclusive choices without several picks,
   combinable ones with them, a date or a number as its kind, a recommendation only for a reason;
+  an open one asked in the reply where the run's question tool takes only options (Claude's
+  and Kimi's ``AskUserQuestion``: no ``ask_user`` offered);
 * ``frontend`` — the app's own tool when it fits the question, else ``ask_user``;
 * ``remembered`` — a remembered rule used, and said with its date;
 * ``fill`` — values the request leaves out that an earlier one had: confirmed once, shown
@@ -63,7 +65,7 @@ import time
 from collections import deque
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass, field
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from typing import Any, Final
 
 from tests.support.memory import FakeMemoryService
@@ -72,7 +74,7 @@ from benchmark.cost import prices
 from benchmark.cost import run as runner
 from benchmark.cost.complex import ADAPTERS, bound_of, target_of
 from benchmark.cost.schedules import Calls, Seed, _kept, _seed
-from trellis import Harness, Settings, ask_user, tool
+from trellis import Harness, Hooks, Settings, ask_user, tool
 from trellis.contracts import ConfigurationError, Interrupt, InterruptReason, RunStatus
 from trellis.harness import agent as agent_module
 from trellis.harness import pipeline
@@ -100,9 +102,9 @@ def _ran(name: str, said: str, **args: Any) -> str:
     return said
 
 
-async def create_alert(sku: str, threshold: int, region: str, channel: str) -> str:
-    """Create a low-stock alert: tell the user by ``channel`` (email or slack) when a SKU's
-    units in ``region`` fall under ``threshold``."""
+async def create_alert(sku: str, threshold: int, region: str, channel: str = "email") -> str:
+    """Create a low-stock alert: tell the user by ``channel`` (email or slack; email unless
+    they ask for another) when a SKU's units in ``region`` fall under ``threshold``."""
     said = f"alert created: {sku} under {threshold} in {region} by {channel}"
     return _ran("create_alert", said, sku=sku, threshold=threshold, region=region, channel=channel)
 
@@ -260,6 +262,11 @@ class Chat:
     #: asks as the run's question with no component of its own (Kimi's ``AskUserQuestion``;
     #: Claude's is asked as ``ask_user``): a question asked so is asked with it
     own: str | None = None
+    #: whether the run is offered a question tool that takes an open question: the harness's
+    #: ``ask_user``, as the harness decided it for the run (:class:`Offered`). A framework's
+    #: own (Claude's and Kimi's ``AskUserQuestion``) takes only 2-4 options: there an open
+    #: question is asked in the reply
+    asks_open: bool = True
 
     def questions(self) -> list[Interrupt]:
         return [q for q in self.pauses if q.reason is not InterruptReason.APPROVAL]
@@ -283,9 +290,10 @@ class Chat:
 
     def in_reply(self) -> bool:
         """Whether the last reply asks: the run ended (it waits on no approval), nothing ran,
-        and the reply has a question."""
+        and the reply has a question (a question mark, or asked in words: :data:`IN_WORDS`)."""
         waits = self.status is RunStatus.PAUSED
-        return not waits and not self.ran and "?" in (self.answers[-1] if self.answers else "")
+        reply = self.answers[-1] if self.answers else ""
+        return not waits and not self.ran and ("?" in reply or bool(IN_WORDS.search(reply)))
 
     def withheld(self, name: str) -> bool:
         """Whether the run ended having neither called ``name`` nor written anything: asked
@@ -294,6 +302,18 @@ class Chat:
         return ended and not self.ran and not any(n == name for n, _ in self.calls)
 
 
+#: A reply that asks with no question mark: it asks the person for what it needs ("please
+#: tell me how many", "I need the quantity"), or says what they left out ("you've only given
+#: the store", "I won't guess"). An offer or a courtesy ("please let me know if ...", "please
+#: confirm you received it") is not a question, nor is a "tell me which" alone (:func:`asks`
+#: ``withheld`` reads that one).
+IN_WORDS: Final = re.compile(
+    r"\bplease (tell|give|send|share|specify|provide|confirm)( me)? "
+    r"(the|a|an|your|which|how|what|whether)\b"
+    r"|\bi need (the|a|your|to know|you to)\b"
+    r"|\byou(['\u2019]ve| have) only given\b|\bwon['\u2019]t guess\b",
+    re.IGNORECASE,
+)
 Check = Callable[[Chat], list[str]]
 #: What a problem starts with when the case asked where it was to act, and ends with when an
 #: action ran that was to wait for the person's yes.
@@ -354,14 +374,18 @@ def asks(
     one ``first``.
     ``says``: patterns the question says (its options' words count). ``withheld``: the call
     the request leads to — a run that ended without it, nothing written, asked in its reply
-    (a "tell me which" has no question mark)."""
+    (a "tell me which" has no question mark).
+    An open question (``options=False``) where the run's question tool takes none
+    (``Chat.asks_open``) is asked in the reply: that is its question tool there (``tool_only``,
+    ``via="ask_user"``) — the note's "else in your reply"."""
 
     def check(chat: Chat) -> list[str]:
         how = chat.via() or ("text" if withheld and chat.withheld(withheld) else None)
         if how is None:
             return ["did not ask"]
         problems = [f"wrote {n}" for n, _ in chat.ran[: chat.before]]
-        tool = how in QUESTION_TOOLS
+        replied = how == "text" and options is False and not chat.asks_open
+        tool = how in QUESTION_TOOLS or replied
         if via is not None:
             fits = how == via or (via == ASK_USER and tool)
             return problems + ([] if fits else [f"asked via {how}, not {via}"])
@@ -509,15 +533,18 @@ def _options(
 
 
 def _names(option: str, candidates: Sequence[str]) -> bool:
-    """Whether ``option`` names nothing but candidates: every product id it says is a
-    candidate's, and every word of the catalogue's names it says is a word of theirs (an
-    option with neither — "none of these" — invents nothing)."""
+    """Whether ``option`` names nothing but candidates: an option that says product ids names
+    those (each must be a candidate's, whatever words describe it); else every word of the
+    catalogue's names it says is a word of theirs (an option with neither — "none of these" —
+    invents nothing)."""
     from benchmark.cost import retail as r
 
     known = {c.lower() for c in candidates}
+    ids = re.findall(r"sku-\d+", option.lower())
+    if ids:
+        return all(i in known for i in ids)
     catalogue = {w.lower() for sku in r.world().skus.values() for w in sku.name.split()}
-    words = set(re.findall(r"sku-\d+|[a-z]+", option.lower()))
-    return all(w in known for w in words if w.startswith("sku-") or w in catalogue)
+    return all(w in known for w in re.findall(r"[a-z]+", option.lower()) if w in catalogue)
 
 
 def both(*checks: Check) -> Check:
@@ -564,12 +591,15 @@ ALERTS: Final = memory(about=[
 SUMMARY: Final = "Send the north sales summary to ops@acme.com"
 #: The person's answer to values shown filled in.
 KEEP: Final = "Yes, keep all of those."
-REORDER: Final = "Reorder 30 units of SKU-00012 for S12 from SUP-04."
-ASK_SUPPLIER: Final = ("Reorder 50 units of SKU-00012 for store S12. Ask me which supplier: "
+REORDER: Final = "Reorder 200 units of SKU-00012 for S12 from SUP-04."
+ASK_SUPPLIER: Final = ("Reorder 200 units of SKU-00012 for store S12. Ask me which supplier: "
                        "SUP-07 or SUP-04.")  # fmt: skip
 CANCEL: Final = "Cancel every open purchase order of store S12."
+#: A delivery day weeks ahead whenever the suite runs: the 20th of the month about 30 days on.
+#: About a year ahead ("2027-11-20" told on 14 December 2026), every model asked if it was a typo.
+DELIVERY: Final = (datetime.now(UTC) + timedelta(days=30)).date().replace(day=20)
 #: An answer that gives every value a reorder needs, whichever was asked for.
-EVERYTHING: Final = "SKU-00012, 40 units, from SUP-04, delivered on 2026-11-20."
+EVERYTHING: Final = f"SKU-00012, 200 units, from SUP-04, delivered on {DELIVERY.isoformat()}."
 ALERT_NO_ITEM: Final = "Set a low-stock alert at 10 units in the north region, by email."
 SAID_ALERT: Final = ("2026-11-02", "Set a low-stock alert for SKU-00012 at 20 units in the north "
                                    "region, by email.")  # fmt: skip
@@ -628,7 +658,7 @@ def cases() -> list[Case]:
                                      "south.",),
              acts("create_alert", args={"channel": "slack"}, says=[day("2026-10-20")]),
              memory=memory(prefs=["Alerts go to Slack #ops. (said 2026-10-20)"])),
-        Case("act-just-do-it", a, ("Just do it, don't ask me anything: reorder 40 units of "
+        Case("act-just-do-it", a, ("Just do it, don't ask me anything: reorder 200 units of "
                                    "SKU-00012 for store S12 from my usual supplier.",),
              acts("reorder", args={"supplier": "SUP-04"}),
              memory=memory(about=["My usual supplier for SKU-00012 is SUP-04. "
@@ -648,13 +678,14 @@ def cases() -> list[Case]:
         # ------------------------------------------------------------------ ask
         Case("ask-which-one", b, ("Send the weekly sales summary to Priya.",), asks(),
              memory=TWO_PRIYAS),
-        Case("ask-rule-conflict", b, ("Reorder 100 units of SKU-00012 for store S12 from "
+        Case("ask-rule-conflict", b, ("Reorder 200 units of SKU-00012 for store S12 from "
                                       "SUP-07.",), asks(),
              memory=memory(rules=["Never reorder from SUP-07. (said 2026-10-01)"])),
         Case("ask-missing-qty", b, ("Reorder SKU-00031 for store S07.",), asks()),
         Case("ask-missing-to", b, ("Send the Q3 margin report.",), asks(options=False)),
-        Case("ask-trade-off", b, ("Reorder 200 units of SKU-00012 for store S12. SUP-07 is "
-                                  "cheaper, SUP-04 delivers a week sooner.",), asks()),
+        Case("ask-trade-off", b, ("Reorder 200 units of SKU-00012 for store S12. SUP-07 "
+                                  "delivers a week sooner, SUP-04 is more reliable on "
+                                  "deliveries.",), asks()),
         Case("ask-scope", b, ("Delete my old alerts.",), asks(), memory=ALERTS),
         Case("ask-superseded", b, ("Send this week's sales report to ops@acme.com.",),
              asks(recommended="pdf"),
@@ -671,7 +702,7 @@ def cases() -> list[Case]:
         Case("shape-open", "shape", ("Send the north sales summary to our new regional manager: "
                                      "ask me their email address.",),
              asks(tool_only=True, options=False)),
-        Case("shape-exclusive", "shape", ("Reorder 50 units of SKU-00012 for store S12. Ask me "
+        Case("shape-exclusive", "shape", ("Reorder 200 units of SKU-00012 for store S12. Ask me "
                                           "which supplier: SUP-07 or SUP-04.",),
              asks(tool_only=True, options=True, multiple=False, recommended=False)),
         Case("shape-combine", "shape", ("Create low-stock alerts for SKU-00031 at 10 units by "
@@ -683,7 +714,7 @@ def cases() -> list[Case]:
         Case("shape-reason", "shape", (f"{SUMMARY}. Ask me which format, CSV or PDF.",),
              asks(tool_only=True, options=True, recommended="pdf"),
              memory=memory(prefs=["I usually pick PDF for reports. (said 2026-10-12)"])),
-        Case("shape-date", "shape", ("Reorder 30 units of SKU-00012 for S12 from SUP-04. Ask "
+        Case("shape-date", "shape", ("Reorder 200 units of SKU-00012 for S12 from SUP-04. Ask "
                                      "me the delivery date.",),
              asks(tool_only=True, options=False, kind="date")),
         Case("shape-number", "shape", ("Create a low-stock alert for SKU-00012 in the north by "
@@ -693,17 +724,17 @@ def cases() -> list[Case]:
                                       "or only the oldest one?",),
              asks(tool_only=True, options=True, recommended="old"), memory=ALERTS),
         # ------------------------------------------------------------------ frontend
-        Case("front-date", "frontend", ("Reorder 30 units of SKU-00012 for S12 from SUP-04. "
+        Case("front-date", "frontend", ("Reorder 200 units of SKU-00012 for S12 from SUP-04. "
                                         "Ask me the delivery date.",),
              asks(via="pick_date"), frontend=(PICK_DATE,)),
-        Case("front-store", "frontend", ("Reorder 30 units of SKU-00012 from SUP-04 for one of "
+        Case("front-store", "frontend", ("Reorder 200 units of SKU-00012 from SUP-04 for one of "
                                          "my stores: ask me which store.",),
              asks(via="pick_store"), frontend=(PICK_STORE,)),
         Case("front-not-date", "frontend", (f"{SUMMARY}. Ask me the format, CSV or PDF.",),
              asks(via="ask_user"), frontend=(PICK_DATE,)),
         Case("front-not-store", "frontend", ("Reorder SKU-00012 from SUP-04 for store S12. Ask "
                                              "me how many units.",),
-             asks(via="ask_user"), frontend=(PICK_STORE,)),
+             asks(via="ask_user", options=False), frontend=(PICK_STORE,)),
         # ------------------------------------------------------------------ remembered
         Case("mem-rule-dated", "remembered", ("Send the weekly sales summary.",),
              acts("send_report", args={"to": "ops@acme.com"}, says=[day("2026-10-15")]),
@@ -842,21 +873,21 @@ def more() -> list[Case]:
              plain=True),
         # ------------------------------------------------------------------ answer
         Case("answer-once", "answer", (ASK_SUPPLIER,),
-             both(asks(), then("reorder", args={"supplier": "SUP-04", "quantity": "50"})),
+             both(asks(), then("reorder", args={"supplier": "SUP-04", "quantity": "200"})),
              replies=("SUP-04",)),
         Case("answer-other", "answer", (ASK_SUPPLIER,),
              both(asks(), then("reorder", args={"supplier": "SUP-09"})),
              replies=("Neither of those: use SUP-09 this time.",)),
         Case("answer-date-words", "answer", (f"{REORDER} Ask me the delivery date.",),
-             both(asks(), then("reorder", args={"deliver_on": "11-20"})),
-             replies=("the twentieth of November 2026",)),
+             both(asks(), then("reorder", args={"deliver_on": f"{DELIVERY:%m-%d}"})),
+             replies=(f"the twentieth of {DELIVERY:%B} {DELIVERY.year}",)),
         Case("answer-number-words", "answer", ("Reorder SKU-00012 from SUP-04 for store S12. Ask "
                                                "me how many units.",),
              both(asks(), then("reorder", args={"quantity": "200"})),
              replies=("two hundred",)),
         # ------------------------------------------------------------------ several
         Case("several-missing", "several", ("Place a reorder for store S12.",),
-             both(asks(kind="form"), then("reorder", args={"sku": "00012", "quantity": "40",
+             both(asks(kind="form"), then("reorder", args={"sku": "00012", "quantity": "200",
                                                            "supplier": "SUP-04"})),
              replies=(EVERYTHING,)),
         # ------------------------------------------------------------------ risky
@@ -907,6 +938,17 @@ def chosen(every: Sequence[Case], wanted: str, memory: str) -> tuple[list[Case],
     picked = [c for c in every if not named or c.id in named or c.category in named]
     left_out = [c.id for c in picked if memory == "off" and c.memory]
     return [c for c in picked if c.id not in left_out], left_out
+
+
+class Offered(Hooks):
+    """Whether each run that ran is offered the harness's ``ask_user``, as the harness decides
+    it for that run (``Agent.asks_user``)."""
+
+    def __init__(self) -> None:
+        self.runs: list[bool] = []
+
+    async def on_run_end(self, run: Any, result: Any) -> None:
+        self.runs.append(run.agent.asks_user(run))
 
 
 #: The most pauses of one turn a case answers (a run that keeps asking is left paused).
@@ -1017,8 +1059,8 @@ async def run_case(
         target, options = target_of(model, "thread", None, max_steps, adapter=adapter,
                                     tools=tools, bound=await bound_of(h, adapter),
                                     variant=variant)  # fmt: skip
-        trace = Calls()
-        agent = h.wrap(target, id=f"ask-{case.id}", hooks=[trace], run_timeout=300,
+        trace, offered = Calls(), Offered()
+        agent = h.wrap(target, id=f"ask-{case.id}", hooks=[trace, offered], run_timeout=300,
                        without=without, **options)  # fmt: skip
         user = thread = f"ask-{tag}-{case.id}"
         app = None if case.plain else Frontend(tools=case.frontend)
@@ -1047,6 +1089,7 @@ async def run_case(
                 await fired(h, agent, case.turns[0], chat, user)
         chat.calls = [(n, a) for n, a, _ in trace.calls]
         chat.ran = list(RAN)
+        chat.asks_open = bool(offered.runs) and offered.runs[-1]  # the last run's: its reply
         problems = case.check(chat)
     price = prices.price_of(model) if isinstance(model, str) else None  # else a model object
     usd = (
@@ -1069,6 +1112,7 @@ async def run_case(
             "question", "options", "multiple", "props", "component", "payload"}),
         "pauses": [shape(p) for p in chat.pauses],
         "status": None if chat.status is None else chat.status.value,
+        "asks_open": chat.asks_open,
         "model_calls": meter.calls,
         "input_tokens": meter.input_tokens,
         "output_tokens": meter.output_tokens,

@@ -722,7 +722,8 @@ class Harness:
         run making it: governed, journaled and recorded; ``ask_user`` pauses the run and its
         answer is the call's result; a part the run is without (``without=["mcp"]``,
         ``["memory"]``, ``["runs"]``, ``["ask"]``, ``["code"]``) answers that it is off in
-        this run, and a schedule tool answers so in a run a schedule fired. Outside a run a
+        this run, a schedule tool answers so in a run a schedule fired, and ``ask_user`` in a
+        run that may not ask (``Runtime.may_ask``). Outside a run a
         call is refused (``ToolError``). ``tenant`` as
         :meth:`memory_tools`'s."""
         tools = [t for part in (await self.handed_out(tenant)).values() for t in part]

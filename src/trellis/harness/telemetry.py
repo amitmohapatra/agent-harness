@@ -522,7 +522,8 @@ def _root_span(run_id: str, name: str, attributes: dict[str, Any]) -> Iterator[t
 #: The tools that run a shell command, and where it runs unless its audit record says
 #: otherwise (:func:`command`): the harness's sandbox, or the framework's own machine (Deep
 #: Agents' ``execute`` on a backend of its own, Claude Code's ``Bash`` and ``Monitor``, Kimi
-#: Code's shell, OpenAI Agents' shell tools).
+#: Code's shell, OpenAI Agents' shell tools). The one registry of the frameworks' shells:
+#: whether a run has one is read from it (``tools.export.runs_code``).
 SHELLS: Final = {
     "sandbox_exec": "sandbox",
     "execute": "framework",

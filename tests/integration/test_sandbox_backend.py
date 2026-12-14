@@ -19,7 +19,7 @@ from tests.support.chat_model import ScriptedChatModel
 from tests.support.sandbox import FakeSandboxes, PausingSandboxes
 from trellis import Harness, ReAct, Runtime, Settings, sandbox, tool
 from trellis.contracts import ConfigurationError, RunEventType, RunStatus, ToolError
-from trellis.harness.sandbox import DELIVERS, STARTS, SandboxSource, SandboxSpec
+from trellis.harness.sandbox import DELIVERS, GIVEN, STARTS, SandboxSource, SandboxSpec
 from trellis.harness.sandbox.backend import ASYNC_ONLY, SandboxBackend, _error_of
 from trellis.harness.sandbox.local import LocalFolders
 
@@ -150,10 +150,9 @@ async def test_react_runs_its_commands_in_the_sandbox_governed_and_recorded(
     assert [c["tool"] for c in called] == ["execute"]  # through the bridge: governed, recorded
     assert "42" in str(called[0]["output"])
     assert "execute" in set(model.requests[0]["tools"])  # the agent's from the start
-    assert (
-        "Files you write in outputs/ (its working directory's) are given to the user"
-        in (model.described[0]["execute"])
-    )
+    # which files are the user's: said once, after the instructions (``sandbox.worked_in``)
+    assert GIVEN not in model.described[0]["execute"]
+    assert str(model.seen[0][0].content).count(GIVEN) == 1
     assert model.described[0]["execute"].endswith(
         "Its environment: Python 3.12.7; installed: numpy 2.1.0, openpyxl 3.1.5. It has no "
         "network: nothing else can be installed."

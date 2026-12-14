@@ -478,6 +478,21 @@ def skills_request(system: Any) -> Any:
     )
 
 
+def test_a_block_that_was_only_deep_agents_section_on_shell_paths_goes_with_it() -> None:
+    """Deep Agents adds its section on shell paths as a block of its own after the
+    instructions. Where every route it lists is the shell's own working folder the whole
+    section goes, and so does its block: a provider refuses a text block left empty
+    (Anthropic: "system: text content blocks must be non-empty")."""
+    from trellis.harness.middleware import _reachable
+
+    section = f"\n\n{SHELL_PATHS}\n\nPaths differ.\n\n{UNREACHABLE}\n- `/work/`"
+    work, after = {"type": "text", "text": "Work."}, {"type": "text", "text": "\n\nMore."}
+    assert _reachable([work, {"type": "text", "text": section}, after], {"- `/work/`"}, False) == [
+        work,
+        after,
+    ]
+
+
 def test_what_a_deep_agent_on_the_harnesss_shell_is_told_of_its_skills_is_said_once() -> None:
     """The request's instructions as a text or as content blocks (only text blocks read, the
     others kept), or none: the skills route's line taken out of Deep Agents' list (the list at

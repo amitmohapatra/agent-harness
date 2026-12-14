@@ -375,7 +375,7 @@ def not_rows(path: str, what: str) -> str:
         else "; extracting its tables or figures takes code, run in a sandbox, which this run "
         "has not."
     )
-    return NOT_ROWS.format(path=path, what=what, how=how)
+    return read_by(NOT_ROWS, path).format(path=path, what=what, how=how)
 
 
 log = logging.getLogger("trellis.tools")
@@ -399,6 +399,27 @@ def told_path(path: str, runtime: Any = None) -> str:
         return path
     file = f"{folder}/{path.removeprefix(KEPT_PREFIX)}"
     return file if os.path.isfile(file) else path
+
+
+#: Who reads a kept result its model is told is a file in its agent's own folder
+#: (:func:`told_path`), said in place of the harness's ``read_file``.
+OWN_TOOLS: Final = "your own file tools"
+
+
+def read_by(text: str, path: str) -> str:
+    """``text``, naming the reader of the kept result told at ``path``: ``read_file``, as
+    written — or, where it is a file in the agent's own folder (:func:`told_path`), its own
+    file tools (:data:`OWN_TOOLS`)."""
+    return text.replace("read_file", OWN_TOOLS) if f"/{KEPT_FOLDER}/" in path else text
+
+
+def workdir(runtime: Any) -> Path | None:
+    """The folder on this machine ``runtime``'s framework works in with its own file tools
+    (``Adapter.workdir``: a CLI's), where its kept results and its chat's kept files are
+    files; ``None`` for a framework with none (an adapter without one: none)."""
+    agent: Any = getattr(runtime, "agent", None)
+    folder = getattr(getattr(agent, "adapter", None), "workdir", None)
+    return None if folder is None else folder(agent.target, runtime.framework_options)
 
 
 def kept_path(file_path: str, runtime: Any = None) -> str:
@@ -519,8 +540,7 @@ async def files_on_disk(runtime: Any) -> None:
     files = placed_files(runtime)
     if not files:
         return
-    agent = runtime.agent
-    folder = agent.adapter.workdir(agent.target, runtime.framework_options)
+    folder = workdir(runtime)
     if folder is None:
         return
     base = Path(folder) / FILES_FOLDER
@@ -712,10 +732,10 @@ async def _past(runtime: Any, refs: Sequence[str]) -> tuple[dict[str, str], list
     """The past results ``refs`` name, read through the memory service's message read (the
     audience rules of the thread each was said in: another user's is refused), as the tables
     ``t1``, ``t2``… and where each came from, dated; or why one cannot be loaded. A ref that
-    names a result this run keeps — its path, the id the path ends with, or its table
-    (:func:`tables`: what its tool message calls it) — is that result; one memory does not
-    know is said with the run's own tables, so the model queries them rather than fetching
-    them again."""
+    names a result this run keeps — its path (or the one its model was told: :func:`kept_path`),
+    the id the path ends with, or its table (:func:`tables`: what its tool message calls it) —
+    is that result; one memory does not know is said with the run's own tables, so the model
+    queries them rather than fetching them again."""
     memory = getattr(runtime, "run_memory", None)
     kept = saved(runtime) if runtime is not None else {}
     own = tables(runtime) if kept else {}
@@ -724,7 +744,7 @@ async def _past(runtime: Any, refs: Sequence[str]) -> tuple[dict[str, str], list
     told: list[str] = []
     for n, given in enumerate(refs, start=1):
         ref = _named(given)
-        path = named.get(ref) or "/" + ref.lstrip("/")
+        path = named.get(ref) or kept_path(ref, runtime)
         if path in kept:  # a result of this run's, named here too: that table
             texts[f"t{n}"] = kept[path]
             told.append(_result_said(runtime, f"t{n}", path))

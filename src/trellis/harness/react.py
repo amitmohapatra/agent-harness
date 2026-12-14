@@ -446,7 +446,8 @@ def ReAct(
         subagents=cast(Any, native if general["name"] in own_helpers else [general, *native]),
         memory=memory_files,
         permissions=permissions,
-        backend=files_backend,
+        # the harness's code: the paths of its working folder routed there, one file each
+        backend=getattr(files_backend, "routed", lambda: files_backend)(),
         response_format=response_format,
         state_schema=state_schema,
         context_schema=context_schema,

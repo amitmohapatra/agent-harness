@@ -175,6 +175,7 @@ async def test_a_clis_next_run_finds_the_chart_the_last_run_kept_in_its_folder(
     told = _told(tmp_path / "record-2.json")
     assert f"{stored.PREFIX}/{first.run_id}/chart.png" in told
     assert f"{work}/{query.FILES_FOLDER}/<run>/<name>" in told  # the folder its tools open
+    assert stored.READ_ONE not in told  # its own tools open the copy: no read_file for it
     assert list(work.rglob("chart.png")) == []  # the copy went with the run: the store's alone
 
 
@@ -350,3 +351,32 @@ async def test_a_file_too_large_or_one_the_store_does_not_give_is_left_out_and_s
 def test_the_files_placed_take_at_most_a_share_of_the_default_disk_budget() -> None:
     """``query.PLACED_BYTES`` is :data:`query.PLACED_SHARE`'s part of the default budget."""
     assert Limits().workspace_mib * 1024 * 1024 // query.PLACED_SHARE == query.PLACED_BYTES
+
+
+async def test_a_run_whose_commands_get_no_copy_is_not_told_where_they_find_one(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The copies of a chat's kept files are placed where the harness runs the run's commands
+    (its sandbox, a CLI's folder): a run with no shell there — code off; an OpenAI
+    ``SandboxAgent``, whose commands run in the SDK's own sandbox — is told of the files and
+    how to read them, never that its commands find them at a path nothing places them at."""
+    from tests.support.models import ScriptedChat
+
+    notes: list[str | None] = []
+    told = stored.told
+
+    def noted(runtime: Any, said: str | None) -> None:
+        notes.append(said)
+        told(runtime, said)
+
+    monkeypatch.setattr(stored, "told", noted)
+    model = ScriptedChat([("make_files", {}), "done", "done"])
+    async with Harness(config=Settings(files_url=f"file://{tmp_path / 'files'}")) as h:
+        target = ReAct(system_prompt="s", model=model)
+        agent = arm(h.wrap(target, id="no-shell", without={"code"}), [make_files])
+        for turn in ("make", "read"):
+            done = await agent.run(turn, user="ada", thread="t1")
+            assert done.status is RunStatus.SUCCESS, done.error
+    note = str(notes[-1])
+    assert "chart.png" in note and stored.READ_ONE in note, note
+    assert stored.PLACED.split("{", 1)[0] not in note, note

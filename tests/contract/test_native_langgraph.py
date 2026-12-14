@@ -54,7 +54,7 @@ from trellis.harness.adapters.langgraph import CONTEXT_MESSAGE_ID
 from trellis.harness.history import NOTED_WITH
 from trellis.harness.middleware import KEPT_SAID
 from trellis.harness.own_runs import runs_tools
-from trellis.harness.sandbox import given_code
+from trellis.harness.sandbox import DELIVERED, given_code
 from trellis.harness.sandbox.local import LocalFolders
 from trellis.harness.schedules import schedule_tools
 from trellis.harness.snapshots import EARLIER, NOTE
@@ -62,7 +62,9 @@ from trellis.harness.snapshots import EARLIER, NOTE
 SYSTEM = "You run a shop. Answer in one line."
 TURNS = ["How many JEANS-32 are in stock?", "Should we reorder?"]
 REPLIES = [("stock", {"sku": "JEANS-32"}), "7 in stock.", "Yes, reorder."]
-#: The day and the hour the harness says after the instructions, the run offered ``schedule_task``.
+#: The day and the hour the harness says after the instructions, the run offered ``schedule_task``,
+#: after what it is told of schedules (``schedules.told``: a paragraph of its own).
+SCHEDULES = r"About schedules: [^\n]+"
 DAY = (
     r"It is now \w{3} \d{4}-\d{2}-\d{2}, \d{2}:00-\d{2}:59 \(UTC; the user's zone is not known\)\."
 )
@@ -158,6 +160,9 @@ def system_added(graph: str, *, commands: bool) -> str:
         parts.append(re.escape(shell))
     if graph.endswith("-middleware"):  # after the framework's own
         parts.append(re.escape(KEPT_SAID))
+    parts.append(SCHEDULES)
+    if commands:  # which files of the folder its commands work in the user is given
+        parts.append(re.escape(DELIVERED))
     return "".join(f"\n\n{p}" for p in [*parts, DAY])
 
 

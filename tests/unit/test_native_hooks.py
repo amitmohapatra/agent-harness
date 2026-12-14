@@ -71,7 +71,7 @@ EXPECTED: Final[dict[tuple[str, str], tuple[list[str], int]]] = {
     ("openai-sandbox", "hitl-ask"): (["ask_user", "stock_level"], 2),
     ("claude", "native-plan"): (["TodoWrite", "stock_level", "stock_level"], 1),
     ("claude", "native-subagent"): (["Agent", "stock_level"], 1),
-    ("claude", "native-files"): (["stock_level", "Write", "Read"], 1),
+    ("claude", "native-files-cli"): (["stock_level", "Write", "Read"], 1),
     ("claude", "native-shell"): (["Bash"], 1),
     ("claude", "layers-large"): (["sales_rows", "query_result"], 1),
     ("claude", "native-plan-mode"): (["ExitPlanMode", "stock_level"], 2),
@@ -79,10 +79,9 @@ EXPECTED: Final[dict[tuple[str, str], tuple[list[str], int]]] = {
     ("claude", "hitl-ask"): (["ask_user", "stock_level"], 2),  # the declared ask: the one ask
     ("kimi", "native-plan"): (["stock_level"] * 2, 1),
     ("kimi", "native-subagent"): ([], 1),
-    ("kimi", "native-files"): (["stock_level"], 1),
+    ("kimi", "native-files-cli"): (["stock_level"], 1),
     ("kimi", "native-shell"): ([], 1),
     ("kimi", "layers-large"): (["sales_rows", "query_result"], 1),
-    ("kimi", "native-plan-mode"): (["stock_level"], 2),
     ("kimi", "hitl-cli-approve"): (["Write"], 2),
     ("kimi", "hitl-ask"): (["ask_user", "stock_level"], 2),  # the declared ask: the one ask
 }  # fmt: skip

@@ -107,7 +107,7 @@ from trellis.contracts import (
     ToolStatus,
     stable_id,
 )
-from trellis.harness import budget, children, conversation, skills
+from trellis.harness import budget, children, conversation, sandbox, skills
 from trellis.harness.adapters.base import (
     HELPER,
     Extracted,
@@ -345,7 +345,7 @@ WORKFLOW: Final = "workflow"
 AGENT_KEYS: Final = ("agent_id", "agent_type")
 #: Claude Code's own limit on an MCP tool's result (``MAX_MCP_OUTPUT_TOKENS``, 25,000 tokens by
 #: default: about 50,000 characters of a CSV), raised so the harness keeps a large result first
-#: (over ``results.MAX_CHARS``, 80,000 characters, read with ``read_file`` and ``query_result``):
+#: (over ``convert.claude.MOST``, a file its Read opens, and ``query_result``'s):
 #: a result the CLI saves to its own session's file is one neither reads, nor the journal holds
 #: for a resume on another worker. A team's own limit (the options' ``env``, the process's) stays.
 MCP_OUTPUT_ENV: Final = "MAX_MCP_OUTPUT_TOKENS"
@@ -2323,7 +2323,8 @@ def _recorded(steps: Steps, shell: Shell) -> Any:
     the bridge's. Either way the stall watch goes on once no call runs. A shell command of
     Claude's own (not a subagent's: the CLI keeps their folder) is where the shell may have
     moved (``Shell.ran``); a file its file tools wrote directly in the folder it works in is
-    the user's too (:func:`_wrote`)."""
+    the user's too (:func:`_wrote`); and a file one of its calls left in its ``outputs/`` that
+    is not given to the user is said after the call (``sandbox.folder_said``)."""
     from trellis.harness.tools.convert.claude import bare
 
     async def post_tool_use(given: Any, tool_use_id: str | None, hook: Any) -> SyncHookJSONOutput:
@@ -2362,7 +2363,11 @@ def _recorded(steps: Steps, shell: Shell) -> Any:
         working = await _working(helpers, given)
         with helpers.working(working):
             await bridge.observed(steps.runtime, spec, args, outcome, ref=call_id, started=started)
-        return {}
+        # a file its call left in its outputs/ that is not the user's: said, as a sandbox's is
+        said = None if failed else sandbox.folder_said(steps.runtime)
+        if said is None:
+            return {}
+        return {"hookSpecificOutput": {"hookEventName": RAN_EVENT, "additionalContext": said}}
 
     return harness_matcher(post_tool_use)
 
