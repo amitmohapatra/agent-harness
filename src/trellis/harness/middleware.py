@@ -2622,7 +2622,13 @@ def _skills_in_shell(request: ModelRequest[Any], runtime: Runtime | None) -> Mod
     content = _reachable(system.content, folders, skills) if system is not None else None
     if system is not None and content is not system.content:
         request = request.override(system_message=system.model_copy(update={"content": content}))
-    if not skills or FOR_COMMANDS in tool.description:
+    return _skill_files_said(request, tool) if skills else request
+
+
+def _skill_files_said(request: ModelRequest[Any], tool: BaseTool) -> ModelRequest[Any]:
+    """``request`` with ``tool`` (``execute``) saying where a skill's files are for a command
+    (``skills.FOR_COMMANDS``) — as it is where it says so already."""
+    if FOR_COMMANDS in tool.description:
         return request
     said = tool.model_copy(update={"description": f"{tool.description}\n\n{FOR_COMMANDS}"})
     return request.override(tools=[said if t is tool else t for t in request.tools])

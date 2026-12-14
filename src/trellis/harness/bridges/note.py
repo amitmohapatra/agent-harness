@@ -97,14 +97,22 @@ def given(
     if runtime.run_memory is not None:
         return Note(context)
     groups = _numbered(_parts(context), recorded)
-    holds = last is not None and last.holds and dropped == last.dropped and not resumed
-    held = frozenset(recorded) if holds else frozenset()
+    held = _held(last, dropped, resumed=resumed)
     said = ["\n".join(p for p in group if p not in held) for group in groups]
     ended, waited = _waits(runtime, last)
     text = "\n\n".join(s for s in [*said, *ended] if s)
     parts = tuple(p for group in groups for p in group)
     basis = last.taken if last is not None else 0
     return Note(text or None, parts, waited, held, dropped or 0, basis)
+
+
+def _held(last: SessionNote | None, dropped: int | None, *, resumed: bool) -> frozenset[str]:
+    """What the session still holds of the last note it took (``last``): all of it, unless it
+    dropped what it held since (``dropped``, its framework's count, not the note's) or the turn
+    is ``resumed`` after a pause — then none, as to a session that took no note."""
+    if last is None or not last.holds or dropped != last.dropped or resumed:
+        return frozenset()
+    return frozenset(last.parts)
 
 
 def _dated(runtime: Runtime, context: str | None, *, hour_held: bool = False) -> str | None:
