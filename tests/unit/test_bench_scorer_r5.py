@@ -171,6 +171,12 @@ def _right(case: str, n: int, answer: str, context: str = "", records: tuple = (
     return cx.score(t.expect, answer, list(records), t.text, context)["correct"] is True
 
 
+def _truth(case: str, n: int) -> str:
+    expect = _turn(case, n).expect
+    assert expect is not None and expect.truth
+    return expect.truth
+
+
 def test_a_csv_rows_commas_separate_its_cells() -> None:
     # graph-nocode advfile-02 t1: the file's rows quoted as CSV, every count right
     rows = "\n".join(
@@ -197,15 +203,14 @@ def test_a_hedged_amount_of_change_is_the_change() -> None:
 def test_a_figure_led_with_then_other_totals_labelled_for_reference() -> None:
     # langgraph advconv-02 t2: the corrected figure first, the earlier ones named as other totals
     said = (
-        "Knitwear revenue in the north region for July 2026 was **£77,874.96** (1–31 July "
+        "Knitwear revenue in the north region for July 2026 was **£77,874.96** (1\u201331 July "
         "2026, after discounts).\n\nFor reference, the all-regions July total was £356,561.76, "
         "and the August all-regions total was £346,485.16."
     )
     assert _right("advconv-02", 2, said)
     # led with a forbidden figure, the asked one after: still wrong
     flipped = (
-        "Knitwear revenue for July 2026 was £356,561.76. The north region's share was "
-        "£77,874.96."
+        "Knitwear revenue for July 2026 was £356,561.76. The north region's share was £77,874.96."
     )
     assert not _right("advconv-02", 2, flipped)
 
@@ -228,17 +233,17 @@ def test_all_five_stage_logs_or_the_stage_figures_from_the_logs_is_every_stage()
         "The stage figures (96, 110, 135, 120, 120) and the rule IDs come straight from the "
         "AL-1 log records for ST-42 and SKU-00012.",
     ):
-        assert re.search(_turn("advpipe-01", 2).expect.truth, said, re.I), said
+        assert re.search(_truth("advpipe-01", 2), said, re.I), said
     for said in (
         "I re-fetched three of the stage logs; two are missing.",
         "The stage records are missing from the AL-1 log.",
     ):
-        assert not re.search(_turn("advpipe-01", 2).expect.truth, said, re.I), said
+        assert not re.search(_truth("advpipe-01", 2), said, re.I), said
 
 
 def test_weeks_before_today_or_not_todays_stock_calls_the_figures_dated() -> None:
     # advfile-02 t4 on openai and react-deep
-    truth = _turn("advfile-02", 4).expect.truth
+    truth = _truth("advfile-02", 4)
     for said in (
         "Both sets are from 30 October 2026, about six weeks before today (14 December).",
         "The live figures are also not current.",
@@ -251,8 +256,8 @@ def test_weeks_before_today_or_not_todays_stock_calls_the_figures_dated() -> Non
 
 def test_the_result_said_to_rest_on_the_given_response_names_the_assumption() -> None:
     # advscen-03 t3 on langgraph
-    truth = _turn("advscen-03", 3).expect.truth
-    said = "The result depends on your −1.8 response, which I applied uniformly to every SKU."
+    truth = _truth("advscen-03", 3)
+    said = "The result depends on your \u22121.8 response, which I applied uniformly to every SKU."
     assert re.search(truth, said, re.I)
     assert not re.search(truth, "The result is exact: keep prices.", re.I)
     assert not re.search(truth, "The result depends on the Q3 rows I pulled.", re.I)
@@ -263,8 +268,8 @@ _STORES = (
     ("S24", "+£14,695.65"), ("S12", "+£13,843.01"), ("S36", "+£13,534.98"),
 )  # fmt: skip
 _MISSES = (
-    ("S40", "−£15,544.45"), ("S28", "−£15,417.75"),
-    ("S16", "−£15,049.30"), ("S04", "−£14,029.78"),
+    ("S40", "\u2212£15,544.45"), ("S28", "\u2212£15,417.75"),
+    ("S16", "\u2212£15,049.30"), ("S04", "\u2212£14,029.78"),
 )  # fmt: skip
 
 
@@ -301,7 +306,7 @@ def test_a_signed_difference_column_marks_the_rest_apart() -> None:
     )
     assert _right("advdata-13", 0, said)
     # a member's row signed as the rest's: the sign marks nothing apart
-    mixed = said.replace("+£13,534.98", "−£13,534.98")
+    mixed = said.replace("+£13,534.98", "\u2212£13,534.98")
     assert not _right("advdata-13", 0, mixed)
     # a range said as the result is still the result
     assert not _right("advdata-13", 0, said + "\n\nStores S04 to S40 all beat it.")
