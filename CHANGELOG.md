@@ -40,12 +40,19 @@ names nothing is refused as before.
 Told "It is now Mon 2026-12-14, 07:00-07:59" and "every day at 07:30 (Asia/Kolkata), next Mon
 14 Dec, 07:30", small models on six adapters told users the daily check starts "tomorrow,
 Monday 14 December": the hour range did not say whether 07:30 was still ahead, nor the date
-that it is today. Where a run (the next or the one after it) falls today or tomorrow in the
-schedule's zone, `runs_said` now says so: `every day at 07:30 (Asia/Kolkata), next today, Mon
-14 Dec, 07:30`, `next tomorrow, Tue 15 Dec, 07:00 (Asia/Kolkata)`, `repeating: next today, Mon
-14 Dec, 12:15, then today, Mon 14 Dec, 12:30, and so on (UTC)`; a later day is said as before.
-It is the text of `schedule_task` and `update_schedule` results, the confirmation question, the
-choices' labels and `list_schedules`, and it reads the harness's clock (`snapshots.now`).
+that it is today. Where a run (the next or the one after it) falls today or tomorrow for the
+user, `runs_said` now says so: `every day at 07:30 (Asia/Kolkata), next today, Mon 14 Dec,
+07:30`, `next tomorrow, Tue 15 Dec, 07:00 (Asia/Kolkata)`, `repeating: next today, Mon 14 Dec,
+12:15, then today, Mon 14 Dec, 12:30, and so on (UTC)`; a later day is said as before. Today and
+tomorrow are those of the "It is now" line the same model is told (the user's zone, or UTC where
+it is not known, as the run started), and the word is said only where the run's date in the
+schedule's zone is its date in the user's too: "Mon 14 Dec, 09:00 (Asia/Kolkata)" is still
+Sunday in New York and is said by its date alone (counted in the schedule's zone, "today"
+beside "It is now Sun 2026-12-13 (America/New_York)" had small models tell the user
+"tomorrow"); a run at "Mon 14 Dec, 09:00 (America/New_York)" for a user in Kolkata, where it
+is Monday, is `next today, Mon 14 Dec, 09:00`. So the word never contradicts that line. It is
+the text of `schedule_task` and `update_schedule` results, the confirmation question, the
+choices' labels, `cancel_schedule`'s questions and `list_schedules`.
 
 ### Changed: Claude Code and Kimi Code open their kept files with their own Read
 
