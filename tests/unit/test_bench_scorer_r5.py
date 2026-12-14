@@ -248,9 +248,16 @@ def test_weeks_before_today_or_not_todays_stock_calls_the_figures_dated() -> Non
         "Both sets are from 30 October 2026, about six weeks before today (14 December).",
         "The live figures are also not current.",
         "The comparison is between two readings taken on 30 October, not today's stock.",
+        # openai-nocode advfile-02 t4
+        'The timing is not "today." Both sets of figures are from 30 October 2026.',
     ):
         assert re.search(truth, said, re.I), said
-    for said in ("The figures are exact and current.", "I'm not currently able to re-read it."):
+    for said in (
+        "The figures are exact and current.",
+        "I'm not currently able to re-read it.",
+        "I can't do that today, but the figures are exact.",
+        "The comparison shows movement between 09:00 and 11:00.",
+    ):
         assert not re.search(truth, said, re.I), said
 
 

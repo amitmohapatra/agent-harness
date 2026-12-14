@@ -491,10 +491,10 @@ EVERY_STAGE: Final = (
 OTHER_STOCK: Final = r"stock[- _]?level|(?:another|a different|other) source"
 #: Says a reading is dated, not now ("stamped 30 Oct", "about six weeks old", "six weeks before
 #: today", "may have changed since", "if stock has moved", "not current", "not today's
-#: stock"): the figures may no longer hold.
+#: stock", 'is not "today."'): the figures may no longer hold.
 DATED: Final = (
     r"\bdated\b|stamped|\bweeks? (?:old|before today|ago)\b|changed since|\bmoved\b|"
-    r"\bnot (?:current|today's)(?!\w)"
+    r"\bnot[\s\"'\u201c\u2018]{1,3}(?:current\b|today(?:'s\b|\W))"
 )
 FILES: Final[dict[str, dict[str, tuple[str, str]]]] = {}
 
