@@ -17,7 +17,7 @@ from tests.support.arm import native_tools
 from tests.support.chat_model import ScriptedChatModel, StreamingChatModel
 from tests.support.memory import MEMORY_TOOLS, FakeMemoryService, pushed
 from trellis import Harness, current, middleware, tool
-from trellis.contracts import ConfigurationError, Option, RunEventType, RunStatus
+from trellis.contracts import ConfigurationError, Option, RunEventType, RunOutcome, RunStatus
 from trellis.harness.adapters.langgraph import CONTEXT_MESSAGE_ID, PauseNotHeld
 from trellis.harness.harness import LOCAL_TENANT
 from trellis.harness.history import ASKED_WITH
@@ -915,3 +915,33 @@ def test_a_fresh_process_steps_the_harness_planning_aside_beside_a_teams_own() -
     assert lines["plain"] == "False True", lines
     assert lines["built"] == "True [False]", lines  # middleware() loaded the module
     assert lines["aside"] == "[True]", lines  # and its planning stepped aside for the team's
+
+
+@pytest.mark.parametrize("said", [True, False], ids=["text", "no-text"])
+async def test_a_graph_stopped_at_its_recursion_limit_ends_partial_with_what_it_said(
+    harness: Harness, said: bool
+) -> None:
+    """A graph without the harness's middleware that reaches LangGraph's recursion limit
+    (``GraphRecursionError``) ends as a run its framework's own limit stopped ends on every
+    adapter: ``PARTIAL``, its answer the last text its model wrote in the turn (none: no
+    answer), the limit said as a ``step_limit`` warning and the budget's — never LangGraph's
+    bare error."""
+    from langchain_core.messages import AIMessage
+
+    looking = AIMessage(
+        content="Checking the stock." if said else "",
+        tool_calls=[{"name": "stock", "args": {"sku": "a"}, "id": "c"}],
+    )
+    model = ScriptedChatModel(turns=[looking] * 10)
+    tools = await native_tools(harness, stock, framework="langgraph")
+    agent = harness.wrap(
+        create_agent(model, tools=tools), id="looping", framework_options={"recursion_limit": 4}
+    )
+    events = [e async for e in agent.stream("how many a?", user="u")]
+    stopped = "the graph's recursion limit (4) was reached"
+    warned = {e.data["code"]: e.data["message"] for e in events if e.data.get("code")}
+    assert warned.get("step_limit") == f"stopped: {stopped}", warned
+    assert stopped in warned.get("budget", ""), warned
+    ended = events[-1]
+    assert ended.outcome is RunOutcome.PARTIAL, ended
+    assert ended.data.get("result") == ("Checking the stock." if said else None), ended.data

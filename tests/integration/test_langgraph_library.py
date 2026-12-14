@@ -445,8 +445,8 @@ async def test_a_graph_past_its_recursion_limit_ends_the_run_saying_so(harness: 
     graph.add_edge("again", "again")
     agent = harness.wrap(graph.compile(), id="loop", framework_options={"recursion_limit": 4})
     result = await agent.run({}, user="u")
-    assert result.status is RunStatus.ERROR and result.error is not None
-    assert "Recursion limit of 4" in result.error.message
+    assert result.status is RunStatus.PARTIAL and result.error is not None
+    assert "the graph's recursion limit (4) was reached" in result.error.message
 
 
 # ------------------------------------------------------------------------- the functional API

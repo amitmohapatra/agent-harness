@@ -2428,11 +2428,11 @@ async def run_options_without(w: World) -> None:
 #: what its error, or its warning, says), and set far above it.
 TIGHT: Final[dict[str, tuple[dict[str, Any], str]]] = {
     # one step more than a model call: HarnessTools.before_model (a steered message, ADR 0005)
-    "react": ({"recursion_limit": 4}, "Recursion limit of 4 reached"),
-    "react_deep": ({"recursion_limit": 4}, "Recursion limit of 4 reached"),
-    "middleware": ({"recursion_limit": 3}, "Recursion limit of 3 reached"),
-    "langgraph": ({"recursion_limit": 3}, "Recursion limit of 3 reached"),
-    "deepagents": ({"recursion_limit": 3}, "Recursion limit of 3 reached"),
+    "react": ({"recursion_limit": 4}, "the graph's recursion limit (4) was reached"),
+    "react_deep": ({"recursion_limit": 4}, "the graph's recursion limit (4) was reached"),
+    "middleware": ({"recursion_limit": 3}, "the graph's recursion limit (3) was reached"),
+    "langgraph": ({"recursion_limit": 3}, "the graph's recursion limit (3) was reached"),
+    "deepagents": ({"recursion_limit": 3}, "the graph's recursion limit (3) was reached"),
     # the SDK's MaxTurnsExceeded outcome, said as a step_limit warning and the budget's
     "openai_agents": ({"max_turns": 1}, "its turn limit (max_turns=1) was reached"),
     "openai_sandbox": ({"max_turns": 1}, "its turn limit (max_turns=1) was reached"),
@@ -2444,15 +2444,31 @@ TIGHT: Final[dict[str, tuple[dict[str, Any], str]]] = {
 #: The adapters whose run ends ``PARTIAL`` at the framework's limit with what the agent said
 #: (decision D1, docs/research/handoff/DECISIONS.md): Claude Code ends the query at
 #: ``max_turns``, the OpenAI SDK raises ``MaxTurnsExceeded``, Kimi ends the turn at its step
-#: limit. The others' limit is an error the run fails with.
-PARTIAL_AT_LIMIT: Final = frozenset({"claude", "openai_agents", "openai_sandbox", "kimi"})
+#: limit, LangGraph raises ``GraphRecursionError`` at its ``recursion_limit`` (each graph
+#: adapter's).
+PARTIAL_AT_LIMIT: Final = frozenset(
+    {
+        "claude",
+        "openai_agents",
+        "openai_sandbox",
+        "kimi",
+        "react",
+        "react_deep",
+        "middleware",
+        "langgraph",
+        "deepagents",
+    }
+)
 #: Of those, the ones whose run answers when the agent said nothing before the limit (the plan's
 #: one step is a call with no text): each is asked once more to answer without tools, so a run
 #: does not end with no answer — the OpenAI SDK's through its ``error_handlers["max_turns"]``
 #: (openai-agents.md, Limits), Claude's and Kimi's in the same session (claude-agent-sdk.md,
 #: kimi.md). The planned OpenAI model (its sandbox agent's too) and Kimi answer ("Done. " and the
 #: last result read); the scripted Claude CLI calls again and meets the limit, so it says nothing.
-ANSWERED_AT_LIMIT: Final = frozenset({"openai_agents", "openai_sandbox", "kimi"})
+#: The LangGraph world's graph has its planned answer in the state its last step left at the
+#: recursion limit, and the run answers it — but where a run is continued elsewhere, whose plan
+#: starts with one more call (``confirm``), the limit comes before the answer.
+ANSWERED_AT_LIMIT: Final = frozenset({"openai_agents", "openai_sandbox", "kimi", "langgraph"})
 ROOMY: Final[dict[str, dict[str, Any]]] = {
     "react": {"recursion_limit": 50},
     "react_deep": {"recursion_limit": 50},
@@ -2480,7 +2496,7 @@ async def framework_options(w: World) -> None:
         o = await w.go([d.lookup()], plan, framework_options=tight)
     if w.adapter in PARTIAL_AT_LIMIT:  # what it said up to the limit, and why it stopped
         assert o.status is RunStatus.PARTIAL, (o.status, o.answer)
-        if w.adapter in ANSWERED_AT_LIMIT:
+        if w.adapter in ANSWERED_AT_LIMIT and (w.adapter, w.mode) != ("langgraph", "elsewhere"):
             assert o.answer is not None and o.answer.startswith("Done. "), o.answer
         else:
             assert o.answer is None, o.answer

@@ -384,8 +384,8 @@ async def test_framework_options_are_the_graphs_run_config(harness: Harness) -> 
     graph = ReAct(system_prompt="s", model=model)
     agent = arm(harness.wrap(graph, id="opts", framework_options={"recursion_limit": 3}), [stock])
     result = await agent.run("x", user="u")
-    assert result.status is RunStatus.ERROR and result.error is not None
-    assert "recursion" in result.error.message.lower()
+    assert result.status is RunStatus.PARTIAL and result.error is not None
+    assert "the graph's recursion limit (3) was reached" in result.error.message
     with pytest.raises(ConfigurationError, match="RunnableConfig"):
         harness.wrap(ReAct(system_prompt="s", model=model), id="bad", framework_options={"temp": 1})
 

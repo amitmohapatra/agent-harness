@@ -30,8 +30,8 @@ from trellis.harness.sandbox import DELIVERS_HERE
 #: Each framework's own limit on a run's steps, below what one tool call needs, and what its
 #: error says; and one with room enough.
 TIGHT: Final[dict[str, tuple[dict[str, Any], str]]] = {
-    "langgraph": ({"recursion_limit": 3}, "Recursion limit of 3 reached"),
-    "deepagents": ({"recursion_limit": 3}, "Recursion limit of 3 reached"),
+    "langgraph": ({"recursion_limit": 3}, "the graph's recursion limit (3) was reached"),
+    "deepagents": ({"recursion_limit": 3}, "the graph's recursion limit (3) was reached"),
     "openai_agents": ({"max_turns": 1}, "its turn limit (max_turns=1) was reached"),
     "claude_agent_sdk": ({"max_turns": 1}, "the turn limit (1) was reached"),
 }
