@@ -821,8 +821,10 @@ def _without_middleware(name: str, offered: bool) -> None:
     log.warning(
         "the graph %s is wrapped without the harness's middleware: its tools are governed and "
         "narrowed, %s, and its results kept for read_file and query_result as ReAct's are, but "
-        "it has no step limit or stall guard, no model spans or call_timeout, no answer asked "
-        "for once its budget is spent (its tool calls are refused then and the run ends "
+        "it has no step limit or stall guard (no answer asked for at a limit), no prompt cache, "
+        "no fitting of its requests to the model's window, no check of an answer's figures, no "
+        "model spans or call_timeout, no answer asked for once its budget is spent (its tool "
+        "calls are refused then and the run ends "
         "PARTIAL), and no checkpoint in the run — build it with middleware=trellis.middleware() "
         "(its checkpoint is then kept in the run)",
         name,
