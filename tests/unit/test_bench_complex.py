@@ -3836,9 +3836,13 @@ async def test_each_coded_arm_runs_with_no_sandbox_its_own_or_a_provided_one(
     shells = {"sandbox_exec", "execute"}
     assert not offered["main-nocode"] & shells, offered["main-nocode"]
     assert offered["main"] & shells and "sandbox_write" not in offered["main"]
-    # ReAct's is its backend (on Deep Agents: its execute and file tools), any other's its tools
-    boxed = {"execute", "write_file"} if adapter == "react" else {"sandbox_exec", "sandbox_write"}
+    # ReAct's and a Deep Agent's is its backend (Deep Agents' execute and file tools), any
+    # other's its tools
+    own = adapter in ("react", "deepagents")
+    boxed = {"execute", "write_file"} if own else {"sandbox_exec", "sandbox_write"}
     assert boxed <= offered["main-remote"], offered["main-remote"]
+    if own:
+        assert not offered["main-remote"] & {"sandbox_exec", "sandbox_write"}
 
 
 def test_the_sandbox_variant_is_main_and_baseline_has_no_code() -> None:

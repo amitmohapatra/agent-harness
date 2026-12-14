@@ -5210,7 +5210,8 @@ SANDBOX_AGENT: Final = "sandbox-agent"
 #: Every arm but ``claude`` given a sandbox someone else provides (``sandbox(provider=)``, the
 #: remote double the live tests use: :func:`remote_sandbox`) in place of the harness's own:
 #: its three tools beside the agent's, ``ReAct``'s backend (``ReAct(backend=)``: on Deep
-#: Agents, as ``deep``), Kimi's ``Bash`` and writes in it (``kimi(sandbox=)``).
+#: Agents, as ``deep``), a Deep Agent's (``sandbox().deep_agent()``), Kimi's ``Bash`` and
+#: writes in it (``kimi(sandbox=)``).
 #: Claude Code's shell has no such slot (only its own ``SandboxSettings``: ``host.py``).
 REMOTE: Final = "main-remote"
 #: The SDK's default sandbox capabilities its Chat Completions model refuses (agents 0.x):
@@ -5417,7 +5418,12 @@ def target_of(
             # with memory on, no checkpointer of its own unless threaded: memory keeps its turns,
             # and the harness carries its files and todos
             saver = InMemorySaver() if threaded else None
-            route = deep_agent(skills=skills) if skilled else {}
+            # a provided sandbox is its backend (``sandbox().deep_agent()``): Deep Agents' own
+            # execute and file tools work in it; given skills, the route's default
+            if skilled:
+                route = deep_agent(sandbox, skills=skills)
+            else:
+                route = sandbox.deep_agent() if sandbox is not None else {}
             # Deep Agents' general-purpose helper named, as docs/frameworks/deepagents.md says a
             # team gives it the run's tools and a step limit: its default one has neither (and
             # the skills Deep Agents gives its default one)
@@ -5433,7 +5439,7 @@ def target_of(
                 "model": chat, "tools": [], "system_prompt": system, "middleware": stack,
                 "subagents": [general], "checkpointer": saver, "name": "complex", **route,
             }))  # fmt: skip
-        setattr(graph, TOOLS_ATTRIBUTE, [*tools, *boxed])
+        setattr(graph, TOOLS_ATTRIBUTE, [*tools, *(boxed if kind == "langgraph" else [])])
         return graph, {}
     if kind == "graph":
         from langchain.agents import create_agent
