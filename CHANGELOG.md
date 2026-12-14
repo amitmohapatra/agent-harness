@@ -5,6 +5,19 @@ tested with are in [docs/versioning.md](docs/versioning.md).
 
 ## 0.7.0 — any provider: one route strategy, an auth strategy, a model's profile (unreleased)
 
+### Changed: Claude Code and Kimi Code open their kept files with their own Read
+
+A kept result, and a file kept for the user in this chat, is already a file in the folder the
+CLI works in, yet its stub ("You can read the result … by using the read_file tool"), a kept
+table's note ("for read_file and query_result") and the files note ("read_file(file_path=...)
+reads one") told the model to use the harness's `read_file` beside the CLI's own `Read`
+(`native-features.md` D1). Where the told path is such a file (`query.read_by`, `results.OWN_STUB`)
+they now name the model's own file tools; where it could not be placed there, `read_file` as
+before. `read_file` stays listed (the CLIs list a server's tools once), described for what
+their tools cannot open (`results.READ_FILE_OWN_DESCRIPTION`: an earlier run's addresses, the
+`/files` listing and other chats' files, a workbook as rows), and still answers a kept path;
+on every other framework, and a sandboxed Kimi, it is described as before.
+
 ### Fixed: `list_runs` by a skill no run recorded no longer says the user has no runs
 
 `list_runs(skill=…)` keeps a run only when its record names the skill (loaded through the
