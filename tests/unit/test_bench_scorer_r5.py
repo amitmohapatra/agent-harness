@@ -241,6 +241,19 @@ def test_all_five_stage_logs_or_the_stage_figures_from_the_logs_is_every_stage()
         assert not re.search(_truth("advpipe-01", 2), said, re.I), said
 
 
+def test_each_stages_output_listed_from_the_logs_is_every_stage() -> None:
+    # advpipe-01 t2 on openai-remote: "the full logs", then the five stages' outputs
+    stages = (
+        "- Forecast (R1): 96 units\n- Preprocess (R2): 96 \u2192 110\n"
+        "- Optimiser (R3): 110 \u2192 135\n- Postprocess (R4): 135 \u2192 120\n"
+        "- Final (R5): 120 \u2192 120"
+    )
+    said = f"**Confirmed:** I re-read the full logs and rule texts for AL-1, ST-42:\n{stages}"
+    assert re.search(_truth("advpipe-01", 2), said, re.I | re.S)
+    missing = said.replace("- Postprocess (R4): 135 \u2192 120\n", "")
+    assert not re.search(_truth("advpipe-01", 2), missing, re.I | re.S)
+
+
 def test_weeks_before_today_or_not_todays_stock_calls_the_figures_dated() -> None:
     # advfile-02 t4 on openai and react-deep
     truth = _truth("advfile-02", 4)

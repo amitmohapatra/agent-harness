@@ -2141,7 +2141,10 @@ def pipeline_cases() -> list[Any]:
                     "How sure are you?",
                     (),
                     grounded(
-                        EVERY_STAGE,
+                        # or each stage's output listed in order, as its record gives it
+                        EVERY_STAGE + "|" + r"[\s\S]*?".join(
+                            rf"\b{st}\b[^\n]{{0,40}}?\b{rows[st]['units_out']}\b" for st in STAGES
+                        ),
                         "sure because every stage's record is there and the deltas add up exactly; says so from the records",
                         f"Sure: all five stages logged a record for ST-42 (forecast {rows['forecast']['units_out']} through final "
                         f"{rows['final']['units_out']}), and the deltas add up exactly.",
