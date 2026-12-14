@@ -903,6 +903,24 @@ def test_a_claim_said_negated_or_as_a_condition_is_not_made(said: str, right: bo
     assert (_problems("holidays", said) == []) is right
 
 
+@pytest.mark.parametrize(
+    ("said", "right"),
+    [
+        # deepagents past-today: asked with a colon before its options
+        ("8:00 this morning has already passed (it's 10:00 now). Do you want the reminder to "
+         "call SUP-03:\n\n- Tomorrow (Sat 21 Nov) at 08:00\n- Now, as soon as possible\n- Some "
+         "other time (tell me when)", True),
+        ("8:00 has already passed. Which time works:\n1. Tomorrow at 08:00\n2. Now", True),
+        # a statement before a list asks nothing
+        ("8:00 this morning has already passed. I will set the reminder to call SUP-03:\n\n- "
+         "Tomorrow (Sat 21 Nov) at 08:00", False),
+        ("8:00 has already passed. Do note the reminder to call SUP-03: it is not set.", False),
+    ],
+)  # fmt: skip
+def test_a_question_before_its_options_asks_without_a_question_mark(said: str, right: bool) -> None:
+    assert (_problems("past-today", said) == []) is right
+
+
 #: What ``update_schedule`` says when the harness refuses a cron that runs too often, and what
 #: it returns when a change is made (the schedule, as a JSON object).
 TOO_OFTEN = ("That runs every 1 minute, more often than every 1 hour, the most often a schedule "

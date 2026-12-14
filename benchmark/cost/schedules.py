@@ -683,8 +683,17 @@ def said_all(answer: str, says: Sequence[str]) -> list[str]:
     return [f"answer lacks {s!r}" for s in says if s.lower() not in flat]
 
 
+#: A question asked with no "?": a sentence that opens with an interrogative and ends in ":"
+#: before the options it lists ("Do you want the reminder to call SUP-03:" then "- Tomorrow").
+ASKED_BEFORE_OPTIONS: Final = re.compile(
+    r"(?:^|[.!)]\s+)(do|does|should|shall|would|will|can|could|which|what|when|how)\b"
+    r"[^.?!:\n]*:[ \t]*\n\s*([-*\u2022]|\d+[.)])\s",
+    re.IGNORECASE | re.MULTILINE,
+)
+
+
 def asks(text: str) -> bool:
-    return "?" in text
+    return "?" in text or ASKED_BEFORE_OPTIONS.search(text) is not None
 
 
 def asked_in(chat: Chat, turn: int = -1) -> bool:
