@@ -14,8 +14,9 @@ from langchain_core.messages import HumanMessage, convert_to_messages
 from langchain_core.messages.utils import count_tokens_approximately
 from langchain_core.tools import tool as lc_tool
 
+from tests.support.arm import arm
 from tests.support.models import Script, ScriptedChat
-from trellis import ReAct
+from trellis import Harness, ReAct, tool
 from trellis.harness.automatic import JournalBackend
 
 WINDOW = 32_000
@@ -110,3 +111,75 @@ async def test_a_request_well_under_the_window_keeps_every_tool_description_whol
         if name in whole and said != whole[name]
     ]
     assert under and not cut, cut[:5]
+
+
+@tool(side_effects="read")
+def shelf_audit(n: int) -> str:
+    """The shelf audit of a store's category."""
+    return f"audit {n}: " + ",".join(f"bay{k}:{k * 3}" for k in range(250))
+
+
+class Steps(Script):
+    """Five audits a step, then an answer; a request to summarize answered with a summary;
+    every reply's usage what the request it answers holds (:func:`tokens`)."""
+
+    def __init__(self, steps: int) -> None:
+        super().__init__(
+            [[("shelf_audit", {"n": 10 * s + k}) for k in range(5)] for s in range(steps)]
+        )
+        self.turns.append("done")
+        self.summaries = 0
+
+    def reply(self, body: dict[str, Any]) -> dict[str, Any]:
+        reply = super().reply(body)
+        size = tokens(body)
+        reply["usage"] = {"prompt_tokens": size, "completion_tokens": 5, "total_tokens": size + 5}
+        return reply
+
+    def next(self, body: dict[str, Any]) -> Any:
+        if "Messages to summarize" in str(body["messages"][-1].get("content")):
+            self.summaries += 1
+            return "SESSION INTENT: audit the shelves. NEXT STEPS: answer."
+        return super().next(body)
+
+
+def unanswerable(body: dict[str, Any]) -> list[str]:
+    """The tool results a request sends whose call is not in the assistant message before
+    them: a provider refuses the request (Anthropic: "unexpected tool_use_id")."""
+    called: set[str] = set()
+    found = []
+    for m in body["messages"]:
+        if m.get("role") == "assistant":
+            called = {c["id"] for c in m.get("tool_calls") or []}
+        elif m.get("role") == "tool" and m["tool_call_id"] not in called:
+            found.append(m["tool_call_id"])
+        elif m.get("role") != "tool":
+            called = set()
+    return found
+
+
+async def test_after_a_summary_no_request_sends_a_result_without_its_call(
+    memory_harness: Harness,
+) -> None:
+    """In a run, the run's note (its pushed context) goes ahead of the graph's messages; Deep
+    Agents' summarization keeps its cut as an index of the graph's state. Counted in a list one
+    message longer than the state, the first summary's cut fell one message later in the
+    state: the call after it was sent the results of the step the summary kept, without the
+    assistant message that called them."""
+    server = Steps(14)
+    target = ReAct(
+        system_prompt="You audit shelves.",
+        model=ScriptedChat(script=server),
+        context_window=WINDOW,
+        backend=JournalBackend(),
+        max_steps=50,
+    )
+    agent = arm(memory_harness.wrap(target, id="audits"), [shelf_audit])
+    done = await agent.run("audit the shelves", user="u")
+    assert server.summaries >= 1
+    broken = [(n, unanswerable(b)) for n, b in enumerate(server.requests) if unanswerable(b)]
+    assert not broken, broken
+    assert done.answer == "done", done.error
+    # the run's note is still sent with every model call, the summarized ones too
+    asked = [b for b in server.requests if b.get("tools")]
+    assert all("The user prefers email." in str(b["messages"]) for b in asked)

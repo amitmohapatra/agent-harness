@@ -3890,6 +3890,25 @@ def _cleared(message: AnyMessage) -> TypeGuard[ToolMessage]:
     )
 
 
+class StateKept(AgentMiddleware):
+    """Sends the summarization after it (Deep Agents') the request's messages each where the
+    graph's state holds it: without the run's note (:func:`noted`), which the state does not
+    hold. That summarization keeps its cut as an index of the state, counted in what it is
+    sent: the note ahead put the first summary's cut one message later, and every later call
+    was sent the results of the step the summary kept without the message that called them
+    (a provider refuses that). ``ModelHooks`` after it sends the note again."""
+
+    async def awrap_model_call(
+        self,
+        request: ModelRequest[Any],
+        handler: Callable[[ModelRequest[Any]], Awaitable[ModelResponse[Any]]],
+    ) -> ModelResponse[Any]:
+        messages = [m for m in request.messages if m.id != CONTEXT_MESSAGE_ID]
+        if len(messages) < len(request.messages):
+            request = request.override(messages=messages)
+        return await handler(request)
+
+
 class FitWindow(AgentMiddleware):
     """A model call never fails because its request does not fit the window. Before each call,
     when the request (its messages, instructions and tools, counted as Deep Agents counts them)
