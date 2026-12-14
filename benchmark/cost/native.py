@@ -122,15 +122,15 @@ def total(sku: str) -> int:
 
 # --------------------------------------------------------------------------- the framework's own
 def todo_list(kind: str, kw: dict[str, Any]) -> dict[str, Any]:
-    """LangChain's todo list as a team adds it to ``create_deep_agent`` or a hand-built
-    ``create_agent`` (Deep Agents 0.7.38 has none by default). Not on ``langgraph``
+    """LangChain's todo list as a team adds it to ``create_deep_agent`` (Deep Agents 0.7.38 has
+    none by default). Not on ``langgraph``
     (``create_agent`` with ``middleware()``): the harness's own planning (``automatic.Planning``,
     held until a long task) takes its name there, so LangChain refuses a team's second one as a
     duplicate — a harness finding, recorded in docs/research/native-features.md."""
     from langchain.agents.middleware import TodoListMiddleware
 
     given = list(kw.get("middleware") or ())
-    if kind in ("graph", "deepagents") and not any(type(m) is TodoListMiddleware for m in given):
+    if kind == "deepagents" and not any(type(m) is TodoListMiddleware for m in given):
         return {**kw, "middleware": [TodoListMiddleware(), *given]}
     return kw
 
@@ -164,7 +164,7 @@ def approval_middleware(kind: str, kw: dict[str, Any]) -> dict[str, Any]:
     """The framework's own approval of ``retire_sku``: LangChain's ``HumanInTheLoopMiddleware``
     (``create_agent``), Deep Agents' ``interrupt_on``, an OpenAI ``needs_approval`` tool of the
     agent's own."""
-    if kind in ("langgraph", "graph"):
+    if kind == "langgraph":
         from langchain.agents.middleware import HumanInTheLoopMiddleware
 
         gate = HumanInTheLoopMiddleware(interrupt_on={"retire_sku": True})
@@ -215,7 +215,8 @@ def guardrail(kind: str, kw: dict[str, Any]) -> dict[str, Any]:
 #: Why a feature is not offered on an arm (``Case.only_because``).
 WHY_PLAN: Final = (
     "not offered: the OpenAI Agents SDK has no planning list; ReAct as built holds Deep Agents' "
-    "planning until a long task (half the window), so not on a short one"
+    "planning until a long task (half the window), so not on a short one; a hand-built graph "
+    "has no middleware for LangChain's"
 )
 WHY_SUBAGENT: Final = (
     "not offered: create_agent and a hand-built graph have no sub-agent of their own (a team's "
@@ -252,7 +253,7 @@ def cases() -> list[Any]:
             cx.count(both), uses=PLAN,
         ),),
         ("the framework's own planning list",),
-        adapters=("react:deep", "langgraph", "graph", "deepagents", "claude", "kimi"),
+        adapters=("react:deep", "langgraph", "deepagents", "claude", "kimi"),
         only_because=WHY_PLAN, build=todo_list,
     ))  # fmt: skip
     add(cx.Case(
@@ -402,10 +403,11 @@ def cases() -> list[Any]:
               edge="the harness's approval: the run cancelled while it waits"))  # fmt: skip
     add(gated("hitl-restart", "restart", cx.flags(r"\bretired\b", f"Retired {A}."), (asks, ran),
               edge="the harness's approval, approved after its process was gone"))  # fmt: skip
-    native_hitl = ("langgraph", "graph", "deepagents", "openai")
+    native_hitl = ("langgraph", "deepagents", "openai")
     why_native = (
         "not offered as an option: ReAct's approvals are the harness's (hitl-approve); Claude's "
-        "and Kimi's own permission requests are governance's (hitl-cli-approve)"
+        "and Kimi's own permission requests are governance's (hitl-cli-approve); a hand-built "
+        "graph has no middleware for LangChain's approval"
     )
     add(gated("hitl-native-approve", "approve", cx.flags(r"\bretired\b", f"Retired {A}."),
               (asks, ran), adapters=native_hitl, build=approval_middleware, why=why_native,
@@ -416,7 +418,7 @@ def cases() -> list[Any]:
               (asks, never), adapters=native_hitl, build=approval_middleware, why=why_native,
               edge="the framework's own approval: rejected"))  # fmt: skip
     add(gated("hitl-native-edit", "edit", cx.flags(B, f"Retired {B}."), (asks, ran),
-              answer={"sku": B}, adapters=("langgraph", "graph", "deepagents"),
+              answer={"sku": B}, adapters=("langgraph", "deepagents"),
               build=approval_middleware,
               why="not offered: an edit is LangChain's and Deep Agents' approval middleware's "
                   "(an OpenAI approval is approve or reject)",

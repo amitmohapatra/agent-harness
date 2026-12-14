@@ -5189,8 +5189,8 @@ def turn_score(
 
 # --------------------------------------------------------------------------- running
 #: The adapters a run can wrap: ``react`` (``ReAct``), ``langgraph`` (LangChain's
-#: ``create_agent`` with the harness's middleware), ``graph`` (``create_agent`` as a LangGraph
-#: team builds it: its tools bound, no harness middleware), ``deepagents``
+#: ``create_agent`` with the harness's middleware), ``graph`` (a ``StateGraph`` a LangGraph
+#: team builds by hand: its tools bound, no harness middleware), ``deepagents``
 #: (``create_deep_agent``), ``openai`` (the OpenAI Agents
 #: SDK on the ``LLM_*`` endpoint's chat completions), ``claude`` (the Claude Agent SDK, its
 #: CLI on the provider's own API) and ``kimi`` (Kimi Code over ACP, on the endpoint's model).
@@ -5350,10 +5350,11 @@ def target_of(
     harness's middleware: with memory on (``history="memory"``), no checkpointer of its own
     (memory keeps the conversation, the run its checkpoint); with memory off, or
     :data:`THREADED`, an in-process checkpointer (the framework keeps the conversation);
-    ``graph`` — ``create_agent`` with the retail tools and ``bound`` (the harness's own tools
-    as LangChain tools: :func:`bound_of`) bound when it is built — one of ``bound`` named as one
-    of the tools left out —, the checkpointer and no harness middleware,
-    its step limit LangGraph's ``recursion_limit`` (a model call and a tool step a step);
+    ``graph`` — a ``StateGraph`` built by hand (a model node, a ``ToolNode``) with the retail
+    tools and ``bound`` (the harness's own tools as LangChain tools: :func:`bound_of`) bound when
+    it is built — one of ``bound`` named as one of the tools left out —, the checkpointer and no
+    harness middleware, its step limit LangGraph's ``recursion_limit`` (a model call and a tool
+    step a step);
     ``openai`` — an OpenAI Agents ``Agent`` on the endpoint's chat completions (``wire``
     collects each request it sends); ``claude`` — ``ClaudeAgentOptions`` on the model. With
     ``history="memory"`` the memory service is on for every adapter. ``variant``: the
@@ -5454,8 +5455,10 @@ def target_of(
         setattr(graph, TOOLS_ATTRIBUTE, [*tools, *(boxed if kind == "langgraph" else [])])
         return graph, {}
     if kind == "graph":
-        from langchain.agents import create_agent
+        from langchain_core.messages import SystemMessage
         from langgraph.checkpoint.memory import InMemorySaver
+        from langgraph.graph import START, MessagesState, StateGraph
+        from langgraph.prebuilt import ToolNode, tools_condition
 
         from trellis.harness.adapters import convert
         from trellis.harness.gateways import routed_chat_model
@@ -5467,13 +5470,33 @@ def target_of(
         named = {t.name for t in own}
         # the skill tools right after its own, then the harness's (``bound``)
         skill_tools = sk.tools(skills) if skills is not None else []
-        graph = create_agent(**built({
+        given = {
             "model": chat, "tools": [*own, *skill_tools, *(t for t in bound if t.name not in named)],
             "system_prompt": system, "checkpointer": InMemorySaver(), "name": "complex",
-        }))  # fmt: skip
+        }  # fmt: skip
+        changed = built(given)
+        if extra := sorted(changed.keys() - given.keys()):
+            raise SystemExit(f"a graph built by hand has no slot for {', '.join(extra)}")
+        # the graph docs/frameworks/langgraph.md builds by hand: its model binds its tools (as
+        # it is called: a model named by its route is resolved once a run calls it)
+        talker, held = changed["model"], changed["tools"]
+        prompt = SystemMessage(changed["system_prompt"])
+
+        async def think(state: MessagesState) -> dict[str, Any]:
+            calling = talker.bind_tools(held)
+            return {"messages": [await calling.ainvoke([prompt, *state["messages"]])]}
+
+        built_graph = StateGraph(MessagesState)
+        built_graph.add_node("model", think)
+        built_graph.add_node("tools", ToolNode(held))
+        built_graph.add_edge(START, "model")
+        built_graph.add_conditional_edges("model", tools_condition)
+        built_graph.add_edge("tools", "model")
+        graph = built_graph.compile(checkpointer=changed["checkpointer"], name=changed["name"])
         if boxed:
             setattr(graph, TOOLS_ATTRIBUTE, boxed)  # the sandbox the harness makes per run
-        return graph, {"framework_options": {"recursion_limit": 2 * max_steps + 1}}
+        # a model step and a tool step each a graph step: ``max_steps`` model calls
+        return graph, {"framework_options": {"recursion_limit": 2 * max_steps}}
     if kind == "openai":
         import httpx
         from agents import Agent, ModelSettings, OpenAIChatCompletionsModel, set_tracing_disabled

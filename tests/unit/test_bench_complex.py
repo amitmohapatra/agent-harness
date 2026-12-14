@@ -941,10 +941,11 @@ async def test_react_runs_as_any_benchmark_variant_and_its_rows_say_which(
 async def test_a_langgraph_graph_without_the_harness_middleware_is_an_adapter_of_its_own(
     tmp_path: Path, offline: None
 ) -> None:
-    """``graph``: ``create_agent`` as a LangGraph team builds it — its tools bound when it is
-    built (the retail tools, and memory's own from ``h.memory_tools()``), its checkpointer, and
-    no harness middleware (the matrix's ``langgraph`` adapter); its step limit is LangGraph's own
-    ``recursion_limit``: a model call and a tool step for each of ``max_steps``."""
+    """``graph``: a ``StateGraph`` a LangGraph team builds by hand — its tools bound when it is
+    built (the retail tools, and the harness's own from ``h.harness_tools()``), its
+    checkpointer, and no harness middleware (the matrix's ``langgraph`` adapter); its step limit
+    is LangGraph's own ``recursion_limit``: a model call and a tool step for each of
+    ``max_steps``."""
     out = tmp_path / "cx-graph"
     report = await cx.bench(
         _args(out, cases="multihop-01,conversation-01", adapter="graph"),
@@ -952,7 +953,7 @@ async def test_a_langgraph_graph_without_the_harness_middleware_is_an_adapter_of
     )
     assert report["adapter"] == "graph" and report["summary"]["all"]["strict"]["mean"] == 1.0
     graph, options = cx.target_of("m", "memory", None, 6, adapter="graph", tools=r.TOOLS[:2])
-    assert options == {"framework_options": {"recursion_limit": 13}}
+    assert options == {"framework_options": {"recursion_limit": 12}}
     assert sorted(graph.nodes["tools"].bound.tools_by_name) == sorted(
         t.spec.name for t in r.TOOLS[:2]
     )
@@ -991,7 +992,7 @@ def test_every_adapter_gets_the_same_number_of_model_calls_in_its_own_slot(
     assert openai["framework_options"]["max_turns"] == 6
     assert claude.max_turns == 6
     assert kimi.env["KIMI_LOOP_MAX_STEPS_PER_TURN"] == "6"
-    assert graph["framework_options"]["recursion_limit"] == 2 * 6 + 1
+    assert graph["framework_options"]["recursion_limit"] == 2 * 6
 
 
 def test_the_openai_agent_may_reply_as_long_as_the_langchain_adapters_model(
