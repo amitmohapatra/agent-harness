@@ -220,6 +220,69 @@ async def test_a_request_with_a_large_memory_context_fits_the_window_after_a_sum
     assert not over, over
 
 
+class LongSummary(Steps):
+    """:class:`Steps` whose summary is long: some 4,000 words, as a model may write one."""
+
+    words = 4_000
+
+    def next(self, body: dict[str, Any]) -> Any:
+        said = super().next(body)
+        if said == "SESSION INTENT: audit the shelves. NEXT STEPS: answer.":
+            return said + " " + "fact " * self.words
+        return said
+
+
+async def test_a_request_fits_the_window_after_a_long_summary_of_its_question(
+    memory_harness: Harness, memory_service: FakeMemoryService
+) -> None:
+    """As above, the summary long: the question is put back ahead of the summary after the
+    window's fit, so the request sent was the fitted one and the summary besides, over the
+    window by the summary's size where that is more than the reply's room."""
+    memory_service.context_text = RANKED
+    server = LongSummary(1)
+    target = ReAct(
+        system_prompt="You audit shelves.",
+        model=ScriptedChat(script=server),
+        context_window=WINDOW,
+        backend=JournalBackend(),
+    )
+    agent = arm(memory_harness.wrap(target, id="audits"), [shelf_audit])
+    done = await agent.run("audit the shelves " + "word " * 19_000, user="u")
+    assert done.answer == "done", done.error
+    assert server.summaries >= 1
+    asked = [b for b in server.requests if b.get("tools")]
+    assert "audit the shelves word" in str(asked[-1]["messages"])  # the question is sent
+    over = [(n, tokens(b)) for n, b in enumerate(asked) if tokens(b) > WINDOW]
+    assert not over, over
+
+
+class LongerSummary(LongSummary):
+    words = 8_000
+
+
+async def test_a_question_and_summary_over_the_window_fail_typed_and_are_never_sent(
+    memory_harness: Harness, memory_service: FakeMemoryService
+) -> None:
+    """As above, the summary so long that it and the question put back ahead of it are over the
+    window by themselves: nothing left to leave out, the run fails with the typed error naming
+    the window before the request is sent, never a request over the window."""
+    memory_service.context_text = RANKED
+    server = LongerSummary(1)
+    target = ReAct(
+        system_prompt="You audit shelves.",
+        model=ScriptedChat(script=server),
+        context_window=WINDOW,
+        backend=JournalBackend(),
+    )
+    agent = arm(memory_harness.wrap(target, id="audits"), [shelf_audit])
+    done = await agent.run("audit the shelves " + "word " * 19_000, user="u")
+    assert server.summaries >= 1
+    assert done.error is not None and done.error.code == "CONTEXT_TOO_LARGE", done.error
+    asked = [b for b in server.requests if b.get("tools")]
+    over = [(n, tokens(b)) for n, b in enumerate(asked) if tokens(b) > WINDOW]
+    assert not over, over
+
+
 @tool(side_effects="read")
 def bay_table(n: int) -> str:
     """The bays of a store's category, a row each."""

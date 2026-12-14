@@ -2486,7 +2486,7 @@ class ModelHooks(AgentMiddleware):
         handler: Callable[[ModelRequest[Any]], Awaitable[ModelResponse[Any]]],
     ) -> ModelResponse[Any]:
         runtime = current()
-        request = _with_task(noted(_unbroken(_offered(request, runtime)), runtime), runtime)
+        request = _task_fitted(noted(_unbroken(_offered(request, runtime)), runtime), runtime)
         skills = runtime.skills_said if runtime is not None else None
         request = self._in_order(
             with_question(request, skills, memory=_remembers(runtime)), runtime
@@ -2738,6 +2738,14 @@ def _with_task(request: ModelRequest[Any], runtime: Runtime | None) -> ModelRequ
     return request.override(messages=[*kept, *messages]) if kept else request
 
 
+def _task_fitted(request: ModelRequest[Any], runtime: Runtime | None) -> ModelRequest[Any]:
+    """The request with the task kept ahead of a summary (:func:`_with_task`), what it puts back
+    after the window's fit fitted with it (:data:`_FIT`)."""
+    put = _with_task(request, runtime)
+    fit = _FIT.get()
+    return put if put is request or fit is None else fit(put)
+
+
 def _led(message: BaseMessage) -> bool:
     """Whether ``message`` is a system message of the graph's own (not a note a checkpoint
     kept from before: :func:`noted`)."""
@@ -2772,6 +2780,11 @@ _NOTES: weakref.WeakKeyDictionary[Runtime, tuple[str, SystemMessage]] = weakref.
 #: The run's note as the window's fit (:class:`FitWindow`) sent it, for the model call under
 #: way: what the stack after it sends of the note (:func:`_note`), never the note whole again.
 _FITTED_NOTE: ContextVar[SystemMessage | None] = ContextVar("trellis_fitted_note", default=None)
+#: The window's fit (:class:`FitWindow`) of the model call under way, to its budget: what the
+#: stack after it puts back once a summary is made (:func:`_with_task`) is fitted with it.
+_FIT: ContextVar[Callable[[ModelRequest[Any]], ModelRequest[Any]] | None] = ContextVar(
+    "trellis_fit", default=None
+)
 
 
 def _note(runtime: Runtime | None) -> SystemMessage | None:
@@ -4032,7 +4045,7 @@ class FitWindow(AgentMiddleware):
         if sent is request:
             self._forget(current())  # every tool offered: the run's narrowed set is over
         try:
-            return await handler(sent)
+            return await self._sending(handler, sent, within)
         except Exception as exc:
             real = _refused_size(exc)
             if real is None:
@@ -4053,7 +4066,29 @@ class FitWindow(AgentMiddleware):
         )
         FITTED["refit"] += 1
         log.info("the model's server refused %s tokens: fitted again", real or "too many")
-        return await handler(self._within(request, int(now / learned), refit=True)[0])
+        again = int(now / learned)
+        return await self._sending(handler, self._within(request, again, refit=True)[0], again)
+
+    async def _sending(
+        self,
+        handler: Callable[[ModelRequest[Any]], Awaitable[ModelResponse[Any]]],
+        request: ModelRequest[Any],
+        budget: int,
+    ) -> ModelResponse[Any]:
+        """``request`` sent, what the stack after it puts back fitted to ``budget`` too
+        (:data:`_FIT`): the request the model is sent is the fitted one."""
+
+        def fit(final: ModelRequest[Any]) -> ModelRequest[Any]:
+            room = _told_size(final)
+            if _size(final) + room <= budget:
+                return final
+            return self._fitted(final, budget - room, final=True)
+
+        token = _FIT.set(fit)
+        try:
+            return await handler(request)
+        finally:
+            _FIT.reset(token)
 
     def _forget(self, runtime: Runtime | None) -> None:
         """The run's narrowed set ended: a call offered every tool, so the next narrowing of the
@@ -4245,8 +4280,10 @@ class FitWindow(AgentMiddleware):
         return {"tools": found, "said": FINDER_FOUND if found else FINDER_NONE}
 
     def _fitted(
-        self, request: ModelRequest[Any], budget: int, *, refit: bool = False
+        self, request: ModelRequest[Any], budget: int, *, refit: bool = False, final: bool = False
     ) -> ModelRequest[Any]:
+        """``request`` made to fit ``budget``; ``final``: as the model is sent it, a summary
+        already made (:meth:`_sending`), none after it to make it fit."""
         runtime = current()
         before = self._kept.get(runtime, frozenset()) if runtime is not None else frozenset()
         held = self._held.get(runtime, frozenset()) if runtime is not None else frozenset()
@@ -4262,13 +4299,13 @@ class FitWindow(AgentMiddleware):
                 ),
             ),
             lambda r, b: r.override(tools=[t if _deferred(t) else _compact(t) for t in r.tools]),
-            lambda r, b: self._results(r, b, refit=refit),
+            lambda r, b: self._results(r, b, refit=refit or final),
             lambda r, b: self._turns(r, b, runtime, (before, held), given, refit=refit),
             lambda r, b: _steps_said(r, b) if self.turns else r,
-            lambda r, b: _remembered_less(r, b, after=None if self.turns else _latest),
+            lambda r, b: _remembered_less(r, b, after=None if self.turns or final else _latest),
         )
         for name, step in zip(FIT_STEPS, steps, strict=True):
-            if name == "memory" and not self.turns and _size(_latest(request)) <= budget:
+            if name == "memory" and not (self.turns or final) and _size(_latest(request)) <= budget:
                 break  # the summarization after it makes it fit: memory stays whole
             smaller = step(request, budget)
             if smaller is not request:
@@ -4277,11 +4314,16 @@ class FitWindow(AgentMiddleware):
                 request = smaller
             if _size(request) <= budget:
                 break
-        size = _size(request if self.turns else _latest(request))
-        if size > budget and _size(_bare(request)) > budget:
+        size = _size(request if self.turns or final else _latest(request))
+        alone, said = _bare(request), "the instructions and the user's message"
+        if final:  # the summary made before it is sent whole: nothing after it to fit it
+            summary = [m for m in request.messages if _summary(m)]
+            alone = alone.override(messages=[*summary, *alone.messages])
+            said = "the instructions, the user's message and the conversation's summary"
+        if size > budget and _size(alone) > budget:
             raise ContextTooLarge(
-                f"the instructions and the user's message alone are about "
-                f"{_size(_bare(request))} tokens, more than the {budget} this model's window "
+                f"{said} alone are about "
+                f"{_size(alone)} tokens, more than the {budget} this model's window "
                 "holds for a request: shorten the message or use a model with a larger window",
                 source="langgraph",
                 details={"budget": budget, "size": size},
