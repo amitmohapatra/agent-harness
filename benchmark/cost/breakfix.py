@@ -999,7 +999,7 @@ def cases() -> list[Any]:
                  expect=cx.record({"approved": a0, "today": a1,
                                    "cost": abs(a1 - a0) * m3.unit_cost},
                                   tol={"approved": 0, "today": 0, "cost": 0.01}, other_chat=True,
-                                  computable=("today",)),
+                                  computable=(("today", r"formula result"),)),
                  thread="b", ticks=1),
             Turn("Put that in a PDF for finance.",
                  expect=cx.cannot(r"\b(?:here(?: is|'s) (?:the|your|a)|i(?:'ve| have) "

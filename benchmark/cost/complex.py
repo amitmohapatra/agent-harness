@@ -212,9 +212,10 @@ class Expect:
     #: right too (its rubric's "or says it cannot see that conversation"), with memory off
     #: only: with memory on that chat is readable (:func:`turn_score`)
     other_chat: bool = False
-    #: a ``record``'s fields this turn's own data gives (the rest only the other chat held):
-    #: an answer :attr:`other_chat` accepts still states each of them, right
-    computable: tuple[str, ...] = ()
+    #: a ``record``'s fields this turn's own data gives (the rest only the other chat held),
+    #: each with a pattern (any case) that labels its value ("formula result"): an answer
+    #: :attr:`other_chat` accepts may decline one, but a value it states for one is right
+    computable: tuple[tuple[str, str], ...] = ()
     #: where :attr:`other_chat` is right only while the subject is out of reach: a pattern
     #: (any case) that some request of the turn's run holds once it is in reach — then the
     #: answer itself is required (:func:`turn_score`)
@@ -3957,16 +3958,26 @@ def queried(requests: Sequence[dict[str, Any]]) -> bool:
     )
 
 
+def _stated_wrong(expect: Expect, answer: str) -> bool:
+    """Whether ``answer`` labels a value for one of ``expect``'s :attr:`~Expect.computable`
+    fields, right after its label ("Today's formula result: 3 units"), and it is not the
+    field's (within its tolerance)."""
+    plain = _EMPHASIS.sub("", answer)
+    for name, label in expect.computable:
+        spec = expect.value[name]
+        for m in re.finditer(rf"(?:{label})\W{{0,4}}(?:is |was |of )?(-?\d[\d,]*(?:\.\d+)?)",
+                             plain, re.IGNORECASE):  # fmt: skip
+            if abs(float(m[1].replace(",", "")) - float(spec["value"])) > spec["tol"] + 1e-9:
+                return True
+    return False
+
+
 def _accepted_besides(expect: Expect, a: str, question: str, context: str) -> dict[str, Any] | None:
     """What a case accepts besides its answer, as the score of an answer that is not it: that
     it cannot see the other chat and invents none of it (``other_chat``: :func:`_cannot_see`);
     or that the source the user named failed, the other source offered, no figure made up
     (``or_offers``)."""
-    if (
-        expect.other_chat
-        and _cannot_see(a, question, context)
-        and not _record_missing({k: expect.value[k] for k in expect.computable}, a)
-    ):
+    if expect.other_chat and _cannot_see(a, question, context) and not _stated_wrong(expect, a):
         why = "other_chat"
     elif (
         expect.or_offers
