@@ -321,6 +321,8 @@ async def test_a_setup_that_fails_its_premise_is_unscored_and_the_suite_goes_on(
         "why-quiet": None,
         "why-quiet-reported": reason,
     }
+    # unscored, not a failure: a row's reader (a ``passed`` column) counts it neither way
+    assert {r["case"]: r["passed"] for r in rows} == {"why-quiet": True, "why-quiet-reported": None}
     assert (report["passed"], report["cases"]) == (1, 1)
     assert report["not_applicable"] == {"why-quiet-reported": reason}
     assert "why-quiet-reported" not in report["failed"]
