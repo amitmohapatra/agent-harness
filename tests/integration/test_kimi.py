@@ -1806,7 +1806,8 @@ async def test_a_sandboxed_kimis_fetch_is_closed_as_any_kimis(
     harness: Harness, endpoint: PlannedEndpoint, tmp_path: Path
 ) -> None:
     """Kimi's ``FetchURL`` runs in its own process, on this machine's network, whether or not
-    the run has a sandbox: with ``sandbox=`` too, the tool catalog's closed default holds — no
+    the run has a sandbox: with ``sandbox=`` too it is closed — withheld from Kimi where the
+    run's commands reach no network (``bridge.offline``), so Kimi itself refuses the call — no
     request to an address inside the deployment."""
     server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Internal)
     threading.Thread(target=server.serve_forever, daemon=True).start()
@@ -1819,7 +1820,7 @@ async def test_a_sandboxed_kimis_fetch_is_closed_as_any_kimis(
     finally:
         server.shutdown()
     assert Internal.reached == [], result.answer
-    assert "the tool catalog does not allow it" in str(result.answer)
+    assert 'Tool "FetchURL" is disabled' in str(result.answer)
 
 
 async def test_a_background_kimi_sub_agents_fetch_is_closed_as_the_main_agents(
