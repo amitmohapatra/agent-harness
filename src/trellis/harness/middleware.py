@@ -95,6 +95,7 @@ from langchain.agents.middleware.types import (
     PrivateStateAttr,
     hook_config,
 )
+from langchain_core.exceptions import ModelRefusalError
 from langchain_core.messages import (
     AIMessage,
     AnyMessage,
@@ -3195,6 +3196,7 @@ class StallGuard(AgentMiddleware):
         request: ModelRequest[Any],
         handler: Callable[[ModelRequest[Any]], Awaitable[ModelResponse[Any]]],
     ) -> ModelResponse[Any]:
+        handler = functools.partial(_first_if_refused, handler)
         history = request.state.get("messages", [])
         failing = _failing(history)
         if failing >= ERROR_STREAK:
@@ -3289,6 +3291,41 @@ async def figures_checked(
     _warned("figures", f"asked again: {len(found)} figure(s) of the answer had no source")
     # it computes them (its next answer is compared), or answers again
     return again if answer.tool_calls else _agreed(runtime, again, str(answer.text))
+
+
+#: What a run whose model was refused after its answer was sent back for its figures says (a
+#: warning: the first answer is the run's).
+REFUSED_AFTER: Final = (
+    "the provider refused the model's reply after its answer was sent back for its figures: "
+    "the first answer is the run's, its figures unchecked"
+)
+
+
+async def _first_if_refused(
+    handler: Callable[[ModelRequest[Any]], Awaitable[ModelResponse[Any]]],
+    request: ModelRequest[Any],
+) -> ModelResponse[Any]:
+    """The model's reply to ``request`` — or, while the run holds an answer sent back for its
+    figures (``Runtime.figures_sent_back``), that answer, as it was, when the provider refuses
+    the reply (a refusal block: Deep Agents' ``ModelRefusalMiddleware`` raises it as
+    ``ModelRefusalError``, a ``create_agent`` graph returns it with what was streamed before),
+    said so (:data:`REFUSED_AFTER`, a ``refused`` warning). The check is the harness's: the run
+    it sent back ended with no answer, or with the fragment refused."""
+    runtime = current()
+    try:
+        reply = await handler(request)
+    except ModelRefusalError:
+        if runtime is None or runtime.figures_sent_back is None:
+            raise
+    else:
+        message = _ai(reply)
+        if runtime is None or runtime.figures_sent_back is None or message is None:
+            return reply
+        if not any(block["type"] == "refusal" for block in message.content_blocks):
+            return reply
+    (first, _), runtime.figures_sent_back = runtime.figures_sent_back, None
+    _warned("refused", REFUSED_AFTER)
+    return first
 
 
 def _agreed(runtime: Runtime, reply: ModelResponse[Any], text: str) -> ModelResponse[Any]:
