@@ -400,9 +400,14 @@ def asks(
         problems += _options(offered, most, among)
         if q is None or not tool:
             return problems
-        if q.component != ASK_USER:  # the agent's own question tool: what it shows of its shape
+        source = (q.payload or {}).get("source") or {}
+        if q.component != ASK_USER or (chat.own and source.get("tool") == chat.own):
+            # the agent's own question tool (Claude's and Kimi's are asked as ``ask_user``):
+            # what it shows of its shape; one that takes no open question asks one with
+            # options the person can answer past (``Chat.asks_open``)
+            shown = options if chat.asks_open else options or None
             return problems + _own_shape(
-                q, options, multiple, kind=kind, recommended=recommended, first=first
+                q, shown, multiple, kind=kind, recommended=recommended, first=first
             )
         props = q.props or {}
         if options is not None and bool(q.options) != options:

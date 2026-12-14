@@ -369,6 +369,45 @@ def test_an_agents_own_question_tool_is_its_question_tool() -> None:
     assert b.asks(kind="form")(chat) == ["kind=not a form"]
 
 
+#: Claude's ``AskUserQuestion`` as the harness asked it in the r5 run's shape-period
+#: (``ask_own``: component ``ask_user``, its source the tool): an open question asked with
+#: preset periods, any other answerable in words.
+PERIODS = [
+    Option(value="Q1 2026", description="1 Jan 2026 to 31 Mar 2026"),
+    Option(value="Q2 2026", description="1 Apr 2026 to 30 Jun 2026"),
+    Option(value="Q3 2026", description="1 Jul 2026 to 30 Sep 2026"),
+    Option(value="Year to date", description="1 Jan 2026 to 30 Sep 2026 (latest available data)"),
+]
+#: Kimi's, in shape-combine: the regions, several picks.
+REGIONS = ["North", "South", "East", "West"]
+
+
+def asked_own(options: list[Any], *, multiple: bool, asks_open: bool) -> b.Chat:
+    values = [o if isinstance(o, str) else o.value for o in options]
+    q = Interrupt(
+        interrupt_id="i", tenant_id="t", run_id="r", reason=InterruptReason.CHOICE,
+        question="Which?\n(Pick one, or say another.)", ui="choice", options=options,
+        multiple=multiple, component=b.ASK_USER, props={"kind": "text", "options": values},
+        payload={"source": {"agent": "ask", "tool": "AskUserQuestion"}},
+    )  # fmt: skip
+    return asked(q, own="AskUserQuestion", asks_open=asks_open)
+
+
+def test_a_framework_question_tool_asked_as_ask_user_is_scored_by_what_it_shows() -> None:
+    """Claude's and Kimi's ``AskUserQuestion`` reach the harness as ``ask_user`` (its source,
+    the tool): scored by the shape it can show, as an agent's own tool is — it has no kind,
+    and takes no open question (``Chat.asks_open``), so it asks one with options the person
+    can answer past. A shape it can show, it is still held to."""
+    period = case("shape-period").check
+    assert period(asked_own(PERIODS, multiple=False, asks_open=False)) == []
+    assert period(asked_own(PERIODS, multiple=False, asks_open=True)) == [
+        f"options {PERIODS} on an open ask"
+    ]
+    combine = case("shape-combine").check
+    assert combine(asked_own(REGIONS, multiple=True, asks_open=False)) == []
+    assert combine(asked_own(REGIONS, multiple=False, asks_open=False)) == ["multiple=False"]
+
+
 async def test_an_answer_the_question_does_not_take_leaves_the_run_paused() -> None:
     """A choice that takes only its options (a graph's own ``interrupt``) refuses another
     answer: the case gives up there."""
