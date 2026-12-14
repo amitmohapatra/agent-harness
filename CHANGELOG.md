@@ -5,6 +5,18 @@ tested with are in [docs/versioning.md](docs/versioning.md).
 
 ## 0.7.0 — any provider: one route strategy, an auth strategy, a model's profile (unreleased)
 
+### Fixed: `query_result`'s `results` says how its tables are numbered, and that an id is one shown
+
+In live run r5, 10 `query_result` calls failed on 5 of 6 arms. Given a `file_path` and two
+`results`, models counted the file as `t1` and asked for a `t3`; others wrote an id in the
+shape of the description's own example (`result msg_category`) or named `t1` as a past result.
+The description now says the n-th of `results` is `t<n>`, with or without `file_path`, and
+that `result` is `file_path`'s table, else `t1`; an id or address is one shown, never made up,
+and the example is a placeholder (`result msg_<id>`). It is shorter (262 characters, was 283).
+A test checks the numbering against the tables a query names. A run with no memory that keeps
+results now answers a reference it cannot read with its own tables, as a reference memory does
+not know is answered, instead of only that memory is off.
+
 ### Fixed: a later turn says the call a person cancelled the run at, and that it never ran
 
 A person who cancelled a run at a call's approval left the next turn's list saying only the
