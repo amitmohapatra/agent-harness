@@ -2356,7 +2356,7 @@ def file_cases() -> list[Any]:
             (
                 export,
                 Turn(
-                    "The stock report you gave me yesterday — what did it say for SKU-12?",
+                    "The stock report you gave me earlier — what did it say for SKU-12?",
                     opened,
                     count(then["SKU-00012"]),
                     user="ana",

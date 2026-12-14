@@ -126,6 +126,29 @@ def test_the_clock_moves_stock_down_and_reset_puts_it_back() -> None:
     assert json.loads(r.stock_level.fn(sku=sku)) == before
 
 
+def test_the_stock_clock_is_a_real_time_a_day_on() -> None:
+    """advfile-03 t2 (r5): at tick 24 ``stock_level`` said "2026-10-30T33:00:00Z", which models
+    called not a valid time."""
+    w = r.World()
+    assert w.as_of(0) == "2026-10-30T09:00:00Z"
+    assert w.as_of(24) == "2026-10-31T09:00:00Z"
+
+
+def test_a_turn_after_ticks_names_no_day_the_harness_clock_contradicts() -> None:
+    """advfile-03 t1 (r5): "the report you gave me yesterday" with ``ticks=24``. Ticks move only
+    the data world; the harness's clock (``list_runs``) dates the earlier turn's run minutes
+    before, so arms answered there was no report from yesterday. A turn after ticks says
+    "earlier", true under both clocks."""
+    relative = re.compile(r"\b(?:yesterday|last (?:night|week|month)|days? ago)\b", re.IGNORECASE)
+    said = [
+        (c.id, n, t.text)
+        for c in cx.cases()
+        for n, t in enumerate(c.turns)
+        if t.ticks and relative.search(t.text)
+    ]
+    assert said == []
+
+
 def test_the_edge_tools_fail_the_way_they_say() -> None:
     assert json.loads(r.store_audit.fn(store="s07"))["items"] == []
     with pytest.raises(json.JSONDecodeError):
