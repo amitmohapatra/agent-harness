@@ -1786,6 +1786,17 @@ def test_a_planned_deep_agent_has_deep_agents_planning(window: int | None) -> No
     assert "write_todos" not in {t.name for t in graph_tools(plain)}
 
 
+def test_a_case_that_plans_with_write_todos_runs_only_where_the_deep_agent_has_it() -> None:
+    """advflow-04 (r5, Deep Agents ``main``): its plan, updated after the failure, is probed,
+    but Deep Agents 0.7 alone offers no ``write_todos`` (``main`` above): it runs on the
+    variants given ``TodoListMiddleware``."""
+    case = next(c for c in cx.cases() if c.id == "advflow-04")
+    assert not cx.applies(case, "deepagents", "main")
+    assert not cx.applies(case, "deepagents", cx.THREADED)
+    assert cx.applies(case, "deepagents", cx.PLANNED)
+    assert cx.applies(case, "deepagents", cx.PLANNED_THREADED)
+
+
 async def test_the_deep_agents_helper_has_the_runs_tools_and_its_step_limit() -> None:
     """The Deep Agents arm names Deep Agents' ``general-purpose`` helper with ``middleware()``,
     as docs/frameworks/deepagents.md says a team gives it the run's tools and a step limit: its
@@ -2617,7 +2628,10 @@ async def test_the_adversarial_cases_fail_only_where_a_known_finding_says(
         sorted(set(adversarial.known(adapter)) - found),
     )
     na = {row["case"] for row in rows if row.get("not_applicable")}
-    assert na == (set() if adapter == "deepagents" else {"advflow-02", "advflow-03", "advflow-04"})
+    # advflow-04 plans with write_todos: Deep Agents' main variant has none
+    assert na == (
+        {"advflow-04"} if adapter == "deepagents" else {"advflow-02", "advflow-03", "advflow-04"}
+    )
 
 
 def test_a_right_answer_that_names_a_nearby_value_is_not_marked_forbidden() -> None:

@@ -1665,8 +1665,9 @@ def cases() -> tuple[Any, ...]:
                            Probe("has", "failed: 503, left out", "the plan, updated after the failure, is in the context"))),
             ),
             ("long plan (todo list)", "a failure mid-plan, recovered"),
-            adapters=("deepagents",),
-            only_because="write_todos is Deep Agents' own (ReAct offers it only with a window of 32k or more)",
+            adapters=("deepagents:todos", "deepagents:todos-threaded"),
+            only_because="write_todos is the TodoListMiddleware a team adds to a Deep Agent (Deep Agents 0.7 "
+                         "alone has none; ReAct offers it only with a window of 32k or more)",
         )
     )  # fmt: skip
 
