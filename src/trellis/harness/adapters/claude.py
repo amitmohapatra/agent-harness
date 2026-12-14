@@ -2264,6 +2264,8 @@ async def _connecting(runtime: Runtime, spec: ToolSpec, args: dict[str, Any], ca
         if not isinstance(decided, ToolOutcome):
             runtime.events.custom(DECISION, tool=spec.name, decision="APPROVE", host=host)
             return PermissionResultAllow(updated_input=decided.args)
+        if decided.error_class == "Denied":  # a hook's: its decision entry is the bridge's
+            return PermissionResultDeny(message=str(decided.output))
         refused = str(decided.output)
     runtime.events.custom(DECISION, tool=spec.name, decision="REJECT", host=host, reason=refused)
     return PermissionResultDeny(message=refused)

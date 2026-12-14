@@ -178,9 +178,9 @@ async def test_claude_network_out_is_refused_until_the_catalog_allows_it(
 
 def connections(events: list[Any]) -> list[tuple[str, str]]:
     """The decisions on a sandboxed command's connections recorded on a run's stream: each one's
-    decision and host."""
+    decision and host (a hook's denial names it in the call's arguments)."""
     return [
-        (e.data["decision"], e.data["host"])
+        (e.data["decision"], e.data.get("host") or e.data["args"]["host"])
         for e in events
         if e.data.get("name") == DECISION and e.data.get("tool") == SANDBOX_NETWORK
     ]

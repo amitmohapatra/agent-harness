@@ -25,8 +25,8 @@ from langchain_core.tools import tool as lc_tool
 from tests.support.adapters import CLI, options_of
 from tests.support.arm import arm, declaring, native_tools
 from tests.support.planned import Call, PlannedChat, PlannedChatModel, PlannedModel
-from trellis import Harness, ReAct, mcp, middleware, stdio, tool
-from trellis.contracts import RunEventType, RunStatus
+from trellis import Deny, Harness, Hooks, ReAct, mcp, middleware, stdio, tool
+from trellis.contracts import RunEventType, RunStatus, ToolCall
 from trellis.harness.adapters.acp import KIMI, ACPAgent
 from trellis.harness.events import DECISION, NOTICE
 from trellis.harness.middleware import RunCheckpointer
@@ -148,12 +148,15 @@ STATE: Final[dict[str, list[Call]]] = {
 }
 
 
-async def built(h: Harness, adapter: str, tmp: Path, plan: list[Call]) -> Any:
+async def built(
+    h: Harness, adapter: str, tmp: Path, plan: list[Call], hooks: list[Hooks] | None = None
+) -> Any:
     """The agent of ``adapter`` with a harness tool, the MCP server's tools and its own tool,
-    its model making ``plan``'s calls in order."""
+    its model making ``plan``'s calls in order (``hooks``: the run's)."""
     sources = [jot, peek, ledger(tmp)]
     target = await target_of(h, adapter, tmp, plan, sources)
-    return arm(h.wrap(target, id="w", framework_options=options_of(target)), sources)
+    wrapped = h.wrap(target, id="w", framework_options=options_of(target), hooks=hooks or [])
+    return arm(wrapped, sources)
 
 
 async def target_of(
@@ -258,4 +261,36 @@ async def test_every_call_of_every_source_has_a_decision_entry(
     assert ended.get("status", RunStatus.SUCCESS.value) == RunStatus.SUCCESS.value, ended
     started = [e.data.get("tool") for e in events if e.type is RunEventType.TOOL_CALL_START]
     assert len(started) >= len(plan), started  # each source's call made
+    assert undecided(events) == []
+
+
+class Denies(Hooks):
+    """Denies the calls of ``tools``."""
+
+    def __init__(self, *tools: str) -> None:
+        self.tools = tools
+
+    async def before_tool(self, call: ToolCall) -> Deny | None:
+        return Deny("not today") if call.tool in self.tools else None
+
+
+@pytest.mark.parametrize("adapter", EVERY_ARM)
+async def test_a_call_a_hook_denies_has_its_decision_entry(
+    harness: Harness, adapter: str, tmp_path: Path
+) -> None:
+    """A hook's ``Deny`` is the call's decision: its ``decision`` entry (``REJECT``) is on the
+    run's stream, a harness tool's call and the framework's own alike."""
+    declaring(harness, stamp="write", seal="write", Write="write")
+    own = OWN[adapter]
+    plan: list[Call] = [("peek", {"topic": "a"}), own]
+    agent = await built(harness, adapter, tmp_path, plan, [Denies("peek", own[0])])
+    events = [e async for e in agent.stream("note a", user="u", thread="t")]
+    rejected = [
+        e.data.get("tool")
+        for e in events
+        if e.type is RunEventType.CUSTOM
+        and e.data.get("name") == DECISION
+        and e.data.get("decision") == "REJECT"
+    ]
+    assert sorted(rejected) == sorted(["peek", own[0]])
     assert undecided(events) == []

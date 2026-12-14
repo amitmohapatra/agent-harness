@@ -1079,7 +1079,8 @@ def rejected_on_resume(call: ToolCall, reason: str | None, occurrence: int | Non
 async def _hooked(runtime: Runtime, call: ToolCall, key: str) -> tuple[ToolCall, Deny | Ask | None]:
     """What the run's ``before_tool`` hooks decide about this occurrence of the call: its
     arguments (rewritten, perhaps) and a denial or a question. Journaled: a re-run reads it
-    rather than asking the hooks again."""
+    rather than asking the hooks again. A denial is the call's decision: its ``decision``
+    entry on the run's stream, said when the hooks decide it."""
     hooks = runtime.agent.hooks
     if not hooks:
         return call, None
@@ -1091,6 +1092,9 @@ async def _hooked(runtime: Runtime, call: ToolCall, key: str) -> tuple[ToolCall,
         kept = {"args": hooked.args, "verdict": noted(verdict)}
         with runtime.replay.by_content():
             runtime.replay.record_call(journaled, kept, stepped=True)
+        if isinstance(verdict, Deny):  # what was refused and why, as a notice says its call
+            refused = {"args": hooked.args, "reason": verdict.reason}
+            runtime.events.custom(DECISION, tool=call.tool, decision="REJECT", hook=True, **refused)
     return call.model_copy(update={"args": kept["args"]}), read(kept["verdict"])
 
 
