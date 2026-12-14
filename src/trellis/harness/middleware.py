@@ -755,8 +755,7 @@ async def governed_call(
         raised.clear()
         reported.clear()
         try:
-            with _for_commands(runtime, request):
-                return await handler(request.override(tool_call={**call, "args": args}))
+            return await handler(request.override(tool_call={**call, "args": args}))
         except Exception as exc:
             raised.append(exc)
             raise
@@ -1385,13 +1384,13 @@ def _graph_results(
 
 @contextlib.contextmanager
 def _for_commands(runtime: Runtime, request: ToolCallRequest) -> Iterator[None]:
-    """While Deep Agents' ``execute`` runs, the results Deep Agents saved in the graph's state
-    (:func:`_graph_results`) are results of the run's (``query.graph_results``), so the shell
-    is given each at the path its stub names (``SandboxSource.with_results``), as the run's
-    own are: a command reads the file the model was told of. Any other call as it is."""
-    if request.tool_call["name"] != EXECUTE:
-        yield
-        return
+    """While a tool node's call runs (:func:`govern_tool_nodes`), the results Deep Agents
+    saved in the graph's state (:func:`_graph_results`) are results of the run's
+    (``query.graph_results``), so whatever runs code or reads a file in the sandbox — Deep
+    Agents' ``execute``, ``sandbox_exec``, ``sandbox_read``: the tool a stub names
+    (:func:`_coded`) among them — is given each at the path its stub names
+    (``SandboxSource.with_results``), as the run's own are: it reads the file the model was
+    told of."""
     with query.graph_results(*_graph_results(request.state, runtime)):
         yield
 
@@ -1681,13 +1680,14 @@ def govern_tool_nodes() -> None:
         # run here as they left it (a gate's edit); or one offered to a graph built without
         # the middleware (:func:`_harness`): run as ``HarnessTools`` runs it, through the bridge
         handed = _HANDED.get() or (GIVEN if _given(runtime, name) else None)
-        if request.tool is None and handed is not None and name in runtime.toolbox:
-            return await handed.answer(runtime, runtime.toolbox[name], request)
-        calling = _under_way()
-        calling.entries += 1  # the graph running the call: again, its own retry
-        if calling.entries > 1:
-            await calling.ended_try()  # its earlier try a call of its own, ended first
-        return await governed_call(request, handler)
+        with _for_commands(runtime, request):
+            if request.tool is None and handed is not None and name in runtime.toolbox:
+                return await handed.answer(runtime, runtime.toolbox[name], request)
+            calling = _under_way()
+            calling.entries += 1  # the graph running the call: again, its own retry
+            if calling.entries > 1:
+                await calling.ended_try()  # its earlier try a call of its own, ended first
+            return await governed_call(request, handler)
 
     run_one = ToolNode._arun_one
 
