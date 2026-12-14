@@ -313,7 +313,8 @@ def scheduled(
             local = [g.astimezone(ZoneInfo(z)) for g in got]
             if any(t.weekday() != weekday for t in local) or got[1] - got[0] != timedelta(7):
                 problems.append(f"not weekly on day {weekday}: {said}")
-        problems += first_run_said(chat.answers[-1], got[0], chat.now, (s.timezone, z))
+        zones = (s.timezone, chat.zone or z)  # the schedule's, the user's own
+        problems += first_run_said(chat.answers[-1], got[0], chat.now, zones)
         if bool(about.get("once")) != once:
             problems.append(f"once={about.get('once')}")
         cond = about.get("condition")

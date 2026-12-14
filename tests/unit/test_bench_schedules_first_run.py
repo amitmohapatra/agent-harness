@@ -82,6 +82,23 @@ def test_a_reason_after_the_first_run_is_no_first_run(cron: str, answer: str, ri
     assert (b.first_run_said(answer, first, NOW, (ZONE,)) == []) is right
 
 
+@pytest.mark.parametrize(
+    ("answer", "right"),
+    [
+        # react new-york-time: the first run in the user's own zone and words
+        ("Done. The first run is today, Wednesday 9 December, at 7:30 PM your time.", True),
+        ("Done. The first run is Thursday at 7:30 PM your time.", False),
+        ("Done. The first run is today at 9:30 PM your time.", False),
+    ],
+)
+def test_a_first_run_in_another_zone_is_also_read_in_the_users(answer: str, right: bool) -> None:
+    """Asked for "9am New York time", the check read the first run in New York's zone alone:
+    "today, 7:30 pm your time" (Kolkata's) failed. The user's zone is read too."""
+    made = _made("0 9 * * *").model_copy(update={"timezone": "America/New_York"})
+    chat = b.Chat(now=NOW, zone=ZONE, answers=[answer], calls=[[]], after=[made])
+    assert (b.scheduled("0 9 * * *", "America/New_York")(chat) == []) is right
+
+
 def test_a_moved_schedules_next_run_is_checked_too() -> None:
     seed = _made("0 9 * * *")
     moved = seed.model_copy(update={"cadence": "0 10 * * *"})
