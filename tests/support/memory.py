@@ -97,12 +97,11 @@ HARNESS_READ: Final = {
 }
 
 
-def pushed(context: str, *, asks: bool = False) -> str:
+def pushed(context: str) -> str:
     """The memory context as the harness pushes it: the service's, then the note on what
     memory is and the note on answering from its memories (when it carries them), then the
-    asking notes — when to ask only for a run offered ``ask_user`` (``asks``)."""
-    asking = asking_notes(context, asks_user=asks, offers=asks)
-    parts = (context, background_note(context), answering_note(context), asking)
+    asking notes."""
+    parts = (context, background_note(context), answering_note(context), asking_notes(context))
     return "\n\n".join(part for part in parts if part)
 
 

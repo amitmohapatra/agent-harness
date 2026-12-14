@@ -34,7 +34,6 @@ from trellis.harness import budget, chats, snapshots, telemetry
 from trellis.harness.agent import (
     ABSTAIN_NOTES,
     ANSWERING,
-    APPROVALS_ASKED,
     BACKGROUND,
     EARLIER_VALUES,
     FITTING,
@@ -182,10 +181,9 @@ async def test_push_sends_the_context_with_the_question(
 async def test_the_note_on_remembered_values_comes_only_with_a_profile(
     memory_harness: Harness, memory_service: FakeMemoryService, profile: bool
 ) -> None:
-    """When to ask comes with a memory context where the run offers a question tool (memory on
-    as off: this one offers none); how to use remembered rules, preferences and values (say
-    them with their date, ask before a costly fill) only with the profile that holds them: no
-    tokens, and no pull to act on an assumption, on a turn with none."""
+    """When to ask comes with every memory context; how to use remembered rules, preferences
+    and values (say them with their date, ask before a costly fill) only with the profile that
+    holds them: no tokens, and no pull to act on an assumption, on a turn with none."""
     rules = "## Profile\n### standing_rules\n- Always send reports as CSV. (said 2026-10-15)"
     memory_service.context_text = rules if profile else "## Memory\n- facts"
     model = ScriptedChat(["done"])
@@ -193,13 +191,12 @@ async def test_the_note_on_remembered_values_comes_only_with_a_profile(
     result = await agent.run("send the report", user="u")
     assert result.status is RunStatus.SUCCESS, result.error
     sent = pushed(model.requests[0])
-    # when to ask and how to use ask_user, only where a question tool is offered
-    assert WHEN_TO_ASK not in sent and HOW_TO_ASK not in sent
+    # when to ask, with every memory context; how to use ask_user only where it is offered
+    assert WHEN_TO_ASK in sent and HOW_TO_ASK not in sent
     assert (REMEMBERED in sent) is profile
     assert with_note(memory_service.context_text) in sent  # the helper the tests share
 
 
-@pytest.mark.usefixtures("attended")  # offered ask_user: told when to ask
 async def test_values_of_an_earlier_request_are_asked_about_when_memory_entries_hold_them(
     memory_harness: Harness, memory_service: FakeMemoryService
 ) -> None:
@@ -221,10 +218,9 @@ async def test_values_of_an_earlier_request_are_asked_about_when_memory_entries_
     assert EARLIER_VALUES in sent and EARLIER_VALUES in REMEMBERED
     assert REMEMBERED not in sent
     assert sent.index(WHEN_TO_ASK) < sent.index(EARLIER_VALUES)
-    assert with_note(memory_service.context_text, asks=True) in sent  # the helper the tests share
+    assert with_note(memory_service.context_text) in sent  # the helper the tests share
 
 
-@pytest.mark.usefixtures("attended")  # offered ask_user: told when to ask
 @pytest.mark.parametrize("memories", [False, True])
 async def test_the_note_on_answering_from_memory_comes_only_with_memories(
     memory_harness: Harness, memory_service: FakeMemoryService, memories: bool
@@ -243,10 +239,9 @@ async def test_the_note_on_answering_from_memory_comes_only_with_memories(
     assert (ANSWERING in sent) is memories
     if memories:
         assert sent.index(held) < sent.index(ANSWERING) < sent.index(WHEN_TO_ASK)
-    assert with_note(memory_service.context_text, asks=True) in sent  # the helper the tests share
+    assert with_note(memory_service.context_text) in sent  # the helper the tests share
 
 
-@pytest.mark.usefixtures("attended")  # offered ask_user: told when to ask
 @pytest.mark.parametrize(
     ("context", "background"),
     [
@@ -271,7 +266,7 @@ async def test_memory_is_said_to_be_background_to_check_before_use(
     assert (BACKGROUND in sent) is background
     if background:
         assert sent.index(context) < sent.index(BACKGROUND) < sent.index(WHEN_TO_ASK)
-    assert with_note(memory_service.context_text, asks=True) in sent  # the helper the tests share
+    assert with_note(memory_service.context_text) in sent  # the helper the tests share
 
 
 async def test_a_small_toolbox_gets_its_learned_skills_and_every_tool(
@@ -1716,31 +1711,3 @@ async def test_what_memory_holds_is_said_once_with_what_to_do(
     assert "Memory holds nothing about this question" in system
     assert "Evidence status (long-term memory)" not in system
     assert "Priya plans Coach bags" in system
-
-
-@pytest.mark.usefixtures("attended")
-async def test_with_memory_a_fired_run_is_not_told_to_ask(
-    memory_harness: Harness, memory_service: FakeMemoryService
-) -> None:
-    """When to ask comes with a run offered a question tool, memory on as off
-    (``Agent.offers_a_question``): a chat turn a person reads is told it, a run its schedule
-    fired — offered no question tool, nobody there to answer — is not."""
-    from tests.integration.test_schedules import fire
-    from trellis.contracts import ScheduleSpec
-    from trellis.harness.schedules import TASK
-
-    memory_service.context_text = "## Memory\n- facts"
-    model = ScriptedChat(["done", "done"])
-    agent = memory_harness.wrap(ReAct(system_prompt="s", model=model), id="fired-notes")
-    assert (await agent.run("hi", user="ada")).status is RunStatus.SUCCESS
-    spec = ScheduleSpec(
-        tenant_id=await memory_harness._tenant(None), agent_id="fired-notes", name="stock",
-        cadence="0 9 * * 1", on_behalf_of="ada", input="Scheduled task: check the stock",
-        metadata={TASK: {"task": "check the stock", "condition": None, "once": False}},
-    )  # fmt: skip
-    made = (await memory_harness.runs.schedules.create(spec)).schedule_id
-    record = await fire(memory_harness, agent, made)
-    assert record.status is RunStatus.SUCCESS, record.error
-    chat, fired = (pushed(request) for request in model.requests)
-    assert WHEN_TO_ASK in chat and "memory" in fired.lower()
-    assert WHEN_TO_ASK not in fired and APPROVALS_ASKED not in fired

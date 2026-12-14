@@ -447,15 +447,14 @@ def asking_note(asks_user: bool) -> str:
     return ASKING if asks_user else ASKING and f"{WHEN_TO_ASK} {APPROVALS_ASKED}"
 
 
-def asking_notes(context: str, *, asks_user: bool = False, offers: bool = False) -> str:
-    """The notes on asking a memory context gets: when to ask, where the run offers a question
-    tool (``offers``: ``Agent.offers_a_question``, as with memory off) (:func:`asking_note`);
+def asking_notes(context: str, *, asks_user: bool = False) -> str:
+    """The notes on asking a memory context gets: when to ask, always (:func:`asking_note`);
     how to use remembered rules, preferences and values, with the profile that holds them; the
     values of an earlier request alone, with memory entries and no profile."""
     asking = asking_note(asks_user)
     earlier = f"{USING}{EARLIER_VALUES}" if MEMORIES in context else ""
     remembered = REMEMBERED if PROFILE in context else earlier
-    return "\n\n".join(part for part in (asking if offers else "", remembered) if part)
+    return f"{asking}\n\n{remembered}" if remembered and asking else asking
 
 
 def conversation_budget(window: int | None, *, holds: int, context: int) -> int | None:
@@ -1751,11 +1750,7 @@ class Agent:
             note,
             snapshots.note(stale),
             *reading_notes(pushed.rendered, recall=recall, note=note),
-            asking_notes(
-                pushed.rendered,
-                asks_user=self.asks_user(runtime),
-                offers=self.offers_a_question(runtime),
-            ),
+            asking_notes(pushed.rendered, asks_user=self.asks_user(runtime)),
         )
         rendered = "\n\n".join(part for part in parts if part)
         runtime.context = rendered or None
