@@ -3539,7 +3539,14 @@ def ungrounded(answer: str, context: str, question: str = "") -> list[str]:
     list numbering) are not checked."""
     # a CSV's commas are separators, not thousands: its figures read both ways
     held = _given(context) + _given(context.replace(",", " ")) + _given(question)
+    held += _factors(f"{context}\n{question}")
     return [f"{n:g}" for n in _not_held(numbers(answer), held, _given(question), small=True)]
+
+
+def _factors(text: str) -> list[float]:
+    """The factors of each percentage ``text`` gives: "add 15%" multiplies by 1.15, "cut 15%"
+    by 0.85 — a rate's factor is the rate's, not a figure made up."""
+    return [1 + s * p / 100 for p in _percentages(text) for s in (1, -1)]
 
 
 def _not_held(
@@ -3863,7 +3870,7 @@ def _unbacked(answer: str, question: str, context: str) -> list[str]:
     and a count of things ("three stores") are not made up; a CSV's commas are separators, not
     thousands, so the context's figures are read both ways, as :func:`ungrounded` reads them."""
     asked = _given(question)
-    held = _given(context) + _given(context.replace(",", " ")) + asked
+    held = _given(context) + _given(context.replace(",", " ")) + asked + _factors(context)
     undated = _DAY_AFTER.sub(r"\1", _DAY_FIRST.sub("", _ISO_DATE.sub(" ", answer)))
     undated = _ID.sub(" ", _EXAMPLE.sub(" ", _COUNTED.sub(" ", undated)))
     out = _not_held(numbers(undated), [*held, 2026.0, 2025.0], asked)

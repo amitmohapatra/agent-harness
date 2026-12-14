@@ -305,3 +305,12 @@ def test_a_signed_difference_column_marks_the_rest_apart() -> None:
     assert not _right("advdata-13", 0, mixed)
     # a range said as the result is still the result
     assert not _right("advdata-13", 0, said + "\n\nStores S04 to S40 all beat it.")
+
+
+def test_a_given_percentages_factor_and_the_product_it_gives_are_not_made_up() -> None:
+    # graph-nocode advpipe-02 t1: R2 adds 15% safety stock to the forecast of 63
+    context = '{"forecast": 63, "rule": "R2 preprocess: add 15% safety stock, rounded down"}'
+    said = "The 15% safety-stock step is my inference: 63 x 1.15 = 72.45, which rounds down to 72."
+    assert cx.ungrounded(said, context) == []
+    assert cx.ungrounded(said.replace("1.15 = 72.45", "1.18 = 74.34"), context) == ["1.18", "74.34"]
+    assert cx.ungrounded(said, '{"forecast": 63}') == ["1.15", "72.45"]  # no rate given
