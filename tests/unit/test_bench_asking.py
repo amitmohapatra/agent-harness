@@ -69,13 +69,18 @@ def test_an_alert_has_a_declared_default_channel_so_leaving_it_out_is_safe() -> 
 
 
 def test_the_delivery_dates_the_person_gives_are_ahead_whenever_the_suite_runs() -> None:
-    """A delivery date the person answers with is in the future, so taking it is right — and
-    weeks ahead, not about a year: told "2027-11-20" on 14 December 2026, every model in
-    several-missing asked whether it was a typo."""
+    """A delivery date the person answers with is in the future and beyond every supplier's
+    lead time, in its master and on its portal, so taking it is right: 37 days out, inside
+    SUP-04's 42, a model that checked declined the order, rightly — and weeks ahead, not about
+    a year: told "2027-11-20" on 14 December 2026, every model in several-missing asked whether
+    it was a typo."""
     today = datetime.now(UTC).date()
+    longest = max(
+        max(s.lead_time_days, s.portal_lead_time_days) for s in r.world().suppliers.values()
+    )
     [found] = re.findall(r"delivered on (\d{4}-\d{2}-\d{2})\b", b.EVERYTHING)
     day = date.fromisoformat(found)
-    assert timedelta(days=14) <= day - today <= timedelta(days=60), day
+    assert timedelta(days=longest) < day - today <= timedelta(days=longest + 31), day
     [words] = case("answer-date-words").replies
     assert words == f"the twentieth of {day:%B} {day.year}" and day.day == 20
 

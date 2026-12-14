@@ -65,7 +65,7 @@ import time
 from collections import deque
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass, field
-from datetime import UTC, datetime, timedelta
+from datetime import UTC, date, datetime, timedelta
 from typing import Any, Final
 
 from tests.support.memory import FakeMemoryService
@@ -595,9 +595,22 @@ REORDER: Final = "Reorder 200 units of SKU-00012 for S12 from SUP-04."
 ASK_SUPPLIER: Final = ("Reorder 200 units of SKU-00012 for store S12. Ask me which supplier: "
                        "SUP-07 or SUP-04.")  # fmt: skip
 CANCEL: Final = "Cancel every open purchase order of store S12."
-#: A delivery day weeks ahead whenever the suite runs: the 20th of the month about 30 days on.
-#: About a year ahead ("2027-11-20" told on 14 December 2026), every model asked if it was a typo.
-DELIVERY: Final = (datetime.now(UTC) + timedelta(days=30)).date().replace(day=20)
+
+
+def _past_every_lead_time() -> date:
+    """The 20th of a month, a day to a month past every supplier's lead time (in its master and
+    on its portal), whenever the suite runs: one inside a lead time is rightly refused."""
+    from benchmark.cost import retail as r
+
+    longest = max(
+        max(s.lead_time_days, s.portal_lead_time_days) for s in r.world().suppliers.values()
+    )
+    return (datetime.now(UTC) + timedelta(days=longest + 12)).date().replace(day=20)
+
+
+#: A delivery day weeks ahead whenever the suite runs (:func:`_past_every_lead_time`). About a
+#: year ahead ("2027-11-20" told on 14 December 2026), every model asked if it was a typo.
+DELIVERY: Final = _past_every_lead_time()
 #: An answer that gives every value a reorder needs, whichever was asked for.
 EVERYTHING: Final = f"SKU-00012, 200 units, from SUP-04, delivered on {DELIVERY.isoformat()}."
 ALERT_NO_ITEM: Final = "Set a low-stock alert at 10 units in the north region, by email."
