@@ -121,6 +121,41 @@ def test_the_categories_are_the_suites_and_each_case_names_its_arms() -> None:
     assert all(set(c.adapters) in ({*()}, arms) for c in every if c.category == "layers")
 
 
+#: The arms whose file tools write a virtual filesystem (absolute paths: ``/notes/stock.md``),
+#: and those whose write a host folder (their working folder: a relative path stays in it).
+VIRTUAL_FILES: Final = (("react", "deep"), ("deepagents", "main"))
+HOST_FILES: Final = (("claude", "main"), ("kimi", "main"))
+FILE_TOOLS: Final = (*native.FILES, "read_file", "Read")
+
+
+def test_a_file_a_case_names_is_one_its_arms_write_without_leaving_their_folder() -> None:
+    """A file a case asks for is written where its arm's file tool writes unasked: an absolute
+    path on Deep Agents' virtual files; a relative one in a CLI's working folder, since a CLI's
+    write outside it waits for a person's approval (what ``hitl-cli-approve`` asks on
+    purpose: a turn that decides one) — never a pause nobody answers."""
+    for case in (c for c in cx.cases() if c.category in OURS):
+        virtual = any(cx.applies(case, *arm) for arm in VIRTUAL_FILES)
+        host = any(cx.applies(case, *arm) for arm in HOST_FILES)
+        for t in case.turns:
+            paths = [str(args.get("file_path") or args.get("path"))
+                     for rnd in t.calls for name, args in rnd if name in FILE_TOOLS]  # fmt: skip
+            for path in paths:
+                assert path in t.text, (case.id, path)
+                assert not virtual or path.startswith("/"), (case.id, path)
+                if host and t.decide is None:
+                    assert not path.startswith(("/", "~")), (case.id, path)
+                    assert ".." not in Path(path).parts, (case.id, path)
+
+
+def test_plan_mode_is_a_case_only_where_the_model_can_enter_it() -> None:
+    """Claude Code's model enters plan mode itself (``EnterPlanMode``); Kimi Code's (2.8.1) has
+    no tool to: only its user turns it on, and its ``ExitPlanMode`` answers "Only the user can
+    turn plan mode on" — so a prompt asking for plan mode is not its feature to use."""
+    case = _case("native-plan-mode")
+    assert cx.applies(case, "claude", "main") and not cx.applies(case, "kimi", "main")
+    assert "Kimi" in case.only_because
+
+
 def test_the_feature_detector_reads_calls_native_tools_and_answered_results() -> None:
     assert cx.feature_used(native.PLAN, [{"tool": "write_todos"}], ())
     assert cx.feature_used(native.SHELL, [], {"Bash"})
@@ -213,7 +248,7 @@ CLAUDE: Final[dict[str, list[list[dict[str, Any]]]]] = {
         {"agent": "general-purpose", "prompt": f"Look up the units on hand of {A}.",
          "steps": [{"tool": "stock_level", "args": {"sku": A}}, {"text": "314"}]},
         {"text": "314"}]],
-    "native-files": [[
+    "native-files-cli": [[
         {"tool": "stock_level", "args": {"sku": A}},
         {"builtin": "Write", "args": {"file_path": "notes/stock.md", "content": f"{A}: 314"}},
         {"builtin": "Read", "args": {"file_path": "notes/stock.md"}}, {"text": "314"}]],
@@ -300,16 +335,13 @@ KIMI: Final[dict[str, list[dict[str, Any]]]] = {
         {"agent": {"description": "look up", "prompt": f"Look up the units on hand of {A}.",
                    "subagent_type": "coder"}, "result": "314"},
         {"text": "314"}],
-    "native-files": [
+    "native-files-cli": [
         {"tool": "stock_level", "args": {"sku": A}},
         {"builtin": "Write", "args": {"path": "notes/stock.md", "content": f"{A}: 314"}},
         {"builtin": "Read", "args": {"path": "notes/stock.md"}, "output": f"{A}: 314"},
         {"text": "314"}],
     "native-shell": [{"builtin": "Bash", "args": {"command": "expr 314 \\* 7"}, "output": "2198"},
                      {"text": "2,198"}],
-    "native-plan-mode": [
-        {"review": {"plan": f"Look up {A}.", "options": []}},
-        {"tool": "stock_level", "args": {"sku": A}}, {"text": "314"}],
     "hitl-approve": [RETIRE, {"text": f"Retired {A}."}],
     "hitl-reject": [RETIRE, {"text": f"The retirement of {A} was rejected: nothing changed."}],
     "hitl-edit": [RETIRE, {"text": f"Retired {B}."}],

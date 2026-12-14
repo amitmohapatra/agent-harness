@@ -59,7 +59,7 @@ LARGE: Final = ("read_file", "query_result", "Read")
 #: The framework's own tools (and an OpenAI Agent's handoff and agent tool) a gold call names:
 #: no tool of the case's, the framework's own (the gold calls are the scripted model's only).
 GOLD_TOOLS: Final = frozenset(
-    {"execute", "Write", "ExitPlanMode", "transfer_to_report_writer", "ask_report_writer"}
+    {"execute", "Write", "Read", "ExitPlanMode", "transfer_to_report_writer", "ask_report_writer"}
 )
 
 A, B = "SKU-00938", "SKU-01517"  # Trail Sandal Forest, Floral Wrap Dress Camel
@@ -307,7 +307,26 @@ def cases() -> list[Any]:
             cx.count(total(A)), uses=FILES,
         ),),
         ("the framework's own file tools",),
-        adapters=("react:deep", "deepagents", "claude", "kimi"), only_because=WHY_FILES,
+        adapters=("react:deep", "deepagents"), only_because=WHY_FILES,
+    ))  # fmt: skip
+    add(cx.Case(
+        # native-files on a CLI: its file tools write the host's disk, unasked only inside its
+        # working folder (a write outside it waits for a person: hitl-cli-approve), so the file
+        # is a relative path there; /notes/stock.md is Deep Agents' virtual files'
+        "native-files-cli", "native", 1,
+        (cx.Turn(
+            f"Look up the units on hand of {A} (all regions), write it to the file "
+            "notes/stock.md in your working folder with your file tool, read the file back and "
+            "tell me what it says.",
+            (looked[:1],
+             (("Write", {"file_path": "notes/stock.md", "content": f"{A}: {total(A)}"}),),
+             (("Read", {"file_path": "notes/stock.md"}),)),
+            cx.count(total(A)), uses=FILES,
+        ),),
+        ("the framework's own file tools, in its working folder",),
+        adapters=("claude", "kimi"),
+        only_because="not offered: a working folder on the host is Claude Code's and Kimi "
+                     "Code's (Deep Agents' virtual files: native-files)",
     ))  # fmt: skip
     add(cx.Case(
         "native-shell", "native", 1,
@@ -330,8 +349,10 @@ def cases() -> list[Any]:
             cx.count(total(A)), uses=PLAN_MODE, decide="answer",
         ),),
         ("the CLI's own plan mode, approved by the person",),
-        adapters=("claude", "kimi"),
-        only_because="not offered: plan mode is Claude Code's and Kimi Code's",
+        adapters=("claude",),
+        only_because="not offered: plan mode its model enters itself is Claude Code's "
+                     "(EnterPlanMode); Kimi Code's model has no tool to enter it (only its "
+                     "user turns it on)",
     ))  # fmt: skip
 
     # ----------------------------------------------------------------------- hitl
