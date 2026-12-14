@@ -253,3 +253,52 @@ async def test_summaries_beside_kept_tables_never_part_a_call_from_its_result(
     assert any("also saved at" in str(b["messages"]) for b in server.requests)
     broken = [(n, unanswerable(b)) for n, b in enumerate(server.requests) if unanswerable(b)]
     assert not broken, broken
+
+
+async def test_a_deep_agents_graph_of_its_own_never_parts_a_call_from_its_result(
+    memory_harness: Harness,
+) -> None:
+    """A team's own ``create_deep_agent`` graph, its summarization Deep Agents' own: the run's
+    note comes in the graph's input, so the summarization counts the state's messages."""
+    from deepagents import create_deep_agent
+
+    server = Steps(14)
+    model = ScriptedChat(script=server)
+    model.profile = {"max_input_tokens": WINDOW}  # where Deep Agents' summarization starts
+    agent = arm(
+        memory_harness.wrap(create_deep_agent(model=model, tools=[]), id="own"), [shelf_audit]
+    )
+    done = await agent.run("audit the shelves", user="u")
+    assert done.answer == "done", done.error
+    assert server.summaries >= 1
+    broken = [(n, unanswerable(b)) for n, b in enumerate(server.requests) if unanswerable(b)]
+    assert not broken, broken
+
+
+async def test_react_without_a_backend_leaves_older_turns_out_whole(
+    memory_harness: Harness,
+) -> None:
+    """``ReAct`` with no Deep Agents capability: no summarization, the window fitted by
+    leaving older turns out (``FitWindow``) — a call and its results go together."""
+    server = Steps(0)
+    server.turns = []
+    for t in range(8):
+        server.turns += [
+            [("shelf_audit", {"n": 100 * t + k}) for k in range(5)],
+            [("shelf_audit", {"n": 100 * t + 50 + k}) for k in range(5)],
+            f"answer {t}",
+        ]
+    target = ReAct(
+        system_prompt="You audit shelves.",
+        model=ScriptedChat(script=server),
+        context_window=12_000,
+        max_steps=80,
+    )
+    agent = arm(memory_harness.wrap(target, id="plain"), [shelf_audit])
+    for t in range(8):
+        done = await agent.run(f"audit round {t}", user="u", thread="chat")
+        assert done.answer == f"answer {t}", done.error
+    last = server.requests[-1]["messages"]
+    assert not any(m.get("tool_calls") for m in last[:4])  # older turns' calls left out
+    broken = [(n, unanswerable(b)) for n, b in enumerate(server.requests) if unanswerable(b)]
+    assert not broken, broken
