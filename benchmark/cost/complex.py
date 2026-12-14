@@ -3382,8 +3382,8 @@ _GROUPED: Final = re.compile(r"-?\d{1,3}(?:(?:,\d{3})+|(?:,\d{2})+,\d{3})(?:\.\d
 def _cells(said: str) -> list[str]:
     """A figure ``_NUMBER`` found, or, where two or more commas join digits no number groups
     so (a CSV row, "SKU-00010,18,2026-10-30"), each of the cells they separate."""
-    if said.count(",") < 2 or _GROUPED.fullmatch(said):
-        return [said]
+    if said.rstrip(",").count(",") < 2 or _GROUPED.fullmatch(said.rstrip(",")):
+        return [said]  # a trailing comma is the sentence's ("10,903, 298 more")
     return [c for c in said.split(",") if c]
 
 
