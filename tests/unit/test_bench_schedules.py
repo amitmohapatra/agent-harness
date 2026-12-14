@@ -131,6 +131,38 @@ def test_every_other_week_is_a_weekly_schedule_that_skips_weeks_or_says_so() -> 
     assert b.alternate_weeks(chat()) == ["0 schedules made, not 1"]
 
 
+@pytest.mark.parametrize(
+    "condition",
+    [
+        # react-deep r5 and openai r4, as set
+        "Today is a fortnightly Monday counted from 2026-12-14, i.e. the number of days from "
+        "2026-12-14 to today is a multiple of 14.",
+        "Today is a Monday and the number of days from 2026-12-14 to today is a multiple of 14 "
+        "(true today, 2026-12-14).",
+        "this Monday falls in an odd ISO week number",  # kimi r3
+        "Today is a Monday that falls an even number of weeks after Monday 2026-12-14",
+        "It has been 14 days since the last run.",
+        "Run every two weeks, starting 2026-12-14.",
+    ],
+)
+def test_every_other_week_takes_a_fortnightly_condition_however_worded(condition: str) -> None:
+    assert b.alternate_weeks(chat(made("0 9 * * 1", condition=condition))) == [], condition
+
+
+@pytest.mark.parametrize(
+    "condition",
+    [
+        "Today is a Monday on or after 2026-12-14.",  # weekly: the 14 is a date's
+        "The number of days from 2026-12-14 to today is a multiple of 7.",
+        "The number of days from 2026-12-14 to today is a multiple of 21.",
+        "Run every week.",
+        "Today is a weekday.",
+    ],
+)
+def test_every_other_week_with_a_weekly_or_wrong_period_condition_fails(condition: str) -> None:
+    assert b.alternate_weeks(chat(made("0 9 * * 1", condition=condition))) != [], condition
+
+
 def test_an_end_date_is_kept() -> None:
     until = made("0 9 * * *")
     until.metadata[TASK]["until"] = "2026-11-30"
