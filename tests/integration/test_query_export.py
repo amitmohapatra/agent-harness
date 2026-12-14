@@ -22,7 +22,7 @@ from langchain_core.utils.function_calling import convert_to_openai_tool
 from openpyxl import load_workbook
 
 from tests.support.adapters import BUILDERS, CLI
-from tests.support.arm import arm
+from tests.support.arm import arm, resolved
 from tests.support.models import ScriptedChat
 from tests.support.planned import FINAL, Call
 from tests.support.sandbox import FakeSandboxes
@@ -30,6 +30,8 @@ from trellis import Harness, ReAct, sandbox, tool
 from trellis.contracts import RunStatus
 from trellis.harness import middleware as ours
 from trellis.harness import runtime as runtime_module
+from trellis.harness import sandbox as sandbox_module
+from trellis.harness.adapters import convert
 from trellis.harness.files import FileStore
 from trellis.harness.frontend import Frontend
 from trellis.harness.journal import Journal, content_key
@@ -148,6 +150,38 @@ async def test_every_framework_saves_a_small_result_read_whole_as_excel(
     rows = sheet_rows(kept(stored, "top.xlsx"))
     assert rows[0] == ("sku", "units") and len(rows) == 21
     assert rows[1] == ("SKU-00001", 993)
+
+
+@pytest.mark.parametrize("code", [False, True], ids=["code-off", "shell"])
+async def test_a_create_agent_graph_bound_with_the_harness_tools_saves_where_it_runs_no_code(
+    harness: Harness, stored: Path, monkeypatch: pytest.MonkeyPatch, code: bool
+) -> None:
+    """A ``create_agent`` graph with no middleware, built with ``h.harness_tools()`` bound (the
+    benchmark's ``graph``): its bound ``query_result`` is offered as the run offers it
+    (``results.readers()``), as every other LangChain arm is — with ``save_as`` in a run that
+    runs no code, which saves the file; without it beside a shell. Bound as
+    ``h.harness_tools()`` built it, the plain reader, it had no ``save_as`` (graph-nocode
+    ``cando-01``: "I can't create an Excel file")."""
+    from langchain.agents import create_agent
+
+    sql = "SELECT * FROM result ORDER BY units DESC"
+    asked = {"file_path": TOP_KEPT, "sql": sql, "save_as": "xlsx", "file_name": "top"}
+    model = ScriptedChat([("top_skus", {}), ("query_result", asked), "done"])
+    # the shell ``h.harness_tools()`` binds (``sandbox.given_code``), on a fake provider
+    monkeypatch.setitem(sandbox_module._DEFAULT, "default", sandbox(FakeSandboxes()))
+    own = convert("langchain", await resolved(harness, top_skus))
+    graph = create_agent(model, tools=[*own, *await harness.harness_tools()], system_prompt="s")
+    agent = harness.wrap(graph, id=f"graph-save-{code}")
+    result = await agent.run("q", user="u", without=[] if code else ["code"])
+    assert result.status is RunStatus.SUCCESS, result.error
+    offered = {t["function"]["name"]: t["function"] for t in model.requests[1]["tools"]}
+    saves = "save_as" in offered["query_result"]["parameters"]["properties"]
+    assert saves is not code  # a shell writes the user's files: one way, not two
+    if code:
+        assert not saved(stored)
+    else:
+        rows = sheet_rows(kept(stored, "top.xlsx"))
+        assert rows[0] == ("sku", "units") and len(rows) == 21
 
 
 def test_a_kept_tables_note_says_how_the_user_gets_a_file_where_the_run_saves(

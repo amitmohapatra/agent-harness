@@ -2193,7 +2193,7 @@ def _offered(request: ModelRequest[Any], runtime: Runtime | None) -> ModelReques
     the run's set alike; a tool outside the set (the graph's state tools) stays."""
     if runtime is None:
         return request
-    now = _said_now(runtime, request.tools)
+    now = {**_said_now(runtime, request.tools), **_read_now(request.tools)}
     kept = [now.get(_named(t), t) for t in request.tools if _offers(runtime, t)]
     unchanged = len(kept) == len(request.tools) and not now
     return request if unchanged else request.override(tools=kept)
@@ -2226,6 +2226,16 @@ def _said_now(
         for name, tool in bound.items()
         if (spec := run.get(name)) is not None and spec.description != tool.description
     }
+
+
+def _read_now(tools: Sequence[BaseTool | dict[str, Any]]) -> dict[str, BaseTool]:
+    """The harness's readers a graph was built with (``h.harness_tools()``: the plain ones) as
+    the run offers them now, by name, where they differ: the run's (``results.readers()``,
+    as :func:`_readers` offers them), ``query_result`` saving its result as a file in a run
+    with no tool that runs code."""
+    run = _OFFERED[id(results.readers())]
+    bound = [r for r in _OWN_READERS if any(t is r for t in tools)]
+    return {r.name: run[r.name] for r in bound if run[r.name] is not r}
 
 
 def _offers(runtime: Runtime, tool: BaseTool | dict[str, Any]) -> bool:
