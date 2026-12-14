@@ -15,6 +15,7 @@ from langchain_core.messages.utils import count_tokens_approximately
 from langchain_core.tools import tool as lc_tool
 
 from tests.support.arm import arm
+from tests.support.memory import FakeMemoryService
 from tests.support.models import Script, ScriptedChat
 from trellis import Harness, ReAct, tool
 from trellis.harness.automatic import JournalBackend
@@ -183,3 +184,36 @@ async def test_after_a_summary_no_request_sends_a_result_without_its_call(
     # the run's note is still sent with every model call, the summarized ones too
     asked = [b for b in server.requests if b.get("tools")]
     assert all("The user prefers email." in str(b["messages"]) for b in asked)
+
+
+#: A memory context of ranked items, about the most the harness pushes to a 32,000-token
+#: window (``clients.memory.CONTEXT_TOKEN_MAX``: 8,000 tokens): items the window may leave out.
+RANKED = "## Most relevant\n" + "\n".join(
+    f"- [m{n}] the audit note of store S{n} says bay {n} is restocked weekly" for n in range(300)
+)
+
+
+async def test_a_request_with_a_large_memory_context_fits_the_window_after_a_summary(
+    memory_harness: Harness, memory_service: FakeMemoryService
+) -> None:
+    """A long question beside a memory context near its cap: the window's fit leaves the
+    context's lowest-ranked items out, and Deep Agents' summarization after it summarizes the
+    question. The model is then sent the context (and the question, ahead of the summary) by
+    the last of the harness's layers: it sent the context whole, as the run pushed it, and the
+    request was over the window."""
+    memory_service.context_text = RANKED
+    server = Steps(1)
+    target = ReAct(
+        system_prompt="You audit shelves.",
+        model=ScriptedChat(script=server),
+        context_window=WINDOW,
+        backend=JournalBackend(),
+    )
+    agent = arm(memory_harness.wrap(target, id="audits"), [shelf_audit])
+    done = await agent.run("audit the shelves " + "word " * 19_000, user="u")
+    assert done.answer == "done", done.error
+    assert server.summaries >= 1
+    asked = [b for b in server.requests if b.get("tools")]
+    assert "[m0]" in str(asked[-1]["messages"])  # the context is sent, its best items first
+    over = [(n, tokens(b)) for n, b in enumerate(asked) if tokens(b) > WINDOW]
+    assert not over, over

@@ -2759,6 +2759,11 @@ def _asked_again(messages: Sequence[BaseMessage], runtime: Runtime | None) -> Hu
 _NOTES: weakref.WeakKeyDictionary[Runtime, tuple[str, SystemMessage]] = weakref.WeakKeyDictionary()
 
 
+#: The run's note as the window's fit (:class:`FitWindow`) sent it, for the model call under
+#: way: what the stack after it sends of the note (:func:`_note`), never the note whole again.
+_FITTED_NOTE: ContextVar[SystemMessage | None] = ContextVar("trellis_fitted_note", default=None)
+
+
 def _note(runtime: Runtime | None) -> SystemMessage | None:
     """The run's per-turn note (``Runtime.pushed_context``: memory's context, or with memory off
     what the harness says of the conversation) as the system message
@@ -2782,7 +2787,7 @@ def _note(runtime: Runtime | None) -> SystemMessage | None:
         text = screened(runtime.agent.target, context)
         found = _NOTES[runtime] = (context, SystemMessage(content=text, id=CONTEXT_MESSAGE_ID))
     runtime.context_read = True  # it reaches the model: not said to reach nothing
-    return found[1]
+    return _FITTED_NOTE.get() or found[1]
 
 
 def noted(request: ModelRequest[Any], runtime: Runtime | None) -> ModelRequest[Any]:
@@ -4003,6 +4008,7 @@ class FitWindow(AgentMiddleware):
         request: ModelRequest[Any],
         handler: Callable[[ModelRequest[Any]], Awaitable[ModelResponse[Any]]],
     ) -> ModelResponse[Any]:
+        handler = _note_fitted(handler)
         shown, summarized = self._sent(request)
         told = todos_shown(shown)  # no write_todos call in what the model is sent
         request = request if told is shown else _in_place(told, summarized)
@@ -4281,6 +4287,24 @@ class FitWindow(AgentMiddleware):
         if runtime is not None and taken:
             runtime.events.warning("context_fit", said)
         return request
+
+
+def _note_fitted(
+    handler: Callable[[ModelRequest[Any]], Awaitable[ModelResponse[Any]]],
+) -> Callable[[ModelRequest[Any]], Awaitable[ModelResponse[Any]]]:
+    """``handler`` with the run's note as the request it is sent holds it (its lowest-ranked
+    items left out to fit) for what sends the note after it (:data:`_FITTED_NOTE`): sent
+    whole again, it put a fitted request over the window."""
+
+    async def sent(request: ModelRequest[Any]) -> ModelResponse[Any]:
+        note = next((m for m in request.messages if m.id == CONTEXT_MESSAGE_ID), None)
+        token = _FITTED_NOTE.set(note if isinstance(note, SystemMessage) else None)
+        try:
+            return await handler(request)
+        finally:
+            _FITTED_NOTE.reset(token)
+
+    return sent
 
 
 def _refusal_taught(
