@@ -851,3 +851,25 @@ def test_the_task_kept_ahead_of_a_summary_is_the_runs_own_question() -> None:
     )
     said = [m.content for m in _with_task(given, None).messages]
     assert said == ["context", "the run's question", "the summary"]
+
+
+class _CallsLost(AgentMiddleware):
+    """Sends the model the conversation without its assistant messages' calls: as a stack
+    that parts a call from its result would."""
+
+    async def awrap_model_call(self, request: Any, handler: Any) -> Any:
+        kept = [m for m in request.messages if not (isinstance(m, AIMessage) and m.tool_calls)]
+        return await handler(request.override(messages=kept))
+
+
+async def test_a_result_without_its_call_fails_typed_and_is_never_sent(harness: Harness) -> None:
+    """The last line before a model call: a tool result whose call is not in the assistant
+    message before it is a request a provider refuses (400). The run fails with a typed error
+    naming the step and the call, and the model is never sent it."""
+    model = ScriptedChatModel(turns=[("look", {"item": "q"}), "done"])
+    target = graph(model, HarnessTools(), _CallsLost(), ModelHooks())
+    agent = arm(harness.wrap(target, id="lost", without={"runs"}), [look])
+    result = await agent.run("x", user="u")
+    assert result.error is not None and result.error.code == "MODEL_ERROR", result.error
+    assert "call_1_0" in result.error.message and "step 2" in result.error.message
+    assert len(model.seen) == 1  # the broken request was never sent

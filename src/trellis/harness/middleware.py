@@ -2191,6 +2191,30 @@ def _unbroken(request: ModelRequest[Any]) -> ModelRequest[Any]:
     return request.override(messages=messages)
 
 
+def _paired(request: ModelRequest[Any]) -> ModelRequest[Any]:
+    """The request as it is sent, checked as a provider checks it: each tool result answers a
+    call of the assistant message before it. One that does not is never sent (a provider
+    refuses the request: Anthropic's "unexpected tool_use_id"): a :class:`ModelError` names the
+    step (the model call of the graph's state about to be made) and the call."""
+    called: set[str] = set()
+    for message in request.messages:
+        if isinstance(message, AIMessage):
+            calls = [*message.tool_calls, *message.invalid_tool_calls]
+            called = {str(c.get("id")) for c in calls if c.get("id")}
+        elif not isinstance(message, ToolMessage):
+            called = set()
+        elif message.tool_call_id not in called:
+            made = request.state.get("messages", [])
+            step = 1 + sum(isinstance(m, AIMessage) for m in made)
+            raise ModelError(
+                f"the request of step {step} sends the result of call "
+                f"{message.tool_call_id} ({message.name}) without the call: not sent",
+                source="langgraph",
+                details={"step": step, "tool_call_id": message.tool_call_id},
+            )
+    return request
+
+
 def _offered(request: ModelRequest[Any], runtime: Runtime | None) -> ModelRequest[Any]:
     """The request with only the tools the run offers now: a graph's are bound when it is
     built, so a part turned off afterwards (``h.wrap(without=)``, a run's
@@ -2495,7 +2519,7 @@ class ModelHooks(AgentMiddleware):
         if prompt is not None:
             request = self._prompted(request, prompt)
         request = _held_named(runtime, _dated(_skills_after(request, skills), runtime))
-        request = _skills_in_shell(request, runtime)
+        request = _paired(_skills_in_shell(request, runtime))
         name = _model_name(request.model)
         extra = prompt.attributes() if prompt is not None else None
         with model_span(name or "model", lambda: _said(request), extra=extra) as span:
