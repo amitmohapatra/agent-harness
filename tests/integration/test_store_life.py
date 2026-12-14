@@ -626,6 +626,30 @@ async def test_a_key_in_a_tool_result_is_not_kept_in_clear_past_the_run(tmp_path
     assert KEY not in journal.model_dump_json()
 
 
+async def test_a_key_in_a_hook_denied_calls_arguments_is_not_kept_in_clear_past_the_run(
+    tmp_path: Path,
+) -> None:
+    """E9 for a call a hook denies: its decision is kept past the run's end, its arguments,
+    which may hold a key, are not (the stream's call arguments are redacted as they are)."""
+    from tests.support.chat_model import ScriptedChatModel
+    from trellis import Deny, Hooks
+
+    class Denies(Hooks):
+        async def before_tool(self, call: Any) -> Deny | None:
+            return Deny("not today")
+
+    runs = FileRuns(tmp_path / "runs")
+    async with Harness(config=Settings(), runs=runs) as h:
+        model = ScriptedChatModel(turns=[("lookup", {"q": KEY}), "no"])
+        wrapped = h.wrap(_rewindable(model), id="denied", rewindable=True, hooks=[Denies()])
+        done = await arm(wrapped, [lookup]).run("look it up", user="ada", thread="t1")
+    assert done.status is RunStatus.SUCCESS, done.error
+    runs = FileRuns(tmp_path / "runs")
+    journal = await journal_of(runs, await runs.get(done.run_id, tenant="default"))
+    assert [d.get("decision") for d in journal.decisions if d.get("hook")] == ["REJECT"]
+    assert KEY not in journal.model_dump_json()
+
+
 async def test_an_expired_result_is_a_typed_error_for_a_reader_and_plain_words_for_the_model(
     tmp_path: Path,
 ) -> None:

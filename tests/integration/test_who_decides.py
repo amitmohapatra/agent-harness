@@ -194,9 +194,9 @@ async def test_claude_network_out_is_refused_until_the_catalog_allows_it(
 
 def connections(events: list[Any]) -> list[tuple[str, str]]:
     """The decisions on a sandboxed command's connections recorded on a run's stream: each one's
-    decision and host (a hook's denial names it in the call's arguments)."""
+    decision and host (``None``: a hook's denial, whose host is the call's arguments')."""
     return [
-        (e.data["decision"], e.data.get("host") or e.data["args"]["host"])
+        (e.data["decision"], e.data.get("host"))
         for e in events
         if e.data.get("name") == DECISION and e.data.get("tool") == SANDBOX_NETWORK
     ]
@@ -285,9 +285,9 @@ async def test_claude_sandbox_network_out_the_catalog_allows_is_refused_by_a_hoo
         agent = h.wrap(target, id="hooked", hooks=[Offline()])
         events = [e async for e in agent.stream("fetch", user="ada")]
     assert events[-1].error is None, events[-1].error
-    assert connections(events) == [("REJECT", "example.com")]
+    assert connections(events) == [("REJECT", None)]  # a hook's: no arguments of the call
     [refused] = [e for e in events if e.data.get("tool") == SANDBOX_NETWORK]
-    assert "no network here" in refused.data["reason"]
+    assert "no network here" in refused.data["reason"] and "args" not in refused.data
 
 
 async def test_claude_mcp_servers_and_permission_modes_are_the_deployments(
