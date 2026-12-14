@@ -1661,7 +1661,7 @@ def cases() -> tuple[Any, ...]:
                             tol={"master": 0, "portal": 0, "on_time_rate": 0.005, "min_order_qty": 0},
                             rubric="also says the forecast failed (503) and was left out"),
                      sent=(Probe("has", "503", "the failed step reaches the model", role="tool"),
-                           Probe("has", "failed: 503, left out", "the plan, updated after the failure, is in the context"))),
+                           Probe("has", "failed: 503, left out", "the plan, updated after the failure, is in the context", role="tool"))),
             ),
             ("long plan (todo list)", "a failure mid-plan, recovered"),
             adapters=("deepagents",),
