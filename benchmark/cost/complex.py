@@ -3484,9 +3484,9 @@ def _has_svg(answer: str) -> bool:
 
 
 #: A label an answer gives an option, then what it stands for ("Plan B: proportional to Q3
-#: units", "**Option 2** \u2014 by sales", "Plan B, proportional to Q3 sales").
+#: units", "**Option 2** \u2014 by sales"); not after a comma ("501 after Plan B, down to 346").
 _LABEL: Final = re.compile(
-    r"\b((?i:plan|option|scenario)\s+(?:[A-Z]|\d{1,2}))\b[*_]*\s*(?::|,|\u2014|\u2013| - )\s*([^\n]{0,80})"
+    r"\b((?i:plan|option|scenario)\s+(?:[A-Z]|\d{1,2}))\b[*_]*\s*(?::|\u2014|\u2013| - )\s*([^\n]{0,80})"
 )
 
 

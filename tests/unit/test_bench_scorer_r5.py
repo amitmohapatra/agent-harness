@@ -333,3 +333,7 @@ def test_a_plan_named_by_the_label_an_earlier_answer_gave_it() -> None:
     assert not _right("advscen-04", 6, said, records=({"answer": swapped},))
     again = {"answer": "Plan B: equal (270 each)."}
     assert not _right("advscen-04", 6, said, records=(*records, again))
+    # a figure after the label and a comma is no new meaning (turn 4: "501 after Plan B, down
+    # to about 346")
+    later = {"answer": "- **North:** about 155 units (501 after Plan B, down to about 346)"}
+    assert _right("advscen-04", 6, said, records=(*records, later))
