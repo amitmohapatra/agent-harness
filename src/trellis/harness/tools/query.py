@@ -417,8 +417,8 @@ def workdir(runtime: Any) -> Path | None:
     """The folder on this machine ``runtime``'s framework works in with its own file tools
     (``Adapter.workdir``: a CLI's), where its kept results and its chat's kept files are
     files; ``None`` for a framework with none (an adapter without one: none)."""
-    agent = runtime.agent
-    folder = getattr(agent.adapter, "workdir", None)
+    agent = getattr(runtime, "agent", None)
+    folder = getattr(getattr(agent, "adapter", None), "workdir", None)
     return None if folder is None else folder(agent.target, runtime.framework_options)
 
 

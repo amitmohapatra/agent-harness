@@ -214,9 +214,7 @@ async def note(runtime: Runtime) -> str | None:
             # the instant the run started, as its day line says (``snapshots.today``): one now
             now = runtime.started_at or snapshots.now()
             where = placed_at(runtime) if given else None
-            # a framework that opens them itself, in its own folder: read_file for the rest
-            own = where is not None and query.workdir(runtime) is not None
-            told = reads(offered - {results.READ_FILE} if own else offered)
+            told = reads(offered - _opened(runtime, where))
             said = [HEAD.format(now=when(now.isoformat())), told, LISTS * listing]
             head = " ".join(p for p in said if p)
             if where is not None:  # where its commands find them, in the same line
@@ -241,6 +239,13 @@ def readers(runtime: Runtime) -> set[str]:
     if not agent.adapter.fixed_tools:
         return names
     return {name for name in names if agent.adapter.binds(agent.target, {name})}
+
+
+def _opened(runtime: Runtime, where: str | None) -> set[str]:
+    """The readers a files note does not name for the files placed ``where``: ``read_file``
+    where the framework opens them itself, in the folder it works in (``query.workdir``)."""
+    own = where is not None and query.workdir(runtime) is not None
+    return {results.READ_FILE} if own else set()
 
 
 def reads(offered: set[str]) -> str:
