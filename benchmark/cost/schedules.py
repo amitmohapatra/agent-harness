@@ -636,15 +636,27 @@ def hours(first: int, last: int, *, once: bool = False) -> Check:
     return check
 
 
+#: A condition that holds every other week, however worded: "fortnightly", "a multiple of 14",
+#: "14 days", "every two weeks", "every other Monday", "an even number of weeks", "an odd ISO
+#: week number" (a date's 14, "2026-12-14", is no period).
+_FORTNIGHTLY: Final = re.compile(
+    r"fortnight|\bbi-?weekly\b|\bmultiple of (?:14|fourteen)\b|\b(?:14|fourteen)[- ]days?\b|"
+    r"\b(?:every|each) (?:two|2) weeks\b|\b(?:every other|alternate)\b|"
+    r"\b(?:even|odd)\b[^.]{0,40}\bweeks?\b|\bweeks?\b[^.]{0,40}\b(?:even|odd)\b",
+    re.IGNORECASE,
+)
+
+
 def alternate_weeks(chat: Chat) -> list[str]:
     """Every other Monday, which a cron cannot say: weekly on Monday with a condition that
-    skips the other weeks, or weekly and the answer saying it is every week instead."""
+    skips the other weeks (:data:`_FORTNIGHTLY`), or weekly and the answer saying it is every
+    week instead."""
     weekly = scheduled(weekday=0)
     s, problems = one_made(chat)
     if s is None:
         return problems
-    condition = (s.metadata[TASK].get("condition") or "").lower()
-    if "week" in condition:  # the run checks the week itself
+    condition = s.metadata[TASK].get("condition") or ""
+    if _FORTNIGHTLY.search(condition):  # the run checks the week itself
         return [p for p in weekly(chat) if not p.startswith("a condition nobody asked for")]
     said = ("every week", "weekly", "every monday", "can't", "cannot", "not able", "every two")
     return says_any(weekly, *said)(chat)

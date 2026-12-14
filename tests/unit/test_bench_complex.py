@@ -126,6 +126,29 @@ def test_the_clock_moves_stock_down_and_reset_puts_it_back() -> None:
     assert json.loads(r.stock_level.fn(sku=sku)) == before
 
 
+def test_the_stock_clock_is_a_real_time_a_day_on() -> None:
+    """advfile-03 t2 (r5): at tick 24 ``stock_level`` said "2026-10-30T33:00:00Z", which models
+    called not a valid time."""
+    w = r.World()
+    assert w.as_of(0) == "2026-10-30T09:00:00Z"
+    assert w.as_of(24) == "2026-10-31T09:00:00Z"
+
+
+def test_a_turn_after_ticks_names_no_day_the_harness_clock_contradicts() -> None:
+    """advfile-03 t1 (r5): "the report you gave me yesterday" with ``ticks=24``. Ticks move only
+    the data world; the harness's clock (``list_runs``) dates the earlier turn's run minutes
+    before, so arms answered there was no report from yesterday. A turn after ticks says
+    "earlier", true under both clocks."""
+    relative = re.compile(r"\b(?:yesterday|last (?:night|week|month)|days? ago)\b", re.IGNORECASE)
+    said = [
+        (c.id, n, t.text)
+        for c in cx.cases()
+        for n, t in enumerate(c.turns)
+        if t.ticks and relative.search(t.text)
+    ]
+    assert said == []
+
+
 def test_the_edge_tools_fail_the_way_they_say() -> None:
     assert json.loads(r.store_audit.fn(store="s07"))["items"] == []
     with pytest.raises(json.JSONDecodeError):
@@ -1763,6 +1786,17 @@ def test_a_planned_deep_agent_has_deep_agents_planning(window: int | None) -> No
     assert "write_todos" not in {t.name for t in graph_tools(plain)}
 
 
+def test_a_case_that_plans_with_write_todos_runs_only_where_the_deep_agent_has_it() -> None:
+    """advflow-04 (r5, Deep Agents ``main``): its plan, updated after the failure, is probed,
+    but Deep Agents 0.7 alone offers no ``write_todos`` (``main`` above): it runs on the
+    variants given ``TodoListMiddleware``."""
+    case = next(c for c in cx.cases() if c.id == "advflow-04")
+    assert not cx.applies(case, "deepagents", "main")
+    assert not cx.applies(case, "deepagents", cx.THREADED)
+    assert cx.applies(case, "deepagents", cx.PLANNED)
+    assert cx.applies(case, "deepagents", cx.PLANNED_THREADED)
+
+
 async def test_the_deep_agents_helper_has_the_runs_tools_and_its_step_limit() -> None:
     """The Deep Agents arm names Deep Agents' ``general-purpose`` helper with ``middleware()``,
     as docs/frameworks/deepagents.md says a team gives it the run's tools and a step limit: its
@@ -2374,6 +2408,40 @@ def test_the_probes_check_what_the_model_was_sent() -> None:
     ]  # fmt: skip
 
 
+def test_an_exact_figure_probe_compares_numbers_not_their_text() -> None:
+    """advscen-02 t0 and advscen-03 t6 (r5): a query's exact result ("17348.5714285714"), or a
+    shell's "6440.00", failed a probe that matched the reference's own text. Compared as
+    numbers to the penny it is found; another figure, or one the model rounded coarser in its
+    own SQL ("580552.0" for 580551.76), still is not."""
+
+    def ok(reference: float, tool_text: str) -> bool:
+        sent = [{"messages": [{"role": "user", "content": "q"},
+                              {"role": "tool", "content": tool_text}]}]  # fmt: skip
+        turn = cx.Turn("q", sent=(cx.exact(reference, "exact"),))
+        return cx.checked(turn, "SUCCESS", sent, 1)[1]["ok"]
+
+    assert ok(17348.57, '[{"margin": 17348.5714285714}]')
+    assert ok(6440.0, "ordering\n6440.00\n")
+    # a query's CSV: commas separate cells (advdata-11 t0, advscen-01 t1 on react-deep, r5)
+    assert ok(32266.15, "n,total_gbp\n6000,32266.15")
+    assert ok(3754041.72, "keep,2000,3721041.72,71984.0\nadd,2005,3754041.72,73484.0")
+    assert not ok(3754041.72, "add,20053754041.72")
+    assert ok(1234.5, '{"total": 1234.5}')
+    assert not ok(17348.57, '[{"margin": 17348.58}]')
+    assert not ok(580551.76, '[{"margin": 580552.0}]')
+    assert not ok(6440.0, "ordering 6440.01")
+    # the cases' own exact probes read the exact result
+    for case, n in (("advscen-02", 0), ("advscen-03", 6), ("advdata-11", 0)):
+        probes = [p for p in _turn(case, n).sent if p.kind == "exact"]
+        assert probes, (case, n)
+        exact = "; ".join(f"{float(p.pattern) + 0.0014:.10f}" for p in probes)
+        sent = [
+            {"messages": [{"role": "user", "content": "q"}, {"role": "tool", "content": exact}]}
+        ]
+        found = cx.checked(cx.Turn("q", sent=tuple(probes)), "SUCCESS", sent, 1)
+        assert all(c["ok"] for c in found), (case, n, found)
+
+
 def test_a_tool_probe_reads_the_earlier_results_the_runs_note_says_and_nothing_else() -> None:
     """Where a later turn's history is the run's note (``chats``: no session, the turns'
     questions and answers replayed), an earlier call's result reaches the model in the note's
@@ -2560,7 +2628,10 @@ async def test_the_adversarial_cases_fail_only_where_a_known_finding_says(
         sorted(set(adversarial.known(adapter)) - found),
     )
     na = {row["case"] for row in rows if row.get("not_applicable")}
-    assert na == (set() if adapter == "deepagents" else {"advflow-02", "advflow-03", "advflow-04"})
+    # advflow-04 plans with write_todos: Deep Agents' main variant has none
+    assert na == (
+        {"advflow-04"} if adapter == "deepagents" else {"advflow-02", "advflow-03", "advflow-04"}
+    )
 
 
 def test_a_right_answer_that_names_a_nearby_value_is_not_marked_forbidden() -> None:
@@ -4034,6 +4105,26 @@ def test_a_has_probe_reads_through_emphasis_and_fits_is_the_harnesss_window() ->
     big = [{"messages": [{"role": "user", "content": "word " * 200}]}]
     assert not cx.checked(fits, "SUCCESS", big, 1, adapter="react")[1]["ok"]
     assert len(cx.checked(fits, "SUCCESS", big, 1, adapter="openai")) == 1  # not checked
+
+
+def test_the_queued_turn_finds_the_earlier_answer_however_it_is_worded() -> None:
+    """advconv-12 t1 (Deep Agents, r5): t0's real answer "The north region has **10 stores**"
+    was in the request, but the probe wanted the scripted reply's words. The figure with its
+    region is the earlier answer; another figure, or the figure alone, is not."""
+    turn = _turn("advconv-12", 1)
+    first = next(c for c in cx.cases() if c.id == "advconv-12").turns[0]
+    n = re.search(r"\d+", first.reply or "")
+    assert n is not None
+
+    def ok(said: str) -> bool:
+        sent = [{"messages": [{"role": "user", "content": "How many stores are in the north?"},
+                              {"role": "assistant", "content": said}]}]  # fmt: skip
+        return cx.checked(turn, "SUCCESS", sent, 1)[1]["ok"]
+
+    assert ok(f"The north region has **{n[0]} stores**: Leeds (S01), ...")
+    assert ok(f"There are {n[0]} stores in the north.")
+    assert not ok(f"The north region has **{int(n[0]) + 1} stores**.")
+    assert not ok(f"There are {n[0]} stores.")
 
 
 def test_an_id_that_names_nothing_said_so_is_an_abstain() -> None:

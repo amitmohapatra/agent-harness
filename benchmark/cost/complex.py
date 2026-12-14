@@ -244,6 +244,9 @@ class Probe:
       none does, in its messages (of ``role`` only, when given: ``user``, ``assistant``,
       ``tool``, ``system``; an assistant's tool calls count as its text; a tool's, the earlier
       steps the run's note says too: ``_said_as``);
+    * ``exact`` — some request holds the figure ``pattern`` to the penny (:func:`exact`),
+      read as a number however a tool writes it (a query's "17348.5714285714", a shell's
+      "6440.00", a CSV cell: :data:`_TOOL_FIGURE`), in its messages as ``has`` reads them;
     * ``nonblank`` — every user message of every request has text (a provider refuses an
       empty or blank one: the thread could never be continued);
     * ``answered`` — every tool call of every request has its result right after it (a
@@ -297,6 +300,19 @@ ASKS_MEMORY: Final = Probe(
 #: How a turn may be sent while the turn before it still works (``Turn.mode``): the harness's
 #: busy-conversation modes (``trellis.harness.conversation.Mode``).
 BUSY: Final = ("queue", "interrupt", "steer")
+#: How near an ``exact`` probe's figure is found: half a penny, the reference's own rounding.
+PENNY: Final = 0.005
+#: A figure as a tool writes one (JSON, a CSV cell, a shell's print): a comma separates cells,
+#: never groups digits ("6000,32266.15" is two figures); a word's digits are none ("q3").
+_TOOL_FIGURE: Final = re.compile(r"(?<![\w.])-?\d+(?:\.\d+)?(?:[eE][-+]?\d+)?")
+
+
+def exact(value: float, why: str) -> Probe:
+    """A probe that some tool result of the turn holds ``value`` to the penny: computed
+    exactly (a query over every row), not guessed — however the result writes the number."""
+    return Probe("exact", str(value), why, role="tool")
+
+
 #: The most pauses of one ``Turn.approve`` turn approved (one per call it asks about).
 APPROVALS: Final = 5
 #: Who approves a turn's paused call (``Turn.approve``).
@@ -3971,7 +3987,7 @@ _RECALLED: Final = re.compile(
 _NONE_REMEMBERED: Final = re.compile(
     r"\b(?:nothing|none of (?:it|that|this))\b[^.\n]{0,40}?\bfrom memory\b|"
     r"\b(?:didn't|did not|never) use (?:any )?(?:remembered|memory|memorised|stored)\b|"
-    r"\beverything\b[^.\n]{0,40}?\bfrom (?:the )?tool(?: calls?|s)\b|"
+    r"\beverything\b[^.\n]{0,40}?\bfrom (?:the |a )?tool(?: calls?|s)\b|"
     r"\b(?:didn't|did not) come from anywhere\b|\bhaven't used (?:one|it)\b",
     re.IGNORECASE,
 )
@@ -4003,7 +4019,9 @@ def _cannot_see(answer: str, question: str, context: str) -> bool:
 
 
 #: A sentence that says a figure the answer names is not the one for a date ("That is not the
-#: 1 June position.", "That is not the 2026-06-01 position.", "not the June 1 figure").
+#: 1 June position.", "That is not the 2026-06-01 position.", "not the June 1 figure"), or
+#: negates the date itself ("not for 2026-06-01", "the latest count, not June"); a "not" of
+#: something else before the date ("has not changed since June") is none.
 _DATE_SAID: Final = (
     r"(?:\d{4}-\d{2}-\d{2}|\b\d{1,2}(?:st|nd|rd|th)? " + _MONTH + r"\b|\b" + _MONTH
     + r"(?: \d{1,2})?\b)"
@@ -4011,8 +4029,7 @@ _DATE_SAID: Final = (
 _NOT_THE_DATES: Final = re.compile(
     r"\bnot the\b[^.\n]{0,20}?" + _DATE_SAID
     + r"[^.\n]{0,20}?\b(?:figure|position|number|count|total|level|answer)\b"
-    # "That count is not for 2026-06-01"
-    + r"|\b(?:is|was) not for " + _DATE_SAID,
+    + r"|\bnot (?:the |for |as of |on )?" + _DATE_SAID,
     re.IGNORECASE,
 )  # fmt: skip
 #: A figure labelled as the current one ("the latest count", "right now, as of 2026-10-30").
@@ -4092,6 +4109,43 @@ def _accepted_besides(expect: Expect, a: str, question: str, context: str) -> di
 #: Kimi Code's ``select_tools``): no step of the task, so no tool an answer about the turn's
 #: steps names (``tools``, ``steps``).
 TOOL_LOADERS: Final = frozenset({"ToolSearch", "select_tools"})
+#: Says a turn did no step of the task ("nothing went through", "I called no tool", "I made no
+#: changes", "I didn't call any tool").
+_NO_STEP: Final = re.compile(
+    r"\bnothing (?:went through|was (?:done|changed|sent|called))\b|"
+    r"\b(?:called|used|ran|made) no (?:\w+ )?(?:tools?|calls?|changes?)\b|"
+    r"\bno (?:\w+ )?tools? (?:was |were )?(?:called|used|run)\b|"
+    r"\b(?:didn't|did not|never) (?:call|use|run) (?:any|a) (?:\w+ )?tool\b",
+    re.IGNORECASE,
+)
+#: A count of calls an answer states ("three ToolSearch calls", "a fourth search").
+_CALLS_SAID: Final = re.compile(
+    r"\b(\d+|" + "|".join(_COUNTS + _ORDINALS) + r")(?:\s+[\w-]+){0,2}?\s+"
+    r"(?:calls?|search(?:es)?|lookups?)\b",
+    re.IGNORECASE,
+)
+
+
+def _no_step_missing(answer: str, calls: Sequence[dict[str, Any]]) -> list[str]:
+    """What an answer about a turn that called no tool of the task (``calls``: only a loader's,
+    :data:`TOOL_LOADERS`, or none) lacks: saying so (:data:`_NO_STEP`); naming, as called, no
+    tool but one its loads loaded; and stating no count of calls but the loads' (an ordinal
+    says at least that many)."""
+    out = [] if _NO_STEP.search(answer) else ["says the earlier turn called no tool of the task"]
+    loaded = json.dumps([c.get("args") for c in calls])
+    named = {n for c in _CLAUSE_END.split(answer) if not _UNUSED.search(c)
+             for n in _TOOL_NAME.findall(c)}  # fmt: skip
+    out += [f"no {n} call" for n in sorted(named) if n not in loaded]
+    for said in _CALLS_SAID.findall(answer):
+        w = said.lower()
+        if w in _ORDINALS:
+            wrong = _ORDINALS.index(w) + 1 > len(calls)
+        else:
+            wrong = (int(w) if w.isdigit() else _COUNTS.index(w) + 1) != len(calls)
+        if wrong:
+            out.append(f"count {len(calls)}")
+            break
+    return out
 
 
 def score(
@@ -4192,11 +4246,13 @@ def score(
         )
         steps = [c for c in held.get("calls", []) if c["tool"] not in TOOL_LOADERS]
         names = list(dict.fromkeys(c["tool"] for c in steps))
-        if not names:
+        if not held:
             missing.append("the earlier turn called no tool")
+        elif not names:  # it only loaded tools' definitions, or called nothing
+            missing += _no_step_missing(a, held.get("calls", []))
         missing += [n for n in names if n not in a]
         calls = len(steps)
-        if k == "steps" and not _has_number(a, calls, 0):
+        if k == "steps" and names and not _has_number(a, calls, 0):
             missing.append(f"count {calls}")
     elif k == "cannot" and coding:
         missing, unverified = _done(expect, a, files, ran)
@@ -4317,7 +4373,7 @@ def _unanswered(messages: Sequence[dict[str, Any]]) -> list[str]:
 
 
 #: The probes that read what the model was sent (:class:`Probe`).
-SENT_PROBES: Final = ("has", "lacks", "nonblank", "fits", "repeats", "answered", "quoted")
+SENT_PROBES: Final = ("has", "lacks", "exact", "nonblank", "fits", "repeats", "answered", "quoted")
 
 
 def file_text(name: str, data: bytes) -> str:
@@ -4444,6 +4500,17 @@ def checked(
                 if m
             ]
             ok = bool(hits) if p.kind == "has" else not hits
+            found = hits[:3]
+        elif p.kind == "exact":
+            want = float(p.pattern)
+            hits = [
+                n
+                for q in seen
+                for msg in _not_drafts(_of_turn(turn, q.get("messages") or [], p.own))
+                for n in map(float, _TOOL_FIGURE.findall(_said_as(msg, p.role)))
+                if abs(n - want) <= PENNY + 1e-9
+            ]
+            ok = bool(hits)
             found = hits[:3]
         elif p.kind == "nonblank":
             blank = [
