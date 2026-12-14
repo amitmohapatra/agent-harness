@@ -2009,9 +2009,12 @@ def runs_said(when: str, zone: str, *, once: bool = False, after: datetime | Non
     by how it repeats, in words (:func:`_repeats`), and its next run — or, a shape not said in
     words, by its next two runs "and so on". Said by its next two dates alone, a daily check
     read as one that runs on those two days: models told users so, and one changed a daily
-    schedule to run on those two dates only. A cron that does not parse is said as it is."""
+    schedule to run on those two dates only. A run today or tomorrow in its zone says which
+    ("next today, Mon 14 Dec, 07:30"): told only its date at 07:00-07:59 that Monday, small
+    models told users a daily check starts "tomorrow, Monday 14 December". A cron that does not
+    parse is said as it is."""
     try:
-        start = (after or datetime.now(UTC)).astimezone(ZoneInfo(zone))
+        start = (after or snapshots.now()).astimezone(ZoneInfo(zone))
         cursor = croniter(when, start)
         first = cursor.get_next(datetime)
     except (ValueError, KeyError, ZoneInfoNotFoundError):
@@ -2020,7 +2023,8 @@ def runs_said(when: str, zone: str, *, once: bool = False, after: datetime | Non
 
     def day(at: datetime) -> str:
         dated = f"{at:%a} {at.day} {at:%b}" + (f" {at.year}" if at.year != year else "")
-        return f"{dated}, {at:%H:%M}"
+        relative = {0: "today, ", 1: "tomorrow, "}.get((at.date() - start.date()).days, "")
+        return f"{relative}{dated}, {at:%H:%M}"
 
     if once:
         return f"next {day(first)} ({zone})"

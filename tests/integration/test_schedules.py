@@ -218,7 +218,9 @@ async def test_a_task_set_in_chat_is_the_users_in_its_thread_with_the_agents_lim
 
 
 #: A schedule's next runs, as the model and the user read them: the day, the date, the hour.
-NEXT_RUNS = re.compile(r"every Monday at 09:00 \(Europe/Berlin\), next Mon \d{1,2} \w{3}, 09:00")
+NEXT_RUNS = re.compile(
+    r"every Monday at 09:00 \(Europe/Berlin\), next (?:today, |tomorrow, )?Mon \d{1,2} \w{3}, 09:00"
+)
 
 
 async def test_a_schedule_is_said_by_its_next_runs_in_the_users_zone_never_its_cron() -> None:
@@ -243,30 +245,83 @@ def test_a_one_time_run_says_its_one_date_and_its_year_when_not_this_one() -> No
         runs_said("0 9 4 1 *", "UTC", once=True, after=after) == "next Mon 4 Jan 2027, 09:00 (UTC)"
     )
     assert runs_said("0 9 * * *", "Asia/Kolkata", after=after) == (
-        "every day at 09:00 (Asia/Kolkata), next Thu 31 Dec, 09:00"
+        "every day at 09:00 (Asia/Kolkata), next tomorrow, Thu 31 Dec, 09:00"
     )
     assert runs_said("not a cron", "UTC") == "'not a cron' (UTC)"
 
 
 @pytest.mark.parametrize(
+    ("after", "when", "said_"),
+    [
+        # Mon 07:15 in Kolkata: 07:30 is still ahead, today
+        (datetime(2026, 12, 14, 1, 45, tzinfo=UTC), "30 7 * * *", "next today, Mon 14 Dec, 07:30"),
+        # Mon 07:45 in Kolkata: 07:00 has passed, tomorrow
+        (
+            datetime(2026, 12, 14, 2, 15, tzinfo=UTC),
+            "0 7 * * *",
+            "next tomorrow, Tue 15 Dec, 07:00",
+        ),
+        # a later day: its day and date alone
+        (datetime(2026, 12, 14, 2, 15, tzinfo=UTC), "0 9 * * 3", "next Wed 16 Dec, 09:00"),
+        # Sun 20:00 UTC is Mon 01:30 in Kolkata: today is the zone's Monday, not UTC's Sunday
+        (datetime(2026, 12, 13, 20, tzinfo=UTC), "0 7 * * *", "next today, Mon 14 Dec, 07:00"),
+        # just after midnight (Mon 00:05 in Kolkata): the coming midnight is tomorrow's
+        (
+            datetime(2026, 12, 13, 18, 35, tzinfo=UTC),
+            "0 0 * * *",
+            "next tomorrow, Tue 15 Dec, 00:00",
+        ),
+        (datetime(2026, 12, 13, 18, 35, tzinfo=UTC), "30 0 * * *", "next today, Mon 14 Dec, 00:30"),
+    ],
+)
+def test_a_next_run_today_or_tomorrow_in_its_zone_says_so(
+    after: datetime, when: str, said_: str
+) -> None:
+    """Told "next Mon 14 Dec, 07:30" at 07:00-07:59 on Monday, small models told users the daily
+    check starts "tomorrow, Monday 14 December": the run today or tomorrow, in the schedule's
+    zone, says which; a later day says its day and date alone."""
+    assert runs_said(when, "Asia/Kolkata", after=after).endswith(said_)
+    once = runs_said(when, "Asia/Kolkata", once=True, after=after)
+    assert once == f"{said_} (Asia/Kolkata)", once
+
+
+@pytest.mark.parametrize(
     ("when", "said_"),
     [
-        ("0 9 * * *", "every day at 09:00 (UTC), next Thu 31 Dec, 09:00"),
-        ("30 8 * * 1-5", "every weekday (Monday to Friday) at 08:30 (UTC), next Thu 31 Dec"),
-        ("30 8 * * MON-FRI", "every weekday (Monday to Friday) at 08:30 (UTC), next Thu 31 Dec"),
+        ("0 9 * * *", "every day at 09:00 (UTC), next tomorrow, Thu 31 Dec, 09:00"),
+        (
+            "30 8 * * 1-5",
+            "every weekday (Monday to Friday) at 08:30 (UTC), next tomorrow, Thu 31 Dec",
+        ),
+        (
+            "30 8 * * MON-FRI",
+            "every weekday (Monday to Friday) at 08:30 (UTC), next tomorrow, Thu 31 Dec",
+        ),
         ("0 10 * * 0,6", "every Saturday and Sunday at 10:00 (UTC), next Sat 2 Jan 2027"),
         ("0 10 * * 6,7", "every Saturday and Sunday at 10:00 (UTC), next Sat 2 Jan 2027"),
         ("0 9 * * 0-6", "every day at 09:00 (UTC)"),
         ("0 9 * * 1-7", "every day at 09:00 (UTC)"),
-        ("0 17,9 * * 4,1", "every Monday and Thursday at 09:00 and 17:00 (UTC), next Thu 31 Dec"),
+        (
+            "0 17,9 * * 4,1",
+            "every Monday and Thursday at 09:00 and 17:00 (UTC), next tomorrow, Thu 31 Dec",
+        ),
         ("0 9 * * sun", "every Sunday at 09:00 (UTC), next Sun 3 Jan 2027"),
         ("0 9 ? * 1", "every Monday at 09:00 (UTC), next Mon 4 Jan 2027"),
         ("0 7 1 * *", "on day 1 of every month at 07:00 (UTC), next Fri 1 Jan 2027"),
-        ("0 7 31 * *", "on day 31 of every month that has one at 07:00 (UTC), next Thu 31 Dec"),
+        (
+            "0 7 31 * *",
+            "on day 31 of every month that has one at 07:00 (UTC), next tomorrow, Thu 31 Dec",
+        ),
         # a shape not said in words: its next two runs, "and so on" — never two dates alone
-        ("*/15 * * * *", "repeating: next Wed 30 Dec, 12:15, then Wed 30 Dec, 12:30, and so on"),
+        (
+            "*/15 * * * *",
+            "repeating: next today, Wed 30 Dec, 12:15, then today, Wed 30 Dec, 12:30, and so on",
+        ),
         ("0 9 * 1 *", "repeating: next Fri 1 Jan 2027, 09:00, then Sat 2 Jan 2027, 09:00, and"),
-        ("0 9-17 * * *", "repeating: next Wed 30 Dec, 13:00, then Wed 30 Dec, 14:00, and so on"),
+        (
+            "0 9-17 * * *",
+            "repeating: next today, Wed 30 Dec, 13:00, then today, Wed 30 Dec, 14:00, and so on",
+        ),
         # a weekday of the month ('#'), one of them: said in words
         ("0 9 * * 1#2", "on the second Monday of every month at 09:00 (UTC), next Mon 11 Jan 2027"),
         (
@@ -277,7 +332,10 @@ def test_a_one_time_run_says_its_one_date_and_its_year_when_not_this_one() -> No
         ("0 9 * * 5-1", "repeating: "),  # a range across Sunday: not said in words
         ("0 9 1 * 1", "repeating: "),  # a day of the month or a weekday: croniter's either
         # six fields (seconds last, croniter's), as a schedule made elsewhere may hold
-        ("0 9 * * * 30", "repeating: next Thu 31 Dec, 09:00, then Fri 1 Jan 2027, 09:00, and"),
+        (
+            "0 9 * * * 30",
+            "repeating: next tomorrow, Thu 31 Dec, 09:00, then Fri 1 Jan 2027, 09:00, and",
+        ),
     ],
 )
 def test_a_repeating_schedule_is_said_by_how_it_repeats_in_words(when: str, said_: str) -> None:
@@ -1105,7 +1163,10 @@ async def test_a_vague_ask_is_choices_the_user_picks_one_of() -> None:
         # each button says when it would run, never its cron
         labels = [str(o.label) for o in interrupt.options[:2]]
         assert not [label for label in labels if "* *" in label], labels
-        assert all(re.search(r"next \w{3} \d{1,2} \w{3}, 09:00", label) for label in labels)
+        assert all(
+            re.search(r"next (?:today, |tomorrow, )?\w{3} \d{1,2} \w{3}, 09:00", label)
+            for label in labels
+        )
         assert "Scheduled" in await picked(agent, interrupt, "1")
         assert [s.cadence for s in local(h)._schedules.values()] == ["0 9 * * 1"]
         none = await planned(h, ("schedule_task", {"task": "x", "choices": choices}), name="no")

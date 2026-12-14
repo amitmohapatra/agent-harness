@@ -5,6 +5,18 @@ tested with are in [docs/versioning.md](docs/versioning.md).
 
 ## 0.7.0 — any provider: one route strategy, an auth strategy, a model's profile (unreleased)
 
+### Fixed: a schedule's next run today or tomorrow says which
+
+Told "It is now Mon 2026-12-14, 07:00-07:59" and "every day at 07:30 (Asia/Kolkata), next Mon
+14 Dec, 07:30", small models on six adapters told users the daily check starts "tomorrow,
+Monday 14 December": the hour range did not say whether 07:30 was still ahead, nor the date
+that it is today. Where a run (the next or the one after it) falls today or tomorrow in the
+schedule's zone, `runs_said` now says so: `every day at 07:30 (Asia/Kolkata), next today, Mon
+14 Dec, 07:30`, `next tomorrow, Tue 15 Dec, 07:00 (Asia/Kolkata)`, `repeating: next today, Mon
+14 Dec, 12:15, then today, Mon 14 Dec, 12:30, and so on (UTC)`; a later day is said as before.
+It is the text of `schedule_task` and `update_schedule` results, the confirmation question, the
+choices' labels and `list_schedules`, and it reads the harness's clock (`snapshots.now`).
+
 ### Fixed: `list_runs` by a skill no run recorded no longer says the user has no runs
 
 `list_runs(skill=…)` keeps a run only when its record names the skill (loaded through the
