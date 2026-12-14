@@ -32,6 +32,7 @@ class Run:
         self.toolbox: dict[str, object] = {}
         self.native: dict[str, object] = {}
         self.run_memory = memory
+        self.frontend = None
 
 
 @pytest.fixture
@@ -278,7 +279,7 @@ def test_an_earlier_turns_kept_path_given_as_a_result_is_said_to_be_that_turns(
     assert said.endswith("gap\n97"), said
     assert "this run's" not in said, said
     assert (
-        f"t2 is an earlier turn's result {path} (run run_before), fetched 2026-10-01 09:00 UTC"
+        f"t2 is an earlier turn's result {path} (run run_before), fetched Thu 2026-10-01 09:00:00 UTC"
         in said
     ), said
 

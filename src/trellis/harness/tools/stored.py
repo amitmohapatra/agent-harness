@@ -127,12 +127,14 @@ def is_stored(path: str) -> bool:
 
 
 def when(text: Any) -> str:
-    """An ISO time as the model reads it (``2026-10-31 10:02 UTC``); ``an unknown time``."""
+    """An ISO time as the model reads it, as the harness says every time: in the current run's
+    user's zone, named, else UTC (``snapshots.said_at``); ``an unknown time``."""
     try:
         found = datetime.fromisoformat(str(text))
     except ValueError:
         return "an unknown time"
-    return found.strftime("%Y-%m-%d %H:%M UTC")
+    runtime = current()
+    return snapshots.said_at(found, None if runtime is None else snapshots.zone(runtime))
 
 
 def _user(runtime: Runtime) -> str:

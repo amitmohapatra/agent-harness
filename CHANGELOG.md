@@ -5,6 +5,16 @@ tested with are in [docs/versioning.md](docs/versioning.md).
 
 ## 0.7.0 — any provider: one route strategy, an auth strategy, a model's profile (unreleased)
 
+### Fixed: the files note says its times in the user's zone, as the rest of the request does
+
+A Kolkata user's request in r5 said `It is now Mon 2026-12-14 (Asia/Kolkata, the user's zone).`
+and, in the same context, `Files kept for the user in this chat (it is now 2026-12-14 03:10
+UTC)`, each file `saved … UTC`. The note's "now", its files' times and how a file was made
+(`read_file`, `query_result`'s sources) are now said as the history lines and `list_runs` say
+theirs (`snapshots.said_at`: `Mon 2026-12-14 08:40:00 Asia/Kolkata`; UTC, named, where the
+user's zone is not known). The note keeps its "now": Claude Code and Kimi Code are told no day
+line unless offered `schedule_task` (`bridges.note._dated`).
+
 ### Fixed: `query_result`'s `results` says how its tables are numbered, and that an id is one shown
 
 In live run r5, 10 `query_result` calls failed on 5 of 6 arms. Given a `file_path` and two

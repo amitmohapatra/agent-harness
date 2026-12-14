@@ -24,9 +24,10 @@ from tests.support.arm import arm
 from tests.support.models import ScriptedChat
 from trellis import Harness, ReAct, tool
 from trellis.contracts import RunStatus
+from trellis.harness import pipeline, snapshots
 from trellis.harness import runtime as runtime_module
-from trellis.harness import snapshots
 from trellis.harness.files import FileStore, written
+from trellis.harness.frontend import Frontend
 from trellis.harness.journal import Journal, content_key
 from trellis.harness.tools import query, results, stored
 
@@ -127,17 +128,17 @@ async def test_a_later_run_is_told_of_its_chats_files_and_reads_how_one_was_made
     said = told(model)
     line = (
         f"- {path} (",
-        "bytes; saved 2026-10-01 09:00 UTC by query_result from inventory fetched "
-        "2026-10-01 09:00 UTC)",
+        "bytes; saved Thu 2026-10-01 09:00:00 UTC by query_result from inventory fetched "
+        "Thu 2026-10-01 09:00:00 UTC)",
     )
-    assert NOTED.format(now="2026-10-02 09:30 UTC") in said, said[-1_500:]
+    assert NOTED.format(now="Fri 2026-10-02 09:30:00 UTC") in said, said[-1_500:]
     assert line[0] in said and line[1] in said, said[-1_500:]
     assert {"read_file", "query_result"} <= set(offered(model, 0))  # from the first call
     page = last(model, 1)
     run = path.split("/")[2]
     assert page.startswith(
-        f"{path} was saved 2026-10-01 09:00 UTC in run {run} by query_result with the query "
-        f"{LOW}, over result = inventory fetched 2026-10-01 09:00 UTC. The run's tool calls: "
+        f"{path} was saved Thu 2026-10-01 09:00:00 UTC in run {run} by query_result with the query "
+        f"{LOW}, over result = inventory fetched Thu 2026-10-01 09:00:00 UTC. The run's tool calls: "
         "inventory() ok.\n\n"
     ), page[:600]
     rows = sorted((s, u) for s, u in DAY1.items() if u < 10)
@@ -161,7 +162,7 @@ async def test_a_deleted_file_is_said_to_be_gone(
     path = await first_run(harness)
     deleted(root, "low.xlsx")
     model = await later_run(harness, [("read_file", {"file_path": path}), "gone"])
-    made = "saved 2026-10-01 09:00 UTC by query_result from inventory fetched 2026-10-01 09:00 UTC"
+    made = "saved Thu 2026-10-01 09:00:00 UTC by query_result from inventory fetched Thu 2026-10-01 09:00:00 UTC"
     assert f"- {path}: deleted, no longer kept ({made})" in told(model), told(model)
     assert last(model, 1) == stored.GONE.format(path=path, made=made)
 
@@ -218,6 +219,7 @@ class Run:
         self.events = SimpleNamespace(warning=lambda *a: None)
         self.toolbox: dict[str, Any] = {}
         self.native: dict[str, Any] = {}
+        self.frontend: Any = None
         self.__dict__.update(more)
 
 
@@ -450,8 +452,8 @@ async def test_the_note_names_the_newest_and_counts_the_rest(
     said = await stored.note(run)  # type: ignore[arg-type]
     assert said is not None
     assert said.splitlines()[1:] == [
-        "- /files/r0/f2.csv (3 bytes; saved 2026-10-03 00:00 UTC by an unknown tool)",
-        "- /files/r0/f1.csv (3 bytes; saved 2026-10-02 00:00 UTC by an unknown tool)",
+        "- /files/r0/f2.csv (3 bytes; saved Sat 2026-10-03 00:00:00 UTC by an unknown tool)",
+        "- /files/r0/f1.csv (3 bytes; saved Fri 2026-10-02 00:00:00 UTC by an unknown tool)",
         '- and 1 more (in this chat: 3 kept): read_file(file_path="/files")',
     ], said
     assert stored.looks(run)  # type: ignore[arg-type]
@@ -469,7 +471,41 @@ async def test_the_notes_now_is_the_runs_start_the_day_line_names(
     monkeypatch.setattr(snapshots, "now", lambda: started + timedelta(minutes=3))  # next day
     await run.agent.harness.files.put("t/u/c_1/r0", "f.csv", b"a\n1", source="sandbox_exec")
     said = await stored.note(run)  # type: ignore[arg-type]
-    assert said is not None and "(it is now 2026-11-28 23:59 UTC)" in said, said
+    assert said is not None and "(it is now Sat 2026-11-28 23:59:00 UTC)" in said, said
+
+
+async def test_the_note_says_its_times_in_the_users_zone(run: Run) -> None:
+    """The note's "now" and its files' times are in the user's zone, named, as the day line,
+    the history lines and ``list_runs`` say theirs (``snapshots.said_at``): in r5 a Kolkata
+    user's request said Mon 2026-12-14 in Kolkata beside a note at 03:10 UTC."""
+    run.frontend = SimpleNamespace(timezone="Asia/Kolkata")  # type: ignore[attr-defined]
+    run.started_at = datetime(2026, 12, 14, 3, 10, tzinfo=UTC)
+    files = run.agent.harness.files
+    await files.put("t/u/c_1/r0", "f.csv", b"a\n1", source="sandbox_exec")
+    await files.keep_record("t/u/c_1/r0", "f.csv", {"saved_at": "2026-12-14T03:10:00+00:00"})
+    said = await stored.note(run)  # type: ignore[arg-type]
+    assert said is not None and "UTC" not in said, said
+    assert "(it is now Mon 2026-12-14 08:40:00 Asia/Kolkata)" in said, said
+    assert "saved Mon 2026-12-14 08:40:00 Asia/Kolkata by an unknown tool" in said, said
+
+
+async def test_a_kolkata_users_request_says_every_time_in_their_zone(
+    harness: Harness, root: Path, clock: list[datetime]
+) -> None:
+    """A whole request of a later run of a Kolkata user's chat: the day line, the files note
+    and how a file was made (``read_file``) all say Asia/Kolkata, none UTC."""
+    path = await first_run(harness)
+    clock[0] = SECOND
+    model = ScriptedChat([("read_file", {"file_path": path}), "read"])
+    agent = arm(harness.wrap(ReAct(system_prompt="s", model=model), id=next(IDS)), [inventory])
+    app = Frontend(timezone="Asia/Kolkata")
+    record = await agent._opened("what changed?", user="u", thread="t", tenant=None, app=app)
+    assert (await pipeline.attempt(agent, record, "what changed?")).answer == "read"
+    said = told(model, 1)
+    assert "It is now Fri 2026-10-02, 15:00-15:59 (Asia/Kolkata, the user's zone)." in said, said
+    assert NOTED.format(now="Fri 2026-10-02 15:00:00 Asia/Kolkata") in said, said[-1_500:]
+    assert f"{path} was saved Thu 2026-10-01 14:30:00 Asia/Kolkata in run" in said, said[-800:]
+    assert "UTC" not in said, said
 
 
 async def test_the_note_names_the_20_newest_with_no_count_when_there_are_20(run: Run) -> None:
@@ -578,7 +614,7 @@ async def test_a_deleted_file_is_listed_but_not_counted_as_kept(
         '- and 8 more (in this chat: 25 kept, 3 deleted): read_file(file_path="/files")'
     ), said
     assert lines[1] == (
-        "- /files/r27/f.csv: deleted, no longer kept (saved 2026-10-01 09:27 UTC by an unknown "
+        "- /files/r27/f.csv: deleted, no longer kept (saved Thu 2026-10-01 09:27:00 UTC by an unknown "
         "tool)"
     ), said
     listing = (await stored.read("/files")).splitlines()

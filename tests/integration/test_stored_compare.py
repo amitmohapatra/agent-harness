@@ -106,9 +106,9 @@ async def test_a_later_run_diffs_the_file_against_todays_data_in_one_query(
     cited, _, rows = str(result.answer).removeprefix("Done. ").partition("\n")
     assert rows == python_diff()  # exact, against Python's own
     assert cited == (
-        f"result is {path} (saved 2026-10-01 09:00 UTC by query_result from inventory fetched "
-        "2026-10-01 09:00 UTC); inventory is this run's inventory result, fetched "
-        "2026-10-02 09:30 UTC."
+        f"result is {path} (saved Thu 2026-10-01 09:00:00 UTC by query_result from inventory fetched "
+        "Thu 2026-10-01 09:00:00 UTC); inventory is this run's inventory result, fetched "
+        "Fri 2026-10-02 09:30:00 UTC."
     ), cited
 
 
@@ -127,8 +127,8 @@ async def test_a_diff_saved_as_a_file_records_both_sources(
     text, record = kept(root, "changes.csv")
     assert text.strip() == python_diff()
     assert stored.made(record) == (
-        f"saved 2026-10-02 09:30 UTC by query_result from {path} fetched 2026-10-01 09:00 UTC, "
-        "inventory fetched 2026-10-02 09:30 UTC"
+        f"saved Fri 2026-10-02 09:30:00 UTC by query_result from {path} fetched Thu 2026-10-01 09:00:00 UTC, "
+        "inventory fetched Fri 2026-10-02 09:30:00 UTC"
     ), record
 
 
@@ -141,7 +141,7 @@ async def test_a_deleted_file_cannot_be_compared(
     agent = arm(harness.wrap(ReAct(system_prompt="s", model=model), id=next(IDS)), [inventory])
     assert (await agent.run("compare", user="u", thread="t")).status is RunStatus.SUCCESS
     told = str(model.requests[1]["messages"][-1]["content"])
-    made = "saved 2026-10-01 09:00 UTC by query_result from inventory fetched 2026-10-01 09:00 UTC"
+    made = "saved Thu 2026-10-01 09:00:00 UTC by query_result from inventory fetched Thu 2026-10-01 09:00:00 UTC"
     assert told == stored.GONE.format(path=path, made=made), told
 
 
@@ -181,5 +181,5 @@ async def test_a_table_an_earlier_turn_kept_is_named_as_that_turns_with_its_time
     assert "this run's inventory" not in said, said
     assert (
         f"inventory is an earlier turn's inventory result (run {first.run_id}), fetched "
-        "2026-10-01 09:00 UTC" in said
+        "Thu 2026-10-01 09:00:00 UTC" in said
     ), said
