@@ -642,12 +642,27 @@ def _colours(out: list[dict[str, Any]], want: Want, table: Table) -> None:
         for k, c in enumerate(row):
             got = c.style.get(want.colour, "")
             should = expected.pop((key.casefold(), k), "")
+            if key == TOTAL and got and got == _negatives_colour(want, k, plain(c.text)):
+                continue  # the Total's negative cell, read as one of "every negative cell"
             if got != should.lower():
                 column = want.columns[k] if k < len(want.columns) else f"column {k + 1}"
                 wrong.append(f"{key} {column}: {got or 'none'}, not {should or 'none'}")
     wrong += [f"{key} {want.columns[k]}: not in the table" for key, k in expected]
     _check(out, "the cells the rule colours, those only, in the colour it gives",
            "; ".join(wrong[:4]) + (" ..." if len(wrong) > 4 else ""))  # fmt: skip
+
+
+def _negatives_colour(want: Want, k: int, text: str) -> str:
+    """The colour a rule gives column ``k``'s negative cells, if ``text`` (a cell of it) is
+    negative and that rule colours negative cells only ("" if not): the skill's "every Change
+    cell that is negative" may be read to take in the Total row's."""
+    if not text.lstrip().startswith(("-", "\u2212")):
+        return ""
+    found = {(want.rows[n][k], c.lower()) for n, j, c in want.coloured if j == k}
+    if not found or not all(t.lstrip().startswith(("-", "\u2212")) for t, _ in found):
+        return ""
+    colours = {c for _, c in found}
+    return colours.pop() if len(colours) == 1 else ""
 
 
 def _nested(out: list[dict[str, Any]], want: Want, rows: Sequence[Sequence[Cell]]) -> None:
