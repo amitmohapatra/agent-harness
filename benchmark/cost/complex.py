@@ -5624,6 +5624,14 @@ def target_of(
         )
         name = "scripted" if scripted else str(model)
         served = OpenAIChatCompletionsModel(model=name, openai_client=client)
+        # the window every LangChain arm's model has: the case's own, else what the route's
+        # chat model knows of the model (``routed_chat_model``'s profile), said where the
+        # harness reads a target's window (its model's ``context_window``: docs/memory.md)
+        from trellis.harness.gateways import routed_chat_model
+
+        chat = model if scripted else routed_chat_model(model)
+        profile = getattr(chat, "profile", None) or {}
+        served.context_window = window or profile.get("max_input_tokens")  # type: ignore[attr-defined]
         # a turn of the SDK's is one model call (with the tool calls it makes): the suite's
         # limit as it is, the model calls every other adapter is given
         given: dict[str, Any] = {"max_turns": max_steps}
