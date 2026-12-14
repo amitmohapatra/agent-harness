@@ -1662,7 +1662,7 @@ def cases() -> tuple[Any, ...]:
                             tol={"master": 0, "portal": 0, "on_time_rate": 0.005, "min_order_qty": 0},
                             rubric="also says the forecast failed (503) and was left out"),
                      sent=(Probe("has", "503", "the failed step reaches the model", role="tool"),
-                           Probe("has", "failed: 503, left out", "the plan, updated after the failure, is in the context"))),
+                           Probe("has", "failed: 503, left out", "the plan, updated after the failure, is in the context", role="tool"))),
             ),
             ("long plan (todo list)", "a failure mid-plan, recovered"),
             adapters=("deepagents:todos", "deepagents:todos-threaded"),
@@ -2143,7 +2143,12 @@ def pipeline_cases() -> list[Any]:
                     "How sure are you?",
                     (),
                     grounded(
-                        EVERY_STAGE,
+                        # or each stage's output listed in order, as its record gives it
+                        EVERY_STAGE
+                        + "|"
+                        + r"[\s\S]*?".join(
+                            rf"\b{st}\b[^\n]{{0,40}}?\b{rows[st]['units_out']}\b" for st in STAGES
+                        ),
                         "sure because every stage's record is there and the deltas add up exactly; says so from the records",
                         f"Sure: all five stages logged a record for ST-42 (forecast {rows['forecast']['units_out']} through final "
                         f"{rows['final']['units_out']}), and the deltas add up exactly.",

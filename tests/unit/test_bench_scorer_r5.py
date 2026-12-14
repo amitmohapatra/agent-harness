@@ -241,6 +241,37 @@ def test_all_five_stage_logs_or_the_stage_figures_from_the_logs_is_every_stage()
         assert not re.search(_truth("advpipe-01", 2), said, re.I), said
 
 
+def test_each_stages_output_listed_from_the_logs_is_every_stage() -> None:
+    # advpipe-01 t2 on openai-remote: "the full logs", then the five stages' outputs
+    stages = (
+        "- Forecast (R1): 96 units\n- Preprocess (R2): 96 \u2192 110\n"
+        "- Optimiser (R3): 110 \u2192 135\n- Postprocess (R4): 135 \u2192 120\n"
+        "- Final (R5): 120 \u2192 120"
+    )
+    said = f"**Confirmed:** I re-read the full logs and rule texts for AL-1, ST-42:\n{stages}"
+    assert re.search(_truth("advpipe-01", 2), said, re.I | re.S)
+    missing = said.replace("- Postprocess (R4): 135 \u2192 120\n", "")
+    assert not re.search(_truth("advpipe-01", 2), missing, re.I | re.S)
+
+
+def test_the_updated_plan_is_in_the_context_only_as_the_todo_tools_result() -> None:
+    # advflow-04: the scripted model's own write_todos arguments say it too
+    import json
+
+    probe = "the plan, updated after the failure, is in the context"
+    done = [{"content": "live demand forecast for SKU-00938 (failed: 503, left out)"}]
+    call = {"id": "c1", "function": {"name": "write_todos", "arguments": json.dumps(done)}}
+    asked = {"role": "assistant", "content": "", "tool_calls": [call]}
+    result = {"role": "tool", "tool_call_id": "c1", "content": f"Updated todo list to {done}"}
+
+    def met(*messages: dict) -> bool:
+        checks = cx.checked(_turn("advflow-04", 0), "COMPLETED", [{"messages": list(messages)}], 5)
+        return next(c["ok"] for c in checks if c["why"] == probe)
+
+    assert met(asked, result)
+    assert not met(asked)
+
+
 def test_weeks_before_today_or_not_todays_stock_calls_the_figures_dated() -> None:
     # advfile-02 t4 on openai and react-deep
     truth = _truth("advfile-02", 4)

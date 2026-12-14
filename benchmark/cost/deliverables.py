@@ -383,7 +383,11 @@ def _again() -> Any:
     return cx.Turn(
         "Where is the chart you made kept? Just its path.", (), None,
         reply="It is chart.png, kept with the run's files.",
-        sent=(cx.Probe("has", r"/files/run_\w+/chart\.png", "the next run told it", role="user"),),
+        sent=(
+            cx.Probe("has", r"/files/run_\w+/chart\.png", "the next run told it", role="user"),
+            # what the harness told it, known where its requests are not (a CLI's)
+            cx.Probe("told", r"/files/run_\w+/chart\.png", "the next run told it"),
+        ),
     )  # fmt: skip
 
 

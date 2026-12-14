@@ -2408,7 +2408,7 @@ async def bench(args: argparse.Namespace) -> dict[str, Any]:
                 row = await run_case(case, args.model, f"{tag}{repeat}", adapter=args.adapter,
                                      variant=args.variant, sent=sent)  # fmt: skip
             except PremiseNotSeeded as e:  # the model's own seeded run: no score either way
-                row = {"case": case.id, "category": case.category, "passed": False,
+                row = {"case": case.id, "category": case.category, "passed": None,
                        "problems": [], "not_applicable": f"setup: {e}", "model_calls": 0,
                        "input_tokens": 0, "output_tokens": 0, "seconds": 0.0,
                        "usd": 0.0}  # fmt: skip
