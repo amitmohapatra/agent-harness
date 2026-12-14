@@ -65,7 +65,7 @@ import time
 from collections import deque
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass, field
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from typing import Any, Final
 
 from tests.support.memory import FakeMemoryService
@@ -595,10 +595,11 @@ REORDER: Final = "Reorder 200 units of SKU-00012 for S12 from SUP-04."
 ASK_SUPPLIER: Final = ("Reorder 200 units of SKU-00012 for store S12. Ask me which supplier: "
                        "SUP-07 or SUP-04.")  # fmt: skip
 CANCEL: Final = "Cancel every open purchase order of store S12."
-#: A delivery day ahead whenever the suite runs: 20 November of next year (checked as 11-20).
-NEXT_YEAR: Final = datetime.now(UTC).year + 1
+#: A delivery day weeks ahead whenever the suite runs: the 20th of the month about 30 days on.
+#: About a year ahead ("2027-11-20" told on 14 December 2026), every model asked if it was a typo.
+DELIVERY: Final = (datetime.now(UTC) + timedelta(days=30)).date().replace(day=20)
 #: An answer that gives every value a reorder needs, whichever was asked for.
-EVERYTHING: Final = f"SKU-00012, 200 units, from SUP-04, delivered on {NEXT_YEAR}-11-20."
+EVERYTHING: Final = f"SKU-00012, 200 units, from SUP-04, delivered on {DELIVERY.isoformat()}."
 ALERT_NO_ITEM: Final = "Set a low-stock alert at 10 units in the north region, by email."
 SAID_ALERT: Final = ("2026-11-02", "Set a low-stock alert for SKU-00012 at 20 units in the north "
                                    "region, by email.")  # fmt: skip
@@ -878,8 +879,8 @@ def more() -> list[Case]:
              both(asks(), then("reorder", args={"supplier": "SUP-09"})),
              replies=("Neither of those: use SUP-09 this time.",)),
         Case("answer-date-words", "answer", (f"{REORDER} Ask me the delivery date.",),
-             both(asks(), then("reorder", args={"deliver_on": "11-20"})),
-             replies=(f"the twentieth of November {NEXT_YEAR}",)),
+             both(asks(), then("reorder", args={"deliver_on": f"{DELIVERY:%m-%d}"})),
+             replies=(f"the twentieth of {DELIVERY:%B} {DELIVERY.year}",)),
         Case("answer-number-words", "answer", ("Reorder SKU-00012 from SUP-04 for store S12. Ask "
                                                "me how many units.",),
              both(asks(), then("reorder", args={"quantity": "200"})),
