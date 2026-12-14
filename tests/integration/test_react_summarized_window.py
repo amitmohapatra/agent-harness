@@ -10,12 +10,15 @@ from __future__ import annotations
 
 from typing import Any
 
+import pytest
 from langchain_core.messages import HumanMessage, convert_to_messages
 from langchain_core.messages.utils import count_tokens_approximately
 from langchain_core.tools import tool as lc_tool
 
-from tests.support.models import Script, ScriptedChat
-from trellis import ReAct
+from tests.support.arm import arm
+from tests.support.memory import FakeMemoryService
+from tests.support.models import Script, ScriptedChat, Turn
+from trellis import Harness, ReAct, tool
 from trellis.harness.automatic import JournalBackend
 
 WINDOW = 32_000
@@ -110,3 +113,193 @@ async def test_a_request_well_under_the_window_keeps_every_tool_description_whol
         if name in whole and said != whole[name]
     ]
     assert under and not cut, cut[:5]
+
+
+@tool(side_effects="read")
+def shelf_audit(n: int) -> str:
+    """The shelf audit of a store's category."""
+    return f"audit {n}: " + ",".join(f"bay{k}:{k * 3}" for k in range(250))
+
+
+class Steps(Script):
+    """Five audits a step, then an answer; a request to summarize answered with a summary;
+    every reply's usage what the request it answers holds (:func:`tokens`)."""
+
+    def __init__(self, steps: int) -> None:
+        super().__init__(
+            [[("shelf_audit", {"n": 10 * s + k}) for k in range(5)] for s in range(steps)]
+        )
+        self.turns.append("done")
+        self.summaries = 0
+
+    def reply(self, body: dict[str, Any]) -> dict[str, Any]:
+        reply = super().reply(body)
+        size = tokens(body)
+        reply["usage"] = {"prompt_tokens": size, "completion_tokens": 5, "total_tokens": size + 5}
+        return reply
+
+    def next(self, body: dict[str, Any]) -> Any:
+        if "Messages to summarize" in str(body["messages"][-1].get("content")):
+            self.summaries += 1
+            return "SESSION INTENT: audit the shelves. NEXT STEPS: answer."
+        return super().next(body)
+
+
+def unanswerable(body: dict[str, Any]) -> list[str]:
+    """The tool results a request sends whose call is not in the assistant message before
+    them: a provider refuses the request (Anthropic: "unexpected tool_use_id")."""
+    called: set[str] = set()
+    found = []
+    for m in body["messages"]:
+        if m.get("role") == "assistant":
+            called = {c["id"] for c in m.get("tool_calls") or []}
+        elif m.get("role") == "tool" and m["tool_call_id"] not in called:
+            found.append(m["tool_call_id"])
+        elif m.get("role") != "tool":
+            called = set()
+    return found
+
+
+async def test_after_a_summary_no_request_sends_a_result_without_its_call(
+    memory_harness: Harness,
+) -> None:
+    """In a run, the run's note (its pushed context) goes ahead of the graph's messages; Deep
+    Agents' summarization keeps its cut as an index of the graph's state. Counted in a list one
+    message longer than the state, the first summary's cut fell one message later in the
+    state: the call after it was sent the results of the step the summary kept, without the
+    assistant message that called them."""
+    server = Steps(14)
+    target = ReAct(
+        system_prompt="You audit shelves.",
+        model=ScriptedChat(script=server),
+        context_window=WINDOW,
+        backend=JournalBackend(),
+        max_steps=50,
+    )
+    agent = arm(memory_harness.wrap(target, id="audits"), [shelf_audit])
+    done = await agent.run("audit the shelves", user="u")
+    assert server.summaries >= 1
+    broken = [(n, unanswerable(b)) for n, b in enumerate(server.requests) if unanswerable(b)]
+    assert not broken, broken
+    assert done.answer == "done", done.error
+    # the run's note is still sent with every model call, the summarized ones too
+    asked = [b for b in server.requests if b.get("tools")]
+    assert all("The user prefers email." in str(b["messages"]) for b in asked)
+
+
+#: A memory context of ranked items, about the most the harness pushes to a 32,000-token
+#: window (``clients.memory.CONTEXT_TOKEN_MAX``: 8,000 tokens): items the window may leave out.
+RANKED = "## Most relevant\n" + "\n".join(
+    f"- [m{n}] the audit note of store S{n} says bay {n} is restocked weekly" for n in range(300)
+)
+
+
+async def test_a_request_with_a_large_memory_context_fits_the_window_after_a_summary(
+    memory_harness: Harness, memory_service: FakeMemoryService
+) -> None:
+    """A long question beside a memory context near its cap: the window's fit leaves the
+    context's lowest-ranked items out, and Deep Agents' summarization after it summarizes the
+    question. The model is then sent the context (and the question, ahead of the summary) by
+    the last of the harness's layers: it sent the context whole, as the run pushed it, and the
+    request was over the window."""
+    memory_service.context_text = RANKED
+    server = Steps(1)
+    target = ReAct(
+        system_prompt="You audit shelves.",
+        model=ScriptedChat(script=server),
+        context_window=WINDOW,
+        backend=JournalBackend(),
+    )
+    agent = arm(memory_harness.wrap(target, id="audits"), [shelf_audit])
+    done = await agent.run("audit the shelves " + "word " * 19_000, user="u")
+    assert done.answer == "done", done.error
+    assert server.summaries >= 1
+    asked = [b for b in server.requests if b.get("tools")]
+    assert "[m0]" in str(asked[-1]["messages"])  # the context is sent, its best items first
+    over = [(n, tokens(b)) for n, b in enumerate(asked) if tokens(b) > WINDOW]
+    assert not over, over
+
+
+@tool(side_effects="read")
+def bay_table(n: int) -> str:
+    """The bays of a store's category, a row each."""
+    return "bay,planned,found\n" + "\n".join(
+        f"{k},{k * 3},{k * 2}" for k in range(120 * (1 + n % 3))
+    )
+
+
+@pytest.mark.parametrize(("calls", "steps"), [(5, 14), (1, 40)])
+async def test_summaries_beside_kept_tables_never_part_a_call_from_its_result(
+    memory_harness: Harness, calls: int, steps: int
+) -> None:
+    """Tables the run keeps (each result's note names where its rows are saved), summarized
+    again and again — in steps of several calls and of one: no request sends a result
+    without its call."""
+    server = Steps(0)
+    audits: list[Turn] = [
+        [("bay_table", {"n": 10 * s + k}) for k in range(calls)] for s in range(steps)
+    ]
+    server.turns = [*audits, "done"]
+    target = ReAct(
+        system_prompt="You tabulate bays.",
+        model=ScriptedChat(script=server),
+        context_window=WINDOW,
+        backend=JournalBackend(),
+        max_steps=80,
+    )
+    agent = arm(memory_harness.wrap(target, id="bays"), [bay_table])
+    done = await agent.run("tabulate the bays", user="u")
+    assert done.answer == "done", done.error
+    assert server.summaries >= 1
+    assert any("also saved at" in str(b["messages"]) for b in server.requests)
+    broken = [(n, unanswerable(b)) for n, b in enumerate(server.requests) if unanswerable(b)]
+    assert not broken, broken
+
+
+async def test_a_deep_agents_graph_of_its_own_never_parts_a_call_from_its_result(
+    memory_harness: Harness,
+) -> None:
+    """A team's own ``create_deep_agent`` graph, its summarization Deep Agents' own: the run's
+    note comes in the graph's input, so the summarization counts the state's messages."""
+    from deepagents import create_deep_agent
+
+    server = Steps(14)
+    model = ScriptedChat(script=server)
+    model.profile = {"max_input_tokens": WINDOW}  # where Deep Agents' summarization starts
+    agent = arm(
+        memory_harness.wrap(create_deep_agent(model=model, tools=[]), id="own"), [shelf_audit]
+    )
+    done = await agent.run("audit the shelves", user="u")
+    assert done.answer == "done", done.error
+    assert server.summaries >= 1
+    broken = [(n, unanswerable(b)) for n, b in enumerate(server.requests) if unanswerable(b)]
+    assert not broken, broken
+
+
+async def test_react_without_a_backend_leaves_older_turns_out_whole(
+    memory_harness: Harness,
+) -> None:
+    """``ReAct`` with no Deep Agents capability: no summarization, the window fitted by
+    leaving older turns out (``FitWindow``) — a call and its results go together."""
+    server = Steps(0)
+    server.turns = []
+    for t in range(8):
+        server.turns += [
+            [("shelf_audit", {"n": 100 * t + k}) for k in range(5)],
+            [("shelf_audit", {"n": 100 * t + 50 + k}) for k in range(5)],
+            f"answer {t}",
+        ]
+    target = ReAct(
+        system_prompt="You audit shelves.",
+        model=ScriptedChat(script=server),
+        context_window=12_000,
+        max_steps=80,
+    )
+    agent = arm(memory_harness.wrap(target, id="plain"), [shelf_audit])
+    for t in range(8):
+        done = await agent.run(f"audit round {t}", user="u", thread="chat")
+        assert done.answer == f"answer {t}", done.error
+    last = server.requests[-1]["messages"]
+    assert not any(m.get("tool_calls") for m in last[:4])  # older turns' calls left out
+    broken = [(n, unanswerable(b)) for n, b in enumerate(server.requests) if unanswerable(b)]
+    assert not broken, broken
