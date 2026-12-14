@@ -1080,10 +1080,12 @@ def _paged(runtime: Runtime, request: ToolCallRequest) -> bool:
     is offered the harness's tools per model call (:class:`HarnessTools`, which offers and
     serves that ``read_file``) and has no ``read_file`` of its own keeping files in the
     graph's state — there Deep Agents saves a large result itself, where the harness reads it
-    (:func:`_graph_results`). On a backend outside the state (a sandbox, a disk, a store:
-    :data:`OUTSIDE_STATE`) the run keeps it, as without a backend: the harness cannot read a
-    file there, so no table was named and ``query_result`` was never offered; a sandbox gets
-    the kept result as a file for code all the same (``SandboxSource.with_results``)."""
+    (:func:`_graph_results`), its saved results' path routed to the state when other paths are
+    routed elsewhere (:data:`ROUTED`: ``CodeBackend.routed``'s working folder). On a backend
+    outside the state (a sandbox, a disk, a store: :data:`OUTSIDE_STATE`) the run keeps it, as
+    without a backend: the harness cannot read a file there, so no table was named and
+    ``query_result`` was never offered; a sandbox gets the kept result as a file for code all
+    the same (``SandboxSource.with_results``)."""
     if runtime not in _PAGED:
         return False
     tools = getattr(request.runtime, "tools", None) or ()
@@ -1091,7 +1093,10 @@ def _paged(runtime: Runtime, request: ToolCallRequest) -> bool:
         getattr(t, "name", None) == READ_FILE
         and t is not READERS[READ_FILE]  # the harness's own (``Harness.harness_tools``)
         and not (marks := getattr(t, "metadata", None) or {}).get(KEPT_BY_RUN)
-        and not marks.get(OUTSIDE_STATE)
+        and (
+            not marks.get(OUTSIDE_STATE)
+            or (ROUTED in marks and in_state(marks[ROUTED], {"path": f"{results.PREFIX}/"}))
+        )
         for t in tools
     )
 
