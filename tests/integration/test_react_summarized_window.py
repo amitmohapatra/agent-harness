@@ -10,6 +10,7 @@ from __future__ import annotations
 
 from typing import Any
 
+import pytest
 from langchain_core.messages import HumanMessage, convert_to_messages
 from langchain_core.messages.utils import count_tokens_approximately
 from langchain_core.tools import tool as lc_tool
@@ -217,3 +218,38 @@ async def test_a_request_with_a_large_memory_context_fits_the_window_after_a_sum
     assert "[m0]" in str(asked[-1]["messages"])  # the context is sent, its best items first
     over = [(n, tokens(b)) for n, b in enumerate(asked) if tokens(b) > WINDOW]
     assert not over, over
+
+
+@tool(side_effects="read")
+def bay_table(n: int) -> str:
+    """The bays of a store's category, a row each."""
+    return "bay,planned,found\n" + "\n".join(
+        f"{k},{k * 3},{k * 2}" for k in range(120 * (1 + n % 3))
+    )
+
+
+@pytest.mark.parametrize(("calls", "steps"), [(5, 14), (1, 40)])
+async def test_summaries_beside_kept_tables_never_part_a_call_from_its_result(
+    memory_harness: Harness, calls: int, steps: int
+) -> None:
+    """Tables the run keeps (each result's note names where its rows are saved), summarized
+    again and again — in steps of several calls and of one: no request sends a result
+    without its call."""
+    server = Steps(0)
+    server.turns = [
+        [("bay_table", {"n": 10 * s + k}) for k in range(calls)] for s in range(steps)
+    ] + ["done"]
+    target = ReAct(
+        system_prompt="You tabulate bays.",
+        model=ScriptedChat(script=server),
+        context_window=WINDOW,
+        backend=JournalBackend(),
+        max_steps=80,
+    )
+    agent = arm(memory_harness.wrap(target, id="bays"), [bay_table])
+    done = await agent.run("tabulate the bays", user="u")
+    assert done.answer == "done", done.error
+    assert server.summaries >= 1
+    assert any("also saved at" in str(b["messages"]) for b in server.requests)
+    broken = [(n, unanswerable(b)) for n, b in enumerate(server.requests) if unanswerable(b)]
+    assert not broken, broken
