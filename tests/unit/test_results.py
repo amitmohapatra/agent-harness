@@ -19,7 +19,11 @@ from trellis.harness.tools.results import MAX_CHARS, PAGE_CHARS, kept, read, rea
 def journal() -> Iterator[Journal]:
     """A run in progress: what ``tools.results`` reads of it is its journal."""
     journal = Journal()
-    run = SimpleNamespace(replay=SimpleNamespace(journal=journal), toolbox={}, native={})
+    # Deep Agents' execute, where it is offered, on the run's own sandbox (``ReAct``'s)
+    agent = SimpleNamespace(codes="default")
+    run = SimpleNamespace(
+        replay=SimpleNamespace(journal=journal), toolbox={}, native={}, agent=agent
+    )
     token = runtime_module._current.set(run)  # type: ignore[arg-type]
     yield journal
     runtime_module._current.reset(token)
@@ -205,6 +209,20 @@ def test_a_run_with_a_sandbox_is_told_the_kept_result_is_a_file_there_to_run_cod
     assert (code in stub) is (said is not None)
     if said is not None:  # said before the preview, which a small model reads past
         assert stub.index(code) < stub.index("Here is a preview")
+
+
+def test_execute_on_a_sandbox_of_the_agents_own_is_not_told_the_kept_file(
+    run: SimpleNamespace,
+) -> None:
+    """The harness writes a kept result into the run's sandboxes only: Deep Agents' ``execute``
+    on a backend of the agent's own finds no such file there."""
+    run.native = {"execute": 1}
+    run.agent = SimpleNamespace(
+        codes="own", target=None, adapter=SimpleNamespace(boxed=lambda t: False)
+    )
+    assert results.coding_tool() is None
+    run.agent.adapter = SimpleNamespace(boxed=lambda t: True)  # the run's sandbox: sandbox()
+    assert results.coding_tool() == "execute"
 
 
 def test_with_a_sandbox_the_query_comes_first_and_code_reads_the_kept_file(

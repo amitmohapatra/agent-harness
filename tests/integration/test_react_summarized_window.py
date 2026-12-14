@@ -17,7 +17,7 @@ from langchain_core.tools import tool as lc_tool
 
 from tests.support.arm import arm
 from tests.support.memory import FakeMemoryService
-from tests.support.models import Script, ScriptedChat
+from tests.support.models import Script, ScriptedChat, Turn
 from trellis import Harness, ReAct, tool
 from trellis.harness.automatic import JournalBackend
 
@@ -236,9 +236,10 @@ async def test_summaries_beside_kept_tables_never_part_a_call_from_its_result(
     again and again — in steps of several calls and of one: no request sends a result
     without its call."""
     server = Steps(0)
-    server.turns = [
+    audits: list[Turn] = [
         [("bay_table", {"n": 10 * s + k}) for k in range(calls)] for s in range(steps)
-    ] + ["done"]
+    ]
+    server.turns = [*audits, "done"]
     target = ReAct(
         system_prompt="You tabulate bays.",
         model=ScriptedChat(script=server),
